@@ -28,13 +28,14 @@ class GroupedListFixture: XCTestCase {
     }
 
     func presenter(height: Double = 874, handlers: [String] = [], props: [String: String] = [:], style: [String: Any] = [:],
-                           nativeButtonRow: Bool = false, on given: Presenter? = nil, _ m: @escaping () -> GroupedListModel?) -> Presenter {
+                           nativeButtonRow: Bool = false, inController: Bool = false, on given: Presenter? = nil, _ m: @escaping () -> GroupedListModel?) -> Presenter {
         ExactGroupedLists.install()
         let p = given ?? Presenter()
         host(p).model = { $0 == 1 ? m() : nil }
         window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
         p.viewport.frame = window.bounds
-        window.addSubview(p.viewport)
+        if inController { window.rootViewController = UIViewController() }
+        (window.rootViewController?.view ?? window).addSubview(p.viewport)
         window.makeKeyAndVisible()
         let view = { (id: Int, kind: String, props: [String: String]) -> [String: Any] in
             ["op": "create", "id": id, "kind": kind, "props": props, "handlers": kind == "button" ? ["press"] : [],
@@ -68,7 +69,6 @@ class GroupedListFixture: XCTestCase {
         l.collection.layoutIfNeeded()
         return try XCTUnwrap(l.cell(id) as? UICollectionViewListCell, "row \(id) has a cell")
     }
-
 }
 
 final class GroupedListIOSTests: GroupedListFixture {
@@ -111,16 +111,16 @@ final class GroupedListIOSTests: GroupedListFixture {
     }
 
     /// LLP 1115.000 D9.1: the collection view is what a finger drags, so it
-    /// puts the keyboard away as the list's own scroll would: following the
-    /// drag with nothing written, and as the author says otherwise.
-    func testADragOnTheListTakesTheKeyboardAsItsScrollWould() throws {
+    /// takes the list's mode: UIKit's `.none` with nothing written, the
+    /// author's once written, and UIKit's again once cleared.
+    func testTheListsCollectionTakesItsKeyboardDismissMode() throws {
         let p = presenter { self.model() }
         let l = try list(p)
-        XCTAssertEqual(l.collection.keyboardDismissMode, .interactive, "unsaid: the keyboard follows the drag")
+        XCTAssertEqual(l.collection.keyboardDismissMode, UIScrollView.KeyboardDismissMode.none, "unsaid: UIKit's")
         p.apply(wireBatch([["op": "props", "id": 1, "set": ["keyboardDismissMode": "on-drag"], "clear": []]]))
         XCTAssertEqual(l.collection.keyboardDismissMode, .onDrag, "an authored mode reaches the list that shows")
-        p.apply(wireBatch([["op": "props", "id": 1, "set": ["keyboardDismissMode": "none"], "clear": []]]))
-        XCTAssertEqual(l.collection.keyboardDismissMode, UIScrollView.KeyboardDismissMode.none)
+        p.apply(wireBatch([["op": "props", "id": 1, "set": [:], "clear": ["keyboardDismissMode"]]]))
+        XCTAssertEqual(l.collection.keyboardDismissMode, UIScrollView.KeyboardDismissMode.none, "cleared: UIKit's again")
     }
 
     /// LLP 1115.000 D11.3: pull-to-refresh is on the list that shows. The
@@ -558,8 +558,8 @@ final class GroupedListIOSTests: GroupedListFixture {
     /// A carried row of stacked lines keeps the cell's margins (team-kanban's
     /// cards and household-list's items, 2026-10-10, whose titles touched the
     /// card and buttons the separator): the sheet keeps the stack 15 under the
-    /// row's top and 15 over its separator, as a hand-built cell pinned to its
-    /// content view's margins has it, and the cell shows the row so,
+    /// row's top and 15 over its separator, as in standard UIKit cells,
+    /// `UIHostingConfiguration` cells and SwiftUI `List` rows. The cell is
     /// as tall as the row.
     func testACarriedStackKeepsTheCellsMargins() throws {
         let p = presenter { self.model(custom: true) }
@@ -1474,7 +1474,7 @@ final class GroupedListIOSTests: GroupedListFixture {
             spin(0.3)
         }
         spin(0.3)
-        _ = Agent(session: session).tap(["id": Int(try node("start-open-rows").id)])
+        XCTAssertNil(Agent(session: session).tap(["id": Int(try node("start-open-rows").id)])["error"], "the opener for rows is tapped")
         settle(2, "the list's route pushed")
         let list = try XCTUnwrap(host(p).lists[try node("rows-list").id], "the route's grouped list")
         list.collection.layoutIfNeeded()

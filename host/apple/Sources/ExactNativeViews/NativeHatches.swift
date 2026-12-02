@@ -67,6 +67,7 @@ import CExact
 import AVFoundation
 #endif
 import Foundation
+import ExactAudioHost
 import ExactFormaBinding
 import ExactKit
 #if os(macOS)
@@ -233,7 +234,7 @@ private let hatchAudioClaim: HatchAudioClaimFn = { host, mode, length, options, 
     let defaults: AVAudioSession.CategoryOptions = [.allowBluetoothHFP]
     #endif
     let id = AudioSession.claimCapture(mode: modes[word] ?? .default, options: options == 0 ? defaults : AVAudioSession.CategoryOptions(rawValue: chosen),
-                                       background: background != 0,
+                                       background: background != 0, deferred: true,
                                        failure: { hatchSession(host)?.log("audio session: capture activation failed: \($0 as NSError)") }) { code in event(context, code) }
     if id == 0 { hatchSession(host)?.log("audio session: the capture's claim was refused (the session would not activate)") }
     return id

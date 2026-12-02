@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import ObjectiveC
 import UIKit
 
@@ -78,14 +78,17 @@ package struct OwnerUpdateIOS: Equatable {
         /// or the owner is out of a window.
         case unreported
         case dismissed
+        #if os(iOS)
         /// The keyboard in the owner's view, from its origin, and whether it is docked: its window's
-        /// sample (`KeyboardSampleIOS`) converted into the view as it is now.
+        /// sample (`KeyboardSampleIOS`) converted into the view as it is now. tvOS's keyboard is a
+        /// screen of its own, which no owner's view holds.
         case shown(KeyboardSampleIOS.Sample)
 
         package var shown: KeyboardSampleIOS.Sample? {
             if case .shown(let sample) = self { return sample }
             return nil
         }
+        #endif
     }
     /// The owner's segments (D16): its active division regions split as the document's
     /// are (`Segments.split`); `nil` where it lies on one.
@@ -108,6 +111,12 @@ package struct OwnerUpdateIOS: Equatable {
     /// The owner view's reserved regions (D16), from its bounds' origin; `nil` out of a window and
     /// before iOS 27.1.
     package var regions: [ReservedRegions.Region]?
+    /// Where a paired search receives in the owner, its results or the route whose list shows while they hide (LLP
+    /// 1127.000 D2): the eligible search field's frame from the view's bounds' origin, `.some(nil)` where none is
+    /// eligible; `nil` where no paired search receives there. Its band is then the ordinary band.
+    package var paired: CGRect??
+    /// Whether the owner holds the keyboard's editor, as `Presenter.ownsKeyboard(in:)` finds it (D7).
+    package var holdsEditor = false
 
     /// What the owner's chrome is: its view's vertical bar edge, as the kernel's
     /// `VerticalBarEdge` takes it, `nil` before iOS 27.1; and whether the sidebar of the tab
@@ -116,6 +125,8 @@ package struct OwnerUpdateIOS: Equatable {
     package struct Chrome: Equatable {
         package var verticalBarEdge: Int?
         package var sidebarAvailable: Bool?
+        /// On tvOS the overscan compensation in effect on the owner's screen, as the kernel's `Overscan` takes it (D16).
+        package var overscan: Int? = nil
     }
 
     /// A bar layout region on one edge: how far in from that edge it begins, and how far in from
@@ -151,29 +162,8 @@ package struct OwnerUpdateIOS: Equatable {
             update.contributions = ledger.entries
         }
         update.band = view.window == nil ? nil : view.safeAreaInsets
-        for c in sequence(first: controller, next: \.parent) {
-            var kinds: UInt8 = 0
-            if c is UINavigationController { kinds |= Kind.navigation }
-            if c is UITabBarController { kinds |= Kind.tab }
-            if c is UISplitViewController { kinds |= Kind.split }
-            if c.parent is UISplitViewController { kinds |= Kind.column }
-            let shown = c === controller ? view : c.viewIfLoaded
-            update.chain.append(ChainEntry(target: target(shown), kinds: kinds))
-        }
-        // A presented controller's chain ends at it, and its presenter is a relation: UIKit gives a
-        // contained controller its presented ancestor's presenter
-        let related: [(UInt8, UIView?)] = [
-            (Relation.presenter, controller.presentingViewController?.viewIfLoaded),
-            (Relation.session, session),
-            (Relation.root, view.window?.rootViewController?.viewIfLoaded),
-            (Relation.window, view.window),
-        ]
-        update.relations = related.compactMap { r, v in v.map { Related(relation: r, target: target($0)) } }
-        // The tab controller containing the owner, whose guide clears its tab bar or sidebar
+        (update.chain, update.relations) = targets(controller: controller, view: view, session: session)
         let tabs = sequence(first: controller, next: \.parent).lazy.compactMap { $0 as? UITabBarController }.first
-        if #available(iOS 26.0, *), let tabs {
-            update.relations.append(Related(relation: Relation.tabContent, target: target(tabs.contentLayoutGuide)))
-        }
         // Out of a window the guides were never laid out: no margins, as there is no band
         guard view.window != nil else { return update }
         let minimum = controller.systemMinimumLayoutMargins
@@ -193,6 +183,7 @@ package struct OwnerUpdateIOS: Equatable {
             readableWidth: ReadableWidthIOS.of(in: session.flatMap { $0.window === view.window ? $0 : nil } ?? view))
         // The regions are in the view's bounds; the segments and the keyboard are reported from its origin
         let origin = view.bounds.origin
+        #if os(iOS)
         if let window = view.window, let sampler = KeyboardSampleIOS.existing(in: window) {
             update.keyboard = .dismissed
             if var keys = sampler.sample {
@@ -200,13 +191,19 @@ package struct OwnerUpdateIOS: Equatable {
                 update.keyboard = .shown(keys)
             }
         }
+        #endif
         let active = (ReservedRegions.divisions(of: view) ?? []).filter(\.active).map { $0.frame.offsetBy(dx: -origin.x, dy: -origin.y) }
         let fold = Segments.split(viewport: view.bounds.size, dividers: active)
         update.segments = fold.cols * fold.rows > 1 ? fold : nil
+        #if os(iOS)
         if #available(iOS 27.1, *) { update.barRegions = barRegions(of: view) }
         var sidebar: Bool?
         if #available(iOS 27.0, *), let tabs { sidebar = tabs.sidebar.isAvailable }
         update.chrome = Chrome(verticalBarEdge: view.traitCollection.verticalBarEdgeRaw, sidebarAvailable: sidebar)
+        #else
+        let overscan = view.window?.windowScene?.screen.overscanCompensation.rawValue
+        update.chrome = Chrome(verticalBarEdge: nil, sidebarAvailable: nil, overscan: overscan.flatMap { (0...2).contains($0) ? $0 : nil })
+        #endif
         let at = view.convert(origin, to: nil)
         let right = view.convert(CGPoint(x: origin.x + 1, y: origin.y), to: nil)
         let below = view.convert(CGPoint(x: origin.x, y: origin.y + 1), to: nil)
@@ -216,27 +213,65 @@ package struct OwnerUpdateIOS: Equatable {
         return update
     }
 
+    /// The native chain from `controller` up, its own entry `view`, each with its kinds, and the relational targets
+    /// beside it (D9): its presenter, the session view, the window's root, the window and the guide of the tab
+    /// controller containing it, which clears its tab bar or sidebar. A presented controller's chain ends at it, and
+    /// its presenter is a relation: UIKit gives a contained controller its presented ancestor's presenter. With no
+    /// controller the chain is empty and the relations are the session view's and `view`'s window's; out of a window
+    /// each target is there with no insets or frame.
+    static func targets(controller: UIViewController?, view: UIView, session: UIView?) -> (chain: [ChainEntry], relations: [Related]) {
+        let ancestors = controller.map { Array(sequence(first: $0, next: \.parent)) } ?? []
+        var chain: [ChainEntry] = []
+        for c in ancestors {
+            var kinds: UInt8 = 0
+            if c is UINavigationController { kinds |= Kind.navigation }
+            if c is UITabBarController { kinds |= Kind.tab }
+            if c is UISplitViewController { kinds |= Kind.split }
+            if c.parent is UISplitViewController { kinds |= Kind.column }
+            let shown = c === controller ? view : c.viewIfLoaded
+            chain.append(ChainEntry(target: target(shown), kinds: kinds))
+        }
+        let related: [(UInt8, UIView?)] = [
+            (Relation.presenter, controller?.presentingViewController?.viewIfLoaded),
+            (Relation.session, session),
+            (Relation.root, view.window?.rootViewController?.viewIfLoaded),
+            (Relation.window, view.window),
+        ]
+        var relations = related.compactMap { r, v in v.map { Related(relation: r, target: target($0)) } }
+        if #available(iOS 26.0, tvOS 26.0, *), let tabs = ancestors.lazy.compactMap({ $0 as? UITabBarController }).first {
+            relations.append(Related(relation: Relation.tabContent, target: target(tabs.contentLayoutGuide)))
+        }
+        return (chain, relations)
+    }
+
     /// The identity of `controller`'s configuration in `view`'s window, from the values UIKit gives it.
-    private static func configuration(of controller: UIViewController, view: UIView, tabs: UITabBarController?) -> UInt64? {
+    static func configuration(of controller: UIViewController, view: UIView, tabs: UITabBarController?) -> UInt64? {
         guard let window = view.window else { return nil }
         var hasher = Hasher()
-        let navigation = controller.navigationController
+        // A navigation controller holding the session view is its own navigation, its top child's item the title's
+        let navigation = controller as? UINavigationController ?? controller.navigationController
+        let item = ((controller as? UINavigationController)?.topViewController ?? controller).navigationItem
         hasher.combine(navigation?.isNavigationBarHidden)
+        #if os(iOS)
         hasher.combine(navigation?.isToolbarHidden)
         hasher.combine(navigation?.navigationBar.prefersLargeTitles)
-        hasher.combine(controller.navigationItem.largeTitleDisplayMode.rawValue)
+        hasher.combine(item.largeTitleDisplayMode.rawValue)
+        #endif
         hasher.combine(tabs?.tabBar.isHidden)
         // iPadOS's floating tab bar hides through `isTabBarHidden` and leaves `tabBar.isHidden` as it was
         if #available(iOS 18, tvOS 18, *) { hasher.combine(tabs?.isTabBarHidden) }
         let traits = view.traitCollection
         hasher.combine(traits.horizontalSizeClass.rawValue)
         hasher.combine(traits.verticalSizeClass.rawValue)
+        #if os(iOS)
         hasher.combine(window.windowScene?.effectiveGeometry.interfaceOrientation.rawValue)
+        #endif
         hasher.combine(window.bounds.width)
         hasher.combine(window.bounds.height)
         return UInt64(bitPattern: Int64(hasher.finalize()))
     }
 
+    #if os(iOS)
     /// `view`'s bar layout regions, read after the ledger's writes, so each lies past the owner's own
     /// additional insets and safe-area padding as UIKit places it on the safe area they make (measured
     /// on an iPhone Duo, iOS 27.1). The extent changes only the region's depth, which a bar's slot does
@@ -254,6 +289,7 @@ package struct OwnerUpdateIOS: Equatable {
             }
         }
     }
+    #endif
 
     /// `guide` as a target (D9's `tab-content`): its edges' distances from its owning view's
     /// bounds, in that view's coordinates, with that view's frame in its window; unavailable while
@@ -288,14 +324,18 @@ package struct OwnerUpdateIOS: Equatable {
         switch keyboard {
         case .unreported: w.keyboard = .unreported
         case .dismissed: w.keyboard = .dismissed
+        #if os(iOS)
         case .shown(let k): w.keyboard = .shown(frame: k.frame, docked: k.docked)
+        #endif
         }
         w.segments = segments.map { .init(cols: UInt8($0.cols), rows: UInt8($0.rows), rects: $0.rects) }
         w.barRegions = barRegions.map { $0.map { .init(distance: $0.distance, start: $0.sides.0, end: $0.sides.1) } }
-        w.chrome = chrome.map { .init(verticalBarEdge: $0.verticalBarEdge, sidebarAvailable: $0.sidebarAvailable) }
+        w.chrome = chrome.map { .init(verticalBarEdge: $0.verticalBarEdge, sidebarAvailable: $0.sidebarAvailable, overscan: $0.overscan) }
         w.windowMap = windowMap
         w.configuration = configuration
         w.regions = regions?.map { .init(id: $0.id, kind: $0.kind, frame: $0.frame, margins: Self.edges($0.margins), active: $0.active) }
+        w.paired = paired
+        w.holdsEditor = holdsEditor
         return w
     }
 

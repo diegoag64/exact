@@ -6,7 +6,8 @@
 
 use super::provenance::{Contribution, Operation};
 use super::{
-    Kernel, Keyboard, KeyboardReport, OwnerMargins, RegionKind, ReservedRegion, WindowMap,
+    Kernel, Keyboard, KeyboardReport, OwnerMargins, PairedSearch, RegionKind, ReservedRegion,
+    WindowMap,
 };
 use crate::error::{KernelError, LayoutError};
 use crate::id::IdMap;
@@ -48,6 +49,12 @@ pub struct OwnerUpdate {
     /// The reserved regions of its view (D16), active and inactive, in its block's space; `None`
     /// where its host has none to report, as UIKit before iOS 27.1, and empty where it has.
     pub regions: Option<Vec<ReservedRegion>>,
+    /// Where a paired search receives in the owner, what its host reports of it (LLP 1127.000 D2,
+    /// [`PairedSearch`]); its band is then the ordinary band, sourced apart from UIKit's raw one.
+    pub paired: Option<PairedSearch>,
+    /// Whether the owner holds the keyboard's editor, the first responder lying in its view (D7): a
+    /// toolbar placed on the keyboard rides the keys only in the owner that holds it.
+    pub holds_editor: bool,
 }
 
 /// What an owner's host reports of its chrome (D6's `chrome`, D4, D15), which no layout reads:
@@ -68,6 +75,9 @@ pub struct OwnerChrome {
     /// (`NSScreen.auxiliaryTopRightArea`), x y width height in the owner's space: an empty
     /// rectangle where the screen has none there, `None` where the host has no such quantity.
     pub auxiliary_top_right: Option<[f32; 4]>,
+    /// The overscan compensation in effect on the owner's screen (`UIScreen.overscanCompensation`,
+    /// tvOS), `None` where the host has no such quantity (D16).
+    pub overscan: Option<Overscan>,
 }
 
 impl OwnerChrome {
@@ -107,6 +117,31 @@ impl VerticalBarEdge {
     }
 }
 
+/// UIKit's `UIScreen.OverscanCompensation`, by its raw value (D16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overscan {
+    /// The screen scales the content into the overscan-safe area.
+    Scale,
+    /// The screen's bounds are inset by the overscan zone.
+    InsetBounds,
+    /// No compensation: the content fills the screen, and the safe area holds the zone.
+    None,
+}
+
+impl Overscan {
+    /// Every mode, by its raw value.
+    pub const ALL: [Overscan; 3] = [Self::Scale, Self::InsetBounds, Self::None];
+
+    /// Its name in D6's `chrome.overscan`, the word of the `overscan` attribute that asks for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Scale => "scale",
+            Self::InsetBounds => "inset-bounds",
+            Self::None => "none",
+        }
+    }
+}
+
 /// UIKit's bar layout region on one edge of an owner's view (D12, "Region"): how far in from
 /// that edge it begins, and how far in from the two edges beside it it runs, in their order
 /// (left and right for the top or bottom, top and bottom for a side), all in points.
@@ -125,11 +160,18 @@ impl Kernel {
     /// is owed.
     pub fn update_owner(&mut self, view: ViewId, update: OwnerUpdate) -> Result<bool, KernelError> {
         self.check_owner_update(view, &update)?;
+        // A report that changes what a geometry fact reads (LLP 1123 D6)
+        let kept = self
+            .reports
+            .owner_changes(view, &update)
+            .then(|| update.clone());
         let mut owed = self.set_owner_targets(view, update.targets)?;
         owed |= self.set_owner_margins(view, update.margins)?;
         owed |= self.set_owner_segments(view, update.segments)?;
         owed |= self.set_owner_band(view, update.band, &update.contributions)?;
         owed |= self.set_owner_keyboard_report(view, update.keyboard)?;
+        owed |= self.set_owner_paired(view, update.paired)?;
+        owed |= self.set_owner_holds_editor(view, update.holds_editor)?;
         owed |= self.set_owner_bar_regions(view, update.bar_regions)?;
         self.set_owner_chrome(view, update.chrome)?;
         let slot = self.arena.slot_of(view);
@@ -137,6 +179,9 @@ impl Kernel {
         owed |= slot.is_some_and(|s| self.track_band(Some(s), update.configuration));
         if let Some(s) = slot {
             self.set_regions(Some(s), update.regions);
+        }
+        if let Some(kept) = kept {
+            self.reports.owner(view, kept, owed);
         }
         Ok(owed)
     }
@@ -168,6 +213,7 @@ impl Kernel {
         if let KeyboardReport::Shown(k) = &update.keyboard {
             super::keyboard::check(k)?;
         }
+        super::keyboard::check_paired(update.paired.as_ref())?;
         if let Some(why) = update.segments.as_ref().and_then(SegmentGrid::refusal) {
             return Err(LayoutError::OwnerSegments(why).into());
         }
@@ -249,8 +295,9 @@ impl OwnerUpdate {
     /// top right bottom left, its distance and its two sides (`f32` each); then the chrome, its
     /// vertical bar edge's raw value (`u8`), its sidebar's availability (a byte, 0 or 1) and its
     /// auxiliary areas, top left then top right (a rect each), each optional; then the window map after a presence byte, its six terms `f32` each, the
-    /// configuration's identity after one, a `u64`, and the reserved regions after one, as
-    /// `regions_out` writes them.
+    /// configuration's identity after one, a `u64`, the reserved regions after one, as
+    /// `regions_out` writes them, the paired search after one, its field after another (a rect),
+    /// and whether the owner holds the keyboard's editor, a byte, 0 or 1.
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer::new();
         optional(&mut w, self.band.as_ref(), |w, b| floats(w, b));
@@ -287,10 +334,15 @@ impl OwnerUpdate {
             optional(w, c.sidebar_available.as_ref(), |w, a| w.u8(u8::from(*a)));
             optional(w, c.auxiliary_top_left.as_ref(), |w, r| floats(w, r));
             optional(w, c.auxiliary_top_right.as_ref(), |w, r| floats(w, r));
+            optional(w, c.overscan.as_ref(), |w, o| w.u8(*o as u8));
         });
         window_map_out(&mut w, self.window_map.as_ref());
         optional(&mut w, self.configuration.as_ref(), |w, c| w.u64(*c));
         regions_out(&mut w, self.regions.as_deref());
+        optional(&mut w, self.paired.as_ref(), |w, p| {
+            optional(w, p.field.as_ref(), |w, f| floats(w, f));
+        });
+        w.u8(u8::from(self.holds_editor));
         w.into_vec()
     }
 }
@@ -392,12 +444,24 @@ fn read(r: &mut Reader<'_>) -> Option<OwnerUpdate> {
             },
             auxiliary_top_left: optional_four(r)?,
             auxiliary_top_right: optional_four(r)?,
+            // A raw value past UIKit's three is a mode this kernel does not know: none
+            overscan: match present(r)? {
+                true => Overscan::ALL.get(usize::from(r.u8().ok()?)).copied(),
+                false => None,
+            },
         }),
         false => None,
     };
     let window_map = window_map_in(r)?;
     let configuration = configuration_in(r)?;
     let regions = regions_in(r)?;
+    let paired = match present(r)? {
+        true => Some(PairedSearch {
+            field: optional_four(r)?,
+        }),
+        false => None,
+    };
+    let holds_editor = present(r)?;
     Some(OwnerUpdate {
         band,
         contributions,
@@ -410,6 +474,8 @@ fn read(r: &mut Reader<'_>) -> Option<OwnerUpdate> {
         window_map,
         configuration,
         regions,
+        paired,
+        holds_editor,
     })
 }
 

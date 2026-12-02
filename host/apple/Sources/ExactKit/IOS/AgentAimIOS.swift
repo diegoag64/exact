@@ -104,6 +104,17 @@ extension Agent {
         #endif
     }
 
+    /// For a tab whose tablist is drawn as a tab bar (LLP 1059), the bar's item for it, or why the bar
+    /// shows none; nil for any other node.
+    func tablistBarItem(_ node: NodeView) -> Result<UIView, AimRefusal>? {
+        #if os(iOS)
+        guard node.props["accessibilityRole"] == "tab", let (bar, item) = presenter.segments.barItem(of: node) else { return nil }
+        return presentedTabItem(item, in: bar)
+        #else
+        return nil
+        #endif
+    }
+
     #if os(iOS)
     func presentedTabItem(_ item: UITabBarItem, in bar: UIView?, controller: UITabBarController? = nil) -> Result<UIView, AimRefusal> {
         guard let bar = RouteGeometry.shownBar(bar) else { return .failure(AimRefusal(why: "its tab bar is not shown")) }
@@ -139,6 +150,13 @@ extension Agent {
     /// 1080.000 D4). `region` is in `view`'s space; `barred`, that a bar
     /// draws it. A bar item's hit must belong to its control.
     func drawnPlace(_ node: NodeView) -> Result<(view: UIView, region: CGRect, barred: Bool, inBar: Bool), AimRefusal>? {
+        #if os(iOS)
+        if node.headerSearch != nil {
+            if let editor = presenter.navigation.drawnSearch(node) { return .success((editor, editor.bounds, true, false)) }
+            if let button = presenter.navigation.collapsedSearch(node) { return .success((button.view, button.box, true, false)) }
+            return .failure(AimRefusal(why: "no visible UIKit search control for the current route"))
+        }
+        #endif
         if let (control, segment) = presenter.segments.drawn(node) {
             return .success((control, segment, presenter.navigation.barSegment(node) != nil, false))
         }
@@ -164,6 +182,10 @@ extension Agent {
         case nil: return nil
         }
     }
+
+    /// The view that shows `node`: its own, or the segmented control that draws it as a segment, which the host
+    /// hides the node's own behind.
+    func shownView(_ node: NodeView) -> UIView { presenter.segments.drawn(node)?.control ?? node }
 
     #if os(iOS)
     /// The views under `roots` that an accessibility client reads as

@@ -64,6 +64,7 @@ impl<D: DataSource> Host<D> {
             &[],
             &[],
             &[],
+            &[],
             OwnerReports::default(),
         )
     }
@@ -103,6 +104,7 @@ impl<D: DataSource> Host<D> {
             &[],
             &[],
             &[],
+            &[],
             OwnerReports::default(),
         )
     }
@@ -129,29 +131,42 @@ impl<D: DataSource> Host<D> {
         restyles: &[(ViewId, Restyle)],
         locals: &[(Option<ViewId>, Option<[f32; 4]>)],
         shown: &[(ViewId, BlockShown)],
+        in_place: &[(ViewId, bool)],
         owners: OwnerReports,
     ) -> String {
         if let Some(why) = self.refused_report(&owners) {
-            return self.finish(crate::batch::Batch::new(), Some(why));
+            return self.refuse_call(why);
         }
         self.presence.unauthored = true;
-        let mut local_layout = false;
+        let (mut local_layout, mut released) = (false, false);
         let mut error = None;
+        // Which stacks show the route above their root in place, read by the next commit; a stack said off lays out
+        // its route that waits (`Kernel::set_stack_in_place`). A stack gone since is passed over.
+        for &(root, on) in in_place {
+            released |= self
+                .runner
+                .kernel_mut()
+                .set_stack_in_place(root, on)
+                .unwrap_or(false);
+        }
+        // A claim inside a subtree that waits for its block (a route shown in place: the insets it borrows arriving,
+        // its header lifted into the bar) moves nothing until the block lays the subtree out
+        let waits = |host: &Self, view: ViewId| host.runner.kernel().inside_pending(view);
         for &(view, insets) in locals {
             let set = match view {
                 Some(view) => self.runner.kernel_mut().set_local_insets(view, insets),
                 None => self.runner.kernel_mut().set_root_local_insets(insets),
             };
             match set {
-                Ok(owed) => local_layout |= owed,
+                Ok(owed) => local_layout |= owed && !view.is_some_and(|v| waits(self, v)),
                 Err(e) => drop(error.get_or_insert(format!("local insets: {e:?}"))),
             }
         }
+        let moving = covers.iter().any(|&(view, _)| !waits(self, view));
         let mut needs_layout = local_layout
-            || !(covers.is_empty()
-                && blocks.is_empty()
-                && margins.is_empty()
-                && list_margins.is_empty());
+            || released
+            || moving
+            || !(blocks.is_empty() && margins.is_empty() && list_margins.is_empty());
         if needs_layout {
             self.height_targets_dirty = true;
         }
@@ -197,7 +212,9 @@ impl<D: DataSource> Host<D> {
             self.runner.kernel_mut().set_host_block_shown(view, how);
         }
         error = error.or(blocked);
-        needs_layout |= owed;
+        // A report that changed what a layout measures brings the geometry facts current in the
+        // same pass, though no style owes the layout (LLP 1123 D6)
+        needs_layout |= owed || self.runner.kernel().facts_await_layout();
         for &(view, list) in margins {
             if let Err(e) = self.runner.kernel_mut().set_grouped_margins(view, list) {
                 error.get_or_insert(format!("grouped margins: {e:?}"));
@@ -302,6 +319,14 @@ impl<D: DataSource> Host<D> {
             self.height_targets_dirty = true;
         }
         (error, owed)
+    }
+
+    /// The batch of a call refused before it changed anything, which says so: the host sends what the call carried
+    /// again (LLP 1123 D2).
+    pub(super) fn refuse_call(&mut self, why: String) -> String {
+        let mut batch = crate::batch::Batch::new();
+        batch.refused = true;
+        self.finish(batch, Some(why))
     }
 
     /// Why a call carrying `owners` is refused before it changes anything,

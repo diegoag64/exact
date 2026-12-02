@@ -652,7 +652,7 @@ fn generate(schema: &Schema, digest: u64) -> String {
     // ---- StyleId / StyleCodec --------------------------------------------
     writeln!(w, "/// Wire codec of a style row.").unwrap();
     writeln!(w, "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]").unwrap();
-    writeln!(w, "pub enum StyleCodec {{ Dimension, LineHeight, F32, U8, U16, U32, I32, AutoI32, ColorValue, KeywordColor, Vec2, Tracks, Placement, Transitions, Animations, ClipPath, ShapeOutside, AspectRatio, AspectFit, Paint, DashArray, Transform, TransformOrigin, ObjectPosition, PaintOrder, Marker, Filter, BackgroundImage, BackdropFilter, BoxShadow, TextShadow, FontVariations, FontFeatures, MaskImage, CornerShape, RotateAxis, SymbolPalette, DragTimeline, AnimationTimeline, AnimationRange, TimelineScope, SafeAreaProperties, TimelineName, ViewTimelineInset, PositionTryFallbacks, Enum }}").unwrap();
+    writeln!(w, "pub enum StyleCodec {{ Dimension, LineHeight, F32, U8, U16, U32, I32, AutoI32, ColorValue, KeywordColor, Vec2, Tracks, Placement, Transitions, Animations, ClipPath, LiftShape, ShapeOutside, AspectRatio, AspectFit, Paint, DashArray, Transform, TransformOrigin, ObjectPosition, PaintOrder, Marker, Filter, BackgroundImage, BackdropFilter, BoxShadow, TextShadow, FontVariations, FontFeatures, MaskImage, CornerShape, RotateAxis, SymbolPalette, DragTimeline, AnimationTimeline, AnimationRange, TimelineScope, SafeAreaProperties, TimelineName, ViewTimelineInset, PositionTryFallbacks, Enum }}").unwrap();
     writeln!(w, "/// One style row; the discriminant is the mask bit.").unwrap();
     writeln!(w, "#[repr(u16)]").unwrap();
     writeln!(
@@ -1473,4 +1473,22 @@ fn main() {
     let code = generate(&schema, digest);
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR")).join("schema.rs");
     fs::write(&out, code).expect("write generated schema.rs");
+    let label_data = "tables/back-history.h";
+    println!("cargo:rerun-if-changed={label_data}");
+    let labels = fs::read_to_string(label_data).expect("read Back history label data");
+    let ranges: Vec<_> = labels
+        .lines()
+        .filter_map(|line| {
+            let range = line.trim().strip_prefix("X(")?.split_once(')')?.0;
+            let (first, last) = range.split_once(", ").expect("a scalar range");
+            Some(format!("{first}..={last}"))
+        })
+        .collect();
+    assert!(!ranges.is_empty(), "Back history scalar ranges");
+    let predicate = format!(
+        "fn blank_history_scalar(scalar: u32) -> bool {{ matches!(scalar, {}) }}",
+        ranges.join(" | ")
+    );
+    fs::write(out.with_file_name("blank_history.rs"), predicate)
+        .expect("write Back history predicate");
 }

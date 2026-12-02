@@ -104,7 +104,17 @@ fn reads(plan: &Plan) -> Vec<&'static str> {
         .looks
         .iter()
         .map(|l| (l.bindings, plan.nodes.get(l.node.0 as usize).unwrap().arm));
-    for (range, arm) in plan.nodes.iter().map(|n| (n.bindings, n.arm)).chain(looks) {
+    let media = plan
+        .media
+        .iter()
+        .map(|m| (m.bindings, plan.nodes.get(m.node.0 as usize).unwrap().arm));
+    for (range, arm) in plan
+        .nodes
+        .iter()
+        .map(|n| (n.bindings, n.arm))
+        .chain(looks)
+        .chain(media)
+    {
         for b in range.iter() {
             arms[b.0 as usize] = arm;
         }
@@ -275,7 +285,7 @@ fn returns(plan: &Plan, code: &[u8], arm: Option<exact_plan::ArmsId>) -> Option<
 
 /// The region whose frame `depth` frames out of `arm` is (every region
 /// pushes one: a `when`'s, a `match`'s, an `each`'s), when the plan says.
-fn region_at(
+pub(crate) fn region_at(
     plan: &Plan,
     arm: Option<exact_plan::ArmsId>,
     depth: u64,

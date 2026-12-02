@@ -18,11 +18,16 @@ package final class ListRowDependencies {
     let invoked: Set<String>
     let read: Set<UInt32>
     let targets: Set<UInt32>
+    let menuNodes: Set<UInt32>
+    let allInvoked: Set<String>
     var lists: [ObjectIdentifier: Bool] = [:]
+    var listHasMenus: [ObjectIdentifier: Bool] = [:]
     var rows: [UInt32: Bool] = [:]
     var rowOwners: [UInt32: UInt32] = [:]
     let scrollers: Set<UInt32>
     let nestedScrollers: Bool
+
+    static let menuChromeKeys = ["popover", "popovertarget", "commandfor", "tag:dialog", "role:menu", "contextPopover", "href"]
 
     init(_ presenter: Presenter, scrolls: Set<String>) {
         #if DEBUG
@@ -42,6 +47,15 @@ package final class ListRowDependencies {
             let route = sequence(first: header.superview, next: { $0?.superview }).lazy.compactMap { $0 as? NodeView }.first
             if route?.props["navigationKey"] != nil { gather(header) }
         }
+        var allInvoked = invoked
+        for key in ["commandfor", "popovertarget"] {
+            for id in chrome.ids(key) {
+                if let name = views[id]?.props[key], !name.isEmpty { allInvoked.insert(name) }
+            }
+        }
+        var menuNodes = Self.menuChromeKeys.reduce(into: Set<UInt32>()) { $0.formUnion(chrome.ids($1)) }
+        for name in allInvoked { menuNodes.formUnion(chrome.named[name] ?? []) }
+        for v in presenter.textViews.values where v.hasInlineContextPopover || v.hasInlineLink { menuNodes.insert(v.id) }
         // What the projection reads by name or role, wherever it is: tab
         // lists (their tint comes from their ancestors), the Back control,
         // each route's named content scroller, the routes themselves.
@@ -51,6 +65,7 @@ package final class ListRowDependencies {
         read.formUnion(navigation.routeSurfaces.keys)
         self.back = back; self.scrolls = scrolls; self.invoked = invoked
         self.read = read; self.targets = targets
+        self.menuNodes = menuNodes; self.allInvoked = allInvoked
         scrollers = presenter.scrollers
         nestedScrollers = presenter.scrollers.contains { id in
             guard let node = views[id] else { return false }
@@ -58,6 +73,17 @@ package final class ListRowDependencies {
                 owner != id && views[owner].map { node.isDescendant(of: $0) } == true
             }
         }
+    }
+
+    func listContainsMenus(_ list: NodeView, views: [UInt32: NodeView]) -> Bool {
+        let key = ObjectIdentifier(list)
+        if let known = listHasMenus[key] { return known }
+        let found = menuNodes.contains { id in
+            guard let view = views[id] else { return false }
+            return view === list || view.isDescendant(of: list)
+        }
+        listHasMenus[key] = found
+        return found
     }
 }
 
@@ -67,6 +93,12 @@ extension Presenter {
     func onlyRowFill(_ batch: Batch) -> Bool {
         guard !applying, !pageGeometryOwed, pendingScrolls.isEmpty, !navigation.syncOwed, let dependencies = listRowDependencies,
               dependencies.scrollers == scrollers, !dependencies.nestedScrollers else { return false }
+        if batch.controls {
+            guard let reads = batch.controlReads, reads.keys.allSatisfy({ id in
+                guard let owner = dependencies.rowOwners[id] else { return false }
+                return collections.owns(owner) && views[owner]?.scroll != nil
+            }) else { return false }
+        }
         return batch.ops.allSatisfy { op in
             if op.op == .collections { return true }
             if op.op == .children {
@@ -91,16 +123,17 @@ extension Presenter {
     /// Whether every op in `batch` is a list snapshot or lands in a
     /// virtualized list's rows or a scroll view's content: on a node under
     /// one, on a node the batch places under one, or on its own children
-    /// and content size. A port's frame and rank also qualify unless the
-    /// projection names that port. A node on the way up that the projection reads
-    /// (a header, a tab, tablist or tabpanel, a route, the stack's Back
-    /// control), a list that is a route or a routes' owner, or one inside a
-    /// header, a tab or the Back control makes the op count, and so does a batch that says the
-    /// root tabs (`rootTabs`), which the projection reads. Read before the batch applies,
-    /// while its destroys still have views.
+    /// and content size. A port's frame, rank and content box
+    /// (`fieldContent`) also qualify unless the projection names that port.
+    /// A node on the way up that the projection reads (a header, a tab,
+    /// tablist or tabpanel, a route, the stack's Back control), a list that
+    /// is a route or a routes' owner, or one inside a header, a tab or the
+    /// Back control makes the op count, and so does a batch that says the
+    /// root tabs (`rootTabs`), which the projection reads. Read before the
+    /// batch applies, while its destroys still have views.
     func onlyListRows(_ batch: Batch) -> Bool {
-        guard !batch.controls, batch.rootTabs == nil else { return false }
-        if batch.ops.isEmpty { return true }
+        guard batch.rootTabs == nil, !batch.controls || batch.controlReads != nil else { return false }
+        if batch.ops.isEmpty && (!batch.controls || batch.controlReads?.isEmpty == true) { return true }
         let dependencies = listRowDependencies ?? ListRowDependencies(self, scrolls: Set(
             navigation.routeSurfaces.values.compactMap { $0.node.props["navigationScroll"] }))
         listRowDependencies = dependencies
@@ -202,7 +235,7 @@ extension Presenter {
             case .children, .content:
                 if let list = views[op.id], holdsRows(list) { return rowsList(list) }
                 return inRows(op.id)
-            case .frame, .rank:
+            case .frame, .rank, .fieldContent:
                 if let list = views[op.id], holdsRows(list) { return !projected(list) && rowsList(list) }
                 return inRows(op.id)
             case .create, .props:
@@ -220,11 +253,46 @@ extension Presenter {
                 return true
             case .destroy, .style, .paragraph, .flow, .animations, .layoutHits, .layoutHitsWithdrawn, .layoutPromote:
                 return inRows(op.id)
-            default:
+            // Not taken as a list's rows: the projection reads some (`roots`, `router`, `command`), and the rest are
+            // undecided (`QUEUE.md`). Each kind is named, so a new one does not compile until it is placed.
+            case .roots, .renew, .roles, .surface, .surfaceWork, .command, .hold, .region, .router, .title, .language,
+                 .activity, .auth, .presence, .shareAck, .svg, .canvas2d, .heightDrag, .transformDrag, .retireMotion,
+                 .reorder, .exit, .flight, .land, .sticky, .fragments, .table, .sound, .midi, .unknown:
                 return false
             }
         }
+        if batch.controls, let reads = batch.controlReads {
+            guard reads.keys.allSatisfy({ !targets.contains($0) && inRows($0) }) else { return false }
+        }
         return batch.ops.allSatisfy(accepts)
+    }
+
+    /// Whether a `rowsOnly` batch touches or introduces any menu, popover,
+    /// dialog, invoker, context menu or link target (expo/exact#2895).
+    func rowBatchTouchesMenus(_ batch: Batch, dependencies: ListRowDependencies?) -> Bool {
+        guard let dependencies else { return true }
+        let menuNodes = dependencies.menuNodes, allInvoked = dependencies.allInvoked
+        for op in batch.ops {
+            if menuNodes.contains(op.id) { return true }
+            if let owner = dependencies.rowOwners[op.id], let list = views[owner],
+               dependencies.listContainsMenus(list, views: views) { return true }
+            if let view = views[op.id], view.kind == "list" || view.kind == "scroll",
+               dependencies.listContainsMenus(view, views: views) { return true }
+            if op.op == .create || op.op == .props {
+                let p = op.props
+                if p["popover"] != nil || p["popovertarget"] != nil || p["commandfor"] != nil
+                    || p["contextPopover"] != nil || p["href"] != nil
+                    || p["semanticTag"] == "dialog" || p["accessibilityRole"] == "menu"
+                    || p["id"].map(allInvoked.contains) == true { return true }
+            } else if op.op == .paragraph {
+                if op.runs.contains(where: {
+                    $0.props["contextPopover"]?.isEmpty == false
+                        || $0.props["href"].map(NodeView.hasLinkMenu) == true
+                        || $0.props["id"].map(allInvoked.contains) == true
+                }) { return true }
+            }
+        }
+        return false
     }
 }
 #endif

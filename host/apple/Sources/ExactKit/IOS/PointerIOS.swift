@@ -382,9 +382,9 @@ extension NodeView {
         // which may be a scroller's `ScrollView` or one of Exact's containers.
         var responder = next
         if let presenter, let parent = presenter.pressParent(of: self), parent !== superview { responder = parent }
-        // Exact's own containers (a clip box, a material or glass effect
+        // Exact's own containers (a clip box, a scroller's content, a material or glass effect
         // and its content view) are no step: a container swap keeps the route.
-        while let view = responder as? UIView, view is PlainView || view is UIVisualEffectView
+        while let view = responder as? UIView, view is PlainView || view is ScrollContent || view is UIVisualEffectView
                 || (view.superview as? UIVisualEffectView)?.contentView === view {
             responder = view.next
         }
@@ -555,7 +555,10 @@ extension NodeView {
         }
         if let run = inlinePressed {
             inlinePressed = nil
-            if let touch = touches.first, inlineActivationTarget(at: local(touch.location(in: nil)))?.id == run { _ = activateInline(run) }
+            if let touch = touches.first {
+                let point = touch.location(in: nil)
+                if inlineActivationTarget(at: local(point))?.id == run { _ = activateInline(run, at: point) }
+            }
             return
         }
         if let href = linkPressed {
@@ -733,11 +736,14 @@ extension NodeView {
         }
         return at === self && takesHit
     }
+    /// VoiceOver's activation, the person's act (LLP 1123 D6).
     package override func accessibilityActivate() -> Bool {
-        #if os(iOS)
-        if isButton, presenter?.invocation(of: self) != nil || presenter?.menus.invoker(from: self) === self { return activateKey("Enter", handoff: true) }
-        #endif
-        return activate(at: convert(CGPoint(x: bounds.midX, y: bounds.midY), to: nil)) != nil
+        ExactSession.personAct(at: self) {
+            #if os(iOS)
+            if isButton, presenter?.invocation(of: self) != nil || presenter?.menus.invoker(from: self) === self { return activateKey("Enter", handoff: true) }
+            #endif
+            return activate(at: convert(CGPoint(x: bounds.midX, y: bounds.midY), to: nil)) != nil
+        }
     }
 }
 extension NodeView {
@@ -765,7 +771,7 @@ extension NodeView {
         }
         let bubbled = target.map { presenter.pressBox(of: $0, from: self) !== $0 } ?? false
         var at: UIView? = self
-        while let view = at, view !== presenter.viewport, view !== presenter.documentMount {
+        while let view = at, view !== presenter.viewport, view !== presenter.documentMount, view !== presenter.fixedOverlay.viewportHolder {
             if let node = view as? NodeView {
                 if node.disabled { return handoff }
                 if node.focusesOnPress {

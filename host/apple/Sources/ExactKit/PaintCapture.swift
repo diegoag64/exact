@@ -6,6 +6,7 @@
 #if os(macOS)
 import AppKit
 #else
+import IOSurface
 import UIKit
 #endif
 
@@ -51,18 +52,6 @@ extension Capture {
             return layer
         }
         #endif
-        func overlay(_ animation: CAAnimation, from presentation: CALayer, onto layer: CALayer) {
-            if let group = animation as? CAAnimationGroup {
-                for child in group.animations ?? [] { overlay(child, from: presentation, onto: layer) }
-            } else if let property = animation as? CAPropertyAnimation, let keyPath = property.keyPath {
-                // Rank and topology stay model-owned. The animation's storage
-                // key is arbitrary; keyPath names what it actually animates,
-                // including components such as transform.translation.x.
-                let key = String(keyPath.prefix { $0 != "." })
-                guard !["zPosition", "mask", "sublayers"].contains(key) else { return }
-                layer.setValue(presentation.value(forKeyPath: keyPath), forKeyPath: keyPath)
-            }
-        }
         func copy(_ source: CALayer, inheritedFlip: Bool = false, inheritedScale: CGFloat = 2) -> CALayer {
             source.displayIfNeeded()
             // Start with the model: presentation does not yet contain writes
@@ -80,11 +69,7 @@ extension Capture {
             layer.isGeometryFlipped = values.isGeometryFlipped
             #endif
             layer.isHidden = values.isHidden
-            if let keys = source.animationKeys(), !keys.isEmpty, let presentation = source.presentation() {
-                for key in keys {
-                    if let animation = source.animation(forKey: key) { overlay(animation, from: presentation, onto: layer) }
-                }
-            }
+            source.overlayAnimations(onto: layer)
             if layer.isHidden { return layer }
             #if os(macOS)
             let scale = owners[ObjectIdentifier(source)]?.pixelScale ?? inheritedScale
@@ -128,12 +113,11 @@ extension Capture {
             var children = branches[ObjectIdentifier(source)] ?? []
             // The CPU renderer cannot replay glass content portals. Paint
             // its public content view above the copied effect layers.
-            if #available(macOS 26, *), let glass = owner as? NSGlassEffectView, let content = glass.contentView?.layer {
-                var branch = content
-                while let parent = branch.superlayer, parent !== source { branch = parent }
-                if branch.superlayer === source, let at = children.firstIndex(where: { $0 === branch }) {
-                    children.remove(at: at); children.append(branch)
-                }
+            if #available(macOS 26, *),
+               let content = (owner as? NSGlassEffectView)?.contentView?.layer ?? (owner as? NSGlassEffectContainerView)?.contentView?.layer,
+               let branch = Capture.glassContentBranch(of: source, content: content),
+               let at = children.firstIndex(where: { $0 === branch }) {
+                children.remove(at: at); children.append(branch)
             }
             #else
             // Flat leaves have no UIView: merge their tree slots with the
@@ -220,13 +204,23 @@ extension Capture {
         #endif
     }
 
-    #if os(macOS)
-    /// Whether a layer shows a backing store AppKit drew a view into, not a
-    /// picture of Exact's (an image, a surface).
+    /// Whether a layer shows a backing store the platform drew a view into,
+    /// not a picture of Exact's (an image, a surface).
     static func borrowsBackingStore(_ layer: CALayer) -> Bool {
         guard let contents = layer.contents else { return false }
         let type = CFGetTypeID(contents as CFTypeRef)
-        return type != CGImage.typeID && type != IOSurfaceGetTypeID() && !(contents is NSImage)
+        #if os(macOS)
+        if contents is NSImage { return false }
+        #endif
+        return type != CGImage.typeID && type != IOSurfaceGetTypeID()
+    }
+
+    #if os(macOS)
+    /// The direct sublayer of a glass host's layer that contains its public `contentView`'s layer.
+    static func glassContentBranch(of hostLayer: CALayer, content: CALayer?) -> CALayer? {
+        guard var branch = content else { return nil }
+        while let parent = branch.superlayer, parent !== hostLayer { branch = parent }
+        return branch.superlayer === hostLayer ? branch : nil
     }
 
     /// What a node's `draw(_:)` paints in `box` (its own coordinates, whole
@@ -259,4 +253,23 @@ extension Capture {
         return rep.cgImage
     }
     #endif
+}
+
+extension CALayer {
+    /// Onto `copy`, a copy of this layer's model, the value each of its animations shows now (`presentation()`). Rank
+    /// and topology stay the model's, and so does what an animation does not drive, which the presentation shows only
+    /// as of the last commit. An animation's storage key is arbitrary; its key path names what it drives, components
+    /// such as `transform.translation.x` included.
+    package func overlayAnimations(onto copy: CALayer) {
+        guard let keys = animationKeys(), !keys.isEmpty, let presentation = presentation() else { return }
+        func overlay(_ animation: CAAnimation) {
+            if let group = animation as? CAAnimationGroup {
+                group.animations?.forEach(overlay)
+            } else if let property = animation as? CAPropertyAnimation, let keyPath = property.keyPath {
+                guard !["zPosition", "mask", "sublayers"].contains(String(keyPath.prefix { $0 != "." })) else { return }
+                copy.setValue(presentation.value(forKeyPath: keyPath), forKeyPath: keyPath)
+            }
+        }
+        for key in keys { if let animation = animation(forKey: key) { overlay(animation) } }
+    }
 }

@@ -274,8 +274,8 @@ extension Agent {
             if let sv = v.scroll {
                 n["scrollGeometry"] = Self.scrollGeometry(sv)
                 let o = sv.contentView.bounds.origin
-                n["sx"] = Agent.r2(o.x)
-                n["sy"] = Agent.r2(o.y)
+                n["sx"] = Agent.r2(o.x - sv.contentShift.x)
+                n["sy"] = Agent.r2(o.y - sv.contentShift.y)
                 n.merge(Agent.range(of: sv)) { _, new in new }
                 if sv.zoom != nil { n.merge(Agent.zoomed(v, sv)) { _, new in new } }
                 // How far past its own ends this scroller currently sits.
@@ -323,6 +323,7 @@ extension Agent {
         guard let d = session.agent("{\"op\":\"node\",\"id\":\(id),\"plan\":\(includePlan)}").data(using: .utf8),
               var node = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return ["error": "node #\(id): unreadable"] }
         if let e = node["error"] { return ["error": e] }
+        node = editorValued(node)
         // A live node with no view of its own (a native button's face draws
         // its svg): the runner's rows, and that nothing was mounted for it.
         guard let v = presenter.textHost(UInt32(id)) else { return Self.unmounted(node, into: reply, now: session.now()) }
@@ -360,7 +361,7 @@ extension Agent {
         var above = host.superview
         while let s = above {
             if let n = s as? NodeView {
-                if let sv = n.scroll { let o = sv.contentView.bounds.origin; chain.append(["id": Int(n.id), "sx": Agent.r2(o.x), "sy": Agent.r2(o.y)].merging(Agent.range(of: sv)) { a, _ in a }) }
+                if let sv = n.scroll { let o = sv.contentView.bounds.origin; chain.append(["id": Int(n.id), "sx": Agent.r2(o.x - sv.contentShift.x), "sy": Agent.r2(o.y - sv.contentShift.y)].merging(Agent.range(of: sv)) { a, _ in a }) }
                 if n.clipsToBounds || n.clipBox != nil { clippers.append((n, "overflow")) }
                 if n.clipPath != nil { clippers.append((n, "clip-path")) }
             }
@@ -500,6 +501,7 @@ extension Agent {
         var up: NSView? = hit, found: NodeView?
         while let u = up, u !== clip {
             if u is NSScrollView { return nil }
+            if let holder = u as? FixedHolder, FixedOverlay.of(presenter).covers(clip, via: holder) { up = clip; break }
             if let n = u as? NodeView {
                 if n.props["popover"] != nil { return nil }
                 if found == nil, ["sticky", "fixed"].contains(n.layoutPosition) { found = n }
@@ -680,7 +682,13 @@ extension Agent {
         if req["phase"] == nil, req["wheel"] == nil, req["x"] == nil, req["y"] == nil, req["at"] == nil, req["mouse"] == nil, req["auxclick"] == nil, req["clicks"] == nil,
            let id = req["id"] as? UInt32, let run = presenter.inlineText(id), let node = presenter.textHost(id) {
             guard node.window != nil, !node.inert, !(secondary ? node.formDisabled : node.disabled), !run.hidden else { return ["error": "inline node #\(id) is unavailable"] }
-            if !attached, req["hover"] as? Bool != true, !secondary, node.activateInline(id) { return ["tapped": Int(id), "delivery": "host-activation", "native": "inline-text"] }
+            if !attached, req["hover"] as? Bool != true, !secondary {
+                let point = tapPoint(req, node: node).map { p -> CGPoint in
+                    let clip = presenter.viewport.contentView
+                    return clip.convert(NSPoint(x: p.x + clip.bounds.minX, y: p.y + clip.bounds.minY), to: nil)
+                }
+                if node.activateInline(id, at: point) { return ["tapped": Int(id), "delivery": "host-activation", "native": "inline-text"] }
+            }
         }
 
         if let phase = req["phase"] as? String { return contact(phase, req) }
@@ -816,6 +824,12 @@ extension Agent {
             // A wheel is the mouse's, where it then rests (CDP's `mouseWheel` moves it there too):
             // the target's middle, or `at` in it.
             presenter.agentPointer = p
+            if req["paced"] as? Bool == true {
+                // A fling played in the app, a frame at a time (`PacedWheel`).
+                let plan = (req["plan"] as? [[Any]])?.map { $0.compactMap { ($0 as? NSNumber)?.doubleValue } }
+                guard let played = PacedWheel.play(wheel, plan: plan, at: p, in: win, view: v) else { return ["error": "no wheel event at a window point"] }
+                return ["tapped": Int(v.id), "wheel": wheel, "paced": true, "events": played.events, "ms": played.ms, "postedBefore": PacedWheel.posted, "ticksBefore": PacedWheel.ticks, "at": at, "delivery": "synthetic", "inputPath": "NSApplication.postEvent"]
+            }
             let gesture = req["gesture"] as? Bool == true
             let halfX: Double = wheel[0] / 2
             let halfY: Double = wheel[1] / 2
@@ -833,14 +847,11 @@ extension Agent {
             // constructor for them; a gesture CGEvent carries the zoom fields.
             guard Agent.privateEvents else { return Agent.developmentOnly("tap pinch") }
             guard scale.isFinite, scale > 0 else { return ["malformed": true, "error": "pinch: expected a positive finite scale"] }
-            let point = (req["at"] as? [Double]).map { v.convert(CGPoint(x: $0[0], y: $0[1]), to: nil) } ?? p
-            let screen = win.convertPoint(toScreen: point)
-            let target = win.contentView?.hitTest(point) ?? v
-            let place = CGPoint(x: screen.x, y: (NSScreen.screens.first?.frame.height ?? 0) - screen.y)
+            let target = win.contentView?.hitTest(p) ?? v
             var previous = 1.0
             for step in 0...9 {
                 let factor = step == 0 || step == 9 ? previous : 1 + (scale - 1) * Double(step) / 8
-                guard let e = Agent.magnifyEvent(at: place, delta: factor / previous - 1, phase: step == 0 ? 1 : step == 9 ? 4 : 2) else { return ["error": "no magnify event"] }
+                guard let e = Agent.magnifyEvent(at: p, in: win, delta: factor / previous - 1, phase: step == 0 ? 1 : step == 9 ? 4 : 2) else { return ["error": "no magnify event"] }
                 target.magnify(with: e)
                 previous = factor
             }
@@ -898,6 +909,11 @@ extension Agent {
         }
         PartLanding.delivered = true
         PartLanding.point = p
+        #if EXACT_INSPECT
+        let windowDrag = TitleBarAreaMac.windowServerMoves(win, at: p) // read before the click changes anything
+        #else
+        let windowDrag = false
+        #endif
         for clicks in 1...count {
             let t = ProcessInfo.processInfo.systemUptime
             let eventNumber = AgentMouseRelease.nextEventNumber()
@@ -922,6 +938,8 @@ extension Agent {
             }
         }
         var reply: [String: Any] = ["tapped": Int(v.id), "at": at, "delivery": "platform"]
+        // A person's click there may move the window and reach no node (`TitleBarAreaMac.windowServerMoves`).
+        if windowDrag { reply["windowDrag"] = true }
         // Its middle reaches a control inside it: the click landed beside it.
         if let avoided { reply["avoided"] = ["middle": [Agent.r2(center.x), Agent.r2(center.y)], "pressing": avoided.pressing ?? NSNull(), "what": avoided.described] as [String: Any] }
         return reply
@@ -979,7 +997,7 @@ extension Agent {
         // @ref LLP 1038 D11 — type on the root delivers a location.
         if v.props["navigationBack"] != nil, req["key"] == nil {
             let location = session.typedLocation(req["text"] as? String ?? "")
-            return session.navigate(location) ? ["typed": Int(v.id), "value": location, "delivery": "recognized"] : ["error": "navigate refused"]
+            return session.navigate(location, external: true) ? ["typed": Int(v.id), "value": location, "delivery": "recognized"] : ["error": "navigate refused"]
         }
         if v.kind == "iframe" { return session.webviews.type(v, request: req) }
         if let chord = req["key"] as? String {

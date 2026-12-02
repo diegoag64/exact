@@ -80,7 +80,12 @@ final class TextField: UITextField {
     }
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { ResignTrace.detached(self, node: owner?.id) }
+        if window == nil {
+            #if os(iOS)
+            owner?.presenter?.editorDetached(self)
+            #endif
+            ResignTrace.detached(self, node: owner?.id)
+        }
     }
     /// The hardware key whose handlers ran in `pressesBegan`: UIKit's own
     /// Backspace or Return for it does not run them again.
@@ -121,6 +126,9 @@ final class TextField: UITextField {
     /// is shown instead (x2apps codeedit #2).
     override func becomeFirstResponder() -> Bool {
         if owner?.keepsFocus(from: self) == true { return false } // a prevented pointerdown's touch (LLP 1005 §3)
+        #if !os(tvOS)
+        owner?.presenter?.session?.view?.installKeyboardProbe()
+        #endif
         let selections = owner?.presenter?.fieldSelections
         let ok = selections?.quietly { super.becomeFirstResponder() } ?? super.becomeFirstResponder()
         if ok, let owner { selections?.focused(owner) }
@@ -245,17 +253,17 @@ package final class TextArea: UITextView {
     /// comes with a new length is an edit's.
     var markupSelection: NSRange?
     var markupLength = 0
-    /// Its inline atoms' accessibility elements, and the tap that presses one (FieldAtoms.swift, LLP 1045.000 D7, D8).
+    /// Its inline atoms' and task checkboxes' accessibility elements, and the tap that presses them (FieldAtoms.swift).
     var atomElements: [AtomElement] = []
+    var taskElements: [TaskElement] = []
     var atomTap: (AnyObject, UITapGestureRecognizer)?
     /// Where the atom under the pointer starts, and the hover that finds it, while a kind has `:hover` paint.
     package var hoveredAtom: Int?
     var atomHover: (AnyObject, UIGestureRecognizer)?
-    // Typed text never takes a link's marks from the character before the
-    // caret (its closing parenthesis, or its `[`).
+    // Typed text never takes a link's, atom's or task's marks from the character before the caret.
     package override var typingAttributes: [NSAttributedString.Key: Any] {
         get { super.typingAttributes }
-        set { var shown = newValue; shown[.markupHidden] = nil; shown[.markupOpener] = nil; shown[.markupAtom] = nil; super.typingAttributes = shown }
+        set { var shown = newValue; shown[.markupHidden] = nil; shown[.markupOpener] = nil; shown[.markupAtom] = nil; shown[.markupTask] = nil; super.typingAttributes = shown }
     }
     // VoiceOver reads the text without hidden link destinations (LLP 1045 D1).
     package override var accessibilityValue: String? {
@@ -366,6 +374,9 @@ package final class TextArea: UITextView {
     }
     package override func becomeFirstResponder() -> Bool {
         if owner?.keepsFocus(from: self) == true { return false } // a prevented pointerdown's touch (LLP 1005 §3)
+        #if !os(tvOS)
+        owner?.presenter?.session?.view?.installKeyboardProbe()
+        #endif
         let wasFirst = isFirstResponder
         let focused = super.becomeFirstResponder()
         // Read-only selection has no editing-began delegate callback.
@@ -396,7 +407,12 @@ package final class TextArea: UITextView {
     }
     package override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { ResignTrace.detached(self, node: owner?.id) }
+        if window == nil {
+            #if os(iOS)
+            owner?.presenter?.editorDetached(self)
+            #endif
+            ResignTrace.detached(self, node: owner?.id)
+        }
     }
     package override var keyCommands: [UIKeyCommand]? {
         #if os(tvOS)
@@ -569,6 +585,15 @@ extension NodeView {
         default: return .default
         }
     }
+    var inputInlinePrediction: UITextInlinePredictionType {
+        props["writingSuggestions"] == "false" ? .no : .default
+    }
+    #if os(iOS)
+    @available(iOS 18.0, *)
+    var inputWritingTools: UIWritingToolsBehavior {
+        props["writingSuggestions"] == "false" ? .none : .default
+    }
+    #endif
 
     func makeTextArea() {
         // UIKit defaults to TextKit 2 on our iOS 17 floor. Never access
@@ -630,13 +655,20 @@ extension NodeView {
         let content = Autofill.contentType(props["autocomplete"], fallback: nil)
         // Unsaid, a textarea's Return inserts a line break under UIKit's default label.
         let returnKey = NodeView.returnKey(props["enterKeyHint"], unsaid: .default)
-        let traitsChanged = f.autocapitalizationType != inputCapitalization || f.autocorrectionType != inputCorrection || f.spellCheckingType != inputSpellChecking || f.smartQuotesType != inputSmartQuotes || f.smartDashesType != inputSmartDashes || f.textContentType != content || f.returnKeyType != returnKey
+        var traitsChanged = f.autocapitalizationType != inputCapitalization || f.autocorrectionType != inputCorrection || f.spellCheckingType != inputSpellChecking || f.smartQuotesType != inputSmartQuotes || f.smartDashesType != inputSmartDashes || f.inlinePredictionType != inputInlinePrediction || f.textContentType != content || f.returnKeyType != returnKey
         f.returnKeyType = returnKey
         f.autocapitalizationType = inputCapitalization
         f.autocorrectionType = inputCorrection
         f.spellCheckingType = inputSpellChecking
         f.smartQuotesType = inputSmartQuotes
         f.smartDashesType = inputSmartDashes
+        f.inlinePredictionType = inputInlinePrediction
+        #if os(iOS)
+        if #available(iOS 18.0, *) {
+            if f.writingToolsBehavior != inputWritingTools { traitsChanged = true }
+            f.writingToolsBehavior = inputWritingTools
+        }
+        #endif
         f.textContentType = content
         if traitsChanged, f.isFirstResponder { f.reloadInputViews() }
         f.accessibilityLabel = props["accessibilityLabel"]
@@ -774,19 +806,21 @@ extension NodeView {
     }
     package func textViewDidChangeSelection(_ textView: UITextView) {
         // A person's selection beside a hidden link destination (LLP 1045 D5).
-        if let f = textView as? TextArea, let editor = f.markup, !editor.applying, !editor.styling, f.markedTextRange == nil {
+        if let f = textView as? TextArea, let editor = f.markup {
+            guard !editor.applying, !editor.styling, f.markedTextRange == nil else { return }
             let live = f.selectedRange
             let edited = f.changingText || f.placingCaret || f.markupLength != f.textStorage.length
             let placed = edited ? live : editor.place(live, from: f.markupSelection, in: f.textStorage)
             f.markupSelection = placed
             f.markupLength = f.textStorage.length
             if placed != live { f.selectedRange = placed }
+            presenter?.fieldSelections.changed(self)
+            if f.isFirstResponder { editor.bookmark = f.selectedRange }
+            restyleMarkup()
+            publishMarkupSelection()
+            return
         }
         presenter?.fieldSelections.changed(self) // a plain textarea's `select` (x2apps codeedit #2)
-        guard let f = textView as? TextArea, let editor = f.markup, !editor.applying, !editor.styling, f.markedTextRange == nil else { return }
-        if f.isFirstResponder { editor.bookmark = f.selectedRange }
-        restyleMarkup()
-        publishMarkupSelection()
     }
     package func textViewDidBeginEditing(_ textView: UITextView) {
         presenter?.collections.pinsChanged()
@@ -798,7 +832,7 @@ extension NodeView {
     }
     package func textViewDidEndEditing(_ textView: UITextView) { presenter?.collections.pinsChanged();
         if presenter?.editing === self { presenter?.editing = nil }
-        presenter?.commitEdit(id, textView.text ?? "", change: handlers.contains("change"))
+        presenter?.commitEdit(id, textView.text ?? "", change: handlers.contains("change"), endingEditing: true)
         presenter?.blur(id)
     }
 }

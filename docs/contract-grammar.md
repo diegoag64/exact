@@ -101,12 +101,13 @@ word.
 
 ```ebnf
 file          = { declaration } ;
-declaration   = use | shape | function | source | style | decoration | atom | keyframes
+declaration   = use | shape | enum-decl | function | source | style | decoration | atom | keyframes
               | font | sound | theme | timeline | color-profile | routes | component
               | members-block | test ;
 use           = "use" use-name { "," use-name } "from" STRING NL ;
 use-name      = IDENT [ "as" IDENT ] ;
 shape         = "shape" IDENT block(field) ;
+enum-decl     = "enum" IDENT block(STRING NL) ;
 field         = FIELD ":" type NL ;
 function      = "fn" IDENT "(" [ typed-params ] ")" ":" type "="
                 ( expr NL | NL INDENT expr NL DEDENT ) ;
@@ -134,11 +135,21 @@ color-profile = "color-profile" "--" IDENT style-line ;  (* CSS's @color-profile
 font          = "font" STRING ( "=" STRING NL | block(font-face) ) ;
 font-face     = NUMBER [ NUMBER ] [ "italic" ] "=" STRING NL ;  (* a weight, or a variable face's range *)
 sound         = "sound" STRING NL ;
-routes        = "routes" IDENT block(route-row) ;
+routes        = "routes" IDENT { attribute } block(route-row) ;
 route-row     = [ "tab" ] IDENT STRING { attribute } NL [ route-children ]
               | "notfound" { attribute } NL ;
 route-children = INDENT route-row { route-row } DEDENT ;
 ```
+
+`routes` and its rows accept optional bare-word external-entry policy attributes
+(`external=link` or `external=none`, default `link`; `fallback=<route>` naming a
+parameterless `external=link` route in the same table; LLP 1038 D2/D8). External
+entries (universal links, App Links, custom schemes, push taps, shortcuts,
+external launch URLs) targeting an `external=none` route are refused or
+redirected to `fallback=` once in the router, while normal app launch and
+internal navigation are unaffected. Route admission reduces blast radius and is
+not an authorization boundary; sensitive screens must still authorize actions in
+place.
 
 A `source` is one HTTP request the runner makes for a `resource` or a `send`
 of its name ([Declared sources](contract-for-agents.md#declared-sources)): `url`
@@ -213,6 +224,20 @@ A part on another native control, or (for `:active`, `:hover` and
 row beside the same paint's `-exact-press-` row is `lower-state-press-paint`.
 The node's block wins over its class's, row by row.
 
+A width media block (`@media`, LLP 1048.003 D3) overrides static style rows at
+breakpoints of the viewport's width (the window's, as `exactViewport().width`), inside a `style` declaration or under a view
+element before its children (never nested, and never inside a `:state` part):
+`@media (min-width: 900px)`, `@media (max-width: 899px)`, `@media (min-width: 600px) and (max-width: 1199px)`,
+or Media Queries Level 4 ranges (`@media (width >= 900px)`, `@media (600px <= width < 1200px)`).
+Widths are non-negative `px` (or unitless `0`). Only literal style rows (theme
+tokens and `unset` included) are admitted; a non-style attribute, a computed
+value, or a `@media` row that collides with a computed base binding for the same
+style property is refused (`lower-media-dynamic`). Matching blocks compose in
+source order (`class=` before the node's own), over static base rows and under
+`:hover`, `:focus-visible`, and `:active`. On the web JS target they emit
+static `@media` CSS rules with zero hydration flash; native hosts re-evaluate
+them when the viewport crosses a breakpoint.
+
 A length attribute's string is CSS's own text, read by the kernel: a px or
 other absolute length, a percentage, a viewport length, `auto`,
 `env(safe-area-inset-*)`, `env(viewport-segment-* x y)`,
@@ -256,8 +281,27 @@ If the manifest's
 `display_override` puts `window-controls-overlay` first, a window with no toolbar of
 the session's own gets the platform's tall title row: an empty unified toolbar over
 the page, whatever its `viewport-fit`. The area is that row beside the traffic lights,
-and `exactViewport().displayMode` is `window-controls-overlay`. Chrome gives the same
-names to the installed app. Everywhere else it is undefined, as in a browser tab: `env(titlebar-area-height, 0px)` takes its
+and `exactViewport().displayMode` is `window-controls-overlay`.
+
+With `viewport-fit="cover"` and no toolbar, AppKit reserves part of the title bar for
+dragging the window. It excludes visible, enabled native controls that accept first
+responder, such as a standard button. A painted pressable can lie inside the drag
+region even with `app-region="no-drag"`. The Mac agent sends `tap` inside the app.
+A reply with `windowDrag=true` means a mouse press at that point may move the window
+even though the agent ran the action. Use the overlay for a title row with custom
+pressables. Its controls receive clicks and its empty ground keeps the system's
+window drag and double click.
+
+On Windows, the manifest can enable the overlay if the first plan loaded into
+the window declares an app region. The app extends into the title bar beside the native caption buttons.
+Windows reports the overlay display mode after the native window negotiates it,
+before the first frame. Mark ground that moves the window with
+`app-region="drag"`. A nested control can take input with
+`app-region="no-drag"`. The closest declaration wins. Keep a usable drag area
+on every screen that shows the overlay.
+
+Chrome gives the same environment names to an installed app. When the area is
+undefined, as in a browser tab, `env(titlebar-area-height, 0px)` takes its
 fallback, and without one the row takes its initial value.
 
 `-exact-fit="shrink"` on a `text` (CSS has no such property; LLP 1116.001 D1.4) draws
@@ -698,7 +742,13 @@ with `field=constant` overrides for a record. `else source(values…)` names a s
 whose arguments are plain values, not state; it is answered once at build.
 `transient`, last on the line, keeps the answer out of the device's storage: no
 launch shows it before the source answers, and an answer kept before is
-forgotten (LLP 1156.005 D4).
+forgotten (LLP 1156.005 D4). `keep`, in the same place, marks an answer to keep:
+an `exactSurface` reader's record (LLP 1156.005 D5) and, in an app whose grants
+otherwise keep no answers (Health, contacts, a calendar, the photo library), a
+data source's answer or that of a module source declared `kept` (LLP
+1069.008.000 D7). It is refused beside `transient`, over a list, and on a source
+declared in Contract, a runner fact or any other native module source
+(`lower-resource-keep`).
 A mutation's `then` names a parameterless action and follows `refreshes` when
 both are present. `queue`, right after the shape, makes every send of the
 mutation wait its turn (LLP 1092): one request in flight, later sends asked in
@@ -884,6 +934,8 @@ step          = "tap" "midi" STRING ( HEX { HEX } | "clock" NUMBER NUMBER ) NL
               | "rotate" ( "portrait" | "portraitUpsideDown" | "landscapeLeft" | "landscapeRight" ) NL
               | "fold" NUMBER NL        (* hinge angle from 0 through 180 degrees on an iOS simulator with a hinge *)
               | "background" NUMBER NL  (* whole milliseconds on iOS *)
+              | "session" ( IDENT | STRING ) NL
+                                                     (* the later steps go to that window: main, a link's target, window-<n> *)
               | "clock" ( "settle" | "data" | "+" NUMBER [ "real" ] | NUMBER ) NL
               | "clock" "held" { IDENT } [ NUMBER ( "s" | "ms" ) ] NL
                                                      (* real time, the clock frozen, until held requests reply *)
@@ -970,6 +1022,17 @@ runs. For a package `choose` ticket declared by the app, the compiler checks the
 against the package's declared choices (plus `cancel`) and refuses typed text when the
 ticket takes choices only. For file pickers, use `pick` so paths resolve from the test file.
 Run `clock data` after the answer before checking the resulting state.
+
+`tap listed <state> "<key>" [kind <kind>] [<choice>]` resolves a live entry listed
+by a package's `substitute.list` (for example `globalShortcuts`, `notifications`,
+`alarms`, `geofences`, `backgroundSync`, or `calls`) from `state.<state>` by its
+declared key (and optional `kind` when a list holds multiple kinds), then taps its
+runtime `@ref` with the optional choice or edge (for example `tap listed
+globalShortcuts "capture"`, `tap listed globalShortcuts "capture" down`,
+`tap listed alarms "wake" stop`, or `tap listed backgroundSync "upload" kind sync`).
+The compiler validates `<state>`, `<kind>`, and `<choice>` against the app's linked
+packages; at runtime the step fails if no matching entry is listed or if multiple
+entries match without `kind`.
 
 `presence <answer>` waits as `clock data` does, with the virtual clock frozen, then
 answers the pending user-presence prompt through the driver's `tap @presence`.
@@ -1135,6 +1198,15 @@ test "a draft survives a window resize" on web, macos, linux
   expect text "draft" == "Eggs"
 ```
 
+`session settings` sends the later steps to another window of the app, by its name:
+`main`, a link's `target`, or `window-<n>` for a window with no name, which is quoted
+(`session "window-2"`). A test starts in the app's first window, `main`. Each window has its own clock and journal, so `clock settle` settles the window
+the test is in, and `expect no failures` reads every window the test visited. The Mac
+routes by name, as the sample hosts route by their sessions' labels. A host with one
+window takes only `main`, the web driver reads one tab and refuses the step, and a `perf`
+block measures one window, so `session` goes before it. A label no window has fails the
+step, naming the windows there are.
+
 The drivers that perform `resize` are web, macOS and Linux; iOS refuses a
 mid-test `resize`. Initial `size` sets the launch viewport. Live iPad window resizing
 requires resizing the running window. Use `rotate landscapeLeft` on an iOS simulator. It waits for
@@ -1157,7 +1229,14 @@ launch lines: `size 1200x800`, `epoch "2026-09-21T12:00:00Z"`, `time-zone
 "America/New_York"`, `locale "fr-FR"` and `seed 7` are the driver's `--size`,
 `--epoch`, `--time-zone`, `--locale` and `--seed`, so they lead the test's steps,
 each once; `at "/item/7#moves"` opens the app at that location, fragment included,
-as `--url` with a path does. Written at the top of the file they apply to every test that does not
+as `--url` with a path does. `prefer platform <name>` is also launch-only: it
+accepts one of `exactPage().platform`'s ten values (`android`, `ios`, `linux`,
+`macos`, `terminal`, `tvos`, `web`, `windows`, `watchos`, `headless`), survives
+`reload`, overrides `exactPage().platform` and `formatShortcut()`'s keyboard
+notation (keeping the reader's keyboard for `web`) in both host drives and
+`contract verify`, and leaves layout, chrome, controls, grants and real key
+dispatch on the running host; a branch that mounts a native view or hatch the
+running host lacks fails at the `prefer platform` line. Written at the top of the file they apply to every test that does not
 name its own; either way they override the drive's flags. Media preferences
 (`prefer prefers-color-scheme dark`), text size (`prefer root-font-size "24"`) and
 a module's permission (`prefer permission.notifications granted`, `denied` or
@@ -1225,6 +1304,22 @@ dropping it. Long polls use `fail fetch` on their individual HTTP attempts
 because their transport repeats buffered requests. Upload progress streams
 and local listeners are outside this step's scope. The web's wasm host
 opens event streams and WebSockets. It reads byte streams as buffered replies.
+`fail source <name> ["<message>"] [times N]` and `pass source <name>` fail and
+restore an app data source (resource queries, mutations, and direct package
+calls) at the runner and web-js source boundary with `code: "error"` and the
+given message (default `"source failed (driver fault)"`), before invoking
+the source owner. Like `fail fetch`, `fail source` may lead a test or file
+(before the first load) or run mid-test, survives `reload`, fails at its line if
+a counted `times N` fault matched no call, and is counted as an arranged failure
+by `expect no failures`. Unknown sources and runner-owned sources (`exactPage`,
+`exactViewport`, `exactTime`, etc.) are refused at compile time. On a resource
+read, the resource keeps its prior settled value, its `else` placeholder, or the
+type's zero value (refusing the commit when a placeholder `else source()` itself
+fails); on a mutation send, the failure is recorded without poisoning the
+session. Indirect package calls made inside Rust or TypeScript data code stay on
+`prefer extension <ext>.<name>={"error": …}`. `contract verify` skips tests
+using `fail source` / `pass source` (source failure is outside the synchronous
+Lean oracle, LLP 1109 D3); run them on host drives.
 `answer fetch "<prefix>" [method GET] with <status> [header "<name>" "<value>"]… [<body>] [after <ms>]`
 supplies an HTTP response, with no request to the service. It may lead
 a test or the file, like `fail fetch`, so the first resource load receives it.
@@ -1463,7 +1558,9 @@ without moving the clock); a timer fires when the clock reaches or passes its ti
 to a motion's end.
 `expect text` reads the node's text, else a control's value (a `select`'s chosen
 value, not its options), else its descendants' text in order (a button's label),
-else a field's value. `expect state name.field` reads a field of a record at any
+else a field's value: the text in its editor, which is not its bound `value`
+after an edit its `input` action did not assign.
+`expect state name.field` reads a field of a record at any
 depth, and `name.0` a list index (a whole number from 0); a missing field fails
 naming the fields there. The expected value uses the expression grammar's literals:
 numbers, including negatives (`== -3`), strings, bools, `none`, `some(literal)`,
@@ -1478,6 +1575,13 @@ type matches the left. Incompatible path types fail compilation with both types
 named. Both paths read one state reply; a missing path fails even with `!=`, while
 a present `none` compares as a value. A mismatch prints both values and, for a state
 operand, its path. Computed expressions (`-1 + 2`, `[count]`) are refused.
+`expect sent <source>[.<path>] <op> <operand>` reads the last arguments sent to
+that mutation source (`state.sent.<source>.last`, a list indexed from `.0`, with
+record arguments keyed by field name), and `expect sent <source> times <op>
+<operand>` reads how many times it was sent in the current session (`0` before
+any send, incremented even when `fail source` fails the call, reset on `reload`).
+It takes the same comparisons (`==`, `!=`, `>=`, `<=`, `in`) and literal or
+`state <path>` operands as `expect state`.
 `expect wakelock held` and `expect wakelock released` compare `state.wakelock.held`.
 This is the runner's holder record: displayed elements requesting the lock, not
 whether the OS or browser granted it. A failure names the holding view ids and
@@ -1536,7 +1640,7 @@ says. Every roster function has a row and an example, and each example written
 | --- | --- | --- |
 | `performanceNow()` | Milliseconds on the runner's clock since this launch of the app (it restarts at 0 on every launch; the driver's clock under the agent, from 0), as the web's `performance.now()`, not `Date.now()`: the date is `time.epochAtZero + performanceNow()`, with `resource time = exactTime() as shape T` declared, and that sum is what anything stored or sent takes ([timer recipe](recipes/timer-that-survives-relaunch.md)). `now()` is refused (`type-now-renamed`, LLP 1109 D1) with both repairs. A read does not schedule a render, and a derive that reads it is not read again as time passes (when it is depends on the host's clock), so a value that follows the clock comes from a timer: keep the time in state that a `task … every` action writes | `performanceNow() - startedAt`, in a timer's action, is the milliseconds since `startedAt` |
 | `formatShortcut(chord)` | String in the reader’s keyboard notation, empty during server rendering | `formatShortcut("Mod+Shift+O")` gives ⇧⌘O on a Mac |
-| `formatTime(ms, offsetMinutes, "short" or "2-digit")` | String; fixed offset east of UTC, in the [format locale](#formatting-by-locale) (`exactTime().utcOffset` is the zone's offset now, answered again when it changes). `"short"` is `Intl.DateTimeFormat`'s `{ timeStyle: "short" }`; `"2-digit"` is `{ hour: "2-digit", minute: "2-digit" }`, each locale's own pattern for it (`01:02 AM` in en-US, `凌晨01:02` in zh-TW) | `formatTime(1790000000000, 0, "short")` is `"2:13 PM"`; `formatTime(3720000, 0, "2-digit")` is `"01:02 AM"` |
+| `formatTime(ms, offsetMinutes, "short" or "2-digit" or "iso")` | String; fixed offset east of UTC, in the [format locale](#formatting-by-locale) (`exactTime().utcOffset` is the zone's offset now, answered again when it changes). `"short"` is `Intl.DateTimeFormat`'s `{ timeStyle: "short" }`; `"2-digit"` is `{ hour: "2-digit", minute: "2-digit" }`, each locale's own pattern for it (`01:02 AM` in en-US, `凌晨01:02` in zh-TW); `"iso"` is locale-free 24-hour zero-padded ASCII `HH:MM:SS` (time of day only, `""` for invalid input or an offset outside ±1080 minutes) | `formatTime(1790000000000, 0, "short")` is `"2:13 PM"`; `formatTime(3720000, 0, "2-digit")` is `"01:02 AM"`; `formatTime(1790000000000, 0, "iso")` is `"14:13:20"` |
 | `formatDate(msOrDayKey, offsetMinutes, "medium" or "month-year" or "month-day" or "iso")` | String; format is a literal choice, not an expression containing `or`. `"medium"` is `Intl.DateTimeFormat`'s `{ dateStyle: "medium" }`, `"month-year"` `{ month: "long", year: "numeric" }`, `"month-day"` `{ month: "short", day: "numeric" }` (`Sep 21`, `21. Sept.` in de). A number is epoch milliseconds shifted by the offset; `"iso"` is the date at that wall time, `toISOString`'s date part at a whole-minute offset (a fractional offset's sub-millisecond wall time is not clipped again) (LLP 1102 §3.4). A string must be exactly `YYYY-MM-DD` in ASCII digits and a real Gregorian date in years 0001–9999; it keeps its calendar day regardless of the offset. Every style prints `""` for invalid input, years outside 1–9999, or a non-finite offset or one outside ±1080 minutes ([dates recipe](recipes/dates-and-days.md)) | `formatDate("2026-10-16", 0, "medium")` is `"Oct 16, 2026"` in en-US |
 | `formatDay(then, now, offsetMinutes, "day" or "day-time" or "list" or "section")` | String; `then`'s day named from `now`'s, both at the one offset (its calendar days, so a DST change between them is not applied), in the [format locale](#formatting-by-locale) (LLP 1116.020 D8); in en-US: `"day"` is `Today`, `Yesterday`, `Tomorrow`, else `formatDate`'s `"medium"`; `"day-time"` adds ` at ` and `formatTime`'s time (`Today at 4:42 PM`, `Oct 11, 2026 at 4:42 PM`); `"list"` is Mail's and Notes' list label: the time today, `Yesterday`, the weekday two to six days back, else `10/11/26` (a later day too); `"section"` is a chat's day separator (LLP 1168.000 D5): `Today`, `Yesterday`, `Tomorrow`, the weekday two to six days either side, else `Thu, Oct 15`, with the year when it is not `now`'s (`Sun, May 4, 2025`). Pure: `now` is the app's ticked clock ([dates recipe](recipes/dates-and-days.md)); `""` when either instant is outside years 1–9999 | `formatDay(1790000000000, 1790000000000 + 86400000, 0, "day")` is `"Yesterday"` |
 | `formatNumber(n, "compact")` | String; admitted deterministic compact format (`1.2K`) | `formatNumber(1249, "compact")` is `"1.2K"` |
@@ -1579,6 +1683,8 @@ says. Every roster function has a row and an example, and each example written
 | `xs.join(separator)` | String; `xs` a list of strings, numbers or bools, each printed | `["a", "b"].join(", ")` is `"a, b"` |
 | `sortBy(xs, x => key)`, `sortBy(xs, x => key, "desc")` | `T[]`; the items in a stable order of one key, a number or a string, computed once an item (the callback is `map`'s, item and index). Numbers ascend by `<` with `NaN` counted as `0` (so `NaN`, `-0` and `0` tie); strings by UTF-16 code units as `<` compares them, no locale. `"desc"` (a literal, as is `"asc"`, the default) reverses the order of the keys, not of ties: equal keys keep their input order in both directions, so a second key is an earlier sort (`sortBy(sortBy(xs, x => x.created), x => x.bpm)` is by bpm, ties oldest first). Exact's own function, not TypeScript's `toSorted`, whose comparator is refused; a locale's collation, a stored order and rows the view has not loaded are the data module's (LLP 1116.016 §5) | `sortBy([3, 1, 2], x => x)` is `[1, 2, 3]` |
 | `encodeURIComponent(text)` | String | `encodeURIComponent("a b&c")` is `"a%20b%26c"` |
+| `escapeHtml(text)` | String; `&`, `<`, `>`, `"` and `'` as `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&#39;`, the way data enters a drag's `html=` in text and attributes | `escapeHtml("Fuji & <Rainier>")` is `"Fuji &amp; &lt;Rainier&gt;"` |
+| `cssValue(text)` | String; only ASCII letters and digits, spaces, `# . , % - / ( )` and characters from U+00A0 up kept, the way data enters a `style` declaration's value in a drag's `html=` | `cssValue("red; display: none")` is `"red display none"` |
 | `encodeRouteSegment(text)` | String; routing's checked segment encoding | `encodeRouteSegment("a b")` is `"a%20b"` |
 | `open(router, location)` | Router | `top(open(nav, "/item/7")).name` is `"item"` |
 | `push(router, location)` | Router; same top URL does not add a visit | `depth(push(nav, "/item/7"))` is `2` |
@@ -1593,6 +1699,7 @@ says. Every roster function has a row and an example, and each example written
 | `searchParam(entry, name)` | String | `searchParam(top(push(nav, "/item/7?tab=notes")), "tab")` is `"notes"` |
 | `fragment(entry)` | String: what the entry's location had after `#`, fragment-encoded as the browser's `hash` is, `""` when none. It is no part of the screen: `/item/7#moves` is the visit to `/item/7`, and a `push`, `replace` or `go` that changes only the fragment changes it on that visit. Written as `path("item", id) + "#moves"`, or `href="#moves"` on a `link` to the screen shown. Once the route's content has arrived, each host scrolls to the element with that `id` in the entry's route, as a browser scrolls to a fragment (`top`, or no such element: the route's top) (LLP 1153 D5). A visit given another path with none, a page swapped in by `replace`, starts each of its scrollers over instead: at its `scrollTop=`, at the end of a list with `scroll-start="end"`, else at its start; `scroll-restoration="manual"` keeps one where it was (D5.1) | `fragment(top(push(nav, "/item/7#moves")))` is `"moves"` |
 | `sharedFiles(entry, name)` | `SharedFiles`: `{files: Picked[], dropped, pending}`, the files a received share carried, by the token in the entry's `name` parameter; `pending` counts those still being copied, and a token the host did not set this launch answers no files (LLP 1133.024 D3; [`share_target`](reference.md#shares-from-other-apps-share_target)) | `sharedFiles(top(nav), "files").files.length` is the count of shared files that have landed |
+| `shareId(entry)` | String: the canonical lowercase UUID of the live acknowledged inbox share bound to `entry`'s `_exact_share` launch token once attachments have landed (`pending == 0`), or `""` otherwise (while copying, under `"delivered"`, on forged or restored entries, on the web, or after `acknowledgeShare(id)`) (LLP 1133.024 D3; [`share_target`](reference.md#shares-from-other-apps-share_target)) | `shareId(top(nav))` passed to a save mutation so data code calls `acknowledgeShare(id)` |
 | `t("key", name=value, …)` | Localized string; validates tables/placeholders | `t("greeting", name=user.name)` is the `greeting` string of the app's locale with `{name}` filled |
 | `frame(id)` | `Geometry`, actions only; last layout where the viewer sees it, as `getBoundingClientRect`: in the viewport, every scroll offset and transform applied | `frame("card").height`, in an action, is the card's height as drawn |
 | `scrollMetrics(id)` | `option<ScrollMetrics>`, actions only. A mounted textarea reports `scrollLeft`, `scrollTop`, `scrollWidth`, `scrollHeight`, `clientWidth` and `clientHeight` in CSS pixels. A missing or hidden field answers `none`. | In a textarea’s `resize` action, compare `scrollWidth` with `clientWidth` to detect horizontal overflow before the first scroll. |
@@ -1629,7 +1736,7 @@ For `querySelectorAll`, a closed popover or dialog is hidden by its presenter;
 an open one is included when it matches. A wide split list is included only
 where the host presents it (on the web); native hosts hide the unselected route.
 
-The router functions (`open` through `sharedFiles`) and `encodeRouteSegment`
+The router functions (`open` through `shareId`) and `encodeRouteSegment`
 exist only in an app with a `routes` declaration.
 
 `<`, `<=`, `>` and `>=` take two numbers or two strings. Two strings compare as
@@ -2053,10 +2160,13 @@ as typing is. The commands are `bold`, `italic`, `code`, `strike`, `link` (the
 argument is the URL), `heading` (`"1"` to `"6"`), `bullet`, `ordered`, `task`,
 `toggleTask`, `quote`, `codeblock`, `footnote`, `figure` (the argument is the
 media `src`), `indent`, `outdent` and `newline`; another name, or a missing
-argument, changes nothing. A toolbar button takes `retainFocus=true`, so a press
-leaves the editor focused and its selection where it was (on the Mac a click on any
-button does, and on iOS a tap on one does, as UIKit's buttons do; the attribute is
-what says it for the web).
+argument, changes nothing. `retainFocus=true` keeps a pointer press on the
+element or any descendant under it from moving focus (inputs, textareas and
+selects inside still take focus when clicked), so putting `retainFocus=true` on
+a toolbar container covers every button in it without repeating the attribute.
+On macOS and iOS a click or tap on a button already leaves focus where it was;
+on the web and painted hosts (Linux, Windows, Android) clicking a button without
+`retainFocus=true` focuses it.
 
 The editor's `select` hands its action a `MarkdownSelection` when the selection
 or the source changes: `formats`, space-separated (the inline command names,
@@ -2322,7 +2432,7 @@ host.
 | One `InputEvent` | `select` on a text field or any other `textarea` ([form controls](#form-controls-radio-inputevent-setselectionrange)) |
 | Two numbers | `pan`, `panrelease`, `heightrelease` |
 | Three numbers | `pinch`, `pinchrelease` (scale, viewport x, viewport y) |
-| A string, an `option<string>`, then optionally a `ReorderEvent` | `reorderdrop`, on a vertical `list virtualized=true` only: the dragged row's key, then the key it lands before (`none` at the end); an action taking one more parameter also hears `ReorderEvent { from, to }`, the two lists' `id`s (equal within one list; LLP 1094 D2) |
+| A string, an `option<string>`, then optionally a `ReorderEvent` | `reorderdrop`, on a vertical `list virtualized=true` or a grouped settings list, whose reorder rows are keyed by strings: the dragged row's key, then the key it lands before (`none` at the end); an action taking one more parameter also hears `ReorderEvent { from, to }`, the two lists' `id`s (equal within one list; LLP 1094 D2) |
 | Four numbers | `transformgeometry` |
 | Six numbers | `transformrelease` |
 | Special: zero or one location string, no captured args | `navigate` |
@@ -2330,7 +2440,7 @@ host.
 | Zero or one `WheelEvent` (the action takes it or leaves it) | `wheel` |
 | Zero or one `HistorySwipeEvent` (the action takes it or leaves it) | `historyswipe`, on the navigation root |
 | Zero or one `ScrollDragEvent` (the action takes it or leaves it) | `scrolldragend`: the release velocity and where the scroll will stop (below) |
-| Zero or one `DragEvent` (the action takes it or leaves it) | `drop`, `dragenter`, `dragleave`, `dragstart`, `dragend` |
+| Zero or one `DragEvent` (the action takes it or leaves it) | `drop`, `dragenter`, `dragover`, `dragleave`, `dragstart`, `dragend` |
 | Zero or one `ClipboardEvent` (the action takes it or leaves it) | `copy`, `cut`, `paste` ([clipboard](#clipboard)) |
 | Zero or one `FocusEvent` (the action takes it or leaves it) | `focusin`, `focusout`: `target` is the focused element's `id` (or `""`); `relatedTarget` is `some(id)` for the other element or `none` |
 | Zero or one `Selection` (the action takes it or leaves it) | `selectionchange`, on a `text` ([text selection](#text-selection)) |
@@ -2660,7 +2770,7 @@ the drag carries files, plain text or a link and its source allows a copy
 (LLP 1094.001): its `DragEvent` is `offsetX`, `offsetY`, `files` (a
 `string[]` of `doc:` handles minted as a picker's are, LLP 1069.010 D1,
 readable under `fs.read doc:/`), `text`, `url`, `dropEffect` (`"copy"`, the
-operation Exact takes) and the modifiers. `text` is
+operation Exact takes), the modifiers, and `clientX` and `clientY` (the point from the viewport, `frame()`'s space). `text` is
 the drag's plain text, its items' joined by line breaks; `url` is its first
 link that is not a file (a `file:` URL is a file), of any scheme, so check
 it before following it. Each is `""` when the drag has none, so a link
@@ -2736,18 +2846,83 @@ column dragenter=entered dragleave=left drop=took position="relative"
       text "Drop files to attach" role="status"
 ```
 
-Web, macOS, iOS and Windows support these events. The driver's
-`tap <target> dragenter [<path…>] [--text "…"] [--url "…"]` brings that drag over the target and leaves it there (for a
-screenshot); `tap <target> drop …` drops it, and `tap <target>
-dragleave` takes it away undropped.
+The web, macOS, iOS, Android, Linux and Windows support these events; tvOS and the terminal take no drag. The driver's
+`tap <target> dragenter [<path…>] [--text "…"] [--url "…"] [at <x> <y>]` brings that drag over the target, at that
+point from its top left or its middle, and leaves it there (for a screenshot); another `dragenter` with the same
+paths, text and link moves it; `tap <target> drop … [at <x> <y>]` drops it, and `tap <target> dragleave` takes it
+away undropped.
+
+`dragover` is DOM's `dragover` heard as a notification (LLP 1094.000 D18): a node that declares it hears where a drag
+is while it is over its box, to draw where a drop would land, such as the line between two rows. It decides
+nothing: what a drop there does is still what `drop` declares. Each node under the drag that declares it hears it,
+innermost first, at its own offsets, at most once a display frame and only when its record changed: the offsets,
+`clientX` and `clientY`, the modifiers, or its `dropEffect`, which is `"copy"` when a release there would deliver
+the drop to this node and `"none"` otherwise (over a nested `drop`, over a field that keeps the drag, or where nothing
+takes it). A still drag over content that scrolls or moves hears the new point; one held still over still content
+hears nothing more. It comes after the node's `dragenter`, none comes after its `dragleave` or the drop, and the drop
+carries its own point, which an action places by:
+
+```text
+state rows = ["Fuji", "Rainier", "Hood"]
+state line = -1
+action moved(e: DragEvent)
+  line = e.dropEffect == "copy" ? min(rows.length, max(0, round(e.offsetY / 44))) : -1
+action left
+  line = -1
+action took(e: DragEvent)
+  line = -1
+  rows = rows.slice(0, round(e.offsetY / 44)).concat([e.text]).concat(rows.slice(round(e.offsetY / 44)))
+column dragover=moved dragleave=left drop=took position="relative"
+  for row in rows key=row
+    text row height=44
+```
+
+Rows of differing heights count the rows above the point with `frame(id)`: `rows.filter(r => frame(r).y +
+frame(r).height / 2 <= e.clientY).length`. Every host that takes a drag supports it.
 
 `draggable` is HTML's attribute: a node a person can lift and drop into
 another app, a boolean that may be bound, on a box, a `link`, a `button` or
-an `image` (LLP 1094.000). `dataTransfer=DataTransfer(text=, url=, files=[…], names=[…])`
+an `image` (LLP 1094.000). `dataTransfer=DataTransfer(text=, url=, files=[…], names=[…], html=, pictures=[…])`
 declares what the drag carries, by `DataTransfer`'s names: `text` as
 `text/plain`, `url` (absolute `http:` or `https:`) as `text/uri-list`, and
 each file as itself, a shipped `assets/` file or an `app:/` path behind
-`fs.read`. `names`, which needs `files`, gives the name a destination is
+`fs.read`. `html`, which needs `text` beside it, is the drag's formatted
+text, which Notes, Mail and a document take where a plain field takes
+`text` ([recipe](recipes/drag-formatted-text.md)). It is HTML with CSS, the
+elements and properties at least one platform's rich text keeps: blocks
+`p`, `div`, `h1` to `h6`, `blockquote`, `pre`, `ul`, `ol`, `li`, `dl`,
+`dt`, `dd`, `hr`, `table`, `caption`, `thead`, `tbody`, `tfoot`, `tr`, `th`
+and `td`; runs `b`, `strong`, `i`, `em`, `u`, `s`, `del`, `ins`, `mark`,
+`small`, `sup`, `sub`, `code`, `kbd`, `span`, `br`, `a` and `img`;
+attributes `href` on `a` (`http:`, `https:`, `mailto:` or `tel:`), `src`,
+`alt`, `width` and `height` on `img`, `colspan` and `rowspan` on cells,
+`start` on `ol`, and `dir` and `style` on any; in `style`, `font-family`,
+`font-size`, `font-weight`, `font-style`, `font-variant-caps`,
+`font-stretch`, `font-variant-ligatures`, `color`, `background-color`,
+`text-decoration` and its longhands, `vertical-align`, `letter-spacing`,
+`text-shadow`, `-webkit-text-stroke`, `text-align`, `direction`,
+`text-indent`, `margin`, `line-height`, `tab-size`, `hyphens`,
+`white-space`, `list-style-type`, and on cells `border`, `padding` and
+`width`. A colour is hex, named, `rgb()`, `hsl()`, `color(display-p3 …)`,
+one of CSS's system colours or an `-exact-` role, the colour the app shows
+as the drag begins. Any other element, attribute or property is refused by
+name when compiled, and a value outside its grammar or bounds is left out,
+journaled. Its markup is the author's: a literal or a template whose
+interpolations are markup, `escapeHtml(…)` in text or a quoted attribute,
+`cssValue(…)` in a `style` declaration's value, a number or a boolean; a
+choice of markup; `xs.map(x => …).join("")`; a derived name or a `fn` whose
+body is markup. Each piece closes what it opens, and a block stands at the
+top or in `div`, `blockquote`, `li`, `dd`, `th` or `td`. What the author
+leaves unsaid, a run's font or colour, is the destination's own. A
+picture's `src` is one of `files`, each once and in their order, and each
+file's item carries its file and then the text through the block that
+holds its picture, so a collection of places is one item a place, which
+Notes takes as its pictures alone; with no `files`, `pictures` lists the
+pictures, and the drag is one item of the text with its pictures inside,
+which Notes takes whole (LLP 1094.000 D19). **On
+Android a destination that takes plain text gets the words of `html`, not
+`text`**: Android reads a drag item's plain text from its formatted text,
+so write `html` whose words read well alone. `names`, which needs `files`, gives the name a destination is
 offered for the file at the same place; a missing or empty name keeps the
 file's own. A name whose suffix is the file's, or another spelling of its
 type (`.jpeg` for a `.jpg` file), is offered as written; any other gets the
@@ -2757,8 +2932,16 @@ to 255 bytes of UTF-8 with no control character, none of
 `< > : " / \ | ? *`, no space at either end, no dot at the end, and not a
 name Windows keeps for a device (`CON`, `NUL`, `COM1`, …); a bound name it
 refuses is journaled, and the file keeps its own. `draggable` and
-`dataTransfer` each need the other. A file the app opens as a database is not
-one to drag: on Apple and Android the host opens and closes the file as a
+`dataTransfer` each need the other. On iOS, iPadOS and the Mac each file is
+one item of the drag, and the `url` and `text` are further forms of the first
+file's item, or the one item of a node with no file. A drag's count is its
+items, so the app sets it by what each node carries: a card with a picture and
+a caption is one item, and a collection with a file for each member one item
+per member; the system shows the count, and Exact adds none. A receiver takes
+the form it reads, so one that takes the picture leaves its caption, and an
+Exact app's `drop` takes all three. On iOS a first file that is itself text
+keeps the `url` and `text` on an item of their own (LLP 1094.000 D4, D5). A
+file the app opens as a database is not one to drag: on Apple and Android the host opens and closes the file as a
 destination asks for it, which drops SQLite's locks on it
 ([How To Corrupt An SQLite Database File, §2.2](https://sqlite.org/howtocorrupt.html#_posix_advisory_locks_canceled_by_a_separate_thread_doing_close_)),
 so drag a copy made with `storage.fs` while the database is closed, or an
@@ -2789,7 +2972,16 @@ reads. The copies are temporaries the receiver may keep: in the system's
 folder for large temporary files (as `systemd-path temporary-large` names
 it), aged as the system's configuration ages that folder, or in a Flatpak
 app's own cache, which the app empties of copies unused for 30 days as it
-starts and as each drag makes its folder.
+starts and as each drag makes its folder. Linux gives formatted text as
+`text/html`. In a Windows window a mouse drags the node through OLE, as a
+Win32 app drags: its `text` as `CF_UNICODETEXT` and `CF_TEXT`, its `url` as
+the shell's `UniformResourceLocator`, its formatted text as `CF_HTML` and
+Rich Text Format, and its files as `FileGroupDescriptorW` and
+`FileContents`, then as `CF_HDROP` once their copies are made; an `app:/`
+file goes as a copy, never as the app's own file. The drag carries the
+node's picture through `IDragSourceHelper`, and the window displays
+incoming drag pictures through `IDropTargetHelper`; a touch or a pen does
+not lift there yet (LLP 1094.000 D20).
 
 `beforeunload` is DOM's: the window is about to close or the app to quit
 (macOS: its close button, File ▸ Close Window, ⌘Q; the web: leaving the page).
@@ -2830,7 +3022,7 @@ Windows and Linux keyboards, the Edit menu, an iPad's hardware keyboard) with
 the focus at a node or inside it are heard by the nearest node with the
 handler, itself or an ancestor — so a node with one takes the focus, as a
 `key` node does. With nothing focused they go to the first root, as the
-DOM's go to `<body>` (web, macOS and iOS; the Edit menu's item is enabled
+DOM's go to `<body>` (web, macOS and iOS, and the chord on Windows; the Edit menu's item is enabled
 while the root has the handler; a Mac sheet's own window holds none). On the web and macOS Paste and Match Style
 (⌥⇧⌘V on the Mac) is a `paste` too, as Chrome's is: an app that treats it
 apart tells by the key before it, as a page does. In a field whose node or
@@ -3062,6 +3254,18 @@ visible. A later change to the binding updates the field normally. The
 caret follows the accepted part of the edit. The terminal currently displays
 the bound text between keystrokes even when the action only validates.
 
+A `select`, an `input type="range"` and a `date`, `time` or `datetime-local`
+input follow the same rule for their `input` and `change` actions, on every
+host: the control shows its bound `value` after its own action assigns state
+that expression read, the old value included, so `level = min(v, 40)` stops a
+range at 40 and `pick = pick` refuses a choice. With both handlers, `change`
+carries the value the control shows after its `input` action, as the DOM's
+`change` reads the element: a cap in `input` holds though `change` assigns
+what it is given. An action that writes nothing, or only `send`s a mutation
+whose reply will write the value, leaves the person's choice showing until
+the binding changes. A checkbox, a switch and a radio show their bound
+`checked` after every action.
+
 While an input method composes in a text field or a textarea (Japanese kana
 before its kanji, pinyin, a Korean syllable), `input` fires at every change
 with the composing text in the value, as the DOM's does, on every host that
@@ -3177,11 +3381,18 @@ macOS, iOS and iPadOS with a hardware keyboard, Linux):
   `keycapture`, `key` and `keyup` handlers hear the key after the
   `aria-keyshortcuts` buttons, as the DOM's `window` listeners hear a key
   whose target is `<body>`, and a `preventDefault()` there cancels the key's
-  default (Tab's move to the first stop; the terminal's scroll). The root
-  takes no focus by it: no `focus` event, no ring, no Tab stop. So on the
-  web, macOS, iOS, Linux and Windows. The terminal's root hears `key` alone,
-  and first, as its focused node's handler does: before the shortcuts and a
-  dialog's Escape. Android hands keys only to a focused field.
+  default (Tab's move to the first stop; the terminal's scroll). Hearing a
+  key this way does not focus the root: it gets no `focus` event and no
+  ring. So on the web, macOS, iOS, Linux and Windows. Nor is the first root
+  a Tab stop for what it hears this way: a `key`, `keyup`, `copy`, `cut` or
+  `paste` handler alone gives it no `tabindex` on the web and no focus on
+  the other hosts, so a click on the page's text does not focus the root
+  and Tab does not stop at it; a `press`, `focus` or `blur` handler, or a
+  `tabindex`, makes it a stop as it makes any element one. On tvOS, where
+  a node hears the remote only while it holds the focus, such a root stays
+  a stop. The terminal's root hears `key` alone, and first, as its focused
+  node's handler does: before the shortcuts and a dialog's Escape. Android
+  hands keys only to a focused field.
   On the Mac a click on a `button`, or on a box that is only pressable, leaves
   the focus where it is, as a click on an AppKit button does: a field beside
   it keeps its caret, and its pending `change` is committed before the `press`
@@ -3569,7 +3780,7 @@ The command names are:
 
 `blur`, `copyText`, `deliveryActivate`, `deliveryCheck`, `fastSeek`, `focus`, `format`,
 `load`, `navigate`, `traverseHistory`, `stopLoading`, `captureScreenshot`, `openDevTools`,
-`openURL`, `requestFullscreen`, `exitFullscreen`, `requestPictureInPicture`, `exitPictureInPicture`, `removeAllRanges`, `selectText`, `setSelectionRange`, `setRangeText`, `setScheme`, `setLocale`, `setMode`, `setRootFontSize`, `setPageZoom`, `setWindowOpacity`, `showPicker`, `share`, `saveFile`,
+`openURL`, `requestFullscreen`, `exitFullscreen`, `requestPictureInPicture`, `exitPictureInPicture`, `removeAllRanges`, `selectText`, `setSelectionRange`, `setRangeText`, `setScheme`, `setLocale`, `setMode`, `setRootFontSize`, `setPageZoom`, `setWindowOpacity`, `setWindowAlwaysOnTop`, `setWindowIgnoreMouseEvents`, `setBounds`, `setAspectRatio`, `showPicker`, `share`, `showFile`, `saveFile`,
 `showOpenFilePicker`, `showDirectoryPicker`, `showSaveFilePicker`, `requestPermission`, `cancelReorder`, `scrollIntoView`, `scrollBy`, `showModal`, `showPopover`, `hidePopover`, `togglePopover`,
 `hideWindow`, `startViewTransition`,
 `haptic`, `postMessage`, `reload`, `relaunch`, `close`,
@@ -3584,7 +3795,7 @@ argument validation. Use the working implementation when selecting arguments:
 | Operation | Starting point |
 | --- | --- |
 | `observe(name)`, `observe(name, Attributes(...), severity)`, `observeAttributes(Attributes(...))`, `observeError(message)`, `observeError(message, type)` or `observeFeedback(id, message[, rating[, min, max]][, Attributes(...)])`: optional Observe events, attributes merged into later events, error reports and user feedback. Feedback's attributes come last; a rating without a scale is on 0 to 10. Attributes use a shape constructor. Event names contain 1–256 characters and do not start with `expo.`; severity recognizes `trace`, `debug`, `info`, `warn`, `error` and `fatal`, defaulting to `info`. Declare the `observe` launch module and its project configuration to dispatch them. | [Observe configuration](../modules/observe/README.md), [compiler tests](../contract/cli/tests/it/observe_commands.rs) |
-| `postMessage(text, target)`: ordered messages to a canvas by literal surface name, or string replies and host updates to a live iframe by `id` on Apple and both web executors; iframe targets may compute. Missing, ambiguous, replaced or navigation-revoked iframe targets are dropped without entering the canvas queue. | LLP 1020 §11, [iframe fixture](../scripts/fixtures/iframe-post-messages.contract), [compiler tests](../contract/cli/tests/it/post_message.rs) |
+| `postMessage(text, target)`: ordered messages to a canvas by literal surface name, or string replies and host updates to a live iframe by `id` on Apple and both web executors; iframe targets may compute. Missing, ambiguous, replaced or navigation-revoked iframe targets are dropped without entering the canvas queue. A direct Apple iframe or a web iframe reports `close=` once when guest navigation revokes its message channel, including a reload of the same URL. To reopen the app’s original URL, put the iframe in `for mount in [generation] key=mount` and increment `generation` in its close action. The fresh mount can exchange messages after the guest announces it is ready. | LLP 1020 §11, [iframe fixture](../scripts/fixtures/iframe-post-messages.contract), [compiler tests](../contract/cli/tests/it/post_message.rs) |
 | `navigate(id, url)`, `traverseHistory(id, delta)`, `reload(id)` or `reload(id, ignoreCache=true)`, `stopLoading(id)`: move the mounted `iframe` with that `id`, by the Navigation API's and WebDriver BiDi's names; bare `reload()` stays the development host's reboot. The frame reports with `navigate=`, `currententrychange=`, `navigatesuccess=` and `navigateerror=`, each with a `FrameNavigation` record as the action's optional last parameter. On Apple a frame with `partition=` is a top-level page in that partition's own storage (`persist:` names last across launches) and takes them all; an unpartitioned frame refuses the commands (`navigateerror`, `NotSupportedError`). Android keeps a `persist:` partition as a WebView profile where its WebView has profiles and a navigation listener (`exactPage().iframePartition` is then true), refuses every other partition (`navigateerror`, `NotSupportedError`), and there a kept partition takes the events and the commands as on Apple, but for `ignoreCache=true` (`NotSupportedError`: WebView has no reload from origin); a failed load shows Chromium's error page, and a document's title comes with its `navigatesuccess` (LLP 1020.002 §11). The web honours no `partition` (`exactPage().iframePartition` is false) and gives a same-origin frame what the browser lets a page see. A literal id no `iframe` carries is refused here; `partition` beside `sandbox` (`lower-iframe-partition-sandbox`), beside `message=` or a `postMessage` to it (`lower-iframe-partition-message`), or with a literal `src` that is not a web page (`lower-iframe-partition-src`) is refused. A partition is cleared with `clearSiteData` from `@exact/browser`: `send m = clearSiteData(partition=…, types=[…])`, or from data code `await clearSiteData({ partition, types })` once the Contract names the send (LLP 1133.002 D14); Android clears `"cookies"` or all of a partition (`"*"`), and refuses `"storage"` or `"cache"` without `"*"` (`NotSupportedError`). On Apple any frame that handles `newwindow=` asks for windows, with a `FrameNewWindow`: a `new-window` (`window.open` with features) from a partitioned frame has already opened as the platform's popup in the same partition; a `foreground-tab` or `background-tab` (`target=_blank`, ⌘-click), or a `new-window` from an unpartitioned frame (part of the app's page), opened nothing and is the app's; `download=` reports a download with a `FrameDownload`. Dialogs, file inputs, a download's destination and another app's scheme are the platform's sheets and panels, and `requests` under the agent (`dialog`, `open-file`, `save-file`). A guest's `window.print()` prints its own frame (a PDF frame the PDF's pages): on macOS the print panel, a sheet on the window, and the `print` request under the agent, for a web view's main frame or a PDF in a frame below it (another frame below it does not print: no public API prints it); the web prints as the browser does; iOS does not print yet. `captureScreenshot(id, "app:/tmp/shot.png")` writes a PNG of any frame's guest, and `clip=DOMRect(x=…, y=…, width=…, height=…)` a part of it in the guest's CSS pixels, as a pinch or pan leaves it; the frame answers with `capture=` and a `FrameCapture` (`path`, `width`, `height`, or `error` and `message`); a literal path outside `app:/data`, `app:/cache` and `app:/tmp` is refused here (`lower-frame-capture-path`); the web answers `NotSupportedError`. On Apple an unpartitioned, unsandboxed frame of a local PDF (`app:/` or `assets/`) shows it in PDFKit's `PDFView`, `#page=N` opening at that page. Data code that holds the grant `browser.automation` drives a partitioned frame with `@exact/browser-automation` (WebDriver BiDi's `evaluate`, `callFunction`, `addPreloadScript`, `performActions`, `handleUserPrompt`, `setDownloadBehavior`, `captureScreenshot`); while it drives one, the frame's dialogs fire `userpromptopened=` with a `FrameUserPrompt` instead of showing a sheet, until a person's input takes the frame back. On Android a kept partition takes `evaluate`, `callFunction` and `addPreloadScript`: a `sandbox` runs in a WebView execution world in the documents that start after the app first names it (`InvalidStateError` before), and without one a promise is not awaited and a preload script is refused (`NotSupportedError`, naming `sandbox`), since Exact puts nothing in the page's own world; input, prompts, downloads and pictures answer `NotSupportedError` there. `openDevTools(id)` opens the platform's inspector for a frame's guest, as Electron's `<webview>.openDevTools()`: on macOS Safari's Web Inspector in a window of its own (brought to the front when open), through WebKit's private `_inspector`; iOS makes the frame inspectable from a Mac's Safari › Develop; the web refuses it in the log | LLP 1020.002, [fixture](../scripts/fixtures/iframe-partition.contract), [windows](../scripts/fixtures/iframe-windows.contract) |
 | `focus(id)` | [Markdown Stress](../apps/markdown-stress/app.contract) |
 | `format(id, command[, argument])`: a Markdown editor's toolbar command ([Markdown](#markdown-markup-format-select)) | [Markdown Stress](../apps/markdown-stress/app.contract) |
@@ -3594,17 +3805,20 @@ argument validation. Use the working implementation when selecting arguments:
 | `setRangeText(id, text[, start, end[, selectionMode]])`: a field's range replacement, one `input`, preserve selection by default; one undo step on macOS, focused iOS fields and the Markdown editor ([form controls](#form-controls-radio-inputevent-setselectionrange)) | [Chrome comparison](../host/web/tests/field-range.test.mjs) |
 | `copyText(text)` | [Messages](../apps/messages/app.contract) |
 | `startTrace_EXPERIMENTAL()`, `stopTrace_EXPERIMENTAL()`: experimental, so named while the trace's fields may still change; a recording of each UI update UIKit makes, observed without asking for one or for a frame rate (iOS and tvOS 18 and later), elsewhere of each display-link callback, from which it estimates the frames the display showed again, from an app's own control and in any build, a production one included; `stopTrace_EXPERIMENTAL()` puts the trace on the clipboard as compact JSON and in a `trace-recording-*.json` file in the app's temporary directory; `stopTrace_EXPERIMENTAL(maxBytes)` copies it cut to that many bytes (its totals and scroll segments as rows, then the frames late the longest first, as many as fit), for a conversation that limits a message (a budget too small for its totals gets a note naming the size that fits them; that note can exceed the requested budget), and still saves the whole trace. On iOS it splits each scroll a person makes of an element's scroller, a route's page or the document into its drag and its glide, with its frame rate and delay relative to the display’s fastest rate; a Mac recording follows no scroller. It lists each late frame with its cause, its scroll offset, its update's phases, the main thread's busy time, its overrun and commit time, batches and host phases; [Frame trace fields](#frame-trace-fields) says what each field means. Apple hosts (tvOS, with no clipboard, only saves the file); the web and Linux refuse it in the journal | [`TraceRecording.swift`](../host/apple/Sources/ExactKit/TraceRecording.swift) |
-| `openURL(url)`: an absolute `http`, `https`, `mailto` or `tel` URL, or one of a scheme app.json's `open_url.schemes` declares (`"open_url": {"schemes": ["vscode", "zed"]}`, an editor's deep link), opened by whatever the system registered for it; the web's JS target, Android, macOS and iOS open declared schemes and journal one nothing could open. On the web the browser asks first. Under the agent these hosts journal the declared scheme instead (`openURL vscode: …`). Under the agent an `http` or `https` URL opens in the driver's browser on the web, in a tab the drive does not control, while macOS and iOS journal it and open nothing, so a test cannot go on in the opened page. `openURL(url, id)` also says whether it opened, as Electron's `shell.openExternal` does: `change` at the element `id` names hears `opened` when the system took the URL, or `failed` when it was refused or nothing could open it (no app registered for its scheme, a host with no browser). The web hears `opened` for any URL it hands the browser, which does not say what opened it. Where the agent's drive journals an open instead, macOS answers whether an app is registered for the URL and the other hosts answer `opened`. A link's `href` of a declared scheme opens on macOS and iOS, which hand followed links to `openURL`; Android and the web keep inline links to the four ordinary schemes. `file`, `javascript`, `data` and the other schemes that run or read content cannot be declared. Any other scheme is refused in the journal (LLP 1133.000 §2) | No Contract fixture; the hosts' dispatch, such as [`host/web-js/commands.js`](../host/web-js/commands.js), [`OpenURL.swift`](../host/apple/Sources/ExactKit/OpenURL.swift) |
+| `openURL(url[, id][, target="_self" \| "_blank"])`: an absolute `http`, `https`, `mailto` or `tel` URL, or one of a scheme app.json's `open_url.schemes` declares (`"open_url": {"schemes": ["vscode", "zed"]}`, an editor's deep link), opened by whatever the system registered for it; the web's JS target, Android, macOS and iOS open declared schemes and journal one nothing could open. On the web the browser asks first. Under the agent these hosts journal the declared scheme instead (`openURL vscode: …`). With `target="_self"` (literal `"_self"` or `"_blank"`, default `"_blank"`), the web hosts accept only an absolute `http` or `https` URL and navigate the current tab via `location.assign` so Back returns to the app (for post-fetch redirects such as hosted checkouts or SAML/OAuth hand-backs; sign-in uses `@exact/oauth` / `openAuthSession`), and under the agent journal target and origin only (`openURL _self <origin> …`) without navigating; native hosts ignore `target` and open via the system handler as today. Under the agent an `http` or `https` URL with the default `"_blank"` opens in the driver's browser on the web, in a tab the drive does not control, while macOS and iOS journal it and open nothing, so a test cannot go on in the opened page. `openURL(url, id)` also says whether it opened, as Electron's `shell.openExternal` does: `change` at the element `id` names hears `opened` when the system took the URL, or `failed` when it was refused or nothing could open it (no app registered for its scheme, a host with no browser). The web hears `opened` for any URL it hands the browser, which does not say what opened it. Where the agent's drive journals an open instead, macOS answers whether an app is registered for the URL and the other hosts answer `opened`. A link's `href` of a declared scheme opens on macOS and iOS, which hand followed links to `openURL`; Android and the web keep inline links to the four ordinary schemes. `file`, `javascript`, `data` and the other schemes that run or read content cannot be declared. Any other scheme is refused in the journal (LLP 1133.000 §2) | No Contract fixture; the hosts' dispatch, such as [`host/web-js/commands.js`](../host/web-js/commands.js), [`OpenURL.swift`](../host/apple/Sources/ExactKit/OpenURL.swift) |
 | `setScheme(scheme)`: the app's scheme, `"light"`, `"dark"` or `"system"` (follow the system's appearance) | [Caltrain](../apps/caltrain/app.contract), [Markdown](../apps/markdown/app.contract) |
 | `setLocale(tag)`: the language the app's strings read, over the host's locale: `t(…)` texts, `lang`, `dir` and `exactTime().resolvedLocale` follow the table `tag` resolves to, by the lookup the host's locale takes (`"de-AT"`, then `"de"`, then the base). `exactTime().locale` and `formatLocale` stay the device's. The choice is kept across launches and applies before the first frame of the next; `setLocale("")` forgets it and follows the host's locale. A literal tag is checked here (`type-set-locale`), a computed one in the log when it runs; an app with no strings tables is refused (`type-strings-missing`) | [strings tests](../contract/cli/tests/it/strings.rs) |
 | `setMode(axis, value)`: sets one of the window's app modes, an axis of the app's design (`app.forma`) to one of its values, as `setMode("dark-style", "dim")`; a subtree pins its own with `-exact-mode` (LLP 1121 D5) | [Forma recipe](recipes/forma.md), [compiler tests](../contract/cli/tests/it/forma.rs) |
 | `setRootFontSize(px)`, `setRootFontSize("125%")`, `setRootFontSize("medium")`: CSS's `:root { font-size }`, the root font size every `rem` follows, in px above 0, laid out in the action's own commit; `px` lengths stay. It stands over the host's own size (the browser's setting, iOS Dynamic Type, 16 on macOS and Linux), as an author's `html { font-size: 20px }` stands over a browser's font-size setting, and `"medium"` hands the size back to the host. A percentage (CSS's number syntax, above 0) is that share of the host's size and follows it as the host's changes (LLP 1121 D6). A literal of 0 or less is refused here, a computed one in the log when it runs. Not kept across a launch: set it again from a mount task (LLP 1069.000 D3) | [rem tests](../contract/cli/tests/it/rem.rs) |
 | `setPageZoom(factor)`: the window's page zoom, as View ▸ Zoom In sets it and Electron's `webContents.setZoomFactor`: a CSS px is `factor` points, so the viewport, media queries, `px` and `rem` all follow; `setPageZoom(1)` is Actual Size, and a factor is clamped to 0.25–5. For an app whose own ⌘0, ⌘= and ⌘- commands keep their own steps ([The Mac's menu bar](#keys)). The Mac's; iOS, Linux, Windows and the web refuse it in the journal (LLP 1021 §5.3.1) | [`PageZoomMacTests`](../host/apple/tests/ExactKitTests/PageZoomMacTests.swift) |
 | `exitFullscreen()`, `setWindowOpacity(opacity)`: what a quit the app holds does to its window before it quits, as Electron's `setFullScreen(false)` and `setOpacity(0)`. `exitFullscreen()` is the web's `document.exitFullscreen()`: on the Mac the session's window leaves its full-screen space (a video's own full screen is `requestFullscreen(id)`'s); nothing happens when nothing is full screen. `setWindowOpacity` draws the session's window at an opacity from 0 (unseen, still key and still hearing keys) to 1 (`NSWindow.alphaValue`); a literal outside 0–1 is refused here (`type-window-opacity`). The Mac's; the web refuses `setWindowOpacity`, and iOS and Linux refuse both, in the journal. The agent's `state.windows` shows each window's `fullScreen` and `opacity` (LLP 1069.010) | [calls tests](../contract/cli/tests/it/calls.rs), [`WindowCommandsMacTests`](../host/apple/tests/ExactKitTests/WindowCommandsMacTests.swift) |
-| `hideWindow()`: the session's window put away with the app still running, as Electron's `BrowserWindow.hide`, for a menu-bar utility whose window goes once its work is done. On the Mac it is what the person's ⌘W does under `host.macos.window.keepRunning` or while a status item is placed: the window is ordered out, its session kept, `exactPage().visibilityState` reads `hidden` and `persisted` `true`, and the next bare `focus()`, Dock click or status-item press shows it as a restore (`restores`). Where the app would end without its window (neither, or a `navigate-new` app), it is refused in the journal and the window stays; `close()` still closes the window and ends the app. On Windows it is what the close button does under `host.windows.window.keepRunning`, and refused in the journal without it. iOS, Linux, Android and the web refuse it in the journal (LLP 1133.025 D4) | [window command tests](../contract/cli/tests/it/window_commands.rs), [`WindowCommandsMacTests`](../host/apple/tests/ExactKitTests/WindowCommandsMacTests.swift) |
-| `startViewTransition()`: the action's commit cross-fades the whole window from how it looked before, as the web's `document.startViewTransition()` with the root's default animation, over 0.25 s. It takes no argument (`type-view-transition`). For a change that replaces most of the screen with no route of its own, such as a switch of the app's whole data set. The commit's own pushes and pops land without their own animation; a sheet or dialog it opens presents with its own. iOS runs `UIView.transition(with: window, options: .transitionCrossDissolve)`; a sheet the commit closes, or a dialog it closes with `close(id)`, slides out while what is beneath it cross-fades, and one that stays fades with the window. The Mac fades the window's content. iOS and the Mac fade under reduced motion too. The web (exact-web-js) runs the commit's tree update inside `document.startViewTransition` and cuts under reduced motion; the wasm web host and the painted hosts (Linux, Android, Windows) cut, with a journal line (LLP 1013.003) | [window command tests](../contract/cli/tests/it/window_commands.rs), [`ViewTransitionIOSTests`](../host/apple/tests/ExactKitTests/ViewTransitionIOSTests.swift), [`ViewTransitionMacTests`](../host/apple/tests/ExactKitTests/ViewTransitionMacTests.swift), [window transition test](../host/web-js/window-transition.test.mjs) |
+| `setWindowAlwaysOnTop(flag)`, `setWindowIgnoreMouseEvents(flag)`: one boolean each (`type-window-flag`). The session's window floats above ordinary windows on the current Space, or passes clicks to the window underneath. The Mac's; every other host refuses them in the journal | [floating window recipe](recipes/floating-window.md), [window command tests](../contract/cli/tests/it/window_commands.rs) |
+| `setBounds(bounds[, animate])`, `setAspectRatio(ratio)`: the session's window takes the outer frame a `DOMRect` gives, in one step or, with `true`, animated (`type-window-bounds`), and keeps its content to a width-to-height ratio, which 0 unlocks (`type-window-aspect`). The Mac's; every other host refuses them in the journal | [window bounds recipe](recipes/window-bounds.md), [window command tests](../contract/cli/tests/it/window_commands.rs) |
+| `hideWindow()`: the session's window put away with the app still running, as Electron's `BrowserWindow.hide`, for a menu-bar utility whose window goes once its work is done. On the Mac it is what the person's ⌘W does under `host.macos.window.keepRunning` or while a status item is placed: the window is ordered out, its session kept, `exactPage().visibilityState` reads `hidden` and `persisted` `true`, and the next bare `focus()`, Dock click or status-item press shows it as a restore (`restores`). Where the app would end without its window (neither, or a `navigate-new` app), it is refused in the journal and the window stays; `close()` still closes the window and ends the app. On Windows and Wayland Linux it is what the close button does under `host.windows.window.keepRunning` / `host.linux.window.keepRunning`, and refused in the journal without it. iOS, Android, DRM/headless Linux, and the web refuse it in the journal (LLP 1133.025 D4) | [window command tests](../contract/cli/tests/it/window_commands.rs), [`WindowCommandsMacTests`](../host/apple/tests/ExactKitTests/WindowCommandsMacTests.swift) |
+| `startViewTransition()`: the action's commit cross-fades the whole window from how it looked before, as the web's `document.startViewTransition()` with the root's default animation, over 0.25 s. It takes no argument (`type-view-transition`). For a change that replaces most of the screen with no route of its own, such as a switch of the app's whole data set. The commit's own pushes and pops land without their own animation; a sheet or dialog it opens presents with its own. iOS runs `UIView.transition(with: window, options: .transitionCrossDissolve)`; a sheet the commit closes, or a dialog it closes with `close(id)`, slides out while what is beneath it cross-fades, and one that stays fades with the window. The Mac fades the window's content. iOS and the Mac fade under reduced motion too. The web (exact-web-js) runs the commit's tree update inside `document.startViewTransition` and cuts under reduced motion; the painted hosts (Linux, Android, Windows) draw the window's last frame over the commit and fade it out with CSS `ease`, the old look's share and the new look's adding up as the web's two images do; there the commit's own push or pop lands at once, a sheet keeps its own motion under the fade, and a plan that names `startViewTransition` keeps a drawing of each frame it shows to fade from. They cut under reduced motion, with a journal line, as the web does. The wasm web host cuts, with a journal line (LLP 1013.003) | [window command tests](../contract/cli/tests/it/window_commands.rs), [`ViewTransitionIOSTests`](../host/apple/tests/ExactKitTests/ViewTransitionIOSTests.swift), [`ViewTransitionMacTests`](../host/apple/tests/ExactKitTests/ViewTransitionMacTests.swift), [window transition test](../host/web-js/window-transition.test.mjs) |
 | `share(title=, text=, url=, files=)`: the system share sheet by the Web Share API's names, at least one of `text`, `url` and `files`, each its own item of the sheet (pass a picture alone to share only it, as a Share Card button does; `contract vocab share`); `url` absolute `http(s)`. `files=` lists `app:/` files, each behind the app's `fs.read` grant (on Apple a regular file of at most 64 MB, reached through no symbolic link), and `"#id"` entries: a PNG of that element as it is drawn now, at the display's scale, named by the share's `title` (else by the id) (iOS and macOS; the web refuses it, `share: refused: a picture of an element is not available on the web`, and Android refuses it, though it shares `app:/` files; Linux refuses files). A literal `#id` no element carries is refused here (`lower-share-picture`), a missing one at run time in the journal. Offer it where `exactPage()`'s `canShareFiles` and `canSharePictures` hold (LLP 1125 D12). The outcome is a journal line. A file the app opens as a database is not one to share: on Apple and Android the host opens and closes the file, which drops SQLite's locks on it ([How To Corrupt An SQLite Database File, §2.2](https://sqlite.org/howtocorrupt.html#_posix_advisory_locks_canceled_by_a_separate_thread_doing_close_)); share a copy made with `storage.fs` while the database is closed, or an export of its rows | [share corpus](../contract/corpus/share.contract), [Metronome](../apps/metronome/app.contract) |
 | `showPicker(id)`, export `saveFile(id, from, suggestedName)`: the host copies the `app:/` file `from` to where the person chooses; `change` at `id` carries the chosen name, `cancel` a dismissal. As for `share`, a file the app opens as a database is not one to save: on Apple the copy's open and close drop SQLite's locks on it. `saveFile(id, text=…, suggestedName=…)` saves the text itself (UTF-8), no file written first and no grant, so "export what's on screen" is one press | [picker tests](../contract/cli/tests/it/picker.rs), [Fieldnotes](../apps/fieldnotes/app.contract), [Linux's save tests](../host/painted/src/presenter/save_tests.rs) |
+| `showFile(path, title=)`: opens an `app:/` file, behind the app's `fs.read` grant, in the platform's file viewer; `title=` is optional and defaults to the file's name. `contract vocab showFile` says what each host opens it in, which types can open in a tab on the web, where the rest download, and which hosts refuse it (LLP 1069.012) | [compiler tests](../contract/cli/tests/it/show_file.rs) |
 | `showOpenFilePicker(id[, multiple])` | [file-picker corpus](../contract/corpus/file-pickers.contract) |
 | `showDirectoryPicker(id)` | Same corpus |
 | `showSaveFilePicker(id, suggestedName)` | Same corpus |
@@ -3657,35 +3871,36 @@ integration. A recognized command name alone does not prove those prerequisites.
 
 On iOS and tvOS 18 and later (not Mac Catalyst), with the session's view in a window scene, a recording's frames are the UI updates UIKit makes for it, seen by a passive `UIUpdateLink` that asks for no update and no frame rate, so a scroll runs at the rate the system gives it and a period at rest has no frames. Elsewhere they are the callbacks of a display link that asks for the display's full rate. A passive recording pauses while the app is inactive or its view is outside a window; the next active update starts a new timing baseline.
 
-Presentation probe readings remain diagnostic until qualified on a physical device. They do not contribute to `hitchMs`, `hitchMsPerS` or `cause`.
+A frame is late by its gap or its commit alone. Presentation probe readings (`probe`, `screenLate`) remain diagnostic until qualified on a physical device: they make no frame late, and do not contribute to `lateFrames`, `hitchMs`, `hitchMsPerS` or `cause` (LLP 1144 D8).
 
 | Field | Meaning |
 |---|---|
+| `source` | what the recording read: `ui-updates`, UI updates through a passive `UIUpdateLink`; `display-link`, the sampler's display-link callbacks (a Mac, a system before iOS or tvOS 18, or a view not yet in a window scene) |
 | `t`, `from`, `to` | ms since the process started (the media clock): a UI update's expected presentation (`UIUpdateInfo.estimatedPresentationTime`), or a display-link callback's time |
 | `interval` | ms between a frame's expected presentation and the one before's, or between a display-link callback and the one before |
 | `period`, `periodMs` | the display's frame period in ms: for UI updates the fastest it runs (`maximumFramesPerSecond`), so a lower rate counts as missed frames; for a display link as the callback before announced it (`targetTimestamp − timestamp`). `periodMs` is the median |
 | `hz`, `thermal` | a total's frames per second; the device's thermal state (`ProcessInfo.thermalState`) when the recording began and, when it changed, when it ended. A hot device and Low Power Mode (`lowPowerMode`) can lower a ProMotion display's rate |
 | `phase` | `drag`: a finger moves the scroller (`isTracking` and `isDragging`); `glide`: it decelerates after release; `bounce`: it is past its content's edge; `moving`: it moves with no finger on it (an animation, the app's own scroll); `rest`: no scroll, and every frame on a Mac, which follows no scroller |
 | `scroller` | the scroller a frame was read from: its node's test id, else `#` and its id, else `node` and the node's number, and `page` for the document's; a second scroller of one name is `name (2)` |
-| `offset` | a late frame's scroller offset in points as its update committed it, along the scroller's axis (y, or x for a sideways one) |
+| `offset` | a late frame's or a motion row's scroller offset in points as its update committed it, along the scroller's axis (y, or x for a sideways one) |
 | `missed` | frames the display showed again: `round(interval / period) − 1` |
 | `quiet` | a gap between UI updates that owed no frame: no scroll continued through it, no batch was pending at its start, and the main thread was free for a period or more of it. A new batch or first scroll after rest does not owe earlier frames. It is not late, misses nothing, and counts one period of its total's `ms` |
 | `cause` | what made a late frame late, by the part its `hitchMs` came from: `update`, its UI update's work ran past the completion deadline; `main`, the main thread was busy before the update began (its `start` longer than its `work`) or through all of a gap but one period; `rate`, a gap in which something moved, the main thread was free for a period or more of it, and UIKit made no update (the system's rate, as an animation at 80 Hz has, or the render server holding updates back). A display link's callback gap is `main`. `causes` counts them in a total |
-| `start`, `events`, `links`, `work` | a UI update's phases (UIUpdateActionPhase.h), ms: from its `modelTime` to its event dispatch, which work the main thread was busy with before it delays (about 0.5 ms when nothing does); its touch and gesture handling; its display links' callbacks; and its work from event dispatch to the end of its Core Animation commit, the three before it included. `meanWorkMs` and `maxWorkMs` are a total's |
+| `start`, `events`, `links`, `work` | a UI update's phases (UIUpdateActionPhase.h), ms: from its `modelTime` to its event dispatch, which work the main thread was busy with before it delays (about 0.5 ms when nothing does); its touch and gesture handling; its display links' callbacks; and its work from event dispatch to the end of its last Core Animation commit, the three before it included. An update that dispatched low-latency events (Apple Pencil's) commits twice; a frame is kept as its update completes, after both. `meanWorkMs` and `maxWorkMs` are a total's |
 | `overrun` | how late the frame's commit was, ms: for UI updates, past their completion deadline (`UIUpdateInfo.completionDeadlineTime`), which delays the frame's presentation; for a display link on iOS and tvOS 18 and later, the same, or, when larger, how late an update that sampled no frame committed since the frame before; elsewhere, how long past the frame's target the main thread's turn ran |
-| `commit` | how long Core Animation's commit took, ms, the layout and drawing of the layers that needed it included: from the update's `beforeCATransactionCommit` to its `afterCATransactionCommit`. `meanCommitMs` is a total's |
-| `main` | ms of main-thread run-loop turns since the frame before: for UI updates, from the end of its commit to the end of this one's |
+| `commit` | how long Core Animation's commit took, ms, the layout and drawing of the layers that needed it included: from the update's `beforeCATransactionCommit` to its `afterCATransactionCommit`, and its low-latency commit's too where it had one. `meanCommitMs` is a total's |
+| `main` | ms of main-thread run-loop turns since the frame before: for UI updates, from the completion of the update before to the completion of this one |
 | `own`, `ownMeanMs`, `ownMaxMs` | the recorder's own main-thread time in a UI update, ms, its probe's presentation included, and a total's mean and most |
 | `batches`, `apply` | the app's batches applied in the frame, and the ms applying them took |
 | `phases`, `unattributed` | main-thread ms by Exact host phase in the interval (`runtime` is waiting on the runner and the kernel's layout); `unattributed` is the rest: idle, UIKit's layout, the commit |
 | `hatches` | per frame, ms in each hatch call; in the report, `not timed in a production build` where the bake installs no diagnostics |
 | `phasesCoverage`, `coverage` | `partial` when the host phases or hatch calls kept no longer reach back over the whole frame |
 | `hitchMs`, `hitchMsPerS` | delay relative to the display’s fastest rate, and that delay per second. This includes lower system cadence (`rate`) and is not Apple’s scroll hitch ratio. A frame counts once, by the larger of its callback gap beyond one period and its commit delay rounded up to a whole period; a gap right after a late commit of the frame's own UI update counts only what that commit's delay did not. Each late frame carries its own part as `hitchMs`. Presentation probe readings are diagnostic and excluded from this estimate. |
-| `frames`, `ms`, `lateFrames`, `worstIntervalMs`, `meanMainMs`, `maxMainMs` | a total's frames, its length, its frames late by any measure (including diagnostic probe readings), its longest interval, and its main-thread time per frame, mean and most |
-| `screenLate` | ms a frame reached the screen after UIKit expected it (`UIUpdateInfo.estimatedPresentationTime`), when over half a period, as the presentation probe saw it: with UI updates, a recording keeps two transparent one-point Metal layers and, as each update for which a drawable of either is ready (cleared off the main thread) begins its commit, presents that drawable on its own; its `presentedTime` is when the composite holding it reached the screen. The simulator's Metal has no `presentedTime`: there the probe presents and hears nothing |
-| `unshown` | a frame whose probe drawable was never shown (a `presentedTime` of 0, as for a frame the render server skipped for a later one), so the frame before stayed on screen in its place; in a total, how many |
-| `probed` | in a total, the frames the probe reported, late or not |
-| `render` | on iOS and tvOS, what in the window costs the render server work of its own each frame it composites it, read once as the recording stops (`ms`, how long that took): `layers`, the visible layers; `rows` under `columns`, one per `kind`, `place` and `node` (the Exact node's test id, else `#` and its id, else `node` and its number), with the `top` and `height` its layers span and their `count`; a kind more than four nodes have in one place is one row, its `node` how many. A `kind` is `backdrop` (a `CABackdropLayer`, which UIKit's blur and glass use: it renders what lies behind it first), `portal` (another part of the tree rendered again), `filter`, `blend`, `mask`, `shadow` (without a `shadowPath`), `group` (group opacity) or `rasterize`, each an offscreen pass, or `metal` (a Metal layer, as MapKit's map, which the GPU draws itself). `backdrop` and `portal` are Core Animation's private classes, told by name only in a development build: a production build names none (LLP 1035.003), so there a backdrop's blur is a `filter` and a portal is not reported. A `content` row is in the followed scroller's content coordinates, so a late frame's `offset` to `offset` plus the viewport's height is what was on screen; a `fixed` row (bars, overlays) is in the window's. The `fixed` rows come first. A list that builds its rows as they scroll in has only those near the viewport then. The compact copy keeps the rows that fit after its 12 worst late frames, and `shown` counts them |
+| `frames`, `ms`, `lateFrames`, `worstIntervalMs`, `meanMainMs`, `maxMainMs` | a total's frames, its length, its late frames (a gap that owed frames, or a commit past its deadline), its longest interval, and its main-thread time per frame, mean and most |
+| `screenLate` | ms a frame reached the screen after UIKit expected it (`UIUpdateInfo.estimatedPresentationTime`), when over half a period, when the presentation probe heard it was `presented`: with UI updates, a recording keeps two transparent one-point Metal layers and, as each update for which a drawable of either is ready (cleared off the main thread) begins its commit, presents that drawable on its own; its `presentedTime` is when the composite holding it reached the screen. The simulator's Metal has no `presentedTime`: there the probe presents and hears nothing |
+| `probe` | what the presentation probe said of a frame: `noDrawable`, no drawable was ready to present with it; `pending`, the probe had not heard of it when the recording stopped or the probe was removed (every frame, on the simulator); `zero`, its drawable's `presentedTime` was 0, as for a frame the render server skipped for a later one; `presented`, the probe heard when it reached the screen. In a total, how many frames had each, and `presentedLate` how many of those `presented` had a `screenLate` |
+| `motion` | the motion series (LLP 1144 D8): each kept update in which a scroller was dragged, glided, bounced or moved, as rows of `columns` (`t`, `scroller`, `offset`, `phase`, `overrun`, `turnOverrun`): the newest 4,096 (about 34 s at 120 Hz) of the 36,000 frames a recording keeps, with `dropped` the number left out. A UI update's row is written as it completes, so its `offset` is the one that update committed and its `overrun` that update's last commit's, 0 on time. A frame not judged by an update's deadline (a display-link callback before iOS or tvOS 18, or before its view was in a window scene) has a null `overrun`: its `turnOverrun` holds how long past its target the main thread's turn ran, and its `offset` is the one the turn before committed. A drag's repeated offset is a finger held still. `stalls` holds the `t` of each stall candidate: a glide's update judged by its deadline and late by no measure, whose offset repeats the update before's, between steps of more than `pixel` (one device pixel, in points) and the offsets' rounding (0.01 pt) on either side, in consecutive updates of one scroller. A glide's slow end, an edge it stops at and a snap's settle step a pixel or less and are not candidates; whether the display showed a frame again is Instruments' display track's to say. A scroll with no phase flag (`moving`) is moving only where its offset changed, so an update in which it did not advance has no row and shows as rows more than a period apart. A copy to paste leaves the rows to the whole trace, saying so in `shown`; the compact copy says how many rows and candidates the whole trace has |
+| `render` | on iOS and tvOS, what in the window costs the render server work of its own each frame it composites it, read once as the recording stops (`ms`, how long that took), counted as the scroll-feel recorder's render inventory counts it (`host/apple/feel/README.md`, "Render inventories"): `mounted`, the layers neither hidden nor transparent with their ancestors nor masked by an empty mask; `layers`, those whose bounds, clipped by their `masksToBounds` ancestors and the window, are not empty, and `bounds`, those clipped bounds summed in device pixels; `features`, the `[count, pixels]` of those layers with each feature that can need an offscreen pass: `mask`, `group` (group opacity over sublayers), `shadow` (without a `shadowPath`), `corner` (a rounded corner that clips sublayers), `filter` (a filter, or a compositing filter that blends), `rasterize` and `material` (a `UIVisualEffectView`, counted once, its own layers as nothing else); and `private`, the `[count, pixels]` of `backdrop` layers (a `CABackdropLayer`, which UIKit's blur and glass use: it renders what lies behind it first) and `portal` layers (another part of the tree rendered again), Core Animation's private classes, told by name only in a development build and `unavailable` in a production one (LLP 1035.003). `rows` under `columns` place those kinds, and `metal` (a Metal layer, as MapKit's map, which the GPU draws itself), one per `kind`, `place` and `node` (the Exact node's test id, else `#` and its id, else `node` and its number), with the `top` and `height` its layers span and their `count`; a kind more than four nodes have in one place is one row, its `node` how many. A `content` row is in the followed scroller's content coordinates, wherever it lies in the content, so a late frame's `offset` to `offset` plus the viewport's height is what was on screen; a `fixed` row (bars, overlays) is in the window's, inside it. The `fixed` rows come first. A list that builds its rows as they scroll in has only those near the viewport then. The compact copy keeps the counts and the rows that fit after its 12 worst late frames, and `shown` counts them |
 | `scrolledPt` | a segment's distance, from where its first interval began; none for the first segment of a scroller taken as it moved |
 | `droppedFrames` | frames after the first 36,000 (five minutes at 120 Hz), which a recording does not keep |
 | `lateShown`, `shown` | how many late frames (and in the compact copy, scroll segments) the trace reports of all there were. The full report keeps up to 200 late frames in time order, those late the longest by `hitchMs` when there are more; the compact copy lists the ones that fit, those late the longest first, and leaves out the segments at rest |

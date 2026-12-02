@@ -2,7 +2,7 @@ import { beforeAll, test, expect } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { webCompiler } from './module.mjs';
-import { analyze } from './page-style.mjs';
+import { analyze, rootOf } from './page-style.mjs';
 import { open } from '../../scripts/agent.mjs';
 import { drivable, engineTests, need } from '../../scripts/coverage.mjs';
 import { appDigest, chromium, suiteBrowser } from '../../scripts/agent-launch.mjs';
@@ -330,6 +330,7 @@ test('the render context reports UTC independently of the machine zone', async (
   const dir = mkdtempSync(resolve(import.meta.dir, '../../target/place-render-test-'));
   try {
     mkdirSync(resolve(dir, '.gen'));
+    writeFileSync(resolve(dir, '.gen/page-style.json'), '[]');
     writeFileSync(resolve(dir, 'shell.html'), '<html><head><title>Place</title><meta name="viewport" content="width=device-width">\n</head><body><div id="exact-root"></div><script type="module" data-entry src="./app.js"></script></body></html>');
     const entry = resolve(dir, 'probe.js');
     writeFileSync(entry, `import { placeReporter } from ${JSON.stringify(resolve(import.meta.dir, '../web/navigation/environment.js'))};
@@ -358,7 +359,7 @@ globalThis.__render = () => {
     expect({ status, stderr }).toEqual({ status: 0, stderr: '' });
     expect(html).toContain('<title>en-US/UTC/Asia/Tokyo/UTC/2-digit/function</title>');
     expect(html).toContain('<html lang="en-US" dir="ltr">');
-    expect([...html.matchAll(/<meta name="description" content="([^"]*)">/g)].map(m => m[1]))
+    expect([...html.matchAll(/<meta name="description" content="([^"]*)" data-exact-head>/g)].map(m => m[1]))
       .toEqual(['true,true,true/1:1,1:1,1:1', 'true,true,true/1:1,1:1,1:1']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 30000);
@@ -530,10 +531,12 @@ component Crawled
       if top(nav).name == "art"
         head title="Pikachu & \\"co\\"" description="An electric \\"mouse\\"\\u{D}" image="/art/25.png" canonical="/pokemon/25" robots="noindex"
       if top(nav).name == "cafe"
-        head canonical="/café" robots="max-image-preview:none"
+        head title=none description="Book details"
+        column
+          head title="Café" canonical="/café" robots="max-image-preview:none"
       text "page"
 `;
-  const crawled = page => [...page.matchAll(/<title>[^<]*<\/title>|<meta (?:name|property)="(?:viewport|description|robots|og:[a-z_]+|twitter:[a-z]+)" content="[^"]*">|<link rel="canonical"[^>]*>/g)].map(m => m[0]);
+  const crawled = page => [...page.matchAll(/<title>[^<]*<\/title>|<meta (?:name|property)="(?:viewport|description|robots|og:[a-z_]+|twitter:[a-z]+)" content="[^"]*"(?: data-exact-head)?>|<link rel="canonical"[^>]*>/g)].map(m => m[0]);
   const heads = {}, files = {};
   for (const renderer of ['rust', 'js']) await renderedPages(source, (_, html, dist) => {
     heads[renderer] = ['', 'art', 'café'].map(path => crawled(html(path)));
@@ -543,17 +546,20 @@ component Crawled
   expect(heads.js).toEqual(heads.rust);
   expect(heads.js[1]).toEqual([
     '<title>Pikachu &amp; "co"</title>', '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    '<meta name="description" content="An electric &quot;mouse&quot;&#13;">', '<meta name="robots" content="noindex">',
-    '<link rel="canonical" href="https://caltrain.exact.invalid/pokemon/25">', '<meta property="og:type" content="website">',
-    '<meta property="og:site_name" content="Caltrain">', '<meta property="og:title" content="Pikachu &amp; &quot;co&quot;">',
-    '<meta property="og:description" content="An electric &quot;mouse&quot;&#13;">', '<meta property="og:url" content="https://caltrain.exact.invalid/pokemon/25">',
-    '<meta property="og:image" content="https://caltrain.exact.invalid/art/25.png">', '<meta name="twitter:card" content="summary_large_image">',
-    '<meta name="twitter:title" content="Pikachu &amp; &quot;co&quot;">', '<meta name="twitter:description" content="An electric &quot;mouse&quot;&#13;">',
-    '<meta name="twitter:image" content="https://caltrain.exact.invalid/art/25.png">',
+    '<meta name="description" content="An electric &quot;mouse&quot;&#13;" data-exact-head>', '<meta name="robots" content="noindex" data-exact-head>',
+    '<link rel="canonical" href="https://caltrain.exact.invalid/pokemon/25" data-exact-head>', '<meta property="og:type" content="website" data-exact-head>',
+    '<meta property="og:site_name" content="Caltrain" data-exact-head>', '<meta property="og:title" content="Pikachu &amp; &quot;co&quot;" data-exact-head>',
+    '<meta property="og:description" content="An electric &quot;mouse&quot;&#13;" data-exact-head>', '<meta property="og:url" content="https://caltrain.exact.invalid/pokemon/25" data-exact-head>',
+    '<meta property="og:image" content="https://caltrain.exact.invalid/art/25.png" data-exact-head>', '<meta name="twitter:card" content="summary_large_image" data-exact-head>',
+    '<meta name="twitter:title" content="Pikachu &amp; &quot;co&quot;" data-exact-head>', '<meta name="twitter:description" content="An electric &quot;mouse&quot;&#13;" data-exact-head>',
+    '<meta name="twitter:image" content="https://caltrain.exact.invalid/art/25.png" data-exact-head>',
   ]);
-  expect(heads.js[0]).toContain('<meta property="og:url" content="https://caltrain.exact.invalid/">');
-  expect(heads.js[2]).toContain('<link rel="canonical" href="https://caltrain.exact.invalid/café">');
-  expect(heads.js[2]).toContain('<meta name="robots" content="max-image-preview:none">');
+  expect(heads.js[0]).toContain('<meta property="og:url" content="https://caltrain.exact.invalid/" data-exact-head>');
+  expect(heads.js[0]).toContain('<title>Caltrain</title>');
+  expect(heads.js[2]).toContain('<title>Café</title>');
+  expect(heads.js[2]).toContain('<meta name="description" content="Book details" data-exact-head>');
+  expect(heads.js[2]).toContain('<link rel="canonical" href="https://caltrain.exact.invalid/café" data-exact-head>');
+  expect(heads.js[2]).toContain('<meta name="robots" content="max-image-preview:none" data-exact-head>');
   expect(files.js).toEqual(files.rust);
   expect(files.js).toEqual(['User-agent: *\nAllow: /\nSitemap: https://caltrain.exact.invalid/sitemap.xml\n',
     '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>https://caltrain.exact.invalid/</loc></url>\n  <url><loc>https://caltrain.exact.invalid/caf%C3%A9</loc></url>\n</urlset>\n']);
@@ -565,31 +571,6 @@ test('both document renderers leave declared crawler paths to request routes', a
     expect(['robots.txt', 'sitemap.xml'].map(f => existsSync(resolve(dist, f)))).toEqual([false, false]),
   {}, { name: 'Caltrain', app: { id: 'test.heads', name: 'Caltrain', origin: 'https://caltrain.exact.invalid' } }, renderer);
 }, 1_800_000);
-
-test('JavaScript-rendered pages exclude a covered route’s deeper head', async () => {
-  await renderedPages(`routes nav
-  tab home "/" render=build
-    detail "/detail" render=build
-    plain "/plain" render=build
-
-component Heads
-  view
-    main navigationKey=\`\${top(nav).id}\` navigationBack="back"
-      head title="Root" description="Root description"
-      for e in stack(nav) key=e.id
-        column navigationKey=\`\${e.id}\`
-          if e.name == "home"
-            column
-              head title="Home" description="Home description"
-          if e.name == "detail"
-            head title="Detail" description="Detail description"
-          text e.name
-`, page => {
-    expect(page('')).toEqual(['Home', 'Home description']);
-    expect(page('detail')).toEqual(['Detail', 'Detail description']);
-    expect(page('plain')).toEqual(['Root', 'Root description']);
-  });
-}, 30000);
 
 test('JavaScript-rendered navigation keeps split facts without browser geometry', async () => {
   await renderedPages(`routes nav
@@ -1027,7 +1008,10 @@ component Pages
               column height=1000
 `, async (_, html, dist) => {
     const offpage = path => html(path).match(/\sdata-exact-offpage(?=[\s>=])/g)?.length ?? 0;
-    expect([how, offpage(''), offpage('detail'), /<html [^>]*data-scrolldocument/.test(html('detail'))]).toEqual([how, 0, 1, true]);
+    // On `render=build`, covered `home` on `/detail` is deferred (`data-exact-unbuilt`, LLP 1038)
+    // so `/detail` emits no hidden ancestor scroller; navigating `/` -> `/detail` still marks `home` offpage below.
+    expect([how, offpage(''), offpage('detail'), /\sdata-exact-unbuilt(?=[\s>=])/.test(html('detail')), /<html [^>]*data-scrolldocument/.test(html('detail'))])
+      .toEqual([how, 0, 0, true, true]);
     const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: req => {
       const path = new URL(req.url).pathname;
       return new Response(Bun.file(resolve(dist, path === '/' ? 'index.html' : path === '/detail' ? 'detail/index.html' : path.slice(1))));
@@ -1045,7 +1029,7 @@ component Pages
       await page.evaluate(() => scrollTo(0, 500));
       await page.click('[data-testid="open"]');
       await page.waitForFunction(() => location.pathname === '/detail');
-      expect([how, await at()]).toEqual([how, ['/detail', 0, 1000]]);
+      expect([how, await at(), await page.evaluate(() => document.querySelectorAll('[data-exact-offpage]').length)]).toEqual([how, ['/detail', 0, 1000], 1]);
       await page.evaluate(() => history.back());
       await page.waitForFunction(() => location.pathname === '/');
       // Wait for home's place and height to come back (on a miss, the expect says what they are)
@@ -1118,6 +1102,8 @@ component Page
     const page = html(''), sheet = builtFile(dist, 'style.css'), full = readFileSync(resolve(dist, sheet), 'utf8');
     const own = /<style data-exact-page>([\s\S]*?)<\/style>/.exec(page)?.[1];
     expect([how, own?.length < full.length, page.match(/<style[ >]/g)?.length, own?.includes('select:not([multiple])')]).toEqual([how, true, 1, false]);
+    // `<html>`'s own `dir` meets a rule too, though no element of the root has one.
+    expect([how, /<html[^>]* dir="ltr"/.test(page), / dir=/.test(rootOf(page)), own?.includes('--exact-separator-dir:1')]).toEqual([how, true, false, true]);
     const rules = analyze(full), only = tag => rules.filter(([, , , within]) => within?.every(a => a.includes(`t:${tag}`))).length;
     expect([how, only('select') > 0, only('dialog'), only('progress')]).toEqual([how, true, 0, 0]);
     const browser = await suiteBrowser(engine);
@@ -1251,7 +1237,8 @@ component Pages
   }, {}, {}, how);
 }, 180000);
 
-// A render's realm made ahead, while the server was idle, renders the page a fresh one does (LLP 1048.000 D10).
+// A render's realm made ahead, while the server was idle, renders the page a fresh one does, byte for byte: a render's
+// clock is its driver's and stays at zero, so the checkpoint's time is the same in both (LLP 1048.000 D5, D10).
 test('a realm made ahead renders the page a fresh one does', async () => {
   await renderedPages(`routes nav
   home "/" render=request
@@ -1267,12 +1254,13 @@ component App
     const { renderer } = await import('./render.mjs');
     const fresh = renderer(dist), ahead = renderer(dist);
     fresh.ahead = false;
-    const page = async (r, at) => (await r(at)).html.replace(/"time":[\d.]+/, '"time":0');
+    const page = async (r, at) => (await r(at)).html;
     await page(ahead, '/');
     // Leave the realm made ahead idle 1.5 s, as it may wait between requests (LLP 1048.007 D7), so that a timer its
     // bundle's loading set for up to that long has fired before it renders
     await new Promise(r => setTimeout(r, 1500));
     for (const at of ['/items/b', '/']) expect([at, await page(ahead, at)]).toEqual([at, await page(fresh, at)]);
+    expect(await page(fresh, '/')).toContain('"time":0,');
   });
 }, 60000);
 
@@ -1472,10 +1460,13 @@ component App
 }, 60000);
 
 // LLP 1048.006 under Bun: a page laid out by the viewport is rendered at the reader's, as its request tells it, and asks for
-// the hints that tell it; a desktop browser's first visit gets the desktop layout, not the phone's it would shift from.
+// the hints that tell it; a desktop browser's first visit gets the desktop layout, not the phone's it would shift from,
+// and a phone's is drawn for its touch screen.
 test('serve lays a page out for the viewport its request tells', async () => {
   await renderedPages(`shape Viewport
   width: number
+  pointer: string
+  hover: string
 
 routes nav
   home "/" render=request
@@ -1485,16 +1476,16 @@ component App
   derive wide = viewport.width >= 640
   view
     main
-      text (wide ? "wide" : "narrow")
+      text \`\${wide ? "wide" : "narrow"} \${viewport.pointer} \${viewport.hover}\`
 `, async (_, html, dist) => {
     const { pageServer } = await import('./render.mjs');
     const page = pageServer(dist, undefined, () => {});
-    const at = async headers => { const r = await page('/', name => headers[name]); return [/>(wide|narrow)</.exec(Buffer.from(r.body).toString())?.[1], r.headers['accept-ch']?.includes('Sec-CH-Viewport-Width')]; };
+    const at = async headers => { const r = await page('/', name => headers[name]); return [/>(\w+ (?:fine|coarse) \w+)</.exec(Buffer.from(r.body).toString())?.[1], r.headers['accept-ch']?.includes('Sec-CH-Viewport-Width')]; };
     const mac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15';
     const phone = 'Mozilla/5.0 (Linux; Android 11; moto g power (2022)) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36';
-    expect(await at({ 'user-agent': mac })).toEqual(['wide', true]);
-    expect(await at({ 'user-agent': phone, 'sec-ch-ua-mobile': '?1' })).toEqual(['narrow', true]);
-    expect(await at({ 'user-agent': mac, 'sec-ch-viewport-width': '500' })).toEqual(['narrow', true]);
-    expect(await at({})).toEqual(['narrow', true]);
+    expect(await at({ 'user-agent': mac })).toEqual(['wide fine hover', true]);
+    expect(await at({ 'user-agent': phone, 'sec-ch-ua-mobile': '?1' })).toEqual(['narrow coarse none', true]);
+    expect(await at({ 'user-agent': mac, 'sec-ch-viewport-width': '500' })).toEqual(['narrow fine hover', true]);
+    expect(await at({})).toEqual(['narrow fine hover', true]);
   });
 }, 60000);

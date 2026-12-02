@@ -25,11 +25,125 @@ pub struct Executor {
     wake: UnixStream,
     note: Option<String>,
 }
-/// The Linux host's transports: rustls over ureq and the portable WebSocket.
+static DEFAULT_USER_AGENT: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+fn sanitize_ua_token(raw: &str) -> String {
+    raw.bytes()
+        .filter(|&b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+        .map(char::from)
+        .collect()
+}
+
+fn platform_ua_label() -> &'static str {
+    #[cfg(target_os = "android")]
+    {
+        "Android"
+    }
+    #[cfg(target_os = "linux")]
+    {
+        "Linux"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Windows"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "macOS"
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "macos"
+    )))]
+    {
+        "Exact"
+    }
+}
+
+/// Coarse, privacy-preserving default `User-Agent` (`<Name>/<version> (<OS>)`)
+/// derived from the binary's `compat.json` (no device model or OS build ID).
+pub(crate) fn default_user_agent_from_compat(compat: &str) -> String {
+    let receipt: serde_json::Value = serde_json::from_str(compat).unwrap_or_default();
+    let display_name = receipt["embedded"]["displayName"]
+        .as_str()
+        .map(sanitize_ua_token)
+        .filter(|s| !s.is_empty());
+    let app_tail = receipt["inputs"]["app"]
+        .as_str()
+        .and_then(|id| id.rsplit('.').next())
+        .map(sanitize_ua_token)
+        .filter(|s| !s.is_empty());
+    let exe_name = Some(sanitize_ua_token(&crate::frames::app_name())).filter(|s| !s.is_empty());
+    let name = display_name
+        .or(app_tail)
+        .or(exe_name)
+        .unwrap_or_else(|| "Exact".to_string());
+    let version = receipt["embedded"]["version"]
+        .as_str()
+        .map(sanitize_ua_token)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "1".to_string());
+    format!("{name}/{version} ({})", platform_ua_label())
+}
+
+/// Record the app's default `User-Agent` from `compat.json` before portable
+/// transports open requests or WebSockets.
+pub(crate) fn configure_user_agent_from_compat(compat: &str) {
+    let receipt: serde_json::Value = serde_json::from_str(compat).unwrap_or_default();
+    let has_identity = receipt["embedded"]["displayName"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty())
+        || receipt["inputs"]["app"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+        || receipt["embedded"]["version"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty());
+    let mut guard = DEFAULT_USER_AGENT
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    if has_identity || guard.is_none() {
+        *guard = Some(default_user_agent_from_compat(compat));
+    }
+}
+
+/// The default `User-Agent` for portable HTTP and WebSocket transports.
+pub(crate) fn default_user_agent() -> String {
+    DEFAULT_USER_AGENT
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_else(|| default_user_agent_from_compat(""))
+}
+
+/// The portable host's transports: rustls over ureq and the portable WebSocket,
+/// both carrying the app's coarse default `User-Agent`.
 fn portable_host() -> ibex2::host::Host {
+    let ua = default_user_agent();
     ibex2::host::Host::with_transports(
-        Box::new(ibex2::transport::RustlsHttpTransport::new()),
-        Box::new(ibex2::transport::websocket::TcpSocketTransport::new()),
+        Box::new(ibex2::transport::RustlsHttpTransport::new().with_user_agent(ua.clone())),
+        Box::new(ibex2::transport::websocket::TcpSocketTransport::new().with_user_agent(ua)),
     )
 }
 
@@ -111,6 +225,7 @@ impl Executor {
         if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
             core.allow_processes();
         }
+        adopt_into(&core);
         Self { core, wake, note }
     }
     /// Where the app's files are, for a request whose body is one of them
@@ -225,5 +340,224 @@ fn listen_module() -> exact_executor::listen::Module {
         buffered: exact_listen_buffered,
         view: exact_listen_view,
         close: exact_listen_close,
+    }
+}
+
+#[cfg(target_os = "android")]
+mod launch_preloads {
+    use super::*;
+    use exact_executor::preload::{preload_url, Definition as Preload, Preloads};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    };
+
+    const EXCLUSIONS: &[&str] = &["EXACT_AGENT", "EXACT_PLAN", "EXACT_DEV_PLAN", "EXACT_TESTS"];
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    static ADOPTED: AtomicBool = AtomicBool::new(false);
+    static STAGED: Mutex<Option<Preloads>> = Mutex::new(None);
+
+    pub(crate) fn begin(plan: &'static [u8], compat: &'static str) {
+        if plan.is_empty()
+            || EXCLUSIONS
+                .iter()
+                .any(|name| std::env::var_os(name).is_some())
+            || STARTED.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        configure_user_agent_from_compat(compat);
+        let receipt: serde_json::Value = serde_json::from_str(compat).unwrap_or_default();
+        let grants = receipt["inputs"]["grantCeiling"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        let owner = Preloads::start(Vec::new(), "", portable_host);
+        let control = owner.control();
+        control.definitions_pending(true);
+        *STAGED.lock().unwrap_or_else(|e| e.into_inner()) = Some(owner);
+        let worker_control = control.clone();
+        if std::thread::Builder::new()
+            .name("exact-launch".into())
+            .spawn(move || {
+                let (declared, effective_grants) = declared_preloads(plan, &grants);
+                for def in &declared {
+                    worker_control.defined(&def.name);
+                }
+                if !declared.is_empty() {
+                    worker_control.extend(
+                        declared,
+                        &effective_grants,
+                        std::sync::Arc::new(|_, _| ()),
+                    );
+                }
+                worker_control.launch_pending(None);
+                worker_control.definitions_pending(false);
+            })
+            .is_err()
+        {
+            control.definitions_pending(false);
+        }
+    }
+
+    pub(crate) fn drop_staged() {
+        STAGED.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
+    pub(crate) fn adopt_into(core: &Core) {
+        if let Some(set) = STAGED.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            if core.adopt_preloads(set).is_ok() {
+                ADOPTED.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    pub(crate) fn take_adopted() -> bool {
+        ADOPTED.swap(false, Ordering::AcqRel)
+    }
+
+    fn declared_preloads(plan_bytes: &[u8], grants: &str) -> (Vec<Preload>, String) {
+        let Ok(plan) = exact_plan::Plan::decode(plan_bytes) else {
+            return (Vec::new(), String::new());
+        };
+        if plan.fetches.is_empty() {
+            return (Vec::new(), String::new());
+        }
+        let mut out = Vec::new();
+        for resource in &plan.resources {
+            if out.len() >= 8 {
+                break;
+            }
+            if resource.owner.is_some()
+                || resource.late
+                || resource.gate.len != 0
+                || resource.each.len != 0
+                || resource.args.len != 0
+                || (resource.initial.len != 0 && resource.placeholder.is_none())
+            {
+                continue;
+            }
+            let name = plan.str(resource.source);
+            if out.iter().any(|d: &Preload| d.name == name) {
+                continue;
+            }
+            let Some(row) = plan.fetch_named(name) else {
+                continue;
+            };
+            if plan.str(row.method) != "GET"
+                || !plan.str(row.body).is_empty()
+                || row.params.len != 0
+            {
+                continue;
+            }
+            let url = plan.str(row.url);
+            if url.contains('{') || preload_url(url).is_none() {
+                continue;
+            }
+            let mut request = exact_runner::Request::get(url);
+            request.grants = Some(format!("net.fetch {}", plan.str(row.origin)));
+            let mut valid = true;
+            for (h_name, h_val) in plan.fetch_parts(row.headers) {
+                if h_val.contains('{') || h_val.contains(['\r', '\n', '\0']) {
+                    valid = false;
+                    break;
+                }
+                request.headers.push((h_name.to_owned(), h_val.to_owned()));
+            }
+            if !valid {
+                continue;
+            }
+            if !request
+                .headers
+                .iter()
+                .any(|(n, _)| n.eq_ignore_ascii_case("accept"))
+            {
+                request
+                    .headers
+                    .push(("Accept".into(), "application/json".into()));
+            }
+            out.push(Preload {
+                name: name.to_owned(),
+                request,
+                deadline_ms: None,
+                secrets: Vec::new(),
+            });
+        }
+        if out.is_empty() {
+            return (out, String::new());
+        }
+        let effective = exact_runner::grants::with_declared(grants, &plan);
+        (out, effective)
+    }
+}
+
+/// Begin unconditional root-component static GET preloads before boot on Android.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn begin_launch_preloads(plan: &'static [u8], compat: &'static str) {
+    #[cfg(target_os = "android")]
+    launch_preloads::begin(plan, compat);
+    #[cfg(not(target_os = "android"))]
+    let _ = (plan, compat);
+}
+
+/// Discard staged launch preloads when an OTA update replaces the baked plan.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn drop_launch_preloads() {
+    #[cfg(target_os = "android")]
+    launch_preloads::drop_staged();
+}
+
+/// Whether the session adopted staged launch preloads.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn take_adopted_launch_preloads() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        launch_preloads::take_adopted()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
+fn adopt_into(core: &Core) {
+    #[cfg(target_os = "android")]
+    launch_preloads::adopt_into(core);
+    #[cfg(not(target_os = "android"))]
+    let _ = core;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_user_agent_sanitizes_display_name_and_version() {
+        let compat = r#"{"embedded":{"displayName":"Weather Light","version":"2.3.4"},"inputs":{"app":"com.exact.weather"}}"#;
+        assert_eq!(
+            default_user_agent_from_compat(compat),
+            format!("WeatherLight/2.3.4 ({})", platform_ua_label())
+        );
+    }
+
+    #[test]
+    fn default_user_agent_falls_back_to_bundle_id_tail_when_name_has_no_ascii_tokens() {
+        let compat = r#"{"embedded":{"displayName":"天気","version":""},"inputs":{"app":"com.example.tenki"}}"#;
+        assert_eq!(
+            default_user_agent_from_compat(compat),
+            format!("tenki/1 ({})", platform_ua_label())
+        );
+    }
+
+    #[test]
+    fn default_user_agent_strips_crlf_and_non_token_characters() {
+        let compat =
+            r#"{"embedded":{"displayName":"Bad/App\r\nX-Inject: 1","version":"1.0\r\n(evil)"}}"#;
+        let ua = default_user_agent_from_compat(compat);
+        assert!(!ua.contains('\r') && !ua.contains('\n'), "{ua}");
+        assert_eq!(
+            ua,
+            format!("BadAppX-Inject1/1.0evil ({})", platform_ua_label())
+        );
     }
 }

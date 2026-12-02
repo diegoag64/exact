@@ -55,6 +55,8 @@ final class GroupedCollectionView: UICollectionView, GroupedScroller, BandConsum
     override var bounds: CGRect {
         get { super.bounds }
         set {
+            // An offset given since the layout dropped its heights, by a reader or a write, is the one kept
+            if heldOffset != nil, !laying, newValue.origin != super.bounds.origin { heldOffset = newValue.origin }
             guard Presenter.animationMayBeOpen, let node = owner, let presenter = node.presenter else { return super.bounds = newValue }
             presenter.moveOrPlace(node) { super.bounds = newValue }
         }
@@ -64,16 +66,97 @@ final class GroupedCollectionView: UICollectionView, GroupedScroller, BandConsum
     /// Its indicators take its safe area while UIKit's adjustment is off, as a plain scroller's do (`SafeIndicatorTerm`).
     private var safeIndicators = SafeIndicatorTerm()
     var writtenWhole = false { didSet { safeIndicators.sync(self) } }
-    override var automaticallyAdjustsScrollIndicatorInsets: Bool { didSet { safeIndicators.sync(self) } }
+    var rewrite: (() -> Void)?
+    var baseline: ScrollInsetsIOS.Baseline?
+    var written: ScrollInsetsIOS.Baseline?
+    private var rewriteOwed = false
+    override var automaticallyAdjustsScrollIndicatorInsets: Bool {
+        didSet {
+            safeIndicators.sync(self)
+            ScrollInsetsIOS.claimed(self, of: owner, "automaticallyAdjustsScrollIndicatorInsets", oldValue != automaticallyAdjustsScrollIndicatorInsets)
+        }
+    }
+    #if EXACT_INSPECT
+    override var contentInset: UIEdgeInsets { didSet { ScrollInsetsIOS.claimed(self, of: owner, "contentInset", oldValue != contentInset) } }
+    override var contentInsetAdjustmentBehavior: UIScrollView.ContentInsetAdjustmentBehavior {
+        didSet { ScrollInsetsIOS.claimed(self, of: owner, "contentInsetAdjustmentBehavior", oldValue != contentInsetAdjustmentBehavior) }
+    }
+    override var verticalScrollIndicatorInsets: UIEdgeInsets {
+        didSet { ScrollInsetsIOS.claimed(self, of: owner, "verticalScrollIndicatorInsets", oldValue != verticalScrollIndicatorInsets) }
+    }
+    override var horizontalScrollIndicatorInsets: UIEdgeInsets {
+        didSet { ScrollInsetsIOS.claimed(self, of: owner, "horizontalScrollIndicatorInsets", oldValue != horizontalScrollIndicatorInsets) }
+    }
+    #endif
     override func safeAreaInsetsDidChange() {
         super.safeAreaInsetsDidChange()
         safeIndicators.sync(self)
+        // UIKit moved the band over it: D14's writer measures it anew in its layout, as a plain scroller's does
+        if writtenWhole, rewrite != nil, !rewriteOwed { rewriteOwed = true; setNeedsLayout() }
+        // Once Exact's own writes to a controller above settle (LLP 1123 D11), so the list reads the settled band
+        SafeAreaSteps.react(self) { [weak self] in self?.placementChanged() }
     }
+    /// UIKit changed the collection's safe area, or put it in a window, with no mount of the list: the list places it
+    /// by its reach again (`GroupedListView.placeReach`)
+    var placementChanged: () -> Void = {}
     /// An inset UIKit moves outside a layout of the list reaches the arrangement, as a plain scroller's does
     /// (`ScrollView.adjustedContentInsetDidChange`).
     override func adjustedContentInsetDidChange() {
         super.adjustedContentInsetDidChange()
         owner?.scrollInsetMoved(self)
+    }
+    /// UIKit lays the cells out as it lays the list out, also inside an animation UIKit has open around that (a
+    /// column sliding in with its route). A list no frame has shown places its cells at once, as its offset
+    /// (`bounds`) and any view no frame has shown are placed (`Presenter.moveOrPlace`): animated, its self-sizing cells
+    /// would grow from their estimated size down the list. A list that showed moves its cells with the animation.
+    override func layoutSubviews() {
+        layOut()
+        // UIKit's list layout dropped the heights its cells gave and moved the offset while they were estimates
+        // (`GroupedLayout`): they are given back, the list laid out with them, and the offset put back
+        if let held = heldOffset {
+            heldOffset = nil
+            if (collectionViewLayout as? GroupedLayout)?.giveHeights() == true {
+                layOut()
+                let kept = PixelGrid.offset(held, in: self)
+                if !PixelGrid.same(kept, contentOffset, in: self) { UIView.performWithoutAnimation { contentOffset = kept } }
+            }
+        }
+        if rewriteOwed { rewriteOwed = false; rewrite?() }
+        var paintsShadows = hasCardShadowStyle
+        #if os(iOS)
+        // Reordering defers projection sync while card styles can still change.
+        paintsShadows = paintsShadows || (contact != nil && reorderList?.movingRow != nil)
+        #endif
+        if paintsShadows { paintCardShadows() }
+    }
+    private func layOut() {
+        laying = true
+        defer { laying = false }
+        if UIView.inheritedAnimationDuration > 0, let node = owner, let presenter = node.presenter, !presenter.showed(node) {
+            UIView.performWithoutAnimation { super.layoutSubviews() }
+        } else {
+            super.layoutSubviews()
+        }
+    }
+    /// The offset as it stood when UIKit's layout dropped the heights its cells gave (`GroupedLayout`), which the next
+    /// layout pass gives back with them; that pass lets it go.
+    private var heldOffset: CGPoint?
+    /// In UIKit's own pass, whose moves of the offset are not a reader's.
+    private var laying = false
+    override init(frame: CGRect, collectionViewLayout layout: UICollectionViewLayout) {
+        super.init(frame: frame, collectionViewLayout: layout)
+        // A size class sets a list section's margins, and the layout measures its rows again: in the background UIKit
+        // flips it for the system's snapshots, the width unchanged (a hand-built list, iPhone Duo simulator, iOS 27.1)
+        registerForTraitChanges([UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self]) { (view: GroupedCollectionView, _: UITraitCollection) in
+            view.heightsDropped()
+        }
+    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// UIKit's layout is dropping its heights.
+    func heightsDropped() {
+        if heldOffset == nil { heldOffset = contentOffset }
     }
     /// The safe area at the sides the collection reaches over: the kernel's
     /// side reach once it has given one (LLP 1123 D13), else the list's own
@@ -93,6 +176,8 @@ final class GroupedCollectionView: UICollectionView, GroupedScroller, BandConsum
             collectionViewLayout.invalidateLayout()
         }
     }
+    /// The sides it lies over by its list's own rule (`GroupedScroller.ownSides`): its side clearance.
+    var ownSides: UIEdgeInsets { UIEdgeInsets(top: 0, left: sideSafeArea.left, bottom: 0, right: sideSafeArea.right) }
     /// Its indicators keep within the sides it reaches over too (`SafeIndicatorTerm`).
     var indicatorSafeArea: UIEdgeInsets {
         var insets = safeAreaInsets
@@ -121,7 +206,11 @@ final class GroupedCollectionView: UICollectionView, GroupedScroller, BandConsum
     }
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil { marginsChanged() }
+        guard window != nil else { return }
+        marginsChanged(); placementChanged()
+        #if os(iOS)
+        scrollingNode?.writeKeptTerms() // the writer skipped it out of a window
+        #endif
     }
 
     weak var listNode: NodeView?
@@ -140,16 +229,6 @@ final class GroupedCollectionView: UICollectionView, GroupedScroller, BandConsum
     private var referred: [UIContentInsetsReference?] = [nil, nil, nil]
     private var insets: [(clip: CALayer, caster: InsetShadowCaster)] = []
     private var hasCardShadowStyle = false
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        var paintsShadows = hasCardShadowStyle
-        #if os(iOS)
-        // Reordering defers projection sync while card styles can still change.
-        paintsShadows = paintsShadows || (contact != nil && reorderList?.movingRow != nil)
-        #endif
-        if paintsShadows { paintCardShadows() }
-    }
 
     /// How far a section's card's outer shadows reach; nil when it casts none.
     private func outerReach(_ section: Int) -> CGFloat? {

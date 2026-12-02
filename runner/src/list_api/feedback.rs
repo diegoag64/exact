@@ -87,6 +87,12 @@ pub struct CollectionFill {
     /// only through a report without a velocity, which builds the side it
     /// turned to. Carried on the wire as flag bit 3.
     pub lean: bool,
+    /// The window keeps two viewports behind its travel and on each side at
+    /// rest, not one, and holds rows for a rebind a viewport past that. For a
+    /// host whose rows are costly to build and cheap to keep (a desktop's):
+    /// a trackpad's turn then builds at most one viewport of rows. Carried
+    /// on the wire as flag bit 9.
+    pub deep: bool,
     /// A glimpse: travel that crosses a viewport or more each frame (a
     /// scroll indicator dragged, a long animated scroll) shows rows none
     /// before it showed every frame, more than a frame can build. The
@@ -115,6 +121,10 @@ pub struct CollectionFill {
     /// the window at a smooth scroll's destination (LLP 1055 D13).
     /// `None` uses the report's offset and subsequent anchor corrections.
     pub view_offset: Option<f64>,
+    /// The report is part of a person's act (LLP 1123 D6): the edges it reaches are the act's
+    /// dispatches and carry its lineage. Not carried on the wire, so a report decoded from
+    /// bytes carries none.
+    pub act: bool,
 }
 /// A mounted row; unmounted keys and records never cross the host seam.
 #[derive(Debug, Clone, PartialEq)]
@@ -169,6 +179,9 @@ pub struct AnchorCorrection {
     /// `scrollIntoView`, or a `scroll-behavior: smooth` list following its
     /// end), rather than set it (LLP 1070.000 §6.2). Absolute only.
     pub smooth: bool,
+    /// Anchor this correction to the host's live scroll end rather than a
+    /// fixed coordinate, for an end-following list not past its end.
+    pub to_end: bool,
 }
 /// The axis a collection scrolls on, fixed when it is created from its
 /// list's style (LLP 1070 H1): `display: block` is vertical, `display:
@@ -223,6 +236,11 @@ pub struct CollectionSnapshot {
     pub parent: Option<ViewId>,
     /// It started where a kept position said (LLP 1070 §4.2).
     pub restored: bool,
+    /// It has shown its settled first rows: a change to it may move them (LLP 1010 §6.12).
+    pub live: bool,
+    /// Still opening at its end (`scroll-start="end"`, LLP 1010 §6.5): the host
+    /// keeps the port at its laid-out end until the opening settles.
+    pub at_end: bool,
     /// A `scrollIntoView` is under way (LLP 1070.000): its corrections are
     /// authored moves, which a host applies whatever it has sampled since,
     /// until the reader's own input takes the port over.
@@ -316,6 +334,7 @@ impl CollectionFeedback {
                 | u32::from(fill.create_only) << 1
                 | u32::from(fill.no_build) << 2
                 | u32::from(fill.lean) << 3
+                | u32::from(fill.deep) << 9
                 | u32::from(fill.glimpse) << 4
                 | u32::from(fill.scrolling) << 5
                 | u32::from(fill.gesture) << 6
@@ -364,7 +383,7 @@ impl CollectionFeedback {
             let limit = r.u32()?;
             let flags = r.u32()?;
             // A glimpse is built where it applies, and bounded.
-            if flags > 511
+            if flags > 1023
                 || flags & 6 == 6
                 || (flags & 16 != 0 && (flags & 2 != 0 || limit == u32::MAX))
             {
@@ -377,11 +396,13 @@ impl CollectionFeedback {
                 create_only: flags & 2 != 0,
                 no_build: flags & 4 != 0,
                 lean: flags & 8 != 0,
+                deep: flags & 512 != 0,
                 glimpse: flags & 16 != 0,
                 scrolling: flags & 32 != 0,
                 gesture: flags & 64 != 0,
                 animating: flags & 128 != 0,
                 view_offset: None,
+                act: false,
             };
             let count = r.u32()? as usize;
             if count
@@ -470,6 +491,12 @@ pub fn snapshots_json(snapshots: &[CollectionSnapshot]) -> String {
         if c.restored {
             out.push_str("\"restored\":true,");
         }
+        if c.live {
+            out.push_str("\"live\":true,");
+        }
+        if c.at_end {
+            out.push_str("\"atEnd\":true,");
+        }
         if c.seeking {
             out.push_str("\"seeking\":true,");
         }
@@ -530,6 +557,9 @@ pub fn snapshots_json(snapshots: &[CollectionSnapshot]) -> String {
             }
             if correction.smooth {
                 out.push_str(",\"smooth\":true");
+            }
+            if correction.to_end {
+                out.push_str(",\"toEnd\":true");
             }
             out.push('}');
         } else {

@@ -123,6 +123,28 @@ fn a_push_plays_the_entrance_over_the_route_beneath_and_the_pop_its_exit() {
 }
 
 #[test]
+fn an_advance_that_finishes_a_crossfade_owes_the_rest_frame() {
+    let mut p = phone_source(ROUTES);
+    tap(&mut p, "open-fade");
+    after(&mut p, 200.0);
+    assert!(p.stage_moving());
+    assert!(!p.dirty);
+
+    assert!(p.advance(p.host().now() + 250.0).is_none());
+    assert!(!p.stage_moving());
+    assert!(p.dirty());
+
+    back(&mut p);
+    after(&mut p, 200.0);
+    assert!(p.stage_moving());
+    assert!(!p.dirty);
+
+    assert!(p.advance(p.host().now() + 250.0).is_none());
+    assert!(!p.stage_moving());
+    assert!(p.dirty());
+}
+
+#[test]
 fn an_offset_routes_exit_scales_its_bar_about_the_routes_centre() {
     let source = ROUTES
         .replace("to opacity=0 rotate=\"10deg\"", "to scale=0.5")
@@ -272,4 +294,184 @@ fn without_bars_a_part_plays() {
     tap(&mut p, "open-plain");
     after(&mut p, 0.0);
     assert!(!p.stage_moving(), "no part, no motion");
+}
+
+#[test]
+fn a_sheet_at_medium_detent_keeps_its_pinned_footer_inside_the_window() {
+    let source = r##"routes nav
+  home "/"
+    sheet "/sheet"
+component App
+  state continued = 0
+  action open
+    nav = push(nav, "/sheet")
+  action next
+    continued = continued + 1
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="back" viewport-fit="cover" width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        if e.name == "home"
+          column navigationKey=`${e.id}` position="absolute" inset=0
+            button press=open testId="open" height=40
+              text "Open"
+        if e.name == "sheet"
+          column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="medium large" position="absolute" inset=0 display="flex" flex-direction="column" testId="route-sheet"
+            scroll flex=1 min-height=0 testId="body"
+              column height=1200
+                text "Top"
+            button press=next testId="continue" height=48
+              text `Continue ${continued}` testId="continue-label"
+"##;
+    let mut p = phone_source(source);
+    tap(&mut p, "open");
+    after(&mut p, 1000.0);
+    let footer = rect(&mut p, "continue");
+    assert!(
+        footer.1 + footer.3 <= H + 0.5,
+        "pinned footer at medium detent must lie inside the window (H={H}): {footer:?}"
+    );
+    let sheet_top = p.top_sheet().unwrap().1 .1;
+    assert!(
+        footer.1 >= sheet_top + SHEET_HANDLE,
+        "footer sits below handle: footer={footer:?} top={sheet_top}"
+    );
+    tap(&mut p, "continue");
+    after(&mut p, 0.0);
+    assert_eq!(
+        p.host()
+            .kernel()
+            .node(id(&p, "continue-label"))
+            .unwrap()
+            .props
+            .str(PropId::Text),
+        Some("Continue 1")
+    );
+
+    // Drag up to `large`: sheet height expands and footer stays pinned to the window's bottom.
+    let t = p.host().now();
+    let y = sheet_top + 10.0;
+    p.pointer_down(206.0, y, t).unwrap();
+    for (k, dy) in [-4.0, -10.0, -100.0, -250.0, -300.0].iter().enumerate() {
+        p.pointer_move(206.0, y + dy, t + 50.0 * (k + 1) as f64)
+            .unwrap();
+    }
+    p.pointer_up(206.0, y - 300.0, t + 400.0).unwrap();
+    after(&mut p, 1000.0);
+    let expanded_top = p.top_sheet().unwrap().1 .1;
+    assert!(
+        near(expanded_top, STATUS),
+        "settled at large: {expanded_top}"
+    );
+    let expanded_footer = rect(&mut p, "continue");
+    assert!(
+        expanded_footer.1 + expanded_footer.3 <= H + 0.5,
+        "pinned footer at large detent stays inside the window: {expanded_footer:?}"
+    );
+}
+
+#[test]
+fn a_full_screen_route_fades_out_over_a_modal_sheet() {
+    let source = r##"routes nav
+  home "/"
+    sheet "/sheet"
+      studio "/sheet/studio"
+keyframes fade-in
+  from opacity=0
+keyframes fade-out
+  to opacity=0
+style Fades
+  ::view-transition-new
+    animation="fade-in 400ms linear both"
+  ::view-transition-old
+    animation="fade-out 400ms linear both"
+component App
+  action open(url: string)
+    nav = push(nav, url)
+  action back
+    nav = back(nav)
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="back" viewport-fit="cover" width="100%" height="100%" background-color="#101010"
+      for e in stack(nav) key=e.id
+        if e.name == "home"
+          column navigationKey=`${e.id}` position="absolute" inset=0 background-color="#101010"
+            button press=open("/sheet") testId="open-sheet" height=40
+              text "Sheet"
+        if e.name == "sheet"
+          column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" position="absolute" inset=0 background-color="#202020"
+            button press=open("/sheet/studio") testId="open-studio" height=40
+              text "Studio"
+        if e.name == "studio"
+          column navigationKey=`${e.id}` navigationPresentation="fullscreen" class=Fades position="absolute" inset=0 background-color="#f0f0f0"
+            text "Studio"
+"##;
+    let mut p = phone_source(source);
+    tap(&mut p, "open-sheet");
+    after(&mut p, 1000.0);
+    tap(&mut p, "open-studio");
+    after(&mut p, 1000.0);
+    let mid_rgb = |p: &mut Presenter<()>| {
+        let pm = p.frame();
+        let px = pm.pixel(pm.width() / 2, pm.height() / 2).unwrap();
+        (px.red(), px.green(), px.blue())
+    };
+    assert_eq!(mid_rgb(&mut p), (0xf0, 0xf0, 0xf0));
+    back(&mut p);
+    after(&mut p, 200.0);
+    let (r, g, b) = mid_rgb(&mut p);
+    assert!(
+        r > 0x70 && r < 0xb0 && r == g && g == b,
+        "halfway through a fullscreen exit over a modal sheet, the exiting route must blend above the sheet (got #{r:02x}{g:02x}{b:02x})"
+    );
+    after(&mut p, 250.0);
+    assert_eq!(mid_rgb(&mut p), (0x20, 0x20, 0x20));
+}
+
+#[test]
+fn a_leaving_route_keeps_its_fixed_descendant_in_its_tape() {
+    let source = r##"routes nav
+  home "/"
+    studio "/studio"
+keyframes fade-in
+  from opacity=0
+keyframes fade-out
+  to opacity=0
+style Fades
+  ::view-transition-new
+    animation="fade-in 400ms linear both"
+  ::view-transition-old
+    animation="fade-out 400ms linear both"
+component App
+  action open
+    nav = push(nav, "/studio")
+  action back
+    nav = back(nav)
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="back" viewport-fit="cover" width="100%" height="100%" background-color="#000000"
+      for e in stack(nav) key=e.id
+        if e.name == "home"
+          column navigationKey=`${e.id}` position="absolute" inset=0 background-color="#000000"
+            button press=open testId="open" height=40
+              text "Open"
+        if e.name == "studio"
+          column navigationKey=`${e.id}` navigationPresentation="fullscreen" class=Fades position="absolute" inset=0 overflow="hidden" background-color="#000000"
+            view position="fixed" left=100 top=200 width=100 height=100 background-color="#ffffff"
+"##;
+    let mut p = phone_source(source);
+    tap(&mut p, "open");
+    after(&mut p, 1000.0);
+    let sample = |p: &mut Presenter<()>| {
+        let pm = p.frame();
+        let px = pm.pixel(150, 250).unwrap();
+        px.red()
+    };
+    assert_eq!(sample(&mut p), 255);
+    back(&mut p);
+    after(&mut p, 200.0);
+    let mid = sample(&mut p);
+    assert!(
+        mid > 90 && mid < 170,
+        "fixed descendant inside overflow:hidden leaving route must fade in the tape (got {mid})"
+    );
+    after(&mut p, 250.0);
+    assert_eq!(sample(&mut p), 0);
 }

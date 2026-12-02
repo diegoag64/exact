@@ -1,3 +1,4 @@
+import { ALWAYS_REAL } from './tests/stand-ins.mjs';
 import { test, expect } from 'bun:test';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -52,7 +53,7 @@ test.each([false, true])('two placed views share the configured implementation, 
       const path = new URL(request.url).pathname.slice(1);
       if (!path) return new Response('<main id="exact-root"></main>', { headers: { 'content-type': 'text/html' } });
       if (path.startsWith('packages/')) return new Response(Bun.file(join(stage, path)));
-      if (!['native-glue.js', 'navigation.js', 'storage-fs.js', 'grant-admission.js', 'storage-environment.js', 'wakelock-glue.js'].includes(path)) return new Response(null, { status: 404 });
+      if (![...ALWAYS_REAL, 'native-glue.js', 'navigation.js', 'storage-fs.js', 'grant-admission.js', 'storage-environment.js', 'wakelock-glue.js'].includes(path)) return new Response(null, { status: 404 });
       return new Response(hostFixtureFile(join(import.meta.dir, path)), { headers: { 'content-type': 'text/javascript' } });
     } });
     browser = await suiteBrowser();
@@ -63,7 +64,7 @@ test.each([false, true])('two placed views share the configured implementation, 
       window.instances = [];
       await import('/packages/views.js');
       const host = { incarnation: 1, packageViewOwners: { 'swatch-box': '@fixture/swatch' },
-        grantSet: { entries: [[1, 'fs.write app:/tmp', ['fs-write', 'app:', 'tmp'], null]], error: null, keepsNoAnswers: false, seal: '130293dc1db0c4d5', version: 1 } };
+        grantSet: { entries: [[1, 'fs.write app:/tmp', ['fs-write', 'app:', 'tmp'], null]], error: null, seal: '130293dc1db0c4d5', version: 1 } };
       const topics = [], options = { log() {}, dispatch() {} };
       let clock = 10;
       const session = { host, generation: 1, agentMode: true, now: () => clock, foreground: () => true, changed: key => topics.push(key) };

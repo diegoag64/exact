@@ -51,6 +51,14 @@ test('Duo panes retain state and avoid book and laptop hinges in both reading di
         const first = orientation === 'vertical' && direction === 'rtl' ? 1 : 0;
         expect(bounds[first][end]).toBeLessThanOrEqual(offset + 1);
         expect(bounds[1 - first][start]).toBeGreaterThanOrEqual(offset + 39);
+        // A drawn line runs along the panes in the middle of the band
+        const line = await page.evaluate(across => {
+          const line = document.querySelector('[data-testid="panes-hinge-line"]'), r = line.getBoundingClientRect(), style = getComputedStyle(line);
+          return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, drawn: parseFloat(across ? style.borderLeftWidth : style.borderTopWidth) > 0 };
+        }, orientation === 'vertical');
+        const [along, alongEnd] = orientation === 'vertical' ? ['top', 'bottom'] : ['left', 'right'];
+        expect({ direction, offset, middle: line[start], along: [line[along], line[alongEnd]], drawn: line.drawn })
+          .toEqual({ direction, offset, middle: offset + 20, along: [bounds[0][along], bounds[0][alongEnd]], drawn: true });
         expect(await page.getByTestId('panes-workspace-echo').textContent()).toBe('Keep this draft');
         expect(await page.getByTestId('panes-activity-count').textContent()).toBe('1');
       }
@@ -59,14 +67,20 @@ test('Duo panes retain state and avoid book and laptop hinges in both reading di
     await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 64, left: 40, right: 24, bottom: 32 } });
     const title = await page.getByTestId('screen-panes').getByRole('heading', { level: 1 }).boundingBox();
     const activity = await page.getByTestId('panes-activity-pane').getByRole('heading', { name: 'Activity', exact: true }).boundingBox();
-    expect(title.y).toBeGreaterThanOrEqual(64 + 12);
-    expect(title.x).toBeGreaterThanOrEqual(40 + 12);
+    // The bar's row starts at the top inset and holds the title
+    const header = await page.getByTestId('panes-header').boundingBox();
+    expect([header.y, header.height]).toEqual([0, 64 + 56]);
+    expect(title.y).toBeGreaterThanOrEqual(64);
+    expect(title.y + title.height).toBeLessThanOrEqual(64 + 56);
+    expect(Math.round(title.x)).toBe(40 + 16);
+    // Beside Next, a word, the title rises to share its x-height's middle (neutral.css)
+    expect(await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('[data-testid="panes-header"] > [role="heading"]')).getPropertyValue('--exact-title-rise')))).toBeGreaterThan(0.5);
     expect(activity.x).toBeGreaterThanOrEqual(56);
     expect(activity.x + activity.width).toBeLessThanOrEqual(760);
     // The tab bar, along the bottom of one segment across, keeps its tabs inside the left safe area
     expect(Math.round((await page.getByTestId('tab-fold').boundingBox()).x)).toBe(40);
     // Across a book fold the tabs keep inside those insets too and off the band: the first three share the first segment
-    // from 40 pixels in, and the rest the second up to 24 pixels before its end
+    // from 40 pixels in, and the last two the second up to 24 pixels before its end
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false,
       displayFeature: { orientation: 'vertical', offset: 620, maskLength: 40 } });
     await page.waitForFunction(() => Math.abs(document.querySelector('[data-testid="panes-activity-pane"]').getBoundingClientRect().left - 660) < 1
@@ -74,7 +88,7 @@ test('Duo panes retain state and avoid book and laptop hinges in both reading di
     expect(await page.evaluate(() => [...document.querySelectorAll('[data-testid="tab-bar"] [role="tab"]')].map(tab => {
       const r = tab.getBoundingClientRect();
       return [Math.round(r.left), Math.round(r.right)];
-    }))).toEqual([[40, 233], [233, 427], [427, 620], [660, 809], [809, 958], [958, 1107], [1107, 1256]]);
+    }))).toEqual([[40, 233], [233, 427], [427, 620], [660, 958], [958, 1256]]);
     // On a book fold the panes pad their sides by the route's insets and not the browser's, which are 0 here: their
     // content keeps 16 CSS pixels inside insets of 40 and 24
     await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, left: 0, right: 0, bottom: 0 } });
@@ -106,8 +120,22 @@ test('Duo panes retain state and avoid book and laptop hinges in both reading di
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     await page.waitForFunction(() => {
       const rect = document.querySelector('[data-testid="panes-activity-pane"]').getBoundingClientRect();
-      return Math.abs(rect.left - 646) < 1 && Math.abs(rect.right - 1280) < 1;
+      return Math.abs(rect.left - 640) < 1 && Math.abs(rect.right - 1280) < 1;
     });
+    // Flat, the panes meet at the divider between them, in either reading direction, once they stop moving (a pane
+    // read mid-move does not touch it, so the wait retries; a timeout here names the direction that never met)
+    for (const direction of ['ltr', 'rtl']) {
+      await page.evaluate(direction => { document.documentElement.dir = direction; }, direction);
+      await page.waitForFunction(() => {
+        const at = id => document.querySelector(`[data-testid="panes-${id}"]`);
+        if (['workspace-pane', 'activity-pane'].some(id => at(id).getAnimations().length)) return false;
+        const edges = id => { const r = at(id).getBoundingClientRect(); return [r.left, r.right]; };
+        const [first, line, second] = ['workspace-pane', 'divider', 'activity-pane'].map(edges);
+        const [before, after] = document.documentElement.dir === 'rtl' ? [second, first] : [first, second];
+        return Math.abs(before[1] - line[0]) < 0.01 && Math.abs(line[1] - after[0]) < 0.01;
+      }, null, { timeout: 10000 }).catch(e => { throw new Error(`${direction}: the panes never met the divider (${e.message})`); });
+    }
+    await page.evaluate(() => { document.documentElement.dir = 'ltr'; });
     expect(await echo()).toEqual({ overflow: 0, wrapped: true });
     await page.getByTestId('panes-activity-draft').fill('');
     await page.evaluate(() => {
@@ -116,13 +144,14 @@ test('Duo panes retain state and avoid book and laptop hinges in both reading di
     });
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 800, height: 1000, deviceScaleFactor: 1, mobile: false });
     await page.getByTestId('panes-next').click();
-    await page.getByTestId('pushed-next').click();
+    // Back to the panes by the bar's Back (in the header's shadow root, which Playwright's locators reach)
+    await page.getByTestId('pushed-header').locator('button[part="back"]').click();
     expect(await page.getByTestId('panes-workspace-echo').textContent()).toBe('Keep this draft');
     await page.getByTestId('tab-fold').click();
     expect(await page.getByTestId('fact-h').textContent()).toBe('1');
     // A fold moves the panes of both screens apart, or down to the lower segment, on UIKit's spring, and back as it opens;
     // neither the route's header nor the tab bar moves, and across a book fold the bar's tabs move off the band, the first
-    // three to the first segment and the rest to the second, and back. Under Reduce Motion the panes and the tabs take
+    // three to the first segment and the last two to the second, and back. Under Reduce Motion the panes and the tabs take
     // their places at once.
     const screens = { panes: ['panes-workspace-pane', 'panes-activity-pane', 'screen-panes'], arrangement: ['arrangement-1-primary', 'arrangement-1-secondary', 'arrangement-1-screen'] };
     const boxes = ids => page.evaluate(([first, second, screen]) => {
@@ -166,9 +195,9 @@ test('Duo panes retain state and avoid book and laptop hinges in both reading di
       const unstarted = start === undefined ? motion && Math.abs(a - b) > 1 : Math.abs(start - a) > 1;
       return left < Math.min(a, b) - 1 || right > Math.max(a, b) + 1 || unstarted ? [{ tab: tabs[i], left, right, start, from: a, to: b }] : [];
     }));
-    const tabs = ['fold', 'panes', 'images', 'reflow', 'combos', 'keyboard', 'arrangement'].map(name => `tab-${name}`);
+    const tabs = ['fold', 'panes', 'arrangement', 'scroll', 'keyboard'].map(name => `tab-${name}`);
     // The tabs' left and right edges across a 40-pixel band at 460 pixels of a 960-pixel window
-    const across = [[0, 153], [153, 307], [307, 460], [500, 615], [615, 730], [730, 845], [845, 960]];
+    const across = [[0, 153], [153, 307], [307, 460], [500, 730], [730, 960]];
     for (const [name, ids] of Object.entries(screens)) {
       for (const reducedMotion of ['no-preference', 'reduce']) {
         await page.emulateMedia({ reducedMotion });
@@ -179,7 +208,8 @@ test('Duo panes retain state and avoid book and laptop hinges in both reading di
           const settled = start => page.waitForFunction(([id, edge, start]) => {
             const pane = document.querySelector(`[data-testid="${id}"]`);
             const tabs = document.querySelectorAll('[data-testid="tab-bar"] [role="tab"]');
-            return (start == null || Math.abs(pane.getBoundingClientRect()[edge] - start) < 0.5) && !pane.getAnimations().length && [...tabs].every(tab => !tab.getAnimations().length);
+            // A start `boxes` read is rounded, so it lies within half a pixel of the edge
+            return (start == null || Math.abs(pane.getBoundingClientRect()[edge] - start) <= 0.5) && !pane.getAnimations().length && [...tabs].every(tab => !tab.getAnimations().length);
           }, [ids[1], edge, start]);
           await settled();
           const flat = await boxes(ids);
@@ -204,11 +234,62 @@ test('Duo panes retain state and avoid book and laptop hinges in both reading di
         }
       }
     }
+    // Folded off the route's middle with no band, as Safari reports the Duo's fold, Fold's detail slides on the fold's
+    // spring to the crease and back as the device opens, or takes its place at once under Reduce Motion; the list meets
+    // it there, each pane pads its content 20 points off the line, as UIKit's band keeps content, and across the fold the
+    // tabs keep 20 points either side of it
+    const watchDetail = start => page.evaluate(start => {
+      const drawn = globalThis.foldDrawn = [];
+      const look = () => {
+        if (globalThis.foldDrawn !== drawn) return;
+        drawn.push(document.querySelector('[data-testid="pane-detail"]').getBoundingClientRect()[start]);
+        requestAnimationFrame(look);
+      };
+      look();
+    }, start);
+    const between = (from, to) => page.evaluate(() => { const drawn = globalThis.foldDrawn; globalThis.foldDrawn = null; return drawn; })
+      .then(drawn => drawn.some(edge => edge > Math.min(from, to) + 1 && edge < Math.max(from, to) - 1));
+    for (const reducedMotion of ['no-preference', 'reduce']) {
+      await page.emulateMedia({ reducedMotion });
+      const motion = reducedMotion === 'no-preference';
+      for (const [width, height, orientation, start, end, listSide, detailSide] of [[951, 669, 'vertical', 'left', 'right', 'paddingRight', 'paddingLeft'], [669, 951, 'horizontal', 'top', 'bottom', 'paddingBottom', 'paddingTop']]) {
+        const pose = displayFeature => cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false, displayFeature });
+        // Rests at `edge`, or flat (`edge` null): laid out for this window, the panes meeting anywhere but the crease
+        const rests = edge => page.waitForFunction(([width, start, end, edge]) => {
+          const at = id => document.querySelector(`[data-testid="${id}"]`);
+          const line = at('pane-detail').getBoundingClientRect()[start], meets = Math.abs(at('pane-list').getBoundingClientRect()[end] - line) < 0.5;
+          const still = ['pane-list', 'pane-detail', 'tab-bar'].every(id => !at(id).getAnimations({ subtree: true }).length);
+          return innerWidth === width && still && meets && (edge == null ? Math.abs(line - 400) > 1 : Math.abs(line - edge) < 0.5);
+        }, [width, start, end, edge]);
+        const meet = () => page.evaluate(([start, listSide, detailSide]) => {
+          const at = id => document.querySelector(`[data-testid="${id}"]`);
+          return { line: at('pane-detail').getBoundingClientRect()[start],
+            padding: [getComputedStyle(at('item-list'))[listSide], getComputedStyle(at('detail-scroll'))[detailSide]],
+            tabs: [at('tab-arrangement').getBoundingClientRect().right, at('tab-scroll').getBoundingClientRect().left].map(Math.round) };
+        }, [start, listSide, detailSide]);
+        await pose();
+        await page.getByTestId('tab-fold').click();
+        await rests(null);
+        const flat = await meet();
+        expect({ reducedMotion, orientation, padding: flat.padding }).toEqual({ reducedMotion, orientation, padding: ['20px', '20px'] });
+        await watchDetail(start);
+        await pose({ orientation, offset: 400, maskLength: 0 });
+        await rests(400);
+        expect({ reducedMotion, orientation, folding: await between(flat.line, 400) }).toEqual({ reducedMotion, orientation, folding: motion });
+        const folded = await meet();
+        expect({ reducedMotion, orientation, padding: folded.padding, tabs: orientation === 'vertical' ? folded.tabs : null })
+          .toEqual({ reducedMotion, orientation, padding: ['20px', '20px'], tabs: orientation === 'vertical' ? [380, 420] : null });
+        await watchDetail(start);
+        await pose();
+        await rests(flat.line);
+        expect({ reducedMotion, orientation, opening: await between(400, flat.line) }).toEqual({ reducedMotion, orientation, opening: motion });
+      }
+    }
     // Folded like a laptop with 80 points of the lower segment left, the note sheet rests above the fold, its bottom at
     // the fold's top, with a field a tap reaches; with the room it needs, it keeps to the lower segment
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 951, height: 669, deviceScaleFactor: 1, mobile: false });
-    await page.getByTestId('tab-combos').click();
+    await page.getByTestId('tab-keyboard').click();
     await page.getByTestId('open-note').click();
     const sheetRests = bottom => page.waitForFunction(bottom => {
       const sheet = document.querySelector('[data-testid="note-sheet"]');

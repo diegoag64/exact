@@ -18,6 +18,8 @@ object Native {
     /** Bind the application JVM before any host starts TLS work. The host keeps [context] for the process and gives
      * it to a GPU artifact's initialization entry (LLP 1009 D11), so it is the application's, never an activity's. */
     @JvmStatic external fun trust(context: android.content.Context)
+    /** Bind the APK's `AssetManager` so entry-zero assets read directly from the APK without launch-time extraction. */
+    @JvmStatic external fun assets(manager: android.content.res.AssetManager)
     /** Boot the app's host on the calling thread, in a window of this size in pixels ([window] told its insets);
      * whether it booted. Where a host already runs on this thread (the activity was made again in this process,
      * LLP 1115.001 D15.1) nothing boots: that host is adopted in this window, and paints everything again for the
@@ -111,13 +113,15 @@ object Native {
      * and down; bit 2: the latter is a sheet's drag alone, which a hosted view that disallows interception or declares
      * [NativeModule.DRAG_VERTICAL] keeps, [Contacts]; bits 3 and 4: a nested sheet takes an upward or downward finger
      * drag; bit 5: five nested-sheet words follow the scrollers; bit 6: a long press lifted a reorder row; bits 7 and 8:
-     * sideways or non-sheet vertical claims yield to a hosted view's [NativeModule.dragAxes]), a count, the hosted text field the touch is for (0: none; [Fields]), and eleven numbers a scroller,
+     * sideways or non-sheet vertical claims yield to a hosted view's [NativeModule.dragAxes]; bit 9: a second finger may
+     * pair with this one on a transform, which exact2 then decides alone ([paired])), a count, the hosted text field
+     * the touch is for (0: none; [Fields]), and eleven numbers a scroller,
      * innermost first: its id, flags (bit 0 it takes a sideways drag from here, bit 1 one up or down, bit 2 its
      * rows are a node the reader can move, bit 3 no scrollbar, bit 4 it hears `refresh`, bit 5 its `refreshing`
      * is true, bits 6 and 7 its `keyboardDismissMode`), its revision, then as float bits its offset (x, y), its farthest offset
      * (x, y) and the box it shows in (x, y, width, height). exact2 tells the reader of each of them from then on
-     * ([scrollers]). After the scrollers: the native module view under the point (0: none), then its painted
-     * border box x, y, width and height as float bits, in pixels, its allocation slot and generation, how many long
+     * ([scrollers]). After the scrollers and a nested sheet's words (bit 5): the native module view under the point
+     * (0: none), then its painted border box x, y, width and height as float bits, in pixels, its allocation slot and generation, how many long
      * presses a node has taken so far (wrapping), the session token's low and high words, its painted content origin
      * x and y as float bits, and the node a long press there gives to, a context menu's or a drag's (0: none). Then
      * each scroller's snap, in the same
@@ -187,8 +191,12 @@ object Native {
      * the scroller's travel, and drops one sent under a revision the app's own scroll has moved on from. */
     @JvmStatic external fun scrolled(id: Int, dx: Float, dy: Float, rev: Int)
     /** A drag is at ([x], [y]) px (LLP 1094.001 D5): exact2 sends the nodes under it their `dragenter` and
-     * `dragleave`. */
-    @JvmStatic external fun dragOver(x: Float, y: Float)
+     * `dragleave`, and their `dragover` at the next frame (LLP 1094.000 D18); [files] says whether its description
+     * names a file type. */
+    @JvmStatic external fun dragOver(x: Float, y: Float, files: Boolean)
+    /** The drag's exit from the page view was reported, which [dragLeft] ends on a later turn unless the drag comes
+     * over a hosted field: exact2 sends no `dragover` until the drag is reported again (LLP 1094.000 D18). */
+    @JvmStatic external fun dragPaused()
     /** The drag left the window or was cancelled: the nodes under it hear their leave. */
     @JvmStatic external fun dragLeft()
     /** A field took the drop at ([x], [y]) px: the nodes under the drag there hear the enters it waited for, then
@@ -242,8 +250,17 @@ object Native {
     @JvmStatic external fun touch(action: Int, x: Float, y: Float, tool: Int, at: Long): IntArray?
     /** A finger past the touch's first ([Fingers]): 0 down, 1 up, 2 move, 3 cancel, at the view's pixels, by its pointer
      * [id] ([android.view.MotionEvent.getPointerId]). The canvas holding the touch takes it where it lands on that
-     * canvas. A transform binding takes both positions from this event while both fingers are down. */
-    @JvmStatic external fun finger(action: Int, id: Int, x: Float, y: Float, tool: Int, at: Long, primaryX: Float, primaryY: Float)
+     * canvas. [peer] is another finger down and ([peerX], [peerY]) where it was at the same sample: -1 the touch's own,
+     * NaN none. A transform binding takes both positions from this event while both fingers are down. */
+    @JvmStatic external fun finger(action: Int, id: Int, x: Float, y: Float, tool: Int, at: Long, peer: Int, peerX: Float, peerY: Float)
+    /** After a finger's down, or a touch or finger while the reader waits on a pair on a transform: what exact2 made of
+     * the pair, once, or null while it is undecided (`Presenter::note_pair`). Each way the pair ends is told, at the
+     * latest after the touch's end. The words: 1 the transform's, 2 a scroll's, 0 exact2 let go of the touch with
+     * neither, 3 neither while exact2 keeps the touch. A scroll's go on with its axis (0 sideways, 1 up and down), how
+     * far the pair's midpoint went along it in pixels as float bits, the pair's two fingers then (pointer ids; -1 the
+     * touch's own, -2 none), and the scroller's eleven words as [under] gives them, when it is still under the touch.
+     * The reader reads it after each sample it sends while it waits, and so knows which sample decided ([Scrolling]). */
+    @JvmStatic external fun paired(): IntArray?
     /** Whether a finger, a pen or a mouse button is down on the view: true at the touch's down, before the reader
      * routes it, and false at its last lift or the system's cancel. A scroll, a field or a hosted view takes a touch
      * that is still down, and exact2 then hears a cancel and no up ([touch]); a replacement waits for the finger
@@ -374,6 +391,8 @@ object Native {
     @JvmStatic external fun pictureChanged(source: String, revoked: Boolean)
     /** Activity visibility and the process's execution eligibility. On the host's thread. */
     @JvmStatic external fun hidden(hidden: Boolean, eligible: Boolean)
+    /** Retire idle HTTP keep-alive pools after Android replaces the default network. Any thread. */
+    @JvmStatic external fun resetHttpPool()
     /** The reader drew a frame of the running generation, which makes its boot good (LLP 1030.006 D5); whether to say
      * so again after the next. On the exact thread. */
     @JvmStatic external fun drew(): Boolean
@@ -405,6 +424,33 @@ object Native {
      * directory reached through no symbolic link and a link found at [path] refused: whether [source] is now the file
      * at [path]. [source] is on the same file system. */
     @JvmStatic external fun publishApp(path: String, source: String): Boolean
+    /** Open an `app:/` directory descriptor relative to its app root (`picker::open_dir`), or null on refusal. */
+    @JvmStatic fun openAppDir(path: String, create: Boolean = false, replace: Boolean = false): AppDirectory? =
+        appDirDescriptor(path, create, replace).takeIf { it > 0 }?.let {
+            DescriptorDirectory(android.os.ParcelFileDescriptor.adoptFd(it - 1))
+        }
+    /** [openAppDir]'s descriptor as `fd + 1`, or `0` on refusal. */
+    @JvmStatic external fun appDirDescriptor(path: String, create: Boolean, replace: Boolean): Int
+    /** Open an `app:/` regular file for writing relative to its app root (`picker::open_write`), or null on refusal. */
+    @JvmStatic fun openAppWrite(path: String, mode: Int): android.os.ParcelFileDescriptor? =
+        appWriteDescriptor(path, mode).takeIf { it > 0 }?.let {
+            android.os.ParcelFileDescriptor.adoptFd(it - 1)
+        }
+    /** [openAppWrite]'s descriptor as `fd + 1`, or `0` on refusal. */
+    @JvmStatic external fun appWriteDescriptor(path: String, mode: Int): Int
+    /** Open a regular file named [name] directly inside open directory [dirFd] (`picker::open_at`), or null. */
+    @JvmStatic fun openAtFd(dirFd: Int, name: String, mode: Int): android.os.ParcelFileDescriptor? =
+        openAt(dirFd, name, mode).takeIf { it > 0 }?.let {
+            android.os.ParcelFileDescriptor.adoptFd(it - 1)
+        }
+    /** [openAtFd]'s descriptor as `fd + 1`, or `0` on refusal. */
+    @JvmStatic external fun openAt(dirFd: Int, name: String, mode: Int): Int
+    /** Rename [from] to [to] inside open directory [dirFd], refusing a symbolic link or directory at [to]. */
+    @JvmStatic external fun renameAt(dirFd: Int, from: String, to: String): Boolean
+    /** Remove a non-directory entry [name] inside open directory [dirFd], never following symbolic links. */
+    @JvmStatic external fun unlinkAt(dirFd: Int, name: String): Boolean
+    /** Remove a file, symbolic link, or directory tree beneath an `app:/` root without following links. */
+    @JvmStatic external fun removeAppTree(path: String): Boolean
     /** The running generation's asset directory when a signed update's is running, else null ([AssetRoot]). */
     @JvmStatic external fun assetRoot(): String?
     /** The app's directory [index] names: 0 `data`, 1 `cache`, 2 `tmp` ([ExtensionContext.data]). */
@@ -413,6 +459,8 @@ object Native {
     @JvmStatic external fun underAgent(name: String): Boolean
     /** Whether the session's storage is a drive's and not the app's own ([ExtensionContext.scratch]). Any thread. */
     @JvmStatic external fun scratchStorage(): Boolean
+    /** Whether a native extension currently holds warm OTA replacement (LLP 1030.003 D5). */
+    @JvmStatic external fun holdReplacement(key: String, held: Boolean)
     /** A package's call of the app's handler, `{"extension", "handle", "handler", "args"}` (LLP 1133.016 D15 item 1):
      *  its number, or -1 with no session; [invoked] reads its answer. */
     @JvmStatic external fun invoke(body: String): Int

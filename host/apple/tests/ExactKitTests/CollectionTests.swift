@@ -114,10 +114,36 @@ final class CollectionTests: XCTestCase {
         XCTAssertEqual(Array(bytes[8..<16]), [9, 0, 0, 0, 0, 0, 0, 0])
         XCTAssertEqual(Array(bytes[56..<72]), double(92) + double(83), "the padding laid out (LLP 1010 §6.9)")
         XCTAssertEqual(Array(bytes[72..<80]), [31, 0, 0, 0, 0, 0, 0, 0])
-        XCTAssertEqual(Array(bytes[88..<100]), [255, 255, 255, 255, 0, 0, 0, 0, 1, 0, 0, 0], "no limit, no moving ancestor, one row")
+        // Flag bit 9 is a deep window, which only the Mac asks for.
+        #if os(macOS)
+        let deep: UInt8 = 2
+        #else
+        let deep: UInt8 = 0
+        #endif
+        XCTAssertEqual(Array(bytes[88..<100]), [255, 255, 255, 255, 0, deep, 0, 0, 1, 0, 0, 0], "no limit, no moving ancestor, one row")
         XCTAssertEqual(Array(bytes[104..<112]), [0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe])
         let filled = [UInt8](facts.encode(view: 17, revision: 9, sequence: 11, velocity: -2, limit: 3, ancestorMoving: true))
-        XCTAssertEqual(Array(filled[80..<96]), [0, 0, 0, 0, 0, 0, 0, 0xc0, 3, 0, 0, 0, 1, 0, 0, 0])
+        XCTAssertEqual(Array(filled[80..<96]), [0, 0, 0, 0, 0, 0, 0, 0xc0, 3, 0, 0, 0, 1, deep, 0, 0])
+    }
+
+    /// A deep window holds rows three ports past what shows at rest, so rows
+    /// there owe no retirement; a window that keeps one owes it at one port.
+    func testADeepWindowOwesNoRetirementWithinItsReach() {
+        let band = CollectionSnapshot.Window(built: [800, 2000], retire: [800, 2000], reveal: [800, 2000], edges: [0, 2000],
+            margin: [0, 0], mask: 0, leadSeconds: 0.25, maxLead: 400)
+        // Rows from 800 to 2,000, a 200-point port. At 1,000 the last row is
+        // 800 past the port's end, four ports: owed even by a deep window.
+        XCTAssertTrue(band.owesRetirement(offset: 1000, port: 200, moving: false, reach: 3), "past three ports")
+        // At 1,300 the rows reach 500 each side, two and a half ports.
+        XCTAssertFalse(band.owesRetirement(offset: 1300, port: 200, moving: false, reach: 3), "within a deep window's three")
+        XCTAssertTrue(band.owesRetirement(offset: 1300, port: 200, moving: false), "past a window's one")
+        XCTAssertFalse(band.owesRetirement(offset: 1300, port: 200, moving: true), "moving, within the lead")
+        // The runner keeps a row exactly three ports away (`far_viewports`).
+        let edge = CollectionSnapshot.Window(built: [400, 1800], retire: [400, 1800], reveal: [400, 1800], edges: [0, 2000],
+            margin: [0, 0], mask: 0, leadSeconds: 0.25, maxLead: 400)
+        XCTAssertFalse(edge.owesRetirement(offset: 1000, port: 200, moving: false, reach: 3), "three ports exactly")
+        XCTAssertTrue(edge.owesRetirement(offset: 999, port: 200, moving: false, reach: 3), "past three ports after")
+        XCTAssertTrue(edge.owesRetirement(offset: 1001, port: 200, moving: false, reach: 3), "past three ports before")
     }
 
     func testCorrectionIsOncePerRevisionAndCannotReplaceNewUserIntent() {
@@ -266,5 +292,27 @@ final class CollectionTests: XCTestCase {
         XCTAssertEqual(budget.refusedBusy, 1)
         budget.end()
         XCTAssertEqual(budget.refusedSpent, 1)
+    }
+
+    /// A port-main-only resize (collapsing nav bar or keyboard inset) rejects
+    /// stale absolute corrections without dropping an in-flight relative
+    /// row-measurement shift; a cross-size change or authored jump rejects both.
+    func testPortMainOnlyResizePreservesInFlightRelativeShift() {
+        var cursor = CollectionCursor()
+        cursor.advance() // seq 1: in-flight async fill sent at sequence 1
+        cursor.resize(crossChanged: false) // seq 2: intervening portMain change (same cross)
+        let absolute = CollectionSnapshot.Correction(sequence: 1, offset: 400, from: nil, smooth: false)
+        XCTAssertFalse(cursor.takeCorrection(revision: 2, sequence: absolute.sequence))
+        let shift = CollectionSnapshot.Correction(sequence: 1, offset: 588, from: 400, smooth: false)
+        XCTAssertEqual(cursor.takeShift(revision: 2, shift), 188)
+
+        // A cross-size change advances jumpedAt and rejects earlier relative shifts.
+        cursor.resize(crossChanged: true) // seq 3, jumpedAt 3
+        let staleAfterWidth = CollectionSnapshot.Correction(sequence: 2, offset: 700, from: 600, smooth: false)
+        XCTAssertNil(cursor.takeShift(revision: 3, staleAfterWidth))
+        // A shift planned at the sequence before an authored jump is also rejected.
+        cursor.jump() // seq 4, jumpedAt 4
+        let staleAfterJump = CollectionSnapshot.Correction(sequence: 3, offset: 800, from: 700, smooth: false)
+        XCTAssertNil(cursor.takeShift(revision: 4, staleAfterJump))
     }
 }

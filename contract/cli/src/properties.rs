@@ -50,6 +50,18 @@ pub fn check_test_substitutes(
     file: &contract_syntax::File,
     compiled: Option<&exact_plan::Plan>,
 ) -> Result<(), Vec<CompileError>> {
+    check_and_resolve_test_substitutes(path, file, &mut [], compiled)
+}
+
+/// Check package substitutes, held tickets, source faults, sent assertions, and
+/// listed-entry taps against the app plan, resolving each `tap listed` step's
+/// `key_field` from the matched package's `substitute.list.key`.
+pub fn check_and_resolve_test_substitutes(
+    path: &Path,
+    file: &contract_syntax::File,
+    tests: &mut [TestDecl],
+    compiled: Option<&exact_plan::Plan>,
+) -> Result<(), Vec<CompileError>> {
     let mut hosts = Vec::new();
     if file.tests.iter().all(|t| !t.hosts.is_empty()) {
         for host in file.tests.iter().flat_map(|t| &t.hosts) {
@@ -88,11 +100,70 @@ pub fn check_test_substitutes(
             }
         }
     }
+    fn collect_source_faults<'a>(
+        steps: &'a [Step],
+        out: &mut Vec<(&'static str, &'a str, contract_syntax::Span)>,
+    ) {
+        for step in steps {
+            match step {
+                Step::FailSource { source, span, .. } => {
+                    out.push(("fail source", source.as_str(), *span))
+                }
+                Step::PassSource { source, span, .. } => {
+                    out.push(("pass source", source.as_str(), *span))
+                }
+                Step::Perf { steps, .. } => collect_source_faults(steps, out),
+                _ => {}
+            }
+        }
+    }
+    fn collect_sent<'a>(steps: &'a [Step], out: &mut Vec<(&'a str, contract_syntax::Span)>) {
+        for step in steps {
+            match step {
+                Step::ExpectSent { source, span, .. } => out.push((source.as_str(), *span)),
+                Step::Perf { steps, .. } => collect_sent(steps, out),
+                _ => {}
+            }
+        }
+    }
+    type ListedStep<'a> = (
+        &'a str,
+        Option<&'a str>,
+        Option<&'a str>,
+        contract_syntax::Span,
+    );
+    fn collect_listed<'a>(steps: &'a [Step], out: &mut Vec<ListedStep<'a>>) {
+        for step in steps {
+            match step {
+                Step::TapListed {
+                    state,
+                    kind,
+                    choice,
+                    span,
+                    ..
+                } => out.push((state.as_str(), kind.as_deref(), choice.as_deref(), *span)),
+                Step::Perf { steps, .. } => collect_listed(steps, out),
+                _ => {}
+            }
+        }
+    }
     let mut ticket_steps = Vec::new();
+    let mut source_faults = Vec::new();
+    let mut sent_steps = Vec::new();
+    let mut listed_steps = Vec::new();
+    collect_source_faults(&file.launch, &mut source_faults);
     for test in &file.tests {
         collect_tickets(&test.steps, &mut ticket_steps);
+        collect_source_faults(&test.steps, &mut source_faults);
+        collect_sent(&test.steps, &mut sent_steps);
+        collect_listed(&test.steps, &mut listed_steps);
     }
-    if steps.is_empty() && ticket_steps.is_empty() {
+    if steps.is_empty()
+        && ticket_steps.is_empty()
+        && source_faults.is_empty()
+        && sent_steps.is_empty()
+        && listed_steps.is_empty()
+    {
         return Ok(());
     }
     let built;
@@ -119,10 +190,284 @@ pub fn check_test_substitutes(
     }
     check_launch_arrivals(plan, file, &mut errors);
     check_test_tickets(plan, &ticket_steps, &mut errors);
+    check_test_source_faults(plan, &source_faults, &mut errors);
+    check_test_sent(plan, &sent_steps, &mut errors);
+    check_and_resolve_listed(plan, &listed_steps, tests, &mut errors);
     if errors.is_empty() {
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+/// Refuse `fail source` / `pass source` targeting unknown or runner-owned sources.
+fn check_test_source_faults(
+    plan: &exact_plan::Plan,
+    steps: &[(&'static str, &str, contract_syntax::Span)],
+    errors: &mut Vec<CompileError>,
+) {
+    if steps.is_empty() {
+        return;
+    }
+    let mut known: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for s in &plan.sources {
+        let name = plan.str(s.name);
+        if !exact_plan::runner_owned_source(name) {
+            known.insert(name);
+        }
+    }
+    for r in &plan.resources {
+        let name = plan.str(r.source);
+        if !exact_plan::runner_owned_source(name) {
+            known.insert(name);
+        }
+    }
+    for &(verb, source, span) in steps {
+        if exact_plan::runner_owned_source(source) {
+            errors.push(crate::modules::error(
+                "test-source-fault",
+                format!(
+                    "`{verb} {source}`: `{source}` is a runner-owned source and cannot be failed; use `prefer` to control host facts"
+                ),
+                span,
+            ));
+        } else if !known.contains(source) {
+            let available = if known.is_empty() {
+                String::from(" (this app declares no external sources)")
+            } else {
+                format!(
+                    "; declared sources: {}",
+                    known.iter().copied().collect::<Vec<_>>().join(", ")
+                )
+            };
+            errors.push(crate::modules::error(
+                "test-source-fault",
+                format!("`{verb} {source}`: unknown source `{source}`{available}"),
+                span,
+            ));
+        }
+    }
+}
+
+/// Refuse `expect sent` targeting an unknown source, hinting when the test named a
+/// mutation or forgot the `.0` argument index.
+fn check_test_sent(
+    plan: &exact_plan::Plan,
+    steps: &[(&str, contract_syntax::Span)],
+    errors: &mut Vec<CompileError>,
+) {
+    if steps.is_empty() {
+        return;
+    }
+    let known: std::collections::BTreeSet<&str> = plan
+        .sources
+        .iter()
+        .map(|s| plan.str(s.name))
+        .chain(plan.resources.iter().map(|r| plan.str(r.source)))
+        .collect();
+    let mutations: std::collections::BTreeSet<&str> =
+        plan.mutations.iter().map(|m| plan.str(m.name)).collect();
+    let available = if known.is_empty() {
+        String::from(" (this app declares no sources)")
+    } else {
+        format!(
+            "; declared sources: {}",
+            known.iter().copied().collect::<Vec<_>>().join(", ")
+        )
+    };
+    for &(source, span) in steps {
+        if known.contains(source) {
+            continue;
+        }
+        let message = if let Some((head, rest)) =
+            source.split_once('.').filter(|(h, _)| known.contains(h))
+        {
+            format!(
+                "`expect sent {source}`: unknown source `{source}`; did you mean `expect sent {head}.0.{rest}`? Sent arguments are a list indexed from `.0`"
+            )
+        } else if mutations.contains(source) {
+            format!(
+                "`expect sent {source}`: `{source}` is a mutation name, not a source name; `expect sent` names the source sent to{available}"
+            )
+        } else {
+            format!("`expect sent {source}`: unknown source `{source}`{available}")
+        };
+        errors.push(crate::modules::error("test-sent-source", message, span));
+    }
+}
+
+/// Validate `tap listed <state> "<key>" [kind <kind>] [<choice>]` against the
+/// package `substitute.list` declarations linked into `plan`, and fill in each
+/// step's resolved `key_field` from `list.key` (#2454).
+fn check_and_resolve_listed(
+    plan: &exact_plan::Plan,
+    steps: &[(&str, Option<&str>, Option<&str>, contract_syntax::Span)],
+    tests: &mut [TestDecl],
+    errors: &mut Vec<CompileError>,
+) {
+    use serde_json::Value;
+    use std::collections::{BTreeMap, BTreeSet};
+    if steps.is_empty() {
+        return;
+    }
+    struct ListDecl {
+        key: Option<String>,
+        kind: Option<String>,
+        has_plain: bool,
+        actions_open: bool,
+        choices: BTreeSet<String>,
+    }
+    let mut by_state: BTreeMap<String, Vec<ListDecl>> = BTreeMap::new();
+    for row in &plan.modules {
+        let sub: Value = serde_json::from_str(plan.str(row.substitute)).unwrap_or_default();
+        let Some(list) = sub.get("list").and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(state) = list.get("state").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(tap) = list.get("tap").and_then(Value::as_object) else {
+            continue;
+        };
+        let mut choices = BTreeSet::new();
+        if let Some(map) = tap.get("choices").and_then(Value::as_object) {
+            for name in map.keys() {
+                choices.insert(name.clone());
+            }
+        }
+        if tap.get("releaseEvent").and_then(Value::as_str).is_some() {
+            choices.insert("down".into());
+            choices.insert("up".into());
+        }
+        by_state
+            .entry(state.to_owned())
+            .or_default()
+            .push(ListDecl {
+                key: list.get("key").and_then(Value::as_str).map(str::to_owned),
+                kind: list.get("kind").and_then(Value::as_str).map(str::to_owned),
+                has_plain: tap.contains_key("event"),
+                actions_open: tap.get("actions").and_then(Value::as_str).is_some(),
+                choices,
+            });
+    }
+    let available = if by_state.is_empty() {
+        String::from(" (this app links no tappable listed package state)")
+    } else {
+        format!(
+            "; declared lists: {}",
+            by_state.keys().cloned().collect::<Vec<_>>().join(", ")
+        )
+    };
+    for &(state, kind, choice, span) in steps {
+        let Some(decls) = by_state.get(state) else {
+            errors.push(crate::modules::error(
+                "test-listed-target",
+                format!("`tap listed {state}`: unknown listed state `{state}`{available}"),
+                span,
+            ));
+            continue;
+        };
+        let matched: Vec<&ListDecl> = match kind {
+            Some(k) => decls
+                .iter()
+                .filter(|d| d.kind.as_deref() == Some(k))
+                .collect(),
+            None => decls.iter().collect(),
+        };
+        if matched.is_empty() {
+            let kinds: Vec<&str> = decls
+                .iter()
+                .filter_map(|d| d.kind.as_deref())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let msg = if kinds.is_empty() {
+                format!(
+                    "`tap listed {state}`: `{state}` declares no `kind`; omit `kind {}`",
+                    kind.unwrap_or("")
+                )
+            } else {
+                format!(
+                    "`tap listed {state}`: unknown kind `{}`; declared kinds: {}",
+                    kind.unwrap_or(""),
+                    kinds.join(", ")
+                )
+            };
+            errors.push(crate::modules::error("test-listed-target", msg, span));
+            continue;
+        }
+        match choice {
+            None => {
+                if !matched.iter().any(|d| d.has_plain) {
+                    let allowed: Vec<&str> = matched
+                        .iter()
+                        .flat_map(|d| d.choices.iter().map(String::as_str))
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect();
+                    errors.push(crate::modules::error(
+                        "test-listed-target",
+                        format!(
+                            "`tap listed {state}` requires a choice: {}",
+                            allowed.join(", ")
+                        ),
+                        span,
+                    ));
+                }
+            }
+            Some(c) => {
+                let ok = matched
+                    .iter()
+                    .any(|d| d.actions_open || d.choices.contains(c));
+                if !ok {
+                    let allowed: Vec<&str> = matched
+                        .iter()
+                        .flat_map(|d| d.choices.iter().map(String::as_str))
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect();
+                    let msg = if allowed.is_empty() {
+                        format!(
+                            "`tap listed {state}` takes no choice (`{c}` is not accepted); omit the choice"
+                        )
+                    } else {
+                        format!(
+                            "`tap listed {state}`: unknown choice `{c}`; allowed choices: {}",
+                            allowed.join(", ")
+                        )
+                    };
+                    errors.push(crate::modules::error("test-listed-target", msg, span));
+                }
+            }
+        }
+    }
+    fn fill(steps: &mut [Step], by_state: &BTreeMap<String, Vec<ListDecl>>) {
+        for step in steps {
+            match step {
+                Step::TapListed {
+                    state,
+                    kind,
+                    key_field,
+                    ..
+                } => {
+                    if let Some(decls) = by_state.get(state) {
+                        let keys: BTreeSet<&str> = decls
+                            .iter()
+                            .filter(|d| kind.is_none() || d.kind.as_deref() == kind.as_deref())
+                            .filter_map(|d| d.key.as_deref())
+                            .collect();
+                        if keys.len() == 1 {
+                            *key_field = Some((*keys.iter().next().unwrap()).to_owned());
+                        }
+                    }
+                }
+                Step::Perf { steps, .. } => fill(steps, by_state),
+                _ => {}
+            }
+        }
+    }
+    for test in tests {
+        fill(&mut test.steps, &by_state);
     }
 }
 
@@ -160,6 +505,7 @@ fn check_test_tickets(
     }
     const BUILTIN_HOST_TICKETS: &[&str] = &[
         "share",
+        "showFile",
         "auth",
         "presence",
         "pick",
@@ -370,6 +716,10 @@ pub fn resolve_test_states_path(
                 Step::ExpectState {
                     value: StateOperand::State(_),
                     ..
+                }
+                | Step::ExpectSent {
+                    value: StateOperand::State(_),
+                    ..
                 } => out.push(step),
                 Step::Perf { steps, .. } => relations(steps, out),
                 _ => {}
@@ -458,40 +808,73 @@ pub fn resolve_test_states_path(
     };
     let mut errors = Vec::new();
     for step in steps {
-        let Step::ExpectState {
-            name,
-            comparison,
-            value: StateOperand::State(other),
-            span,
-        } = step
-        else {
-            unreachable!()
-        };
-        let check = || {
-            let left = path_type(name, *span)?;
-            let right = path_type(other, *span)?;
-            let valid = match comparison {
-                C::Equal | C::NotEqual => left.unify(&right).is_some(),
-                C::AtLeast | C::AtMost => left == Ty::Number && right == Ty::Number,
-                C::In => matches!(&right, Ty::List(inner) if left.unify(inner).is_some()),
-            };
-            if valid {
-                return Ok(());
+        let check = || match step {
+            Step::ExpectState {
+                name,
+                comparison,
+                value: StateOperand::State(other),
+                span,
+            } => {
+                let left = path_type(name, *span)?;
+                let right = path_type(other, *span)?;
+                let valid = match comparison {
+                    C::Equal | C::NotEqual => left.unify(&right).is_some(),
+                    C::AtLeast | C::AtMost => left == Ty::Number && right == Ty::Number,
+                    C::In => matches!(&right, Ty::List(inner) if left.unify(inner).is_some()),
+                };
+                if valid {
+                    return Ok(());
+                }
+                let operator = match comparison {
+                    C::Equal => "==",
+                    C::NotEqual => "!=",
+                    C::AtLeast => ">=",
+                    C::AtMost => "<=",
+                    C::In => "in",
+                };
+                Err(TypeError {
+                    id: "type-test-state",
+                    message: format!(
+                        "cannot compare `state {name}` ({left}) {operator} `state {other}` ({right})"
+                    ),
+                    span: *span,
+                })
             }
-            let operator = match comparison {
-                C::Equal => "==",
-                C::NotEqual => "!=",
-                C::AtLeast => ">=",
-                C::AtMost => "<=",
-                C::In => "in",
-            };
-            Err(TypeError {
-                id: "type-test-state",
-                message: format!(
-                    "cannot compare `state {name}` ({left}) {operator} `state {other}` ({right})"
-                ),
-                span: *span,
-            })
+            Step::ExpectSent {
+                source,
+                times,
+                comparison,
+                value: StateOperand::State(other),
+                span,
+                ..
+            } => {
+                let right = path_type(other, *span)?;
+                if !*times {
+                    return Ok(());
+                }
+                let valid = match comparison {
+                    C::Equal | C::NotEqual | C::AtLeast | C::AtMost => right == Ty::Number,
+                    C::In => matches!(&right, Ty::List(inner) if **inner == Ty::Number),
+                };
+                if valid {
+                    return Ok(());
+                }
+                let operator = match comparison {
+                    C::Equal => "==",
+                    C::NotEqual => "!=",
+                    C::AtLeast => ">=",
+                    C::AtMost => "<=",
+                    C::In => "in",
+                };
+                Err(TypeError {
+                    id: "type-test-state",
+                    message: format!(
+                        "cannot compare `sent {source} times` (number) {operator} `state {other}` ({right})"
+                    ),
+                    span: *span,
+                })
+            }
+            _ => unreachable!(),
         };
         if let Err(error) = check() {
             errors.push(error.into());

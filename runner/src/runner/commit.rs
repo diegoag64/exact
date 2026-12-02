@@ -78,6 +78,9 @@ impl<D: DataSource> Runner<D> {
 
     /// [`Self::checkpoint`] of a commit already started.
     fn started_checkpoint(&mut self) -> Checkpoint {
+        // Nothing applied or asked before this commit is its own.
+        self.begin_geometry();
+        self.begin_asks();
         self.derives_evaluated = 0;
         self.copied_at_checkpoint = self.store.copied_bytes();
         let store = self.store.checkpoint();
@@ -140,6 +143,8 @@ impl<D: DataSource> Runner<D> {
     ) {
         let refused = result.is_err();
         self.conclude_router(refused);
+        self.conclude_geometry(!refused);
+        self.conclude_asks(!refused);
         match result {
             Ok(_) => {
                 self.send_undo.truncate(c.send_undo);
@@ -167,10 +172,12 @@ impl<D: DataSource> Runner<D> {
                 let kept = self.restore_store_refused(c.store);
                 self.slots = c.slots;
                 let mut resources = c.resources;
-                // A refused call still drew randomness or read the clock; bake must not keep its answer.
+                // A refused call still drew randomness, read the clock or called native code;
+                // its answer must not be kept.
                 for (old, attempted) in resources.iter_mut().zip(&self.resources) {
                     old.entropy_reader |= attempted.entropy_reader;
                     old.clock_reader |= attempted.clock_reader;
+                    old.native_caller |= attempted.native_caller;
                 }
                 self.resources = resources;
                 self.readers_restore(c.module_readers);
@@ -281,8 +288,14 @@ impl<D: DataSource> Runner<D> {
     /// Run an action by name with `args` as the person's act — what a test
     /// or an agent does.
     pub fn act(&mut self, name: &str, args: Vec<Value>) -> Result<CommitReceipt, RunnerError> {
-        let person = super::provenance::Cause::person();
-        self.as_cause(person, |r| r.act_named(name, args))
+        // A named action is an identified input (LLP 1123 D6).
+        let person = super::provenance::Cause::person_act();
+        let receipt = self.as_cause(person, |r| r.act_named(name, args));
+        // An action that ran is an identified input; a name that names none is not.
+        if receipt.is_ok() {
+            self.renew_geometry();
+        }
+        receipt
     }
 
     /// [`Self::act`] under the cause installed.
@@ -578,7 +591,7 @@ impl<D: DataSource> Runner<D> {
                 }
                 continue;
             }
-            let write = self.accept_write(target, source, sargs);
+            let write = self.accept_write(target, source, sargs, self.cause());
             if early {
                 if let Err(e) = self.check_send_arguments(m, sargs) {
                     self.discard_later(&later);
@@ -688,6 +701,7 @@ impl<D: DataSource> Runner<D> {
                 name,
                 args,
                 source: self.input_source,
+                lineage: self.issued_with_lineage(),
             });
         }
         // The app's chosen language, before the settlement reads its tables.
@@ -1037,6 +1051,7 @@ impl<D: DataSource> Runner<D> {
     pub(super) fn ask_at_launch(&mut self, r: usize) {
         if !self.source_ready(self.plan.str(self.resource_row(r).source)) {
             self.resources[r].stale = true;
+            self.note_boot_ask(r);
         } else if !self.refresh_next.contains(&r) {
             self.launch.push(r);
             self.refresh_next.push(r);
@@ -1107,6 +1122,7 @@ impl<D: DataSource> Runner<D> {
                 }
                 // The newer arguments' causes join the request's (LLP 1133.035 D16 item 6).
                 self.note_kept(target, ticket);
+                self.finish_activation_wait(i);
                 // A source that parks calls hears the kept ticket's newer
                 // arguments and drops the call parked under the old ones.
                 self.forgot = true;
@@ -1139,6 +1155,9 @@ impl<D: DataSource> Runner<D> {
         for p in &mut self.pending[first..] {
             p.origin = origin;
             p.reasks = reasks;
+        }
+        if let Target::Resource(i) = target {
+            self.finish_activation_wait(i);
         }
     }
 
@@ -1301,6 +1320,7 @@ impl<D: DataSource> Runner<D> {
         // Watch a data-code module read before it leaves: binding can announce
         // while it is in flight, and a failed reply rolls back its parse's topics.
         if let Target::Resource(i) = target {
+            self.resources[i].native_caller |= requests.iter().any(|r| r.is_native());
             for request in requests.iter().filter(|r| r.is_native()) {
                 if let Some(topic) = self.module_topic(&request.body) {
                     if !self.resources[i].watching.contains(&topic) {

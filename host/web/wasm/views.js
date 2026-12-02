@@ -1,4 +1,4 @@
-import { symbolSize, symbolPlaceholder, symbolMask, syncSymbolPlaceholder, symbolFit, tintFit } from "../symbol-geometry.js";
+import { symbolSize, symbolPlaceholder, symbolMask, syncSymbolPlaceholder, symbolFit, tintFits } from "../symbol-geometry.js";
 import { downForDrag, dragPathFrom, elementOf, observeDragInput, pressedAt } from "../drag-input.js";
 import { picker, track, iframeLoading, localAssetURL, host, agentMode, pageFacts, pageNative, loadAfterPaint, moduleReady, views, writeIn, now, afterNativePaint, log, retiredViews, lists, root, encoder, readOut, imageProbes, inflight, IMAGE_ERROR, CORS_ERROR, heldValues, composing, loadDecorations, markupPending, scrollDocs, followScroll, pendingScrolls, DATA_LIMIT, authoredDisabled, holdWake, holdOrientation } from "../glue.js";
 import { resolveShortcuts, pageGivenFiles, commitGuestOrigin, frameURL, refuseURL, fieldText, replaceFieldText, valuedControl, renderMarkup, editMenu, inertAncestor, contextAt, liveById, navigates, navigableURL, dataURL, settleValue, fitVisualViewport } from "../navigation.js";
@@ -165,32 +165,34 @@ export function forgetList(el) {
   lists.delete(el);
 }
 export function imageEvents(el, fire) {
-  const probe = (src) => {
-    if (!imageProbes.has(src)) {
+  const probe = (src, cors) => {
+    const key = `${cors}\0${src}`;
+    if (!imageProbes.has(key)) {
       const p = new Promise((ok) => {
-        Object.assign(new Image(), {
-          crossOrigin: "anonymous",
+        Object.assign(new Image(), cors ? { crossOrigin: "anonymous" } : {}, {
           onload: () => ok(true),
           onerror: () => ok(false)
         }).src = src;
       });
       inflight.add(p);
       p.finally(() => inflight.delete(p));
-      imageProbes.set(src, p);
+      imageProbes.set(key, p);
     }
-    return imageProbes.get(src);
+    return imageProbes.get(key);
   };
   const settle = (failed) => {
     const src = el.currentSrc;
     if (el.hasAttribute("data-symbol-path") || el.exactSettled === src) {
       return;
     }
-    (failed || !getComputedStyle(el).maskImage?.includes("url(") || /^(data|blob):/.test(src) || new URL(src, location.href).origin === location.origin ? Promise.resolve(!failed) : probe(src)).then((ok) => {
+    const cors = el.crossOrigin === "anonymous";
+    const away = el.hasAttribute("data-exact-tinted") && !/^(data|blob):/.test(src) && new URL(src, location.href).origin !== location.origin;
+    (away && failed === cors ? probe(src, !cors) : Promise.resolve(null)).then((probed) => {
       if (el.currentSrc !== src || el.exactSettled === src) {
         return;
       }
       el.exactSettled = src;
-      fire(ok ? null : failed ? IMAGE_ERROR : CORS_ERROR);
+      fire(!failed && probed !== false ? null : failed && !probed ? IMAGE_ERROR : CORS_ERROR);
     });
   };
   el.addEventListener("load", () => settle(false));
@@ -234,6 +236,7 @@ export function refreshSymbols() {
       point: parseFloat(cs.fontSize) * (parseFloat(cs.getPropertyValue("--exact-symbol-scale")) || 1),
       weight: Number(cs.fontWeight),
       objectFit: cs.objectFit,
+      position: cs.objectPosition || "50% 50%",
       rtl: cs.direction === "rtl"
     };
   });
@@ -253,15 +256,13 @@ export function refreshSymbols() {
     el.style.setProperty("--exact-symbol-mask", el.symbolMask);
   }
   // Sources can set intrinsic size synchronously; percentage padding must resolve against the resulting layout.
-  const fits = configs.map(({ el, point, objectFit }) => [el, ...symbolFit(el,
-    ...symbolSize(el.getAttribute("data-symbol-viewbox") || "0 0 24 24", point, el.getAttribute("data-symbol-source")), objectFit)]);
+  const fits = configs.map(({ el, point, objectFit, position }) => [el, symbolFit(el,
+    ...symbolSize(el.getAttribute("data-symbol-viewbox") || "0 0 24 24", point, el.getAttribute("data-symbol-source")), objectFit), position]);
   for (const [el, fit, position] of fits) {
     el.style.setProperty("--exact-symbol-fit", fit);
     el.style.setProperty("--exact-symbol-position", position);
   }
-  for (const el of rasters) {
-    tintFit(el);
-  }
+  for (const [el, writes] of rasters.map((el) => [el, tintFits(el)[1]])) for (const [name, value] of writes) el.style.setProperty(name, value);
 }
 export function writeValue(el, value, filtered = host.inputField === el) {
   // An option's value getter falls back to its label, so a bound value equal to the label is written still: the

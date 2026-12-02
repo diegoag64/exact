@@ -39,6 +39,7 @@ const MODULES = {
     'host/web/navigation/markup.js',
     'host/web/navigation/motion.js',
     'host/web/navigation/network.js',
+    'host/web/navigation/page-scroll.js',
     'host/web/navigation/popover.js',
     'host/web/navigation/requests.js',
     'host/web/navigation/route-popovers.js',
@@ -46,6 +47,7 @@ const MODULES = {
     'host/web/navigation/scroll.js',
     'host/web/navigation/selection.js',
     'host/web/navigation/sheet-stack.js',
+    'host/web/navigation/split-motion.js',
     'host/web/navigation/store.js',
     'host/web/navigation/symbol.js',
     'host/web/navigation/tab-bar.js',
@@ -58,11 +60,11 @@ const ALLOWED = new Set([...Object.keys(MODULES), ...Object.values(MODULES).flat
 // A served document may run exactly one inline script before its glue: the
 // host's capture script (LLP 1048.000 D6, 1048.001 D5; Charlie, 2026-09-23),
 // which records taps, once the page has painted starts an idle page's wasm
-// download, stops it when a link leaves, and restores the saved scheme; it holds no
-// app logic. Pinned by hash and byte-capped; changing it means changing this
-// hash, in review.
+// download, stops it when a link leaves, marks the page with its primary pointer
+// and restores the saved scheme; it holds no app logic. Pinned by hash and
+// byte-capped; changing it means changing this hash, in review.
 const CAPTURE = { path: 'host/web/capture.js', maxBytes: 1536,
-  sha256: 'adbe55dd47b584fee60950d44247a4c91fe2165f34e5731e3633a328c6f8f21c' };
+  sha256: '65202b53d1de463ac061b6f010e6676ad1cdd1466a4882f484551c2dd819a929' };
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const rootPath = path => relative(ROOT, path).replaceAll('\\', '/');
 

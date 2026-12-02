@@ -32,7 +32,9 @@ pub mod presence;
 pub mod process;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod secrets;
+pub mod share;
 pub mod storage;
+pub mod time;
 pub use mixed::Mixed;
 pub use placed::Placed;
 

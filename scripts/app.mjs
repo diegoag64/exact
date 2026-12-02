@@ -1,7 +1,7 @@
 import { bindGpuProduct, bakeSelection, appCrateName, gpuModules, packageGpuInputs, packageGpuManifest, gpuView, joinMetadata, joinsGpu, settleShells } from './app-shells.mjs';
-export { bindGpuProduct, bakeSelection } from './app-shells.mjs';
+export { bindGpuProduct, bakeSelection, gpuModules } from './app-shells.mjs';
 import { takeLock } from '../host/web/build-lock.mjs';
-import { refreshCargoRustBindings } from './cargo-dep-info.mjs';
+import { refreshCargoRustBindings, usesWasmGetrandom } from './cargo-dep-info.mjs';
 import { capturePrivacyManifest } from '../host/apple/privacy.mjs';
 import { appleMetadataProblem, vendorPlistProblems } from '../host/apple/plist.mjs';
 import { appleImplementations } from '../js/bake/src/typescript.mjs';
@@ -38,10 +38,10 @@ import { installedFileDependencies } from './file-dependencies.mjs';
 import { holdAppOutput, startSweep } from './sweep.mjs';
 import { WEB_TOOLCHAIN, WEB_STD, WEB_SIZE, WEB_RUSTFLAGS, webToolchainEnv, refuseStdLockfile, cargoEnvironment,
   appCrates, authoredWorkspace, buildCommand, cargoOnPath, claimTargetCrates, physicalPath, writtenPath,
-  wholeProgram, declaredWorkspace, knownWorkspace, refuseLoose, rememberWorkspace, shellsDir, targetRustflags } from './cargo-check.mjs';
+  wholeProgram, declaredWorkspace, knownWorkspace, refuseLoose, rememberWorkspace, shellsDir, targetRustflags, windowsCrtMode, windowsFlagFingerprint } from './cargo-check.mjs';
 export { WEB_TOOLCHAIN, WEB_STD, WEB_SIZE, webToolchainEnv, refuseStdLockfile, cargoEnvironment, cargoOnPath, wholeProgram } from './cargo-check.mjs';
 import { configTarget, nativePackageConfig } from '../js/bake/src/package-config.mjs';
-export { gpuModules } from './app-shells.mjs';
+import { runnerOwnedSource, sourceMissing } from './source-compat.mjs';
 import { installProblems } from './install-page.mjs';
 import { gameCargoEnv, gameDefaults, lintGame, prepareGame } from '../game/app/shells.mjs';
 import { generatedInputFiles } from '../game/inputs.mjs';
@@ -219,7 +219,7 @@ function checkOutsideLock(workspace) {
 }
 
 export const hatchWords = (manifest, platform, h = manifest?.hatches ?? []) => (Array.isArray(h) ? [...h] : Object.keys(h).filter(w => h[w].includes(platform))).sort(); // the hatch words `platform`'s module handles (LLP 1075.003.000.001 §5; the bake's `hatches_on`): a plain list is every platform's
-export const runnerOwnedSource = name => ['exactDelivery', 'exactViewport', 'exactSurface', 'exactActivities', 'startActivity', 'updateActivity', 'endActivity'].includes(name);
+export { runnerOwnedSource };
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -246,9 +246,9 @@ export function rustRemapFlags(app, toolchain = null, env = process.env) {
   return pairs.map(([from, to]) => `--remap-path-prefix=${from}=${to}`);
 }
 // Every web-profile wasm build shares these flags and one set of artifacts.
-export function wasmRemapFlags(app, toolchain = null) {
+export function wasmRemapFlags(app, toolchain = null, extra = []) {
   // Target rustflags replace [build].rustflags: retain the game's determinism promise.
-  const flags = [...rustRemapFlags(app, toolchain),
+  const flags = [...rustRemapFlags(app, toolchain), ...extra,
     ...(app?.manifest?.game ? ['-C', 'llvm-args=-fp-contract=off'] : []),
     ...(toolchain === WEB_TOOLCHAIN ? WEB_RUSTFLAGS : [])];
   return targetRustflags('wasm32-unknown-unknown', flags, { cwd: app?.workspace ?? ROOT });
@@ -568,8 +568,8 @@ export function readManifest(dir, name) {
       : /^((host\.\w+\.)?(splash\w*|windowBackground|backgroundColor|launchColor)): not a known key$/i.test(p) ? `${p.split(':')[0]}: not a known key; what shows before the first frame is background_color in every colour scheme, or color_scheme_light.background_color and color_scheme_dark.background_color in one, on every host (host.ios.launchImage and host.android.launchImage add a picture)`
       : /^host\.ios\.associatedDomains: expected array, got boolean$/.test(p) ? REMOVED_DOMAINS[parsed.host.ios.associatedDomains]
       : appleMetadataProblem(p)).filter((p) => !/^host\.web\.(head(\[|: )|csp|cspReportOnly)/.test(p)).concat(webHeadProblems(parsed), webCspProblems(parsed), vendorPlistProblems(parsed));
-  if (Array.isArray(parsed.host?.android?.permissions)) problems.push(...permissionProblems(parsed.host.android.permissions, dir));
-  if (!problems.length) problems.push(...installProblems(parsed), ...gpuModuleProblems(parsed), ...documentTypeProblems(parsed), ...shareTargetProblems(parsed), ...protocolHandlerProblems(parsed), ...linkProblems(parsed), ...appIconProblems(parsed, dir), ...launchImageProblems(parsed, dir), ...variantProblems(parsed, dir));
+  if (parsed.host?.android) problems.push(...androidHostProblems(parsed.host.android, dir));
+  if (!problems.length) problems.push(...installProblems(parsed), ...gpuModuleProblems(parsed), ...documentTypeProblems(parsed), ...shareTargetProblems(parsed), ...protocolHandlerProblems(parsed), ...linkProblems(parsed), ...appIconProblems(parsed, dir), ...mediaArtworkProblems(parsed, dir), ...launchImageProblems(parsed, dir), ...variantProblems(parsed, dir));
   if (problems.length) throw new Error(`${path} does not conform to scripts/app.schema.json:\n  ${problems.join('\n  ')}`);
   nativeResourceMappings(parsed); nativeResourceMappings(parsed, 'ios');
   const manifest = resolveVariant({ host: {}, deploy: {}, ...parsed }, selectedVariant(dir)); // the selected variant's identity (LLP 1030.008 D2)
@@ -577,12 +577,12 @@ export function readManifest(dir, name) {
   canonicalizeDocumentExtensions(manifest);
   return packageGpuManifest(manifest, dir);
 }
-import { androidHostMetadata, permissionProblems } from './android-manifest.mjs';
+import { androidHostMetadata, androidHostProblems } from './android-manifest.mjs';
 import { DOCUMENT_UTIS, ownDocumentType, documentTypeProblems, canonicalizeDocumentExtensions } from './document-utis.mjs';
 import { launchModules, moduleDirectory, moduleRoster } from './launch-modules.mjs';
 export { moduleDirectory } from './launch-modules.mjs';
 import { webManifestAtBase, webCspProblems, webHeadProblems } from './web-head.mjs';
-import { appIconProblems, publishedIcons } from './app-icons.mjs';
+import { appIconProblems, missingMediaArtwork, mediaArtworkProblems, publishedIcons } from './app-icons.mjs';
 import { claimVariant, resolveVariant, selectedVariant, variantProblems } from './variants.mjs';
 import { REMOVED_DOMAINS, appleLinkDomains, androidLinkFilters, linkProblems, protocolHandlerProblems, isWebScheme, rawAppleDomains } from './links.mjs';
 export { DOCUMENT_UTIS, isWebScheme, ownDocumentType };
@@ -598,7 +598,7 @@ function launchImageProblems(manifest, dir) {
     if (!existsSync(path)) return [`${key}: ${src}, the launch screen's picture, does not exist`];
     return statSync(path).isFile() ? [] : [`${key}.src: ${src} must be a PNG file`];
   };
-  return ['ios', 'android'].flatMap((host) => {
+  return ['ios', 'android', 'web'].flatMap((host) => {
     const launch = manifest.host?.[host]?.launchImage, key = `host.${host}.launchImage`, dark = launch?.color_scheme_dark?.src;
     if (launch === true) return [`${key}: true is not a picture; false shows no icon, { "src", "width" } a picture`];
     const base = launch?.src ? picture(key, launch.src) : [];
@@ -1151,9 +1151,9 @@ function completeBuild(app, platform, target, graph, messages, roots, env, prepa
   // The launch screen's picture: its bytes are the binary's, and packaging draws the ones recorded.
   const launchImage = platform === 'ios' ? launchImageInventory(app) : null;
   const picture = platform === 'android' ? app.manifest.host?.android?.launchImage : launchImage;
-  for (const src of [picture?.src, picture?.color_scheme_dark?.src]) if (src) add(resolve(app.dir, src));
-  const metadata={...(appleAssetCatalogs.length ? {appleAssetCatalogs} : {}),...(launchImage ? {launchImage} : {}),...(nativeResources.length ? {nativeResources} : {}),...(env.EXACT_APPLE_EXTENSIONS!==undefined?{appleExtensions:env.EXACT_APPLE_EXTENSIONS.split(',').filter(Boolean)}:{}),...nativeManifestMetadata(app.manifest, platform, target, env, compat.embedded?.trust !== 'production'),delivery:compat.delivery,store:compat.inputs.store,keys:compat.inputs.keys};
-  const configuration={target,units:orderedBuild([...new Map(units.map(u=>[canonicalBuild(u),u])).values()]),builders:orderedBuild([...new Map(builders.map(u=>[canonicalBuild(u),u])).values()]),rustc:buildCommand('rustc',['-vV'],app,env).stdout,flags:{...Object.fromEntries(['RUSTFLAGS','CARGO_ENCODED_RUSTFLAGS','MACOSX_DEPLOYMENT_TARGET','IPHONEOS_DEPLOYMENT_TARGET','TVOS_DEPLOYMENT_TARGET','WATCHOS_DEPLOYMENT_TARGET'].map((k)=>[k,env[k]??null])),...(env.EXACT_WEB_LINK?{EXACT_WEB_LINK:env.EXACT_WEB_LINK}:{}),...(env.EXACT_WEB_SIZE?{EXACT_WEB_SIZE:env.EXACT_WEB_SIZE}:{})}};
+  for (const src of [picture?.src, picture?.color_scheme_dark?.src, ...(platform === 'windows' ? (app.manifest.icons ?? []).map(i => i.src) : [])]) if (src) add(resolve(app.dir, src), platform === 'windows'); if (platform === 'windows') for (const f of ['scripts/app-icons.mjs', 'host/windows/build.mjs']) add(resolve(ROOT, f));
+  const metadata={...(appleAssetCatalogs.length ? {appleAssetCatalogs} : {}),...(launchImage ? {launchImage} : {}),...(nativeResources.length ? {nativeResources} : {}),...(env.EXACT_APPLE_EXTENSIONS!==undefined?{appleExtensions:env.EXACT_APPLE_EXTENSIONS.split(',').filter(Boolean)}:{}),...(platform === 'windows' && env.EXACT_WINDOWS_ICON_RES && existsSync(env.EXACT_WINDOWS_ICON_RES) ? {windowsIcon:buildHash(readFileSync(env.EXACT_WINDOWS_ICON_RES))} : {}),...nativeManifestMetadata(app.manifest, platform, target, env, compat.embedded?.trust !== 'production'),delivery:compat.delivery,store:compat.inputs.store,keys:compat.inputs.keys};
+  const configuration={target,units:orderedBuild([...new Map(units.map(u=>[canonicalBuild(u),u])).values()]),builders:orderedBuild([...new Map(builders.map(u=>[canonicalBuild(u),u])).values()]),rustc:buildCommand('rustc',['-vV'],app,env).stdout,flags:{...Object.fromEntries(['RUSTFLAGS','CARGO_ENCODED_RUSTFLAGS','MACOSX_DEPLOYMENT_TARGET','IPHONEOS_DEPLOYMENT_TARGET','TVOS_DEPLOYMENT_TARGET','WATCHOS_DEPLOYMENT_TARGET'].map((k)=>[k,env[k]??null])),...(env.EXACT_WEB_LINK?{EXACT_WEB_LINK:env.EXACT_WEB_LINK}:{}),...(env.EXACT_WEB_SIZE?{EXACT_WEB_SIZE:env.EXACT_WEB_SIZE}:{}),...windowsFlagFingerprint(platform,target,env,[...graph.cargoGraphs.keys()])}};
   for (const captured of privacyManifests) {
     const name = nameOf(captured.path); inputs.delete(name); absent.delete(name);
     if (captured.bytes === null) absent.set(name, captured.path); else inputs.set(name, { name, path: captured.path, sha256: buildHash(Buffer.from(captured.bytes, 'base64')) });
@@ -1243,8 +1243,7 @@ export function buildBake(app, platform, target, options = {}) {
   if(app.manifest.game)env=gameCargoEnv(env);if(options.analysis && env.EXACT_UPDATE_TRUST==='production')env.EXACT_BAKE_ANALYSIS='1';else delete env.EXACT_BAKE_ANALYSIS;
   mkdirSync(env.EXACT_BAKE_OUTPUT,{recursive:true});
   if(platform!=='web')prepareLibrary(app.dir,target); // a package's library, fetched and checked before Cargo links it (LLP 1154 D3)
-  const rustBundle=prepareRustBundle(app,platform,target,env);
-  if(rustBundle)env.EXACT_RUST_BUNDLE=rustBundle;
+  const rustBundle=prepareRustBundle(app,platform,target,env);if(rustBundle)env.EXACT_RUST_BUNDLE=rustBundle;
   const native=platform==='web'?null:nativeSource(app,env); // what the binary compiles its Rust from (Swappable::with_native)
   if(native)env.EXACT_NATIVE_SOURCE=native;else delete env.EXACT_NATIVE_SOURCE;
   const prepared = app.prepare?.(true, { target, env });
@@ -1259,14 +1258,15 @@ export function buildBake(app, platform, target, options = {}) {
   if (options.part && !bindGpuProduct(options.profile, env.EXACT_UPDATE_TRUST) && graph.surface) {
     const extension = target.includes('apple') ? 'dylib' : target.includes('windows') ? 'dll' : 'so';
     env.EXACT_GPU_DEVELOPMENT = `lib${cargoLibraryTarget(graph.surface).name.replaceAll('-','_')}.${extension}`;
-  }
-  else delete env.EXACT_GPU_DEVELOPMENT;
+  } else delete env.EXACT_GPU_DEVELOPMENT;
   if (options.part && (kind !== 'linux' || bindGpuProduct(options.profile, env.EXACT_UPDATE_TRUST))) throw new Error('partial bakes require development gpu-dev Linux');
   const selected = bakeSelection(graph, options.part).map(pkg => {
     const unit = pkg.id === graph.root.id && ['linux','windows'].includes(kind) ? pkg.targets.find(t => t.kind.includes('bin')) : cargoLibraryTarget(pkg);
     if (!unit) throw new Error(`Cargo has no buildable target for ${pkg.name}`);
     return {pkg, unit};
   });
+  const windowsCrt=windowsCrtMode(platform,target,options.profile,selected.map(({pkg})=>({name:pkg.name,cwd:(graph.workspaces.get(pkg.id)??(gpuPackage(pkg)?gpuView(app):app)).workspace})),env,cwd=>cargoReproducibilityFlags(app,cwd));
+  if(windowsCrt)env.EXACT_WINDOWS_CRT=windowsCrt;else delete env.EXACT_WINDOWS_CRT; options.beforeBuild?.({staticCrt:windowsCrt==='static'});
   const releases = [];
   try {
     if (apple || kind === 'android' || ['web', 'windows'].includes(platform)) for (const path of cargoProductClaims(app, target, selected.map(({unit}) => unit))) {
@@ -1285,7 +1285,7 @@ export function buildBake(app, platform, target, options = {}) {
     // app links is asked for here, where it is built to be launched.
     const archive=apple&&pkg.id===graph.root.id, at=graph.workspaces.get(pkg.id)??(gpuPackage(pkg)?gpuView(app):app);
     const whole=wholeProgram(kind,options.profile??'release');
-    const args=[archive?'rustc':options.check?'check':'build',...(archive?['--crate-type','staticlib']:[]),...cargoReproducibilityFlags(at),...injectedProfiles(at),...whole,...(sized||watch?WEB_STD:[]),...(target==='wasm32-unknown-unknown'?wasmRemapFlags(at,sized?WEB_TOOLCHAIN:null):[]),'-p',pkg.name,'--target',target,'--profile',profile,...(['linux','windows'].includes(kind)&&pkg.id===graph.root.id?['--bin',unit.name]:['--lib']),...(gpuPackage(pkg)?['--config',`profile.${profile}.strip=false`]:[]),'--message-format=json-render-diagnostics'];
+    const args=[archive?'rustc':options.check?'check':'build',...(archive?['--crate-type','staticlib']:[]),...cargoReproducibilityFlags(at),...injectedProfiles(at),...whole,...(sized||watch?WEB_STD:[]),...(target==='wasm32-unknown-unknown'?wasmRemapFlags(at,sized?WEB_TOOLCHAIN:null,!at.manifest?.game&&usesWasmGetrandom(graph.metadata,pkg.id)?['--cfg','getrandom_backend="custom"']:[]):[]),'-p',pkg.name,'--target',target,'--profile',profile,...(['linux','windows'].includes(kind)&&pkg.id===graph.root.id?['--bin',unit.name]:['--lib']),...(gpuPackage(pkg)?['--config',`profile.${profile}.strip=false`]:[]),'--message-format=json-render-diagnostics'];
     const outputs = buildOutputs(app,graph,env);
     delete env.EXACT_BAKED;
     if (archive && options.link && !env.EXACT_RUST_BUNDLE && linkable(app,pkg)) {
@@ -1345,17 +1345,17 @@ export function readBuilds(app, env = process.env) {
 }
 /** The shared dev/deploy comparison (LLP 1030 D3). A new binary and a safe
  * bundle are independent results. Compatibility-id equality decides neither. */
-export function classifyArtifacts(candidate, cohort, signingKey = null) {
-  const missing=[], needsBinary=[]; // `needsBinary`: the misses that are proofs against the cohort's own receipt (LLP 1156.006.000 D25)
+export function classifyArtifacts(candidate, cohort, signingKey = null, delivery = candidate?.graph?.artifacts) {
   if (!candidate?.graph?.artifacts || !cohort?.sources || !cohort?.compat?.inputs) return {binary:true,bundle:false,missing:['bake graph: the installed cohort has no authenticated capability receipt'],warnings:[]};
   const have=cohort.compat.inputs;
+  const needsBinary = missingMediaArtwork(have, delivery), missing = [...needsBinary];
   if(candidate.trust==='production'&&have.store?.L!=='0') {
     if(!signingKey||have.keys?.[signingKey.id]!==signingKey.public)missing.push(`envelope: signing key ${signingKey?.id??'(not selected)'} is not carried by this cohort`);
   }
   for(const artifact of candidate.graph.artifacts) for(const [key,need] of Object.entries(artifact.requires)) {
     const fail=(detail,proof=true)=>{const said=`${artifact.name}: ${key}${detail}`;missing.push(said);if(proof)needsBinary.push(said);};
     if(key==='sources') {
-      for(const [name,shape] of Object.entries(need)) if(canonicalBuild(cohort.sources[name]??null)!==canonicalBuild(shape)) fail(`.${name} (missing source or different parameter/result shape)`);
+      for(const [name,shape] of Object.entries(need)) { const problem=sourceMissing(name,shape,cohort.sources[name],canonicalBuild); if(problem) fail(problem); }
     } else if(key==='surfaceCalls') {
       for(const [name,arities] of Object.entries(need)) for(const arity of arities) if(!cohort.surfaceCalls?.[name]?.includes(arity)) fail(`.${name}/${arity} (not demanded by the installed plan)`);
     } else if(key==='gpuSurfaces') {
@@ -1483,8 +1483,8 @@ async function fixtureRun(app, use, run, key) {
       if (result.status !== 0) throw new Error(`diagnostic git ${args[0]}: ${result.stderr || result.error?.message}`);
       return result.stdout;
     };
-    // The capture's installed node_modules is an output, as in the live checkout.
-    const installed = [...new Set([fixture.exactRoot, fixture.app.workspace])].map((root) => `:(exclude)${relative(fixture.sourceRoot, resolve(root, 'node_modules'))}`);
+    // The capture's installed node_modules and the workspace generated in it are outputs, as in the live checkout.
+    const installed = [...[...new Set([fixture.exactRoot, fixture.app.workspace, fixture.app.dir])].map((root) => resolve(root, 'node_modules')), ...fixture.generated].map((path) => `:(exclude)${relative(fixture.sourceRoot, path)}`);
     for (const args of [['init', '-q', '-b', 'main'], ['add', '-f', '-A', '--', '.', ...installed], ['commit', '-qm', 'Captured diagnostic source']]) git(args);
     const manifest = readManifest(fixture.app.dir, app.name);
     return await use({ ...fixture, run, env, git, snapshot, app: { ...app, ...fixture.app,

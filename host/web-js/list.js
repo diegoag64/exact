@@ -11,7 +11,7 @@
 import { scrollPadding } from "./navigation.js";
 import { inactive } from "./document.js";
 import { rt as runtime } from './rt-link.js';
-import { sig, effect, scope, end, untracked, write, writeItem, owner, onEnd, viewId, Views, inflight, Before, After, rev, ticket, journal, Resources, Mutations, unadopted, adopting, adoptRow, settled, Refusal, Hosts, exitView, clock, eq, presentRows } from "./rt.js";
+import { sig, effect, scope, end, untracked, write, writeItem, catchUp, owner, onEnd, viewId, reserveViewId, Views, inflight, Before, After, rev, ticket, journal, Resources, Mutations, unadopted, adopting, adoptRow, settled, Refusal, Hosts, exitView, clock, eq, presentRows } from "./rt.js";
 import { loadOnce } from '../web/load-once.js';
 
 const loads = {};
@@ -109,33 +109,39 @@ function positive(t, band, out, n = 1, s = 0, e = t.base) {
 }
 
 class SizeIndex {
-  constructor(est, gap = 0) { this.est = est; this.gap = gap; this.order = []; this.pos = new Map(); this.h = []; this.gen = []; this.me = []; this.guess = []; this.epoch = 1; this.next = 0; this.t = tree([], []); this.trailing = 0; this.leading = 0; this.fixed = [0, 0]; }
+  constructor(est, gap = 0) { this.est = est; this.gap = gap; this.order = []; this.pos = new Map(); this.h = []; this.gen = []; this.me = []; this.guess = []; this.known = []; this.recalled = new Map(); this.epoch = 1; this.next = 0; this.t = tree([], []); this.trailing = 0; this.leading = 0; this.fixed = [0, 0]; }
   get len() { return this.h.length; }
   replace(keys) {
     if (keys.length === this.order.length && keys.every((k, i) => k === this.order[i])) return;
-    // `guess`: the row's height is still the estimate, never measured (index.rs `estimated`)
-    const pos = new Map(), h = [], gen = [], me = [], guess = [];
+    // `guess`: unconfirmed in this incarnation; `known`: measured or recalled (index.rs `HeightSource`).
+    const pos = new Map(), h = [], gen = [], me = [], guess = [], known = [], restored = [];
+    let survivors = 0;
     keys.forEach((k, i) => {
       if (pos.has(k)) throw new Refusal(`duplicate collection key: ${k}`);
       pos.set(k, i);
-      const o = this.pos.get(k);
-      if (o !== undefined) { h.push(this.h[o]); gen.push(this.gen[o]); me.push(this.me[o]); guess.push(this.guess[o]); }
-      else { h.push(this.est); gen.push(++this.next); me.push(0); guess.push(true); }
+      const o = this.pos.get(k), body = o === undefined ? this.recalled.get(k) : undefined;
+      if (o !== undefined) { survivors++; h.push(this.h[o]); gen.push(this.gen[o]); me.push(this.me[o]); guess.push(this.guess[o]); known.push(this.known[o]); }
+      else { if (body !== undefined) restored.push(k); h.push(body !== undefined ? body + this.gap : this.est); gen.push(++this.next); me.push(0); guess.push(true); known.push(body !== undefined); }
     });
     this.t = tree(h, me);
-    Object.assign(this, { order: keys, pos, h, gen, me, guess });
+    for (const k of restored) this.recalled.delete(k);
+    if (survivors < this.h.length) for (let o = 0; o < this.order.length; o++) {
+      const k = this.order[o];
+      if (!pos.has(k) && this.known[o] && this.h[o] > this.gap) { this.recalled.delete(k); this.recalled.set(k, this.h[o] - this.gap); if (this.recalled.size > KEPT) this.recalled.delete(this.recalled.keys().next().value); }
+    }
+    Object.assign(this, { order: keys, pos, h, gen, me, guess, known });
   }
   prefix(end) { return this.fixed[0] + prefixT(this.t, end); }
   // Each row's height counts the list's gap after it (index.rs `total_height`).
   get dataExtent() { return this.h.length ? Math.max(0, this.t.sums[1] - this.gap) : this.t.sums[1]; }
   get total() { return this.fixed[0] + this.dataExtent + this.fixed[1]; }
-  /** A new estimate (the gap after a row included) and gap: the rows at `kept` keep their sizes, moved by the change
-   * of gap; every other row takes the estimate, unmeasured (index.rs `resize`). */
+  /** A new estimate (the gap after a row included) and gap: `kept` and measured/recalled rows keep their sizes
+   * (adjusted for gap); only unmeasured rows take the estimate. Recalled heights survive estimate changes. */
   resize(est, gap, kept) {
-    // A kept row of no extent is one not displayed, with no gap around it: it stays at none.
-    this.h = this.h.map((h, i) => kept.has(i) ? (h > 0 ? Math.max(gap, h - this.gap + gap) : 0) : est);
-    this.me = this.me.map((m, i) => kept.has(i) ? m : 0);
-    this.guess = this.guess.map((g, i) => kept.has(i) ? g : true);
+    const keep = i => kept.has(i) || this.known[i];
+    this.h = this.h.map((h, i) => keep(i) ? (h > 0 ? Math.max(gap, h - this.gap + gap) : 0) : est);
+    this.me = this.me.map((m, i) => keep(i) ? m : 0);
+    this.guess = this.guess.map((g, i) => keep(i) ? g : true); this.known = this.known.map((k, i) => keep(i) ? k : false);
     this.t = tree(this.h, this.me); this.est = est; this.gap = gap;
   }
   // Sufficient bound: every candidate leaf and padding <= H. B >= 1 is
@@ -162,7 +168,7 @@ class SizeIndex {
     if (!(isFinite(h) && h >= 0)) throw new Refusal("row height must be finite and nonnegative");
     if (this.token(key) !== token) return false;
     const i = this.pos.get(key);
-    setT(this.t, i, h); this.h[i] = h; this.me[i] = this.epoch; this.guess[i] = false; setEpoch(this.t, i, this.epoch);
+    setT(this.t, i, h); this.h[i] = h; this.me[i] = this.epoch; this.guess[i] = false; this.known[i] = true; setEpoch(this.t, i, this.epoch);
     return true;
   }
   // The padding after the last row (LLP 1010 §6.9) runs the range past the rows' end;
@@ -308,6 +314,51 @@ let Selection;
 let Controller = null, Published = "";
 const Deferred = []; // [collection, targets]: an end edge waits for the first edge's requests (runner/collection.rs)
 
+/** Reconcile `el`'s non-exiting children in `[start, limit)` to match `kids` with minimal DOM moves,
+ * leaving surviving in-order rows and `data-exiting` nodes untouched. */
+function reconcileChildren(el, kids, start, limit) {
+  const wanted = new Set(kids), pos = new Map();
+  let n = start, count = 0;
+  while (n && n !== limit) {
+    const next = n.nextSibling;
+    if (!n.hasAttribute?.("data-exiting")) {
+      if (wanted.has(n)) pos.set(n, count++);
+      else n.remove();
+    }
+    n = next;
+  }
+  const keep = new Uint8Array(kids.length);
+  if (count > 0) {
+    let ordered = true, prev = -1;
+    for (let i = 0; i < kids.length; i++) {
+      const p = pos.get(kids[i]);
+      if (p === undefined) continue;
+      if (p > prev) prev = p;
+      else { ordered = false; break; }
+    }
+    if (ordered) {
+      for (let i = 0; i < kids.length; i++) if (pos.has(kids[i])) keep[i] = 1;
+    } else {
+      const tails = [], prevIdx = new Int32Array(kids.length).fill(-1);
+      for (let i = 0; i < kids.length; i++) {
+        const p = pos.get(kids[i]);
+        if (p === undefined) continue;
+        let lo = 0, hi = tails.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (pos.get(kids[tails[mid]]) < p) lo = mid + 1; else hi = mid; }
+        if (lo > 0) prevIdx[i] = tails[lo - 1];
+        tails[lo] = i;
+      }
+      for (let i = tails.length ? tails[tails.length - 1] : -1; i >= 0; i = prevIdx[i]) keep[i] = 1;
+    }
+  }
+  let anchor = limit;
+  for (let i = kids.length - 1; i >= 0; i--) {
+    const k = kids[i];
+    if (!keep[i] && (k.parentNode !== el || k.nextSibling !== anchor)) el.insertBefore(k, anchor);
+    anchor = k;
+  }
+}
+
 const Held = new Set(); // collections whose edge waits for their covered route to show (runner/collection.rs `held_edges`)
 class Collection {
   constructor(el, o, own) {
@@ -322,7 +373,7 @@ class Collection {
     const sizes = (o.x ? o.pw : o.ph).filter(n => typeof n === "number" && isFinite(n) && n > 0);
     this.port = sizes.length ? Math.min(...sizes) : null;
     this.bootstrap = o.init ?? Math.max(1, Math.min(BOOTSTRAP_ROWS, Math.min(Math.ceil(BOOTSTRAP_ROWS * ESTIMATED / this.est), o.inRow && this.port ? Math.ceil(this.port / this.est) + 1 : Infinity)));
-    Object.assign(this, { items: [], idents: [], dups: new Map(), positionDependentKeys: new Set(), bodyDirty: false, mounted: [], spacers: [], children: [], revision: 0, nextEpoch: 0,
+    Object.assign(this, { items: [], idents: [], dups: new Map(), positionDependentKeys: new Set(), bodyDirty: false, mounted: [], leadSpacer: null, trailSpacer: null, spacers: [], children: [], revision: 0, nextEpoch: 0,
       zeros: new Set(), geometry: null, correction: null, endSent: NaN, followEnd: false, edgeArmed: [true, true], edgeFired: [null, null], startOwed: false, startAsked: false, pending: false, parent: null,
       kept: new Map(), manual: !!o.manual, restored: false, restoredAt: null, startOffset: 0, inner: [], target: null, scrolling: false, animating: false, portUnknown: false, request: 0, status: null, preview: null, atEnd: !!o.atEnd, opensAtEnd: !!o.atEnd, endTravel: 0, keepKeys: [] });
     this.edges = [o.start, o.end]; this.reach = reachMargin(o.reach);
@@ -334,16 +385,18 @@ class Collection {
       const el = Views.get(id);
       if (el) el.$collectionFixed = side ? 'trail' : 'lead';
       if (el?.hasAttribute('data-exact-list-item')) {
-        el.setAttribute('role', 'presentation');
+        if (el.getAttribute('role') !== 'presentation') el.setAttribute('role', 'presentation');
         if (item.hidden) {
-          el.setAttribute('aria-hidden', 'true'); el.setAttribute('inert', '');
+          if (el.getAttribute('aria-hidden') !== 'true') el.setAttribute('aria-hidden', 'true');
+          if (!el.hasAttribute('inert')) el.setAttribute('inert', '');
         } else {
-          el.removeAttribute('aria-hidden'); el.removeAttribute('inert');
+          if (el.hasAttribute('aria-hidden')) el.removeAttribute('aria-hidden');
+          if (el.hasAttribute('inert')) el.removeAttribute('inert');
         }
       }
     }
   }
-  fixedSide(view) { return this.fixed ? [viewId(this.fixed.a), viewId(this.fixed.b)].indexOf(view) : -1; }
+  fixedSide(view) { return this.fixed ? this.fixed.views.indexOf(view) : -1; }
   fixedItems() {
     const groups = [[], []]; let side = 0;
     for (const el of this.el.childNodes) {
@@ -351,7 +404,7 @@ class Collection {
       if (el === this.fixed.b) { side = 1; continue; }
       if (side >= 0 && el.nodeType === 1) groups[side].push(viewId(el));
     }
-    return [this.fixed.a, this.fixed.b].map((el, side) => ({ view: viewId(el), roots: groups[side], size: this.index.fixed[side], epoch: 1, hidden: side === 1 && !!this.fixed.hidden }));
+    return this.fixed.views.map((view, side) => ({ view, roots: groups[side], size: this.index.fixed[side], epoch: 1, hidden: side === 1 && !!this.fixed.hidden }));
   }
   snapshot() {
     const g = this.geometry;
@@ -458,9 +511,8 @@ class Collection {
       this.index.invalidateRow(key);
     }
   }
-  /** The estimate or the gap changed (sizing.rs `resize`): a new estimate is what every row the list has not mounted
-   * takes, unmeasured; a mounted row keeps its size until measured again. A new gap moves every row after the first by
-   * it. The list keeps what shows. An estimate that is not a positive number changes nothing. */
+  /** The estimate or the gap changed (sizing.rs `resize`): a new estimate applies to unmeasured rows; mounted,
+   * measured and recalled rows keep their sizes (moved by any change of gap). The list keeps what shows. */
   resize(e, g) {
     const estimate = isFinite(e) && e > 0 ? e : this.estimate, gap = listGap(this.axis === "x", g);
     if (estimate === this.estimate && gap === this.gap) return;
@@ -469,7 +521,6 @@ class Collection {
     const kept = new Set(estimate === this.estimate ? this.index.h.keys() : this.mounted.map(m => m.position));
     this.index.resize(estimate + gap, gap, kept);
     Object.assign(this, { estimate, gap, est: estimate + gap });
-    for (const key of [...this.zeros]) if (!kept.has(this.index.pos.get(key))) this.zeros.delete(key);
     if (this.portUnknown) this.correction = null; else this.restore(anchor);
     this.realize(false, { limit: 0 });
     this.revision++;
@@ -524,11 +575,14 @@ class Collection {
     this.endTravel = velocity ? this.endTravel + 1 : 0;
     if (this.endTravel >= 2) this.atEnd = false;
   }
-  /** Opened: a report at the end that changed nothing (every mounted row
-   * measured, the extent as it was before them), nothing owed or corrected. */
-  settleStart(extent) {
+  /** Opened: a report that shows the port at rest at its end, its rows there (each displayed mounted row measured;
+   * one not displayed takes no room and is reported no size; none mounted passes, as fixed content taller than the
+   * window leaves no data row in it), no window fill pending, nothing owed or corrected. The report that
+   * measures the last row opens a list already at its end, as a short list is (start.rs `settle_start`). */
+  settleStart() {
     const g = this.geometry;
-    if (g && this.atEnd && (this.index.len || this.fixed) && !this.pending && !this.correction && Math.abs(this.index.total - extent) < 0.01 && this.mounted.every(m => this.index.measured(m.key))
+    if (g && g.port_main > 0 && this.atEnd && (this.index.len || this.fixed) && !this.pending && !this.animating && !this.correction
+      && this.mounted.every(m => m.undisplayed || this.index.measured(m.key))
       && this.index.maxOffset(g.port_main) - g.offset < END_SLACK) this.atEnd = false;
   }
   restore(a) {
@@ -729,33 +783,42 @@ class Collection {
     }
     return true;
   }
+  makeSpacer() {
+    const el = document.createElement("div");
+    el.$exactTree = true;
+    el.setAttribute("aria-hidden", "true");
+    el.setAttribute("data-exact-list-spacer", "");
+    el.style.cssText = SPACER[this.axis];
+    return { el, size: null };
+  }
   emit() {
     this.syncFixedAX();
     const kids = [];
-    let cursor = 0, n = 0;
+    let cursor = 0, n = 0, usedLead = false, usedTrail = false;
     for (let i = 0; i <= this.mounted.length; i++) {
       const p = i < this.mounted.length ? this.mounted[i].position : this.index.len;
       const skipped = this.index.prefix(p) - this.index.prefix(cursor);
       if (skipped > 0) {
         // The rows' extents count a gap after each; the list lays its own out after the spacer (views.rs).
         const gap = Math.max(0, skipped - this.gap);
-        let s = this.spacers[n];
-        if (!s) { const el = document.createElement("div"); el.$exactTree = true; el.setAttribute("aria-hidden", "true"); el.setAttribute("data-exact-list-spacer", ""); el.style.cssText = SPACER[this.axis]; s = this.spacers[n] = { el, size: null }; }
+        // Key spacers by role (leading, between, trailing) so dropping one never moves the other across all rows.
+        let s;
+        if (i === 0) { s = this.leadSpacer ??= this.makeSpacer(); usedLead = true; }
+        else if (i === this.mounted.length) { s = this.trailSpacer ??= this.makeSpacer(); usedTrail = true; }
+        else { s = this.spacers[n] ??= this.makeSpacer(); n++; }
         if (s.size !== gap) { s.el.style.setProperty(MAIN[this.axis], num(gap) + "px"); s.size = gap; }
-        kids.push(s.el); n++;
+        kids.push(s.el);
       }
       if (i < this.mounted.length) { kids.push(this.mounted[i].wrapper); cursor = p + 1; }
     }
+    if (!usedLead && this.leadSpacer) { this.leadSpacer.el.remove(); this.leadSpacer = null; }
+    if (!usedTrail && this.trailSpacer) { this.trailSpacer.el.remove(); this.trailSpacer = null; }
     for (const s of this.spacers.splice(n)) s.el.remove();
     if (kids.length === this.children.length && kids.every((k, i) => k === this.children[i])) return;
-    // In place, as glue.js's `children` op: kept rows keep their elements.
+    // In place, keeping surviving rows stationary (LIS) and leaving `data-exiting` nodes untouched.
     const el = this.el;
-    // A leaving row stays where it was until its animation ends (moving it would cancel it).
-    const limit = this.fixed?.b ?? null;
-    const past = n => { while (n && n !== limit && n.hasAttribute?.("data-exiting")) n = n.nextSibling; return n; };
-    let at = past(this.fixed ? this.fixed.a.nextSibling : el.firstChild);
-    for (const k of kids) { if (k === at) { at = past(at.nextSibling); continue; } el.insertBefore(k, at); }
-    while (at && at !== limit) { const next = past(at.nextSibling); at.remove(); at = next; }
+    const start = this.fixed ? this.fixed.a.nextSibling : el.firstChild;
+    reconcileChildren(el, kids, start, this.fixed?.b ?? null);
     this.children = kids;
   }
   // ------------------------------------------------ nesting (nest.rs)
@@ -916,7 +979,6 @@ class Collection {
     }
     const height = this.geometry ? this.geometry.port_main : f.port_main;
     this.leaveEndIfMoved(fill.velocity ?? 0);
-    const extent = this.index.total;
     // The rows this report measures for the first time, as `measure` takes them (mod.rs `first_measured`)
     const firstMeasured = changedWidth ? [] : measurements.flatMap(r => {
       const m = this.fixedSide(r.view) < 0 ? this.mounted[byView.get(r.view)] : undefined, key = m && this.index.order[m.position];
@@ -926,7 +988,7 @@ class Collection {
     [this.index.leading, this.index.trailing] = padding;
     this.geometry = { ...f, measurements: [] };
     this.correction = null;
-    if (changedWidth) this.invalidateEstimates();
+    if (changedWidth) { this.index.recalled.clear(); this.invalidateEstimates(); }
     for (const r of measurements) if (!changedWidth || this.fixedSide(r.view) >= 0) this.measure(byView, r);
     if (this.preview) this.checkPreviewHeight();
     this.restore(anchor);
@@ -936,7 +998,7 @@ class Collection {
     if (doneNested) doneNested();
     // A nested request whose outer part was admitted: the inner list in its row begins the rest (into_view.rs `begin_inner`).
     if (landing && this.target?.inner) { const inner = this.target.inner; this.target.inner = null; inner(); }
-    this.settleStart(extent);
+    this.settleStart();
     const now = this.snapshot();
     now.scrollSequence = previous.scrollSequence;
     const changed = paddingChanged || JSON.stringify(previous) !== JSON.stringify(now);
@@ -1149,7 +1211,7 @@ class Collection {
       }
       if (this.edgeArmed[0]) this.startAsked = false;
     }
-    const ready = [0, 1].map(i => reached[i] && this.edgeArmed[i] && !!this.edges[i]);
+    const ready = [0, 1].map(i => reached[i] && this.edgeArmed[i] && !!this.edges[i] && !(i === 0 && this.atEnd));
     const i = ready.indexOf(true);
     if (i < 0) return null;
     this.disarm(i);
@@ -1171,6 +1233,17 @@ export function vl(el, subject, key, row, o) {
   let outer = null;
   for (let s = own; s && !outer; s = s.up) outer = s.$row;
   const c = new Collection(el, { ...o, key, row, inRow: !!outer }, own);
+  c.sharedSpec = () => (runtime.sharedRegions ? (o.sh ?? 0) : 1);
+  runtime.listsShared ??= scrollIds => {
+    const out = [];
+    const nested = scrollIds?.includes('*');
+    for (const list of Lists.values()) {
+      if (!list.o.opaque && !(scrollIds?.length && (nested || scrollIds.includes(list.el.id)))) continue;
+      const sh = list.sharedSpec();
+      if (sh) out.push(sh);
+    }
+    return out;
+  };
   if (outer) { outer.inner.push(c); c.up = outer.list; c.site = o.site + "/" + outer.inner.length; }
   Lists.set(c.view, c);
   el.$list = c;
@@ -1183,15 +1256,15 @@ export function vl(el, subject, key, row, o) {
     for (const n of el.children) { const k = n.getAttribute("data-listitemkey"); if (k !== null && n.getAttribute("role") === "listitem") c.served.set(k, n); }
   } else while (el.firstChild) el.firstChild.remove();
   if (o.fixed) {
-    const a = document.createComment(''), b = document.createComment('');
-    o.fixed[0](el);
+    let a, b; o.fixed[0](el);
     if (adopting()) {
-      let at = el.$n === undefined ? el.firstChild : el.$n;
-      el.insertBefore(a, at);
+      // Each anchor is the served comment where it goes, or one made there for a page served without.
+      const anchor = at => at?.nodeType === 8 ? [at, at.nextSibling] : [el.insertBefore(document.createComment(''), at), at];
+      let at; [a, at] = anchor(el.$n === undefined ? el.firstChild : el.$n);
       while (at && (at.hasAttribute?.('data-listitemkey') || at.hasAttribute?.('data-exact-list-spacer'))) at = at.nextSibling;
-      el.insertBefore(b, at); el.$n = at;
-    } else el.append(a, b);
-    o.fixed[1](el); c.fixed = { a, b };
+      [b, at] = anchor(at); el.$n = at;
+    } else el.append(a = document.createComment(''), b = document.createComment(''));
+    o.fixed[1](el); c.fixed = { a, b, views: [reserveViewId(), reserveViewId()] };
   }
   el.$n = null;
   el.$jump = (name, at) => { if (el[name] !== at) (jumps ??= []).push([c.view, at, name]); };
@@ -1199,7 +1272,7 @@ export function vl(el, subject, key, row, o) {
   let first = true, previousInputs;
   if (o.follow) effect(() => { c.followEnd = !!o.follow(); });
   // A computed estimate or gap is read again as it changes.
-  effect(() => { const e = read(o.est), g = read(o.gap); if (!first) untracked(() => c.resize(e, g)); });
+  effect(() => { const e = read(o.est), g = read(o.gap); if (!first) untracked(() => c.resize(e, g)); }).$listPlan = () => ({ arrives: c.sharedSpec() });
   // A changed set mounts its rows and lets the others go after the commit,
   // in the update's pass when the data changed too (mod.rs `update_data`).
   if (o.keep) effect(() => {
@@ -1207,9 +1280,9 @@ export function vl(el, subject, key, row, o) {
     if (keys.join("\0") === c.keepKeys.join("\0")) return;
     c.keepKeys = keys;
     if (!first) Remount.add(c);
-  });
+  }).$listPlan = () => ({ arrives: c.sharedSpec() });
   // The keys are read here, so a key's other inputs rerun the update too.
-  effect(() => {
+  const rowsFx = effect(() => {
     const items = subject(), inputs = o.inputs?.() ?? [], idents = [], dups = new Map(), unique = new Set();
     items.forEach((item, i) => {
       const [id, d] = collectionKey(key(() => item, () => i), unique);
@@ -1220,7 +1293,41 @@ export function vl(el, subject, key, row, o) {
     const bodyChanged = first || !eq(inputs, previousInputs);
     previousInputs = inputs;
     untracked(() => { c.update(items, [idents, dups], bodyChanged); first = false; c.served = null; });
-  }).$listRows = true;
+  });
+  rowsFx.$listRows = true;
+  rowsFx.$listPlan = () => {
+    const sh = c.sharedSpec();
+    if (!sh) return {};
+    try {
+      return untracked(() => {
+        const items = subject(), next = new Map(), unique = new Set();
+        items.forEach((item, i) => {
+          const [id] = collectionKey(key(() => item, () => i), unique);
+          unique.add(id);
+          next.set(id, [item, i]);
+        });
+        const ranges = [], scopes = [], mountedKeys = new Set();
+        for (const m of c.mounted) {
+          mountedKeys.add(m.key);
+          const entry = next.get(m.key);
+          if (!entry) {
+            if (m.wrapper?.parentNode) ranges.push([m.wrapper, m.wrapper, true, false]);
+            if (m.s) scopes.push(m.s);
+          } else {
+            catchUp(() => {
+              if (!Object.is(m.item.n.v, entry[0])) writeItem(m.item.n, entry[0]);
+              if (m.index.n.v !== entry[1]) write(m.index.n, entry[1]);
+            });
+          }
+        }
+        let adds = false;
+        for (const id of next.keys()) if (!mountedKeys.has(id)) { adds = true; break; }
+        return { ranges, scopes, arrives: adds ? sh : 0 };
+      });
+    } catch {
+      return { trapped: true };
+    }
+  };
   load();
 }
 let jumps = null;

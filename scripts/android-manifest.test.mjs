@@ -1,13 +1,21 @@
 // The Android manifest fragment's allow-list (LLP 1133.030 D9): what a package may add, and each refusal by name.
 import { test, expect } from 'bun:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { fragmentPermissions, manifestFragment } from './android-manifest.mjs';
 import { androidImplementations, appleImplementations, webImplementations } from '../js/bake/src/typescript.mjs';
 import { composedModule } from '../host/apple/compose.mjs';
 import { packageConfig } from '../js/bake/src/package-config.mjs';
+import { need } from './coverage.mjs';
+import { EXE } from './paths.mjs';
+
+const built = (...tools) => {
+  const debug = resolve(import.meta.dir, '..', process.env.CARGO_TARGET_DIR || 'target', 'debug');
+  const absent = tools.filter(tool => !existsSync(resolve(debug, `${tool}${EXE}`)));
+  return absent.length ? `${absent.join(' and ')} not built: cargo build ${absent.map(tool => `-p ${tool}`).join(' ')}` : null;
+};
 
 test('package implementation filters use the supplied identities and ignore unused source text', () => {
   const app = mkdtempSync(resolve(tmpdir(), 'exact-library-views-'));
@@ -258,12 +266,12 @@ test("an app and its packages declare install-time permissions on one allow-list
   assert.deepEqual(fragmentPermissions(bound, [capture, capture]), [capture, network]);
   assert.deepEqual(fragmentPermissions([], [capture]), [capture]);
   assert.deepEqual(fragmentPermissions(bound), [capture, network]);
-  for (const [entry, grant, option] of [
+  for (const [entry, grant, option, calls = []] of [
     ['unlisted', undefined],
-    ['android.permission.RECORD_AUDIO', 'device.microphone'],
+    ['android.permission.RECORD_AUDIO', 'device.microphone', undefined, ['getUserMedia from @exact/media-capture', 'startSpeechRecognition from @exact/speech-recognition']],
     ['android.permission.ACCESS_COARSE_LOCATION', 'device.geolocation-approximate'],
     ['android.permission.WRITE_CALENDAR', 'device.calendar-write-only'],
-    ['android.permission.CAMERA', 'device.camera'],
+    ['android.permission.CAMERA', 'device.camera', undefined, ['getUserMedia from @exact/media-capture']],
     ['android.permission.health.READ_HEALTH_DATA_HISTORY', 'device.health-read', 'android.readHealthDataHistory'],
     ['android.permission.READ_EXTERNAL_STORAGE', 'device.photos'],
     ['android.permission.SEND_SMS', undefined],
@@ -271,7 +279,8 @@ test("an app and its packages declare install-time permissions on one allow-list
     assert.throws(() => fragmentPermissions([], [entry]), error =>
       [entry, 'app.json host.android.permissions', capture, network, 'grant line'].every(part => error.message.includes(part))
       && (grant ? error.message.includes(`\`${grant} purpose.<key>\``) : !error.message.includes('Use `'))
-      && (!option || error.message.includes(`using ${option}`)));
+      && (!option || error.message.includes(`using ${option}`))
+      && calls.every(call => error.message.includes(`with ${call}`)));
     assert.throws(() => fragmentPermissions(impl({ permissions: [entry] })), {
       message: `alarms's Android implementation: its manifest fragment asks for "${entry}", which is not on the list (LLP 1133.031 D12 item 1: normal permissions only; a runtime permission comes from a grant line)`,
     });
@@ -641,4 +650,444 @@ test('HTTPS auth callbacks containing $\' compose literally beside a private act
   assert.equal((xml.match(/<\/application>/g) ?? []).length, 1);
   assert.ok(xml.includes(`android:path="/cb/$'/done"`));
   assert.ok(xml.includes('android:name="com.acme.checkout.SheetActivity"'));
+});
+
+test('Android backup rules use tools:replace and compose host.android.backupExclude without dropping exact-presence/ (LLP 1133.010 D6)', async () => {
+  const { androidHostMetadata, backupExcludeArgs, backupExcludeProblems, backupRulesXml, fragmentBackupExcludes } = await import('./android-manifest.mjs');
+  const { readManifest } = await import('./app.mjs');
+  const { withVendorReach } = await import('./install-page.mjs');
+
+  const baseManifest = readFileSync(resolve(import.meta.dir, '../host/android/app/src/main/AndroidManifest.xml'), 'utf8');
+  assert.match(baseManifest, /android:name="android\.permission\.ACCESS_NETWORK_STATE"/);
+  assert.match(baseManifest, /xmlns:tools="http:\/\/schemas\.android\.com\/tools"/);
+  assert.match(baseManifest, /tools:replace="android:fullBackupContent,android:dataExtractionRules"/);
+  assert.match(baseManifest, /android:fullBackupContent="@xml\/exact_backup"/);
+  assert.match(baseManifest, /android:dataExtractionRules="@xml\/exact_data_extraction"/);
+
+  const bound = [{
+    extension: 'attribution',
+    className: 'com.acme.attribution.AttributionModule',
+    manifest: { backupExclude: [{ domain: 'sharedpref', path: 'appsflyer-data.xml' }] },
+  }];
+  assert.equal(manifestFragment(bound), '');
+
+  const dir = mkdtempSync(resolve(tmpdir(), 'exact-backup-exclude-'));
+  try {
+    const out = resolve(dir, 'build');
+    assert.deepEqual(backupExcludeArgs([], [], out), []);
+    assert.deepEqual(backupExcludeArgs([], [{ domain: 'file', path: 'exact-presence/' }], out), []);
+
+    const args = backupExcludeArgs(bound, [
+      { domain: 'database', path: 'local.db' },
+      { domain: 'sharedpref', path: 'appsflyer-data.xml' },
+      { domain: 'file', path: 'exact-presence/' },
+      { domain: 'root', path: '.' },
+    ], out);
+    assert.deepEqual(args, [`-PbackupResDir=${resolve(out, 'backup/res')}`]);
+    const backup = readFileSync(resolve(out, 'backup/res/xml/exact_backup.xml'), 'utf8');
+    const extraction = readFileSync(resolve(out, 'backup/res/xml/exact_data_extraction.xml'), 'utf8');
+    assert.equal(backup, [
+      '<?xml version="1.0" encoding="utf-8"?>',
+      '<full-backup-content>',
+      '    <exclude domain="file" path="exact-presence/" />',
+      '    <exclude domain="database" path="local.db" />',
+      '    <exclude domain="root" path="." />',
+      '    <exclude domain="sharedpref" path="appsflyer-data.xml" />',
+      '</full-backup-content>',
+      '',
+    ].join('\n'));
+    assert.equal(extraction, [
+      '<?xml version="1.0" encoding="utf-8"?>',
+      '<data-extraction-rules>',
+      '    <cloud-backup>',
+      '        <exclude domain="file" path="exact-presence/" />',
+      '        <exclude domain="database" path="local.db" />',
+      '        <exclude domain="root" path="." />',
+      '        <exclude domain="sharedpref" path="appsflyer-data.xml" />',
+      '    </cloud-backup>',
+      '    <device-transfer>',
+      '        <exclude domain="file" path="exact-presence/" />',
+      '        <exclude domain="database" path="local.db" />',
+      '        <exclude domain="root" path="." />',
+      '        <exclude domain="sharedpref" path="appsflyer-data.xml" />',
+      '    </device-transfer>',
+      '</data-extraction-rules>',
+      '',
+    ].join('\n'));
+    // Removing exclusions clears stale generated resources.
+    assert.deepEqual(backupExcludeArgs([], [], out), []);
+    assert.equal(backupRulesXml([]).backup.includes('path="exact-presence/"'), true);
+
+    assert.deepEqual(
+      androidHostMetadata({ backupExclude: [{ domain: 'sharedpref', path: 'b.xml' }, { domain: 'file', path: 'exact-presence/' }, { domain: 'database', path: 'a.db' }] }),
+      androidHostMetadata({ backupExclude: [{ domain: 'database', path: 'a.db' }, { domain: 'sharedpref', path: 'b.xml' }] }),
+    );
+    assert.deepEqual(androidHostMetadata({ backupExclude: [{ domain: 'file', path: 'exact-presence/' }] }), {});
+
+    writeFileSync(resolve(dir, 'app.json'), JSON.stringify({
+      name: 'BackupApp',
+      app: { id: 'dev.exact.backup', name: 'BackupApp' },
+      host: { android: { backupExclude: [{ domain: 'sharedpref', path: 'appsflyer-data.xml' }, { domain: 'external', path: 'cache/' }] } },
+    }));
+    const manifest = readManifest(dir, 'backup');
+    assert.equal(manifest.host.android.backupExclude.length, 2);
+    assert.deepEqual(withVendorReach([], manifest).map(r => r.grant), ['Android backup exclusions']);
+    assert.equal(withVendorReach(null, manifest), null);
+
+    for (const bad of [
+      { domain: 'cache', path: 'x' },
+      { domain: 'file', path: '' },
+      { domain: 'file', path: '/etc/passwd' },
+      { domain: 'file', path: '../secret' },
+      { domain: 'file', path: 'a/../b' },
+      { domain: 'file', path: 'a\\b' },
+      { domain: 'file', path: 'a"b' },
+      { domain: 'file', path: 'a\nb' },
+      { domain: 'file', path: 'x', extra: true },
+      null,
+    ]) {
+      assert.ok(backupExcludeProblems([bad]).length > 0, `expected refusal for ${JSON.stringify(bad)}`);
+    }
+    const inherited = Object.assign(Object.create({ domain: 'file' }), { path: 'x' });
+    assert.ok(backupExcludeProblems([inherited]).length > 0);
+    assert.throws(() => fragmentBackupExcludes([{ extension: 'bad', className: 'com.acme.bad.Mod', manifest: { backupExclude: [{ domain: 'file', path: '../x' }] } }]), /bad's Android implementation/);
+    writeFileSync(resolve(dir, 'app.json'), JSON.stringify({
+      name: 'BackupApp',
+      app: { id: 'dev.exact.backup', name: 'BackupApp' },
+      host: { android: { backupExclude: [{ domain: 'file', path: '../x' }] } },
+    }));
+    assert.throws(() => readManifest(dir, 'backup'), /backupExclude/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('host.android.removeProviders removes third-party AAR providers and refuses protected ones (LLP 1133.030 D9)', async () => {
+  const { androidHostMetadata, removeProviderProblems } = await import('./android-manifest.mjs');
+  const { readManifest } = await import('./app.mjs');
+  const { withVendorReach } = await import('./install-page.mjs');
+
+  const sentry = ['io.sentry.android.core.SentryPerformanceProvider', 'io.sentry.android.core.SentryInitProvider'];
+  const xml = manifestFragment(
+    [{ extension: 'obs', className: 'exact.obs.ObsModule', manifest: { removeProviders: ['io.sentry.android.core.SentryInitProvider'] } }],
+    { appRemoveProviders: sentry },
+  );
+  assert.equal(xml, [
+    '    <application>',
+    '        <provider android:name="io.sentry.android.core.SentryInitProvider" tools:node="remove" />',
+    '        <provider android:name="io.sentry.android.core.SentryPerformanceProvider" tools:node="remove" />',
+    '    </application>',
+  ].join('\n'));
+
+  const bound = [{ extension: 'checkout', className: 'com.acme.checkout.CheckoutModule' }];
+  for (const bad of [
+    'dev.exact.canvas.Files',
+    'dev.exact.app.AnyProvider',
+    'android.content.SomeProvider',
+    'androidx.startup.InitializationProvider',
+    'com.acme.checkout.OwnProvider',
+    'SentryInitProvider',
+    '.SentryInitProvider',
+    'io.sentry..Bad',
+    'io.sentry.Bad" />',
+    '',
+  ]) {
+    assert.ok(removeProviderProblems([bad], bound).length > 0, `expected refusal for ${JSON.stringify(bad)}`);
+    assert.throws(() => manifestFragment(bound, { appRemoveProviders: [bad] }), /removeProviders/);
+  }
+  assert.deepEqual(
+    androidHostMetadata({ removeProviders: sentry }),
+    androidHostMetadata({ removeProviders: [...sentry].reverse() }),
+  );
+  assert.deepEqual(androidHostMetadata({ removeProviders: [] }), {});
+
+  const dir = mkdtempSync(resolve(tmpdir(), 'exact-remove-providers-'));
+  try {
+    writeFileSync(resolve(dir, 'app.json'), JSON.stringify({
+      name: 'SentryApp',
+      app: { id: 'dev.exact.sentry', name: 'SentryApp' },
+      host: { android: { removeProviders: sentry } },
+    }));
+    const manifest = readManifest(dir, 'sentry');
+    assert.deepEqual(manifest.host.android.removeProviders, sentry);
+    assert.deepEqual(withVendorReach([], manifest).map(r => r.grant), [`Android removed providers (${sentry.join(', ')})`]);
+
+    writeFileSync(resolve(dir, 'app.json'), JSON.stringify({
+      name: 'SentryApp',
+      app: { id: 'dev.exact.sentry', name: 'SentryApp' },
+      host: { android: { removeProviders: ['dev.exact.canvas.Files'] } },
+    }));
+    assert.throws(() => readManifest(dir, 'sentry'), /protected provider/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+need('fixture', built('contract', 'exact-bake'))('Android publication requires bound package manifest permissions even without a module receipt', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { generateKeyPairSync, sign } = await import('node:crypto');
+  const { chmodSync } = await import('node:fs');
+  const { classifyArtifacts } = await import('./app.mjs');
+  const { publishStream, streamCandidates } = await import('./publisher.mjs');
+  const { canonicalBytes, classify } = await import('./deploy.mjs');
+  const { DirectoryOrigin } = await import('./origin.mjs');
+
+  const targetDir = resolve(import.meta.dir, '..', process.env.CARGO_TARGET_DIR || 'target', 'debug');
+  const graphTool = resolve(targetDir, `exact-bake${EXE}`);
+  const contractBin = resolve(targetDir, `contract${EXE}`);
+
+  const root = mkdtempSync(resolve(tmpdir(), 'exact-android-pub-perms-'));
+  const env = { ...process.env, EXACT_UPDATE_TRUST: 'production', EXACT_GAME_PROOF_PROFILE: 'release' };
+  const target = 'aarch64-linux-android';
+  const network = 'android.permission.ACCESS_NETWORK_STATE';
+  const capture = 'android.permission.DETECT_SCREEN_CAPTURE';
+  const vibrate = 'android.permission.VIBRATE';
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const rawKey = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64');
+  const key = { id: 'test', public: rawKey };
+  const signer = { keyId: 'test', sign: head => ({ keyId: 'test', ed25519: sign(null, canonicalBytes(head), privateKey).toString('base64') }) };
+
+  try {
+    const device = resolve(root, 'node_modules/@exact/device');
+    mkdirSync(device, { recursive: true });
+    writeFileSync(resolve(device, 'package.json'), JSON.stringify({ name: '@exact/device', exports: { '.': './exact.json' } }));
+    writeFileSync(resolve(device, 'exact.json'), JSON.stringify({
+      kind: 'interface', name: '@exact/device', version: '1.0.0', grants: [],
+      shapes: { BatteryManager: { level: 'number' } },
+      names: [{ source: 'getBattery', live: true, answers: 'BatteryManager', substitute: { default: { level: 1 } } }],
+      views: [], hatches: [],
+    }));
+    const provider = resolve(root, 'node_modules/@fixture/provider/android');
+    mkdirSync(provider, { recursive: true });
+    writeFileSync(resolve(provider, '../package.json'), JSON.stringify({ name: '@fixture/provider', exports: { './android': './android/exact.json' } }));
+    symlinkSync(resolve(import.meta.dir, '../packages/gamepad'), resolve(root, 'node_modules/@exact/gamepad'), 'dir');
+    writeFileSync(resolve(root, 'package.json'), JSON.stringify({ dependencies: { '@exact/device': '1.0.0', '@exact/gamepad': '1.0.0' } }));
+
+    const compiledPlans = new Map();
+    const writeApp = ({ permissions = [], contractSource, providerManifest = {} }) => {
+      const manifest = {
+        app: { id: 'com.example.pubperms', name: 'PubPerms' },
+        deploy: { store: { android: 'A' }, signing: { key: 'test', keys: { test: rawKey } } },
+        implementations: { '@exact/device': { android: '@fixture/provider/android' } },
+        ...(permissions.length ? { host: { android: { permissions } } } : {}),
+      };
+      writeFileSync(resolve(root, 'app.json'), JSON.stringify(manifest));
+      writeFileSync(resolve(root, 'app.contract'), contractSource);
+      writeFileSync(resolve(provider, 'exact.json'), JSON.stringify({
+        kind: 'implementation', implements: '@exact/device@^1.0', platform: 'android', targets: ['android'],
+        sources: { kotlin: ['.'] }, class: 'capture.Module', manifest: providerManifest,
+      }));
+      const planPath = resolve(root, 'built.plan');
+      let plan = compiledPlans.get(contractSource);
+      if (!plan) {
+        const compiled = spawnSync(contractBin, ['build', resolve(root, 'app.contract'), '-o', planPath], { encoding: 'utf8' });
+        assert.equal(compiled.status, 0, compiled.stderr);
+        plan = readFileSync(planPath);
+        compiledPlans.set(contractSource, plan);
+      } else {
+        writeFileSync(planPath, plan);
+      }
+      return { manifest, plan };
+    };
+
+    const deviceContract = 'use getBattery, BatteryManager from "@exact/device"\ncomponent App\n  resource battery = getBattery() as shape BatteryManager else empty(level=-1)\n  view\n    text "battery"\n';
+    const makeCohort = (installedPermissions, contractSource) => {
+      const { plan } = writeApp({ contractSource, providerManifest: {} });
+      const compatRun = spawnSync(graphTool, ['compat', root, '--platform', 'android', '--target', target, '--json', '--grants', ''], {
+        env: { ...env, EXACT_ANDROID_MANIFEST_PERMISSIONS: JSON.stringify(installedPermissions) }, encoding: 'utf8',
+      });
+      assert.equal(compatRun.status, 0, compatRun.stderr);
+      const compat = JSON.parse(compatRun.stdout);
+      const compatFile = resolve(root, 'cohort-compat.json');
+      writeFileSync(compatFile, JSON.stringify(compat));
+      const planFile = resolve(root, 'cohort.plan');
+      writeFileSync(planFile, plan);
+      const graphRun = spawnSync(graphTool, ['graph', planFile, compatFile, target, root], { env, encoding: 'utf8' });
+      assert.equal(graphRun.status, 0, graphRun.stderr);
+      const graph = JSON.parse(graphRun.stdout);
+      return { version: 1, compat, binary: 'binary', sources: graph.sources };
+    };
+
+    let publishSeq = 0;
+    const evaluate = async (cohort, { manifest, plan }, tools) => {
+      const app = { id: 'com.example.pubperms', name: 'pubperms', displayName: 'PubPerms', dir: root, target: root, manifest };
+      const stream = { channel: 'prod', compatibilityId: cohort.compat.id };
+      const origin = new DirectoryOrigin(resolve(root, `origin-${++publishSeq}`));
+      const bundle = { plan: { bytes: plan, sha256: '0'.repeat(64), formatVersion: cohort.compat.inputs.formatVersion, kernelSchema: cohort.compat.inputs.kernelSchema }, assets: [] };
+      const [update] = await streamCandidates(app, origin, [{ stream, head: { assets: [] }, cohort, platform: 'android' }], env, {
+        tools,
+        snapshot: { bundle },
+      });
+      assert.equal(update.reason, undefined, update.reason);
+      const check = classifyArtifacts(update.build, cohort, key);
+      const table = await classify({
+        app, origin, opts: {}, channel: 'prod', snapshot: { dirty: false, changes: [] }, release: `rel-${publishSeq}`,
+        bundle: update.bundle, compat: {}, builds: {}, platforms: ['android'], wantOrigin: false,
+        knownStreams: [{ stream, head: null, cohort, platform: 'android', build: { compat: cohort.compat, binary: { sha256: cohort.binary } } }],
+        candidates: new Map([[stream.compatibilityId, update]]),
+      });
+      const streamRow = table.rows.find(r => r.kind === 'stream' && r.platform === 'android');
+      const tryPublish = () => publishStream({
+        origin, row: { ...update.row, receipt: cohort }, bundle: update.bundle, compat: cohort.compat, app, signer,
+        release: `pub-${publishSeq}`, snapshot: { commit: '0'.repeat(40), dirty: true }, opts: {}, log() {}, build: update.build,
+      });
+      return { update, check, streamRow, tryPublish };
+    };
+
+    // 1. Pure-Contract app (no module receipt): adding ACCESS_NETWORK_STATE only to bound package exact.json refuses publication.
+    const withoutNetwork = makeCohort(['android.permission.INTERNET'], deviceContract);
+    const withNetwork = makeCohort([network, 'android.permission.INTERNET'], deviceContract);
+    const addedNetwork = writeApp({ contractSource: deviceContract, providerManifest: { permissions: [network] } });
+
+    const refusedPure = await evaluate(withoutNetwork, addedNetwork, { graph: graphTool });
+    assert.equal(refusedPure.check.bundle, false);
+    assert.ok(refusedPure.check.needsBinary.some(m => m.includes(`app.plan: androidPermissions.${network}`)), JSON.stringify(refusedPure.check));
+    assert.equal(refusedPure.streamRow.action, 'binary');
+    assert.ok(refusedPure.streamRow.reason.includes(network), refusedPure.streamRow.reason);
+    await assert.rejects(refusedPure.tryPublish, new RegExp(network));
+
+    const admittedPure = await evaluate(withNetwork, addedNetwork, { graph: graphTool });
+    assert.equal(admittedPure.check.bundle, true, JSON.stringify(admittedPure.check));
+    assert.equal(admittedPure.streamRow.action, 'bundle');
+    assert.equal((await admittedPure.tryPublish()).action, 'published');
+
+    // 2. TypeScript app whose module receipt omits the permission (`androidPermissions: []`) still refuses via app.plan.
+    writeFileSync(resolve(root, 'app.ts'), "export const grants = '';\n");
+    const tsWithoutNetwork = makeCohort(['android.permission.INTERNET'], deviceContract);
+    const tsWithNetwork = makeCohort([network, 'android.permission.INTERNET'], deviceContract);
+    const tsAddedNetwork = writeApp({ contractSource: deviceContract, providerManifest: { permissions: [network] } });
+    const stubTs = resolve(root, 'stub-ts-bake.mjs');
+    writeFileSync(stubTs, `#!/usr/bin/env bun
+import { mkdirSync, copyFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+const out = process.argv[process.argv.indexOf('--out') + 1];
+mkdirSync(out, { recursive: true });
+copyFileSync(${JSON.stringify(resolve(root, 'built.plan'))}, resolve(out, 'app.plan'));
+writeFileSync(resolve(out, 'app.hbc'), 'bytecode');
+writeFileSync(resolve(out, 'app.module.json'), JSON.stringify({ appId: 'com.example.pubperms', grants: '', typescriptRuntime: 0, androidPermissions: [] }));
+`);
+    chmodSync(stubTs, 0o755);
+    const refusedTs = await evaluate(tsWithoutNetwork, tsAddedNetwork, { graph: graphTool, typescript: stubTs });
+    assert.equal(refusedTs.check.bundle, false);
+    assert.ok(refusedTs.check.needsBinary.some(m => m.includes(`app.plan: androidPermissions.${network}`)), JSON.stringify(refusedTs.check));
+    assert.equal(refusedTs.streamRow.action, 'binary');
+    await assert.rejects(refusedTs.tryPublish, new RegExp(network));
+
+    const admittedTs = await evaluate(tsWithNetwork, tsAddedNetwork, { graph: graphTool, typescript: stubTs });
+    assert.equal(admittedTs.check.bundle, true, JSON.stringify(admittedTs.check));
+    assert.equal(admittedTs.streamRow.action, 'bundle');
+    assert.equal((await admittedTs.tryPublish()).action, 'published');
+    rmSync(resolve(root, 'app.ts'));
+
+    // 3. Adding DETECT_SCREEN_CAPTURE to app.json host.android.permissions refuses cohorts lacking it and admits cohorts holding it.
+    const addedCapture = writeApp({ contractSource: deviceContract, providerManifest: { permissions: [network] }, permissions: [capture] });
+    const refusedCapture = await evaluate(withNetwork, addedCapture, { graph: graphTool });
+    assert.equal(refusedCapture.check.bundle, false);
+    assert.ok(refusedCapture.check.needsBinary.some(m => m.includes(`app.plan: androidPermissions.${capture}`)), JSON.stringify(refusedCapture.check));
+    const withBoth = makeCohort([network, capture, 'android.permission.INTERNET'], deviceContract);
+    const admittedCapture = await evaluate(withBoth, addedCapture, { graph: graphTool });
+    assert.equal(admittedCapture.check.bundle, true, JSON.stringify(admittedCapture.check));
+
+    // 4. Pure-Contract app calling a name-derived permission (`playEffect` -> VIBRATE) refuses cohorts lacking VIBRATE.
+    const gamepadRead = 'use getGamepads, GamepadList from "@exact/gamepad"\ncomponent App\n  resource pads = getGamepads() as shape GamepadList else empty(available=false, gamepads=[], current=none)\n  view\n    text "pads"\n';
+    const gamepadVibrate = 'use getGamepads, playEffect, GamepadList, GamepadHapticsResult from "@exact/gamepad"\ncomponent App\n  resource pads = getGamepads() as shape GamepadList else empty(available=false, gamepads=[], current=none)\n  mutation rumble as shape GamepadHapticsResult\n  action buzz\n    send rumble = playEffect(index=0, type="dual-rumble", duration=100)\n  view\n    button press=buzz\n      text "buzz"\n';
+    const withoutVibrate = makeCohort(['android.permission.INTERNET'], gamepadRead);
+    const withVibrate = makeCohort(['android.permission.INTERNET', vibrate], gamepadRead);
+    const builtVibrate = writeApp({ contractSource: gamepadVibrate });
+    const refusedVibrate = await evaluate(withoutVibrate, builtVibrate, { graph: graphTool });
+    assert.equal(refusedVibrate.check.bundle, false);
+    assert.ok(refusedVibrate.check.needsBinary.some(m => m.includes(`app.plan: androidPermissions.${vibrate}`)), JSON.stringify(refusedVibrate.check));
+    const admittedVibrate = await evaluate(withVibrate, builtVibrate, { graph: graphTool });
+    assert.equal(admittedVibrate.check.bundle, true, JSON.stringify(admittedVibrate.check));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test('WeChat query and explicit-component SDK callbacks follow LLP 1133.030 D9 allow-list', async () => {
+  const { manifestFragment, androidHostProblems, androidHostMetadata, callbackProblems } = await import('./android-manifest.mjs');
+
+  // 1. com.tencent.mm query is admitted in both host.android.queries and package manifest.queries; unlisted packages remain refused.
+  const appQueryXml = manifestFragment([], { appQueries: [{ package: 'com.tencent.mm' }] });
+  assert.ok(appQueryXml.includes('<package android:name="com.tencent.mm" />'));
+  const pkgQueryXml = manifestFragment([{
+    extension: 'wechat', className: 'com.example.wechat.WeChatModule',
+    manifest: { queries: [{ package: 'com.tencent.mm' }] },
+  }]);
+  assert.ok(pkgQueryXml.includes('<package android:name="com.tencent.mm" />'));
+  assert.throws(() => manifestFragment([], { appQueries: [{ package: 'com.example.unlisted' }] }), /not on the list/);
+
+  // 2. Direct concrete class at <applicationId>.wxapi.WXEntryActivity emits a single exported <activity> with fixed attributes.
+  const directXml = manifestFragment([], {
+    appQueries: [{ package: 'com.tencent.mm' }],
+    appCallbacks: [{ role: 'wechat-entry', class: 'com.example.app.wxapi.WXEntryActivity' }],
+    applicationId: 'com.example.app',
+  });
+  assert.ok(directXml.includes('<activity android:name="${applicationId}.wxapi.WXEntryActivity" android:exported="true" android:launchMode="singleTask" android:taskAffinity="${applicationId}" android:theme="@style/ExactTranslucent" android:excludeFromRecents="true" android:allowTaskReparenting="false" tools:node="replace" />'), directXml);
+  assert.ok(!directXml.includes('<activity-alias'), directXml);
+  assert.ok(!directXml.includes('exact.privacy_policy'), directXml);
+
+  // 3. Variant / different-package app class emits an unexported target <activity> plus an exported ${applicationId}-prefixed <activity-alias>.
+  const variantXml = manifestFragment([], {
+    appCallbacks: [{ role: 'wechat-entry', class: 'com.example.app.wxapi.WXEntryActivity' }],
+    applicationId: 'com.example.app.dev',
+  });
+  assert.ok(variantXml.includes('<activity android:name="com.example.app.wxapi.WXEntryActivity" android:exported="false" android:launchMode="singleTask" android:taskAffinity="${applicationId}" android:theme="@style/ExactTranslucent" android:excludeFromRecents="true" android:allowTaskReparenting="false" tools:node="replace" />'), variantXml);
+  assert.ok(variantXml.includes('<activity-alias android:name="${applicationId}.wxapi.WXEntryActivity" android:targetActivity="com.example.app.wxapi.WXEntryActivity" android:exported="true" tools:node="replace" />'), variantXml);
+
+  // 4. Bound package callback emits target in package namespace + ${applicationId} alias (both entry and pay roles).
+  const pkgXml = manifestFragment([{
+    extension: 'wechat', className: 'com.acme.wechat.WeChatModule',
+    manifest: {
+      queries: [{ package: 'com.tencent.mm' }],
+      callbacks: [
+        { role: 'wechat-entry', class: 'com.acme.wechat.WeChatEntryActivity' },
+        { role: 'wechat-pay', class: 'com.acme.wechat.WeChatPayEntryActivity' },
+      ],
+    },
+  }], { applicationId: 'com.example.app' });
+  assert.ok(pkgXml.includes('<activity android:name="com.acme.wechat.WeChatEntryActivity" android:exported="false"'), pkgXml);
+  assert.ok(pkgXml.includes('<activity-alias android:name="${applicationId}.wxapi.WXEntryActivity" android:targetActivity="com.acme.wechat.WeChatEntryActivity" android:exported="true" tools:node="replace" />'), pkgXml);
+  assert.ok(pkgXml.includes('<activity-alias android:name="${applicationId}.wxapi.WXPayEntryActivity" android:targetActivity="com.acme.wechat.WeChatPayEntryActivity" android:exported="true" tools:node="replace" />'), pkgXml);
+
+  // 5. Refusals: unknown role, extra/inherited keys, duplicate roles, namespace violations, reserved app classes, collisions.
+  assert.throws(() => manifestFragment([], { appCallbacks: [{ role: 'qq-entry', class: 'com.example.QqEntry' }] }), /not on the list/);
+  assert.throws(() => manifestFragment([], { appCallbacks: [{ role: 'wechat-entry', class: 'com.example.Entry', exported: true }] }), /"exported"/);
+  assert.throws(() => manifestFragment([], { appCallbacks: [{ role: 'wechat-entry', class: 'com.example.Entry', taskAffinity: 'other' }] }), /"taskAffinity"/);
+  assert.throws(() => manifestFragment([], { appCallbacks: [{ role: 'wechat-entry', class: 'dev.exact.app.Entry' }] }), /reserved class/);
+  assert.throws(() => manifestFragment([], { appCallbacks: [{ role: 'wechat-entry', class: 'androidx.core.Entry' }] }), /reserved class/);
+  assert.throws(() => manifestFragment([], { appCallbacks: 'bad' }), /not a list/);
+  const inherited = Object.assign(Object.create({ role: 'wechat-entry' }), { class: 'com.example.Entry' });
+  assert.ok(callbackProblems([inherited]).some(p => p.includes('not on the list')));
+  // Duplicate role across app and package or within one list.
+  assert.throws(() => manifestFragment([{
+    extension: 'wechat', className: 'com.acme.wechat.Module',
+    manifest: { callbacks: [{ role: 'wechat-entry', class: 'com.acme.wechat.Entry' }] },
+  }], { appCallbacks: [{ role: 'wechat-entry', class: 'com.example.app.Entry' }], applicationId: 'com.example.app' }), /already claimed/);
+  assert.throws(() => manifestFragment([], {
+    appCallbacks: [
+      { role: 'wechat-entry', class: 'com.example.A' },
+      { role: 'wechat-entry', class: 'com.example.B' },
+    ],
+  }), /twice/);
+  // Package class outside its own Kotlin package is refused (including subpackage and prefix lookalike).
+  for (const badClass of ['com.example.app.wxapi.WXEntryActivity', 'com.acme.wechat.sub.Entry', 'com.acme.wechat2.Entry']) {
+    assert.throws(() => manifestFragment([{
+      extension: 'wechat', className: 'com.acme.wechat.Module',
+      manifest: { callbacks: [{ role: 'wechat-entry', class: badClass }] },
+    }], { applicationId: 'com.example.app' }), /not a class in com\.acme\.wechat/);
+  }
+  // Collision with a package-private activity of the same name is refused.
+  assert.throws(() => manifestFragment([{
+    extension: 'wechat', className: 'com.acme.wechat.Module',
+    manifest: {
+      activities: [{ name: 'com.acme.wechat.Entry', private: true }],
+      callbacks: [{ role: 'wechat-entry', class: 'com.acme.wechat.Entry' }],
+    },
+  }], { applicationId: 'com.example.app' }), /twice/);
+
+  // 6. androidHostProblems & androidHostMetadata validate and canonicalize callbacks.
+  assert.equal(androidHostProblems({ callbacks: [{ role: 'wechat-entry', class: 'com.example.app.WeChatEntry' }] }).length, 0);
+  assert.ok(androidHostProblems({ callbacks: [{ role: 'unknown', class: 'com.example.app.Entry' }] }).length > 0);
+  assert.deepEqual(
+    androidHostMetadata({ callbacks: [{ role: 'wechat-pay', class: 'com.example.Pay' }, { role: 'wechat-entry', class: 'com.example.Entry' }] }),
+    androidHostMetadata({ callbacks: [{ role: 'wechat-entry', class: 'com.example.Entry' }, { role: 'wechat-pay', class: 'com.example.Pay' }] }),
+  );
+  assert.deepEqual(androidHostMetadata({ callbacks: [] }), {});
 });

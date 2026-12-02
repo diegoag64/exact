@@ -30,12 +30,12 @@ The verified install lives under `~/.cargo/hermes-lean-sys/`. Exact sets
 neither downloads a bundle nor compiles Hermes; a missing install fails with
 the one-time command, after `exact setup` where an iOS or tvOS build lacks a
 bundle setup installs. `HERMES_LEAN_SYS_DIR` remains a development override.
-The v6 set supports macOS, Linux, Windows, Android arm64, iOS devices and the
+The v7 set supports macOS, Linux, Windows, Android arm64, iOS devices and the
 universal iOS Simulator, plus tvOS devices and the arm64 tvOS Simulator. Exact
-selects Ibex's English `intl` data tier on Linux and Android, not
-`intl-all-locales`; Windows uses OS ICU and Apple keeps Hermes's OS-backed Intl.
-Android's receipt enables Intl and binds the English ICU tier. A Rust-only app
-needs no engine at run time.
+selects Ibex's `intl-all-locales` on Linux, which links ICU's full locale data,
+and the English `intl` data tier on Android; Windows uses OS ICU and Apple keeps
+Hermes's OS-backed Intl. Android's receipt enables Intl and binds the English
+ICU tier. A Rust-only app needs no engine at run time.
 `exact setup` installs the host bundle and, on macOS, the iOS and tvOS Simulator
 bundles, and the iOS device bundle where Xcode's iphoneos SDK is installed. The
 bundles live under `$HOME/.cargo`, and setup also fetches the locked crates: a
@@ -79,7 +79,16 @@ do not qualify the window's composition path.
 A direct `EXACT_SMOKE=1` development launch uses the app's painter choice.
 `bun exact.mjs windows --release` packages a production binary and omits the
 headless driver. To measure an optimized build under the driver, set
-`EXACT_UPDATE_TRUST=development` when running the same command.
+`EXACT_UPDATE_TRUST=development` when running the same command. When the
+target's dependency graph does not link Hermes (`exact-js`, `ibex2/bindings`,
+or `hermes-lean-sys` with `link`/`link-lean`), a Windows release builds with
+`-Ctarget-feature=+crt-static` so its binaries link the MSVC runtime statically
+and run without Visual C++ Redistributable DLLs beside them (an app with no
+runtime `assets/`, `deck/`, `shaders/`, or GPU surface `.dll` runs as one
+standalone executable; any of those files the app declares still ship beside
+it). Apps that link Hermes keep the dynamic runtime, refuse conflicting
+`+crt-static` flags, and copy the target architecture's Visual C++
+Redistributable DLLs beside the executable.
 A generated Windows shell links the data module's network transports when its grant
 ceiling includes `net.fetch` or `net.websocket`. Development builds keep both so
 a plan can add source origins on reload. Image downloads are independent of data grants. A production
@@ -192,7 +201,9 @@ selects another address. Production bakes ignore both variables.
 `font-family` accepts a CSS family-list string from state or data on web,
 macOS, iOS and Linux. A change resolves the new installed or generic family
 and remeasures affected text. Bundled faces are declared at compile time on
-every host; a runtime string does not load a font file.
+every host; a runtime string does not load a font file. An unquoted
+`-apple-system`, literal or in such a string, reaches the web as written and is
+the system face on a native host, as `system-ui` is.
 
 Contract carries `aria-disabled` on controls and elements with a role, including
 groups and inline links. It is a boolean accessibility state: focusable elements
@@ -691,6 +702,20 @@ against Close putting a program in the notification area
 ([notification area](https://learn.microsoft.com/windows/win32/uxguide/winenv-notification)).
 The icon's menu ends with Exit, which asks `beforeunload` and ends the app.
 
+A Linux Wayland app follows the same rule under `host.linux.window` (`width`, `height`,
+`minWidth`, `minHeight`, `keepRunning`; LLP 1133.025, 2026-12-02). With `"keepRunning": true`,
+closing the window or calling `hideWindow()` destroys the Wayland surface while the session,
+timers, and data code keep running (`visibilityState`, `persisted`, and `restores` read as on
+macOS and Windows); without `keepRunning`, closing asks `beforeunload` and ends the app, and
+`hideWindow()` is refused in the journal. Under `keepRunning`, the process claims its
+`org.freedesktop.Application` name on the session D-Bus so relaunching from the dock or app
+launcher activates the running instance (and delivers any `XDG_ACTIVATION_TOKEN` or URIs),
+including on stock GNOME where no StatusNotifierWatcher runs. Bare `focus()` recreates a hidden
+window or activates a mapped one via `xdg_activation_v1` when a token is available. Each
+`-exact-menu="status"` button is exported as an `org.kde.StatusNotifierItem` with its menu
+popover served natively via `com.canonical.dbusmenu` (ending with Quit unless
+`-exact-menu-remove` includes `status-quit`).
+
 A native module whose work must finish before the app exits (a child process
 to stop, a socket to flush) overrides `willQuit(done:)`. On every orderly
 quit (⌘Q, the app menu, an Apple Event, SIGTERM, the last window closing),
@@ -831,9 +856,30 @@ itself over HTTPS as `application/json`, with no redirect.
 `host.ios.associatedDomains` is the raw Apple list, for what has no web name:
 `webcredentials:`, `appclips:`, a wildcard `applinks:*.example.com`, an
 `applinks:` host outside the claims. An entry that covers a claimed host is
-refused, as is `"not-preferred"` beside any raw `applinks:`. Matching is the
-platforms': Android matches the decoded path and any port, Apple and the web
-the encoded path. Verification itself needs the live domain; without one,
+refused, as is `"not-preferred"` beside any raw `applinks:`.
+
+To claim several sections on one host (for example `/a/`, `/b/` and `/help/`
+while leaving `/` in the browser), use either:
+
+- **Cross-platform `link_scopes`** beside `"handle_links": "preferred"` (Exact-only,
+  not copied into `manifest.json`): an array of `{ "origin", "pathPrefixes"?, "paths"? }`
+  that replaces the implicit `app.origin` (`scope`) and `scope_extensions` native
+  claims and generates both Apple AASA `components` and Android App Link intent
+  filters. On `app.origin`, paths receive `host.web.base`; on other origins they
+  are origin-relative.
+- **Raw Android `host.android.appLinks`**, the Android counterpart of
+  `host.ios.associatedDomains` for hosts outside `handle_links: "preferred"` (for
+  example when an external website serves its own `apple-app-site-association`
+  and `assetlinks.json`): an array of `{ "host", "pathPrefixes"?, "paths"? }`
+  with concrete hostnames and origin-relative paths. Refused beside
+  `"not-preferred"` or for any host `handle_links: "preferred"` already claims.
+
+Every `pathPrefixes` entry ends with `/` (`/` stands alone for the whole host)
+so Android's `android:pathPrefix` never matches sibling paths such as `/abc`
+for `/a`; use `paths` for exact paths (for example `paths: ["/a"]` beside
+`pathPrefixes: ["/a/"]`). Matching is the platforms': Android matches the
+decoded path and any port, Apple and the web the encoded path. Verification
+itself needs the live domain; without one,
 `adb shell pm set-app-links --package <id> 1 <host>` marks a host verified on
 an emulator.
 
@@ -855,6 +901,15 @@ mounted field with `testId="open-file"` and a `change` handler, once per file
 in argument order. Relative filenames resolve in the launching process's
 working directory. An app that reads filenames in its Rust startup code can
 move that logic into the handler to receive cold and warm opens once each.
+
+On Linux, a local `file:` URL passed to the executable opens as a document,
+which is how the desktop's recent files reopen one. A path opens as a
+document when it names a file whose name ends, whatever its case, in a suffix
+`file_handlers` declare, or a folder when they declare `inode/directory`; any
+other argument is a location. Relative paths resolve in the launching
+process's working directory. Each document is delivered to the `open-file`
+field once the app's data is active, and a later launch of a `keepRunning` app
+hands its location and documents to the running one.
 
 Widget entries are top-level `app.json` `widgets` rows. For example:
 
@@ -948,7 +1003,32 @@ that kind that the app last published with `setContentIndex`
 when the sheet opens, so the list is as fresh as the app's last publication.
 Publish again when the content changes, and publish an empty list when the
 person signs out. The entries are in the system's search too, as every
-content-index entry is.
+content-index entry is, unless the kind says `"search": false`
+(LLP 1126.005 D3):
+
+```json
+"intents": {"entities": {"shelf": {"title": "Shelf", "search": false}}}
+```
+
+Such a kind's entries serve widget rows, tool parameters and
+`contentIndexEntries` as before, and the app never gives them to Core
+Spotlight. Each still needs a `url` that starts with `/`, because a tool or
+the app may open it; name the page that lists or filters by it (Shelf's
+shelves open the library). An update that adds `"search": false` removes the
+kind's entries from Spotlight once, at the next launch, and one that removes it
+gives them to Spotlight again. Each change to such an entry asks Spotlight to
+delete it, which also removes one that a failed removal left there. On iOS and
+macOS a build that declares an entity kind links the content index whether or
+not it calls it, so the removal, and the return to search, also run for an
+update with no call left. Declaring the first kind is a binary compatibility
+input; adding another is not. Android has no system search for app content,
+so nothing changes there.
+
+If the stored content index cannot be read, cleanup waits for a successful
+read and retries at activation. Index mutations and `contentIndexEntries`
+refuse `InvalidStateError` while that file is unavailable; they preserve it
+rather than replacing it with an empty index. A failed Spotlight deletion
+stays pending until Spotlight confirms it.
 
 In the shape the field is `option<string>`: `none` until the person chooses, then
 the entry's `id`. The refresh receives the same field (`string | null` in
@@ -956,9 +1036,50 @@ TypeScript) and decides what to show for `none` and for an id it does not know.
 Exact keeps a saved id when the published list no longer has it, so a list
 cleared at sign-out does not turn a chosen widget into an unchosen one.
 
+A kind may be declared `within` another, so that a row of it lists only the
+entries within the choice of a row of the other kind (LLP 1126.005 D2):
+
+```json
+"intents": {"entities": {"shelf": {"title": "Shelf"}, "book": {"title": "Book", "within": "shelf"}}},
+"widgets": [{"kind": "progress", "configuration": {"title": "Reading Progress", "parameters": [
+  {"name": "shelf", "type": "entity", "title": "Shelf", "entity": "shelf"},
+  {"name": "book", "type": "entity", "title": "Book", "entity": "book"}]}}]
+```
+
+The call that publishes the inner kind names each entry's parents with its
+`within` option, by the entry's id and the parents' ids, one or several. An
+entry the option does not name belongs to every parent, and one with an empty
+list to none. A call that leaves the option out publishes as before:
+
+```
+setContentIndex(kind="book", entries=lib.books.map(b => ContentDescription(id=b.id, kind=none, title=b.title,
+  description=some(b.author), category=none, icons=none, url=`/book/${b.id}`, apple=none)),
+  within=lib.books.map(b => ContentParents(id=b.id, within=[b.status])))
+addContentIndexEntry(description=entry, within=["reading"])
+```
+
+In a widget with both rows, the Book row's list and its search have only the
+entries within the chosen shelf; with no shelf chosen, or in a widget with no
+Shelf row, they have all. When the person chooses another shelf, Edit Widget
+clears the Book row. When the app later publishes the chosen book within
+another shelf, the refresh and the render receive `none` for the book until the
+person chooses again; a chosen id the list no longer has still passes, as above.
+The relation is the kind's, so every widget that offers both kinds gets it. The
+parent row comes first, and a widget has at most one row of the parent kind;
+the build refuses otherwise, and refuses a `within` that names an undeclared
+kind or makes a cycle. `setContentIndex` and `addContentIndexEntry` refuse a
+`within` with an empty id, and one for an entry the call does not publish
+(`TypeError`), on every host; they do not check that the parent ids exist,
+since the parent kind may be published later. `contentIndexEntries` answers
+the entries without their parents. On Apple the inner kind's
+query reads the parent row through
+[`IntentParameterDependency`](https://developer.apple.com/documentation/appintents/intentparameterdependency).
+A tool parameter of the inner kind lists every entry.
+
 Edit Widget on iOS and macOS offers the entries. watchOS and Android offer none:
 the field is `none` there, and a widget whose parameters are all entities has no
-choices on those hosts.
+choices on those hosts, so its refresh should show something with nothing
+chosen. Android keeps `within` in its mirror and does not use it.
 
 A configured widget's refresh receives the configuration too, as its second
 argument: a record with one field per parameter, in the order the injected shape
@@ -971,15 +1092,91 @@ configuration's placements in every family, and each render still reads its own
 values. On Android the argument is the defaults, as above, so a render there must
 not rely on the refresh having read its choice.
 
+The app can read the configurations of the widgets a person has placed with
+`placedWidgets` from `@exact/widgets`
+(LLP 1126.005 D4). A weather app can fetch only the cities placed widgets show:
+
+```
+use placedWidgets from "@exact/widgets"
+
+shape Placed
+  readAt: option<number>
+  placements: Rows[]
+
+component Trains
+  resource placed = placedWidgets(kind="next-trains") as shape Placed else empty()
+```
+
+`kind` is a literal that names a widget of `app.json` with a `configuration`,
+and `placements` holds the shape that widget's component, or one it uses,
+injects as `snapshot_configuration`; the build refuses anything else, in any
+source file of the app. An app reads each of its kinds with a resource of its
+own, each with that kind's shape.
+
+The answer is what the widget extension last read from WidgetKit:
+`placements` are the configurations of the kind's placed widgets in that read,
+and `readAt` is when the read started, in milliseconds since the Unix epoch,
+or `none` while there is no read of the kind's current rows. Each record has the
+values the refresh receives, entity rows included, after the rule for a row
+within another. The app applies that rule to the saved choices when it
+answers, so an entry it has published under another parent since is `none` at
+once. WidgetKit lists placements with the same choices once, and placements
+the rule makes equal are one record, so there is one record for each different
+configuration, not for each widget.
+
+On iOS and macOS, the extension starts the read when WidgetKit asks it for a
+timeline, from
+[`getCurrentConfigurations`](https://developer.apple.com/documentation/widgetkit/widgetcenter/getcurrentconfigurations(_:))
+and [`widgetConfigurationIntent(of:)`](https://developer.apple.com/documentation/widgetkit/widgetinfo/widgetconfigurationintent(of:)),
+without holding the timeline, and writes it to the App Group. It pings the
+app only when the placements change, so a read that changes only `readAt`
+reaches a resource the next time it asks. Within one extension process, a
+read that started earlier never replaces a later one: the process numbers its
+reads as they start, so two reads in the same millisecond, or a change to the
+clock during a read, do not change their order. A read of another process
+replaces the record, as a new process's reads come after an ended one's; if two
+processes read at once, the next read corrects the record. A record written for other
+rows (an update that renamed a row, changed a fixed row's values or default,
+or changed an entity row's kind or the row it follows) is not answered. The
+app reads the record when it becomes active, on the ping, which a suspended
+app does not receive, and when its published entries change. The first time a
+resource reads a kind during an activation, while the app is active, the app
+asks WidgetKit to reload that kind's timelines, so the extension reads again
+soon; WidgetKit does not count
+that reload against the widget's budget while the app is in the foreground.
+
+Each kind has its own placement record, so a write by another extension
+process for a different kind cannot erase it.
+
+`readAt` is when the list was read, not proof that it is still the placed
+set. The extension reads only when WidgetKit asks it for a timeline, so the
+list keeps what WidgetKit listed then until the next read:
+
+- Right after Edit Widget or a removal, WidgetKit can still list the
+  configuration that is gone, for up to about a minute (seen on iOS 27.2). A
+  read in that minute keeps it until a later read.
+- A removed widget runs no timeline, so the last widget of a kind stays in the
+  list until a widget of that kind runs a timeline again.
+- The system can suspend the extension before a read answers; the list then
+  waits for the next timeline.
+
+A read holds the configuration of the timeline it was started for, even when
+WidgetKit's list lacks it, and leaves out a placement whose settings do not
+decode. Other hosts have no implementation and answer the declared default,
+an empty list with `readAt` `none`. Under the agent iOS and macOS answer it
+too, unless the drive binds the package (`--bind widgets`).
+
 The configuration, labels included, is generated Swift and so a binary
 compatibility input; Live Activities have none. Keep kind, parameter and value
 identifiers stable across updates; changing a title does not change a choice.
 A removed or renamed parameter is ignored, and a missing or removed value uses
 that parameter's current default. Other valid choices are retained. Reordering
 entries, parameters or values does not reassign a saved choice. The refresh
-receives a saved choice by the same rules. Not supported: choices computed when
-Edit Widget opens, entities that are not content-index entries, an image for an
-entry, and a parameter whose choices depend on another's.
+receives a saved choice by the same rules. A kind's `within` is generated Swift
+too; adding it keeps saved choices. Not supported: choices computed when Edit
+Widget opens, entities that are not content-index entries, an image for an
+entry, a parameter whose choices depend on a fixed `enum` row, and a default
+entry for an entity row.
 
 `component` and the `props` shape are declared or imported by `app.contract`;
 every component prop must match a field of that shape. `preview` supplies all
@@ -1422,7 +1619,9 @@ a square `any` of at least 192 px the legacy fallback, and a 16:9 `any` of at le
 640×360 px the TV banner. tvOS takes the brand assets in the app's catalogs, else a 5:3 `any` of
 at least 1280×768 px (an 8:3 and a 29:9 one give the Top Shelf images); the
 watch app a square one of 1024 px, or `host.ios.icon` when its `icon.json` lists
-watchOS; Windows a square `any` of at least 256 px, linked into the executable.
+watchOS; Windows takes for each frame size (16, 20, 24, 32, 40, 48, 64 and 256 px)
+the smallest square `any`, else `maskable`, PNG of at least that size (requiring a
+qualifying PNG of 256 px or larger), linked into the executable.
 To select an
 [Icon Composer project](https://developer.apple.com/documentation/xcode/creating-your-app-icon-using-icon-composer),
 set `host.ios.icon` or `host.macos.icon` to its app-relative `.icon` directory,
@@ -1505,9 +1704,10 @@ A colour is `#RGB`, `#RRGGBB`, `#RRGGBBAA`, or Display P3 as
 `color(display-p3 r g b)` (`/ a` for alpha), which iOS and the web's first paint
 show in Display P3 and Android takes clipped to sRGB. A fixed
 `userInterfaceStyle` shows its side in both on iOS and the web; Android follows
-the device. The web page has the colour until the first frame, the iOS launch
-screen centres `host.ios.launchImage` on it, and the Android launch window is
-it, with the bars' icons dark over a light colour. `theme_color` takes the same
+the device. The web page has the colour until the first frame, `host.web.launchImage`
+centres a PNG on it (`{ "src": "<png>", "width": <px>, "color_scheme_dark"?: { "src": "<png>" } }`,
+stripped from pre-rendered pages), the iOS launch screen centres `host.ios.launchImage`
+on it, and the Android launch window is it, with the bars' icons dark over a light colour. `theme_color` takes the same
 three places for the browser's toolbar. The `manifest.json` a browser reads has
 only the W3C members, so a colour named for light alone is not in it.
 
@@ -1521,6 +1721,10 @@ shows no icon in either appearance. Both hosts accept a dark PNG inside `launchI
 `{ "src": "mark-light.png", "width": 128, "color_scheme_dark": { "src": "mark-dark.png" } }`.
 Each picture uses the parent's width and its own aspect ratio. Without a dark PNG the
 same picture appears in both schemes. Changing a colour or picture requires a new native build.
+On iOS the picture is in the app's asset catalog, and its light version also lies beside
+the catalog as PNGs at 2x and 3x. The system service that draws launch screens keeps the
+catalog it first read for an app until the service restarts, and finds a picture that
+catalog lacks as a file.
 
 ### Store category, Game Mode and memory
 
@@ -1767,6 +1971,7 @@ app's appearance choice to the embedding window or scene).
 | `ExactWidgetPublication` | Widgets and Live Activities: the app's publication of its entries to the App Group and its observation of the store they write | `ExactWidgetPublication.install()` |
 | `ExactDialogs` | iOS and tvOS: a `dialog` shown by `showModal()` as UIKit's sheet, or as the author's box when it paints its surface; any `dialog` in the plan links it. On the Mac the core presents a `dialog` | `ExactDialogs.install()` |
 | `ExactSharing` | `share(…)`'s sheet, a link's context-menu Share item, and a received share's claim | `ExactSharing.install()` |
+| `ExactShowFile` | `showFile(path, title=)`'s Quick Look preview (`QuickLook` / `QuickLookUI`) | `ExactShowFile.install()` |
 
 Development builds log a missing Markdown or drag installation once per session,
 with the product and installation call. Without it, Markdown remains literal
@@ -1981,8 +2186,10 @@ EAS CLI reads it from the app's `node_modules` on the machine that runs
 `eas build`, so run `bun install` there first: without it, `eas build -p ios`
 fails in its entitlements step, before anything is sent to EAS.
 Exact does not need Expo or React Native at run time. Pin EAS CLI in the app's
-dev dependencies too (`bun add --dev --exact eas-cli`). This `eas.json` uses file secrets for signing; set
-`EXACT_REF` to the immutable Exact commit used by the app:
+dev dependencies too (`bun add --dev --exact eas-cli`). `exact new` and
+`bun exact.mjs update` record the Exact commit in `exact.mjs` as
+`const commit = "<40-hex>";`, so `.ci/prepare-native.sh` reads it directly
+unless `EXACT_REF` overrides it. This `eas.json` uses file secrets for signing:
 
 ```json
 {
@@ -1994,7 +2201,7 @@ dev dependencies too (`bun add --dev --exact eas-cli`). This `eas.json` uses fil
       "withoutCredentials": true,
       "autoIncrement": true,
       "bun": "1.4.2",
-      "env": { "EXACT_REF": "FULL-EXACT-COMMIT", "EXACT_VERSION": "1.0.0" },
+      "env": { "EXACT_VERSION": "1.0.0" },
       "ios": { "config": "eas-ios.yml", "image": "macos-tahoe-26.6-xcode-27.2" },
       "android": { "config": "eas-android.yml", "image": "ubuntu-26.04-jdk-17-ndk-r27b-sdk-58" }
     }
@@ -2022,6 +2229,7 @@ selected image. For a clean local worker, install Bun
 ```sh
 #!/bin/sh
 set -eu
+EXACT_REF="${EXACT_REF:-$(bun -e 'const m=/^const commit = "([0-9a-f]{40})";$/m.exec(await Bun.file("exact.mjs").text()); if (!m) { console.error("exact.mjs has no recorded commit; run bun exact.mjs update or set EXACT_REF"); process.exit(1); } console.log(m[1])')}"
 export EXACT="$PWD/../exact"
 git clone https://github.com/expo/exact.git "$EXACT"
 git -C "$EXACT" checkout --detach "$EXACT_REF"
@@ -2151,6 +2359,8 @@ artifact's absolute path. An outside app's outputs are `target/android/app/outpu
 An app’s Kotlin can call `registerScreenCaptureCallback` on its front activity on Android 14 and later. Declare its install-time permission in `host.android` with `"permissions": ["android.permission.DETECT_SCREEN_CAPTURE"]`. The APK merges the app’s and packages’ allow-listed install-time permissions with grant-derived names, writing each permission once. A runtime permission comes from its grant line. Only a package declaring a POI car service may request `androidx.car.app.MAP_TEMPLATES`.
 
 For Android package visibility, put `"queries": [{"action": "android.intent.action.TTS_SERVICE"}]` in `host.android`. Entries take `{package}`, `{action}` or `{action, scheme}` under the same allow-list as a bound package's `manifest.queries`. The APK merges matching entries once. A package with a Kotlin POI car service declares `manifest.carAppService` in its Android implementation. [Android module implementations](../host/android/README.md#module-implementations-llp-1133001-d5)
+
+Exact owns Android's backup rules (`@xml/exact_backup` and `@xml/exact_data_extraction`, with `tools:replace` on `<application>`) so a third-party AAR's backup rule cannot break the manifest merge or drop the built-in `file/exact-presence/` exclusion (LLP 1133.010 D6). To exclude additional files or preferences from both Auto Backup and Android 12+ cloud backup / device transfer, add `"backupExclude": [{"domain": "sharedpref", "path": "appsflyer-data.xml"}]` in `host.android` (allowed domains: `root`, `file`, `database`, `sharedpref`, `external`). To suppress an AAR's auto-initializing `ContentProvider` (such as `io.sentry.android.core.SentryInitProvider`) so your code initializes the SDK after startup, add its fully-qualified class name to `"removeProviders"` in `host.android` (LLP 1133.030 D9). Exact's own providers (`dev.exact.*`), platform providers (`android.*`), `androidx.startup.InitializationProvider`, and bound packages' own classes cannot be removed. For explicit-component SDK callbacks such as WeChat login, add `{"package": "com.tencent.mm"}` to `host.android.queries` (or a package's `manifest.queries`) and declare `"callbacks": [{"role": "wechat-entry", "class": "com.example.app.WeChatEntryActivity"}]` in `host.android` or a bound package's `manifest` (admitted roles: `wechat-entry` → `${applicationId}.wxapi.WXEntryActivity`, `wechat-pay` → `${applicationId}.wxapi.WXPayEntryActivity`; each role may be claimed once, and emits an unexported translucent `singleTask` target plus an exported `${applicationId}`-prefixed `<activity-alias>`, or a single exported `<activity>` when the app places the class directly at `${applicationId}.wxapi.<Activity>`). All of these keys are binary inputs.
 
 `EXACT_BUILD_NUMBER` sets Android's `versionCode` (1 by default, an integer
 from 1 through 2100000000); `EXACT_VERSION` sets `versionName` (0.1.0 by
@@ -2355,14 +2565,13 @@ lacks: `bun <exact2>/scripts/exact.mjs setup --check` names what is missing,
 and `--platform <p>`, repeated, publishes only the platforms named.
 
 `deploy` publishes the commit at `HEAD` of the app's repository and refuses
-when the files it reads differ from that commit. `--dirty` publishes the
-working tree instead, uncommitted edits and files git ignores included; the
-table is marked `(DIRTY)` and lists them. An app outside the Exact checkout
-is refused without `--dirty` even when committed, because ignored files count
-as source: the `.exact/` its builds write, and generated files in the Exact
-checkout. So commit, pass `--dirty`, and read the list. An app's first build
-for a platform edits `app.json`: commit after it. `push` always publishes the
-working tree.
+when the files it reads differ from that commit. Files git ignores count as
+source too, with two exceptions: the workspace Exact generates for the app
+under `.exact/`, which the snapshot builds again, and what Exact records of
+its own runs (`app.contract.d.ts`, its logs under `.exact/`). `--dirty`
+publishes the working tree instead; the table is marked `(DIRTY)` and lists
+what differs. An app's first build for a platform edits `app.json`: commit
+after it. `push` always publishes the working tree.
 
 When the non-base language tables together reach 4 KiB gzipped, the JS web root
 includes a content-named file for each of them. A static host serves
@@ -2374,7 +2583,11 @@ language in its head, including on static hosting.
 ### When a staged update applies
 
 - `next-launch`: the next cold launch boots it; `deliveryActivate()` applies
-  it sooner.
+  it sooner. To gate foreground applies around a long activity (such as a voice
+  call) while keeping cold-launch activation as a safety net, use `next-launch`
+  and call `deliveryActivate()` from a gated `change` task when `staged` is true
+  and the activity is idle (an ask already queued behind in-flight requests
+  still applies once those requests finish).
 - `app-decides`: only `deliveryActivate()` applies it. No launch boots it,
   and `staged` stays true across launches.
 - `immediate`: it applies as soon as a check stages it while the app is in
@@ -2382,7 +2595,14 @@ language in its head, including on static hosting.
 
 Applying an update while the app runs (`deliveryActivate()`, `immediate`)
 waits until no request is in flight when the update carries a data module,
-as every update of an app with `app.ts` does. A resource still loading, a
+as every update of an app with `app.ts` does, and while any mounted element in
+a live session sets `deliveryHold=true` (or an active `@exact/calls` call,
+`@exact/speech-recognition` session, `@exact/recording` take, or live
+`@exact/media-capture` track is running; reported as hold reason `"app"`).
+`deliveryHold` is mounted-scoped rather than displayed-scoped, so an active
+call in an unselected tab or covered route keeps its hold until the element
+unmounts or its binding becomes `false`; it never blocks cold-launch activation
+or manual developer reloads. A resource still loading, a
 mutation still sending and a stream that has not delivered its first value
 are in flight; a stream that has is not. The running app keeps the ask and
 applies the update when the requests finish or are cancelled, without a
@@ -2392,8 +2612,9 @@ update for as long as the app runs. The next cold launch boots it under
 `next-launch` and `immediate`; under `app-decides` it is still staged and
 waits for `deliveryActivate()` again. An update without a data module applies
 with requests in flight. Every host also waits while text is being composed,
-a pointer is down or a gesture is under way, including an interactive Back,
-and applies the update when that ends, without a second `deliveryActivate()`.
+a pointer is down, a scroll is decelerating or a gesture is under way, including
+an interactive Back, and applies the update when that ends, without a second
+`deliveryActivate()`.
 
 A check runs when the app comes to the foreground, at most once a minute,
 and every `deploy.check.interval` seconds (900 by default) while it stays
@@ -2641,6 +2862,22 @@ keys, the ones a library the app links reads from its bundle:
   says so. They do not move the compatibility id, so installed binaries keep taking
   updates. The deploy table and the install page list each key under what the app
   can reach.
+
+For Apple's SKAdNetwork attribution keys on iOS (`SKAdNetworkItems` and
+`NSAdvertisingAttributionReportEndpoint`), use `host.ios.adAttribution` instead of
+`host.ios.infoPlist`:
+
+```json
+"host": { "ios": { "adAttribution": {
+  "skAdNetworkIds": ["v9wttpbfk9.skadnetwork"],
+  "reportEndpoint": "https://example.com"
+} } }
+```
+
+Each identifier in `skAdNetworkIds` must be unique and lowercase (`<id>.skadnetwork`),
+and `reportEndpoint` must be a bare `https://` origin. Both keys are written only to the
+main iOS/iPadOS app bundle (never tvOS, App Clip, or macOS), listed in the reach table,
+and recorded as binary inputs.
 
 ### Language and direction on macOS
 
@@ -2909,7 +3146,7 @@ name a display they are not using. A name no display has, or two have, is refuse
 back when it exits, however it exits (LLP 1121 stage 9 F2).
 A data module's `crypto.getRandomValues()` and `crypto.randomUUID()` draw from the seed too, so every drive with the same seed
 repeats the same identifiers: against a live backend that deduplicates on one, give each drive a seed of its own.
-A Rust data crate asks whether its draws are seeded with `exact_data::crypto::seeded(&store)`; code that makes a key refuses while they are. The hosts keep a
+A Rust data crate asks whether its draws are seeded with `exact_data::crypto::seeded(&store)`; code that makes a key refuses while they are. Portable Rust data modules on `wasm32` (web JS, web `--wasm`, SSR, and `wasmi`) receive a closed 4-import deterministic host table: `exact_data.{random, agent_seed}` and `exact_clock.{now, epoch}` (LLP 1069.005 D5). Non-game `wasm32` builds pass `--cfg getrandom_backend="custom"` so `getrandom` 0.3/0.4 links without `wasm-bindgen` (drawing from an isolated `"rust-ambient"` substream under `--seed`), and `exact_data::time::{monotonic_ms, unix_ms}` reads the runner's clock with host-side tainting; all other Wasm imports (`__wbindgen_*`, WASI) are refused at build and load time. The hosts keep a
 production bake out of agent mode; a development build, a release build under another trust, a terminal entry and an embedded session honour `EXACT_AGENT=1`.
 Seeds are whole numbers from 0 through 2^32 − 1, the range every host draws (LLP 1116.005 D5); an epoch is an ISO date, Unix milliseconds, or `now`: the machine's clock,
 read once by the driver at launch, for a drive against a live backend on real time (`snapback4 dev`). Native carriers pass
@@ -2951,6 +3188,14 @@ runner directly, without guest DOM inspection or the carrier's drain; layout rea
 mounted host geometry. Each read is labelled passive. The frame ring ends before
 these observations, and their wall-clock bounds, clock mode, scheduling and substitutions
 are recorded. This path never seeks or settles the app.
+
+A drive the driver launches starts in the app's first window, `main`. `session <label>` sends
+the ops after it to another window, by its name (a link's `target`, or `window-<n>` for one
+without a name), and `session main` comes back: `"type root key Meta+," "session settings" tree
+"screenshot settings.png window"`. Each window has its own clock and journal, which the driver
+keeps apart. A label no window has is refused, naming the windows there are. The Mac routes by
+name and the sample hosts by their sessions' labels; a host with one window takes only `main`,
+and the web driver reads one tab.
 
 `bun scripts/agent.mjs macos --app <app> --attach [pid] tree state logs layout "screenshot now.png"`
 reads the development Mac app a person already has open, with its own window, store and wall
@@ -3020,10 +3265,16 @@ its presented frame. An iframe or a snapshot-capable native view supplies
 its guest picture. Other Metal and OpenGL layers need a snapshot from
 their owner. Video contributes the displayed frame when the player makes
 it readable. Playing or protected video can withhold its frame, and a
-live camera preview exposes no displayed buffer. If a point needs missing
-pixels, the reply names the node and the reason. An opaque cover can still
-be sampled. On iOS 27 the layer renderer clips native extended-range
-gradients and omits layer shadows.
+live camera preview exposes no displayed buffer. On macOS, native glass
+(`NSGlassEffectView`) has no CPU pixels, so its content composites over an
+unavailable backdrop: opaque content samples normally while bare or
+translucent glass pixels refuse. Inside a glass group (`NSGlassEffectContainerView`),
+direct glass members composite above ordinary group siblings and potential merge bridges
+within `spacing` refuse conservatively. If a point needs missing pixels, the reply
+names the node and the reason. An opaque cover can still be sampled. On iOS,
+where Core Animation's layer renderer clips a gradient's extended-range colors
+and leaves box shadows out, the host draws both itself, so a sample reads them
+as the screen shows them.
 
 On iOS and the JS web target, `check` and `verify` count the part of
 `-exact-hit-slop` that accepts a press. A clip cuts that region, and a front
@@ -3163,11 +3414,12 @@ The globals beyond the language are the browser's on the web and these on Hermes
 
 | Available on every executor | Notes on Hermes |
 | --- | --- |
-| `fetch`, `Headers`, `Response` | On the web, a relative URL resolves against the document base before the grant check. Native data modules have no document origin and take absolute URLs. `signal` aborts, and the host cancels the request (below). A request `body` accepts a string, `URLSearchParams`, or bytes from an `ArrayBuffer` or view (such as `storage.fs.readFile`'s bytes). Unless `headers` already names a `Content-Type` (case-insensitively, even an empty value), a string adds `text/plain;charset=UTF-8` and `URLSearchParams` adds `application/x-www-form-urlencoded;charset=UTF-8`, including empty strings and forms. The prelude adds none for bytes or an absent body; on Apple, URLSession adds `application/x-www-form-urlencoded` to an untyped POST with a body, including bytes. As Fetch does, a body on a GET or HEAD, or a view on a `SharedArrayBuffer` or resizable buffer, rejects, and a detached buffer sends no bytes. Natively, in the wasm target's module realms and with `exactStream` on the web JS target, a `ReadableStream` request body rejects with a `TypeError` before sending; collect it with `await new Response(stream).arrayBuffer()` first. Natively a request holds at most 4 MiB, its URL, headers and body together: a larger one is refused before anything is sent (`FetchError`, kind `Refused`, `native request exceeds 4 MiB …`), so send a larger body from a file with `exactBodyFrom`. `exactBodyFrom: "app:/tmp/…"` sends an app file instead: the host opens it when it sends the request, under `fs.read` as `readFile` is, and streams it from disk as the request goes out, with the size it had when opened as its `Content-Length`; the bytes never enter JavaScript, so a 2 MB upload costs the answer's step nothing, and a 300 MB video costs half a megabyte of memory (LLP 1133.008.000 D4). Exact sets no bound on its size; the server answers 413 for one it will not take. A file cut shorter while it is sent fails the request, naming the path; a file changed in place while it is sent sends a mix, so leave it alone until the reply. Two hosts still read the file whole and refuse one over 64 MiB, naming why: the web, for a file the app wrote with `writeFile` or `appendFile` (a picked file, a recorded video or an `exactBodyTo` reply is the browser's own Blob, and streams), and the asynchronous executor (`EXACT_HTTP_ASYNC`), with kind `Unsupported`. With `body`, or on a GET or HEAD, it is a `TypeError`, and a missing file or a denied path rejects the fetch (`FetchError`, kind `Refused`, naming why) before anything is sent, as does a host with no app files (a drive with no scratch store) or none built yet (Windows), with kind `Unsupported`; Exact adds no Content-Type (Apple's POST default above still applies; LLP 1108 D6 R2). An older binary's prelude would send it as an empty body, so a native app with a TypeScript data module carries `typescriptRuntime` in its compatibility id: the first build after this change gives every such app a new id, and each needs a new binary once. `exactBodyTo: "app:/cache/…"` is the reverse, for a download: the host writes a 2xx reply's body into that app file as it arrives, under `fs.write` as `writeFile` is, and the bytes never enter JavaScript, so a large file costs neither the answer's step nor the engine's 64 MiB heap. The body goes to a staging file beside the target, which replaces the target only once the body is complete; a failure, an abort, the deadline or a body over the bound leaves the target as it was. The bound is `exactIndependentHttp.maxResponseBytes`, which may then be up to 1 GiB, or 1 GiB when none is given. The `Response` resolves once the file is in place, with `status`, `ok` and `headers` as received, an empty body, and `exactBodyTo: {path, bytes}`, the bytes written (absent or `null` on any other response). A reply that is not 2xx is not written: the file is untouched and its body is read as usual, at most 1 MiB, so the server's error is readable. A path that is not a plain `app:/` one, a HEAD, or `exactStream` beside it is a `TypeError`; a denied path or a missing folder rejects the fetch (`FetchError`, kind `Refused`) before anything is sent, and a host with no app files does so with kind `Unsupported`. It may come with a `body` or `exactBodyFrom`. On the web the body becomes a Blob the browser holds, stored in the page's store in one transaction (LLP 1108 D6 R2, 2026-10-26). An older prelude would ignore it and read the body into memory, so it moves `typescriptRuntime` to 4. `redirect` is Fetch's: `follow` (the default), `error` (a redirect rejects the fetch), or `manual`, which answers with the 3xx itself; natively its `Location` header is readable (an OAuth step whose redirect names an app scheme), while a browser gives its opaque redirect (status 0, no headers); any other word is a `TypeError`. An older prelude would ignore it and follow, so it moves `typescriptRuntime` to 2: such an app needs a new binary once more, and a cohort on an older binary gets no bundle that relies on it. `cache` is Fetch's `"default"` (unsaid), `"no-store"`, `"reload"`, `"no-cache"`, `"force-cache"` or `"only-if-cached"`, controlling the native cache for a resource's `GET` and the browser's cache on the web; any other value is a `TypeError`, and a module that names it needs `typescriptRuntime` 11. A `Response` has `status`, `ok`, `statusText`, `headers`, `bodyUsed`, `text()`, `json()`, `arrayBuffer()`, `clone()`, as Fetch's does: a body reads once, a clone of a read one is a `TypeError`, a fetched reply's headers and a redirect's take no change, and a response's own refuse `Set-Cookie`; no `body` getter, `Request`, `Blob` or `FormData`. `new Response(body, init)`, `Response.json` and `Response.redirect` make a reply as Fetch does (a demo's server in the app), from a string, `URLSearchParams`, bytes or a `ReadableStream`. A stream brings no Content-Type; `text()`, `json()` and `arrayBuffer()` read its `Uint8Array` chunks to the end, rejecting any other chunk with a `TypeError` and propagating stream errors. A locked or already-read stream is refused; `bodyUsed` tracks reads and cancellation, and `clone()` tees an unread, unlocked stream so each response reads independently. A module that names `.clone`, `statusText` or `bodyUsed` needs `typescriptRuntime` 7, as an older prelude makes one with no status and no body, reads a body again, or throws. `Response`, `ReadableStream`, `TransformStream`, `CompressionStream` and `DecompressionStream` require runtime 8 so stream bodies cannot reach an older prelude that stringifies them. Natively and in the wasm target's module realms, `Response.redirect` takes only an absolute URL (a relative one is a `TypeError`; the web JS executor resolves it as the browser does), and natively a fetched reply's `statusText` is `""`; in the wasm target's browser realms, which are not hardened, a `Response`'s headers take no guard, and an app that replaces an intrinsic there (a prototype's method, `Math`, a `WeakMap`'s `get`) changes what `Response` does, as it changes what any code in that realm does, while what an app gives a `Response` (an object's own properties, its iterator, its conversion hooks) is read as Fetch reads it on every host |
+| `fetch`, `Headers`, `Response` | On the web, a relative URL resolves against the document base before the grant check. Native data modules have no document origin and take absolute URLs. `signal` aborts, and the host cancels the request (below). A request `body` accepts a string, `URLSearchParams`, or bytes from an `ArrayBuffer` or view (such as `storage.fs.readFile`'s bytes). Unless `headers` already names a `Content-Type` (case-insensitively, even an empty value), a string adds `text/plain;charset=UTF-8` and `URLSearchParams` adds `application/x-www-form-urlencoded;charset=UTF-8`, including empty strings and forms. The prelude adds none for bytes or an absent body; on Apple, URLSession adds `application/x-www-form-urlencoded` to an untyped POST with a body, including bytes. As Fetch does, a body on a GET or HEAD, or a view on a `SharedArrayBuffer` or resizable buffer, rejects, and a detached buffer sends no bytes. Natively, in the wasm target's module realms and with `exactStream` on the web JS target, a `ReadableStream` request body rejects with a `TypeError` before sending; collect it with `await new Response(stream).arrayBuffer()` first. Natively a request holds at most 4 MiB, its URL, headers and body together: a larger one is refused before anything is sent (`FetchError`, kind `Refused`, `native request exceeds 4 MiB …`), so send a larger body from a file with `exactBodyFrom`. `exactBodyFrom: "app:/tmp/…"` sends an app file instead: the host opens it when it sends the request, under `fs.read` as `readFile` is, and streams it from disk as the request goes out, with the size it had when opened as its `Content-Length`; the bytes never enter JavaScript, so a 2 MB upload costs the answer's step nothing, and a 300 MB video costs half a megabyte of memory (LLP 1133.008.000 D4). Exact sets no bound on its size; the server answers 413 for one it will not take. A file cut shorter while it is sent fails the request, naming the path; a file changed in place while it is sent sends a mix, so leave it alone until the reply. Two hosts still read the file whole and refuse one over 64 MiB, naming why: the web, for a file the app wrote with `writeFile` or `appendFile` (a picked file, a recorded video or an `exactBodyTo` reply is the browser's own Blob, and streams), and the asynchronous executor (`EXACT_HTTP_ASYNC`), with kind `Unsupported`. With `body`, or on a GET or HEAD, it is a `TypeError`, and a missing file or a denied path rejects the fetch (`FetchError`, kind `Refused`, naming why) before anything is sent, as does a host with no app files (a drive with no scratch store) or none built yet (Windows), with kind `Unsupported`; Exact adds no Content-Type (Apple's POST default above still applies; LLP 1108 D6 R2). An older binary's prelude would send it as an empty body, so a native app with a TypeScript data module carries `typescriptRuntime` in its compatibility id: the first build after this change gives every such app a new id, and each needs a new binary once. `exactBodyTo: "app:/cache/…"` is the reverse, for a download: the host writes a 2xx reply's body into that app file as it arrives, under `fs.write` as `writeFile` is, and the bytes never enter JavaScript, so a large file costs neither the answer's step nor the engine's 64 MiB heap. The body goes to a staging file beside the target, which replaces the target only once the body is complete; a failure, an abort, the deadline or a body over the bound leaves the target as it was. The bound is `exactIndependentHttp.maxResponseBytes`, which may then be up to 1 GiB, or 1 GiB when none is given. The `Response` resolves once the file is in place, with `status`, `ok` and `headers` as received, an empty body, and `exactBodyTo: {path, bytes}`, the bytes written (absent or `null` on any other response). A reply that is not 2xx is not written: the file is untouched and its body is read as usual, at most 1 MiB, so the server's error is readable. A path that is not a plain `app:/` one, a HEAD, or `exactStream` beside it is a `TypeError`; a denied path or a missing folder rejects the fetch (`FetchError`, kind `Refused`) before anything is sent, and a host with no app files does so with kind `Unsupported`. It may come with a `body` or `exactBodyFrom`. On the web the body becomes a Blob the browser holds, stored in the page's store in one transaction (LLP 1108 D6 R2, 2026-10-26). An older prelude would ignore it and read the body into memory, so it moves `typescriptRuntime` to 4. `redirect` is Fetch's: `follow` (the default), `error` (a redirect rejects the fetch), or `manual`, which answers with the 3xx itself; natively its `Location` header is readable (an OAuth step whose redirect names an app scheme), while a browser gives its opaque redirect (status 0, no headers); any other word is a `TypeError`. An older prelude would ignore it and follow, so it moves `typescriptRuntime` to 2: such an app needs a new binary once more, and a cohort on an older binary gets no bundle that relies on it. `cache` is Fetch's `"default"` (unsaid), `"no-store"`, `"reload"`, `"no-cache"`, `"force-cache"` or `"only-if-cached"`, controlling the native cache for a resource's `GET` and the browser's cache on the web; any other value is a `TypeError`, and a module that names it needs `typescriptRuntime` 11. A `Response` has `status`, `ok`, `statusText`, `headers`, `body`, `bodyUsed`, `text()`, `json()`, `arrayBuffer()`, `bytes()`, `blob()`, `clone()`, as Fetch's does: a body reads once, a clone of a read one is a `TypeError`, a fetched reply's headers and a redirect's take no change, and a response's own refuse `Set-Cookie`. `body` is `null` for null-body replies (`HEAD`, 204, 205, 304, `new Response(null)`, `Response.redirect`) and a `ReadableStream` otherwise; on native hosts plain `fetch()` still buffers the reply before resolving (use `exactStream` for open-ended incremental streams; incremental `response.body` streaming is tracked under LLP 1195.000 D5 P0c). `new Response(body, init)`, `Response.json` and `Response.redirect` make a reply as Fetch does (a demo's server in the app), from a string, `URLSearchParams`, bytes or a `ReadableStream`. A stream brings no Content-Type; `text()`, `json()` and `arrayBuffer()` read its `Uint8Array` chunks to the end, rejecting any other chunk with a `TypeError` and propagating stream errors. A locked or already-read stream is refused; `bodyUsed` tracks reads and cancellation, and `clone()` tees an unread, unlocked stream so each response reads independently. A module that names `.clone`, `statusText` or `bodyUsed` needs `typescriptRuntime` 7, as an older prelude makes one with no status and no body, reads a body again, or throws. `Response`, `ReadableStream`, `TransformStream`, `CompressionStream` and `DecompressionStream` require runtime 8 so stream bodies cannot reach an older prelude that stringifies them. Natively and in the wasm target's module realms, `Response.redirect` takes only an absolute URL (a relative one is a `TypeError`; the web JS executor resolves it as the browser does), and natively a fetched reply's `statusText` is `""`; in the wasm target's browser realms, which are not hardened, a `Response`'s headers take no guard, and an app that replaces an intrinsic there (a prototype's method, `Math`, a `WeakMap`'s `get`) changes what `Response` does, as it changes what any code in that realm does, while what an app gives a `Response` (an object's own properties, its iterator, its conversion hooks) is read as Fetch reads it on every host |
 | `structuredClone` | No transfer list |
 | `ReadableStream`, `WritableStream`, `TransformStream`, their readers, writers and controllers, `CountQueuingStrategy`, `ByteLengthQueuingStrategy` | WHATWG Streams, with `pipeTo`, `pipeThrough`, `tee`, `for await` and `ReadableStream.from`. No byte streams: `type: "bytes"` and a BYOB reader are a `TypeError` |
 | `DecompressionStream`, `CompressionStream` | WHATWG Compression's `"deflate"`, `"deflate-raw"` and `"gzip"`, worked by native code in the turn that writes each chunk: 8 MB of JSON inflates from 1.4 MB in about 25 ms of that turn's budget, and writing it in slices with `await scheduler.yield()` between spreads it over turns of their own. Its errors are the standard's `TypeError`s: corrupt data, data after the end, input that ends before its end at `close()`, a chunk that is not an `ArrayBuffer` or view. One stream may span many writes: Discord's `zlib-stream` (one zlib stream across a socket's messages, each ending in a sync flush) inflates message by message, each write's output queued once it settles; keep a `read()` pending, as a write waits for one |
-| `TextEncoder`, `TextDecoder` | `TextEncoder` emits UTF-8. Hermes 0.4's built-in WHATWG decoder keeps the browser-style encoding labels, including UTF-8 and UTF-16LE/BE, plus `fatal`, streaming and `ignoreBOM` behavior |
+| `TextEncoder`, `TextDecoder`, `TextEncoderStream`, `TextDecoderStream` | `TextEncoder` and `TextEncoderStream` emit UTF-8 (pairing split UTF-16 surrogates across stream chunks and emitting U+FFFD for trailing unpaired surrogates on flush). Hermes 0.4's built-in WHATWG decoder keeps the browser-style encoding labels, including UTF-8 and UTF-16LE/BE, plus `fatal`, streaming and `ignoreBOM` behavior (`typescriptRuntime` 23 for `TextEncoderStream` and `TextDecoderStream`) |
+| `Symbol.dispose`, `Symbol.asyncDispose` | Defined as non-writable well-known symbols before hardening freezes `Symbol` (`typescriptRuntime` 23), so libraries using compiled `using` / `await using` helpers work identically across web and native hosts |
 | `URL`, `URLSearchParams`, `atob`, `btoa` | |
 | `Blob`, `File`, `FormData`, `Request`, `Event`, `EventTarget`, `CustomEvent` | Available on every executor (LLP 1195.000 D5 P0a, `typescriptRuntime` 19). `File.lastModified` reads the virtualized clock. `Blob`, `File`, and `FormData` (RFC 7578 multipart) are accepted as `fetch` and `Response` bodies, and `Response` provides `blob()` and `bytes()`. `Request` wraps URL, method, headers, body, redirect, cache, and signal for `fetch()` |
 | `process` | Minimal frozen shim `{ env: { NODE_ENV }, versions: {}, release: {} }` for isomorphic packages (LLP 1195.000 D1.3) |
@@ -3176,7 +3428,7 @@ The globals beyond the language are the browser's on the web and these on Hermes
 | `setTimeout`, `clearTimeout` | Inside an answer, on the app's clock (below) |
 | `queueMicrotask`, `Promise` | |
 | `scheduler.yield()` | Ends the answer's turn; it goes on in a new one with a budget of its own (below). Outside an answer's turn it resolves at once; for an answer let go it rejects with an `AbortError`. `scheduler.postTask` refuses |
-| `Intl.NumberFormat`, `Intl.DateTimeFormat`, `Intl.Collator`, `localeCompare`, `toLocaleString` | On Android, the pinned v6 bundle carries receipt-bound English ICU data: Hermes's ICU backend supplies `Collator` and Ibex supplies `NumberFormat` and `DateTimeFormat`. Date formatting needs an explicit timestamp. No `Intl.PluralRules`, `RelativeTimeFormat`, `ListFormat`, `Segmenter` or `DisplayNames` (Apple's engine; Linux's is built `--intl`). `Intl.Locale` is the prelude's on every Hermes host (the engine has none): a tag parsed and canonicalized as Chrome does, its options and getters, and `getWeekInfo()` with Chrome's `{firstDay, weekend}` from CLDR's week data, by the tag's region, its `-u-rg-`, or its language's likely region (two-letter languages and a few others; another reads Monday and a Saturday-Sunday weekend), and `-u-fw-`. It has no `maximize`, `minimize` or other `get…()` list, does not canonicalize aliases (`iw` stays `iw`, `en-840` keeps `840`, and its week is then the default, Monday, where Chrome's is `en-US`'s), a formatter given a `Locale` object rather than its string uses the default locale, and `structuredClone` copies a `Locale` as `{}` where Chrome refuses it. Apple's `ja-JP` long date puts a space before the weekday (`10月6日 火曜日`, Chrome `10月6日火曜日`). Apple's engine has no `notation: "compact"`: the prelude formats its short display as Chrome does for a decimal in en, en-GB, en-IN, de, fr, fr-CA, es, es-MX, it, pt, pt-PT, nl, sv, da, nb, fi, pl, ru, uk, cs, tr, ja, zh, zh-TW, ko, hi, he, id, th and vi (and their regions); `compactDisplay: "long"`, another locale or a compact currency is printed in full and said once in the logs. Apple's engine rounds a tie to even and ignores `roundingMode` (`$0.82` for 0.825 dollars, Chrome `$0.83`); the prelude rounds the number first, as Chrome does: from its shortest digits, by the formatter's `roundingMode` (half away from zero unless it names another), which `resolvedOptions()` then reports; a compact it prints in full rounds so too, to its style's digits (`$0.83` for a compact 0.825 dollars). A `unit` keeps the engine's rounding, since that engine converts it to the locale's unit (`0.622mi` for 1 kilometer). Apple's engine has no `formatToParts` |
+| `Intl.NumberFormat`, `Intl.DateTimeFormat`, `Intl.Collator`, `localeCompare`, `toLocaleString` | On Android, the pinned v7 bundle carries receipt-bound English ICU data: Hermes's ICU backend supplies `Collator` and Ibex supplies `NumberFormat` and `DateTimeFormat`, and a locale other than English formats as `en-US`. Linux links the bundle's full ICU data, so every locale formats in its own forms; they are ICU 74.2's, and a few differ from a current browser's (Spanish compact currency is `14 MUS$` where Chrome writes `14 M US$`, and German `{ month: "2-digit", year: "2-digit" }` is `03.26` where Chrome writes `03/26`). A formatter, `toLocaleString` or `localeCompare` given no locale uses the platform's: the device's, which on Linux is the environment's (`LC_ALL`, then `LC_MESSAGES`, then `LANG`). On the render host it uses the page's language instead, the base strings table's or en-US with no table, whatever the server's environment, and Linux's `localeCompare` collates as en-US there; the reader's browser then uses the reader's locale when it asks the source again. A source that should answer the same in both names its locale (`exactTime`'s `resolvedLocale`). Date formatting needs an explicit timestamp. No `Intl.PluralRules`, `RelativeTimeFormat`, `ListFormat`, `Segmenter` or `DisplayNames` (Apple's engine; Linux's is built `--intl`). `Intl.Locale` is the prelude's on every Hermes host (the engine has none): a tag parsed and canonicalized as Chrome does, its options and getters, and `getWeekInfo()` with Chrome's `{firstDay, weekend}` from CLDR's week data, by the tag's region, its `-u-rg-`, or its language's likely region (two-letter languages and a few others; another reads Monday and a Saturday-Sunday weekend), and `-u-fw-`. It has no `maximize`, `minimize` or other `get…()` list, does not canonicalize aliases (`iw` stays `iw`, `en-840` keeps `840`, and its week is then the default, Monday, where Chrome's is `en-US`'s), a formatter given a `Locale` object rather than its string uses the default locale, and `structuredClone` copies a `Locale` as `{}` where Chrome refuses it. Apple's `ja-JP` long date puts a space before the weekday (`10月6日 火曜日`, Chrome `10月6日火曜日`). Apple's engine has no `notation: "compact"`: the prelude formats its short display as Chrome does for a decimal in en, en-GB, en-IN, de, fr, fr-CA, es, es-MX, it, pt, pt-PT, nl, sv, da, nb, fi, pl, ru, uk, cs, tr, ja, zh, zh-TW, ko, hi, he, id, th and vi (and their regions); `compactDisplay: "long"`, another locale or a compact currency is printed in full and said once in the logs. Apple's engine rounds a tie to even and ignores `roundingMode` (`$0.82` for 0.825 dollars, Chrome `$0.83`); the prelude rounds the number first, as Chrome does: from its shortest digits, by the formatter's `roundingMode` (half away from zero unless it names another), which `resolvedOptions()` then reports; a compact it prints in full rounds so too, to its style's digits (`$0.83` for a compact 0.825 dollars). A `unit` keeps the engine's rounding, since that engine converts it to the locale's unit (`0.622mi` for 1 kilometer). Apple's engine has no `formatToParts` |
 | `console` | To the runner's logs after each answer and reply, including refused calls; available through the agent's `logs` on native hosts. Each line the app's code logs also goes to the system's log: on Apple the unified log, subsystem the app's bundle identifier, category `console` (`console.debug` at debug level, `console.error` at error, the rest at the default level); on Android logcat, tagged with the app's package name (`adb logcat -s com.example.app`), at the method's priority; and on Linux and Windows standard error, as `console: …`. Every build writes them, where anyone with the device can read them. Outside a drive the web writes it to the browser's console too |
 
 A `net.fetch` line names one origin (`https://api.example.com`), every host
@@ -3235,8 +3487,8 @@ network grants wait for the browser. The internal wasm browser target ignores `c
 
 For `fetch` with the default `redirect: "follow"`, native hosts and the JS render server check each
 redirect target against the source's `net.fetch` grants before contacting it.
-When an ordinary browser fetch needs `self` for its starting URL, it stays
-on the page origin through redirects. If another grant admits the starting
+When a browser fetch or progress upload needs `self` for its starting URL, it
+stays on the page origin through redirects. If another grant admits the starting
 URL, the fetch uses those other grants through redirects. Exact checks the
 final response URL against them after the browser follows redirects. On
 render-server pages, CSP `connect-src` allows the page's own origin and the
@@ -3325,7 +3577,15 @@ not independent by default: ordinary resource reads already overlap and settle
 on arrival, while still respecting earlier sends and mutations. Use
 `exactIndependentHttp` when a read must bypass send barriers or use the
 independent lane's budget. Leave writes in the ordered sequence. Storage steps
-and native continuations cannot opt out of it.
+cannot opt out of it. Linked-native Rust continuations stay ordered on lane 0 by
+default, or can opt out with `Request::continuation::<Self>(token).independent(max_response_bytes)`
+(`1..=64 MiB`, up to 16 concurrent per executor, LLP 1162 D1) when
+`DataSource::dispatch` returns `Dispatch::Run(Work::Later(..))` so author code
+never blocks an executor worker; work inside that continuation's own runtime is
+opaque to Exact's `net.fetch` grants, `fail fetch`, and transport cancellation.
+Continuations are linked-native only and are refused across the Rust Wasm module
+seam (see `docs/recipes/web-rust-data.md` for portable `answer`/`parse` chains,
+streams, and `Store` invalidation on the web).
 
 A Hermes data module has a 64 MiB heap limit by default. Terminal heap exhaustion
 fails its outstanding requests and tool invocations with
@@ -3341,7 +3601,9 @@ On Hermes each turn of an answer has 100 ms of its own time by default: its call
 resumption after a `fetch`, storage step or yield it awaited, until it awaits
 the next. Its own time is the calling thread's CPU clock where the platform keeps
 one, so a turn that waits on a blocked host call spends little of it; a turn may
-still take at most ten budgets (1 s) of wall clock. A turn over either is refused
+still take at most ten budgets (1 s) of foreground wall clock (wall time while
+the page is backgrounded or frozen does not count against this backstop, while
+the CPU budget still applies). A turn over either is refused
 as an overrun (`Overrun`: `` `work` took 904.5 ms of its own (CPU) time (2283.7 ms
 of wall), over the 100 ms budget for one turn; … ``), and the message names the
 repair: `await scheduler.yield()` every few thousand items of a long loop
@@ -3363,7 +3625,16 @@ screenshot of a development build (a simulator screenshot service such as Exact 
 whose emulated clock can overrun budgets a device keeps). The budgets, the refusal and the
 console line are unchanged.
 The runner never retries a stream message
-that overruns.
+that overruns. When the turn's microtask drain contributed measurable CPU time
+or ran steps owned outside the current answer, the overrun message appends the
+call-versus-drain split and foreign step count. On every native turn overrun —
+including a resource's first retried overrun in a release build — the data
+module's global also receives an `error` event (LLP 1175 D2) after the refused
+turn ends: `event.error` is an `Error` with `name === "OverrunError"` and
+`source`, `ownMs`, `wallMs`, and `budgetMs` (never arguments or values), so an
+`addEventListener("error", …)` listener can report single overruns with the same
+plain-HTTP reporting `fetch` (and cancel platform logging with
+`event.preventDefault()`); an overrun inside a reporting listener never recurses.
 The host asks a yielded answer again at once, in its place among the source's
 requests, with no work and no clock, so an agent's `clock settle` runs it to its
 end without moving the clock. The browser keeps no such budget and
@@ -3837,7 +4108,9 @@ mapped value commits. Until a mapper settles, the messages after it, and
 the end, wait, so they are mapped in the order they arrived and a later
 message's mapper call never overtakes an earlier one's. Natively its later
 turns are an answer's: each `await scheduler.yield()` ends one, and the next
-has a budget of its own. A rejection is a throw: it ends the stream with that
+has a budget of its own. Work that a synchronous mapper leaves running has no
+turns of its own; return a promise (an `async` mapper) to give its yields host
+turns. A rejection is a throw: it ends the stream with that
 error and the resource keeps its last value. A stream let go (new arguments,
 `refresh`) lets go the call still pending, whose `scheduler.yield()` rejects
 with an `AbortError`. A mapper may await promises and `scheduler.yield()`;
@@ -3997,8 +4270,13 @@ out (a limit, the grants, the local network's rule) was never sent, and
 
 It must be an `http:` or `https:` request other than GET or HEAD, without
 `exactLongPoll`, and with `redirect` left to follow (XMLHttpRequest can only
-follow), or it is a `TypeError`. For all grants, browser progress uploads use
-XMLHttpRequest, which follows redirects before Exact can check the final response URL.
+follow), or it is a `TypeError`. Browser progress uploads use XMLHttpRequest.
+When the source's `net.fetch` grants have an exact CSP3 `connect-src` spelling
+(`self`, named origins, subdomain wildcards, or `http:`/`https:`), Exact runs
+the XMLHttpRequest in a hidden same-origin document with that `connect-src`
+policy so redirects stop before contacting an ungranted origin (`Network`);
+grants without an exact CSP3 spelling (`loopback`, `local-network`, IPv6
+literals) follow redirects and check the final response URL afterward.
 On the web a cross-origin upload asks a CORS
 preflight, as any XMLHttpRequest with an upload listener does. Uploads are
 sent without consulting the browser's cache. `only-if-cached` fails with a
@@ -4729,7 +5007,14 @@ APNs then refuses the token as `BadDeviceToken`.
 
 On Apple no app code runs when a push arrives. The backend sends `title` and
 `body` at the top level of the message, which the system shows, and `navigate`
-in `data`, which the tap opens.
+in `data`, which the tap opens. To restrict which routes external entries (push
+taps, universal links, App Links, custom schemes, and external launch URLs) may
+open, declare `external=none` and an optional `fallback=<route>` on `routes` or
+individual routes (LLP 1038 D2/D8; LLP 1133.004 §9 P5). External-entry policy
+reduces blast radius against untrusted links and compromised push servers, and
+is not an authorization boundary (on Android `MainActivity` is exported and
+intent extras can be forged): sensitive screens must still authorize actions in
+place rather than acting on route arrival.
 
 ### Android Expo push example
 
@@ -5089,9 +5374,16 @@ or both, each with its own strings key (LLP 1069.008.000):
   HealthKit turned on. A team wildcard never allows it, and the build
   refuses (`grant-device-profile`) rather than sign one that fails at its
   first request.
-- An app with a Health grant keeps no answers across launches: its first
-  frame never shows last launch's data from the store, and any kept answer
-  on disk is forgotten at boot.
+- An app with a Health grant keeps across launches only the answers of
+  resources its author marks `keep` (`resource summary = readSummary() as
+  shape Summary keep`), the author's word that they hold no Health data.
+  The compiler refuses the mark on a resource read from a native module.
+  At every boot, before the first frame, the app forgets every other kept
+  answer and one kept before the mark was added, and the log names each
+  resource whose kept answer the first frame shows. A marked resource whose
+  ask calls native code (`native.call`, `native.later`) keeps nothing, and
+  the log says `not kept` once, naming it. Contacts, calendar and
+  photo-library grants do the same.
 
 ### Recording other apps' sound (macOS)
 
@@ -5225,11 +5517,13 @@ and timed sequence haptics on Android remain unavailable.
 On Android, `"audio_session": "playback"` lets an audible `audio` element
 keep playing when the user goes Home or locks the device. Android's foreground
 media service shows the playback notification and supplies a system pause
-control. An audio element with empty bounds can play, including inside
-a closed dialog or a canvas that composites its children. `exactPage().frozen`
-stays false while the playback service is in the foreground. Pausing in the app
-or through the system ends background playback for that element, as does
-removing it or reaching the end of its source. Opted-in audio lets the display
+control. A mounted audio element can play with empty bounds, including in
+a covered route, a closed popover or dialog, a canvas that composites its
+children, or a canvas child without a visible placement. `exactPage().frozen`
+stays false while the playback service is in the foreground. After audio has started, pausing releases audio focus and keeps the
+system card available for Play for ten minutes of uptime. Deep sleep suspends
+that timer. Replacing a paused source, removing the element, or reaching the
+end of the source releases its claim. Opted-in audio lets the display
 sleep by default. Android pauses a `video` when the activity stops and keeps
 its position.
 
@@ -5356,8 +5650,15 @@ recently started playing, across every session of a process on Apple.
 | --- | --- |
 | web (both targets) | `navigator.mediaSession`: the metadata (the artwork resolved as the page resolves an asset), the handlers, the declared `playbackState` and `setPositionState`; the browser decides where it shows (Chrome's media hub, the system's Now Playing) and routes the media keys; under the driver too, in the driver's own browser |
 | macOS, iOS, tvOS | `MPNowPlayingInfoCenter` and `MPRemoteCommandCenter`, from the video arm (AVKit's own publication is off while a claimant owns the session); under the driver nothing is assigned and `state.mediaSession.published` is `"agent"` |
-| Android | the system playback session follows audible `audio` with `audio_session: "playback"`; Contract metadata and custom actions stay in `state.mediaSession` |
+| Android | the system playback session follows audible `audio` with `audio_session: "playback"` and publishes its title, artist, album and artwork; custom actions stay in `state.mediaSession` |
 | Linux, Windows | none: the record only (`published: "none"`, no `play` or `pause`) |
+
+In `app.json`, `"media_session": { "default_artwork": "assets/cover.png" }` supplies a bundled
+cover for iOS and Android when an item has no artwork or its image cannot be loaded.
+The path after `assets/` must fit in 128 printable ASCII bytes and match the file’s case.
+Choose a location Android packages. For example, a directory named `_covers` is excluded.
+Android playback notifications use the app's `icons` entry with `purpose: "monochrome"` for their small icon.
+Signed updates may replace this file at the same path. Updates for an installed binary must include the path it declares.
 
 On iOS the lock screen and Control Center show only a non-mixable playback
 session, and audio stops at the lock without the `audio` background mode, so
@@ -5606,6 +5907,14 @@ the bitmap and draws again with `frame.cause` `"size"`, as assigning
 `canvas.width` does on the web. A size is a whole number of pixels: a negative
 one is 0, and a fraction leaves it unset.
 
+On painted hosts (Android, Linux and Windows), 2D canvases rasterize on the CPU
+with `tiny-skia`, so per-frame cost scales with the backing pixel count. Use
+`bitmap-width` and `bitmap-height` when an animated 2D canvas does not need full
+device-pixel density, and prefer CSS `filter="drop-shadow(…)"` on the `canvas`
+element over `ctx.shadowBlur` when shadowing the whole artwork (`ctx.shadowBlur`
+runs a per-pixel alpha blur on the CPU every frame). For GPU-rendered procedural
+artwork, use a GPU module (`canvas surface=…` backed by `gpu/`).
+
 ### A 2D canvas's pixels as an image file (`captureCanvas`)
 
 `captureCanvas(surface, path, type, quality)` writes what the host has drawn and
@@ -5740,9 +6049,12 @@ const thumb = await storage.fs.compressImage(files[0].path, `app:/tmp/upload/${s
   { maxDimension: 400, quality: 0.7 });
 ```
 
-Both paths are `app:/` files (`fs.read` on `from`, `fs.write` on `to`); create
-`to`'s parent directory first with `storage.fs.mkdir`. `to` is replaced atomically,
-and left as it was on any failure. It always re-encodes, so
+`from` is an `app:/` file, or a `doc:` one such as a dropped file, which is read where
+the person chose it (`fs.read` on `from`). `to` is an `app:/` file (`fs.write` on `to`),
+so a document is never written: a document or a disk path as `to` is refused
+(`failed`, LLP 1069.002 A1.13). Create `to`'s parent directory first with
+`storage.fs.mkdir`. `to` is replaced atomically, and left as it was on any failure;
+it may be `from`. It always re-encodes, so
 compare the pick's `size`, `width` and `height` first to skip it. It is one
 storage operation in the module's queue; natively it runs off the JS thread. A bad option
 (a `type` other than `'image/jpeg'`, the default, or `'image/png'`; a
@@ -6532,7 +6844,9 @@ not as path text in the field; a drag of plain text over a field is the
 field's unless the field declares `drop`, and on Windows, where a field takes
 no drag, it lands on the `drop` above. An app can show an overlay at
 `dragenter`; the `drop` action clears it when the drop lands, and
-`dragleave` otherwise ([grammar](contract-grammar.md#pointer)). A dropped
+`dragleave` otherwise ([grammar](contract-grammar.md#pointer)). `dragover`
+tells a node where the drag is, at most once a frame, for a line where a drop
+would land; it decides nothing. A dropped
 file is lent, not given: an app copies an attachment it keeps into
 `app:/data` ([taking a drop](recipes/drag-in.md)):
 
@@ -6549,7 +6863,7 @@ column dragenter=entered dragleave=left drop=took
   textarea paste=pasted
 ```
 
-| Host | `drop`, `dragenter`, `dragleave` | `ClipboardEvent.files` |
+| Host | `drop`, `dragenter`, `dragover`, `dragleave` | `ClipboardEvent.files` |
 | --- | --- | --- |
 | Web (JS and wasm targets) | yes: Chromium's handles, else read-only copies; a folder's entry as a read-only folder; `text/plain` and `text/uri-list` | `clipboardData.files`, read-only copies |
 | macOS | yes: file URLs, promised files (Photos', an Exact app's), strings and links, a field forwarding a file drag to its `drop` node | file URLs, else PNG or TIFF data written as `image.png` |
@@ -6561,8 +6875,8 @@ column dragenter=entered dragleave=left drop=took
 | terminal | none | empty (text only) |
 
 The driver: `tap <target> drop [<path…>] [--text "…"] [--url "…"]` (files,
-folders except on iOS and Android, text and a link), `tap <target> dragenter …` and `tap <target>
-dragleave`, `type <target> paste --file <path…>` and `type <target> paste
+folders except on iOS and Android, text and a link), `tap <target> dragenter …` (each with `at <x> <y>`, a
+point from the target's top left) and `tap <target> dragleave`, `type <target> paste --file <path…>` and `type <target> paste
 --image <png>`. A test drops with `tap "zone" drop file "a.pdf" text "…" url
 "…"`, with at least one of those parts.
 
@@ -6592,12 +6906,25 @@ attached, without any userinfo: `https://name:password@x.test/trip` arrives as
 from the member and an Android build its intent filters; the web's member takes the
 text members only. `apps/fieldnotes` receives text and files this way.
 
-On iOS and macOS the extension saves the share in an inbox. The app claims each share
-once and removes its inbox record when it delivers the action route. If the action needs
-sign-in or a network connection, save the pending text or URL in persistent app state
-when the route receives it. Restore it after a relaunch and clear it when the action
-succeeds or the person discards it. The extension’s checkmark means the share reached
-the inbox. The app’s submission may still be pending.
+On iOS and macOS the extension saves the share in an inbox. By default (`"claim": "delivered"`),
+the app claims each share once and removes its inbox record when it delivers the action route and
+any attachments. Set `"claim": "acknowledged"` to keep the share on disk across kills and relaunches
+until app data code explicitly acknowledges it (LLP 1133.024 D1, D3, D4):
+- Read the share identifier with `shareId(entry)`, which returns the canonical lowercase UUID once
+  attachments have finished landing (`pending == 0`) and `""` otherwise (including while files copy,
+  on forged or restored URLs, on the web, or after acknowledgement).
+- Call `acknowledgeShare(id)` from TypeScript data code (or `exact_data::share::acknowledge(id)` in
+  Rust) once the share has been durably saved, submitted, or dismissed. The host moves the inbox
+  directory into same-volume staging, syncs both directories, revokes its launch and file tokens,
+  and delivers the next queued share in strict FIFO order. Retries of an identifier retired earlier
+  in the same session answer `200`; transient I/O errors leave the inbox entry intact and reject
+  with `OperationError` (`status: 502`) for retry.
+- The build refuses `"claim": "acknowledged"` beside `share_target.handle`, refuses the reserved
+  parameter name `_exact_share` in `share_target.params`, strips `claim` on the web (where
+  `acknowledgeShare` rejects with `NotSupportedError`, `status: 501`), and refuses
+  `"claim": "acknowledged"` on Android.
+The extension’s checkmark means the share reached the inbox; the app’s submission may still be
+pending.
 
 `share_target.apple` holds Apple's words:
 
@@ -6971,14 +7298,18 @@ drain microtasks without re-entering wasm; stale incarnations cannot fulfill the
 replacement app. 
 
 Linux uses the same installer command at the top of this reference with its
-Rust target triple. Exact selects Ibex's `intl` feature and `INTL` group on Linux
-and Android:
+Rust target triple. Exact selects Ibex's `INTL` group on Linux and Android. On
+Linux it selects `intl-all-locales`, which links ICU's full locale data: a data
+module's `Intl` formats in every locale, in a desktop app and on the render
+host, and a binary that links the engine carries a data archive 29 MB larger
+than the English one. A formatter given no locale reads the environment's in a
+desktop app and the page's language on the render host (the `Intl` row of the
+[globals table](#what-a-data-module-can-use)). On Android it selects `intl`, the English tier:
 `en`/`en-US` and complete currency data are present, and unsupported locales
-fall back to `en-US`; it does not select `intl-all-locales`. The verified
-bundle supplies both VM archives, all three ICU data tiers and the matching
-compiler, while the feature links the English tier. Apple does not install
+fall back to `en-US`. The verified bundle supplies both VM archives, all three
+ICU data tiers and the matching compiler. Apple does not install
 Ibex's `INTL` group because Hermes retains OS-backed Intl there. iOS, tvOS and
-Windows use their pinned v6 bundles and must not fall back to the former
+Windows use their pinned v7 bundles and must not fall back to the former
 sibling-Ibex/private-cache recipes. tvOS builds set a 17.0 deployment target,
 above the bundle's 15.0 minimum. The normal native
 build captures bundle inputs under the `hermes-lean-sys/` bake receipt root.
@@ -7268,8 +7599,8 @@ A data crate answers the view's sources in Rust instead of `app.ts`: an app's
 
 | Method | What it does |
 |---|---|
-| `query(source, args)` | Answer now, with no I/O: the build bakes this into the plan for the first frame. `Err(DataError::Unavailable(…))` leaves the resource unbaked; every host asks again at launch. |
-| `answer(store, source, args)` | At run time: `Answer::Now(value)`, or `Answer::Later(request)` for the host to run (storage, `fetch`). The default is `query`. A resource the build left unbaked is asked at boot, before the host has started storage. There `Err(DataError::Unavailable(…))`, `UnknownSource`, `BadArguments` or `Interface` refuses the boot: the app does not start (the agent says `the app booted with an error`; a release build shows no view). On a resource with something to show (its type's zero, or a declared placeholder), `Failed(code, …)` boots with the resource failed (`failure(x)`); `DeferredAtBake` and `Answer::Later` boot with it pending; `Overrun` boots with it pending and asks again twice, at 250 ms and 1 s, and a third fails the resource while the app runs on. A row that is another resource's `else source()` has nothing to show and must answer now: there each of these refuses the boot too. A source that needs storage answers `Answer::Later` and finishes in `parse`. |
+| `query(source, args)` | Synchronous default for `answer`: no I/O, no `Store`. `answer` delegates here unless overridden; a source that overrides `answer` bypasses `query` at bake, `render=build` and run time. `Err(DataError::Unavailable(…))` leaves the resource unbaked; every host asks again at launch. |
+| `answer(store, source, args)` | Asked at bake, `render=build` and run time: `Answer::Now(value)` to answer immediately (baked into the plan at build), or `Answer::Later(request)` for the host to run (storage, `fetch`). The default calls `query`. At bake, `Answer::Later` leaves the resource unbaked; during `render=build`, the build runs `Answer::Later` requests (resolving relative URLs against `app.origin`; without `app.origin`, a relative request fails and reaches `parse`). To bake compiled data and refresh it from the network once open, answer with the compiled value initially (or fall back to it in `parse` when a request fails) and refresh the resource from a task. A resource left unbaked is asked at boot, before the host has started storage. There `Err(DataError::Unavailable(…))`, `UnknownSource`, `BadArguments` or `Interface` refuses the boot: the app does not start (the agent says `the app booted with an error`; a release build shows no view). On a resource with something to show (its type's zero, or a declared placeholder), `Failed(code, …)` boots with the resource failed (`failure(x)`); `DeferredAtBake` and `Answer::Later` boot with it pending; `Overrun` boots with it pending and asks again twice, at 250 ms and 1 s, and a third fails the resource while the app runs on. A row that is another resource's `else source()` has nothing to show and must answer now: there each of these refuses the boot too. A source that needs storage answers `Answer::Later` and finishes in `parse`. |
 | `parse(store, source, args, outcome)` | What the host brought back for that request: answer, or hand back one more request. |
 | `app_id()` | The app's identity, which names its storage: `com.example.my-app-3f9a2c` (`exact new` writes the name and six random hex digits), or for a game `com.exact.<Game::ID>` unless its app.json names one. A source that names none takes app.json's `app.id` in the app's build, so its storage (`app:/data`, kept answers, `persist` states, an agent drive's `--storage`) is the app's; one that names its own keeps it, so write the same id as app.json or leave it out. |
 | `grants()` | One grant per line, the lines `app.ts`'s `grants` takes (`net.fetch …`, `sqlite.open …`, `fs.read …`). |
@@ -7280,8 +7611,11 @@ An app outside this checkout names its data crate in app.json (LLP 1153.003 D2):
 "rust": { "data": { "crate": "field-log-data", "type": "field_log_data::FieldLog" } }
 ```
 
-`source`, optional, is what every host and the web's module run: the type itself, its `::default()` (the
-default) or its `::new(…)` with literal arguments (`"field_log_data::FieldLog::new(true)"`). A source
+`type` may name a `pub use` re-export or a type alias (an authored build script passing one to
+`exact_bake::host::app`, `exact_js_bake::build_mixed_with` or `build_beside` wraps it in `exact_bake::named!` or
+`exact_js_bake::named!`). `source`, optional, is what every host and the web's module run: the type itself (for a
+unit struct, including one re-exported with `pub use`), its `::default()` (the default) or its `::new(…)` with
+literal arguments (`"field_log_data::FieldLog::new(true)"`); a plain type alias uses `::default()` or `::new(…)`. A source
 built from anything else (a local, a path read at build time) is exported by a crate of the app's own,
 named in app.json's `rust.module.package` (Update Lab's `logic/`), which supplies the module instead. Beside
 `app.ts`, that crate also carries the data crate's `RUST_SOURCES`, which the web reads from the module:
@@ -7663,15 +7997,17 @@ Debug assertions and overflow checks remain enabled; the normal development
 profile still leaves app and engine code unoptimized. Tests keep their full frame
 counts. Use release builds when comparing application frame costs.
 
-Production Apple builds are balanced on iOS and tvOS, and optimize for speed on
-macOS. Embeds default to size on every Apple platform; a game keeps speed.
-`host.ios.optimize` (also used by tvOS) or `host.macos.optimize` in app.json
-selects `"speed"`, `"size"` or `"balanced"`; `--optimize speed|size|balanced`
-overrides it. Size uses Cargo's `size` profile and Swift `-Osize
--internalize-at-link`; speed uses `release` and `-O`; balanced uses the
-`balanced` profile (size, with the engine's hot crates at opt-level 3) and
-`-O`. Games refuse size and balanced because their generated Cargo workspace
-has neither profile.
+Production iOS, tvOS and Android builds default to `balanced`, and macOS
+defaults to `speed`. Embeds default to `size` on every Apple platform; games
+keep `speed` on every platform. `host.ios.optimize` (also used by tvOS),
+`host.macos.optimize` or `host.android.optimize` in app.json selects `"speed"`,
+`"size"` or `"balanced"`; `--optimize speed|size|balanced` overrides it. Size
+uses Cargo's `size` profile (and Swift `-Osize -internalize-at-link` on Apple);
+speed uses `release` (and `-O`); balanced uses the `balanced` profile (size,
+with the engine's hot crates and `tiny-skia` at opt-level 3; `-O` on Apple).
+Apps with heavy per-pixel CPU work outside `tiny-skia` can choose `speed`. Games refuse
+`size` and `balanced` because their generated Cargo workspace has neither
+profile.
 Development builds keep `host-dev` (LLP 1047.001 D9).
 
 An unset `EXACT_UPDATE_TRUST` bakes development trust. A development binary

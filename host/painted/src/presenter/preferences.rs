@@ -47,6 +47,13 @@ impl<D: DataSource> Presenter<D> {
     /// A candidate has a new runner, but belongs to the same launch.
     pub(super) fn restore_time(&self, host: &mut Host<D>) -> Result<(), HostError> {
         host.incoming_links = self.host.incoming_links.clone();
+        if let Some(area) = self.host.kernel().env().titlebar_area {
+            let kernel = host.runner_mut().kernel_mut();
+            let env = kernel.env().with_titlebar_area(Some(area));
+            kernel
+                .set_env(env)
+                .map_err(|error| HostError::Layout(format!("title bar: {error:?}")))?;
+        }
         host.set_scheme(self.dark());
         // The same launch keeps what the device said about itself.
         let runner = self.host.runner();
@@ -131,11 +138,14 @@ impl<D: DataSource> Presenter<D> {
     /// `-color-scheme`, as `exactViewport()` answers them: re-answered in
     /// one commit.
     pub fn set_preferences(&mut self, preferences: exact_runner::Preferences) -> Option<String> {
+        let was = self.host.runner().viewport().preferences.reduced_motion;
         let error = self.host.set_preferences(preferences);
         if error.is_some() {
             return error;
         }
         self.dirty |= self.surfaces.reduced_motion(preferences.reduced_motion);
+        // A symbol's effect that moves is stilled or played (`paint/symbol_effect.rs`).
+        self.dirty |= was != preferences.reduced_motion;
         self.after_commit()
     }
 
@@ -635,3 +645,7 @@ mod tests {
 #[cfg(test)]
 #[path = "scheme_tests.rs"]
 mod scheme_tests;
+
+#[cfg(test)]
+#[path = "symbol_effect_tests.rs"]
+mod symbol_effect_tests;

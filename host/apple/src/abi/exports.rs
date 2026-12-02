@@ -74,17 +74,17 @@ macro_rules! host {
         /// First statement of main; a prewarmed process reads and sends nothing.
         #[no_mangle]
         pub extern "C" fn exact_preloads_begin(prewarm: u32) {
-            if EXACT_LINKS.io.is_some() { $crate::launch_preloads::begin(prewarm != 0, $new); }
+            if EXACT_LINKS.io.is_some() { $crate::launch_preloads::begin_plan(prewarm != 0, $plan, $new); }
         }
         /// The app delegate initializer, including after prewarming.
         #[no_mangle]
         pub extern "C" fn exact_preloads_launched() {
-            if EXACT_LINKS.io.is_some() { $crate::launch_preloads::launched($new); }
+            if EXACT_LINKS.io.is_some() { $crate::launch_preloads::launched_plan($plan, $new); }
         }
         /// A foreground launch known to have been opened by a person.
         #[no_mangle]
         pub extern "C" fn exact_preloads_opened() {
-            if EXACT_LINKS.io.is_some() { $crate::launch_preloads::opened($new); }
+            if EXACT_LINKS.io.is_some() { $crate::launch_preloads::opened_plan($plan, $new); }
         }
         /// Number of definitions in the launch marks.
         #[no_mangle]
@@ -302,16 +302,22 @@ macro_rules! host {
             $crate::abi::with_runtime(&EXACT_RUNTIMES, rt, false, |b, _| b.baked_compat($compat), |n| n)
         }
 
+        /// The plan baked into this archive, into exact_out.
+        #[no_mangle]
+        pub extern "C" fn exact_baked_plan(rt: u32) -> u32 {
+            $crate::abi::with_runtime(&EXACT_RUNTIMES, rt, false, |b, _| b.baked_plan($plan), |n| n)
+        }
+
         /// Derive the location of the input URL; UTF-8 output, no boot required.
         #[no_mangle]
         pub extern "C" fn exact_location_of(rt: u32, len: usize) -> u32 {
             $crate::abi::with_runtime(&EXACT_RUNTIMES, rt, true, |b, _| b.location_of(len), |n| n)
         }
 
-        /// The first root's literal viewport-fit, read before boot. Zero len selects the bake.
+        /// The first root's launch viewport flags (bit 0: cover, bit 1: navigation root).
         #[no_mangle]
         pub extern "C" fn exact_plan_covers_viewport(rt: u32, len: usize) -> u32 {
-            $crate::abi::with_runtime(&EXACT_RUNTIMES, rt, false, |b, _| u32::from(b.plan_covers_viewport(len, $plan)), |_| 0)
+            $crate::abi::with_runtime(&EXACT_RUNTIMES, rt, false, |b, _| b.plan_launch_viewport_flags(len, $plan), |_| 0)
         }
 
         /// Derive a declared protocol handler location from href, scheme and template.
@@ -797,10 +803,11 @@ macro_rules! host {
             $crate::abi::with_runtime(&EXACT_RUNTIMES, rt, false, |b, _| { b.set_row_reuse(on != 0); 0 }, |n| n)
         }
 
-        /// Nonzero: subsequent boots omit layout-only boxes inside quiet collection rows (LLP 1171 D4).
+        /// The modes of subsequent boots: bit 0 omits layout-only boxes inside quiet collection rows (LLP 1171 D4),
+        /// bit 1 turns on stage 5's owner layout (LLP 1123, "stage 5, the switch").
         #[no_mangle]
-        pub extern "C" fn exact_flat_nodes(rt: u32, on: u32) -> u32 {
-            $crate::abi::with_runtime(&EXACT_RUNTIMES, rt, false, |b, _| { b.set_flat_nodes(on != 0); 0 }, |n| n)
+        pub extern "C" fn exact_launch_modes(rt: u32, bits: u32) -> u32 {
+            $crate::abi::with_runtime(&EXACT_RUNTIMES, rt, false, |b, _| { b.set_launch_modes(bits); 0 }, |n| n)
         }
 
         /// Deliver one native timer instance without draining other native timers.
@@ -1323,8 +1330,8 @@ macro_rules! host {
         /// Whether a stack splits, by the runner's rule (LLP 1115.002 D4),
         /// JSON; returns its length.
         #[no_mangle]
-        pub extern "C" fn exact_stack_split(rt: u32, view: u32, retained: u32) -> u32 {
-            $crate::abi::with_runtime(&EXACT_RUNTIMES, rt, false, |b, _| b.stack_split(view, retained), |n| n)
+        pub extern "C" fn exact_stack_split(rt: u32, view: u32, retained: u32, results: u32) -> u32 {
+            $crate::abi::with_runtime(&EXACT_RUNTIMES, rt, false, |b, _| b.stack_split(view, retained, results), |n| n)
         }
 
         /// Whether a view's press writes the router (LLP 1127 D16): 1, 0, or

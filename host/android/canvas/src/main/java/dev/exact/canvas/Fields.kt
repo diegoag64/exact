@@ -74,6 +74,8 @@ internal class FieldText(context: Context) : EditText(unadjusted(context)) {
      * what its author named it; null while that tree does not have it. The field reports itself, as any `EditText`
      * does: this only says where, and by what name. */
     var stand: Access.Stand? = null
+    /** Keyboard hint override for `EditorInfo.inputType` when `inputmode` asks for a keypad on a text field. */
+    var imeInputType: Int? = null
     override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean {
         if (stand?.node?.performCustom(action) == true) return true
         if (keyListener == null && action == android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT) return false
@@ -121,6 +123,7 @@ internal class FieldText(context: Context) : EditText(unadjusted(context)) {
         // shows that action instead, as a Compose text field with an `ImeAction` does.
         if ((info.imeOptions and EditorInfo.IME_MASK_ACTION) > EditorInfo.IME_ACTION_NONE)
             info.imeOptions = info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION.inv()
+        imeInputType?.let { info.inputType = it }
         val say = { what: String -> heard?.invoke(what) }
         val done = { did: Boolean -> asked?.invoke(); did }
         return object : InputConnectionWrapper(own, false) {
@@ -438,10 +441,11 @@ internal class Fields(context: Context) : FrameLayout(context) {
                 else -> f.action
             }
             // The key commits what is composing, so a value the app writes for it (a field cleared as it submits)
-            // is not held behind a word the keyboard still has marked.
+            // is not held behind a word the keyboard still has marked. Avoid `restartInput` here so Gboard's active
+            // InputConnection is not torn down mid-action; `replace` restarts only if the action rewrites the buffer.
             if (BaseInputConnection.getComposingSpanStart(text.editableText) >= 0) {
-                BaseInputConnection.removeComposingSpans(text.editableText)
-                imm.restartInput(text)
+                text.clearComposingText()
+                imm.updateSelection(text, text.selectionStart, text.selectionEnd, -1, -1)
             }
             flush()
             Exact.fieldAction(f.id, f.generation, action)
@@ -576,7 +580,17 @@ internal class Fields(context: Context) : FrameLayout(context) {
         f.multiline = what and MULTILINE != 0
         val fixed = what and READONLY != 0
         val wasNoKeyboard = f.noKeyboard
-        val type = inputType(what, keyboard, w[at + 2])
+        // `inputmode` on a text field is a keyboard hint only: installing a numeric or dialer
+        // KeyListener on the EditText strips locale decimal commas and pasted punctuation.
+        val keyboardHint = what and KEYBOARD_HINT != 0
+        val hint = if (keyboardHint) inputType(what, keyboard, w[at + 2]) else null
+        val hintChanged = text.imeInputType != hint
+        text.imeInputType = hint
+        val type = inputType(
+            if (keyboardHint) what or NO_SUGGEST else what,
+            if (keyboardHint) 0 else keyboard,
+            if (keyboardHint) 0 else w[at + 2],
+        )
         val typeChanged = f.rawInputType != type
         f.rawInputType = type
         // Read-only: it shows and selects, and takes no key and no keyboard. With no key listener its input type is
@@ -589,6 +603,7 @@ internal class Fields(context: Context) : FrameLayout(context) {
             if (what and PASSWORD == 0 && text.transformationMethod is android.text.method.PasswordTransformationMethod)
                 text.transformationMethod = null
         }
+        var restarted = false
         if (fixed) {
             val wasFocused = text.isFocused
             val selStart = text.selectionStart; val selEnd = text.selectionEnd
@@ -614,6 +629,7 @@ internal class Fields(context: Context) : FrameLayout(context) {
             text.setTextIsSelectable(false)
             clearPassword()
             text.inputType = type
+            restarted = true
             text.movementMethod = android.text.method.ArrowKeyMovementMethod.getInstance()
             text.isClickable = true
             text.isLongClickable = true
@@ -626,9 +642,14 @@ internal class Fields(context: Context) : FrameLayout(context) {
                 val n = text.length()
                 text.setSelection(selStart.coerceIn(0, n), selEnd.coerceIn(0, n))
             }
-        } else if (text.inputType != type) {
+        } else if (text.inputType != type || text.keyListener == null) {
             clearPassword()
             text.inputType = type
+            restarted = true
+        }
+        if (!fixed && hintChanged && !restarted && text.isFocused) {
+            imm.restartInput(text)
+            if (f.composing) later()
         }
         f.readonly = fixed
         f.noKeyboard = fixed || keyboard == NO_KEYBOARD
@@ -720,8 +741,10 @@ internal class Fields(context: Context) : FrameLayout(context) {
             // Not painted (its row is out of the page's view): it keeps its view, its focus and its keyboard, out of
             // sight, as a field scrolled out of a ScrollView does, its port with it.
             f.atX = -(f.w + AWAY); f.atY = f.y
-            f.port.translationX = f.atX; f.port.translationY = f.atY
-            f.text.translationX = 0f; f.text.translationY = 0f
+            if (f.port.translationX != f.atX) f.port.translationX = f.atX
+            if (f.port.translationY != f.atY) f.port.translationY = f.atY
+            if (f.text.translationX != 0f) f.text.translationX = 0f
+            if (f.text.translationY != 0f) f.text.translationY = 0f
             return
         }
         val gx = if (f.group != 0) view?.groupOffsetX(f.group) ?: 0f else 0f
@@ -747,9 +770,17 @@ internal class Fields(context: Context) : FrameLayout(context) {
         val pw = if (whole) (right - left).roundToInt() else 0
         val ph = if (whole) (bottom - top).roundToInt() else 0
         val lp = f.port.layoutParams
-        if (lp.width != pw || lp.height != ph) f.port.layoutParams = LayoutParams(pw, ph, Gravity.TOP or Gravity.LEFT)
-        f.port.translationX = px.toFloat(); f.port.translationY = py.toFloat()
-        f.text.translationX = f.atX - px; f.text.translationY = f.atY - py
+        if (lp.width != pw || lp.height != ph || f.port.right != pw || f.port.bottom != ph) {
+            // Update the clip port's bounds directly so scroll-edge clipping does not trigger ViewRootImpl layout.
+            lp.width = pw; lp.height = ph
+            f.port.setLeftTopRightBottom(0, 0, pw, ph)
+        }
+        val pxf = px.toFloat(); val pyf = py.toFloat()
+        if (f.port.translationX != pxf) f.port.translationX = pxf
+        if (f.port.translationY != pyf) f.port.translationY = pyf
+        val txf = f.atX - px; val tyf = f.atY - py
+        if (f.text.translationX != txf) f.text.translationX = txf
+        if (f.text.translationY != tyf) f.text.translationY = tyf
     }
 
     // The focus and the keyboard.
@@ -953,6 +984,7 @@ internal class Fields(context: Context) : FrameLayout(context) {
         private const val SUBMITS = 128
         private const val FOLLOWED = 256
         private const val RTL = 512
+        private const val KEYBOARD_HINT = 1024
         /** Its keyboard: a search's, and none at all. */
         private const val SEARCHES = 6
         private const val NO_KEYBOARD = 7
@@ -1008,8 +1040,10 @@ internal class Fields(context: Context) : FrameLayout(context) {
                 val w = weight.coerceIn(1, 1000)
                 val hash = family.lastIndexOf('#')
                 val made = if (hash <= 0) null else try {
-                    Typeface.Builder(File(family.substring(0, hash))).setTtcIndex(family.substring(hash + 1).toIntOrNull() ?: 0)
-                        .setFontVariationSettings(axes.ifEmpty { "'wght' $w" }).setWeight(w).setItalic(italic).build()
+                    val builder = Typeface.Builder(File(family.substring(0, hash)))
+                        .setTtcIndex(family.substring(hash + 1).toIntOrNull() ?: 0)
+                    try { builder.setFontVariationSettings(axes.ifEmpty { "'wght' $w" }) } catch (e: RuntimeException) {}
+                    builder.setWeight(w).setItalic(italic).build()
                 } catch (e: RuntimeException) { null }
                 made ?: Typeface.create(Typeface.DEFAULT, w, italic)
             }

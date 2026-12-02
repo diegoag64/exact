@@ -48,6 +48,18 @@ final class PressFocusIOSTests: XCTestCase {
         presenter(node(1, "view", w: 400, h: 400) + node(2, "input", w: 300, h: 34) + node(3, "button", handlers: ["press"], y: 200)
                   + [["op": "children", "id": 1, "ids": [2, 3]], ["op": "roots", "ids": [1]]])
     }
+
+    func testSelectTextDoesNotRefocusAnAlreadyFocusedField() throws {
+        let p = composer()
+        let node = try XCTUnwrap(p.views[2])
+        node.applyProps(set: ["id": "a", "value": "hello"], clear: [])
+        let field = try XCTUnwrap(p.views[2]?.field)
+        p.focusElement(["a"])
+        XCTAssertTrue(field.isFirstResponder)
+        p.focusElement(["a"], selectText: true)
+        XCTAssertEqual(field.offset(from: field.beginningOfDocument, to: try XCTUnwrap(field.selectedTextRange?.start)), 0)
+        XCTAssertEqual(field.offset(from: field.beginningOfDocument, to: try XCTUnwrap(field.selectedTextRange?.end)), 5)
+    }
     /// A touch resting at one window point, wherever its view goes.
     private final class PointTouch: UITouch {
         var point: CGPoint
@@ -73,7 +85,7 @@ final class PressFocusIOSTests: XCTestCase {
         let text = try XCTUnwrap(p.views[5])
         let scroll = try XCTUnwrap(p.views[4]?.scroll)
         window.layoutIfNeeded()
-        XCTAssertTrue(text.superview === scroll, "the authored text is beneath Exact's inserted UIScrollView")
+        XCTAssertTrue(text.superview === scroll.content, "the authored text is beneath Exact's inserted UIScrollView")
         let point = scroll.convert(CGPoint(x: scroll.bounds.minX + 20, y: scroll.bounds.midY), to: nil)
         let hit = try XCTUnwrap(window.hitTest(window.convert(point, from: nil), with: nil))
         guard hit === text else {
@@ -235,8 +247,8 @@ final class PressFocusIOSTests: XCTestCase {
                           ["op": "content", "id": 6, "w": 900.0, "h": 44.0],
                           ["op": "children", "id": 6, "ids": [5]], ["op": "children", "id": 4, "ids": [6]]]))
         let inner = try XCTUnwrap(p.views[6]?.scroll), outer = try XCTUnwrap(p.views[4]?.scroll)
-        XCTAssertTrue(text.superview === inner)
-        XCTAssertTrue(p.views[6]?.superview === outer)
+        XCTAssertTrue(text.superview === inner.content)
+        XCTAssertTrue(p.views[6]?.superview === outer.content)
         outer.contentOffset.x = 100; inner.contentOffset.x = 20
         var pressed: [UInt32] = []; p.onPress = { pressed.append($0) }
         let point = outer.convert(CGPoint(x: outer.bounds.minX + 20, y: outer.bounds.midY), to: nil)
@@ -958,6 +970,41 @@ final class PressFocusIOSTests: XCTestCase {
         let button = try XCTUnwrap(p.views[2])
         tap(button)
         XCTAssertTrue(button.isFirstResponder)
+    }
+
+    /// The first root hears a key and the clipboard with nothing focused
+    /// (`Presenter.keyRoot`), so those handlers alone make it no stop and a
+    /// tap gives it no focus (`focusesOnPress`, which a press's one focus
+    /// decision reads), as on the web (docs/contract-grammar.md#keys). Beside
+    /// a `press`, `focus` or `blur` handler, or with a `tabindex`, it is a stop.
+    func testARootThatOnlyHearsKeysIsNoStopAndTakesNoTapsFocus() throws {
+        func page(_ handlers: [String], _ props: [String: String] = [:]) throws -> (Presenter, NodeView) {
+            let p = presenter(node(1, "view", props, handlers: handlers, w: 400, h: 400) + node(2, "view", handlers: ["key"], y: 100)
+                              + [["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1]]])
+            return (p, try XCTUnwrap(p.views[1]))
+        }
+        for handlers in [["key"], ["keyup"], ["copy", "cut", "paste"]] {
+            let (p, root) = try page(handlers)
+            XCTAssertFalse(root.canBecomeFirstResponder, "\(handlers)")
+            withExtendedLifetime(p) {}
+        }
+        var (p, root) = try page(["key"])
+        XCTAssertFalse(root.focusesOnPress, "a tap on the page focuses no root")
+        var heard: [UInt32] = []
+        p.onKey = { id, _ in heard.append(id) }
+        XCTAssertFalse(p.keyDown(at: p.keyRoot, "a"))
+        XCTAssertEqual(heard, [1], "with nothing focused the root still hears the key")
+        XCTAssertTrue(p.moveFocus(backward: false))
+        XCTAssertTrue(try XCTUnwrap(p.views[2]).isFirstResponder, "Tab's first stop is the `key` box that is no root")
+
+        (p, root) = try page(["key", "focus"])
+        XCTAssertTrue(root.focusesOnPress, "a root that hears the focus takes it from a tap")
+        let stops: [([String], [String: String])] = [(["key", "press"], [:]), (["key"], ["tabIndex": "0"])]
+        for (handlers, props) in stops {
+            (p, root) = try page(handlers, props)
+            XCTAssertTrue(p.moveFocus(backward: false), "\(handlers) \(props)")
+            XCTAssertTrue(root.isFirstResponder, "\(handlers) \(props): Tab's first stop")
+        }
     }
 
     func testCaptureOnlyWrapperIsNoStopAndHearsTheChildBeforeItsKey() throws {

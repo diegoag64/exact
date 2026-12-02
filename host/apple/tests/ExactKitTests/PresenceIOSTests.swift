@@ -244,7 +244,9 @@ final class PresenceIOSTests: XCTestCase {
         XCTAssertEqual(size, CGSize(width: 1, height: control.intrinsicContentSize.height),
                        "the control's own height, not the box's; its narrowest none (LLP 1116.004 D2)")
         XCTAssertGreaterThan(size.height, 20, "an unsized text row must not squash the native control")
-        XCTAssertEqual(control.frame, owner.contentBox(), "the kernel still owns the final box")
+        let unsized = owner.contentBox()
+        XCTAssertEqual(control.frame, CGRect(x: unsized.minX, y: unsized.midY - size.height / 2, width: unsized.width, height: size.height),
+                       "before the kernel's box takes its height, its own height, centred")
         p.apply(wireBatch([["op": "frame", "id": 10, "x": 0.0, "y": 0.0,
                             "w": 400.0, "h": Double(size.height)]]))
         drainIntrinsicSizes()
@@ -721,7 +723,14 @@ final class PresenceIOSTests: XCTestCase {
             p.apply(wireBatch([["op": "present", "id": 2, "property": "layout", "h": 0.0]]))
             XCTAssertNil(card.surface)
             XCTAssertFalse(card.layer.boxMask === surface.clip || card.layer.boxMask === surface.ownClip)
-            XCTAssertNil(scroll.layer.mask)
+            if border == 0 {
+                XCTAssertNil(scroll.layer.mask)
+            } else {
+                // A bordered scroller clips to its padding edge once the transition's clip goes
+                let edge = try XCTUnwrap(scroll.layer.mask as? CAShapeLayer)
+                XCTAssertFalse(edge === surface.clip)
+                XCTAssertEqual(edge.path?.boundingBoxOfPath, CGRect(x: 6, y: 6, width: 388, height: 38))
+            }
             XCTAssertTrue(scroll.clipsToBounds)
             XCTAssertTrue(card.layer.mask === placementMask, "ending the resize does not end placement")
             let restored = card.layer.boxMask
@@ -753,7 +762,7 @@ final class PresenceIOSTests: XCTestCase {
         style["overflow_y"] = "auto"
         p.apply(wireBatch([["op": "style", "id": 2, "style": style]]))
         let scroll = try XCTUnwrap(card.scroll), child = try XCTUnwrap(p.views[3])
-        XCTAssertTrue(child.superview === scroll, "the child must scroll during the transition")
+        XCTAssertTrue(child.superview === scroll.content, "the child must scroll during the transition")
         XCTAssertNil(card.clipBox)
         XCTAssertNil(oldClip.layer.mask, "the former clip releases its surface mask")
         XCTAssertTrue(oldClip.clipsToBounds, "the former clip restores its bounds clipping")
@@ -772,10 +781,14 @@ final class PresenceIOSTests: XCTestCase {
         let bytes = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
         XCTAssertEqual((0..<4).map { Int(bytes[(147 * 400 + 200) * 4 + $0]) }, [255, 0, 0, 255],
                        "the bottom border draws beyond the node's 50-point bounds")
+        let transition = try XCTUnwrap(scroll.layer.mask)
         p.apply(wireBatch([["op": "present", "id": 2, "property": "layout", "h": 0.0]]))
-        XCTAssertTrue(child.superview === scroll, "the child must still scroll after the transition")
+        XCTAssertTrue(child.superview === scroll.content, "the child must still scroll after the transition")
         XCTAssertTrue(scroll.clipsToBounds)
-        XCTAssertNil(scroll.layer.mask)
+        // The bordered scroller clips to its padding edge, the transition's clip gone
+        let edge = try XCTUnwrap(scroll.layer.mask as? CAShapeLayer)
+        XCTAssertFalse(edge === transition)
+        XCTAssertEqual(edge.path?.boundingBoxOfPath, CGRect(x: 6, y: 6, width: 388, height: 38))
         XCTAssertTrue(card.clipsToBounds, "the laid-out clip returns when the surface ends")
     }
 

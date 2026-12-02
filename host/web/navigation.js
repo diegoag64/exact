@@ -1,15 +1,16 @@
-export { liveById, sheetLeaves, panelsOf, overPage, pushingList, splitOf, unselected, unselectedForHead, routeFlags, historyURL, markBars, routeTitle, pageTitle, navigation, focusStack, shownStacks, holdRoutes } from "./navigation/routes.js";
+export { liveById, sheetLeaves, panelsOf, overPage, pushingList, splitOf, unselected, unselectedForHead, routeFlags, historyURL, markBars, routeTitle, pageTitle, pageSaid, navigation, focusStack, shownStacks, holdRoutes } from "./navigation/routes.js";
 export { listRow, viewChildren, viewParent, listOwner, listItem, syncListItemRoles, unwrapListItem } from "./navigation/lists.js";
 export { afterPaint, afterPaintPieces, presenceLoader, animationClock, animationClocks } from "./navigation/motion.js";
 export { carry } from "./navigation/inputs.js";
-export { scrollFollowers, scrollDrag, scrollPadding } from "./navigation/scroll.js";
+export { scrollFollowers, scrollDrag, scrollPadding, pageScroller, scrollPort, isDocumentScroll, syncDocumentScrollLock, isDocumentScrollLocked } from "./navigation/scroll.js";
+export { PAGE, pageOffer, holdPage, onPageOffer, placeOf, keepPlace } from "./navigation/page-scroll.js";
 export { declaredScheme, navigableURL, navigates, opaqueSandbox, dataURL, frameURL, pageGivenFiles, refuseURL, commitGuestOrigin, guestMessageAuthorized } from "./navigation/urls.js";
 export { renderMarkup } from "./navigation/markup.js";
 export { releaseAssets, devFirst } from "./navigation/assets.js";
 export { deferredFulfill, refusal } from "./navigation/requests.js";
 export { isInputClick, clickFromInput, focusController, runFocusCommands } from "./navigation/focus.js";
 export { modalLayers, inertAncestor, stampOpenings } from "./navigation/layers.js";
-export { environment, resolveShortcuts, shortcutKeyboard, formatShortcut, keyboardInset, onKeyboard, fitVisualViewport, onVisualViewport, fold, foldEnv, foldBits, onFold, evenSegments, preferFold, FOLD_EVENT, preferDisplayMode, preferences, screenOrientation, orientationCode, displayMode, UPDATES, updateCode, handheld, onPreferences, pageReporter, placeReporter, timeReporter, launchLocation, launchVisits, reportTime, reportPlace } from "./navigation/environment.js";
+export { environment, resolveShortcuts, shortcutKeyboard, formatShortcut, launchPlatform, keyboardInset, onKeyboard, fitVisualViewport, onVisualViewport, fold, foldEnv, foldBits, onFold, evenSegments, preferFold, FOLD_EVENT, preferDisplayMode, preferences, screenOrientation, orientationCode, displayMode, UPDATES, updateCode, handheld, onPreferences, pageReporter, placeReporter, timeReporter, launchLocation, launchVisits, reportTime, reportPlace } from "./navigation/environment.js";
 export { contextAt, modalCommand, popoverCommand, popoverSource, placePopovers } from "./navigation/popover.js";
 export { drawnBox } from "./navigation/facts.js";
 export { appRootFontSize, fitText, noteFit, refitTexts, installFits } from "./navigation/type.js";
@@ -17,6 +18,6 @@ export { noteSymbolEffect, playSymbolEffects, installSymbolEffects } from "./nav
 export { storeInPage, pageStore } from "./navigation/store.js";
 export { suppressPointerClick, valuedControl, settleValue, typedControl, textField, sourceField, editMenu, fieldSelection, settleRadios, fieldText, replaceFieldText, setFieldSelection, setFieldRangeText, controlEvent } from "./navigation/controls.js";
 export { grantOrigins } from "./navigation/grant-origins.js";
-export { isCloudMetadata, isLocalNetwork } from "./grant-admission.js";
-export { bundledAsset, socketProtocols, createGrantSet, grantError, trimGrant, grantWords, rawGrantText, hasGrant, sameGrantDeclaration, scopedGrantSet, unionGrantSets, admittingGrant, admitsFetchHop, isSelfGrant, sameOriginRequest, selfWithoutPage, admitsNetwork, admitsSecret, coversPath, knownFolderPath } from "./grant-admission.js";
+export { isCloudMetadata, isLocalNetwork, isLoopback } from "./grant-admission.js";
+export { bundledAsset, socketProtocols, createGrantSet, grantError, trimGrant, grantWords, rawGrantText, hasGrant, sameGrantDeclaration, scopedGrantSet, unionGrantSets, admittingGrant, admitsFetchHop, isSelfGrant, sameOriginRequest, fetchConnectSrc, selfWithoutPage, admitsNetwork, admitsSecret, coversPath, knownFolderPath } from "./grant-admission.js";
 export { textSource, textPosition, onSelection } from "./navigation/selection.js";

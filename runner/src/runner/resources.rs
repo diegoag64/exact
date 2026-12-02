@@ -5,6 +5,9 @@ use super::*;
 pub(super) struct AskAgain {
     pub(super) context: bool,
     pub(super) refresh: bool,
+    /// An announcement or a package's report asked for it: the ask has no
+    /// lineage (LLP 1123 D6).
+    pub(super) untraced: bool,
 }
 
 #[derive(Clone, Default)]
@@ -26,6 +29,10 @@ pub(crate) struct ResourceRow {
     /// Once the ambient clock was read, bake/carry cannot freeze the answer and
     /// `set_time` re-asks it (LLP 1195.000 D2.2).
     pub(super) clock_reader: bool,
+    /// Its ask called native code in this run (`native.call`, or a request
+    /// to `exact-native:`), so an app whose grants keep no answers keeps
+    /// none for it (LLP 1069.008.000 D7).
+    pub(super) native_caller: bool,
     /// Its own ask read what the store holds (a secret, a file, a
     /// database), not only randomness.
     pub(super) contents_reader: bool,
@@ -121,16 +128,17 @@ impl<D: DataSource> Runner<D> {
     /// reader of what the store holds, and an ambient clock read sets
     /// `clock_reader` without making it a store-contents reader (LLP 1195.000 D2.2).
     /// Returns whether this ask read what the store holds.
-    pub(super) fn note_reads(&mut self, i: usize, before: (usize, usize, usize)) -> bool {
-        let (reads_before, draws_before, clocks_before) = before;
-        let reads = self.store.reads() - reads_before;
-        let draws = self.store.entropy_draws() - draws_before;
-        let clocks = self.store.clock_reads() - clocks_before;
+    pub(super) fn note_reads(&mut self, i: usize, before: (usize, usize, usize, usize)) -> bool {
+        let (reads, draws, clocks, natives) = self.store.observations();
+        let reads = reads - before.0;
+        let draws = draws - before.1;
+        let clocks = clocks - before.2;
         let first_clock = clocks > 0 && !self.resources[i].clock_reader;
         let row = &mut self.resources[i];
         row.store_reader |= reads > 0;
         row.entropy_reader |= draws > 0;
         row.clock_reader |= clocks > 0;
+        row.native_caller |= natives > before.3;
         row.contents_reader |= reads > draws;
         row.reads_known = true;
         if first_clock {
@@ -166,7 +174,11 @@ impl<D: DataSource> Runner<D> {
     pub fn store_names(&self) -> Vec<String> {
         let presence = self.presence_list();
         let mut names: Vec<String> = (self.store.names().into_iter())
-            .filter(|n| !n.starts_with(Store::PRESENCE) && !presence.iter().any(|(p, _)| p == n))
+            .filter(|n| {
+                !n.starts_with(Store::PRESENCE)
+                    && !n.starts_with(Store::UNAVAILABLE)
+                    && !presence.iter().any(|(p, _)| p == n)
+            })
             .map(str::to_string)
             .collect();
         names.extend(
@@ -206,5 +218,34 @@ impl<D: DataSource> Runner<D> {
         self.resource_rows()
             .position(|r| self.plan.str(r.name) == name)
             .is_some_and(|i| self.resource_ambient_taint(i).0)
+    }
+}
+
+impl<D: DataSource> Runner<D> {
+    /// Release each compiled resource value that nothing outside the
+    /// runner holds any more (`crate::held`): a live answer replaced it on
+    /// screen, or a source adopted it and answers its edits another way.
+    /// The plan's bytes stay; a later read decodes them again. After an
+    /// update, when what the tree shows is what it last saw.
+    pub(super) fn release_compiled(&mut self) {
+        for i in 0..self.resources.len() {
+            let row = &mut self.resources[i];
+            let (Some(state), Some(read)) = (row.state.as_mut(), row.value.as_mut()) else {
+                continue;
+            };
+            let Some(released) = state.value.released() else {
+                continue;
+            };
+            // Every copy must go, or the value stays: the settled state and
+            // what expressions read share one cell (settle_pass).
+            if !crate::held::Held::same(read, &state.value) {
+                continue;
+            }
+            state.value = released.clone();
+            *read = released.clone();
+            if let Some(tree) = self.tree.as_mut() {
+                tree.release_resource(i, &released);
+            }
+        }
     }
 }

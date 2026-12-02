@@ -167,6 +167,9 @@ impl<D: DataSource> Host<D> {
         }
         if !receipts.is_empty() {
             self.emit_title(&mut batch);
+            if self.has_heads {
+                self.emit_route_head_titles(&mut batch);
+            }
         }
         let mut height_target_error = None;
         // Runner receipts retain due-time order. Unobserved motion starts at
@@ -210,11 +213,22 @@ impl<D: DataSource> Host<D> {
         self.repaint_renewed(&repaint, &mut batch);
         let seek = self.engine.advance(self.engine_time(self.now_ms));
         debug_assert!(seek.is_ok(), "the clock never runs backwards here");
-        // An advance, a list's feedback or an action whose commits changed no
-        // node (state nothing shows; a `sent` reader answered at each MIDI
-        // message's time, LLP 1125 D6, read by nothing on screen; a scroll
-        // that mounted no row) lays out only what such a commit can move
-        // (`inert_layout`), not a whole layout and paint order walk.
+        // A route the commits show in place of another, or present, waits for the block its host gives it once the
+        // platform has placed its controller, so it is laid out once, in that block (LLP 1123, "A route in place of
+        // another", "a presented owner waits for its block")
+        if !receipts.is_empty() {
+            let created: Vec<NodeKey> = (receipts.iter())
+                .flat_map(|t| t.receipt.created.iter().copied())
+                .collect();
+            self.runner.kernel_mut().hold_in_place(&created);
+            self.runner.kernel_mut().hold_presented(&created);
+        }
+        // An advance, a list's feedback, an action, a pump of replies or a
+        // module's event whose commits changed no node (state nothing shows;
+        // a `sent` reader answered at each MIDI message's time, LLP 1125 D6,
+        // read by nothing on screen; a scroll that mounted no row) lays out
+        // only what such a commit can move (`inert_layout`), not a whole
+        // layout and paint order walk.
         let inert = self.inert_entry && receipts.iter().all(|t| unchanged(&t.receipt));
         let layout_error = if height_target_error.is_some() {
             self.layout_owed = true;
@@ -237,19 +251,47 @@ impl<D: DataSource> Host<D> {
         if let Some(canvas) = self.turn.canvas {
             (canvas.turn)(self, &mut batch);
         }
-        for s in self.runner.take_surface_updates() {
-            batch.surface(&s);
+        let surfaces = self.runner.take_surface_updates();
+        if !self.holds_told.quit_drain {
+            for s in surfaces {
+                batch.surface(&s);
+            }
         }
         // The capabilities the actions called, after their commits, in order.
-        // @ref LLP 1038 D7 — drain once, after all commits in this batch.
-        if let Some(change) = self.runner.take_router_change() {
-            batch.router(&change);
-        }
-        for c in self.runner.take_commands() {
-            batch.command(&c.name, &c.args, c.source);
+        self.emit_router(&mut batch);
+        let commands = self.runner.take_commands();
+        if !self.holds_told.quit_drain {
+            for c in commands {
+                batch.command(&c.name, &c.args, c.source);
+            }
         }
         batch.timed(&mut self.runner, false);
         (batch, error.or(layout_error))
+    }
+
+    pub(super) fn emit_route_head_titles(&mut self, batch: &mut Batch) {
+        if cfg!(any(target_os = "ios", test)) {
+            for (id, title) in self.runner.route_head_titles() {
+                if let Some(view) = self.mirror.get_mut(&id) {
+                    view.derived_prop(
+                        id,
+                        PropId::HeadTitle.name(),
+                        title.map(str::to_owned),
+                        batch,
+                    );
+                }
+            }
+        }
+    }
+
+    /// @ref LLP 1038 D7 — report the final revision even if the selected visit stayed the same.
+    pub(super) fn emit_router(&mut self, batch: &mut Batch) {
+        let revision = self.runner.router_revision();
+        let change = self.runner.take_router_change();
+        if revision != self.reported_router_revision || change.is_some() {
+            self.reported_router_revision = revision;
+            batch.router(revision, change.as_ref());
+        }
     }
 
     /// Persist, then the presentation after every commit in the batch.
@@ -261,5 +303,23 @@ impl<D: DataSource> Host<D> {
         }
         self.present(&mut batch, false);
         self.finish(batch, error)
+    }
+
+    /// Like [`Self::commit_finish`], also flagging any failed `persist()` store
+    /// write (including writes produced during `resize_rounds`) as an error and
+    /// returning `(batch_json, ok)` in lockstep with the emitted batch.
+    pub(super) fn commit_finish_checked(
+        &mut self,
+        mut batch: Batch,
+        error: Option<String>,
+        error_prefix: Option<&str>,
+    ) -> (String, bool) {
+        self.persist();
+        self.emit_language(&mut batch);
+        if let Some(drag) = self.turn.drag {
+            (drag.emit_transforms)(self, &mut batch);
+        }
+        self.present(&mut batch, false);
+        self.finish_checked(batch, error, error_prefix, true)
     }
 }

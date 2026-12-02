@@ -234,6 +234,13 @@ impl Updates {
         Ok(())
     }
 
+    /// Record a live activation refusal (`deliveryActivate()` / `immediate`)
+    /// and refresh cached delivery facts without touching the staged entry.
+    pub fn activation_refused(&mut self, seq: u64, why: &str) {
+        let status = lock(&self.client).refuse_activation(seq, why);
+        *lock(&self.status) = status;
+    }
+
     /// What the store has to say, into a runner's delivery facts (LLP 1030
     /// D7): the stream, the running and embedded `seq`, whether an entry is
     /// staged, the sunset; the binary's own facts are left as they were.
@@ -251,6 +258,8 @@ impl Updates {
         delivery.embedded_seq = s.embedded_seq;
         delivery.staged = s.staged;
         delivery.sunset = s.sunset.as_ref().map(|c| c.message.clone());
+        delivery.refused_reason = s.refused_reason.to_string();
+        delivery.refused_seq = s.refused_seq;
     }
 }
 
@@ -278,7 +287,7 @@ fn run_check_with(
     let mut c = lock(client);
     let outcome = match downloaded {
         Ok(downloaded) => c.finish_check(downloaded),
-        Err(why) => exact_update::Outcome::Refused(why),
+        Err(why) => c.refuse_check("origin", why),
     };
     *lock(status) = c.status();
     outcome.to_string()
@@ -484,6 +493,8 @@ mod tests {
             staged: false,
             sunset: None,
             entry: Some("stale-entry".into()),
+            refused_reason: "",
+            refused_seq: 0,
         }
     }
 

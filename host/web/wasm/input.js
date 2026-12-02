@@ -1,5 +1,5 @@
 import { host, root, views, authoredDisabled, motion, focusAutofocus, messageFrames, retiredViews, writeIn, now, moduleReady, messageViews, focus, compositionFlush, composing, heldValues, markupPending, iframeLoading, frameNav, loadAfterPaint, log, documentsGlue, agentMode, picker, inflight, encoder, keyChord } from "../glue.js";
-import { guestMessageAuthorized, scrollDrag, sourceField, controlEvent, onSelection, inertAncestor } from "../navigation.js";
+import { guestMessageAuthorized, scrollDrag, pageScroller, scrollPort, sourceField, controlEvent, onSelection, inertAncestor } from "../navigation.js";
 import { send } from "./commit.js";
 import { writeValue, syncMarkup, imageEvents } from "./views.js";
 import { loadOnce } from '../load-once.js';
@@ -58,6 +58,14 @@ function ensureMessageListener() {
       return;
     }
   });
+}
+/** The first root hears a key and the clipboard with nothing focused (`atBody`), so the stop `attach` gave it for those
+ * alone goes: as a stop it would take the focus at every click on the page's text (src/element_semantic.rs `tab_stop`).
+ * A root that is no longer the first has its stop again. */
+export function rootStop(el, first) {
+  if (!el.exactBodyStop || el.exactAuthoredTabIndex != null) return;
+  if (first) el.removeAttribute("tabindex");
+  else el.tabIndex = 0;
 }
 export function attach(el, id, handlers) {
   el.dataset.view = String(id);
@@ -219,6 +227,8 @@ export function attach(el, id, handlers) {
     "paste"
   ].includes(k)) && !el.matches("input, button, select, textarea, a[href], summary") && !el.exactMarkup && !el.hasAttribute("tabindex")) {
     el.tabIndex = 0;
+    // a stop for a key or the clipboard alone, which `rootStop` takes from the first root
+    el.exactBodyStop = !handlers.some((k) => ["focus", "blur", "press"].includes(k));
   }
   for (const kind of handlers) {
     if (kind === "press") {
@@ -243,9 +253,14 @@ export function attach(el, id, handlers) {
       el.exactPanRetire = () => pan?.retire?.();
     } else if (kind === "scroll") {
       // The offsets, then the extents an action's `ScrollEvent` reads (chat F4).
-      on("scroll", () => {
-        const n = writeIn(`${el.scrollLeft},${el.scrollTop},${el.scrollWidth},${el.scrollHeight},${el.clientWidth},${el.clientHeight}`);
+      const sendScroll = () => {
+        const port = scrollPort(el);
+        const n = writeIn(`${port.scrollLeft},${port.scrollTop},${port.scrollWidth},${port.scrollHeight},${port.clientWidth},${port.clientHeight}`);
         send(host.wasm.exact_dispatch(id, 13, n, now()));
+      };
+      on("scroll", () => { if (!pageScroller(el)) sendScroll(); });
+      (el.exactDocScroll ??= new Set()).add(() => {
+        if (views.get(id) === el && !retiredViews.has(el) && host.inputReady) sendScroll();
       });
     } else if (kind === "swiperight" || kind === "swipeleft") {
       // one recognizer for either or both ways (motion-glue.js)
@@ -257,7 +272,15 @@ export function attach(el, id, handlers) {
       if (!el.exactScrollDrag) {
         el.exactScrollDrag = true;
         const wants = (k) => el.exactHandlers.includes(k);
-        scrollDrag(el, on, () => wants("scrolldragstart") && send(host.wasm.exact_dispatch(id, 62, 0, now())), (vx, vy) => wants("scrolldragend") && send(host.wasm.exact_dispatch(id, 63, writeIn(`${vx},${vy}`), now())));
+        const onDoc = scrollDrag(
+          el,
+          on,
+          () => wants("scrolldragstart") && send(host.wasm.exact_dispatch(id, 62, 0, now())),
+          (vx, vy) => wants("scrolldragend") && send(host.wasm.exact_dispatch(id, 63, writeIn(`${vx},${vy}`), now())),
+        );
+        (el.exactDocScroll ??= new Set()).add(() => {
+          if (views.get(id) === el && !retiredViews.has(el) && host.inputReady) onDoc();
+        });
       }
     } else if (kind === "heightrelease") {
       motion.attachHeightDrag(el, id, on);
@@ -414,6 +437,7 @@ export function attach(el, id, handlers) {
       "drop",
       "beforeunload",
       "dragenter",
+      "dragover",
       "dragleave"
     ].includes(kind)) {
       // with their records (input-glue `mouse`; studio diary R22, R3, R19, R17); a running wheel or beforeunload is the event its `preventDefault()` prevents
@@ -432,13 +456,16 @@ export function attach(el, id, handlers) {
       if (kind === "beforeunload") {
         el.exactUnload = new AbortController();
         addEventListener(kind, (e) => go(kind, e), { signal: el.exactUnload.signal });
-      } else if (kind === "dragenter" || kind === "dragleave") {
-        documentsGlue().then(() => globalThis.exact.documents.hearDrags(el, kind, () => !el.matches(":disabled") && !inertAncestor(el), (e) => go(kind, e)));
+      } else if (kind === "dragenter" || kind === "dragleave" || kind === "dragover") {
+        // LLP 1094.000 D18: the hover's `dragover` is the tracker's, at a display frame, not the browser's own event
+        documentsGlue().then(() => globalThis.exact.documents.hearDrags(el, kind, () => !el.matches(":disabled") && !inertAncestor(el), (e) => go(kind === "dragover" ? "dragover-heard" : kind, e), (e) => host.inputHandlers?.dragLine(el, e)));
       } else {
         on(kind, (e) => go(kind, e));
       }
       if (kind === "drop") {
-        on("dragover", (e) => go("dragover", e));
+        // The tracker answers a `dragover` from the node that takes the drop there (LLP 1094.000 D18)
+        el.exactDrop = { allowed: () => !el.matches(":disabled") && !inertAncestor(el), capture: (e) => host.inputHandlers?.dragLine(el, e) };
+        for (const type of ["dragenter", "dragover"]) on(type, (e) => go("ask", e));
       }
     } else if (kind === "dragstart" || kind === "dragend") {
       // A drag of the node itself, which drag-out.js tells a node so marked (LLP 1094.000 D16): the point it began at,
@@ -448,7 +475,7 @@ export function attach(el, id, handlers) {
         if (views.get(id) !== el || retiredViews.has(el)) {
           return;
         }
-        const line = `${d.x},${d.y},${d.shift ? "Shift+" : ""}${d.ctrl ? "Control+" : ""}${d.alt ? "Alt+" : ""}${d.meta ? "Meta+" : ""}`;
+        const line = `${d.x},${d.y},${d.cx},${d.cy},${d.shift ? "Shift+" : ""}${d.ctrl ? "Control+" : ""}${d.alt ? "Alt+" : ""}${d.meta ? "Meta+" : ""}`;
         send(host.wasm.exact_dispatch(id, kind === "dragstart" ? 69 : 70, writeIn(kind === "dragend" ? `${line}\n${d.effect}` : line), now()));
       });
     } else if ((kind === "change" || kind === "cancel") && el.type === "file") {
@@ -467,9 +494,10 @@ export function attach(el, id, handlers) {
         finally { host.inputField = outer; }
       });
     } else if (kind === "hover") {
-      // pointerenter/pointerleave: the element's own, not a bubbling mouseover.
-      on("pointerenter", () => send(host.wasm.exact_dispatch(id, 2, 0, now())));
-      on("pointerleave", () => send(host.wasm.exact_dispatch(id, 3, 0, now())));
+      // pointerenter/pointerleave: the element's own, not a bubbling mouseover. A finger has no hover, as on iOS
+      // (LLP 1008): its tap sends both around itself.
+      on("pointerenter", (e) => e.pointerType === "touch" || send(host.wasm.exact_dispatch(id, 2, 0, now())));
+      on("pointerleave", (e) => e.pointerType === "touch" || send(host.wasm.exact_dispatch(id, 3, 0, now())));
     } else if (kind === "focusin" || kind === "focusout") {
       on(kind, (e) => {
         if (e.exactStopped) {
@@ -483,8 +511,14 @@ export function attach(el, id, handlers) {
           host.keyEvent = outer;
         }
       });
-    } else if (kind === "close" || kind === "scrollend") {
-      on(kind, () => send(host.wasm.exact_dispatch(id, kind === "close" ? 49 : 51, 0, now())));
+    } else if (kind === "close") {
+      on(kind, () => send(host.wasm.exact_dispatch(id, 49, 0, now())));
+    } else if (kind === "scrollend") {
+      const sendEnd = () => send(host.wasm.exact_dispatch(id, 51, 0, now()));
+      on(kind, () => { if (!pageScroller(el)) sendEnd(); });
+      (el.exactDocScrollEnd ??= new Set()).add(() => {
+        if (views.get(id) === el && !retiredViews.has(el) && host.inputReady) sendEnd();
+      });
     } else if (kind === "focus" || kind === "blur") {
       on(kind, () => {
         const dispatch = () => send(host.wasm.exact_dispatch(id, kind === "focus" ? 4 : 5, 0, now()));

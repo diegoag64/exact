@@ -38,12 +38,32 @@ extension Presenter {
     /// keyboard's overlap is measured.
     package var pageFrame: CGRect { viewport.frame.inset(by: pageMargins) }
 
+    /// Whether `route`'s side reach and mirrors can be read from one layout: every covers report answered, so the
+    /// kernel's boxes are laid out for the covers Exact holds, and the route's own safe area reported. Otherwise the
+    /// three readings `sideReach` and `sideExtension` compare (the covers, UIKit's safe area, the boxes) come from two
+    /// layouts, and a side they disagree on reads as none: a mirror goes and comes back, or reaches only part of the
+    /// way. A pass that finds a route unsettled keeps what is placed, and `releaseHeldSides` runs it again.
+    private func sidesSettled(in route: any RouteSurface) -> Bool {
+        guard navigation.coversAnswerOwed || route.safeAreaPending else { return true }
+        sidesHeld = true
+        return false
+    }
+
+    /// Runs the edge pass again where one kept a route's sides as they were: called where a covers answer is counted
+    /// and where a route's layout has reported its covers, the two moments its readings come to agree. What is still
+    /// unsettled then is kept, and held again.
+    package func releaseHeldSides() {
+        guard sidesHeld else { return }
+        sidesHeld = false
+        reachPageEdges()
+    }
+
     /// Each scroller's bands (LLP 1130 D3, LLP 1131 D2): at the page's area's
     /// edges, through the status bar's and the home indicator's; through the
     /// control bars between it and its page's or route's edge; none for every
     /// other. After a batch's frames or a change of the viewport or its margins.
     package func reachPageEdges() {
-        let m = pageMargins, area = viewportSize
+        let m = pageMargins, area = viewportSize, ownerLayout = session?.ownerLayout == true
         // Control bars are iOS 26's, where UIKit draws the edge effect over them (LLP 1131 D4).
         var judge: ControlBars? = ControlBars(self)
         #if os(tvOS)
@@ -55,10 +75,20 @@ extension Presenter {
         var routes: [ObjectIdentifier: (top: UIScrollView?, bottom: UIScrollView?)] = [:]
         for id in scrollers {
             guard let v = views[id] else { continue }
+            // Under the owner layout the kernel's terms carry each scroller's reach and band, and its solve registers
+            // each owner's edge scrollers (LLP 1123 D13, D14, the insets model's rule 4): nothing here finds a band,
+            // and no control bar is lifted over a scroller
+            if ownerLayout {
+                if v.pageBand != .zero || v.bandInset != .zero { v.setPageBand(.zero, inset: .zero) }
+                continue
+            }
             var found = Bands(), own = UIEdgeInsets.zero, sides = UIEdgeInsets.zero
             if let sv = v.scrollView, (sv as? ScrollView)?.scrollsY ?? true, v.window != nil {
                 if let route = ViewPresentation.controllers(for: v, layout: true).lazy.compactMap({ $0 as? any RouteSurface }).first(where: { $0.hosting === navigation && v.isDescendant(of: $0.node) }) {
-                    if let judge { found = routeBands(of: v, sv, in: route, judge) }
+                    // Read from one layout, or kept as last read so, with the bars it lifts (`sidesSettled`)
+                    let settled = sidesSettled(in: route)
+                    if !settled, let read = routeBandsRead[v.id] { found = read } else if let judge { found = routeBands(of: v, sv, in: route, judge) }
+                    if settled { routeBandsRead[v.id] = found }
                     #if os(iOS)
                     if route.edgeScroll === v, let top = keyboardTop,
                        abs(route.node.convert(route.node.bounds, to: nil).maxY - top) < 1 {
@@ -75,21 +105,48 @@ extension Presenter {
                     if !found.top.isEmpty || found.band.top > 0.5, navigation.automaticContentScroller(of: route) === v { r.top = sv }
                     if !found.bottom.isEmpty || found.band.bottom > 0.5 { r.bottom = sv }
                     routes[ObjectIdentifier(route)] = r
-                    sides = sideReach(of: v, in: route.node)
+                    sides = settled ? sideReach(of: v, in: route.node) : v.sideInset
+                } else if let results = navigation.searchResultsMount, results.root.scrollerAtTop() === v,
+                          let area = results.mount.superview {
+                    // The scroller at a search's results' top runs under the bars above them to the top of their view and
+                    // takes that band as its inset, as a UIKit results controller's list does (LLP 1123 D13, D14)
+                    found.band.top = max(0, results.mount.frame.minY - area.bounds.minY)
+                    own = found.band
                 } else { found = pageBands(of: v, sv, margins: m, area: area, judge); own = found.band }
+            } else if v.scrollView != nil, v.window != nil,
+                      let route = ViewPresentation.controllers(for: v, layout: true).lazy.compactMap({ $0 as? any RouteSurface }).first(where: { $0.hosting === navigation && v.isDescendant(of: $0.node) }) {
+                // A row that scrolls sideways inside the route's scroller runs under the sides that scroller reaches
+                sides = sidesSettled(in: route) ? nestedSideReach(of: v, in: route.node) : v.sideInset
             }
+            // The kernel's reach takes the band's place (LLP 1123 D13)
+            if v.reachGiven { (found.band, own) = (.zero, .zero) }
             if v.pageBand != found.band || v.bandInset != own { v.setPageBand(found.band, inset: own) }
             v.setSideReach(sides)
             bars += found.topLifts.map { ($0.bar, v, $0.over, .top) } + found.bottomLifts.map { ($0.bar, v, $0.over, .bottom) }
         }
         #if os(iOS)
-        // The bar's and the bottom bar's own edge effects follow a banded scroller (D2).
+        // A picture that names edges to mirror on reaches its route's side where the kernel gives it no extension
+        for v in NodeView.namesExtension.allObjects where v.presenter === self && v.props["boxExtension"] == nil && v.window != nil {
+            let route = ViewPresentation.controllers(for: v, layout: true).lazy.compactMap({ $0 as? any RouteSurface })
+                .first(where: { $0.hosting === navigation && v.isDescendant(of: $0.node) })
+            if let route, !sidesSettled(in: route) { continue }
+            let out = route.map { sideExtension(of: v, in: $0.node) } ?? .zero
+            if out != v.extras?.extensionAsked ?? .zero { v.setExtension(out) }
+        }
+        // The bar's and the bottom bar's own edge effects follow a banded scroller (D2), and under the owner layout the
+        // scroller the route registers on that edge
         for c in navigation.routeSurfaces.values {
-            let r = routes[ObjectIdentifier(c)]
-            c.bandEdges(top: r?.top, bottom: r?.bottom)
+            if ownerLayout {
+                let registered = owners.edgeScrollers[c.node.id]
+                c.registerEdges(top: registered?.top.flatMap { views[$0] }, bottom: registered?.bottom.flatMap { views[$0] })
+            } else {
+                let r = routes[ObjectIdentifier(c)]
+                c.bandEdges(top: r?.top, bottom: r?.bottom)
+            }
         }
         #endif
         ControlBars.sync(bars, in: self)
+        routeBandsRead = routeBandsRead.filter { views[$0.key] != nil }
     }
 
     /// A scroller's bands, and the control bars it is drawn through on each
@@ -159,7 +216,7 @@ extension Presenter {
             return openFoot(of: v, sv, in: c.node, judge, apart: apart) ?? Bands()
         }
         #endif
-        if !c.ridingBars.isEmpty, case .edges(let edges)? = navigation.covers[c.node.id], edges.top > 0.5 { return Bands() }
+        if !c.ridingBars.isEmpty, navigation.padsTop(c) { return Bands() }
         return controlBands(of: v, in: c.node, judge, apart: apart)
     }
 
@@ -221,6 +278,18 @@ extension Presenter {
 }
 
 extension NodeView {
+    /// The vertical scroller at this box's top, itself or through boxes each at their parent's top (this box's content
+    /// box, a deeper box's bounds), as layout put them: what runs under a band above it and takes it as its inset.
+    package func scrollerAtTop(root: Bool = true) -> NodeView? {
+        if scrollsVertically, scrollView != nil { return self }
+        let top = root ? contentBox().minY : bounds.minY
+        for case let child as NodeView in container.subviews where !child.isHidden
+            && convert(ControlBars.laid(child), from: child.superview).minY <= top + 0.5 {
+            if let found = child.scrollerAtTop(root: false) { return found }
+        }
+        return nil
+    }
+
     /// Reach into `band` past the box: the scroll view's frame grows by it
     /// and its `contentInset` by `inset` (all of it unless said), so the content stays where it was, and
     /// the logical `scrollTop` (`scrollTopInset`) is kept across the change;
@@ -232,8 +301,9 @@ extension NodeView {
     /// Reach (LLP 1123 D13): the scroll view's frame grows past the box by `reach` on each edge,
     /// as the kernel's terms give it, keeping CSS `scrollTop` and `scrollLeft` unclamped. D14's
     /// writer, called next, measures every term from the reached frame, writes the insets that put
-    /// the content back where layout put it, and clamps the offset to the range they make; so
-    /// activation applies reach first and the writer after it, as reach grows and as it shrinks.
+    /// the content back where layout put it, and clamps the offset to the range they make; so its
+    /// reach is applied first and the writer after it (`NodeView.writeTerms`), as reach grows
+    /// and as it shrinks.
     package func setReach(_ reach: UIEdgeInsets) {
         guard scrollView != nil else { reachBox(reach); return }
         let changed = !reachGiven || reach != self.reach
@@ -247,11 +317,11 @@ extension NodeView {
     /// The scroll view's move, its `contentInset` with it where that holds the reach (`sideInset`).
     func reachScroll(_ reach: UIEdgeInsets) {
         guard let sv = scrollView, reach != self.reach else { return }
-        let top = sv.contentOffset.y + scrollTopInset(sv), left = sv.contentOffset.x + scrollLeftInset(sv), height = sv.bounds.height, held = sideInset
+        let top = sv.contentOffset.y + scrollTopInset(sv), left = sv.contentOffset.x + scrollLeftInset(sv), held = sideInset
         let mark = presenter?.collections.portMark(id)
         defer { if let mark { presenter?.collections.portMoved(id, since: mark) } }
         more.reach = reach
-        if sideInset != held {
+        if sideInset != held, !sv.writerHolds {
             let moved = sideInset.less(held)
             sv.contentInset = sv.contentInset.adding(moved)
             // The horizontal indicator's track keeps inside them, and the vertical indicator takes no side (D14)
@@ -261,10 +331,10 @@ extension NodeView {
         if surface?.clippedSelf != true, clipsToBounds != clipsItself { clipsToBounds = clipsItself }
         sv.frame = scrollFrame
         syncScrollCorner()
-        // A list that keeps its end judges it, for the writer next, as it did before reach moved the frame
-        (sv as? ScrollView)?.boundsGrew(by: sv.bounds.height - height)
         fitScroll()
-        sv.contentOffset = PixelGrid.offset(CGPoint(x: left - scrollLeftInset(sv), y: top - scrollTopInset(sv)), in: sv, clamped: false)
+        ScrollView.writingOffset {
+            sv.contentOffset = PixelGrid.offset(CGPoint(x: left - scrollLeftInset(sv), y: top - scrollTopInset(sv)), in: sv, clamped: false)
+        }
     }
     private func bandScroll(_ band: UIEdgeInsets, inset own: UIEdgeInsets?) {
         guard let sv = scrollView else { return }
@@ -277,26 +347,34 @@ extension NodeView {
         // scrollTop would only move the offset, which reads as the reader leaving
         // the end.
         let follows = props["scrollFollowEnd"] == "true" || presenter?.collections.owns(id) == true
-        let atEnd = follows && sv.contentOffset.y >= end() - 1 && !authorOwnsScroll(sv)
+        // A list that keeps its end judges by its held end (`ScrollView.endContent`), which no writer before this one
+        // moved; another follower, from the offset it finds
+        let held = (sv as? ScrollView).flatMap { $0.keepsEnd ? $0 : nil }
+        let atEnd = follows && (held.map { $0.restsAtEnd } ?? (sv.contentOffset.y >= end() - 1 && !authorOwnsScroll(sv)))
         let oldOwn = bandInset, top = sv.contentOffset.y + scrollTopInset(sv), mark = presenter?.collections.portMark(id)
         more.pageBand = band; more.bandInset = own
         // A layout transition's surface that took the clip over keeps it until it ends (`endSurface`)
         if surface?.clippedSelf != true, clipsToBounds != clipsItself { clipsToBounds = clipsItself }
         sv.frame = scrollFrame
         syncScrollCorner()
-        var inset = sv.contentInset, bars = sv.verticalScrollIndicatorInsets
-        inset.top += own.top - oldOwn.top; inset.bottom += own.bottom - oldOwn.bottom
-        bars.top += own.top - oldOwn.top; bars.bottom += own.bottom - oldOwn.bottom
-        sv.contentInset = inset
-        sv.verticalScrollIndicatorInsets = bars
-        // UIKit's indicator adjustment would add its own top and bottom to the band; the scroll view adds its safe area
-        // instead while it is off (`SafeIndicatorTerm`)
-        if let scroll = sv as? any SafeIndicators, scroll.automaticallyAdjustsScrollIndicatorInsets != (own == .zero) {
-            scroll.automaticallyAdjustsScrollIndicatorInsets = own == .zero
+        if !sv.writerHolds {
+            var inset = sv.contentInset, bars = sv.verticalScrollIndicatorInsets
+            inset.top += own.top - oldOwn.top; inset.bottom += own.bottom - oldOwn.bottom
+            bars.top += own.top - oldOwn.top; bars.bottom += own.bottom - oldOwn.bottom
+            sv.contentInset = inset
+            sv.verticalScrollIndicatorInsets = bars
+            // UIKit's indicator adjustment would add its own top and bottom to the band; the scroll view adds its safe
+            // area instead while it is off (`SafeIndicatorTerm`)
+            if let scroll = sv as? any SafeIndicators, scroll.automaticallyAdjustsScrollIndicatorInsets != (own == .zero) {
+                scroll.automaticallyAdjustsScrollIndicatorInsets = own == .zero
+            }
         }
         fitScroll()
         if atEnd { sv.layoutIfNeeded() }
-        sv.contentOffset = PixelGrid.offset(CGPoint(x: sv.contentOffset.x, y: atEnd ? end() : top - scrollTopInset(sv)), in: sv, clamped: !sv.isTracking && !sv.isDragging && !sv.isDecelerating)
+        let kept = atEnd ? (held?.heldEnd(under: sv.adjustedContentInset) ?? end()) : top - scrollTopInset(sv)
+        ScrollView.writingOffset {
+            sv.contentOffset = PixelGrid.offset(CGPoint(x: sv.contentOffset.x, y: kept), in: sv, clamped: !sv.isTracking && !sv.isDragging && !sv.isDecelerating)
+        }
         // Offsets a layout in flight saved to restore are native: they move with the inset.
         let moved = own.top - oldOwn.top
         if var saved = beforeLayoutScroll { saved.offset.y -= moved; saved.topInset += moved; beforeLayoutScroll = saved }

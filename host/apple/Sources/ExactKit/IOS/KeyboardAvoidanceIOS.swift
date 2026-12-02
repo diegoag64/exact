@@ -17,13 +17,13 @@ import UIKit
 
 /// One keyboard contribution to a scroll view's shared bottom insets.
 package final class KeyboardInset {
-    private var amount: CGFloat = 0
+    package private(set) var amount: CGFloat = 0
     package init() {}
     package func apply(_ desired: CGFloat, to scroll: UIScrollView) {
         let change = desired - amount
         // Record the contribution before UIKit setters can reenter layout
         amount = desired
-        guard change != 0 else { return }
+        guard change != 0, !scroll.writerHolds else { return }
         var inset = scroll.contentInset
         inset.bottom += change
         scroll.contentInset = inset
@@ -31,6 +31,8 @@ package final class KeyboardInset {
         indicators.bottom += change
         scroll.verticalScrollIndicatorInsets = indicators
     }
+    /// Forgets the contribution: its scroll view is gone or another's.
+    package func reset() { amount = 0 }
 }
 
 extension Presenter {
@@ -46,7 +48,8 @@ extension Presenter {
         if surface(containing: node)?.kind == .popover { menus.rehostPopovers() }
         var v: UIView? = node.superview, nearest = true
         while let cur = v {
-            var target: UIScrollView? = cur is ScrollView || cur is GroupedScroller ? cur as? UIScrollView : nil
+            // A scroller only: the first check of a class against a protocol searches every conformance loaded
+            var target = (cur as? UIScrollView).flatMap { $0 is ScrollView || $0 is GroupedScroller ? $0 : nil }
             if let waiting = cur as? NodeView, waiting.scrollDormant { waiting.needScroll(); target = waiting.scrollView }
             if let sv = target {
                 // A grouped list's collection view puts back the offset it
@@ -117,7 +120,7 @@ extension Presenter {
     /// its Author field). A box the field sits in is not a cover for it.
     func pinnedCover(over sv: UIScrollView, field node: NodeView) -> CGFloat {
         guard let window = sv.window else { return 0 }
-        let owner = (sv.superview as? NodeView).flatMap { $0.scrollView === sv ? $0 : nil }
+        let owner = scrollingNode(of: sv)
         let port = sv.convert(sv.pageBounds.inset(by: owner?.scrollPortInsets(sv) ?? sv.adjustedContentInset), to: window)
         guard port.height > 1, port.width > 1 else { return 0 }
         var top = port.maxY
@@ -160,7 +163,7 @@ extension Presenter {
     /// fits; whether it moved.
     private func show(_ node: NodeView, rect: CGRect? = nil, in sv: UIScrollView, keep: Bool, covered: CGFloat = 0) -> Bool {
         let field = node.convert(rect ?? node.bounds, to: sv)
-        let owner = (sv.superview as? NodeView).flatMap { $0.scrollView === sv ? $0 : nil }
+        let owner = scrollingNode(of: sv)
         var visible = sv.pageBounds.inset(by: owner?.scrollPortInsets(sv) ?? sv.adjustedContentInset)
         visible.size.height = max(0, visible.height - covered)
         var r = field.insetBy(dx: 0, dy: -8)
@@ -186,11 +189,24 @@ extension Presenter {
             let high = sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height
             if o.y > high + 0.5 { pinnedRoom.grow(sv, by: o.y - high) }
         }
+        // Undocked search keyboards obstruct a rectangle. Reveal a covered caret
+        // without adding bottom clearance to any scrollport.
+        if let floating = navigation.floatingSearchKeyboard(in: sv), floating.intersects(field), visible.intersects(floating) {
+            let above = field.maxY - floating.minY + 8, below = floating.maxY - field.minY + 8
+            let left = field.maxX - floating.minX + 8, right = floating.maxX - field.minX + 8
+            let candidates = [
+                CGPoint(x: o.x, y: o.y + above), CGPoint(x: o.x, y: o.y - below),
+                CGPoint(x: o.x + left, y: o.y), CGPoint(x: o.x - right, y: o.y),
+            ].map { PixelGrid.offset($0, in: sv) }.filter {
+                !floating.intersects(field.offsetBy(dx: sv.contentOffset.x - $0.x, dy: sv.contentOffset.y - $0.y))
+            }
+            o = candidates.min { hypot($0.x - o.x, $0.y - o.y) < hypot($1.x - o.x, $1.y - o.y) } ?? o
+        }
         let insets = sv.adjustedContentInset
         guard abs(o.y - sv.contentOffset.y) > 0.5 || abs(o.x - sv.contentOffset.x) > 0.5 else { return false }
         o = PixelGrid.offset(o, in: sv)
         guard o != sv.contentOffset else { return false }
-        sv.contentOffset = o
+        ScrollView.writingOffset { sv.contentOffset = o }
         // The bar's large title collapsing as the list scrolls changes its
         // insets inside this assignment, and UIKit moves the offset on by the
         // title's height to keep the content still: past the least scroll,
@@ -198,7 +214,7 @@ extension Presenter {
         // asked for, within the new insets, is the least.
         if sv.adjustedContentInset != insets {
             let held = PixelGrid.offset(o, in: sv)
-            if held != sv.contentOffset { sv.contentOffset = held }
+            if held != sv.contentOffset { ScrollView.writingOffset { sv.contentOffset = held } }
         }
         return true
     }
@@ -244,13 +260,23 @@ final class PinnedRoom {
 
     /// `extra` more points below the content, on top of what it already took.
     /// Only its own share of the inset is added and taken back: a page band
-    /// may change the rest meanwhile (LLP 1130 D3).
+    /// may change the rest meanwhile (LLP 1130 D3). A scroll view D14's writer
+    /// holds takes it as a held term on its bottom edge, which the writer adds
+    /// to the rest of its inset.
     func grow(_ sv: UIScrollView, by extra: CGFloat) {
         let id = ObjectIdentifier(sv)
         var room = grown[id] ?? Grown(scroll: sv, added: 0)
         room.added += extra
-        sv.contentInset.bottom += extra
         grown[id] = room
+        #if os(iOS)
+        if sv.writerHolds {
+            guard let node = scrollingNode(of: sv) else { return }
+            node.more.pinnedRoom = room.added
+            node.writeTerms()
+            return
+        }
+        #endif
+        sv.contentInset.bottom += extra
     }
 
     /// The keyboard went: each scroller keeps the inset it had, and an offset
@@ -258,60 +284,53 @@ final class PinnedRoom {
     func release() {
         for room in grown.values {
             guard let sv = room.scroll else { continue }
+            #if os(iOS)
+            if sv.writerHolds {
+                // The writer keeps the offset in the range its insets give once the room goes
+                if let node = scrollingNode(of: sv), node.extras?.pinnedRoom != 0 { node.more.pinnedRoom = 0; node.writeTerms() }
+                continue
+            }
+            #endif
             sv.contentInset.bottom -= room.added
             let high = max(-sv.adjustedContentInset.top, sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height)
-            if sv.contentOffset.y > high { sv.contentOffset = PixelGrid.offset(CGPoint(x: sv.contentOffset.x, y: high), in: sv) }
+            if sv.contentOffset.y > high {
+                ScrollView.writingOffset { sv.contentOffset = PixelGrid.offset(CGPoint(x: sv.contentOffset.x, y: high), in: sv) }
+            }
         }
         grown = [:]
     }
+
+}
+
+/// The node whose scroll view `sv` is.
+private func scrollingNode(of sv: UIScrollView) -> NodeView? {
+    (sv.superview as? NodeView).flatMap { $0.scrollView === sv ? $0 : nil }
 }
 
 // @ref LLP 1115.000 D9.1 — how a drag puts the keyboard away.
 extension NodeView {
-    /// What a drag on this node's scroller does to the keyboard. Unsaid, on
-    /// a scroller that scrolls vertically, the keyboard follows a drag that
-    /// reaches it (`.interactive`), as a hand-built list or form has it; it
-    /// never takes the keyboard from someone who was only scrolling. While
-    /// its route's bar search field is being typed in, a drag puts the
-    /// keyboard away (`.onDrag`), as SwiftUI's `searchable` list does and as
-    /// Contacts and Mail do, the search staying open. A sideways scroller
-    /// keeps UIKit's `.none`. An authored `keyboardDismissMode` wins, `none`
-    /// included: the prop has no default row, so unsaid it is absent from
-    /// the node's props, and absence is the whole test.
+    /// What a drag on this node's scroller does to the keyboard: the authored
+    /// `keyboardDismissMode`, else UIKit's documented default, `.none`, which
+    /// leaves the keyboard up. The prop has no default row, so unsaid it is
+    /// absent from the node's props.
     package var keyboardDismissal: UIScrollView.KeyboardDismissMode {
         switch props["keyboardDismissMode"] {
-        case "interactive": return .interactive
-        case "on-drag": return .onDrag
-        case "interactive-with-accessory": return .interactiveWithAccessory
-        case "on-drag-with-accessory": return .onDragWithAccessory
-        case "none": return .none
-        default:
-            guard scrollsVertically else { return .none }
-            #if os(iOS)
-            let route = ViewPresentation.controllers(for: self, layout: true).lazy.compactMap { $0 as? any RouteSurface }.first
-            if route?.searchBarEditing == true { return .onDrag }
-            #endif
-            return .interactive
+        case "interactive": .interactive
+        case "on-drag": .onDrag
+        case "interactive-with-accessory": .interactiveWithAccessory
+        case "on-drag-with-accessory": .onDragWithAccessory
+        default: .none
         }
     }
-    /// Written again when the prop or the axes the node scrolls change; a
-    /// grouped list's collection view takes it from here (`mount`).
-    func updateKeyboardDismissal() {
-        guard let scroll = scrollView else { return }
-        #if os(iOS)
-        KeyboardDrag.watch(scroll) { [weak self] in self }
-        #endif
-        if scroll.keyboardDismissMode != keyboardDismissal { scroll.keyboardDismissMode = keyboardDismissal }
+    /// Binds the node's scroller to it as its style gives it one, a grouped
+    /// list's collection view too (`mount`): the binding writes its mode,
+    /// now and as the prop commits (`KeyboardDrag.bind`).
+    func bindKeyboardDismissal() {
+        if let scroll = scrollView { KeyboardDrag.bind(scroll, to: self) }
     }
 }
 
 extension Presenter {
-    /// A bar's search field began or ended editing: the scrollers under it
-    /// take their drag's answer again (`keyboardDismissal`).
-    package func searchEditingChanged() {
-        for id in scrollers { views[id]?.updateKeyboardDismissal() }
-    }
-
     /// Return with `enterkeyhint="next"`: the next field, shown as focus
     /// shows any (`reveal`). In a grouped list that is the list's own order,
     /// which its cells among a window's views are not, and a row scrolled
@@ -376,4 +395,68 @@ extension Presenter {
     }
 }
 
+extension Presenter {
+    /// Sends HTML's `cancel` to the search field `id` as the person closes its search, and says whether its action
+    /// called `preventDefault()`, which keeps the field's text (`HeaderSearch.cancelKeepsText`).
+    package func searchCancelPreventsReset(_ id: UInt32) -> Bool {
+        guard let session else { return false }
+        let previous = defaultPrevented
+        defaultPrevented = false
+        defer { defaultPrevented = previous }
+        session.applyInput(session.runtime.cancel(id, now: session.now()))
+        return defaultPrevented
+    }
+}
+
+extension Presenter {
+    /// The editor the keyboard types into: the first responder, where it is one of the session's mounts, its native
+    /// prompt or a route's bar search field.
+    package var keyboardEditor: UIView? {
+        guard let responder = FirstResponder.current as? UIView, responder is UIKeyInput,
+              mounts(responder) || responder === keyboardPrompt
+                || navigation.primaryRouteSurfaces.contains(where: { $0.headerSearchEditor === responder }) else { return nil }
+        return responder
+    }
+    var hasKeyboardEditor: Bool { keyboardEditor != nil }
+
+    package func ownsKeyboard(in container: UIView) -> Bool { edits(in: container) || editsInBar(of: container) }
+    package func edits(in container: UIView) -> Bool { keyboardEditor?.isDescendant(of: container) == true }
+    /// Whether this route owns the editing search field.
+    package func editsInBar(of container: UIView) -> Bool {
+        guard let editor = keyboardEditor else { return false }
+        return (ViewPresentation.controller(for: container) as? any RouteSurface)?.headerSearchEditor === editor
+    }
+    #if !os(tvOS)
+    func updateKeyboardEndFrame(from n: Notification) {
+        if let screen = n.object as? UIScreen, let current = viewport.window?.screen, screen !== current { return }
+        guard let end = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let screenMaxY = (n.object as? UIScreen ?? viewport.window?.screen)?.bounds.maxY ?? .infinity
+        keyboardEndFrame = (end.height > 0 && end.minY < screenMaxY) ? end : nil
+    }
+
+    @objc func keyboardHidden(_ n: Notification) {
+        if let screen = n.object as? UIScreen, let current = viewport.window?.screen, screen !== current { return }
+        keyboardEndFrame = nil
+        refitKeyboard(duration: n.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0,
+                      curve: n.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt ?? 7)
+    }
+    #endif
+
+    /// The docked keyboard's occupied geometry in its owning container.
+    package func keyboardGuideTop(in container: UIView) -> CGFloat? {
+        #if os(tvOS)
+        return nil
+        #else
+        guard let window = container.window, hasKeyboardEditor else { return nil }
+        if let view = container as? ExactView, !view.hasKeyboardGuide { return nil }
+        let guide = container.keyboardLayoutGuide.layoutFrame
+        if guide.height > 0 { return guide.minY }
+        guard let end = keyboardEndFrame else { return nil }
+        let inWindow = window.convert(end, from: window.screen.coordinateSpace)
+        guard inWindow.intersects(window.bounds) else { return nil }
+        let inContainer = container.convert(inWindow, from: window)
+        return inContainer.height > 0 && inContainer.minY < container.bounds.maxY ? max(0, inContainer.minY) : nil
+        #endif
+    }
+}
 #endif

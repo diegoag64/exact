@@ -83,12 +83,10 @@ impl Collection {
 
     /// The estimate or the gap changed (a computed one): `estimate`, the
     /// value bound to the estimate now, and `gap`, to the main-axis gap. A
-    /// new estimate is what every row the list has not mounted takes, its
-    /// measurement taken under the old one dropped, as an eager list lays
-    /// every row out again; a mounted row keeps its size until the host
-    /// measures it again. A new gap moves every row after the first by it.
-    /// The list keeps what shows. An estimate that is not a positive number
-    /// changes nothing.
+    /// new estimate applies only to unmeasured rows; mounted, measured and
+    /// recalled rows keep their sizes (moved by any change of gap). A new
+    /// gap moves every row after the first by it. The list keeps what shows.
+    /// An estimate that is not a positive number changes nothing.
     pub(super) fn resize(
         &mut self,
         u: &mut Update<'_>,
@@ -119,14 +117,9 @@ impl Collection {
             .map_err(index_error)?;
         self.sizing = next;
         self.estimated_height = next.extent();
-        self.zero_heights.retain(|key| {
-            self.index
-                .position(key)
-                .is_some_and(|p| kept.binary_search(&p).is_ok())
-        });
-        self.restore_unless_unknown(anchor)?;
-        self.realize_window(u, frames, false, CollectionFill::default())?;
-        advance(&mut self.revision)?;
+        self.restore_unless_unknown(anchor, false)?;
+        self.realize_window(u, frames, false)?;
+        self.bump_revision()?;
         Ok(())
     }
 }
@@ -310,6 +303,7 @@ impl Collection {
             spacers: Vec::new(),
             children: Vec::new(),
             revision: 0,
+            offset_revision: 0,
             data_generation: 0,
             section_rows: RefCell::default(),
             next_epoch: 0,
@@ -344,6 +338,7 @@ impl Collection {
             target: None,
             scrolling: false,
             animating: false,
+            deep: false,
             view_offset: None,
             port_unknown: false,
             request: 0,
@@ -357,7 +352,7 @@ impl Collection {
             end_travel: 0,
             end_sent: f64::NAN,
             reuse,
-            live: std::cell::Cell::new(false),
+            live: false,
         });
         this.update_data(u, frames, true, false)?;
         Ok(Some(this))

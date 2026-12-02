@@ -38,14 +38,13 @@ impl Derived {
                 return Err(LayoutError::ContentRegion("mounted node limit"));
             }
             slots.push(s);
-            nodes.insert(
+            let node = tree.new_leaf_for(
+                arena,
+                taffy_style(arena, s),
                 s,
-                tree.new_leaf(
-                    taffy_style(arena, s),
-                    s,
-                    arena.node_type(s).is_measured_leaf(),
-                ),
+                arena.node_type(s).is_measured_leaf(),
             );
+            nodes.insert(s, node);
             if Some(s) == cut {
                 if let Some(b) = branch {
                     stack.push(b)
@@ -246,6 +245,7 @@ impl Derived {
                     node: arena.key(s),
                     frame,
                     content,
+                    reversed: [o.is_reversed().x, o.is_reversed().y],
                     height_measured: self.tree.height_measured(node),
                 });
                 index as u16
@@ -361,6 +361,7 @@ pub(super) fn shell(
             node: arena.key(s),
             frame,
             content,
+            reversed: [o.is_reversed().x, o.is_reversed().y],
             height_measured: tree.height_measured(n),
         });
         if s != cut {

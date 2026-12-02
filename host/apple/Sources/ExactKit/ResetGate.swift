@@ -48,7 +48,7 @@ enum ResetGate {
         "tickAsync(now:frame:capture:measureFrame:presentOnly:done:)": (.advance, "a frame's tick sent to the owner, as `tick` is"),
         "advanceAsync(now:frame:admitted:capture:measureFrame:done:)": (.advance, "a timer's advance sent to the owner, as `advance` is"),
         "landThenFirst()": (.advance, "the `then`s due when a batch landed: the new runtime's due work advances once its tree is in"),
-        "landThen()": (.advance, "the agent's `then`s of an input, as `landThenFirst`'s"),
+        "landThen(queuesOnly:)": (.advance, "the agent's `then`s of an input or close/quit queue turns, as `landThenFirst`'s"),
         "collectionFeedbackAsync(_:now:done:)": (.collections, "a list's fill sent to the owner: the new list fills its own"),
         "pump(now:)": (.pump, "the replies the network owes, pumped at once, as `pumpAsync`'s"),
         "pumpAsync(now:done:)": (.pump, "the replies the network owes are the new runtime's: they are pumped again (the held pump answered cancelled)"),
@@ -63,7 +63,7 @@ enum ResetGate {
 
     /// Held calls dropped, by `Runtime` method, and why; any other held call is dropped too (as about the old tree).
     static let dropped: [String: String] = [
-        "ownerReports(updates:registrations:)": "the old tree's owner updates are moot, and the new tree's owners report their own; a registration is the session's, and the new kernel is told every live one when the new tree is in (`treeIsIn`)",
+        "ownerReports(updates:registrations:session:)": "the old tree's owner and session updates are moot, and the new tree's owners and session report their own; a registration is the session's, and the new kernel is told every live one when the new tree is in (`treeIsIn`)",
         "holdBegin(_:property:now:)": "a gesture beginning on the old tree",
         "hostRoot(_:now:)": "a link in another window retargeting this rooted one over the teardown (LLP 1030.004 D2): it keeps its screen, as a press on the old tree would",
         "heightDragBegin(_:targetKey:now:)": "a height drag beginning on the old tree",
@@ -92,7 +92,7 @@ enum ResetGate {
         "blocks(_:)": "an old sheet's block or placement as it goes; the new tree's owners publish their own",
         "checked(_:_:commit:now:)": "a toggle's state from the old tree",
         "fieldSelect(_:_:_:now:)": "a field's selection from the old tree",
-        "press(_:held:at:now:)": "a press on a view going away",
+        "press(_:held:at:splitRow:now:)": "a press on a view going away",
         "hover(_:over:now:)": "a pointer leaving views going away",
         "lookMotion(_:states:now:)": "hover or focus state of an old view; the new views report their own states",
         "key(_:_:up:capture:now:)": "a key down on the old tree",
@@ -113,6 +113,7 @@ enum ResetGate {
         "refresh(_:now:)": "a pull to refresh on the old tree's list",
         "intoView(_:key:block:inline:)": "the agent's scroll into an old list",
         "dropStream(_:)": "the test reports that the runtime is held",
+        "setPictureHold(_:)": "a picture's transition hold belongs to the old tree",
         "heightDragUpdate(_:height:now:at:)": "a height drag moving on the old tree",
         "heightDragRelease(_:height:now:at:)": "a height drag released as its view goes",
         "reorderBegin(_:scrollTop:now:)": "a reorder beginning on the old tree",
@@ -129,8 +130,8 @@ enum ResetGate {
         "atomIconReady(geometryChanged:)": "an old atom icon's load; the new tree's text loads and measures its own",
         "frameNavigation(_:event:record:now:)": "an old web frame's navigation",
         "message(_:_:now:)": "an old web frame's message",
-        "dialogClose(_:now:)": "an old dialog closing as its view goes",
-        "pickerCancel(_:now:)": "an old picker dismissed as its view goes",
+        "closeEvent(_:now:)": "an old dialog or frame channel closing as its view goes",
+        "cancel(_:now:)": "an old picker, dialog or search dismissed as its view goes",
         "hostBack(_:now:)": "a back gesture the teardown set off is the old navigation's",
         "hostBack(from:to:now:)": "a back the teardown set off is the old navigation's",
         "hostForward(_:now:)": "a forward gesture belongs to the old navigation, whose forward history is not carried",
@@ -188,7 +189,7 @@ enum ResetGate {
         "setModes(_:check:)": "mode pins: not applied",
         "navigate(_:_:now:)": "a URL opened from outside (`openIncoming`), or a navigation from the old tree: the URL is not followed",
         "hostGo(_:now:)": "a URL followed without a navigate handler: not taken",
-        "share(_:now:)": "an incoming share: its inbox is deleted after delivery (`ShareReceive.claimInbox`), so it is gone",
+        "share(_:now:)": "an incoming share: held shares stay in the inbox and are retried after the reset (`ShareReceive.claimDeferredInbox`)",
         "picked(_:_:now:)": "a picker's chosen files, copied before the pick is told: told once, not again",
         "change(_:_:selection:now:)": "an edit the teardown ends (the Mac commits it as its field goes) is the old field's, moot; but a document's delivered file paths ride it too (`ExactDocuments.deliver`), and are lost",
         "deliverySync()": "the delivery facts after an app-level event: `applyTogether` asks again after its resets, but a dev-menu fresh boot or a single session's `apply` does not",
@@ -228,7 +229,10 @@ extension ExactSession {
     /// After the committed batch: the held calls ResetGate replays, each once, in order; the rest dropped.
     @discardableResult func replayHeld() -> [ResetGate.Replay] {
         let replays = ResetGate.replays(runtime.takeHeldCalls()), entered = runtime.entered
-        defer { if !replays.isEmpty { ResetGate.spy?(.replayed(replays, entered: runtime.entered - entered)) } }
+        defer {
+            if !replays.isEmpty { ResetGate.spy?(.replayed(replays, entered: runtime.entered - entered)) }
+            shareHost.claimPending(self)
+        }
         for replay in replays {
             switch replay {
             case .advance: advanceIfDue()

@@ -9,6 +9,7 @@ import { resolve } from 'node:path';
 import { HOST_EVENTS, PLIST_KEYS, appleMetadataProblem, hostEventKeys, modulePlist, packageEvents, packageKeys } from './plist.mjs';
 import { signsGrant } from './presence.mjs';
 import { entitlements, infoPlist, macInfoPlist, writeUsageStrings } from './build.mjs';
+import { embedInfoPlist } from './embed.mjs';
 import { buildPainted } from '../apple-painted/build.mjs';
 
 const packages = resolve(import.meta.dir, '../../packages');
@@ -16,6 +17,24 @@ const purchases = JSON.parse(readFileSync(resolve(packages, 'purchases/apple/exa
 const impl = (plistKeys) => [{ extension: 'purchases', plistKeys }];
 const flat = (plist) => plist.replace(/>\s+</g, '><');
 const KEY = /<key>SKIncludeConsumableInAppPurchaseHistory<\/key><true\/>/;
+
+test('the kinds kept out of search are an Info.plist key on iOS and the Mac, widgets or not', () => {
+  const app = { id: 'dev.exact.lists', displayName: 'Lists', name: 'lists', manifest: { intents: { entities: {
+    task: { title: 'Task' }, list: { title: 'List', search: false }, unit: { title: 'Unit', search: false }, tag: { title: 'Tag', search: true } } } } };
+  const key = /<key>ExactSearchHiddenKinds<\/key><array><string>list<\/string><string>unit<\/string><\/array>/;
+  assert.match(flat(infoPlist(app)), key);
+  assert.match(flat(macInfoPlist(app)), key);
+  for (const ios of [true, false]) assert.deepEqual(embedInfoPlist({ app, reach: null, usageKeys: () => ({}), ios }).ExactSearchHiddenKinds, ['list', 'unit'], 'an embedding host merges the same key');
+  assert.doesNotMatch(infoPlist(app, false, { tv: true }), /ExactSearchHiddenKinds/);
+  assert.doesNotMatch(infoPlist({ ...app, manifest: { intents: { entities: { task: { title: 'Task' } } } } }), /ExactSearchHiddenKinds/);
+  assert.match(appleMetadataProblem('host.ios.infoPlist.ExactSearchHiddenKinds: not a known key'), /Exact writes this key itself/);
+});
+
+test('the iOS playback cover names the bundled asset', () => {
+  const app = { id: 'dev.exact.radio', displayName: 'Radio', name: 'radio', manifest: { media_session: { default_artwork: 'assets/cover.png' } } };
+  assert.match(flat(infoPlist(app)), /<key>ExactDefaultMediaArtwork<\/key><string>assets\/cover.png<\/string>/);
+  assert.doesNotMatch(flat(macInfoPlist(app)), /ExactDefaultMediaArtwork/);
+});
 
 test('Bluetooth usage is localized on Apple and its background mode is iOS only', () => {
   const app = { id: 'dev.exact.strap', displayName: 'Strap', name: 'strap', manifest: {} };
@@ -31,6 +50,7 @@ test('Bluetooth usage is localized on Apple and its background mode is iOS only'
   assert.doesNotMatch(infoPlist(app, false, { reach: { ...reach, backgroundModes: [] } }), /UIBackgroundModes/);
   assert.doesNotMatch(infoPlist(app), /NSBluetoothAlwaysUsageDescription|bluetooth-central/);
   assert.throws(() => infoPlist({ ...app, manifest: { host: { ios: { backgroundModes: ['bluetooth-central'] } } } }), /device.bluetooth-background.*device.bluetooth purpose/);
+  assert.throws(() => infoPlist({ ...app, manifest: { host: { ios: { backgroundModes: ['voip'] } } } }), /device.calls purpose.*device.microphone purpose/);
   for (const platform of ['ios', 'macos']) {
     const path = `host.${platform}.infoPlist.NSBluetoothAlwaysUsageDescription`;
     assert.equal(appleMetadataProblem(`${path}: not a known key`), `${path}: refused; write \`device.bluetooth purpose.<key>\``);
@@ -71,7 +91,7 @@ test('metadata refusals reserve specific advice for proven grants', () => {
     ['macos', 'entitlements', 'com.apple.developer.team-identifier'],
     ['ios', 'entitlements', 'keychain-access-groups'],
     ...['ios', 'macos'].map(p => [p, 'entitlements', 'com.apple.security.application-groups']),
-    ...['ExactAppGroup', 'ExactAppIdentifier', 'ExactWidgetKinds', 'ExactWidgetEntities', 'ExactWidgetTypeScript', 'ExactWidgetGeneration', 'ExactKeychainAccessGroup'].map(k => ['ios', 'infoPlist', k]),
+    ...['ExactAppGroup', 'ExactAppIdentifier', 'ExactWidgetKinds', 'ExactWidgetEntities', 'ExactWidgetParameters', 'ExactWidgetTypeScript', 'ExactWidgetGeneration', 'ExactKeychainAccessGroup'].map(k => ['ios', 'infoPlist', k]),
     ...['allow-jit', 'allow-unsigned-executable-memory', 'disable-library-validation'].map(k => ['macos', 'entitlements', `com.apple.security.cs.${k}`]),
     ['ios', 'infoPlist', 'ExactCapturesInBackground'],
     ['ios', 'infoPlist', 'UIBackgroundModes'],
@@ -387,4 +407,62 @@ test('vendor keys reach the app bundle last and as typed, never a clip or the sa
   }
   assert.deepEqual(withVendorReach([], app.manifest).map(r => r.grant), ['Info.plist GADApplicationIdentifier (iOS)', ...Object.keys(macos).map(k => `Info.plist ${k} (macOS)`)]);
   assert.equal(withVendorReach(null, app.manifest), null);
+});
+
+test('host.ios.adAttribution writes SKAdNetworkItems and NSAdvertisingAttributionReportEndpoint on iOS only and keeps APPLE_KEY closed (#2403)', async () => {
+  const { readManifest } = await import('../../scripts/app.mjs');
+  const { withVendorReach } = await import('../../scripts/install-page.mjs');
+  const adAttribution = {
+    skAdNetworkIds: ['v9wttpbfk9.skadnetwork', 'cstr6suwn9.skadnetwork'],
+    reportEndpoint: 'https://appsflyer-skadnetwork.com/',
+  };
+  const app = { id: 'dev.exact.ads', displayName: 'Ads', name: 'ads', manifest: { host: { ios: { adAttribution } } } };
+  const ios = flat(infoPlist(app));
+  assert.match(ios, /<key>SKAdNetworkItems<\/key><array><dict><key>SKAdNetworkIdentifier<\/key><string>v9wttpbfk9\.skadnetwork<\/string><\/dict><dict><key>SKAdNetworkIdentifier<\/key><string>cstr6suwn9\.skadnetwork<\/string><\/dict><\/array>/);
+  assert.match(ios, /<key>NSAdvertisingAttributionReportEndpoint<\/key><string>https:\/\/appsflyer-skadnetwork\.com\/<\/string>/);
+  for (const other of [infoPlist(app, false, { tv: true }), infoPlist(app, false, { clip: true }), macInfoPlist(app)]) {
+    assert.doesNotMatch(other, /SKAdNetworkItems|NSAdvertisingAttributionReportEndpoint/);
+  }
+  assert.deepEqual(withVendorReach([], app.manifest).map(r => r.grant), [
+    'Info.plist SKAdNetworkItems (iOS)',
+    'Info.plist NSAdvertisingAttributionReportEndpoint (iOS)',
+  ]);
+  const dir = mkdtempSync(resolve(tmpdir(), 'exact-ad-attr-'));
+  try {
+    const save = (host) => writeFileSync(resolve(dir, 'app.json'), JSON.stringify({ name: 'Ads', app: { id: 'dev.exact.ads', name: 'Ads' }, host }));
+    save({ ios: { adAttribution } });
+    assert.deepEqual(readManifest(dir, 'ads').host.ios.adAttribution, adAttribution);
+    for (const [host, expected] of [
+      [{ ios: { infoPlist: { SKAdNetworkItems: [] } } }, /host\.ios\.infoPlist\.SKAdNetworkItems: refused; write `host\.ios\.adAttribution`/],
+      [{ ios: { infoPlist: { NSAdvertisingAttributionReportEndpoint: 'https://example.com' } } }, /host\.ios\.infoPlist\.NSAdvertisingAttributionReportEndpoint: refused; write `host\.ios\.adAttribution`/],
+      [{ ios: { adAttribution: { skAdNetworkIds: ['V9WTTPBFK9.skadnetwork'] } } }, /skAdNetworkIds\[0\]/],
+      [{ ios: { adAttribution: { skAdNetworkIds: ['v9wttpbfk9.skadnetwork', 'v9wttpbfk9.skadnetwork'] } } }, /duplicate identifier/],
+      [{ ios: { adAttribution: { reportEndpoint: 'http://example.com' } } }, /reportEndpoint/],
+      [{ ios: { adAttribution: { reportEndpoint: 'https://example.com/postback' } } }, /reportEndpoint/],
+      [{ ios: { adAttribution: { reportEndpoint: 'https://user@example.com' } } }, /reportEndpoint/],
+      [{ macos: { adAttribution } }, /adAttribution: not a known key/],
+    ]) {
+      save(host);
+      assert.throws(() => readManifest(dir, 'ads'), expected, JSON.stringify(host));
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('host.ios.calls writes ExactCallsConfiguration to iOS only and refuses direct infoPlist entry', () => {
+  const calls = {
+    supportsVideo: false,
+    includesCallsInRecents: false,
+    maximumCallGroups: 2,
+    maximumCallsPerCallGroup: 1,
+    supportedHandleTypes: ['phoneNumber'],
+    ringtoneSound: 'ring.caf',
+  };
+  const app = { id: 'dev.exact.calls', displayName: 'Calls', name: 'calls', manifest: { host: { ios: { calls } } } };
+  const ios = flat(infoPlist(app));
+  assert.match(ios, /<key>ExactCallsConfiguration<\/key><dict>.*<key>ringtoneSound<\/key><string>ring\.caf<\/string>/);
+  for (const other of [infoPlist(app, false, { tv: true }), infoPlist(app, false, { clip: true }), macInfoPlist(app)]) {
+    assert.doesNotMatch(other, /ExactCallsConfiguration/);
+  }
+  assert.match(appleMetadataProblem('host.ios.infoPlist.ExactCallsConfiguration: not a known key'), /Exact writes this key itself/);
+  assert.match(appleMetadataProblem('host.ios.entitlements.aps-environment: not a known key'), /device\.calls-push/);
 });

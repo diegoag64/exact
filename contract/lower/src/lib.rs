@@ -36,6 +36,7 @@ pub mod controls;
 pub mod dataset;
 mod decorations;
 mod disabled_look;
+mod disclosure;
 mod edits;
 mod error;
 pub mod expr;
@@ -56,6 +57,7 @@ mod keyframes;
 mod lint;
 mod live_time;
 mod media;
+mod media_rules;
 mod menu_rows;
 mod menus;
 mod metrics;
@@ -65,10 +67,12 @@ mod native;
 mod native_typed;
 mod nodes;
 mod overflow;
+mod overscan;
 pub mod params;
 mod popover_surface;
 mod prose;
 mod provenance;
+mod prune;
 mod resource_args;
 mod roles;
 mod root_names;
@@ -122,55 +126,10 @@ pub use states::PRESS_OPACITY_TO;
 pub use swipe_rows::expand_row_deletes;
 pub use theme::{names_tokens_outside_views, vocab as forma_vocab};
 
-/// The base scale's names (LLP 1121 stage 11, the lead's ruling 2).
-pub const BASE_SCALE: [&str; 9] = theme::packages::BASE;
-
-/// A line of a design joined with its packages' (LLP 1121 D11): the
-/// package design's index and its line in that file; none for the app's.
-pub fn package_line(line: u32) -> Option<(usize, u32)> {
-    theme::packages::band(line)
-}
-
-/// `design` (the app's, or none) with its packages' designs' tokens joined,
-/// as the build folds them (LLP 1121 D11); what it refuses of them is the
-/// build's to say.
-pub fn with_package_designs(
-    design: Option<exact_forma::Design>,
-    packages: &[contract_syntax::DesignSource],
-) -> Option<exact_forma::Design> {
-    theme::packages::merge(design, packages).0
-}
-
-/// [`with_package_designs`], and what the build refuses of the packages'
-/// designs before the fold (each at its line in its file).
-pub fn join_package_designs(
-    design: Option<exact_forma::Design>,
-    packages: &[contract_syntax::DesignSource],
-) -> (Option<exact_forma::Design>, Vec<LowerError>) {
-    theme::packages::merge(design, packages)
-}
-
-/// What the build refuses of a folded joined design's package tokens: a
-/// name, a pair or a dial that isn't theirs to name (LLP 1121 D11).
-pub fn package_references(
-    folding: &exact_forma::Folding,
-    packages: &[contract_syntax::DesignSource],
-    all: &[params::ParamToken],
-    identities: &[String],
-) -> Vec<LowerError> {
-    theme::packages::references(folding, packages, all, identities)
-}
-
-/// Package `band`'s `line` as a joined design numbers it, and a message's
-/// `line N` in a band as its file's line (LLP 1121 D11).
-pub fn package_band_line(band: usize, line: u32) -> u32 {
-    theme::packages::banded(band, line)
-}
-
-/// A message with each `line N` in a package's band as that file's line.
-pub fn package_unband(message: &str) -> String {
-    theme::packages::unband(message)
-}
+pub use theme::packages::{
+    join_package_designs, package_band_line, package_line, package_references, package_unband,
+    with_package_designs, BASE_SCALE,
+};
 /// What a design is checked against (LLP 1121 D2): the schema's roles.
 pub use theme::retained::{
     before_view, first_refusal, offer_design_scan, retention_only, take_design_scan,
@@ -344,6 +303,8 @@ pub(crate) struct Lowerer<'a> {
     menu_parent: Option<menu_rows::Parent>,
     /// Where the element being lowered sits relative to a navigation root.
     nav_place: routes::NavPlace,
+    /// Whether the element being lowered is inside a navigation bar or toolbar (not a popover/dialog/menu inside it).
+    bar_context: bool,
     host_transforms: std::collections::BTreeSet<(Span, u32)>,
 }
 
@@ -395,6 +356,8 @@ pub fn lower_all(
             span: checked.expanded.root.span,
         }]);
     }
+    let pruned = prune::prune_checked(checked);
+    let checked = pruned.as_ref().unwrap_or(checked);
     let (mut asset_errors, mut notes) = asset_root
         .filter(|_| !theme::retained::stops_at_retention())
         .map(|root| {
@@ -415,9 +378,13 @@ pub fn lower_all(
     asset_errors.extend(routes::placed(checked, &mut notes));
     if let Some((selection, out)) = warned {
         // Lowering's refusals hold the placement warning (`warnings::with_text_styles`)
-        let refused = result.is_err();
-        let earned = warnings::with_text_styles(checked, &text_styles, refused, notes, selection);
-        out.extend(earned);
+        out.extend(warnings::with_text_styles(
+            checked,
+            &text_styles,
+            result.is_err(),
+            notes,
+            selection,
+        ));
     }
     asset_errors.extend(warnings::header_bar::refused(checked, profile));
     let result = match result {
@@ -512,6 +479,7 @@ fn lower_with_sites(
         role_cache: alert_role::RoleCache::default(),
         menu_parent: None,
         nav_place: Default::default(),
+        bar_context: false,
         host_transforms: Default::default(),
         arm_scopes: BTreeMap::new(),
         font_stacks: BTreeMap::new(),
@@ -594,11 +562,29 @@ fn lower_body(
     if theme::retained::stops_at_refusal() && !l.errors.is_empty() {
         return Err(Vec::new());
     }
+    // @ref LLP 1084.000 D1 — each row's chevron, found once the app's icons are declared; its refusals
+    // join the rest
+    l.errors
+        .extend(disclosure::find_row_disclosures(l, checked));
     l.declare_decorations(file)?;
     l.declare_atoms(file)?;
     // Styles: rows only, literal only (the parser holds the second), by name.
     for s in &file.styles {
         for a in &s.attrs {
+            if let Some((query, row)) = contract_syntax::media::media_of(&a.name) {
+                if !media_rules::is_admitted_style(row, &a.value) {
+                    l.errors.push(LowerError {
+                        id: "lower-media-attr",
+                        message: format!(
+                            "`{row}` cannot be used inside `@media {query}` in `style {}`: `@media` sets CSS style properties only{}",
+                            s.name,
+                            lint::css_hint(row).unwrap_or_default()
+                        ),
+                        span: a.span,
+                    });
+                }
+                continue;
+            }
             // A state part's row is checked as the row it is; which rows a
             // state takes is the fold's (`states`, LLP 1121 D8).
             let name =
@@ -628,7 +614,7 @@ fn lower_body(
                         .then(|| "; the press's opacity is `opacity` in an `:active` part (LLP 1121 D8)".to_string())
                         .or_else(|| fields::part_hint(&a.name))
                         .or_else(|| route_parts::hint(&a.name))
-                        .or_else(|| lint::css_hint(&a.name))
+                        .or_else(|| lint::css_hint(name))
                         .or_else(|| tags::renamed(&a.name).map(|n| {
                             if n.starts_with(":active ") { lint::active_migration_hint(&a.name, n) }
                             else { format!("; `{}` is spelled `{n}` here", a.name) }
@@ -923,7 +909,18 @@ impl<'a> Lowerer<'a> {
         Ok(match t {
             Ty::Number => self.b.primitive(TypeKind::Number),
             Ty::String => self.b.primitive(TypeKind::String),
-            Ty::Enum(values) => self.b.string_enum(values),
+            Ty::Enum(e) => {
+                if let Some(name) = &e.name {
+                    if let Some(id) = self.ty_ids.get(name) {
+                        return Ok(*id);
+                    }
+                    let id = self.b.named_string_enum(name, &e.values);
+                    self.ty_ids.insert(name.clone(), id);
+                    id
+                } else {
+                    self.b.string_enum(&e.values)
+                }
+            }
             Ty::Bool => self.b.primitive(TypeKind::Bool),
             Ty::Unit => self.b.primitive(TypeKind::Unit),
             Ty::Option(inner) => {
@@ -1009,6 +1006,7 @@ impl<'a> Lowerer<'a> {
                 let bounded = std::mem::replace(&mut self.parent_bounded_column, step.bounded);
                 let stacks = std::mem::replace(&mut self.parent_stacks, step.stacks);
                 let nav_place = std::mem::replace(&mut self.nav_place, step.nav_place);
+                let bar_context = std::mem::replace(&mut self.bar_context, step.bar_context);
                 let parent_axis =
                     std::mem::replace(&mut self.parent_horizontal_flex, step.horizontal_flex);
                 // A grouped list's rows are its sections' group's (a
@@ -1033,6 +1031,7 @@ impl<'a> Lowerer<'a> {
                 self.site_parent = site_parent;
                 self.in_dl_group = in_dl_group;
                 self.parent_horizontal_flex = parent_axis;
+                self.bar_context = bar_context;
                 self.nav_place = nav_place;
                 self.row_depth = row_depth;
                 self.parent_bounded_column = bounded;

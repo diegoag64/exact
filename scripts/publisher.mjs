@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { Refusal, refuse, assetIndex, canonicalBytes, canonicalJson, envelopeBytes, portableAssetNames } from './deploy-signing.mjs';
 import { admitHead, authenticatedReleaseFloor, binaryInputFile, cohortFiles, cohortReceipt, keepRecord, nextSeq, recoverCohort, sameCohortPayload } from './deploy-heads.mjs';
 import { bakedEntryAssets, buildBake, classifyArtifacts, nativeManifestMetadata } from './app.mjs';
+import { retainBinarySources } from './source-compat.mjs';
 import { directoryInputNames, watchOutput } from './cargo-dep-info.mjs';
 import { notificationServiceInputChanges, notificationServiceSourceRoot } from './notification-service.mjs';
 import { appleAssetCatalogInventory, launchImageInventory, nativeResourceInventory } from '../host/apple/assets.mjs';
@@ -56,20 +57,21 @@ export async function streams(origin, app, channel, { deploying = false, platfor
     try { if (found && JSON.parse(found.bytes).app?.id !== app.id) continue; } catch { /* admitHead says why */ }
     const admission = found ? await admitHead(origin, found, app, stream) : null;
     const build = productionBuilds.find(build => build.compat.id === compatibilityId);
-    const record = deploying && !(admission?.usable && admission.authenticated)
+    const record = deploying && !(admission?.usable && admission.authenticated && admission.cohort)
       ? await recoverCohort(origin, app, stream, admission, build) : null;
     if (deploying && !found && !record) {
       const history = await origin.list(`${streamPath(stream)}/releases`, { includeHidden: true });
       if (history?.length === 0 || history === null && origin.kind === 'directory') continue;
     }
     const head = admission?.usable && admission.authenticated ? admission.head : null;
-    const cohort = head ? admission.cohort : record?.cohort;
+    const cohort = (admission?.authenticated ? admission.cohort : null) ?? record?.cohort;
     const platform = cohort?.compat?.inputs?.platform ?? record?.platform ?? null;
     if (platforms.length && platform && !platforms.includes(platform)) continue;
     if (!cohort) {
       const problem = head ? 'the head carries no cohort receipt' : `the head is not admissible (${admission?.problem ?? record?.cohortProblem ?? 'unauthenticated'})`;
       if (!deploying) refuse(`${streamPath(stream)}: ${problem}; run deploy`);
-      out.push({ stream, platform, problem });
+      const needsCohortBake = Boolean((admission?.authenticated && admission.head.cohortReceipt) || record?.cohortCard);
+      out.push({ stream, platform, problem, ...(needsCohortBake ? { needsCohortBake } : {}) });
       continue;
     }
     const needsEvidenceBake = deploying && cohort.binaryInputs
@@ -133,14 +135,15 @@ const namedEntry = (name) => /^(plans|activities)\//.test(name);
 /** The named entries a bake wrote under `dir`, by name. */
 const bakedEntries = (dir) => new Map(['plans', 'activities'].flatMap((tree) => [...(filesystemTree(resolve(dir, tree)) ?? [])].map(([name, bytes]) => [`${tree}/${name}`, bytes])));
 
-/** The module pair as an update carries it (`typescript/`): the plan no
- * longer needs the cohort's source shapes, since the module answers them;
- * the pair needs the prelude runtime the bake found it uses (its receipt's
- * `typescriptRuntime`, `bake/src/compat.rs` `typescript_runtime_of`), which
- * the classifier compares with the cohort's binary, so a module that uses
- * nothing newer still goes to an older binary (LLP 1016.000 D10); and it
- * needs exactly its source's baked grants (`Paired::decode`), within the
- * cohort's ceiling. */
+/** The module pair as an update carries it (`typescript/`): the plan drops
+ * only the sources the TypeScript module replaces, keeping reserved runner
+ * sources, native package sources and any embedded `rustSources` bound to the
+ * installed binary; the pair needs the prelude runtime the bake found it uses
+ * (its receipt's `typescriptRuntime`, `bake/src/compat.rs` `typescript_runtime_of`),
+ * which the classifier compares with the cohort's binary, so a module that uses
+ * nothing newer still goes to an older binary (LLP 1016.000 D10); and it needs
+ * exactly its source's baked grants (`Paired::decode`), within the cohort's
+ * ceiling. */
 function typescriptBundle(bundle, build, baked, cohort) {
   const meta = JSON.parse(baked.receipt), runtime = meta.typescriptRuntime;
   const inputs = cohort.compat.inputs;
@@ -167,30 +170,33 @@ function typescriptBundle(bundle, build, baked, cohort) {
   const other = (a) => !a.name.startsWith('typescript/');
   const artifacts = build.graph.artifacts.filter(other).map((a) => {
     if (a.name !== 'app.plan') return a;
-    const { sources, ...rest } = a.requires;
-    return { ...a, requires: { ...rest, ...runtimeRequired } };
+    const retained = retainBinarySources(a.requires.sources, build.graph.replaceableSources, meta.rustSources);
+    const { sources: _, ...rest } = a.requires;
+    return { ...a, requires: { ...rest, ...(retained ? { sources: retained } : {}), ...runtimeRequired } };
   });
   artifacts.push(...assets.map((a) => ({ name: a.name, sha256: a.sha256, bytes: a.bytes.length, kind: 'bundle', requires })));
   return { bundle: { ...bundle, assets: [...bundle.assets.filter(other), ...assets] }, build: { ...build, graph: { ...build.graph, artifacts } } };
 }
 
-function planGraph(tool, app, plan, compat, env, entries) {
+function planGraph(tool, app, plan, compat, env, entries, entryName) {
   const dir = mkdtempSync(resolve(app.target, 'push-graph-'));
   try {
     writeFileSync(resolve(dir, 'app.plan'), plan);
     writeFileSync(resolve(dir, 'compat.json'), JSON.stringify(compat));
     const graphPath = resolve(dir, 'graph.json');
     const output = openSync(graphPath, 'w');
+    const args = ['graph', resolve(dir, 'app.plan'), resolve(dir, 'compat.json'), compat.target, app.dir,
+      '--entry', entryName ?? ''];
     try {
-      const r = spawnSync(tool, ['graph', resolve(dir, 'app.plan'), resolve(dir, 'compat.json'), compat.target, app.dir],
-        { env, encoding: 'utf8', stdio: ['ignore', output, 'pipe'] });
+      const r = spawnSync(tool, args, { env, encoding: 'utf8', stdio: ['ignore', output, 'pipe'] });
       if (r.status !== 0) refuse(r.stderr?.trim() || r.error?.message || `exact-bake graph exited with ${r.signal ?? r.status}`);
     } finally { closeSync(output); }
     const graph = JSON.parse(readFileSync(graphPath, 'utf8'));
     const icons = [...(graph.appleIcons ?? [])];
     for (const [name, bytes] of entries ?? []) {
       if (!name.startsWith('plans/') || !name.endsWith('.plan')) continue;
-      const entry = planGraph(tool, app, bytes, compat, env);
+      const kind = name.slice('plans/'.length, -'.plan'.length);
+      const entry = planGraph(tool, app, bytes, compat, env, undefined, kind);
       icons.push(...(entry.appleIcons ?? []));
       const req = entry.artifacts[0].requires;
       const copied = {};
@@ -438,6 +444,21 @@ export function changesAgainst(bundle, head, sunset = null) {
   return changes;
 }
 
+/** Changes a stream head needs: payload and sunset diffs, or a repair when the
+ * head is unusable or lacks a cohort receipt that signed history carries. */
+export function headChanges(admission, bundle, sunset, { hasHead = false, requireCohort = false } = {}) {
+  if (admission?.usable) {
+    const changes = changesAgainst(bundle, admission.head, sunset);
+    if (requireCohort && !admission.cohort) {
+      return [{ name: 'exact.json', change: 'repair', note: 'the head carries no cohort receipt' }, ...changes];
+    }
+    return changes;
+  }
+  return hasHead
+    ? [{ name: 'exact.json', change: 'repair', note: admission.problem }]
+    : changesAgainst(bundle, null, sunset);
+}
+
 /** A stream's asset index, a blob beside the ones it names: its cards
  * resolve against its own URL, so each is `./<sha256>`. Null for no assets. */
 export function streamIndex(bundle) {
@@ -502,7 +523,7 @@ export async function publishStream({ origin, row, bundle, compat, app, signer, 
       const installed = frozen?.cohort ?? (startingCohort ? row.receipt ?? cohortReceipt(build) : null);
       const locked = admission?.authenticated ? admission.head.cohortReceipt : null;
       if (locked && !installed) refuse(`the locked head's cohort receipt could not be verified: ${admission.problem}`);
-      const checked = classifyArtifacts(build, installed, {id:signer.keyId,public:app.manifest.deploy?.signing?.keys?.[signer.keyId]});
+      const checked = classifyArtifacts(build, installed, {id:signer.keyId,public:app.manifest.deploy?.signing?.keys?.[signer.keyId]}, bundle.assets);
       if (!checked.bundle || installed.compat.id !== stream.compatibilityId) refuse(`the locked cohort rejects the candidate: ${checked.missing.join('; ')}`);
       const cohort = frozen?.cohortCard ? [] : cohortFiles(installed);
       cohortCard = frozen?.cohortCard ?? cohort[0].card;
@@ -511,9 +532,10 @@ export async function publishStream({ origin, row, bundle, compat, app, signer, 
       const restoreFrom = startingCohort ? build : recoveryBuild;
       restoreEvidence = (await readBinaryInputFile(origin, installed, restoreFrom))?.restore;
     }
-    const changes = admission?.usable
-      ? changesAgainst(bundle, admission.head, sunsetFor(app, stream))
-      : current ? [{ name: 'exact.json', change: 'repair', note: admission.problem }] : changesAgainst(bundle, null, sunsetFor(app, stream));
+    const changes = headChanges(admission, bundle, sunsetFor(app, stream), {
+      hasHead: Boolean(current),
+      requireCohort: Boolean(cohortCard),
+    });
     if (admission?.usable && !changes.length && admission.seq > (opts.seqAbove ?? 0)) {
       if (restoreEvidence) await putVerifiedBlob(origin, restoreEvidence);
       const note = restoreEvidence ? 'the head already names this bundle. Restored its signed binary input receipt' : 'the head is admissible and already names this bundle';

@@ -36,13 +36,14 @@
      half-circles on every platform. */
   :root { --exact-curve: round; --exact-curve-reach: 1; }
   @supports (corner-shape: superellipse(2)) { :root { --exact-curve: superellipse(1.6); --exact-curve-reach: 1.52; } }
-  /* LLP 1057.003 D5: a `scroll()` or `view()` consumer is paused only where the browser has no
-     `animation-timeline`, which would play it on the clock (css.rs). */
-  :root { --exact-timeline-play: paused; }
-  @supports (animation-timeline: scroll()) { :root { --exact-timeline-play: running; } }
-  /* Where it has none, a consumer of a timeline the browser would run (`--exact-css-timeline`, css.rs) shows its own
-     values, as an inactive timeline's does: no motion piece may be there to put it out of effect. */
-  @supports not (animation-timeline: scroll()) { [style*="--exact-css-timeline"] { animation-name: none !important; } }
+  /* LLP 1057.003 D5: where the browser has no `animation-timeline`, a consumer of a CSS scroll/view timeline
+     (`--exact-css-timeline`, css.rs) is cancelled so it shows its own values instead of playing on the clock, and a
+     running explicit `animation-timeline: none` is likewise cancelled while an authored `paused` one holds at time zero.
+     Named timelines resolving to an inactive scope set `data-exact-timeline-inactive` without taking WAAPI play-state
+     ownership. Leaving elements and closing dialogs are excluded so `-exact-exit-animation` still plays. */
+  [data-exact-timeline-inactive]:not([data-exiting], [data-exact-dialog-closing]) { animation-name: none !important; }
+  @supports not (animation-timeline: scroll()) { [style*="--exact-css-timeline"]:not([data-exiting], [data-exact-dialog-closing]) { animation-name: none !important; animation-play-state: paused !important; } }
+  @supports not (animation-timeline: none) { [style*="--exact-animation-timeline:none"]:not([style*="--exact-animation-play-state"], [data-exiting], [data-exact-dialog-closing]), [style*="--exact-animation-timeline: none"]:not([style*="--exact-animation-play-state"], [data-exiting], [data-exact-dialog-closing]) { animation-name: none !important; } [style*="--exact-animation-timeline:none"][style*="--exact-animation-play-state"][style*="running"]:not([data-exiting], [data-exact-dialog-closing]), [style*="--exact-animation-timeline: none"][style*="--exact-animation-play-state"][style*="running"]:not([data-exiting], [data-exact-dialog-closing]) { animation-play-state: paused !important; } }
   @media (min-resolution: 1.5dppx) { :root { --exact-hairline: calc(1px / 1.5); } }
   @media (min-resolution: 2dppx) { :root { --exact-hairline: .5px; } }
   @media (min-resolution: 2.5dppx) { :root { --exact-hairline: .4px; } }
@@ -250,14 +251,16 @@
   #exact-root :is(:is([role="tablist"], [role="tablist"] > :where([data-exact-list-item])) > button[role="tab"], :is([role="radiogroup"], [role="radiogroup"] > :where([data-exact-list-item])) > button[role="radio"]):is([data-button-style="bordered"], [data-button-style="gray"]) { background: none; }
   :where(#exact-root [role="tablist"]) { appearance: auto; }
   #exact-root :is([role="tablist"], [role="tablist"] > :where([data-exact-list-item])) > button[role="tab"][aria-controls]:is([data-button-style="bordered"], [data-button-style="gray"]) { border-radius: 0; }
-  /* LLP 1116.004 D1: a wide window (900 px and up, the navigation glue's `WIDE`) adapts what the app left unsaid, as the
+  /* LLP 1116.004 D1: a wide window (840 px and up, the navigation glue's `WIDE`) adapts what the app left unsaid, as the
      projection marks it. A root tab bar whose placement is unsaid is a sidebar: the root's column turns, the tabs
      are rows beside their labels; neutral.css supplies their selected state. An authored colour
      still wins; the layout is the platform's. A stack whose root route asks for the split (LLP 1127 D1) shows that route
      as a column beside the detail, as a split view does: `navigationSplit` wide (320 by default), its rows without
      the disclosure (they select, not push), the row whose press pushed the detail shown marked. Across a fold, two
      viewport segments side by side, the list fills the segment at its inline start and the detail starts after the
-     fold's gap (`--exact-split-detail`; LLP 1078 D6). */
+     fold's gap (`--exact-split-detail`; LLP 1078 D6). As a fold moves them, each column's edge (and the platform's
+     placeholder's) shows `--exact-split-move` from its place while UIKit's spring brings it there (split-motion.js,
+     which registers it as a length the first time, so that a page with no split carries none of it). */
   #exact-root [data-exact-sidebar] { flex-direction: row !important; }
   /* The sidebar's sizing passes over a leaving list, which keeps the box presence measured for it (presence-glue.js `exit`). */
   #exact-root [role="tablist"][data-exact-sidebar-tabs]:not([data-exiting]) { flex: none !important; box-sizing: border-box !important; width: 240px !important; height: auto !important; }
@@ -267,21 +270,31 @@
   #exact-root :is([data-exact-tab-navigation="sidebar"], [data-exact-tab-navigation="sidebar"] > :where([data-exact-list-item])) > [data-exact-sidebar-tabs]:not([data-exiting]) { flex: 1 1 0% !important; min-height: 0; width: 100% !important; }
   #exact-root :is([data-exact-tab-navigation="sidebar"], [data-exact-tab-navigation="sidebar"] > :where([data-exact-list-item])) > footer { flex-shrink: 0; }
   #exact-root [data-exact-tab-navigation="hidden"], #exact-root :is([data-exact-tab-navigation="bar"], [data-exact-tab-navigation="bar"] > :where([data-exact-list-item])) > footer { display: none !important; }
+  /* The root's bar along the bottom while a software keyboard covers it (tab-bar.js `placeTabBar`). */
+  #exact-root [data-exact-under-keys] { display: none !important; }
   /* A tab's symbol is in its ink as the page lays it out now (the runtimes copy the title's at a commit, and a resize is none). */
   #exact-root :is([role="tablist"], [role="tablist"] > :where([data-exact-list-item])) > button[role="tab"][aria-controls] > img { color: inherit !important; }
   @media not (forced-colors: active) {
     #exact-root :is([role="tablist"][data-exact-sidebar-tabs], [role="tablist"][data-exact-sidebar-tabs] > :where([data-exact-list-item])) > button[role="tab"][aria-controls] > img { color: var(--exact-accent, AccentColor) !important; }
   }
-  #exact-root [data-exact-split="list"] { inset-inline-end: auto !important; box-sizing: border-box !important; width: var(--exact-split, 320px) !important; }
-  #exact-root [data-exact-split="detail"] { inset-inline-start: var(--exact-split-detail, var(--exact-split, 320px)) !important; }
+  #exact-root :is([data-exact-split], [data-exact-split-empty], [data-exact-split-placeholder]) { --exact-split-move: 0px; }
+  #exact-root [data-exact-split="list"] { inset-inline-end: auto !important; box-sizing: border-box !important; width: calc(var(--exact-split, 320px) + var(--exact-split-move)) !important; }
+  #exact-root [data-exact-split="detail"] { inset-inline-start: calc(var(--exact-split-detail, var(--exact-split, 320px)) + var(--exact-split-move)) !important; }
+  #exact-root [data-exact-split="detail"][data-exact-split-inspector] { inset-inline-end: var(--exact-split-inspector, 320px) !important; }
+  /* The inspector's width is the rule's own, so it holds when a commit's style write drops the copy navigation.js wrote
+     on the route. */
+  #exact-root [data-exact-split="inspector"] { --exact-split-inspector: 320px; position: absolute !important; inset-block: 0 !important; inset-inline-start: auto !important; inset-inline-end: 0 !important; margin: 0 !important; box-sizing: border-box !important; width: var(--exact-split-inspector) !important; height: auto !important; max-height: none !important; z-index: auto; border-radius: 0; box-shadow: none; translate: none; transition: none; }
   /* LLP 1116.006 D2: a split showing no detail fills the detail pane with one quiet line, centred, in the secondary
      label's colour, which asks for a choice as a web app's empty pane does, where an iPad's says "No Selection" (in
      English: the web host has no strings table of its own; LLP 1115.000 D4.16). The root
      route's own child box marked `navigationSplit="placeholder"`, the author's own, takes the pane instead: a centred
-     column at the pane's width (the navigation glue sets it), its alignment the author's. The lowerer hides that box
+     column at the pane's width (the navigation glue sets it), its alignment the author's. It is placed from the
+     detail's start, which the list route carries, not from the list's box, which its divider's border narrows; as it
+     moves, its far edge stays at the pane's end. The lowerer hides that box
      wherever no split shows it (a phone, a detail shown, a host that does not split). */
-  #exact-root [data-exact-split-empty]::before { content: "Select an item"; position: absolute; inset: 0; inset-inline-start: var(--exact-split-detail, var(--exact-split, 320px)); display: flex; align-items: center; justify-content: center; padding: 16px; color: var(--exact-secondary-label); font-size: 1.25rem; text-align: center; pointer-events: none; }
-  #exact-root [data-exact-split-placeholder] { display: flex !important; position: absolute !important; inset-block: 0 !important; inset-inline: calc(100% + var(--exact-split-gap, 0px)) auto !important; box-sizing: border-box !important; width: var(--exact-split-pane) !important; height: auto !important; margin: 0 !important; }
+  #exact-root [data-exact-split-empty]::before { content: "Select an item"; position: absolute; inset: 0; inset-inline-start: calc(var(--exact-split-detail, var(--exact-split, 320px)) + var(--exact-split-move)); display: flex; align-items: center; justify-content: center; padding: 16px; color: var(--exact-secondary-label); font-size: 1.25rem; text-align: center; pointer-events: none; }
+  #exact-root [data-exact-split-empty][data-exact-split-inspector]::before { inset-inline-end: var(--exact-split-inspector, 320px); }
+  #exact-root [data-exact-split-placeholder] { display: flex !important; position: absolute !important; inset-block: 0 !important; inset-inline: calc(var(--exact-split-detail) + var(--exact-split-move)) auto !important; box-sizing: border-box !important; width: calc(var(--exact-split-pane) - var(--exact-split-move)) !important; height: auto !important; margin: 0 !important; }
   :where(#exact-root [data-exact-split-placeholder]) { flex-direction: column; align-items: center; justify-content: center; padding: 16px; }
   /* Explicit glass styles retain their material when disabled. */
   #exact-root button[data-button-style="prominent-glass"]:disabled { background-color: light-dark(#ffffffb3, #262629b3); }
@@ -371,10 +384,14 @@
   textarea { overflow-wrap: revert; }
   /* Authored flex/grid display must not expose a closed native popover. */
   [popover]:not(:popover-open) { display: none !important; }
+  /* A popover's `position: relative` that only lowering implied is written through this property (element_semantic.rs
+     `popover_position`). Open, the popover is the browser's `fixed`, as one with no position is. */
+  @property --exact-popover-position { syntax: "*"; inherits: false; }
+  #exact-root [popover]:popover-open { --exact-popover-position: fixed; }
   dialog:not([open]) { display: none !important; }
   #exact-root dialog[data-exact-dialog-closing]:not([data-exiting]) { animation: none !important; }
   @media (prefers-reduced-motion: no-preference) {
-    #exact-root dialog[data-exact-dialog-closing="play"]:not([data-exiting]) { animation: var(--exact-exit-animation) !important; }
+    #exact-root dialog[data-exact-dialog-closing="play"]:not([data-exiting]) { animation: var(--exact-exit-animation) !important; animation-timeline: auto !important; }
   }
   /* Gesture feedback is decorative, including when its opacity is zero. */
   [swipeIndicator="true"] { pointer-events: none; }
@@ -400,9 +417,23 @@
   @property --exact-glass-tint { syntax: "*"; inherits: false; }
   /* These mirror non-inherited replaced-element properties, including on bound-source images. */
   @property --exact-object-position { syntax: "*"; inherits: false; initial-value: 50% 50%; }
+  /* A symbol's and a template's ink. Registered here, not in the sheet a runtime adds for its symbols (symbols.js
+     `STYLE`, glue.js): adding a sheet that holds an `@property` rule restyles the whole document. */
+  @property --exact-tint { syntax: "<color>"; inherits: false; initial-value: #000; }
   @property --exact-tint-size { syntax: "*"; inherits: false; initial-value: 100% 100%; }
   @property --exact-tint-fit { syntax: "*"; inherits: false; }
-  @property --exact-tint-offset { syntax: "*"; inherits: false; }
+  /* A raster with a `-exact-tint-color` is a template (LLP 1011 §3): its alpha masks the tint, fitted and placed in the
+     content box as `object-fit` fits the picture, which moves out of the box, where the replaced element's own clip
+     hides it. The hosts mark one `data-exact-tinted` and write its file as its `mask-image`; `tintFit`
+     (symbol-geometry.js) writes the size and position of a fit these do not give, on the picture, so those two yield
+     to its style; no build's class holds either. The rest is `!important`, over the build's `#exact-root#exact-root
+     .cN`: a `background-color` or `object-position` of the picture's own applies again once it is no template. One id
+     keeps the rule's other rows under a build's classes, as every default of this sheet is (sheet-ids.test.mjs). */
+  #exact-root img[data-exact-tinted] { background-color: var(--exact-tint) !important; mask-size: var(--exact-tint-size, 100% 100%); mask-repeat: no-repeat !important; mask-position: var(--exact-object-position, 50% 50%); mask-origin: content-box !important; mask-clip: content-box !important; object-position: -100000px 0 !important; }
+  /* Forced colours take a background's colour, the ink here. It is the used colour of the text around the picture:
+     `preserve-parent-color` keeps the parent's forced `color` (https://www.w3.org/TR/css-color-adjust-1/#forced-color-adjust-prop),
+     as for a symbol (symbols.js `STYLE`). */
+  @media (forced-colors: active) { #exact-root img[data-exact-tinted] { color: inherit !important; forced-color-adjust: preserve-parent-color; background-color: currentColor !important; } }
   @property --exact-symbol-mask { syntax: "*"; inherits: false; }
   @property --exact-symbol-fit { syntax: "*"; inherits: false; }
   @property --exact-symbol-position { syntax: "*"; inherits: false; }
@@ -476,11 +507,43 @@
      nothing. */
   html[data-scrolldocument] {
     & body { height: auto; min-height: 100%; }
+    &[data-exact-scroll-locked] { overflow: hidden !important; overscroll-behavior: none; }
+    &[data-exact-scroll-locked] body { padding-right: var(--exact-scroll-gutter, 0px); }
+    &[data-exact-scroll-locked] [data-exact-scroll-clip] { clip-path: inset(-100vh -100vw var(--exact-scroll-clip-bottom, 0px) -100vw); }
+    &[data-exact-scroll-locked] [data-scroll="true"]:not([data-scrolldocument="true"], [data-exact-page-scroller]) { overscroll-behavior: contain; }
     & #exact-root { height: auto; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(100vh, max-content); grid-template-rows: minmax(100svh, max-content); }
     & [data-exact-frame] { position: relative !important; max-height: none !important; min-height: auto !important; }
     & [data-exact-frame][navigationKey] { min-height: 100% !important; }
-    & [data-scrolldocument="true"]:not([data-exact-offpage]) { overflow: visible !important; height: auto !important; max-height: none !important; min-height: auto !important; }
+    & :is([data-scrolldocument="true"]:not([data-exact-offpage]), [data-exact-page-scroller]) { overflow: visible !important; height: auto !important; max-height: none !important; min-height: auto !important; }
   }
+  /* A route the window shows alone scrolls the page with its own scroller
+     (navigation/page-scroll.js): the other routes of its stack, a sheet over
+     it or the route beneath a push while the push plays, are layers of the
+     window, as they were of the stack that filled it, and stay where they
+     are as the page scrolls. */
+  html[data-scrolldocument="route"] :is([data-exact-page-stack] > [navigationKey], [data-exact-page-stack] > [data-exact-list-item] > [navigationKey]):not([data-exact-frame]) { position: fixed !important; }
+  /* Each keeps its scrolls: one that reaches the end of a layer's scroller goes no further, where the browser would
+     hand it to the page and move the route beside it, as a split's list would its detail. UIKit's columns are separate
+     scroll views. Its outermost scroller only, so a carousel in it still hands a scroll on to it. */
+  :where(html[data-scrolldocument="route"] :is([data-exact-page-stack] > [navigationKey], [data-exact-page-stack] > [data-exact-list-item] > [navigationKey]):not([data-exact-frame]) [data-scroll="true"]:not([data-scroll="true"] *)) { overscroll-behavior: contain; }
+  /* Its bar stays over the content that scrolls under it, as a clear bar does, and so does each box between the bar
+     and the scroller, where it was under the bar, on the bar's ground unless it has its own. The bar and the boxes are
+     fixed to the window where they were, between the edges of the box each lies in (navigation/page-scroll.js `hold`),
+     and the route keeps their room above its scroller. */
+  html[data-scrolldocument="route"] :is([data-exact-page-stack] > [navigationKey], [data-exact-page-stack] > [data-exact-list-item] > [navigationKey])[data-exact-frame] > header { z-index: 1; }
+  html[data-scrolldocument="route"] [data-exact-frame] > [data-exact-page-held] { position: fixed !important; inset: var(--exact-page-top) var(--exact-page-right) auto var(--exact-page-left) !important; width: auto !important; margin-block: 0 !important; z-index: 1; }
+  html[data-scrolldocument="route"] [data-exact-frame][data-exact-page-holds]::before { content: ""; display: block; flex: none; height: var(--exact-page-room); }
+  /* A split's detail that scrolls the page lies in flow from where the detail starts, beside its list, which the rule
+     above pins to the window as the stack's other route; at a fold it moves as the column does (split-motion.js). */
+  html[data-scrolldocument="route"] #exact-root [data-exact-split="detail"][data-exact-frame] { --exact-page-start: calc(var(--exact-split-detail, var(--exact-split, 320px)) + var(--exact-split-move)); margin-inline-start: var(--exact-page-start) !important; inset-inline-start: auto !important; }
+  /* Safari 26 colors the strip under its toolbar from a bar fixed across at least 90% of the window's top and shows
+     the page there otherwise (WebKit `LocalFrameView::fixedContainerEdges`). A lone route's bar spans the window; a
+     split's detail bar reaches under the list to the window's start with a transparent border as wide as the list,
+     clipped back to the detail, so an opaque bar gives the toolbar its color there too and the list draws and takes
+     its taps as before (iPhone Duo simulator, iOS 27.1, light and dark). */
+  html[data-scrolldocument="route"] #exact-root [data-exact-split="detail"][data-exact-frame] > header[data-exact-page-held] { border-inline-start: var(--exact-page-start) solid transparent !important; clip-path: inset(-100vh -100vw -100vh var(--exact-page-start)) !important; }
+  html[data-scrolldocument="route"] #exact-root [data-exact-split="detail"][data-exact-frame]:dir(rtl) > header[data-exact-page-held] { clip-path: inset(-100vh var(--exact-page-start) -100vh -100vw) !important; }
+  :where(html[data-scrolldocument="route"] [data-exact-frame] > [data-exact-page-held]:not(header)) { background-color: var(--exact-background); }
   [data-itemheight], [data-estimateditemheight] { overflow-anchor: none; } /* List keys own the reading anchor. */
   /* LLP 1055 D3: an `svg` is a block, as every node is (declared deviation from HTML's inline replaced svg). */
   img, video, svg { display: block; }

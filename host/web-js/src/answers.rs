@@ -64,7 +64,7 @@ impl<'a> Answers<'a> {
                 r.slices.len > 0
                     && matches!(crate::measures::kind(r), Some(Kind::Type | Kind::Family))
             }),
-            modes: crate::modes::active(plan),
+            modes: crate::modes::runtime(plan),
             slots,
             status,
             status_owners,
@@ -98,6 +98,19 @@ impl<'a> Answers<'a> {
     pub fn status_region(&self, region: u32) -> Option<&[u32]> {
         let owners = &self.status.regions[region as usize];
         (self.status.heads[region as usize] || !owners.is_empty()).then_some(owners)
+    }
+
+    /// The plan's CSS custom-property token map (`modes::properties`), cached once per emission.
+    pub fn properties(&mut self) -> &[(String, String)] {
+        let plan = self.plan;
+        let (props, _) = self.tokens.get_or_insert_with(|| {
+            let every = crate::modes::every_token();
+            (
+                crate::modes::properties(plan),
+                crate::measures::type_properties(plan, every),
+            )
+        });
+        props
     }
 
     /// Row `id`'s bound map ([`crate::measures::map`]).

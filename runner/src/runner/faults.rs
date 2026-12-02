@@ -94,6 +94,8 @@ pub enum FaultFamily {
     Fetch,
     /// HTTP(S) `exactStream` requests (`answer stream`, `pass stream`).
     Stream,
+    /// Source-boundary failures (`fail source`, `pass source`).
+    Source,
 }
 
 /// One armed prefix (D3): how many matching fetches it fails yet (`None`:
@@ -101,9 +103,9 @@ pub enum FaultFamily {
 /// failed since it was armed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fault {
-    /// Request family (`fetch` vs `stream`).
+    /// Request family (`fetch`, `stream`, or `source`).
     pub family: FaultFamily,
-    /// Matches a URL that starts with it.
+    /// Matches a URL prefix (`Fetch`/`Stream`) or exact source name (`Source`).
     pub prefix: String,
     /// The HTTP method selected by this response fixture.
     pub method: Option<String>,
@@ -123,6 +125,16 @@ pub struct Fault {
     pub response: Option<Arc<Response>>,
     /// A scripted HTTP stream schedule or buffered stream reply (`family == Stream`).
     pub stream: Option<Arc<StreamFixture>>,
+    /// Optional custom error message (`family == Source`, `fail source`).
+    pub message: Option<String>,
+    /// Scripted JSON answer (`family == Source`, `answer source`, #2322).
+    pub source_value: Option<serde_json::Value>,
+}
+
+/// Outcome of a live source-boundary fault or answer fixture (`family == Source`).
+pub(crate) enum SourceFault {
+    Fail(String),
+    Answer(serde_json::Value),
 }
 
 fn response_json(response: &Response, after_ms: u32) -> serde_json::Value {
@@ -208,7 +220,18 @@ fn table_spec(entries: &[Fault]) -> String {
     entries
         .iter()
         .map(|f| {
-            let payload = if let Some(stream) = &f.stream {
+            let payload = if f.family == FaultFamily::Source {
+                if let Some(answer) = &f.source_value {
+                    serde_json::json!({ "source": true, "answer": answer }).to_string()
+                } else {
+                    match &f.message {
+                        Some(msg) => {
+                            serde_json::json!({ "source": true, "message": msg }).to_string()
+                        }
+                        None => serde_json::json!({ "source": true }).to_string(),
+                    }
+                }
+            } else if let Some(stream) = &f.stream {
                 serde_json::json!({ "stream": stream_fixture_json(stream) }).to_string()
             } else {
                 f.response
@@ -248,7 +271,7 @@ fn table_fits(entries: &[Fault]) -> Result<(), String> {
 
 impl Fault {
     fn has_payload(&self) -> bool {
-        self.response.is_some() || self.stream.is_some()
+        self.response.is_some() || self.stream.is_some() || self.source_value.is_some()
     }
 
     fn matches(&self, url: &str, method: &str, answers: bool) -> bool {
@@ -294,6 +317,18 @@ fn counts_as_failure(response: Option<&Response>) -> bool {
 }
 
 impl Faults {
+    /// Boot table: carried faults across reload, else explicit launch faults,
+    /// else `EXACT_AGENT_FAIL_FETCH`.
+    pub(crate) fn for_boot(carried: Option<&str>) -> Result<Faults, String> {
+        if let Some(spec) = carried {
+            Ok(Faults::parse(spec).unwrap_or_default())
+        } else if let Some(spec) = crate::time::launch_faults() {
+            Faults::parse(&spec)
+        } else {
+            Faults::from_env()
+        }
+    }
+
     /// The table a launch names: `EXACT_AGENT_FAIL_FETCH`, in
     /// [`Faults::parse`]'s lines, read only in an agent launch.
     pub fn from_env() -> Result<Faults, String> {
@@ -343,15 +378,41 @@ impl Faults {
                 .filter(|s| !s.is_empty())
                 .map(|s| serde_json::from_str::<serde_json::Value>(s).map_err(|e| e.to_string()))
                 .transpose()?;
-            let (family, response, after_ms, stream) = match payload {
-                None => (FaultFamily::Fetch, None, 0, None),
+            let (family, response, after_ms, stream, message, source_value) = match payload {
+                None => (FaultFamily::Fetch, None, 0, None, None, None),
+                Some(v) if v.get("source") == Some(&serde_json::Value::Bool(true)) => {
+                    if let Some(answer) = v.get("answer") {
+                        (
+                            FaultFamily::Source,
+                            None,
+                            0,
+                            None,
+                            None,
+                            Some(answer.clone()),
+                        )
+                    } else {
+                        let message = match v.get("message") {
+                            None | Some(serde_json::Value::Null) => None,
+                            Some(serde_json::Value::String(s)) => Some(s.clone()),
+                            Some(_) => return Err("fail source: message must be a string".into()),
+                        };
+                        (FaultFamily::Source, None, 0, None, message, None)
+                    }
+                }
                 Some(v) if v.get("stream").is_some() && v.get("status").is_none() => {
                     let parsed = parse_stream_fixture(&v["stream"])?;
-                    (FaultFamily::Stream, None, 0, Some(Arc::new(parsed)))
+                    (
+                        FaultFamily::Stream,
+                        None,
+                        0,
+                        Some(Arc::new(parsed)),
+                        None,
+                        None,
+                    )
                 }
                 Some(v) => {
                     let (r, ms) = parse_response(&v)?;
-                    (FaultFamily::Fetch, Some(Arc::new(r)), ms, None)
+                    (FaultFamily::Fetch, Some(Arc::new(r)), ms, None, None, None)
                 }
             };
             let default_failures = match family {
@@ -372,11 +433,19 @@ impl Faults {
                         0
                     }
                 }
+                FaultFamily::Source => {
+                    if source_value.is_some() {
+                        0
+                    } else {
+                        hits
+                    }
+                }
             };
             let failure_hits = count(fields.next())?.unwrap_or(default_failures);
             let method = fields.next().map(check_method).transpose()?;
             if fields.next().is_some()
-                || (method.is_some() && response.is_none() && stream.is_none())
+                || (method.is_some()
+                    && (family == FaultFamily::Source || (response.is_none() && stream.is_none())))
             {
                 return Err("answer fetch: invalid method in launch fixture".into());
             }
@@ -404,6 +473,8 @@ impl Faults {
                 armed,
                 response,
                 stream,
+                message,
+                source_value,
             });
         }
         table_fits(&faults)?;
@@ -459,6 +530,8 @@ impl Faults {
             armed: true,
             response: None,
             stream: None,
+            message: None,
+            source_value: None,
         });
         table_fits(&next)?;
         *table = next;
@@ -502,6 +575,8 @@ impl Faults {
             after_ms,
             response: Some(Arc::new(response)),
             stream: None,
+            message: None,
+            source_value: None,
         });
         table_fits(&next)?;
         *table = next;
@@ -551,6 +626,8 @@ impl Faults {
             armed: true,
             response: None,
             stream: Some(Arc::new(parsed)),
+            message: None,
+            source_value: None,
         });
         table_fits(&next)?;
         *table = next;
@@ -583,6 +660,121 @@ impl Faults {
             found = true;
         }
         found
+    }
+
+    /// Arms a source-boundary fault for `source` with an optional error message and count.
+    pub(crate) fn arm_source(
+        &self,
+        source: &str,
+        message: Option<&str>,
+        times: Option<u32>,
+    ) -> Result<(), String> {
+        if source.is_empty() || source.contains(['\t', '\r', '\n']) {
+            return Err("fail source needs a source name without tabs or newlines".into());
+        }
+        if times == Some(0) {
+            return Err("fail source: `times` is a positive integer".into());
+        }
+        let mut table = self.table();
+        let mut next = table.clone();
+        next.retain(|f| f.family != FaultFamily::Source || f.prefix != source);
+        next.push(Fault {
+            family: FaultFamily::Source,
+            prefix: source.to_string(),
+            method: None,
+            after_ms: 0,
+            times,
+            left: times,
+            hits: 0,
+            failure_hits: table
+                .iter()
+                .find(|f| f.family == FaultFamily::Source && f.prefix == source)
+                .map_or(0, |f| f.failure_hits),
+            armed: true,
+            response: None,
+            stream: None,
+            message: message.map(str::to_string),
+            source_value: None,
+        });
+        table_fits(&next)?;
+        *table = next;
+        Ok(())
+    }
+
+    /// Install a scripted JSON answer for `source` (#2322).
+    pub(crate) fn answer_source(
+        &self,
+        source: &str,
+        value: serde_json::Value,
+    ) -> Result<(), String> {
+        if source.is_empty() || source.contains(['\t', '\r', '\n']) {
+            return Err("answer source needs a source name without tabs or newlines".into());
+        }
+        let mut table = self.table();
+        let mut next = table.clone();
+        next.retain(|f| f.family != FaultFamily::Source || f.prefix != source);
+        next.push(Fault {
+            family: FaultFamily::Source,
+            prefix: source.to_string(),
+            method: None,
+            after_ms: 0,
+            times: None,
+            left: None,
+            hits: 0,
+            failure_hits: table
+                .iter()
+                .find(|f| f.family == FaultFamily::Source && f.prefix == source)
+                .map_or(0, |f| f.failure_hits),
+            armed: true,
+            response: None,
+            stream: None,
+            message: None,
+            source_value: Some(value),
+        });
+        table_fits(&next)?;
+        *table = next;
+        Ok(())
+    }
+
+    /// Stops failing `source`; its hits stay for the test's check.
+    pub(crate) fn pass_source(&self, source: &str) -> bool {
+        let mut table = self.table();
+        let mut found = false;
+        for entry in table
+            .iter_mut()
+            .filter(|f| f.family == FaultFamily::Source && f.prefix == source)
+        {
+            entry.armed = false;
+            found = true;
+        }
+        found
+    }
+
+    /// Consume a live source-boundary fault or scripted answer for `source`.
+    /// When `answers_only` is true, `fail source` entries are ignored (reserved sources).
+    pub(crate) fn take_source(&self, source: &str, answers_only: bool) -> Option<SourceFault> {
+        let mut table = self.table();
+        let entry = table.iter_mut().find(|f| {
+            f.family == FaultFamily::Source
+                && f.live()
+                && f.prefix == source
+                && (!answers_only || f.source_value.is_some())
+        })?;
+        entry.hits += 1;
+        entry.left = entry.left.map(|n| n - 1);
+        if let Some(value) = entry.source_value.clone() {
+            drop(table);
+            self.push_log(format!("source answered (driver fixture): {source}"));
+            return Some(SourceFault::Answer(value));
+        }
+        entry.failure_hits += 1;
+        let msg = entry
+            .message
+            .clone()
+            .unwrap_or_else(|| "source failed (driver fault)".into());
+        drop(table);
+        self.push_log(format!("source failed (driver fault): {source}: {msg}"));
+        Some(SourceFault::Fail(msg))
     }
 
     pub(super) fn count_stream_hit(&self, prefix: &str, method: Option<&str>, is_failure: bool) {
@@ -636,9 +828,9 @@ impl Faults {
     /// Whether a live fault is armed for exactly `point`, uncounted: it holds
     /// a presence move there until it is passed (LLP 1133.010 §9, drive 4).
     pub fn holds(&self, point: &str) -> bool {
-        self.table()
-            .iter()
-            .any(|f| f.live() && f.response.is_none() && f.prefix == point)
+        self.table().iter().any(|f| {
+            f.family == FaultFamily::Fetch && f.live() && f.response.is_none() && f.prefix == point
+        })
     }
 
     /// Whether the table holds nothing.
@@ -660,6 +852,12 @@ impl Faults {
             crate::json::quote(&f.prefix, &mut out);
             if f.family == FaultFamily::Stream {
                 out.push_str(",\"family\":\"stream\"");
+            } else if f.family == FaultFamily::Source {
+                out.push_str(",\"family\":\"source\"");
+            }
+            if let Some(message) = &f.message {
+                out.push_str(",\"message\":");
+                crate::json::quote(message, &mut out);
             }
             if let Some(method) = &f.method {
                 out.push_str(",\"method\":");
@@ -681,6 +879,10 @@ impl Faults {
             }
             if let Some(stream) = &f.stream {
                 out.push_str(&format!(",\"stream\":{}", stream_fixture_json(stream)));
+            }
+            if let Some(answer) = &f.source_value {
+                out.push_str(",\"hasAnswer\":true,\"answer\":");
+                out.push_str(&answer.to_string());
             }
             out.push('}');
         }
@@ -738,7 +940,11 @@ impl<D: DataSource> Runner<D> {
     /// streams are not matched (D5). The journal says so.
     pub fn fault_dispatch(&mut self, r: &RequestOut) -> Option<Dispatch> {
         let request = &r.request;
-        if request.is_native() || request.is_auth() || request.surface.is_some() {
+        if request.is_native()
+            || request.is_auth()
+            || request.is_share_ack()
+            || request.surface.is_some()
+        {
             return None;
         }
         if self.faults.is_empty() {

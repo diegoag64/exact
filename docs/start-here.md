@@ -33,7 +33,8 @@ The only required reading; the rest is lookup. A website reads [Start here: a we
    build warns (`lower-screen-by-state`). Tabs (a sidebar) need no code; a list beside its
    detail on a wide window is one attribute on the list's route, `navigationSplit="split"`,
    on a route positioned as the patterns place it (`position="absolute" inset=0`), which the web
-   needs (in an iOS tab only an iPad splits, where the tab's first route asks). The rows of a list the person deletes from swipe to
+   needs (in an iOS tab only an iPad splits, where the tab's first route asks). What a Back while narrow leaves when the
+   split widens again is a choice (`contract vocab navigationSplitRestore`). The rows of a list the person deletes from swipe to
    delete and open a menu on a long press (`list-detail`, `contract vocab swipe`).
    `haptic("selection")` marks a choice in your own control, `haptic("success")` a task done.
    A chat's messages are bubbles in a transcript that opens at the newest and follows each
@@ -218,6 +219,7 @@ For EAS Build, use [iOS](recipes/eas-ios.md) or [Android](recipes/eas-android.md
 |rows added and removed in a form|`editable-rows`|
 |JSON from an HTTP endpoint (a `GET`, a GraphQL query) with no data module, so no JavaScript engine|`declared-source`|
 |a write that may be refused|`after-a-write`|
+|a slow screen, transition or hitch: measure, and whose it is|`performance`|
 |a failure the person must acknowledge (an alert with OK)|`error-alert`|
 |tabular digits: numeric columns or values changing in place|`numeric-readout`|
 |a number field, a stepper's `step`|`number-field`, `stepper`|
@@ -487,18 +489,18 @@ On iOS, `layout` measures the navigation bar for a projected `header`, its place
    button there says `"bordered"`, and Cancel or Edit says nothing. A field on its own is
    the platform's bordered one; a document's own text (a note's title and body, as Notes
    draws them) says `border="none"`, and a chat's composer is `chat-thread`'s.
-2. **A `header` holds a heading (`h1 "Title"`), one text after it (the subtitle) and
-   buttons** (or a search field, a `tablist`). On iOS that is a closed set: a button or
-   link of one symbol, one text or both (its children writing only their size; `color`
-   goes on the button), a one-part badge, and a readout (`role="status"`) of words,
+2. **A `header` holds a heading (`h1 "Title"`), a text with words after it (the subtitle)
+   and buttons** (or a search field, a `tablist`). On iOS a button or link holds one
+   symbol, one text or both, directly or in plain layout boxes. Write `color` on the
+   button. The bar also holds a one-part badge and a readout (`role="status"`) of words,
    symbols, dots and one spinner, drawn as written with no glass. Anything else (a
-   spinner or a picture alone, a second text, a switch, a button with a dot beside its
-   label) fails the build of an app that ships iOS (`lower-header-item`, naming the
-   repair): put it below the `header`, or say `navigationBar="none"` and draw the header
-   yourself. Inside a box around the heading, only the title shows. Android's top app
-   bar and tvOS's bar leave out a readout, Android the subtitle, the avatar and the tap
-   on the title too, and the Mac draws the header in the page for a readout holding a
-   spinner; `header-item-left-out` names each, but the title's own parts, for the
+   spinner or a picture alone, a second text with words, a switch, a button with a dot
+   beside its label) fails the build of an app that ships iOS (`lower-header-item`).
+   Put it below the `header`, or say `navigationBar="none"` and draw the header yourself. Inside a box around the heading, only the title shows. Android's top app
+   bar and tvOS's bar leave out a readout. Android projects a plain-text subtitle but
+   leaves out glyph-line subtitles, the avatar and the tap on the title. The Mac draws
+   the header in the page for a readout holding a spinner. `header-item-left-out` names
+   each, but the title's own parts, for the
    targets you ship. A readout's automatic size is at most a third of the bar's width
    and 44 points high, a trailing or bottom margin is not kept, and it takes the page's
    type and colour (write the `font-size` and `color` you want). Desktop Linux and the

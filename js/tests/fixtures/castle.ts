@@ -211,6 +211,8 @@ function answer(source: string, args: unknown[], store: Store): unknown {
     case "remember": return remember(store);
     case "login": return login(text(args, 0), text(args, 1), store);
     case "profile": return profile(store);
+    case "readResponse": return readResponse(text(args, 0));
+    case "readResponseBody": return readResponseBody(text(args, 0));
     case "logout": return logout(store);
     case "stuck": return stuck();
     case "refused": return refused();
@@ -426,6 +428,95 @@ function answer(source: string, args: unknown[], store: Store): unknown {
     }
     default: throw new DataError("UnknownSource", source);
   }
+}
+
+async function readResponse(method: string): Promise<string> {
+  const reply = await fetch(API, { method });
+  const json = reply.clone().json().then((value) => ({ value }), (error: Error) => ({ error: error.name }));
+  const buffer = await reply.clone().arrayBuffer();
+  const bytes = await (reply.clone() as Response & { bytes(): Promise<Uint8Array> }).bytes();
+  const blob = await reply.clone().blob();
+  return JSON.stringify({
+    status: reply.status,
+    text: await reply.text(),
+    json: await json,
+    buffer: [...new Uint8Array(buffer)],
+    bytes: [...bytes],
+    blob: [...new Uint8Array(await blob.arrayBuffer())],
+    type: blob.type,
+    used: reply.bodyUsed,
+    again: await reply.text().then((value) => ({ value }), (error: Error) => ({ error: error.name })),
+  });
+}
+
+async function readResponseBody(method: string): Promise<string> {
+  const reply = await fetch(API, { method });
+  const body = reply.body;
+  if (body === null) {
+    return JSON.stringify({
+      status: reply.status,
+      isNull: true,
+      used: reply.bodyUsed,
+    });
+  }
+  const same = body === reply.body;
+  const hasReader = typeof body === "object" && "getReader" in body;
+  const usedBefore = reply.bodyUsed;
+  // Clone AFTER touching .body (tees the original stream and replaces reply.body with branch 0, per WHATWG Fetch).
+  const cloned = reply.clone();
+  const afterTextSource = reply.clone();
+  const reader = reply.body!.getReader();
+  const lockedTextErr = await reply.text().then(() => "ok", (e: Error) => e.name);
+  let lockedCloneErr = "ok";
+  try { reply.clone(); } catch (e) { lockedCloneErr = (e as Error).name; }
+  const chunks: number[] = [];
+  let chunkCount = 0;
+  for (;;) {
+    const step = await reader.read();
+    if (step.done) break;
+    chunkCount += 1;
+    chunks.push(...step.value);
+  }
+  const usedAfter = reply.bodyUsed;
+  const cloneText = await cloned.text();
+  // Reading .body AFTER .text() returns a closed, locked, disturbed stream (matching WHATWG Fetch).
+  const preText = await afterTextSource.text();
+  const dead = afterTextSource.body;
+  const deadSame = dead === afterTextSource.body;
+  const deadLocked = dead !== null && dead.locked;
+  // Also test buffered Response consumed via .text() BEFORE .body is ever touched.
+  const bufferedUsed = new Response(preText);
+  await bufferedUsed.text();
+  const bufferedDead = bufferedUsed.body;
+  const bufferedDeadOk =
+    bufferedDead !== null &&
+    bufferedDead === bufferedUsed.body &&
+    bufferedDead.locked &&
+    bufferedUsed.bodyUsed;
+  // new Response(stream).body returns the original stream; new Response(null).body is null.
+  const custom = new ReadableStream({ start(c) { c.enqueue(new Uint8Array([1, 2])); c.close(); } });
+  const customSame = new Response(custom).body === custom;
+  const nullBody = new Response(null).body === null;
+  return JSON.stringify({
+    status: reply.status,
+    isNull: false,
+    same,
+    hasReader,
+    usedBefore,
+    lockedTextErr,
+    lockedCloneErr,
+    chunks,
+    chunkCount,
+    usedAfter,
+    cloneText,
+    preText,
+    deadSame,
+    deadLocked,
+    deadUsed: afterTextSource.bodyUsed,
+    bufferedDeadOk,
+    customSame,
+    nullBody,
+  });
 }
 
 (globalThis as any).exact = {

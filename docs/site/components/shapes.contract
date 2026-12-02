@@ -71,10 +71,12 @@ shape Crumb
 shape Page
   slug: string
   path: string
+  canonical: string
   movedFrom: string[]
   section: string
   crumbs: Crumb[]
   title: string
+  headTitle: string
   description: string
   subtitle: string
   updated: string
@@ -124,12 +126,18 @@ shape AgentLink
   detail: string
   href: string
 
+shape NavSuggestion
+  title: string
+  items: NavItem[]
+
 shape Nav
   tabs: NavTab[]
   groups: NavGroup[]
+  suggestions: NavSuggestion[]
   year: string
   shareImage: string
   siteName: string
+  homeTitle: string
   agentIntro: string
   startPrompt: string
   startLabel: string
@@ -166,9 +174,14 @@ shape SearchHit
   id: string
   href: string
   title: SearchPart[]
-  path: string
-  snippet: SearchPart[]
+  description: SearchPart[]
   nested: bool
+  index: number
+
+shape SearchSection
+  id: string
+  title: string
+  hits: SearchHit[]
 
 // A small link or button the platform washes on hover: the wash gets room around its contents and the
 // sidebar's radius, and the negative margin keeps the contents where they were.

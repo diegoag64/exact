@@ -9,7 +9,7 @@ impl<D: DataSource> Presenter<D> {
     pub fn type_text(&mut self, id: ViewId, text: &str) -> Result<String, String> {
         if !self.alert_allows(id)
             || self.host.route_visibility(id).1
-            || events::css_hidden(self.host.kernel(), id, self.alert_root())
+            || events::css_hidden(self.host.kernel(), id, &self.alert_roots())
         {
             return Err(format!("view {id} is hidden or inert"));
         }
@@ -28,6 +28,11 @@ impl<D: DataSource> Presenter<D> {
             } else {
                 text.to_owned()
             };
+            let location = self
+                .host
+                .runner_mut()
+                .resolve_external(&location)
+                .map_err(|reason| format!("open {location}: {reason}"))?;
             let error = self
                 .host
                 .dispatch_at(id, Event::Navigate(location), self.host.now());
@@ -88,7 +93,7 @@ impl<D: DataSource> Presenter<D> {
         if self.focus() != Some(id)
             && self.focusable(id)
             && !self.host.route_visibility(id).1
-            && !events::css_hidden(self.host.kernel(), id, self.alert_root())
+            && !events::css_hidden(self.host.kernel(), id, &self.alert_roots())
         {
             if let Some(e) = self.set_focus(Some(id), now) {
                 return Err(e);
@@ -221,7 +226,7 @@ impl<D: DataSource> Presenter<D> {
 
     /// The commands a handler's commits issue, run as the web runs them,
     /// at once, and theirs in turn; 16 rounds bound a handler that loops.
-    fn run_commands_now(&mut self) {
+    pub(super) fn run_commands_now(&mut self) {
         for _ in 0..16 {
             self.run_queued_commands();
             if self.commands.is_empty() {
@@ -461,8 +466,10 @@ impl<D: DataSource> Presenter<D> {
         // A target that takes no focus leaves it where it is, as the web's
         // `focus()` on one does: the key goes to whatever holds the focus,
         // or to the page's shortcuts when nothing does (pomodoro F5). A
-        // surface that refused the key above keeps it refused.
-        if !self.focusable(id) && self.input_surface(id).is_some() {
+        // surface that refused the key above keeps it refused. Tab, which
+        // no surface is offered, goes on to the first root's `key` handler
+        // and its default.
+        if !self.focusable(id) && self.input_surface(id).is_some() && !self.root_hears_key(id) {
             return Err(format!("view {id} cannot take focus"));
         }
         // A release goes where its press left the focus: a radio's arrow
@@ -493,17 +500,16 @@ impl<D: DataSource> Presenter<D> {
     /// A key down at a world's canvas (or a node inside one) for the `key`
     /// handlers there and above, the target focused first as a keyboard's
     /// focus is: Some(prevented) when they heard it, None when the target
-    /// takes no focus (the world alone has the key, as before).
+    /// takes no focus (the world alone has the key, as before). The first
+    /// root takes none for its `key` handler and hears the key with nothing
+    /// focused (`root_hears_key`).
     fn canvas_key(&mut self, id: ViewId, key: &str, code: &str, repeat: bool) -> Option<bool> {
-        if self.focus != Some(id) {
-            if !self.focusable(id) {
-                return None;
-            }
+        if self.focus != Some(id) && self.focusable(id) {
             if let Some(e) = self.set_focus(Some(id), self.host.now()) {
                 eprintln!("exact: {e}");
             }
         }
-        if self.focus != Some(id) {
+        if self.focus != Some(id) && !self.root_hears_key(id) {
             return None;
         }
         let name = if key == "Space" { " " } else { key };
@@ -513,6 +519,17 @@ impl<D: DataSource> Presenter<D> {
             eprintln!("exact: {e}");
         }
         Some(prevented)
+    }
+
+    /// Whether `id` is the first root with a `key` or `keycapture` handler
+    /// while nothing is focused: a key typed at it reaches that handler
+    /// (`key_event`), though the root takes no focus for it.
+    fn root_hears_key(&self, id: ViewId) -> bool {
+        self.focus.is_none()
+            && self.host.roots().first() == Some(&id)
+            && [EventKind::Key, EventKind::Keycapture]
+                .iter()
+                .any(|kind| self.handler_target(id, *kind) == Some(id))
     }
 
     /// A Tab stop (LLP 1088 D7.3), with radio groups, tablists and alert
@@ -525,7 +542,10 @@ impl<D: DataSource> Presenter<D> {
 
     /// A focus candidate before radio groups and tablists reduce to one
     /// Tab stop. A TV remote uses every candidate (LLP 1115.001.003 D4).
-    /// An authored negative `tabindex` excludes a candidate.
+    /// An authored negative `tabindex` excludes a candidate. `boxed` says
+    /// which nodes have a box to show and is no scope: an inline node is a
+    /// candidate by its own rectangle, so a search of part of the tree
+    /// walks only that part, as a dialog's opening does.
     pub(super) fn focus_stop(&self, id: ViewId, boxed: &BTreeSet<ViewId>) -> bool {
         let explicit = self
             .host
@@ -549,40 +569,21 @@ impl<D: DataSource> Presenter<D> {
     /// `BringIntoViewOnFocusChange` has it.
     pub(crate) fn move_focus(&mut self, backward: bool, now_ms: f64) -> Option<String> {
         let before = self.focus;
-        let error = self.move_focus_filtered(backward, now_ms, |_, _| true);
+        let error = self.step_focus(backward, now_ms);
         if let Some(id) = self.focus.filter(|f| Some(*f) != before) {
             self.keep_in_view(id, reveal::Cause::FocusMove);
         }
         error
     }
 
-    pub(super) fn move_focus_filtered(
-        &mut self,
-        backward: bool,
-        now_ms: f64,
-        include: impl Fn(&Self, ViewId) -> bool,
-    ) -> Option<String> {
-        let boxed = self
-            .shown_boxes()
-            .into_iter()
-            .filter(|id| include(self, *id))
-            .collect();
-        self.move_focus_in(backward, now_ms, &boxed)
-    }
-
-    pub(super) fn move_focus_in(
-        &mut self,
-        backward: bool,
-        now_ms: f64,
-        boxed: &BTreeSet<ViewId>,
-    ) -> Option<String> {
+    fn step_focus(&mut self, backward: bool, now_ms: f64) -> Option<String> {
+        let boxed = &self.shown_boxes();
         let mut order: Vec<(i64, usize, ViewId)> = Vec::new();
         let mut start = None;
         let scope = self.alert_tab_scope();
         // A focused candidate that is no stop is the starting point: a box
-        // among `boxed`, or an inline node whose paragraph is. One outside
-        // them (the page's focus, when a dialog popover opens) is not: that
-        // search starts from the first stop.
+        // the display shows, or an inline node whose paragraph is one. Any
+        // other focus is not: that search starts as from no focus.
         let focused = (self.focus).filter(|f| {
             let candidate = boxed.contains(f)
                 || self.inline_box(*f).is_some()
@@ -781,6 +782,10 @@ impl<D: DataSource> Presenter<D> {
             if prevented || self.focus.is_some() {
                 return;
             }
+            // Then its `copy`, `cut` or `paste` handler hears the chord.
+            if self.root_clipboard_key(self.chord_key(name, code), now_ms) {
+                return;
+            }
             self.key_default(name, code, repeat, now_ms);
             return;
         };
@@ -790,7 +795,7 @@ impl<D: DataSource> Presenter<D> {
             self.remote_key(id, (name, code, repeat), now_ms);
             return;
         }
-        if events::css_hidden(self.host.kernel(), id, self.alert_root()) {
+        if events::css_hidden(self.host.kernel(), id, &self.alert_roots()) {
             if name == "Tab" {
                 self.key_default(name, code, repeat, now_ms);
             }

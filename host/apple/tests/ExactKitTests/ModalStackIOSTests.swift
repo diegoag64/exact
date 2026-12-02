@@ -215,6 +215,16 @@ final class ModalStackIOSTests: XCTestCase {
     private func checkHistoryMenu(_ session: ExactSession, in nav: UINavigationController, authoredNavigate: Bool) throws {
         let original = nav.viewControllers
         XCTAssertEqual(original.count, 5)
+        let routes = try original.map { try XCTUnwrap($0 as? RouteController) }
+        let chat = routes[2]
+        let heading = try XCTUnwrap(HeaderShape.bar(of: chat.node)?.heading)
+        session.presenter.apply(wireBatch([
+            ["op": "props", "id": heading.id, "set": ["text": ""]],
+            ["op": "props", "id": chat.node.id, "set": ["headTitle": "Conversation"]]
+        ]))
+        XCTAssertEqual(chat.navigationItem.title, "")
+        XCTAssertEqual(chat.navigationItem.backButtonTitle, "Conversation")
+        XCTAssertEqual(chat.navigationItem.backButtonDisplayMode, .minimal)
         let root = try node(session, "navigation")
         if !authoredNavigate { root.handlers.remove("navigate") }
         let journalBefore = session.agent(#"{"op":"logs","since":0}"#)
@@ -234,11 +244,21 @@ final class ModalStackIOSTests: XCTestCase {
             let frame = try XCTUnwrap(element["frame"] as? [Double])
             return try TouchRunner.aim(CGPoint(x: frame[0] + frame[2] / 2, y: frame[1] + frame[3] / 2), in: XCTUnwrap(window))
         }
+        let window = try XCTUnwrap(window)
         var hold = try at(back)
-        hold.merge(["op": "drag", "to": hold["point"]!, "screenTo": hold["screen"]!, "press": 0.8, "hold": 0.0, "velocity": 0.0]) { _, new in new }
+        let away = try TouchRunner.aim(CGPoint(x: window.bounds.width * 0.7, y: window.bounds.height * 0.85), in: window)
+        hold.merge(["op": "drag", "to": away["point"]!, "screenTo": away["screen"]!, "press": 2.4, "hold": 0.3, "velocity": 600.0]) { _, new in new }
         XCTAssertEqual(try touch.ask(hold)["done"] as? Bool, true)
+        XCTAssertEqual(nav.viewControllers, original, "releasing away dismisses without a pop")
+        XCTAssertEqual(session.agent(#"{"op":"logs","since":0}"#).components(separatedBy: "(back)").count,
+                       journalBefore.components(separatedBy: "(back)").count)
+        var select = try at(back)
+        select.merge(["op": "drag", "to": select["point"]!, "screenTo": select["screen"]!, "press": 0.8, "hold": 0.0, "velocity": 0.0]) { _, new in new }
+        XCTAssertEqual(try touch.ask(select)["done"] as? Bool, true)
         let after = try elements()
-        let evidence = XCTAttachment(data: try JSONSerialization.data(withJSONObject: after, options: [.prettyPrinted, .sortedKeys]), uniformTypeIdentifier: "public.json")
+        let observations: [String: Any] = ["runtime": UIDevice.current.systemVersion, "screen": try touch.ask(["op": "screen"]),
+                                          "button": back, "dismiss": hold, "select": select, "elements": after]
+        let evidence = XCTAttachment(data: try JSONSerialization.data(withJSONObject: observations, options: [.prettyPrinted, .sortedKeys]), uniformTypeIdentifier: "public.json")
         evidence.name = "Back history after the XCTest long press"
         evidence.lifetime = .keepAlways
         add(evidence)
@@ -248,7 +268,9 @@ final class ModalStackIOSTests: XCTestCase {
         XCTAssertEqual(nav.viewControllers, original, "opening history must not perform an adjacent Back")
         let menuDepth = try XCTUnwrap(after[menu]["depth"] as? Int)
         let contents = after.dropFirst(menu + 1).prefix { ($0["depth"] as? Int ?? 0) > menuDepth }
-        let entries = contents.filter { ["MenuItem", "Button"].contains($0["type"] as? String ?? "") && $0["label"] as? String == "Detail" }
+        let rows = contents.filter { ["MenuItem", "Button"].contains($0["type"] as? String ?? "") }
+        XCTAssertEqual(Array(rows.prefix(3).compactMap { $0["label"] as? String }), ["Detail", "Conversation", "Detail"])
+        let entries = rows.filter { $0["label"] as? String == "Detail" }
         XCTAssertEqual(entries.count, 2, "the menu contains both visits to /detail")
         var tap = try at(XCTUnwrap(entries.last))
         tap["op"] = "tap"
@@ -512,6 +534,36 @@ final class ModalStackIOSTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 0.3)
     }
 
+    func testUIKitDismissalWithoutDelegateCallbackRestoresBackgroundInput() throws {
+        guard hostedWindowScene() != nil else {
+            throw missing("scene", "UIKit must present and dismiss the sheet")
+        }
+        let session = try fixture("dismissal-without-delegate", fullScreen: true)
+        let presenter = session.presenter
+        let modals = presenter.modalHost
+        let agent = Agent(session: session)
+        let background = try XCTUnwrap(presenter.navigationHost.primaryOwner?.view)
+        XCTAssertTrue(background.isUserInteractionEnabled)
+        XCTAssertFalse(background.accessibilityElementsHidden)
+
+        try press(session, "sheet")
+        until("the sheet is visible") { modals.active && !agent.nativeInFlight() }
+        let sheet = try XCTUnwrap(presented().last)
+        let owner = try XCTUnwrap(sheet.presentingViewController)
+        XCTAssertFalse(background.isUserInteractionEnabled)
+        XCTAssertTrue(background.accessibilityElementsHidden)
+
+        owner.dismiss(animated: true)
+        until("the dismissed sheet no longer owns the background") { !modals.active && !agent.nativeInFlight() }
+        XCTAssertNil(owner.presentedViewController)
+        XCTAssertTrue(background.isUserInteractionEnabled)
+        XCTAssertFalse(background.accessibilityElementsHidden)
+
+        let openSheet = try node(session, "sheet")
+        XCTAssertNil(agent.tap(["id": Int(openSheet.id)])["error"])
+        until("a tap can open the sheet again") { modals.active && !agent.nativeInFlight() }
+    }
+
     /// LLP 1035.001 D1: a root whose key names no route keeps what is left of
     /// the stack it showed. Chat-rooms (bake-off round 6) keyed its list route
     /// "rooms" while its root named the visit, `${top(nav).id}`, "0" at the
@@ -749,6 +801,128 @@ final class ModalStackIOSTests: XCTestCase {
         until("the deferred modal route presents automatically after dialog dismissal") {
             p.modalHost.routes.last?.node.id == 4 && !p.modalHost.inTransition
         }
+    }
+
+    /// A press that closes a painted (top-layer) dialog and opens a
+    /// full-screen route in one turn: the dialog leaves with no transition,
+    /// and the route presents as soon as it is gone, with no later batch.
+    func testFullScreenRoutePresentsAtOnceAfterATopLayerDialogCloses() throws {
+        guard let scene = hostedWindowScene() else { throw missing("scene", "modal presentation needs a window scene") }
+        let session = ExactApp.shared.makeSession(label: "fullscreen-after-top-layer")
+        sessions.append(session)
+        XCTAssertNotNil(session.boot(plan: Data(), size: CGSize(width: 402, height: 874)).error)
+        let view = ExactView(session: session), host = UIViewController()
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.addSubview(view)
+        view.frame = host.view.bounds
+        self.window = window
+        self.host = host
+        let p = session.presenter
+        p.viewport.frame = host.view.bounds
+        session.firstDrawMs = ExactEnv.wall()
+        func frame(_ id: Int, _ height: Double = 874) -> [String: Any] {
+            ["op": "frame", "id": id, "x": 0.0, "y": 0.0, "w": 402.0, "h": height]
+        }
+        p.apply(wireBatch([
+            ["op": "create", "id": 1, "kind": "view", "props": ["navigationBack": "back", "navigationKey": "home"]], frame(1),
+            ["op": "create", "id": 2, "kind": "view", "props": ["navigationKey": "home"]], frame(2),
+            ["op": "create", "id": 20, "kind": "view", "props": ["semanticTag": "dialog", "id": "menu"]], frame(20, 180),
+            ["op": "style", "id": 20, "style": ["background_color": [255, 255, 255, 255], "written": ["background_color"]]],
+            ["op": "children", "id": 1, "ids": [2, 20]], ["op": "roots", "ids": [1]],
+        ]))
+        p.dialogCommand("showModal", "menu")
+        until("the top-layer dialog is presented") { presented().count == 1 && !p.menus.inTransition }
+
+        p.dialogCommand("close", "menu")
+        p.apply(wireBatch([
+            ["op": "create", "id": 5, "kind": "view", "props": ["navigationKey": "food", "navigationPresentation": "fullscreen"]], frame(5),
+            ["op": "children", "id": 1, "ids": [2, 20, 5]],
+            ["op": "props", "id": 1, "set": ["navigationKey": "food"]],
+        ]))
+        until("the full-screen route presents once the dialog is gone", 2) {
+            p.modalHost.routes.last?.node.id == 5 && !p.modalHost.inTransition
+        }
+    }
+
+    /// A route covered inside a modal presentation's own stack is not inert behind
+    /// the presentation, so its header bar button stays enabled across a push and
+    /// non-animated pop under the agent (#2802).
+    func testModalHeaderButtonStaysEnabledAfterPushAndPopInsideModal() throws {
+        guard let scene = hostedWindowScene() else { throw missing("scene", "modal presentation needs a window scene") }
+        let session = ExactApp.shared.makeSession(label: "modal-header-push-pop")
+        sessions.append(session)
+        XCTAssertNotNil(session.boot(plan: Data(), size: CGSize(width: 402, height: 874)).error)
+        let view = ExactView(session: session), host = UIViewController()
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.addSubview(view)
+        view.frame = host.view.bounds
+        self.window = window
+        self.host = host
+        let p = session.presenter
+        p.viewport.frame = host.view.bounds
+        session.firstDrawMs = ExactEnv.wall()
+        func frame(_ id: Int, _ height: Double = 874) -> [String: Any] {
+            ["op": "frame", "id": id, "x": 0.0, "y": 0.0, "w": 402.0, "h": height]
+        }
+        p.apply(wireBatch([
+            ["op": "create", "id": 1, "kind": "view", "props": ["navigationBack": "back", "navigationKey": "list"]], frame(1),
+            ["op": "create", "id": 2, "kind": "view", "props": ["navigationKey": "home"]], frame(2),
+            ["op": "create", "id": 3, "kind": "view", "props": ["navigationKey": "list", "navigationPresentation": "modal"]], frame(3),
+            ["op": "create", "id": 4, "kind": "view", "props": ["semanticTag": "header"]], frame(4, 44),
+            ["op": "create", "id": 5, "kind": "button", "props": ["testId": "close", "ariaLabel": "Close"], "handlers": ["press"]], frame(5, 44),
+            ["op": "create", "id": 6, "kind": "text", "props": ["text": "Close"]], frame(6, 20),
+            ["op": "create", "id": 7, "kind": "text", "props": ["text": "List", "accessibilityRole": "heading", "accessibilityLevel": "2"]], frame(7, 24),
+            ["op": "children", "id": 5, "ids": [6]],
+            ["op": "children", "id": 4, "ids": [5, 7]],
+            ["op": "children", "id": 3, "ids": [4]],
+            ["op": "children", "id": 1, "ids": [2, 3]],
+            ["op": "roots", "ids": [1]],
+        ]))
+        until("the modal route presents with its navigation stack") {
+            p.navigationHost.modalNavigation != nil && !p.modalHost.inTransition
+        }
+        let secondary = try XCTUnwrap(p.navigationHost.modalNavigation)
+        let home = try XCTUnwrap(p.views[2])
+        let close = try XCTUnwrap(p.views[5])
+        let listController = try XCTUnwrap(secondary.viewControllers.first)
+        XCTAssertTrue(home.inert, "background route under modal must be inert")
+        XCTAssertFalse(close.inert, "modal header button must not be inert")
+        XCTAssertEqual(listController.navigationItem.leftBarButtonItems?.first?.isEnabled, true)
+
+        // Push a detail route inside the modal stack; UIKit detaches `list` from the window.
+        p.apply(wireBatch([
+            ["op": "create", "id": 8, "kind": "view", "props": ["navigationKey": "item"]], frame(8),
+            ["op": "create", "id": 9, "kind": "view", "props": ["semanticTag": "header"]], frame(9, 44),
+            ["op": "create", "id": 10, "kind": "text", "props": ["text": "Edit", "accessibilityRole": "heading", "accessibilityLevel": "2"]], frame(10, 24),
+            ["op": "children", "id": 9, "ids": [10]],
+            ["op": "children", "id": 8, "ids": [9]],
+            ["op": "children", "id": 1, "ids": [2, 3, 8]],
+            ["op": "props", "id": 1, "set": ["navigationKey": "item"]],
+        ]))
+        until("the detail route pushes inside the modal stack") {
+            secondary.viewControllers.count == 2 && !p.navigationHost.inTransition
+        }
+        XCTAssertTrue(home.inert, "background route stays inert while pushed inside modal")
+        XCTAssertFalse(close.inert, "covered route inside the top modal's stack is not inert behind the modal")
+        XCTAssertEqual(listController.navigationItem.leftBarButtonItems?.first?.isEnabled, true)
+
+        // Pop back to `list` without animation (as the agent does) and check Close stays enabled.
+        p.apply(wireBatch([
+            ["op": "children", "id": 1, "ids": [2, 3]],
+            ["op": "remove", "id": 8],
+            ["op": "remove", "id": 9],
+            ["op": "remove", "id": 10],
+            ["op": "props", "id": 1, "set": ["navigationKey": "list"]],
+        ]))
+        until("the detail route pops back to the modal root") {
+            secondary.viewControllers.count == 1 && !p.navigationHost.inTransition
+        }
+        XCTAssertFalse(close.inert)
+        XCTAssertEqual(listController.navigationItem.leftBarButtonItems?.first?.isEnabled, true)
     }
 
 }

@@ -17,6 +17,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 mod grouped;
+mod marker;
 
 /// A painted frame: the grid, and the boxes a press can hit, in paint order.
 pub struct Painted {
@@ -81,9 +82,36 @@ pub fn paint(scene: &Scene<'_>, roots: &[ViewId], cols: usize, rows: usize, top:
     };
     let clip = out.grid.bounds();
     let dy = top as f32 * ROW;
+    let mut fixed = Vec::new();
+    let mut markers = marker::Markers::default();
     for &root in roots {
         if let Some(n) = scene.kernel.node(root) {
-            node(scene, &mut out, n, clip, 0.0, dy, false);
+            node(
+                scene,
+                &mut out,
+                &mut markers,
+                n,
+                clip,
+                0.0,
+                dy,
+                false,
+                Some(&mut fixed),
+            );
+        }
+    }
+    for id in fixed {
+        if let Some(n) = scene.kernel.node(id) {
+            node(
+                scene,
+                &mut out,
+                &mut markers,
+                n,
+                clip,
+                0.0,
+                0.0,
+                false,
+                None,
+            );
         }
     }
     for &layer in &scene.layers {
@@ -97,7 +125,7 @@ pub fn paint(scene: &Scene<'_>, roots: &[ViewId], cols: usize, rows: usize, top:
         if let Some(n) = scene.kernel.node(layer) {
             let f = n.frame;
             out.layer = Some(cells(f.x - dx, f.y - ldy, f.width, f.height));
-            node(scene, &mut out, n, clip, dx, ldy, true);
+            node(scene, &mut out, &mut markers, n, clip, dx, ldy, true, None);
         }
     }
     out.grid.limit_colors(scene.colors);
@@ -176,14 +204,17 @@ fn is_layer(n: &NodeRef<'_>) -> bool {
     n.props.str(PropId::SemanticTag) == Some("dialog") || n.props.contains(PropId::Popover)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn node(
     scene: &Scene<'_>,
     out: &mut Painted,
+    markers: &mut marker::Markers,
     n: NodeRef<'_>,
     clip: CellRect,
     dx: f32,
     dy: f32,
     layer: bool,
+    mut fixed: Option<&mut Vec<ViewId>>,
 ) {
     let kernel = scene.kernel;
     let id = n.id;
@@ -198,6 +229,15 @@ fn node(
     // A dialog or popover paints only as an open layer, after everything.
     if is_layer(&n) && !layer {
         return;
+    }
+    // Viewport-fixed boxes paint unclipped at viewport origin after scrolled roots (LLP 1083.001).
+    if let Some(deferred) = fixed.as_deref_mut() {
+        if n.layout_position() == exact_kernel::PositionType::Fixed
+            && n.fixed_containing_block() == Some(exact_kernel::FixedContainingBlock::Viewport)
+        {
+            deferred.push(id);
+            return;
+        }
     }
     let f = n.frame;
     let rect = cells(f.x - dx, f.y - dy, f.width, f.height);
@@ -247,6 +287,7 @@ fn node(
         }
         border(scene, out, &n, rect, clip, current);
         grouped::separator(scene, out, &n, clip, dx, dy);
+        markers.draw(scene, &mut out.grid, &n, rect, clip, dy);
     }
     let [bt, br, bb, bl] = n.style.border_widths_in(&kernel.env_of(n.id));
     let (pl, _, pr, _) = kernel.resolved_padding(n.key).unwrap_or_default();
@@ -308,7 +349,17 @@ fn node(
     }
     if n.node_type != NodeType::Text && !native_button {
         for child in n.child_nodes() {
-            node(scene, out, child, child_clip, dx, child_dy, false);
+            node(
+                scene,
+                out,
+                markers,
+                child,
+                child_clip,
+                dx,
+                child_dy,
+                false,
+                fixed.as_deref_mut(),
+            );
         }
     }
     // A one-column indicator at the inner right edge (LLP 1101 §4), over
@@ -632,7 +683,17 @@ fn run_paints(
             out.push(RunPaint { id: node.id, style });
             return;
         }
-        for child in node.child_nodes().filter(|n| n.node_type == NodeType::Text) {
+        for child in node.child_nodes() {
+            // An image in the text is a run that draws no cell (LLP 1011.002).
+            // Its paint is its paragraph's, so an ellipsis that falls to its
+            // run reaches the paragraph.
+            if child.inline_box().is_some() {
+                out.push(RunPaint { id: node.id, style });
+                continue;
+            }
+            if child.node_type != NodeType::Text || !child.is_shown_run() {
+                continue;
+            }
             let mut next = style;
             if child.style.mask.has(exact_kernel::StyleId::TextColor) {
                 next.fg = rgb(child.style.text_color.resolve(scene.dark));
@@ -666,7 +727,8 @@ fn run_paints(
         &mut out,
     );
     // Text and its inline Text descendants have one canonical run per
-    // text prop, including empty text. Both walks stop at an own text prop.
+    // text prop, including empty text, and one per image the paragraph
+    // displays. Both walks stop at an own text prop.
     debug_assert_eq!(out.len(), runs.len());
     for (paint, run) in out.iter_mut().zip(runs) {
         paint.style.bold = run.style.font_weight >= 600;
@@ -873,7 +935,7 @@ fn field(
     clip: CellRect,
     current: ColorValue,
 ) {
-    let value = n.props.str(PropId::Value).unwrap_or("");
+    let value = exact_kernel::control::bound_field_value(n.props);
     let focused = scene.focus == Some(n.id);
     let multiline = n.props.str(PropId::SemanticTag) == Some("textarea");
     let mut style = base_style(scene, n, current);
@@ -883,12 +945,12 @@ fn field(
         clusters(n.props.str(PropId::Placeholder).unwrap_or(""))
     } else if n.props.str(PropId::Type) == Some("password") {
         // A password field shows a bullet per character, never the text.
-        clusters(value)
+        clusters(&value)
             .into_iter()
             .map(|_| ("•".to_string(), 1))
             .collect()
     } else {
-        clusters(value)
+        clusters(&value)
     };
     let inner = clip.intersect(content);
     let width = content.w.max(1) as usize;

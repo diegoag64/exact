@@ -17,6 +17,11 @@ extension NavigationHost {
     /// Whether the platform's Back goes from the selected route (LLP 1115 D5).
     var canInvokeBack: Bool { back != nil }
 
+    /// Whether Back goes from `route` once it is on top: a covered route's
+    /// bar item shows the Back its own control allows, so a pop does not
+    /// bring in the Back of the route it leaves.
+    func canInvokeBack(from route: NodeView) -> Bool { back(from: route) != nil }
+
     /// The agent's `back` from a pushed route (LLP 1116.006 D4): UIKit's
     /// Back button, ending where its pop ends (`goBack`), as tvOS's Menu
     /// does; over a tab's root or a plain tab that More shows, More's Back
@@ -24,15 +29,57 @@ extension NavigationHost {
     /// beneath its top (a sheet's own root is the sheet's); "" when it went,
     /// else why not.
     func agentBack() -> String? {
+        #if os(iOS)
+        if let split, let search = split.pairedSearch, modalNavigation == nil {
+            if let inspector = split.inspecting, inspector.key == selectedKey {
+                guard back != nil else { return backRefusal }
+                split.inspectorClosed()
+                return ""
+            }
+            if split.searchState.primaryForeground && (splitPrimaryExposed || !split.searchState.detailExposed) {
+                guard splitPrimaryExposed, search.controller.isActive || search.open else { return "the list has no Back action" }
+                search.closeFromAgent()
+                return ""
+            }
+            let nav = split.controller.isCollapsed && split.detail.viewControllers.count == 1 ? split.list : split.detail
+            let bar = split.nested ? split.list.navigationBar : split.detail.navigationBar
+            guard split.searchState.detailExposed, nav.viewControllers.count > 1, bar.window != nil, !bar.isHidden, bar.alpha > 0.01,
+                  (split.detail.topViewController as? RouteController)?.navigationItem.hidesBackButton == false else {
+                return "the detail has no visible Back action"
+            }
+            guard back != nil else { return backRefusal }
+            nav.popViewController(animated: !ExactEnv.agentFreezes)
+            return ""
+        }
+        #endif
+        if modalNavigation == nil, let search = activeRoute?.search, search.controller.isActive {
+            search.controller.isActive = false
+            return ""
+        }
         if let more = moreListBack {
             more.popViewController(animated: !ExactEnv.agentFreezes)
             return ""
         }
-        // From a split's base expanded, where no Back shows, it clears the selection (LLP 1127 D4)
+        #if os(iOS)
+        // The Back a person has (LLP 1127 D20): none from the detail's first route expanded, where UIKit shows no
+        // Back; folded, UIKit's own pop of the detail where that pop only shows the list (D11, D12)
+        if modalNavigation == nil, let split {
+            if !split.controller.isCollapsed, split.detailRoutes.count <= 1 { return nil }
+            if split.controller.isCollapsed, split.nested, split.detailRoutes.count == 1, popOnlyShowsList(split) {
+                split.list.popViewController(animated: !ExactEnv.agentFreezes)
+                return ""
+            }
+        }
+        #endif
         let depth = modalNavigation == nil ? split?.shown.count : nil
         guard (depth ?? navigation?.viewControllers.count ?? 0) > 1 else { return nil }
         guard back != nil else { return backRefusal }
-        goBack()
+        // The detail's Back pops the detail's top, and the inspector's route above it with it (LLP 1127 D14)
+        if let selected = selectedKey, let to = NavigationRules.beneathPoppedTop(selected: selected, inspecting: inspectorKey, shownKeys: shownKeys) {
+            goBack(from: selected, to: to)
+        } else {
+            goBack()
+        }
         return ""
     }
 
@@ -66,6 +113,23 @@ extension NavigationHost {
         }
     }
 
+    /// A history jump uses navigation; the authored Back control handles the adjacent intent.
+    func goBack(from source: String, to destination: String) {
+        projectionHeld = true
+        guard let session = presenter.session, let root = container,
+              let location = session.runtime.visitLocation(destination) else {
+            presenter.session?.log("Back history refused: the destination has no router visit; the declared stack is restored")
+            return
+        }
+        if root.handlers.contains("navigate") {
+            session.navigate(location, at: root)
+            if selectedKey == source { session.log("Back history: the navigation handler has not changed the selected visit; the declared stack is restored") }
+        } else {
+            session.hostBack(from: source, to: destination)
+            if selectedKey != destination { session.log("Back history: the requested destination is not selected; the declared stack is restored") }
+        }
+    }
+
     /// How dismissing the sheet of `route` (a swipe down, a tap behind it,
     /// the agent's `back`) goes back: the whole sheet goes, with the routes
     /// pushed inside it (LLP 1008 "Presented routes"). With the sheet's own
@@ -77,15 +141,22 @@ extension NavigationHost {
     func sheetBack(from route: NodeView) -> (() -> Void)? {
         guard let key = route.props["navigationKey"], let at = shownKeys.firstIndex(of: key), at > 0,
               let top = selectedKey, shownKeys.last == top, back != nil else { return nil }
-        if top == key { return { [weak self] in self?.invokeBack(from: route) } }
+        if top == key {
+            return { [weak self, weak presenter = livePresenter] in
+                guard let self, presenter != nil else { return }
+                invokeBack(from: route)
+            }
+        }
         let beneath = shownKeys[at - 1]
-        return { [weak self] in self?.goBack(from: top, to: beneath) }
+        return { [weak self, weak presenter = livePresenter] in
+            guard let self, presenter != nil else { return }
+            goBack(from: top, to: beneath)
+        }
     }
 
     /// D1: resolved at use, by HTML id, among live enabled press controls —
     /// never captured at a gesture's start (`NavigationBack.control`).
-    private var backControl: NodeView? {
-        guard let route = selectedRoute else { return nil }
+    private func backControl(in route: NodeView) -> NodeView? {
         let routes = routeIDs.compactMap { presenter.views[$0] }
         return NavigationBack.control(named: container?.props["navigationBack"], among: presenter.carrying("id"),
                                            id: \.id, htmlID: { $0.props["id"] }, pressable: { $0.handlers.contains("press") }, disabled: \.disabled,
@@ -100,14 +171,16 @@ extension NavigationHost {
 
     /// How Back goes from the selected route, resolved at use as its
     /// control is (`NavigationBack.way`, LLP 1115 D5).
-    var back: NavigationBack.Way? {
-        guard let root = container, let route = selectedRoute else { return nil }
-        return NavigationBack.way(control: backControl?.id, declared: declaresBack(route), hearsNavigate: root.handlers.contains("navigate"),
+    var back: NavigationBack.Way? { selectedRoute.flatMap { back(from: $0) } }
+
+    private func back(from route: NodeView) -> NavigationBack.Way? {
+        guard let root = container else { return nil }
+        return NavigationBack.way(control: backControl(in: route)?.id, declared: declaresBack(route), hearsNavigate: root.handlers.contains("navigate"),
                                     beneath: { [presenter] in route.props["navigationKey"].flatMap { presenter.session?.locationBeneath($0) } })
     }
 
     /// Whether a route holds an element named by the root's `navigationBack`.
-    private func declaresBack(_ route: NodeView) -> Bool {
+    func declaresBack(_ route: NodeView) -> Bool {
         guard let name = container?.props["navigationBack"] else { return false }
         return presenter.carrying("id").contains { $0.props["id"] == name && ($0 === route || $0.isDescendant(of: route)) }
     }
@@ -130,8 +203,8 @@ extension NavigationHost {
         let existing = route.navigationItem.backAction
         if wants {
             guard existing == nil else { return }
-            route.navigationItem.backAction = UIAction(title: "", identifier: Self.exactBackActionID) { [weak self, weak route] _ in
-                guard let self, let route else { return }
+            route.navigationItem.backAction = UIAction(title: "", identifier: Self.exactBackActionID) { [weak self, weak presenter = livePresenter, weak route] _ in
+                guard let self, presenter != nil, let route else { return }
                 self.backActionTriggered(from: route)
             }
         } else if existing?.identifier == Self.exactBackActionID {
@@ -146,11 +219,11 @@ extension NavigationHost {
     private func backActionTriggered(from route: RouteController) {
         guard !syncing, !changing, !presenter.modalHost.inTransition, !backActionPending else { return }
         backActionPending = true
-        presenter.enqueueBarWork { [weak self, weak route] in
-            guard let self else { return }
+        presenter.enqueueBarWork { [weak self, weak presenter = livePresenter, weak route] in
+            guard let self, let presenter else { return }
             self.backActionPending = false
             guard let route,
-                  !self.syncing, !self.changing, !self.presenter.modalHost.inTransition,
+                  !self.syncing, !self.changing, !presenter.modalHost.inTransition,
                   let nav = route.navigationController,
                   nav.topViewController === route,
                   self.follows(nav) else { return }

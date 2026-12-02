@@ -132,8 +132,9 @@ func watchPlan() {
 /// The simulator carrier also waits for foreground eligibility, bounded by
 /// `Agent.awaitFront`.
 nonisolated(unsafe) var readySent = false
-/// A refused EXACT_PLAN: the view's first layout then boots the embedded
-/// plan, which clears the session's error, but the driver asked for this one.
+/// Why an `EXACT_PLAN` with its module was not installed: the view's first
+/// layout then boots the embedded plan, which leaves the session no error,
+/// but the driver asked for this one.
 nonisolated(unsafe) var planRefusal: String?
 func agentReady() {
     guard ExactEnv.agentCarried, !readySent, session.booted || session.bootError != nil else { return }
@@ -218,6 +219,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         ExactComposition.installNotificationClicks(on: exact, boot: { $0.bootForWake() }, activate: nil)
         // A wake that launched the app with no scene boots it with none (LLP 1133.017 D7).
         ExactComposition.installWakes(on: exact) { session.bootForWake() }
+        // Host-owned CallKit & PushKit carrier (LLP 1133.033 D9, D12).
+        ExactComposition.installCalls(on: exact) { session.bootForWake(allowingInactive: true) }
         // A tool call that launched the app with no scene boots it the same way (LLP 1133.023 D7).
         ExactComposition.installReach(on: exact) { session.bootForWake() }
         #endif
@@ -228,6 +231,17 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         TraceSignal.install { session }
         if ExactEnv.agentFreezes { session.clock = 0 }
         ExactLaunch.shared.didFinishLaunching()
+        #if os(iOS)
+        if !ExactEnv.agentMode, !ExactEnv.authoredChrome, ExactView.agentSize == nil,
+           (launchOptions == nil || launchOptions!.isEmpty),
+           environment["EXACT_PLAN"] == nil, environment["EXACT_DEV_PLAN"] == nil,
+           environment["EXACT_LAUNCH_URL"] == nil,
+           session.launchWantsWholeView, !session.launchCoversViewport {
+            session.startPreboot(size: UIScreen.main.bounds.size,
+                                 displayScale: Double(max(1, UIScreen.main.scale)),
+                                 marksInputs: true)
+        }
+        #endif
         return true
     }
     #if !os(tvOS)
@@ -286,6 +300,19 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneWillEnterForeground(_ scene: UIScene) { ExactLaunch.shared.opened() }
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let ws = scene as? UIWindowScene else { return }
+        #if os(iOS)
+        let hasOverride = session.stateRestorationActivity != nil
+            || connectionOptions.notificationResponse != nil
+            || connectionOptions.shortcutItem != nil
+            || !connectionOptions.urlContexts.isEmpty
+            || !connectionOptions.userActivities.isEmpty
+            || environment["EXACT_LAUNCH_URL"] != nil
+            || environment["EXACT_PLAN"] != nil
+            || devPlanPath != nil
+            || ExactView.agentSize != nil
+        if hasOverride { ExactIOS.session.cancelPreboot() }
+        else { ExactIOS.session.drainPreboot() }
+        #endif
         if let activity = session.stateRestorationActivity, activity.activityType == Self.restorationActivity,
            let archive = activity.userInfo?["windowState"] as? [String: String] {
             ExactIOS.session.restoreWindowState(archive)
@@ -325,14 +352,25 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         exactView.onCanvasColor = { [weak w] color in w?.backgroundColor = color; w?.rootViewController?.view.backgroundColor = color }
         // The head's title is the scene's (LLP 1048.003 D1): the app switcher's name for it.
         exactView.onTitle = { [weak ws] title in ws?.title = title }
+        #if os(iOS)
+        // Lay UIKit's containers out at the agent's explicit size (`--size`) by its size classes, as on a device that
+        // size: a split collapses at a phone's width. Compact below an 11-inch iPad's half-screen width and a phone's
+        // landscape height; the page itself is drawn at that size (`ExactView.agentSize`). The window takes them, as
+        // a split ignores the scene's size-class override (iPhone Duo simulator, iOS 27.1)
+        if let size = ExactView.agentSize {
+            w.traitOverrides.horizontalSizeClass = size.width < 640 ? .compact : .regular
+            w.traitOverrides.verticalSizeClass = size.height < 500 ? .compact : .regular
+        }
+        #endif
         watchPlan()
         // EXACT_PLAN=<file> boots that plan instead of the one baked into the
-        // library — any compiled contract, no rebuild (smokes, fixtures).
-        // The view boots the session at its first layout; a file plan is
-        // booted here first, at the screen's size the view will take (one
-        // with its module was installed as the launch generation instead).
+        // library — any compiled contract, no rebuild (smokes, fixtures). The
+        // view boots it at its first layout with the scene's geometry, as it
+        // boots the baked one (one with its module was installed as the launch
+        // generation instead).
         if !ExactIOS.session.booted, let path = environment["EXACT_PLAN"] ?? devPlanPath, !ExactDevelopmentPlan(path).hasModule, let bytes = FileManager.default.contents(atPath: path) {
-            planRefusal = ExactIOS.session.boot(plan: bytes, size: ws.coordinateSpace.bounds.inset(by: w.safeAreaInsets).size).error
+            ExactIOS.session.launchPlan = bytes
+            planRefusal = nil
         }
         let c = Controller()
         w.rootViewController = c
@@ -344,6 +382,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         #endif
         window = w
         DevMenu.install(on: w, session: ExactIOS.session, controller: c, planPath: devPlanPath ?? environment["EXACT_PLAN"], frameHealthContainer: c.view)
+        #if os(iOS)
+        ExactIOS.session.drainPreboot()
+        #endif
         w.makeKeyAndVisible()
         ScreenshotMode.install()
         // A cold development connection needs the mounted session and window.
@@ -377,6 +418,19 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         ExactIOS.session.becameActive()
     }
+    #if os(iOS)
+    /// The person rotated or resized the scene (LLP 1123 D6).
+    @available(iOS 26, *)
+    func windowScene(_ windowScene: UIWindowScene, didUpdateEffectiveGeometry previous: UIWindowScene.Geometry) {
+        ExactApp.shared.sceneGeometryChanged(windowScene, from: previous.coordinateSpace.bounds.size, previous.interfaceOrientation)
+    }
+    /// Before iOS 26, the same as the coordinate space's update.
+    func windowScene(_ windowScene: UIWindowScene, didUpdate previousCoordinateSpace: UICoordinateSpace,
+                     interfaceOrientation previousInterfaceOrientation: UIInterfaceOrientation, traitCollection previousTraitCollection: UITraitCollection) {
+        if #available(iOS 26, *) { return }
+        ExactApp.shared.sceneGeometryChanged(windowScene, from: previousCoordinateSpace.bounds.size, previousInterfaceOrientation)
+    }
+    #endif
 }
 
 ExactEnv.stamp("UIApplicationMain")

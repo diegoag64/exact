@@ -292,7 +292,7 @@ final class ContentOwnersIOSTests: XCTestCase {
     func testAnArrangementUsesNativeEdgesWhenItsAxisChanges() throws {
         guard #available(iOS 27.1, *) else { throw XCTSkip("arrangements require iOS 27.1") }
         guard let scene = hostedWindowScene() else { throw missing("scene", "native arrangement axes need a window scene") }
-        let (session, root, _, _, route, controller) = try arrangedPeers(in: scene)
+        guard let (session, root, _, _, route, controller) = try arrangedPeers(in: scene) else { throw missing("hinge", "the scene must show both panes side by side") }
         let p = session.presenter, navigation = try XCTUnwrap(route.navigationController)
         let entry = try XCTUnwrap(p.arrangements.entries[root.id])
         controller.updateArrangement(.split.axes(.vertical))
@@ -333,7 +333,7 @@ final class ContentOwnersIOSTests: XCTestCase {
     func testARoutePreservesNativeContentScrollSelections() throws {
         guard #available(iOS 27.1, *) else { throw XCTSkip("arrangements require iOS 27.1") }
         guard let scene = hostedWindowScene() else { throw missing("scene", "native scroll selection needs a route in a window") }
-        let (session, _, first, second, route, _) = try arrangedPeers(in: scene)
+        guard let (session, _, first, second, route, _) = try arrangedPeers(in: scene) else { throw missing("hinge", "the scene must show both panes side by side") }
         let p = session.presenter, navigation = try XCTUnwrap(route.navigationController)
         let primary = try XCTUnwrap(first.scrollView), secondary = try XCTUnwrap(second.scrollView)
         route.setContentScrollView(primary, for: .bottom)
@@ -409,7 +409,7 @@ final class ContentOwnersIOSTests: XCTestCase {
     func testArrangedPeersScrollUnderTheBarsWithTheirOwnInsets() throws {
         guard #available(iOS 27.1, *) else { throw XCTSkip("arrangements require iOS 27.1") }
         guard let scene = hostedWindowScene() else { throw missing("scene", "arranged peers use the fold-aware window scene") }
-        let (session, root, first, second, route, controller) = try arrangedPeers(in: scene)
+        guard let (session, root, first, second, route, controller) = try arrangedPeers(in: scene) else { throw missing("hinge", "the scene must show both panes side by side") }
         let p = session.presenter
         let scrolls = try [first, second].map { try XCTUnwrap($0.scrollView) }
         for (pane, scroll) in zip([first, second], scrolls) {
@@ -570,7 +570,7 @@ final class ContentOwnersIOSTests: XCTestCase {
     func testOwnershipChecksUseTheInsetsAppliedToArrangedPeers() throws {
         guard #available(iOS 27.1, *) else { throw XCTSkip("arrangements require iOS 27.1") }
         guard let scene = hostedWindowScene() else { throw missing("scene", "arranged inset ownership needs a route in a window") }
-        let (session, root, first, second, route, _) = try arrangedPeers(in: scene)
+        guard let (session, root, first, second, route, _) = try arrangedPeers(in: scene) else { throw missing("hinge", "the scene must show both panes side by side") }
         let p = session.presenter, navigation = p.navigationHost
         session.nativeViews!.hatchesConnected = true
         route.hatched = true
@@ -613,9 +613,9 @@ final class ContentOwnersIOSTests: XCTestCase {
         XCTAssertEqual(RouteGeometry.ownedChanges(scroll, of: second, insetByUIKit: navigation.insetByUIKit(second)), ["contentInsetAdjustmentBehavior"])
     }
 
-    /// The edge-effect fixture's Panes tab, its two peers arranged side by side beneath the route's bars.
+    /// The edge-effect fixture's Panes tab, if UIKit shows both panes side by side.
     @available(iOS 27.1, *)
-    func arrangedPeers(in scene: UIWindowScene) throws -> (ExactSession, NodeView, NodeView, NodeView, RouteController, UIArrangementViewController) {
+    func arrangedPeers(in scene: UIWindowScene) throws -> (ExactSession, NodeView, NodeView, NodeView, RouteController, UIArrangementViewController)? {
         let session = try fixture("arranged-edges", scene.coordinateSpace.bounds.size, plan: "EXACT_EDGE_EFFECT_PLAN")
         let p = session.presenter
         let reply = Agent(session: session).tap(["id": Int(try node(session, "tab-panes").id)])
@@ -631,7 +631,7 @@ final class ContentOwnersIOSTests: XCTestCase {
         until("the native arrangement settles") { self.window?.layoutIfNeeded(); return !Agent(session: session).nativeInFlight() }
         let peers = [controller.viewController(for: .primary), controller.viewController(for: .secondary)]
         if !peers.allSatisfy({ $0.map { visiblePane($0, in: controller) } == true }) {
-            throw XCTSkip("this scene cannot show two horizontal panes; the open Duo smoke exercises both")
+            return nil
         }
         until("the route adopts the named pane and lays both peers beneath its bars") {
             self.window?.layoutIfNeeded()
@@ -706,10 +706,10 @@ final class ContentOwnersIOSTests: XCTestCase {
     /// A fixture booted in a window of the test host's scene, `size` large:
     /// UIKit presents a sheet only from a window a scene holds. The native
     /// fixture unless `plan` names another of the plans the test run builds.
-    private func fixture(_ label: String, _ size: CGSize, plan key: String = "EXACT_FIXTURE_PLAN") throws -> ExactSession {
+    func fixture(_ label: String, _ size: CGSize, plan key: String = "EXACT_FIXTURE_PLAN", ownerLayout: Bool = false) throws -> ExactSession {
         let env = ProcessInfo.processInfo.environment
         let plan = try Data(contentsOf: URL(fileURLWithPath: try XCTUnwrap(env[key], "build.mjs --test --ios compiles \(key)")))
-        let session = ExactApp.shared.makeSession(label: label)
+        let session = ExactApp.shared.makeSession(label: label, ownerLayout: ownerLayout)
         sessions.append(session)
         let view = ExactView(session: session)
         let host = UIViewController()
@@ -1069,7 +1069,7 @@ final class ContentOwnersIOSTests: XCTestCase {
     /// area, and nothing above it clips there, so its content shows through
     /// the inset down to the edge. A hand-built scroll view in a floating 45%
     /// sheet on iOS 27 has the same: the sheet's bottom safe area is 34 points
-    /// in its own space, though it floats clear of the home indicator. A form sheet floating in a regular width, as an iPad's, has none.
+    /// in its own space, though it floats clear of the home indicator. An iPad's form sheet, centred in a regular width, has none.
     func testASheetsEdgeScrollerReachesTheSheetsBottom() throws {
         guard let scene = UIApplication.shared.connectedScenes.first(where: { $0 is UIWindowScene }) as? UIWindowScene else {
             throw missing("scene", "a sheet is presented, with its safe area, only in a scene's window")
@@ -1090,8 +1090,7 @@ final class ContentOwnersIOSTests: XCTestCase {
         try assertSheetScrollerReachesItsBottom(session, opener: "open-picker", route: "route-picker", scroller: "picker-scroll")
     }
 
-    private func assertSheetScrollerReachesItsBottom(_ session: ExactSession, opener: String, route routeID: String, scroller: String,
-                                                     file: StaticString = #filePath, line: UInt = #line) throws {
+    func assertSheetScrollerReachesItsBottom(_ session: ExactSession, opener: String, route routeID: String, scroller: String, file: StaticString = #filePath, line: UInt = #line) throws {
         let p = session.presenter
         p.press(try node(session, opener).id)
         until("UIKit has presented the sheet") {
@@ -1108,15 +1107,16 @@ final class ContentOwnersIOSTests: XCTestCase {
         }
         let form = try node(session, scroller), sv = try XCTUnwrap(form.scroll, file: file, line: line)
         XCTAssertTrue(controller.edgeScroll === form, "the scroller ends the route", file: file, line: line)
-        let bottom = { form.convert(form.bounds, to: sheetView).maxY }
-        // A form sheet floating in a regular width has no bottom band, which any other sheet has; the window's width decides, a form sheet's own traits being compact-width
-        let floats = try XCTUnwrap(host?.presentedViewController, file: file, line: line).modalPresentationStyle == .formSheet && host?.traitCollection.horizontalSizeClass == .regular
+        // The sheet as UIKit sized it. UIKit gives it a bottom safe area where it reaches into its window's, as a sheet at the window's bottom does; an iPad's form sheet ends above it
+        let presented = try XCTUnwrap(host?.presentedViewController?.view, file: file, line: line)
+        let bottom = { form.convert(form.bounds, to: presented).maxY }
+        let reaches = { presented.window.map { presented.convert(presented.bounds, to: $0).maxY > $0.safeAreaLayoutGuide.layoutFrame.maxY } == true }
         until("the scroller reaches the sheet's bottom edge, inset by the sheet's bottom safe area") {
-            (floats || sheetView.safeAreaInsets.bottom > 0) && abs(bottom() - sheetView.bounds.maxY) < 0.5
+            (sheetView.safeAreaInsets.bottom > 0) == reaches() && abs(bottom() - presented.bounds.maxY) < 0.5
                 && abs(sv.adjustedContentInset.bottom - sheetView.safeAreaInsets.bottom) < 0.5
         }
-        XCTAssertEqual(sheetView.safeAreaInsets.bottom > 0, !floats, floats ? "a floating sheet has no bottom safe area" : "the sheet has a bottom safe area", file: file, line: line)
-        XCTAssertEqual(bottom(), sheetView.bounds.maxY, accuracy: 0.5, "the scroller ends at the sheet's bottom edge", file: file, line: line)
+        XCTAssertEqual(sheetView.safeAreaInsets.bottom > 0, reaches(), "a sheet has a bottom safe area where it reaches into its window's", file: file, line: line)
+        XCTAssertEqual(bottom(), presented.bounds.maxY, accuracy: 0.5, "the scroller ends at the sheet's bottom edge", file: file, line: line)
         XCTAssertEqual(sv.adjustedContentInset.bottom, sheetView.safeAreaInsets.bottom, accuracy: 0.5, "UIKit's inset alone", file: file, line: line)
         var view: UIView? = sv
         while let v = view, v !== sheetView {

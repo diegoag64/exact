@@ -32,7 +32,7 @@
 #include <stdint.h>
 
 /* The ABI's version: part of the compatibility id (LLP 1030 D3a). */
-#define EXACT_ABI_VERSION 21
+#define EXACT_ABI_VERSION 22
 
 #ifdef __cplusplus
 extern "C" {
@@ -128,6 +128,7 @@ typedef struct ExactRasterDemand {
     uint32_t priority; /* 0 visible, 1 overscan */
     uint32_t variant;  /* storage (LLP 1100 D7): 1 sRGB8, 2 own-space 8, 3 deep 16F, 4 HDR 16F, 5 reduced 8 */
     uint64_t encoded_bytes, header_bytes, stride, scratch_bytes;
+    uint32_t rank;     /* viewport order within priority (smaller = closer / more urgent) */
 } ExactRasterDemand;
 typedef struct ExactRasterWork {
     uint64_t permit, session, source, generation, charge;
@@ -150,7 +151,8 @@ void exact_raster_session_trim(uint64_t session, uint64_t bytes);
 void exact_raster_session_trim_generation(uint64_t session, uint64_t generation);
 /* Forget a source's decoded entries, preserving surviving backing charges. */
 void exact_raster_session_retire_generation(uint64_t session, uint64_t generation);
-/* 0 reset, 1 pause, 2 resume, 3 shutdown, 4 trim, 5 wake a worker (a source to read). */
+/* 0 reset, 1 pause, 2 resume, 3 shutdown, 4 trim, 5 wake a worker (a source to read),
+   6 set process decode concurrency (first argument is the running limit, clamped to 1..4). */
 void exact_raster_session_control(uint64_t session, uint32_t op);
 uint64_t exact_raster_request(uint64_t session, ExactRasterDemand demand);
 void exact_raster_cancel(uint64_t session, uint64_t request);
@@ -178,7 +180,7 @@ typedef struct ExactTextRun {
     size_t len;            /* bytes */
     float font_size;       /* points */
     uint16_t font_weight;  /* CSS 100–900 */
-    uint16_t font_family;  /* plan stack id */
+    uint16_t font_family;  /* font stack id, or the control font's */
     uint8_t italic;        /* 1 for italic */
     uint8_t has_line_height; /* 0 normal, 1 explicit used length */
     float line_height;     /* points; zero is a real length */
@@ -416,14 +418,16 @@ typedef void (*ExactWakeFn)(void *ctx);
 /* Lifecycle. */
 ExactRuntime exact_create(void);
 void exact_destroy(ExactRuntime rt);
-/* LLP 1104: UIKit's body font, installed in the host registry before layout. */
+/* LLP 1104: the platform control font, registered by the host before layout. */
 typedef struct {
     const uint8_t *family; size_t family_len;
-    uint16_t family_id; float size; uint16_t weight; uint8_t italic;
+    float size; uint16_t weight; uint8_t italic;
 } ExactControlFont;
 /* kind: 0 field/textarea, 1 mini, 2 small, 3 medium/default, 4 large button,
- * 5 a plain bar item's title (LLP 1141.004 D3; size 0 where the host has none). */
-typedef ExactControlFont (*ExactControlTextFn)(void *ctx, uint8_t kind);
+ * 5 a plain bar item's title (LLP 1141.004 D3; size 0 where the host has none).
+ * family_id: the font id kernel text carries for the control font; the host
+ * binds it to its kind 0 font. */
+typedef ExactControlFont (*ExactControlTextFn)(void *ctx, uint8_t kind, uint16_t family_id);
 /* kind: 0 field, 1 secure, 2 search, 3 textarea; plus 4 for a field in a
  * grouped list's row (LLP 1116.005 D2), borderless in its cell on iOS. */
 typedef struct {
@@ -516,6 +520,8 @@ uint8_t *exact_in(ExactRuntime rt, size_t len);
 const uint8_t *exact_out(ExactRuntime rt);
 /* Copy the immutable binary bake receipt into exact_out; returns its length. */
 uint32_t exact_baked_compat(ExactRuntime rt);
+/* Copy the plan baked into the library into exact_out; returns its length. */
+uint32_t exact_baked_plan(ExactRuntime rt);
 
 /* Boot the plan baked into the library (or, exact_boot_plan, the input
  * buffer's first len bytes — the dev loop's restart, state carried) under a
@@ -532,8 +538,9 @@ uint32_t exact_entry_timeline(ExactRuntime rt, double now_ms, double remaining_m
 /* Gallery-only query: a fresh data seam and scratch store, no host activation. */
 uint32_t exact_refresh_entry(ExactRuntime rt, double now_ms, size_t configuration);
 uint32_t exact_boot_plan(ExactRuntime rt, size_t len, float width, float height);
-/* First root's literal viewport-fit=cover, without settlement. Input plan
- * bytes of length len, or the baked plan when len is zero. */
+/* First root's launch viewport flags without settlement (bit 0: literal
+ * viewport-fit=cover, bit 1: navigation root taking the whole view). Input
+ * plan bytes of length len, or the baked plan when len is zero. */
 uint32_t exact_plan_covers_viewport(ExactRuntime rt, size_t len);
 uint32_t exact_prepare_plan(ExactRuntime rt, uint64_t token, size_t len, float width, float height);
 /* Check every participant and commit in one owner job, without intervening turns. */
@@ -657,6 +664,10 @@ uint32_t exact_share_land(ExactRuntime rt);
  * 66 = swipe (no payload; the platform's discrete swipe in the node's
  *      `swipe-flick` direction, LLP 1057.001 §8).
  * any other kind is refused with an error batch.
+ * A kind with its high bit set (0x80000000) is that kind's event, marked as a
+ * person's act: a host sets the bit only where only a person can begin the
+ * event. Kind 0x7FFFFFFF with the bit set (0xFFFFFFFF, no payload, any view)
+ * ends such an act once its work has landed (LLP 1123 D6).
  * Format lists are space-separated command tokens. Link keeps the remaining bytes.
  * A change's text, key's name, or guest message is the payload in the input
  * buffer's first len bytes. */
@@ -827,8 +838,9 @@ uint32_t exact_native_timers(ExactRuntime rt, uint32_t enabled);
  * Each of its views is said `renew` before its props and style: the
  * presenter drops what it keeps by view, as a new view has none of it. */
 uint32_t exact_row_reuse(ExactRuntime rt, uint32_t on);
-/* Subsequent boots omit layout-only boxes inside quiet collection rows (LLP 1171 D4). */
-uint32_t exact_flat_nodes(ExactRuntime rt, uint32_t on);
+/* The modes of subsequent boots: bit 0 omits layout-only boxes inside quiet collection rows (LLP 1171 D4),
+ * bit 1 turns on stage 5's owner layout (LLP 1123, "stage 5, the switch"). */
+uint32_t exact_launch_modes(ExactRuntime rt, uint32_t bits);
 /* Deliver only this timer instance. A cancelled generation cannot fire a replacement. */
 uint32_t exact_fire_native_timer(ExactRuntime rt, uint32_t index, uint64_t generation, double now_ms);
 uint32_t exact_advance(ExactRuntime rt, double now_ms, uint32_t mode);
@@ -1078,17 +1090,22 @@ uint32_t exact_intrinsics(ExactRuntime rt, size_t len);
  * Kind 23 says how a split shows a block's route against its stack's top
  * (LLP 1127 D8): float 1 beside it, live (the split's list column beside
  * its detail), 2 under a pane over it, not live (the detail under the list
- * that overlays it, the columns under a sheet), 0 in its stack; then three
+ * that overlays it, the columns under a sheet), 3 hidden though its stack
+ * selects it (a split's detail the router keeps behind the folded list, LLP
+ * 1127 D12), which holds no lock, 0 in its stack; then three
  * unused. Kind 24 gives a column header its track width in the first float.
  * NaN restores automatic sizing. Kind 27 says whether a given block is a
  * navigation bar's item (LLP 1141.004 D3): float 1 for one, 0 for none; then
- * three unused. */
+ * three unused. Kind 30 is a box a native bar replaces in place: float its
+ * height, then three unused. Kind 31 reports the grouped card's left inset,
+ * the cell's left and right margins, and the measured cell width, all floats;
+ * kind 9 clears them. */
 uint32_t exact_host_covers(ExactRuntime rt, size_t len);
 /* What a block's root would measure in another block (a popover's
  * position-area option, LLP 1021 D2): each axis a length and a policy as
  * exact_host_covers' kind 4 takes them (0 size, 1 maximum, 2 fit, 3 a
  * position-area's region, 4 a pane's border box, 5 the axis a container
- * sizes to the content). The used width and height, the border box's
+ * sizes to the content, 6 stretch an automatic root). The used width and height, the border box's
  * width and height, then the margins (top, right, bottom, left) as the layout
  * resolved them, eight LE floats in the output buffer, and 32; 0 when refused.
  * The tactic uses kind 4's side permutation.
@@ -1129,8 +1146,9 @@ uint32_t exact_role_keys(ExactRuntime rt, uint32_t view, uint32_t focused, size_
  * no route, for a root route presented as a sheet (`modal`, `fullscreen`) or saying "none", and for one
  * that does not ask and has no list whose rows push, nor an eligible `retained` list. Each host admits a split from the answer by its own
  * rule (LLP 1127 D22): the Mac where `asked` or where `list` is found. */
-/* `retained` is a previous list to keep while empty and still eligible, or 0. */
-uint32_t exact_stack_split(ExactRuntime rt, uint32_t view, uint32_t retained);
+/* `retained` is a previous list to keep while empty and still eligible, or 0; `results` is a subtree excluded from
+ * the list search, or 0. */
+uint32_t exact_stack_split(ExactRuntime rt, uint32_t view, uint32_t retained, uint32_t results);
 /* Whether the press of `view` writes the router (LLP 1127 D16), a fact of the plan at the view's site, not a
  * batch: 1 where it does, 0 where it does not, 2 for a view that hears no press or a runtime that refuses the
  * call (gone, or busy). Read before the press is dispatched, it answers for a press that then removes or

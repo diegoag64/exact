@@ -110,6 +110,18 @@ final class RowCellsIOSTests: XCTestCase {
     private func lines(_ p: Presenter) -> RowLinesView? {
         p.views[2]?.container.subviews.compactMap { $0 as? RowLinesView }.first
     }
+    /// The opacity of `image`'s pixel at `point`, in points from its top left
+    private func alpha(_ image: UIImage, at point: CGPoint) -> UInt8 {
+        guard let cg = image.cgImage else { return 0 }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let (x, y) = (Int(point.x * image.scale), Int(point.y * image.scale))
+        pixel.withUnsafeMutableBytes { bytes in
+            let context = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(cg, in: CGRect(x: -x, y: y + 1 - cg.height, width: cg.width, height: cg.height))
+        }
+        return pixel[3]
+    }
     private func ground(_ p: Presenter) -> RowGroundView? {
         p.views[2]?.container.subviews.compactMap { $0 as? RowGroundView }.first
     }
@@ -212,6 +224,92 @@ final class RowCellsIOSTests: XCTestCase {
         XCTAssertNil(p.rowCellsHost.observation(swipe)?["ground"], "a cancelled touch lets the cell go")
     }
 
+    /// A finger on a swipe row projects its content into the swipe's one-row table (`SwipeActionsHost.touch`): pressed
+    /// there, the content is still the row's press, and the row's cell shows its ground.
+    func testASwipeRowsContentPressedInItsSwipesTableShowsTheCellsGround() throws {
+        let p = try fixture(rows: [12: ["props": ["swipeContent": "content", "swipeTrailing": "delete"]]])
+        var holder = BatchOp(op: .create, nodeID: 34); holder.kind = "view"
+        var delete = BatchOp(op: .create, nodeID: 33); delete.kind = "button"; delete.props = ["id": "delete", "accessibilityLabel": "Delete"]
+        delete.handlers = ["press"]
+        var into = BatchOp(op: .children, nodeID: 34); into.ids = [32, 33]
+        var under = BatchOp(op: .children, nodeID: 12); under.ids = [34]
+        func frame(_ id: UInt32, _ x: Double, _ w: Double) -> BatchOp { var op = BatchOp(op: .frame, nodeID: id); op.x = x; op.w = w; op.h = 44; return op }
+        var content = BatchOp(op: .content, nodeID: 12); content.w = 490; content.h = 44
+        p.apply(Batch(ops: [holder, delete, into, under, frame(34, 0, 490), frame(32, 0, 400), frame(33, 400, 90), content], timers: false, motion: false, clock: nil, error: nil))
+        let swipe = try XCTUnwrap(p.views[12]), pressed = try XCTUnwrap(p.views[32])
+        p.swipeHost.touch(swipe)
+        let cell = try XCTUnwrap(p.swipeHost.cell(of: swipe))
+        XCTAssertTrue(pressed.isDescendant(of: cell.contentView), "the content is in the swipe's table")
+        pressed.pressed = true
+        XCTAssertEqual(ground(p)?.frame, swipe.frame, "the row's cell shows its ground")
+        pressed.touchesCancelled([], with: nil)
+        XCTAssertNil(p.rowCellsHost.observation(swipe)?["ground"])
+    }
+
+    /// A row's cell spans its list's scroll view, which reaches past the list's box under a side's safe area, as a plain
+    /// list's cell spans its collection view. A menu on the row lifts that cell, with the press's ground in the row for
+    /// UIKit's preview, which stands in for the row and draws only what the row holds, and morphs it into the menu's
+    /// preview: a picture of the row's own box, taken as the finger lands. A press that ends with no tap after the preview
+    /// stood in, as the menu lifting the row ends it, lets the cell go at once; a tap keeps the copy until the ground goes.
+    func testARowsMenuLiftsItsCellAndMorphsItIntoAPictureOfTheRow() throws {
+        if ExactEnv.agentPaints { throw XCTSkip("the agent paints the popover (D4)") }
+        // In a scene's window, where a view draws its hierarchy into a picture
+        guard let scene = hostedWindowScene() else { throw missing("scene", "a row's picture is drawn in a scene's window") }
+        let p = try fixture(rows: [11: ["handlers": ["press"], "props": ["contextPopover": "m"]]])
+        let shown = UIWindow(windowScene: scene)
+        shown.frame = window.frame
+        p.viewport.removeFromSuperview(); shown.addSubview(p.viewport); shown.makeKeyAndVisible()
+        window.isHidden = true; window = shown
+        p.apply(wireBatch([
+            ["op": "create", "id": 40, "kind": "view", "props": ["popover": "auto", "id": "m"]],
+            ["op": "create", "id": 41, "kind": "button", "handlers": ["press"], "props": ["accessibilityLabel": "Remove"]],
+            ["op": "children", "id": 40, "ids": [41]], ["op": "children", "id": 1, "ids": [2, 40]],
+            ["op": "frame", "id": 40, "x": 0.0, "y": 0.0, "w": 220.0, "h": 44.0],
+            ["op": "frame", "id": 41, "x": 0.0, "y": 0.0, "w": 220.0, "h": 44.0],
+            // The row's disclosure chevron, as Contract marks one (LLP 1084.000), drawn as a red square
+            ["op": "create", "id": 42, "kind": "view", "props": ["rowDisclosure": "semantic"], "style": ["background_color": [255, 0, 0, 255]]],
+            ["op": "children", "id": 11, "ids": [21, 42]],
+            ["op": "frame", "id": 42, "x": 370.0, "y": 14.0, "w": 16.0, "h": 16.0],
+        ]))
+        let list = try XCTUnwrap(p.views[2]), row = try XCTUnwrap(p.views[11]), other = try XCTUnwrap(p.views[10])
+        waitFor("a frame shows the row") { p.showed(row) }
+        list.setSideReach(UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 84))
+        let cell = CGRect(x: 0, y: 0, width: 484, height: 44)
+        XCTAssertNil(p.rowCellsHost.liftCell(of: other), "a row that does not press lifts as itself")
+        XCTAssertEqual(p.rowCellsHost.liftCell(of: row), cell, "the row across the list's reach")
+
+        let context = p.menus.context
+        let interaction = try XCTUnwrap(row.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
+        let configuration = try XCTUnwrap(context.contextMenuInteraction(interaction, configurationForMenuAtLocation: .zero))
+        defer { context.contextMenuInteraction(interaction, willEndFor: configuration, animator: nil) }
+        row.pressed = true
+        XCTAssertEqual(ground(p)?.frame, cell.offsetBy(dx: 0, dy: 44), "the ground spans the list's reach")
+        let highlight = try XCTUnwrap(context.contextMenuInteraction(interaction, configuration: configuration,
+                                                                     highlightPreviewForItemWithIdentifier: configuration.identifier))
+        XCTAssertEqual(highlight.parameters.visiblePath?.bounds, cell, "UIKit lifts the whole cell")
+        let lifted = try XCTUnwrap(row.subviews.first as? RowGroundView, "the press's ground in the row, for UIKit's preview")
+        XCTAssertEqual(lifted.frame, cell)
+        let preview = try XCTUnwrap(context.lift(try XCTUnwrap(context.open)), "and morphs it into the menu's preview")
+        let picture = try XCTUnwrap(preview.view.subviews.compactMap { $0 as? UIImageView }.first?.image)
+        XCTAssertEqual(picture.size, row.bounds.size, "a picture of the row's own box")
+        let chevron = CGPoint(x: 378, y: 22)
+        XCTAssertEqual(alpha(picture, at: chevron), 0, "without its disclosure chevron")
+        XCTAssertEqual(alpha(try XCTUnwrap(ContextMenuHost.picture(of: row, in: nil)), at: chevron), 255, "which the row draws")
+        XCTAssertEqual(preview.preferredContentSize, row.bounds.size)
+        row.pressed = false
+        XCTAssertNil(lifted.superview)
+        XCTAssertNil(ground(p), "the menu lifting the row lets the cell go at once")
+
+        row.pressed = true
+        p.rowCellsHost.lifting(row)
+        let tapped = try XCTUnwrap(row.subviews.first as? RowGroundView)
+        XCTAssertTrue(p.rowCellsHost.select(row) === row)
+        row.pressed = false
+        XCTAssertNotNil(tapped.superview, "a tap keeps it: UIKit's preview may still stand in for the row as the tap ends")
+        p.rowCellsHost.ran(row, on: nil)
+        waitFor("the tapped cell's ground fading out") { tapped.superview == nil && self.ground(p) == nil }
+    }
+
     func testTheAuthorsOwnPressAndGroundAndAListThatIsNoCellListKeepTheirOwn() throws {
         // The author's press: a written scale, or pointer handlers of its own.
         let scaled = try fixture(rows: [11: ["style": ["press_scale": 0.96]]])
@@ -301,7 +399,7 @@ final class RowCellsIOSTests: XCTestCase {
 
     func testACoveredScreenKeepsItsLinesAndItsSelectedRowThroughABatch() throws {
         let p = try fixture()
-        let row = try XCTUnwrap(p.views[11])
+        let row = try XCTUnwrap(p.views[11]), list = try XCTUnwrap(p.views[2])
         let screen = UIViewController()
         p.viewport.removeFromSuperview()
         screen.view.addSubview(p.viewport)
@@ -317,14 +415,19 @@ final class RowCellsIOSTests: XCTestCase {
         stack.popViewController(animated: false)
         window.layoutIfNeeded()
         XCTAssertEqual(separators(p), lines, "the lines came back with the screen")
-        // Selected, pushed over, and a batch while it is covered.
+        // Selected in a list reaching under a side, pushed over, and a batch while it is covered.
+        list.setSideReach(UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 84))
         XCTAssertNotNil(p.rowCellsHost.select(row))
         let before = p.rowCellsHost.screen(of: row)
         stack.pushViewController(UIViewController(), animated: false)
         window.layoutIfNeeded()
         p.rowCellsHost.ran(row, on: before)
+        // A covered list's scroll view gives its side reach back, as `reachPageEdges` does, and takes it again as its
+        // screen comes back: the ground keeps the list's width as it last showed, for the swipe back
+        list.setSideReach(.zero)
         p.apply(wireBatch([["op": "props", "id": 1, "set": ["testId": "covered again"]]]))
         XCTAssertEqual(p.rowCellsHost.observation(row)?["ground"] as? String, "selected", "still selected under the pushed screen")
+        XCTAssertEqual(ground(p)?.frame, CGRect(x: 0, y: 44, width: 484, height: 44), "across the list as it last showed")
     }
 
     func testATappedRowStaysSelectedUnderTheScreenItPushedAndLetsGoOnTheWayBack() throws {

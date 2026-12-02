@@ -2,16 +2,43 @@
 import Foundation
 
 extension ExactSession {
+    package var isIdle: Bool {
+        !fillInFlight && !fillLanding && coversInFlight == 0 && coversLanding == 0 && !insideApply && !landing && !draining && afterFill.isEmpty
+    }
+
+    func deliverCommand(_ work: @escaping () -> Void) {
+        #if os(macOS)
+        app.deliver { [weak self] in self?.presenter.dialogs.afterArrivals(work) }
+        #else
+        app.deliver(work)
+        #endif
+    }
+
     /// A native report runs between batches and outside in-flight slices or cover reports so its answer can apply before
     /// the next report reads the view. View reports expire after reset; executor work survives a plan commit.
     package func whenIdle(bound: Bool = false, _ work: @escaping () -> Void, cancelled: (() -> Void)? = nil) {
         idle((bound ? viewsEpoch : nil, work, cancelled, coversCause))
     }
     private func idle(_ item: IdleWork) {
-        if state == .destroyed || (item.views != nil && item.views != viewsEpoch) { item.cancelled?() }
-        else if fillInFlight || fillLanding || coversInFlight > 0 || coversLanding > 0 || insideApply || landing || draining || !afterFill.isEmpty { afterFill.append(item) }
-        else { item.work() }
+        if state == .destroyed || (item.views != nil && item.views != viewsEpoch) { item.cancelled?(); return }
+        #if os(iOS) || os(tvOS)
+        landInsideAnimation()
+        #endif
+        if isIdle { item.work() } else { afterFill.append(item) }
     }
+
+    #if os(iOS) || os(tvOS)
+    /// Land the owner's work in flight before a report made inside an animation UIKit has open, waiting for it as a
+    /// synchronous call does (LLP 1072 T2, T4), so the report is told and answered inside the animation and the views
+    /// its answer moves go with UIKit's own (`Presenter.moveOrPlace`), as a hand-built view laid out in
+    /// `viewDidLayoutSubviews` does. Queued behind that work, the answer comes a turn later and its views jump. Work
+    /// being applied runs the report as it ends, still inside the animation. Main does not wait out the data source's
+    /// activation (LLP 1027.007 P1): a report made during it is answered after the animation's block.
+    private func landInsideAnimation() {
+        guard Presenter.animationMayBeOpen, !insideApply, !landing, !draining, !dataPreparing, !Owner.shared.isServingMain else { return }
+        drainFill()
+    }
+    #endif
 
     /// A stale slice waits for its replacement tree. A drain that used its turn resumes on the next one.
     func scheduleWaitingWork() {
@@ -51,6 +78,7 @@ extension ExactSession {
         outside.append(work)
     }
     private func callOut() {
+        // Re-entry: the loop already running drains `outside`, so it runs what this call would
         guard !callingOut else { return }
         callingOut = true; defer { callingOut = false }
         while !insideApply, !landing, !draining, !outside.isEmpty { outside.removeFirst()() }

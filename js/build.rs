@@ -47,6 +47,9 @@ fn main() {
         "src/process.js",
         "src/intl.js",
         "tests/fixtures/harden-probe.js",
+        "tests/fixtures/feed-seam.ts",
+        "tests/fixtures/feed-reply-probe.js",
+        "tests/fixtures/feed-reply-values.js",
         // (imported by `pure.ts`, which the loop below names)
         "tests/fixtures/pure-streams.ts",
         "../packages/oauth/index.ts",
@@ -119,9 +122,14 @@ fn main() {
     shim.compile("exact_js_shim");
     println!("cargo:rustc-cfg=exact_js_engine");
 
-    // The bake's flags (`compile_bytecode`, js/bake/src/lib.rs).
+    // The bake's flags (`compile_bytecode`, js/bake/src/lib.rs). Pass the script
+    // relative to its directory so hermesc never embeds an absolute OUT_DIR path
+    // in the bytecode, keeping exact-js reproducible across app targets (#2694).
     let compile = |script: &Path, bytecode: &Path| {
+        let dir = script.parent().expect("hermesc script parent");
+        let name = script.file_name().expect("hermesc script name");
         let status = Command::new(&hermesc)
+            .current_dir(dir)
             .args([
                 "-O",
                 "-emit-async-break-check",
@@ -130,7 +138,7 @@ fn main() {
                 "-out",
             ])
             .arg(bytecode)
-            .arg(script)
+            .arg(name)
             .status()
             .unwrap_or_else(|error| panic!("exact-js: cannot run {}: {error}", hermesc.display()));
         assert!(
@@ -196,6 +204,51 @@ fn main() {
     let prelude_path = out.join("prelude.js");
     std::fs::write(&prelude_path, &prelude).expect("write combined prelude");
     compile(&prelude_path, &out.join("prelude.hbc"));
+    let feed_probe = [
+        (
+            "  delete global.__exact_host;",
+            "  delete global.__exact_host;\n  global.__feedMark = function (id) { host(254, id, ''); };",
+        ),
+        (
+            "global.__exact_fulfill = function (ticket, outcomeJson, bodyText) {",
+            "global.__exact_fulfill = function (ticket, outcomeJson, bodyText) {\n    global.__feedMark('enter');",
+        ),
+        (
+            "    var o = JSON.parse(outcomeJson);",
+            "    global.__feedMark('envelopeStart');\n    var o = JSON.parse(outcomeJson);\n    global.__feedMark('envelopeEnd');",
+        ),
+        (
+            "  function keptReply(reply, step) {",
+            concat!(
+                include_str!("tests/fixtures/feed-reply-probe.js"),
+                "  function keptReply(reply, step) {\n    global.__feedMark('replyStart');\n    var text = keptReplyMeasured(reply, step);\n    global.__feedMark('replyEnd');\n    return text;\n  }\n",
+                "  function keptReplyMeasured(reply, step) {\n    var mode = global.__feedMode;\n    var trial = mode === 'bounded' || mode === 'keys' || mode === 'bulk';\n    if (mode === 'plain' || (trial && flatReply(reply.value, mode))) {\n      global.__feedMark('candidatePlain');\n      return JSON.stringify(reply);\n    }",
+            ),
+        ),
+        (
+            "    if (keeps && plainReply(reply.value)) return JSON.stringify(reply);",
+            "    if (mode !== 'old' && keeps && plainReply(reply.value)) {\n      global.__feedMark('productionPlain');\n      return JSON.stringify(reply);\n    }\n    global.__feedMark('oldPath');",
+        ),
+        (
+            "  var ok = replies.ok,\n    fail = replies.fail;",
+            concat!(
+                "  var ok = replies.ok,\n    fail = replies.fail;\n",
+                include_str!("tests/fixtures/feed-reply-values.js"),
+            ),
+        ),
+        (
+            "    return call ? settle(call, final === \"final\") : fail(new Error(\"no such call\"));",
+            "    var result = call ? settle(call, final === \"final\") : fail(new Error(\"no such call\"));\n    global.__feedMark('leave');\n    return result;",
+        ),
+    ]
+    .into_iter()
+    .fold(prelude.clone(), |source, (from, to)| {
+        assert_eq!(source.matches(from).count(), 1, "feed probe at {from}");
+        source.replacen(from, to, 1)
+    });
+    let feed_probe_path = out.join("prelude-with-feed-probe.js");
+    std::fs::write(&feed_probe_path, feed_probe).expect("write feed probe prelude");
+    compile(&feed_probe_path, &out.join("prelude-with-feed-probe.hbc"));
     let adoption_probe = prelude.replacen(
         "p.module = true;",
         "p.module = true; global.exact.adoptOom();",
@@ -282,7 +335,9 @@ fn main() {
         "native-init",
         "error-events",
         "error-events-load",
+        "feed-seam",
         "llp1195",
+        "share-ack",
     ] {
         let source = manifest.join(format!("tests/fixtures/{name}.ts"));
         println!("cargo:rerun-if-changed={}", source.display());

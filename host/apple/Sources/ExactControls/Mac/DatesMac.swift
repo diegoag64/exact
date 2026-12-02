@@ -2,7 +2,8 @@
 // `NSDatePicker`, a text field and stepper, formatted in the reported
 // locale. HTML's values carry no zone, so the picker reads and writes them
 // at UTC and never converts; an edit is HTML's `input` then `change`. The
-// bound value is written into it when it changes, as the web build writes
+// bound value is written into it when it changes or the control's own action
+// commits it (LLP 1069.001 D4), as the web build writes
 // an input's `value` and this host a select's or a text field's: an action
 // that has not written it yet (a `send` whose reply is in flight) leaves the
 // person's choice showing, where it used to clear it (x2apps kanban2 #5).
@@ -29,7 +30,8 @@ extension ControlHost {
         guard let field = picker as? DateField else { return }
         field.owner = owner
         field.placeholder = DateValue.placeholder(owner.props)
-        guard field.applied != bound else { return }
+        let written = writtenValues.remove(owner.id) != nil
+        guard written || field.applied != bound else { return }
         field.applied = bound
         field.empty = value == nil
         if let value, picker.dateValue != value {
@@ -46,7 +48,7 @@ extension ControlHost {
         let id = UInt32(picker.tag)
         guard presenter.views[id] != nil, let kind = kinds[id] else { return }
         (picker as? DateField)?.empty = false
-        presenter.controlValue(id, DateValue.format(kind, picker.dateValue), input: true, change: true)
+        deliver(id, DateValue.format(kind, picker.dateValue), input: true, change: true)
         if let owner = presenter.views[id] { configureDate(picker, owner) }
     }
 
@@ -60,7 +62,7 @@ extension ControlHost {
         }
         if let date = DateValue.parse(kind, text) { picker.dateValue = date }
         (picker as? DateField)?.empty = text.isEmpty
-        presenter.controlValue(node.id, text, input: true, change: true)
+        deliver(node.id, text, input: true, change: true)
         if let owner = presenter.views[node.id] { configureDate(picker, owner) }
         // What it shows, as the web's reply says: the choice, or what the
         // action wrote over it.

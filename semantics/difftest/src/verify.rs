@@ -3,7 +3,7 @@
 //! and a walk sample. The last output is the reproducing receipt.
 
 use crate::script::{Case, Event, Scripted};
-use crate::{check, compile, expectations_on, leanrun, oracle, work_dir, Verdict};
+use crate::{expectations_on, leanrun, oracle, work_dir, Verdict};
 use contract_syntax::Span;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -51,8 +51,26 @@ struct Located {
 struct Found {
     located: Located,
     observation: Vec<String>,
+    recorded: Option<crate::js::Recorded>,
     predicate: crate::finding::Predicate,
     store_only: bool,
+}
+
+/// The program at `file` with its map, or a `REFUSED` line for each
+/// independent refusal, as `contract build` prints them: the first alone
+/// can be a consequence of a later one.
+fn compiled(
+    file: &Path,
+    source: &str,
+) -> Result<(exact_plan::Plan, contract::SourceMap), Vec<String>> {
+    contract::compile_path_source_all(file, source, true)
+        .map(|(plan, map)| (plan, map.expect("map requested")))
+        .map_err(|refusals| {
+            refusals
+                .iter()
+                .map(|e| format!("REFUSED {}: {e}", show(file)))
+                .collect()
+        })
 }
 
 /// Search on the runner, shrink its findings, then confirm with the semantics.
@@ -63,10 +81,12 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
         .canonicalize()
         .map_err(|e| format!("{}: {e}", file.display()))?;
     let source = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let (plan, map) = match contract::compile_path_mapped(&file) {
+    let (plan, map) = match compiled(&file, &source) {
         Ok(compiled) => compiled,
-        Err(e) => {
-            println!("REFUSED {}: {e}", show(&file));
+        Err(refusals) => {
+            for line in refusals {
+                println!("{line}");
+            }
             return Ok(false);
         }
     };
@@ -127,95 +147,114 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
         "undeliverable parser step kinds: {}",
         crate::script::undeliverable_kinds()
     );
-    println!("delivered forms: tap press without modifiers; type replacement; type key press at a box or text without press (its handlers; no default); answer source; clock +N, data, settle, until state (fields and indices included); leading size (no layout); expect (host-only reads omitted)");
+    println!("delivered forms: tap press without modifiers; type replacement; type key press at a box or text without press (its handlers; no default); answer source; clock +N, data, settle, until state (fields and indices included); leading size (no layout) and prefer platform; expect (host-only reads omitted)");
     let mut delivery = crate::receipt::Delivery::default();
     let mut located = Vec::new();
-    for (test_file, tests) in authored {
-        for t in &tests {
-            let scripted =
-                crate::script::test_case(&show(&test_file), &source, Some(&file), t, Some(&plan))?;
-            let d = &scripted.delivery;
-            delivery.settle_bounds += d.settle_bounds;
-            delivery.until_met += d.until_met;
-            if let Some((_, kind, _)) = &d.stopped {
-                delivery.until_not_met += usize::from(kind == "clock until (not met)");
-            }
-            delivery.mutation_events += d.mutation_events;
-            delivery.mutation_bounds += d.mutation_bounds;
-            let expansion = if let Some(path) = &d.expansion {
-                format!("; settle expanded to {} events ({} bounded); test clock {} advances ({} bounded); kept: {}",
-                    d.settle_events.unwrap_or(0), d.settle_bounds, d.mutation_events, d.mutation_bounds,
-                    path.display())
-            } else {
-                String::new()
-            };
-            if let Some((span, kind, why)) = &d.stopped {
-                let skip = d.taken == 0 && scripted.case.events.is_empty();
-                let summary = format!("{:?} stopped at {kind}", t.name);
-                if skip {
-                    delivery.skipped.push(summary);
-                } else {
-                    delivery.partial.push(summary);
-                }
-                println!(
-                    "{} {}: stopped at {}: {kind}: {why}{expansion}",
-                    if skip { "SKIP" } else { "PART" },
-                    scripted.case.name,
-                    at_span(&test_file, *span)
-                );
-                if skip {
-                    continue;
-                }
-            } else {
-                delivery.whole += 1;
-                println!("WHOLE {}{expansion}", scripted.case.name);
-            }
-            let steps = d.events.iter().map(|s| (test_file.clone(), *s)).collect();
-            located.push(Located { scripted, steps });
+    // Each phase below runs its scripts side by side and takes their results
+    // in script order: nothing printed or counted depends on `jobs`.
+    let jobs = crate::jobs();
+    let authored: Vec<_> = authored
+        .iter()
+        .flat_map(|(test_file, tests)| tests.iter().map(move |t| (test_file, t)))
+        .collect();
+    let mut scripts = crate::side_by_side(authored.len() + 1, jobs, |i| match authored.get(i) {
+        Some((test_file, t)) => {
+            crate::script::test_case(&show(test_file), &source, Some(&file), t, Some(&plan))
         }
+        None => Ok(crate::explore_with(
+            &show(&file),
+            &source,
+            Some(&file),
+            Some(&plan),
+        )),
+    });
+    let explore = scripts.pop().expect("the explore script")?;
+    for (&(test_file, t), scripted) in authored.iter().zip(scripts) {
+        let scripted = scripted?;
+        let d = &scripted.delivery;
+        delivery.settle_bounds += d.settle_bounds;
+        delivery.until_met += d.until_met;
+        if let Some((_, kind, _)) = &d.stopped {
+            delivery.until_not_met += usize::from(kind == "clock until (not met)");
+        }
+        delivery.mutation_events += d.mutation_events;
+        delivery.mutation_bounds += d.mutation_bounds;
+        let expansion = if let Some(path) = &d.expansion {
+            format!("; settle expanded to {} events ({} bounded); test clock {} advances ({} bounded); kept: {}",
+                d.settle_events.unwrap_or(0), d.settle_bounds, d.mutation_events, d.mutation_bounds,
+                path.display())
+        } else {
+            String::new()
+        };
+        if let Some((span, kind, why)) = &d.stopped {
+            let skip = d.taken == 0 && scripted.case.events.is_empty();
+            let summary = format!("{:?} stopped at {kind}", t.name);
+            if skip {
+                delivery.skipped.push(summary);
+            } else {
+                delivery.partial.push(summary);
+            }
+            println!(
+                "{} {}: stopped at {}: {kind}: {why}{expansion}",
+                if skip { "SKIP" } else { "PART" },
+                scripted.case.name,
+                at_span(test_file, *span)
+            );
+            if skip {
+                continue;
+            }
+        } else {
+            delivery.whole += 1;
+            println!("WHOLE {}{expansion}", scripted.case.name);
+        }
+        let steps = d.events.iter().map(|s| (test_file.clone(), *s)).collect();
+        located.push(Located { scripted, steps });
     }
     let tests = located.len();
     located.push(Located {
-        scripted: crate::explore(&show(&file), &source, Some(&file)),
+        scripted: explore,
         steps: Vec::new(),
     });
     delivery.mutation_events += located[tests].scripted.delivery.mutation_events;
     delivery.mutation_bounds += located[tests].scripted.delivery.mutation_bounds;
     let base = located[tests].scripted.case.clone();
-    let mut observations = Vec::new();
-    for l in &located {
-        let case = &l.scripted.case;
-        observations.push(
-            crate::observe::run(
+    // Each script's run as the JS check replays it (`--js`), beside its observation.
+    let record = |case: &Case, data: &oracle::Oracle| {
+        options.js.then(|| crate::js::record(&plan, case, data))
+    };
+    let (mut recorded, mut observations): (Vec<_>, Vec<_>) =
+        crate::side_by_side(located.len(), jobs, |i| {
+            let case = &located[i].scripted.case;
+            let (lines, data) = crate::observe::run(
                 plan.clone(),
                 oracle::Oracle::for_case(&plan, case),
                 &case.events,
-            )
-            .0,
-        );
-    }
+            );
+            (record(case, &data.expect("the oracle comes back")), lines)
+        })
+        .into_iter()
+        .unzip();
     let mut rendered = BTreeSet::new();
     let mut walk_census = crate::census::Census::default();
+    // Every walk's seed, drawn in walk order before any walk runs.
     let mut rng = crate::rng::Rng::new(seed);
-    for i in 0..options.walks {
+    let seeds: Vec<u64> = (0..options.walks).map(|_| rng.next_u64()).collect();
+    let walks = crate::side_by_side(options.walks, jobs, |i| {
         let prefix = if i % 2 == 1 && tests > 0 {
             Some(&located[(i / 2) % tests].scripted.case)
         } else {
             None
         };
-        let walk = crate::walk::generate(
-            &plan,
-            &base,
-            prefix,
-            rng.next_u64(),
-            i,
-            options.steps,
-            &inputs,
-        );
+        let (walk, driver) =
+            crate::walk::generate(&plan, &base, prefix, seeds[i], i, options.steps, &inputs);
+        (record(&walk.scripted.case, driver.oracle()), walk)
+    });
+    for (run, walk) in walks {
         delivery.mutation_events += walk.scripted.delivery.mutation_events;
         delivery.mutation_bounds += walk.scripted.delivery.mutation_bounds;
         rendered.extend(walk.rendered);
         walk_census.observe(&walk.observation);
+        recorded.push(run);
         observations.push(walk.observation);
         located.push(Located {
             scripted: walk.scripted,
@@ -225,36 +264,20 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
     delivery.walks = options.walks;
     let originals = located.len();
     if plan.slots.iter().any(|s| s.is_persisted()) {
-        for i in 0..originals {
-            let l = &located[i];
-            let scripted = crate::stored_variant(&l.scripted);
-            let c = &scripted.case;
-            let (mut driver, mut lines) =
-                crate::observe::Driver::new(plan.clone(), oracle::Oracle::for_case(&plan, c));
-            let is_walk = i > tests;
-            let record = |driver: &crate::observe::Driver, rendered: &mut BTreeSet<String>| {
-                if is_walk {
-                    for control in driver.controls() {
-                        rendered.extend(
-                            control
-                                .press
-                                .into_iter()
-                                .chain(control.input)
-                                .chain(control.key_actions),
-                        );
-                    }
-                }
-            };
-            record(&driver, &mut rendered);
-            for event in &c.events {
-                lines.extend(driver.step(event));
-                record(&driver, &mut rendered);
-            }
-            if is_walk {
+        let stored = crate::side_by_side(originals, jobs, |i| {
+            let scripted = crate::stored_variant(&located[i].scripted);
+            let (lines, actions, driver) = stored_run(&plan, &scripted.case, i > tests);
+            let run = record(&scripted.case, driver.oracle());
+            (run, scripted, lines, actions)
+        });
+        for (i, (run, scripted, lines, actions)) in stored.into_iter().enumerate() {
+            rendered.extend(actions);
+            if i > tests {
                 walk_census.observe(&lines);
             }
+            recorded.push(run);
             observations.push(lines);
-            let steps = l.steps.clone();
+            let steps = located[i].steps.clone();
             located.push(Located { scripted, steps });
             delivery.stores += 1;
         }
@@ -302,6 +325,11 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
                 .iter()
                 .filter_map(|i| l.steps.get(*i).cloned())
                 .collect();
+            // An unshrunk finding is its script, run already.
+            let rerecorded = match &shrunk.driver {
+                Some(driver) => record(&shrunk.case, driver.oracle()),
+                None => recorded[i].clone(),
+            };
             let scripted = Scripted {
                 case: shrunk.case,
                 items: Vec::new(),
@@ -310,6 +338,7 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
             found.push(Found {
                 located: Located { scripted, steps },
                 observation: shrunk.observation,
+                recorded: rerecorded,
                 predicate,
                 store_only,
             });
@@ -346,7 +375,7 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
         let finding_start = selected.len();
         selected.extend(found.iter().map(|f| f.located.clone()));
         let cases = selected.iter().map(|l| l.scripted.case.clone()).collect();
-        let outcomes = check(cases, 16, "verify")?;
+        let outcomes = crate::check_with(cases, 16, "verify", Some(&plan))?;
         semantics.run = outcomes.len();
         for (i, (o, l)) in outcomes.iter().zip(&selected).enumerate() {
             if let Some((rust, lean)) = &o.observations {
@@ -374,6 +403,7 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
                         ok = false;
                         totals.counts[f.property][f.line].false_ += 1;
                         print_property(
+                            &plan,
                             &properties,
                             &property_files,
                             f,
@@ -404,14 +434,17 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
                     println!(
                         "DIVERGE {}\n{}",
                         o.case.name,
-                        locate(&o.case, &l.steps, &map, *at, rust, lean)
+                        locate(&plan, &o.case, &l.steps, &map, *at, rust, lean)
                     );
-                    let (case, cost) =
-                        crate::shrink::divergence(&o.case, "verify-shrink", |lines| {
-                            suggestions.observe(lines)
-                        })?;
+                    let (case, cost) = crate::shrink::divergence(
+                        &o.case,
+                        "verify-shrink",
+                        Some(&plan),
+                        |lines| suggestions.observe(lines),
+                    )?;
                     semantics.candidates += cost;
-                    let shrunk = check(vec![case], 1, "verify-shrunk")?.remove(0);
+                    let shrunk =
+                        crate::check_with(vec![case], 1, "verify-shrunk", Some(&plan))?.remove(0);
                     if let Some((rust, lean)) = &shrunk.observations {
                         suggestions.observe(rust);
                         save_case(&shrunk.case, rust, Some(lean), &format!("divergence-{i}"))?;
@@ -433,7 +466,12 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
         semantics.seconds = then.elapsed().as_secs_f64();
     }
     let js = if options.js {
-        let (passed, summary) = verify_js(&located, &found, &properties, &property_files, &map);
+        let runs = (observations.iter().zip(&recorded))
+            .chain(found.iter().map(|f| (&f.observation, &f.recorded)))
+            .map(|(lines, run)| (&lines[..], run.as_ref().expect("recorded under --js")))
+            .collect::<Vec<_>>();
+        let (passed, summary) =
+            verify_js(&located, &found, &runs, &properties, &property_files, &map);
         ok &= passed;
         summary
     } else {
@@ -472,9 +510,43 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
     Ok(ok)
 }
 
+/// A stored variant's run: its observation, the actions its controls named
+/// at any step when it is a walk's (`walk`), and the driver that ran it.
+fn stored_run(
+    plan: &exact_plan::Plan,
+    case: &Case,
+    walk: bool,
+) -> (
+    Vec<String>,
+    std::collections::BTreeSet<String>,
+    crate::observe::Driver,
+) {
+    let (mut driver, mut lines) =
+        crate::observe::Driver::new(plan.clone(), oracle::Oracle::for_case(plan, case));
+    let mut actions = std::collections::BTreeSet::new();
+    let mut render = |driver: &crate::observe::Driver| {
+        for control in driver.controls().into_iter().filter(|_| walk) {
+            actions.extend(
+                control
+                    .press
+                    .into_iter()
+                    .chain(control.input)
+                    .chain(control.key_actions),
+            );
+        }
+    };
+    render(&driver);
+    for event in &case.events {
+        lines.extend(driver.step(event));
+        render(&driver);
+    }
+    (lines, actions, driver)
+}
+
 fn verify_js(
     located: &[Located],
     found: &[Found],
+    runs: &[crate::js::Run],
     properties: &[contract_syntax::PropertyDecl],
     files: &[PathBuf],
     map: &contract::SourceMap,
@@ -495,7 +567,7 @@ fn verify_js(
             .chain(found.iter().map(|f| &f.located))
             .collect();
         let cases: Vec<_> = selected.iter().map(|l| l.scripted.case.clone()).collect();
-        let verdicts = js::check(&compiler, &cases, 16, "verify")?;
+        let verdicts = js::check_recorded(&compiler, &cases, runs, 16, "verify")?;
         let mut passed = js::report(&compiler, &cases, &verdicts, None, false, true, true)?;
         let always: Vec<_> = properties
             .iter()
@@ -646,6 +718,7 @@ fn print_finding(
                 .find(|v| v.property == *p && v.line == *l)
             {
                 print_property(
+                    plan,
                     properties,
                     files,
                     failure,
@@ -663,7 +736,15 @@ fn print_finding(
                 .iter()
                 .find(|v| v.class == *class && crate::finding::action_of(&v.line) == *action)
             {
-                let location = locate(case, &f.located.steps, map, refusal.at, &f.observation, &[]);
+                let location = locate(
+                    plan,
+                    case,
+                    &f.located.steps,
+                    map,
+                    refusal.at,
+                    &f.observation,
+                    &[],
+                );
                 let location = location.split("  runner:").next().unwrap_or(&location);
                 println!(
                     "REFUSED {} ({class}){}:\n{}  {}\n  # {}",
@@ -744,12 +825,13 @@ fn lean_available() -> bool {
 }
 
 /// The files whose `test` blocks run: the program, `<stem>.test.contract`
-/// beside it, and for an app's `app.contract` every other
-/// `*.test.contract` beside it in name order (an app's tests split by area
-/// under the line cap; scripts/app.mjs `authoredTests`).
+/// beside it, and for an app's `app.contract` every other root
+/// `*.test.contract` then `tests/*.test.contract` in name order (an app's
+/// tests split by area under the line cap; scripts/app.mjs `authoredTests`).
 fn test_files(file: &Path) -> Vec<PathBuf> {
     let own = file.with_extension("test.contract");
     let mut others = Vec::new();
+    let mut nested = Vec::new();
     if let (Some("app.contract"), Some(dir)) =
         (file.file_name().and_then(|n| n.to_str()), file.parent())
     {
@@ -760,16 +842,25 @@ fn test_files(file: &Path) -> Vec<PathBuf> {
             .filter(|p| p.to_str().is_some_and(|p| p.ends_with(".test.contract")) && *p != own)
             .collect();
         others.sort();
+        nested = std::fs::read_dir(dir.join("tests"))
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.to_str().is_some_and(|p| p.ends_with(".test.contract")))
+            .collect();
+        nested.sort();
     }
     [file.to_path_buf(), own]
         .into_iter()
         .chain(others)
+        .chain(nested)
         .collect()
 }
 
 /// Where a divergence is: the step (and the test line that wrote it), the
 /// element it reached, the line that differs and its declaration.
 fn locate(
+    plan: &exact_plan::Plan,
     case: &Case,
     steps: &[(PathBuf, Span)],
     map: &contract::SourceMap,
@@ -792,9 +883,8 @@ fn locate(
     let step = step.saturating_sub(1);
     let mut out = String::new();
     let site = |events: &[Event], id: &str| -> Option<String> {
-        let plan = compile(case).ok()?;
-        let oracle = oracle::Oracle::for_case(&plan, case);
-        let node = crate::observe::site(plan, oracle, events, id)?;
+        let oracle = oracle::Oracle::for_case(plan, case);
+        let node = crate::observe::site(plan.clone(), oracle, events, id)?;
         map.node(node).map(|(f, s)| at_span(f, s))
     };
     if step == 0 {
@@ -1033,6 +1123,7 @@ fn print_properties(
 
 #[allow(clippy::too_many_arguments)]
 fn print_property(
+    plan: &exact_plan::Plan,
     properties: &[contract_syntax::PropertyDecl],
     files: &[PathBuf],
     failure: &crate::property::Failure,
@@ -1116,6 +1207,7 @@ fn print_property(
         },
         at_span(&files[failure.property], span),
         locate(
+            plan,
             &located.scripted.case,
             &located.steps,
             map,
@@ -1149,6 +1241,76 @@ fn print_property(
 #[cfg(test)]
 mod tests {
     use super::test_files;
+
+    /// Verify hands the JS check each script's run as the search made it:
+    /// from a walk's driver, a stored variant's and a shrink candidate's.
+    /// Each is the run the JS check makes of the same case by itself.
+    #[test]
+    fn a_run_recorded_as_its_script_ran_is_the_run_the_js_check_makes() {
+        use crate::{js, observe, oracle::Oracle, shrink, walk};
+        let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../corpus");
+        let (mut stored, mut shrunk) = (0, 0);
+        for program in [
+            "persist/settings.contract",
+            "resources/gate.contract",
+            "resources/record-args.contract",
+            "mutations/send.contract",
+        ] {
+            let file = corpus.join(program);
+            let source = std::fs::read_to_string(&file).unwrap();
+            let (plan, _) = super::compiled(&file, &source).unwrap();
+            let alone = |case: &crate::script::Case| {
+                let (lines, data) =
+                    observe::run(plan.clone(), Oracle::for_case(&plan, case), &case.events);
+                (lines, js::record(&plan, case, &data.unwrap()))
+            };
+            let base = crate::explore_with(program, &source, Some(&file), Some(&plan));
+            let inputs = walk::Inputs::new(&source, std::iter::empty());
+            for i in 0..2 {
+                let prefix = (i % 2 == 1).then_some(&base.case);
+                let seed = 0x2641 + i as u64;
+                let (walk, driver) =
+                    walk::generate(&plan, &base.case, prefix, seed, i, 12, &inputs);
+                let case = &walk.scripted.case;
+                let run = (
+                    walk.observation.clone(),
+                    js::record(&plan, case, driver.oracle()),
+                );
+                assert_eq!(run, alone(case), "{program}: {}", case.name);
+                if plan.slots.iter().any(|s| s.is_persisted()) {
+                    let variant = crate::stored_variant(&walk.scripted).case;
+                    let (lines, _, driver) = super::stored_run(&plan, &variant, true);
+                    let run = (lines, js::record(&plan, &variant, driver.oracle()));
+                    assert_eq!(run, alone(&variant), "{program}: {}", variant.name);
+                    stored += 1;
+                }
+                // Keep the last state the walk reached that it did not boot with.
+                let boot = crate::chunks(&walk.observation)[0].to_vec();
+                let Some(reached) = (walk.observation.iter().rev())
+                    .find(|l| l.starts_with("slot ") && !boot.contains(l))
+                else {
+                    continue;
+                };
+                let found = shrink::runner(
+                    &plan,
+                    case,
+                    &walk.observation,
+                    |lines| lines.contains(reached),
+                    |_| {},
+                );
+                let Some(driver) = &found.driver else {
+                    continue;
+                };
+                let run = (
+                    found.observation.clone(),
+                    js::record(&plan, &found.case, driver.oracle()),
+                );
+                assert_eq!(run, alone(&found.case), "{program}: shrunk {}", case.name);
+                shrunk += 1;
+            }
+        }
+        assert!(stored > 0 && shrunk > 0, "{stored} stored, {shrunk} shrunk");
+    }
 
     /// Removes its directory when dropped, so a failing test leaves nothing behind.
     struct TempDir(std::path::PathBuf);
@@ -1202,22 +1364,82 @@ mod tests {
     }
 
     #[test]
+    fn every_independent_refusal_is_reported() {
+        let file = std::path::Path::new("app.contract");
+        let source = "component App\n  view\n    column\n      text missing\n      text absent\n";
+        let at = ["4:12 [type-unknown-name]", "5:12 [type-unknown-name]"];
+        let lines = super::compiled(file, source).err().unwrap();
+        assert_eq!(lines.len(), at.len(), "{lines:?}");
+        for (line, at) in lines.iter().zip(at) {
+            assert!(
+                line.starts_with(&format!("REFUSED app.contract: app.contract:{at}")),
+                "{line}"
+            );
+        }
+        let case = crate::script::Case {
+            name: "refused".into(),
+            seed: None,
+            source: source.into(),
+            events: Vec::new(),
+            path: Some(file.into()),
+            stored: false,
+            prerendered: false,
+            launch: Default::default(),
+            answers: Vec::new(),
+        };
+        let error = crate::compile(&case).err().unwrap();
+        let said: Vec<&str> = error.lines().collect();
+        assert_eq!(said.len(), at.len(), "{error}");
+        assert!(said.iter().zip(at).all(|(l, at)| l.contains(at)), "{error}");
+    }
+
+    /// `run` hands its own compile, which also makes the source map, to
+    /// phases that would each compile the case without one.
+    #[test]
+    fn the_plan_verify_shares_is_the_plan_a_case_compiles_to() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../corpus/persist/settings.contract");
+        let source = std::fs::read_to_string(&file).unwrap();
+        let (shared, _) = super::compiled(&file, &source).unwrap();
+        let case = crate::script::Case {
+            name: "settings".into(),
+            seed: None,
+            source,
+            events: Vec::new(),
+            path: Some(file),
+            stored: false,
+            prerendered: false,
+            launch: Default::default(),
+            answers: Vec::new(),
+        };
+        assert!(crate::compile(&case).unwrap() == shared);
+    }
+
+    #[test]
     fn an_app_runs_every_test_file_beside_it_and_another_program_its_own() {
         let dir =
             TempDir(std::env::temp_dir().join(format!("difftest-verify-{}", std::process::id())));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
         for f in [
             "app.contract",
             "b.test.contract",
             "app.test.contract",
             "a.test.contract",
+            "tests/z.test.contract",
+            "tests/c.test.contract",
+            "tests/readme.md",
         ] {
             std::fs::write(dir.join(f), "").unwrap();
         }
         let names = |program: &str| -> Vec<String> {
             test_files(&dir.join(program))
                 .iter()
-                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .map(|p| {
+                    p.strip_prefix(&*dir)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                })
                 .collect()
         };
         assert_eq!(
@@ -1226,7 +1448,9 @@ mod tests {
                 "app.contract",
                 "app.test.contract",
                 "a.test.contract",
-                "b.test.contract"
+                "b.test.contract",
+                "tests/c.test.contract",
+                "tests/z.test.contract"
             ]
         );
         assert_eq!(

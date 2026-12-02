@@ -65,6 +65,7 @@ class Node {
   }
   removeChild(n) { const i = this.childNodes.indexOf(n); if (i >= 0) this.childNodes.splice(i, 1); n.parentNode = null; return n; }
   remove() { this.parentNode?.removeChild(this); }
+  contains(n) { for (; n; n = n.parentNode) if (n === this) return true; return false; }
   appendChild(n) { this.insertBefore(n, null); return n; }
   replaceChildren(...nodes) { for (const c of this.childNodes) c.parentNode = null; this.childNodes = []; this.append(...nodes); }
   before(...nodes) { for (const n of nodes) this.parentNode.insertBefore(n, this); }
@@ -74,7 +75,8 @@ class Node {
   addEventListener() {} removeEventListener() {} dispatchEvent() {}
 }
 class Text extends Node { constructor(t) { super(3); this.data = String(t); } get textContent() { return this.data; } html() { return esc(this.data); } }
-class Comment extends Node { constructor() { super(8); } get textContent() { return ''; } html() { return ''; } }
+// A comment is a region's anchor (mount.js `range`): served, so adopting the page makes none.
+class Comment extends Node { constructor() { super(8); } get textContent() { return ''; } html() { return '<!---->'; } }
 class Fragment extends Node { constructor() { super(11); } }
 // CSS Animations 1 §4.2: extract the `animation-name` list from an `animation` shorthand.
 const ANIM_TIMING = new Set(['ease', 'linear', 'ease-in', 'ease-out', 'ease-in-out', 'step-start', 'step-end']);
@@ -198,12 +200,13 @@ class Element extends Node {
   getElementsByTagName(tag) { return this.childNodes.flatMap(c => c.nodeType === 1 ? [...(tag === '*' || c.localName === tag ? [c] : []), ...c.getElementsByTagName(tag)] : []); }
   querySelectorAll() { return []; }
   querySelector(sel) {
+    const has = /^\[([\w-]+)\]$/.exec(sel); // navigation.js `routeTitle`: the first navigation root
+    if (has) return this.getElementsByTagName('*').find(el => el.hasAttribute(has[1])) ?? null;
     const m = /^\[data-exact-id="((?:\\.|[^"\\])*)"\]$/.exec(sel);
     if (!m) return null;
     const target = unescapeCssAttr(m[1]);
     return this.getElementsByTagName('*').find(el => el.getAttribute('data-exact-id') === target) ?? null;
   }
-  contains() { return false; }
   // A tag and attributes only (`[a]`, `[a=v]`, `[a~=v]`, the value quoted or not), comma-separated: rt.js `on` asks
   // whether a press is native, and navigation.js `markBars` reads a header as `barItems` does.
   matches(sel) {
@@ -237,7 +240,7 @@ class Element extends Node {
   get checked() { return this.hasAttribute('checked'); }
   set muted(v) {} pause() {} play() { return Promise.resolve(); }
   set className(v) { this.setAttribute('class', v); }
-  // Read only (symbols.js `tinted`): the class attribute's names.
+  // Read only (image-pass.js `tinted`): the class attribute's names.
   get classList() { const names = (this.getAttribute('class') ?? '').split(/\s+/).filter(Boolean); return Object.assign(names, { contains: c => names.includes(c) }); }
   set href(v) { this.setAttribute('href', v); }
   // Reflected as a browser reflects it, so an icon symbols.js draws from its file is written with the file (element.rs).
@@ -251,7 +254,10 @@ class Element extends Node {
   set alt(v) { this.setAttribute('alt', v); }
   html(inheritedFont = 16) {
     // Symbol images need a real natural size before adoption: the element's
-    // font size, from its static class or live inline row, else inherited.
+    // font size, from its static class or live inline row, else inherited,
+    // times the look's `symbol-scale` for one drawn for an SF Symbol. That is
+    // the source document.rs writes and the one the page's pass asks for
+    // (symbols.js `refresh`), which then writes none.
     let font = inheritedFont;
     for (const cls of (this.getAttribute('class') ?? '').split(/\s+/)) if (this.fonts?.has(cls)) font = fontPx(this.fonts.get(cls), inheritedFont);
     const ownFont = this.style.getPropertyValue('font-size');
@@ -260,7 +266,8 @@ class Element extends Node {
     // An icon's file keeps its own source (LLP 1121 D10).
     if (this.localName === 'img' && source !== null && !this.hasAttribute('data-symbol-file')) {
       const box = this.getAttribute('data-symbol-viewbox') || '0 0 24 24';
-      this.setAttribute('src', symbolPlaceholder(...symbolSize(box, font, source)));
+      const drawn = this.getAttribute('data-symbol-path') && !source.startsWith('symbol:icon||');
+      this.setAttribute('src', symbolPlaceholder(...symbolSize(box, font * (drawn ? this.fonts?.symbolScale ?? 1 : 1), source)));
     }
     // A head is the page's <head>, never an element in the root (as document.rs).
     if (this.localName === 'template') return '';
@@ -523,15 +530,21 @@ export function createCSS() {
 
 /** A document for one render: `#exact-root` in a body, a head for metas. */
 export function createDocument(shell = '') {
-  // The shell's classes that set a font size, `display: none`, and a visibility (a static style is a class: emit.rs).
-  const fonts = new Map(), displays = new Map(), visibilities = new Map();
+  // The shell's classes that set a font size, `display: none`, a visibility, and a tint (a static style is a class:
+  // emit.rs). The last are the document's style sheet, where image-pass.js `tinted` asks which classes tint a picture: a
+  // bound source that can only be a file leaves its tint in its class (contract/lower/src/symbols/ink.rs).
+  const fonts = new Map(), displays = new Map(), visibilities = new Map(), tints = [];
   for (const rule of shell.matchAll(/\.([\w-]+)\{([^}]+)\}/g)) {
+    const tint = /(?:^|;)--exact-tint:([^;]+)(?:;|$)/.exec(rule[2]);
+    if (tint) tints.push({ selectorText: `.${rule[1]}`, style: { getPropertyValue: name => (name === '--exact-tint' ? tint[1] : '') } });
     const size = /(?:^|;)font-size:([^;]+)(?:;|$)/.exec(rule[2]);
     if (size) fonts.set(rule[1], size[1]);
     if (/(?:^|;)display:none(?:;|$)/.test(rule[2])) displays.set(rule[1], 'none');
     const visibility = /(?:^|;)visibility:(visible|hidden|collapse)(?:;|$)/.exec(rule[2]);
     if (visibility) visibilities.set(rule[1], visibility[1]);
   }
+  // The look's `symbol-scale`, from its rule for a symbol outside a button (neutral.css).
+  fonts.symbolScale = Number(/img\[data-symbol-path\]:not\(\[data-symbol-path=""\][^{}]*button\[data-button-style\]\s*>\s*\*\)\)\s*\{\s*--exact-symbol-scale:\s*([\d.]+)/.exec(shell)?.[1]) || 1;
   // `el`'s own value for `property`: its inline value, else its class's in `byClass` (a rendered element's one class
   // is its static style's: tree.js).
   const own = (el, property, byClass) => el.style.getPropertyValue(property) || byClass.get(el.getAttribute('class')) || '';
@@ -560,12 +573,18 @@ export function createDocument(shell = '') {
   const head = new Element('head'); const body = new Element('body');
   doc.append(head, body); body.append(root);
   Object.assign(doc, {
-    title: '', head, body, documentElement: body, styleSheets: [], // symbols.js reads a tint from the stylesheets: a render has none
+    title: '', head, body, documentElement: body, styleSheets: [{ cssRules: tints }],
     createElement: t => new Element(t, fonts), createElementNS: (_, t) => new Element(t, fonts),
     createTextNode: t => new Text(t), createComment: () => new Comment(), createDocumentFragment: () => new Fragment(),
     getElementById: id => (id === 'exact-root' ? root : id ? root.getElementsByTagName('*').find(e => e.getAttribute('id') === id) ?? null : null), // navigation.js `opens` names a popover or dialog
     querySelector: sel => (/meta\[name="description"\]/.test(sel) ? head.childNodes.find(m => m.getAttribute?.('name') === 'description') ?? null : null),
-    querySelectorAll: () => [],
+    querySelectorAll: sel => {
+      if (typeof sel === 'string' && sel.startsWith('#') && !/[\s>+~,[.:]/.test(sel.slice(1).replace(/\\./g, ''))) {
+        const id = unescapeCssAttr(sel.slice(1));
+        return body.getElementsByTagName('*').filter(e => e.getAttribute('id') === id);
+      }
+      return [];
+    },
     root, rootHTML: () => root.childNodes.map(c => c.html()).join(''),
     /** Marks the hero `<img>` (`heroIn`) at high priority, first among its attributes as document.rs writes it, and
      * returns its preload, which makes the `<img>`'s request: its URL, `crossorigin` and priority, as

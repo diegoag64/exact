@@ -41,6 +41,7 @@ mod font_cache;
 mod font_stack_tests;
 mod fonts;
 mod lines;
+mod sa_breaks;
 mod shaping;
 mod stroke;
 #[allow(dead_code)] // Private transfer proof; controller integration is a separate increment.
@@ -54,6 +55,7 @@ mod ink;
 mod inline;
 pub(crate) use inline::BoxReach;
 pub(crate) mod markup;
+mod measurer;
 pub use cache::{HandoffResidency, Residency, RetiringResidency};
 pub(crate) use catalog::scaler_id;
 pub use catalog::FaceId;
@@ -416,6 +418,18 @@ impl Paragraph {
         &self.source.spec.runs
     }
 
+    /// Root font cap height in points when the paragraph breaks onto a single line.
+    pub(crate) fn single_line_cap_height(&self) -> Option<f32> {
+        (self.baselines.len() == 1)
+            .then(|| {
+                self.source
+                    .catalog
+                    .borrow_mut()
+                    .edge_metrics(&self.source.spec.strut)[1]
+            })
+            .filter(|cap| *cap > 0.0)
+    }
+
     /// CSS baselines in original wrapped-line order.
     pub fn baselines(&self) -> &[f32] {
         &self.baselines
@@ -647,8 +661,8 @@ pub struct GlyphRun {
 pub struct TextEngine {
     catalog: catalog::Lease,
     paragraphs: cache::Cache,
-    /// Hosted field files by this catalog's stack, weight and slant (LLP 1019 D4).
-    pub(crate) field_faces: HashMap<(u16, u16, bool), String>,
+    /// Hosted field files by this catalog's stack, weight, slant and stretch (LLP 1019 D4).
+    pub(crate) field_faces: HashMap<(u16, u16, bool, u32), String>,
     /// Canonical shaped-source builds, independent of width layout.
     pub shape_calls: usize,
     pub(crate) layout_calls: usize,
@@ -698,6 +712,11 @@ impl TextEngine {
     #[cfg(test)]
     pub(crate) fn from_font_files(paths: &[&Path], sans: &str) -> Self {
         Self::with_catalog(catalog::Catalog::from_files(paths, sans))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_font_bytes(fonts: &[&[u8]], sans: &str) -> Self {
+        Self::with_catalog(catalog::Catalog::from_bytes(fonts, sans))
     }
 
     fn with_catalog(catalog: catalog::Catalog) -> Self {
@@ -761,8 +780,31 @@ impl TextEngine {
     pub fn install_runtime(&mut self, compiled: usize, lists: &[String]) {
         let added = self.catalog.borrow_mut().install_runtime(compiled, lists);
         if !added.is_empty() {
+            self.field_faces
+                .retain(|(family, ..), _| !added.contains(family));
             self.paragraphs.invalidate_families(added);
         }
+    }
+
+    /// The path and collection index for `font`, materializing in-memory app
+    /// fonts once under `$HOME/.exact-fonts/` for Android Canvas and EditText.
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn face_file(&mut self, font: &parley::FontData) -> Option<(Arc<str>, u32)> {
+        self.catalog.borrow_mut().materialize_file(font)
+    }
+
+    /// Resolve `(family, weight, italic, stretch)` to its font file path and
+    /// collection index, materializing in-memory app fonts when needed.
+    pub(crate) fn resolved_face_file(
+        &mut self,
+        family: u16,
+        weight: u16,
+        italic: bool,
+        stretch: f32,
+    ) -> Option<(Arc<str>, u32)> {
+        self.catalog
+            .borrow_mut()
+            .resolved_face_file(family, weight, italic, stretch)
     }
 
     fn install_plan_assets(&mut self, plan: &Plan, assets: &Assets) {
@@ -781,6 +823,13 @@ impl TextEngine {
         self.catalog
             .borrow()
             .declared_face_id(family, weight, italic)
+    }
+
+    /// Whether stack `family` is the device's default family alone:
+    /// `system-ui` (stack 0), or a list, compiled or set at run time, that
+    /// is `system-ui` or `-apple-system` and no other member.
+    pub(crate) fn default_family(&self, family: u16) -> bool {
+        family == 0 || self.catalog.borrow().system_alone.contains(&family)
     }
 
     /// How many font faces are loaded.
@@ -999,6 +1048,11 @@ impl TextEngine {
         let source = self.source(key, None);
         let width = minimum.then(|| source.min_content().ceil());
         let mut metrics = paragraph_metrics(&self.layout_source(&source, width, WidthUse::Measure));
+        // A min-content layout that broke no line is the max-content one: its
+        // metrics answer that offer too (`TextMeasurer::max_content_held`).
+        if minimum && source.unbroken() && self.paragraphs.intrinsic(key, false).is_none() {
+            self.paragraphs.set_intrinsic(key, false, metrics);
+        }
         // Min-content is the widest unbreakable run, not the widest line at that
         // width: a preserved trailing space counts toward a line but not toward
         // min-content, as in Chrome.
@@ -1277,138 +1331,6 @@ fn premultiply(r: u8, g: u8, b: u8, a: u8) -> [u8; 4] {
 
 /// The kernel's measurer over the shared engine.
 pub struct Measurer(pub Shared);
-
-impl TextMeasurer for Measurer {
-    fn format_time(&mut self, r: &exact_kernel::time::TimeRequest<'_>) -> Option<String> {
-        #[cfg(target_os = "android")]
-        if let Some(text) = crate::canvas::time::format(r) {
-            return Some(text);
-        }
-        let mut request = *r;
-        if r.format.starts_with("date-") || r.format.starts_with("time-") {
-            request.utc_offset = crate::zone::offset_minutes_at(r.time_zone, r.datetime);
-        }
-        exact_kernel::time::english(&request)
-    }
-
-    fn button_measure(
-        &mut self,
-        request: &exact_kernel::ButtonMeasureRequest,
-    ) -> Option<exact_kernel::ButtonMeasure> {
-        Some(crate::paint::button::measure(
-            &mut self.0.borrow_mut(),
-            request,
-        ))
-    }
-
-    fn field_chrome(
-        &mut self,
-        request: &exact_kernel::FieldChromeRequest,
-    ) -> exact_kernel::FieldChrome {
-        crate::paint::control::field_chrome(request.font.size, request.labelled)
-    }
-
-    /// The shell's own field measures a field it hosts (LLP 1115.001 D8).
-    fn field_text(
-        &mut self,
-        kind: exact_kernel::FieldKind,
-        request: &TextMeasureRequest<'_>,
-    ) -> Option<TextMetrics> {
-        crate::fields::measure(&mut self.0.borrow_mut(), kind, request)
-    }
-
-    fn set_language(&mut self, language: &str) {
-        let mut engine = self.0.borrow_mut();
-        let catalog = engine.catalog.borrow();
-        if catalog.locale == language {
-            return;
-        }
-        // Retained paragraphs keep their old catalog for an accepted frame.
-        let next = catalog.with_locale(language);
-        drop(catalog);
-        engine.catalog = Rc::new(RefCell::new(next));
-        engine.paragraphs = cache::Cache::default();
-        engine.release_held();
-    }
-
-    fn measure_identified(
-        &mut self,
-        stamp: &ParagraphStamp,
-        request: &TextMeasureRequest<'_>,
-    ) -> TextMetrics {
-        self.0.borrow_mut().measure_identified(stamp, request)
-    }
-    fn height_free(&self) -> bool {
-        true
-    }
-    fn measure_known(
-        &mut self,
-        stamp: &ParagraphStamp,
-        width: AxisOffer,
-        _height: AxisOffer,
-    ) -> Option<TextMetrics> {
-        // Offers here are width-only: height never changes a paragraph.
-        let mut engine = self.0.borrow_mut();
-        let (key, spec) = engine.paragraphs.identified(stamp)?;
-        Some(engine.measure_for(&spec, width, key))
-    }
-
-    /// @ref LLP 1093 D6 — the line boxes of the paragraph the measure built.
-    fn lines(
-        &mut self,
-        stamp: &ParagraphStamp,
-        request: &TextMeasureRequest<'_>,
-        bottoms: &mut Vec<f32>,
-    ) {
-        let AxisOffer::Definite(width) = request.width else {
-            return;
-        };
-        let mut engine = self.0.borrow_mut();
-        let (key, spec) = engine.identified_spec(stamp, || Spec::from_request(request));
-        if !spec.is_empty() {
-            bottoms.extend_from_slice(engine.paragraph_for(&spec, Some(width), key).line_bottoms());
-        }
-    }
-
-    /// @ref LLP 1011.002 D2 — each image's box in the paragraph the
-    /// measure built.
-    fn inline_boxes(
-        &mut self,
-        stamp: &ParagraphStamp,
-        request: &TextMeasureRequest<'_>,
-        origins: &mut Vec<(f32, f32)>,
-    ) {
-        let AxisOffer::Definite(width) = request.width else {
-            return;
-        };
-        if !request.exclusions.is_empty() {
-            return;
-        }
-        let mut engine = self.0.borrow_mut();
-        let (key, spec) = engine.identified_spec(stamp, || Spec::from_request(request));
-        if spec.runs.iter().any(|r| r.inline.is_some()) {
-            let paragraph = engine.paragraph_for(&spec, Some(width), key);
-            engine.inline_box_origins(&paragraph, origins);
-        }
-    }
-
-    fn measure(&mut self, request: &TextMeasureRequest<'_>) -> TextMetrics {
-        let spec = Spec::from_request(request);
-        let mut engine = self.0.borrow_mut();
-        if let AxisOffer::Definite(width) = request.width {
-            if !request.exclusions.is_empty() {
-                engine.measures += 1;
-                return paragraph_metrics(&engine.paragraph_flow(
-                    &spec,
-                    width,
-                    request.exclusions,
-                    None,
-                ));
-            }
-        }
-        engine.measure(&spec, request.width)
-    }
-}
 
 #[cfg(test)]
 mod tests {

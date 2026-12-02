@@ -217,6 +217,14 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// `prefer platform <name>`: launch-only override of `exactPage().platform`
+    /// and `formatShortcut()`'s keyboard notation.
+    PreferPlatform {
+        /// One of the runner's ten `Platform::name()` values.
+        platform: String,
+        /// Where.
+        span: Span,
+    },
     /// `before data` skips the initial `clock data` wait. A native app runs
     /// on real time before the driver connects; the web uses the agent's.
     BeforeData {
@@ -232,6 +240,19 @@ pub enum Step {
         /// What a matching fetch's URL starts with.
         prefix: String,
         /// How many matching fetches fail; `None`, every one until `pass`.
+        times: Option<u32>,
+        /// Where.
+        span: Span,
+    },
+    /// `fail source <name> ["<message>"] [times N]`: every later query or
+    /// mutation against the named source fails at the runner / web-js source
+    /// boundary with `code: "error"`, or the next `times` of them.
+    FailSource {
+        /// The source name as the app's resources and sends name it.
+        source: String,
+        /// Optional error message (`None` uses the driver default).
+        message: Option<String>,
+        /// How many matching calls fail; `None`, every one until `pass source`.
         times: Option<u32>,
         /// Where.
         span: Span,
@@ -274,6 +295,13 @@ pub enum Step {
     PassFetch {
         /// The prefix a `fail fetch` armed.
         prefix: String,
+        /// Where.
+        span: Span,
+    },
+    /// `pass source <name>`: the source stops failing.
+    PassSource {
+        /// The source name a `fail source` armed.
+        source: String,
         /// Where.
         span: Span,
     },
@@ -414,6 +442,24 @@ pub enum Step {
         target: String,
         /// The choice or typed text answering the hold.
         answer: TicketAnswer,
+        /// Where.
+        span: Span,
+    },
+    /// `tap listed <state> "<key>" [kind <kind>] [<choice>]`: tap a live entry
+    /// listed by a package's `substitute.list` (for example `globalShortcuts`,
+    /// `notifications`, `alarms`, `geofences`, `backgroundSync`, or `calls`) by
+    /// resolving its runtime `ref` from `state.<state>` (#2454).
+    TapListed {
+        /// The `state` list name declared by the package (e.g. `globalShortcuts`).
+        state: String,
+        /// The entry's key value (matching the package's `list.key` field).
+        key: String,
+        /// Optional `kind` discriminator when a state list holds multiple kinds (e.g. `sync`, `periodicsync`).
+        kind: Option<String>,
+        /// Optional tap choice or edge (e.g. `down`, `up`, `stop`, `snooze`, `answer`, or a notification action).
+        choice: Option<String>,
+        /// The package's declared `list.key` field name, resolved when compiled with the app.
+        key_field: Option<String>,
         /// Where.
         span: Span,
     },
@@ -580,6 +626,15 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// `session settings`: the later steps go to the session that label
+    /// names, a Mac window's name (`main`, a link's `target`, `window-<n>`)
+    /// or a sample host's pane, as the driver's `session` does.
+    Session {
+        /// The session's label.
+        label: String,
+        /// Where.
+        span: Span,
+    },
     /// `expect state name <comparison> <operand>`: a slot, derive, or resource from the
     /// `state` reply, or a field of one (`name.field.field`, feed F10), or a
     /// list index (`rows.0`, drums R7).
@@ -589,6 +644,23 @@ pub enum Step {
         /// The comparison.
         comparison: StateComparison,
         /// A literal or another state path.
+        value: StateOperand,
+        /// Where.
+        span: Span,
+    },
+    /// `expect sent <source>[.<path>] <comparison> <operand>` or
+    /// `expect sent <source> times <comparison> <operand>`: the last arguments
+    /// sent to a mutation source, or how many times it was sent (#2458).
+    ExpectSent {
+        /// The source name (e.g. `save` or `photos.addToPhotoLibrary`).
+        source: String,
+        /// Dot-separated path into the last argument list (e.g. `""`, `"0"`, `"0.path"`).
+        path: String,
+        /// Whether this step compares the send count (`times`) instead of the last arguments.
+        times: bool,
+        /// The comparison.
+        comparison: StateComparison,
+        /// A literal or a state path.
         value: StateOperand,
         /// Where.
         span: Span,

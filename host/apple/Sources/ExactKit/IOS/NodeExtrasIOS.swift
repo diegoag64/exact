@@ -38,7 +38,9 @@ struct AimedGradient {
 final class TextSpecs {
     var rasterKey: TextRasterKey?
     var rasterSpec: Spec?
-    var cached: Spec? { didSet { headroom = nil } }
+    var cached: Spec? { didSet { headroom = nil; if cached == nil { cachedKey = nil; needsTint = nil } } }
+    var cachedKey: TextSpecKey?
+    var needsTint: Bool?
     var headroom: Float?
     var raster: TextInk?
     var rasterLayer: CALayer?
@@ -46,6 +48,10 @@ final class TextSpecs {
     /// lines hold `rasterLayer` (`NodeView.makeTextBox`).
     var rasterBox: TextBoxLayer?
     var rasterView: TextBoxView?
+    /// Where the pixels lie in the paragraph's box (`TextRasterImage.frame`),
+    /// and, while they sit in the view with no box, the box's place and size
+    /// they were last placed for (`NodeView.placeTextRaster`).
+    var inkFrame = CGRect.zero, placedAt = CGPoint.zero, placedSize = CGSize.zero
     /// What the shown pixels answer for in the paragraph's box, whether they
     /// are a band of it, the ink they were painted from (`TextRasterImage.ink`)
     /// and the room they serve (`TextRasterKey.room`).
@@ -67,6 +73,7 @@ final class NodeAside {
     var rotate: CGFloat = 0
     var rotationAxis: [Double] = [0, 0, 0]
     var content = CGSize.zero
+    var contentOrigin = CGPoint.zero
     package var fitContentHeight: CGFloat?
     var image: UIImage?
     var raster: (any ImageLease)?
@@ -97,6 +104,9 @@ final class NodePaintExtras {
 }
 
 final class NodeExtras {
+    /// The scroll view that scrolls its overflow other than its own: the page's, a route's page or a dialog's sheet
+    /// (`KeyboardDrag.bind`).
+    weak var pageScroller: UIScrollView?
     var nativeActiveRefusals: [String: String] = [:]
     /// The tint its authored `accent-color` gives its subtree (`applyAccentTint`)
     var authoredAccentTint: UIColor?
@@ -147,6 +157,7 @@ final class NodeExtras {
     var transformRecognizer: UIPanGestureRecognizer?
     var transformHold: DragInput?
     var transformContact: TransformPinchContact?
+    weak var passingTouch: UITouch?
     var swipeOrigin: Double = 0
     var contextRecognizer: UILongPressGestureRecognizer?
     var doubleRecognizer: UITapGestureRecognizer?
@@ -161,6 +172,9 @@ final class NodeExtras {
     var field: UITextField?
     var fieldWaits = false
     package weak var headerField: UITextField?
+    #if os(iOS)
+    weak var headerSearch: (any BarSearch)?
+    #endif
     #if os(iOS)
     /// A number input's stepper (`NumberStepperIOS.swift`).
     var stepper: FieldStepper?
@@ -190,6 +204,7 @@ final class NodeExtras {
     var lastScrollEvent: [Double] = []
     var dispatchingScrollEvent: Bool = false
     var scrollEnd: ScrollEnd?
+    var nativeScrollSnap: ScrollSnap.State?
     var beforeLayoutScroll: (offset: CGPoint, topInset: CGFloat, leftInset: CGFloat, room: CGFloat)?
     /// Logical coordinates survive hiding and physical backend replacement.
     var hiddenScroll: CGPoint?
@@ -201,6 +216,9 @@ final class NodeExtras {
     var authoredScrollUntil: CFTimeInterval = 0
     var anchoredScrollTop: CGFloat?
     var retainedScrollTop: CGFloat?
+    /// A content size a scroll to the top holds back (`holdsSize`), and when the one that runs began.
+    var heldSize: CGSize?
+    var toTopBegan: CFTimeInterval?
     var materialKind: String?
     var materialInteractive: Bool = false
     var materialTint: CGColor?
@@ -212,6 +230,8 @@ final class NodeExtras {
     var lentFill: CAShapeLayer?
     /// The box's extension (`setExtension`, LLP 1123 D13), while its picture is mirrored past its border box.
     var boxExtension: BoxExtension?
+    /// An image's mirror blurs (`MirrorBlurStore`), kept across its extension views while it holds its picture.
+    var mirrorBlurs: MirrorBlurStore?
     /// The extension's outsets as last asked (`setExtension`), which it keeps while the box does not allow it.
     var extensionAsked = UIEdgeInsets.zero
     /// `glassGroup`'s view and a grouped glass's slot (`GlassGroup.swift`).
@@ -246,8 +266,13 @@ final class NodeExtras {
     /// Whether the kernel has given its reach (`setReach`), zero included: until then a grouped list reaches by its own
     /// rule (`GroupedListView.sideReach`).
     var reachGiven = false
+    /// The kernel's terms for its scroller, which D14's writer writes it from (`NodeView.writeTerms`).
+    var scrollTerms: ScrollTerms?
     /// The bottom inset a keyboard toolbar gives its scroll view (`KeyboardToolbarIOS.swift`).
     var keyboardInset: CGFloat = 0
+    /// Room below its content while a revealed field at its end rests above content pinned over it (`PinnedRoom`), which
+    /// D14's writer holds on the bottom edge (LLP 1116.008 D8).
+    var pinnedRoom: CGFloat = 0
     /// A control bar over a scroller's content (LLP 1131 D3, D4): its sibling that holds the scroller, which
     /// it is placed above, and UIKit's edge effect.
     weak var bandOver: NodeView?
@@ -285,6 +310,8 @@ extension NodeView {
     /// have left behind since (`invalidateText` keeps the old pixels up).
     var textRasterSpec: Spec? { get { specs?.rasterSpec } set { if newValue != nil || specs != nil { textMore.rasterSpec = newValue } } }
     var cachedTextSpec: Spec? { get { specs?.cached } set { if newValue != nil || specs != nil { textMore.cached = newValue } } }
+    var cachedTextSpecKey: TextSpecKey? { get { specs?.cachedKey } set { if newValue != nil || specs != nil { textMore.cachedKey = newValue } } }
+    var cachedNeedsTint: Bool? { get { specs?.needsTint } set { if newValue != nil || specs != nil { textMore.needsTint = newValue } } }
     var cachedTextHeadroom: Float? { get { specs?.headroom } set { if newValue != nil || specs != nil { textMore.headroom = newValue } } }
     var textRaster: TextInk? { get { specs?.raster } set { if newValue != nil || specs != nil { textMore.raster = newValue } } }
     var textRasterLayer: CALayer? { get { specs?.rasterLayer } set { if newValue != nil || specs != nil { textMore.rasterLayer = newValue } } }
@@ -308,6 +335,8 @@ extension NodeView {
     /// A scroll container's content extent (the `content` op), before the
     /// axes that do not scroll are held to the box.
     package var content: CGSize { get { aside?.content ?? .zero } set { if newValue != .zero || aside != nil { asideMade.content = newValue } } }
+    /// Scrollable overflow origin before the node's own origin (`content` op `x`, `y`, <= 0).
+    package var contentOrigin: CGPoint { get { aside?.contentOrigin ?? .zero } set { if newValue != .zero || aside != nil { asideMade.contentOrigin = newValue } } }
     package var fitContentHeight: CGFloat? { get { aside?.fitContentHeight } set { if newValue != nil || aside != nil { asideMade.fitContentHeight = newValue } } }
     /// An image node's picture, once loaded (decoded off the main thread),
     /// the source it came from, and which load is current: a completion
@@ -319,6 +348,10 @@ extension NodeView {
         set {
             if newValue != nil || aside != nil { asideMade.raster = newValue }
             if newValue == nil, let l = imageLayer { l.removeFromSuperlayer(); imageLayer = nil }
+            // An extension's mirror shows the picture as well (`placeMirror`)
+            if newValue == nil { (boxExtension?.view as? ExtensionView)?.dropPicture() }
+            // Its picture let go, its blurs go too: they hold its pixels
+            if newValue == nil { extras?.mirrorBlurs = nil }
             if isNativeButton { presenter?.controls.refreshRaster(self) }
         }
     }
@@ -385,6 +418,7 @@ extension NodeView {
     package var transformRecognizer: UIPanGestureRecognizer? { get { extras?.transformRecognizer } set { if newValue != nil || extras != nil { more.transformRecognizer = newValue } } }
     package var transformHold: DragInput? { get { extras?.transformHold } set { if newValue != nil || extras != nil { more.transformHold = newValue } } }
     package var transformContact: TransformPinchContact? { get { extras?.transformContact } set { if newValue != nil || extras != nil { more.transformContact = newValue } } }
+    var passingTouch: UITouch? { get { extras?.passingTouch } set { if newValue != nil || extras != nil { more.passingTouch = newValue } } }
     /// A projection's transform over its layout (PresenterIOS), identity for every other node.
     package var contextTransform: CGAffineTransform {
         get { extras?.contextTransform ?? .identity }
@@ -414,8 +448,22 @@ extension NodeView {
     /// An `input` whose field waits for its closed box (`makeWaitingField`).
     var fieldWaits: Bool { get { extras?.fieldWaits ?? false } set { if newValue || extras != nil { more.fieldWaits = newValue } } }
     /// UIKit's field standing in for this one while it shows: the bar's
-    /// search field (`HeaderSearch`), a prompt's (`PromptField`).
-    package var headerField: UITextField? { get { extras?.headerField } set { if newValue != nil || extras != nil { more.headerField = newValue } } }
+    /// search field (`HeaderSearch`), a prompt's (`PromptField`). The bar's is
+    /// read from its search at each use: UIKit can give the bar another field
+    /// as the split's columns move.
+    package var headerField: UITextField? {
+        get {
+            #if os(iOS)
+            if let search = extras?.headerSearch { return search.shownField }
+            #endif
+            return extras?.headerField
+        }
+        set { if newValue != nil || extras != nil { more.headerField = newValue } }
+    }
+    #if os(iOS)
+    /// The bar's search this field is (`HeaderSearch.field`).
+    package var headerSearch: (any BarSearch)? { get { extras?.headerSearch } set { if newValue != nil || extras != nil { more.headerSearch = newValue } } }
+    #endif
     var selectionField: UITextField? { headerField ?? field }
     /// The editor's text as the app was last told it; nil once the app has set the value since (`FieldComposition.swift`).
     var toldText: String? { get { extras?.toldText } set { if newValue != nil || extras != nil { more.toldText = newValue } } }
@@ -503,6 +551,8 @@ extension NodeView {
     }
     var anchoredScrollTop: CGFloat? { get { extras?.anchoredScrollTop } set { if newValue != nil || extras != nil { more.anchoredScrollTop = newValue } } }
     var retainedScrollTop: CGFloat? { get { extras?.retainedScrollTop } set { if newValue != nil || extras != nil { more.retainedScrollTop = newValue } } }
+    var heldSize: CGSize? { get { extras?.heldSize } set { if newValue != nil || extras != nil { more.heldSize = newValue } } }
+    var toTopBegan: CFTimeInterval? { get { extras?.toTopBegan } set { if newValue != nil || extras != nil { more.toTopBegan = newValue } } }
     var materialKind: String? { get { extras?.materialKind } set { if newValue != nil || extras != nil { more.materialKind = newValue } } }
     var glassGroupView: GlassGroupView? { get { extras?.glassGroupView } set { if newValue != nil || extras != nil { more.glassGroupView = newValue } } }
     var glassSlot: GlassSlot? { get { extras?.glassSlot } set { if newValue != nil || extras != nil { more.glassSlot = newValue } } }
@@ -547,10 +597,13 @@ extension NodeView {
     /// over a route's bottom-edge scroller (`reachBottom`), which stays
     /// UIKit's to inset once the title collapses another: the scrollport's
     /// top is the bar's bottom, whatever its height (UIKit keeps the offset
-    /// plus that inset fixed while the title collapses), or past native content room.
+    /// plus that inset fixed while the title collapses), or past native content room. A scroll view D14's writer holds
+    /// has it past its adjusted inset, against which the writer keeps `scrollTop` as it writes (`ScrollInsetsIOS.write`),
+    /// so a change of its reach alone, before the writer writes the inset that goes with it, keeps the offset.
     package func scrollTopInset(_ sv: UIScrollView) -> CGFloat {
-        scrollOrigin > 0 || sv.contentInsetAdjustmentBehavior != .never
+        let base = sv.writerHolds || scrollOrigin > 0 || sv.contentInsetAdjustmentBehavior != .never
             ? sv.adjustedContentInset.top : (extras?.nativeScrollContentInsets.top ?? 0) + bandInset.top
+        return base - ((sv as? ScrollView)?.contentShift.y ?? 0)
     }
     /// Its page band (`NodeExtras.pageBand`), zero for most.
     package var pageBand: UIEdgeInsets { extras?.pageBand ?? .zero }
@@ -558,6 +611,11 @@ extension NodeView {
     package var reach: UIEdgeInsets { extras?.reach ?? .zero }
     /// Its extension (`setExtension`), nil while its picture is not mirrored.
     package var boxExtension: BoxExtension? { extras?.boxExtension }
+    /// The scroll view that scrolls its overflow other than its own (`NodeExtras.pageScroller`).
+    var pageScroller: UIScrollView? {
+        get { extras?.pageScroller }
+        set { if newValue !== pageScroller { more.pageScroller = newValue } }
+    }
     /// Whether the kernel has given its reach (`NodeExtras.reachGiven`).
     package var reachGiven: Bool { extras?.reachGiven ?? false }
     /// Whether it reaches past its top or bottom.
@@ -568,7 +626,8 @@ extension NodeView {
         (extras.pageBand, extras.bandInset, extras.reach, extras.reachGiven) = (.zero, .zero, .zero, false)
     }
     /// How far its scroll view lies past its box on each edge: its page band's top and bottom, or
-    /// its reach, whichever is larger, the page band reaching no side.
+    /// its reach, whichever is larger, the page band reaching no side. A grouped list's collection
+    /// also lies over its list's own sides (`scrollFrame(for:)`).
     package var scrollOutset: UIEdgeInsets {
         let band = pageBand, reach = reach
         return UIEdgeInsets(top: max(band.top, reach.top), left: reach.left, bottom: max(band.bottom, reach.bottom), right: reach.right)
@@ -599,7 +658,9 @@ extension NodeView {
     /// Where CSS's `scrollLeft` 0 is in UIKit's offsets: past the scroller's left inset when UIKit
     /// insets it, or past native content room and its side reach, as `scrollTopInset` is for `scrollTop`.
     package func scrollLeftInset(_ sv: UIScrollView) -> CGFloat {
-        sv.contentInsetAdjustmentBehavior != .never ? sv.adjustedContentInset.left : (extras?.nativeScrollContentInsets.left ?? 0) + sideInset.left
+        let base = sv.writerHolds || sv.contentInsetAdjustmentBehavior != .never
+            ? sv.adjustedContentInset.left : (extras?.nativeScrollContentInsets.left ?? 0) + sideInset.left
+        return base - ((sv as? ScrollView)?.contentShift.x ?? 0)
     }
     package var bandInset: UIEdgeInsets { extras?.bandInset ?? .zero }
     var bandOver: NodeView? { get { extras?.bandOver } set { if newValue != nil || extras != nil { more.bandOver = newValue } } }
@@ -623,9 +684,13 @@ extension NodeView {
             : point.y >= box.minY + widths[0] && point.y <= box.maxY - widths[2]
     }
     /// Its scroll view's frame: its bounds, and the band or reach past them.
-    package var scrollFrame: CGRect {
-        let o = scrollOutset
-        return bounds.inset(by: UIEdgeInsets(top: -o.top, left: -o.left, bottom: -o.bottom, right: -o.right))
+    package var scrollFrame: CGRect { scrollFrame(for: scrollView) }
+    /// The frame of `sv`, its scroll view now or one it is placing: its bounds and `scrollOutset` past them, and, until
+    /// the kernel gives a reach, the sides a grouped list's collection lies over by its list's own rule
+    /// (`GroupedScroller.ownSides`), so every writer of that frame keeps them and nothing that reads `reach` sees them.
+    package func scrollFrame(for sv: UIScrollView?) -> CGRect {
+        let o = scrollOutset, sides = reachGiven ? .zero : (sv as? GroupedScroller)?.ownSides ?? .zero
+        return bounds.inset(by: UIEdgeInsets(top: -o.top, left: -o.left - sides.left, bottom: -o.bottom, right: -o.right - sides.right))
     }
     /// Native padding and footer space are content, unlike a bar or keyboard.
     package func scrollPortInsets(_ sv: UIScrollView) -> UIEdgeInsets {
@@ -673,6 +738,24 @@ extension UIColor {
     }
 }
 extension NodeView {
+    /// Whether this is the ground of a split's sidebar beside its detail, the list column's
+    /// route or a list in it, on the background the compiler gave it, its author having written
+    /// none: UIKit's sidebar material is that ground, as a hand-built split clears its lists
+    /// there (LLP 1127 D3).
+    package var groundIsSidebar: Bool {
+        #if os(iOS)
+        guard kind == "list" || props["navigationKey"] != nil, !wrote("background_color") else { return false }
+        return presenter?.navigation.sidebarMaterial(self) == true
+        #else
+        return false
+        #endif
+    }
+    /// Paint the box again, its layer and what it draws itself, after its ground changed
+    /// (`groundIsSidebar`).
+    package func groundChanged() {
+        applyBoxLayer()
+        setNeedsDisplay()
+    }
     /// Whether this is a modal route on the system background the compiler
     /// gave it (LLP 1116.009 D3), its author having said none: on iOS that
     /// ground is its sheet's surface, which the presentation paints
@@ -685,6 +768,29 @@ extension NodeView {
         return o["sys"]?.string == "systemBackgroundColor"
         #else
         return false
+        #endif
+    }
+    /// Whether this is the first root of a document D1 fits inside the session view's safe area, under the owner layout:
+    /// the session's canvas, the viewport, paints its ground over the whole view (`Presenter.paintCanvas`), so it paints
+    /// no colour of its own and a translucent ground paints once (LLP 1123 D13, "The session's margins").
+    package var groundIsSessionCanvas: Bool {
+        guard let presenter, presenter.root.subviews.first === self, presenter.session?.ownerLayout == true else { return false }
+        return !presenter.documentFixed && presenter.pageMargins != .zero
+    }
+
+    /// Whether this node's ground is the split column's it shows in, its author having said none: UIKit's sidebar
+    /// material (`groundIsSidebar`), and the inspector column's, for a route UIKit shows there and the grouped lists in
+    /// it, on the ground a sheet would have (LLP 1116.009 D3). The column paints that ground (LLP 1127 D3, D7), so the
+    /// detail under it shows through as through a hand-built split's, and UIKit draws the lists there on its glass.
+    package var groundIsSplitColumns: Bool {
+        #if os(iOS)
+        if groundIsSidebar { return true }
+        // Read the presenter's navigation, which its first read makes, only for a grouped list or an inspector's route:
+        // every box asks as it paints
+        guard groupedOwner || props["navigationInspector"] == "true", !wrote("background_color"), let navigation = presenter?.navigation else { return false }
+        return navigation.showsInInspector(self)
+        #else
+        false
         #endif
     }
     /// Whether this is a full-screen route whose author wrote its background

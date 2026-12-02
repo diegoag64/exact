@@ -1,0 +1,207 @@
+// A served document is the runtime's own form, so adopting it writes nothing to it (LLP 1048.000 D6), as
+// `host/web/tests/document.test.mjs` checks for the wasm host.
+import { beforeAll, expect } from 'bun:test';
+import { resolve } from 'node:path';
+import { need } from '../../scripts/coverage.mjs';
+import { chromium, suiteBrowser } from '../../scripts/agent-launch.mjs';
+import { renderedPages, warmRustRenderer } from './rendered-pages.mjs';
+
+const chromeTest = need('chrome', chromium().unavailable);
+beforeAll(warmRustRenderer, 1_800_000);
+
+// What adoption would otherwise write: region and row anchors, those of an arm that shows nothing among them, a
+// static class beside bound rows, a paint summary, a bound `autofocus` true and false, state looks and an authored
+// `opacity`. A symbol's source is the renderer's, of the size the runtime's pass asks for, whose only writes are
+// the mask it draws and how that fits, in the symbol's style: also at a font size whose product with the look's
+// `symbol-scale` no binary float holds (24 and 15.5 by 1.2), and for path-only icons whose boxes are not square, one
+// with a side no 32-bit float holds.
+const SOURCE = `routes nav
+  home "/" render=build activate=idle
+
+component Page
+  state shown = true
+  state picked = some("a")
+  state rows = ["a", "b"]
+  state focus = "input"
+  state warm = false
+  state hidden = false
+  action press
+    warm = not warm
+  view
+    column testId="page" padding=8 gap=4
+      if shown
+        text "Home"
+      match picked
+        case some(p)
+          text \`picked \${p}\`
+        case none
+          text "nothing picked"
+      if hidden
+        text "hidden"
+      for r in rows key=r
+        text r
+        text "after"
+      column position="relative" height=40
+        column position="absolute" z-index=2 inset=0 background-color="#eeeeee"
+          text "above"
+        text "below"
+      input type="text" value="" autofocus=(focus == "input") testId="field"
+      button autofocus=(focus == "submit")
+        text "Go"
+      column press=press background-color="#ffffff"
+        :hover
+          border-color = "#0066ff"
+        text "look"
+      text "dim" opacity=0.5
+      image "symbol:add"
+      image "symbol:search" font-size=20
+      image "symbol:add" font-size=24
+      image "symbol:add" font-size=15.5
+      image "symbol:icon||0 0 13 24|M0 0H13V24H0Z|" font-size=13.5
+      image "symbol:icon||0 0 1.8 24|M0 0H1.8V24H0Z|" font-size=8.5
+      column padding=8 border-width=1 color=(warm ? "#aa0000" : "#0000aa")
+        text "bound"
+      column padding=8 border-width=1 color="#0000aa"
+        text "static"
+`;
+
+// Installed before the page's scripts: watches the served document from the end of parsing, which is before the
+// runtime starts, and counts each write by its kind (an attribute's name, a node put in or taken out, a text). An
+// attribute set to the value it has is a write.
+// `#exact-root` itself is the shell's, and the runtime marks its boot there. A write of `<html>`'s pointer mark
+// restyles every element (input-glue.js), so those are counted too, and the mark the head gave is kept.
+function watch() {
+  const name = n => n.nodeType === 8 ? '<!---->' : n.nodeType === 3 ? '#text' : `<${n.localName}>`;
+  const writes = globalThis.__writes = {}, count = kind => { writes[kind] = (writes[kind] ?? 0) + 1; };
+  document.addEventListener('readystatechange', () => {
+    if (document.readyState !== 'interactive') return;
+    const root = document.getElementById('exact-root');
+    globalThis.__startedBefore = !!globalThis.exact?.ready;
+    globalThis.__input = { served: document.documentElement.dataset.exactInput ?? null, writes: 0 };
+    new MutationObserver(records => { __input.writes += records.length; }).observe(document.documentElement, { attributeFilter: ['data-exact-input'] });
+    new MutationObserver(records => {
+      for (const m of records) {
+        if (m.type === 'attributes') { if (m.target !== root) count(m.attributeName); }
+        else if (m.type === 'characterData') count('text');
+        else {
+          for (const n of m.addedNodes) count(`+${name(n)}`);
+          for (const n of m.removedNodes) count(`-${name(n)}`);
+        }
+      }
+    }).observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+  });
+}
+
+for (const how of ['js', 'rust']) chromeTest(`adopting a page ${how === 'js' ? "Bun's renderer" : 'the render host'} served writes nothing`, async () => {
+  await renderedPages(SOURCE, async (_, html, dist) => {
+    // `anchored` false serves the page as a build that served no region anchors wrote it.
+    let anchored = true;
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: req => {
+      const path = new URL(req.url).pathname;
+      if (path === '/' && !anchored) return new Response(html('').replaceAll('<!---->', ''), { headers: { 'content-type': 'text/html' } });
+      return new Response(Bun.file(resolve(dist, path === '/' ? 'index.html' : path.slice(1))));
+    } });
+    const browser = await suiteBrowser();
+    try {
+      const focused = () => document.activeElement?.dataset?.testid ?? null;
+      // The served field takes the focus with no runtime to give it.
+      const still = await browser.newPage({ viewport: { width: 390, height: 600 }, javaScriptEnabled: false });
+      await still.goto(server.url.href);
+      expect([how, await still.evaluate(focused)]).toEqual([how, 'field']);
+      await still.close();
+      // The page once adopted, having written only the `made` region anchors it was served without.
+      const adopted = async made => {
+        anchored = !made;
+        const page = await browser.newPage({ viewport: { width: 390, height: 600 } });
+        await page.addInitScript(watch);
+        await page.goto(server.url.href);
+        await page.waitForFunction(() => !!globalThis.exact?.ready, null, { timeout: 10000 });
+        // Two frames: the commit's paint decisions and after-updates have run.
+        await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+        const seen = await page.evaluate(() => ({ startedBefore: __startedBefore, writes: __writes }));
+        const writes = { ...(made ? { '+<!---->': made } : {}), style: 18 };
+        expect([how, made, seen, await page.evaluate(focused)]).toEqual([how, made, { startedBefore: false, writes }, 'field']);
+        return page;
+      };
+      await (await adopted(12)).close();
+      const page = await adopted(0);
+      // The pointer mark is on the page before its first element, and only a change between a finger and any other
+      // pointer writes it: a finger's lift, which also shows the input piece has loaded, then a mouse, and no pen.
+      const cdp = await page.context().newCDPSession(page), at = { x: 380, y: 590 };
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+      const mark = () => page.evaluate(() => document.documentElement.dataset.exactInput);
+      for (const until = Date.now() + 10000; await mark() !== 'touch' && Date.now() < until;) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      }
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at, x: 370, pointerType: 'pen' });
+      expect([how, await page.evaluate(() => __input), await mark()]).toEqual([how, { served: 'mouse', writes: 2 }, 'mouse']);
+      // A commit collects no whole tree in script, which on a long page costs each commit its length: this page
+      // has no navigation root, so a walk for one (navigation.js `routeTitle`) would visit every element.
+      await page.evaluate(() => {
+        const collect = Element.prototype.getElementsByTagName;
+        globalThis.__scans = 0;
+        Element.prototype.getElementsByTagName = function (tag) { if (tag === '*') __scans++; return collect.call(this, tag); };
+      });
+      await page.getByText('look').click();
+      await page.waitForFunction(() => getComputedStyle(document.evaluate('//*[text()="bound"]/..', document).iterateNext()).color === 'rgb(170, 0, 0)', null, { timeout: 10000 });
+      expect([how, await page.evaluate(() => __scans)]).toEqual([how, 0]);
+    } finally { await browser.close(); server.stop(true); }
+  }, {}, {}, how);
+}, 240000);
+
+// A virtualized list's fixed children and its rows carry their regions' anchors as any element's do, and with fixed
+// children the list keeps an anchor at each end of its window of rows (list.js), where the page serves both: also
+// around a window with no row. The reader's page makes the window's rows its own, and writes their attributes.
+const LIST = `routes nav
+  home "/" render=build activate=idle
+
+component Page
+  state shown = true
+  state items = ["a", "b"]
+  state gone: string[] = []
+  view
+    column
+      list virtualized=true height=200 appearance="none" testId="rows"
+        if shown
+          text "before"
+        for item in items key=item
+          column
+            if shown
+              text item
+        if shown
+          text "after"
+      list virtualized=true height=200 appearance="none" testId="empty"
+        if shown
+          text "before"
+        for item in gone key=item
+          text item
+        if shown
+          text "after"
+`;
+
+for (const how of ['js', 'rust']) chromeTest(`adopting a virtualized list ${how === 'js' ? "Bun's renderer" : 'the render host'} served makes no anchor`, async () => {
+  await renderedPages(LIST, async (_, html, dist) => {
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: req => {
+      const path = new URL(req.url).pathname;
+      return new Response(Bun.file(resolve(dist, path === '/' ? 'index.html' : path.slice(1))));
+    } });
+    const browser = await suiteBrowser();
+    try {
+      const page = await browser.newPage({ viewport: { width: 390, height: 600 } });
+      await page.addInitScript(watch);
+      await page.goto(server.url.href);
+      await page.waitForFunction(() => !!globalThis.exact?.ready, null, { timeout: 10000 });
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      // Each list's children: `c` a region's anchor, `A` and `B` the window's own two, `r` a row, `s` a spacer and
+      // `f` a fixed child.
+      const lists = await page.evaluate(() => ['rows', 'empty'].map(id => {
+        const list = document.querySelector(`[data-testid="${id}"]`), { a, b } = list.$list.fixed;
+        return [...list.childNodes].map(n => n === a ? 'A' : n === b ? 'B' : n.nodeType === 8 ? 'c'
+          : n.getAttribute('role') === 'listitem' ? 'r' : n.hasAttribute('data-exact-list-spacer') ? 's' : 'f').join('').replaceAll('s', '');
+      }));
+      expect([how, (await page.evaluate(() => __writes))['+<!---->'] ?? 0, lists]).toEqual([how, 0, ['cfcArrBcfc', 'cfcABcfc']]);
+    } finally { await browser.close(); server.stop(true); }
+  }, {}, {}, how);
+}, 240000);

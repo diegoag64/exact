@@ -14,12 +14,13 @@ import java.nio.IntBuffer
  * CPU (PowerVR's Vulkan: no multisampled path rendering). Elsewhere it stays a path, which the GPU strokes for less
  * CPU than the lines take (Mali, crypto's fling: lines 22 MB less and 10% more CPU). poly=1|0 to compare.
  */
-/** Small paths kept as pictures ([Player.icon]): a symbol's fill or stroke, the same in every row. On PowerVR HWUI has
- * no GPU path for them: each was stroked and filled into a mask on RenderThread and its workers, for every row that
- * came (easy on a Pixel 10 Pro XL at 12k dp/s: 30 ms/s of hwuiTask the Views app, which draws its vector drawables
- * from a bitmap, does not have). icons=0|1 to compare. */
+/** Small paths kept as pictures ([Player.icon]): a symbol's fill or stroke, the same in every row, drawn from a bitmap
+ * as Android draws a vector drawable. On PowerVR HWUI has no GPU path for them: each was stroked and filled into a mask
+ * on RenderThread and its workers, for every row that came (easy on a Pixel 10 Pro XL at 12k dp/s: 30 ms/s of hwuiTask
+ * the Views app does not have). On Mali the first frame's path atlas compiles the driver's shaders (~8 ms on a
+ * Pixel 9a). icons=0|1 to compare. */
 internal object Icons {
-    @JvmField var on = Polylines.on
+    @JvmField var on = true
     const val MAX = 160
     const val CAP = 256
     data class Key(val a: Long, val b: Long, val n: Int)
@@ -92,6 +93,8 @@ internal class Player(private val fonts: Map<Int, Font>) {
     var holder: ((Int) -> android.graphics.RenderNode?)? = null
     var width = 0
     var height = 0
+    /** How many device pixels a CSS pixel is ([Device.scale]): the scale the stream's matrices include. */
+    var density: () -> Float = { 1f }
     /** The window in the stream's pixels: an edge box's background reaches past the view into its bars' bands. */
     val window = RectF()
     /** The scale an animated layer's node is drawn at beyond the stream's matrices ([Layers]): part of a pixelated
@@ -775,7 +778,7 @@ internal class Player(private val fonts: Map<Int, Font>) {
         val sx = v[0]; val sy = v[4]
         if (v[1] != 0f || v[3] != 0f || v[6] != 0f || v[7] != 0f || v[8] != 1f || sx <= 0f || sy <= 0f) return false
         path.computeBounds(iconBounds, true)
-        val grow = if (paint.style == Paint.Style.STROKE) paint.strokeWidth * (if (paint.strokeJoin == Paint.Join.MITER) maxOf(2f, paint.strokeMiter / 2f) else 0.5f) else 0f
+        val grow = if (paint.style == Paint.Style.STROKE) paint.strokeWidth * (if (paint.strokeJoin == Paint.Join.MITER) maxOf(2f, paint.strokeMiter / 2f) else if (paint.strokeCap == Paint.Cap.SQUARE) 0.71f else 0.5f) else 0f
         val l = Math.floor(((iconBounds.left - grow) * sx + v[2]).toDouble()).toFloat() - 1f
         val t = Math.floor(((iconBounds.top - grow) * sy + v[5]).toDouble()).toFloat() - 1f
         val w = Math.ceil(((iconBounds.right + grow) * sx + v[2]).toDouble()).toInt() + 1 - l.toInt()
@@ -794,7 +797,7 @@ internal class Player(private val fonts: Map<Int, Font>) {
         var e = Icons.map[key]
         if (e == null) {
             if (Icons.map.size >= Icons.CAP) return false
-            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { density = Bitmap.DENSITY_NONE }
             val cv = Canvas(bmp)
             cv.translate(-l, -t)
             cv.concat(current)
@@ -911,15 +914,16 @@ internal class Player(private val fonts: Map<Int, Font>) {
 
     /** Whether the radii just read are one (rx, ry) at every corner. */
     private fun uniform(): Boolean {
-        for (k in 2 until 8 step 2) if (radii[k] != radii[0] || radii[k + 1] != radii[1]) return false
-        return true
+        val r = radii
+        return r[2] == r[0] && r[3] == r[1] && r[4] == r[0] && r[5] == r[1] && r[6] == r[0] && r[7] == r[1]
     }
 
     /** x y w h then eight radii at `at`; whether every radius is zero. */
     private fun readRRect(b: IntBuffer, at: Int): Boolean {
-        rect.set(f(b, at), f(b, at + 1), f(b, at) + f(b, at + 2), f(b, at + 1) + f(b, at + 3))
+        val x = f(b, at); val y = f(b, at + 1)
+        rect.set(x, y, x + f(b, at + 2), y + f(b, at + 3))
         var square = true
-        for (k in 0 until 8) { radii[k] = f(b, at + 4 + k); if (radii[k] != 0f) square = false }
+        for (k in 0 until 8) { val r = f(b, at + 4 + k); radii[k] = r; if (r != 0f) square = false }
         return square
     }
 
@@ -960,7 +964,7 @@ internal class Player(private val fonts: Map<Int, Font>) {
         // Each edge carries the enclosing canvas clip in its recording's coordinates.
         // Inside a scroll group, derive rectangular clips from the stream stack rather than
         // RecordingCanvas.clipBounds, which clamps to the group's nominal viewport size.
-        fun placed(child: android.graphics.RenderNode, x: Float, y: Float, saves: Int = 0, kept: Matrix? = null, port: android.graphics.Rect? = null, hasPort: Boolean = false) {
+        fun placed(child: android.graphics.RenderNode, x: Float, y: Float, saves: Int = 0, kept: Matrix? = null, port: android.graphics.Rect? = null, hasPort: Boolean = false, matrix: Matrix? = null) {
             val list = children ?: return
             val clip = if (origins?.frameClips != true) null
             else if (hasPort) port?.let { android.graphics.Rect(it) }
@@ -970,7 +974,7 @@ internal class Player(private val fonts: Map<Int, Font>) {
                 c.setMatrix(null)
                 c.clipBounds.also { c.restoreToCount(save) }
             } else null
-            list.add(PaintedOrigins.Placement(child, x, y, clip, kept))
+            list.add(PaintedOrigins.Placement(child, x, y, clip, kept, matrix))
         }
         fun closeFilter() {
             val filter = filters.last()
@@ -1019,9 +1023,24 @@ internal class Player(private val fonts: Map<Int, Font>) {
                         val square = readRRect(b, i + 3)
                         c.save()
                         if (square) c.clipRect(rect) else { path.rewind(); path.addRoundRect(rect, radii, Path.Direction.CW); c.clipPath(path) }
-                        current.mapRect(backdropBounds, rect)
-                        val m = Matrix(); m.setTranslate(Math.round(backdropBounds.left).toFloat(), Math.round(backdropBounds.top).toFloat())
-                        placed(node, Math.round(backdropBounds.left).toFloat(), Math.round(backdropBounds.top).toFloat())
+                        // A hosted view is laid out in device pixels and the stream's matrices include the device
+                        // scale. Under that scale and a translation it is put on whole pixels; under a CSS transform it
+                        // is drawn with the device scale taken back out. Either way it keeps its own size, clipped.
+                        current.getValues(values)
+                        val d = density()
+                        val plain = values[1] == 0f && values[3] == 0f && values[6] == 0f && values[7] == 0f && values[8] == 1f &&
+                            Math.abs(values[0] - d) < 1e-4f && Math.abs(values[4] - d) < 1e-4f
+                        val m = Matrix()
+                        if (plain) {
+                            current.mapRect(backdropBounds, rect)
+                            val x = Math.round(backdropBounds.left).toFloat()
+                            val y = Math.round(backdropBounds.top).toFloat()
+                            m.setTranslate(x, y)
+                            placed(node, x, y)
+                        } else {
+                            m.set(current); m.preTranslate(rect.left, rect.top); m.preScale(1f / d, 1f / d)
+                            placed(node, 0f, 0f, matrix = m)
+                        }
                         c.setMatrix(m)
                         c.drawRenderNode(node)
                         c.restore()

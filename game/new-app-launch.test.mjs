@@ -300,18 +300,24 @@ test('launchers and generated own commands find pinned Bun with an old PATH', ()
   } finally {rmSync(parent, {recursive: true, force: true});}
 });
 
-test('a launcher whose creating Bun is not on this machine runs the Bun on PATH', () => {
+test('a generated launcher records no machine Bun path and runs the Bun on PATH', () => {
   const parent = mkdtempSync(resolve(tmpdir(), 'exact-bun-'));
+  const prevHome = process.env.HOME;
   try {
+    // Even when creating from a Bun outside $HOME/.bun-<pinned>, the tracked launcher must stay machine-independent.
+    process.env.HOME = parent;
     const dir = resolve(parent, 'moved'); createApp(dir);
-    const launcher = resolve(dir, 'exact.mjs'), text = readFileSync(launcher, 'utf8');
-    // The app as another account or machine checks it out: the Bun `exact new` ran is not there.
-    writeFileSync(launcher, text.replace(`'${process.execPath}'`, `'${resolve(parent, 'gone/bun')}'`), {mode: 0o755});
+    const launcher = resolve(dir, 'exact.mjs'), line2 = readFileSync(launcher, 'utf8').split('\n')[1];
+    assert.ok(!line2.includes(process.execPath), line2);
+    assert.ok(!line2.includes(parent), line2);
     const env = {...process.env, HOME: parent, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`};
     delete env.BUN;
     const run = spawnSync(launcher, ['--help'], {env, encoding: 'utf8'});
     assert.equal(run.status, 0, run.stderr);
-  } finally {rmSync(parent, {recursive: true, force: true});}
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
+    rmSync(parent, {recursive: true, force: true});
+  }
 });
 
 test('a script moves to the pinned Bun, and a test file, whose `bun test` cannot move, names the Bun to run it with', () => {
@@ -381,3 +387,31 @@ test('a native verb refuses before writing when its platform\'s setup is missing
 
 // LLP 1153 D1.4, D2.1: the app's files say whether it authored a workspace; a workspace above it owns it only when its
 // members list the app or one of its crates, as Cargo reads them.
+
+test('exact.mjs records the Exact commit, hints checkout when missing, and warns on mismatch (#2695)', async () => {
+  const { commitMismatchWarning } = await import('../scripts/app-cli.mjs');
+  const root = realpathSync(resolve(import.meta.dir, '..'));
+  const head = spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+  const parent = realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-commit-')));
+  try {
+    const app = resolve(parent, 'pinned');
+    createApp(app);
+    const launcher = readFileSync(resolve(app, 'exact.mjs'), 'utf8');
+    const recorded = /^const commit = "([0-9a-f]{40})";$/m.exec(launcher)?.[1];
+    assert.equal(recorded, head);
+    // Matching commit produces no warning; a different 40-hex commit produces an advisory warning.
+    assert.equal(commitMismatchWarning(head, root), null);
+    assert.equal(commitMismatchWarning(null, root), null);
+    const other = '0'.repeat(40);
+    const warn = commitMismatchWarning(other, root);
+    assert.ok(warn && warn.includes(other.slice(0, 9)) && warn.includes(head.slice(0, 9)) && warn.includes(`git -C ${root} checkout --detach ${other}`), warn);
+    // Missing checkout prints the recorded commit and reproducible checkout command on line 2.
+    rmSync(resolve(app, '.exact/checkout'), { force: true });
+    const missing = spawnSync(process.execPath, [resolve(app, 'exact.mjs'), '--help'], {
+      cwd: app, env: { ...process.env, EXACT: resolve(parent, 'missing'), EXACT_FEEDBACK: '0' }, encoding: 'utf8',
+    });
+    assert.equal(missing.status, 1);
+    assert.ok(missing.stderr.includes(`recorded Exact commit: ${head}`), missing.stderr);
+    assert.ok(missing.stderr.includes(`git -C <dir> checkout --detach ${head}`), missing.stderr);
+  } finally { rmSync(parent, { recursive: true, force: true }); }
+});

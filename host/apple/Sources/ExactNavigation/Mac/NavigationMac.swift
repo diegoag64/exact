@@ -61,7 +61,8 @@ final class NavigationHost {
     /// The modal route the root shows painted in the window, on its ground.
     var paintedModal: NodeView? {
         guard let selection, selection.at > 0, selection.stack.indices.contains(selection.at), let route = presenter.views[selection.stack[selection.at]],
-              NavigationRules.sheetLike(route.props["navigationPresentation"]), !sheets.contains(where: { $0.route === route }) else { return nil }
+              NavigationRules.sheetLike(route.props["navigationPresentation"]), !sheets.contains(where: { $0.route === route }),
+              split.presentedInspector !== route else { return nil }
         return route
     }
     /// What is shown, read again with no batch: a sheet left, a window came.
@@ -79,7 +80,7 @@ final class NavigationHost {
     func groundChanged() { for ground in grounds.values { ground.needsDisplay = true }; split.groundChanged() }
     func reset() {
         refused.removeAll(); panels.removeAll(); shown.removeAll(); selection = nil; barRoute = false; root = nil; routeless = false
-        oneLocationAsked = nil; sheets = []; keptSheets.removeAll(); split.reset(); transitions.reset()
+        oneLocationAsked = nil; sheets = []; keptSheets.removeAll(); sheetsRead = false; crossFading = false; split.reset(); transitions.reset()
         poppedRoute = nil
         if let shown = routePopover { routePopover = nil; shown.closing = true; shown.popover.close(); shown.finish() }
         for ground in grounds.values { ground.removeFromSuperview() }
@@ -96,8 +97,8 @@ final class NavigationHost {
             route.panelRouteRoot = inPanel && route === routes.first
             guard !route.panelRouteRoot, NavigationRules.sheetLike(route.props["navigationPresentation"]) else { continue }
             let painted = (route.cgColor("background_color")?.alpha ?? 0) > 0 || route.style["background_image"] != nil
-            // In its sheet the route stands on the sheet's own ground (D7.4).
-            guard !painted, !sheets.contains(where: { $0.route === route }), !presenter.dialogs.owns(route) else { continue }
+            // In its sheet or inspector column the route stands on the platform's own ground (D7.4, LLP 1127 D14).
+            guard !painted, !sheets.contains(where: { $0.route === route }), !presenter.dialogs.owns(route), split.presentedInspector !== route else { continue }
             grounded.insert(route.id)
             let ground = grounds[route.id] ?? ModalGround(presenter: presenter)
             grounds[route.id] = ground
@@ -161,8 +162,10 @@ final class NavigationHost {
             if nav === roots.first {
                 if let at = found, stacks.indices.contains(at) {
                     let routes = stacks[at], selected = routes.firstIndex { $0.props["navigationKey"] == key } ?? 0
-                    sheeted = sheetRoutes(routes, selected: selected, root: nav, concerned: concerned)
                     split.read(root: nav, routes: routes, selected: selected)
+                    let inspector = split.presentedInspector
+                    sheeted = sheetRoutes(routes, selected: selected, root: nav, concerned: concerned)
+                        .filter { $0.route !== inspector && $0.base !== inspector }
                 } else { split.readNone() }
                 // The stack's root route says whether the window's content is full size (LLP 1123 D16)
                 let stackRoot = found.flatMap { stacks.indices.contains($0) ? stacks[$0].first : nil }
@@ -203,35 +206,50 @@ final class NavigationHost {
                 }()
                 // The lowest route in a sheet: it and the sheets on it are shown, and the route they stand over.
                 let lowest = stack == at && nav === roots.first ? sheeted.first.flatMap { low in routes.firstIndex { $0 === low.base } } : nil
+                // A modal route waits for its sheet until the session is idle (LLP 1115.002 D7.5): hidden, with the
+                // route it will stand over still live, so the focus stays where it is until the sheet takes it.
+                func waits(_ route: NodeView) -> Bool { sheets.contains { $0.route === route && !presenter.dialogs.hasSheet(over: $0.base) } }
+                let waitingTop = routes.indices.contains(selected) && waits(routes[selected])
+                let focusedBelow = waitingTop ? lowest.map { low in
+                    routes.lastIndex { route in sheets.contains { $0.route === route } && !waits(route) } ?? low - 1
+                } : nil
                 // A stack that splits (D4) shows its list and the route its pane shows, and the list stays live beside its detail.
+                // A modal route marked `navigationInspector` projects into AppKit's trailing inspector column (LLP 1127 D14),
+                // leaving the list and detail (or single page) visible and live beside it.
                 let splits = stack == at && nav === roots.first && split.active, beside = splits ? split.shown?.detail : nil
-                let covered = routes.indices.contains(selected) && NavigationRules.presents(routes[selected].props["navigationPresentation"])
+                let inspRoute = stack == at && nav === roots.first ? split.activeInspectorRoute : nil
+                let covered = routes.indices.contains(selected) && NavigationRules.presents(routes[selected].props["navigationPresentation"]) && inspRoute == nil && !waitingTop
                 for (index, route) in routes.enumerated() {
                     let under = lowest.map { index == $0 - 1 || sheeted.contains { $0.route === route } } ?? false
+                    let waiting = waits(route)
                     // A route still in its sheet is shown until the sheet has gone (`DialogHost.syncRoutes`).
                     let leaving = presenter.dialogs.owns(route) && !sheeted.contains { $0.route === route }
                     let column = splits && (index == 0 || route === beside)
+                    let liveBeside = inspRoute != nil && (splits ? (index == 0 || route === beside) : index == selected - 1)
                     // In the detail's pane, out of its hidden panel's views: hidden and inert by name.
                     let away = stack != at && split.holds(route)
                     // A route a push holds beneath its entrance stays shown, as does a route playing its
                     // exit, and they stay inert until the part ends.
                     let beneath = transitions.held?.beneath == route.id || transitions.exiting == route.id
                     let held = beneath || transitions.held?.arriving == route.id
-                    gate(route, hidden: leaving ? route.isHidden : !beneath && (away || (index != selected && !(overPage && index == selected - 1) && !under && !column)),
-                         inert: held || away || (index != selected && !(splits && index == 0 && !covered)))
+                    gate(route, hidden: leaving ? route.isHidden : waiting || !beneath && (away || (index != selected && !(overPage && index == selected - 1) && !under && !column && !liveBeside)),
+                         inert: held || away || (index != selected && index != focusedBelow && !(splits && index == 0 && !covered) && !liveBeside))
                 }
             }
         }
         if roots.isEmpty { sheets = []; poppedRoute = nil; split.readNone(); transitions.reset() }
-        // A sheet arrives and leaves after the batch: AppKit turns the main queue while it does.
-        if !sheets.isEmpty || presenter.dialogs.entries.contains(where: \.route) { presenter.afterBatch { [weak presenter] in presenter?.dialogs.syncRoutes() } }
-        if poppedRoute != nil || routePopover != nil { presenter.afterBatch { [weak self] in self?.syncPopover() } }
         for id in panels.subtracting(managed) {
             if let panel = presenter.views[id] { gate(panel, hidden: false, inert: false) }
         }
         panels = managed
         for id in Array(grounds.keys) where !grounded.contains(id) { grounds.removeValue(forKey: id)?.removeFromSuperview() }
         presenter.inputGates.settle(touched: gating.touched, subtrees: subtrees, placeholder: split.shownPlaceholder)
+        // A sheet arrives and leaves after the batch has committed (LLP 1115.002 D7.5). One that will arrive is asked
+        // for here, so that what the batch's action asks after it waits for it.
+        if sheets.contains(where: { !presenter.dialogs.hasSheet(over: $0.base) }) { presenter.dialogs.routesArrive() }
+        if !sheets.isEmpty || presenter.dialogs.entries.contains(where: \.route) { SheetTransitions.run { [weak presenter] in presenter?.dialogs.syncRoutes() } }
+        // After the sheets: a route that leaves its sheet for a popover is the popover's once the sheet has let it go.
+        if poppedRoute != nil || routePopover != nil { SheetTransitions.run { [weak self] in self?.syncPopover() } }
     }
 }
 

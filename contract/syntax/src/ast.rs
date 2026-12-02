@@ -6,6 +6,7 @@ pub use crate::test_steps::{
 };
 use crate::Span;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 /// Identifier ranges that are distinct from their AST construct's diagnostic span.
 /// Compiler tooling consumes these; they never enter an executable plan.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -56,6 +57,8 @@ pub struct File {
     pub sounds: Vec<SoundDecl>,
     /// `shape` declarations, in order.
     pub shapes: Vec<ShapeDecl>,
+    /// `enum` declarations, in order (#2290).
+    pub enums: Vec<EnumDecl>,
     /// `style` declarations, in order (LLP 1017 P6).
     pub styles: Vec<StyleDecl>,
     /// Named textarea decoration rows (LLP 1114.007).
@@ -112,9 +115,23 @@ pub struct File {
     /// Refusals left to the loader (LLP 1091.002).
     pub deferred: Vec<crate::members::Deferred>,
 }
+impl Component {
+    /// Whether a use's argument or a `provide` is `name` or `name(args)` for
+    /// a `name` that `named` accepts: how the components this one uses come
+    /// to call its actions.
+    pub fn hands_on(&self, named: impl Fn(&str) -> bool) -> bool {
+        let names = |e: &Expr| matches!(e, Expr::Ident(n, _) | Expr::Call(n, ..) if named(n));
+        self.provides.iter().any(|p| names(&p.expr))
+            || Node::walk(&self.view).any(
+                |n| matches!(n, Node::Use { args, .. } if args.iter().any(|a| names(&a.value))),
+            )
+    }
+}
+
 impl File {
-    /// Keep the selected component and every component placed by its view.
-    pub fn retain_component_tree(&mut self, root: usize) {
+    /// For each component, whether it is the selected one or is placed by
+    /// the view of one that is reached.
+    pub fn component_tree(&self, root: usize) -> Vec<bool> {
         let components: BTreeMap<_, _> = self
             .components
             .iter()
@@ -134,7 +151,12 @@ impl File {
                 }),
             );
         }
-        let mut keep = reached.into_iter();
+        reached
+    }
+
+    /// Keep the selected component and every component placed by its view.
+    pub fn retain_component_tree(&mut self, root: usize) {
+        let mut keep = self.component_tree(root).into_iter();
         self.components.retain(|_| keep.next().unwrap());
     }
 
@@ -160,6 +182,8 @@ impl File {
 pub struct RoutesDecl {
     /// The root slot filled at launch.
     pub slot: String,
+    /// Table-level policy fields (`external=`, `fallback=`; LLP 1038 D2).
+    pub fields: Vec<Attr>,
     /// The table, flattened from indentation.
     pub rows: Vec<RouteDecl>,
     /// Where.
@@ -434,6 +458,16 @@ pub struct ShapeDecl {
     pub name: String,
     /// Fields in declaration order.
     pub fields: Vec<Field>,
+    /// Where it was declared.
+    pub span: Span,
+}
+/// `enum Name` with its quoted string members in declaration order (#2290).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnumDecl {
+    /// The name.
+    pub name: String,
+    /// Members in declaration order, each with its span.
+    pub values: Vec<(String, Span)>,
     /// Where it was declared.
     pub span: Span,
 }
@@ -1210,8 +1244,9 @@ pub enum Expr {
     Some(Box<Expr>, Span),
     /// A name.
     Ident(String, Span),
-    /// `expr.field`.
-    Member(Box<Expr>, String, Span),
+    /// `expr.field`. Inlining a prop can put an entire record here.
+    /// Share the receiver across copies until a rewrite changes it.
+    Member(Arc<Expr>, String, Span),
     /// `name(args)`.
     Call(String, Vec<Expr>, Span),
     /// An authored named surface argument.
@@ -1219,7 +1254,7 @@ pub enum Expr {
     /// A unary operation.
     Unary(UnOp, Box<Expr>, Span),
     /// A binary operation.
-    Binary(BinOp, Box<Expr>, Box<Expr>, Span),
+    Binary(BinOp, Arc<Expr>, Arc<Expr>, Span),
     /// `cond ? a : b`.
     Ternary(Box<Expr>, Box<Expr>, Box<Expr>, Span),
     /// `match subject { case some(x) => a, case none => b }`.

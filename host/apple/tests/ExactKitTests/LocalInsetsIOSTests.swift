@@ -14,6 +14,8 @@ import XCTest
 /// clearance (D4), so the scroller's first box reaches under the bar. And
 /// over `scripts/fixtures/bar-control.contract`, a box between the bar and
 /// the scroller is content: the scroller gets no inset for it.
+/// And over `scripts/fixtures/root-overlay.contract`, a box over the routes
+/// covers the screen and pads its rows by the insets it reads.
 final class LocalInsetsIOSTests: XCTestCase {
     private var window: UIWindow?
     private var sessions: [ExactSession] = []
@@ -33,8 +35,8 @@ final class LocalInsetsIOSTests: XCTestCase {
     }
 
     /// The fixture in a window of the test host's scene, the screen's size.
-    private func fixture(_ scene: UIWindowScene, _ key: String = "BAR_INSETS") throws -> (ExactSession, ExactView) {
-        let session = ExactApp.shared.makeSession(label: "bar-insets")
+    private func fixture(_ scene: UIWindowScene, _ key: String = "BAR_INSETS", ownerLayout: Bool = false) throws -> (ExactSession, ExactView) {
+        let session = ExactApp.shared.makeSession(label: "bar-insets", ownerLayout: ownerLayout)
         sessions.append(session)
         let view = ExactView(session: session)
         let host = UIViewController()
@@ -110,6 +112,90 @@ final class LocalInsetsIOSTests: XCTestCase {
         XCTAssertEqual(session.presenter.insets.top, 0, "env() stays the document's")
     }
 
+    func testABoxOverTheRoutesCoversTheScreenAndPadsItsRows() throws {
+        guard let scene = hostedWindowScene() else { throw missing("scene", "the overlay needs a screen-sized window") }
+        _ = try rootOverlay(in: scene, ownerLayout: false)
+    }
+
+    func testABoxOverTheRoutesCoversTheScreenAndPadsItsRowsUnderTheOwnerLayout() throws {
+        guard let scene = hostedWindowScene() else { throw missing("scene", "the overlay needs a screen-sized window") }
+        _ = try rootOverlay(in: scene, ownerLayout: true)
+    }
+
+    func testATouchPressesTheFirstRowOfABoxOverTheRoutes() throws {
+        guard ProcessInfo.processInfo.environment["EXACT_TOUCH_PORT"] != nil else {
+            throw missing("touch", "iOS keeps a touch on the status bar from the app, which the window's hit test does not show")
+        }
+        try touchFirstRow(ownerLayout: false)
+    }
+
+    func testATouchPressesTheFirstRowOfABoxOverTheRoutesUnderTheOwnerLayout() throws {
+        guard ProcessInfo.processInfo.environment["EXACT_TOUCH_PORT"] != nil else {
+            throw missing("touch", "iOS keeps a touch on the status bar from the app, which the window's hit test does not show")
+        }
+        try touchFirstRow(ownerLayout: true)
+    }
+
+    private func touchFirstRow(ownerLayout: Bool) throws {
+        let touch = try TouchRunner(self)
+        defer { touch.connection.cancel() }
+        let (session, first) = try rootOverlay(in: try XCTUnwrap(hostedWindowScene()), ownerLayout: ownerLayout)
+        let window = try XCTUnwrap(window), taps = try XCTUnwrap(node(session, "taps"))
+        waitFor("the window is in front") { Agent.frontRefusal(window) == nil }
+        CATransaction.flush()
+        waitForMainQueue()
+        XCTAssertEqual(taps.accessibleText, "0")
+        var request = try TouchRunner.aim(first.convert(CGPoint(x: first.bounds.midX, y: first.bounds.midY), to: window), in: window)
+        request["op"] = "tap"
+        XCTAssertEqual(try touch.ask(request)["done"] as? Bool, true)
+        waitFor("the touch pressed the first row") { taps.accessibleText == "1" }
+    }
+
+    /// The fixture at rest, its boxes over the routes checked; the padded box's first row.
+    private func rootOverlay(in scene: UIWindowScene, ownerLayout: Bool) throws -> (ExactSession, NodeView) {
+        let (session, view) = try fixture(scene, "ROOT_OVERLAY", ownerLayout: ownerLayout)
+        let window = try XCTUnwrap(window)
+        guard window.safeAreaInsets.top > 0 else {
+            throw XCTSkip("no status bar above the box to clear: the iPhone Duo's is in a side column")
+        }
+        let navigation = session.presenter.navigationHost
+        func facts() -> String {
+            let overlay = node(session, "overlay").map(onScreen)
+            let first = node(session, "first").map(onScreen)
+            let last = node(session, "last").map(onScreen)
+            let bare = node(session, "bare-row").map(onScreen)
+            return "overlay=\(String(describing: overlay)), first=\(String(describing: first)), last=\(String(describing: last)), "
+                + "bare=\(String(describing: bare)), safe=\(view.safeAreaInsets), local=\(String(describing: navigation.localInsets.wanted[nil]))"
+        }
+        waitFor("the route shows under its bar, the covers are answered and the box's first row starts below the status bar", facts: facts) {
+            guard let route = node(session, "route"), let controller = navigation.controllers[route.id],
+                  controller.viewIfLoaded?.window === window, let first = node(session, "first"),
+                  first.window === window else { return false }
+            return !navigation.inTransition && !navigation.coversAnswerOwed && view.safeAreaInsets.top > 0
+                && controller.view.safeAreaInsets.top > view.safeAreaInsets.top && abs(onScreen(first).minY - view.safeAreaInsets.top) <= 0.5
+        }
+
+        let safeArea = view.safeAreaInsets
+        let measured = facts()
+        XCTAssertEqual(session.presenter.insets.top, 0, accuracy: 0.5, "env() stays the document's. \(measured)")
+        for box in ["overlay", "bare"] {
+            let frame = onScreen(try XCTUnwrap(node(session, box), measured))
+            XCTAssertEqual(frame.minX, window.bounds.minX, accuracy: 0.5, "\(box). \(measured)")
+            XCTAssertEqual(frame.minY, window.bounds.minY, accuracy: 0.5, "\(box). \(measured)")
+            XCTAssertEqual(frame.width, window.bounds.width, accuracy: 0.5, "\(box). \(measured)")
+            XCTAssertEqual(frame.height, window.bounds.height, accuracy: 0.5, "\(box). \(measured)")
+        }
+        let first = try XCTUnwrap(node(session, "first"), measured)
+        let last = try XCTUnwrap(node(session, "last"), measured)
+        XCTAssertEqual(onScreen(first).minY, safeArea.top, accuracy: 0.5, measured)
+        XCTAssertEqual(onScreen(last).maxY, window.bounds.height - safeArea.bottom, accuracy: 0.5, measured)
+        XCTAssertEqual(onScreen(try XCTUnwrap(node(session, "bare-row"), measured)).minY, 0, accuracy: 0.5, "a box that pads nothing is cleared of nothing. \(measured)")
+        let centre = first.convert(CGPoint(x: first.bounds.midX, y: first.bounds.midY), to: window)
+        let hit = try XCTUnwrap(window.hitTest(centre, with: nil), measured)
+        XCTAssertTrue(hit === first || hit.isDescendant(of: first), "the first row is over the navigation container. \(measured)")
+        return (session, first)
+    }
+
     func testASheetsContentReadsTheSheetsInsets() throws {
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else {
             throw missing("scene", "the bars and the safe area are a scene window's")
@@ -151,6 +237,167 @@ final class LocalInsetsIOSTests: XCTestCase {
         let reported = try XCTUnwrap(first)
         XCTAssertEqual(reported[1], max(0, safe.right - max(0, c.surface.bounds.maxX - box.maxX)), accuracy: 0.5, "right")
         XCTAssertEqual(reported[3], max(0, safe.left - max(0, box.minX)), accuracy: 0.5, "left")
+    }
+
+    /// A full-screen route reads its landed top and bottom insets from its first frame and keeps them steady
+    /// across its animated presentation and dismissal, both barless (expo/exact#2126) and with a native
+    /// navigation bar, while preserving route-owned `additionalSafeAreaInsets`.
+    func testAFullScreenRouteReadsItsTopInsetFromItsFirstFrameThroughPresentationAndDismissal() throws {
+        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else {
+            throw missing("scene", "a full-screen presentation requires a window scene")
+        }
+        let (session, view) = try fixture(scene)
+        let navigation = session.presenter.navigationHost
+        until("the home route shows") { self.node(session, "open-cover") != nil }
+        try XCTSkipUnless(view.safeAreaInsets.top > 1, "simulator reports no nonzero status-bar top inset")
+        let openTap = Agent(session: session).tap(["id": Int(try XCTUnwrap(node(session, "open-cover")).id)])
+        XCTAssertNil(openTap["error"], "open-cover tap succeeded: \(openTap)")
+
+        var first: [CGFloat]?
+        var sawInFlight = false
+        var observedTops: [CGFloat] = []
+        var observedBarHeights: [CGFloat] = []
+        let deadline = Date().addingTimeInterval(5)
+        var coverNode: NodeView?
+        var coverController: RouteController?
+        while Date() < deadline {
+            if let cover = node(session, "cover"), let c = navigation.controllers[cover.id] {
+                coverNode = cover
+                coverController = c
+                let inFlight = c.inPresentation || c.transitionCoordinator != nil
+                if let insets = navigation.localInsets.wanted[cover.id] {
+                    if first == nil { first = insets }
+                    observedTops.append(insets[0])
+                    if inFlight { sawInFlight = true }
+                }
+                if let bar = node(session, "cover-bar"), bar.bounds.height > 0 {
+                    observedBarHeights.append(bar.bounds.height)
+                }
+                if c.presentingViewController != nil && !inFlight { break }
+            }
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
+        }
+        let cover = try XCTUnwrap(coverNode, "the full-screen cover appeared")
+        let c = try XCTUnwrap(coverController, "the full-screen cover has a controller")
+        XCTAssertTrue(c.presentingViewController != nil && c.transitionCoordinator == nil && !c.inPresentation, "the full-screen cover landed")
+        let landedTop = c.surface.safeAreaInsets.top
+        let landedBottom = c.surface.safeAreaInsets.bottom
+        XCTAssertGreaterThan(landedTop, 1, "the full-screen cover sits under the status bar")
+        XCTAssertTrue(sawInFlight, "the test must observe the cover while its animated presentation is in flight")
+        let reported = try XCTUnwrap(first, "the cover reported local insets during presentation")
+        XCTAssertEqual(reported[0], landedTop, accuracy: 0.5, "top inset matches from the very first frame")
+        XCTAssertEqual(reported[2], landedBottom, accuracy: 0.5, "bottom inset matches from the very first frame")
+        for top in observedTops {
+            XCTAssertEqual(top, landedTop, accuracy: 0.5, "top inset never dipped during presentation: \(observedTops)")
+        }
+        until("the cover bar settled at 44 + top inset") {
+            guard let bar = self.node(session, "cover-bar") else { return false }
+            return abs(bar.bounds.height - (44 + landedTop)) < 0.5
+        }
+        XCTAssertFalse(observedBarHeights.isEmpty, "the cover bar rendered during presentation")
+        for h in observedBarHeights {
+            XCTAssertEqual(h, 44 + landedTop, accuracy: 0.5, "bar height never slid in under the status bar: \(observedBarHeights)")
+        }
+
+        // Route-owned additionalSafeAreaInsets must be preserved by landingSafeArea.
+        c.additionalSafeAreaInsets.left = 20
+        defer { c.additionalSafeAreaInsets.left = 0 }
+        until("route-owned additionalSafeAreaInsets reaches local insets") {
+            abs((navigation.localInsets.wanted[cover.id]?[3] ?? 0) - 20) < 0.5
+        }
+        c.additionalSafeAreaInsets.left = 0
+
+        // Retain the enclosing presented controller so we verify UIKit actually completes dismissal.
+        var presentedModal: UIViewController = c
+        while let parent = presentedModal.parent { presentedModal = parent }
+        let closeTap = Agent(session: session).tap(["id": Int(try XCTUnwrap(node(session, "close-cover")).id)])
+        XCTAssertNil(closeTap["error"], "close-cover tap succeeded: \(closeTap)")
+        var dismissTops: [CGFloat] = []
+        let dismissDeadline = Date().addingTimeInterval(5)
+        var dismissed = false
+        while Date() < dismissDeadline {
+            if let insets = navigation.localInsets.wanted[cover.id] {
+                dismissTops.append(insets[0])
+            }
+            if presentedModal.presentingViewController == nil && presentedModal.viewIfLoaded?.window == nil {
+                dismissed = true
+                break
+            }
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
+        }
+        XCTAssertTrue(dismissed, "the full-screen cover's presented modal completed dismissal")
+        for top in dismissTops {
+            XCTAssertEqual(top, landedTop, accuracy: 0.5, "top inset stays steady during dismissal: \(dismissTops)")
+        }
+
+        // A full-screen route with a native navigation bar must include both status bar and bar height from frame 0,
+        // and preserve both route-owned and ancestor-owned `additionalSafeAreaInsets` (with UIKit's floor) in flight.
+        until("home is back on screen") { self.node(session, "open-cover-nav") != nil }
+        let navTap = Agent(session: session).tap(["id": Int(try XCTUnwrap(node(session, "open-cover-nav")).id)])
+        XCTAssertNil(navTap["error"], "open-cover-nav tap succeeded: \(navTap)")
+        var navFirst: [CGFloat]?
+        var navObservedTops: [CGFloat] = []
+        var navSawInFlight = false
+        var navInFlightFloorDelta: CGFloat?
+        var navInFlightRouteDelta: CGFloat?
+        var navInFlightNegTop: CGFloat?
+        var navController: RouteController?
+        let navDeadline = Date().addingTimeInterval(5)
+        while Date() < navDeadline {
+            if let navCover = node(session, "cover-nav"), let nc = navigation.controllers[navCover.id] {
+                navController = nc
+                let inFlight = nc.inPresentation || nc.transitionCoordinator != nil
+                // Record the unaltered first report before probing `additionalSafeAreaInsets`.
+                if let insets = navigation.localInsets.wanted[navCover.id] {
+                    if navFirst == nil { navFirst = insets }
+                    navObservedTops.append(insets[0])
+                    if inFlight { navSawInFlight = true }
+                }
+                if inFlight && navFirst != nil && navInFlightFloorDelta == nil, let nav = nc.navigationController {
+                    let baseLeft = navigation.localInsets.wanted[navCover.id]?[3] ?? 0
+                    // Ancestor +20 with child -20 must keep the ancestor's 20 (UIKit inherited floor).
+                    nav.additionalSafeAreaInsets.left = 20
+                    nc.additionalSafeAreaInsets.left = -20
+                    _ = navigation.reportLocalInsets()
+                    navInFlightFloorDelta = (navigation.localInsets.wanted[navCover.id]?[3] ?? 0) - baseLeft
+                    // Ancestor +20 with child +12 must add to +32.
+                    nc.additionalSafeAreaInsets.left = 12
+                    _ = navigation.reportLocalInsets()
+                    navInFlightRouteDelta = (navigation.localInsets.wanted[navCover.id]?[3] ?? 0) - baseLeft
+                    // Negative child top inset reduces nav-bar clearance down to the inherited status-bar floor.
+                    nc.additionalSafeAreaInsets.top = -200
+                    navInFlightNegTop = NavigationHost.landingSafeArea(nc)?.top
+                    nav.additionalSafeAreaInsets.left = 0
+                    nc.additionalSafeAreaInsets.left = 0
+                    nc.additionalSafeAreaInsets.top = 0
+                    _ = navigation.reportLocalInsets()
+                }
+                if nc.presentingViewController != nil && !inFlight { break }
+            }
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
+        }
+        let nc = try XCTUnwrap(navController, "the bar-bearing full-screen cover appeared")
+        XCTAssertTrue(nc.presentingViewController != nil && nc.transitionCoordinator == nil && !nc.inPresentation, "cover-nav landed")
+        let navLandedTop = nc.surface.safeAreaInsets.top
+        XCTAssertGreaterThan(navLandedTop, view.safeAreaInsets.top + 20, "bar-bearing cover includes status bar + nav bar")
+        XCTAssertTrue(navSawInFlight, "observed cover-nav in flight")
+        XCTAssertEqual(try XCTUnwrap(navInFlightFloorDelta, "observed ancestor inset with negative child"), 20, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(navInFlightRouteDelta, "observed ancestor + route inset"), 32, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(navInFlightNegTop, "negative child top inset floors at inherited status bar"), view.safeAreaInsets.top, accuracy: 0.5)
+        let navReported = try XCTUnwrap(navFirst)
+        XCTAssertEqual(navReported[0], navLandedTop, accuracy: 0.5, "bar-bearing cover top inset matches from frame 0")
+        for top in navObservedTops {
+            XCTAssertEqual(top, navLandedTop, accuracy: 0.5, "bar-bearing cover top inset never jumped: \(navObservedTops)")
+        }
+
+        // Dismiss cover-nav via its bar button and verify its presented modal leaves the window.
+        var navModal: UIViewController = nc
+        while let parent = navModal.parent { navModal = parent }
+        let doneTap = Agent(session: session).tap(["id": Int(try XCTUnwrap(node(session, "close-cover-nav")).id)])
+        XCTAssertNil(doneTap["error"], "close-cover-nav tap succeeded: \(doneTap)")
+        until("the bar-bearing full-screen cover's presented modal completed dismissal") {
+            navModal.presentingViewController == nil && navModal.viewIfLoaded?.window == nil
+        }
     }
 
     /// A route coming back in a pop reads the sides it returns to while the pop runs, as UIKit gives them to it, not the

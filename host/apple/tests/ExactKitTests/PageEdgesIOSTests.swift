@@ -33,9 +33,9 @@ final class PageEdgesIOSTests: XCTestCase {
 
     /// `scripts/fixtures/page-edges.contract` in a window of the test host's
     /// scene, the screen's size, so its safe area is the device's.
-    private func fixture(_ key: String = "PAGE_EDGES") throws -> (ExactSession, ExactView) {
+    private func fixture(_ key: String = "PAGE_EDGES", ownerLayout: Bool = false) throws -> (ExactSession, ExactView) {
         let plan = try fixturePlan(key)
-        let session = ExactApp.shared.makeSession(label: "page-edges")
+        let session = ExactApp.shared.makeSession(label: "page-edges", ownerLayout: ownerLayout)
         sessions.append(session)
         let view = ExactView(session: session)
         let host = UIViewController()
@@ -184,9 +184,10 @@ final class PageEdgesIOSTests: XCTestCase {
         XCTAssertEqual(margins, UIEdgeInsets(top: 0, left: 0, bottom: bottom, right: 0))
         XCTAssertEqual(list.pageBand.bottom, 0)
         for height: CGFloat in [100, 300] {
-            let applied = session.appliedBatches
+            // The resize is the person's act, whose end lands a batch with no operations, during the resize or after
+            let applied = session.appliedOps
             resize(height)
-            XCTAssertEqual(session.appliedBatches, applied, "the fixed root produces no runtime operations")
+            XCTAssertEqual(session.appliedOps, applied, "the fixed root produces no runtime operations")
             XCTAssertEqual(p.pageMargins, margins, "the margins did not change")
             XCTAssertEqual(p.root.bounds.size, CGSize(width: 200, height: height))
             XCTAssertEqual(p.viewport.contentSize, view.bounds.size)
@@ -229,6 +230,123 @@ final class PageEdgesIOSTests: XCTestCase {
             let hit = try XCTUnwrap(window.hitTest(CGPoint(x: view.bounds.midX + 60, y: y), with: nil), "nothing at y \(y)")
             XCTAssertTrue(hit.isDescendant(of: sv), "y \(y) reaches the scroller, not \(type(of: hit))")
         }
+    }
+
+    /// Under the owner layout the page's edge list reaches through the session's margins, the bands D1 fits the page
+    /// inside, to the window's edges, and holds its content inside the page's area by the margins it carries; a touch on
+    /// a band reaches it (LLP 1123 D13, "The session's margins"). The first root leaves its ground to the session's
+    /// canvas.
+    func testUnderTheOwnerLayoutAPagesEdgeListReachesThroughTheSessionsMargins() throws {
+        guard UIApplication.shared.connectedScenes.first is UIWindowScene else { throw missing("scene", "the status bar and the safe area are a scene window's") }
+        let (session, view) = try fixture(ownerLayout: true)
+        let p = session.presenter, margins = p.pageMargins
+        guard margins != .zero else { throw XCTSkip("this screen's safe area leaves the page no margins: \(view.safeAreaInsets)") }
+        let list = try node(session, "list"), window = try XCTUnwrap(view.window)
+        until("the list's scroll view reaches the page's margins") { list.reach == margins }
+        let sv = try XCTUnwrap(list.scroll)
+        XCTAssertTrue(sv.writtenWhole, "the writer holds it")
+        let area = p.viewport.convert(p.viewport.bounds.inset(by: margins), to: nil), page = list.convert(list.bounds, to: nil)
+        let reached = sv.convert(sv.bounds, to: nil)
+        for (edge, margin, past) in [("top", margins.top, page.minY - reached.minY), ("right", margins.right, reached.maxX - page.maxX),
+                                     ("bottom", margins.bottom, reached.maxY - page.maxY), ("left", margins.left, page.minX - reached.minX)] {
+            let atEdge = edge == "top" ? abs(page.minY - area.minY) < 0.5 : edge == "bottom" ? abs(page.maxY - area.maxY) < 0.5
+                : edge == "left" ? abs(page.minX - area.minX) < 0.5 : abs(page.maxX - area.maxX) < 0.5
+            XCTAssertEqual(past, atEdge ? margin : 0, accuracy: 0.5, "\(edge): it reaches the margin past the page's area where it meets that edge")
+        }
+        // Its content starts and ends inside the page's area, at rest at scrollTop 0
+        XCTAssertEqual(sv.contentOffset.y + sv.adjustedContentInset.top, 0, accuracy: 0.5)
+        XCTAssertEqual(reached.minY + sv.adjustedContentInset.top, page.minY, accuracy: 0.5, "its content starts at the page's area")
+        // A finger on each band the list reaches lands in it
+        for point in [CGPoint(x: page.midX, y: reached.maxY - margins.bottom / 2), CGPoint(x: reached.maxX - margins.right / 2, y: page.midY)]
+            where reached.contains(point) && !page.contains(point) {
+            let hit = try XCTUnwrap(window.hitTest(point, with: nil), "nothing at \(point)")
+            XCTAssertTrue(hit.isDescendant(of: sv), "\(point) reaches the list, not \(type(of: hit))")
+        }
+        // The session's canvas paints the first root's ground, and the root none of its own
+        XCTAssertEqual((p.root.subviews.first as? NodeView)?.groundIsSessionCanvas, true)
+    }
+
+    /// Under the owner layout a route's bars follow the scrollers the kernel registers on its top and bottom: the short
+    /// list meeting the bar's band on the top and the long list meeting the bottom's on the bottom, and the long list on
+    /// both once the route names it as its content scroller (LLP 1123, the insets model's rule 4).
+    func testUnderTheOwnerLayoutARoutesEdgesFollowTheScrollersItRegisters() throws {
+        guard UIApplication.shared.connectedScenes.first is UIWindowScene else { throw missing("scene", "a route's bars are a scene window's") }
+        let (session, _) = try fixture("OWNER_EDGE_SCROLLERS", ownerLayout: true)
+        let p = session.presenter, routeNode = try node(session, "route")
+        let route = try XCTUnwrap(p.navigationHost.controllers[routeNode.id])
+        let short = try XCTUnwrap(try node(session, "short").scrollView), long = try XCTUnwrap(try node(session, "list").scrollView)
+        until("the route's edges follow the short list on the top and the long one on the bottom") {
+            route.contentScrollView(for: .top) === short && route.contentScrollView(for: .bottom) === long
+        }
+        XCTAssertNotNil(p.owners.edgeScrollers[routeNode.id], "the kernel registers the route's edges")
+        XCTAssertTrue(route.collapseScroll?.scrollView === short, "the title collapses with the short list")
+        XCTAssertTrue(route.edgeScroll?.scrollView === long, "the bottom edge is the long list's")
+        p.press(try node(session, "name").id)
+        until("both edges follow the long list the route names") {
+            route.contentScrollView(for: .top) === long && route.contentScrollView(for: .bottom) === long
+        }
+        XCTAssertTrue(route.collapseScroll?.scrollView === long, "the title collapses with the long list")
+    }
+
+    /// Under the owner layout the route's content root clears the bar's band, so a control bar above a large title's list
+    /// is laid out below the bar and no ride moves it; the list's top lies below the band, so the route registers no
+    /// scroller on its top edge for the title to collapse with (LLP 1123 D3, the insets model's rule 4).
+    func testUnderTheOwnerLayoutAControlBarUnderALargeTitleIsLaidOutBelowTheBarAndRidesNothing() throws {
+        guard UIApplication.shared.connectedScenes.first is UIWindowScene else { throw missing("scene", "the title belongs to a scene window") }
+        guard #available(iOS 26.0, *) else { throw XCTSkip("control bars require iOS 26") }
+        let (session, _) = try fixture("CONTROL_BARS", ownerLayout: true)
+        let p = session.presenter
+        p.press(try node(session, "pick-large").id)
+        let filter = try node(session, "filter"), list = try node(session, "list")
+        p.apply(wireBatch([["op": "props", "id": Int(filter.id), "set": ["accessibilityRole": "group"]]]))
+        let route = try XCTUnwrap(p.navigationHost.activeRoute), bar = try XCTUnwrap(route.navigationController?.navigationBar)
+        let gap = { filter.convert(filter.bounds, to: nil).minY - bar.convert(bar.bounds, to: nil).maxY }
+        until("the filter is laid out 8 points below the large title's bar, its margin") {
+            route.scoped == nil && !Agent(session: session).nativeInFlight() && route.edgeScroll === list && abs(gap() - 8) <= 0.5
+        }
+        XCTAssertEqual(route.navigationItem.largeTitleDisplayMode, .always)
+        XCTAssertTrue(route.ridingBars.isEmpty)
+        XCTAssertEqual(filter.controlRide, 0)
+        XCTAssertTrue(filter.transform.isIdentity)
+        XCTAssertNil(route.collapseScroll, "no scroller meets the bar's band")
+    }
+
+    /// What is fixed to the viewport is laid out in the page's area and drawn there, not from the bands' corner
+    /// (LLP 1130 D1).
+    func testAFixedBoxIsDrawnInThePagesArea() throws {
+        guard UIApplication.shared.connectedScenes.first is UIWindowScene else { throw missing("scene", "the status bar and the safe area are a scene window's") }
+        let (session, view) = try fixture("PAGE_EDGES_TALL")
+        let p = session.presenter, m = p.pageMargins
+        guard m != .zero else { throw XCTSkip("this screen's safe area leaves the page no margins: \(view.safeAreaInsets)") }
+        let bar = try node(session, "bar"), window = try XCTUnwrap(view.window), drawn = bar.convert(bar.laidOutBox, to: nil)
+        XCTAssertEqual(drawn.maxY, window.bounds.maxY - m.bottom, accuracy: 0.5, "the bar sits on the area's foot")
+        XCTAssertEqual(drawn.minX, m.left, accuracy: 0.5)
+        XCTAssertEqual(drawn.width, window.bounds.width - m.left - m.right, accuracy: 0.5)
+    }
+
+    /// Under the owner layout, on a page longer than its area, a list at the page's top reaches the margins it meets
+    /// at the page's offset zero and keeps them, with its adjusted insets and offset, as the page scrolls; a fixed
+    /// bar at the page's foot reaches the margins where it is drawn, though the document runs on past the foot
+    /// (LLP 1123 D13, "The session's margins").
+    func testUnderTheOwnerLayoutAScrolledPageKeepsItsListsMarginsAndAFixedBarReachesItsOwn() throws {
+        guard UIApplication.shared.connectedScenes.first is UIWindowScene else { throw missing("scene", "the status bar and the safe area are a scene window's") }
+        let (session, view) = try fixture("PAGE_EDGES_TALL", ownerLayout: true)
+        let p = session.presenter, m = p.pageMargins
+        guard m != .zero else { throw XCTSkip("this screen's safe area leaves the page no margins: \(view.safeAreaInsets)") }
+        let list = try node(session, "list"), window = try XCTUnwrap(view.window)
+        until("the list reaches the margins it meets") { list.reach == UIEdgeInsets(top: m.top, left: m.left, bottom: 0, right: m.right) }
+        until("the bar reaches the margins it meets") { (try? node(session, "bar"))?.reach == UIEdgeInsets(top: 0, left: m.left, bottom: m.bottom, right: m.right) }
+        let bar = try node(session, "bar"), sv = try XCTUnwrap(list.scroll)
+        XCTAssertGreaterThan(p.viewport.contentSize.height, p.viewport.bounds.height, "the page scrolls")
+        XCTAssertEqual(bar.convert(bar.laidOutBox, to: nil).maxY, window.bounds.maxY - m.bottom, accuracy: 0.5, "the bar is laid out at the area's foot")
+        XCTAssertEqual(bar.convert(bar.bounds, to: nil).maxY, window.bounds.maxY, accuracy: 0.5, "and runs to the screen's foot")
+        let insets = sv.adjustedContentInset, offset = sv.contentOffset, drawn = bar.convert(bar.bounds, to: nil)
+        p.viewport.setContentOffset(CGPoint(x: 0, y: 200), animated: false)
+        waitForMainQueue("the page's scroll handled")
+        XCTAssertEqual(list.reach, UIEdgeInsets(top: m.top, left: m.left, bottom: 0, right: m.right), "judged at the page's offset zero")
+        XCTAssertEqual(sv.adjustedContentInset, insets)
+        XCTAssertEqual(sv.contentOffset, offset)
+        XCTAssertEqual(bar.convert(bar.bounds, to: nil), drawn, "the page does not scroll the bar")
     }
 
     func testARouteWithNoBarRunsItsScrollerUnderTheStatusBar() throws {

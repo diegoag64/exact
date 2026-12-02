@@ -18,6 +18,24 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
+#[path = "disk.rs"]
+mod disk;
+
+/// The process's disk cache, the first app's to boot; none until
+/// [`keep_on_disk`].
+static KEPT: OnceLock<disk::Disk> = OnceLock::new();
+
+/// Keep this process's remote images on disk beside the app's `app:/cache`
+/// (`app_cache`), as each app keeps its own (XDG, `%LOCALAPPDATA%\\<app>`).
+pub(crate) fn keep_on_disk(app_cache: &Path) {
+    // A test's presenters are not to fill the developer's cache.
+    if cfg!(test) {
+        return;
+    }
+    let dir = app_cache.with_file_name("image-cache");
+    let _ = KEPT.set(disk::Disk::new(dir, disk::DISK_BYTES));
+}
+
 /// `link` cut at its query or fragment, whatever its form.
 pub(crate) fn without_query(link: &str) -> &str {
     &link[..link.find(['?', '#']).unwrap_or(link.len())]
@@ -88,6 +106,13 @@ const CACHE_ENTRIES: usize = 256;
 /// What this host decodes, first: a CDN that negotiates the format then
 /// sends one of these rather than WebP or AVIF.
 const ACCEPT: &str = "image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5";
+
+/// What `RustlsHttpTransport` (ureq with `gzip` and `brotli`) advertises and decodes.
+const RUSTLS_ACCEPT_ENCODING: &str = "gzip, br";
+
+/// What Android's `HttpEngine` (`ImageFetch`, with Brotli enabled) advertises and decodes.
+#[cfg(target_os = "android")]
+const HTTP_ENGINE_ACCEPT_ENCODING: &str = "gzip, deflate, br";
 
 /// A download's bounds, Apple's (`RasterDownloads.configuration`): 15 s
 /// without a response or a read, 30 s for the whole load from when it is
@@ -179,6 +204,8 @@ pub(super) struct Load {
     /// When it fails for want of a byte: set once a thread takes it, moved
     /// on by each response and read.
     idle: Mutex<Option<Instant>>,
+    /// Packed `(Priority, rank)` (`image::order::pack`), updated as views scroll.
+    order: AtomicU64,
 }
 impl Load {
     /// The body, or why there is none; `None` while it downloads.
@@ -187,6 +214,17 @@ impl Load {
     }
     pub fn settled(&self) -> bool {
         self.outcome.lock().unwrap().is_some()
+    }
+    pub(super) fn order(&self) -> u64 {
+        self.order.load(Ordering::Relaxed)
+    }
+    pub(super) fn set_order(&self, order: u64) {
+        if self.order.load(Ordering::Relaxed) != order {
+            self.order.store(order, Ordering::Relaxed);
+        }
+    }
+    pub(super) fn min_order(&self, order: u64) {
+        self.order.fetch_min(order, Ordering::Relaxed);
     }
     /// Let go of a body no decode can use, keeping `failure` as the outcome;
     /// the body, if there was one to let go of.
@@ -242,7 +280,25 @@ struct Job {
     /// A picture that fills the screen: taken first, though not more than
     /// [`URGENT_STREAK`] in a row while others wait.
     urgent: bool,
+    /// A stored picture shown stale, asked for again behind it ([`Downloads::refreshes`]).
+    refresh: bool,
 }
+
+/// What a download leaves the disk cache to do once its load has settled.
+enum Then {
+    /// Keep its body under this (clean) URL with this head.
+    Store(String, disk::Head),
+    /// Freshen the disk entry this 304 validated, if it is still current.
+    Freshen(String, disk::Head, disk::EntryId),
+    /// A 304's entry was already replaced on disk; keep its older body out of memory.
+    Superseded,
+    /// It was shown from the disk within its `stale-while-revalidate` window.
+    Refresh,
+}
+
+/// How many downloads may run for a refresh to start: refreshes never hold
+/// more than two of the threads, as Apple runs two (`RasterDownload.refreshes`).
+const REFRESHING: usize = 2;
 
 /// How many urgent downloads a thread takes in a row while an ordinary one
 /// waits: then the oldest ordinary one, so a run of screen-filling pictures
@@ -260,13 +316,21 @@ pub(super) struct Downloads {
     streak: AtomicUsize,
     started: std::sync::Once,
     cache: Mutex<Cache>,
+    /// A test's own disk cache; else the process's ([`Downloads::disk`]).
+    disk: Option<disk::Disk>,
+    /// Source URLs to refresh once no download waits, one entry each.
+    refreshes: Mutex<Vec<String>>,
     /// URLs whose server said when to ask again (`Retry-After`), until then,
-    /// with its answer: a source asked for meanwhile, however new, has that
-    /// answer at once and asks nothing.
+    /// with its answer: no network request (load or refresh) goes out before
+    /// then, while usable disk entries keep showing.
     cooling: Mutex<HashMap<String, (Instant, String)>>,
     clock: Clock,
     /// Responses asked for, redirects included, for diagnostics.
     pub fetches: AtomicU64,
+    #[cfg(test)]
+    accept_encoding: &'static str,
+    #[cfg(test)]
+    fail_spool: std::sync::atomic::AtomicBool,
 }
 impl Downloads {
     pub fn process() -> &'static Arc<Downloads> {
@@ -274,18 +338,36 @@ impl Downloads {
         DOWNLOADS.get_or_init(|| Downloads::new(Policy::default()))
     }
     pub fn new(policy: Policy) -> Arc<Self> {
+        Self::with(policy, None)
+    }
+    fn with(policy: Policy, disk: Option<disk::Disk>) -> Arc<Self> {
+        Self::with_accept_encoding(policy, disk, RUSTLS_ACCEPT_ENCODING)
+    }
+    fn with_accept_encoding(
+        policy: Policy,
+        disk: Option<disk::Disk>,
+        #[cfg_attr(not(test), allow(unused_variables))] accept_encoding: &'static str,
+    ) -> Arc<Self> {
         Arc::new(Self {
             policy,
-            transport: Box::new(RustlsHttpTransport::new()),
+            transport: Box::new(
+                RustlsHttpTransport::new().with_user_agent(crate::executor::default_user_agent()),
+            ),
             queue: Mutex::new(VecDeque::new()),
             queued: Condvar::new(),
             running: AtomicUsize::new(0),
             streak: AtomicUsize::new(0),
             started: std::sync::Once::new(),
             cache: Mutex::new(Cache::new(policy.cache)),
+            disk,
+            refreshes: Mutex::new(Vec::new()),
             cooling: Mutex::new(HashMap::new()),
             clock: Clock::default(),
             fetches: AtomicU64::new(0),
+            #[cfg(test)]
+            accept_encoding,
+            #[cfg(test)]
+            fail_spool: std::sync::atomic::AtomicBool::new(false),
         })
     }
     /// Load `url`: from the cache at once, else on a download thread, which
@@ -294,14 +376,43 @@ impl Downloads {
     /// An `urgent` one (a picture that fills the screen) goes ahead of the
     /// ordinary ones waiting, behind any urgent one, and has the longer whole-load
     /// bound ([`Policy`]).
+    #[cfg(test)]
     pub fn load(
         self: &Arc<Self>,
         url: &str,
         urgent: bool,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Arc<Load>, Refusal> {
+        let default_order = if urgent {
+            super::order::pack(
+                exact_raster::Priority::Visible,
+                super::order::RANK_FILLS_SCREEN,
+            )
+        } else {
+            super::order::pack(exact_raster::Priority::Visible, 1)
+        };
+        self.load_ranked(url, urgent, default_order, wake)
+    }
+    /// [`Downloads::load`] with an initial packed viewport order
+    /// (`image::order::pack`). Ordinary queued downloads are popped in lowest
+    /// order first, breaking ties by FIFO arrival order.
+    pub(super) fn load_ranked(
+        self: &Arc<Self>,
+        url: &str,
+        urgent: bool,
+        order: u64,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Arc<Load>, Refusal> {
         let cached = self.cache.lock().unwrap().get(url);
         let asked = Instant::now();
+        let initial_order = if urgent {
+            super::order::pack(
+                exact_raster::Priority::Visible,
+                super::order::RANK_FILLS_SCREEN,
+            )
+        } else {
+            order
+        };
         let load = |outcome| {
             Arc::new(Load {
                 controller: AbortController::new(),
@@ -317,16 +428,21 @@ impl Downloads {
                         },
                 ),
                 idle: Mutex::new(None),
+                order: AtomicU64::new(initial_order),
             })
         };
         if let Some(body) = cached {
             return Ok(load(Some(Ok(body))));
         }
-        if let Some((at, message)) = self.cooling(url) {
-            return Ok(load(Some(Err(Failure {
-                after: Some(at),
-                ..failed(message)
-            }))));
+        // With a disk cache present, let the download thread check it first: a
+        // fresh or stale-while-revalidate entry still shows during a cooldown.
+        if self.disk().is_none() {
+            if let Some((at, message)) = self.cooling(url) {
+                return Ok(load(Some(Err(Failure {
+                    after: Some(at),
+                    ..failed(message)
+                }))));
+            }
         }
         self.start();
         let mut queue = self.queue.lock().unwrap();
@@ -342,6 +458,7 @@ impl Downloads {
             load: Arc::downgrade(&load),
             url: url.to_owned(),
             urgent,
+            refresh: false,
         };
         if urgent {
             queue_urgent(&mut queue, job);
@@ -365,6 +482,10 @@ impl Downloads {
         };
         let mut job = queue.remove(at).expect("found");
         job.urgent = true;
+        load.set_order(super::order::pack(
+            exact_raster::Priority::Visible,
+            super::order::RANK_FILLS_SCREEN,
+        ));
         queue_urgent(&mut queue, job);
         let mut whole = load.whole.lock().unwrap();
         *whole = (*whole).max(load.asked + self.policy.urgent);
@@ -407,9 +528,92 @@ impl Downloads {
     pub fn holds(&self, url: &str) -> bool {
         self.cache.lock().unwrap().entries.contains_key(url)
     }
-    /// Forget `url`'s cached body if it is `body`, which no decode can use.
+    /// Forget `url`'s cached body if it is `body`, which no decode can use,
+    /// and whatever the disk holds for it unless `body` came from a transient
+    /// error status (such as a 503 or 429 error page).
     pub fn forget(&self, url: &str, body: &Arc<Body>) {
         self.cache.lock().unwrap().forget(url, body);
+        if body.status.as_ref().is_some_and(|f| f.transient) {
+            return;
+        }
+        if let (Some(disk), Some(url)) = (self.disk(), clean(url)) {
+            disk.remove(url.as_str());
+        }
+    }
+    /// Forget what the disk holds for `key`, and the copy of it the memory
+    /// cache holds under `url`: a final answer replaced it.
+    fn unstore(&self, url: &str, key: &str) {
+        self.cache.lock().unwrap().remove(url);
+        if let Some(disk) = self.disk() {
+            disk.remove(key);
+        }
+    }
+    /// Forget `key`'s disk entry only if it is still `expected` (and then its
+    /// memory-cache copy under `url`). Returns whether the disk entry matched
+    /// and was removed.
+    fn unstore_if(&self, url: &str, key: &str, expected: &disk::EntryId) -> bool {
+        let removed = self
+            .disk()
+            .is_some_and(|disk| disk.remove_if(key, expected));
+        if removed {
+            self.cache.lock().unwrap().remove(url);
+        }
+        removed
+    }
+    /// Remember a `429` or `503` `Retry-After` from either a bodiless failure
+    /// or an error response that carried a body.
+    fn record_cooldown(&self, url: &str, result: &Outcome) {
+        let failure = match result {
+            Err(failure) => Some(failure),
+            Ok(body) => body.status.as_ref(),
+        };
+        if let Some(Failure {
+            after: Some(at),
+            message,
+            ..
+        }) = failure
+        {
+            self.cool(url, *at, message);
+        }
+    }
+    fn rustls_accept_encoding(&self) -> &'static str {
+        #[cfg(test)]
+        {
+            self.accept_encoding
+        }
+        #[cfg(not(test))]
+        {
+            RUSTLS_ACCEPT_ENCODING
+        }
+    }
+    fn accept_encoding_for(&self, url: &url::Url) -> &'static str {
+        #[cfg(target_os = "android")]
+        if url.scheme() == "https" && crate::canvas::http_engine::transport().is_some() {
+            return HTTP_ENGINE_ACCEPT_ENCODING;
+        }
+        #[cfg(not(target_os = "android"))]
+        let _ = url;
+        self.rustls_accept_encoding()
+    }
+    fn spool(&self) -> Result<(Body, std::fs::File), Failure> {
+        #[cfg(test)]
+        if self.fail_spool.load(Ordering::SeqCst) {
+            return Err(failed("no spool file: injected failure"));
+        }
+        spool()
+    }
+    fn spooled(&self, entry: &mut disk::Entry) -> Result<Arc<Body>, SpoolError> {
+        let (mut body, mut file) = self.spool().map_err(SpoolError::Spool)?;
+        entry.copy_to(&mut file).map_err(|e| match e {
+            disk::CopyError::Entry => SpoolError::Entry,
+            disk::CopyError::Spool(e) => SpoolError::Spool(failed(format!("spooling: {e}"))),
+        })?;
+        body.len = entry.len;
+        Ok(Arc::new(body))
+    }
+    /// A test's own disk cache, else the process's.
+    fn disk(&self) -> Option<&disk::Disk> {
+        self.disk.as_ref().or_else(|| KEPT.get())
     }
     fn start(self: &Arc<Self>) {
         self.started.call_once(|| {
@@ -436,14 +640,16 @@ impl Downloads {
             let job = {
                 let mut queue = self.queue.lock().unwrap();
                 loop {
-                    // After URGENT_STREAK urgent ones, the oldest ordinary one, if any waits.
-                    let ordinary = (self.streak.load(Ordering::SeqCst) >= URGENT_STREAK)
-                        .then(|| queue.iter().position(|job| !job.urgent))
-                        .flatten();
-                    let taken = match ordinary {
-                        Some(at) => queue.remove(at),
-                        None => queue.pop_front(),
-                    };
+                    let mut taken = take_next(&mut queue, self.streak.load(Ordering::SeqCst));
+                    // Nothing waits: a picture shown stale is refreshed.
+                    if taken.is_none() && self.running.load(Ordering::SeqCst) < REFRESHING {
+                        taken = self.refreshes.lock().unwrap().pop().map(|url| Job {
+                            load: Weak::new(),
+                            url,
+                            urgent: false,
+                            refresh: true,
+                        });
+                    }
                     if let Some(job) = taken {
                         if job.urgent {
                             self.streak.fetch_add(1, Ordering::SeqCst);
@@ -458,6 +664,24 @@ impl Downloads {
                 }
             };
             let _running = Running(&self.running);
+            if job.refresh {
+                // Not before its server said (LLP 1011 §4).
+                if self.cooling(&job.url).is_some() {
+                    continue;
+                }
+                let (controller, mut then) = (AbortController::new(), None);
+                let whole = Instant::now() + self.policy.whole;
+                let result = self.fetch(&job, &controller.signal(), whole, &mut then);
+                self.record_cooldown(&job.url, &result);
+                let body = result.ok().filter(|body| body.status.is_none());
+                let keep_in_memory = self.then(&job.url, body.clone(), then);
+                if keep_in_memory {
+                    if let Some(body) = body {
+                        self.cache.lock().unwrap().put(&job.url, body);
+                    }
+                }
+                continue;
+            }
             // Gone, or timed out while it waited.
             let Some(load) = job.load.upgrade().filter(|load| !load.settled()) else {
                 continue;
@@ -470,16 +694,17 @@ impl Downloads {
             // Only the source holds the load while it downloads: dropping it
             // aborts the download.
             drop(load);
-            let result = self.fetch(&job, &signal, whole);
-            if let Err(Failure {
-                after: Some(at),
-                message,
-                ..
-            }) = &result
-            {
-                self.cool(&job.url, *at, message);
-            }
+            let mut then = None;
+            let result = self.fetch(&job, &signal, whole, &mut then);
+            self.record_cooldown(&job.url, &result);
             let body = result.as_ref().ok().cloned();
+            let may_cache = match &then {
+                Some(Then::Superseded) => false,
+                Some(Then::Freshen(key, _, id)) => {
+                    self.disk().is_some_and(|disk| disk.is_current(key, id))
+                }
+                _ => true,
+            };
             // Cached under the same lock as it is published, so a worker that
             // rejects it (`SourceOwner::release`) finds it there to forget.
             // A body the clock beat is not kept (the source's outcome is the
@@ -490,54 +715,222 @@ impl Downloads {
                 None => true,
             };
             // Only a 2xx is kept, as before a status that is not was read.
-            if let Some(body) = body.filter(|body| stood && body.status.is_none()) {
-                cache.put(&job.url, body);
+            let body = body.filter(|body| stood && body.status.is_none());
+            if may_cache {
+                if let Some(body) = &body {
+                    cache.put(&job.url, body.clone());
+                }
+            }
+            drop(cache);
+            if !self.then(&job.url, body.clone(), then) {
+                if let Some(body) = &body {
+                    self.cache.lock().unwrap().forget(&job.url, body);
+                }
             }
         }
     }
-    fn fetch(&self, job: &Job, signal: &AbortSignal, whole: Instant) -> Outcome {
+    /// After a load: its body to the disk, or `url` to refresh. Returns whether
+    /// `body` is still current enough to stay in the memory cache.
+    fn then(&self, url: &str, body: Option<Arc<Body>>, then: Option<Then>) -> bool {
+        match (then, self.disk()) {
+            // A 200 that came to no body still replaces the stored one.
+            (Some(Then::Store(key, head)), Some(disk)) => match body {
+                Some(body) => {
+                    disk.put(&key, &head, &body.path, body.len);
+                    true
+                }
+                None => {
+                    self.unstore(url, &key);
+                    true
+                }
+            },
+            (Some(Then::Freshen(key, head, id)), Some(disk)) => match body {
+                Some(body) => disk.put_if(&key, &id, &head, &body.path, body.len),
+                // Settling lost to a timeout after a valid 304: leave the entry intact.
+                None => false,
+            },
+            (Some(Then::Superseded), _) => false,
+            (Some(Then::Refresh), Some(_)) => {
+                if self.cooling(url).is_none() {
+                    let mut refreshes = self.refreshes.lock().unwrap();
+                    if !refreshes.iter().any(|u| u == url) {
+                        refreshes.push(url.to_owned());
+                    }
+                }
+                true
+            }
+            _ => true,
+        }
+    }
+    /// `job`'s body: from the disk when it is fresh there, or within its
+    /// `stale-while-revalidate` window unless this is that refresh; else from
+    /// the network, asked with the stored validators, whose 304 is the stored
+    /// body. `then`: what the disk is to do once the load has settled.
+    fn fetch(
+        &self,
+        job: &Job,
+        signal: &AbortSignal,
+        whole: Instant,
+        then: &mut Option<Then>,
+    ) -> Outcome {
         let progress = || {
             if let Some(load) = job.load.upgrade() {
                 load.progress(self.policy.request);
             }
         };
-        let mut url = clean(&job.url).ok_or_else(|| refused("not an http or https URL"))?;
-        let mut redirects = 0;
-        let mut response = loop {
-            self.fetches.fetch_add(1, Ordering::Relaxed);
-            let mut request = Request::get(url.as_str());
-            request.headers.set("accept", ACCEPT);
-            // The cap applies to the answer, after its status (below).
-            request.max_body = Some(usize::MAX);
-            // The transport's own phases outlast the clock's whole-load bound.
-            request.timeout =
-                Some(whole.saturating_duration_since(Instant::now()) + Duration::from_secs(1));
-            let response = self
-                .transport
-                .open(&request, signal)
-                .map_err(|e| failed(e.to_string()))?;
-            progress();
-            let location = matches!(response.status, 301 | 302 | 303 | 307 | 308)
-                .then(|| response.headers.get("location"))
-                .flatten();
-            let Some(location) = location else {
-                break response;
-            };
-            redirects += 1;
-            if redirects > MAX_REDIRECTS {
-                return Err(refused("too many redirects"));
+        let asked_for = clean(&job.url).ok_or_else(|| refused("not an http or https URL"))?;
+        let key = asked_for.to_string();
+        let sent = [
+            ("accept", ACCEPT),
+            ("accept-encoding", self.accept_encoding_for(&asked_for)),
+        ];
+        let mut stored =
+            (self.disk().and_then(|disk| disk.get(&key))).filter(|entry| entry.head.selects(&sent));
+        if let Some(entry) = &mut stored {
+            let usable = entry.head.usable(SystemTime::now());
+            let shown = !job.refresh
+                && matches!(usable, disk::Use::Fresh | disk::Use::StaleWhileRevalidate);
+            if shown {
+                match self.spooled(entry) {
+                    Ok(body) => {
+                        if usable == disk::Use::StaleWhileRevalidate
+                            && self.cooling(&job.url).is_none()
+                        {
+                            *then = Some(Then::Refresh);
+                        }
+                        return Ok(body);
+                    }
+                    Err(SpoolError::Spool(failure)) => return Err(failure),
+                    Err(SpoolError::Entry) => {
+                        let id = entry.id.clone();
+                        stored = None;
+                        self.unstore_if(&job.url, &key, &id);
+                    }
+                }
+            } else if entry.head.validators().is_empty() {
+                stored = None;
             }
-            url = url
-                .join(location)
-                .ok()
-                .and_then(|next| clean(next.as_str()))
-                .ok_or_else(|| refused(format!("a redirect to {}", without_query(location))))?;
+        }
+        let (mut response, received, delay, answered) = loop {
+            // Do not contact the server before its `Retry-After` expires.
+            if let Some((at, message)) = self.cooling(&job.url) {
+                return Err(Failure {
+                    after: Some(at),
+                    ..failed(message)
+                });
+            }
+            let mut url = asked_for.clone();
+            let started = Instant::now();
+            let mut redirects = 0;
+            let response = loop {
+                self.fetches.fetch_add(1, Ordering::Relaxed);
+                let mut request = Request::get(url.as_str());
+                request.headers.set("accept", ACCEPT);
+                // The validators are the URL's own: no redirect's target gets them.
+                let validated = stored.iter().filter(|_| redirects == 0);
+                for (name, value) in validated.flat_map(|entry| entry.head.validators()) {
+                    request.headers.set(name, value);
+                }
+                // The cap applies to the answer, after its status (below).
+                request.max_body = Some(usize::MAX);
+                // The transport's own phases outlast the clock's whole-load bound.
+                request.timeout =
+                    Some(whole.saturating_duration_since(Instant::now()) + Duration::from_secs(1));
+                // HttpEngine obeys Android's cleartext policy, which refuses `http:`
+                // at the reader's target SDK; the rustls sockets are not under it.
+                // HttpEngine manages `Accept-Encoding` itself (and ignores a caller's),
+                // whereas rustls sends the value we declare here.
+                #[cfg(target_os = "android")]
+                let (transport, uses_rustls): (&dyn Transport, bool) = match (url.scheme()
+                    == "https")
+                    .then(crate::canvas::http_engine::transport)
+                    .flatten()
+                {
+                    Some(engine) => (engine, false),
+                    None => (&*self.transport, true),
+                };
+                #[cfg(not(target_os = "android"))]
+                let (transport, uses_rustls) = (&*self.transport, true);
+                if uses_rustls {
+                    request
+                        .headers
+                        .set("accept-encoding", self.rustls_accept_encoding());
+                }
+                let response = transport
+                    .open(&request, signal)
+                    .map_err(|e| failed(e.to_string()))?;
+                progress();
+                let location = matches!(response.status, 301 | 302 | 303 | 307 | 308)
+                    .then(|| response.headers.get("location"))
+                    .flatten();
+                let Some(location) = location else {
+                    break response;
+                };
+                redirects += 1;
+                // A refused redirect is a final answer too.
+                let next = (redirects <= MAX_REDIRECTS)
+                    .then(|| url.join(location).ok())
+                    .flatten()
+                    .and_then(|next| clean(next.as_str()));
+                let Some(next) = next else {
+                    self.unstore(&job.url, &key);
+                    return Err(refused(if redirects > MAX_REDIRECTS {
+                        "too many redirects".to_owned()
+                    } else {
+                        format!("a redirect to {}", without_query(location))
+                    }));
+                };
+                url = next;
+            };
+            let (received, delay) = (SystemTime::now(), started.elapsed());
+            let Some(mut entry) = stored
+                .take()
+                .filter(|_| response.status == 304 && redirects == 0)
+            else {
+                // Where a redirect leads may change, and its own headers are not
+                // read: an answer that came through one is not kept.
+                break (response, received, delay, url);
+            };
+            let id = entry.id.clone();
+            let refreshed =
+                (entry.head).refreshed(response.headers.entries(), &sent, received, delay);
+            if let Some(head) = refreshed {
+                match self.spooled(&mut entry) {
+                    Ok(body) => {
+                        drop(entry);
+                        if head.selects(&sent) {
+                            *then = Some(Then::Freshen(key, head, id));
+                        } else if !self.unstore_if(&job.url, &key, &id) {
+                            *then = Some(Then::Superseded);
+                        }
+                        return Ok(body);
+                    }
+                    Err(SpoolError::Spool(failure)) => return Err(failure),
+                    Err(SpoolError::Entry) => {}
+                }
+            }
+            // A 304 for another representation, or a stored body that cannot be
+            // read: asked for whole, and only the entry it validated goes.
+            drop(entry);
+            self.unstore_if(&job.url, &key, &id);
         };
+        // A final answer that is not kept, a 403 or a 200 that may not be
+        // stored, takes the stored one with it, as a browser's cache does.
+        // Transient statuses (408, 429, 5xx) leave the stored entry alone so a
+        // stale-while-revalidate picture keeps showing and validators survive.
+        // A redirect's target answered for itself as well.
+        let transient = response.status >= 500 || matches!(response.status, 408 | 429);
+        let head = disk::Head::of(response.headers.entries(), &sent, received, delay);
+        if response.status == 200 && answered == asked_for && head.selects(&sent) {
+            *then = Some(Then::Store(key, head));
+        } else if !transient {
+            self.unstore(&job.url, &key);
+            self.unstore(answered.as_str(), answered.as_str());
+        }
         // A status that is not 2xx is the failure of a body that is not an
         // image; its body is read all the same, as a browser reads it.
         let status = (!(200..300).contains(&response.status)).then(|| {
             let message = format!("HTTP {}", response.status);
-            let transient = response.status >= 500 || matches!(response.status, 408 | 429);
             if !transient {
                 return refused(message);
             }
@@ -575,16 +968,7 @@ impl Downloads {
         if declared.is_some_and(|n| n > self.policy.limit) {
             return Err(over());
         }
-        let path = spool_dir()
-            .map_err(|e| failed(format!("no spool directory: {e}")))?
-            .join(spool_name().map_err(|e| failed(format!("no spool name: {e}")))?);
-        let mut file = spool_file(&path).map_err(|e| failed(format!("no spool file: {e}")))?;
-        // Removes the file on every early return.
-        let mut body = Body {
-            path,
-            len: 0,
-            status: None,
-        };
+        let (mut body, mut file) = self.spool()?;
         let mut chunk = vec![0; 64 * 1024];
         loop {
             let n = response
@@ -610,12 +994,60 @@ impl Downloads {
     }
 }
 
+enum SpoolError {
+    /// The stored disk cache entry itself could not be read or was short.
+    Entry,
+    /// Creating or writing the local spool file failed; the disk entry is intact.
+    Spool(Failure),
+}
+
+/// An empty spool file, removed with the body unless it is kept.
+fn spool() -> Result<(Body, std::fs::File), Failure> {
+    let path = spool_dir()
+        .map_err(|e| failed(format!("no spool directory: {e}")))?
+        .join(spool_name().map_err(|e| failed(format!("no spool name: {e}")))?);
+    let file = spool_file(&path).map_err(|e| failed(format!("no spool file: {e}")))?;
+    // Removes the file on every early return.
+    let body = Body {
+        path,
+        len: 0,
+        status: None,
+    };
+    Ok((body, file))
+}
+
 /// `job` goes after the urgent jobs already waiting and ahead of the
 /// ordinary ones: urgent ones are taken in the order they became so, so a
 /// newer one never starves an older one.
 fn queue_urgent(queue: &mut VecDeque<Job>, job: Job) {
     let at = queue.iter().position(|j| !j.urgent).unwrap_or(queue.len());
     queue.insert(at, job);
+}
+
+/// Pop the next queued download: urgent jobs go first in FIFO order up to
+/// [`URGENT_STREAK`] in a row while an ordinary job waits; among ordinary jobs,
+/// pick the lowest packed viewport order (`Load::order`), breaking ties by FIFO
+/// queue position. Expired or settled jobs are dropped first.
+fn take_next(queue: &mut VecDeque<Job>, streak: usize) -> Option<Job> {
+    queue.retain(|job| job.load.upgrade().is_some_and(|load| !load.settled()));
+    let best_ordinary = queue
+        .iter()
+        .enumerate()
+        .filter(|(_, job)| !job.urgent)
+        .min_by_key(|(idx, job)| {
+            let order = job.load.upgrade().map_or(u64::MAX, |load| load.order());
+            (order, *idx)
+        })
+        .map(|(idx, _)| idx);
+    if streak >= URGENT_STREAK {
+        if let Some(at) = best_ordinary {
+            return queue.remove(at);
+        }
+    }
+    if queue.front().is_some_and(|job| job.urgent) {
+        return queue.pop_front();
+    }
+    best_ordinary.and_then(|at| queue.remove(at))
 }
 
 /// The longest a picture on screen waits to ask again (its retries take about

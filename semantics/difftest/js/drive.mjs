@@ -1,25 +1,31 @@
 // The web JS target's half of a differential run (`difftest --js`): each
-// case's program compiled by `exact-web-js` (host/web-js, LLP 1071), the
-// module bundled with its runtime and run headless under Bun, in a fresh VM
-// context per case over the render DOM (host/web-js/dom.js) given event
+// program compiled once by `exact-web-js` (host/web-js, LLP 1071) and its
+// module bundled with its runtime; each case run headless under Bun, in a
+// fresh VM context over the render DOM (host/web-js/dom.js) given event
 // listeners, its data sources answered synchronously from the runner's
 // oracle transcript, and its state printed as `Contract.Observe` prints it
 // (semantics/Contract/Observe.lean).
 //
+//   bun semantics/difftest/js/drive.mjs --prepare <programs.json>
 //   bun semantics/difftest/js/drive.mjs <batch.json>
 //
-// The batch: { compiler, work, cases: [{ file, events, hostSources: [name…], launchAnswers?: [name…],
-// answers: [[revision, source, [arg…], answer]…], facts: {resource: value} }] }, every
-// number as {"$": "<16 hex digits of IEEE bits>"}. Prints one JSON line per
-// case: {lines} (the observation), {outside} (exact-web-js refused the
-// program: outside the JS target) or {error} (the driver failed).
+// `--prepare` takes { compiler, work, files: [file…] }, lays out the runtime
+// under `work` and prints one JSON line per file: {file, bundle, css} (the
+// bundle and sheet it wrote under `work`), {file, outside} (exact-web-js
+// refused the program: outside the JS target) or {file, error} (the driver
+// failed). A batch compiles nothing: { programs: [those lines…], cases:
+// [{ file, events, hostSources: [name…], launchAnswers?: [name…], answers:
+// [[revision, source, [arg…], answer]…], facts: {resource: value} }] }, every
+// number as {"$": "<16 hex digits of IEEE bits>"}. It prints one JSON line
+// per case: {lines} (the observation), or its program's {outside} or {error}.
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { createDocument } from '../../../host/web-js/dom.js';
-import { bundleHostModule, driverRuntime, localImports } from '../../../host/web-js/glue.mjs';
+import { createCSS, createDocument } from '../../../host/web-js/dom.js';
+import { bundleHostModule, copyBytes, driverRuntime, localImports } from '../../../host/web-js/glue.mjs';
+import { stageHostHelpers } from '../../../host/web/tests/stand-ins.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '../../..');
@@ -42,24 +48,23 @@ const number = n => 'n' + (n !== n ? '7ff8000000000000' : hex(n));
  * `{field: T}`): lists and records are arrays, unit and `none` null,
  * `some(v)` v. */
 function typed(v, t) {
+  if (t === '*') return untyped(v);
   if (t === 'u') return v == null ? '()' : `?${untyped(v)}`;
   if (typeof t === 'string') return untyped(v);
   if (Array.isArray(t) && t[0] === '?') return v == null ? 'none' : `some(${typed(v, t[1])})`;
+  if (Array.isArray(t) && t[0] === '#') return Array.isArray(v) && v.length === t[1].length ? `[${v.map((x, k) => typed(x, t[1][k])).join(',')}]` : `?${untyped(v)}`;
   if (Array.isArray(t)) return Array.isArray(v) ? `[${v.map(x => typed(x, t[1])).join(',')}]` : `?${untyped(v)}`;
-  return Array.isArray(v) ? `{${Object.values(t).map((ft, k) => typed(v[k], ft)).join(',')}}` : `?${untyped(v)}`;
+  const fields = Object.values(t);
+  return Array.isArray(v) && v.length === fields.length ? `{${fields.map((ft, k) => typed(v[k], ft)).join(',')}}` : `?${untyped(v)}`;
 }
 /** A value with no type to read it by (a command's argument): null is `none`. */
 const untyped = v => typeof v === 'number' ? number(v) : typeof v === 'string' ? quote(v) : typeof v === 'boolean' ? String(v)
   : v == null ? 'none' : Array.isArray(v) ? `[${v.map(untyped).join(',')}]` : `?${String(v)}`;
 
 // ---------------------------------------------------------------- the DOM
-// dom.js renders pages; a drive also needs listeners and the few element
-// reads rt.js's handlers make.
-const probe = createDocument();
-const ElementProto = Object.getPrototypeOf(probe.createElement('div'));
-const NodeProto = Object.getPrototypeOf(ElementProto);
 const captureListener = options => options === true || options?.capture === true;
-Object.assign(NodeProto, {
+/** A node's listeners, kept apart by phase as `fire` runs them. */
+export const listening = {
   addEventListener(type, f, options) {
     const table = captureListener(options) ? (this.$captures ??= {}) : (this.$listeners ??= {});
     (table[type] ??= []).push(f);
@@ -68,35 +73,54 @@ Object.assign(NodeProto, {
     const listeners = (captureListener(options) ? this.$captures : this.$listeners)?.[type];
     if (listeners?.includes(f)) listeners.splice(listeners.indexOf(f), 1);
   },
-  getElementsByClassName(names) {
-    const classes = names.split(/\s+/).filter(Boolean), found = [];
-    const walk = n => { for (const c of n.childNodes) { if (c.nodeType === 1 && classes.every(k => c.classList.contains(k))) found.push(c); walk(c); } };
-    walk(this); return found;
-  },
-});
-Object.defineProperties(ElementProto, {
-  type: { get() { return this.getAttribute('type') ?? ''; }, configurable: true },
-  children: { get() { return this.childNodes.filter(c => c.nodeType === 1); }, configurable: true },
-  parentElement: { get() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }, configurable: true },
-});
-Object.assign(ElementProto, {
-  closest() { return null; }, focus() {}, blur() {}, click() {}, scrollTo() {},
-  contains(n) { for (; n; n = n.parentNode) if (n === this) return true; return false; },
-});
-// A `<style>`'s sheet, as much as lower.js's arms sheet uses: each rule one nested
-// rule's declarations, kept unread, since a drive observes no style.
-const Declarations = probe.createElement('i').style.constructor;
-Object.defineProperty(ElementProto, 'sheet', {
-  get() {
-    if (this.localName !== 'style') return undefined;
-    return this.$sheet ??= {
-      cssRules: [],
-      insertRule(_, at) { this.cssRules.splice(at, 0, { cssRules: [{ style: new Declarations() }] }); return at; },
-      deleteRule(at) { this.cssRules.splice(at, 1); },
-    };
-  },
-  configurable: true,
-});
+};
+// dom.js renders pages; a drive also needs listeners and the few element
+// reads rt.js's handlers make. They go on dom.js's prototypes, which every
+// document of the process shares, so only a process that drives installs them.
+function installDOM() {
+  const probe = createDocument();
+  const ElementProto = Object.getPrototypeOf(probe.createElement('div'));
+  const NodeProto = Object.getPrototypeOf(ElementProto);
+  Object.assign(NodeProto, listening, {
+    contains(n) { for (; n; n = n.parentNode) if (n === this) return true; return false; },
+    getRootNode() { let n = this; while (n.parentNode) n = n.parentNode; return n; },
+    getElementsByClassName(names) {
+      const classes = names.split(/\s+/).filter(Boolean), found = [];
+      const walk = n => { for (const c of n.childNodes) { if (c.nodeType === 1 && classes.every(k => c.classList.contains(k))) found.push(c); walk(c); } };
+      walk(this); return found;
+    },
+  });
+  Object.defineProperty(NodeProto, 'ownerDocument', {
+    get() { const r = this.getRootNode(); return r.nodeType === 9 ? r : null; },
+    configurable: true,
+  });
+  Object.defineProperties(ElementProto, {
+    type: { get() { return this.getAttribute('type') ?? ''; }, configurable: true },
+    children: { get() { return this.childNodes.filter(c => c.nodeType === 1); }, configurable: true },
+    parentElement: { get() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }, configurable: true },
+  });
+  Object.assign(ElementProto, {
+    querySelectorAll(sel) { return this.getElementsByTagName('*').filter(el => el.matches(sel)); },
+    closest(sel) { for (let e = this; e; e = e.parentElement) if (e.matches(sel)) return e; return null; },
+    focus() {}, blur() {}, click() {}, scrollTo() {},
+    getBoundingClientRect() { return { x: 0, y: 0, width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0 }; },
+    getClientRects() { return []; },
+  });
+  // A `<style>`'s sheet, as much as lower.js's arms sheet uses: each rule one nested
+  // rule's declarations, kept unread, since a drive observes no style.
+  const Declarations = probe.createElement('i').style.constructor;
+  Object.defineProperty(ElementProto, 'sheet', {
+    get() {
+      if (this.localName !== 'style') return undefined;
+      return this.$sheet ??= {
+        cssRules: [],
+        insertRule(_, at) { this.cssRules.splice(at, 0, { cssRules: [{ style: new Declarations() }] }); return at; },
+        deleteRule(at) { this.cssRules.splice(at, 1); },
+      };
+    },
+    configurable: true,
+  });
+}
 // A date, time or datetime-local input holds HTML's value format, within its
 // `min` and `max` compared as the times they name, or nothing: the runner's
 // checks (runner/src/runner/control.rs `control_payload`) on the kernel's
@@ -158,7 +182,8 @@ function fireKey(target, type, key) {
     }
   }
 }
-const fire = (e, type) => { for (const f of [...(e.$listeners?.[type] ?? [])]) f({ type, target: e, currentTarget: e, composedPath() { const path = []; for (let n = e; n; n = n.parentNode) path.push(n); return path; }, stopPropagation() {}, preventDefault() {}, key: '' }); };
+// A click, an input or a change at `e` alone: its capture listeners, then its others, as a browser runs them at a target.
+export const fire = (e, type) => { for (const f of [...(e.$captures?.[type] ?? []), ...(e.$listeners?.[type] ?? [])]) f({ type, target: e, currentTarget: e, composedPath() { const path = []; for (let n = e; n; n = n.parentNode) path.push(n); return path; }, stopPropagation() {}, preventDefault() {}, key: '' }); };
 
 // ---------------------------------------------------------------- the runtime
 // Every file the bundle may reach, as host/web-js/build.mjs lays them out.
@@ -167,8 +192,10 @@ async function runtime(dir) {
   mkdirSync(dir, { recursive: true });
   for (const f of driverRuntime(root)) {
     if (f.startsWith('host/web/navigation/') || ['host/web/navigation.js', 'host/web/grant-admission.js'].includes(f)) continue;
-    cpSync(resolve(root, f), resolve(dir, basename(f)));
+    if (f.startsWith('host/web-js/')) writeFileSync(resolve(dir, basename(f)), localImports(readFileSync(resolve(root, f), 'utf8')));
+    else copyBytes(resolve(root, f), resolve(dir, basename(f)));
   }
+  stageHostHelpers(dir);
   writeFileSync(resolve(dir, 'navigation.js'), await bundleHostModule(root, 'navigation.js', { grants: true }));
   writeFileSync(resolve(dir, 'grant-admission.js'), await bundleHostModule(root, 'grant-admission.js'));
   // `sin` and `cos` answer the runner's bits (`trig` below), not `Math`'s.
@@ -176,7 +203,6 @@ async function runtime(dir) {
   const text = readFileSync(roster, 'utf8');
   if (!text.includes(engine)) throw new Error(`roster.js no longer has \`${engine}\``);
   writeFileSync(roster, text.replace(engine, 'export const x_sin = x => globalThis.__trig.sin(x), x_cos = x => globalThis.__trig.cos(x);'));
-  for (const f of ['admission.js', 'agent.js', 'modules.js', 'mount.js', 'symbols.js']) writeFileSync(resolve(dir, f), localImports(readFileSync(resolve(webJs, f), 'utf8')));
   writeFileSync(resolve(dir, 'draw.js'), 'export const drawer = null;\n');
   writeFileSync(resolve(dir, 'path2d.js'), 'export const browserPath2D = globalThis.Path2D;\n');
   writeFileSync(resolve(dir, 'admission-data.js'), "import {createGrantSet} from './admission.js';export const tsGrantSet=createGrantSet(''),rustGrantSet=createGrantSet('');\n");
@@ -191,8 +217,8 @@ function entry(dir) {
     "import app from './app.js';",
     ...(existsSync(flag) ? [`import { install as sounds } from './sounds.js'; sounds(${readFileSync(flag, 'utf8')});`] : []),
     "import names, { types } from './names.js';",
-    "import { data, journal, clock, advance, Hosts, inflight, Mutations, Sounds, Resources, sourceChanged, commit } from './rt.js';",
-    'globalThis.__drive = { app, names, types, data, journal, clock, advance, Hosts, inflight, Mutations, Sounds, Resources, sourceChanged, commit };',
+    "import { data, journal, clock, advance, advanceBeforeInput, Hosts, inflight, Mutations, Sounds, Resources, sourceChanged, commit } from './rt.js';",
+    'globalThis.__drive = { app, names, types, data, journal, clock, advance, advanceBeforeInput, Hosts, inflight, Mutations, Sounds, Resources, sourceChanged, commit };',
   ].join('\n'));
 }
 
@@ -209,15 +235,20 @@ async function build(compiler, dir, file) {
   }
   entry(dir);
   // A failed bundle throws an AggregateError whose message is only "Bundle failed": its causes are its `errors`.
-  const r = await Bun.build({ entrypoints: [resolve(dir, 'entry.js')], format: 'iife', target: 'browser', define: { 'import.meta.url': '"http://difftest.invalid/app.js"' } })
+  const r = await Bun.build({ entrypoints: [resolve(dir, 'entry.js')], format: 'iife', target: 'browser', define: { 'import.meta.url': '"http://difftest.invalid/app.js"', 'import.meta.exactPageAdmits': 'undefined' } })
     .catch(e => { throw new Error((e.errors ?? [e]).map(String).join('\n')); });
   if (!r.success) throw new Error(r.logs.map(String).join('\n'));
-  return { code: await r.outputs[0].text() };
+  const cssPath = resolve(dir, 'app.css');
+  return { code: await r.outputs[0].text(), css: existsSync(cssPath) ? readFileSync(cssPath, 'utf8') : '' };
 }
 
 // ---------------------------------------------------------------- one case
-async function drive(code, c, hostSources) {
-  const document = createDocument();
+async function drive(script, c, hostSources, css = '') {
+  const document = createDocument(css);
+  const hiddenClasses = new Set();
+  for (const rule of css.matchAll(/\.([\w-]+)\{([^}]+)\}/g)) {
+    if (/(?:^|;)display:none(?:;|$)/.test(rule[2])) hiddenClasses.add(rule[1]);
+  }
   // The page's storage: the device's store at launch (LLP 1116 D5), which
   // persist.js reads as a slot is made and writes after each commit.
   const storage = windowScoped => {
@@ -228,14 +259,24 @@ async function drive(code, c, hostSources) {
     };
   };
   const localStorage = storage(false), sessionStorage = storage(true);
+  const search = c.platform ? `?agent&platform=${encodeURIComponent(c.platform)}` : '?agent';
   const ctx = vm.createContext({
     // Agent mode owns the clock without prerender's eager tab construction.
-    document, location: { pathname: '/', search: '?agent', href: 'http://difftest.invalid/?agent', origin: 'http://difftest.invalid' },
+    document, location: { pathname: '/', search, href: `http://difftest.invalid/${search}`, origin: 'http://difftest.invalid' },
     history: { replaceState() {}, pushState() {}, go() {}, state: null }, localStorage, sessionStorage,
     addEventListener() {}, removeEventListener() {}, navigator: {},
+    // Default viewport and CSS globals matching render.mjs / runner/src/viewport.rs.
+    innerWidth: 390, innerHeight: 844, devicePixelRatio: 1, CSS: createCSS(),
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, COMMENT_NODE: 8, DOCUMENT_NODE: 9, DOCUMENT_FRAGMENT_NODE: 11,
+      DOCUMENT_POSITION_DISCONNECTED: 1, DOCUMENT_POSITION_PRECEDING: 2, DOCUMENT_POSITION_FOLLOWING: 4,
+      DOCUMENT_POSITION_CONTAINS: 8, DOCUMENT_POSITION_CONTAINED_BY: 16, DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC: 32 },
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }),
-    getComputedStyle: () => ({ getPropertyValue: () => '' }),
-    setTimeout, clearTimeout, queueMicrotask, performance, structuredClone, console: quiet, fetch: () => Promise.reject(new Error('no network in a drive')), URL, URLSearchParams, TextEncoder, TextDecoder,
+    getComputedStyle: el => {
+      const display = el?.style?.getPropertyValue('display') || (el?.classList?.some(k => hiddenClasses.has(k)) ? 'none' : '');
+      return { getPropertyValue: k => k === 'display' ? display : (el?.style?.getPropertyValue(k) ?? ''), display };
+    },
+    // No network replies land in a drive: declared fetch requests stay pending, as the runner leaves unanswered RequestOuts pending.
+    setTimeout, clearTimeout, queueMicrotask, performance, structuredClone, console: quiet, fetch: () => new Promise(() => {}), URL, URLSearchParams, TextEncoder, TextDecoder, Headers, Request, Response, AbortController, AbortSignal,
     Event: class {}, CustomEvent: class {},
     // No browser layout runs here; symbol projection's observer has nothing to report.
     MutationObserver: class { observe() {} disconnect() {} },
@@ -257,8 +298,8 @@ async function drive(code, c, hostSources) {
     return Math[f](x);
   };
   ctx.__trig = { sin: x => answer('sin', x), cos: x => answer('cos', x) };
-  vm.runInContext(code, ctx, { filename: 'app.js' });
-  const { app, names, types, data, journal, clock, advance, Hosts, Mutations, Sounds, Resources, sourceChanged, commit } = ctx.__drive;
+  script.runInContext(ctx);
+  const { app, names, types, data, journal, clock, advance, advanceBeforeInput, Hosts, Mutations, Sounds, Resources, sourceChanged, commit } = ctx.__drive;
   const notes = [];
   // The runner's transcript answers every call; one it never made is a divergence.
   const revisions = new Map((c.launchAnswers ?? []).map(source => [source, 0]));
@@ -282,7 +323,7 @@ async function drive(code, c, hostSources) {
   }
   // Every command, in order: the runtime's own and any it does not carry.
   let commands = [];
-  const record = name => (...args) => { commands.push(`command ${name}${args.map(a => ' ' + untyped(a)).join('')}`); };
+  const record = name => (...args) => { commands.push([name, args]); };
   // A keyboard command acts on the event currently being delivered as well as appearing in the trace.
   const eventCommand = name => name === 'stopPropagation' || name === 'preventDefault';
   const recording = (name, f) => {
@@ -310,7 +351,7 @@ async function drive(code, c, hostSources) {
       const shown = cmds.filter(([name, args]) => name !== 'setMode' && !rowScroll(name, args));
       if (shown.some(([name]) => Sounds.own.has(name))) {
         const hosts = shown.filter(([name]) => !Sounds.own.has(name)).length;
-        commands.splice(commands.length - hosts, hosts, ...shown.map(([name, args]) => `command ${name}${args.map(a => ' ' + untyped(a)).join('')}`));
+        commands.splice(commands.length - hosts, hosts, ...shown);
       }
       return applySounds?.(cmds);
     },
@@ -327,7 +368,8 @@ async function drive(code, c, hostSources) {
   const out = ['== boot'];
   const mark = () => journal.start + journal.length;
   const since = at => journal.slice(Math.max(0, at - journal.start));
-  const outcome = lines => lines.some(l => /\bpoisoned\b/.test(l)) ? 'poisoned' : lines.some(l => /\brefused\b/.test(l)) ? 'refused' : 'ok';
+  const outcome = lines => lines.some(l => /\bpoisoned\b/.test(l)) ? 'poisoned'
+    : lines.some(l => /^t=\S+ refused (?!reply |message )/.test(l)) ? 'refused' : 'ok';
   const settle = async () => { await new Promise(r => setTimeout(r, 0)); };
   let state;
   const before = mark();
@@ -372,6 +414,7 @@ async function drive(code, c, hostSources) {
       out.push(`store ${name} ${shown}`);
     }
   };
+  let stepIndex = 0;
   const observe = () => {
     names.forEach((group, g) => {
       if (g === 1) storeLines(); // after the slots, as observe.rs writes them
@@ -386,7 +429,13 @@ async function drive(code, c, hostSources) {
     });
     // Each queue's waiting sends (LLP 1092 D12), in declaration order, as observe.rs writes them.
     for (const m of Mutations) if (m.queue) out.push(`queued ${m.name} ${m.wait?.length ?? 0}`);
-    out.push(...commands); commands = [];
+    const stepCommands = c.commandTypes?.[stepIndex++] ?? [];
+    commands.forEach(([name, args], idx) => {
+      const spec = stepCommands[idx];
+      const argTypes = spec && spec[0] === name && spec[1].length === args.length ? spec[1] : null;
+      out.push(`command ${name}${args.map((a, k) => ' ' + (argTypes ? typed(a, argTypes[k]) : untyped(a))).join('')}`);
+    });
+    commands = [];
     walk(root, e => {
       const id = e.getAttribute('data-testid');
       if (id == null) return;
@@ -394,7 +443,12 @@ async function drive(code, c, hostSources) {
       const svgText = (e.localName === 'text' || e.localName === 'tspan') && !e.childElementCount;
       // A paragraph of inline runs has no text of its own: its runs carry it (agent.js `record`, `run`).
       const run = e.parentElement?.hasAttribute('data-exact-text') && e.parentElement.getAttribute('markup') !== 'markdown';
-      const text = (e.hasAttribute('data-exact-text') || e.localName === 'option' || svgText || run) && (e.$source != null || !e.childElementCount)
+      // A live `time`'s text is a host presentation the runner's observation leaves out (observe.rs).
+      const liveTime = e.localName === 'time' && e.hasAttribute('datetime');
+      // A paragraph of inline runs has no text of its own: its runs carry it (agent.js `record`, `run`),
+      // including when every run region is currently empty (its region anchors are comment nodes).
+      const hasRuns = e.childElementCount > 0 || (e.$unset === undefined && !e.textContent && e.childNodes.some(c => c.nodeType === 8));
+      const text = !liveTime && (e.hasAttribute('data-exact-text') || e.localName === 'option' || svgText || run) && (e.$source != null || !hasRuns)
         ? (e.$unset ? '-' : quote(e.$source ?? e.textContent)) : '-';
       out.push(`view ${quote(id)} ${text}`);
     }, true);
@@ -415,9 +469,8 @@ async function drive(code, c, hostSources) {
       const e = find(ev.target);
       if (!e) refused = true;
       else {
-        // Each change yields for the host to apply it. Bound those yields by the scheduler's fire limit.
-        for (let yields = 0; advance(clock.now) === true; yields++) {
-          if (yields >= 4096) return { outside: 'change tasks keep the key pending at the timer fire limit' };
+        if (advanceBeforeInput(clock.now, false)) {
+          return { outside: 'change tasks keep the key pending at the timer fire limit' };
         }
         const down = e.isConnected ? e : root.firstElementChild;
         if (down) fireKey(down, 'keydown', ev.key[0]);
@@ -465,17 +518,40 @@ async function drive(code, c, hostSources) {
   return { lines: [...out, ...notes], asked: [...asked] };
 }
 
-// A loaded piece the drive does not carry (the Markdown wasm, a fetch)
-// fails after its case: never the process.
-process.on('unhandledRejection', () => {});
 const quiet = process.env.DIFFTEST_JS_DEBUG ? console : { ...console, error() {}, warn() {} };
-const batch = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-await runtime(batch.work);
-for (const c of batch.cases) {
-  let result;
-  try {
-    const b = await build(batch.compiler, batch.work, c.file);
-    result = b.outside !== undefined ? b : await drive(b.code, c, c.hostSources);
-  } catch (e) { result = { error: String(e?.stack ?? e) }; }
-  process.stdout.write(JSON.stringify(result) + '\n');
+if (import.meta.main && process.argv[2] === '--prepare') {
+  const { compiler, work, files } = JSON.parse(readFileSync(process.argv[3], 'utf8'));
+  const dir = resolve(work, 'runtime');
+  await runtime(dir);
+  for (const [i, file] of files.entries()) {
+    let result;
+    try {
+      const b = await build(compiler, dir, file);
+      if (b.outside !== undefined) result = b;
+      else {
+        result = { bundle: resolve(work, `${i}.js`), css: resolve(work, `${i}.css`) };
+        writeFileSync(result.bundle, b.code);
+        writeFileSync(result.css, b.css);
+      }
+    } catch (e) { result = { error: String(e?.stack ?? e) }; }
+    process.stdout.write(JSON.stringify({ file, ...result }) + '\n');
+  }
+} else if (import.meta.main) {
+  // A loaded piece the drive does not carry (the Markdown wasm, a fetch)
+  // fails after its case: never the process.
+  process.on('unhandledRejection', () => {});
+  installDOM();
+  const batch = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+  const programs = new Map(batch.programs.map(p => [p.file, p]));
+  // A program's bundle, compiled at its first case for every context that runs it, and its sheet.
+  const loaded = p => p.loaded ??= { script: new vm.Script(readFileSync(p.bundle, 'utf8'), { filename: 'app.js' }), css: readFileSync(p.css, 'utf8') };
+  for (const c of batch.cases) {
+    let result;
+    try {
+      const p = programs.get(c.file);
+      if (p.bundle === undefined) result = p.outside !== undefined ? { outside: p.outside } : { error: p.error };
+      else result = await drive(loaded(p).script, c, c.hostSources, loaded(p).css);
+    } catch (e) { result = { error: String(e?.stack ?? e) }; }
+    process.stdout.write(JSON.stringify(result) + '\n');
+  }
 }

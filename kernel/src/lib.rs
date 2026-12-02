@@ -56,6 +56,7 @@ pub mod ratio;
 pub mod region;
 mod replaced;
 pub mod rows;
+mod scroll_extent;
 pub mod segmented;
 pub mod selector;
 mod shared_style;
@@ -71,7 +72,9 @@ pub mod wire;
 
 pub use arena::text_style::bolder;
 pub use bars::{AccessoryRefusal, Bar, HeaderShape, RootTabs};
-pub use control::{Choice, ControlKind, PressFace, Progress, Range, RoleStep, RoleStop, TypeAhead};
+pub use control::{
+    ButtonBadge, Choice, ControlKind, PressFace, Progress, Range, RoleStep, RoleStop, TypeAhead,
+};
 pub use control_measurement::{
     ButtonFaceStyle, ButtonFonts, ButtonImagePlacement, ButtonMeasure, ButtonMeasureRequest,
     ControlFont, ControlTextStyles, FieldChrome, FieldChromeRequest, FieldKind,
@@ -89,10 +92,10 @@ pub use id::{AxisOffer, Frame, NodeFlags, NodeKey, Offer, ViewId};
 pub use invocation::Invocation;
 pub use kernel::{
     credited_edges, decode_registration, encode_registration, BarEdgeEffect, BlockAxis,
-    BlockMeasure, BlockShown, HostBlock, HostCover, Kernel, Keyboard, KeyboardFacts,
-    KeyboardPolicy, KeyboardReport, NodeRef, OwnerChrome, OwnerMargins, OwnerUpdate,
-    PresentedHeight, RegionKind, ReservedRegion, ScrollTerms, SessionUpdate, StickyConstraint,
-    TablePlace, VerticalBarEdge, WindowMap,
+    BlockMeasure, BlockShown, BlockSpace, HostBlock, HostCover, Kernel, Keyboard, KeyboardFacts,
+    KeyboardPolicy, KeyboardReport, NodeRef, Overscan, OwnerChrome, OwnerMargins, OwnerUpdate,
+    PairedSearch, PresentedHeight, RegionKind, ReservedRegion, ScrollTerms, SessionUpdate,
+    StickyConstraint, TablePlace, VerticalBarEdge, WindowMap,
 };
 pub use layout::LayoutReceipt;
 pub use motion::{motion_node, MotionSync};
@@ -101,6 +104,7 @@ pub use props::{PropList, PropValue};
 pub use replaced::{apple_symbol_name, symbol_path, symbol_path_in, Icon, SymbolPath, SymbolSet};
 pub use segmented::SegmentPlace;
 pub use sorted::{SortedMap, SortedSet};
+pub use style::fixed::FixedContainingBlock;
 pub use style::{
     link_segments, uses_env, BoxShadow, Color, ColorValue, Dimension, Edge, Env, EnvRefusal,
     GridFitContent, GridLine, GridPlacement, GridRepeat, GridRepeatCount, GridTrack,

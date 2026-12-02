@@ -52,6 +52,9 @@ pub struct Oracle {
     /// Commands taken from the runner while a key was routed, kept for the
     /// observation to print (`crate::observe::apply`).
     pub(crate) commands: Vec<exact_runner::Command>,
+    /// Per-step `(command_name, arg_type_json)` skeletons observed by the runner,
+    /// so `js/drive.mjs` formats erased JS records/options/units as `observe.rs` does.
+    pub(crate) command_types: Rc<RefCell<Vec<Vec<(String, Vec<String>)>>>>,
     /// What a test's `answer source` lines set, by source: the answer to
     /// every call of it, a record's unnamed fields the seed's.
     answers: Rc<RefCell<Vec<SourceAnswer>>>,
@@ -89,6 +92,7 @@ impl Oracle {
             grants: String::new(),
             answers: Rc::default(),
             commands: Vec::new(),
+            command_types: Rc::default(),
         }
     }
 
@@ -169,6 +173,7 @@ impl Oracle {
             grants: self.grants.clone(),
             answers: self.answers.clone(),
             commands: Vec::new(),
+            command_types: self.command_types.clone(),
         }
     }
 
@@ -365,7 +370,24 @@ const STRINGS: &[&str] = &[
     "", "a", "b", "ab", "Hello", " padded ", "x y", "ü", "日本", "😀", "a,b", "\"q\"", "0", "-",
 ];
 
+/// The list items and `some` payloads one drawn value may hold. A record is
+/// no depth, so a type with several lists at each of four levels would
+/// otherwise draw millions of values before any exploration starts.
+const ITEMS: usize = 4096;
+
+/// A value of `ty`, of at most [`ITEMS`] list items and `some` payloads.
+/// `depth` counts the lists and options around it; inside four of them a
+/// list is empty and an option none. A record's fields are at its own depth:
+/// counted, a list three records deep would always be empty. Every value is
+/// finite because the checker refuses a shape that contains itself, through
+/// a list or an option too (`type-shape-recursive`).
 fn generate(plan: &Plan, ty: TypesId, rng: &mut Rng, depth: u32) -> Value {
+    draw(plan, ty, rng, depth, &mut { ITEMS })
+}
+
+/// [`generate`], with `left` the items the value may still hold: once they
+/// are spent every list is empty and every option none.
+fn draw(plan: &Plan, ty: TypesId, rng: &mut Rng, depth: u32, left: &mut usize) -> Value {
     let row = plan.type_(ty);
     match row.kind {
         TypeKind::Number => {
@@ -387,15 +409,25 @@ fn generate(plan: &Plan, ty: TypesId, rng: &mut Rng, depth: u32) -> Value {
         TypeKind::String => Value::str(rng.pick(STRINGS)),
         TypeKind::Unit => Value::Unit,
         TypeKind::Option => match row.elem {
-            Some(e) if depth < 4 && rng.chance(2, 3) => {
-                Value::some(generate(plan, e, rng, depth + 1))
+            Some(e) if depth < 4 && *left > 0 && rng.chance(2, 3) => {
+                *left -= 1;
+                Value::some(draw(plan, e, rng, depth + 1, left))
             }
             _ => Value::Option(None),
         },
         TypeKind::List => {
-            let n = if depth < 4 { rng.below(5) } else { 0 };
+            let n = if depth < 4 && *left > 0 {
+                (rng.below(5) as usize).min(*left)
+            } else {
+                0
+            };
             let items = match row.elem {
-                Some(e) => (0..n).map(|_| generate(plan, e, rng, depth + 1)).collect(),
+                Some(e) => {
+                    *left -= n;
+                    (0..n)
+                        .map(|_| draw(plan, e, rng, depth + 1, left))
+                        .collect()
+                }
                 None => Vec::new(),
             };
             Value::list(items)
@@ -403,7 +435,7 @@ fn generate(plan: &Plan, ty: TypesId, rng: &mut Rng, depth: u32) -> Value {
         TypeKind::Record => Value::record(
             row.fields
                 .iter()
-                .map(|f| generate(plan, plan.field(f).ty, rng, depth + 1))
+                .map(|f| draw(plan, plan.field(f).ty, rng, depth, left))
                 .collect(),
         ),
     }
@@ -528,7 +560,7 @@ fn over(
                                 .map_err(|e| format!("{}: {e}", plan.str(field.name))),
                             None => Ok(kept(i)
                                 .cloned()
-                                .unwrap_or_else(|| generate(plan, field.ty, rng, 1))),
+                                .unwrap_or_else(|| generate(plan, field.ty, rng, 0))),
                         }
                     })
                     .collect::<Result<Vec<_>, _>>()?,
@@ -607,6 +639,64 @@ mod tests {
         for seed in 0..64 {
             let v = generate(plan, record, &mut Rng::new(seed), 0);
             assert!(v.conforms(plan, record), "{v:?}");
+        }
+    }
+
+    #[test]
+    fn some_seed_draws_an_item_of_a_list_three_records_deep() {
+        let mut b = exact_plan::builder::PlanBuilder::new(0, 0);
+        let string = b.primitive(TypeKind::String);
+        let entry = b.record("Entry", &[("text", string)]);
+        let entries = b.list(entry);
+        let part = b.record("Part", &[("entries", entries)]);
+        let parts = b.list(part);
+        let section = b.record("Section", &[("parts", parts)]);
+        let sections = b.list(section);
+        let page = b.record("Page", &[("sections", sections)]);
+        let plan = b.plan();
+        let mut drew_an_entry = false;
+        for seed in 0..64 {
+            let v = generate(plan, page, &mut Rng::new(seed), 0);
+            assert!(v.conforms(plan, page), "{v:?}");
+            drew_an_entry |= text_value(plan, page, &v).contains("Entry");
+        }
+        assert!(drew_an_entry);
+    }
+
+    /// The list items and `some` payloads in `v`.
+    fn items(v: &Value) -> usize {
+        match v {
+            Value::List(xs) => xs.len() + xs.iter().map(items).sum::<usize>(),
+            Value::Record(xs) => xs.iter().map(items).sum(),
+            Value::Option(Some(v)) => 1 + items(v),
+            _ => 0,
+        }
+    }
+
+    /// Four records of sixteen lists each, the innermost of a record of
+    /// thirty-two booleans: a type the compiler admits. Uncounted, three of
+    /// the levels alone drew about a million values.
+    #[test]
+    fn a_wide_answer_holds_no_more_than_its_items() {
+        let mut b = exact_plan::builder::PlanBuilder::new(0, 0);
+        let boolean = b.primitive(TypeKind::Bool);
+        let names: Vec<String> = (0..32).map(|i| format!("f{i}")).collect();
+        let flags: Vec<(&str, TypesId)> = names.iter().map(|n| (n.as_str(), boolean)).collect();
+        let mut page = b.record("Flags", &flags);
+        for level in 0..4 {
+            let list = b.list(page);
+            let lists: Vec<(&str, TypesId)> =
+                names[..16].iter().map(|n| (n.as_str(), list)).collect();
+            page = b.record(&format!("Wide{level}"), &lists);
+        }
+        let plan = b.plan();
+        for seed in 0..4 {
+            let v = generate(plan, page, &mut Rng::new(seed), 0);
+            assert!(v.conforms(plan, page));
+            // Every seed spends them all here, and draws the same value again.
+            assert_eq!(items(&v), ITEMS, "seed {seed}");
+            let again = generate(plan, page, &mut Rng::new(seed), 0);
+            assert_eq!(text_value(plan, page, &again), text_value(plan, page, &v));
         }
     }
 }

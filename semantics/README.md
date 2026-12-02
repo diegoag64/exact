@@ -16,7 +16,7 @@ tested against it, differentially and at random.
 | `Contract/Sort.lean` | `sortBy`'s order (LLP 1116.016 §5): a key per item (a number with NaN as +0, or a string's UTF-16 code units), core's `List.mergeSort` on the items decorated with their keys, ascending or descending. |
 | `Contract/SortFacts.lean` | That order proved: a strict total order on keys, and the sort's answer a permutation, sorted by key, stable (below). Kept apart from `Sort.lean`, which the VM model imports and the extracted VM builds at another Lean. |
 | `Contract/Eval.lean` | Operational semantics of expressions: the interpreter `eval`. |
-| `Contract/Tabs.lean` | Navigation tab eligibility and selection, shared by the flat and component interpreters. |
+| `Contract/Tabs.lean` | Navigation tab eligibility and selection, shared by the expander and the flat and component interpreters. |
 | `Contract/Settle.lean` | Run-time value checks (`conforms`, `typed`), the data seam (`Oracle`), and settlement of derives and resources. |
 | `Contract/Runtime.lean` | Operational semantics of programs: statements, actions as transactions, rendering with keyed rows, a child's requests and sends, timers (gated by `when` and `key=`), queued sends, events. |
 | `Contract/Big.lean` | The same semantics as inductive big-step relations, with proofs that the interpreter is sound and complete for them and that they are deterministic. |
@@ -137,8 +137,9 @@ extends the harness vocabulary; the original `Observe.Event`, `step` and every
 existing theorem stay unchanged.
 
 The runner also commits transport or MIDI answers, re-asks, wake deliveries and
-expiry, drop deadlines, transport ends, and the advance tail's presence, polls,
-live times and text-axis frames. These have no corresponding semantics branch.
+expiry, drop deadlines, transport ends, the end of a queued send whose ask
+refused (`a refused queued send`), and the advance tail's presence, polls, live
+times and text-axis frames. These have no corresponding semantics branch.
 They print no `ran` line. For each step, `observe.rs` compares successful commit receipts
 with successful `ran` lines. Extra receipts mark it with
 `# a commit the semantics has no branch for`; the census prints
@@ -146,20 +147,25 @@ with successful `ran` lines. Extra receipts mark it with
 steps from `after`. The work before the advance loop (module deadlines, listed
 due work and presence) has no receipt; tracing compares the configuration before
 and after it. A move prints `untraced configuration moved` as well as the marker,
-so comparison fails even if later work restores the old value. A step that moves
-without any successful `ran` line gets the same diagnostic. An extra receipt alone
+so comparison fails even if later work restores the old value. A step that
+moves without any successful `ran` line gets the same diagnostic, except that
+each `ran queue <mutation> refused` accounts for at most one send dropped from
+that mutation's `queued` count, which is still compared. An extra receipt alone
 is counted; a differing configuration is a divergence named with the marker.
 
 `land` drains armed `then`s and queued sends at the current clock, without firing
-a timer, even one due exactly now. It is `Runner::land_then` on the runner and
-`Observe.land` in Lean. An authored `clock data` emits it; an authored `tap` or
+a timer, even one due exactly now; a change task due by now runs as the
+landing's only commit when no `then` or queued send is due by its time. It is
+`Runner::land_then` on the runner, `Observe.land` in Lean and `CompSem.cland`
+in the component-level semantics. An authored `clock data` emits it; an authored `tap` or
 `type`, and each explore tap, emits its input followed by `land`. Expectations
 read the observation after that pair and its automatic clock advances. `after
 "a"` reads the landing with `old` from before the input and commands from both
 steps; `old` is the configuration the handler met, after any `due` step. A refused
 handler, another commit beside it, or an untraced commit makes the pair counted
-only. Its landing is not an `after clock` step. A timer due exactly now
-stands after `land` and fires at the next dispatch, in that dispatch's `due` step.
+only. Its landing is not an `after clock` step. A timer due exactly now, other
+than that change task, stands after `land` and fires at the next dispatch, in
+that dispatch's `due` step.
 A primitive `clock +0` still fires due timers as well as continuations.
 
 The device runner (`scripts/agent-test.mjs`, `testMutationClock`) advances one
@@ -351,7 +357,8 @@ from that field's authored tests, then source literals, then the generator. Walk
 press keys on boxes and text with a `keycapture`, `key` or `keyup` handler. They
 draw from the target's authored keys and from key names in its handlers, such as
 `x`, `Escape` and `F2`. Every script also runs from a seeded store when the app persists state, with the same
-oracle answers as its empty-store run.
+oracle answers as its empty-store run. The scripts run on `DIFFTEST_JOBS` threads (default half the cores), and
+the output and receipt are the same for any number of them.
 
 State properties beside the `test` blocks in `app.test.contract`:
 
@@ -539,9 +546,11 @@ The driver needs the repository's pinned Bun and installed dependencies; it
 downloads nothing. A build or driver failure fails verification and is named in
 the receipt.
 
-`difftest/js/drive.mjs` is the headless driver. Each case's program is
-compiled by `exact-web-js` (the build's compiler), bundled with the runtime
-and run under Bun in a fresh VM context over the render DOM
+`difftest/js/drive.mjs` is the headless driver. Each distinct program is
+compiled once by `exact-web-js` (the build's compiler) and bundled with the
+runtime, before any case runs (`drive.mjs --prepare`); `verify` compiles the
+app once. Each case runs its program's bundle under Bun in a fresh VM context
+over the render DOM
 (`host/web-js/dom.js`) given event listeners, the clock the driver's
 (`advance`, as under the agent). It boots with the agent URL, so navigation
 tabs use the live runtime's deferred construction. It omits virtualized
@@ -737,7 +746,9 @@ its props (declared type, whether `action`), injects, `provide` section,
 `slot`, states, derives, resources and actions (each with the checker's types:
 the root's from the expanded root, a child's from the checker's standalone
 pass), and a view whose `Use` and `children` nodes are still there, each
-region, use and `children` node numbered within its component.
+region, use and `children` node numbered within its component. The root's
+view holds the `notfound` screen the compiler writes for an app that declares
+none (LLP 1116.009 D2), as the expanded root does.
 
 **Its meaning** (`Contract.CompSem`) is given directly, not by expanding.
 A use is an *instance*, identified by its path from the root: every use,
@@ -765,7 +776,8 @@ requests (`csettleOwned`, as the flat `settleOwned` below), held in the
 instance's store beside its states.
 
 **The expander** (`Contract.Expand`) transcribes inline.rs and its
-submodules step for step, numbering and spelling included: capture-avoiding
+submodules step for step, numbering and spelling included except a use's
+namespace (below): capture-avoiding
 substitution renaming a binder `x@k` when a replacement mentions it, view
 binders `x#viewN` (0 for the root), derive resolution (freshened binders
 `x@bk`, a dependency read twice on every path bound once by a `let`), lifted
@@ -781,6 +793,10 @@ Their value reads and refresh targets are renamed; same-named function calls
 keep their heads. Style names, surface names and positional syntax words stay
 unchanged; only a conditional `class`'s condition and a surface's arguments
 are substituted.
+The `n` of a lifted member is the expansion counter, where Rust writes the
+SHA-256 of the use's place (`x#<digest>`, inline/use_node.rs), which keeps a
+slot with its owner across a plan replacement. The semantics models no
+replacement.
 
 **`difftest expansion`** checks the real expander on each program:
 
@@ -794,16 +810,21 @@ cargo run -p contract-difftest -- expansion --seed 1 --count 500     # generated
 Rust's expansion (the flat embedding of the expansion the plan compiler
 makes, `contract::lean::lean_plain`: its uses' arguments not ascribed as
 `contract lean`'s are for the checker), declaration by declaration and node
-by node, types apart (a lifted type that differs is reported, not failed:
+by node, with Lean's lifted names read as Rust's, types apart (a lifted type
+that differs is reported, not failed:
 a child's declarations carry the standalone checker's types; a curried
 argument's hidden parameter, `?` in both expansions until the checker types
-it from its handler, need only be at least the expansion's, `Ty.le`); (b) the
-component-level semantics of the unexpanded file against the flat
+it from its handler, need only be at least the expansion's, `Ty.le`). The
+declarations at the same index pair each of Lean's use numbers with one of
+Rust's digests: a lifted declaration of Lean's that meets no digest, a
+number paired with two digests and a digest paired with two numbers are
+differences. Only names are renamed, so a string literal is compared as
+written. (b) The component-level semantics of the unexpanded file against the flat
 semantics of Rust's expansion over the case's script, the oracle the
 runner's transcript. It compares outcomes and configurations, omitting commit
 traces (`ran …`), which the component-level semantics does not emit, and the
-slots and resources the expansion lifts out of children (`slot name#n …`,
-`resource name#n …`), which it keeps per instance. A disagreement is kept under
+slots and resources the expansion lifts out of children (`slot name#<digest> …`,
+`resource name#<digest> …`), which it keeps per instance. A disagreement is kept under
 `target/difftest/expansion/`, its script shrunk.
 
 **What is proved** (no `sorry`, no axioms beyond Lean's own):
@@ -1106,9 +1127,9 @@ concludes, a scan (`Config.armNexts`, the runner's `arm_next`) arms the
 `next` of each free queue mutation with a send waiting, due at the commit's
 time (`Config.nexts`, the runner's `next_due`), so a queue's drain waits
 while its `then` is armed and `then` runs once per reply, in send order.
-`advance` runs an armed `next` (`clockPick`) before a `then` due at or after
-its time and before a timer due after it, as the runner's `advance_within`
-orders them; `nextCommit` (D3's `next` commit) asks the oldest waiting send,
+`advance` (`clockPick`) runs work in order of due time, with `then`s before
+`next`s before timers at a tie, as the runner's `advance_within` does.
+`nextCommit` (D3's `next` commit) asks the oldest waiting send,
 arms the mutation's `then` when it lands, and scans: its own ask's refusal
 drops it and stops the advance; any other refusal keeps it, records the state
 it saw in `Config.stalled`, and stops the advance, and no `next` is armed
@@ -1332,10 +1353,14 @@ the change the runner publishes to a host after a commit. A refused verb
 answers its input, and the runner journals the refusal in its log, which no
 observation shows. The router slot is observed like any other root slot.
 
-Navigation tabs are in (`Contract/Tabs.lean`, LLP 1075.003 §9.14): a literal
-`role="tabpanel"` below a navigation root waits for its first selection.
-Selection opens panels until a route holds the root's key, preferring an
-`aria-selected` tab, then tab order; a panel no tab names opens at once.
+Navigation tabs (`Contract/Tabs.lean`, LLP 1075.003 §9.14) build the contents
+of a literal `role="tabpanel"` whose nearest keyed ancestor is the navigation
+root on its first selection.
+The root is the expanded view's first node when it has a `navigationKey`:
+one that writes no `navigationBack` gets the empty Back name (LLP 1116 D6),
+and lowering refuses the pair on any other element. Selection opens panels until a
+route holds the root's key, preferring an `aria-selected` tab, then tab
+order. A panel no tab names opens at once.
 Visited panels retain their contents and state until removed. The expander
 puts a panel's contents in one arm, so component state initializes when
 that panel first opens; a virtualized panel keeps its `for` as the owner.

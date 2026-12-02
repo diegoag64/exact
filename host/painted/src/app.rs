@@ -49,6 +49,9 @@ use exact_runner::DataSource;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+mod launch;
+pub use launch::LaunchArgument;
+
 /// The first non-flag path or scheme argument. @ref LLP 1038 D8
 pub fn launch_location(args: impl IntoIterator<Item = String>, compat: &str) -> String {
     launch_argument(args).map_or_else(|| "/".into(), |href| incoming_location(&href, compat))
@@ -77,12 +80,19 @@ pub(crate) struct IncomingLinks {
     origins: Vec<String>,
 }
 
+fn compat_inputs(compat: &str) -> serde_json::Value {
+    serde_json::from_str::<serde_json::Value>(compat)
+        .ok()
+        .and_then(|value| value.get("inputs").cloned())
+        .unwrap_or_default()
+}
+
 impl IncomingLinks {
     pub(crate) fn from_compat(compat: &str) -> Self {
-        let inputs = serde_json::from_str::<serde_json::Value>(compat)
-            .ok()
-            .and_then(|value| value.get("inputs").cloned())
-            .unwrap_or_default();
+        Self::from_inputs(&compat_inputs(compat))
+    }
+
+    fn from_inputs(inputs: &serde_json::Value) -> Self {
         Self {
             mount: inputs.get("webMount").cloned(),
             origins: inputs
@@ -174,12 +184,7 @@ fn location_through(
 /// after a login item's `--login` (the Windows host's `Run` value, LLP
 /// 1133.025 D2) is that flag's, not a location.
 pub fn launch_argument(args: impl IntoIterator<Item = String>) -> Option<String> {
-    let mut after_login = false;
-    args.into_iter().find(|arg| {
-        let login_word = after_login && arg == "hidden";
-        after_login = arg == "--login";
-        !arg.starts_with('-') && !login_word
-    })
+    launch::positional_arguments(args).next()
 }
 
 /// `EXACT_SCALE`: device pixels per point, 1 when unset. A scale the
@@ -214,6 +219,9 @@ fn has_explicit_locator(plan: Option<&str>, dev_plan: Option<&str>) -> bool {
 pub struct Services {
     pub(crate) start_executor: crate::executor::Start,
     pub(crate) open_images: fn(crate::image::Assets) -> crate::image::Images,
+    /// The shell marks the person's acts in its window ([`Presenter::person`]), so the session
+    /// keeps the budget of geometry corrections from its boot (LLP 1123 D6).
+    pub(crate) marked: bool,
 }
 
 impl Services {
@@ -222,6 +230,7 @@ impl Services {
         Self {
             start_executor,
             open_images: crate::image::Images::with_assets,
+            marked: false,
         }
     }
 
@@ -230,6 +239,16 @@ impl Services {
         Self {
             start_executor,
             open_images: crate::image::Images::local,
+            marked: false,
+        }
+    }
+
+    /// These services, for a shell that runs each input the person makes in its window as their
+    /// act ([`Presenter::person`]).
+    pub const fn marking_acts(self) -> Self {
+        Self {
+            marked: true,
+            ..self
         }
     }
 }
@@ -255,6 +274,12 @@ pub struct Config {
     /// The first location-bearing argument, else `EXACT_LAUNCH_URL`,
     /// canonicalized by exact-route.
     pub launch: String,
+    /// Whether `launch` arrived from outside the app (argument or `EXACT_LAUNCH_URL`;
+    /// LLP 1038 D8), so the route table's `external=` policy applies.
+    pub launch_external: bool,
+    /// The documents the launch names, as absolute paths in argument order
+    /// ([`Config::read_linux_launch`]); boot takes them.
+    pub launch_documents: Vec<String>,
     /// The plan to boot: the binary's own bytes, borrowed, unless another
     /// plan was selected.
     pub plan: std::borrow::Cow<'static, [u8]>,
@@ -396,6 +421,17 @@ impl Config {
         window_mode_from(|key| std::env::var(key).ok())
     }
 
+    /// A shell whose window a person drives marks their acts there ([`Presenter::person`]), so
+    /// the session keeps the budget of geometry corrections from its boot (LLP 1123 D6). The
+    /// agent, a smoke run, a screenshot and a headless display drive it without a person, and a
+    /// VNC viewer's input is none D6 identifies, so a session driven through one would never
+    /// renew the budget: each keeps the chain rule. Call before the boot.
+    pub fn mark_the_persons_acts(&mut self) {
+        if self.windowed() && self.vnc.is_none() {
+            self.services = self.services.marking_acts();
+        }
+    }
+
     /// Read the environment; `baked` is the plan compiled into the binary
     /// and `compat` its `compat.json` (LLP 1030 D3a).
     pub fn from_env(baked: &[u8], compat: &str) -> Config {
@@ -503,6 +539,10 @@ impl Config {
                 Some((w.parse().ok()?, h.parse().ok()?))
             })
             .unwrap_or((420.0, 860.0));
+        let (launch, launch_external) =
+            launch_argument(std::env::args().skip(1).chain(env("EXACT_LAUNCH_URL")))
+                .and_then(|href| incoming_location_at(&href, &IncomingLinks::from_compat(compat)))
+                .map_or_else(|| ("/".into(), false), |loc| (loc, true));
         Config {
             services,
             preferences: None,
@@ -510,10 +550,9 @@ impl Config {
             content_region: None,
             // An argument, else `EXACT_LAUNCH_URL`: the Android reader's launching intent's data has no
             // command line to arrive by (LLP 1133.023 D15 item 3).
-            launch: launch_location(
-                std::env::args().skip(1).chain(env("EXACT_LAUNCH_URL")),
-                compat,
-            ),
+            launch,
+            launch_external,
+            launch_documents: Vec::new(),
             plan,
             fallback_plan,
             assets: env("EXACT_ASSETS")
@@ -776,11 +815,13 @@ pub(crate) fn boot_presenter_with_painter<D: DataSource + Default>(
             utc_offset,
         }),
         place: Some(place.clone()),
+        external_launch: config.launch_external && cold_share.is_none(),
         ..cold_share.map_or(exact_runner::time::Launch::NONE, |(_, launch)| launch)
     };
     let (dev_url, dev_said) = (config.dev_url.clone(), config.dev_said.clone());
     let hatches = config.hatches;
     let packages = config.packages.clone();
+    let launch_documents = std::mem::take(&mut config.launch_documents);
     let delivered = |mut booted: (Presenter<D>, Option<String>),
                      updates: Option<Box<dyn Store>>,
                      dev_identity: Option<String>| {
@@ -789,7 +830,8 @@ pub(crate) fn boot_presenter_with_painter<D: DataSource + Default>(
         booted.0.set_updates(updates);
         booted.0.set_hatches(hatches);
         booted.0.serve_packages(packages.clone());
-        #[cfg(windows)]
+        // Menus, popovers and confirmations painted over the page in the desktop's window.
+        #[cfg(any(windows, target_os = "linux"))]
         booted.0.serve_overlays();
         #[cfg(windows)]
         booted.0.refresh_scrollbar_preferences();
@@ -803,6 +845,9 @@ pub(crate) fn boot_presenter_with_painter<D: DataSource + Default>(
         }
         booted.0.set_development(dev_url.clone(), dev_identity);
         booted.0.said_at_boot(dev_said.clone());
+        for path in launch_documents {
+            booted.0.open_document_when_active(path);
+        }
         booted
     };
     let module = config.module.clone();
@@ -955,6 +1000,7 @@ pub(crate) fn row_reuse() -> bool {
 
 /// Apply the baked development boundary before a carrier starts worker threads.
 pub fn prepare_environment(compat: &str) {
+    crate::executor::configure_user_agent_from_compat(compat);
     if exact_runner::delivery::production(compat) {
         ignore_development_variables();
     }
@@ -1264,6 +1310,23 @@ mod scale_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_window_a_person_drives_marks_their_acts() {
+        // The agent, a smoke run, a screenshot and a VNC viewer drive the window with no input D6
+        // identifies, so each keeps the chain rule (LLP 1123 D6)
+        let marked = |set: fn(&mut Config)| {
+            let mut config = Config::from_bake::<true>(b"baked", "{}", Services::default());
+            set(&mut config);
+            config.mark_the_persons_acts();
+            config.services.marked
+        };
+        assert!(marked(|_| {}));
+        assert!(!marked(|c| c.agent = true));
+        assert!(!marked(|c| c.smoke = true));
+        assert!(!marked(|c| c.shot = Some("out.png".into())));
+        assert!(!marked(|c| c.vnc = Some("1".into())));
+    }
     #[cfg(target_os = "macos")]
     #[test]
     fn the_window_background_comes_from_the_literal_root_before_boot() {

@@ -254,6 +254,7 @@ const PERSON_EVENTS: &[&str] = &[
     "paste",
     "drop",
     "dragenter",
+    "dragover",
     "dragleave",
     "dragstart",
     "dragend",
@@ -294,6 +295,7 @@ fn command_moves(name: &str) -> Option<&'static str> {
         | "requestPictureInPicture"
         | "exitPictureInPicture"
         | "share"
+        | "showFile"
         | "saveFile"
         | "showOpenFilePicker"
         | "showDirectoryPicker"
@@ -377,6 +379,7 @@ fn mounted_moves(name: &str) -> Option<&'static str> {
         "orientationlock"
         | "viewport-fit"
         | "interactive-widget"
+        | "overscan"
         | "-exact-safe-area-aspect-fit" => Some(WINDOW),
         _ => None,
     }

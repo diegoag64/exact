@@ -103,6 +103,10 @@ impl Parser<'_> {
         loop {
             self.ws();
             if self.s.get(self.i) == Some(&b']') {
+                // Only an empty list closes here; after a comma, a value is due.
+                if !items.is_empty() {
+                    return Err(format!("trailing comma at {}", self.i));
+                }
                 self.i += 1;
                 break;
             }
@@ -177,7 +181,11 @@ impl Parser<'_> {
                                 b'r' => out.push('\r'),
                                 b't' => out.push('\t'),
                                 b'u' => {
-                                    let hex = self.s.get(self.i..self.i + 4).ok_or("bad \\u")?;
+                                    let hex = self
+                                        .s
+                                        .get(self.i..self.i + 4)
+                                        .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
+                                        .ok_or("bad \\u")?;
                                     self.i += 4;
                                     let code = u32::from_str_radix(
                                         std::str::from_utf8(hex).map_err(|_| "bad \\u")?,
@@ -192,6 +200,7 @@ impl Parser<'_> {
                                         let hex = self
                                             .s
                                             .get(self.i..self.i + 4)
+                                            .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
                                             .ok_or("bad surrogate pair")?;
                                         self.i += 4;
                                         let low = u32::from_str_radix(
@@ -584,6 +593,56 @@ mod color_tests {
             r#"[{"color":[0,0,0,1],"extra":0}]"#,
         ] {
             assert!(parse_bindings(bad).is_err(), "{bad}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod grammar_tests {
+    use super::*;
+
+    /// A list ends at its last value, as an object does: JSON has no
+    /// trailing comma.
+    #[test]
+    fn a_trailing_comma_in_a_list_is_refused() {
+        assert_eq!(parse_values("[]").unwrap(), vec![]);
+        assert_eq!(parse_values("[ 1 , 2 ]").unwrap().len(), 2);
+        for bad in ["[1,]", "[1, ]", "[[1,],2]", "[,]"] {
+            assert!(parse_values(bad).is_err(), "{bad}");
+            assert!(parse_bindings(bad).is_err(), "{bad}");
+        }
+        assert!(parse_bindings(r#"{"a":[1,]}"#).is_err());
+        let buttons = ["0"; 17].join(",");
+        let pad = |list: &str| {
+            format!(
+                r#"{{"t":"pad","index":0,"connected":true,"standard":true,"buttons":[{list}],"axes":[0,0,0,0],"at":1}}"#
+            )
+        };
+        assert!(parse_input(&pad(&buttons)).is_ok());
+        assert!(parse_input(&pad(&format!("{buttons},"))).is_err());
+    }
+}
+
+#[cfg(test)]
+mod escape_tests {
+    use super::*;
+
+    /// `\u` takes exactly four hex digits, in a pair's low half too: a sign
+    /// is not a digit, though `from_str_radix` reads one.
+    #[test]
+    fn a_unicode_escape_is_four_hex_digits() {
+        assert_eq!(parse_values(r#"["\u0041"]"#).unwrap(), [Value::str("A")]);
+        assert_eq!(
+            parse_values(r#"["\ud83d\ude00"]"#).unwrap(),
+            [Value::str("\u{1f600}")]
+        );
+        for bad in [
+            r#"["\u+041"]"#,
+            r#"["\u-041"]"#,
+            r#"["\ud83d\u+e00"]"#,
+            r#"["\u004"]"#,
+        ] {
+            assert!(parse_values(bad).is_err(), "{bad}");
         }
     }
 }

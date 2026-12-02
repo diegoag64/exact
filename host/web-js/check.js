@@ -227,7 +227,7 @@ export function observe(views, inactive = () => false) {
         ? lo >= start && lo <= start + length : Math.min(hi, start + length) > Math.max(lo, start));
       if (!overlaps(b.left, b.right, clip.x, clip.w, !y) || !overlaps(b.top, b.bottom, clip.y, clip.h, y)) continue;
       const sheet = el.closest('[navigationPresentation="modal"], [navigationPresentation="popover"], [data-exact-in-sheet]');
-      if (y && sheet && W < 900 && H >= 480 && (sheet.getAnimations().some(a => a.playState === 'running') ||
+      if (y && sheet && W < 840 && H >= 480 && (sheet.getAnimations().some(a => a.playState === 'running') ||
           sheet.$sheetCanGrow && sheet.getBoundingClientRect().height < H - 12 && !fixedHeightBetween(el, sheet))) continue;
       // Only a measured row supports a claim about a positive port. A zero port hides even an unmounted row.
       let first;
@@ -507,6 +507,9 @@ export function observe(views, inactive = () => false) {
     }
     return null;
   };
+  // A target's least side in CSS px: 44 on a device with touch, whichever pointer it uses now (`any-pointer`, Media
+  // Queries 4 §5.3), else 24.
+  const min = matchMedia('(any-pointer: coarse)').matches ? 44 : 24;
   if (targets.size) {
     const edges = [], curved = [], bounds = new Map(), ports = new Map(), transformed = new Set(), tilted = new Set();
     const include = (target, r) => {
@@ -582,7 +585,6 @@ export function observe(views, inactive = () => false) {
         ports.set(e, port);
       }
     }
-    const min = matchMedia('(any-pointer: coarse)').matches ? 44 : 24;
     const measured = new Map(), squares = new Set();
     const intersects = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
     for (const [el, it] of targets) {
@@ -642,7 +644,7 @@ export function observe(views, inactive = () => false) {
   // LLP 1116.004 D1.3: a phone's layout at a desktop width, as advice (never a finding): a root tab bar stretched along
   // the window's bottom. The advice for a list beside its detail is LLP 1127 D1's, held until its qualification (§3).
   const advice = [];
-  if (W >= 900) for (const nav of document.querySelectorAll('#exact-root [navigationBack]')) {
+  if (W >= 840) for (const nav of document.querySelectorAll('#exact-root [navigationBack]')) {
     const bar = [...nav.querySelectorAll('[role="tablist"]')].find((l) => l.parentElement?.closest('[navigationKey]') === nav && l.querySelector(':scope > [role="tab"][aria-controls]'));
     const bb = bar?.getBoundingClientRect();
     if (bb && !nav.hasAttribute('data-exact-sidebar') && bb.width >= W * 0.75 && bb.bottom >= H - 2 && bb.height * 4 < bb.width) advice.push({ kind: 'tabbar', id: viewOf(bar), w: r2(bb.width) });
@@ -659,6 +661,6 @@ export function observe(views, inactive = () => false) {
     for (const name of JSON.parse(names).split(' ')) { probe.style.color = `var(--exact-${name})`; palette[scheme][name] = rgba(getComputedStyle(probe).color); }
   }
   probe.remove();
-  const coarse = matchMedia('(any-pointer: coarse)').matches, overlap = Math.max(0, H - (globalThis.visualViewport?.height ?? H));
-  return { viewport: { w: W, h: H, scrollW: page.scrollWidth }, scheme: used, ...(names ? { palette } : {}), target: coarse ? 44 : 24, ...(overlap ? { keyboard: r2(H - overlap) } : {}), items, ...(advice.length ? { advice } : {}) };
+  const overlap = Math.max(0, H - (globalThis.visualViewport?.height ?? H));
+  return { viewport: { w: W, h: H, scrollW: page.scrollWidth }, scheme: used, ...(names ? { palette } : {}), target: min, ...(overlap ? { keyboard: r2(H - overlap) } : {}), items, ...(advice.length ? { advice } : {}) };
 }

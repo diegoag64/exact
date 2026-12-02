@@ -60,12 +60,15 @@ const page = (body, routePaths = [], waitForActivation = false) => style + `<div
   window.ready = true;
 </script>`;
 
+// The split's moves at a fold (split-motion.js), and an expression that finishes them and says whether there were any
+const MOVES = `document.getAnimations().filter(a => a.id === 'exact-split-move')`, FINISH = `${MOVES}.map(a => a.finish()).length > 0`;
+
 /** The page (`html`) in headless Chrome at `w`×800: `test(evaluate, size, click, call, reopen)`, `size(w)` resizing the
  * viewport and `reopen()` loading the page again. */
 async function inChrome(html, test, w = 1280) {
   const server = createServer((req, res) => {
     if (req.url === '/') { res.writeHead(200, { 'content-type': 'text/html' }); res.end(html); return; }
-    const file = req.url === '/check.js' ? resolve(WEB, '../web-js/check.js') : ['/presence-glue.js', '/motion-glue.js'].includes(req.url) ? resolve(WEB, req.url.slice(1)) : resolve(WEB, 'navigation.js');
+    const file = req.url === '/check.js' ? resolve(WEB, '../web-js/check.js') : ['/presence-glue.js', '/motion-glue.js', '/touch-action.js'].includes(req.url) ? resolve(WEB, req.url.slice(1)) : resolve(WEB, 'navigation.js');
     res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(readFileSync(file));
   });
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
@@ -155,6 +158,201 @@ check('the root bar along the bottom follows its edges and leaves the window its
     // A bar laid out wholly below the window takes nothing from the panel before it
     expect(await evaluate(`document.getElementById('panels').style.flex = '0 0 800px'; frames().then(() => bottoms(['bar', 'panels']))`)).toEqual(['0px', '34px']);
   }, 390);
+}, 60000);
+
+// Safari's keys shrink only the visual viewport, which the fitted root follows (`fitVisualViewport`); here a visual
+// viewport shorter by `window.keys` stands in for them. While they are up the bar along the fitted root's bottom has no
+// box, one shown, replaced or wrapped meanwhile included, and the panels end at the keys with a zero bottom inset. A
+// sidebar and a bar off the bottom show. A fixed overlay, a sheet and a top-layer dialog keep the window's inset, an
+// overlaying keyboard changes nothing, and Chromium's page, resized with both viewports, keeps its bar.
+check('keys that shorten the fitted root cover the bar along its bottom, and each inset follows its box', () => {
+  const overlay = '<div id="overlay" style="position:fixed;inset:0;pointer-events:none"></div>';
+  return inChrome(page(tabs(overlay + BAR)), async (evaluate, size, click, call) => {
+    await call('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, left: 0, right: 0, bottom: 34 } });
+    await evaluate(`import('./navigation.js').then(({ fitVisualViewport, onVisualViewport }) => {
+      const el = id => document.getElementById(id), root = el('exact-root');
+      const height = Object.getOwnPropertyDescriptor(VisualViewport.prototype, 'height').get;
+      Object.defineProperty(VisualViewport.prototype, 'height', { get() { return height.call(this) - (window.keys ?? 0); } });
+      Object.defineProperty(VisualViewport.prototype, 'offsetTop', { get() { return window.panned ?? 0; } });
+      Object.defineProperty(VisualViewport.prototype, 'scale', { get() { return window.zoomed ?? 1; } });
+      Object.defineProperty(navigator, 'virtualKeyboard', { configurable: true, value: undefined });
+      const fit = () => fitVisualViewport(root, !window.resizesVisual);
+      onVisualViewport(fit);
+      fit();
+      window.resizeErrors = [];
+      addEventListener('error', e => { if (e.message.includes('ResizeObserver loop')) resizeErrors.push(e.message); });
+      window.setKeys = height => new Promise(done => requestAnimationFrame(() => {
+        window.keys = height;
+        visualViewport.dispatchEvent(new Event('resize'));
+        requestAnimationFrame(done);
+      }));
+      window.tabState = () => {
+        const bar = el('bar'), panels = el('panels'), rect = bar.getBoundingClientRect();
+        return { bar: bar.getClientRects().length ? rect.bottom : null, padding: getComputedStyle(bar).paddingBottom,
+          marked: bar.hasAttribute('data-exact-tab-bar'), panels: panels.getBoundingClientRect().bottom,
+          inset: getComputedStyle(panels).getPropertyValue('--exact-safe-area-inset-bottom').trim() };
+      };
+      window.surface = id => [el(id).getBoundingClientRect().bottom, getComputedStyle(el(id)).getPropertyValue('--exact-safe-area-inset-bottom').trim()];
+      select(3);
+      const dialog = Object.assign(document.createElement('dialog'), {
+        id: 'dialog', style: 'position:fixed;inset:auto 0 0;margin:0'
+      });
+      el('panels').append(dialog);
+      dialog.showModal();
+      for (const animation of el('r3').getAnimations()) animation.finish();
+    })`);
+    const frame = height => evaluate(`setKeys(${height}).then(tabState)`);
+    const shownAt = bottom => ({ bar: bottom, padding: '34px', marked: true, inset: '0px' });
+    const hidden = { bar: null, padding: '34px', marked: true, panels: 500, inset: '0px' };
+    const riding = { bar: 500, padding: '0px', marked: false, panels: 443, inset: '34px' };
+    const surfaces = () => evaluate(`['overlay','r3','dialog'].map(surface)`);
+    const full = await frame(0);
+    expect(full).toMatchObject(shownAt(800));
+    expect(full.panels).toBeLessThan(800);
+    expect(await surfaces()).toEqual([[800, '34px'], [800, '34px'], [800, '34px']]);
+    const firstFrame = await frame(300);
+    expect(await surfaces()).toEqual([[800, '34px'], [800, '34px'], [800, '34px']]);
+    // A visual viewport panned to the layout viewport's end leaves the root as short, and a projection finds it marked
+    const panned = await evaluate(`window.panned = 300; setKeys(300).then(() => { select(3); return tabState(); })`);
+    // A zoomed page, and a root under another policy, are not fitted
+    const zoomed = await evaluate(`window.panned = 0; window.zoomed = 2; setKeys(300).then(tabState)`);
+    const otherPolicy = await evaluate(`window.zoomed = 1; window.resizesVisual = true; setKeys(300).then(tabState)`);
+    await evaluate(`window.resizesVisual = false; setKeys(300)`);
+    await evaluate(`document.getElementById('dialog').close(); select(2)`);
+
+    // A bar its author hides is hidden by its author alone
+    const authoredHidden = await evaluate(`{ const bar = document.getElementById('bar'); bar.style.display = 'none'; select(2); [bar.getClientRects().length, bar.hasAttribute('data-exact-under-keys')] }`);
+    const newlyShown = await evaluate(`document.getElementById('bar').style.display = 'flex'; select(2); tabState()`);
+    const replacement = await evaluate(`{ const bar = document.getElementById('bar'), next = bar.cloneNode(true);
+      for (const a of [...next.attributes]) if (a.name.startsWith('data-exact-')) next.removeAttribute(a.name);
+      bar.replaceWith(next); select(2); tabState() }`);
+
+    await size(1280);
+    const sidebar = await evaluate(`[box('bar'), box('panels')[0]]`);
+    await size(390);
+    const backToBottom = await evaluate(`tabState()`);
+    await evaluate(`{ const after = Object.assign(document.createElement('footer'), { id: 'after', style: 'height:0' });
+      document.getElementById('nav').append(after); select(2) }`);
+    await frame(300);
+    // With no commit: the observer hears the box alone, and places the bar in the frame after
+    const settled = `new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => done(tabState())))))`;
+    const offBottom = await evaluate(`document.getElementById('after').style.height = '36px'; ${settled}`);
+    const onBottomAgain = await evaluate(`document.getElementById('after').style.height = '0'; ${settled}`);
+    await evaluate(`document.getElementById('after').remove(); select(2)`);
+    await evaluate(`document.getElementById('bar').style.position = 'relative'; select(2)`);
+    const offset = await evaluate(`document.getElementById('bar').style.bottom = '20px'; select(2); tabState()`);
+    await evaluate(`{ const bar = document.getElementById('bar'); bar.style.position = bar.style.bottom = ''; select(2) }`);
+
+    // A navigation root that keeps its height hears the fitted root's, and one that ends below the fitted root, as a
+    // sheet's does, keeps the window's bottom
+    await frame(0);
+    await evaluate(`document.getElementById('nav').style.height = '500px'`);
+    const shorter = await frame(0), shorterCovered = await frame(300), shorterBack = await frame(0);
+    await evaluate(`document.getElementById('nav').style.height = '100vh'`);
+    const taller = await frame(0), tallerUnderKeys = await frame(300);
+    await evaluate(`document.getElementById('nav').style.height = '100%'`);
+
+    const wrap = async () => evaluate(`{ const bar = document.getElementById('bar'), wrapper = document.getElementById('rail');
+      [wrapper.getAttribute('data-exact-tab-navigation'), wrapper.getClientRects().length, bar.getClientRects().length, box('foot')[3]] }`);
+    await frame(0);
+    await evaluate(`{ const bar = document.getElementById('bar'), wrapper = document.createElement('nav');
+      wrapper.id = 'rail'; bar.before(wrapper);
+      wrapper.append(bar, Object.assign(document.createElement('footer'), { id: 'foot', textContent: 'Account' })); select(2) }`);
+    const wrapped = await wrap();
+    const wrappedHidden = await frame(300);
+    const hiddenWrapper = await wrap();
+    const dismissed = await frame(0);
+    const restoredWrapper = await wrap();
+
+    const overlaying = await evaluate(`{ const keyboard = Object.assign(new EventTarget(), {
+      overlaysContent: true, boundingRect: new DOMRect(0, 500, 390, 300)
+    });
+    Object.defineProperty(navigator, 'virtualKeyboard', { configurable: true, value: keyboard });
+    keyboard.dispatchEvent(new Event('geometrychange'));
+    setKeys(0).then(tabState) }`);
+    // The page's policy is then `overlays-content`, which fits no root, whatever the visual viewport's height
+    const overlaidShorter = await frame(300);
+    await evaluate(`delete navigator.virtualKeyboard`);
+    await frame(0);
+    await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 500, deviceScaleFactor: 1, mobile: false });
+    const resized = await evaluate(`new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() =>
+      done({ ...tabState(), viewport: [innerHeight, visualViewport.height] }))))`);
+
+    expect({ firstFrame, panned, zoomed, otherPolicy, authoredHidden, newlyShown, replacement, sidebar, backToBottom,
+      offBottom, onBottomAgain, offset, shorter, shorterCovered, shorterBack, taller, tallerUnderKeys, wrapped,
+      wrappedHidden, hiddenWrapper, dismissed, restoredWrapper, overlaying, overlaidShorter, resized,
+      resizeErrors: await evaluate('resizeErrors') })
+      .toEqual({
+        firstFrame: hidden, panned: hidden, zoomed: full, otherPolicy: full,
+        authoredHidden: [0, false], newlyShown: hidden, replacement: hidden,
+        sidebar: [[0, 0, 240, 500], 240], backToBottom: hidden,
+        offBottom: { bar: 464, padding: '0px', marked: false, panels: 407, inset: '34px' }, onBottomAgain: hidden,
+        offset: { bar: 480, padding: '0px', marked: false, panels: 443, inset: '34px' },
+        shorter: riding, shorterCovered: hidden, shorterBack: riding, taller: full, tallerUnderKeys: full,
+        wrapped: ['bar', 1, 1, 0], wrappedHidden: hidden, hiddenWrapper: ['bar', 0, 0, 0],
+        dismissed: full, restoredWrapper: wrapped, overlaying: full, overlaidShorter: full,
+        resized: { ...full, ...shownAt(500), panels: full.panels - 300, viewport: [500, 500] },
+        resizeErrors: [],
+      });
+  }, 390);
+}, 60000);
+
+// In the root's bar along the bottom the look's tab is as much shorter as the inset covers of its bottom padding and
+// keeps the rest of its padding even above and below, its face centred, so its label ends half that much nearer the
+// inset. A face that fits a tab held at a height fits it as on main, the height the tab's or the bar's, and a tab whose
+// author wrote a padding edge keeps the look's padding. A tab that ends at the bar's content edge clips its face there,
+// short of the padding: a label on two lines, one that a height or a cap on the tab or the bar holds in a 50-point tab,
+// and one over the author's own padding on the bar, which the bound writer sets, removes or blanks (`cssText`,
+// web-js/tree.js). A bar shorter than the tab leaves it overflowing over the padding; an offset moves a tab's label. The tabs are grids, as the hosts write
+// a button's face, and the labels' lines are 15 px. The fixture uses sticky positioning to keep the bar at the bottom
+// on a wide window, as Duo Lab does.
+check('the root bar\'s tabs give up the bottom padding the inset covers, and one that ends at the bar draws nothing over it', () => {
+  const bar = BAR.replace('style="display:flex;flex-direction:row"', 'style="display:flex;flex-direction:row;position:sticky;bottom:0"').replaceAll('style="flex:1 1 0%"', 'style="flex:1 1 0%;display:grid"').replaceAll('<span data-exact-text>', '<span data-exact-text style="line-height:15px">');
+  return inChrome(page(tabs(bar) + '<style>#exact-root .pad { padding-bottom: 30px } #exact-root .tall { height: 50px } #exact-root .capped { max-height: 50px } #exact-root .held { height: 56px } #exact-root .short { height: 40px } #exact-root .short-box { box-sizing: border-box; height: 40px }</style>'), async (evaluate, size, click, call) => {
+    const inset = bottom => call('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, left: 0, right: 0, bottom } });
+    // The bar's bottom padding, each tab's bottom padding and height, and whether every tab clips and ends at the bar's
+    // content edge or above it; how far the second label ends above that edge, and how many lines it takes
+    await evaluate(`window.label = id => document.querySelector('#' + id + ' [data-exact-text]'); window.edge = () => { const bar = document.getElementById('bar'); return bar.getBoundingClientRect().bottom - parseFloat(getComputedStyle(bar).paddingBottom); }; window.tabsAt = () => [getComputedStyle(document.getElementById('bar')).paddingBottom, ...['tab1', 'tab2'].map(id => { const tab = document.getElementById(id); return [getComputedStyle(tab).paddingBottom, Math.round(tab.getBoundingClientRect().height * 100) / 100]; }), ['tab1', 'tab2'].every(id => { const tab = document.getElementById(id); return getComputedStyle(tab).overflowY === 'clip' && tab.getBoundingClientRect().bottom <= edge() + .01; })]; window.above = () => Math.round((edge() - label('tab2').getBoundingClientRect().bottom) * 100) / 100; window.lines = id => { const range = document.createRange(); range.selectNodeContents(label(id)); return new Set([...range.getClientRects()].map(r => Math.round(r.top))).size; }; window.face = () => { const tab = document.getElementById('tab2'), box = tab.getBoundingClientRect(), end = label('tab2').getBoundingClientRect().bottom; return [Math.round(box.height), Math.round((end - box.top) * 100) / 100, end <= box.bottom + .01]; }`);
+    await inset(0);
+    expect(await evaluate(`tabsAt()`)).toEqual(['0px', ['6px', 56], ['6px', 56], true]);
+    const atZero = await evaluate(`above()`);
+    await inset(3);
+    expect(await evaluate(`tabsAt()`)).toEqual(['3px', ['4.5px', 53], ['4.5px', 53], true]);
+    await inset(34);
+    expect(await evaluate(`tabsAt()`)).toEqual(['34px', ['3px', 50], ['3px', 50], true]);
+    // The face stays centred in a tab 6 points shorter, so the label ends 3 points nearer
+    expect(atZero - await evaluate(`above()`)).toBe(3);
+    // A tab in a list's item is such a tab
+    expect(await evaluate(`{ const tab = document.getElementById('tab2'), item = Object.assign(document.createElement('div'), { style: 'display:contents' }); item.setAttribute('data-exact-list-item', ''); tab.replaceWith(item); item.append(tab); tabsAt() }`)).toEqual(['34px', ['3px', 50], ['3px', 50], true]);
+    // A label on two lines grows its tab to 60. Each of a height of 40 on the tab, which the 50-point minimum outweighs,
+    // a cap of 50 on the tab, a height of 50 on the bar and a cap of 50 on the bar holds it to 50, where the 54-point face
+    // overflows its 44 points of room by 5 at each end: its symbol starts 2 points above the tab and its label ends 2
+    // below, both clipped at the tab's edges. (On main the tab's 56-point minimum outweighs those, and the face fits.)
+    expect(await evaluate(`label('tab2').innerHTML = 'A label on<br>two lines'; [lines('tab2'), ...tabsAt()]`)).toEqual([2, '34px', ['3px', 60], ['3px', 60], true]);
+    for (const [id, how] of [['tab2', 'style.height = "40px"'], ['tab2', 'style.maxHeight = "50px"'], ['bar', 'classList.add("tall")'], ['bar', 'classList.add("capped")']]) {
+      expect(await evaluate(`{ const el = document.getElementById('${id}'), was = [el.style.cssText, el.className]; el.${how}; const tab = document.getElementById('tab2').getBoundingClientRect(), seen = [lines('tab2'), Math.round(tab.height), Math.round(document.querySelector('#tab2 img').getBoundingClientRect().top - tab.top), Math.round(label('tab2').getBoundingClientRect().bottom - tab.bottom), tabsAt()[3]]; [el.style.cssText, el.className] = was; seen }`)).toEqual([2, 50, -2, 2, true]);
+    }
+    // Held at 56, by the tab or the bar, the 54-point face fits as on main: it ends 55 down. So it does in a tab whose
+    // author wrote a block padding edge, by either writer's mark, which keeps the look's padding and 56-point minimum
+    for (const [id, how] of [['tab2', 'style.height = "56px"'], ['bar', 'classList.add("held")']]) {
+      expect(await evaluate(`{ const el = document.getElementById('${id}'), was = [el.style.cssText, el.className]; el.${how}; const seen = face(); [el.style.cssText, el.className] = was; seen }`)).toEqual([56, 55, true]);
+    }
+    for (const [name, value, edge] of [['data-exact-said', 'padding-block', 'paddingTop'], ['data-exact-padding-top', '', 'paddingTop'], ['data-exact-padding-bottom', '', 'paddingBottom']]) {
+      expect(await evaluate(`{ const tab = document.getElementById('tab2'); tab.setAttribute('${name}', '${value}'); tab.style.height = '56px'; tab.style.${edge} = '6px'; const style = getComputedStyle(tab), seen = [style.minHeight, style.paddingTop, style.paddingBottom, ...face()]; tab.removeAttribute('${name}'); tab.style.height = tab.style.${edge} = ''; seen }`)).toEqual(['56px', '6px', '6px', 56, 55, true]);
+    }
+    // A bar shorter than the tab, its height its content's or its whole box's, leaves the tab overflowing its content edge
+    // at its 50-point minimum, by 10 and by 45 here
+    for (const [name, past] of [['short', 10], ['short-box', 45]]) {
+      expect(await evaluate(`{ const bar = document.getElementById('bar'); bar.classList.add('${name}'); const tab = document.getElementById('tab1').getBoundingClientRect(), seen = [Math.round(tab.height), Math.round(tab.bottom - edge())]; bar.classList.remove('${name}'); seen }`)).toEqual([50, past]);
+    }
+    // The author's padding on the bar: a class, then the bound writer's three writes, 30, none and a blank
+    const unmoved = await evaluate(`above()`);
+    for (const [how, padding] of [['classList.add("pad")', '30px'], ['style.setProperty("padding-bottom", "30px")', '30px'], ['style.removeProperty("padding-bottom")', '34px'], ['style.setProperty("padding-bottom", "unset")', '0px']]) {
+      expect(await evaluate(`{ const bar = document.getElementById('bar'); bar.${how}; const seen = [...tabsAt(), above()]; bar.classList.remove('pad'); seen }`)).toEqual([padding, ['3px', 60], ['3px', 60], true, unmoved]);
+    }
+    await evaluate(`document.getElementById('bar').style.removeProperty('padding-bottom')`);
+    expect(await evaluate(`{ const tab = document.getElementById('tab2'), at = () => label('tab2').getBoundingClientRect().bottom, from = at(); tab.style.position = 'relative'; tab.style.top = '4px'; const moved = at() - from; tab.style.position = tab.style.top = ''; moved }`)).toBe(4);
+  });
 }, 60000);
 
 check('a root nav keeps its footer below the scrolling sidebar and hides it in the bottom bar', () => {
@@ -295,25 +493,46 @@ check('a list whose rows push is beside its detail on a wide window, and pushes 
   expect(await evaluate(`[shown('r2'), document.getElementById('r1-ada').hasAttribute('data-exact-split-row'), document.getElementById('r1-bo').hasAttribute('data-exact-split-row')]`)).toEqual([true, true, false]);
 }), 60000);
 
+// LLP 1127 D22 (r43): the web splits from 840 px. Safari on an iPhone Duo held open, with its vertical tabs, gives the
+// page 867 points, where the native app splits in the same safe area; a window one point under 840 pushes.
+check('a list and its detail split from 840 px, as at an open iPhone Duo\'s 867, and push below it', () => inChrome(page(`<main id="nav" navigationKey="1" navigationBack="back" style="width:100%;height:100%;position:relative">${list('r1', 1)}${detail('r2', 2)}</main>`), async (evaluate, size) => {
+  await evaluate(`push('2', '/people/bo')`);
+  expect(await evaluate(`[document.getElementById('r1').getAttribute('data-exact-split'), shown('r1'), box('r1')[2], box('r2')[0], box('r2')[2]]`)).toEqual(['list', true, 320, 320, 547]);
+  await size(839);
+  expect(await evaluate(`[document.getElementById('r1').hasAttribute('data-exact-split'), shown('r1'), box('r2')[0], box('r2')[2]]`)).toEqual([false, false, 0, 839]);
+}, 867), 60000);
+
+// LLP 1127 D17 on the web (r44): a split's list and detail bars are each their own header's height. The host does not
+// level them; an app that wants them level writes its headers alike.
+check("a split's list and detail bars each keep their own height", () => inChrome(page(tabs(BAR)), async (evaluate) => {
+  const bar = (id) => `document.querySelector('#${id} > header').getBoundingClientRect()`;
+  await evaluate(`select('1')`);
+  const own = await evaluate(`${bar('r1')}.height`);
+  await evaluate(`push('2', '/people/bo')`);
+  // The detail's bar grows taller of its own (a second row in it): the list's keeps its height
+  await evaluate(`document.querySelector('#r2 > header').append(Object.assign(document.createElement('div'), { style: 'height:120px;width:10px' }))`);
+  await evaluate(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))`);
+  expect(await evaluate(`[document.getElementById('r2').getAttribute('data-exact-split'), ${bar('r1')}.height, ${bar('r2')}.height > ${own} + 100]`)).toEqual(['detail', own, true]);
+}), 60000);
+
 check('the author\'s placeholder in the root route takes the detail pane while nothing is selected, and shows nowhere else', () => {
   // As the lowerer writes it: `display: none` but where the split shows it (LLP 1116.006 D2).
   const own = '<div navigationSplit="placeholder" id="own" style="display:none;gap:8px"><span id="own-text">Pick a person</span><button id="own-add">Add</button></div>';
   return inChrome(page(`<main id="nav" navigationKey="1" navigationBack="back" style="width:100%;height:100%;position:relative">${list('r1', 1, true, '', own)}${detail('r2', 2)}</main>`), async (evaluate, size) => {
     const hit = `(e => document.elementFromPoint(box(e)[0] + box(e)[2] / 2, box(e)[1] + box(e)[3] / 2)?.id)`;
     // Wide, nothing chosen: the author's box is the pane beside the list, its content centred and pressable; no host line.
-    // OWED (QUEUE.md, the neutral look): the pane starts at 319, not 320, and so ends a pixel short of the window. The
-    // shell places it at the list column's `100%`, and the neutral look draws that column's divider as a 1 px border
-    // where LLP 1116 D1's drew a shadow, so the column's own box is a pixel narrower. A detail is placed by the stack.
+    // The pane starts where a detail would, past the list's divider, which the neutral look draws as a 1 px border
+    // inside the list's box, and ends at the window's edge.
     expect(await evaluate(`[box('r1'), box('own'), shown('own'), Math.round(box('own-text')[0] + box('own-text')[2] / 2), ${hit}('own-add'), placeholder('nav'), document.getElementById('nav').hasAttribute('data-exact-split-empty')]`))
-      .toEqual([[0, 0, 320, 800], [319, 0, 960, 800], true, 799, 'own-add', null, false]);
+      .toEqual([[0, 0, 320, 800], [320, 0, 960, 800], true, 800, 'own-add', null, false]);
     // A narrower wide window: the pane follows.
     await size(1000);
-    expect(await evaluate(`box('own')`)).toEqual([319, 0, 680, 800]);
+    expect(await evaluate(`box('own')`)).toEqual([320, 0, 680, 800]);
     // A detail shown: the author's box is gone; back at the list, it returns.
     await evaluate(`{ const row = document.getElementById('r1-bo'); row.addEventListener('click', () => push('2', '/people/bo'), {once:true}); row.click(); }`);
     expect(await evaluate(`[box('own'), getComputedStyle(document.getElementById('own')).display, box('r2')]`)).toEqual([[0, 0, 0, 0], 'none', [320, 0, 680, 800]]);
     await evaluate(`push('1', '/')`);
-    expect(await evaluate(`box('own')`)).toEqual([319, 0, 680, 800]);
+    expect(await evaluate(`box('own')`)).toEqual([320, 0, 680, 800]);
     // A phone: the list alone, the author's box nowhere.
     await size(390);
     expect(await evaluate(`[box('r1'), getComputedStyle(document.getElementById('own')).display, placeholder('nav')]`)).toEqual([[0, 0, 390, 800], 'none', null]);
@@ -417,23 +636,87 @@ check('a list and its detail split at the fold, whatever the window\'s width or 
     expect(await evaluate(`[box('r1'), box('r2')]`)).toEqual([[496, 0, 455, 800], [0, 0, 456, 800]]);
   });
   // The agent's substitute, set from another copy of the module as the JS target's agent is, moves the split when the
-  // agent announces it, and only then
+  // agent announces it, and only then: from where it showed, on the fold's spring (the next test)
   await inChrome(page(stack()), async (evaluate) => {
     const prefer = (fold) => evaluate(`import('./agent-navigation.js').then(({ preferFold, FOLD_EVENT }) => { preferFold(${JSON.stringify(fold)}); return FOLD_EVENT; })`);
     const event = await prefer({ cols: 2, rows: 1, gap: 40 });
     expect(await evaluate(`box('r1')`)).toEqual([0, 0, 320, 800]);
-    await evaluate(`dispatchEvent(new Event(${JSON.stringify(event)}))`);
-    expect(await evaluate(`box('r1')`)).toEqual([0, 0, 456, 800]);
+    const announce = `(dispatchEvent(new Event(${JSON.stringify(event)})), box('r1'))`, frame = 'new Promise(r => requestAnimationFrame(r))';
+    expect(await evaluate(announce)).toEqual([0, 0, 320, 800]);
+    expect(await evaluate(`${frame}.then(() => [${FINISH}, box('r1')])`)).toEqual([true, [0, 0, 456, 800]]);
     await prefer(null);
-    await evaluate(`dispatchEvent(new Event(${JSON.stringify(event)}))`);
-    expect(await evaluate(`box('r1')`)).toEqual([0, 0, 320, 800]);
+    expect(await evaluate(announce)).toEqual([0, 0, 456, 800]);
+    expect(await evaluate(`${frame}.then(() => [${FINISH}, box('r1')])`)).toEqual([true, [0, 0, 320, 800]]);
   }, 951);
-  // The author's placeholder is the trailing segment, a pixel early, inside the band, as the previous test's OWED note says
+  // Where the browser reports segments to script, that report decides: one segment there is one, though the segment
+  // media queries and env() still place two, as Safari reports the opening Duo to script before them
+  await inChrome(page(stack()), async (evaluate, size, click, call) => {
+    await folded(call, 951, 456, 40);
+    expect(await evaluate(`Object.defineProperty(window, 'viewport', { configurable: true, value: { segments: [new DOMRect(0, 0, 951, 800)] } }); select('1'); [matchMedia('(horizontal-viewport-segments: 2)').matches, document.getElementById('r1').style.getPropertyValue('--exact-split')]`)).toEqual([true, '320px']);
+  });
+  // The author's placeholder is the trailing segment
   const own = '<div navigationSplit="placeholder" id="own" style="display:none"><span>Pick a person</span></div>';
   await inChrome(page(stack({ inner: own })), async (evaluate, size, click, call) => {
     await folded(call, 951, 456, 40);
-    expect(await evaluate(`box('own')`)).toEqual([495, 0, 455, 800]);
+    expect(await evaluate(`box('own')`)).toEqual([496, 0, 455, 800]);
   });
+}, 120000);
+
+check('a fold moves a split\'s columns on UIKit\'s spring, a resize, Reduce Motion or the route\'s own `0s` places them at once', async () => {
+  const stack = (inner = '') => `<main id="nav" navigationKey="1" navigationBack="back" style="width:100%;height:100%;position:relative">${list('r1', 1, true, '', inner)}${detail('r2', 2)}</main>`;
+  const settle = 'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))';
+  const pose = (call, width, offset) => call('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false, ...(offset ? { displayFeature: { orientation: 'vertical', offset, maskLength: 40 } } : {}) })
+    .then(() => call('Runtime.evaluate', { expression: settle, awaitPromise: true }));
+  // Each move held at `ms` into it: where the list ends and the detail starts then
+  const at = (ms) => `(${MOVES}.forEach(a => { a.pause(); a.currentTime = ${ms}; }), [box('r1')[2], box('r2')[0]])`;
+  // UIKit's columns, filmed as the iPhone Duo opens: critically damped at √439 a second
+  const spring = (from, to, ms) => { const t = ms / 1000, w = Math.sqrt(439); return Math.round(to - (to - from) * (1 + w * t) * Math.exp(-w * t)); };
+  const pick = `{ const row = document.getElementById('r1-bo'); row.addEventListener('click', () => push('2', '/people/bo'), {once:true}); row.click(); }`;
+  await inChrome(page(stack()), async (evaluate, size, click, call) => {
+    await pose(call, 951);
+    await evaluate(pick);
+    // Folded at 456 in the same window, the list's end and the detail's start each start where they were and spring to
+    // the segments' edges, as UIKit's columns do
+    await pose(call, 951, 456);
+    expect(await evaluate(`[${at(0)}, ${at(100)}, ${at(300)}]`)).toEqual([[320, 320], [spring(320, 456, 100), spring(320, 496, 100)], [spring(320, 456, 300), spring(320, 496, 300)]]);
+    // Opened again mid-move, a move adds to the one under way: the columns go on from where they show
+    const shown = await evaluate(at(100));
+    await pose(call, 951);
+    expect(await evaluate(`[${MOVES}.filter(a => a.playState === 'running').map(a => (a.pause(), a.currentTime = 0)).length, [box('r1')[2], box('r2')[0]]]`)).toEqual([2, shown]);
+    expect(await evaluate(`[${FINISH}, box('r1'), box('r2')]`)).toEqual([true, [0, 0, 320, 800], [320, 0, 631, 800]]);
+    // A resize places the columns at once, as it places every layout
+    await pose(call, 1280, 620);
+    expect(await evaluate(`[${MOVES}.length, box('r1'), box('r2')]`)).toEqual([0, [0, 0, 620, 800], [660, 0, 620, 800]]);
+    // So does a fold under Reduce Motion
+    await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await pose(call, 1280);
+    expect(await evaluate(`[${MOVES}.length, box('r1'), box('r2')]`)).toEqual([0, [0, 0, 320, 800], [320, 0, 960, 800]]);
+  }, 1280);
+  // Nothing selected, the platform's placeholder and the author's move with the detail's start, the author's keeping its
+  // far edge at the window's
+  await inChrome(page(stack()), async (evaluate, size, click, call) => {
+    await pose(call, 951);
+    await pose(call, 951, 456);
+    expect(await evaluate(`[${at(100)}[0], placeholder('nav')[1]]`)).toEqual([spring(320, 456, 100), spring(320, 496, 100)]);
+  }, 951);
+  // The route that asks for the split says otherwise with its `-exact-layout-transition`, as the web host writes it:
+  // `0s` places the columns at once, and a curve moves them on it, here halfway at half its time
+  await inChrome(page(stack()), async (evaluate, size, click, call) => {
+    await pose(call, 951);
+    await evaluate(pick);
+    await evaluate(`document.getElementById('r1').style.setProperty('--exact-layout-transition', '0 0 ease')`);
+    await pose(call, 951, 456);
+    expect(await evaluate(`[${MOVES}.length, box('r1')[2], box('r2')[0]]`)).toEqual([0, 456, 496]);
+    await evaluate(`document.getElementById('r1').style.setProperty('--exact-layout-transition', '400 0 linear')`);
+    await pose(call, 951);
+    expect(await evaluate(at(200))).toEqual([388, 408]);
+  }, 1280);
+  const own = '<div navigationSplit="placeholder" id="own" style="display:none"><span>Pick a person</span></div>';
+  await inChrome(page(stack(own)), async (evaluate, size, click, call) => {
+    await pose(call, 951);
+    await pose(call, 951, 456);
+    expect(await evaluate(`(r => [Math.round(r.left), Math.round(r.right)])((${at(100)}, document.getElementById('own').getBoundingClientRect()))`)).toEqual([spring(320, 496, 100), 951]);
+  }, 951);
 }, 120000);
 
 // Stage 6d's projection inputs. These DOM fixtures test navigation.js, not
@@ -923,4 +1206,45 @@ check('nested navigation roots naming one Back control id leave each other\'s ma
     expect(await evaluate(markOf('i2'))).toBe('');
     expect(await evaluate(quietMarks)).toBe(0);
   });
+}, 60000);
+
+// LLP 1127 D14 & D19 (r45): a modal route with `navigationInspector=true` projects as a non-modal trailing column
+// beside a wide split when room fits (`splitDetail + 320 + 320`), falling back to a modal sheet below that width.
+check('navigationInspector projects as a trailing non-modal column when wide enough and falls back to a sheet', async () => {
+  const insp = `<div navigationKey="3" id="r3" navigationPresentation="modal" data-navigationinspector="true" style="${abs}"><header><button id="back" data-exact-on="press" onclick="select(2)">Close</button><h2>Info</h2></header><button id="insp-btn">Inside</button></div>`;
+  const tabbed = `<main id="nav" navigationKey="3" navigationBack="back" style="width:100%;height:100%;display:flex;flex-direction:column;position:relative">
+    <div id="panels" style="flex:1 1 0%;min-height:0;position:relative">
+      <div role="tabpanel" id="p1" style="${abs}">${list('r1', 1)}${detail('r2', 2)}${insp}</div>
+      <div role="tabpanel" id="p2" style="${abs}">${list('t1', 10, false)}</div>
+    </div>${BAR}</main>`;
+  await inChrome(page(tabbed), async (evaluate, size) => {
+    // 1280px wide with 240px sidebar -> 1040px container >= 320 + 320 + 320 (960px): 3 columns, all live, no scrim.
+    expect(await evaluate(`[document.getElementById('r3').getAttribute('data-exact-split'), box('r1'), box('r2'), box('r3'), shown('r1'), shown('r2'), shown('r3'), document.getElementById('p1').getAttribute('data-exact-scrim'), document.getElementById('bar').inert, off()]`))
+      .toEqual(['inspector', [240, 0, 320, 800], [560, 0, 400, 800], [960, 0, 320, 800], true, true, true, null, false, ['p2']]);
+    // Escape while focus is outside the inspector leaves it open; inside the inspector closes it via its Back control.
+    await evaluate(`document.getElementById('r1-ada').focus(); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+    expect(await evaluate(`document.getElementById('nav').getAttribute('navigationKey')`)).toBe('3');
+    await evaluate(`document.getElementById('insp-btn').focus(); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+    expect(await evaluate(`document.getElementById('nav').getAttribute('navigationKey')`)).toBe('2');
+    await evaluate(`select('3')`);
+    // Narrow to 1100px -> 860px container < 960px: falls back to modal sheet with scrim and inert list/detail/tab bar.
+    await size(1100);
+    expect(await evaluate(`[document.getElementById('r3').hasAttribute('data-exact-split'), shown('r1'), shown('r2'), shown('r3'), document.getElementById('p1').getAttribute('data-exact-scrim'), document.getElementById('bar').inert]`))
+      .toEqual([false, false, false, true, 'on', true]);
+    // Widen back to 1280px: returns to 3rd column cleanly.
+    await size(1280);
+    expect(await evaluate(`[document.getElementById('r3').getAttribute('data-exact-split'), box('r2'), box('r3'), shown('r1'), shown('r2'), document.getElementById('p1').getAttribute('data-exact-scrim'), document.getElementById('bar').inert]`))
+      .toEqual(['inspector', [560, 0, 400, 800], [960, 0, 320, 800], true, true, 'off', false]);
+  }, 1280);
+  // Explicit width `navigationSplit="440"` -> fits 3 columns at 1080px (440 + 320 + 320), sheet at 1079px.
+  const custom = `<main id="nav" navigationKey="3" navigationBack="back" style="width:100%;height:100%;position:relative">${list('r1', 1, true, 'navigationSplit="440"')}${detail('r2', 2)}${insp}</main>`;
+  await inChrome(page(custom), async (evaluate, size) => {
+    expect(await evaluate(`[document.getElementById('r3').getAttribute('data-exact-split'), box('r1'), box('r2'), box('r3')]`))
+      .toEqual(['inspector', [0, 0, 440, 800], [440, 0, 320, 800], [760, 0, 320, 800]]);
+    // A commit's style write replaces the route's inline style, and with it the width navigation.js wrote: the column keeps its width.
+    expect(await evaluate(`(document.getElementById('r3').style.removeProperty('--exact-split-inspector'), box('r3'))`)).toEqual([760, 0, 320, 800]);
+    await size(1079);
+    expect(await evaluate(`[document.getElementById('r3').hasAttribute('data-exact-split'), shown('r1'), shown('r2'), document.getElementById('nav').getAttribute('data-exact-scrim')]`))
+      .toEqual([false, false, false, 'on']);
+  }, 1080);
 }, 60000);

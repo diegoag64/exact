@@ -388,8 +388,8 @@ pub fn prop_ty(prop: PropId) -> PropTy {
 }
 /// Whether an attribute sets style rows.
 pub fn style(name: &str) -> bool {
-    // A state part's row (`:disabled opacity`, LLP 1121 D8) is the row it is.
-    let name = contract_syntax::state::state_of(name).map_or(name, |(_, row)| row);
+    // A state part's row (`:disabled opacity`, LLP 1121 D8) or `@media` row is the row it is.
+    let name = contract_syntax::media::base_attr(name);
     matches!(
         attr(name),
         Some(AttrTarget::Styles(_) | AttrTarget::Flex | AttrTarget::Shorthand)
@@ -617,6 +617,7 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "image" => AttrTarget::Prop(p("headImage")),
         "canonical" => AttrTarget::Prop(p("headCanonical")),
         "robots" => AttrTarget::Prop(p("headRobots")),
+        "themeColor" => AttrTarget::Prop(p("headThemeColor")),
         "status" => AttrTarget::Prop(p("headStatus")),
         "edited" => AttrTarget::Prop(p("headEdited")),
         // `scroll document=(expr)`: the page's scroller when it holds (LLP 1048.003 D4); bare is `=true`.
@@ -641,11 +642,11 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "navigationAccessoryScrollEdgeEffect" => AttrTarget::Prop(p(name)),
         "navigationPresentation" | "navigationVerticalBar" => AttrTarget::Prop(p(name)),
         "navigationHistory" | "navigationDetent" | "navigationSizing" => AttrTarget::Prop(p(name)),
-        "navigationBack" | "navigationBar" => AttrTarget::Prop(p(name)),
+        "navigationBack" | "navigationBar" | "navigationInspector" => AttrTarget::Prop(p(name)),
         // @ref LLP 1125 D11 — the Screen Wake Lock API's one type, on any element.
         "wakelock" => AttrTarget::Prop(p("wakelock")),
-        // @ref LLP 1133.029 D1 — the Screen Orientation API's lock types, on any element.
-        "orientationlock" => AttrTarget::Prop(p("orientationlock")),
+        // @ref LLP 1133.029 D1, LLP 1030.003 D5 — orientation lock and mounted delivery hold, on any element.
+        "orientationlock" | "deliveryHold" => AttrTarget::Prop(p(name)),
         "navigationSource" | "sharedElement" | "arrangement" => AttrTarget::Prop(p(name)),
         // @ref LLP 1013.002 D1 — where the element is shown, by a destination's `id`.
         "portal" => AttrTarget::Prop(p("portal")),
@@ -653,8 +654,8 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "navigationScroll" => AttrTarget::Prop(p("navigationScroll")),
         // @ref LLP 1075.003 §9.17 — the root tablist's tab bar accessory, by HTML id.
         "navigationTabAccessory" => AttrTarget::Prop(p("navigationTabAccessory")),
-        // @ref LLP 1116.004 D1.2 — a wide window's split: "none", or the list column's width.
-        "navigationSplit" => AttrTarget::Prop(p("navigationSplit")),
+        // @ref LLP 1116.004 D1.2, LLP 1127 D12 — a wide window's split ("none", or the list column's width), and its restore.
+        "navigationSplit" | "navigationSplitRestore" => AttrTarget::Prop(p(name)),
         // @ref LLP 1075.003.000 — the node the app's native code receives.
         "hatch" => AttrTarget::Prop(p("hatch")),
         "closedby" => AttrTarget::Prop(p("closedby")),
@@ -704,10 +705,11 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "autocapitalize" => AttrTarget::Prop(p("autocapitalize")),
         "autocorrect" => AttrTarget::Prop(p("autocorrect")),
         "spellcheck" => AttrTarget::Prop(p("spellcheck")),
-        // The viewport meta's `viewport-fit=cover`, read from the first root
-        // (LLP 1008 §9): the layout viewport becomes the whole screen and
-        // `env(safe-area-inset-*)` lengths carry the insets.
+        "writingsuggestions" => AttrTarget::Prop(p("writingSuggestions")),
+        // The viewport meta's `viewport-fit=cover`, read from the first root (LLP 1008 §9): the
+        // layout viewport becomes the whole screen and `env(safe-area-inset-*)` carries the insets.
         "viewport-fit" => AttrTarget::Prop(p("viewportFit")),
+        "overscan" => AttrTarget::Prop(p("overscan")),
         // The status bar's text over this node's screen, from state (LLP 1105).
         "navigation-bar-style" => AttrTarget::Prop(p("navigationBarStyle")),
         "status-bar-style" => AttrTarget::Prop(p("statusBarStyle")),
@@ -754,10 +756,10 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "destructive" => AttrTarget::Prop(p("destructive")),
         "scrollFollowEnd" => AttrTarget::Prop(p("scrollFollowEnd")),
         "refreshing" => AttrTarget::Prop(p("refreshing")),
-        "keyboardDismissMode" => AttrTarget::Prop(p("keyboardDismissMode")),
+        "keyboardDismissMode" | "keyboardAvoidance" => AttrTarget::Prop(p(name)),
         // @ref LLP 1077 D12 — what a discrete symbol effect plays on.
         "symbolEffectValue" => AttrTarget::Prop(p("symbolEffectValue")),
-        "href" | "target" => AttrTarget::Prop(p(name)),
+        "href" | "target" | "searchStyle" | "searchResultsPlacement" => AttrTarget::Prop(p(name)),
         "disabled" => AttrTarget::Prop(p("disabled")),
         "inert" => AttrTarget::Prop(p("inert")),
         "readonly" => AttrTarget::InvertedBoolProp(p("editable")),
@@ -985,6 +987,7 @@ pub fn renamed(old: &str) -> Option<&'static str> {
         "inputMode" | "keyboardType" => "inputmode",
         "enterKeyHint" | "returnKeyType" => "enterkeyhint",
         "autoComplete" | "textContentType" | "autoCompleteType" => "autocomplete",
+        "writingSuggestions" | "writingToolsBehavior" => "writingsuggestions",
         "viewportFit" | "safeArea" | "safeAreaView" => "viewport-fit",
         "statusBarStyle" | "barStyle" | "StatusBar" => "status-bar-style",
         // UIKit's and SwiftUI's names for a menu's order and for keeping it open.
@@ -1140,6 +1143,7 @@ pub const HEAD_FIELDS: &[&str] = &[
     "image",
     "canonical",
     "robots",
+    "themeColor",
     "status",
     // LLP 1069.010 D6: the document has unsaved changes (a declared deviation).
     "edited",
@@ -1483,7 +1487,7 @@ impl crate::Lowerer<'_> {
                 word("LinkText")
             }
             Some(to) => {
-                let empty = Expr::Binary(BinOp::Eq, Box::new(to.clone()), Box::new(word("")), span);
+                let empty = Expr::Binary(BinOp::Eq, to.clone().into(), word("").into(), span);
                 Expr::Ternary(
                     Box::new(empty),
                     Box::new(word("inherit")),

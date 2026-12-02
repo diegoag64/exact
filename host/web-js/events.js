@@ -13,12 +13,14 @@ import {
   inertAncestor,
   guestMessageAuthorized,
   scrollDrag,
+  pageScroller,
+  scrollPort,
   contextAt,
   liveById,
   isInputClick,
 } from './navigation.js';
-import { Owner, onEnd, Origin, Media, inflight, Sounds, Flushing, FocusQueue, commit, Writes, Finishes, deferForReplacement } from './rt.js';
-import { clock, advance } from './clock.js';
+import { Owner, onEnd, onMount, Origin, Media, inflight, Sounds, Flushing, FocusQueue, commit, Writes, Finishes, deferForReplacement } from './rt.js';
+import { clock, advanceBeforeInput } from './clock.js';
 import { Mutations } from './resources.js';
 import { start } from './mount.js';
 import { input } from './pieces.js';
@@ -28,6 +30,13 @@ import { input } from './pieces.js';
 // `Hosts`)
 export let KeyEvent = null,
   Propagating = null;
+// Host observations rather than the person's act (LLP 1133.023 D7a, runner/src/runner/event.rs `observed`):
+// run as `app` while the page shows (`asShown`), keeping no cause of their own while hidden.
+const OBSERVED = new Set([
+  'load', 'beforeunload', 'midimessage', 'framenavigation', 'framecapture', 'transformgeometry',
+  'loadedmetadata', 'durationchange', 'timeupdate', 'play', 'playing', 'pause', 'ended', 'waiting',
+  'seeking', 'seeked', 'ratechange', 'volumechange', 'canplay', 'fullscreenchange',
+]);
 /** A loaded piece's own handling of an event (files.js's file input): true when handled. */
 export const OnHooks = {};
 export function on(e, kind, f, bind) {
@@ -35,9 +44,10 @@ export function on(e, kind, f, bind) {
   // still lets the event run.
   let received;
   const ends = kind === 'close' || kind === 'scrollend',
+    alive = ends || kind === 'scroll' || kind === 'scrolldragstart' || kind === 'scrolldragend',
     go = f,
     wall = !clock.agent,
-    own = ends ? Owner : null,
+    own = alive ? Owner : null,
     pointer = kind === 'pointerdown' || kind === 'pointerup' || kind === 'pointercancel',
     // another event's handler run inside a pointer handler (a focus it moved) is not that pointer event's: its
     // `stopPropagation()` does not stop it
@@ -53,18 +63,23 @@ export function on(e, kind, f, bind) {
     };
   f = (...a) => {
     const to = wall && start !== null ? Math.max(clock.now, performance.now() - start) : clock.now;
-    // A change action's receipt boundary yields (true): what is due after it runs before the event too.
+    // Drain everything due by the event's arrival, continuing past change receipt boundaries and recoverable refusals (Runner::run_held).
     if (clock.timers.some(t => t.due <= to && !(wall && t.frame)) || Mutations.some(m => m.due <= to || m.next <= to))
-      while (advance(to, wall) === true);
-    if (ends && (!e.isConnected || own?.gone)) return;
-    const outer = Origin.input;
+      advanceBeforeInput(to, wall);
+    if (alive && (!e.isConnected || own?.gone)) return;
+    const isObserved =
+      OBSERVED.has(kind) ||
+      (kind === 'error' && !!e.$media) ||
+      (kind === 'message' && !!e.exactNative) ||
+      (kind === 'close' && e.localName === 'iframe');
+    if (isObserved) return Origin.asShown(Origin.pageShown(), () => run(...a));
     const event = received ?? KeyEvent ?? Propagating;
     const activates = ['press', 'contextmenu', 'dblclick'].includes(kind)
       || (kind === 'key' || kind === 'keycapture') && event?.key !== 'Escape'
       || kind === 'pointerdown' && event?.pointerType === 'mouse'
       || kind === 'pointerup' && event?.pointerType !== 'mouse';
-    Origin.input = activates && (event?.isTrusted || isInputClick(event)) || kind === 'submit' && KeyEvent?.isTrusted === true;
-    try { return run(...a); } finally { Origin.input = outer; }
+    const inputAct = activates && (event?.isTrusted || isInputClick(event)) || kind === 'submit' && KeyEvent?.isTrusted === true;
+    return Origin.as(Origin.person(inputAct), () => run(...a));
   };
   // A queued dialog close (or a scroll's end a due task's removal outlived) can outlive its arm, even while an exit
   // animation keeps the element connected.
@@ -95,7 +110,7 @@ export function on(e, kind, f, bind) {
 // Each event family's binder, passed to `on` by the generated module only where its plan binds that family
 // (emit.rs `binder`), so a plan carries only the families it hears; any other event is a plain listener.
 // An image's `load` and `error` (elements.js `imageEvent`); another element's are plain listeners.
-export const onImage = (e, kind, f, l) => (e.localName === 'img' ? imageEvent(e, kind, f, inflight) : l(kind, () => f()));
+export const onImage = (e, kind, f, l) => (e.localName === 'img' ? imageEvent(e, kind, f, inflight, onMount, onEnd) : l(kind, () => f()));
 // A link with a press is the app's navigation: the browser's is prevented. A modified or other-button click, a `target`
 // or `download`, is the browser's alone and the press does not run, with a router or without (`router`, input-glue.js).
 // a press action taking one more parameter hears the MouseEvent's modifiers (gallery F20) and point (LLP 1021 D2)
@@ -152,14 +167,15 @@ export const onValue = (e, kind, f, l) => {
     if (radio) settleRadios(e, r => r.$checked);
   });
 };
-// Check the reads before settlement can switch a conditional to another arm.
-export function filterInput(e, action) {
+// Check the reads before settlement can switch a conditional to another arm. `control` says the node is a control
+// that shows a `value` (tree.js `controlValue`); any other input is checked only while its type holds text.
+export function filterInput(e, action, control) {
   const run = (...args) => {
     if (deferForReplacement(() => run(...args))) return true;
     return commit(() => {
       const first = Writes.length;
       action(...args);
-      if (first === Writes.length || e.localName === 'input' && !/^(text|search|url|tel|email|password)$/.test(e.type)) return;
+      if (first === Writes.length || !control && e.localName === 'input' && !/^(text|search|url|tel|email|password)$/.test(e.type)) return;
       const { binding, show } = e.$field;
       const assigned = new Set();
       for (let i = first; i < Writes.length; i++) assigned.add(Writes[i][0]);
@@ -192,9 +208,10 @@ export const onBeforeInput = (e, kind, f, l) =>
       KeyEvent = outer;
     }
   });
+// A finger has no hover, as on iOS (LLP 1008): its tap sends an enter and a leave around itself.
 export const onHover = (e, kind, f, l) => {
-  l('pointerenter', () => f(true));
-  return l('pointerleave', () => f(false));
+  l('pointerenter', ev => ev.pointerType === 'touch' || f(true));
+  return l('pointerleave', ev => ev.pointerType === 'touch' || f(false));
 };
 export const onFocusWithin = (e, kind, f, l) =>
   l(kind, ev => {
@@ -359,33 +376,54 @@ export const onMessage = (e, kind, f, l) => {
 };
 // The port's offsets, as the web host sends them (`glue.js` `attach`); an action taking one more parameter hears the
 // `ScrollEvent` record. The boot's restored offset ends no reader's scroll, unless a smooth restore went on to
-// deliver scrolls.
+// deliver scrolls. When `scroll document` makes the document the active scroller (`pageScroller`), the browser fires
+// `scroll` and `scrollend` at `document` (bubbling to `window`), so `document-scroll.js` forwards them here.
 export const onScroll = (e, kind, f, l) => {
-  return l(kind, () => {
+  const own = Owner;
+  const fire = fromDoc => {
+    if (own?.gone) return;
     if (e.$bootScroll) {
       e.$bootScroll = false;
       return;
     }
     e.$bootScrollEnd = false;
-    f(e.scrollLeft, e.scrollTop, [
-      e.scrollLeft,
-      e.scrollTop,
-      e.scrollWidth,
-      e.scrollHeight,
-      e.clientWidth,
-      e.clientHeight,
+    const port = fromDoc ? scrollPort(e) : e;
+    f(port.scrollLeft, port.scrollTop, [
+      port.scrollLeft,
+      port.scrollTop,
+      port.scrollWidth,
+      port.scrollHeight,
+      port.clientWidth,
+      port.clientHeight,
       ...(e.$list?.scrollAnchor() ?? [null, 0]),
       e.$zoom ?? 1,
     ]);
+  };
+  const slot = kind === 'scrollend' ? '$docScrollEnd' : '$docScroll';
+  const doc = () => fire(true);
+  (e[slot] ??= new Set()).add(doc);
+  onEnd(() => e[slot]?.delete(doc));
+  return l(kind, ev => {
+    if (!pageScroller(e) || ev?.$zoom) fire(false);
+    else if (kind === 'scrollend') e.$bootScrollEnd = false;
+    else e.$bootScroll = false;
   });
 };
 export const onScrollend = (e, kind, f, l) => {
-  return l(kind, () => {
+  const own = Owner;
+  const fire = () => {
+    if (own?.gone) return;
     if (e.$bootScrollEnd) {
       e.$bootScrollEnd = false;
       return;
     }
     f();
+  };
+  (e.$docScrollEnd ??= new Set()).add(fire);
+  onEnd(() => e.$docScrollEnd?.delete(fire));
+  return l(kind, ev => {
+    if (!pageScroller(e) || ev?.$zoom) fire();
+    else e.$bootScrollEnd = false;
   });
 };
 // A scroll drag's start and release, one tracker for both (navigation.js `scrollDrag`; Charlie, 2026-11-10): the
@@ -393,12 +431,18 @@ export const onScrollend = (e, kind, f, l) => {
 export const onScrollDrag = (e, kind, f, l) => {
   if (!e.$scrollDrag) {
     e.$scrollDrag = {};
-    scrollDrag(
+    const own = Owner;
+    const onDoc = scrollDrag(
       e,
       l,
       () => e.$scrollDrag.scrolldragstart?.(),
       (vx, vy) => e.$scrollDrag.scrolldragend?.([vx, vy, null, null]),
     );
+    const forward = () => {
+      if (!own?.gone) onDoc();
+    };
+    (e.$docScroll ??= new Set()).add(forward);
+    onEnd(() => e.$docScroll?.delete(forward));
   }
   e.$scrollDrag[kind] = f;
 };
@@ -480,7 +524,7 @@ export const onDragSource = (e, kind, f, l) => {
   e.exactDragEvents = true;
   l(`exact${kind}`, ev => {
     const d = ev.detail;
-    f([d.x, d.y, [], '', '', d.effect, d.shift, d.ctrl, d.alt, d.meta]);
+    f([d.x, d.y, [], '', '', d.effect, d.shift, d.ctrl, d.alt, d.meta, d.cx, d.cy]);
   });
 };
 // Normal blur commits before focusout chooses its DOM path. Flush callbacks run before post-flush focus commands or

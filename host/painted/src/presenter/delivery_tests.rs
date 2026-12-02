@@ -119,6 +119,7 @@ struct UpdateLog {
     module_reads: usize,
     names: Option<Vec<String>>,
     seq: u64,
+    refused: Option<(u64, String)>,
 }
 
 struct StagedModule {
@@ -199,14 +200,22 @@ impl crate::delivery::Store for StagedModule {
         Ok(())
     }
     fn staged_stream_into(&self, _: &mut exact_runner::Delivery) {}
+    fn activation_refused(&mut self, seq: u64, why: &str) {
+        self.log.lock().unwrap().refused = Some((seq, why.to_string()));
+    }
     fn status_into(&self, delivery: &mut exact_runner::Delivery) {
-        let committed = self.log.lock().unwrap().commits > 0;
-        delivery.seq = if committed {
-            self.log.lock().unwrap().seq
-        } else {
-            0
-        };
+        let log = self.log.lock().unwrap();
+        let committed = log.commits > 0;
+        delivery.seq = if committed { log.seq } else { 0 };
         delivery.staged = !committed;
+        if let Some((seq, why)) = &log.refused {
+            delivery.refused_seq = *seq;
+            delivery.refused_reason = if why.contains("not linked") || why.contains("unlinked") {
+                "incompatible".into()
+            } else {
+                "boot".into()
+            };
+        }
     }
 }
 
@@ -1364,4 +1373,79 @@ fn a_touch_the_reader_took_holds_a_replacement_until_the_finger_lifts() {
     let held = p.reload(&plan("three"), ()).unwrap();
     assert_eq!(held, ReloadResult::Held("pointer"));
     assert!(p.set_touching(false));
+}
+
+#[test]
+fn delivery_hold_and_package_hold_defer_replacement_with_app_reason() {
+    let before = crate::test_plan(
+        "component App\n  state active = true\n  action release\n    active = false\n  view\n    column width=200 height=200\n      button press=release testId=\"release\"\n        text \"before\"\n      column display=\"none\"\n        column deliveryHold=active\n          text \"hidden holder\"\n",
+    );
+    let after =
+        crate::test_plan("component App\n  view\n    text \"after\" width=200 height=200\n");
+    let (mut p, error) = Presenter::boot_with_fixture_fonts(
+        &before,
+        (),
+        (240., 200.),
+        1.,
+        PathBuf::new(),
+        PainterChoice::Cpu,
+    )
+    .unwrap();
+    assert!(error.is_none(), "{error:?}");
+    // Mounted `deliveryHold=true` under `display: none` holds warm reload with "app".
+    let held = p.reload(&after, ()).unwrap();
+    assert_eq!(held, ReloadResult::Held("app"));
+    p.run_commands(|| ());
+    assert_eq!(p.replacement_pending(), Some("app"));
+    // Clearing `deliveryHold` lets the queued reload apply.
+    let btn = p
+        .host()
+        .kernel()
+        .node_by_key(p.host().kernel().find_by_test_id("release")[0])
+        .unwrap()
+        .id;
+    p.host_mut()
+        .runner_mut()
+        .dispatch(btn, exact_runner::Event::Press)
+        .unwrap();
+    p.run_commands(|| ());
+    assert_eq!(p.replacement_pending(), None);
+
+    // A native package hold defers reload with "app" until released.
+    assert!(!p.set_package_hold("recording:recording".into(), true));
+    let held = p.reload(&before, ()).unwrap();
+    assert_eq!(held, ReloadResult::Held("app"));
+    assert_eq!(p.replacement_pending(), Some("app"));
+    assert!(p.set_package_hold("recording:recording".into(), false));
+    p.run_commands(|| ());
+    assert_eq!(p.replacement_pending(), None);
+}
+
+#[test]
+fn refused_live_activation_populates_delivery_refused_reason_and_seq() {
+    let current = crate::test_plan("component App\n  view\n    text \"v1\"\n");
+    let (mut p, error) = Presenter::boot_with(
+        &current,
+        (),
+        (200., 200.),
+        1.,
+        PathBuf::new(),
+        PainterChoice::Cpu,
+    )
+    .unwrap();
+    assert!(error.is_none(), "{error:?}");
+    let log = Arc::new(std::sync::Mutex::new(UpdateLog {
+        seq: 3,
+        ..UpdateLog::default()
+    }));
+    // Staged bundle carries corrupt plan bytes -> activate_update refuses and syncs refusedReason/refusedSeq (#2470).
+    p.set_updates(Some(Box::new(StagedModule {
+        plan: Arc::from(b"not a valid plan".as_slice()),
+        log: log.clone(),
+    })));
+    assert!(p.activate_update(()).is_err());
+    assert_eq!(log.lock().unwrap().refused.as_ref().map(|r| r.0), Some(3));
+    let delivery = p.host().runner().delivery();
+    assert_eq!(delivery.refused_reason, "boot");
+    assert_eq!(delivery.refused_seq, 3);
 }

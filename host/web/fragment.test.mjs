@@ -134,9 +134,10 @@ const wasmProperties = `
 const root = document.getElementById('root'), host = { fragmentTurn: 0 }, presence = {}, views = new Map([[1, document.getElementById('port')]]);
 const retiredViews = new WeakSet(), followedScrolls = new Map(), pendingScrolls = new Map(), lists = new WeakSet();
 const agentMode = false, agentKeepsStore = false, log = () => {};
-const prepareContexts = log, syncMedia = log, refreshSymbols = log, syncLists = log, focusAutofocus = log, positionContexts = log, markScrollDocument = log;
+const prepareContexts = log, syncMedia = log, syncMarkup = log, refreshSymbols = log, syncLists = log, focusAutofocus = log, positionContexts = log, markScrollDocument = log;
 const collections = { restyled: log }, navigation = { project: log, apply: op => history.replaceState({ exact: op.top, id: op.top, url: op.url }, '') };
 const loadAfterPaint = () => import('/fragment.js');
+let headOp = null, headTitle, headAddress; const pageSaid = () => [];
 const viewFor = (_, id) => views.get(id);
 ${glueDeclarations(hostFixtureFile(new URL('./wasm/views.js', import.meta.url), 'utf8'), ['applyProps'])}
 ${glueDeclarations(hostFixtureFile(new URL('./wasm/commit.js', import.meta.url), 'utf8'), ['apply'])}
@@ -182,6 +183,8 @@ async function inBrowser(run, { html = '<!doctype html><main id="root"></main>',
 test('the JS router scrolls after obsolete data, keeps a pending activation through scrollBy, and yields to scrollIntoView', () => inBrowser(async page => {
   expect(await page.evaluate(async () => {
     const rt = await import('/host/web-js/rt.js'), { navigation } = await import('/host/web-js/navigation.js');
+    const { installDocumentScroll } = await import('/host/web-js/document-scroll.js');
+    installDocumentScroll();
     rt.clock.agent = true;
     rt.routes([['home', '/', null, true, false]]);
     const nav = rt.sig(rt.launch('/#moves')), arg = rt.sig(0), replies = [];

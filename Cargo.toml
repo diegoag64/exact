@@ -66,9 +66,10 @@ panic = "abort"
 strip = false
 
 # A native production build that optimizes for size over speed (LLP 1047.001
-# D9): the default for embeds. Apps opt in with `host.ios.optimize` or
-# `host.macos.optimize: "size"`; `--optimize` overrides the manifest. Its own
-# directory keeps builds for speed and size from rebuilding each other.
+# D9): the default for embeds. Apps opt in with `host.ios.optimize`,
+# `host.macos.optimize` or `host.android.optimize: "size"`; `--optimize`
+# overrides the manifest. Its own directory keeps builds for speed and size from
+# rebuilding each other.
 [profile.size]
 inherits = "release"
 opt-level = "z"
@@ -77,21 +78,33 @@ lto = "fat"
 [profile.size.build-override]
 strip = false
 
-# The iOS and tvOS app default (LLP 1047.001 D9, "balanced"): size, except
-# the five crates LLP 1167's chat replay spent the most time in, at opt-level
-# 3; ExactKit builds with -O. A crate joins the list only with a measurement.
+# The iOS, tvOS and Android app default (LLP 1047.001 D9, "balanced"): size,
+# except the crates LLP 1167's chat replay spent the most time in, plus
+# tiny-skia (2026-12-02, #2804: ARM64 845×845 radial-gradient Canvas 2D
+# 49.8 → 20.5 ms vs speed 19.2 ms, +75.3 KiB / +0.36% on arm64-v8a
+# libcaltrain_android.so, 0 B on Apple) and exact-painted (2026-12-02:
+# 801-node card list paint, 390×844 @2x CPU Raster, 2.20 → 1.24 ms, −44%;
+# +2.37 MiB / +13.0% on stripped arm64-v8a libcaltrain_android.so and
+# +984 KiB / +6.3% on caltrain app-release.apk, 0 B on Apple), at opt-level 3;
+# ExactKit builds with -O. A crate joins the list only with a measurement.
 [profile.balanced]
 inherits = "size"
 
 [profile.balanced.package.exact-kernel]
 opt-level = 3
+# Cargo ranks package.<name> above build-override; keep exact-kernel's build.rs unstripped (exact-kernel itself is an rlib).
+strip = false
 [profile.balanced.package.exact-runner]
 opt-level = 3
 [profile.balanced.package.taffy]
 opt-level = 3
 [profile.balanced.package.exact-apple]
 opt-level = 3
+[profile.balanced.package.exact-painted]
+opt-level = 3
 [profile.balanced.package.exact-data]
+opt-level = 3
+[profile.balanced.package.tiny-skia]
 opt-level = 3
 
 [profile.balanced.build-override]

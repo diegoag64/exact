@@ -224,7 +224,7 @@ test("a render's source facade reads no secret and refuses writes before calling
 });
 
 // The Rust parser's normalized `secret.keep token user-presence optional` and `secret.keep key user-presence`.
-const presence = { entries: [[1, "secret.keep token user-presence optional", ["secret-keep", "token"], null], [2, "secret.keep key user-presence", ["secret-keep", "key"], null]], error: null, keepsNoAnswers: false, seal: "b130c25d0bbbe8c6", version: 1 };
+const presence = { entries: [[1, "secret.keep token user-presence optional", ["secret-keep", "token"], null], [2, "secret.keep key user-presence", ["secret-keep", "key"], null]], error: null, seal: "b130c25d0bbbe8c6", version: 1 };
 
 test("every write to a name that must be locked is refused before either backing store changes (LLP 1133.010 D15)", async () => {
   const backing = Object.assign(new Map([['key', 'older']]), { exclusive: (_name, work) => work() }), puts = [];
@@ -406,6 +406,7 @@ test('the render fetch boundary defers effective credentials before the cache or
         catch (error) { if (!error.renderDeferred) throw error; deferred.push(true); }
         return { activate: 'eager', deferred };
       };`,
+    '.gen/page-style.json': '[]',
   };
   let page;
   try {

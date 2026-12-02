@@ -5,6 +5,18 @@
 import UIKit
 
 extension NodeView {
+    /// Its scroll view's snapping: the node's own scroller's, or that of a
+    /// platform scroll view it scrolls in.
+    var scrollSnap: ScrollSnap.State? {
+        extras?.nativeScrollView == nil ? scroll?.snap : extras?.nativeScrollSnap
+    }
+
+    /// The scroll view leaves the node: its snapping is not the next node's.
+    func resetScrollSnap() {
+        scroll?.snap = ScrollSnap.State()
+        if extras?.nativeScrollSnap != nil { extras?.nativeScrollSnap = ScrollSnap.State() }
+    }
+
     package func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
         guard scrollView === self.scrollView else { return }
         var listVelocity = velocity
@@ -12,6 +24,7 @@ extension NodeView {
         // millisecond and positive as the offset grows, as the web's
         // scrollLeft/scrollTop, and the rest decided below, in those coordinates.
         defer {
+            if let sv = scrollView as? ScrollView { listVelocity = sv.constrainDragEnd(&targetContentOffset.pointee, velocity: listVelocity) }
             if handlers.contains("scrolldragend"), listVelocity.x.isFinite, listVelocity.y.isFinite {
                 let rest = targetContentOffset.pointee
                 presenter?.scrollDrag(id, (listVelocity, CGPoint(x: rest.x + scrollLeftInset(scrollView), y: rest.y + scrollTopInset(scrollView))))
@@ -59,6 +72,7 @@ extension NodeView {
     func pagesByViewport(_ scrollView: UIScrollView) -> Bool {
         let inset = scrollView.adjustedContentInset
         guard let kind = ScrollSnap.Kind(style["scroll_snap_type"]?.string), kind.mandatory, kind.x != kind.y,
+              kind.y ? scrollView.allowsVerticalScroll : scrollView.allowsHorizontalScroll,
               inset.top == 0, inset.bottom == 0, kind.y || inset.left == 0 && inset.right == 0 else { return false }
         let vertical = kind.y, port = vertical ? scrollView.bounds.height : scrollView.bounds.width
         let sides = vertical ? ["top", "bottom"] : ["left", "right"]
@@ -96,9 +110,11 @@ extension NodeView {
         let suppressed = PinchLift.consume(for: scrollView)
         if suppressed { scrollView.setContentOffset(scrollView.contentOffset, animated: false) }
         let pan = suppressed ? .zero : scrollView.panGestureRecognizer.velocity(in: scrollView)
-        let velocity = CGPoint(x: -pan.x / 1000, y: -pan.y / 1000), reach = 0.99 / (1 - 0.99), at = scrollView.contentOffset
-        let rest = suppressed ? at : snappedOffset(CGPoint(x: at.x + velocity.x * reach, y: at.y + velocity.y * reach), in: scrollView, release: at,
+        var velocity = CGPoint(x: -pan.x / 1000, y: -pan.y / 1000)
+        let reach = 0.99 / (1 - 0.99), at = scrollView.contentOffset
+        var rest = suppressed ? at : snappedOffset(CGPoint(x: at.x + velocity.x * reach, y: at.y + velocity.y * reach), in: scrollView, release: at,
                                   drag: (dragStart(scrollView), velocity))
+        if let sv = scrollView as? ScrollView { velocity = sv.constrainDragEnd(&rest, velocity: velocity) }
         // The rule's rest is recorded either way, for a re-snap after layout (`resnap`).
         guard handlers.contains("scrolldragend") else { return }
         presenter?.scrollDrag(id, (velocity, CGPoint(x: rest.x + scrollLeftInset(scrollView), y: rest.y + scrollTopInset(scrollView))))
@@ -129,23 +145,54 @@ extension NodeView {
         guard let kind = ScrollSnap.Kind(style["scroll_snap_type"]?.string) else { return nil }
         var result = proposed, snapped = false
         let x = drag.map { ($0.start.x, ScrollSnap.way($0.velocity.x)) }, y = drag.map { ($0.start.y, ScrollSnap.way($0.velocity.y)) }
-        if kind.x, let r = rest(false, kind, proposed.x, in: scrollView, revealing: target, release: release?.x ?? proposed.x, flick: x, keeping: keeping) {
+        if kind.x, keeping || scrollView.allowsHorizontalScroll,
+           let r = rest(false, kind, proposed.x, in: scrollView, revealing: target, release: release?.x ?? proposed.x, flick: x, keeping: keeping) {
             result.x = r; snapped = true
         }
-        if kind.y, let r = rest(true, kind, proposed.y, in: scrollView, revealing: target, release: release?.y ?? proposed.y, flick: y, keeping: keeping) {
+        if kind.y, keeping || scrollView.allowsVerticalScroll,
+           let r = rest(true, kind, proposed.y, in: scrollView, revealing: target, release: release?.y ?? proposed.y, flick: y, keeping: keeping) {
             result.y = r; snapped = true
         }
         return snapped ? result : nil
     }
 
-    /// CSS Scroll Snap 1 §5.5: a mandatory scroller at rest on a snap area
-    /// follows it when a batch moves it, and when it went, rests on the
-    /// position nearest (`ScrollSnap.resnap`).
-    func resnap() {
-        guard let sv = scrollView, !sv.isTracking, !sv.isDecelerating, ScrollSnap.Kind(style["scroll_snap_type"]?.string)?.mandatory == true,
-              let to = snapTarget(sv.contentOffset, in: sv, keeping: true).map({ PixelGrid.offset($0, in: sv) }),
-              abs(to.x - sv.contentOffset.x) > 0.5 || abs(to.y - sv.contentOffset.y) > 0.5 else { return }
+    /// CSS Scroll Snap 1 §4.1.3: after a batch whose `layout` may have moved
+    /// the areas, a mandatory scroller at rest on one follows it, and when it
+    /// went, rests on the position nearest (`ScrollSnap.resnap`). §4.1.2: one
+    /// whose type a commit turned mandatory is re-snapped, from the area it
+    /// rested on or to the position nearest, once no scroll holds it and it
+    /// has a layout box (`ScrollSnap.State.typeChangeOwed`).
+    func resnap(layout: Bool = true) {
+        guard let sv = scrollView, let state = scrollSnap else { return }
+        let owed = state.typeChangeOwed
+        // The owed re-snap is the outermost batch's to judge, or a scroll's end (`Presenter.settleOwedSnaps`).
+        guard owed != layout else { return }
+        guard ScrollSnap.Kind(style["scroll_snap_type"]?.string)?.mandatory == true else { return state.finishTypeChange() }
+        if owed {
+            // Not while a finger, UIKit, the app's own scroll or a zoom moves it, nor before it has a box or a held offset is written.
+            guard hasScrollLayoutBox, hiddenScroll == nil, pendingScrollTop == nil, pendingScrollLeft == nil, !sv.bounds.isEmpty,
+                  !scrollUnderWay(sv), !authorOwnsScroll(sv), !sv.isZooming, !sv.isZoomBouncing, !followingEndAnimated, toTopBegan == nil,
+                  scrollEnd?.live != true else { return }
+        } else {
+            guard sv is ScrollView, !sv.isTracking, !sv.isDecelerating else { return }
+        }
+        let at = sv.contentOffset, target = snapTarget(at, in: sv, keeping: true)
+        if owed { state.finishTypeChange() }
+        guard let target else { return }
+        var to = PixelGrid.offset(target, in: sv)
+        if owed {
+            // An axis that does not snap is not moved to the pixel grid.
+            if target.x == at.x { to.x = at.x }
+            if target.y == at.y { to.y = at.y }
+        }
+        guard abs(to.x - at.x) > 0.5 || abs(to.y - at.y) > 0.5 else { return }
         sv.contentOffset = to
+    }
+
+    /// A scroll ended, outside a batch: the re-snap it held, if one is owed.
+    package func finishPendingSnap() {
+        guard scrollSnap?.typeChangeOwed == true, let presenter, !presenter.applying, !presenter.resetting, presenter.views[id] === self else { return }
+        resnap(layout: false)
     }
 
     private func rest(_ vertical: Bool, _ kind: ScrollSnap.Kind, _ proposed: CGFloat, in scrollView: UIScrollView, revealing target: UIView?, release: CGFloat,
@@ -172,14 +219,19 @@ extension NodeView {
                 minimum: Double(range.lowerBound), maximum: Double(range.upperBound), distance: Double(distance)) {
             areas.append(ScrollSnap.Area(from: CGFloat(position), to: CGFloat(position), stop: false))
         }
-        let axis = vertical ? 1 : 0, sv = scrollView as? ScrollView
+        let axis = vertical ? 1 : 0, state = scrollSnap
         func pick() -> CGFloat? {
             keeping
-                ? ScrollSnap.resnap(areas, rested: sv?.snapRested[axis] ?? .init(), current: wanted, mandatory: kind.mandatory, port: port)
+                ? ScrollSnap.resnap(areas, rested: state?.rested[axis] ?? .init(), current: wanted, mandatory: kind.mandatory, port: port,
+                                    typeChanged: state?.typeChangeOwed == true)
                 : ScrollSnap.rest(held.isEmpty ? areas : held, projected: wanted, release: release + shift, start: flick.map { $0.start + shift },
                                   way: flick?.way ?? 0, mandatory: kind.mandatory || !held.isEmpty, port: port)
         }
-        guard var rest = pick() else { return nil }
+        guard var rest = pick() else {
+            // A proximity release the rule leaves where it is rests on no area.
+            if !keeping, !kind.mandatory { state?.rested[axis] = .init() }
+            return nil
+        }
         // An unmounted `always` row between the release and the rest holds it too.
         if held.isEmpty, !keeping, abs(rest - release - shift) > 0.5, presenter?.collections.snapshot(id)?.horizontal == !vertical,
            let stop = presenter?.session?.runtime.collectionSnapStop(id, release: Double(release + shift), rest: Double(rest), port: Double(port),
@@ -187,7 +239,7 @@ extension NodeView {
             areas.append(ScrollSnap.Area(from: CGFloat(stop), to: CGFloat(stop), stop: true))
             rest = pick() ?? rest
         }
-        sv?.snapRested[axis] = ScrollSnap.Rested(rest, in: areas)
+        if let state { state.rested[axis] = ScrollSnap.Rested(rest, in: areas, kept: keeping ? state.rested[axis].id : 0) }
         return rest - shift
     }
 
@@ -231,7 +283,8 @@ extension NodeView {
                 visitFlat(id, in: host)
             }
         }
-        visit(scrollView)
+        // A node scroller holds its children in its content view (`ScrollContent`)
+        visit((scrollView as? ScrollView)?.content ?? scrollView)
         return (areas, held)
     }
 }

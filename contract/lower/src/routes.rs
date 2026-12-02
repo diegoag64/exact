@@ -12,6 +12,16 @@ pub(crate) mod tab_accessory;
 impl Lowerer<'_> {
     pub(super) fn declare_routes(&mut self, file: &File) {
         let Some(routes) = &file.routes else { return };
+        let (table_external, table_fallback) = match routes_header_policy(routes) {
+            Ok(policy) => policy,
+            Err(e) => {
+                self.errors.push(e);
+                (exact_plan::ExternalPolicy::Link, None)
+            }
+        };
+        let mut ids = Vec::with_capacity(routes.rows.len());
+        let mut effective = Vec::with_capacity(routes.rows.len());
+        let mut row_fallbacks = Vec::with_capacity(routes.rows.len());
         for row in &routes.rows {
             let id = self.b.route(
                 &row.name,
@@ -20,11 +30,18 @@ impl Lowerer<'_> {
                 row.tab,
                 row.notfound,
             );
-            match route_policy(row) {
-                Ok((render, activate, paint)) => {
-                    self.b.set_route_policy(id, render, activate, paint)
+            ids.push(id);
+            match route_policy(row, table_external) {
+                Ok((render, activate, paint, external, fallback)) => {
+                    self.b.set_route_policy(id, render, activate, paint);
+                    effective.push(external);
+                    row_fallbacks.push(fallback);
                 }
-                Err(e) => self.errors.push(e),
+                Err(e) => {
+                    self.errors.push(e);
+                    effective.push(table_external);
+                    row_fallbacks.push(None);
+                }
             }
             // @ref LLP 1048.000 D2 — the source listing its pages, and its
             // arguments (values, as types checked).
@@ -42,10 +59,65 @@ impl Lowerer<'_> {
                 self.b.set_route_pages(id, source, &args);
             }
         }
+        let has_restricted = table_external == exact_plan::ExternalPolicy::None
+            || effective
+                .iter()
+                .any(|e| *e == exact_plan::ExternalPolicy::None);
+        let table_fb_id = match table_fallback {
+            Some((name, span)) if !has_restricted => {
+                self.errors.push(LowerError {
+                    id: "lower-route-field",
+                    message: format!(
+                        "`fallback={name}` on `routes` has no effect because no route has `external=none`"
+                    ),
+                    span,
+                });
+                None
+            }
+            Some((name, span)) => match resolve_fallback(name, span, &routes.rows, &effective) {
+                Ok(id) => Some(id),
+                Err(e) => {
+                    self.errors.push(e);
+                    None
+                }
+            },
+            None => None,
+        };
+        for (i, id) in ids.iter().copied().enumerate() {
+            let fb = match row_fallbacks[i] {
+                Some((name, span)) => {
+                    match resolve_fallback(name, span, &routes.rows, &effective) {
+                        Ok(fb_id) => Some(fb_id),
+                        Err(e) => {
+                            self.errors.push(e);
+                            None
+                        }
+                    }
+                }
+                None if effective[i] == exact_plan::ExternalPolicy::None => table_fb_id,
+                None => None,
+            };
+            if effective[i] != exact_plan::ExternalPolicy::Link || fb.is_some() {
+                self.b.set_route_external(id, effective[i], fb);
+            }
+        }
         // @ref LLP 1116.009 D2 — the `notfound` the compiler writes: the
         // table `contract_types::routes` checked, in the plan.
         if contract_syntax::implicit_notfound(file) {
-            self.b.route("notfound", "", None, false, true);
+            let root = routes.rows.iter().position(|r| r.tab).unwrap_or(0);
+            let nf = self.b.route(
+                "notfound",
+                "",
+                Some(exact_plan::RoutesId(root as u32)),
+                false,
+                true,
+            );
+            if table_external == exact_plan::ExternalPolicy::None {
+                self.b.set_route_external(nf, table_external, table_fb_id);
+            }
+        }
+        if table_external != exact_plan::ExternalPolicy::Link || table_fb_id.is_some() {
+            self.b.set_routes_external(table_external, table_fb_id);
         }
         // expand inserted this root slot before all authored/lifted states.
         self.b.set_router(self.slots[0]);
@@ -67,27 +139,123 @@ impl Lowerer<'_> {
     }
 }
 
-/// A route's policy fields (LLP 1048.003 D5): `render=client|build|cached|
-/// request`, undeclared `client`; `activate=idle|never|interaction`, inferred when
-/// undeclared; `paint=settled|boot` (LLP 1048.005), undeclared `settled`. Each
-/// value is a word, read by its spelling.
-fn route_policy(
-    row: &contract_syntax::RouteDecl,
+/// Table-level external-entry defaults on `routes <slot>` (LLP 1038 D2/D8):
+/// `external=link|none` (undeclared `link`) and optional `fallback=<route>`.
+fn routes_header_policy(
+    routes: &contract_syntax::RoutesDecl,
+) -> Result<(exact_plan::ExternalPolicy, Option<(&str, Span)>), LowerError> {
+    use exact_plan::ExternalPolicy;
+    let mut external = ExternalPolicy::Link;
+    let mut fallback = None;
+    for field in &routes.fields {
+        let word = match &field.value {
+            Expr::Ident(word, _) => word.as_str(),
+            Expr::None(_) => "none",
+            _ => "",
+        };
+        let refusal = match (field.name.as_str(), word) {
+            ("external", "link") => {
+                external = ExternalPolicy::Link;
+                continue;
+            }
+            ("external", "none") => {
+                external = ExternalPolicy::None;
+                continue;
+            }
+            ("fallback", name) if !name.is_empty() => {
+                fallback = Some((name, field.span));
+                continue;
+            }
+            ("external", _) => {
+                "`external` is a word: link or none (write `external=none`, not a quoted string)"
+                    .to_owned()
+            }
+            ("fallback", _) => {
+                "`fallback` is a route name declared in this `routes` block (write `fallback=name`, not a quoted string)"
+                    .to_owned()
+            }
+            (other, _) => format!(
+                "a `routes` header has no field `{other}`: it takes `external=` and `fallback=`"
+            ),
+        };
+        return err("lower-route-field", refusal, field.span);
+    }
+    Ok((external, fallback))
+}
+
+/// Validate a declared `fallback=<route>` target against the route table:
+/// must name a non-`notfound`, parameterless route with effective `external=link`.
+fn resolve_fallback(
+    name: &str,
+    span: Span,
+    rows: &[contract_syntax::RouteDecl],
+    effective: &[exact_plan::ExternalPolicy],
+) -> Result<exact_plan::RoutesId, LowerError> {
+    let Some(idx) = rows.iter().position(|r| r.name == name) else {
+        return err(
+            "lower-route-field",
+            format!("fallback route `{name}` is not declared in this `routes` block"),
+            span,
+        );
+    };
+    let target = &rows[idx];
+    if target.notfound {
+        return err(
+            "lower-route-field",
+            "fallback route `notfound` has no literal path; name a declared route".to_owned(),
+            span,
+        );
+    }
+    if target.pattern.split('/').any(|s| s.starts_with(':')) {
+        return err(
+            "lower-route-field",
+            format!(
+                "fallback route `{name}` has path parameters; an external fallback must be a literal path"
+            ),
+            span,
+        );
+    }
+    if effective[idx] != exact_plan::ExternalPolicy::Link {
+        return err(
+            "lower-route-field",
+            format!(
+                "fallback route `{name}` has `external=none`; an external fallback must admit external entry (`external=link`)"
+            ),
+            span,
+        );
+    }
+    Ok(exact_plan::RoutesId(idx as u32))
+}
+
+/// A route's policy fields (LLP 1048.003 D5, LLP 1038 D2/D8): `render=client|
+/// build|cached|request`, undeclared `client`; `activate=idle|never|
+/// interaction`, inferred when undeclared; `paint=settled|boot` (LLP 1048.005),
+/// undeclared `settled`; `external=link|none` (inherits the `routes` header's
+/// default) and optional `fallback=<route>` when `external=none`.
+#[allow(clippy::type_complexity)]
+fn route_policy<'a>(
+    row: &'a contract_syntax::RouteDecl,
+    table_external: exact_plan::ExternalPolicy,
 ) -> Result<
     (
         exact_plan::RenderPolicy,
         exact_plan::ActivatePolicy,
         exact_plan::PaintPolicy,
+        exact_plan::ExternalPolicy,
+        Option<(&'a str, Span)>,
     ),
     LowerError,
 > {
-    use exact_plan::{ActivatePolicy, PaintPolicy, RenderPolicy};
+    use exact_plan::{ActivatePolicy, ExternalPolicy, PaintPolicy, RenderPolicy};
     let mut render = RenderPolicy::Client;
     let mut activate = ActivatePolicy::Inferred;
     let mut paint = PaintPolicy::Settled;
+    let mut external = table_external;
+    let mut fallback = None;
     for field in &row.fields {
         let word = match &field.value {
             Expr::Ident(word, _) => word.as_str(),
+            Expr::None(_) => "none",
             _ => "",
         };
         let refusal = match (field.name.as_str(), word) {
@@ -127,13 +295,33 @@ fn route_policy(
                 paint = PaintPolicy::Boot;
                 continue;
             }
+            ("external", "link") => {
+                external = ExternalPolicy::Link;
+                continue;
+            }
+            ("external", "none") => {
+                external = ExternalPolicy::None;
+                continue;
+            }
+            ("fallback", name) if !name.is_empty() => {
+                fallback = Some((name, field.span));
+                continue;
+            }
             // Its source call is types' and `declare_routes`'.
             ("pages", _) => continue,
             ("render", _) => "`render` is a word: client, build, cached or request".to_owned(),
             ("activate", _) => "`activate` is a word: idle, never or interaction".to_owned(),
             ("paint", _) => "`paint` is a word: settled or boot".to_owned(),
+            ("external", _) => {
+                "`external` is a word: link or none (write `external=none`, not a quoted string)"
+                    .to_owned()
+            }
+            ("fallback", _) => {
+                "`fallback` is a route name declared in this `routes` block (write `fallback=name`, not a quoted string)"
+                    .to_owned()
+            }
             (other, _) => format!(
-                "a route has no field `{other}`: it takes `render=`, `activate=`, `paint=` and `pages=`"
+                "a route has no field `{other}`: it takes `render=`, `activate=`, `paint=`, `pages=`, `external=` and `fallback=`"
             ),
         };
         return err(
@@ -141,6 +329,18 @@ fn route_policy(
             format!("{refusal} (route `{}`)", row.name),
             field.span,
         );
+    }
+    if let Some((_, span)) = fallback {
+        if external != ExternalPolicy::None {
+            return err(
+                "lower-route-field",
+                format!(
+                    "`fallback=` applies only to a route with `external=none` (route `{}`)",
+                    row.name
+                ),
+                span,
+            );
+        }
     }
     // A parameterized route renders at build only the pages `pages=` lists
     // (LLP 1048.000 D2); `pages=` names pages a build or a server renders.
@@ -181,7 +381,7 @@ fn route_policy(
             row.span,
         );
     }
-    Ok((render, activate, paint))
+    Ok((render, activate, paint, external, fallback))
 }
 
 /// Where an element sits relative to a navigation root (LLP 1038 D6, LLP
@@ -267,7 +467,7 @@ pub(crate) fn split_text(e: &Expr) -> Option<String> {
 
 /// A string literal's text, or a template's whose every part is literal, as
 /// a component's prop can leave one: what the attribute says, whatever the app does.
-fn constant_text(e: &Expr) -> Option<String> {
+pub(crate) fn constant_text(e: &Expr) -> Option<String> {
     match e {
         // A literal a component's typed prop passed keeps its type's wrapper (`use_node.rs`)
         Expr::Typed(inner, ..) => constant_text(inner),
@@ -472,6 +672,28 @@ impl NavPlace {
                 attrs.iter().find(|a| a.name == "navigationBack").unwrap().span,
             );
         }
+        // @ref LLP 1127 §7 — an inspector is a sheet a wide split shows beside its
+        // detail, so it is said on a sheet route.
+        if let Some(a) = attrs.iter().rev().find(|a| a.name == "navigationInspector") {
+            // A bound presentation may be a sheet; a literal one must be.
+            let sheet = match attrs
+                .iter()
+                .rev()
+                .find(|a| a.name == "navigationPresentation")
+                .map(|a| &a.value)
+            {
+                Some(Expr::Str(word, _)) => word == "modal",
+                Some(_) => true,
+                None => false,
+            };
+            if !self.is_route(attrs) || !sheet {
+                return err(
+                    "lower-attr-value",
+                    "`navigationInspector` belongs on a sheet route (a route with `navigationPresentation=\"modal\"`): an expanded split on iOS, a wide web split, or macOS shows that sheet as a trailing inspector column",
+                    a.span,
+                );
+            }
+        }
         // @ref LLP 1115.000 D5.2 — the bar is each route's, so `navigationBar`
         // is a route's word: on the root or on a box inside a screen no host
         // reads it, and the screen would keep the bar it meant to drop.
@@ -511,7 +733,7 @@ impl NavPlace {
         }
         popover::check(attrs, self.is_route(attrs))?;
         allocation::check(attrs, self.is_route(attrs))?;
-        // AppKit's full-size content, read on a popover route and the window's root route (LLP 1123 D7, D16)
+        // Full-size content under platform chrome: macOS popover/root (LLP 1123 D7, D16) and Android/painted modal sheet (LLP 1115.001 D10)
         if let Some(a) = attrs
             .iter()
             .rev()
@@ -520,7 +742,7 @@ impl NavPlace {
             if !self.is_route(attrs) {
                 return err(
                     "lower-attr-value",
-                    "`navigationFullSizeContent` is read only on a route (an element with a `navigationKey`): on a popover route, whether its content runs under the popover's arrow; on the window's root route, whether the window's content runs under its title bar; elsewhere no host reads it",
+                    "`navigationFullSizeContent` is read only on a route (an element with a `navigationKey`): on a macOS popover route, whether its content runs under the popover's arrow; on the macOS window's root route, whether the window's content runs under its title bar; on an Android modal route, whether a full-height sheet runs behind the status bar; elsewhere no host reads it",
                     a.span,
                 );
             }
@@ -598,13 +820,32 @@ impl NavPlace {
         if matches!(self, NavPlace::PanelChild(..)) && self.is_route(attrs) {
             if let Some(a) = attrs.iter().find(|a| {
                 a.name == "navigationSplit"
-                    && !matches!(split_text(&a.value).as_deref(), Some("split" | "none"))
+                    && !split_text(&a.value).as_deref().is_some_and(|w| {
+                        matches!(w, "split" | "none")
+                            || exact_kernel::props::split_width(w).is_some()
+                    })
             }) {
                 // A placeholder written on the route is told where the box goes, as off a tab
                 let placeholder = (split_text(&a.value).as_deref() == Some("placeholder"))
                     .then(|| format!(" `\"placeholder\"` marks a box, not a route, which it would hide. {PLACEHOLDER}"))
                     .unwrap_or_default();
-                return err("lower-tab-split", format!("a tab is a split or a stack by construction: write the literal \"split\" or \"none\" for `navigationSplit`, or leave it out. To offer both, declare two tabs or two routes.{placeholder}"), a.span);
+                return err("lower-tab-split", format!("a tab is a split or a stack by construction: write the literal \"split\", \"none\", or a width in px (for example, \"320\") for `navigationSplit`, or leave it out. To offer both, declare two tabs or two routes.{placeholder}"), a.span);
+            }
+        }
+        // @ref LLP 1127 D12 — what a split shows again after a compact Back is one of two words, in a computed
+        // value's arms too
+        if let Some(a) = attrs.iter().find(|a| a.name == "navigationSplitRestore") {
+            for leaf in contract_checking::value_leaves(&a.value) {
+                if let Expr::Str(word, at) = leaf {
+                    if word != "auto" && word != "none" {
+                        let at = if matches!(untyped(&a.value), Expr::Str(..)) {
+                            a.span
+                        } else {
+                            *at
+                        };
+                        return err("lower-attr-value", format!("`navigationSplitRestore=\"{word}\"` is not a value: it takes \"auto\", the platform's (on iOS the detail a Back to the list at a compact width left shows again when the split widens), or \"none\", the empty detail (`contract vocab navigationSplitRestore`)"), at);
+                    }
+                }
             }
         }
         // @ref LLP 1116.006 D2 — the split's placeholder is a plain box, the root route's own child; a

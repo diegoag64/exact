@@ -2,14 +2,27 @@
 //! `header` read as the iOS navigation bar reads it (LLP 1075.003 §9.10,
 //! LLP 1116 D6).
 
+use super::header_face::{face, hidden_visibility, interactive_text, readout_part};
 use super::{computed, has, literal, nested_header, title, BOXES};
-use crate::LowerError;
+use crate::controls::literals;
+use crate::prose::lowers_to_text;
+use crate::{tags, LowerError};
 use contract_checking::{Site, Structure, Visit};
-use contract_syntax::{Attr, Expr, Span};
+use contract_syntax::class::{leaves, ClassLeaf};
+use contract_syntax::{Attr, Expr, Span, StyleDecl};
+use exact_kernel::NodeType;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
+#[path = "header_badge.rs"]
+mod header_badge;
+#[path = "header_group.rs"]
+mod header_group;
+use header_badge::badge_face;
+use header_group::title_group;
+
 /// What the iOS bar makes of one node in a route's header.
-enum Part {
+pub(super) enum Part {
     /// An `if`, `for`, `match`, use or slot, or a computed role or type: the benefit of the doubt.
     Doubt,
     /// Not shown in the header on any host: `display="none"`, or a popover
@@ -18,7 +31,7 @@ enum Part {
     /// `text role="heading"`: the bar's title. An `aria-level` with no role
     /// is not one (LLP 1115.000 D12.5), there or to the bar.
     Heading,
-    /// Another `text`: the subtitle when it is the first after the heading.
+    /// Another text node: the subtitle when it is the first with words after the heading.
     Text,
     /// `input type="search"`: the bar's search field.
     Search,
@@ -35,7 +48,7 @@ enum Part {
     Other,
 }
 
-fn part(node: Visit<'_>) -> Part {
+pub(super) fn part(node: Visit<'_>) -> Part {
     let Some((tag, _, attrs)) = node.element() else {
         return Part::Doubt;
     };
@@ -43,7 +56,27 @@ fn part(node: Visit<'_>) -> Part {
     if literal(attrs, "display") == Some("none") || top_layer(tag, attrs).is_some() {
         return Part::Hidden;
     }
-    if computed(attrs, "role") || computed(attrs, "display") {
+    if computed(attrs, "display") {
+        return Part::Doubt;
+    }
+    if tag == "input" {
+        if let Some(kind) = attrs.iter().rev().find(|attr| attr.name == "type") {
+            let Some(values) = literals(&kind.value) else {
+                return Part::Doubt;
+            };
+            let searches = values
+                .iter()
+                .filter(|kind| kind.eq_ignore_ascii_case("search"))
+                .count();
+            if searches == values.len() {
+                return Part::Search;
+            }
+            if searches != 0 {
+                return Part::Doubt;
+            }
+        }
+    }
+    if computed(attrs, "role") {
         return Part::Doubt;
     }
     let role = literal(attrs, "role");
@@ -52,13 +85,12 @@ fn part(node: Visit<'_>) -> Part {
     }
     // A heading that presses is still the heading, as the kernel's bar
     // takes it (`exact_kernel::bars`).
-    if tag == "text" && role == Some("heading") {
+    if role == Some("heading") && lowers_to_text(tag) {
         return Part::Heading;
     }
     // A link navigates, given the benefit as a pressed thing; a disabled button is a dimmed item.
     let disabled = |a: &Attr| a.name == "disabled" && !matches!(a.value, Expr::Bool(false, _));
     let item = attrs.iter().any(disabled) || commands(attrs);
-    // A link follows its `href`, unless it has none or an empty one (`fact::HREF`).
     let follows = has(attrs, "href") && literal(attrs, "href") != Some("");
     if has(attrs, "press")
         || (tag == "button" && item)
@@ -70,9 +102,8 @@ fn part(node: Visit<'_>) -> Part {
         return Part::Status;
     }
     match tag {
-        "text" => Part::Text,
+        t if lowers_to_text(t) => Part::Text,
         "input" if computed(attrs, "type") => Part::Doubt,
-        "input" if literal(attrs, "type") == Some("search") => Part::Search,
         t if BOXES.contains(&t) => Part::Box,
         _ => Part::Other,
     }
@@ -134,43 +165,14 @@ fn holds_heading(node: Visit<'_>) -> bool {
         .any(|(k, ())| matches!(part(k), Part::Heading))
 }
 
-fn filled(node: Visit<'_>) -> bool {
+pub(super) fn filled(node: Visit<'_>) -> bool {
     let Some((_, _, attrs)) = node.element() else {
         return false;
     };
     has(attrs, "background-color") || has(attrs, "background")
 }
 
-/// `BadgeFace` reads a filled box for shown words, a symbol or a picture.
-fn badge_face(node: Visit<'_>, allow_class: bool) -> bool {
-    fn content(node: Visit<'_>, visible: bool) -> bool {
-        node.children().any(|child| {
-            let Some((tag, positional, attrs)) = child.element() else {
-                return true;
-            };
-            if matches!(part(child), Part::Hidden) {
-                return false;
-            }
-            let visible = match literal(attrs, "visibility") {
-                Some("visible") => true,
-                Some("hidden" | "collapse") => false,
-                _ => visible || computed(attrs, "visibility"),
-            };
-            (visible && matches!(tag, "text" | "image") && has_face_source(positional))
-                || content(child, visible)
-        })
-    }
-    let visible = node.element().is_some_and(|(_, _, attrs)| {
-        !matches!(literal(attrs, "visibility"), Some("hidden" | "collapse"))
-    });
-    let classed = allow_class
-        && node
-            .element()
-            .is_some_and(|(_, _, attrs)| has(attrs, "class"));
-    (filled(node) || classed) && content(node, visible)
-}
-
-fn has_face_source(positional: &[Expr]) -> bool {
+pub(super) fn has_face_source(positional: &[Expr]) -> bool {
     match positional.first() {
         Some(Expr::Str(s, _)) => !s.is_empty(),
         Some(_) => true,
@@ -185,7 +187,7 @@ fn glyph_line(node: Visit<'_>) -> bool {
     let (mut symbols, mut text) = (false, false);
     for k in node.children() {
         match part(k) {
-            Part::Text => text = true,
+            Part::Text => text |= !blank(k),
             Part::Other if symbol(k) => symbols = true,
             Part::Hidden | Part::Status => {}
             _ => return false,
@@ -195,7 +197,7 @@ fn glyph_line(node: Visit<'_>) -> bool {
 }
 
 /// An image whose source is a symbol; a computed source may be one: the benefit.
-fn symbol(node: Visit<'_>) -> bool {
+pub(super) fn symbol(node: Visit<'_>) -> bool {
     let Some((tag, positional, _)) = node.element() else {
         return false;
     };
@@ -246,7 +248,7 @@ fn title_row(row: Visit<'_>) -> bool {
 /// after the subtitle) is said only when it holds in all: it holds whenever
 /// the element shows.
 #[derive(Clone, Copy, Default, PartialEq)]
-enum Place {
+pub(super) enum Place {
     #[default]
     Free,
     Maybe,
@@ -255,7 +257,7 @@ enum Place {
 
 impl Place {
     /// After a choice: taken in every arm, free in every arm, or neither.
-    fn join(arms: impl IntoIterator<Item = Place>) -> Place {
+    pub(super) fn join(arms: impl IntoIterator<Item = Place>) -> Place {
         let arms: Vec<Place> = arms.into_iter().collect();
         if arms.iter().all(|p| *p == Place::Taken) {
             Place::Taken
@@ -267,18 +269,44 @@ impl Place {
     }
 }
 
-/// What the walk of one header has seen.
+/// How a header is walked. `Whole` reads every arm, with the title's parts,
+/// and looks through what its author keeps (`appearance="none"`) for
+/// headings alone. A header that may show no heading is then walked again as
+/// the kernel reads one with no title, where nothing is the title's and a
+/// kept element counts as any other: `Untitled` when no arm shows a heading
+/// and `Whole` passed over kept content, `WithoutHeading` when some arms
+/// show one, passing over the arms that always do.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Reading {
+    #[default]
+    Whole,
+    Untitled,
+    WithoutHeading,
+}
+
+/// What the walk sees in the whole header or its rendering without a title.
 #[derive(Default)]
 struct Bar<'a> {
-    /// The fewest and most headings on any path through the header.
+    reading: Reading,
+    /// The fewest and most headings on the paths read.
     headings: (usize, usize),
     /// The last heading counted: the bar's title when it is the one.
     title: Option<Visit<'a>>,
     /// An `if`, `for`, `match`, use or slot, or a computed role: the
-    /// headings counted may not be all.
+    /// headings counted may not be all. In `WithoutHeading`, which reads its
+    /// arms exactly, a choice is no doubt, and an element a class or a
+    /// computed row may tie to the heading is one.
     doubt: bool,
+    /// The whole-header walk skipped content with `appearance="none"`.
+    has_kept: bool,
+    /// Arms that always show a heading, from the whole-header reading.
+    titled_arms: BTreeSet<(Site, usize)>,
+    /// Items whose contents may have been written for the title.
+    unchecked_items: BTreeSet<Site>,
     /// The heading has been passed, in document order.
     passed: Place,
+    /// The wrapper limiting the subtitle. `None` lets the walk read the whole header.
+    group: Option<Site>,
     subtitle: Place,
     /// The subtitle when it is a line of glyphs, which segments displace
     /// into an item of its own.
@@ -288,23 +316,23 @@ struct Bar<'a> {
     tablist: Place,
     tap: Place,
     uncertain_title_press: bool,
-    /// A bar item, a readout, a search field or a tablist: what a header
-    /// with no heading needs to be the bar.
+    /// The kernel places an item, readout, search field or tablist.
     placed: bool,
     /// What iOS hides: what the heading's own box holds beyond what the
     /// title shows, a second search field or tablist, a button that presses
     /// nothing.
     unplaced: Vec<(Span, String)>,
-    /// An element outside the heading's box that the bar shows as written,
-    /// an item of its own (LLP 1141.004 D1): with no heading, it keeps the
-    /// header in the page.
+    /// What the bar has no place for outside the heading's box (LLP 1141.004 D1).
+    /// With no heading, it keeps the header in the page.
     hosted: Vec<(Span, String)>,
     /// The readouts (`role="status"`), bar items on iOS.
     readouts: Vec<(Span, String)>,
     /// The buttons and links the bar takes as items, and its readouts, for
     /// what the iOS bar draws of them (`refuse`).
     buttons: Vec<Visit<'a>>,
-    statuses: Vec<Visit<'a>>,
+    statuses: Vec<(Visit<'a>, bool)>,
+    /// Subtitle text whose action is lost when the bar draws it.
+    interactive_subtitles: Vec<Span>,
 }
 
 /// A route's `header` that is not the bar, in `lower-header-no-bar`'s words (LLP 1115.000 D5.2).
@@ -314,17 +342,33 @@ pub(super) const NOT_THE_BAR: &str = "the header is drawn in the page as written
 /// author, content to the bar, which lays out a `view` between its items.
 const SPACER: &str = "this `text` with no words";
 
-/// Whether `node` is a `text` of no words written as a literal, or none.
-fn blank(node: Visit<'_>) -> bool {
-    let Some(("text", positional, _)) = node.element() else {
+const OUTSIDE_TITLE: &str =
+    "this text after the heading's box (the title reads its subtitle inside that box)";
+
+/// Whether a text node and its runs contain only white space or no text:
+/// no words for a title, a subtitle or a bar item's title.
+pub(super) fn blank(node: Visit<'_>) -> bool {
+    blank_text(node, |s| s.trim().is_empty())
+}
+
+/// Whether a text node and its runs contain no text at all. `BadgeFace`
+/// draws nothing for such a text, and its box's fill for one of white space.
+pub(super) fn empty(node: Visit<'_>) -> bool {
+    blank_text(node, str::is_empty)
+}
+
+fn blank_text(node: Visit<'_>, is_blank: fn(&str) -> bool) -> bool {
+    let Some((tag, positional, attrs)) = node.element() else {
         return false;
     };
-    node.children().next().is_none()
+    lowers_to_text(tag)
+        && !has(attrs, "datetime")
         && match positional {
             [] => true,
-            [Expr::Str(s, _)] => s.trim().is_empty(),
+            [Expr::Str(s, _)] => is_blank(s),
             _ => false,
         }
+        && node.children().all(|child| blank_text(child, is_blank))
 }
 
 /// The other repairs `lower-header-no-bar` names: a site's header, and the route's own chrome.
@@ -333,26 +377,63 @@ pub(super) const OR_NO_BAR: &str = "; or, for a site's header, say `appearance=\
 /// `lower-header-unplaced`: a node in a route's first `header` that the
 /// iOS navigation bar does not place (LLP 1075.003 §9.10, LLP 1116 D6). The
 /// bar takes one heading as its title (with the symbol images beside it in
-/// its row, `title_row`), the first text after it as the
+/// its row, `title_row`), the first text after it in the title's group as the
 /// subtitle (a filled box before it as the avatar), one search field, one
 /// tablist, the buttons that press, command a popover or a dialog or are disabled, and the
 /// readouts (`role="status"`, LLP 1075.003 §9.15); the rest of the header is hidden
 /// with it. With two headings the bar takes nothing and the header is shown
 /// as written: `lower-header-no-bar`'s (LLP 1116.003 D2.2). With none, the
 /// bar has no title and takes the header only when it places all of it
-/// (`exact_kernel::bars`, issue #364).
+/// (`exact_kernel::bars`); a header whose heading only some arms show is
+/// read that way too, as it shows without one (`Reading`).
 /// An `if` or a `match` first among the route's children is read branch by branch: a
 /// branch's first node is the route's first child while it is taken. Content after
 /// the choice follows each branch's own content.
-pub(super) fn route_header(children: Structure<'_>, out: &mut Vec<LowerError>) {
-    for (header, content) in route_headers(children) {
-        check_header(header, &content, out);
+pub(super) fn route_header(
+    children: Structure<'_>,
+    styles: &[StyleDecl],
+    back: Option<&str>,
+    out: &mut Vec<LowerError>,
+) {
+    for (header, content) in route_headers(children, styles) {
+        check_header(header, &content, styles, back, out);
+    }
+}
+
+/// A statically blank projected heading, or a route with no projected heading.
+pub(super) fn blank_heading(route: Structure<'_>) -> bool {
+    let Some(first) = route.roots().next() else {
+        return true;
+    };
+    let Some((tag, _, attrs)) = first.element() else {
+        return false;
+    };
+    if tag != "header" || nested_header::no_bar(attrs) {
+        return true;
+    }
+    if computed(attrs, "display") || computed(attrs, "appearance") || has(attrs, "class") {
+        return false;
+    }
+    let mut bar = Bar::default();
+    walk(first, &[], &BTreeSet::new(), &mut bar);
+    if bar.doubt {
+        return false;
+    }
+    match bar.title.filter(|_| bar.headings == (1, 1)) {
+        Some(heading) => heading.element().is_some_and(|(_, _, attrs)| {
+            !has(attrs, "class") && blank_text(heading, exact_kernel::bars::blank_history_label)
+        }),
+        None => true,
     }
 }
 
 /// Each `header` that is a route's first child, wherever an `if` or a
-/// `match` puts it, with what follows it, unless it says it is no bar.
-fn route_headers(children: Structure<'_>) -> Vec<(Visit<'_>, Rc<[Visit<'_>]>)> {
+/// `match` puts it, with what follows it. A header whose own rows or class
+/// hide it or keep it in the page stays out of both passes.
+fn route_headers<'a>(
+    children: Structure<'a>,
+    styles: &[StyleDecl],
+) -> Vec<(Visit<'a>, Rc<[Visit<'a>]>)> {
     fn first<'a>(region: Structure<'a>, after: &[Visit<'a>]) -> (Option<Site>, Rc<[Visit<'a>]>) {
         let head = region.roots().next().map(Visit::site);
         let rest = region
@@ -372,23 +453,24 @@ fn route_headers(children: Structure<'_>) -> Vec<(Visit<'_>, Rc<[Visit<'_>]>)> {
         .filter(|(header, (head, _))| {
             Some(header.site()) == *head
                 && matches!(header.element(), Some(("header", _, attrs)) if !nested_header::no_bar(attrs))
+                && !class_may_hide_or_keep(*header, styles, false)
         })
         .map(|(header, (_, content))| (header, content))
         .collect()
 }
 
-/// `lower-header-item` (LLP 1141.004 D1), an error in an app that ships iOS:
-/// an element in a route's `header` that the iOS navigation bar has no place
-/// for, where that header is the bar. The bar holds a closed set, each kind
-/// one the compiler can see: a button or link of one symbol, one text, or
-/// both, whose children write only where they sit; the one-part badge; a
-/// readout (`role="status"`) of words, symbols, dots and one spinner; one
-/// search field; one tablist; and the title's own parts. What the compiler
-/// cannot see (an `if` it cannot settle, a computed source) is given the
-/// benefit, and the host keeps such an element out of the bar.
-/// `refusals`, in an app that ships iOS. Lowering has read its targets by
-/// the time this runs. A terminal entry is not checked: that host has no
-/// navigation bar, whatever else the app ships.
+/// `lower-header-item` (LLP 1141.004 D1) refuses an element in a route's
+/// `header` that the iOS navigation bar has no place for, where that header
+/// is the bar. The bar holds a button or link of one symbol, one text or
+/// both, directly or in plain layout boxes. A symbol button may hold one
+/// filled box as a badge beside the symbol, empty or holding a text. The
+/// bar also holds a lone badge box, a readout of words, symbols, dots and
+/// one spinner, one search field, one tablist and the title's own parts.
+/// Uncertain parts get the benefit.
+///
+/// Runs `refusals` for apps that ship iOS, after lowering has read the app's
+/// targets. Terminal entries skip this check because the terminal host has
+/// no navigation bar regardless of the app's other targets.
 pub(crate) fn refused(
     checked: &contract_types::Checked<'_>,
     profile: crate::Profile,
@@ -404,10 +486,7 @@ pub(crate) fn refused(
     )
 }
 
-fn refusals(
-    view: &contract_checking::View<'_>,
-    styles: &[contract_syntax::StyleDecl],
-) -> Vec<LowerError> {
+fn refusals(view: &contract_checking::View<'_>, styles: &[StyleDecl]) -> Vec<LowerError> {
     let mut out = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     // Inside a navigation root, with the `id` its `navigationBack` names.
@@ -427,67 +506,66 @@ fn refusals(
         if !route {
             continue;
         }
-        for (header, _) in route_headers(visit.regions()[0]) {
+        for (header, _) in route_headers(visit.regions()[0], styles) {
             let span = header.span();
-            if !class_says_no_bar(header, styles)
-                && seen.insert((span.source_id, span.line, span.col))
-            {
-                refuse(header, back, &mut out);
+            if seen.insert((span.source_id, span.line, span.col)) {
+                refuse(header, styles, back, &mut out);
             }
         }
     }
     out
 }
 
-/// Whether the header's `class` hides it or has it draw itself
-/// (`nested_header::no_bar`, which reads what the header writes). A class
-/// that is not one style or a choice of two has the benefit.
-fn class_says_no_bar(header: Visit<'_>, styles: &[contract_syntax::StyleDecl]) -> bool {
-    let Some((_, _, attrs)) = header.element() else {
+/// Whether a style the node's `class` may apply hides it or keeps it in the
+/// page. Rows written on the node win. A class the compiler cannot read as a
+/// choice of styles counts, and with `undeclared`, so does a style this file
+/// does not declare.
+fn class_may_hide_or_keep(node: Visit<'_>, styles: &[StyleDecl], undeclared: bool) -> bool {
+    let Some((_, _, attrs)) = node.element() else {
         return false;
     };
     let Some(class) = attrs.iter().find(|a| a.name == "class") else {
         return false;
     };
-    let names: Vec<&str> = match &class.value {
-        Expr::Ident(name, _) => vec![name],
-        Expr::Ternary(_, yes, no, _) => match (&**yes, &**no) {
-            (Expr::Ident(a, _), Expr::Ident(b, _)) => vec![a, b],
-            _ => return true,
-        },
-        _ => return true,
+    let Ok(leaves) = leaves(&class.value) else {
+        return true;
     };
-    styles
-        .iter()
-        .filter(|style| names.contains(&style.name.as_str()))
-        .any(|style| {
-            ["appearance", "display"]
+    leaves.into_iter().any(|leaf| {
+        let ClassLeaf::Style(name, _) = leaf else {
+            return false;
+        };
+        match styles.iter().find(|style| style.name == name) {
+            Some(style) => ["appearance", "display"]
                 .iter()
-                .any(|row| !has(attrs, row) && literal(&style.attrs, row) == Some("none"))
-        })
+                .any(|row| !has(attrs, row) && literal(&style.attrs, row) == Some("none")),
+            None => undeclared,
+        }
+    })
 }
 
-/// Whether `node` or anything in it has a `class`. The refusal reads what an
-/// element writes, not its class's rows, so a face styled by one has the
-/// benefit.
-fn classed(node: Visit<'_>) -> bool {
-    let own = |k: Visit<'_>| k.element().is_some_and(|(_, _, a)| has(a, "class"));
-    own(node) || node.regions().into_iter().any(|r| r.walk().any(own))
+/// Whether `node` is the control the root's `navigationBack` names.
+fn is_back(node: Visit<'_>, back: Option<&str>) -> bool {
+    back.is_some() && node.element().and_then(|(_, _, a)| literal(a, "id")) == back
 }
 
-/// The parts of `header`, when it is the bar, that the bar has no place for.
-/// `back` is the `id` of the root's `navigationBack` control: on a pushed
-/// route UIKit's back button stands for it whatever its face (`exact_kernel::bars`).
-fn refuse(header: Visit<'_>, back: Option<&str>, out: &mut Vec<LowerError>) {
-    let mut bar = Bar::default();
-    walk(header, &mut bar);
-    if !bar.is_the_bar() {
+/// The parts of `header`, where it is the bar (`read_bar`), that the bar has
+/// no place for. On a pushed route UIKit's Back button stands for the
+/// control the root's `navigationBack` names, whatever its face
+/// (`exact_kernel::bars`), so that control's face is read on no route.
+fn refuse(header: Visit<'_>, styles: &[StyleDecl], back: Option<&str>, out: &mut Vec<LowerError>) {
+    let (bar, is_bar) = read_bar(header, styles);
+    if !is_bar {
         return;
     }
     let mut found: Vec<(Span, String)> = bar.hosted.clone();
+    found.extend(bar.interactive_subtitles.iter().map(|&span| {
+        (
+            span,
+            "this text, which presses or follows a link, loses its action when drawn as the subtitle and".into(),
+        )
+    }));
     for button in &bar.buttons {
-        let id = button.element().and_then(|(_, _, a)| literal(a, "id"));
-        if back.is_some() && id == back {
+        if is_back(*button, back) {
             continue;
         }
         // A bar item is a `button` or a `link`, or a box that presses; a
@@ -499,8 +577,8 @@ fn refuse(header: Visit<'_>, back: Option<&str>, out: &mut Vec<LowerError>) {
             found.push((button.span(), format!("this button, whose face {why},")));
         }
     }
-    for readout in &bar.statuses {
-        if let Some((span, why)) = readout_part(*readout) {
+    for &(readout, may_hide_or_keep) in &bar.statuses {
+        if let Some((span, why)) = readout_part(readout, may_hide_or_keep) {
             found.push((span, format!("{why} in a readout")));
         }
     }
@@ -518,196 +596,68 @@ fn refuse(header: Visit<'_>, back: Option<&str>, out: &mut Vec<LowerError>) {
             .trim_end_matches(", after the subtitle");
         out.push(LowerError {
             id: "lower-header-item",
-            message: format!("{what} has no place in the iOS navigation bar, which this route's `header` is. The bar holds a button or link of one symbol, one text, or a symbol and a text (its `color` and font written on the button), a badge (a button whose one child is a filled box holding one text, symbol or picture), a readout (`role=\"status\"`) of words, symbols, dots and one `progress`, one search field and one tablist, besides the title's heading, subtitle and avatar. Make it one of those; or move it below the `header`, into the route's content; or, to draw the header yourself, say `navigationBar=\"none\"` on the route's element (LLP 1141.004 D1; docs/contract-for-agents.md, \"Tabs and stacks\")"),
+            message: format!("{what} has no place in the iOS navigation bar, which this route's `header` is. The bar holds a button or link of one symbol, one text, or a symbol and a text, directly or in plain layout boxes (its `color` and font written on the button), a symbol button's badge (one filled box beside the symbol, empty or holding one text), a badge (a button whose one child is a box that writes its fill, corners, size and layout and shows one text, symbol or picture), a readout (`role=\"status\"`) of words, symbols, dots and one `progress`, one search field and one tablist, besides the title's heading, subtitle and avatar. Make it one of those; or move it below the `header`, into the route's content; or, to draw the header yourself, say `navigationBar=\"none\"` on the route's element (LLP 1141.004 D1; docs/contract-for-agents.md, \"Tabs and stacks\")"),
             span,
         });
     }
-}
-
-/// Why a header button's face is not one the bar draws: its own children are
-/// one symbol, one text, or both, writing only where they sit; or the
-/// one-part badge. None for a face the bar draws, or one the compiler cannot
-/// see.
-fn face(button: Visit<'_>) -> Option<&'static str> {
-    let kids: Vec<Visit<'_>> = button
-        .children()
-        .filter(|k| !matches!(part(*k), Part::Hidden))
-        .collect();
-    if kids
-        .iter()
-        .any(|k| matches!(part(*k), Part::Doubt) || classed(*k))
-    {
-        return None;
-    }
-    if let [only] = kids[..] {
-        if BOXES.contains(&only.element().map_or("", |e| e.0)) && filled(only) {
-            return badge(only);
-        }
-    }
-    let (mut symbols, mut texts) = (0, 0);
-    for k in &kids {
-        let (tag, _, attrs) = k.element()?;
-        match tag {
-            "image" if symbol(*k) => {
-                symbols += 1;
-                let mut extra = attrs
-                    .iter()
-                    .filter(|a| !sits(&a.name) && !SYMBOL_ROWS.contains(&a.name.as_str()));
-                if extra.clone().any(|a| a.name == "color") {
-                    return Some("writes on its symbol more than where it sits, `font-size` and `font-weight` (write `color` on the button)");
-                }
-                if extra.next().is_some() {
-                    return Some("writes on its symbol more than where it sits, `font-size` and `font-weight`");
-                }
-            }
-            "text" => {
-                texts += 1;
-                if k.children().next().is_some()
-                    || has(attrs, "markup")
-                    || has(attrs, "href")
-                    || has(attrs, "press")
-                {
-                    return Some("holds a text with runs, Markdown, a link or a press of its own");
-                }
-                if !attrs.iter().all(|a| sits(&a.name)) {
-                    return Some("writes on its text more than where it sits (write `color` and font on the button)");
-                }
-            }
-            "image" => return Some("holds a picture, which a button shows only as a badge's"),
-            _ => return Some("holds more than one symbol and one text"),
-        }
-    }
-    (symbols > 1 || texts > 1).then_some("holds more than one symbol and one text")
-}
-
-/// Why a badge (a filled box, a button's one child) is not one the bar draws:
-/// it holds one text, symbol or picture, and writes its fill, corners, size
-/// and layout. It draws text in its size, weight and colour, a symbol in
-/// its colour, and a picture in its fit.
-fn badge(boxed: Visit<'_>) -> Option<&'static str> {
-    let (_, _, attrs) = boxed.element()?;
-    let paint = |a: &&Attr| sits(&a.name) || BADGE_ROWS.contains(&a.name.as_str());
-    if !attrs.iter().all(|a| paint(&a)) {
-        return Some("is a badge whose box writes more than its fill, corners, size and layout");
-    }
-    let parts: Vec<Visit<'_>> = boxed
-        .children()
-        .filter(|k| !matches!(part(*k), Part::Hidden))
-        .collect();
-    match parts[..] {
-        [only] if matches!(only.element(), Some(("text" | "image", _, _))) => {
-            let (tag, positional, attrs) = only.element()?;
-            let rows: &[&str] = match (tag, positional.first()) {
-                ("text", _) => &["color", "font-size", "font-weight"],
-                (_, Some(Expr::Str(_, _))) if symbol(only) => &["color"],
-                (_, Some(Expr::Str(_, _))) => &["object-fit"],
-                _ => &["color", "object-fit"],
-            };
-            let ok = attrs.iter().all(|a| {
-                sits(&a.name)
-                    || matches!(a.name.as_str(), "aria-label" | "alt")
-                    || rows.contains(&a.name.as_str())
-            });
-            let plain = only.children().next().is_none()
-                && !has(attrs, "markup")
-                && !has(attrs, "href")
-                && !has(attrs, "press");
-            (!ok || !plain).then_some("is a badge whose part writes more than the text's size and weight, the text or symbol's colour, or the picture's fit")
-        }
-        [only] if matches!(part(only), Part::Doubt) => None,
-        _ => Some("is a badge holding more than one text, symbol or picture"),
-    }
-}
-
-/// Whether the attribute `name` says only where an element sits, which the
-/// bar's item replaces: its size, flex, margin and padding, and names.
-fn sits(name: &str) -> bool {
-    matches!(
-        name,
-        "width"
-            | "height"
-            | "min-width"
-            | "min-height"
-            | "max-width"
-            | "max-height"
-            | "flex"
-            | "flex-grow"
-            | "flex-shrink"
-            | "flex-basis"
-            | "align-self"
-            | "aria-hidden"
-            | "testId"
-            | "id"
-            | "key"
-    ) || name.starts_with("margin")
-        || name.starts_with("padding")
-}
-
-/// What a symbol in a button may write besides: its size, which the bar's
-/// image size replaces.
-const SYMBOL_ROWS: &[&str] = &["font-size", "font-weight"];
-/// What a badge's box may write besides where it sits.
-const BADGE_ROWS: &[&str] = &[
-    "background-color",
-    "background",
-    "border-radius",
-    "display",
-    "flex-direction",
-    "align-items",
-    "justify-content",
-    "overflow",
-    "aspect-ratio",
-];
-/// The first part of a readout that the bar does not draw, and why: it holds
-/// words, symbols, dots and boxes, and one `progress`; nothing that presses,
-/// no field, no picture.
-fn readout_part(readout: Visit<'_>) -> Option<(Span, String)> {
-    fn walk(node: Visit<'_>, spinners: &mut usize) -> Option<(Span, String)> {
-        for k in node.children() {
-            let what = match (part(k), k.element()) {
-                (Part::Hidden | Part::Doubt, _) => continue,
-                (Part::Text, _) => continue,
-                (Part::Box, _) => match walk(k, spinners) {
-                    Some(found) => return Some(found),
-                    None => continue,
-                },
-                (Part::Other, Some(("image", _, _))) if symbol(k) => continue,
-                (Part::Other, Some(("progress", _, _))) => {
-                    *spinners += 1;
-                    if *spinners == 1 {
-                        continue;
-                    }
-                    "a second `progress`".to_string()
-                }
-                (Part::Pressable, _) => "a button".to_string(),
-                (_, Some((tag, _, _))) => format!("this `{tag}`"),
-                _ => "this node".to_string(),
-            };
-            return Some((k.span(), what));
-        }
-        None
-    }
-    walk(readout, &mut 0)
 }
 
 impl Bar<'_> {
     /// No heading, and nothing but buttons, readouts, a search field and a
     /// tablist: the bar with no title.
     fn untitled(&self) -> bool {
-        self.headings == (0, 0) && self.placed && self.unplaced.is_empty() && self.hosted.is_empty()
-    }
-
-    /// Whether the header is the bar: one heading, or none and only what the
-    /// bar places.
-    fn is_the_bar(&self) -> bool {
-        !self.uncertain_title_press && (self.headings == (1, 1) || self.untitled())
+        self.headings == (0, 0)
+            && self.placed
+            && self.unplaced.is_empty()
+            && self.hosted.is_empty()
+            && (self.reading != Reading::WithoutHeading || !self.doubt)
     }
 }
 
-fn check_header(header: Visit<'_>, content: &[Visit<'_>], out: &mut Vec<LowerError>) {
-    let mut bar = Bar::default();
-    walk(header, &mut bar);
-    if !bar.is_the_bar() {
+/// `header` as the refusal and the warnings both judge it, and whether that
+/// reading is the bar: the header as written, or, when its heading shows in
+/// only some arms, the header as it shows without one.
+fn read_bar<'a>(header: Visit<'a>, styles: &[StyleDecl]) -> (Bar<'a>, bool) {
+    let mut bar = Bar {
+        group: title_group(header, styles),
+        ..Bar::default()
+    };
+    walk(header, styles, &BTreeSet::new(), &mut bar);
+    if bar.headings.0 == 0 && !bar.uncertain_title_press {
+        let optional_heading = bar.headings.1 > 0;
+        if optional_heading || bar.has_kept {
+            let mut untitled = Bar {
+                reading: if optional_heading {
+                    Reading::WithoutHeading
+                } else {
+                    Reading::Untitled
+                },
+                ..Bar::default()
+            };
+            walk(header, styles, &bar.titled_arms, &mut untitled);
+            let is_bar = untitled.untitled();
+            if is_bar || !optional_heading {
+                if optional_heading {
+                    untitled.titled_arms = bar.titled_arms;
+                }
+                return (untitled, is_bar);
+            }
+        }
+    }
+    let is_bar = !bar.uncertain_title_press && (bar.headings == (1, 1) || bar.untitled());
+    bar.titled_arms.clear();
+    (bar, is_bar)
+}
+
+fn check_header(
+    header: Visit<'_>,
+    content: &[Visit<'_>],
+    styles: &[StyleDecl],
+    back: Option<&str>,
+    out: &mut Vec<LowerError>,
+) {
+    let (mut bar, is_bar) = read_bar(header, styles);
+    if !is_bar {
         if !bar.doubt || bar.headings.0 >= 2 {
             out.push(LowerError {
                 id: "lower-header-no-bar",
@@ -738,12 +688,12 @@ fn check_header(header: Visit<'_>, content: &[Visit<'_>], out: &mut Vec<LowerErr
         let what = "this line of glyphs (segments take the title)".to_string();
         bar.hosted.push((span, what));
     }
-    left_out(&bar, header, out);
+    left_out(&bar, header, back, out);
     for (span, what) in bar.unplaced {
         out.push(LowerError {
             id: "lower-header-unplaced",
             message: format!(
-                "{what} in this route's `header` is not shown on iOS: the navigation bar there shows each element outside the box around the heading as an item, drawn as written, but of that box only the title (the heading, the symbol images beside it in its own row, the text after it, an avatar before it); it has one place for a search field and one for a tablist, and a button that presses nothing is no item. Move it out of the heading's box, so it is an item of its own, or below the `header`, into the route's content; make it a button that presses, or, if it is a status that nothing presses (a \"● Live\" beside the title), give it `role=\"status\"`; or, for a header the bar cannot hold, say `navigationBar=\"none\"` on the route's element and draw the row yourself (docs/recipes/chat-header.md; docs/contract-for-agents.md, \"Tabs and stacks\")"
+                "{what} in this route's `header` is not shown on iOS. Of the box around the heading, the navigation bar shows the title (the heading, the symbol images beside it in its own row, the first text after it, an avatar before it) and the box's buttons and readouts. The bar has one place for a search field and one for a tablist. A button that presses nothing is no item. Move it below the `header` into the route's content, make it a button that presses, or give a status `role=\"status\"`. To draw the bar yourself, say `navigationBar=\"none\"` on the route's element (docs/recipes/chat-header.md; docs/contract-for-agents.md, \"Tabs and stacks\")"
             ),
             span,
         });
@@ -752,8 +702,19 @@ fn check_header(header: Visit<'_>, content: &[Visit<'_>], out: &mut Vec<LowerErr
 
 /// The children of `parent`, a header or a box in it, into `bar`. A box that
 /// holds the heading is the title's: nothing in it is an item of its own.
-fn walk<'a>(parent: Visit<'a>, bar: &mut Bar<'a>) {
-    walk_region(parent.regions()[0], (title_row(parent), false, false), bar);
+fn walk<'a>(
+    parent: Visit<'a>,
+    styles: &[StyleDecl],
+    omit: &BTreeSet<(Site, usize)>,
+    bar: &mut Bar<'a>,
+) {
+    let start = WalkContext {
+        styles,
+        glyphs: bar.reading == Reading::Whole && title_row(parent),
+        in_group: bar.group.is_none(),
+        ..WalkContext::default()
+    };
+    walk_region(parent.regions()[0], start, omit, bar);
 }
 
 /// Whether its author keeps `node` in the page (`appearance="none"`), with
@@ -763,20 +724,55 @@ fn opted_out(node: Visit<'_>) -> bool {
         .is_some_and(|(_, _, a)| literal(a, "appearance") == Some("none"))
 }
 
-/// `region` into `bar`, from `start` (a glyph row, inside the heading's box,
-/// kept in the page). An `if` or a `match` is read at its place, arm by arm,
+fn node_may_hide_or_keep(node: Visit<'_>, styles: &[StyleDecl]) -> bool {
+    class_may_hide_or_keep(node, styles, false)
+        || node
+            .element()
+            .is_some_and(|(_, _, attrs)| computed(attrs, "appearance"))
+}
+
+#[derive(Clone, Copy, Default)]
+struct WalkContext<'a> {
+    styles: &'a [StyleDecl],
+    glyphs: bool,
+    title: bool,
+    kept: bool,
+    /// A class or computed appearance on the node or an ancestor may hide it or keep it in the page.
+    may_hide_or_keep: bool,
+    /// The subtitle can be taken from this part of the header.
+    in_group: bool,
+}
+
+/// An `if` or a `match` is read at its place, arm by arm,
 /// each alone from where the walk stands, as what it shows when taken.
-fn walk_region<'a>(region: Structure<'a>, start: (bool, bool, bool), bar: &mut Bar<'a>) {
-    for _ in region.walk_regions_with(start, |node, &(glyphs, title, kept)| {
+fn walk_region<'a>(
+    region: Structure<'a>,
+    start: WalkContext<'_>,
+    omit: &BTreeSet<(Site, usize)>,
+    bar: &mut Bar<'a>,
+) {
+    for _ in region.walk_regions_with(start, |node, &context| {
         if node.is_choice() {
-            bar.doubt = true;
-            bar.arms(node, (glyphs, title, kept));
+            bar.doubt |= bar.reading != Reading::WithoutHeading;
+            bar.arms(node, context, omit);
             return [None, None];
         }
-        let kept = kept || opted_out(node);
-        let descend = bar.visit(node, glyphs, title, kept);
+        let may_hide_or_keep =
+            context.may_hide_or_keep || node_may_hide_or_keep(node, context.styles);
+        let context = WalkContext {
+            kept: context.kept || opted_out(node),
+            may_hide_or_keep,
+            in_group: context.in_group || may_hide_or_keep || bar.group == Some(node.site()),
+            ..context
+        };
+        let descend = bar.visit(node, context);
+        let titled = bar.reading == Reading::Whole;
         [
-            descend.then(|| (title_row(node), title || holds_heading(node), kept)),
+            descend.then(|| WalkContext {
+                glyphs: titled && title_row(node),
+                title: titled && (context.title || holds_heading(node)),
+                ..context
+            }),
             None,
         ]
     }) {}
@@ -785,56 +781,105 @@ fn walk_region<'a>(region: Structure<'a>, start: (bool, bool, bool), bar: &mut B
 impl<'a> Bar<'a> {
     /// A choice's arms, each read alone from the places as they stand
     /// before it: what each hides or hosts is named, and nothing in one
-    /// counts against another. After it, each place is `Place::join` of the
-    /// arms'.
-    fn arms(&mut self, choice: Visit<'a>, state: (bool, bool, bool)) {
-        let [first, second] = choice.regions().map(|arm| {
+    /// counts against another.
+    fn arms(&mut self, choice: Visit<'a>, state: WalkContext<'_>, omit: &BTreeSet<(Site, usize)>) {
+        let mut ends = Vec::with_capacity(2);
+        for (index, arm) in choice.regions().into_iter().enumerate() {
+            let key = (choice.site(), index);
+            if self.reading == Reading::WithoutHeading && omit.contains(&key) {
+                continue;
+            }
             let mut one = Bar {
+                reading: self.reading,
                 passed: self.passed,
+                group: self.group,
                 subtitle: self.subtitle,
                 search: self.search,
                 tablist: self.tablist,
                 tap: self.tap,
                 ..Bar::default()
             };
-            walk_region(arm, state, &mut one);
+            walk_region(arm, state, omit, &mut one);
+            if self.reading == Reading::Whole && one.headings.0 > 0 {
+                self.titled_arms.insert(key);
+            }
             self.hosted.append(&mut one.hosted);
             self.readouts.append(&mut one.readouts);
             self.buttons.append(&mut one.buttons);
             self.statuses.append(&mut one.statuses);
+            self.interactive_subtitles
+                .append(&mut one.interactive_subtitles);
             self.unplaced.append(&mut one.unplaced);
-            one
-        });
-        self.headings.0 += first.headings.0.min(second.headings.0);
-        self.headings.1 += first.headings.1.max(second.headings.1);
-        self.placed |= first.placed || second.placed;
-        self.passed = Place::join([first.passed, second.passed]);
-        self.subtitle = Place::join([first.subtitle, second.subtitle]);
-        self.search = Place::join([first.search, second.search]);
-        self.tablist = Place::join([first.tablist, second.tablist]);
-        self.tap = Place::join([first.tap, second.tap]);
-        self.uncertain_title_press |= first.uncertain_title_press || second.uncertain_title_press;
+            self.titled_arms.append(&mut one.titled_arms);
+            self.unchecked_items.append(&mut one.unchecked_items);
+            self.doubt |= one.doubt;
+            self.placed |= one.placed;
+            self.has_kept |= one.has_kept;
+            self.uncertain_title_press |= one.uncertain_title_press;
+            ends.push(one);
+        }
+        self.headings.0 += ends.iter().map(|arm| arm.headings.0).min().unwrap_or(0);
+        self.headings.1 += ends.iter().map(|arm| arm.headings.1).max().unwrap_or(0);
+        self.passed = Place::join(ends.iter().map(|arm| arm.passed));
+        self.subtitle = Place::join(ends.iter().map(|arm| arm.subtitle));
+        self.search = Place::join(ends.iter().map(|arm| arm.search));
+        self.tablist = Place::join(ends.iter().map(|arm| arm.tablist));
+        self.tap = Place::join(ends.iter().map(|arm| arm.tap));
     }
 }
 
 impl<'a> Bar<'a> {
     /// `title`: `node` is inside the heading's own box; `kept`: its author
-    /// keeps it in the page (`appearance="none"`, on it or around it), so it
-    /// is no item and takes no place of the bar's.
-    fn visit(&mut self, node: Visit<'a>, glyphs: bool, title: bool, kept: bool) -> bool {
+    /// keeps it in the page (`appearance="none"`, on it or around it).
+    fn visit(&mut self, node: Visit<'a>, context: WalkContext<'_>) -> bool {
+        let WalkContext {
+            glyphs,
+            title,
+            kept,
+            in_group,
+            may_hide_or_keep,
+            ..
+        } = context;
         let bar = self;
         let span = node.span();
-        // Outside the heading's box the bar shows it as an item; inside, the
-        // title shows only its own parts.
+        // The compiler warns about extra content in the heading's box.
+        // In an app that ships iOS, it refuses that content outside the box.
         let mut hide = |what: String| match title {
             true => bar.unplaced.push((span, what)),
             false => bar.hosted.push((span, what)),
         };
         let part = part(node);
-        // What its author keeps takes no place of the bar's; only the
-        // heading in it is looked for.
-        if kept && !matches!(part, Part::Heading | Part::Doubt | Part::Hidden) {
+        if kept
+            && bar.reading == Reading::Whole
+            && !matches!(part, Part::Heading | Part::Doubt | Part::Hidden)
+        {
+            bar.has_kept = true;
             return holds_heading(node);
+        }
+        if bar.reading == Reading::WithoutHeading && !matches!(part, Part::Hidden) {
+            // The walk reads what an element writes, not its class's rows,
+            // and a class, a `visibility` or a computed row may hide it, keep
+            // it or make it no item where the heading is absent: the benefit.
+            let uncertain = |node: Visit<'_>| {
+                node.element().is_some_and(|(_, _, attrs)| {
+                    has(attrs, "class")
+                        || has(attrs, "visibility")
+                        || computed(attrs, "appearance")
+                        || computed_item(attrs)
+                })
+            };
+            let item = matches!(part, Part::Pressable | Part::Status);
+            if uncertain(node) || item && node.regions()[0].walk().any(uncertain) {
+                bar.doubt = true;
+                return false;
+            }
+            if item && holds_heading(node) {
+                // With its heading gone, the kernel takes the title's group
+                // as an item or readout. Its contents were written for the title.
+                bar.placed = true;
+                bar.unchecked_items.insert(node.site());
+                return false;
+            }
         }
         match part {
             Part::Doubt => bar.doubt = true,
@@ -851,11 +896,23 @@ impl<'a> Bar<'a> {
             Part::Tablist if bar.tablist == Place::Taken => bar
                 .unplaced
                 .push((span, "a second `role=\"tablist\"`".into())),
-            Part::Search => (bar.search, bar.placed) = (Place::Taken, true),
-            Part::Tablist => (bar.tablist, bar.placed) = (Place::Taken, true),
+            Part::Search => {
+                // A second field or tablist can keep an untitled header in the page.
+                bar.doubt |= bar.reading == Reading::WithoutHeading && bar.search == Place::Maybe;
+                bar.search = Place::Taken;
+                bar.placed = true;
+            }
+            Part::Tablist => {
+                bar.doubt |= bar.reading == Reading::WithoutHeading && bar.tablist == Place::Maybe;
+                bar.tablist = Place::Taken;
+                bar.placed = true;
+            }
             // A pressable box around the heading is the title, tapped.
             Part::Pressable
-                if bar.tap != Place::Taken && has_press(node) && holds_heading(node) =>
+                if bar.reading == Reading::Whole
+                    && bar.tap != Place::Taken
+                    && has_press(node)
+                    && holds_heading(node) =>
             {
                 if bar.tap == Place::Maybe {
                     bar.uncertain_title_press = true;
@@ -866,32 +923,53 @@ impl<'a> Bar<'a> {
             }
             // One that neither presses nor commands around the heading (a link,
             // a disabled button) is walked for it, as the kernel walks it.
-            Part::Pressable if !has_press(node) && !commands_named(node) && holds_heading(node) => {
+            Part::Pressable if bar.reading == Reading::Whole && walks_for_heading(node) => {
                 return true
             }
             Part::Pressable => {
                 bar.placed = true;
-                bar.buttons.push(node);
+                if !kept {
+                    bar.buttons.push(node);
+                }
             }
             // A status around the heading is no readout: walked for it.
-            Part::Status if holds_heading(node) => return true,
+            Part::Status if bar.reading == Reading::Whole && holds_heading(node) => return true,
             Part::Status => {
                 bar.placed = true;
-                let what = "this readout (`role=\"status\"`)".to_string();
-                bar.readouts.push((span, what));
-                bar.statuses.push(node);
+                if !kept {
+                    let what = "this readout (`role=\"status\"`)".to_string();
+                    bar.readouts.push((span, what));
+                    bar.statuses.push((node, may_hide_or_keep));
+                }
             }
-            // The first text after the heading is the subtitle; one whose
+            // A text of no words is a spacer before the heading. After it the
+            // title takes the first text with words (`HeaderTitle`,
+            // `Kernel::header_subtitle`), so it takes no place, unless it is
+            // filled: that one paints a box, read as any text.
+            Part::Text if blank(node) && (bar.passed == Place::Free || !filled(node)) => {
+                if bar.passed == Place::Free {
+                    hide(SPACER.into());
+                }
+            }
+            // The first text after the heading in the title's group is the subtitle; one whose
             // place depends on how a choice goes is given the benefit.
             Part::Text => match (bar.passed, bar.subtitle) {
+                (Place::Taken, _) if !in_group && !blank(node) => {
+                    if !hidden_visibility(node) && has_spoken_text(node) {
+                        hide(OUTSIDE_TITLE.into());
+                    }
+                }
                 (Place::Taken, Place::Taken) => hide("this text, after the subtitle,".into()),
-                (Place::Free, _) if blank(node) => hide(SPACER.into()),
                 (Place::Free, _) => hide("this text, before the heading,".into()),
-                (Place::Taken, _) => bar.subtitle = Place::Taken,
+                (Place::Taken, _) => {
+                    bar.check_subtitle_text(node, may_hide_or_keep);
+                    bar.subtitle = Place::Taken;
+                }
                 (Place::Maybe, _) => bar.subtitle = Place::join([bar.subtitle, Place::Taken]),
             },
             Part::Box
-                if bar.passed == Place::Taken
+                if in_group
+                    && bar.passed == Place::Taken
                     && bar.subtitle != Place::Taken
                     && glyph_line(node) =>
             {
@@ -900,40 +978,70 @@ impl<'a> Bar<'a> {
                 }
                 bar.subtitle = Place::Taken;
                 // A readout in the line is an item of its own.
-                for k in node
-                    .children()
-                    .filter(|k| matches!(self::part(*k), Part::Status))
-                {
-                    bar.readouts
-                        .push((k.span(), "this readout (`role=\"status\"`)".into()));
-                    bar.statuses.push(k);
+                for k in node.children() {
+                    match self::part(k) {
+                        Part::Status => {
+                            bar.readouts
+                                .push((k.span(), "this readout (`role=\"status\"`)".into()));
+                            bar.statuses.push((
+                                k,
+                                opted_out(k)
+                                    || may_hide_or_keep
+                                    || node_may_hide_or_keep(k, context.styles),
+                            ));
+                        }
+                        Part::Text if !blank(k) && !opted_out(k) => bar.check_subtitle_text(
+                            k,
+                            may_hide_or_keep || node_may_hide_or_keep(k, context.styles),
+                        ),
+                        _ => {}
+                    }
                 }
             }
-            Part::Box
+            Part::Box => {
                 if title
+                    && in_group
                     && bar.passed != Place::Taken
                     && !bar.avatar
-                    && badge_face(node, false)
-                    && !holds_placed(node, true) =>
-            {
-                bar.avatar = true;
+                    && filled(node)
+                    && !holds_placed(node, true)
+                {
+                    let (face, unplaced) = badge_face(node, false);
+                    if face != Place::Free {
+                        bar.avatar = true;
+                        bar.unplaced.extend(unplaced);
+                        return false;
+                    }
+                }
+                if kept || holds_placed(node, false) {
+                    return true;
+                }
+                if empty_box(node) {
+                    return false;
+                }
+                // `HeaderTitle` reads an unfilled box after the heading for the subtitle.
+                if bar.passed == Place::Taken && bar.subtitle != Place::Taken && !filled(node) {
+                    return true;
+                }
+                hide("this box".into());
             }
-            Part::Box if holds_placed(node, false) => return true,
-            // A box with nothing in it lays the bar's items out (a spacer).
-            Part::Box if empty_box(node) => {}
-            // A plain box after the heading, the subtitle free, is read for
-            // its words: its first text is the subtitle (`HeaderTitle`).
-            Part::Box
-                if bar.passed == Place::Taken && bar.subtitle != Place::Taken && !filled(node) =>
+            // The kernel walks any plain view (`fact::BOX`) in the untitled bar.
+            Part::Other
+                if kept
+                    && bar.reading != Reading::Whole
+                    && node
+                        .element()
+                        .and_then(|(tag, _, _)| tags::tag(tag))
+                        .is_some_and(|tag| tag.node_type == NodeType::View) =>
             {
-                return true
+                return true;
             }
-            Part::Box => hide("this box".into()),
             // Drawn in the title, before or after its text.
             Part::Other if glyphs && symbol(node) && !filled(node) => {}
             // An idle button or link around the heading is walked for it.
             Part::Other
-                if matches!(node.element(), Some(("button" | "link", _, _)))
+                if bar.reading == Reading::Whole
+                    && matches!(node.element(), Some(("button" | "link", _, _)))
                     && holds_heading(node) =>
             {
                 return true;
@@ -951,6 +1059,33 @@ impl<'a> Bar<'a> {
         }
         false
     }
+
+    fn check_subtitle_text(&mut self, node: Visit<'_>, may_hide_or_keep: bool) {
+        if !may_hide_or_keep && interactive_text(node) {
+            self.interactive_subtitles.push(node.span());
+        }
+    }
+}
+
+fn walks_for_heading(node: Visit<'_>) -> bool {
+    !has_press(node) && !commands_named(node) && holds_heading(node)
+}
+
+fn computed_item(attrs: &[Attr]) -> bool {
+    [
+        "href",
+        "command",
+        "commandfor",
+        "popovertarget",
+        "popovertargetaction",
+    ]
+    .iter()
+    .any(|name| computed(attrs, name))
+        || attrs
+            .iter()
+            .rev()
+            .find(|attr| attr.name == "disabled")
+            .is_some_and(|attr| !matches!(attr.value, Expr::Bool(..)))
 }
 
 /// Whether the node makes a bar item by its command (`commands`).
@@ -990,7 +1125,7 @@ fn has_press(node: Visit<'_>) -> bool {
 /// given the benefit.
 fn mac_draws(readout: Visit<'_>) -> bool {
     match readout.element() {
-        Some(("text", _, _)) => true,
+        Some((tag, _, _)) if lowers_to_text(tag) => true,
         Some(("image", _, _)) => symbol(readout),
         Some((tag, _, _)) if BOXES.contains(&tag) => readout.children().all(|k| match part(k) {
             Part::Text | Part::Hidden | Part::Doubt => true,
@@ -1006,13 +1141,12 @@ fn mac_draws(readout: Visit<'_>) -> bool {
 /// `HeaderMac.showable` accepts a badge, a painted face or a toolbar item
 /// of text and at most one image.
 fn mac_button(button: Visit<'_>) -> bool {
-    // `HeaderMac`'s `textOnly` reads the node kind, and every prose tag
-    // that holds text lowers to a text node.
+    // `HeaderMac`'s `textOnly` reads the node kind that the tag lowers to.
     fn text_only(node: Visit<'_>) -> bool {
         matches!(part(node), Part::Doubt)
             || node
                 .element()
-                .is_some_and(|(tag, _, _)| crate::prose::text_container(tag))
+                .is_some_and(|(tag, _, _)| lowers_to_text(tag))
                 && node.children().all(text_only)
     }
 
@@ -1031,11 +1165,15 @@ fn mac_button(button: Visit<'_>) -> bool {
     let mut shown = button
         .children()
         .filter(|k| !matches!(part(*k), Part::Hidden));
-    (shown.next().is_some_and(|child| badge_face(child, true)) && shown.next().is_none())
+    (shown
+        .next()
+        .is_some_and(|child| badge_face(child, true).0 != Place::Free)
+        && shown.next().is_none())
         || mac_painted(button, false) == Some(true)
 }
 
-/// `MacBarFace` needs a sized dot or nonempty text with an authored font.
+/// `MacBarFace` needs a sized dot or text with an authored font and a
+/// nonempty `accessibleText`.
 fn mac_painted(node: Visit<'_>, inherited_font: bool) -> Option<bool> {
     fn writes_font(attrs: &[Attr]) -> bool {
         ["font", "font-family", "font-size", "font-weight", "class"]
@@ -1047,9 +1185,8 @@ fn mac_painted(node: Visit<'_>, inherited_font: bool) -> Option<bool> {
         let qualifies = match part(child) {
             Part::Hidden => false,
             Part::Doubt => true,
-            Part::Text => child.element().is_some_and(|(_, positional, attrs)| {
-                (font || writes_font(attrs))
-                    && (has_face_source(positional) || child.children().next().is_some())
+            Part::Text => child.element().is_some_and(|(_, _, attrs)| {
+                (font || writes_font(attrs)) && has_spoken_text(child)
             }),
             Part::Box if mac_dot(child) => true,
             Part::Box => mac_painted(child, font)?,
@@ -1058,6 +1195,33 @@ fn mac_painted(node: Visit<'_>, inherited_font: bool) -> Option<bool> {
         };
         Some(painted || qualifies)
     })
+}
+
+/// A paragraph's `accessibleText` joins the `spoken` strings of its shown runs.
+fn has_spoken_text(node: Visit<'_>) -> bool {
+    let Some((tag, positional, attrs)) = node.element() else {
+        return true;
+    };
+    if literal(attrs, "display") == Some("none") {
+        return false;
+    }
+    match tag {
+        "image" => attrs
+            .iter()
+            .rev()
+            .find(|attr| matches!(attr.name.as_str(), "aria-label" | "alt"))
+            .is_some_and(|attr| !matches!(&attr.value, Expr::Str(s, _) if s.is_empty())),
+        tag if lowers_to_text(tag) => {
+            has_face_source(positional)
+                || has(attrs, "datetime")
+                || node.children().any(|run| {
+                    !run.element().is_some_and(|(_, _, attrs)| {
+                        matches!(literal(attrs, "visibility"), Some("hidden" | "collapse"))
+                    }) && has_spoken_text(run)
+                })
+        }
+        _ => true,
+    }
 }
 
 fn mac_dot(node: Visit<'_>) -> bool {
@@ -1117,7 +1281,7 @@ fn mac_title(tab: Visit<'_>) -> bool {
         match (part(t), t.element()) {
             (Part::Hidden, _) => {}
             (Part::Doubt, _) => words = true,
-            (_, Some(("text", positional, _))) => {
+            (_, Some((tag, positional, _))) if lowers_to_text(tag) => {
                 words |= !matches!(positional.first(), Some(Expr::Str(s, _)) if s.is_empty());
             }
             _ => return false,
@@ -1131,27 +1295,40 @@ fn mac_title(tab: Visit<'_>) -> bool {
 /// heading, the first text after it as the window's subtitle, the buttons
 /// whose face an item shows, the readouts it draws, one search field of its
 /// own and one tablist of titles; anything else keeps the whole header in
-/// the page. Each arm of a choice is read alone from the places as they
+/// the page. Give the named Back control the benefit on any route.
+/// Each arm of a choice is read alone from the places as they
 /// stand before it, and what a part is because of a place (a second search
 /// field, a text after the subtitle) is said only when it holds however the
 /// choices go (`Place`).
-fn mac_refusal(header: Visit<'_>) -> Option<(Span, &'static str)> {
+fn mac_refusal(
+    bar: &Bar<'_>,
+    header: Visit<'_>,
+    back: Option<&str>,
+) -> Option<(Span, &'static str)> {
     // The heading passed, the subtitle, the search field, the tablist.
     const PASSED: usize = 0;
     const SUBTITLE: usize = 1;
     const SEARCH: usize = 2;
     const TABLIST: usize = 3;
     fn walk<'a>(
+        bar: &Bar<'_>,
         nodes: impl Iterator<Item = Visit<'a>>,
+        back: Option<&str>,
         at: &mut [Place; 4],
     ) -> Option<(Span, &'static str)> {
         for k in nodes {
+            if bar.unchecked_items.contains(&k.site()) {
+                continue;
+            }
             let what = match part(k) {
                 _ if k.is_choice() => {
                     let mut ends = Vec::new();
-                    for arm in k.regions() {
+                    for (index, arm) in k.regions().into_iter().enumerate() {
+                        if bar.titled_arms.contains(&(k.site(), index)) {
+                            continue;
+                        }
                         let mut one = *at;
-                        if let Some(found) = walk(arm.roots(), &mut one) {
+                        if let Some(found) = walk(bar, arm.roots(), back, &mut one) {
                             return Some(found);
                         }
                         ends.push(one);
@@ -1205,10 +1382,11 @@ fn mac_refusal(header: Visit<'_>) -> Option<(Span, &'static str)> {
                 Part::Status if mac_draws(k) => continue,
                 Part::Status => "a readout holding more than words, symbols and dots",
                 Part::Pressable if has_press(k) && holds_heading(k) => "a pressable title",
+                Part::Pressable if is_back(k, back) => continue,
                 Part::Pressable if opted_out(k) => "a button that writes `appearance=\"none\"`",
                 Part::Pressable if mac_button(k) => continue,
                 Part::Pressable => "a button without a supported toolbar face",
-                Part::Box => match walk(k.children(), at) {
+                Part::Box => match walk(bar, k.children(), back, at) {
                     Some(found) => return Some(found),
                     None => continue,
                 },
@@ -1218,15 +1396,16 @@ fn mac_refusal(header: Visit<'_>) -> Option<(Span, &'static str)> {
         }
         None
     }
-    walk(header.children(), &mut [Place::Free; 4])
+    walk(bar, header.children(), back, &mut [Place::Free; 4])
 }
 
 /// `header-item-left-out` (LLP 1141.004 D5), information, for the targets
-/// the app ships: each element iOS hosts that Android's top app bar and
-/// tvOS's bar leave out, a readout too (a button whose face iOS hosts is an
-/// action there, and none of this); and, once, the part of the header the
-/// Mac's toolbar has no place for, which sends the whole header to the page.
-fn left_out(bar: &Bar<'_>, header: Visit<'_>, out: &mut Vec<LowerError>) {
+/// the app ships. Names the elements and readouts that Android's top app bar
+/// and tvOS's bar leave out. Header buttons are actions there too, so this
+/// warning leaves them out.
+/// Names the first part the Mac's toolbar has no place for, which sends the
+/// whole header to the page.
+fn left_out(bar: &Bar<'_>, header: Visit<'_>, back: Option<&str>, out: &mut Vec<LowerError>) {
     let targets = crate::icons::shipped();
     let drops: Vec<String> = (targets.iter())
         .filter(|t| matches!(t.name.as_str(), "android" | "tvos"))
@@ -1238,16 +1417,20 @@ fn left_out(bar: &Bar<'_>, header: Visit<'_>, out: &mut Vec<LowerError>) {
     let ios = targets.iter().any(|t| t.name == "ios");
     let hosted = bar.hosted.iter().filter(|_| !ios);
     if !drops.is_empty() {
-        for (span, what) in hosted.chain(bar.readouts.iter()) {
+        let targets = drops.join(" and ");
+        for (span, what) in hosted {
             let what = what
                 .trim_end_matches(',')
                 .trim_end_matches(", before the heading")
                 .trim_end_matches(", after the subtitle");
-            found.push((*span, format!("{what} in this route's `header` is a bar item on iOS, drawn as written; but on {} the bar has no place for it, and it is left out", drops.join(" and "))));
+            found.push((*span, format!("{what} in this route's `header` has no place in the bar on {targets}, and it is left out")));
+        }
+        for (span, what) in &bar.readouts {
+            found.push((*span, format!("{what} in this route's `header` is a bar item on iOS, drawn as written; but on {targets} the bar has no place for it, and it is left out")));
         }
     }
     if let Some(mac) = targets.iter().find(|t| t.name == "macos") {
-        if let Some((span, what)) = mac_refusal(header) {
+        if let Some((span, what)) = mac_refusal(bar, header, back) {
             found.push((span, format!("on {}, this route's `header` holds {what}, which the window's toolbar has no place for, so the whole header is drawn in the page as written", mac.described())));
         }
     }

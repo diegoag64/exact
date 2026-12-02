@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { appleCommand, crossSdk, experimental, spawn as appleSpawn, spawnSync as appleSpawnSync, swiftOptimization, swiftOptimizationKey } from './toolchain.mjs';
+import { appleCommand, crossSdk, experimental, spawn as appleSpawn, spawnSync as appleSpawnSync, swiftDebugInfo, swiftOptimization, swiftOptimizationKey } from './toolchain.mjs';
 import { widgetReload } from './widgets.mjs';
 import { appleComposition } from './link.mjs';
 import { createHash } from 'node:crypto';
@@ -536,24 +536,40 @@ async function iosRunsFixture(body) {
   }
 }
 
-for (const [prior, bootFails, busy] of [['1', false], ['0', false], [null, false], ['1', true], [null, false, true]]) test(`hosted accessibility preserves ${prior ?? 'an absent setting'} when ${busy ? 'the display is busy during cleanup' : bootFails ? 'simulator boot fails' : 'simulator boot succeeds'}`, () => iosRunsFixture(async ({ root, options }) => {
+// The hosted run's xcodebuild shuts the simulator down, as a parallel run does to test on clones, and `defaults`
+// answers as simctl does: only in a booted simulator, and with an error for a key that is not there.
+for (const [prior, fault, name] of [
+  ['1', null, 'stays on when it was on'],
+  ['0', null, 'is turned off again in the simulator the run shut down'],
+  [null, null, 'is deleted again in the simulator the run shut down'],
+  [null, 'busy', 'is deleted again while the display is busy'],
+  [null, 'gone', 'deleted during the run is no failure'],
+  ['1', 'boot', 'is not read when the simulator does not boot'],
+  ['0', 'read', 'is not changed when it cannot be read'],
+  [null, 'restore boot', 'not restored is reported when the simulator does not boot for it'],
+  ['0', 'restore', 'not restored is reported when defaults fails'],
+]) test(`hosted accessibility ${name}`, () => iosRunsFixture(async ({ root, options }) => {
   writeFileSync(resolve(options.pkg, 'tests/ExactKitTests/FixtureTests.swift'), `class FixtureTests: XCTestCase {
     func testHosted() { throw missing("accessibility", "UIKit") }
   }`);
-  const setting = resolve(root, 'setting'), eventsFile = resolve(root, 'events');
+  const setting = resolve(root, 'setting'), eventsFile = resolve(root, 'events'), booted = resolve(root, 'booted');
   if (prior !== null) writeFileSync(setting, `${prior}\n`);
   writeFileSync(eventsFile, '');
   writeFileSync(resolve(root, 'xcrun'), [
     '#!/bin/sh',
     'fixture=${0%/*}',
+    '[ "$4" = defaults ] || exit 0',
+    'if [ ! -f "$fixture/booted" ]; then echo "Process spawn via launchd failed because device is not booted." >&2; exit 149; fi',
     'printf "%s\\n" "$5" >> "$fixture/events"',
+    'if [ "$5" != read ] && [ -f "$fixture/refused" ]; then echo "defaults refused" >&2; exit 1; fi',
     'case "$5" in',
-    '  read) [ -f "$fixture/booted" ] && cat "$fixture/setting" ;;',
     '  write) if [ "$9" = "true" ]; then echo 1; else echo 0; fi > "$fixture/setting" ;;',
-    '  delete) rm -f "$fixture/setting" ;;',
+    '  *) if [ ! -f "$fixture/setting" ]; then echo "Error: Could not find key \'ApplicationAccessibilityEnabled\' in domain \'com.apple.Accessibility\'." >&2; exit 1; fi',
+    '    if [ "$5" = read ]; then cat "$fixture/setting"; else rm "$fixture/setting"; fi ;;',
     'esac',
   ].join('\n'));
   const bootFailure = new Error('simulator boot failed'), ran = [];
+  const bootFails = fault === 'boot', busy = fault === 'busy', unread = bootFails || fault === 'read', unrestored = fault === 'restore boot' || fault === 'restore';
   let reported, lock;
   if (busy) {
     const touches = await import('./touches.mjs'), acquire = touches.withAccessibilityLock;
@@ -565,8 +581,8 @@ for (const [prior, bootFails, busy] of [['1', false], ['0', false], [null, false
   try {
     await iosTestRuns({ ...options, run: (command, args) => {
       if (args[1] === 'bootstatus') {
-        if (bootFails) throw bootFailure;
-        writeFileSync(resolve(root, 'booted'), '');
+        if (bootFails || (fault === 'restore boot' && ran.includes('hosted'))) throw bootFailure;
+        if (fault !== 'read') writeFileSync(booted, '');
       } else if (args[3] === 'defaults') {
         const result = spawnSync(command, args, { encoding: 'utf8' });
         expect(result.status, result.stderr).toBe(0);
@@ -576,15 +592,107 @@ for (const [prior, bootFails, busy] of [['1', false], ['0', false], [null, false
       if (args.includes('-only-testing:ExactKitTests/FixtureTests/testHosted')) {
         ran.push('hosted');
         expect(readFileSync(setting, 'utf8').trim()).toBe('1');
+        rmSync(booted);
+        if (fault === 'restore') writeFileSync(resolve(root, 'refused'), '');
+        if (fault === 'gone') rmSync(setting);
       } else if (args.includes('-only-testing:ExactKitTests/Canvas2DGpuStressTests')) ran.push('gpu');
     } });
   } catch (error) { reported = error; }
   finally { lock?.mockRestore(); }
-  expect(ran).toEqual(bootFails ? ['gpu'] : ['hosted', 'gpu']);
-  expect(reported).toBe(bootFails ? bootFailure : undefined);
+  expect(ran).toEqual(unread ? ['gpu'] : ['hosted', 'gpu']);
+  if (bootFails) expect(reported).toBe(bootFailure);
+  else if (fault === 'read') expect(reported.message).toBe(`simulator ${options.udid}'s ApplicationAccessibilityEnabled could not be read: Process spawn via launchd failed because device is not booted.`);
+  else if (unrestored) {
+    expect(reported.message).toBe(`simulator ${options.udid}'s ApplicationAccessibilityEnabled could not be restored (${fault === 'restore' ? 'defaults refused' : 'simulator boot failed'}); while it is on, every app launched there loads UIKit's accessibility runtime. `
+      + `Boot the simulator and run \`xcrun simctl spawn ${options.udid} defaults ${prior === null ? 'delete com.apple.Accessibility ApplicationAccessibilityEnabled' : 'write com.apple.Accessibility ApplicationAccessibilityEnabled -bool false'}\``);
+  } else expect(reported).toBeUndefined();
   expect(readFileSync(eventsFile, 'utf8').trim().split('\n').filter(Boolean))
-    .toEqual(bootFails ? [] : prior === '1' ? ['read'] : ['read', 'write', prior === null ? 'delete' : 'write']);
-  expect(existsSync(setting) ? readFileSync(setting, 'utf8').trim() : null).toBe(prior);
+    .toEqual(unread ? [] : prior === '1' ? ['read'] : fault === 'restore boot' ? ['read', 'write'] : ['read', 'write', prior === null ? 'delete' : 'write']);
+  expect(existsSync(setting) ? readFileSync(setting, 'utf8').trim() : null).toBe(unrestored ? '1' : prior);
+}));
+
+for (const [name, deviceType, only, failure, expected] of [
+  ['opens and closes around the serial run', 'iPhone-Duo', null, null, ['bare', 'boot', 'accessibility', 'hosted', 'boot', 180, 'hinge', 0, 'boot', 'boot', 'touch', 'gpu']],
+  ['closes after a failed test and reports a failed close', 'iPhone-Duo', null, 'test and close', ['bare', 'boot', 'accessibility', 'hosted', 'boot', 180, 'hinge', 0, 'boot', 'boot', 'touch', 'gpu']],
+  ['reports a failed open', 'iPhone-Duo', null, 'open', ['bare', 'boot', 'accessibility', 'hosted', 'boot', 180, 0, 'boot', 'boot', 'touch', 'gpu']],
+  ['leaves the hinge as it is while the display is busy', 'iPhone-Duo', null, 'busy', ['bare', 'boot', 'accessibility', 'hosted', 'boot', 'boot', 'boot', 'touch', 'gpu']],
+  ['folds nothing when the simulator does not boot again', 'iPhone-Duo', null, 'boot', ['bare', 'boot', 'accessibility', 'hosted', 'boot', 'boot', 'boot', 'touch', 'gpu']],
+  ['keeps hinge tests hosted on an iPhone without a hinge', 'iPhone-18-Pro', null, null, ['bare', 'boot', 'accessibility', 'hosted', 'boot', 'boot', 'touch', 'gpu']],
+  ['skips the hinge run when --only selects other tests', 'iPhone-Duo', ['FixtureTests'], null, ['bare', 'boot', 'accessibility', 'hosted', 'boot', 'boot', 'touch']],
+  ['enables accessibility when --only selects hinge tests alone', 'iPhone-Duo', ['HingeTests'], null, ['bare', 'boot', 'accessibility', 180, 'hinge', 0, 'boot']],
+]) test(`the hinge run ${name}`, () => iosRunsFixture(async ({ root, opening, options }) => {
+  // The accessibility setting's read and its restore go to this xcrun, which notes each with the value it writes
+  const defaults = resolve(root, 'defaults');
+  writeFileSync(resolve(root, 'xcrun'), '#!/bin/sh\nif [ "$4" = defaults ]; then echo "$5${9:+ $9}" >> "${0%/*}/defaults"; fi\n');
+  writeFileSync(resolve(options.pkg, 'tests/ExactKitTests/HingeTests.swift'), `class HingeTests: XCTestCase {
+    func testPanes() { throw missing("hinge", "two panes") }
+  }`);
+  opening.mockImplementation(async () => ({ kept: false, handoff: () => ({ port: 1234, token: 'fixture-token' }), end: async () => null }));
+  const events = [], testFailure = new Error('hinge test failed'), foldFailure = new Error('hinge fold failed'), busy = new Error('display busy'), bootFailure = new Error('simulator boot failed');
+  const hingeTest = 'ExactKitTests/HingeTests/testPanes', hostedTest = 'ExactKitTests/FixtureTests/testHosted';
+  const launch = await import('../../scripts/agent-launch.mjs'), acquire = launch.simulatorDisplay;
+  const display = spyOn(launch, 'simulatorDisplay').mockImplementation((udid, fn, held) => {
+    if (failure === 'busy' && events.includes('hosted')) throw busy;
+    return acquire(udid, fn, held);
+  });
+  let reported;
+  try {
+    await iosTestRuns({ ...options, only, deviceType, hingeFactory: udid => {
+      expect(udid).toBe(options.udid);
+      return (command, degrees) => {
+        expect(command).toBe('fold');
+        events.push(degrees);
+        if (failure === (degrees === 180 ? 'open' : 'test and close')) throw foldFailure;
+      };
+    }, run: (command, args) => {
+      if (args[1] === 'bootstatus') {
+        expect([command, ...args]).toEqual(['xcrun', 'simctl', 'bootstatus', options.udid, '-b']);
+        events.push('boot');
+        if (failure === 'boot' && events.filter(e => e === 'boot').length === 2) throw bootFailure;
+      } else if (args[4] === 'write') {
+        expect(args.slice(-2)).toEqual(['-bool', 'true']);
+        events.push('accessibility');
+      }
+    }, runApple: (_command, args, { env } = {}) => {
+      if (args[0] !== 'test-without-building') return;
+      const named = args.filter(a => a.startsWith('-only-testing:')).map(a => a.slice('-only-testing:'.length));
+      const parallel = args[args.indexOf('-parallel-testing-enabled') + 1];
+      if (args[2].endsWith('/exact-tests-hosted.xctestrun')) {
+        if (env.TEST_RUNNER_EXACT_HINGE !== undefined) {
+          events.push('hinge');
+          expect(readFileSync(defaults, 'utf8'), 'the setting is not restored before the hinge run').toBe('read\n');
+          expect([parallel, env.TEST_RUNNER_EXACT_HINGE, env.TEST_RUNNER_EXACT_REQUIRED, named]).toEqual(['NO', '180', '1', [hingeTest]]);
+          if (failure === 'test and close') throw testFailure;
+        } else if (env.TEST_RUNNER_EXACT_TOUCH_PORT) {
+          events.push('touch');
+        } else {
+          events.push('hosted');
+          expect([parallel, named]).toEqual(['YES', deviceType === 'iPhone-Duo' ? [hostedTest] : [hostedTest, hingeTest]]);
+        }
+      } else if (named.includes('ExactKitTests/Canvas2DGpuStressTests')) {
+        events.push('gpu');
+      } else {
+        events.push('bare');
+        expect(named).toEqual((only ?? []).map(c => `ExactKitTests/${c}`));
+        if (!only || only.includes('HingeTests')) expect(args).toContain(`-skip-testing:${hingeTest}`);
+      }
+    } });
+  } catch (error) { reported = error; }
+  finally { display.mockRestore(); }
+  expect(events).toEqual(expected);
+  expect(readFileSync(defaults, 'utf8')).toBe('read\nwrite false\n');
+  if (failure === 'test and close') expect(reported.errors).toEqual([testFailure, foldFailure]);
+  else expect(reported).toBe({ open: foldFailure, busy, boot: bootFailure }[failure]);
+}));
+
+for (const deviceType of ['iPhone-Duo', 'iPhone-18-Pro']) test(`a test that says missing("hinge", …) with missing("touch", …) is refused on an ${deviceType}`, () => iosRunsFixture(async ({ options }) => {
+  writeFileSync(resolve(options.pkg, 'tests/ExactKitTests/BothTests.swift'), `class BothTests: XCTestCase {
+    func testBoth() {
+      throw missing("touch", "a drag")
+      throw missing("hinge", "two panes")
+    }
+  }`);
+  await expect(iosTestRuns({ ...options, deviceType, runApple: () => {} })).rejects.toThrow('BothTests/testBoth: missing("hinge", …) with missing("touch", …)');
 }));
 
 for (const kept of [false, true]) test(`hosted touches keep device ownership through the test and ${kept ? 'leave a reused runner' : 'end their own runner'}`, () => iosRunsFixture(async ({ opening, options }) => {
@@ -611,6 +719,44 @@ for (const kept of [false, true]) test(`hosted touches keep device ownership thr
   } });
   expect(events).toEqual(['open', 'handoff', 'test', kept ? 'close' : 'end']);
   expect(locked).toBe(false);
+}));
+
+for (const [only, kept] of [[null, false], [['AloneTests'], false], [null, true]]) test(`a touch test that says missing("process", …) runs ${only ? 'alone, and no run goes unnamed, when it is all --only selects' : kept ? 'on a fresh runner where a drive left one kept' : 'before the shared touch tests in a process of its own, through one handoff'}`, () => iosRunsFixture(async ({ opening, options }) => {
+  writeFileSync(resolve(options.pkg, 'tests/ExactKitTests/AloneTests.swift'), `class AloneTests: XCTestCase {
+    func testAlone() {
+      throw missing("touch", "the keys' picture")
+      throw missing("process", "no keys shown before")
+    }
+  }`);
+  const events = [];
+  let opens = 0;
+  opening.mockImplementation(async () => {
+    events.push('open');
+    // A runner a drive kept, the first time; the one opened after it is the run's own
+    const reused = kept && opens++ === 0;
+    return {
+      kept: reused, pid: 123,
+      async handoff() { events.push('handoff'); return { port: 1234, token: 'fixture-token' }; },
+      async close() { events.push('close'); },
+      async end() { events.push('end'); return null; },
+    };
+  });
+  await iosTestRuns({ ...options, only, runApple: (command, args, { env } = {}) => {
+    if (args[0] !== 'test-without-building') return;
+    // An xcodebuild that names no test runs every test
+    expect(args.some(a => a.startsWith('-only-testing:') || a.startsWith('-skip-testing:'))).toBe(true);
+    if (env.TEST_RUNNER_EXACT_TOUCH_PORT === undefined) return;
+    expect([env.TEST_RUNNER_EXACT_TOUCH_PORT, env.TEST_RUNNER_EXACT_TOUCH_TOKEN]).toEqual(['1234', 'fixture-token']);
+    events.push(args.filter(a => a.startsWith('-only-testing:')).map(a => a.slice('-only-testing:ExactKitTests/'.length)).join(' '));
+  } });
+  expect(events).toEqual([...(kept ? ['open', 'end'] : []), 'open', 'handoff', 'AloneTests/testAlone', ...(only ? [] : ['FixtureTests/testTouch']), 'end']);
+}));
+
+test('a test that says missing("process", …) without missing("touch", …) is refused', () => iosRunsFixture(async ({ options }) => {
+  writeFileSync(resolve(options.pkg, 'tests/ExactKitTests/AloneTests.swift'), `class AloneTests: XCTestCase {
+    func testAlone() { throw missing("process", "no keys shown before") }
+  }`);
+  await expect(iosTestRuns({ ...options, runApple: () => {} })).rejects.toThrow('AloneTests/testAlone: missing("process", …) without missing("touch", …)');
 }));
 
 test('the iOS tests build without coverage into the derived data that every test run names', () => iosRunsFixture(async ({ opening, options }) => {
@@ -776,4 +922,16 @@ test('EXACT_EXPERIMENTAL=1 links every Swift capability into a development archi
   } finally {
     if (was === undefined) delete process.env.EXACT_EXPERIMENTAL; else process.env.EXACT_EXPERIMENTAL = was;
   }
+});
+
+test('swift build writes no debug info for a development archive, and with EXACT_EXPERIMENTAL=1 for a simulator build installed on nothing', () => {
+  const none = ['-debug-info-format', 'none'], on = { EXACT_EXPERIMENTAL: '1' };
+  const simulator = [['--ios', '--no-install', '--json'], ['--tvos', '--no-install']];
+  for (const env of [{}, { EXACT_EXPERIMENTAL: '0' }, on]) {
+    expect(swiftDebugInfo(env, ['--device', '--archive', 'a.ipa', '--unsigned', '--development', '--no-install'])).toEqual(none);
+    for (const args of simulator) expect(swiftDebugInfo(env, args)).toEqual(env === on ? none : []);
+  }
+  // A simulator build installed here may be debugged; a device release archive ships a dSYM; the Mac app runs here.
+  for (const args of [['--ios'], ['--tvos'], ['--ios', '--sim', 'iPhone 17'], ['--device', '--archive', 'a.ipa', '--unsigned', '--no-install'], ['--device', '--no-install'], ['--bundle', '--no-install']])
+    expect(swiftDebugInfo(on, args)).toEqual([]);
 });

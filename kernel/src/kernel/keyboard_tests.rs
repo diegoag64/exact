@@ -3,7 +3,7 @@
 //! of it, with the values UIKit's guides give, measured on iOS 27.0 and 27.1
 //! (§"Evidence: measured on expo/exact").
 use super::*;
-use crate::kernel::{Keyboard, KeyboardPolicy};
+use crate::kernel::{Keyboard, KeyboardPolicy, PairedSearch};
 
 /// A docked keyboard whose top lies `top` points down an 844-point
 /// allocation, across its 390-point width.
@@ -672,6 +672,178 @@ fn a_scroller_that_takes_the_keyboard_gives_its_content_none() {
     k.apply(0, 12, &[scroller(&[])]).unwrap();
     lay_out(&mut k);
     assert_eq!(read(&k), Some(0.0));
+}
+
+/// A paired search's results as the owner 2 under a 34-point bottom band (LLP 1127.000 D2): a
+/// column whose scroller 3 fills it, over content 1,200 points tall, its keyboard docked at `UP`
+/// under `policy`, and `field` the eligible field.
+fn paired(policy: KeyboardPolicy, field: Option<[f32; 4]>) -> Kernel {
+    let mut ops = create(3..=4);
+    let column = [
+        (StyleId::SafeAreaIgnore, "none"),
+        (StyleId::Display, "flex"),
+        (StyleId::FlexDirection, "column"),
+        (StyleId::Height, "100%"),
+    ];
+    ops.push(style(2, vec![], &column));
+    let scroller = [
+        (StyleId::OverflowX, "visible"),
+        (StyleId::OverflowY, "scroll"),
+        (StyleId::FlexGrow, "1"),
+        ignore("none"),
+    ];
+    ops.push(style(3, vec![], &scroller));
+    ops.push(style(4, vec![], &[(StyleId::Height, "1200")]));
+    ops.extend([children(1, &[2]), children(2, &[3]), children(3, &[4])]);
+    let mut k = owner(390.0, 844.0, ops);
+    k.set_owner_band(2, Some([0.0, 0.0, 34.0, 0.0]), &[])
+        .unwrap();
+    k.set_keyboard_policy(Some(policy));
+    k.set_owner_keyboard(2, docked(UP)).unwrap();
+    k.set_owner_paired(2, Some(PairedSearch { field })).unwrap();
+    lay_out(&mut k);
+    k
+}
+
+/// The bottom keyboard term of the scroller 3 (D14).
+fn taken(k: &Kernel) -> f32 {
+    k.scroll_terms(k.arena.key(slot(k, 3))).unwrap().keyboard[2]
+}
+
+#[test]
+fn a_paired_searchs_scroller_takes_the_keys_and_the_field_and_its_root_keeps_its_size() {
+    // The field UIKit carried onto the keys ends 18 points above them, as on the folded Duo
+    let field = Some([16.0, UP - 68.0, 358.0, 50.0]);
+    let mut k = paired(KeyboardPolicy::ResizesContent, field);
+    // Under `resizes-content` the root keeps its size, clearing only the ordinary band, and its
+    // scroller takes the keys and the field as one obstruction, from the field's top down
+    assert_eq!(bottom(&k, 2), 810.0);
+    assert_eq!(bottom(&k, 3), 810.0);
+    assert_eq!(taken(&k), 844.0 - (UP - 68.0));
+    // With no eligible field, as under `keyboardAvoidance="none"`, the keys alone
+    assert!(!k
+        .set_owner_paired(2, Some(PairedSearch { field: None }))
+        .unwrap());
+    lay_out(&mut k);
+    assert_eq!(taken(&k), 844.0 - UP);
+    // With the keys down, a search bar floating over the band is the obstruction
+    let floating = Some([16.0, 760.0, 358.0, 50.0]);
+    k.set_owner_paired(2, Some(PairedSearch { field: floating }))
+        .unwrap();
+    k.set_owner_keyboard(2, None).unwrap();
+    lay_out(&mut k);
+    assert_eq!(taken(&k), 84.0);
+    // and with neither, the ordinary band, which the container term holds too
+    k.set_owner_paired(2, Some(PairedSearch { field: None }))
+        .unwrap();
+    lay_out(&mut k);
+    assert_eq!(taken(&k), 34.0);
+    // `resizes-visual` takes the same; `overlays-content` takes neither the keys nor the field
+    k.set_owner_keyboard(2, docked(UP)).unwrap();
+    k.set_owner_paired(2, Some(PairedSearch { field })).unwrap();
+    for (policy, depth) in [
+        (KeyboardPolicy::ResizesVisual, 844.0 - (UP - 68.0)),
+        (KeyboardPolicy::OverlaysContent, 0.0),
+    ] {
+        k.set_keyboard_policy(Some(policy));
+        lay_out(&mut k);
+        assert_eq!((bottom(&k, 2), taken(&k)), (810.0, depth), "{policy:?}");
+    }
+    // An owner no paired search receives in resizes its content root again, and its scroller,
+    // filling it, reaches under the keys and takes them alone (D13)
+    k.set_keyboard_policy(Some(KeyboardPolicy::ResizesContent));
+    assert!(k.set_owner_paired(2, None).unwrap());
+    lay_out(&mut k);
+    assert_eq!((bottom(&k, 2), taken(&k)), (UP, 844.0 - UP));
+    // A field that is not finite, or has a negative size, is refused
+    for refused in [[0.0, f32::NAN, 358.0, 50.0], [0.0, 448.0, 358.0, -1.0]] {
+        let refusal = k.set_owner_paired(
+            2,
+            Some(PairedSearch {
+                field: Some(refused),
+            }),
+        );
+        assert!(matches!(
+            refusal,
+            Err(KernelError::Layout(LayoutError::Keyboard(_)))
+        ));
+    }
+}
+
+/// The owner 2 under a 34-point bottom band under `overlays-content`: a column whose scroller 3,
+/// over content 1,200 points tall, ends on its keyboard toolbar 4, 50 tall with the rows
+/// `toolbar`, its keyboard docked at `UP` and its editor held.
+fn toolbar(toolbar: &[(StyleId, &str)]) -> Kernel {
+    let mut ops = create(3..=5);
+    let column = [
+        (StyleId::SafeAreaIgnore, "none"),
+        (StyleId::Display, "flex"),
+        (StyleId::FlexDirection, "column"),
+        (StyleId::Height, "100%"),
+    ];
+    ops.push(style(2, vec![], &column));
+    let scroller = [
+        (StyleId::OverflowX, "visible"),
+        (StyleId::OverflowY, "scroll"),
+        (StyleId::FlexGrow, "1"),
+        ignore("none"),
+    ];
+    ops.push(style(3, vec![], &scroller));
+    let mut rows = vec![(StyleId::Height, "50"), (StyleId::FlexShrink, "0")];
+    rows.extend_from_slice(toolbar);
+    ops.push(style(4, vec![], &rows));
+    ops.push(Op::SetProp {
+        id: 4,
+        prop: crate::PropId::ToolbarPlacement,
+        value: "keyboard".into(),
+    });
+    ops.push(style(5, vec![], &[(StyleId::Height, "1200")]));
+    ops.extend([children(1, &[2]), children(2, &[3, 4]), children(3, &[5])]);
+    let mut k = owner(390.0, 844.0, ops);
+    k.set_owner_band(2, Some([0.0, 0.0, 34.0, 0.0]), &[])
+        .unwrap();
+    k.set_keyboard_policy(Some(KeyboardPolicy::OverlaysContent));
+    k.set_owner_keyboard(2, docked(UP)).unwrap();
+    k.set_owner_holds_editor(2, true).unwrap();
+    lay_out(&mut k);
+    k
+}
+
+#[test]
+fn a_keyboard_toolbar_rides_the_keys_and_the_scroller_on_it_takes_its_lift() {
+    // The toolbar's bottom lies 34 points up, on the band, and the keys' top 328: it rises 294,
+    // and the scroller ending on its top takes those 294 as its keyboard term; nothing moves in layout
+    let mut k = toolbar(&[]);
+    let lifts = |k: &Kernel| k.keyboard_toolbar_lifts();
+    assert_eq!(lifts(&k), vec![(4, 844.0 - UP - 34.0)]);
+    assert_eq!(taken(&k), 844.0 - UP - 34.0);
+    assert_eq!(bottom(&k, 4), 810.0);
+    // Its own bottom padding already clears what lies under it: a 20-point pad rises 20 less
+    k.apply(0, 9, &[style(4, vec![], &[(StyleId::PaddingBottom, "20")])])
+        .unwrap();
+    lay_out(&mut k);
+    assert_eq!(lifts(&k), vec![(4, 844.0 - UP - 54.0)]);
+    assert_eq!(taken(&k), 844.0 - UP - 54.0);
+    // Nothing rides where the owner does not hold the editor, under another policy, or with the keys
+    // undocked or down
+    k.set_owner_holds_editor(2, false).unwrap();
+    assert_eq!((lifts(&k), taken(&k)), (vec![(4, 0.0)], 0.0));
+    k.set_owner_holds_editor(2, true).unwrap();
+    k.set_keyboard_policy(Some(KeyboardPolicy::ResizesVisual));
+    lay_out(&mut k);
+    assert_eq!(lifts(&k), vec![(4, 0.0)]);
+    k.set_keyboard_policy(Some(KeyboardPolicy::OverlaysContent));
+    k.set_owner_keyboard(2, docked(UP).map(|k| Keyboard { docked: false, ..k }))
+        .unwrap();
+    lay_out(&mut k);
+    assert_eq!((lifts(&k), taken(&k)), (vec![(4, 0.0)], 0.0));
+    // A gap between the scroller and the toolbar leaves the scroller none
+    k.set_owner_keyboard(2, docked(UP)).unwrap();
+    k.apply(0, 10, &[style(4, vec![], &[(StyleId::MarginTop, "8")])])
+        .unwrap();
+    lay_out(&mut k);
+    assert!(lifts(&k)[0].1 > 0.0);
+    assert_eq!(taken(&k), 0.0);
 }
 
 #[test]

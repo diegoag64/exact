@@ -3,6 +3,7 @@
 // ones near each scrollport, not every paragraph of a long list: r24's inbox
 // keeps ~2,600 that are never rastered, and visiting each, twice a frame,
 // was most of its main thread while scrolling.
+// Run `bun bench/scroll-pump/run.mjs` when changing how the index serves prefetch.
 #if os(iOS) || os(tvOS)
 import UIKit
 
@@ -90,6 +91,12 @@ final class TextIndex {
     private(set) var visits = 0
     #endif
 
+    func reset() {
+        ports.removeAll()
+        loose.removeAll()
+        built = nil
+    }
+
     /// Each of `views` whose bounds may meet its scroller's port grown by
     /// `reach` (in `viewport`'s points), and every paragraph whose place is
     /// not indexed. A paragraph not visited has no band at that reach
@@ -158,7 +165,7 @@ final class TextIndex {
                 let port = ports[key] ?? Port(view)
                 ports[key] = port
                 found = (port, .zero)
-            } else if view is NodeView || view is PlainView, identity(view), let parent = view.superview, let above = origin(parent) {
+            } else if view is NodeView || view is PlainView || view is ScrollContent, identity(view), let parent = view.superview, let above = origin(parent) {
                 found = (above.port, CGPoint(x: above.shift.x + view.frame.minX - view.bounds.minX,
                                              y: above.shift.y + view.frame.minY - view.bounds.minY))
             }

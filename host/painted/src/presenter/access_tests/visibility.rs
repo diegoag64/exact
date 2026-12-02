@@ -134,3 +134,31 @@ fn visibility_hidden_and_collapse_excluded_while_visible_descendants_and_refs_su
     assert!(!p.access_act(live_slider.id, act::BACKWARD, 0.0, 0.0));
     assert_eq!(p.host.runner().slot("level"), Some(&Value::Number(40.0)));
 }
+
+/// A `display: none` run is no part of its paragraph's words. An image in the
+/// text is read as its `aria-label` in its place, as nothing without one
+/// (LLP 1011.002 D4). The runs after either keep their words.
+#[test]
+fn a_hidden_run_and_an_image_leave_the_words_after_them() {
+    const SRC: &str = r#"component App
+  view
+    column width=320 height=600 align-items="flex-start"
+      text
+        text "One "
+        text "two " display="none"
+        text "three"
+      text
+        text "Four "
+        image "app:/x.png" width=16 height=8 aria-label="star"
+        text " five "
+        text "six" aria-label="sixth"
+      text
+        text "Seven "
+        image "app:/x.png" width=16 height=8
+        text "eight"
+"#;
+    let mut p = boot(SRC, (320., 600.), 0);
+    let shown = statement(&mut p);
+    let names: Vec<&str> = shown.nodes.iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(names, ["One three", "Four star five sixth", "Seven eight"]);
+}

@@ -178,7 +178,7 @@ pub(crate) struct Navigation {
     /// 1115.000 D4.2); a key that matches no route leaves it as it was.
     pub(crate) stack: Option<Vec<ViewId>>,
     popovers: bool,
-    pub(crate) shown_popover: Option<ViewId>,
+    pub(crate) shown_popovers: Vec<ViewId>,
     /// A shell presents the top layer (LLP 1115.001 D10: Android's reader,
     /// as windows): a press on an invoker is then the presenter's to act on
     /// (`presenter/top.rs`), not refused here.
@@ -231,6 +231,9 @@ pub struct Projection {
     /// Top bar content heights `(plain, subtitled)` without status bar padding,
     /// used for projected modal sheet headers (LLP 1156.008.001 B5).
     pub(crate) sheet_above: (f32, f32),
+    /// Per-sheet status-bar top overlap for `navigationFullSizeContent="true"`
+    /// modal routes (LLP 1115.001 D10), keyed by the modal route's `NodeKey`.
+    pub(crate) sheet_top_insets: BTreeMap<exact_kernel::NodeKey, f32>,
     /// The navigation root.
     pub root: Option<ViewId>,
     /// Its routes whose header is a bar, in every stack.
@@ -402,7 +405,7 @@ impl Navigation {
     /// [`Navigation::visibility`], and whether what a shell's bar stands
     /// for counts as gone from the page (`lifted`).
     pub(crate) fn visibility_of(&self, kernel: &Kernel, id: ViewId, lifted: bool) -> (bool, bool) {
-        self.visibility_to(kernel, id, lifted, None)
+        self.visibility_to(kernel, id, lifted, &[])
     }
 
     /// A separately presented subtree inherits visibility only through its root.
@@ -411,16 +414,16 @@ impl Navigation {
         kernel: &Kernel,
         id: ViewId,
         lifted: bool,
-        root: Option<ViewId>,
+        roots: &[ViewId],
     ) -> (bool, bool) {
-        self.visibility_with(kernel, id, lifted, root, &[])
+        self.visibility_with(kernel, id, lifted, roots, &[])
     }
 
     /// Whether `id` is hidden, the routes in `shown` counting as shown: the
     /// presenter's stage draws them though the stack hides them (a route a
     /// push covers, while it slides out).
     pub(crate) fn hidden_but(&self, kernel: &Kernel, id: ViewId, shown: &[ViewId]) -> bool {
-        self.visibility_with(kernel, id, true, None, shown).0
+        self.visibility_with(kernel, id, true, &[], shown).0
     }
 
     fn visibility_with(
@@ -428,7 +431,7 @@ impl Navigation {
         kernel: &Kernel,
         id: ViewId,
         lifted: bool,
-        root: Option<ViewId>,
+        roots: &[ViewId],
         shown: &[ViewId],
     ) -> (bool, bool) {
         // No route, popover or inert node anywhere: nothing to climb for.
@@ -451,7 +454,7 @@ impl Navigation {
             hidden &= !shown.contains(&id);
             // Closed popovers retain their tree but neither paint nor take input.
             let closed = self.popovers
-                && Some(id) != self.shown_popover
+                && !self.shown_popovers.contains(&id)
                 && node.props.str(PropId::Popover).is_some();
             // What a shell's bar stands for shows in the bar, not the page.
             let gone = closed || lifted && self.lifted.contains(&id);
@@ -460,7 +463,7 @@ impl Navigation {
                 || gone
                 || Some(id) == self.arriving
                 || node.props.bool(PropId::Inert) == Some(true);
-            if Some(id) == root {
+            if roots.contains(&id) {
                 break;
             }
             at = node.parent;

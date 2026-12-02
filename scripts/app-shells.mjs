@@ -145,15 +145,19 @@ export function rustDataOf(manifest) {
   if (data === undefined) return null;
   const at = 'app.json rust.data';
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error(`${at} is an object: { "crate": "<name>-data", "type": "<name>_data::<Type>" }`);
-  const extra = Object.keys(data).find(key => !['crate', 'type', 'source'].includes(key));
-  if (extra) throw new Error(`${at} takes crate, type and source, not ${extra}`);
+  const extra = Object.keys(data).find(key => !['crate', 'type', 'source', 'packages'].includes(key));
+  if (extra) throw new Error(`${at} takes crate, type, source and packages, not ${extra}`);
   if (typeof data.crate !== 'string' || !/^[A-Za-z0-9_-]+$/.test(data.crate)) throw new Error(`${at}.crate is the data crate's Cargo package name`);
   if (typeof data.type !== 'string' || !/^[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+$/.test(data.type)) throw new Error(`${at}.type is a path from the data crate's library, as \`pinapp_data::Pins\``);
   const ty = data.type, source = data.source ?? `${ty}::default()`;
   const rest = typeof source === 'string' && source.startsWith(ty) ? source.slice(ty.length) : null;
   const constructs = rest === '' || rest === '::default()' || (rest?.startsWith('::new(') && rest.endsWith(')') && literalArguments(rest.slice(6, -1)));
   if (!constructs) throw new Error(`${at}.source is \`${ty}\`, \`${ty}::default()\` or \`${ty}::new(…)\` with literal arguments, not ${JSON.stringify(source)}; a source built from anything else is a module of its own (rust.module.package)`);
-  return { krate: data.crate, ty, lib: ty.split('::')[0], source };
+  const packages = data.packages ?? [];
+  if (!Array.isArray(packages) || packages.some(p => typeof p !== 'string' || !/^(@[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+|[A-Za-z0-9_-][A-Za-z0-9._-]*)$/.test(p) || p.split('/').some(s => s === '.' || s === '..' || s === '@.' || s === '@..'))) {
+    throw new Error(`${at}.packages must be an array of package names, as ["@exact/clipboard"]`);
+  }
+  return { krate: data.crate, ty, lib: ty.split('::')[0], source, ...(data.packages !== undefined ? { packages } : {}) };
 }
 
 /** The refusal of an app with a Rust data crate that app.json's `rust.data` does not name (LLP 1153.003 D2). `found`
@@ -206,7 +210,7 @@ exact-linux-update = ${dep('host/linux-update')}
 exact-bake = ${dep('bake')}
 ${data.krate} = ${data.dependency}
 `,
-    'build.rs': `fn main() {\n    let source = ${data.source};\n    let host_work = exact_bake::hands_out_work!(source);\n    exact_bake::host::app(${JSON.stringify(kind)}, ${JSON.stringify(app)}, source, host_work);\n}\n`,
+    'build.rs': `fn main() {\n    let source: ${data.ty} = ${data.source};\n    let host_work = exact_bake::hands_out_work!(source);\n    exact_bake::host::app(${JSON.stringify(kind)}, ${JSON.stringify(app)}, exact_bake::named!(${data.ty}, source), host_work);\n}\n`,
     [['linux', 'windows'].includes(kind) ? 'src/main.rs' : 'src/lib.rs']: `//! ${commentTitle(title)} on ${on}: the host over the Rust data crate (\`${data.ty}\`) and the baked plan.
 ${kind === 'windows' ? '#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]\n' : ''}
 include!(concat!(env!("OUT_DIR"), "/entry.rs"));
@@ -272,18 +276,20 @@ ${platform === 'apple' ? `    let platform = match std::env::var("CARGO_CFG_TARG
         Ok("ios" | "tvos" | "watchos") => "ios",
         _ => "macos",
     };
-` : ''}    exact_js_bake::build_beside(
+` : ''}    let source = || -> ${data.ty} { ${data.source} };
+    let rust = exact_js_bake::named!(${data.ty}, source());
+    exact_js_bake::build_beside(
         std::path::Path::new(${JSON.stringify(app)}),
         ${platform === 'apple' ? 'platform' : JSON.stringify(platform)},
-        &${data.source},
-        exact_js_bake::hands_out_work!(${data.source}),
+        &rust,
+        exact_js_bake::hands_out_work!(rust),
         ${data.lib}::RUST_SOURCES,
         |javascript, typescript| {
             let app = exact_runner::DataSource::app_id(&javascript).to_owned();
             Box::new(
                 exact_data::Mixed::new(
                     javascript,
-                    exact_data::Placed::new(${data.source}, exact_runner::Placement::Main).named(&app),
+                    exact_data::Placed::new(source(), exact_runner::Placement::Main).named(&app),
                     typescript,
                     ${data.lib}::RUST_SOURCES,
                 )
@@ -336,7 +342,9 @@ fn embedded_data() -> ExactEmbeddedData {
         .placed(TYPESCRIPT_PLACEMENT)
 }
 `
-    : `type ExactEmbeddedData = exact_js::Placed<exact_js::Module>;
+    : `#[allow(dead_code)]
+type ExactEmbeddedData = exact_js::Placed<exact_js::Module>;
+#[allow(dead_code)]
 fn embedded_data() -> ExactEmbeddedData {
     exact_js::Module::new(APP_BYTECODE, APP, GRANTS)
 ${preload ? '        .with_preloads(PRELOAD)\n' : ''}        .with_canvas_surfaces(CANVAS_SURFACES)
@@ -546,12 +554,12 @@ export function appMembers(dir, name) {
 /** Generated beside app.json for an app with crates of its own (LLP 1153.003 D1.5): rustup and Cargo find these by
  * searching up from the working directory, so `cargo test` in `data/` uses exact2's compiler and the app's `target/`.
  * Each is rewritten only while it is still the generated one (its first line), and listed in the app's .gitignore. */
-const BESIDE = '# Generated by exact2 for the app\'s own crates (LLP 1153.003 D1.5); rewritten with .exact/shells/, never edited.\n';
+export const BESIDE_APP_MARKER = '# Generated by exact2 for the app\'s own crates (LLP 1153.003 D1.5); rewritten with .exact/shells/, never edited.\n';
 function besideApp(dir, wanted) {
-  const files = { 'rust-toolchain.toml': () => BESIDE + readFileSync(resolve(ROOT, 'rust-toolchain.toml'), 'utf8'),
-    '.cargo/config.toml': () => `${BESIDE}${readFileSync(resolve(ROOT, '.cargo/config.toml'), 'utf8').trimEnd()}\n\n[build]\ntarget-dir = "target"\n` };
+  const files = { 'rust-toolchain.toml': () => BESIDE_APP_MARKER + readFileSync(resolve(ROOT, 'rust-toolchain.toml'), 'utf8'),
+    '.cargo/config.toml': () => `${BESIDE_APP_MARKER}${readFileSync(resolve(ROOT, '.cargo/config.toml'), 'utf8').trimEnd()}\n\n[build]\ntarget-dir = "target"\n` };
   for (const [file, text] of Object.entries(files)) {
-    const path = resolve(dir, file), generated = !existsSync(path) || readFileSync(path, 'utf8').startsWith(BESIDE);
+    const path = resolve(dir, file), generated = !existsSync(path) || readFileSync(path, 'utf8').startsWith(BESIDE_APP_MARKER);
     if (!generated) {
       if (wanted) throw new Error(`${path}: the app's crates build with exact2's ${file === 'rust-toolchain.toml' ? 'toolchain' : 'Cargo configuration'}, which exact2 writes there; move this one aside (LLP 1153.003 D1.5)`);
       continue;

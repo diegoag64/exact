@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
 import { prefersMarkdown as serverPrefersMarkdown } from '../../../scripts/origin.mjs';
+import { site as siteConfig } from '../constants/site.ts';
+import { collect, visitor } from '../worker/analytics.ts';
 import createWorker, { prefersMarkdown } from '../worker/index.ts';
 
 const HTML = { 'Content-Type': 'text/html; charset=utf-8' };
@@ -105,7 +107,7 @@ test('a path nothing answers gets a JSON 404 where JSON was asked for', async ()
   expect(await get('/nope', { Accept: 'text/html, application/json;q=0.9' })).toMatchObject(html);
   expect(await get('/nope', { Accept: '*/*' })).toMatchObject(html);
   expect(await get('/nope', { Accept: 'application/json, text/markdown' })).toMatchObject({ status: 404, type: MARKDOWN['Content-Type'], body: '# Page not found' });
-  expect(await get('/start', asksJson)).toMatchObject({ status: 200, type: HTML['Content-Type'], body: 'start page' });
+  expect(await get('/start', asksJson)).toMatchObject({ status: 406, type: JSON_TYPE });
 });
 
 test('a JSON HEAD 404 carries the discovery headers and has an empty body', async () => {
@@ -169,6 +171,52 @@ test('a request that is not a GET or a HEAD is not negotiated', async () => {
   expect([missing.status, missing.headers.get('Content-Type'), missing.headers.get('Vary'), await missing.text()]).toEqual([404, HTML['Content-Type'], null, 'not found page']);
 });
 
+test('a page answers 406 with its HTML and Markdown URLs when Accept names no type the site serves', async () => {
+  for (const accept of ['application/x-content-negotiation-probe', 'image/png', 'text/plain', 'text/html;q=0, */*;q=0']) {
+    expect(await get('/start', { Accept: accept })).toEqual({
+      status: 406,
+      type: 'text/plain; charset=utf-8',
+      vary: 'Accept, User-Agent',
+      location: null,
+      robots: 'noindex',
+      body: 'This page is available as text/html and text/markdown only. Send an Accept header that includes one of them.\n\ntext/html: https://docs.example.com/start\ntext/markdown: https://docs.example.com/start.md\n',
+    });
+  }
+  expect((await get('/', { Accept: 'image/png' })).body).toContain('text/html: https://docs.example.com/\ntext/markdown: https://docs.example.com/index.md\n');
+  const json = await get('/start', asksJson);
+  expect([json.status, json.type, JSON.parse(json.body)]).toEqual([406, JSON_TYPE, {
+    error: { status: 406, code: 'not_acceptable', message: 'This page is available as text/html and text/markdown only. Send an Accept header that includes one of them.' },
+    links: { html: 'https://docs.example.com/start', markdown: 'https://docs.example.com/start.md' },
+  }]);
+  const head = await worker.fetch(new Request('https://docs.example.com/start', { method: 'HEAD', headers: asksJson }), env);
+  expect([head.status, head.headers.get('Content-Type'), await head.text()]).toEqual([406, JSON_TYPE, '']);
+});
+
+test('a page still answers no Accept, a wildcard, a browser, and a chat fetcher that asks for another type', async () => {
+  for (const accept of [undefined, '', ' ', '*/*', 'text/*', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'application/json, */*;q=0.1']) {
+    expect([accept, await get('/start', accept === undefined ? {} : { Accept: accept })]).toMatchObject([accept, { status: 200, body: 'start page' }]);
+  }
+  expect(await get('/start', { ...asksJson, ...fetcher })).toMatchObject({ status: 200, type: MARKDOWN['Content-Type'], body: '# Start' });
+});
+
+test('files, Markdown URLs, other paths and missing pages ignore an Accept the site cannot serve', async () => {
+  expect(await get('/app.plan', asksJson)).toMatchObject({ status: 200, body: 'plan' });
+  expect(await get('/start.md', asksJson)).toMatchObject({ status: 200, body: '# Start' });
+  expect(await get('/.exact/install/', { Accept: 'image/png' })).toMatchObject({ status: 200, body: 'install page' });
+  expect(await get('/nope', { Accept: 'image/png' })).toMatchObject({ status: 404, type: HTML['Content-Type'], body: 'not found page' });
+  expect(await get('/nope', asksJson)).toMatchObject({ status: 404, type: JSON_TYPE });
+});
+
+test('a page\'s Markdown copy names the page as its canonical URL, and other Markdown files name none', async () => {
+  const link = async (path: string, method = 'GET') => (await worker.fetch(new Request(`https://docs.example.com${path}`, { method }), env)).headers.get('Link');
+  const canonical = (path: string) => (siteConfig.origin ? `<${siteConfig.origin}${path}>; rel="canonical"` : null);
+  for (const method of ['GET', 'HEAD']) {
+    expect(await link('/start.md', method)).toBe(canonical('/start'));
+    expect(await link('/index.md', method)).toBe(canonical('/'));
+  }
+  for (const path of ['/sitemap.md', '/404.md', '/nope.md']) expect([path, await link(path)]).toEqual([path, null]);
+});
+
 test('the worker and the server read Accept alike', () => {
   for (const accept of ['', '*/*', 'text/html', 'text/markdown', 'text/markdown, */*', 'text/markdown;q=0.9, text/html', 'text/markdown;q=0.5, text/*;q=0.5', 'TEXT/MARKDOWN ; Q=0.7, */*;q=0.8', 'text/markdown;q=0, */*', 'text/plain, text/markdown;q=0.1', 'text/markdown;q=0, text/markdown', 'text/markdown, text/markdown;q=0', 'text/html;q=0, text/html, text/markdown;q=0.5']) {
     expect([accept, prefersMarkdown(accept)]).toEqual([accept, serverPrefersMarkdown(accept)]);
@@ -179,4 +227,65 @@ test('only the site origin is indexed', async () => {
   const { site } = await import('../constants/site.ts');
   expect((await get('/start', {}, 'https://pr-12.exact-docs.pages.dev')).robots).toBe('noindex');
   if (site.origin) expect((await get('/start', {}, site.origin)).robots).toBeNull();
+});
+
+const HOST = 'exact.expo.dev';
+const UA = 'Mozilla/5.0 (Macintosh) Safari/605.1.15';
+function posted(event: unknown, { host = HOST, method = 'POST', agent = UA }: { host?: string; method?: string; agent?: string } = {}) {
+  const request = new Request(`https://${host}/_event`, { method, headers: { 'User-Agent': agent, 'CF-Connecting-IP': '203.0.113.7' }, body: method === 'POST' ? JSON.stringify(event) : undefined });
+  Object.defineProperty(request, 'cf', { value: { country: 'NL', regionCode: 'NH', city: 'Amsterdam' } });
+  return request;
+}
+const view = { name: 'page_view', session: 42, params: { page_location: `https://${HOST}/start`, page_title: 'Start', page_referrer: 'https://www.google.com/search?q=private' } };
+
+async function forwarded(request: Request, env: { GA4_API_SECRET?: string } = { GA4_API_SECRET: 'secret' }) {
+  const sent: { url: string; body: any }[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => { sent.push({ url: String(url), body: JSON.parse(String(init.body)) }); return new Response(null, { status: 204 }); }) as typeof fetch;
+  try {
+    const response = await collect(request, env, new URL(request.url), HOST);
+    return { status: response.status, sent };
+  } finally { globalThis.fetch = real; }
+}
+
+test('an analytics event goes to GA4 with a daily visitor digest, its allowed parameters and a coarse location', async () => {
+  const { status, sent } = await forwarded(posted({ ...view, params: { ...view.params, email: 'a@example.com' } }));
+  expect(status).toBe(204);
+  expect(sent.length).toBe(1);
+  expect(sent[0].url).toBe('https://www.google-analytics.com/mp/collect?measurement_id=G-L6GVXZ5W6J&api_secret=secret');
+  expect(sent[0].body).toEqual({
+    client_id: expect.stringMatching(/^\d+\.\d+$/),
+    user_location: { country_id: 'NL', region_id: 'NL-NH', city: 'Amsterdam' },
+    events: [{ name: 'page_view', params: { session_id: 42, engagement_time_msec: 1, page_location: `https://${HOST}/start`, page_title: 'Start', page_referrer: 'https://www.google.com/search' } }],
+  });
+  expect(JSON.stringify(sent[0].body)).not.toContain('203.0.113.7');
+});
+
+test('the visitor digest changes with the day, the address, the browser and the secret', async () => {
+  const id = (secret: string, day: string, address: string, agent: string) => visitor(secret, day, address, agent);
+  const base = await id('secret', '2026-12-02', '203.0.113.7', UA);
+  expect(await id('secret', '2026-12-02', '203.0.113.7', UA)).toBe(base);
+  for (const other of [id('secret', '2026-12-03', '203.0.113.7', UA), id('secret', '2026-12-02', '203.0.113.8', UA), id('secret', '2026-12-02', '203.0.113.7', 'Mozilla/5.0 Firefox'), id('other', '2026-12-02', '203.0.113.7', UA)]) {
+    expect(await other).not.toBe(base);
+  }
+});
+
+test('analytics forwards nothing without the secret, from another host, from automation, or for an event the site does not send', async () => {
+  const cases: [string, Request, { GA4_API_SECRET?: string }?][] = [
+    ['no secret', posted(view), {}],
+    ['a preview host', posted(view, { host: 'pr-1.exact-docs.pages.dev' })],
+    ['headless Chrome', posted(view, { agent: 'Mozilla/5.0 HeadlessChrome/131.0' })],
+    ['an unknown event', posted({ ...view, name: 'purchase' })],
+    ['no session', posted({ ...view, session: undefined })],
+    ['another page host', posted({ ...view, params: { ...view.params, page_location: 'https://example.com/start' } })],
+    ['no page', posted({ ...view, params: { page_title: 'Start' } })],
+    ['not JSON', new Request(`https://${HOST}/_event`, { method: 'POST', headers: { 'User-Agent': UA }, body: '{' })],
+  ];
+  for (const [label, request, env] of cases) expect([label, await forwarded(request, env)]).toEqual([label, { status: 204, sent: [] }]);
+  expect((await forwarded(posted(view, { method: 'GET' }))).status).toBe(405);
+});
+
+test('the worker answers the event path itself', async () => {
+  const response = await worker.fetch(new Request('https://docs.example.com/_event', { method: 'POST', body: JSON.stringify(view) }), env);
+  expect([response.status, response.headers.get('Cache-Control')]).toEqual([204, 'no-store']);
 });

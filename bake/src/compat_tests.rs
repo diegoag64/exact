@@ -7,6 +7,32 @@ mod gpu_tests;
 #[path = "compat_data_crate_tests.rs"]
 mod data_crate_tests;
 
+#[path = "compat_widgets_tests.rs"]
+mod widgets_tests;
+
+#[test]
+fn default_media_artwork_only_identifies_phone_binaries() {
+    let dir = app("default-artwork");
+    let manifest = Manifest::read(&dir).unwrap();
+    let mut covered = manifest.clone();
+    covered.json["media_session"] = serde_json::json!({"default_artwork":"assets/cover.png"});
+    for (platform, target, packages_cover) in [
+        ("ios", "aarch64-apple-ios", true),
+        ("android", "aarch64-linux-android", true),
+        ("ios", "aarch64-apple-tvos", false),
+        ("ios", "aarch64-apple-watchos", false),
+    ] {
+        let build = |m| {
+            compatibility_with_trust(&dir, platform, target, m, Some(""), "development").unwrap()
+        };
+        assert_eq!(
+            build(&manifest).id != build(&covered).id,
+            packages_cover,
+            "{target}"
+        );
+    }
+}
+
 #[test]
 fn the_baked_painter_round_trips_per_host_without_changing_bundle_compatibility() {
     let dir = app("painter-config");
@@ -122,75 +148,6 @@ fn resolved_manifest_is_the_only_reader_dialect() {
 }
 
 #[test]
-fn widget_gallery_labels_require_a_new_binary_cohort() {
-    let dir = app("widget-label-cohort");
-    let mut manifest = Manifest::read(&dir).unwrap();
-    manifest.json["widgets"] = serde_json::json!([{"kind":"card","families":["systemSmall"],
-        "component":"Card","props":"Props","refresh":"refresh","preview":{}}]);
-    let build = |manifest: &Manifest| {
-        compatibility_with_trust(
-            &dir,
-            "ios",
-            "aarch64-apple-ios",
-            manifest,
-            Some(""),
-            "development",
-        )
-        .unwrap()
-    };
-    let original = build(&manifest);
-    for key in ["title", "description"] {
-        let mut labelled = manifest.clone();
-        labelled.json["widgets"][0][key] = serde_json::json!("Next trains");
-        assert_ne!(original.id, build(&labelled).id, "{key} is generated Swift");
-    }
-    let mut account = manifest.clone();
-    account.json["widgets"][0]["requiresSecrets"] = serde_json::json!(true);
-    assert_ne!(
-        original.id,
-        build(&account).id,
-        "account privacy is a binary policy"
-    );
-    let mut watch = manifest.clone();
-    watch.json["widgets"][0]["watchFamilies"] = serde_json::json!(["accessoryCorner"]);
-    assert_ne!(
-        original.id,
-        build(&watch).id,
-        "watch families are generated Swift"
-    );
-    let mut configured = manifest.clone();
-    configured.json["widgets"][0]["configuration"] = serde_json::json!({"title":"Card",
-        "parameters":[{"name":"rows","type":"enum","title":"Rows","values":[{"value":"one","title":"1"}]}]});
-    assert_ne!(
-        original.id,
-        build(&configured).id,
-        "a configuration is a generated intent"
-    );
-    let implicit = build(&configured).id;
-    configured.json["widgets"][0]["configuration"]["parameters"][0]["default"] =
-        serde_json::json!("one");
-    assert_eq!(
-        implicit,
-        build(&configured).id,
-        "an omitted default is normalized"
-    );
-    configured.json["widgets"][0]["configuration"]["parameters"][0]["values"][0]["title"] =
-        serde_json::json!("One row");
-    assert_ne!(
-        implicit,
-        build(&configured).id,
-        "the option's label is generated metadata"
-    );
-    manifest.json["widgets"][0]["preview"] = serde_json::json!({"title":"new preview"});
-    assert_eq!(
-        original.id,
-        build(&manifest).id,
-        "preview props ride the bundle"
-    );
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
 fn activity_state_rides_the_bundle_and_capabilities_require_a_binary() {
     let dir = app("activity-cohort");
     let mut m = Manifest::read(&dir).unwrap();
@@ -232,6 +189,7 @@ fn list_scroll_offset_requires_a_new_binary_cohort() {
         for name in contract_syntax::HOST_COMMANDS {
             let shape = match *name {
                 "share" => "3",
+                "showFile" => "2",
                 "stopSounds" => "1",
                 "setSounds" => "5",
                 "playSounds" => "1:4|5|6",
@@ -610,6 +568,73 @@ fn link_claims_move_the_binaries_that_bake_them() {
     let extended = ids(other);
     let moved = first.0 != extended.0 && first.1 != extended.1;
     assert!(moved, "a claimed host is signed and filtered");
+
+    // LLP 1038 D8 (2026-12-02): multi-prefix link_scopes moves Android on path changes,
+    // ignores order, and leaves iOS unchanged when origins match.
+    let multi_a = ids(
+        r#""link_scopes":[{"origin":"https://n.example","pathPrefixes":["/a/","/b/"],"paths":["/a"]}],"#,
+    );
+    let multi_reordered = ids(
+        r#""link_scopes":[{"origin":"https://N.example:443","pathPrefixes":["/b/","/a/"],"paths":["/a"]}],"#,
+    );
+    let multi_edited = ids(
+        r#""link_scopes":[{"origin":"https://n.example","pathPrefixes":["/a/","/b/","/c/"],"paths":["/a"]}],"#,
+    );
+    assert_eq!(
+        multi_a, multi_reordered,
+        "order and origin casing do not churn compat"
+    );
+    assert_eq!(
+        multi_a.0, multi_edited.0,
+        "Apple compat tracks origins, not AASA paths"
+    );
+    assert_ne!(
+        multi_a.1, multi_edited.1,
+        "Android compat tracks link_scopes paths"
+    );
+
+    // Raw host.android.appLinks moves Android compat even when handle_links is absent.
+    let base_manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    let raw = |app_links: serde_json::Value| {
+        let mut json = base_manifest.clone();
+        json["app"]["origin"] = serde_json::json!("https://n.example");
+        json["host"]["android"]["appLinks"] = app_links;
+        std::fs::write(dir.join("app.json"), json.to_string()).unwrap();
+        let m = Manifest::read(&dir).unwrap();
+        let of = |p, t| {
+            compatibility_with_trust(&dir, p, t, &m, Some(""), "development")
+                .unwrap()
+                .id
+        };
+        (
+            of("ios", "aarch64-apple-ios"),
+            of("linux", "aarch64-linux-android"),
+        )
+    };
+    let raw_a = raw(serde_json::json!([
+        {"host": "example.com", "pathPrefixes": ["/a/", "/b/"]},
+        {"host": "www.example.com", "pathPrefixes": ["/a/"]}
+    ]));
+    let raw_reordered = raw(serde_json::json!([
+        {"host": "www.example.com", "pathPrefixes": ["/a/"]},
+        {"host": "EXAMPLE.com", "pathPrefixes": ["/b/", "/a/"]}
+    ]));
+    let raw_edited = raw(serde_json::json!([
+        {"host": "example.com", "pathPrefixes": ["/a/", "/help/"]},
+        {"host": "www.example.com", "pathPrefixes": ["/a/"]}
+    ]));
+    assert_eq!(
+        raw_a, raw_reordered,
+        "host.android.appLinks order does not churn compat"
+    );
+    assert_eq!(
+        raw_a.0, raw_edited.0,
+        "host.android.appLinks does not move Apple compat"
+    );
+    assert_ne!(
+        raw_a.1, raw_edited.1,
+        "host.android.appLinks moves Android compat"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1168,6 +1193,15 @@ fn a_bundle_needs_the_runtime_of_the_newest_option_it_names() {
         needs(b"fetch(u, {exactStream: m, exactStreamOpen: true})"),
         20
     );
+    // LLP 1133.024 D3's durable share acknowledgement.
+    assert_eq!(needs(b"await acknowledgeShare(id)"), 21);
+    // LLP 1133.000 §2 (#2380): per-process identity.
+    assert_eq!(needs(b"exactProcess().id"), 22);
+    // #2759: encoding streams and disposal well-known symbols.
+    assert_eq!(needs(b"stream.pipeThrough(new TextDecoderStream())"), 23);
+    assert_eq!(needs(b"new TextEncoderStream()"), 23);
+    assert_eq!(needs(b"Symbol.dispose"), 23);
+    assert_eq!(needs(b"Symbol.asyncDispose"), 23);
     assert_eq!(
         needs(b"fetch(u, {exactStream: m, exactProtocols: names})"),
         12
@@ -1322,5 +1356,123 @@ fn the_apple_bundles_languages_are_in_the_id() {
     let three = tables(&[("en", "{}"), ("fr", "{}"), ("de", "{}")]);
     assert_ne!(three.0, two);
     assert_eq!(three.2, web);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// LLP 1133.024 D1: omitted and explicit `"delivered"` produce the same Apple
+/// cohort inputs and ID, while `"acknowledged"` adds `shareTargetClaim` and
+/// changes the cohort.
+#[test]
+fn share_target_claim_acknowledged_changes_cohort() {
+    let dir = app("share-target-claim");
+    let mut base = Manifest::read(&dir).unwrap();
+    base.json["share_target"] = serde_json::json!({
+        "action": "/share",
+        "params": { "text": "text" }
+    });
+    let build = |m: &Manifest| {
+        compatibility_with_trust(&dir, "ios", "aarch64-apple-ios", m, Some(""), "development")
+            .unwrap()
+    };
+    let omitted = build(&base);
+    assert!(omitted.inputs.get("shareTargetClaim").is_none());
+
+    let mut delivered = base.clone();
+    delivered.json["share_target"]["claim"] = serde_json::json!("delivered");
+    let delivered_id = build(&delivered);
+    assert!(delivered_id.inputs.get("shareTargetClaim").is_none());
+    assert_eq!(delivered_id.id, omitted.id);
+
+    let mut ack = base.clone();
+    ack.json["share_target"]["claim"] = serde_json::json!("acknowledged");
+    let ack_id = build(&ack);
+    assert_eq!(ack_id.inputs["shareTargetClaim"], "acknowledged");
+    assert_ne!(ack_id.id, omitted.id);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn external_route_policy_enters_compat_cohort_and_blocks_silent_widening() {
+    let dir = app("external-routes");
+    let manifest = Manifest::read(&dir).unwrap();
+    let compat_for = |src: &str| {
+        std::fs::write(dir.join("app.contract"), src).unwrap();
+        crate::compatibility_id(&dir, "ios", "aarch64-apple-ios", &manifest, None, false).unwrap()
+    };
+
+    // No external-entry restriction: `externalRoutes` is omitted so existing ids do not move.
+    let plain = compat_for(
+        "routes nav\n  home \"/\"\n  transfer \"/transfer\"\ncomponent App\n  view\n    text top(nav).url\n",
+    );
+    assert!(plain.inputs.get("externalRoutes").is_none());
+
+    // Default-deny allowlist binds the external surface into `compat.id`.
+    let allowlist = compat_for(
+        "routes nav external=none fallback=unknown\n  home \"/\"\n  item \"/notifications/item/:id\" external=link\n  unknown \"/notifications/unknown\" external=link\n  transfer \"/transfer\"\ncomponent App\n  view\n    text top(nav).url\n",
+    );
+    assert_ne!(allowlist.id, plain.id);
+    assert_eq!(allowlist.inputs["externalRoutes"]["default"], "none");
+    assert_eq!(
+        allowlist.inputs["externalRoutes"]["fallback"],
+        "/notifications/unknown"
+    );
+
+    // Adding a new internal-only route under `external=none` preserves the cohort id.
+    let more_internal = compat_for(
+        "routes nav external=none fallback=unknown\n  home \"/\"\n  item \"/notifications/item/:id\" external=link\n  unknown \"/notifications/unknown\" external=link\n  transfer \"/transfer\"\n  approve \"/approve\"\ncomponent App\n  view\n    text top(nav).url\n",
+    );
+    assert_eq!(more_internal.id, allowlist.id);
+
+    // Widening external admission (marking `transfer` as `external=link` or broadening a pattern) moves the cohort id.
+    let widened = compat_for(
+        "routes nav external=none fallback=unknown\n  home \"/\"\n  item \"/notifications/item/:id\" external=link\n  unknown \"/notifications/unknown\" external=link\n  transfer \"/transfer\" external=link\ncomponent App\n  view\n    text top(nav).url\n",
+    );
+    assert_ne!(widened.id, allowlist.id);
+
+    let broader = compat_for(
+        "routes nav external=none fallback=unknown\n  home \"/\"\n  item \"/notifications/detail/:id\" external=link\n  unknown \"/notifications/unknown\" external=link\n  transfer \"/transfer\"\ncomponent App\n  view\n    text top(nav).url\n",
+    );
+    assert_ne!(broader.id, allowlist.id);
+
+    // Under default-link opt-out mode, moving a parameter route ahead of an `external=none` route moves the cohort id.
+    let opt_out = compat_for(
+        "routes nav\n  home \"/\"\n  secret \"/secret\" external=none\n  any \"/:slug\"\ncomponent App\n  view\n    text top(nav).url\n",
+    );
+    let reordered = compat_for(
+        "routes nav\n  home \"/\"\n  any \"/:slug\"\n  secret \"/secret/x\" external=none\ncomponent App\n  view\n    text top(nav).url\n",
+    );
+    assert_ne!(opt_out.id, plain.id);
+    assert_ne!(opt_out.id, reordered.id);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn android_locales_changes_cohort_only_when_set() {
+    let dir = app("android-locales");
+    let base = Manifest::read(&dir).unwrap();
+    let build = |m: &Manifest| {
+        compatibility_with_trust(
+            &dir,
+            "android",
+            "aarch64-linux-android",
+            m,
+            Some(""),
+            "development",
+        )
+        .unwrap()
+    };
+    let absent = build(&base);
+    assert!(absent.inputs.get("androidLocales").is_none());
+    let mut zh = base.clone();
+    zh.json["host"]["android"]["locales"] = serde_json::json!(["en", "zh"]);
+    let zh_id = build(&zh);
+    assert_eq!(
+        zh_id.inputs["androidLocales"],
+        serde_json::json!(["en", "zh"])
+    );
+    assert_ne!(zh_id.id, absent.id);
+    let mut fr = base.clone();
+    fr.json["host"]["android"]["locales"] = serde_json::json!(["en", "fr"]);
+    assert_ne!(build(&fr).id, zh_id.id);
     std::fs::remove_dir_all(dir).unwrap();
 }

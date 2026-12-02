@@ -62,6 +62,9 @@ public final class Agent {
     /// The held contact on a `pan` node, recognized (LLP 1057 §10.6).
     var panContact: AgentPan?
     var checkPicture: AgentPicturePreparation?
+    var checkEpoch: UInt64 = 0
+    var pictureHoldGeneration: Int?
+    var pictureHeld: Bool { pictureHoldGeneration == session.generation }
     #endif
     #if EXACT_WIDGET_GALLERY && (os(iOS) || os(macOS))
     var widgetPreview: WidgetPreview?
@@ -194,19 +197,33 @@ public final class Agent {
         DispatchQueue.main.async { exitAfterLanding() }
     }
 
-    /// The drive ended: storage an answer started and requests with effects
-    /// land first, as a quit's do (LLP 1097 D10, LLP 1146 D2), within the
-    /// driver's patience (it kills at 2 s).
+    /// The drive ended: storage an answer started, requests with effects and
+    /// unfinished queued writes (including closed sessions removed from
+    /// `routes`) land first, as a quit's do (LLP 1097 D10, LLP 1146 D2),
+    /// within the driver's patience (it kills at 2 s). Repeated quit + EOF
+    /// calls join the existing hold rather than resetting its deadline.
     nonisolated(unsafe) static var exiting: QuitHold?
-    static func exitAfterLanding() {
-        let hold = QuitHold(bound: 1.5, pending: { routes.contains { $0.1.mustFinish } }, end: { exit(0) })
-        if hold.hold() { exiting = hold } else { exit(0) }
+    package static func exitAfterLanding(sessions explicit: [ExactSession]? = nil, bound: TimeInterval = 1.5,
+                                         now: @escaping () -> Date = Date.init,
+                                         terminate: @escaping () -> Void = { exit(0) }) {
+        if exiting?.holding == true { return }
+        var seen = Set<ObjectIdentifier>()
+        let targets = (explicit ?? (routes.map(\.1) + ExactSession.allLiveSessions)).filter {
+            $0.state != .destroyed && seen.insert(ObjectIdentifier($0)).inserted
+        }
+        routes.removeAll()
+        for session in targets { session.beginQuitDrain() }
+        let hold = QuitHold(bound: bound, now: now,
+                            pending: { ExactSession.pumpQuitDrain(targets, includeModuleQuit: true) },
+                            end: { exiting = nil; terminate() })
+        if hold.hold() { exiting = hold } else { terminate() }
     }
 
     /// One line: the session it names (or the default), then its operation.
     static func handle(_ line: String, completed: @escaping () -> Void = {}) {
         var forwarded = false
         defer { if !forwarded { completed() } }
+        if exiting?.holding == true { return }
         guard let data = line.data(using: .utf8),
               let req = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let op = req["op"] as? String
@@ -226,7 +243,7 @@ public final class Agent {
             target = routes.first?.1
         }
         guard let target else {
-            reply(["error": wanted.map { "no session \($0)" } ?? "no session"])
+            reply(["error": wanted.map { "no session \($0)" } ?? "no session", "sessions": routes.map(\.0)])
             return
         }
         forwarded = true
@@ -252,6 +269,11 @@ public final class Agent {
             emit(["error": "session \(session.label): destroyed (runtime \(session.runtime.rt): no such runtime)"])
             return
         }
+        #if os(iOS) || os(tvOS)
+        let isCheckCapture = op == "screenshot" && req["checkCapture"] as? Bool == true
+        if let prepared = checkPicture, prepared.generation != session.generation { finishCheckPicture() }
+        if !isCheckCapture, op != "check", (checkPicture != nil || pictureHeld) { finishCheckPicture() }
+        #endif
         // The bounded recorder must not enable legacy samplers or wait for rendering work.
         if op == "perf", req["frames"] as? Bool == true {
             let selected = req["source"] as? String == "scroll" ? session.frameHealth.nativeHealth : session.frameHealth
@@ -318,8 +340,11 @@ public final class Agent {
             emit(["error": "canvas creation is still in flight"])
             return
         }
-        // A release build measures for `perf` from the agent's first request.
-        if !session.frameHealth.liveCapture, ExactEnv.agentFreezes || !ExactEnv.agentMode || op == "perf" { session.measurePerf(frameSampler: ExactEnv.agentFreezes || !ExactEnv.agentMode) }
+        // A release build counts work for `perf` from the agent's first request. No request starts a frame
+        // sampler, so a `--live` or attached session's reads stay passive (LLP 1079 D3).
+        if !session.frameHealth.liveCapture, ExactEnv.agentFreezes || !ExactEnv.agentMode || op == "perf" {
+            session.measurePerf()
+        }
         if Agent.worldRequest(req) { emit(tagged(world(req))); return }
         // `tap @t` / `type @t` answer a held device request in the library,
         // before any view is looked up (LLP 1069.007 D4).
@@ -335,6 +360,7 @@ public final class Agent {
             // An iframe guest's `open-file` and `save-file` are the arm's, not a document picker's (LLP 1020.002 §10).
             if !session.webviews.answered(answer, request: req) { session.picker.documentAnswered(answer, request: req) }
             session.shareHost.answered(session, answer)
+            session.showFileHost.answered(session, answer)
             listedAnswered(answer)
             emit(tagged(answer))
             return
@@ -348,6 +374,10 @@ public final class Agent {
             return
         }
         switch op {
+        #if os(iOS)
+        case "tree" where presenter.navigation.holdsAgentTargets:
+            emit(["error": "The UIKit targets are moving. Run clock settle first."])
+        #endif
         case "tree" where req["ax"] as? Bool == true: emit(accessibilityElementsTree(req)) // LLP 1080.002
         case "tree":
             var tree = decorateTree(presenter.elements.decorateRegions(session.natives.decorate(session.webviews.tree(line))))
@@ -356,6 +386,12 @@ public final class Agent {
             #endif
             emit(session.canvases.decorate(req, tree))
         case "layout": emit(tagged(inspectLayout(req) ?? layout(req))) // LLP 1080.001: `native`, `agree`
+        #if os(iOS) || os(tvOS)
+        case "boxes": emit(tagged(boxes()))
+        #else
+        case "boxes": emit(["error": "boxes: only UIKit hosts list their boxes for a fresh-build comparison"])
+        #endif
+        case "rebuild": emit(tagged(session.app.rebuild() ? ["rebuilt": true] : ["error": "rebuild: the running plan did not boot again with the app's state"]))
         // A call that moved something settles the canvases before it
         // replies (LLP 1012's fixed point; LLP 1014 D5 reads placements
         // after a frame, so the frame is rendered here, not left to the
@@ -541,6 +577,8 @@ public final class Agent {
                 frames["health"] = session.frameHealth.reply(virtual: session.clock != nil)
                 emit(frames)
             }
+        case "pictureHold":
+            emit(["error": "pictureHold is internal to the agent"])
         default:
             // The library's operations take the request without the
             // carrier's routing field.
@@ -609,9 +647,21 @@ public final class Agent {
 
     /// A field's value as a reply shows it: a password's, when not
     /// empty, is a fixed mark whatever its length — the runner's
-    /// `agent::MASKED`, which its tree already shows.
+    /// `agent::MASKED`, by its rule (`agent::shown_value`).
     static func shownValue(_ value: String, of v: NodeView) -> String {
-        v.props["type"] == "password" && !value.isEmpty ? "•••" : value
+        v.props["type"] == "password" && v.kind != "textarea" && !value.isEmpty ? "•••" : value
+    }
+
+    /// A field's or a text area's row with its editor's text as its `value`,
+    /// marked text included, as the web's tree reads `input.value` (LLP
+    /// 1069.001 D4). The runner's row has the bound value, which is not what
+    /// the field shows after an edit its `input` action did not assign.
+    func editorValued(_ row: [String: Any]) -> [String: Any] {
+        guard row["type"] as? String == "TextInput", let id = row["id"] as? Int, let v = presenter.views[UInt32(id)], let text = v.editorText else { return row }
+        var row = row, props = row["props"] as? [String: Any] ?? [:]
+        props["value"] = Agent.shownValue(text, of: v)
+        row["props"] = props
+        return row
     }
 
     /// The refusal of `op` where its platform path is private API, which only

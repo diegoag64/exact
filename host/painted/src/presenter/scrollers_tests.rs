@@ -69,7 +69,7 @@ const PAGE_OF_SCROLLERS: &str = r#"component App
 /// it is, where its rows were painted, and its farthest offset.
 fn told(words: &[i32], id: ViewId) -> (i32, i32, [f32; 6]) {
     let s = words
-        .chunks_exact(10)
+        .chunks_exact(11)
         .find(|s| s[0] == id as i32)
         .unwrap_or_else(|| panic!("scroller {id} is not in {words:?}"));
     (
@@ -1074,7 +1074,10 @@ fn reader_under_distinguishes_ancestor_pan_and_touch_action_from_exclusive_gestu
     let under = transform_drag.scrollers_at(200., 80.);
     assert_eq!(under.claims, (false, true));
     assert_eq!(under.hard_claims, (false, true));
-    assert_eq!(transform_drag.reader_under(200., 80., 1.)[0], 0b0000_0010);
+    assert_eq!(
+        transform_drag.reader_under(200., 80., 1.)[0],
+        0b10_0000_0010
+    );
 }
 
 #[test]
@@ -1172,10 +1175,10 @@ fn rtl_overflow_x_scrolls_into_negative_offsets_while_ltr_stays_clamped_at_zero(
     );
     assert_eq!(s_rtl.max.0, 0.0);
 
-    // Reader statement carries min_x at slot 9 of the 10-word record and accepts negative scroll deltas.
+    // Reader statement carries min_x at slot 9 and min_y at slot 10 of the 11-word record.
     p.reader_under(100., 30., 1.);
     let words = p.reader_scrollers(&[], 1.).unwrap();
-    let rec = words.chunks_exact(10).find(|c| c[0] == rtl as i32).unwrap();
+    let rec = words.chunks_exact(11).find(|c| c[0] == rtl as i32).unwrap();
     let wire_min_x = f32::from_bits(rec[9] as u32);
     assert!(wire_min_x < -200.0, "wire min_x: {wire_min_x}");
     assert_eq!(p.reader_scrolled(rtl, (-100., 0.), 0), Some((-100., 0.)));
@@ -1186,4 +1189,167 @@ fn rtl_overflow_x_scrolls_into_negative_offsets_while_ltr_stays_clamped_at_zero(
     let s_ltr = p.scroller(ltr, &limits).expect("ltr scroller");
     assert_eq!(s_ltr.min.0, 0.0);
     assert!(!s_ltr.axes.0);
+}
+
+#[test]
+fn column_reverse_scrolls_into_negative_offsets_and_stops_at_zero() {
+    const COLUMN_REVERSE: &str = r#"component App
+  view
+    box testId="feed" display="flex" flex-direction="column-reverse" overflow-y="auto" width=240 height=120
+      box testId="newest" height=60 flex-shrink=0
+      box testId="middle" height=60 flex-shrink=0
+      box testId="older" height=60 flex-shrink=0
+      box testId="oldest" height=60 flex-shrink=0
+"#;
+    let mut p = boot(COLUMN_REVERSE);
+    let feed = id(&p, "feed");
+    let under = p.scrollers_at(100., 60.);
+    let s = under
+        .chain
+        .iter()
+        .find(|s| s.id == feed)
+        .expect("column-reverse feed is scrollable");
+    assert!(s.axes.1, "column-reverse vertical overflow is scrollable");
+    assert_eq!(s.min.1, -120.0);
+    assert_eq!(s.max.1, 0.0);
+    assert_eq!(p.scroll_of(feed), (0.0, 0.0));
+
+    p.reader_under(100., 60., 1.);
+    let words = p.reader_scrollers(&[], 1.).unwrap();
+    let rec = words
+        .chunks_exact(11)
+        .find(|c| c[0] == feed as i32)
+        .unwrap();
+    assert_eq!(f32::from_bits(rec[8] as u32), 0.0, "wire max_y");
+    assert_eq!(f32::from_bits(rec[10] as u32), -120.0, "wire min_y");
+    assert_eq!(p.reader_scrolled(feed, (0., 40.), 0), Some((0., 0.)));
+    assert_eq!(p.reader_scrolled(feed, (0., -80.), 0), Some((0., -80.)));
+    assert_eq!(p.scroll_of(feed), (0.0, -80.0));
+    assert_eq!(p.reader_scrolled(feed, (0., -200.), 0), Some((0., -40.)));
+    assert_eq!(p.scroll_of(feed), (0.0, -120.0));
+}
+
+#[test]
+fn reader_under_marks_a_touch_a_second_finger_may_pair_on_a_transform() {
+    // The claims are the drag's own; what a pair does is exact2's to decide (`note_pair`).
+    for (touch_action, claims) in [("pan-y", 1), ("pan-x pan-y", 0), ("none", 3)] {
+        let src = format!(
+            r#"component App
+  state n = 0
+  action geom(w: number, h: number, pw: number, ph: number)
+    n = n
+  action release(x: number, y: number, s: number, vx: number, vy: number, vs: number)
+    n = n
+  view
+    scroll width=400 height=400
+      box width=400 height=240 overflow="hidden" box-sizing="border-box"
+        box id="card" width="100%" height="100%" box-sizing="border-box" translate="0px 0px" scale=1
+          box transformDragFor="card" transformgeometry=geom transformrelease=release touch-action="{touch_action}" width=400 height=240
+      box height=600
+"#
+        );
+        let mut p = boot(&src);
+        let w = p.reader_under(400., 240., 2.);
+        assert_eq!(w[0], 512 | claims, "touch-action={touch_action}");
+        // Nothing follows the one scroller's words.
+        assert_eq!(w.len(), 3 + 11, "touch-action={touch_action}");
+    }
+
+    let mut swipe = boot(
+        r#"component App
+  state n = 0
+  action archive
+    n = n + 1
+  view
+    scroll width=400 height=400
+      box swipe=archive swipe-follow="left" width=400 height=120
+      box height=600
+"#,
+    );
+    let w = swipe.reader_under(200., 60., 1.);
+    assert_eq!(w[0] & 512, 0);
+}
+
+#[test]
+fn swipe_candidate_yields_horizontal_claim_inside_gesture_edge() {
+    // Sub-case A: directional touch-action ("pan-right pan-y") does not keep X via touch_kept,
+    // so both claims and hard_claims come solely from Candidate::Swipe.
+    let mut directional = boot(
+        r#"component App
+  state count = 0
+  action archive
+    count = count + 1
+  view
+    column width=400 height=400
+      box testId="row" swipe=archive swipe-follow="left" touch-action="pan-right pan-y" width=400 height=80
+"#,
+    );
+    assert!(directional
+        .set_window(Window {
+            size: (400., 400.),
+            gestures: [0., 12., 0., 12.],
+            ..Window::default()
+        })
+        .is_none());
+    settle(&mut directional);
+    let center = directional.scrollers_at(200., 40.);
+    assert_eq!(center.claims, (true, false));
+    assert_eq!(center.hard_claims, (true, false));
+    assert_eq!(directional.reader_under(400., 80., 2.)[0], 0b0000_0001);
+    // Exact boundary check: at < gestures[3] (12) or at >= size.0 - gestures[1] (388) yields.
+    for claimed_x in [12., 387.9] {
+        let inside = directional.scrollers_at(claimed_x, 40.);
+        assert_eq!(inside.claims, (true, false), "claimed x={claimed_x}");
+        assert_eq!(inside.hard_claims, (true, false), "claimed x={claimed_x}");
+    }
+    for edge_x in [5., 11.9, 388., 392.] {
+        let edge = directional.scrollers_at(edge_x, 40.);
+        assert_eq!(edge.claims, (false, false), "directional edge x={edge_x}");
+        assert_eq!(
+            edge.hard_claims,
+            (false, false),
+            "directional edge x={edge_x}"
+        );
+        assert_eq!(
+            directional.reader_under(edge_x * 2., 80., 2.)[0],
+            0b0000_0000,
+            "directional wire flags at scale=2 x={edge_x}"
+        );
+    }
+
+    // Sub-case B: touch-action="pan-y" keeps X as a soft CSS touch_kept claim, while
+    // Candidate::Swipe yields its exclusive (hard) claim inside the system gesture edges.
+    let mut pan_y = boot(
+        r#"component App
+  state count = 0
+  action archive
+    count = count + 1
+  view
+    column width=400 height=400
+      box testId="row" swipe=archive swipe-follow="left" touch-action="pan-y" width=400 height=80
+"#,
+    );
+    assert!(pan_y
+        .set_window(Window {
+            size: (400., 400.),
+            gestures: [0., 12., 0., 12.],
+            ..Window::default()
+        })
+        .is_none());
+    settle(&mut pan_y);
+    let center = pan_y.scrollers_at(200., 40.);
+    assert_eq!(center.claims, (true, false));
+    assert_eq!(center.hard_claims, (true, false));
+    assert_eq!(pan_y.reader_under(400., 80., 2.)[0], 0b0000_0001);
+    for edge_x in [5., 11.9, 388., 392.] {
+        let edge = pan_y.scrollers_at(edge_x, 40.);
+        assert_eq!(edge.claims, (true, false), "pan-y edge x={edge_x}");
+        assert_eq!(edge.hard_claims, (false, false), "pan-y edge x={edge_x}");
+        // Bit 7 (128) marks the remaining X claim as yieldable to hosted views.
+        assert_eq!(
+            pan_y.reader_under(edge_x * 2., 80., 2.)[0],
+            0b1000_0001,
+            "pan-y wire flags at scale=2 x={edge_x}"
+        );
+    }
 }

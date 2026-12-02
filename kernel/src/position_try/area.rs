@@ -192,14 +192,7 @@ pub fn place<E>(
             history.scroll = Some(scroll);
             placement
         } else {
-            let origin = overflowed(
-                current.outer,
-                current.placement.origin,
-                current.sides,
-                then,
-                rtl,
-                viewport,
-            );
+            let origin = overflowed(current, then, rtl, viewport);
             Placement {
                 origin: (origin.0 - shift.0, origin.1 - shift.1),
                 ..current.placement
@@ -337,17 +330,12 @@ fn at(side: i8, low: f32, high: f32, length: f32, end: f32) -> f32 {
     }
 }
 
-fn overflowed(
-    rect: Rect,
-    point: (f32, f32),
-    sides: (i8, i8),
-    anchor: Rect,
-    rtl: bool,
-    viewport: (f32, f32),
-) -> (f32, f32) {
+fn overflowed(a: Attempt, anchor: Rect, rtl: bool, viewport: (f32, f32)) -> (f32, f32) {
     fn limit(side: i8, low: f32, high: f32, end: f32) -> (f32, f32) {
-        let area = band(side, low, high, end);
-        (0f32.min(area.0), end.max(area.1))
+        // The overflow limit rect is the viewport together with the position
+        // area (CSS Box Alignment §4.4.1.2; LLP 1021 D2).
+        let (start, stop) = band(side, low, high, end);
+        (0f32.min(start), end.max(stop))
     }
     fn shifted(at: f32, length: f32, range: (f32, f32), start_high: bool) -> f32 {
         if start_high {
@@ -356,16 +344,18 @@ fn overflowed(
             at.min(range.1 - length).max(range.0)
         }
     }
+    let rect = a.outer;
+    let point = a.placement.origin;
     let x = shifted(
         rect.0,
         rect.2,
-        limit(sides.0, anchor.0, anchor.0 + anchor.2, viewport.0),
+        limit(a.sides.0, anchor.0, anchor.0 + anchor.2, viewport.0),
         rtl,
     );
     let y = shifted(
         rect.1,
         rect.3,
-        limit(sides.1, anchor.1, anchor.1 + anchor.3, viewport.1),
+        limit(a.sides.1, anchor.1, anchor.1 + anchor.3, viewport.1),
         false,
     );
     (point.0 + x - rect.0, point.1 + y - rect.1)
@@ -643,6 +633,32 @@ mod tests {
                 bounds
             ),
             (-100., 0.)
+        );
+        // An anchor outside the viewport takes its area there, and the
+        // overflow limit with it: the box is not drawn back in (Chrome 158).
+        assert_eq!(
+            place(
+                "bottom span-right",
+                "none",
+                false,
+                [0.; 4],
+                (-60., 180., 20., 20.),
+                size,
+                bounds
+            ),
+            (-60., 150.)
+        );
+        assert_eq!(
+            place(
+                "bottom span-right",
+                "none",
+                false,
+                [0.; 4],
+                (340., 180., 20., 20.),
+                size,
+                bounds
+            ),
+            (280., 150.)
         );
     }
 }

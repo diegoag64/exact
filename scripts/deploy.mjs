@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { APK_COMMAND, binaryCommand, changesAgainst, defaultRelease, publishedModule, publishStream, readBinaryInputFile, streamCandidates, streams, sunsetFor } from './publisher.mjs';
+import { APK_COMMAND, binaryCommand, defaultRelease, headChanges, publishedModule, publishStream, readBinaryInputFile, streamCandidates, streams, sunsetFor } from './publisher.mjs';
 import { requireReleasePins } from '../game/inputs.mjs';
 // `exact deploy` — the publisher (LLP 1030.000 D3 the verb, D4 the policies,
 // D5 one library in its own process, D7 where things live; LLP 1030 D3 the
@@ -47,12 +47,16 @@ export { canonicalBytes, portableAssetNames, publicKeyFromRaw, loadSigner, readA
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkoutOf } from './paths.mjs';
 import { buildRust, publishedSignature, rustBundle, rustPackage } from './rust.mjs';
 import { appleProduction } from '../host/apple/link.mjs';
+import { androidProduction } from './android-abi.mjs';
 import { assertOwnTarget, bakedEntryAssets, bakeOutput, cargoReproducibilityFlags, readManifest, buildBake, bakeTarget, readBake, readBuilds, classifyArtifacts, resolveApp, shaderWatchRoots } from './app.mjs';
+import { BESIDE_APP_MARKER } from './app-shells.mjs';
+import { gpuShellsDir, shellsDir } from './cargo-check.mjs';
 import { gameShells } from "../game/app/shells.mjs";
+import { writeAppleBatchReader } from '../kernel/build/apple-batch.mjs';
 import { streamBundle, unbundledTextures } from './texture-families.mjs';
 import { channelOf, channelOrigin, openOrigin, OriginUnavailable, sha256, streamPath, parseWebRoot, webRootPath, webRootStream, webReleasePath, validateChannel } from './origin.mjs';
 import { admitHead, cohortReceipt, nextSeq, recoverCohort } from './deploy-heads.mjs';
@@ -104,8 +108,23 @@ function canonicalPath(path) {
     return parent === absolute ? absolute : resolve(canonicalPath(parent), basename(absolute));
   }
 }
-/** A source snapshot omits build outputs and Exact's design corpus at explicit roots, not recursive basename patterns
- * (`assets/dist/a.png` and `fixtures/target/input.rs` remain inputs when the app carries them). */
+/** What Exact writes at an app's root that no bake reads, so a deploy snapshot leaves it out (LLP 1156.006.000 D18):
+ * `app.contract.d.ts`, the Windows package in `dist-windows`, and these records of its own runs under `.exact/`. Any
+ * other name there is source, as `backend-origin` and `metal/` are, so a new log or cache is added here. */
+const APP_RECORDS = new Set(['commands.jsonl', 'diary', 'nudged', 'sent.json', 'runs.jsonl', 'receipts', 'verify', 'test', 'api-test',
+  'traces', 'agent', 'agent-server', 'typescript-inputs.json', 'cargo-check.json', 'web-builds', 'duo', 'simulator', 'simulator-tv',
+  'appdrop.json', 'share', 'exact-build.json', 'status.json', 'art-bake.lock', 'windows-build.log', 'ios-plan-bake.log',
+  ...['web', 'windows', 'ios', 'macos'].map(host => `warnings-${host}.txt`), 'ios-plan.log', 'macos-plan.log',
+  ...['ios', 'macos', 'tvos'].flatMap(host => [`${host}-build.log`, `${host}-prebuild.json`, `${host}-prebuild-failed.log`]),
+  ...['js', 'wasm'].flatMap(target => [`web-${target}-loop.json`, `web-${target}-loop.json.lock`])]);
+
+/** The Cargo files Exact generates beside the app.json in `dir` (`besideApp`), while each is still the generated one. */
+const generatedBesideApp = (dir) => ['rust-toolchain.toml', '.cargo/config.toml'].map(file => resolve(dir, file))
+  .filter((path) => { try { return readFileSync(path, 'utf8').startsWith(BESIDE_APP_MARKER); } catch { return false; } });
+
+/** A source snapshot omits build outputs, Exact's records at each app root (`APP_RECORDS`) and its design corpus, at
+ * explicit roots, not recursive basename patterns (`assets/dist/a.png` and `fixtures/target/input.rs` remain inputs
+ * when the app carries them). */
 export function sourcePaths(repo, app, exactRoot) {
   const workspace = canonicalPath(app.workspace ?? app.dir);
   const dist = ['dist', ...BESIDE.map((name) => `dist.${name}`), `dist.${STAGE}*`]; // what `dist` keeps beside it: beside.mjs
@@ -113,8 +132,13 @@ export function sourcePaths(repo, app, exactRoot) {
     resolve(repo, '.agent-skill-sources'), resolve(repo, '.agent-skill-backups'), resolve(repo, '.llp/ship-runs'),
     canonicalPath(app.target ?? resolve(workspace, 'target')), resolve(workspace, 'target'), resolve(workspace, 'node_modules'), resolve(workspace, '.shells'), resolve(app.dir, '.shells'),
     resolve(exactRoot, 'target'), resolve(exactRoot, 'node_modules'), resolve(exactRoot, 'llp'), ...dist.map((name) => resolve(exactRoot, 'host/web', name)),
-    resolve(exactRoot, 'host/apple/.build'),
-    resolve(exactRoot, 'host/apple/macos/.build'), resolve(exactRoot, '.claude/worktrees')];
+    resolve(exactRoot, 'host/apple/.build'), resolve(exactRoot, 'host/apple/macos/.build'), resolve(exactRoot, '.claude/worktrees'),
+    // What a build of any app writes into the checkout: the Apple batch reader, and Lake's products for `verify`.
+    resolve(exactRoot, 'host/apple/Sources/ExactCore/GeneratedBatch.swift'), resolve(exactRoot, 'semantics/.lake')];
+  // The app being deployed builds in the workspaces Exact generates for it, which the captured checkout writes again
+  // (materializeSnapshot; LLP 1030.007 D3), with the Cargo files beside app.json while their first line is the
+  // generator's. Another app's generated workspace is not written again, so it stays source.
+  if (app.generated) outputs.push(shellsDir(app.dir), gpuShellsDir(app.dir), ...generatedBesideApp(app.dir));
   // Each game owns generated products. A sibling app's cache is no more
   // source than the selected app's cache; its captured Cargo.lock is source.
   outputs.push(resolve(exactRoot, 'game/target'), resolve(exactRoot, 'game/.shells'), resolve(exactRoot, 'game/render/target'));
@@ -147,11 +171,27 @@ export function sourcePaths(repo, app, exactRoot) {
   const crashPatterns = roots(['hs_err_pid*.log', 'hs_err_pid*.mdmp', 'replay_pid*.log'].map(name => resolve(android, name)));
   const pathspec = ['.', ...roots(outputs).flatMap((path) => [`:(exclude,top,literal)${path}`, `:(exclude,top,glob)${path}/**`]),
     ...crashPatterns.map(path => `:(exclude,top,glob)${path}`)];
-  // Standalone tools build beside their manifests. Keep these roots in memory:
-  // passing every crate to Git exceeds Windows' command-line limit.
-  const manifests = gitText(repo, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
-    'Cargo.toml', '**/Cargo.toml'], 'could not inventory Cargo output roots').split('\0').filter(Boolean);
-  return { pathspec, excluded: roots([...outputs, ...crashes, ...manifests.map((manifest) => resolve(repo, dirname(manifest), 'target'))]) };
+  // Standalone tools build beside their manifests, and each app root holds Exact's records. Keep these roots in
+  // memory: passing each to Git exceeds Windows' command-line limit.
+  const inventory = gitText(repo, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
+    'Cargo.toml', '**/Cargo.toml', 'app.contract', '**/app.contract'], 'could not inventory Cargo and app output roots').split('\0').filter(Boolean);
+  const appRoots = new Set([resolve(app.dir), canonicalPath(app.dir)].filter(dir => inside(repo, dir))), cargoOutputs = [];
+  for (const file of inventory) {
+    const dir = resolve(repo, dirname(file));
+    if (basename(file) === 'app.contract') appRoots.add(dir);
+    else cargoOutputs.push(resolve(dir, 'target'));
+  }
+  const appOutputs = [];
+  for (const dir of appRoots) {
+    appOutputs.push(resolve(dir, 'app.contract.d.ts'), resolve(dir, 'dist-windows'));
+    const state = resolve(dir, '.exact');
+    let names = [];
+    try { names = readdirSync(state); } catch { /* the app has run nothing */ }
+    for (const name of names) if (APP_RECORDS.has(name)) appOutputs.push(resolve(state, name));
+  }
+  const excluded = new Set([...roots([...outputs, ...crashes, ...cargoOutputs]),
+    ...appOutputs.map(path => unixPath(relative(repo, path)))]);
+  return { pathspec, excluded: [...excluded] };
 }
 const SOURCE_MAX_BUFFER = 512 * 1024 * 1024;
 function gitResult(repo, args, what, options = {}) {
@@ -176,9 +216,9 @@ function repoTop(cwd, what = 'source') {
 function cargoDependencyRoots(app, exactRoot) {
   const owned = new Set([repoTop(app.dir, 'app source'), repoTop(exactRoot, 'Exact source')]);
   const repos = new Set();
-  // Materialization validates both workspaces. Capture both local dependency
+  // Materialization validates the app's workspaces and Exact's. Capture their local dependency
   // closures too, even when the app belongs to a separate enclosing workspace.
-  for (const workspace of new Set([canonicalPath(app.workspace ?? app.dir), canonicalPath(exactRoot)])) {
+  for (const workspace of new Set([app.workspace ?? app.dir, app.gpuWorkspace ?? exactRoot, exactRoot].map(canonicalPath))) {
     if (!existsSync(resolve(workspace, 'Cargo.toml'))) continue;
     const result = spawnSync('cargo', ['metadata', '--format-version', '1', ...cargoReproducibilityFlags(app, workspace)], {
       cwd: workspace, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
@@ -375,18 +415,25 @@ function captureRepository(source, sources, captureRoot, stagedRoot, common, app
   env.GIT_ALTERNATE_OBJECT_DIRECTORIES = [originalObjects, process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES].filter(Boolean).join(delimiter);
   try {
     const { pathspec, excluded } = sourcePaths(source.repo, app, exactRoot);
+    const outputRoots = new Set(excluded);
+    const isOutput = (path) => {
+      for (let at = path; ; ) {
+        if (outputRoots.has(at)) return true;
+        const slash = at.lastIndexOf('/');
+        if (slash === -1) return false;
+        at = at.slice(0, slash);
+      }
+    };
+    // A file under an output root is refused whether the index or HEAD tracks it: the capture would drop it unseen.
     const tracked = gitText(source.repo, ['ls-files', '-z', '--cached'], 'could not inventory tracked output conflicts').split('\0');
-    const hidden = tracked.find(path => excluded.some(root => path === root || path.startsWith(`${root}/`)));
+    const head = gitText(source.repo, ['ls-tree', '-rz', '--name-only', source.commit], 'could not inventory committed source').split('\0');
+    const hidden = [...tracked, ...head].find(isOutput);
     if (hidden) refuse(`${source.repo}: tracked source ${hidden} lies beneath an inferred output root; move the source or declare a different output root`);
     gitResult(source.repo, ['read-tree', source.commit], 'could not start the captured Git tree', { env });
-    if (excluded.length) gitResult(source.repo, ['--literal-pathspecs', 'rm', '-r', '-f', '--cached', '--ignore-unmatch',
-      '--pathspec-from-file=-', '--pathspec-file-nul'], 'could not remove generated outputs from the captured tree',
-    { env, input: Buffer.from(`${excluded.join('\0')}\0`) });
-    const allowed = (path) => !excluded.some((root) => path === root || path.startsWith(`${root}/`));
-    const committed = gitText(source.repo, ['ls-tree', '-rz', '--name-only', source.commit],
-      'could not inventory committed source').split('\0').filter((path) => path && allowed(path));
+    const allowed = (path) => path !== '' && !isOutput(path);
+    const committed = head.filter(allowed);
     const ordinary = gitText(source.repo, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...pathspec],
-      'could not inventory tracked and untracked source').split('\0').filter((path) => path && allowed(path));
+      'could not inventory tracked and untracked source').split('\0').filter(allowed);
     // Keep committed deletions so git add removes them from the private index.
     // A staged addition absent from disk is in neither HEAD nor this capture.
     // lstat preserves dangling symlinks; other filesystem errors still fail.
@@ -400,7 +447,7 @@ function captureRepository(source, sources, captureRoot, stagedRoot, common, app
     // committed tool can read beneath an ignored directory. Capture every
     // ignored file except the precise roots in sourcePaths.
     const ignored = gitText(source.repo, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--',
-      ...pathspec], 'could not inventory ignored source inputs').split('\0').filter((path) => path && allowed(path));
+      ...pathspec], 'could not inventory ignored source inputs').split('\0').filter(allowed);
     addCapturedPaths(source.repo, env, ignored, true, 'could not capture ignored source inputs');
     const tree = gitText(source.repo, ['write-tree'], 'could not freeze the captured source tree', { env }).trim();
     const status = gitText(source.repo,
@@ -486,13 +533,13 @@ export function snapshotOf(app, opts, exactRoot) {
     // checks (rerun-if-changed) then see only real edits between runs.
     if (stable) for (const source of sourceList) keepLiveMtimes(source.repo, resolve(stagedSourceRoot, relative(common, source.repo)));
     const changes = captured.flatMap((source) => source.changes.map((change) => `${source.roles.join('+')} ${change}`));
-    if (changes.length && !opts.dirty) refuse(`the source repository${captured.length === 1 ? '' : 'ies'} this bake reads ${captured.length === 1 ? 'has' : 'have'} uncommitted or ignored source files:\n  ${changes.join('\n  ')}\ncommit them, or pass --dirty to publish those captured bytes (the table says so loudly)`);
+    if (changes.length && !opts.dirty) refuse(`the source ${captured.length === 1 ? 'repository this bake reads has' : 'repositories this bake reads have'} uncommitted or ignored source files:\n  ${changes.join('\n  ')}\ncommit them, or pass --dirty to publish those captured bytes (the table says so loudly)`);
     const id = captured.length === 1 && changes.length === 0 ? captured[0].commit
       : sha256(Buffer.from(`exact2 source snapshot v3\n${captured.map((source) => `${source.roles.join('+')} ${source.commit} ${source.workingSha256}`).join('\n')}\n`)).slice(0, 40);
     if (opts.snapshot && !id.startsWith(opts.snapshot.toLowerCase())) refuse(`the source snapshot is ${id}, not --snapshot ${opts.snapshot}: the dry run and its --yes must name the same complete source set (LLP 1030.000 D3)`);
     const sources = captured.map(({ repo, roles, commit, workingSha256, changes: sourceChanges }) => ({ repo, roles, commit, workingSha256, changes: sourceChanges }));
     const snapshot = { id, commit: sources[0].commit, dirty: changes.length > 0, changes, repo: sources[0].repo, sources };
-    snapshotCaptures.set(snapshot, { sources: captured, common, captureRoot, stagedSourceRoot, compiler,
+    snapshotCaptures.set(snapshot, { sources: captured, common, captureRoot, stagedSourceRoot, compiler, stable: !!stable,
       compilerTarget: resolve(exactRoot, process.env.CARGO_TARGET_DIR ?? 'target'),
       appDir: canonicalPath(app.dir), appWorkspace: canonicalPath(app.workspace ?? app.dir), exactRoot: canonicalPath(exactRoot) });
     return snapshot;
@@ -543,8 +590,9 @@ function stableCaptureRoot(sources, at) {
 }
 
 /** Directories too, each after its entries: Cargo's scan of a watched
- * directory (`rerun-if-changed=shaders`) reads the directories' own mtimes. */
-function keepLiveMtimes(repo, staged) {
+ * directory (`rerun-if-changed=shaders`) reads the directories' own mtimes.
+ * `written`: the staged files were generated, so one keeps the live time only with the live bytes. */
+function keepLiveMtimes(repo, staged, written = false) {
   if (!existsSync(staged)) return;
   const walk = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -552,8 +600,8 @@ function keepLiveMtimes(repo, staged) {
       const path = resolve(dir, entry.name);
       if (entry.isDirectory()) walk(path);
       try {
-        const live = statSync(resolve(repo, relative(staged, path)));
-        if (entry.isDirectory() ? live.isDirectory() : live.isFile()) utimesSync(path, live.atime, live.mtime);
+        const from = resolve(repo, relative(staged, path)), live = statSync(from);
+        if (entry.isDirectory() ? live.isDirectory() : live.isFile() && (!written || readFileSync(from).equals(readFileSync(path)))) utimesSync(path, live.atime, live.mtime);
       } catch { /* staged only */ }
     }
   };
@@ -645,12 +693,28 @@ export function materializeSnapshot(snapshot, run, app, cache = null) {
     if (installed.status !== 0) refuse(`${root}: bun install --frozen-lockfile failed in the captured source: ${(installed.stderr || installed.stdout || installed.error?.message || '').trim()}`);
   }
   for (const root of new Set([exactRoot, workspace, dir])) assertCapturedPackageDependencies(root, sourceRoot);
-  assertMaterializedCargoClosure([workspace, exactRoot], sourceRoot, target, {workspace, manifest});
+  const workspaces = app.generated ? [workspace, gpuShellsDir(dir)] : [];
+  if (app.generated) {
+    // A generated workspace is an output, so the capture holds none. The captured checkout writes it, as the
+    // publisher run from it will: its paths lead to that checkout, and the closure asserted next is the bake's.
+    const module = pathToFileURL(resolve(exactRoot, 'scripts/app-shells.mjs')).href;
+    const code = `import { settleShells } from ${JSON.stringify(module)};
+      try { settleShells(${JSON.stringify(dir)}, undefined, ${JSON.stringify(app.name)}); } catch (error) { console.error(error.message); process.exit(1); }`;
+    const settled = spawnSync(process.execPath, ['--eval', code], {
+      cwd: exactRoot, env: sealedSourceEnv(sourceRoot, { CARGO_TARGET_DIR: target }), encoding: 'utf8',
+    });
+    if (settled.status !== 0) refuse(`${workspace}: could not generate the app's workspace in the captured source: ${(settled.stderr || settled.error?.message || '').trim()}`);
+    // At a stable path, a file written with the live workspace's bytes keeps its time, as a captured file does.
+    if (capture.stable) for (const made of workspaces) keepLiveMtimes(resolve(capture.appDir, relative(dir, made)), made, true);
+  }
+  assertMaterializedCargoClosure([workspace, ...workspaces, exactRoot], sourceRoot, target, {workspace, manifest});
   // Every Contract file the bake will read is in the captured tree: an
   // installed library that still leads outside it is live bytes (LLP 1091 D10).
   assertCapturedContractSources(contractSources(dir, exactRoot, sealedSourceEnv(sourceRoot, { CARGO_TARGET_DIR: capture.compilerTarget }), capture.compiler), sourceRoot);
   return {
     exactRoot, sourceRoot,
+    // What the captured checkout wrote into the capture, which is no more source there than in the live tree.
+    generated: app.generated ? [...workspaces, ...generatedBesideApp(dir)] : [],
     // Identity and policy are deliberately not copied from the launcher's
     // already-loaded module graph. The captured deploy process resolves them.
     app: { name: app.name, dir, workspace, target,
@@ -798,7 +862,8 @@ export function buildFor(app, platform, sourceRoot, run) {
     env[apple === 'ios' ? 'IPHONEOS_DEPLOYMENT_TARGET' : 'MACOSX_DEPLOYMENT_TARGET'] = apple === 'ios' ? '17.0' : '14.0';
     env.EXACT_APPLE_LINK = 'plan'; // a compatibility input: link as the production archive does (host/apple/link.mjs)
   }
-  const build = buildBake(app, platform, target, {env, analysis:true, profile: ['ios', 'macos'].includes(platform) ? appleProduction(app, platform).profile : 'release'});
+  const profile = ['ios', 'macos'].includes(platform) ? appleProduction(app, platform).profile : platform === 'android' ? androidProduction(app).profile : 'release';
+  const build = buildBake(app, platform, target, {env, analysis:true, profile});
   copyBake(app, run, build, env.EXACT_BAKE_OUTPUT);
   return build;
 }
@@ -904,7 +969,9 @@ export async function classify({ app, opts, origin, channel, snapshot, release, 
     const started=!head&&!record&&known?.build?known:null;
     const installed=frozen ?? started?.cohort ?? (!head&&!record&&candidate?cohortReceipt(candidate):null);
     if(started) notes.push(`${platform} stream ${compatibilityId.slice(0,8)} starts from the production build receipt ${anchors.get(compatibilityId) ?? '(its path not given)'}: binary ${started.cohort.binary.slice(0,12)}`);
-    const check=classifyArtifacts(candidate,installed,signingKey);
+    const inputs=installed?.compat.inputs ?? compat[platform]?.inputs;
+    const selectedBundle=update?.bundle ?? streamBundle(bundle,platform,inputs);
+    const check=classifyArtifacts(candidate,installed,signingKey,selectedBundle.assets);
     if (update?.reason) { check.bundle = false; check.missing = [update.reason]; }
     if (!update && check.bundle && installed.binaryInputs && (head || record)) {
       try { await readBinaryInputFile(origin, installed, known?.build ?? builds?.[platform]); }
@@ -917,9 +984,10 @@ export async function classify({ app, opts, origin, channel, snapshot, release, 
     // A plan whose first frame the binary's own data crate baked is for the binary built from that crate (LLP 1030.007
     // D5): an older binary keeps its bundle, and only a new binary carries the change.
     if (update?.nativeData?.length) { check.bundle = false; check.warnings = []; check.missing = [`its binary predates these native sources: ${update.nativeData.join(', ')}`]; }
-    const inputs=installed?.compat.inputs ?? compat[platform]?.inputs;
-    const selectedBundle=update?.bundle ?? streamBundle(bundle,platform,inputs);
-    const changes=admission?.usable?changesAgainst(selectedBundle,admission.head,sunsetFor(app,stream)):head?[{name:'exact.json',change:'repair',note:admission.problem}]:changesAgainst(selectedBundle,null,sunsetFor(app,stream));
+    const changes = headChanges(admission, selectedBundle, sunsetFor(app, stream), {
+      hasHead: Boolean(head),
+      requireCohort: Boolean(installed),
+    });
     let seq=admission?.seq;
     if(changes.length && (check.bundle || item.platform)) {
       try {seq=await nextSeq(origin,app,stream,admission,`the head at ${origin.describe()}/${streamPath(stream)}/exact.json`);}
@@ -1157,6 +1225,8 @@ async function deployCaptured(opts, capsule) {
     || canonicalPath(app.workspace) !== canonicalPath(capsule.app.workspace)) {
     refuse('the captured app resolver does not select the app and workspace frozen by the launcher');
   }
+  // An Apple build writes this Swift source into its checkout, and a receipt's evidence lists it (swiftTargetInputs).
+  writeAppleBatchReader();
   const snapshot = capsule.snapshot;
   const release = capsule.release;
   const channel = opts.channel ?? channelOf(app.manifest);
@@ -1187,8 +1257,10 @@ async function deployCaptured(opts, capsule) {
   if (!Array.isArray(receipts) || receipts.some((r) => typeof r?.path !== 'string' || r.build?.version !== 1 || r.build.compat?.inputs?.app !== app.id)) refuse('the private deploy capsule names malformed production receipts');
   const knownStreams = platforms.length ? await streams(origin, app, channel, { deploying: true, platforms, builds: receipts.map((r) => r.build) }) : [];
   const anchors = new Map(receipts.map((r) => [r.build.compat.id, r.path]));
-  const nativeBakes = platforms.filter(platform => platform !== 'android' && (!knownStreams.some(s => s.platform === platform && s.cohort)
-    || knownStreams.some(s => s.platform === platform && s.needsEvidenceBake)));
+  const nativeBakes = platforms.filter(platform => platform !== 'android' && (
+    !knownStreams.some(s => s.platform === platform && s.cohort)
+    || knownStreams.some(s => (s.platform === platform || s.platform === null) && (s.needsEvidenceBake || s.needsCohortBake))
+  ));
   const webOnly = app.manifest.game === undefined && !namesNative(app.manifest);
   log(`snapshot ${snapshot.id}${snapshot.sources.length > 1 ? ` (${snapshot.sources.map((source) => `${source.roles.join('+')} ${source.commit.slice(0, 7)}`).join(', ')})` : ''}${snapshot.dirty ? ' + uncommitted changes (--dirty)' : ''}; ${webOnly ? 'building the web root, no stream named,' : 'baking'} into ${run}`);
   const web = webOnly ? null : bake(app, run, exactRoot, sourceRoot);

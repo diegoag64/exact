@@ -104,11 +104,22 @@ pub trait CoreStyle {
     fn is_compressible_replaced(&self) -> bool {
         false
     }
+    /// EXACT PATCH 84: is it a grid container?
+    #[inline(always)]
+    fn is_grid(&self) -> bool {
+        false
+    }
     /// EXACT PATCH 82: is it a form control (a text field or a native
     /// control)? Its natural size is a preferred size, never scrollable
     /// overflow past its box (CSS Overflow 3 §2.1).
     #[inline(always)]
     fn is_form_control(&self) -> bool {
+        false
+    }
+    /// EXACT PATCH 95: does its measure function answer it by the width offered alone, as a text
+    /// whose lines wrap at that width does (`Style::item_measured_by_width`)?
+    #[inline(always)]
+    fn is_measured_by_width(&self) -> bool {
         false
     }
     /// EXACT PATCH 21: whether this node carries the table-item sizing marker,
@@ -177,6 +188,12 @@ pub trait CoreStyle {
     #[inline(always)]
     fn is_containing_block(&self) -> ContainingBlockClaims {
         ContainingBlockClaims { absolute: self.position().is_positioned(), fixed: false }
+    }
+    /// EXACT PATCH 83 (LLP 1083.001): on a content-fitting host block root, whether each axis
+    /// sizes its `position: fixed` containing block to the laid-out border box (capped by the offer).
+    #[inline(always)]
+    fn fixed_viewport_fit(&self) -> [bool; 2] {
+        [false; 2]
     }
 
     // Size properies
@@ -748,6 +765,12 @@ pub struct Style<S: CheapCloneStr = DefaultCheapStr> {
     /// EXACT PATCH 82: is it a form control (a text field or a native
     /// control)? Only its scrollable overflow reads this.
     pub item_is_form_control: bool,
+    /// EXACT PATCH 87: does its measure function answer it by the width offered alone, whatever
+    /// height is offered, as a text whose lines wrap at that width does? Patch 87 reads this only
+    /// in a tree whose measure function never reads the height offered
+    /// (`TaffyTree::set_heights_free`); patch 95 takes its min-content width to be at most its
+    /// max-content width.
+    pub item_measured_by_width: bool,
     /// Is it a compressible replaced element that is not a replaced element (a form control with
     /// an intrinsic size)? <https://drafts.csswg.org/css-sizing-3/#compressible>
     pub item_is_compressible_replaced: bool,
@@ -885,6 +908,7 @@ impl<S: CheapCloneStr> Style<S> {
         item_is_table: false,
         item_is_replaced: false,
         item_is_form_control: false,
+        item_measured_by_width: false,
         item_is_compressible_replaced: false,
         box_sizing: BoxSizing::BorderBox,
         direction: Direction::Ltr,
@@ -966,12 +990,21 @@ impl<S: CheapCloneStr> CoreStyle for Style<S> {
         self.item_is_replaced || self.item_is_compressible_replaced
     }
     #[inline(always)]
+    #[cfg(feature = "grid")]
+    fn is_grid(&self) -> bool {
+        matches!(self.display, Display::Grid)
+    }
+    #[inline(always)]
     fn is_replaced(&self) -> bool {
         self.item_is_replaced
     }
     #[inline(always)]
     fn is_form_control(&self) -> bool {
         self.item_is_form_control
+    }
+    #[inline(always)]
+    fn is_measured_by_width(&self) -> bool {
+        self.item_measured_by_width
     }
     #[inline(always)]
     fn is_table_item(&self) -> bool {
@@ -1046,6 +1079,14 @@ impl<S: CheapCloneStr> CoreStyle for Style<S> {
     fn contain(&self) -> Contain {
         self.contain
     }
+    #[inline(always)]
+    fn is_containing_block(&self) -> ContainingBlockClaims {
+        ContainingBlockClaims { absolute: self.position.is_positioned(), fixed: self.rare.fixed_cb }
+    }
+    #[inline(always)]
+    fn fixed_viewport_fit(&self) -> [bool; 2] {
+        self.rare.fixed_viewport_fit
+    }
 }
 
 impl<S: CheapCloneStr> OofItemStyle for Style<S> {
@@ -1091,8 +1132,16 @@ impl<T: CoreStyle> CoreStyle for &'_ T {
         (*self).is_compressible_replaced()
     }
     #[inline(always)]
+    fn is_grid(&self) -> bool {
+        (*self).is_grid()
+    }
+    #[inline(always)]
     fn is_form_control(&self) -> bool {
         (*self).is_form_control()
+    }
+    #[inline(always)]
+    fn is_measured_by_width(&self) -> bool {
+        (*self).is_measured_by_width()
     }
     #[inline(always)]
     fn is_table_item(&self) -> bool {
@@ -1138,6 +1187,10 @@ impl<T: CoreStyle> CoreStyle for &'_ T {
     #[inline(always)]
     fn is_containing_block(&self) -> ContainingBlockClaims {
         (*self).is_containing_block()
+    }
+    #[inline(always)]
+    fn fixed_viewport_fit(&self) -> [bool; 2] {
+        (*self).fixed_viewport_fit()
     }
     #[inline(always)]
     fn size(&self) -> Size<Dimension> {

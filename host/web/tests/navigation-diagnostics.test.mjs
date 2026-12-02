@@ -24,6 +24,8 @@ for (const launch of ['/', '/#top', '/item/a%7Cb', '/item/a%7Cb?view=one#top']) 
     await page.goto(new URL(launch, server.url).href);
     await page.evaluate(async ({ launch, deferred, home, detail }) => {
       const rt = await import('/host/web-js/rt.js'), { navigation } = await import('/navigation.js');
+      const { installDocumentScroll } = await import('/host/web-js/document-scroll.js');
+      installDocumentScroll();
       rt.clock.agent = true;
       rt.routes([['home', '/', null, false, false], ['detail', '/detail', 0, false, false], ['item', '/item/:id', 0, false, false]]);
       const router = rt.sig(rt.launch(launch));
@@ -38,7 +40,7 @@ for (const launch of ['/', '/#top', '/item/a%7Cb', '/item/a%7Cb?view=one#top']) 
         rt.router(router, navigation);
       });
       window.fixture = { rt, router, navigation, lines: () => rt.journal.filter(l => l.includes('popped the stack')) };
-      if (deferred) { rt.pr(document.createElement('div')); await rt.pieces(); }
+      if (deferred) { rt.useShared(); rt.pr(document.createElement('div')); await rt.pieces(); }
     }, { launch, deferred, home, detail });
     const release = () => page.evaluate(() => { const tail = globalThis.heldTail; globalThis.heldTail = null; tail?.(); });
     const click = async text => {
@@ -131,7 +133,7 @@ test('a wasm batch held for presence retains its link after click dispatch ends'
       root.innerHTML = '<a href="/">Home</a>';
       const log = line => lines.push(line), host = {}, agentMode = false;
       const motion = { commit() {} }, arrange = { commit() {} }, clocks = { sync() {} };
-      const letGo = () => {}, refitTexts = () => {}, playSymbolEffects = () => {}, flowBatch = () => {};
+      const letGo = () => {}, refitTexts = () => {}, playSymbolEffects = () => {}, flowBatch = () => {}, settleGeometry = () => {};
       // Exercise the wasm batch's hold and release with only its router op applied.
       const apply = batch => {
         for (const op of batch.ops) if (op.op === 'router') { navigation.apply(op); applied.push(op.top); }
@@ -140,7 +142,7 @@ test('a wasm batch held for presence retains its link after click dispatch ends'
       let ready;
       const loading = new Promise(resolve => { ready = resolve; });
       const presence = presenceLoader(() => loading, root, batch => applyBatch(batch), log);
-      const bindings = { navigation, host, agentMode, motion, arrange, clocks, letGo, refitTexts, playSymbolEffects, flowBatch, presence, apply };
+      const bindings = { navigation, host, agentMode, motion, arrange, clocks, letGo, refitTexts, playSymbolEffects, flowBatch, settleGeometry, presence, apply };
       const applyBatch = new Function(...Object.keys(bindings), `${commit}; return applyBatch;`)(...Object.values(bindings));
       navigation.connect(root, () => false, log, null, null, () => true);
       const boot = { op: 'router', top: 1, url: '/', removed: [], visits: [[1, '/']] };

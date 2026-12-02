@@ -36,25 +36,42 @@ impl<D: DataSource> Host<D> {
     /// title, likewise: its face, read through `exact_press_face`
     /// (LLP 1069.011 D5).
     pub(super) fn option_part(&self, id: ViewId) -> bool {
+        self.option_owner(id).is_some()
+    }
+
+    /// The owning `Control` of a viewless `option` or button-content node, if
+    /// `id` is one. Used so creating a new control's children in the same batch
+    /// does not mark `batch.controls` and force a full control/navigation sync.
+    pub(super) fn option_owner(&self, id: ViewId) -> Option<ViewId> {
         let kernel = self.runner.kernel();
         let mut at = kernel.node(id);
         while let Some(node) = at {
             if node.node_type == NodeType::Text && exact_kernel::control::is_option(&node) {
-                return true;
+                let mut up = node.parent;
+                while let Some(pid) = up {
+                    let Some(p) = kernel.node(pid) else { break };
+                    if p.node_type == NodeType::Control {
+                        return Some(pid);
+                    }
+                    up = p.parent;
+                }
+                return Some(id);
             }
-            let parent = node.parent.and_then(|p| kernel.node(p));
-            if parent.as_ref().is_some_and(|p| {
-                exact_kernel::ControlKind::of(p.node_type, p.props)
+            let parent_id = node.parent;
+            let parent = parent_id.and_then(|p| kernel.node(p));
+            if let (Some(pid), Some(p)) = (parent_id, parent.as_ref()) {
+                if exact_kernel::ControlKind::of(p.node_type, p.props)
                     == Some(exact_kernel::ControlKind::Button)
-            }) {
-                return true;
+                {
+                    return Some(pid);
+                }
             }
             if node.node_type != NodeType::Text {
-                return false;
+                return None;
             }
             at = parent;
         }
-        false
+        None
     }
 
     /// A drawn face's box (a title's avatar, LLP 1075.003 §9.10): a View
@@ -280,13 +297,20 @@ impl<D: DataSource> Host<D> {
                     continue;
                 };
                 // Non-text controls are never absorbed into a paragraph; an
-                // image in its text is a run of its box (LLP 1011.002).
+                // image in its text is a run of its box (LLP 1011.002); a
+                // `display: none` text and what is inside it make no run.
                 let inline = run.inline_box();
-                if !run.is_inline_run() && inline.is_none() {
+                if !run.is_inline_run() && inline.is_none() || !run.is_shown_run() {
                     continue;
                 }
                 let mut props = props_for(&run);
                 if let Some(b) = inline {
+                    // `props_for` takes the image's own view out of the accessibility tree. Its
+                    // run is out only where the author wrote `aria-hidden`: its label is read in
+                    // its paragraph's words (LLP 1011.002 D4).
+                    if run.props.bool(PropId::AccessibilityElementsHidden) != Some(true) {
+                        props.remove(PropId::AccessibilityElementsHidden.name());
+                    }
                     props.insert(PropId::Text.name(), exact_kernel::INLINE_BOX_TEXT.into());
                     // Its own `visibility`: its style here is its paragraph's.
                     if run
@@ -429,8 +453,10 @@ impl<D: DataSource> Host<D> {
             self.svg.handlers(id, events.contains(&EventKind::Press));
             return;
         }
-        if self.option_part(id) {
-            batch.controls = true;
+        if let Some(owner) = self.option_owner(id) {
+            if !batch.creates(owner) {
+                batch.controls = true;
+            }
             let key = self.runner.kernel().node(id).expect("live").key;
             self.keys.insert(key, id);
             self.viewless_hatch(id, "an option's content is its control's, not a view");
@@ -528,9 +554,11 @@ impl<D: DataSource> Host<D> {
         if self.svg.element(self.runner.kernel(), id).is_some() {
             return;
         }
-        if self.option_part(id) {
-            // Its control reads it from the kernel: say so, as no op will.
-            batch.controls = true;
+        if let Some(owner) = self.option_owner(id) {
+            if !batch.creates(owner) {
+                // Its control reads it from the kernel: say so, as no op will.
+                batch.controls = true;
+            }
             return;
         }
         self.queue_layout(id);
@@ -566,7 +594,13 @@ impl<D: DataSource> Host<D> {
         }
         let env = self.runner.kernel().env_of(id);
         let (style, _skipped) = style::style_json_for(&node, &env);
-        if self.mirror.get(&id).and_then(|m| m.props.get("spellcheck")) != props.get("spellcheck") {
+        if self.mirror.get(&id).and_then(|m| m.props.get("spellcheck")) != props.get("spellcheck")
+            || self
+                .mirror
+                .get(&id)
+                .and_then(|m| m.props.get("writingSuggestions"))
+                != props.get("writingSuggestions")
+        {
             self.queue_layout_subtree(id);
         }
         let m = self.mirror.entry(id).or_default();
@@ -714,8 +748,10 @@ impl<D: DataSource> Host<D> {
         let key = motion_node(node.key);
         let shown = self.shown_paint(key);
         let color = shown.get(Property::Color);
-        let env = kernel.env_of(view);
-        let mut restyled = vec![(view, style::style_json_presented(&node, &env, &shown).0)];
+        // Each node's own owner resolves its lengths (LLP 1123 D9, D12)
+        let env = |key: exact_kernel::NodeKey| kernel.arena().env_of(key.index);
+        let own = style::style_json_presented(&node, &env(node.key), &shown).0;
+        let mut restyled = vec![(view, own)];
         let mut runs = Vec::new();
         if inherits {
             let mut stack = node.children();
@@ -735,7 +771,10 @@ impl<D: DataSource> Host<D> {
                     if inherited.get(Property::Color).is_none() {
                         inherited.set(Property::Color, color);
                     }
-                    restyled.push((child, style::style_json_inherited(&c, &env, &inherited).0));
+                    restyled.push((
+                        child,
+                        style::style_json_inherited(&c, &env(c.key), &inherited).0,
+                    ));
                 }
                 stack.extend(c.children());
             }
@@ -906,9 +945,22 @@ pub(super) fn props_for(node: &NodeRef<'_>) -> exact_kernel::SortedMap<&'static 
         out.remove(PropId::ScrollFollowEnd.name());
     }
     if node.node_type == NodeType::TextInput {
+        // An input is sent the value it shows. A textarea is sent its value
+        // as written: the Markdown editor keeps its source's CR (LLP 1045).
+        if node.props.str(PropId::SemanticTag) != Some("textarea") {
+            if let std::borrow::Cow::Owned(shown) =
+                exact_kernel::control::bound_field_value(node.props)
+            {
+                out.insert(PropId::Value.name(), shown);
+            }
+        }
         out.remove("spellcheck");
         if let Some(value) = node.spellcheck() {
             out.insert("spellcheck", value.to_string());
+        }
+        out.remove("writingSuggestions");
+        if let Some(value) = node.writing_suggestions() {
+            out.insert("writingSuggestions", value.to_string());
         }
     }
     // @ref LLP 1035.006.000 D1 — a tip's symbol by its SF Symbols name.

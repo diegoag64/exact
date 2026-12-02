@@ -16,8 +16,9 @@ width. `vw` and `vh` are 1% of its width and height; `vmin` and `vmax` are 1% of
 its smaller and larger side. `svw`/`svh`, `lvw`/`lvh` and `dvw`/`dvh` use the
 small, large and dynamic viewports. Browsers resolve `vw`/`vh` against the large
 viewport; native windows have no retractable browser chrome, so those three
-sizes coincide. Lengths update on resize. On iOS, every viewport unit is the
-window's in every sheet, never the sheet's.
+sizes coincide. Lengths update on resize. On iOS and the Mac every viewport unit
+is the window's wherever it is written: in a sheet, and on the Mac in a list's
+column beside its detail, in the detail's pane and beside a sidebar.
 
 Dimension rows (width/height, their min/max, padding/margins, offsets and border
 radii) and scalar rows (`font-size`, `line-height`, `letter-spacing`,
@@ -286,7 +287,7 @@ component App
 ```
 
 - A wide window shows the list beside its detail, as a split view does, where the first route asks
-  with `navigationSplit="split"`: 900 px and up or across a hinge on the web, and on iOS UIKit's
+  with `navigationSplit="split"`: 840 px and up or across a hinge on the web, and on iOS UIKit's
   split view where UIKit shows both columns: an iPad, in a tab too, and the iPhone Duo open, outside
   a tab (LLP 1127); the Mac, the painted hosts and an iPad outside a tab split such a list unasked,
   and `"none"` pushes everywhere. The first route's rows push (a `link`, or a `press` that writes
@@ -428,8 +429,8 @@ More: docs/recipes/navigation-stack.md (a list, its detail, a create sheet, a de
 names: confirmation, alert, alertdialog, delete-confirmation, Alert, showModal, prompt, rename, action sheet, action-sheet, actionSheet, ActionSheetIOS, showActionSheetWithOptions, UIAlertController
 
 A `dialog role="alertdialog"`: its `aria-label` the question, a `text` the message, each action
-a `button` with `press` that also closes it, and one Cancel (a closing button with no
-`press`). It is iOS's alert, the web's modal `dialog`, macOS's alert. Open it from an action
+a `button` with `press` that also closes it, and either one Cancel (a closing button with no
+`press`) or two actions with no Cancel. It is iOS's alert, the web's modal `dialog`, macOS's alert. Open it from an action
 with `showModal(id)` (an action that asks first), or from a button with
 `commandfor=id command="show-modal"`. It takes no `open`: in HTML `open` alone shows a dialog
 non-modally, and a dialog that state holds open is not available yet.
@@ -687,7 +688,7 @@ component App
 More: docs/recipes/after-a-write.md
 
 ## resource: a read from the data module
-names: sources, fetch, load, useEffect, useQuery, query, transient, no-store, volatile, ephemeral
+names: sources, fetch, load, useEffect, useQuery, query
 
 `resource name = source(args) as shape T else empty()` asks the source in `app.ts`
 (or a declared `source`) and shows its answer as `name`; the arguments are state, so a change asks again. Until the first answer it is
@@ -709,9 +710,20 @@ component App
 
 - `app.ts` answers exactly the shape; a failed fetch is data, not an exception.
   `refresh name` in an action asks again.
-- `transient` after the shape: the answer is never kept for the next launch.
+- `transient` after the shape: never kept for the next launch (`vocab transient`, `keep`).
 
 More: docs/recipes/fetch-loading-error.md
+
+## transient: whether a resource's answer is kept for the next launch
+names: keep, no-store, volatile, ephemeral
+
+A resource's answer is kept for the next launch unless the resource says otherwise, with one
+word after its shape:
+
+- `transient`: the answer is never kept.
+- `keep`: in an app whose Health, contacts, calendar or photo-library grant keeps no answers,
+  this one is kept. It is the author's word that the answer holds no data from those stores.
+  Elsewhere it changes nothing.
 
 ## source: one HTTP request declared in Contract (a GET, a GraphQL query), with no data module
 names: declared, http, get, rest, endpoint, url, api, graphql, json, pointer
@@ -1499,8 +1511,8 @@ changes). `symbolEffectValue` picks the form, as SwiftUI's `value:` and `isActiv
 it, the effect plays once each time the value changes; without it, the effect runs while it
 is set. `scale` has no once form, so it holds while set either way; `bounce`, `wiggle`,
 `breathe` and `rotate` need iOS 18 or macOS 15 to run while set, and `wiggle`, `breathe` and
-`rotate` to play at all. The web stands in for `bounce`, `pulse` and `scale`; Android, Linux
-and Windows draw none.
+`rotate` to play at all. The web, Android, Linux and Windows stand in for `bounce`, `pulse`
+and `scale`, timed as UIKit's, and leave the others still.
 
 ```contract
 component App
@@ -1600,7 +1612,7 @@ component App
 - The action the task runs clears the message whatever it reads: a gated task is armed at
   commits, not by the clock (docs/agent-pitfalls.md, "A gate reads state at commits").
 
-## titlebar: a row beside the Mac's traffic lights
+## titlebar: a row beside the window's caption controls
 names: titlebar-area, titlebar-area-x, titlebar-area-y, titlebar-area-width, titlebar-area-height, title-bar, traffic-lights, trafficLightPosition, window-controls-overlay, hiddenInset
 
 Window Controls Overlay's `env(titlebar-area-x|y|width|height)` is the part of the title
@@ -1614,24 +1626,33 @@ one; it goes away when that header hides or its route says `navigationBar="none"
 With no stack, or before any route has shown a bar while all mounted routes say
 `navigationBar="none"`, navigation brings no toolbar. An authored toolbar or sidebar
 can still supply one.
-Elsewhere the area is undefined: in a browser tab, on iOS, Linux and Windows, and on a
-Mac window that does not cover its title bar. Give each a fallback.
+Give each variable a fallback for hosts without an overlay, including ordinary
+browser tabs, iOS, Linux and windows that do not cover their title bar.
 `"display_override": ["window-controls-overlay"]` in `app.json` gives a Mac window the
 platform's tall title row (an empty unified toolbar, about 52 points) while it shows no
 toolbar of its own, whatever `viewport-fit` says, and the area is that row beside the
-traffic lights; `exactViewport().displayMode` is then `window-controls-overlay`.
+traffic lights. On Windows, if the first plan declares an app region and the
+manifest selects the overlay, the app gets the area beside the native caption
+buttons. Both hosts report `exactViewport().displayMode` as
+`window-controls-overlay` when enabled. On Windows, use `app-region="drag"` for the window's drag area
+and `app-region="no-drag"` on controls inside it. Every screen that shows the overlay
+needs a drag area.
 
 ```contract
 component App
   view
     main viewport-fit="cover" display="flex" flex-direction="column" width="100%" height="100%"
-      row margin-left="env(titlebar-area-x, 0px)" width="env(titlebar-area-width, 100%)" height="env(titlebar-area-height, 0px)" align-items="center"
+      row app-region="drag" margin-left="env(titlebar-area-x, 0px)" width="env(titlebar-area-width, 100%)" height="env(titlebar-area-height, 0px)" align-items="center"
         text "Drafts" role="heading" aria-level=1
       scroll flex=1 min-height=0 padding=16
         text "Body"
 ```
 
-- Nothing moves the traffic lights or sets the row's height: the title bar is AppKit's.
+- The operating system sets the caption controls' position and the title bar's height.
+- With `viewport-fit="cover"` and no toolbar, AppKit excludes a standard native button from
+  the title bar's drag region. A painted pressable can fall inside it, even with
+  `app-region="no-drag"`. The Mac agent's `tap` can run the action and report `windowDrag=true`
+  at the same point. Use the tall row for custom pressables. Its empty ground drags the window.
 - More: docs/contract-grammar.md (lengths).
 
 ## share: the share sheet, with a link, words, a file or a picture of an element
@@ -1672,6 +1693,32 @@ component App
   `exactPage().canSharePictures` holds. An `app:/` file needs the `fs.read` grant
   (`contract vocab files-and-grants`).
 - More: docs/contract-grammar.md (host commands), LLP 1125 D12.
+
+## showFile: open a file in the platform viewer
+names: show-file, quicklook, Quick Look, QLPreviewController, QLPreviewView, preview-file, open-pdf
+
+`showFile(path, title=)` opens an `app:/` file behind the app's `fs.read` grant in the
+platform's file viewer. `title=` is optional and defaults to `path`'s basename.
+
+```contract
+component App
+  action open
+    showFile("app:/cache/plan.pdf", title="Plan.pdf")
+  view
+    button press=open testId="open"
+      text "Open Plan"
+```
+
+- On iOS it presents `QLPreviewController` over a read-only scratch copy; on macOS it opens
+  `QLPreviewView` in an owned window; on Android it launches `Intent.ACTION_VIEW` through the
+  app's `Files` content provider; on Windows it launches passive document/media extensions via
+  `Launcher.LaunchFileAsync`; on the web it opens passive inline types (`application/pdf`,
+  `text/plain;charset=utf-8`, raster images excluding SVG, audio, video) in a new tab and
+  downloads active or unknown types (`.html`, `.svg`, `.xml`, etc.); on tvOS, Linux and
+  Terminal it is refused `unavailable`.
+- Outcome is a journal line only (`showFile: closed`, `showFile: opened`, `showFile: dismissed`,
+  or `showFile: refused: <reason>`). Under the agent it is held for `tap @t closed` or `cancel`.
+- More: LLP 1069.012.
 
 ## use: an app in several `.contract` files
 names: import, imports, export, exports, require, include, multiple files, several files, split
@@ -1885,6 +1932,36 @@ On Android a bar of your own needs neither `cover` nor that margin: a box at the
 of the page, with square corners there and nothing above it that clips or scrolls, paints its
 background on under the status or navigation bar (LLP 1115.001 D3.7).
 
+Backgrounds and pictures reach the display's edges; text and controls stay inside the safe
+area. The paragraphs above cover the top and the bottom. The sides are zero on an upright
+phone, so a screen written there shows nothing wrong until an iPhone Duo's side bar or a
+phone on its side insets them: a hero picture then stops short and leaves a strip of the
+page's colour. Turn
+the sides' clearance off on the route and pad the boxes that hold text and controls; the
+picture, a gradient, and a strip that scrolls sideways keep the full width:
+
+```contract
+routes nav
+  home "/"
+component App
+  action follow(url: string)
+    nav = go(nav, url)
+  view
+    main navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` navigationScroll="page" navigationBar="transparent" -exact-safe-area="left right" position="absolute" inset=0 display="flex" flex-direction="column"
+          header
+            h2 "Two Sisters"
+          scroll id="page" flex=1 min-height=0
+            view height=320 background-image="linear-gradient(to bottom, #31506b, #9db7c9)"
+            column padding="20px calc(20px + var(--exact-safe-area-inset-right)) 0px calc(20px + var(--exact-safe-area-inset-left))"
+              text "Pierre-Auguste Renoir, 1881" font="-exact-headline"
+              text "Oil on canvas, in Gallery 201" color="-exact-secondary-label"
+```
+
+The build warns for a route that turns a side off where nothing in it reads that side's
+inset (`lower-safe-area-unpadded`).
+
 - A scroller's last row sits its `padding-bottom` above UIKit's inset: subtract the inset
   from the original's gap rather than adding `env(safe-area-inset-bottom)`.
 
@@ -1924,28 +2001,31 @@ More: docs/recipes/forma.md, docs/recipes/theme.md
 ## media: a layout by width, where CSS has `@media`
 names: @media, responsive, media-query, media-queries, breakpoint, breakpoints, matchMedia, container-query
 
-There is no `@media` rule. Most layouts by width need none, as in CSS: a grid of
-`repeat(auto-fill, minmax(min(100%, 12rem), 1fr))` columns, or flex items that wrap at a basis
-(`flex-wrap="wrap"` and `flex="1 1 280px"`), fit as many columns as the width holds. To choose by
-width, read the viewport and branch: `viewport.width >= 640` is `@media (width >= 640px)`. A
-rendered page that compares it carries the comparison as a media query, so a page waiting for the
-reader wakes where the width differs.
+Use `@media` blocks inside a `style` declaration or directly under an element to switch CSS style
+properties by viewport width (`min-width`, `max-width`, `width`, or Level 4 ranges such as
+`width >= 640px` and `600px <= width < 1200px`, in `px` — LLP 1048.003 D3). Rows inside `@media`
+must be literal CSS style values, so static `render=build` pages emit pure CSS `@media` rules
+with zero JavaScript and no mobile-to-desktop flash, while native hosts evaluate them on viewport
+resize. For fluid columns without breakpoints, use a grid of
+`repeat(auto-fill, minmax(min(100%, 12rem), 1fr))` or wrapping flex items; for structural
+branching (mounting different subtrees or reading preferences), read `exactViewport()`.
 
 ```contract
-shape Viewport
-  width: number
+style Layout
+  display="grid"
+  grid-template-columns="1fr"
+  gap=16
+  @media (min-width: 900px)
+    grid-template-columns="280px 1fr"
+    gap=32
 
 component App
-  resource viewport = exactViewport() as shape Viewport
   view
-    column gap=16 padding=16
-      column display="grid" grid-template-columns="repeat(auto-fill, minmax(min(100%, 12rem), 1fr))" gap=12
-        for n in ["Bulbasaur", "Ivysaur", "Venusaur"] key=n
-          text n testId=`card-${n}`
-      if viewport.width >= 640
-        text "Side by side" testId="wide"
-      else
-        text "Stacked" testId="narrow"
+    column class=Layout padding=16
+      @media (width >= 640px)
+        padding=24
+      text "Sidebar"
+      text "Content"
 ```
 
 More: docs/recipes/responsive-columns.md

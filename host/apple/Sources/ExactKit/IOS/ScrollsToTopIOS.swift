@@ -36,7 +36,9 @@ extension Presenter {
 
     /// The scroll view a status-bar tap scrolls, or nil for none.
     func scrollsToTopTarget() -> UIScrollView? {
-        if let route = navigation.activeRouteSurface { return navigation.contentScrollView(of: route) }
+        if let route = navigation.activeRouteSurface {
+            return navigation.contentScrollView(of: route).flatMap { $0.allowsVerticalScroll ? $0 : nil }
+        }
         if let modal = modals.routes.last?.node { return navigation.shownScroll(Self.firstVerticalScroller(under: modal)) }
         if viewport.contentSize.height > viewport.bounds.height - viewport.adjustedContentInset.top - viewport.adjustedContentInset.bottom {
             return viewport
@@ -56,9 +58,11 @@ extension NodeView {
     /// the pump leads as it does any scroll. The tap is the reader's move of
     /// the list (`CollectionHost.readerMoves`).
     @objc package func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        guard scrollView.allowsVerticalScroll else { return false }
         presenter?.elementScrolls.userScrolled(scrollView)
         guard scrollView === self.scrollView else { return true }
         dropCarriedScroll(); afterScrollAnimation = nil
+        scrollsToTop()
         guard let collections = presenter?.collections, let snapshot = collections.snapshot(id), !snapshot.horizontal else { return true }
         collections.readerMoves(id)
         let top = -scrollView.adjustedContentInset.top, glide = scrollView.bounds.height * 2
@@ -66,6 +70,13 @@ extension NodeView {
         collections.userIntent(id)
         scrollView.setContentOffset(PixelGrid.offset(CGPoint(x: scrollView.contentOffset.x, y: top + glide), in: scrollView), animated: false)
         return true
+    }
+
+    /// The status bar's scroll to the top is over (`scrollsToTop`).
+    @objc package func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+        guard scrollView === self.scrollView else { return }
+        endScrollToTop()
+        if scrollSnap?.typeChangeOwed == true { scrollDelegateEnded(scrollView) }
     }
 }
 #endif

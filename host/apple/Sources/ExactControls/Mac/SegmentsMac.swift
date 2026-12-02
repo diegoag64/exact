@@ -83,11 +83,13 @@ private final class ExactSegmentedControl: NSSegmentedControl, AccentControl {
         return segments[index]
     }
     override func accessibilityChildren() -> [Any]? {
+        // Re-entry: inside `nativeSegment`'s own query AppKit's children answer, and nothing is dropped
         if exposingNativeChildren { return super.accessibilityChildren() }
         if segmentElements.count != segmentCount { segmentElements = (0..<segmentCount).map { SegmentAccessibility(self, $0) } }
         return segmentElements
     }
     override func accessibilityAttributeValue(_ attribute: NSAccessibility.Attribute) -> Any? {
+        // Re-entry: as `accessibilityChildren`
         if exposingNativeChildren { return super.accessibilityAttributeValue(attribute) }
         if attribute == .children { return accessibilityChildren() }
         return super.accessibilityAttributeValue(attribute)
@@ -300,7 +302,16 @@ final class SegmentHost: SegmentHosting {
     }
 
     func reset() {
-        for id in Array(controls.keys) { restore(owner: id) }
+        for (childID, wasHidden) in hidden {
+            presenter.views[childID]?.isHidden = wasHidden
+        }
+        for control in controls.values { control.removeFromSuperview() }
+        controls.removeAll()
+        members.removeAll()
+        hidden.removeAll()
+        sizes.removeAll()
+        reports.removeAll()
+        decisions.removeAll()
     }
 }
 #endif

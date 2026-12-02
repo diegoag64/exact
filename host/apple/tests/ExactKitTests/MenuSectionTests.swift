@@ -9,7 +9,8 @@ import XCTest
 /// A menu's titled sections (LLP 1021 D3, amended 2026-11-12; #118): a
 /// `role="group"` row is a section of its own rows, titled by its accessible
 /// name, on iOS an inline `UIMenu(title:)` and on macOS a section header
-/// between separators. Its rows choose as any other row. iOS on a simulator,
+/// between separators. Its rows choose as any other row, and an item reads
+/// what its row shows and is named by the row's label (§5.2). iOS on a simulator,
 /// `bun host/apple/build.mjs --test --ios --only MenuSectionTests`; macOS,
 /// `bun host/apple/build.mjs --test --only MenuSectionTests`.
 final class MenuSectionTests: XCTestCase {
@@ -25,9 +26,13 @@ final class MenuSectionTests: XCTestCase {
     private func presenter() -> Presenter {
         let p = Presenter()
         #if os(iOS)
-        window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 600))
+        // Where the tests are hosted, a scene's window; UIKit presents a menu from a view controller's view in one.
+        let frame = CGRect(x: 0, y: 0, width: 400, height: 600), root = UIViewController()
+        window = hostedWindowScene().map { UIWindow(windowScene: $0) } ?? UIWindow(frame: frame)
+        window.frame = frame
+        window.rootViewController = root
         p.viewport.frame = window.bounds
-        window.addSubview(p.viewport)
+        root.view.addSubview(p.viewport)
         window.makeKeyAndVisible()
         #else
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 600), styleMask: [.titled], backing: .buffered, defer: true)
@@ -115,7 +120,137 @@ final class MenuSectionTests: XCTestCase {
         }
     }
 
+    /// An item is read from what its row shows and exposes (expo/exact#1568's
+    /// rows): a `display: none` text is in neither its title nor its
+    /// subtitle, and a row left with no words is titled by its authored label.
+    /// On iOS that label names the item for accessibility, whatever its title.
+    func testAnItemReadsItsRowsShownContentAndKeepsItsLabel() throws {
+        let p = presenter()
+        defer { p.menus.reset() }
+        let pop = try XCTUnwrap(p.views[2])
+        // As the kernel reads them: an `aria-hidden` text is in the face, a `display: none` one is not.
+        var board = ButtonFace(); board.title = "Pair"; board.subtitle = "Any dice, any rule"; board.label = "Choose board"; board.fits = false
+        var comet = ButtonFace(); comet.label = "Shooting star"
+        p.buttonFace = { [3: board, 6: comet][$0] ?? ButtonFace() }
+        p.apply(wireBatch([
+            // A checked row named by its label, its two texts `aria-hidden`.
+            ["op": "create", "id": 30, "kind": "text", "props": ["text": "Any dice, any rule", "accessibilityElementsHidden": "true"]],
+            ["op": "props", "id": 103, "set": ["accessibilityElementsHidden": "true"]],
+            ["op": "props", "id": 3, "set": ["accessibilityLabel": "Choose board", "accessibilityChecked": "true"]],
+            ["op": "children", "id": 3, "ids": [103, 30]],
+            // Two stacked texts and a third the page hides.
+            ["op": "create", "id": 31, "kind": "text", "props": ["text": "Deals fire damage"]],
+            ["op": "create", "id": 32, "kind": "text", "props": ["text": "Debug"], "style": ["display": "none"]],
+            ["op": "children", "id": 5, "ids": [105, 31, 32]],
+            // A labelled row whose one text the page hides.
+            ["op": "style", "id": 106, "style": ["display": "none"]],
+            ["op": "props", "id": 6, "set": ["accessibilityLabel": "Shooting star"]],
+            // A labelled row whose text shows.
+            ["op": "props", "id": 11, "set": ["accessibilityLabel": "Start over"]],
+            // A labelled row whose two stacked texts have no words.
+            ["op": "props", "id": 109, "set": ["text": ""]],
+            ["op": "create", "id": 33, "kind": "text", "props": ["text": ""]],
+            ["op": "props", "id": 9, "set": ["accessibilityLabel": "Saved boards"]],
+            ["op": "children", "id": 9, "ids": [109, 33]],
+            ["op": "children", "id": 2, "ids": [3, 5, 6, 11, 9]],
+        ]))
+        #if os(iOS)
+        let items = p.menus.items(of: pop).compactMap { $0 as? UIAction }
+        // UIKit reads the row with no label from its title and subtitle.
+        XCTAssertEqual(items.map(\.accessibilityLabel), ["Choose board", nil, "Shooting star", "Start over", "Saved boards"])
+        // A menu that stays open is given again when a row's label changes (`updateKeptMenu`).
+        let shape = p.menus.kept.shape
+        p.apply(wireBatch([["op": "props", "id": 11, "set": ["accessibilityLabel": "Begin again"]]]))
+        _ = p.menus.items(of: pop)
+        XCTAssertNotEqual(p.menus.kept.shape, shape)
+        #else
+        let items = p.menus.menu(of: pop).items.filter { !$0.isSectionHeader }
+        #endif
+        // Before macOS 14.4 an item has no subtitle, and its title holds both lines.
+        if #available(macOS 14.4, *) {
+            XCTAssertEqual(items.map(\.title), ["Choose board", "Fireball", "Shooting star", "Reset", "Saved boards"])
+            XCTAssertEqual(items.map(\.subtitle), [nil, "Deals fire damage", nil, nil, nil])
+        }
+        XCTAssertEqual(items.map { $0.state == .on }, [true, false, false, false, false])
+    }
+
+    /// A row's `display: none` box does not keep its popover from being
+    /// menu-shaped, and an image that is `display: none` or under a box that
+    /// is is no item's image. A symbol-only row, custom or native, is titled
+    /// by the text its `aria-labelledby` names before its `aria-label`, and a
+    /// row whose one text is `aria-hidden` by its label, not its face's title.
+    func testAnItemLeavesOutWhatItsRowHidesAndPrefersTheTextThatLabelsIt() throws {
+        let p = presenter()
+        defer { p.menus.reset() }
+        let pop = try XCTUnwrap(p.views[2])
+        let pair = try XCTUnwrap(p.views[3])
+        let comet = try XCTUnwrap(p.views[6])
+        var symbol = ButtonFace(); symbol.symbol = "sf/star"; symbol.label = "Fallback"
+        var stacked = ButtonFace(); stacked.title = "Fireball"; stacked.subtitle = "Details"; stacked.fits = false
+        var glyph = ButtonFace(); glyph.title = "Saved"; glyph.label = "Kept"
+        p.buttonFace = { [3: symbol, 5: stacked, 9: glyph, 40: symbol][$0] ?? ButtonFace() }
+        p.apply(wireBatch([
+            ["op": "create", "id": 40, "kind": "control", "handlers": ["press"], "style": ["appearance": "auto"],
+             "props": ["type": "button", "accessibilityLabelledBy": "mine", "accessibilityLabel": "Fallback"]],
+            ["op": "children", "id": 10, "ids": [11, 40]],
+            ["op": "props", "id": 109, "set": ["accessibilityElementsHidden": "true"]],
+            ["op": "props", "id": 9, "set": ["accessibilityLabel": "Kept"]],
+            ["op": "create", "id": 30, "kind": "image", "props": ["imageSource": "symbol:sf/star", "symbolName": "star"]],
+            ["op": "props", "id": 3, "set": ["accessibilityLabelledBy": "mine", "accessibilityLabel": "Fallback"]],
+            ["op": "children", "id": 3, "ids": [30]],
+            ["op": "create", "id": 31, "kind": "text", "props": ["text": "Details"]],
+            ["op": "create", "id": 32, "kind": "view", "style": ["display": "none"]],
+            ["op": "children", "id": 5, "ids": [105, 31, 32]],
+            ["op": "create", "id": 33, "kind": "image", "props": ["imageSource": "symbol:sf/star", "symbolName": "star"], "style": ["display": "none"]],
+            ["op": "children", "id": 6, "ids": [106, 33]],
+        ]))
+        XCTAssertTrue(pop.menuShaped)
+        XCTAssertEqual(try [pair, XCTUnwrap(p.views[40]), XCTUnwrap(p.views[9])].map { p.menus.label(of: $0).title }, ["Mine", "Mine", "Kept"])
+        XCTAssertNil(p.menus.image(of: comet))
+
+        p.apply(wireBatch([
+            ["op": "style", "id": 33, "style": ["display": "block"]],
+            ["op": "children", "id": 6, "ids": [106]],
+            ["op": "children", "id": 32, "ids": [33]],
+        ]))
+        let fireball = try XCTUnwrap(p.views[5])
+        XCTAssertNil(p.menus.image(of: fireball))
+        p.apply(wireBatch([["op": "style", "id": 32, "style": ["display": "block"]]]))
+        XCTAssertNotNil(p.menus.image(of: fireball))
+    }
+
     #if os(iOS)
+    /// UIKit's row reads the label its action was given in place of its
+    /// title and subtitle, and the agent's finger finds each row by what
+    /// UIKit reads (`GivenRow`).
+    func testUIKitsRowReadsItsActionsLabel() throws {
+        guard hostedWindowScene() != nil, Presenter.axRuntimeLoaded else {
+            throw missing("accessibility", "UIKit names a menu's rows only in a scene, with its accessibility runtime")
+        }
+        guard #available(iOS 17.4, *) else { throw XCTSkip("`performPrimaryAction` is iOS 17.4's") }
+        let p = presenter()
+        defer { p.menus.reset() }
+        p.menus.recordsGiven = true
+        // Under no heading: Pair with a second line and a label, Fireball with a second line, Reset.
+        p.apply(wireBatch([
+            ["op": "create", "id": 30, "kind": "text", "props": ["text": "Any dice, any rule"]],
+            ["op": "children", "id": 3, "ids": [103, 30]],
+            ["op": "props", "id": 3, "set": ["accessibilityLabel": "Choose board"]],
+            ["op": "create", "id": 31, "kind": "text", "props": ["text": "Deals fire damage"]],
+            ["op": "children", "id": 5, "ids": [105, 31]],
+            ["op": "props", "id": 2, "set": ["accessibilityLabel": ""]],
+            ["op": "children", "id": 2, "ids": [3, 5, 11]],
+        ]))
+        let button = try XCTUnwrap(try XCTUnwrap(p.views[1]).subviews.compactMap { $0 as? MenuButton }.first)
+        func shown() -> [String] { Agent.menuGroups(in: window).map { $0.rows.map(\.label) }.first { $0.contains("Reset") } ?? [] }
+        button.performPrimaryAction()
+        waitFor("UIKit shows the menu's rows") { !shown().isEmpty }
+        XCTAssertEqual(shown(), ["Choose board", "Fireball, Deals fire damage", "Reset"])
+        XCTAssertEqual(p.menus.given[2]?.map(\.label), shown())
+        button.dismissMenu()
+        waitFor("the menu closes") { !button.isMenuOpen && shown().isEmpty }
+    }
+
     /// Each section an inline menu, its title the group's name, `|` between them.
     func testASectionIsATitledInlineMenu() throws {
         let p = presenter()

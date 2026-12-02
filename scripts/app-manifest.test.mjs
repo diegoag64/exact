@@ -170,7 +170,7 @@ test('Swift lock discovery follows reachable interfaces and inherited dependenci
   const dependency = { url: 'https://github.com/apple/swift-collections.git', exactVersion: '1.1.4', products: ['DequeModule'] };
   const implementation = { kind: 'implementation', implements: '@fixture/queue@1.0.0', platform: 'apple',
     targets: ['macos', 'ios'], sources: { swift: ['Queue.swift'] }, class: 'Queue', swiftPackages: [dependency] };
-  const app = { dir, target: resolve(root, 'target'), manifest: { name: 'Queue', app: { id: 'dev.exact.queue', name: 'Queue' } } };
+  const app = { dir, target: resolve(root, 'target'), manifest: { name: 'Queue', app: { id: 'dev.exact.queue', name: 'Queue' }, host: { ios: {}, macos: {} } } };
   try {
     put('package.json', { dependencies: { '@fixture/queue': '1.0.0', '@fixture/parent': '1.0.0' } });
     put('apps/fixture/app.json', app.manifest);
@@ -227,7 +227,7 @@ test('Apple metadata dictionaries refuse Apple and Exact keys and every entitlem
     assert.throws(() => readManifest(dir, 'metadata'), error => {
       for (const text of [
         'host.ios.infoPlist.NSPhotoLibraryAddUsageDescription: refused; write `device.photos-add purpose.<key>`',
-        'host.ios.entitlements.aps-environment: refused; write `device.push` beside `device.notifications purpose.<key>`',
+        'host.ios.entitlements.aps-environment: refused; choose one: write `device.push` beside `device.notifications purpose.<key>` or write `device.calls-push` beside `device.calls purpose.<key>` and `device.microphone purpose.<key>`\n',
         'com.apple.developer.applesignin: refused; write `auth.apple <client id>`',
         'host.macos.infoPlist.NSMicrophoneUsageDescription: refused; write `device.microphone purpose.<key>`',
         'LSUIElement: refused; Exact writes this key itself from its declarations',
@@ -259,9 +259,9 @@ test('a widget declares fixed enum choices and content-index entity choices', as
   const dir = mkdtempSync(resolve(tmpdir(), 'widget-configuration-'));
   const fixed = { name: 'rows', title: 'Rows', type: 'enum', values: [{ value: 'one', title: '1' }], default: 'one' };
   const entity = { name: 'book', title: 'Book', type: 'entity', entity: 'book' };
-  const read = parameters => {
+  const read = (parameters, entities = { book: { title: 'Book' } }) => {
     writeFileSync(resolve(dir, 'app.json'), JSON.stringify({ name: 'Choices', app: { id: 'dev.exact.choices', name: 'Choices' },
-      intents: { entities: { book: { title: 'Book' } } }, widgets: [{
+      intents: { entities }, widgets: [{
         kind: 'card', families: ['systemSmall'], component: 'Card', props: 'Props', refresh: 'refresh', preview: {},
         configuration: { title: 'Card', parameters },
       }] }));
@@ -272,6 +272,10 @@ test('a widget declares fixed enum choices and content-index entity choices', as
     for (const mixed of [{ ...entity, values: fixed.values }, { ...entity, default: 'one' }, { ...fixed, entity: 'book' }, { ...fixed, type: 'entity' }, { ...entity, type: 'list' }]) {
       assert.throws(() => read([mixed]), /parameters\[0\]: .* matches 0 of the allowed forms/, JSON.stringify(mixed));
     }
+    assert.deepEqual(read([entity], { shelf: { title: 'Shelf' }, book: { title: 'Book', within: 'shelf' } }), [entity]);
+    for (const within of ['', 7]) assert.throws(() => read([entity], { book: { title: 'Book', within } }), /entities/, JSON.stringify(within));
+    assert.deepEqual(read([entity], { book: { title: 'Book', search: false } }), [entity]);
+    assert.throws(() => read([entity], { book: { title: 'Book', search: 'no' } }), /entities/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

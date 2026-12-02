@@ -258,6 +258,9 @@ impl<'a> Layout<'a> {
                 self.attributes.insert(ordinary[at].span);
             }
         }
+        if let Some(routes) = &file.routes {
+            self.attributes.extend(routes.fields.iter().map(|a| a.span));
+        }
         for route in file.routes.iter().flat_map(|r| &r.rows) {
             self.attributes.extend(route.fields.iter().map(|a| a.span));
         }
@@ -274,6 +277,20 @@ impl<'a> Layout<'a> {
             self.ty(&source.shape);
             for ty in source.params.iter().filter_map(|p| p.ty.as_ref()) {
                 self.ty(ty);
+            }
+        }
+        for line in &self.by_line {
+            if line
+                .first()
+                .is_some_and(|&i| self.tokens[i].kind == TokenKind::Punct("@media"))
+            {
+                for pair in line.windows(2) {
+                    if matches!(self.tokens[pair[0]].kind, TokenKind::Number(_))
+                        && matches!(&self.tokens[pair[1]].kind, TokenKind::Ident(u) if u == "px")
+                    {
+                        self.attached.insert(self.tokens[pair[1]].span);
+                    }
+                }
             }
         }
         for style in file
@@ -321,6 +338,15 @@ impl<'a> Layout<'a> {
             let Some(start) = self.position(step.span()) else {
                 continue;
             };
+            if matches!(step, crate::Step::Clock { .. }) {
+                if let Some(sign) = self
+                    .tokens
+                    .get(start + 1)
+                    .filter(|t| t.kind == TokenKind::Punct("+"))
+                {
+                    self.prefixes.insert(sign.span);
+                }
+            }
             let line = self.tokens[start..]
                 .iter()
                 .take_while(|t| !matches!(t.kind, TokenKind::Newline | TokenKind::Eof));
@@ -475,15 +501,17 @@ impl<'a> Layout<'a> {
                         // the element's head.
                         // A continuation after such a block keeps its own
                         // line: the head ends at the block.
+                        let is_block =
+                            |a: &Attr| a.name.starts_with(':') || a.name.starts_with("@media ");
                         let block = attrs
                             .iter()
-                            .filter(|a| a.name.starts_with(':'))
+                            .filter(|a| is_block(a))
                             .map(|a| a.span.line)
                             .min();
-                        let (parts, head): (Vec<Attr>, Vec<Attr>) =
-                            attrs.iter().cloned().partition(|a| {
-                                a.name.starts_with(':') || block.is_some_and(|b| a.span.line >= b)
-                            });
+                        let (parts, head): (Vec<Attr>, Vec<Attr>) = attrs
+                            .iter()
+                            .cloned()
+                            .partition(|a| is_block(a) || block.is_some_and(|b| a.span.line >= b));
                         self.attributes.extend(parts.iter().map(|a| a.span));
                         self.header(*span, &head, false, last_positional);
                     }

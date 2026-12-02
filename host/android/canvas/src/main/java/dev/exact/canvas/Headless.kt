@@ -3,7 +3,6 @@ package dev.exact.canvas
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import java.io.File
 
 /**
  * The process's host with no activity (LLP 1133.017 D7, D10): what a platform callback boots to raise a wake when
@@ -40,13 +39,18 @@ internal object Headless {
         Exact.live = true
         Exact.unshown = true
         Setup.environment(app)
-        Setup.nativeEnvironment()
+        val envBytes = Setup.environmentBytes()
         try { FilePicker.start(app) }
         catch (e: Exception) { android.util.Log.w("exact", "file picker: startup cleanup failed", e) }
         val owner = Owner(hwbuf = true, fast = true, android.os.Process.THREAD_PRIORITY_DEFAULT) { null }.also { Exact.owner = it }
         // Stopped from the start: no reader takes a frame.
         owner.running(false)
-        Native.trust(app)
+        owner.tell {
+            Native.environment(envBytes)
+            Native.trust(app)
+            Native.assets(app.assets)
+        }
+        HttpNetworkWatch.start(app)
         Extensions.bind(app)
         Setup.assets(app)
         owner.configure(Device.read(app))
@@ -94,31 +98,13 @@ internal object Setup {
         if (android.os.Build.VERSION.SDK_INT < 31) android.system.Os.setenv("EXACT_FILTERS", "0", true)
     }
 
-    /** Called once, after the launch extras and before the library's first host thread. */
-    fun nativeEnvironment() = Native.environment(android.system.Os.environ().joinToString("\u0000").toByteArray(Charsets.UTF_8))
+    /** Capture the launch environment without triggering JNI or loading the native library. */
+    fun environmentBytes(): ByteArray = android.system.Os.environ().joinToString("\u0000").toByteArray(Charsets.UTF_8)
 
-    /** The APK's `app/` assets (the plan names `assets/…` under it, a GPU module's shaders `shaders/`), copied once
-     * per install into the app's files, replacing the last install's: exact2 reads files. */
-    fun assets(app: Context) {
-        val to = File(app.filesDir, "app")
-        val stamp = app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime.toString()
-        val done = File(to, ".done")
-        if (done.exists() && done.readText() == stamp) return
-        fun copy(from: String, dir: File) {
-            val names = app.assets.list(from) ?: return
-            if (names.isEmpty()) {
-                dir.parentFile?.mkdirs()
-                app.assets.open(from).use { i -> dir.outputStream().use { o -> i.copyTo(o) } }
-                return
-            }
-            dir.mkdirs()
-            for (n in names) copy("$from/$n", File(dir, n))
-        }
-        // A new install's tree replaces the old, an empty one included: a file the APK no longer has (a shader a
-        // module no longer names, which the host would register and the module refuse) does not linger.
-        to.deleteRecursively()
-        if (app.assets.list("app").isNullOrEmpty()) return
-        copy("app", to)
-        done.writeText(stamp)
-    }
+    /** Called once, after the launch extras and before the library's first host thread. */
+    fun nativeEnvironment() = Native.environment(environmentBytes())
+
+    /** Prepare `filesDir/app` for this APK install, clearing stale files from any earlier install without eagerly
+     * copying APK assets on the main thread. */
+    fun assets(app: Context) = AssetRoot.prepare(app)
 }

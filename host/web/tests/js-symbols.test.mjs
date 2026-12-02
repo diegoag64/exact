@@ -5,19 +5,21 @@ import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { suiteBrowser } from '../../../scripts/agent-launch.mjs';
+import { engineTests } from '../../../scripts/coverage.mjs';
 import { withLook } from '../look.mjs';
 import { localImports } from '../../web-js/glue.mjs';
 
-// symbols.js beside stand-ins for the runtime and the picker glue it loads.
+const engineTest = await engineTests(['chromium', 'webkit']);
+// symbols.js and the pass it draws in, beside stand-ins for the runtime and the picker glue it loads.
 const dir = mkdtempSync(resolve(tmpdir(), 'exact-js-symbols-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
-writeFileSync(resolve(dir, 'symbols.js'), localImports(readFileSync(resolve(import.meta.dir, '../../web-js/symbols.js'), 'utf8')));
+for (const file of ['symbols.js', 'image-pass.js']) writeFileSync(resolve(dir, file), localImports(readFileSync(resolve(import.meta.dir, '../../web-js', file), 'utf8')));
 copyFileSync(resolve(import.meta.dir, '../symbol-geometry.js'), resolve(dir, 'symbol-geometry.js'));
 copyFileSync(resolve(import.meta.dir, '../load-once.js'), resolve(dir, 'load-once.js'));
-writeFileSync(resolve(dir, 'rt.js'), 'export const { After, PropHooks, Hooks, inflight, journal, clock, data, onEnd } = globalThis.rtStandIn;\n');
+writeFileSync(resolve(dir, 'rt-link.js'), 'export const rt = globalThis.rtStandIn;\n');
 writeFileSync(resolve(dir, 'picker-glue.js'), '');
 const After = [], PropHooks = {}, inflight = { n: 0 };
-globalThis.rtStandIn = { After, PropHooks, Hooks: {}, inflight, journal: [], clock: { now: 0 }, data: { appId: 'com.example' }, onEnd() {} };
+globalThis.rtStandIn = { After, PropHooks, Hooks: {}, inflight, journal: [], clock: { now: 0 }, data: { appId: 'com.example' }, onEnd() {}, onMount: f => f() };
 
 class Img {
   constructor() { this.localName = 'img'; this.attrs = new Map(); this.props = new Map(); this.classList = [];
@@ -46,7 +48,8 @@ globalThis.addEventListener = () => {};
 globalThis.matchMedia = () => ({ addEventListener() {} });
 globalThis.MutationObserver = class { observe() {} };
 globalThis.getComputedStyle = () => ({ fontSize: '17px', fontWeight: '400', objectFit: 'contain', paddingLeft: '0', paddingRight: '0', paddingTop: '0', paddingBottom: '0', getPropertyValue: () => '' });
-globalThis.exact = { appURL: async (path) => `blob:test/${path}` };
+let mockAppURL = async (path) => `blob:test/${path}`;
+globalThis.exact = { appURL: (path, appId) => mockAppURL(path, appId) };
 
 async function refresh() {
   for (const f of After) f();
@@ -60,6 +63,7 @@ function symbolServer(content, boot) {
     .replace('<div id="exact-root"></div>', `<div id="exact-root">${content}</div>`)
     // Register static images as rt.js does when it adopts a page.
     .replace('<script type="module" src="./glue.js"></script>', `<script type="module">
+      import '/symbols-link.js';
       import { Hooks } from '/rt.js';
       for (const e of document.querySelectorAll('#exact-root img[data-symbol-source]')) Hooks.image(e);
       ${boot}</script>`);
@@ -77,10 +81,10 @@ function symbolServer(content, boot) {
   } });
 }
 
-async function symbolReady(page, url, report = () => {}) {
+async function symbolReady(page, url, report = () => {}, timeout = 5000) {
   const errors = [];
   const error = (kind, value) => { errors.push([kind, value]); report(kind, value); };
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(timeout);
   page.on('pageerror', value => error('pageerror', String(value)));
   page.on('requestfailed', request => error('requestfailed', [request.url(), request.failure()]));
   page.on('response', response => { if (response.status() >= 400) error('http', [response.url(), response.status()]); });
@@ -131,13 +135,45 @@ test('a bound raster writes its tint mask during rendering without reading brows
     for (const source of ['assets/first.png', 'assets/next.png']) {
       expect(PropHooks.src(image, source)).toBe(false);
       expect(image.style.getPropertyValue('mask-image')).toBe(`url("${source}")`);
-      expect(image.style.getPropertyValue('mask-clip')).toBe('content-box');
     }
-    expect(image.style.getPropertyValue('mask-position')).toBe('var(--exact-object-position,50% 50%)');
+    // Its mark, for the page's rule, and its file: nothing else is its own.
+    expect([image.hasAttribute('data-exact-tinted'), [...image.props.keys()].sort()]).toEqual([true, ['--exact-tint', 'mask-image']]);
   } finally {
     PropHooks.src(image, null);
     delete globalThis.__exactRender;
     globalThis.getComputedStyle = style;
+  }
+});
+
+// The entry replaces a served page's sheet with the plan's (build.mjs): the document then holds as many sheets as
+// before, and another could come to hold more rules than it did.
+test('a class that tints is found in a sheet that replaced another, and in a rule a sheet gained', async () => {
+  const { symbols } = await import(resolve(dir, 'symbols.js'));
+  const rule = name => ({ selectorText: `.${name}`, style: { getPropertyValue: k => (k === '--exact-tint' ? 'red' : '') } });
+  const templated = name => {
+    const image = new Img();
+    image.classList = [name];
+    try {
+      PropHooks.src(image, 'assets/a.png');
+      return image.hasAttribute('data-exact-tinted');
+    } finally { PropHooks.src(image, null); }
+  };
+  const sheets = document.styleSheets;
+  globalThis.__exactRender = true;
+  try {
+    symbols({});
+    const grown = { cssRules: [rule('page')] };
+    document.styleSheets = [grown];
+    expect([templated('page'), templated('plan')]).toEqual([true, false]);
+    document.styleSheets = [{ cssRules: [rule('plan')] }];
+    expect([templated('page'), templated('plan')]).toEqual([false, true]);
+    document.styleSheets = [grown];
+    expect(templated('late')).toBe(false);
+    grown.cssRules.push(rule('late'));
+    expect(templated('late')).toBe(true);
+  } finally {
+    document.styleSheets = sheets;
+    delete globalThis.__exactRender;
   }
 });
 
@@ -174,6 +210,7 @@ test('symbol axes follow the current projected title and root font without anoth
     import { After, commit, C, sig, W, S, useCommands } from '/rt.js';
     import { setRootFontSize } from '/commands.js';
     import { projectRoots } from '/document.js';
+    import { installDocumentScroll } from '/document-scroll.js';
     import { navigation } from '/navigation.js';
     useCommands({ setRootFontSize });
     const size = sig(null), weight = sig(null);
@@ -182,6 +219,7 @@ test('symbol axes follow the current projected title and root font without anoth
     }
     symbols({ book: ['M0 0L24 24', false] });
     commit(() => {});
+    installDocumentScroll();
     projectRoots(navigation, () => false, console.error, After);
     document.getElementById('larger').onclick = () => commit(() => C('setRootFontSize', ['125%']));
     document.getElementById('reset').onclick = () => commit(() => C('setRootFontSize', ['medium']));
@@ -198,8 +236,9 @@ test('symbol axes follow the current projected title and root font without anoth
     const observed = [], expected = [];
     stage = 'navigation'; report('stage', stage);
     const errors = await symbolReady(page, server.url.href, report);
+    // Read in a frame's callbacks, where a press's symbols are redrawn (image-pass.js `framed`).
     async function sample(name, titleSize, titleWeight, sidebar) {
-      const value = await page.evaluate(() => ({
+      const value = await page.evaluate(() => new Promise(done => requestAnimationFrame(() => done({
         sidebar: document.getElementById('nav').hasAttribute('data-exact-sidebar'),
         images: ['auto', 'fixed', 'size', 'weight'].map(id => {
           const e = document.getElementById(id), title = document.getElementById('title-' + id);
@@ -207,7 +246,7 @@ test('symbol axes follow the current projected title and root font without anoth
           const svg = new DOMParser().parseFromString(decodeURIComponent(e.getAttribute('src').split(',')[1]), 'image/svg+xml').documentElement;
           return [id, parseFloat(css.fontSize), Number(css.fontWeight), Number(svg.getAttribute('width')), parseFloat(text.fontSize), Number(text.fontWeight)];
         }),
-      }));
+      }))));
       observed.push({ name, ...value });
       report('sample', observed.at(-1));
       expected.push({ name, sidebar, images: Object.keys(axes).map(id => [id,
@@ -277,6 +316,82 @@ test('a symbol under a bound colour follows whether it has a value', async () =>
     try { await browser?.close(); } finally { server.stop(true); }
   }
 }, 30000);
+
+// GitHub #2647: where a commit's symbols are read and redrawn (image-pass.js `framed`). A reader's input waits for the
+// frame's callbacks in Chromium, so its task reads no symbol's computed style; a commit made in a frame callback, and
+// one in a hidden document, are redrawn before their task ends, and every commit is in WebKit, where a placeholder
+// written in a frame callback sizes its symbol a frame late.
+for (const engine of ['chromium', 'webkit']) engineTest[engine](`a symbol is redrawn in the frame after a press, and in the task of a commit no frame is sure to follow (${engine})`, async () => {
+  const content = `<div id="box"><img id="symbol" data-symbol-source="symbol:book" data-symbol-path="M0 0L24 24"></div>
+    <button id="grow">Grow</button>`;
+  const boot = `import { symbols } from '/symbols.js';
+    import { commit, sig, W, S } from '/rt.js';
+    const size = sig(16);
+    S(document.getElementById('box'), 'font-size', '', () => size() + 'px');
+    symbols({ book: ['M0 0L24 24', false] });
+    commit(() => {});
+    globalThis.grow = () => commit(() => W(size, size() + 4));
+    document.getElementById('grow').onclick = () => { reads = 0; grow(); seen.push([reads, drawn()]); };
+    // The font size the symbol is drawn for (its placeholder is 1.2 em wide), and the reads of an image's computed style.
+    globalThis.drawn = () => Math.round(/width='([\\d.]+)'/.exec(document.getElementById('symbol').getAttribute('src'))[1] / 1.2);
+    globalThis.reads = 0; globalThis.seen = [];
+    const read = window.getComputedStyle;
+    window.getComputedStyle = function (el, ...rest) { if (el?.localName === 'img') reads++; return read.call(this, el, ...rest); };
+    globalThis.ready = true;`;
+  const server = symbolServer(content, boot);
+  let browser;
+  try {
+    browser = await suiteBrowser(engine);
+    const page = await browser.newPage();
+    const errors = await symbolReady(page, server.url.href, undefined, 20000);
+    const frame = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => done(drawn()))));
+    // What a press's handler saw once its commit returned, its microtasks not yet run, and then the task's end.
+    const press = async () => {
+      await page.evaluate(() => { seen.length = 0; document.getElementById('grow').addEventListener('click', () => seen.push([reads, drawn()]), { once: true }); });
+      await page.locator('#grow').click();
+      return page.evaluate(() => seen.map(([n, size]) => [n > 0, size]));
+    };
+    expect(await frame()).toBe(16);
+    // The first press learns whether a frame can size a placeholder, and is redrawn in its task.
+    expect(await press()).toEqual([[false, 16], [true, 20]]);
+    expect(await press()).toEqual(engine === 'chromium' ? [[false, 20], [false, 20]] : [[false, 20], [true, 24]]);
+    expect(await frame()).toBe(24);
+    expect(await page.evaluate(() => new Promise(done => requestAnimationFrame(() => { grow(); queueMicrotask(() => done(drawn())); })))).toBe(28);
+    await page.evaluate(() => Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true }));
+    expect(await press()).toEqual([[false, 28], [true, 32]]);
+    expect(errors).toEqual([]);
+  } finally {
+    try { await browser?.close(); } finally { server.stop(true); }
+  }
+}, 60000);
+
+// A read of computed style after the pass's writes brings style up to date in the commit's task, for the frame to do
+// again once the fit is written. Only `scale-down` needs one: it follows the box, which the placeholder may size.
+for (const engine of ['chromium', 'webkit']) engineTest[engine](`a pass reads the computed style of a symbol with no title once, and again only for a fit that follows its box (${engine})`, async () => {
+  const symbol = (id, style) => `<img id="${id}" data-symbol-source="symbol:book" data-symbol-path="M0 0L24 24" style="${style}">`;
+  const content = symbol('fill', 'object-position:10% 20%') + symbol('down', 'object-fit:scale-down;width:40px;height:40px');
+  const boot = `import { symbols } from '/symbols.js';
+    import { commit } from '/rt.js';
+    globalThis.reads = {};
+    const read = window.getComputedStyle;
+    window.getComputedStyle = function (el, ...rest) { if (el?.localName === 'img') reads[el.id] = (reads[el.id] ?? 0) + 1; return read.call(this, el, ...rest); };
+    symbols({ book: ['M0 0L24 24', false] });
+    commit(() => {});
+    // After the commit's pass, a microtask, and before a placeholder's load asks for another.
+    queueMicrotask(() => { globalThis.pass = { ...reads }; globalThis.ready = true; });`;
+  const server = symbolServer(content, boot);
+  let browser;
+  try {
+    browser = await suiteBrowser(engine);
+    const page = await browser.newPage();
+    const errors = await symbolReady(page, server.url.href, undefined, 20000);
+    const fits = await page.evaluate(() => ['fill', 'down'].map(id => ['fit', 'position'].map(name => document.getElementById(id).style.getPropertyValue(`--exact-symbol-${name}`))));
+    expect([await page.evaluate(() => pass), ...fits]).toEqual([{ fill: 1, down: 2 }, ['100% 100%', '10% 20%'], ['19.2px 19.2px', '50% 50%']]);
+    expect(errors).toEqual([]);
+  } finally {
+    try { await browser?.close(); } finally { server.stop(true); }
+  }
+}, 60000);
 
 // A symbol on a button's face draws in its title's colour, which the colour
 // scheme changes without a commit: it follows, as on the web host (glue.js
@@ -410,5 +525,128 @@ test('a static icon without a viewBox keeps its nonzero fill rule', async () => 
       return [e.hasAttribute('data-symbol-nonzero'), e.hasAttribute('data-symbol-evenodd'),
         decodeURIComponent(e.symbolMask).match(/fill-rule="([a-z]+)"/)[1]];
     })).toEqual([true, false, 'nonzero']);
+  } finally { await browser.close(); server.stop(true); }
+}, 15000);
+
+test('remounted app:/ images show their cached URL immediately and revalidate on store change or deletion', async () => {
+  const { symbols } = await import(resolve(dir, 'symbols.js'));
+  symbols({});
+  const prior = mockAppURL;
+  const pending = [];
+  mockAppURL = path => new Promise(resolve => pending.push({ path, resolve }));
+  const nextPending = async () => {
+    while (!pending.length) await Promise.resolve();
+    return pending.shift();
+  };
+  try {
+    const first = new Img();
+    expect(PropHooks.src(first, 'app:/data/avatar.png')).toBe(true);
+    expect(first.getAttribute('src')).toBeNull();
+    (await nextPending()).resolve('blob:test/v1');
+    while (inflight.n) await Bun.sleep(1);
+    expect(first.getAttribute('src')).toBe('blob:test/v1');
+
+    // Remounting the same path applies the cached blob URL synchronously before the store read finishes.
+    const second = new Img();
+    expect(PropHooks.src(second, 'app:/data/avatar.png')).toBe(true);
+    expect(second.getAttribute('src')).toBe('blob:test/v1');
+    (await nextPending()).resolve('blob:test/v2');
+    while (inflight.n) await Bun.sleep(1);
+    expect(second.getAttribute('src')).toBe('blob:test/v2');
+
+    // A deleted file clears both the element and the cache so later mounts start blank.
+    const third = new Img();
+    expect(PropHooks.src(third, 'app:/data/avatar.png')).toBe(true);
+    expect(third.getAttribute('src')).toBe('blob:test/v2');
+    (await nextPending()).resolve('');
+    while (inflight.n) await Bun.sleep(1);
+    expect(third.getAttribute('src')).toBeNull();
+
+    const fourth = new Img();
+    expect(PropHooks.src(fourth, 'app:/data/avatar.png')).toBe(true);
+    expect(fourth.getAttribute('src')).toBeNull();
+    (await nextPending()).resolve('');
+    while (inflight.n) await Bun.sleep(1);
+  } finally {
+    mockAppURL = prior;
+  }
+});
+
+test('symbols take their CSS size before placeholder decode and incremental refresh skips unchanged rows', async () => {
+  const rows = Array.from({ length: 12 }, (_, i) =>
+    `<div class="row"><button type="button"><img id="row-${i}" data-symbol-source="symbol:book" data-symbol-path="M0 0L24 24" style="font-size:11px"></button></div>`
+  ).join('');
+  const content = `<div id="spacer" style="height:100px"></div>
+    <div id="list">${rows}</div>
+    <div id="deep"><div class="a"><div class="b"><div class="c"><img id="deep-sym" data-symbol-source="symbol:book" data-symbol-path="M0 0L24 24"></div></div></div></div>
+    <img id="authored" data-symbol-source="symbol:book" data-symbol-path="M0 0L24 24" style="font-size:11px;width:24px;height:24px">
+    <img id="single-axis" data-symbol-source="symbol:book" data-symbol-path="M0 0L24 24" data-symbol-sized style="font-size:16px;width:40px">
+    <img id="ratio-axis" data-symbol-source="symbol:book" data-symbol-path="M0 0L24 24" data-symbol-sized style="font-size:16px;width:40px;aspect-ratio:2">`;
+  const boot = `import { symbols } from '/symbols.js';
+    import { h, commit } from '/rt.js';
+    symbols({ book: ['M0 0L24 24', false] });
+    // Before commit/refresh assigns placeholder srcs, CSS already sizes symbols to 1em * --exact-symbol-scale.
+    const r0 = document.getElementById('row-0').getBoundingClientRect();
+    const auth = document.getElementById('authored').getBoundingClientRect();
+    const single = document.getElementById('single-axis').getBoundingClientRect();
+    const ratio = document.getElementById('ratio-axis').getBoundingClientRect();
+    globalThis.beforeRefresh = {
+      src: document.getElementById('row-0').getAttribute('src'),
+      row: [r0.width, r0.height],
+      authored: [auth.width, auth.height],
+      single: [single.width, single.height],
+      ratio: [ratio.width, ratio.height],
+    };
+    commit(() => {});
+    globalThis.mountOne = () => commit(() => {
+      document.getElementById('spacer').style.height = '180px';
+      const row = document.createElement('div');
+      document.getElementById('list').append(row);
+      h(row, 'img', 0, { id: 'row-new', 'data-symbol-source': 'symbol:book', 'data-symbol-path': 'M0 0L24 24', style: 'font-size:11px' }, 0);
+    });
+    globalThis.growDeep = () => commit(() => { document.getElementById('deep').style.fontSize = '25px'; });
+    globalThis.ready = true;`;
+  const server = symbolServer(content, boot);
+  const browser = await suiteBrowser('chromium', { timeout: 10000 });
+  try {
+    const page = await browser.newPage();
+    await symbolReady(page, server.url.href);
+    const result = await page.evaluate(async () => {
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const reads = new Map();
+      const orig = window.getComputedStyle;
+      window.getComputedStyle = (el, pseudo) => {
+        if (el?.localName === 'img') reads.set(el.id, (reads.get(el.id) ?? 0) + 1);
+        return orig(el, pseudo);
+      };
+      globalThis.mountOne();
+      await new Promise(r => requestAnimationFrame(r));
+      const afterScroll = Object.fromEntries(reads);
+      reads.clear();
+      globalThis.growDeep();
+      await new Promise(r => requestAnimationFrame(r));
+      const afterDeep = Object.fromEntries(reads);
+      const deepSvg = new DOMParser().parseFromString(
+        decodeURIComponent(document.getElementById('deep-sym').getAttribute('src').split(',')[1]),
+        'image/svg+xml'
+      ).documentElement;
+      return {
+        beforeRefresh: globalThis.beforeRefresh,
+        afterScroll,
+        afterDeep,
+        deepWidth: Number(deepSvg.getAttribute('width')),
+      };
+    });
+    expect(result.beforeRefresh.src).toBeNull();
+    expect(Math.abs(result.beforeRefresh.row[0] - 11 * 1.2)).toBeLessThan(0.05);
+    expect(Math.abs(result.beforeRefresh.row[1] - 11 * 1.2)).toBeLessThan(0.05);
+    expect(result.beforeRefresh.authored).toEqual([24, 24]);
+    expect(result.beforeRefresh.single).toEqual([40, 40]);
+    expect(result.beforeRefresh.ratio).toEqual([40, 20]);
+    // Only the newly mounted row's symbol was measured; none of the 12 existing rows were touched.
+    expect(Object.keys(result.afterScroll)).toEqual(['row-new']);
+    // Inherited font-size change 4 levels up still refreshes the descendant symbol (and only it).
+    expect(Object.keys(result.afterDeep)).toEqual(['deep-sym']);
+    expect(result.deepWidth).toBeCloseTo(25 * 1.2, 2);
   } finally { await browser.close(); server.stop(true); }
 }, 15000);

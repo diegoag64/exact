@@ -159,6 +159,21 @@ upstream's. `rustls_http.rs` sends patch 23's counted reader through the resend
 (`send`), the reader rewound so its bytes sent are told again from zero.
 Manifests, locks, data inputs and the bundle pin did not change.
 
+The November 28 refresh adopts expo/ibex#6 (`1400f3a5`) alone, merged three
+ways from its parent `24cd0ae8`, Exact `3f6e18ae45`'s vendor tree and
+`1400f3a5`: an image job may read a chosen document as its source, never as
+its destination (exact2 LLP 1069.002 A1.13). Its nine changed inputs are
+`host.rs`, `task.rs`, `stdlib/{app_fs,app_fs_unix,app_fs_windows,documents,fs_image,windows_directory}.rs`
+and `tests/app_storage.rs`. The `app_fs` and Windows changes are patch 18's
+under upstream's names, so this tree keeps patch 18's; `read_document_bounded`
+matches a selected file by its logical `name`, as `copy_document` does, and
+patch 9a's transform fields, call names and tests take the new `documents`
+argument. Upstream's three Hermes bundle commits before it (`286bb856`,
+`e88aaa7c`, `24cd0ae8`) are not adopted: Exact's `hermes-lean-sys` and
+`install.cc` already carry their own v7 bundle and Android Intl work, which
+differs from upstream's, and reconciling the two is a refresh of its own. The
+pin above stays `a0183568` for every other input.
+
 For another refresh, export the four named crate trees and all three data inputs
 from the selected commit into a temporary directory. Recover the current local
 delta against the pin above before replacing them; classify each difference
@@ -441,7 +456,9 @@ refused. It admits `fs.read` on the document, then
 `AppDirectories::copy_in` admits `fs.write` on the destination, and only then
 is the provider asked. The source opens as `readFile` opens it
 (`app_fs::document_file`, Unix and Windows) and the host copies its bytes, so
-no result envelope bounds them. Replay on a refresh.
+no result envelope bounds them. Upstream's `document_file` (expo/ibex#6) has
+the same signature and refusals; this tree keeps patch 18's, whose `document`
+also carries `Stat`'s `mode` and `is_symlink`. Replay on a refresh.
 
 ## Local patch 26, `realpath` of a chosen document on a desktop
 
@@ -1324,24 +1341,33 @@ replace, which fails while another handle holds the target open.
 ## Local patch 54, staging in a directory per launch
 
 `stdlib/app_fs_staging.rs` gives each app root one `.exact-staging/` directory
-holding a directory per launch, which keeps an exclusive lock on its `.lock` for
-the life of its process (`flock` on Unix, `LockFileEx` on Windows). A staged
+holding a directory per launch. Outside iOS, the process keeps an exclusive
+lock on its `.lock` until it ends (`flock` on Unix, `LockFileEx` on Windows). A staged
 file (local patch 19), `fs.atomicWriteFile` on an app path and the atomic write
 `prepare_atomic` hands out create their temporary file there and rename it into
 place, so a process that ends during a write leaves it only there.
 
 A launch's first use of a root, or `app_fs::claim_staging` (which Exact's
 painted and Apple hosts call for their roots as storage is configured, each
-root once), removes the launch directories whose lock no live process holds,
-considering only names of 24 hex digits. The sweep opens a lock without making
+root once), removes launch directories of dead processes. On lock-based hosts
+it considers only names of 24 hex digits, and only when no live process holds
+the lock. The sweep opens a lock without making
 one: a launch directory with no `.lock` is removed, since its launch ended
 between making the two, and one whose lock cannot be opened otherwise is left.
 Once made, a launch directory is made again only when it is gone or replaced;
-any other error reopening it keeps it and its lock, and that write stages
-beside its target.
+any other error reopening it keeps the entry, and that write stages beside
+its target.
 
-Making a launch directory and sweeping hold `.namespace.lock`, which also
-marks the staging directory as the host's: a path of that name the app made
+On iOS a launch names its directory with its PID as well as a nonce.
+A sweep removes it only when a signal-zero probe reports `ESRCH`. This
+keeps a suspended writer's files without holding a file lock in the App
+Group. A reused PID delays collection, as does a permission error. The
+owner of a directory from a lock-based build cannot be inferred from its
+name, so the iOS sweep leaves it alone. Other hosts ignore PID-named
+directories.
+
+Outside iOS, making a launch directory and sweeping hold `.namespace.lock`.
+On all hosts the file marks the staging directory as the host's: a path of that name the app made
 before (a file, a link, or a folder without the mark that is not empty) is
 left untouched, and that root stages beside the target as before, as does a
 root whose staging directory cannot be made. `.exact-staging` is refused as the

@@ -19,15 +19,27 @@
 use super::lookup::Found;
 use super::{reads_x, AnimationRange, Anonymous, RangeName, Scroller, ViewTimelineInset, LINKED};
 use crate::arena::NodeArena;
-use crate::generated::{Overflow, TimelineAxis};
+use crate::generated::TimelineAxis;
 use crate::id::{NodeFlags, NodeKey, ViewId};
 use crate::motion::motion_node;
+use crate::scroll_extent::{scroll_max, scrollport, scrolls};
 use exact_motion::NamedTimeline;
 
 /// An engine binding: the timeline and the stretch of it the animations run
 /// over (`Engine::set_animation_timeline`).
 pub type TimelineBinding = (NamedTimeline, [f64; 2]);
 pub(crate) type Binding = TimelineBinding;
+
+/// The style and topology inputs a placed binding depends on; if any change in
+/// a commit, the cached placement is dropped before `motion_sync` so a newly
+/// paused animation waits for layout placement rather than latching stale range.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PlacementKey {
+    scroller: Option<(u64, bool)>,
+    anonymous: Option<Anonymous>,
+    source_inset: Option<ViewTimelineInset>,
+    range: AnimationRange,
+}
 
 /// The linked placement's signature: [`place`].
 pub(super) type Place = fn(&mut NodeArena) -> Vec<(u64, Option<Binding>)>;
@@ -65,7 +77,7 @@ impl crate::kernel::Kernel {
 pub(super) fn place(arena: &mut NodeArena) -> Vec<(u64, Option<Binding>)> {
     let at = &*arena;
     let mut scrollers: Vec<TimelineScroller> = Vec::new();
-    let mut placed: Vec<(NodeKey, Binding)> = Vec::new();
+    let mut placed: Vec<(NodeKey, Binding, PlacementKey)> = Vec::new();
     for &(consumer, found) in &at.timelines.resolved {
         let Some(slot) = at.resolve(consumer) else {
             continue;
@@ -113,16 +125,77 @@ pub(super) fn place(arena: &mut NodeArena) -> Vec<(u64, Option<Binding>)> {
                 (NamedTimeline::Scroll { scroller: node, x }, range)
             })
             .unwrap_or((NamedTimeline::Inactive, [0.0, 1.0]));
-        placed.push((consumer, binding));
+        let pkey = placement_key(at, consumer, found, binding.0).unwrap_or(PlacementKey {
+            scroller: None,
+            anonymous: style.rare.animation_timeline.anonymous(),
+            source_inset: None,
+            range: style.animation_range,
+        });
+        placed.push((consumer, binding, pkey));
     }
     let changed = placed
         .iter()
-        .filter(|(key, binding)| at.timelines.placed(*key) != Some(*binding))
-        .map(|(key, binding)| (motion_node(*key), Some(*binding)))
+        .filter(|(key, binding, _)| at.timelines.placed(*key) != Some(*binding))
+        .map(|(key, binding, _)| (motion_node(*key), Some(*binding)))
         .collect();
     arena.timelines.scrollers = scrollers;
     arena.timelines.placed = placed;
     changed
+}
+
+/// Computes the current placement key for `key` if `binding` still matches its
+/// scroller and axis; `None` invalidates the cached placement.
+pub(super) fn placement_key(
+    arena: &NodeArena,
+    key: NodeKey,
+    found: Found,
+    binding: NamedTimeline,
+) -> Option<PlacementKey> {
+    let slot = arena.resolve(key)?;
+    let style = arena.style(slot);
+    let anonymous = style.rare.animation_timeline.anonymous();
+    let (expected_scroller, axis, source_inset) = match found {
+        Found::Scroll(src) => {
+            let s = arena.resolve(src)?;
+            (s, arena.style(s).rare.scroll_timeline_axis, None)
+        }
+        Found::View(src) => {
+            let s = arena.resolve(src)?;
+            let rare = &arena.style(s).rare;
+            (
+                nearest_scroller(arena, s),
+                rare.view_timeline_axis,
+                Some(rare.view_timeline_inset),
+            )
+        }
+        Found::Anonymous => match anonymous? {
+            Anonymous::Scroll {
+                scroller: which,
+                axis,
+            } => {
+                let s = match which {
+                    Scroller::Nearest => nearest_scroller(arena, slot),
+                    Scroller::Root => root_of(arena, slot),
+                    Scroller::Itself => slot,
+                };
+                (s, axis, None)
+            }
+            Anonymous::View { axis, inset } => (nearest_scroller(arena, slot), axis, Some(inset)),
+        },
+        Found::Drag(_) | Found::Inactive | Found::Missing => return None,
+    };
+    let target = (motion_node(arena.key(expected_scroller)), reads_x(axis));
+    if let NamedTimeline::Scroll { scroller, x } = binding {
+        if (scroller, x) != target {
+            return None;
+        }
+    }
+    Some(PlacementKey {
+        scroller: Some(target),
+        anonymous,
+        source_inset,
+        range: style.animation_range,
+    })
 }
 
 /// A scroll or view timeline, before layout places it.
@@ -187,15 +260,6 @@ impl Timeline {
     }
 }
 
-/// Whether `slot` is a scroll container: `overflow` other than `visible`
-/// or `clip` on either axis, as `position: sticky` finds its scroller.
-fn scrolls(arena: &NodeArena, slot: u32) -> bool {
-    let s = arena.style(slot);
-    !matches!(s.overflow_x, Overflow::Visible | Overflow::Clip)
-        || !matches!(s.overflow_y, Overflow::Visible | Overflow::Clip)
-        || (!s.mask.has(crate::StyleId::OverflowY) && arena.node_type(slot).scrolls_by_default())
-}
-
 /// `slot`'s nearest ancestor scroll container, else its root.
 fn nearest_scroller(arena: &NodeArena, slot: u32) -> u32 {
     let mut at = slot;
@@ -228,28 +292,6 @@ fn shown(arena: &NodeArena, slot: u32) -> Option<()> {
     Some(())
 }
 
-/// The scrollport's start on the axis, in the layout's space at offset
-/// zero, and its length: a box's padding box, or the viewport for a root
-/// the page scrolls.
-fn scrollport(arena: &NodeArena, scroller: u32, x: bool) -> (f64, f64) {
-    let frame = arena.frame(scroller);
-    if !scrolls(arena, scroller) {
-        let env = arena.env();
-        let (origin, length) = if x {
-            (frame.x, env.viewport_width)
-        } else {
-            (frame.y, env.viewport_height)
-        };
-        return (origin as f64, length as f64);
-    }
-    let port = arena.scrollport(scroller).unwrap_or(frame);
-    if x {
-        (f64::from(port.x), f64::from(port.width))
-    } else {
-        (f64::from(port.y), f64::from(port.height))
-    }
-}
-
 /// A view timeline's insets in points: an `auto` side is the scroller's
 /// `scroll-padding` there, a percentage is of the scrollport.
 fn insets(
@@ -274,65 +316,4 @@ fn insets(
             d => d.at_basis(env, port as f32) as f64,
         },
     })
-}
-
-/// How far `scroller` scrolls on the axis: its scrollable overflow less its
-/// scrollport; for a root the page scrolls, everything laid out below it
-/// down to a box that clips or scrolls, less the viewport.
-fn scroll_max(arena: &NodeArena, scroller: u32, x: bool) -> f64 {
-    let frame = arena.frame(scroller);
-    let axis = |w: f32, h: f32| if x { w } else { h };
-    let (start, port) = scrollport(arena, scroller, x);
-    let extent = if scrolls(arena, scroller) {
-        // Taffy's block containers do not always count the end padding in
-        // their scrollable overflow; CSS's `scrollWidth` does. Floor it with
-        // each in-flow child's extent and that padding.
-        let (w, h) = arena.content(scroller);
-        let pad = arena.inset(scroller).map(|i| i.padding).unwrap_or_default();
-        // Taffy's overflow already counts from the padding box's scroll origin.
-        // Measure the children's border boxes from that same edge.
-        let rtl = x
-            && arena
-                .computed_source(scroller, crate::StyleId::Direction)
-                .direction
-                == crate::Direction::Rtl;
-        let mut extent = f64::from(axis(w, h));
-        for &child in arena.children(scroller) {
-            if arena.blocks.holds(child) || arena.flags(child).has(NodeFlags::HIDDEN) {
-                continue;
-            }
-            let c = arena.frame(child);
-            let end = if crate::style::top_layer::layout_position(arena, child)
-                == crate::PositionType::Absolute
-            {
-                0.0
-            } else {
-                axis(if rtl { pad[0] } else { pad[2] }, pad[3])
-            };
-            let far = if rtl {
-                start + port - f64::from(c.x)
-            } else {
-                f64::from(axis(c.x + c.width, c.y + c.height)) - start
-            };
-            extent = extent.max(far + f64::from(end));
-        }
-        extent
-    } else {
-        let mut extent = axis(frame.width, frame.height);
-        let mut below = arena.children(scroller).to_vec();
-        while let Some(child) = below.pop() {
-            if arena.blocks.holds(child) || arena.flags(child).has(NodeFlags::HIDDEN) {
-                continue;
-            }
-            let c = arena.frame(child);
-            if c.width > 0.0 && c.height > 0.0 {
-                extent = extent.max(axis(c.x - frame.x + c.width, c.y - frame.y + c.height));
-            }
-            if !scrolls(arena, child) {
-                below.extend_from_slice(arena.children(child));
-            }
-        }
-        f64::from(extent)
-    };
-    extent - port
 }

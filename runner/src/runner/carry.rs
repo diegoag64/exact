@@ -22,6 +22,16 @@ pub struct Carried {
     pub fresh_state: bool,
     /// Picked paths survive reloads, including copies still being imported.
     pub picked_count: u64,
+    /// Shared-target tokens survive reloads so pending claims remain readable.
+    pub shared_tokens: Vec<(String, Value)>,
+    /// Visit identities `(token, visit_id)` bound to live acknowledged share claims across reloads.
+    pub shared_visits: Vec<(String, u64)>,
+    /// Bound acknowledged share identifiers `(token, canonical_uuid)` survive reloads.
+    pub shared_ids: Vec<(String, String)>,
+    /// File member tokens associated with each acknowledged share UUID survive reloads for revocation.
+    pub shared_file_tokens: Vec<(String, Vec<String>)>,
+    /// Shared-target claim counters survive reloads so token/file names never collide.
+    pub shared_claims: Option<crate::share_in::Claims>,
     /// Router slot name and its value decoded through the old plan's shapes.
     /// @ref LLP 1038 D5 — preserves named params when their field order changes.
     pub router: Option<(String, exact_route::Router)>,
@@ -43,6 +53,9 @@ pub struct Carried {
     /// replacement that takes the answer shows it and asks again, opening
     /// the stream anew, since the old one ends with the runner that had it.
     pub streams: Vec<String>,
+    /// (Resource name, source name, topics): what each resource watches, so a carried answer is
+    /// asked again when its module announces a topic, as the answer it replaces was.
+    pub watched: Vec<(String, String, Vec<String>)>,
     /// (Resource name, source name) pairs whose answer depends on the store.
     pub store_readers: Vec<(String, String)>,
     /// (Resource name, source name) pairs whose answers are kept (LLP 1027
@@ -175,6 +188,23 @@ impl<D: super::DataSource> super::Runner<D> {
                 .map(|tree| tree.carried_lists(&self.plan, &self.kernel))
                 .unwrap_or_default(),
             picked_count: self.picked_count,
+            shared_tokens: self
+                .router
+                .as_deref()
+                .map_or_else(Vec::new, |r| r.share_state().0),
+            shared_visits: self
+                .router
+                .as_deref()
+                .map_or_else(Vec::new, |r| r.share_id_state().0),
+            shared_ids: self
+                .router
+                .as_deref()
+                .map_or_else(Vec::new, |r| r.share_id_state().1),
+            shared_file_tokens: self
+                .router
+                .as_deref()
+                .map_or_else(Vec::new, |r| r.share_id_state().2),
+            shared_claims: self.router.as_deref().and_then(|r| r.share_state().1),
             router: self.carry_router(),
             data_revision: self.data.revision().map(str::to_owned),
             keeps_answers: self.keeping.on,
@@ -204,15 +234,14 @@ impl<D: super::DataSource> super::Runner<D> {
                     s.as_ref()
                         .is_none_or(|s| !s.placeholder && !self.holds_kept(*i, s))
                 })
-                .filter_map(|(_, (r, s))| {
-                    s.as_ref().map(|s| {
-                        (
-                            self.plan.str(r.name).to_string(),
-                            self.plan.str(r.source).to_string(),
-                            s.args.clone(),
-                            s.value.get(&self.plan).clone(),
-                        )
-                    })
+                .filter_map(|(i, (r, s))| {
+                    let (args, value) = self.saved_answer(i, s.as_ref()?)?;
+                    Some((
+                        self.plan.str(r.name).to_string(),
+                        self.plan.str(r.source).to_string(),
+                        args,
+                        value,
+                    ))
                 })
                 .collect(),
             waiting: self.carry_waiting(),
@@ -223,6 +252,18 @@ impl<D: super::DataSource> super::Runner<D> {
                         Some(self.target_name(p.target))
                     }
                     _ => None,
+                })
+                .collect(),
+            watched: (self.resource_rows())
+                .take(self.declared_resources().len())
+                .enumerate()
+                .filter(|(i, _)| !self.resources[*i].watching.is_empty())
+                .map(|(i, r)| {
+                    (
+                        self.plan.str(r.name).to_string(),
+                        self.plan.str(r.source).to_string(),
+                        self.resources[i].watching.clone(),
+                    )
                 })
                 .collect(),
             store_readers: self.declared_where(|i| self.resources[i].store_reader),
@@ -253,6 +294,21 @@ impl<D: super::DataSource> super::Runner<D> {
         }
     }
 
+    /// Restore carried share tokens and claim counters onto the router before
+    /// `init_slots` runs so state initializers reading `sharedFiles` see them.
+    pub(super) fn restore_carried_share(&mut self, carried: Option<&Carried>) {
+        if let Some(c) = carried {
+            if let Some(router) = self.router.as_deref() {
+                router.restore_share_state(c.shared_tokens.clone(), c.shared_claims.clone());
+                router.restore_share_id_state(
+                    c.shared_visits.clone(),
+                    c.shared_ids.clone(),
+                    c.shared_file_tokens.clone(),
+                );
+            }
+        }
+    }
+
     /// Adopt carried resource answers at boot (LLP 1007 §6) while excluding
     /// ambient `clock_reader` answers when the launch epoch changed by at least
     /// one second (LLP 1195.000 D2.2).
@@ -270,7 +326,7 @@ impl<D: super::DataSource> super::Runner<D> {
                     .iter()
                     .any(|(n, s)| n == name && s == source);
                 if is_clock && epoch_changed {
-                    return (true, None);
+                    return (true, None, Vec::new());
                 }
                 let state = c
                     .resources
@@ -290,11 +346,20 @@ impl<D: super::DataSource> super::Runner<D> {
                         slept: false,
                         origin: 0,
                     });
-                (is_clock, state)
+                // The topics the carried answer's source watched: nothing asks the source again
+                // to learn them, so they come with the answer.
+                let watching = (state.as_ref())
+                    .and_then(|_| c.watched.iter().find(|(n, s, _)| n == name && s == source))
+                    .map(|(_, _, topics)| topics.clone())
+                    .unwrap_or_default();
+                (is_clock, state, watching)
             })
             .collect();
-        for (row, (is_clock, state)) in self.resources.iter_mut().zip(carried_states) {
+        for (row, (is_clock, state, watching)) in self.resources.iter_mut().zip(carried_states) {
             row.clock_reader |= is_clock;
+            if state.is_some() {
+                row.watching = watching;
+            }
             row.state = state;
         }
     }

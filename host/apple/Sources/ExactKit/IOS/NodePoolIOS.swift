@@ -189,7 +189,7 @@ final class NodePool {
 
     /// The list `root` is a row of, when a collection owns it.
     private func list(holding root: UIView) -> NodeView? {
-        guard let scroll = root.superview as? ScrollView, let list = scroll.superview as? NodeView,
+        guard let scroll = (root.superview as? ScrollContent)?.scroll, let list = scroll.superview as? NodeView,
               list.scroll === scroll, presenter.collections.owns(list.id) else { return nil }
         return list
     }
@@ -202,7 +202,7 @@ final class NodePool {
         let container = view.container
         func own(_ sub: UIView) -> Bool {
             sub === view.symbolView || sub === view.materialView || sub === view.clipBox || sub === view.glassGroupView || sub === view.glassSlot
-                || sub === view.specs?.rasterView || sub === view.boxExtension?.view
+                || sub === view.textView || sub === view.boxExtension?.view
         }
         if container !== view {
             guard view.subviews.allSatisfy({ own($0) || ($0 === container) }) else { return nil }
@@ -291,7 +291,7 @@ final class NodePool {
         var cards: [(NodeView, NodeView)] = []
         for inner in lists {
             // A spacer (a box with no node children) is not a card.
-            for case let card as NodeView in inner.scroll?.subviews ?? []
+            for case let card as NodeView in inner.scroll?.content?.subviews ?? []
                 where destroyed.contains(card.id) && card.container.subviews.contains(where: { $0 is NodeView }) {
                 cards.append((card, inner))
             }
@@ -350,7 +350,7 @@ final class NodePool {
             && v.field == nil && v.textArea == nil && v.video == nil && v.web == nil && v.metal == nil
             && v.overlay == nil && v.canvasInput == nil
             && idle(v)
-            && v.swipeHold == nil && v.heightHold == nil && v.reorderHold == nil && v.transformHold == nil
+            && v.swipeHold == nil && v.heightHold == nil && v.reorderHold == nil && v.transformHold == nil && v.transformRecognizer == nil
             && !v.pressed && !v.hasPressContact && (v.gestureRecognizers ?? []).allSatisfy({ ($0 as? PointerRecognizer)?.idle == true || reportingPinchIdle($0) || contextual($0, of: v) || lookAtRest($0, of: v) })
             && v.interactions.allSatisfy({ contextual($0, of: v) })
             && v.flowShapes.isEmpty && v.contextTransform.isIdentity
@@ -500,7 +500,7 @@ final class NodePool {
         guard let key = shape(root), var trees = parked[key], !trees.isEmpty else { return nil }
         let images = ids.lazy.compactMap { c.image[$0] }.joined(separator: "|")
         // A card prefers one parked under its own (reused) list view.
-        let here = list.scroll.map(ObjectIdentifier.init)
+        let here = list.scroll?.content.map(ObjectIdentifier.init)
         let mine = trees.indices.filter { trees[$0].list != nil && trees[$0].views[0]!.superview.map(ObjectIdentifier.init) == here }
         // In the order they parked: a list's cards come back where they were.
         let pick = mine.first { trees[$0].images == images } ?? mine.first
@@ -542,6 +542,7 @@ extension NodeView {
     /// Parked (`NodePool`): what `forget` drops, except the view's presenter
     /// and its empty text hierarchy or symbol glyph view, which the next row reuses.
     func recycle() {
+        resetScrollSnap()
         layoutHits = nil
         ControlBars.detach(self)
         trackClipboardHandlers(false)
@@ -555,9 +556,9 @@ extension NodeView {
         extras?.reportingIndirectPinch?.resetForRecycle()
         if let scroll = scrollView { PinchLift.clear(for: scroll) }
         #endif
-        presenter?.forgetParagraph(self)
+        if isParagraph { presenter?.forgetParagraph(self) }
         cancelSurfaceControls()
-        invalidateText()
+        if isParagraph || cachedTextLayout != nil || textRaster != nil { invalidateText() }
         cachedTextLayout = nil
         if columnRecord != nil {
             columnRecord = nil
@@ -565,10 +566,10 @@ extension NodeView {
         }
         if let marker = proseMarker { marker.removeFromSuperlayer(); proseMarker = nil }
         removeGroupedSeparator()
-        parkTextRaster()
+        if textRasterLayer != nil || textBoxLayer != nil || textRaster != nil { parkTextRaster() }
         liveText = nil
         loadGeneration += 1
-        presenter?.session?.rasters?.cancel(id)
+        if kind == "image" || imageSource != nil { presenter?.session?.rasters?.cancel(id) }
         // A symbol keeps its glyph and key: the same symbol again costs no
         // image, and `finishReuse` reports its size under the new id.
         buttonRasterView = nil
@@ -589,7 +590,7 @@ extension NodeView {
         if layer.contents != nil { layer.contents = nil }
         drewFallbackText = false
         // Nor an extension: the next node's is set for it (`setExtension`)
-        setExtension(.zero)
+        if boxExtension != nil || extras?.extensionAsked != .zero { setExtension(.zero) }
         // Its material goes, its children back in the node (LLP 1068 §4.1):
         // the next row's props make a new one.
         if materialView != nil { props["backgroundMaterial"] = nil; props["defaultSurface"] = nil; updateMaterial() }
@@ -604,14 +605,19 @@ extension NodeView {
     /// list's scroll, with its delegate detached while it resets.
     func recycleScroll() {
         guard let sv = scroll else { return }
+        resetScrollSnap()
         dropZoom()
         let delegate = sv.delegate
         sv.delegate = nil
         sv.setContentOffset(.zero, animated: false)
+        (sv as? ScrollView)?.clampedLeft = nil // the reset is the new list's place, whatever UIKit clamped before
+        (sv as? ScrollView)?.forgetEnd() // and its end is none, until the new list's is judged
         presenter?.elementScrolls.forget(sv)
         sv.contentSize = .zero
+        (sv as? ScrollView)?.contentShift = .zero
         sv.delegate = delegate
         content = .zero
+        contentOrigin = .zero
         if let e = extras {
             e.beforeLayoutScroll = nil; e.hiddenScroll = nil; e.followedScroll = nil
             e.anchoredScrollTop = nil; e.retainedScrollTop = nil; e.lastScrollEvent = []
@@ -644,15 +650,16 @@ extension NodeView {
         if !transform.isIdentity { transform = .identity }
         if !isUserInteractionEnabled { isUserInteractionEnabled = true }
         // With assistive technology's runtime loaded every accessibility
-        // getter is UIKit's to answer, and costly. The label, identifier and
-        // hidden-elements are left to the create op's `applyProps`, which
-        // compares each with the new props and sets what differs.
-        if isAccessibilityElement { isAccessibilityElement = false }
-        if accessibilityTraits != [] { accessibilityTraits = [] }
-        if accessibilityValue != nil { accessibilityValue = nil }
-        if accessibilityHint != nil { accessibilityHint = nil }
-        if accessibilityViewIsModal { accessibilityViewIsModal = false }
-        props = [:]
+        // getter is UIKit's to answer, and costly. Plain views that never
+        // touched accessibility skip these ObjC associated-object lookups.
+        if a11yTouched {
+            if isAccessibilityElement { isAccessibilityElement = false }
+            if accessibilityTraits != [] { accessibilityTraits = [] }
+            if accessibilityValue != nil { accessibilityValue = nil }
+            if accessibilityHint != nil { accessibilityHint = nil }
+            if accessibilityViewIsModal { accessibilityViewIsModal = false }
+        }
+        clearPropsForRebind()
         layoutHits = nil
         // The presenter's indexes for the new id (LLP 1068 §4.0): each is
         // filled by a property observer a rebind does not fire.

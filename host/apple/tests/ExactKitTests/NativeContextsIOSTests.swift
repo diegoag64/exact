@@ -298,6 +298,9 @@ final class NativeContextsIOSTests: XCTestCase {
         XCTAssertFalse(control.isEnabled, "authored inert still disables the control")
     }
 
+    /// A choice and a new box that a tablist no frame has shown yet takes in an animation UIKit has open take effect
+    /// at once, with no animation left on its control (`Presenter.moveOrPlace`); a tablist that showed moves with the
+    /// animation (`ShownIOSTests`).
     func testModelSelectionAndFinalSegmentLayoutDoNotInheritRouteAnimations() throws {
         guard hostedWindowScene() != nil else {
             throw missing("scene", "UIKit's rendered selection needs an app's window")
@@ -540,7 +543,9 @@ final class NativeContextsIOSTests: XCTestCase {
 
     /// LLP 1116.003 (r5 weather: "ExactSegmentedControl covers its middle"):
     /// a real touch on a tab a segmented control draws aims at its segment,
-    /// the control taking the touch, never at the hidden authored tab.
+    /// the control taking the touch, never at the hidden authored tab. The
+    /// control is what shows the tab, which an attached tap checks before it
+    /// aims (LLP 1012.000).
     func testARealTouchAimsAtTheSegmentItsControlDraws() throws {
         let session = ExactApp.shared.makeSession(label: "segment-aim")
         defer { session.destroy() }
@@ -560,7 +565,11 @@ final class NativeContextsIOSTests: XCTestCase {
         p.apply(wireBatch(ops + [["op": "children", "id": 1, "ids": [2, 3, 4]], ["op": "roots", "ids": [1]]]))
         let control = try XCTUnwrap(p.views[1]?.subviews.compactMap { $0 as? UISegmentedControl }.first)
         control.layoutIfNeeded()
-        let reply = Agent(session: session).aim(["id": 3, "aim": ["press": true]])
+        let agent = Agent(session: session), tablist = try XCTUnwrap(p.views[1]), week = try XCTUnwrap(p.views[3])
+        XCTAssertTrue(week.isHidden, "the host hides the tab its control draws")
+        XCTAssertTrue(agent.shownView(week) === control, "the control shows the tab")
+        XCTAssertTrue(agent.shownView(tablist) === tablist, "a node drawn as itself shows itself")
+        let reply = agent.aim(["id": 3, "aim": ["press": true]])
         try requireFront(window)
         let aim = try XCTUnwrap(reply["aim"] as? [String: Any], "\(reply)")
         let w = try XCTUnwrap(aim["window"] as? [Double])

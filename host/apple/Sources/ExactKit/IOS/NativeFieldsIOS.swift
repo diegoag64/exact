@@ -64,13 +64,20 @@ extension NodeView {
         f.isSecureTextEntry = type == "password"
         // `autocomplete` names the field to AutoFill over what `type` implies (LLP 1102 §3.6).
         let content = Autofill.contentType(props["autocomplete"], fallback: type == "password" ? .password : type == "email" ? .emailAddress : nil)
-        let traitsChanged = f.autocapitalizationType != inputCapitalization || f.autocorrectionType != inputCorrection || f.spellCheckingType != inputSpellChecking || f.smartQuotesType != inputSmartQuotes || f.smartDashesType != inputSmartDashes || f.textContentType != content
+        var traitsChanged = f.autocapitalizationType != inputCapitalization || f.autocorrectionType != inputCorrection || f.spellCheckingType != inputSpellChecking || f.smartQuotesType != inputSmartQuotes || f.smartDashesType != inputSmartDashes || f.inlinePredictionType != inputInlinePrediction || f.textContentType != content
         f.textContentType = content
         f.autocapitalizationType = inputCapitalization
         f.autocorrectionType = inputCorrection
         f.spellCheckingType = inputSpellChecking
         f.smartQuotesType = inputSmartQuotes
         f.smartDashesType = inputSmartDashes
+        f.inlinePredictionType = inputInlinePrediction
+        #if os(iOS)
+        if #available(iOS 18.0, *) {
+            if f.writingToolsBehavior != inputWritingTools { traitsChanged = true }
+            f.writingToolsBehavior = inputWritingTools
+        }
+        #endif
         let keyboard: UIKeyboardType = switch props["inputMode"] ?? type {
         case "email": .emailAddress
         case "numeric": .numberPad
@@ -227,7 +234,8 @@ extension NodeView {
         field.adjustsFontForContentSizeCategory = isNativeTextControl
         field.clearButtonMode = search ? .whileEditing : .never
         if search, searchChrome == nil {
-            (clipBox ?? self).insertSubview(SearchChrome(), belowSubview: field)
+            let chrome = presenter?.session?.fieldChrome.takeSpareSearchChrome() ?? SearchChrome()
+            (clipBox ?? self).insertSubview(chrome, belowSubview: field)
         } else if !search, let chrome = searchChrome {
             chrome.removeFromSuperview()
         }

@@ -29,6 +29,11 @@ struct Identity {
 }
 struct Witness {
     epoch: u64,
+    /// `Host::presented_generation` when this picture was painted.
+    #[cfg(any(target_os = "android", test))]
+    presented: u64,
+    /// The presenter's `boxes_serial` this picture was rendered at.
+    serial: u64,
     origin: Rc<()>,
     /// Each painted node's key, parent and (a box's) scroll bounds: one
     /// table, sized once per paint.
@@ -156,6 +161,11 @@ impl State {
             .as_ref()
             .filter(|a| Rc::ptr_eq(&a.origin, &self.origin))
     }
+    /// The presented-value generation the acknowledged picture painted.
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn presented(&self) -> Option<u64> {
+        self.witness().map(|w| w.presented)
+    }
     pub(super) fn allows(&self, kernel: &Kernel, id: ViewId) -> bool {
         if !self.active {
             return true;
@@ -262,6 +272,23 @@ impl<D: DataSource> Presenter<D> {
             self.display.witness().map(|w| w.epoch)
         } else {
             self.brush.paint_epoch
+        }
+    }
+
+    /// Whether the picture a hit test reads was rendered after `serial` (a
+    /// `boxes_serial`): with no display attached, the hit test paints a fresh
+    /// picture when one is stale, so any is.
+    pub(super) fn hit_after(&self, serial: u64) -> bool {
+        !self.display.attached() || self.display.witness().is_some_and(|w| w.serial > serial)
+    }
+
+    /// The `boxes_serial` of the picture a hit test reads: the acknowledged
+    /// one with a display attached, else the latest painted.
+    pub(super) fn hit_serial(&self) -> u64 {
+        if self.display.attached() {
+            self.display.witness().map_or(0, |w| w.serial)
+        } else {
+            self.boxes_serial
         }
     }
 
@@ -435,6 +462,9 @@ impl<D: DataSource> Presenter<D> {
         let kernel = self.host.kernel();
         let mut witness = Witness {
             epoch: kernel.epoch(),
+            #[cfg(any(target_os = "android", test))]
+            presented: self.host.presented_generation,
+            serial: self.boxes_serial,
             origin: self.display.origin.clone(),
             nodes: IdMap::default(),
             document: self.live_document(),
@@ -707,6 +737,7 @@ impl<D: DataSource> Presenter<D> {
             log_alert(&line);
         }
         self.activation_failed = Some(error);
+        self.land_launch_documents();
     }
 
     pub(super) fn activate_first_pixel(&mut self) {
@@ -716,6 +747,7 @@ impl<D: DataSource> Presenter<D> {
         let activating = self.host.data_pending();
         match self.host.activate_data() {
             Ok(true) => {
+                self.reader_drew_after_paint = false;
                 if let Some(error) = self.after_commit() {
                     self.activation_refused(error);
                     return;
@@ -734,7 +766,9 @@ impl<D: DataSource> Presenter<D> {
         }
         self.land_cold_share();
         self.land_launch_share();
-        if !self.reader_blesses {
+        self.land_launch_documents();
+        if (!self.reader_blesses || self.reader_drew_after_paint) && !self.blessed {
+            self.blessed = true;
             if let Some(u) = self.updates.as_mut() {
                 u.boot_succeeded();
             }

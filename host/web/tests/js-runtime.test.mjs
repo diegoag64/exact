@@ -1,3 +1,4 @@
+import { runtimeSource } from './stand-ins.mjs';
 // The JS target over a baked plan (host/web-js/rt.js `res`): a build-time
 // answer is the first frame. A source not ready yet (a Rust module loads after
 // first paint) leaves it shown, not pending, and asks it at `ready`, as a native
@@ -13,7 +14,6 @@ import { resolve } from 'node:path';
 import { runtimeHarness, webJs } from './js-runtime-harness.mjs';
 import { fileURLToPath } from 'node:url';
 const { root, dir, freshRuntime } = runtimeHarness();
-
 // ts-data.js over a scripted store (the storage test below), written before
 // anything is imported from here: the loader reads this directory once.
 const stub = (file, text) => writeFileSync(resolve(dir, file), text);
@@ -68,7 +68,7 @@ stub('late.mjs', `export const appId = 'test'; export const answer = () => 'x';
 stub('topped.mjs', `export const appId = 'test'; export const answer = () => 'x';
   export let overlay = (source, args, answer) => answer.concat(['overlaid']);
   export function setOverlay(on) { overlay = on ? (source, args, answer) => answer.concat(['overlaid']) : undefined; }`);
-const tsData = "import './ts-link.js';\n" + readFileSync(webJs('ts-data.js'), 'utf8').replace("'__APP_TS__'", JSON.stringify(resolve(dir, 'app.mjs'))).replace('__AUTH_IMPORT__', '').replace('__AUTH_INSTALL__', '').replace("'__FETCH_MODULE__'", "'./ts-fetch.js'");
+const tsData = "import './ts-link.js';\n" + runtimeSource('ts-data.js').replace("'__APP_TS__'", JSON.stringify(resolve(dir, 'app.mjs'))).replace('__AUTH_IMPORT__', '').replace('__AUTH_INSTALL__', '').replace("'__FETCH_MODULE__'", "'./ts-fetch.js'");
 writeFileSync(resolve(dir, 'ts-data.js'), tsData);
 for (const name of ['late', 'topped']) writeFileSync(resolve(dir, `ts-data-${name}.js`), tsData.replace(JSON.stringify(resolve(dir, 'app.mjs')), JSON.stringify(resolve(dir, `${name}.mjs`))));
 
@@ -530,10 +530,10 @@ describe('browser TypeScript send failures', () => {
   }
 });
 
-test('a send whose source is unavailable or whose Rust answer misses its shape still refuses its action', async () => {
+test('a send whose answer is malformed or misses its shape still refuses its action', async () => {
   const { mut, M, W, commit, sig, data } = await import(resolve(dir, 'rt.js'));
   const slot = sig(null), edits = sig(0), m = mut('refusing-send', slot, [], 's');
-  for (const answer of [null, { v: 42 }]) {
+  for (const answer of [{}, { v: 42 }]) {
     data.answer = () => answer;
     expect(commit(() => { W(edits, 1); M(m, 'save', []); })).toBe(false);
     expect([edits(), slot(), m.p()]).toEqual([0, null, false]);
@@ -599,10 +599,10 @@ test('a key handler stops and prevents its event while a view transition holds t
   globalThis.requestAnimationFrame = f => setTimeout(f, 0);
   globalThis.document = { getElementById: () => ({}) };
   try {
-    const { on, onKey, act, C, pr, pieces, useCommands } = await import(resolve(dir, 'rt.js'));
+    const { on, onKey, act, C, pr, pieces, useCommands, useShared } = await import(resolve(dir, 'rt.js'));
     const { preventDefault, stopPropagation } = await import(resolve(dir, 'commands.js'));
     useCommands({ preventDefault, stopPropagation });
-    pr({}); await pieces();
+    useShared(); pr({}); await pieces();
     const listeners = [];
     const el = { addEventListener: (type, f) => listeners.push([type, f]) };
     on(el, 'key', act(() => { C('preventDefault', []); C('stopPropagation', []); }), onKey);
@@ -1036,28 +1036,28 @@ test('a command keeps the origin of the commit that queued it, whenever its tail
 });
 
 test('an emitted event\'s requests make data code the device\'s until they land; activation binds only a person\'s input', async () => {
-  const { clock, inflight, After, journal } = await import(resolve(dir, 'rt.js'));
-  const { modules } = await import(resolve(dir, 'modules.js'));
+  const { clock, data, commit, M, mut, sig, Origin, journal } = await freshRuntime('emitted-origin');
+  const { modules } = await import(resolve(root, 'web-js-emitted-origin', 'modules.js'));
   const sub = { permission: { name: 'p', status: 'status', field: 'state', denied: 'NotAllowedError' }, admission: 'request' };
-  let context = null;
-  clock.agent = true;
-  modules({ ask: ['dev.ask', true, sub, ['?', 'n'], 'always', null, false] }, {}, {},
-    { 'dev.chime': [() => () => { inflight.n++; }, 'emit', 4, [], 'chimed'] });
-  const call = () => globalThis.exact.extensions.call({ extension: 'dev', send: 'ask', args: {} });
-  // A package's emit, through the bound context (the agent binds none: a stand-in context here).
-  globalThis.exact.extensions.raiseForTests?.('dev.chime');
-  await new Promise(r => setTimeout(r, 0));
-  expect(await Promise.race([call(), new Promise(r => setTimeout(() => r('held'), 30))])).toEqual({ error: 'NotAllowedError' });
-  inflight.n--; for (const f of After) f();
-  expect(await Promise.race([call(), new Promise(r => setTimeout(() => r('held'), 30))])).toBe('held');
-  clock.agent = false;
-  modules({ post: ['act.post', true, { effect: true }, 'u', 'never', null, false] }, { act: () => Promise.resolve({ implementation: c => { context = c; return { post: async () => null }; } }) });
-  await globalThis.exact.extensions.call({ extension: 'act', send: 'post', args: {} });
-  const target = { listeners: [], addEventListener(type, f) { this.listeners.push(type); } };
-  context.activation(target, 'pointermove', 'moved', []);
-  context.activation(target, 'click', 'opened', []);
-  expect(target.listeners).toEqual(['click']);
-  expect(journal.some(l => l.endsWith('act.moved: a pointermove is no person\'s activation; nothing is bound'))).toBe(true);
+  const exact = globalThis.exact, kept = exact && { extensions: exact.extensions, foreground: exact.foreground };
+  let context = null, finish;
+  try {
+    clock.agent = true; data.answer = () => ({ promise: new Promise(r => { finish = r; }) });
+    const req = mut('req', sig(null), [], 's');
+    modules({ ask: ['dev.ask', true, sub, ['?', 'n'], 'always', null, false] }, {}, {}, { 'dev.chime': [() => () => commit(() => M(req, 'req', [])), 'emit', 4, [], 'chimed'] });
+    const call = () => Origin.run('app', () => globalThis.exact.extensions.call({ extension: 'dev', send: 'ask', args: {} }));
+    globalThis.exact.extensions.raiseForTests?.('dev.chime');
+    await Promise.resolve();
+    expect(await call()).toEqual({ error: 'NotAllowedError' });
+    finish('done'); for (let i = 0; i < 16; i++) await Promise.resolve();
+    call(); expect(globalThis.exact.extensions.holds().length).toBe(1);
+    clock.agent = false;
+    modules({ post: ['act.post', true, { effect: true }, 'u', 'never', null, false] }, { act: () => Promise.resolve({ implementation: c => { context = c; return { post: async () => null }; } }) });
+    await Origin.run('app', () => globalThis.exact.extensions.call({ extension: 'act', send: 'post', args: {} }));
+    const target = { listeners: [], addEventListener(type, f) { this.listeners.push(type); } };
+    context.activation(target, 'pointermove', 'moved', []); context.activation(target, 'click', 'opened', []);
+    expect([target.listeners, journal.some(l => l.endsWith('act.moved: a pointermove is no person\'s activation; nothing is bound'))]).toEqual([['click'], true]);
+  } finally { if (kept) Object.assign(globalThis.exact, kept); else delete globalThis.exact; }
 });
 
 // LLP 1090: a string past MAX_STRING comes only from a data source, which the

@@ -80,7 +80,7 @@ test('a replacing commit publishes supersession after its deferred view update',
       rt.data.answer = () => ({ promise: new Promise(resolve => replies.push(resolve)) });
       const panel = text => parent => {
         const el = document.createElement('div'); el.textContent = text; el.dataset.sharedElement = 'panel';
-        el.style.setProperty('--exact-layout-transition', '20 0 linear'); parent.append(el); rt.pr(el);
+        el.style.setProperty('--exact-layout-transition', '20 0 linear'); parent.append(el); rt.useShared(); rt.pr(el);
       };
       rt.mount(root => {
         mutation = rt.mut('save', slot, [], 's');
@@ -164,7 +164,9 @@ test('topic re-asks keep their last ask origin without joining its invocation', 
       const requests = [], replies = [], guarded = [], parses = [], output = {};
       let count, wait;
       rt.data.answer = source => {
-        if (source === 'count') {
+        // Probe module admission on unowned asks (topic re-asks and person refresh); an app-only module call inside
+        // the live tool call itself ends the call person-required, matching runner/src/runner/modules/admit.rs.
+        if (source === 'count' && !rt.Invocation.id) {
           Promise.resolve(rt.data.reserved.guard('guard', [], 'guard')).then(v => guarded.push(v), e => guarded.push(e.message));
         }
         return { req: { method: 'GET', url: source, headers: [] }, watches: new Set(['tick']) };
@@ -202,7 +204,7 @@ test('topic re-asks keep their last ask origin without joining its invocation', 
     expect(result).toEqual({ before: 'running', owner: 0, reaskedOwner: 0, completed: 'ok',
       requests: [['wait', 'tool'], ['count', 'tool'], ['count', 'tool'], ['count', 'tool'], ['count', 'tool'], ['count', 'app']],
       parses: [['count', 'tool', 1], ['wait', 'tool', 1], ['count', 'tool', 0], ['count', 'tool', 0], ['count', 'tool', 0], ['count', 'app', 0]],
-      guarded: [...Array(4).fill('guard.read: NotAllowedError: person-required'), 'allowed'] });
+      guarded: [...Array(3).fill('guard.read: NotAllowedError: person-required'), 'allowed'] });
   } finally { await browser.close(); server.stop(true); }
 }, 60000);
 
@@ -525,7 +527,7 @@ test('removing an owned family member supersedes a call only when the commit sta
   }
 }, 60000);
 
-test('a superseded call keeps its continuation origin without skipping its commands', async () => {
+test('a superseded call keeps its continuation origin and skips its commands', async () => {
   const server = runtimeServer();
   let browser;
   try {
@@ -571,7 +573,7 @@ test('a superseded call keeps its continuation origin without skipping its comma
       }
       return output;
     });
-    const ended = ['', 'n', 'superseded', 'applied', ['focus']];
+    const ended = ['', '', 'superseded', 'applied', ['focus']];
     expect(result).toEqual([[...ended, null, ['next', 'tool']], [...ended, 'running', ['next', 'tool']], []]);
   } finally {
     await browser?.close();
@@ -591,7 +593,7 @@ test('a call stays running until its deferred tree update, which skips its comma
       const side = rt.sig(false), output = {};
       const panel = text => parent => {
         const el = document.createElement('div'); el.textContent = text; el.dataset.sharedElement = 'panel';
-        el.style.setProperty('--exact-layout-transition', '20 0 linear'); parent.append(el); rt.pr(el);
+        el.style.setProperty('--exact-layout-transition', '20 0 linear'); parent.append(el); rt.useShared(); rt.pr(el);
       };
       rt.mount(root => rt.when(root, side, panel('new'), panel('old')));
       await rt.pieces();
@@ -661,7 +663,7 @@ test('a freeze preserves tool command reporting while discarding held output sta
       midi({}, true);
       const panel = text => parent => {
         const el = document.createElement('div'); el.textContent = text; el.dataset.sharedElement = 'panel';
-        el.style.setProperty('--exact-layout-transition', '20 0 linear'); parent.append(el); rt.pr(el);
+        el.style.setProperty('--exact-layout-transition', '20 0 linear'); parent.append(el); rt.useShared(); rt.pr(el);
       };
       rt.mount(root => rt.when(root, side, panel('new'), panel('old')));
       await rt.pieces();
@@ -716,7 +718,7 @@ test('a family member removed in a deferred tree update supersedes its call past
       rt.data.answer = () => ({ promise: new Promise(resolve => { finish = resolve; }) });
       const panel = text => parent => {
         const el = document.createElement('div'); el.textContent = text; el.dataset.sharedElement = 'panel';
-        el.style.setProperty('--exact-layout-transition', '20 0 linear'); parent.append(el); rt.pr(el);
+        el.style.setProperty('--exact-layout-transition', '20 0 linear'); parent.append(el); rt.useShared(); rt.pr(el);
       };
       rt.mount(root => {
         rows = resEach('rows', 'row', ids, x => x, x => [x], '[s', 's', '');

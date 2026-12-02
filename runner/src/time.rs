@@ -108,6 +108,9 @@ std::thread_local! {
 pub struct Launch {
     /// A web client's keyboard notation. Server renders leave it unknown.
     pub keyboard: crate::page::Keyboard,
+    /// Launch-only `prefer platform`: overrides `exactPage().platform` and
+    /// `formatShortcut()`'s keyboard notation without changing host chrome.
+    pub platform: Option<crate::page::Platform>,
     /// The host's viewport preferences, read before the first settlement (LLP 1039 D10).
     pub preferences: Option<crate::Preferences>,
     /// The date (`set_time`'s fact).
@@ -122,6 +125,11 @@ pub struct Launch {
     /// A cold share's tokens and what each has so far (LLP 1133.024 D3), set
     /// with the boot's other facts so the first frame is the share's route.
     pub shared: Vec<(String, crate::share_in::SharedFiles)>,
+    /// Launch tokens minted for acknowledged cold shares (LLP 1133.024 D3),
+    /// allowing `_exact_share` on the launch location to pass router sanitization.
+    pub share_id_tokens: Vec<String>,
+    /// Bound acknowledged share identifiers `(token, canonical_uuid)` ready at launch.
+    pub share_ids: Vec<(String, String)>,
     /// The claims that cold share drew from, so a later share this launch
     /// draws its tokens and file names past them.
     pub claims: Option<crate::share_in::Claims>,
@@ -132,6 +140,10 @@ pub struct Launch {
     /// The router launches rooted: the launch location's screen alone, as a
     /// window opened at a route shows it (LLP 1030.004 D2).
     pub rooted: bool,
+    /// The launch location arrived from outside the app (universal link,
+    /// custom scheme, push tap, shortcut, CLI argument, or non-root web URL;
+    /// LLP 1038 D8), so the route table's `external=` policy governs it.
+    pub external_launch: bool,
     /// The platform's layout direction, on a host where it is fixed for the
     /// process and governs a direction the author left unsaid (AppKit's
     /// `NSApp.userInterfaceLayoutDirection` on the Mac): the document's
@@ -142,6 +154,12 @@ pub struct Launch {
     /// (LLP 1060.000 D3; the Mac). Told on its own, not implied by
     /// `direction`.
     pub natural_text: bool,
+    /// Launch-time driver faults spec (LLP 1103) supplied by a host without
+    /// process environment variables (web wasm) or by tests.
+    pub faults: Option<String>,
+    /// The host's module target at boot (`web`, `ios`, `macos`, `android`, etc.).
+    /// `None` uses the runner's build target until `set_module_target`.
+    pub module_target: Option<&'static str>,
     /// What `exactPage()` says at the first settlement, given the plan the
     /// boot runs, where the host knows it at launch: a resource whose
     /// arguments read a fact is asked with the device's answer, not the
@@ -177,16 +195,22 @@ impl Launch {
     /// Nothing known: the boot reads the defaults.
     pub const NONE: Launch = Launch {
         keyboard: crate::page::Keyboard::Unknown,
+        platform: None,
         preferences: None,
         time: None,
         place: None,
         clock: None,
         shared: Vec::new(),
+        share_id_tokens: Vec::new(),
+        share_ids: Vec::new(),
         claims: None,
         window_name: None,
         rooted: false,
+        external_launch: false,
         direction: None,
         natural_text: false,
+        faults: None,
+        module_target: None,
         page: None,
     };
 }
@@ -220,6 +244,7 @@ pub fn launching_with<T>(launch: Launch, boot: impl FnOnce() -> T) -> T {
     }
     let launch = Launch {
         keyboard: launch.keyboard,
+        platform: launch.platform,
         preferences: launch.preferences,
         time: launch.time.filter(|t| t.validate().is_ok()),
         place: launch.place.filter(|p| p.validate().is_ok()),
@@ -227,11 +252,16 @@ pub fn launching_with<T>(launch: Launch, boot: impl FnOnce() -> T) -> T {
             .clock
             .filter(|t| (0.0..=crate::MAX_CLOCK_MS).contains(t)),
         shared: launch.shared,
+        share_id_tokens: launch.share_id_tokens,
+        share_ids: launch.share_ids,
         claims: launch.claims,
         window_name: launch.window_name,
         rooted: launch.rooted,
+        external_launch: launch.external_launch,
         direction: launch.direction,
         natural_text: launch.natural_text,
+        faults: launch.faults,
+        module_target: launch.module_target,
         page: launch.page,
     };
     let _restore = Restore(Some(LAUNCH.with(|l| l.replace(launch))));
@@ -244,6 +274,7 @@ pub fn launching_with<T>(launch: Launch, boot: impl FnOnce() -> T) -> T {
 pub fn without_launch_time<T>(boot: impl FnOnce() -> T) -> T {
     launching_with(
         Launch {
+            platform: launch_platform(),
             place: launch_place(),
             ..Launch::NONE
         },
@@ -284,6 +315,16 @@ pub(crate) fn launch_shared() -> Vec<(String, crate::share_in::SharedFiles)> {
     LAUNCH.with(|l| l.borrow().shared.clone())
 }
 
+/// Launch tokens minted for cold acknowledged shares, when told under [`launching_with`].
+pub(crate) fn launch_share_id_tokens() -> Vec<String> {
+    LAUNCH.with(|l| l.borrow().share_id_tokens.clone())
+}
+
+/// Bound acknowledged share ids ready at launch, when told under [`launching_with`].
+pub(crate) fn launch_share_ids() -> Vec<(String, String)> {
+    LAUNCH.with(|l| l.borrow().share_ids.clone())
+}
+
 /// The claims a cold share drew from, when a boot under [`launching_with`] was told.
 pub(crate) fn launch_claims() -> Option<crate::share_in::Claims> {
     LAUNCH.with(|l| l.borrow().claims.clone())
@@ -301,6 +342,11 @@ pub(crate) fn launch_rooted() -> bool {
     LAUNCH.with(|l| l.borrow().rooted)
 }
 
+/// Whether a boot under [`launching_with`] arrived from an external entry.
+pub(crate) fn launch_external() -> bool {
+    LAUNCH.with(|l| l.borrow().external_launch)
+}
+
 /// The platform's layout direction, when a boot under [`launching_with`] was told.
 pub(crate) fn launch_direction() -> Option<exact_kernel::Direction> {
     LAUNCH.with(|l| l.borrow().direction)
@@ -313,6 +359,18 @@ pub(crate) fn launch_natural_text() -> bool {
 
 pub(crate) fn launch_keyboard() -> crate::page::Keyboard {
     LAUNCH.with(|l| l.borrow().keyboard)
+}
+
+pub(crate) fn launch_platform() -> Option<crate::page::Platform> {
+    LAUNCH.with(|l| l.borrow().platform)
+}
+
+pub(crate) fn launch_faults() -> Option<String> {
+    LAUNCH.with(|l| l.borrow().faults.clone())
+}
+
+pub(crate) fn launch_module_target() -> Option<String> {
+    LAUNCH.with(|l| l.borrow().module_target.map(str::to_owned))
 }
 
 /// Where the viewer is, when a boot under [`launching_with`] was told.

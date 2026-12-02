@@ -17,6 +17,7 @@ pub(super) struct ElementStep<'n> {
     pub(super) stacks: bool,
     pub(super) horizontal_flex: Option<bool>,
     pub(super) nav_place: routes::NavPlace,
+    pub(super) bar_context: bool,
     /// How many element levels below this one a list's rows are (LLP 1121
     /// D8's `lower-state-target`): 1 a cell list's, 3 a grouped list's
     /// (its sections' group's); 0 none.
@@ -88,6 +89,25 @@ impl Lowerer<'_> {
         };
         let Some(t) = tags::tag(tag).or_else(|| native::tag(tag)) else {
             return Err(unknown_tag(tag, *span));
+        };
+        // @ref LLP 1084.000 D1, D5 — a row's chevron carries its mark (`rowDisclosure`, below) and is drawn as the
+        // portable role; its author's `disclosure` is read into the mark (the image itself: a swipe scroll lowering
+        // wraps around a row keeps its span and instance)
+        let mark = crate::disclosure::row_disclosure(*span, *instance).filter(|_| tag == "image");
+        let (marked_source, unauthored);
+        let positional = match mark {
+            Some(_) => {
+                marked_source = crate::disclosure::marked_source(positional);
+                &marked_source
+            }
+            None => positional,
+        };
+        let attrs = match crate::disclosure::without_authored(tag, attrs) {
+            Some(rest) => {
+                unauthored = rest;
+                &unauthored
+            }
+            None => attrs,
         };
         // Two layout refusals the compiler can make without measuring
         // (LLP 1017 P1c; the measured ones are bake's). Conservative:
@@ -292,6 +312,17 @@ impl Lowerer<'_> {
                             span: a.span,
                         });
             }
+            // @ref LLP 1094.000 D4 — a run lifts by its lines' rects, which no outline replaces.
+            if let Some(a) = expanded
+                .iter()
+                .find(|a| crate::transfer::shapes_lift(&a.name))
+            {
+                return Err(LowerError {
+                    id: "lower-attr-tag",
+                    message: format!("`{}` on an inline `text` run: a run lifts by its lines, which take no outline (LLP 1094.000 D4); set it on the paragraph or a box above", a.name),
+                    span: a.span,
+                });
+            }
         }
         // @ref LLP 1055.000 D4 — an `svg` inside an `svg` is a viewport.
         // Inside an `svg`, `svg` is a viewport and `text` is SVG text
@@ -311,6 +342,7 @@ impl Lowerer<'_> {
         // type is a text field, `checkbox` a form control.
         let canonical_type = controls::canonical_type_attrs(tag, expanded);
         let expanded = canonical_type.as_deref().unwrap_or(expanded);
+        controls::check_search_results_placement(tag, parent_tag, expanded)?;
         let control = controls::control(tag, expanded, button.as_ref().is_some_and(|b| b.native))?;
         let t = control.map_or(t.clone(), |kind| controls::tag(kind, t.clone()));
         let face = (control == Some("button"))
@@ -454,6 +486,7 @@ impl Lowerer<'_> {
             }
         }
         crate::aspect_fit::check(first, expanded, *span)?;
+        crate::overscan::check(first, expanded)?;
         // @ref LLP 1121 D8 — the state parts, folded or recorded.
         let target = if native_button {
             Some(crate::states::StateTarget::NativeButton)
@@ -508,6 +541,9 @@ impl Lowerer<'_> {
                 a.span,
             );
         }
+        let (non_media, media_blocks, class_len) =
+            crate::media_rules::extract(expanded, class_len)?;
+        let expanded = non_media.as_slice();
         let states =
             self.fold_states(expanded, target, &class_fallbacks, class_len, scope, locals)?;
         let expanded = states.as_ref().map_or(expanded, |s| s.attrs.as_slice());
@@ -533,6 +569,10 @@ impl Lowerer<'_> {
         if let Some(acting) = acting {
             let said = self.b.constant(&Value::Bool(acting));
             bindings.push(prop_row(exact_kernel::PropId::GroupedAction, said, IMPLIED));
+        }
+        if let Some(mode) = mark {
+            let mode = self.fixed(false, mode);
+            bindings.push(prop_row(exact_kernel::PropId::RowDisclosure, mode, IMPLIED));
         }
         if separated {
             let on = self.b.constant(&Value::Bool(true));
@@ -667,6 +707,13 @@ impl Lowerer<'_> {
         let (custom, refused_custom) = custom_props::merged(expanded, scope, &self.types.shapes);
         self.errors.extend(refused_custom);
         for (index, a) in expanded.iter().enumerate() {
+            // LLP 1048.003 D1: literal none leaves optional head text fields unwritten.
+            if tag == "head"
+                && matches!(a.name.as_str(), "title" | "themeColor")
+                && matches!(a.value, Expr::None(_))
+            {
+                continue;
+            }
             if panel.is_some() && matches!(a.name.as_str(), "href" | "target" | "windowKind") {
                 continue;
             }
@@ -1199,6 +1246,8 @@ impl Lowerer<'_> {
             };
             look_rows.push((state, bindings));
         }
+        let media_rows =
+            self.lower_media_blocks(tag, &media_blocks, &bindings, scope, locals, &font)?;
         let id = self.b.node(
             t.node_type as u8,
             parent,
@@ -1213,6 +1262,9 @@ impl Lowerer<'_> {
         }
         if !look_rows.is_empty() {
             self.b.set_looks(id, &look_rows);
+        }
+        if !media_rows.is_empty() {
+            self.b.set_media(id, &media_rows);
         }
         if let Some(sites) = &mut self.sites {
             debug_assert_eq!(sites.nodes.len(), id.0 as usize);
@@ -1259,6 +1311,22 @@ impl Lowerer<'_> {
         );
         // A nested popover supplies its own rows; it is no row of its parent's.
         let menu_row = self.menu_parent.is_some() && menu_parent.is_none();
+        let bar_context = if tag == "header"
+            || expanded.iter().rev().find(|a| a.name == "toolbarPlacement").is_some_and(|a| {
+                matches!(&a.value, Expr::Str(v, _) if matches!(v.as_str(), "bottom" | "window" | "navigation"))
+            })
+        {
+            true
+        } else if matches!(tag.as_str(), "popover" | "dialog")
+            || expanded.iter().any(|a| a.name == "popover")
+            || expanded.iter().rev().find(|a| a.name == "role").is_some_and(|a| {
+                matches!(&a.value, Expr::Str(v, _) if v == "menu")
+            })
+        {
+            false
+        } else {
+            self.bar_context
+        };
         Ok(ElementStep {
             id,
             children,
@@ -1286,6 +1354,7 @@ impl Lowerer<'_> {
                 warnings::horizontal_flex(t.fixed_styles, expanded)
             },
             nav_place,
+            bar_context,
             // A row that says `delete=` is its swipe's `scroll` (swipe_rows.rs):
             // the author's row is the scroll's content, a row still.
             rows: if grouped_list {

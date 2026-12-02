@@ -26,6 +26,7 @@ component App
       for e in stack(nav) key=e.id
         if e.name == "home"
           column navigationKey=`${e.id}` position="absolute" inset=0 padding=16
+            head title="Weather"
             text (units == "C" ? "21 °C" : "70 °F") testId="reading"
         if e.name == "settings"
           column navigationKey=`${e.id}` position="absolute" inset=0 padding=16 gap=12
@@ -41,6 +42,8 @@ component App
 A choice made in Settings reaches `main` at once: the windows share one store.
 Drive it with `bun exact.mjs agent macos "type root key Meta+," state`, which
 lists the `settings` window rooted at `/settings`.
+`session settings` sends the ops after it to that window:
+`bun exact.mjs agent macos "type root key Meta+," "session settings" tree "screenshot settings.png window"`.
 
 What to know:
 

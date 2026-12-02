@@ -29,7 +29,7 @@ package final class MenuHost {
     /// confirmation): `invoke` still runs a command that closes.
     var presentationOwner: NodeView?
     /// Alerts wait in request order until the visible confirmation has left.
-    private struct PendingConfirmation {
+    struct PendingConfirmation {
         let popover: NodeView, source: NodeView?, modal: Bool
         let incarnation: UInt64, sourceIncarnation: UInt64?
         var fields: [PromptField.Snapshot] = []
@@ -39,7 +39,7 @@ package final class MenuHost {
         }
         func matches(_ node: NodeView) -> Bool { popover === node && incarnation == node.incarnation }
     }
-    private var pendingConfirmations: [PendingConfirmation] = []
+    var pendingConfirmations: [PendingConfirmation] = []
     private var waitingShows = 0 // `showModal`'s retries behind a leaving menu or sheet: in flight for `clock settle`
     /// Under the agent, the popovers open in their painted presentation
     /// (LLP 1021 D4), by `id`: each in the top layer while open, as macOS's
@@ -106,8 +106,8 @@ package final class MenuHost {
         var placement = PositionArea.History()
         /// The region its option sized it in, as the kernel was told it (`PositionArea.place`).
         var block: HostBlock?
-        /// Anchored to its opener at least once.
-        var placed = false
+        /// Where its opener last showed in its layer and its scroll, once anchored to it: an opener out of the window keeps it.
+        var anchor: (rect: CGRect, scroll: CGPoint)?
         var checkHidden = false
         let incarnation: UInt64
         let source: UInt32?
@@ -171,6 +171,9 @@ package final class MenuHost {
     /// they are ranked (a positioned chip), and yields only to one that is
     /// interactive itself (`InvokerButton`).
     func sync() {
+        #if DEBUG
+        kept.syncCount += 1
+        #endif
         // Paint ordinary menus for the agent; confirmations use UIKit with either input carrier (LLP 1021 D4).
         guard let presenter else { return }
         for pop in presenter.carrying("popover") where pop.props["accessibilityRole"] == "menu" {
@@ -231,7 +234,10 @@ package final class MenuHost {
             // is the platform's pull-down); its tap invokes after its press
             // (`activating`, `invoke`). tvOS's remote has no such path: the overlay stays.
             #if os(iOS)
-            if !pullsDown(pop) { continue }
+            let keepMenu = !isConfirmation(pop)
+                && ((overlays[v.id] as? MenuButton)?.isPresentingMenu == true
+                    || (pop.props["accessibilityRole"] == "menu" && pop.menuRows.isEmpty))
+            if !pullsDown(pop) && !keepMenu { continue }
             #endif
             live.insert(v.id)
             if isConfirmation(pop) {
@@ -675,24 +681,21 @@ package final class MenuHost {
         if confirmation == nil { presenter.navigation.presentationCleared() }
     }
     func reset() {
-        focus.reset()
-        resetConfirmation()
-        sheets.reset()
+        focus.reset(); resetConfirmation(); sheets.reset(); barMenuClosed(dismissing: true)
         overlays.values.forEach {
             #if os(iOS)
             ($0 as? MenuButton)?.dismissMenu()
             #endif
             $0.removeFromSuperview()
         }
-        overlays.removeAll()
+        overlays.removeAll(); menuShapes.removeAll()
         #if os(iOS)
-        nativeMenus.values.forEach(Self.endNativeMenu); nativeMenus.removeAll()
+        nativeMenus.values.forEach(Self.endNativeMenu); nativeMenus.removeAll(); context.reset()
         #endif
         for name in Array(agentOpen.keys) { drop(name) }
-        #if os(iOS)
-        context.reset()
-        #endif
-        laidOut.removeAll()
+        laidOut.removeAll(); coverPending = false
+        given.removeAll(); givenHeaders.removeAll(); presentedMenu.removeAll()
+        invocationOwner = nil; presentationOwner = nil
     }
 
     /// The top-layer boxes given back to layout to show in Exact's views.
@@ -714,14 +717,11 @@ package final class MenuHost {
             stack.append(contentsOf: view.subviews)
         }
     }
-    /// Whether `node` is inside a `dialog` or popover covered while closed:
-    /// the kernel has not laid it out, and nothing in it shows.
+    /// Closed state of `box` if it is a popover or dialog (`nil` otherwise), and whether `node` sits inside one.
+    func closedState(_ box: NodeView) -> Bool? { (box.props["popover"] != nil || isDialog(box)) ? (!laidOut.contains(box.id) && !showsInViews(box)) : nil }
     func inClosedBox(_ node: NodeView) -> Bool {
         var at: UIView? = node
-        while let view = at {
-            if let box = view as? NodeView, box.props["popover"] != nil || isDialog(box) { return !laidOut.contains(box.id) && !showsInViews(box) }
-            at = view.superview
-        }
+        while let view = at { if let box = view as? NodeView, let closed = closedState(box) { return closed }; at = view.superview }
         return false
     }
     /// The `input`s `batch` makes inside a closed `dialog` or popover: the
@@ -810,56 +810,57 @@ package final class MenuHost {
     /// Revisit only the hosts captured at opening, including after UIKit detaches one.
     package func rehostPopovers() {
         guard !agentOpen.isEmpty else { return }
-        for entry in agentOpen.values.sorted(by: { $0.order < $1.order }) { lift(entry) }
+        for entry in agentOpen.values.sorted(by: { $0.order < $1.order }) { relift(entry) }
     }
     package func replacePopoverHost(_ old: UIViewController, with controller: UIViewController) {
         for entry in agentOpen.values { entry.layer.replaceHost(old, with: controller) }
     }
 
-    private func lift(_ entry: Lifted) {
+    func lift(_ entry: Lifted) {
         guard let presenter, let pop = entry.popover else { return }
         #if os(iOS)
         if entry.relay == nil { entry.relay = MountRelay(presenter, mount: entry.layer) }
         #endif
         entry.layer.mount(in: presenter)
         if pop.superview !== entry.layer { pop.movingRoute(into: entry.layer) { entry.layer.addSubview(pop) } }
+        // Still lifted once mounted and moved, which can run an embedded controller's containment callbacks
+        guard lifts(entry) else { return }
         #if os(iOS)
         if checking, entry.substitutesMenu { entry.checkHidden = true }
         #endif
         if pop.isHidden != entry.checkHidden { pop.isHidden = entry.checkHidden }
-        var placement = entry.layer.bounds
-        if let top = presenter.keyboardTop {
-            let end = entry.layer.convert(CGPoint(x: 0, y: top), from: nil).y
-            placement.size.height = max(0, min(placement.maxY, end) - placement.minY)
-        }
-        defer {
-            if presenter.keyboardTop != nil {
-                let height = pop.bounds.height
-                let y = max(placement.minY + height / 2, min(pop.center.y, placement.maxY - height / 2))
-                if pop.center.y != y { pop.center.y = y }
-            }
-        }
+        // Over the keys when the opening may lie there, else above them (KeysCoverIOS.swift)
+        placeOverOrAboveKeys(entry, pop) { place(entry, pop, in: $0) }
+    }
+
+    private func place(_ entry: Lifted, _ pop: NodeView, in placement: CGRect) {
+        guard let presenter else { return }
         let opener = entry.source.flatMap { presenter.views[$0] }
-        guard let source = opener, source.window != nil else {
-            // An opener out of the window for now (its sheet leaving) keeps the place it gave; one gone
-            // recentres it, or one placed by its insets goes there.
-            if !entry.placed || opener == nil {
+        // An opener out of the window for now (its sheet leaving) keeps the place it gave while the card fits the
+        // region; one that no longer fits it (the keys back) is measured again from that place
+        let keeps = opener?.window == nil && entry.anchor != nil && placement.insetBy(dx: -0.5, dy: -0.5).contains(pop.frame)
+        guard let source = opener, source.window != nil || entry.anchor != nil, !keeps else {
+            // An opener gone recentres it, or one placed by its insets goes there.
+            if opener == nil || entry.anchor == nil {
                 if let at = presenter.placeAtInset(pop, laid: pop.bounds.size, told: &entry.block, in: entry.layer, bounds: placement) {
                     pop.center = CGPoint(x: at.origin.x + at.size.width / 2, y: at.origin.y + at.size.height / 2)
                 } else { pop.center = CGPoint(x: placement.midX, y: placement.midY) }
             }
             return
         }
-        let anchorView: UIView = source.isNativeButton ? presenter.controls.controls[source.id] ?? source : source
-        var anchor = anchorView.convert(anchorView.bounds, to: entry.layer), scroll = presenter.anchorScroll(anchorView, outside: entry.layer)
-        // A popover opens from what the bar draws for its source (`barAnchor`), not the hidden node (`agentOpen(barItem:)`).
-        if let drawn = presenter.barAnchor(of: source, in: entry.layer) { (anchor, scroll) = (drawn, .zero) }
+        var (anchor, scroll) = entry.anchor ?? (.zero, .zero)
+        if source.window != nil {
+            let anchorView: UIView = source.isNativeButton ? presenter.controls.controls[source.id] ?? source : source
+            (anchor, scroll) = (anchorView.convert(anchorView.bounds, to: entry.layer), presenter.anchorScroll(anchorView, outside: entry.layer))
+            // A popover opens from what the bar draws for its source (`barAnchor`), not the hidden node (`agentOpen(barItem:)`).
+            if let drawn = presenter.barAnchor(of: source, in: entry.layer) { (anchor, scroll) = (drawn, .zero) }
+            entry.anchor = (anchor, scroll)
+        }
         // Sized in its option's region, as the web's (PopoverRegion.swift). The overflow's page: the
         // document less the bands past its area (status bar, home indicator).
         let at = presenter.placePainted(pop, laid: pop.bounds.size, anchor: anchor, scroll: scroll, pageScroll: presenter.viewport.contentOffset, overflow: PositionArea.overflow(of: pop, page: presenter.viewport.convert(CGRect(origin: .zero, size: presenter.viewport.contentSize).inset(by: presenter.pageMargins), to: entry.layer)),
                                         history: &entry.placement, told: &entry.block, in: entry.layer, bounds: placement)
         let center = CGPoint(x: at.origin.x + at.size.width / 2, y: at.origin.y + at.size.height / 2)
-        entry.placed = true
         // The size it was placed at, now: the region's frame comes with the layout its tell starts.
         if pop.bounds.size != at.size { pop.bounds.size = at.size }
         if pop.center != center { pop.center = center }
@@ -1269,11 +1270,11 @@ package final class MenuHost {
         if actions.isEmpty, !alert || !asks || fields > 0 { return "no action (a button with press)" }
         // Only an alert takes text fields; an action sheet or popover has none.
         if fields > 0, !alert || isDialog(pop) && pop.props["closedby"] == "any" {
-            return "a text field is only an alert's (a prompt: one cancel, at most three buttons, no closedby=any)"
+            return "a text field is only an alert's (a prompt: one cancel with at most three buttons, or two actions, and no closedby=any)"
         }
         guard isDialog(pop), pop.props["closedby"] != "any" else { return nil }
         let closedby = pop.props["closedby"] ?? "closerequest"
-        if closedby == "none" { return "closedby is none: an alert always has its Cancel" }
+        if closedby == "none" { return "closedby is none: an alert is closedby=closerequest or any" }
         return alert ? nil : "closedby is \(closedby), and only an alert has no outside"
     }
     /// The input `node`'s props were written: the prompt field standing in
@@ -1331,7 +1332,7 @@ package final class MenuHost {
         }
         if confirmation != nil {
             guard !isOpen(pop), showable(pop), source.map({ eligible($0) }) ?? true,
-                  unconfirmable(pop, modal: modal) == nil, prompts(pop) || Self.choosable(rows(of: pop, modal: modal).actions, { choosable($0, in: pop) }) else { return false }
+                  unconfirmable(pop, modal: modal) == nil, { let r = rows(of: pop, modal: modal); return (prompts(pop) && !r.cancels.isEmpty) || Self.choosable(r.actions, { choosable($0, in: pop) }) }() else { return false }
             pendingConfirmations.append(PendingConfirmation(pop, source, modal: modal))
             presenter?.popoverEvents.changed(pop, open: true)
             return true
@@ -1359,8 +1360,8 @@ package final class MenuHost {
         }
         let (children, actions, cancels) = rows(of: pop, modal: modal)
         let boundary = isDialog(pop) ? pop.superview : nil
-        // A disabled choice shows dimmed; the others stay choosable.
-        guard prompts(pop) || Self.choosable(actions, { eligible($0, inertBoundary: boundary) }) else { return refuse("every action is disabled") }
+        // A disabled choice shows dimmed; a prompt without a cancel still needs one enabled action.
+        guard (prompts(pop) && !cancels.isEmpty) || Self.choosable(actions, { eligible($0, inertBoundary: boundary) }) else { return refuse("every action is disabled") }
         guard let controller = controller(for: source ?? pop), !busy(controller) else { return false }
         let presented = actions.map { Confirmation.Presented($0, title: title(of: $0), enabled: eligible($0, inertBoundary: boundary)) }
         let texts = children.filter { $0.kind == "text" }.map(title(of:)).filter { !$0.isEmpty }
@@ -1391,7 +1392,7 @@ package final class MenuHost {
             let action = actions[index]
             let style: UIAlertAction.Style = action.props["destructive"] == "true" ? .destructive : .default
             let alertAction = UIAlertAction(title: entry.title, style: style) { [weak self, weak owner] _ in
-                if let owner { self?.select(owner, index) }
+                if let owner, let self { personAct(in: self.presenter) { self.select(owner, index) } } // the person's choice (LLP 1123 D6)
             }
             alertAction.isEnabled = entry.enabled
             owner.alert.addAction(alertAction)
@@ -1399,7 +1400,7 @@ package final class MenuHost {
         }
         if let cancel = owner.cancel {
             let button = UIAlertAction(title: cancel.title, style: .cancel) { [weak self, weak owner] _ in
-                if let owner { self?.select(owner, nil) }
+                if let owner, let self { personAct(in: self.presenter) { self.select(owner, nil) } }
             }
             button.isEnabled = cancel.enabled
             owner.alert.addAction(button)

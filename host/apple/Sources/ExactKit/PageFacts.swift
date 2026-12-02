@@ -52,7 +52,7 @@ package enum PageFacts {
     /// The drive's values stand in for the machine's (LLP 1069.007 D2, D8).
     package static let substituted = ExactEnv.agentMode && ExactEnv.environment["EXACT_DEVICE"] != "real"
     private static let agentChanged = Notification.Name("ExactPageFactsChanged")
-    static func changed() { NotificationCenter.default.post(name: agentChanged, object: nil) }
+    package static func changed() { NotificationCenter.default.post(name: agentChanged, object: nil) }
 
     /// One path monitor for the process, started at the first read of
     /// `onLine`: by a session whose plan reads it, or by a native module's
@@ -423,15 +423,6 @@ extension ExactSession {
         guard booted, state != .destroyed else { return }
         apply(runtime.setDisplayScale(PageFacts.displayScale(presenter.viewport)))
     }
-    /// What the first boot's first layout reads of the view, told before it
-    /// boots: the insets (which the boot takes), the root font size and the
-    /// display scale. Told after the boot instead, each lays the tree out again.
-    func primeView(insets: (top: CGFloat, right: CGFloat, bottom: CGFloat, left: CGFloat), displayScale: Double) {
-        guard !booted, state != .destroyed else { return }
-        _ = runtime.insets(top: insets.top, right: insets.right, bottom: insets.bottom, left: insets.left)
-        _ = runtime.setRootFontSize(PageFacts.rootFontSize)
-        _ = runtime.setDisplayScale(displayScale)
-    }
 }
 
 extension ExactSession {
@@ -465,7 +456,7 @@ package enum AppBackground {
         return value
     }
     package static func invalidate() { cached = nil }
-    static func heard(_ name: Notification.Name) {
+    package static func heard(_ name: Notification.Name) {
         switch name {
         case UIApplication.didEnterBackgroundNotification:
             guard cached != true else { return }

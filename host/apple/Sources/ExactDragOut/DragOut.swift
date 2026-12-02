@@ -270,10 +270,11 @@ final class DragSources: NSObject, DragOutSources, UIDragInteractionDelegate {
     }
 
     /// A `DragEvent`'s point line at `point` in `node`: from its content box,
-    /// with no modifier keys, which a drag session does not report.
+    /// then from the viewport (LLP 1094.000 D18), with no modifier keys,
+    /// which a drag session does not report.
     private static func line(_ node: NodeView, at point: CGPoint) -> String {
-        let box = node.contentBox()
-        return "\(Double(point.x - box.minX)),\(Double(point.y - box.minY))"
+        let box = node.contentBox(), client = node.presenter?.client(node.convert(point, to: nil)) ?? point
+        return "\(Double(point.x - box.minX)),\(Double(point.y - box.minY)),\(Double(client.x)),\(Double(client.y))"
     }
 
     /// The node from whose view UIKit shows a context menu (D4). A request for
@@ -329,21 +330,16 @@ final class DragSources: NSObject, DragOutSources, UIDragInteractionDelegate {
     }
 
     /// The node itself, over the controller's view, so a strip that clips does
-    /// not cut the lift, on its own layer fill, which UIKit's lifted copy
-    /// leaves out, or as its clip path shapes it (`LiftTarget.clipLift`): the
-    /// context menu's preview of a node, which a node with both lifts once
-    /// (D4).
+    /// not cut the lift, in the outline and on the ground `LiftTarget.lift(of:for:)`
+    /// gives the drag: the context menu's, but for the ground of a node with no
+    /// fill and no lift of its own, which is clear here, so light text and a
+    /// transparent picture lift as they show (D4).
     static func preview(of view: NodeView) -> UITargetedDragPreview? {
         guard !view.isHidden else { return nil }
-        let parameters = UIDragPreviewParameters()
-        if let lift = LiftTarget.clipLift(view) {
-            parameters.visiblePath = lift.outline
-            parameters.backgroundColor = lift.ground
-        } else {
-            parameters.visiblePath = LiftTarget.rounded(view)
-            parameters.backgroundColor = view.ownFill.flatMap { $0.alpha > 0 ? UIColor(cgColor: $0) : nil } ?? .clear
-        }
-        guard let target = LiftTarget.target(view, around: parameters.visiblePath?.bounds) else { return nil }
+        let lift = LiftTarget.lift(of: view, for: .drag), parameters = UIDragPreviewParameters()
+        parameters.visiblePath = lift.outline
+        if let ground = lift.ground { parameters.backgroundColor = ground }
+        guard let target = LiftTarget.target(view, around: parameters.visiblePath?.bounds, detached: true) else { return nil }
         return UITargetedDragPreview(view: view, parameters: parameters, target: target)
     }
 

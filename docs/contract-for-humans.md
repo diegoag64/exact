@@ -1043,13 +1043,14 @@ component App
       text "A padded panel"
 ```
 
-The element's own attributes override its class. `class=(selected ? Active :
-Idle)` chooses between two named styles. This is not CSS selector matching, a
+The element's own attributes override its class. `class=(c1 ? Active : c2 ?
+Pending : none)` chooses among named styles (or `none`, up to 16 arms; constant
+conditions fold statically). This is not CSS selector matching, a
 cascade, or a string of multiple class names. Put computed values on the node;
 style bodies are constant. Style rows omitted by the selected style revert to
-their defaults rather than keeping the other style's previous value. A style
+their defaults rather than keeping another style's previous value. A style
 can also hold the props `backgroundMaterial`, `glassGroup` and `buttonStyle`.
-In a conditional class, each prop must be set in both styles or neither, unless
+In a conditional class, each prop must be set in all arms or none, unless
 the element supplies its own value. Use `backgroundMaterial="none"` to remove
 a material.
 
@@ -1254,7 +1255,9 @@ and linked checks describe the more specialized picker, sharing, formatting,
 scrolling, and delivery commands. Commands are distinct from pure functions:
 `openURL` does not return a Contract value, and a `fn` cannot issue it; to hear
 whether the URL opened, name an element, `openURL(url, "opened")`, whose `change`
-hears `opened` or `failed`. The compiler does not check most commands'
+hears `opened` or `failed`. On the web, pass `target="_self"` (`openURL(url,
+target="_self")`) to redirect the current tab to an `http` or `https` URL with
+`location.assign` (preserving Back); native hosts ignore `target`. The compiler does not check most commands'
 arguments, and hosts differ: headless Linux does not carry
 `openURL`. Check the host you target.
 
@@ -1505,7 +1508,7 @@ smaller and larger side), as CSS's `vh` is the viewport's and never a
 dialog's, so `height: 50vh` is half the screen at any sheet height
 and `min-height: 100vh` opens the sheet at its tallest. A scrolling route is
 measured the same way; its rows can keep the default `flex-shrink: 1`. On a window
-narrower than 900 pixels the web's sheet opens at the height iOS opens it at, its foot on
+narrower than 840 pixels the web's sheet opens at the height iOS opens it at, its foot on
 the window's, and stays there: it has no grabber and is not dragged between
 heights. A route pushed inside it stays in it at that height, as in UIKit's
 sheet. It is the tallest sheet in a window under 480 pixels tall (UIKit's compact
@@ -1558,7 +1561,10 @@ caption displays the application label.
 [AOSP window decoration source](https://android.googlesource.com/platform/frameworks/base.git/+/f4e211cf82c8c3bffa3afd671e66c95eafdd28ad/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DesktopModeWindowDecoration.java#780)
 
 Use `scroll document` for document scrolling and ordinary `scroll` for an inner
-scrollport. Both need a bound. Route rows can declare `render`, `activate`,
+scrollport. Both need a bound. A route the window shows alone also scrolls the
+page with its own `scroll`, unmarked, where the route is its `header`, boxes
+above the scroller and the scroller filling the rest; `document=false` keeps it
+inner (LLP 1048.003 D4). Route rows can declare `render`, `activate`,
 `paint` and `pages` policies for the site's build, rendering and client-side view.
 Leave `activate` unsaid unless a page needs otherwise: a rendered page then
 loads no script until the reader acts, when nothing on it needs the runtime sooner
@@ -1677,7 +1683,7 @@ For direct manipulation, `pan`, `panrelease`, `heightrelease`,
 The transform pair must be declared together. The height, transform and reorder
 drags start only from a handle that names its target's `id` with `heightDragFor`,
 `transformDragFor` or `reorderFor`, and `reorderdrop` belongs to a vertical
-`list virtualized=true`, whose rows are the only ones a host can drag. The platform owns gesture
+`list virtualized=true` or a grouped settings list, whose reorder rows are keyed by strings. The platform owns gesture
 recognition and competition with scrolling; Contract does not define a general
 gesture arena. A `heightDragFor` handle names its unique strict ancestor by `id`.
 The target needs `box-sizing="border-box"` and a finite nonnegative point height

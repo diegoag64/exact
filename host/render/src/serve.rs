@@ -3,9 +3,11 @@
 //!
 //! A route declared `render=build`, `cached` or `request`, and any location
 //! the router sends to its not-found route, is rendered with a new
-//! runner and module realm (D10), then composed over the
-//! built shell ([`crate::page`]). A `client` route gets the shell. Files
-//! in the public part of `dist/` are served as they are; `/.exact/health` answers `ok`.
+//! runner and module realm (D10), then composed over the built shell
+//! ([`crate::page`]), a JavaScript build's with the rules of its analyzed
+//! sheet the page selects (LLP 1048.007 D4). A `client` route gets the
+//! shell. Files in the public part of `dist/` are served as they are;
+//! `/.exact/health` answers `ok`.
 //! Renders run on a fixed set of workers behind a bounded queue: a request
 //! that finds the queue full is a 503 at once. A failed render, or one that
 //! panics, is a 500 and the server keeps serving. Each render prints one
@@ -129,11 +131,15 @@ struct Shared {
     content: std::collections::HashSet<String>,
     /// The shell is the JavaScript runtime's.
     js: bool,
-    /// Its places, read once, and its early head ([`page::head_js`]) with the
-    /// entry's preloads and without, when the plan alone decides the pages'
-    /// `lang` and `dir` (no locale slot, or one table at most): a page may
-    /// then go in two parts.
-    early: Option<(page::Js, [String; 2])>,
+    /// Build-time `data-exact-media` and media asset hash tables (JS builds).
+    tables: exact_web::document::NodeTables,
+    /// What a JavaScript shell's pages are composed from, with the build's
+    /// analyzed sheet; none for another shell, or when no route renders.
+    composed: Option<page::Js>,
+    /// Its early head ([`page::head_js`]) with the entry's preloads and
+    /// without, when the plan alone decides the pages' `lang` and `dir` (no
+    /// locale slot, or one table at most): a page may then go in two parts.
+    early: Option<[String; 2]>,
 }
 
 struct CachedPage {
@@ -187,7 +193,12 @@ impl Server {
         let csp = csp::headers(grants, &serve.dist, &shell, serve.origin.as_deref())
             .map_err(std::io::Error::other)?;
         let permissions = exact_runner::device::permissions_policy(grants);
-        let reads = crate::viewport::Reads::of(&plan);
+        let js = page::is_js(&shell);
+        let reads = if js {
+            crate::viewport::Reads::of_code(&plan)
+        } else {
+            crate::viewport::Reads::of(&plan)
+        };
         let mut page_headers = reads.headers();
         if !permissions.is_empty() && !invalid_header(&permissions) {
             page_headers.insert_str(0, &format!("Permissions-Policy: {permissions}\r\n"));
@@ -217,18 +228,19 @@ impl Server {
             })
         });
         let hints = crate::stream::preload_paths(&shell);
-        let js = page::is_js(&shell);
-        // The build's analyzed sheet (LLP 1048.007 D4).
-        let rules = std::fs::read_to_string(serve.dist.join(".gen/page-style.json")).ok();
-        let early = lang.filter(|_| js).and_then(|(lang, dir)| {
-            let at = page::Js::of(&shell).ok()?;
-            let at = match &rules {
-                Some(rules) => at.with_rules(rules),
-                None => at,
-            };
-            let heads =
-                [true, false].map(|preload| page::head_js(&shell, &at, &lang, dir, preload, false));
-            Some((at, heads))
+        // @ref LLP 1048.007 D4 — a rendered page carries its own rules of the build's analyzed sheet, whatever the
+        // plan's locales; a site that renders a page and lacks the sheet or the node tables does not start.
+        let renders = |r: &exact_plan::RoutesRow| r.notfound || r.render != RenderPolicy::Client;
+        let (composed, tables) = if js && plan.routes.iter().any(renders) {
+            let (at, tables) = crate::files::js_site(&serve.dist, &shell)
+                .and_then(|site| crate::files::same_plan(&site.1, &plan).map(|()| site))
+                .map_err(std::io::Error::other)?;
+            (Some(at), tables)
+        } else {
+            Default::default()
+        };
+        let early = lang.zip(composed.as_ref()).map(|((lang, dir), at)| {
+            [true, false].map(|preload| page::head_js(&shell, at, &lang, dir, preload, false))
         });
         let content = crate::files::content_files(&serve.dist)
             .into_values()
@@ -253,6 +265,8 @@ impl Server {
                 hints,
                 content,
                 js,
+                tables,
+                composed,
                 early,
             },
         })
@@ -289,7 +303,7 @@ impl Server {
                 let (state, ready) = &*waiting;
                 let mut answered = None;
                 // Its first render's realm, before any request.
-                crate::make_realm(data);
+                crate::make_realm(data, &shared.plan);
                 loop {
                     // Free for the next request, and the last one's
                     // connection handed off to close, under one lock: a
@@ -333,7 +347,7 @@ impl Server {
                         // now, and the next one made while nothing waits.
                         crate::retire_renders();
                         if state.lock().unwrap().0.is_empty() {
-                            crate::make_realm(data);
+                            crate::make_realm(data, &shared.plan);
                         }
                         if !keep || !crate::stream::idle(&stream, state, &stop) {
                             break Some(stream);
@@ -1233,9 +1247,10 @@ fn document<D: DataSource + 'static>(
     let head = shared
         .early
         .as_ref()
+        .zip(shared.composed.as_ref())
         .filter(|_| request.navigate && !request.cdn && request.if_none_match.is_none())
         .zip(early)
-        .map(|((at, heads), out)| (at, heads[usize::from(!preload)].clone(), out));
+        .map(|((heads, at), out)| (at, heads[usize::from(!preload)].clone(), out));
     let mut flush = head.map(|(at, head, out)| {
         if preload {
             crate::stream::hint(out, &shared.hints);
@@ -1279,6 +1294,7 @@ fn document<D: DataSource + 'static>(
                 late,
                 MAX_PAGE.saturating_sub(head.len()),
                 checkpoints,
+                Some(&shared.tables),
                 &mut send,
             )? {
                 streamed_body = true;
@@ -1301,6 +1317,7 @@ fn document<D: DataSource + 'static>(
             crate::render_time(),
             &shared.delivery,
             faults.as_ref(),
+            shared.js.then_some(&shared.tables),
         )
         .and_then(|rendered| {
             let html = match &flush {
@@ -1317,10 +1334,8 @@ fn document<D: DataSource + 'static>(
                             checkpoints,
                         )
                 }
-                None => match &shared.early {
-                    Some((at, _)) => {
-                        crate::page::page_with(&shared.shell, at, &rendered, checkpoints)
-                    }
+                None => match &shared.composed {
+                    Some(at) => crate::page::page_with(&shared.shell, at, &rendered, checkpoints),
                     None => page::page_at(&shared.shell, &rendered, checkpoints)?,
                 },
             };

@@ -83,10 +83,10 @@ impl Described {
 /// font directories and `EXACT_FONTS`. Read once; every catalog copies it.
 pub(super) struct Installed {
     #[cfg(target_os = "android")]
-    pub symbols: Arc<super::android_symbols::Families>,
+    pub symbols: super::android_symbols::LazyFamilies,
     pub collection: Collection,
     /// Each file's blob id and path, for the Canvas host (LLP 1076 §3.3).
-    pub files: HashMap<u64, Arc<Path>>,
+    pub files: HashMap<u64, Arc<str>>,
     /// What fontconfig's own files name for the generic families, else
     /// fontdb's defaults (the host's sans, serif and monospace choices
     /// start from them, as they did over fontdb).
@@ -137,7 +137,10 @@ pub(super) fn installed() -> &'static Installed {
         }
         Installed {
             #[cfg(target_os = "android")]
-            symbols: Arc::new(super::android_symbols::Families::system(&mut registry.collection, &registry.files)),
+            symbols: super::android_symbols::LazyFamilies::from_collection(
+                &mut registry.collection,
+                &registry.files,
+            ),
             collection: registry.collection,
             files: registry.files,
             generics,
@@ -148,7 +151,7 @@ pub(super) fn installed() -> &'static Installed {
 /// Faces being registered: one blob per file, faces grouped by family.
 pub(super) struct Registry {
     pub collection: Collection,
-    pub files: HashMap<u64, Arc<Path>>,
+    pub files: HashMap<u64, Arc<str>>,
     pub sources: HashMap<Arc<Path>, SourceInfo>,
     pub faces: usize,
 }
@@ -171,7 +174,11 @@ impl Registry {
             return source.clone();
         }
         let blob = file_blob(path.clone());
-        self.files.insert(blob.id(), path.clone());
+        // A path that is not UTF-8 has no name to give the Canvas host, which
+        // then takes the face's bytes.
+        if let Some(name) = path.to_str() {
+            self.files.insert(blob.id(), Arc::from(name));
+        }
         let source = SourceInfo::new(SourceId::new(), SourceKind::Memory(blob));
         self.sources.insert(path.clone(), source.clone());
         source

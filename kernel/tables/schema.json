@@ -403,7 +403,8 @@
     {
       "id": 15,
       "name": "type",
-      "kind": "str"
+      "kind": "str",
+      "measure": true
     },
     {
       "id": 16,
@@ -651,6 +652,11 @@
       "kind": "str"
     },
     {
+      "id": 361,
+      "name": "writingSuggestions",
+      "kind": "str"
+    },
+    {
       "id": 63,
       "name": "emojiPicker",
       "kind": "bool"
@@ -769,6 +775,12 @@
       "name": "navigationSplit",
       "kind": "str",
       "_comment": "@ref LLP 1127 D1: on a stack's root route, \"split\" or a width, a whole number from 1 to 999999 in digits with no leading zero (CSS px, points: the list column's preferred width), asks for the split, and \"none\" pushes on every host; unsaid, the web and an iPhone push, and the Mac (LLP 1115.002 D4), the painted hosts and an iPad outside a tab (LLP 1127 D19, D22) split a list whose rows push. On iPad, \"split\" on the first route puts a split view in its tab or window at the platform column width, even for a custom primary without a directory list; a tab stays a stack by default. @ref LLP 1116.006 D2: \"placeholder\" on a plain box that is the root route's own child is the detail pane's while nothing is selected, in place of the platform's, and asks for the split; the lowerer makes it `display: none`, which the web shell overrides there."
+    },
+    {
+      "id": 356,
+      "name": "navigationSplitRestore",
+      "kind": "str",
+      "_comment": "@ref LLP 1127 D12: on the root route of a stack that splits, whether it shows again what a Back to the list at a compact width left: \"auto\" or unsaid is the platform's (kept on iOS; the empty detail on the web and the painted hosts), \"none\" the empty detail."
     },
     {
       "id": 328,
@@ -978,6 +990,12 @@
       "name": "scrollZoom",
       "kind": "float",
       "_comment": "@ref LLP 1057.001.000 D2: a zoomable scroll container's zoom, as `scrollTop` is its offset: the scale it opens at and moves to when the written value changes, clamped to its range."
+    },
+    {
+      "id": 352,
+      "name": "navigationInspector",
+      "kind": "bool",
+      "_comment": "@ref LLP 1127 §7: on a sheet route (`navigationPresentation=\"modal\"`), the sheet is an inspector: where iOS shows its stack as an expanded split, the route is the split's inspector column beside the detail, as SwiftUI's `inspector(isPresented:)` is; a compact width and every other host keep the sheet."
     },
     {
       "id": 110,
@@ -1741,6 +1759,24 @@
       "_comment": "@ref LLP 1094.000 D14: the name a destination is offered for each admitted file, newline-joined beside `dataTransferFiles`, empty for a file's own. The runner's, never authored."
     },
     {
+      "id": 357,
+      "name": "dataTransferMarkup",
+      "kind": "str",
+      "_comment": "@ref LLP 1094.000 D19: `DataTransfer(html=)` as the compiler binds it, markup the author wrote with data as `escapeHtml` and `cssValue` give it. The runner reads it, admits its pictures, links, attributes and declarations and writes `dataTransferHtml`; it reaches no host. The compiler's, never authored."
+    },
+    {
+      "id": 358,
+      "name": "dataTransferHtml",
+      "kind": "str",
+      "_comment": "@ref LLP 1094.000 D19: the drag's formatted text in its canonical form (plan/src/drag_html): D19's elements, each `style` its longhands in the property table's order, attributes quoted, text escaped, UTF-8; each picture's `src` an admitted file or picture. Its colour roles are names, which each host resolves as the drag begins. The runner's, never authored."
+    },
+    {
+      "id": 359,
+      "name": "dataTransferPictures",
+      "kind": "str",
+      "_comment": "@ref LLP 1094.000 D19: `DataTransfer(pictures=)`, the pictures of a drag whose `files` are empty as bound, newline-joined; the runner admits them in place, as D2 admits a file. The compiler's, never authored."
+    },
+    {
       "id": 255,
       "name": "statusBarAnimation",
       "kind": "str",
@@ -2040,6 +2076,12 @@
       "_comment": "@ref LLP 1115 §2 (what the author writes wins): on a menu's popover column (a menu or a submenu) or on one of its rows, whether a pick on the row leaves the menu open. The row's own value wins over its popover's, which reaches no submenu. Unset, a pick closes the menu, the platform's. A row that follows a link, opens something, or hides a menu it is in closes it anyway. iOS sets UIKit's `keepsMenuPresented` on the row and updates the open menu after each pick, except in the edit menu a keyboard's menu key opens; the web keeps a menu open until a row hides it, as before; macOS, tvOS, Android, Linux and Windows close it at every pick and ignore it."
     },
     {
+      "id": 351,
+      "name": "rowDisclosure",
+      "kind": "str",
+      "_comment": "@ref LLP 1084.000 D1, D5, D6: on a forward chevron a list's row owns, the row's disclosure: `semantic`, which each host shows or hides by its platform's convention for the list it is in (D3), or `always`, shown on every host. Set by Contract on each such image, never written by an author; the author's `disclosure=\"always\"` on the image says `always`."
+    },
+    {
       "id": 303,
       "name": "glassInteractive",
       "kind": "bool",
@@ -2163,7 +2205,7 @@
       "id": 341,
       "name": "navigationFullSizeContent",
       "kind": "str",
-      "_comment": "@ref LLP 1123 D7, D16: `true` or `false`: whether AppKit's content runs under its chrome. On a popover route, `NSPopover.hasFullSizeContent` (default `false`); on the window's root route, the window's `.fullSizeContentView` (unsaid, the host's own choice)."
+      "_comment": "@ref LLP 1123 D7, D16, LLP 1115.001 D10: `true` or `false`: whether a route's surface runs under platform chrome. On macOS, a popover route's `NSPopover.hasFullSizeContent` (default `false`) or the window's root route `.fullSizeContentView`; on Android/painted hosts, a `modal` route extends its full-height sheet behind the status bar to `y = 0` with real top safe-area clearance."
     },
     {
       "id": 342,
@@ -2236,6 +2278,42 @@
       "name": "navigationWidthFollowsPreferredContentSize",
       "kind": "str",
       "_comment": "@ref LLP 1123 D7: `true` or `false` (the default): whether a sheet attached to a compact-height window's bottom edge takes its content's preferred width, as a popover route's sheet in a compact width does. UIKit's `widthFollowsPreferredContentSizeWhenEdgeAttached`."
+    },
+    {
+      "id": 353,
+      "name": "keyboardAvoidance",
+      "kind": "str",
+      "_comment": "@ref LLP 1123 D7: 'none' leaves the paired search viewport's platform and root keyboard policy in effect."
+    },
+    {
+      "id": 354,
+      "name": "searchStyle",
+      "kind": "str",
+      "_comment": "@ref LLP 1141.002 D4: 'minimized' opens a projected iOS header search from its native bar button."
+    },
+    {
+      "id": 355,
+      "name": "searchResultsPlacement",
+      "kind": "str",
+      "_comment": "@ref LLP 1127.000 D1: 'detail' puts paired header search results in an iOS split's secondary column while the split is expanded."
+    },
+    {
+      "id": 360,
+      "name": "headThemeColor",
+      "kind": "str",
+      "_comment": "@ref LLP 1048.003 D1 (amended 2026-11-30): dynamic <meta name=\"theme-color\"> override on web."
+    },
+    {
+      "id": 362,
+      "name": "deliveryHold",
+      "kind": "bool",
+      "_comment": "@ref LLP 1030.003 D5 (amended 2026-11-30, #2392): mounted-scoped boolean hold on any element. While any mounted element in a live session has deliveryHold=true, warm OTA replacements (immediate and queued deliveryActivate()) wait with hold reason \"app\"; cold launches and manual developer reloads are unaffected."
+    },
+    {
+      "id": 363,
+      "name": "overscan",
+      "kind": "str",
+      "_comment": "@ref LLP 1123 D16: the first root's overscan compensation on tvOS, `scale`, `inset-bounds` or `none` (`UIScreen.overscanCompensation`); unsaid, the screen keeps its own."
     }
   ],
   "_enums": "Wire discriminant is the 0-based index. An unknown discriminant is a typed decode rejection, never a fallback. refused: keywords the wire carries and the compiler refuses an author, because no presenter builds them (LLP 1043.000 §3 D1); `contract vocab` lists the others. No wire reads it, so it is outside the digest.",
@@ -2400,7 +2478,8 @@
         "relative",
         "absolute",
         "static",
-        "sticky"
+        "sticky",
+        "fixed"
       ],
       "default": "static"
     },
@@ -4732,7 +4811,7 @@
       "field": "animation_timeline",
       "rare": true,
       "codec": "animation-timeline",
-      "_comment": "@ref LLP 1057.003 D1, D5: CSS `animation-timeline`, `auto | <dashed-ident> | scroll([nearest | root | self] || <axis>) | view(<axis> || <inset>{1,2})` (one value for all the node's animations; a list is refused): the node's animations are held at the named or anonymous timeline's progress (a scroll, view or drag timeline), never played on the clock. @ref LLP 1055.002 D2: a fifth value, `-exact-clock(<ident>)`, keeps them on the clock from a start every animation on that clock timeline shares, a deviation LLP 1001 declares."
+      "_comment": "@ref LLP 1057.003 D1, D5: CSS `animation-timeline`, `auto | none | <dashed-ident> | scroll([nearest | root | self] || <axis>) | view(<axis> || <inset>{1,2})` (one value for all the node's animations; a list is refused): `none` leaves the node's animations with no timeline, and a named or anonymous timeline holds them at that timeline's progress (a scroll, view or drag timeline), never played on the clock. @ref LLP 1055.002 D2: `-exact-clock(<ident>)` keeps them on the clock from a start every animation on that clock timeline shares, a deviation LLP 1001 declares."
     },
     {
       "bit": 149,
@@ -4865,9 +4944,9 @@
       "bit": 165,
       "field": "symbol_effect",
       "codec": "enum:SymbolEffect",
-      "_comment": "@ref LLP 1077 D12: not CSS. An SF Symbol effect. With `symbolEffectValue`, one with a discrete form (all but scale) plays once each time the value changes; without it, one with an indefinite form runs while set (bounce, wiggle, breathe and rotate from iOS 18 and macOS 15); replace plays when the source changes. The web stands in for bounce, pulse and scale.",
+      "_comment": "@ref LLP 1077 D12: not CSS. An SF Symbol effect. With `symbolEffectValue`, one with a discrete form (all but scale) plays once each time the value changes; without it, one with an indefinite form runs while set (bounce, wiggle, breathe and rotate from iOS 18 and macOS 15); replace plays when the source changes. The web and the painted hosts stand in for bounce, pulse and scale.",
       "hosts": [
-        { "host": "painted", "fidelity": "none", "why": "no symbol effect is drawn; the symbol stays still" }
+        { "host": "painted", "fidelity": "best-effort", "why": "it stands in for bounce, pulse and scale as the web does, over the image's scale and opacity; the other effects stay still" }
       ],
       "cold": true
     },
@@ -6022,7 +6101,7 @@
       "field": "safe_area_reach",
       "rare": true,
       "codec": "enum:SafeAreaReach",
-      "_comment": "@ref LLP 1123 D13: `-exact-safe-area-reach: auto | none | <edges>`, SwiftUI's `background(_:ignoresSafeAreaEdges:)` and `overlay(_:ignoresSafeAreaEdges:)`, one of its two rows: `auto`, the initial value, reaches for a scroller and for a box with a plain background colour; `edges` reaches on the edges safe_area_reach_edges names, none for `none`. On a reached edge where the box's border edge meets or lies inside the area that reaches it, its native view reaches the outer side of that area, outset with its bounds origin shifted so its subviews stay where layout put them, no further than the padding edge of an ancestor that stops reach (D13). It changes where the box paints and takes touches, never its layout or its incoming observations. Not inherited."
+      "_comment": "@ref LLP 1123 D13: `-exact-safe-area-reach: auto | none | <edges>`, SwiftUI's `background(_:ignoresSafeAreaEdges:)` and `overlay(_:ignoresSafeAreaEdges:)`, one of its two rows: `auto`, the initial value, reaches for a scroller, for a box with a plain background colour, and for a box its host mounts a content owner's native container in (`Kernel::holder_reach`, which the host applies), on the edges where Exact reserves nothing for it; `edges` reaches on the edges safe_area_reach_edges names, none for `none`. On a reached edge where the box's border edge meets or lies inside the area that reaches it, its native view reaches the outer side of that area, outset with its bounds origin shifted so its subviews stay where layout put them, no further than the padding edge of an ancestor that stops reach (D13). It changes where the box paints and takes touches, never its layout or its incoming observations. Not inherited."
     },
     {
       "bit": 295,
@@ -6082,6 +6161,7 @@
     {
       "bit": 301,
       "field": "list_style_type",
+      "terminal": "admit",
       "codec": "enum:ListMarkerType",
       "inherited": true,
       "_comment": "CSS Lists 3 §3.4. Supplies the marker for an HTML list item."
@@ -6226,6 +6306,22 @@
       "codec": "aspect-fit",
       "rare": true,
       "_comment": "@ref LLP 1123 D16: `-exact-safe-area-aspect-fit: none | <ratio>`, on the first authored root of a standalone `cover` session with no native primary container: the window's `safeAreaAspectFitLayoutGuide` at that ratio, width over height, gives the root's border box its origin and size, the document viewport unchanged. `none`, the initial value, claims no guide. Not inherited."
+    },
+    {
+      "bit": 319,
+      "field": "lift_shape",
+      "capability": "effects",
+      "rare": true,
+      "codec": "lift-shape",
+      "_comment": "@ref LLP 1077 D20, LLP 1094.000 D4: not CSS. `-exact-lift-shape: auto | <basic-shape>`, the outline UIKit lifts the node in for its drag and its context menu, by `clip-path`'s basic shapes on the border box and not cut to it, so a platter can reach past the node without moving its layout. `auto`, the initial value, is the node's own outline. Only the lift reads it. Not inherited."
+    },
+    {
+      "bit": 320,
+      "field": "lift_background",
+      "codec": "auto-color",
+      "rare": true,
+      "default": "auto",
+      "_comment": "@ref LLP 1077 D20, LLP 1094.000 D4: not CSS. `-exact-lift-background: auto | <color>`, the ground UIKit lifts the node on for its drag and its context menu, in place of the node's own fill; `transparent` is no ground. `auto`, the initial value, is D4's order: the node's fill, UIKit's under an authored shape, else clear in the drag and UIKit's in the menu. Only the lift reads it. Not inherited."
     }
   ],
   "_transitions": "The `transition` row is CSS `transition` (LLP 1002): count u8 (≤8), then per declaration property u8 (0 all, then 1 + `Property`: 1 translate, 2 scale, 3 rotate, 4 opacity, 5 height, 6 stroke-dashoffset, 7 r, 8 color, 9 background-color, 10 fill, 11 stroke, 12 cx, 13 cy, 14 x, 15 y, 16 rx, 17 ry, 18 border-top-color, 19 border-right-color, 20 border-bottom-color, 21 border-left-color, 22 -exact-tint-color, 23 box-shadow — LLP 1062; 24, box-shadow's colour alone, is refused; 25 font-weight, 26 font-stretch, 27 font-variation-settings — LLP 1019 §13 D10; 28 is CSS's `border-color` shorthand; 29 is a path's `d`, LLP 1055.000 D15; 30 is `filter`, LLP 1003.002; 31 is a box's `clip-path`, LLP 1003.003), duration f32 s, delay f32 s, easing u8 (0 linear, 1 ease, 2 ease-in, 3 ease-out, 4 ease-in-out, 5 cubic-bezier + 4×f32, 6 steps + u16 count + u8 position, 7 spring + f32 stiffness/damping/mass, 8 linear() + u8 count + count×(f32 input, f32 output)). Its Rust type lives in exact-motion; the kernel owns the bytes.",
@@ -6520,6 +6616,9 @@
         "name": "presence"
       },
       {
+        "name": "shareAck"
+      },
+      {
         "name": "svg"
       },
       {
@@ -6676,6 +6775,10 @@
           "member": "layoutProvisional",
           "codec": "bool"
         },
+        "refused": {
+          "member": "refused",
+          "codec": "bool"
+        },
         "canvasImages": {
           "member": "canvasImages",
           "codec": "strings"
@@ -6762,6 +6865,10 @@
         },
         "mustFinish": {
           "member": "mustFinish",
+          "codec": "optionalBool"
+        },
+        "deliveryHold": {
+          "member": "deliveryHold",
           "codec": "optionalBool"
         },
         "orientationlock": {
@@ -9449,7 +9556,7 @@
     ["grouped-separator-gap", "style length", "unset", 1, "unset", "unset"],
     ["grouped-separator-end", "style length", 0, 10, 0, 0],
     ["grouped-row-min-height", "style length", 52, 36, 52, 52, 56],
-    ["grouped-row-padding-block", "style length", "unset", 10, "unset", "unset", 8],
+    ["grouped-row-padding-block", "style length", 15, 10, 15, 15, 8],
     ["grouped-row-inset", "style length", 16, 10, 16, 16, 16],
     ["grouped-row-padding-end", "style length", 16, 10, 16, 16, 16],
     ["grouped-swipe-margin", "style length", 0, 10, 0, 0],
@@ -9460,7 +9567,7 @@
     ["grouped-value-gap", "style length", "-exact-accessibility-stack-gap", 8, "-exact-accessibility-stack-gap", "-exact-accessibility-stack-gap"],
     ["grouped-stack-min-height", "style length", 52, 36, 52, 52, 72],
     ["grouped-stack-padding-block", "style length", 15, 10, 15, 15, 8],
-    ["grouped-lines-padding-block", "style length", 15, 0, 15, 15, 0],
+    ["grouped-lines-padding-block", "style length", 0, 0, 0, 0, 0],
     ["grouped-stack-gap", "style length", 0, 3, 0, 0],
     ["grouped-subtitle-gap", "style length", "unset", 3, "unset", "unset"],
     ["grouped-symbol-width", "style length", "-exact-list-symbol-width", 16, "-exact-list-symbol-width", "-exact-list-symbol-width"],
@@ -9528,8 +9635,8 @@
     ["select-padding-end", "length", "2em"],
     ["file-padding-block", "length", "0.375em"],
     ["file-gap", "length", "0.75em"],
-    ["switch-width", "length", 38, 38, 38, "2.25em"],
-    ["switch-height", "length", 22, 22, 22, "1.25em"],
+    ["switch-width", "length", 38, 38, 38, "2.25em", 52],
+    ["switch-height", "length", 22, 22, 22, "1.25em", 32],
     ["switch-thumb", "number", 0.76],
     ["range-height", "length", 16, 16, 16, "1.25em"],
     ["range-track", "length", 4],
@@ -9577,7 +9684,7 @@
     ["menu-row-gap", "length", "0.5em"],
     ["popover-padding", "length", "1rem"],
     ["popover-margin", "length", 16],
-    ["sheet-wide", "length", 900],
+    ["sheet-wide", "length", 840],
     ["sheet-width", "length", "35rem"],
     ["sheet-height", "length", "45rem"],
     ["sheet-margin", "length", 64],
@@ -9633,6 +9740,8 @@
     ["outlined-button-disabled-outline", "number", "unset", "unset", "unset", "unset", 0.1],
     ["text-button-padding-inline", "length", "unset", "unset", "unset", "unset", 12],
     ["text-button-padding-with-icon", "length", "unset", "unset", "unset", "unset", 16],
+    ["segmented-control-height", "length", 31, "unset", 31, "unset"],
+    ["segmented-control-height-large", "length", 48, "unset", 48, "unset"],
     ["segmented-button-height", "length", "unset", "unset", "unset", "unset", 40],
     ["segmented-button-min-width", "length", "unset", "unset", "unset", "unset", 58],
     ["segmented-button-padding-inline", "length", "unset", "unset", "unset", "unset", 12],
@@ -9655,6 +9764,11 @@
     ["radio-dot", "length", "unset", "unset", "unset", "unset", 12],
     ["radio-stroke", "length", "unset", "unset", "unset", "unset", 2],
     ["radio-disabled-opacity", "number", "unset", "unset", "unset", "unset", 0.38],
+    ["switch-outline", "length", "unset", "unset", "unset", "unset", 2],
+    ["switch-thumb-on", "length", "unset", "unset", "unset", "unset", 24],
+    ["switch-thumb-off", "length", "unset", "unset", "unset", "unset", 16],
+    ["switch-disabled-track", "number", "unset", "unset", "unset", "unset", 0.12],
+    ["switch-disabled-thumb", "number", "unset", "unset", "unset", "unset", 0.38],
     ["touch-target", "length", "unset", "unset", "unset", "unset", 48]
   ],
   "_scale": "@ref LLP 1121 stage 11 B (ruling 3, theme2's approvals 09:56 and 10:57). The base scale: nine names an app's views read with no design defining them (`space.xs` to `space.xl`, `radius.sm` to `radius.full`), each a length in each column the metrics table has, and the terminal's. Each row: the name, then its cell for iOS, the Mac, the neutral look, Android's Material look and the terminal. There is no web column: every web build draws the neutral look, so `Column::Web` (a process that says no column, and Material's fallback) reads the neutral cell (theme2, 2026-10-19). A cell is never a bare number: it says where its value comes from, and the build refuses any other form (no arithmetic, no literal without a source). `=<metric>`: that metrics row's value in the same column (a `length`, or a `style` row's px), read when the kernel builds, so the cell cannot drift from it; only where the metric names the same role (a row's inset is space.md, a row gap space.sm, a control's corner radius.md, a card's or surface's corner radius.lg, a mark's corner radius.sm). `{\"stretch\": \"=<metric>\", \"why\": \"…\"}` (LLP 1121 stage 13 D5): that metrics row's value as `=<metric>` reads it, for a role it doesn't name, where theme2 ruled the stretch; `why` says why in a line, and docs/scale-measured.md's `=<metric>` entry under Role stretches gives the measurement and the ruling (the Mac's space.xl). `{\"px\": n, \"measured\": id}`: a value measured on the platform, `id` an entry of docs/scale-measured.md saying what was drawn or read, where, how and the number (scripts/measure-scale.mjs). `{\"px\": n, \"guideline\": id}`: a value a published guideline states (Material 3's spacing and shape scales), or the neutral look's own steps (LLP 1115.000 D17), `id` an entry of the same page with its citation. `full` (radius.full only): one oversized length, `style::scale::RADIUS_FULL`, which every host clamps into a pill by CSS's corner-overlap rule. The terminal's cells: `{\"cells\": n}`, a spacing of n cells (`n ch`), and `0` for a radius, which a terminal never draws. Units are px (points) with no Dynamic Type scaling (ruling 6; QUEUE has the opt-in). A kernel test holds every cell to its source and each look's steps in order (xs \u2264 sm \u2264 md \u2264 lg \u2264 xl, radius sm \u2264 md \u2264 lg; radius.full left out); `style::scale` is the one table any reader of the base takes (the design server's describe, resolve and explain read it in stage 10's D).",

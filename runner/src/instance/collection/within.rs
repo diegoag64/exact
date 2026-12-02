@@ -4,13 +4,16 @@ use super::*;
 
 impl Collection {
     /// A host may travel inside measured coverage without asking the owner.
-    /// Pins across a gap do not extend that coverage (LLP 1171 D21).
+    /// Pins across a gap do not extend that coverage (LLP 1171 D21). Not
+    /// before the list is live: each report may be the one that first shows
+    /// a row in its port (`note_settled`, LLP 1010 §6.12).
     pub(super) fn built_window(&self) -> Option<CollectionWindow> {
         let g = self.geometry.as_ref()?;
-        if self.fixed.is_some()
+        if !self.live
+            || self.fixed.is_some()
             || self.restored_at.is_some()
             || self.at_end
-            || self.follow_end
+            || (self.follow_end && self.correction.is_some())
             || self.target.is_some()
             || self.port_unknown
             || self.preview.is_some()
@@ -107,7 +110,9 @@ impl Collection {
             return Ok(None);
         };
         self.scrolling = fill.scrolling;
+        self.deep = fill.deep;
         self.reveal_shown(u);
+        self.note_settled();
         Ok(Some(edge))
     }
 
@@ -214,7 +219,20 @@ impl Collection {
             .all(|p| within.next().is_some_and(|r| r.position == p));
         let past = || self.mounted.iter().filter(|r| !inside(r.position));
         let hold = if self.reusing(u) { reuse::HOLD } else { 0 };
-        if !whole || past().count() > hold || past().any(|r| !self.spare(r)) {
+        // A deep window's held rows stay within [`far_viewports`] of what
+        // shows, as its full pass keeps them: a jump inside a tall row moves
+        // what shows, not the window's rows, and its neighbours were held
+        // however far they had fallen behind. A kept row (`keep-mounted`)
+        // stays wherever it is.
+        let (top, end) = (window.offset, window.offset + feedback.port_main);
+        let far = far_viewports(fill) * feedback.port_main;
+        let keeping = self.kept_rows();
+        let beyond = |r: &Mounted| {
+            fill.deep
+                && !keeping.contains(&r.position)
+                && self.distance(r.position, top, end).1 > far
+        };
+        if !whole || past().count() > hold || past().any(|r| !self.spare(r) || beyond(r)) {
             return Ok(None);
         }
         for i in 0..self.mounted.len() {

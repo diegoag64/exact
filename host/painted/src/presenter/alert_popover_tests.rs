@@ -1,5 +1,6 @@
 //! A non-modal popover follows HTML: opening it leaves the focus where it
-//! was unless something inside it autofocuses, and the page stays live: a
+//! was unless something inside it autofocuses or it is a `dialog`, which
+//! runs the dialog focusing steps, and the page stays live: a
 //! press outside an auto popover closes it and reaches what it lands on, a
 //! press on its invoker closes it, and a manual popover stays open. Modal
 //! dialogs and alerts keep the inert page and move the focus in. (`role="dialog"`
@@ -68,14 +69,14 @@ fn count(p: &Presenter<()>, slot: &str) -> Option<Value> {
 fn an_auto_popover_leaves_the_focus_on_its_invoker_and_a_tap_outside_reaches_the_page() {
     let mut p = boot(APP);
     tap(&mut p, "open");
-    assert!(p.alert.is_some(), "the popover is open");
+    assert!(!p.alerts.is_empty(), "the popover is open");
     assert_eq!(
         p.focus,
         Some(id(&p, "open")),
         "the focus stays on the invoker"
     );
     tap(&mut p, "probe");
-    assert!(p.alert.is_none(), "the tap outside light-dismisses it");
+    assert!(p.alerts.is_empty(), "the tap outside light-dismisses it");
     assert_eq!(
         count(&p, "probes"),
         Some(Value::Number(1.)),
@@ -106,9 +107,9 @@ fn a_non_neutral_popover_keeps_only_its_authored_padding() {
 fn a_click_outside_an_auto_popover_closes_it_and_presses_what_it_lands_on() {
     let mut p = boot(APP);
     click(&mut p, "open", 0.);
-    assert!(p.alert.is_some());
+    assert!(!p.alerts.is_empty());
     click(&mut p, "probe", 200.);
-    assert!(p.alert.is_none());
+    assert!(p.alerts.is_empty());
     assert_eq!(count(&p, "probes"), Some(Value::Number(1.)));
 }
 
@@ -116,14 +117,14 @@ fn a_click_outside_an_auto_popover_closes_it_and_presses_what_it_lands_on() {
 fn a_click_on_the_invoker_closes_its_open_popover_once() {
     let mut p = boot(APP);
     click(&mut p, "open", 0.);
-    assert!(p.alert.is_some());
+    assert!(!p.alerts.is_empty());
     click(&mut p, "open", 200.);
     assert!(
-        p.alert.is_none(),
+        p.alerts.is_empty(),
         "the invoker's toggle closes it, not reopens it"
     );
     click(&mut p, "open", 400.);
-    assert!(p.alert.is_some());
+    assert!(!p.alerts.is_empty());
 }
 
 #[test]
@@ -133,7 +134,7 @@ fn a_popover_focuses_what_autofocuses_inside_and_escape_returns_the_focus() {
     assert_eq!(p.focus, Some(id(&p, "other")));
     p.key_down("Escape", 300.);
     p.frame();
-    assert!(p.alert.is_none());
+    assert!(p.alerts.is_empty());
     assert_eq!(p.focus, Some(id(&p, "open")));
 }
 
@@ -143,7 +144,10 @@ fn a_manual_popover_stays_open_under_a_live_page() {
     tap(&mut p, "open");
     assert_eq!(p.focus, Some(id(&p, "open")));
     tap(&mut p, "probe");
-    assert!(p.alert.is_some(), "a manual popover has no light dismiss");
+    assert!(
+        !p.alerts.is_empty(),
+        "a manual popover has no light dismiss"
+    );
     assert_eq!(count(&p, "probes"), Some(Value::Number(1.)));
     assert_eq!(p.focus, Some(id(&p, "probe")));
     tap(&mut p, "save");
@@ -183,7 +187,7 @@ fn each_kind_keeps_its_own_focus_and_inertness() {
     ] {
         let mut p = boot(&source);
         tap(&mut p, "open");
-        assert!(p.alert.is_some(), "{kind}");
+        assert!(!p.alerts.is_empty(), "{kind}");
         let root = p.alert_root();
         let k = p.host.kernel();
         let inside = std::iter::successors(p.focus, |f| k.node(*f).and_then(|n| n.parent))
@@ -286,9 +290,9 @@ fn a_second_invoker_closes_the_open_popover_once() {
     );
     let mut p = boot(&source);
     click(&mut p, "open", 0.);
-    assert!(p.alert.is_some());
+    assert!(!p.alerts.is_empty());
     click(&mut p, "again", 200.);
-    assert!(p.alert.is_none(), "the second invoker's toggle closes it");
+    assert!(p.alerts.is_empty(), "the second invoker's toggle closes it");
 }
 
 /// The agent's tap on a page control the popover covers lands on the
@@ -311,7 +315,7 @@ fn the_agents_tap_on_a_covered_page_control_presses_nothing() {
     p.run_commands(|| ());
     p.frame();
     assert_eq!(count(&p, "probes"), Some(Value::Number(0.)));
-    assert!(p.alert.is_some(), "the press landed on the popover");
+    assert!(!p.alerts.is_empty(), "the press landed on the popover");
 }
 
 /// Tab goes from the invoker into its popover and from the popover's last
@@ -340,7 +344,7 @@ fn a_dialog_popover_focuses_its_first_stop() {
     );
     let mut p = boot(&source);
     tap(&mut p, "open");
-    assert!(p.alert.is_some());
+    assert!(!p.alerts.is_empty());
     assert_eq!(p.focus, Some(id(&p, "save")));
 }
 
@@ -358,7 +362,7 @@ fn a_manual_popover_gives_no_focus_back() {
     tap(&mut p, "open");
     assert_eq!(p.focus, Some(id(&p, "other")));
     tap(&mut p, "other");
-    assert!(p.alert.is_none());
+    assert!(p.alerts.is_empty());
     assert_ne!(p.focus, Some(id(&p, "open")));
 }
 
@@ -369,7 +373,7 @@ fn back_under_a_manual_popover_is_the_pages() {
     let mut p = boot(&APP.replace("popover=\"auto\"", "popover=\"manual\""));
     tap(&mut p, "open");
     assert!(!p.system_back(0.), "nothing to go back to");
-    assert!(p.alert.is_some());
+    assert!(!p.alerts.is_empty());
 }
 
 /// A page key the popover doesn't handle reaches the page's shortcuts.
@@ -516,7 +520,7 @@ fn a_dialog_popover_with_no_stop_focuses_itself() {
         .replace("        button \"Other\" testId=\"other\" height=30\n", "");
     let mut p = boot(&source);
     tap(&mut p, "open");
-    assert!(p.alert.is_some());
+    assert!(!p.alerts.is_empty());
     assert_eq!(p.focus, Some(id(&p, "menu")));
 }
 
@@ -530,9 +534,9 @@ fn a_close_command_outside_light_dismisses_an_auto_popover() {
     );
     let mut p = boot(&source);
     click(&mut p, "open", 0.);
-    assert!(p.alert.is_some());
+    assert!(!p.alerts.is_empty());
     click(&mut p, "shut", 200.);
-    assert!(p.alert.is_none());
+    assert!(p.alerts.is_empty());
 }
 
 /// Escape under a manual popover is the page's: a page shortcut hears it.
@@ -550,7 +554,7 @@ fn escape_under_a_manual_popover_reaches_the_page() {
     p.hardware_key("Escape", "Escape", false, false);
     p.run_commands(|| ());
     assert_eq!(count(&p, "probes"), Some(Value::Number(1.)));
-    assert!(p.alert.is_some());
+    assert!(!p.alerts.is_empty());
 }
 
 /// A popover opened with nothing focused does not take the page's keys:
@@ -565,7 +569,7 @@ fn an_unfocused_popover_does_not_hear_the_pages_keys() {
         .replace("role=\"dialog\" width=200", "role=\"dialog\" width=200 key=hear");
     let mut p = boot(&source);
     tap(&mut p, "open");
-    assert!(p.alert.is_some());
+    assert!(!p.alerts.is_empty());
     // As a programmatic opening with nothing focused leaves it.
     p.focus = None;
     p.key_down("x", 0.);
@@ -603,7 +607,7 @@ fn a_page_scrollbar_under_a_popover_takes_no_press() {
     p.pointer_up(x, y, 1.).unwrap();
     p.frame();
     assert_eq!(p.scroll_of(pane), (0., 0.));
-    assert!(p.alert.is_some());
+    assert!(!p.alerts.is_empty());
 }
 
 /// Tab from a focused node that is no stop (an autofocused `tabindex=-1`)
@@ -721,7 +725,7 @@ fn tab_from_a_focused_negative_index_control_in_an_unscoped_popover_uses_page_or
 "#;
     let mut p = boot(source);
     tap(&mut p, "before");
-    assert!(p.alert.is_some());
+    assert!(!p.alerts.is_empty());
     for (backward, expected) in [
         (false, ["inside", "before", "after"]),
         (true, ["before", "inside", "after"]),
@@ -877,12 +881,12 @@ fn a_former_invoker_light_dismisses() {
         );
     let mut p = boot(&source);
     click(&mut p, "open", 0.);
-    assert!(p.alert.is_some());
+    assert!(!p.alerts.is_empty());
     p.host.runner_mut().act("disarm", vec![]).unwrap();
     p.run_commands(|| ());
     p.frame();
     click(&mut p, "open", 200.);
-    assert!(p.alert.is_none());
+    assert!(p.alerts.is_empty());
 }
 
 /// Whether the popover is manual is read as it is now, not as it opened.
@@ -901,7 +905,7 @@ fn a_popover_turned_auto_hears_escape() {
     p.frame();
     p.key_down("Escape", 300.);
     p.frame();
-    assert!(p.alert.is_none());
+    assert!(p.alerts.is_empty());
 }
 
 /// In the accessibility tree a popover is no child of the page's scroller.
@@ -966,7 +970,7 @@ component App
             tap(&mut p, "link");
             p.run_commands(|| ());
             p.frame();
-            assert!(p.alert.is_some(), "the popover stays open");
+            assert!(!p.alerts.is_empty(), "the popover stays open");
             assert_eq!(
                 (p.focus, p.focus_start),
                 (None, Some(id(&p, "end"))),
@@ -980,9 +984,10 @@ component App
     assert_eq!(actual, expected);
 }
 
-/// The dialog focusing steps of a `dialog` popover choose the first stop
-/// in its own order, wherever the page's focus was: on a button, or on an
-/// inline control that is no stop.
+/// The dialog focusing steps of a `dialog` popover choose its first stop
+/// in tree order, whatever its `tabindex` (HTML's focus delegate), wherever
+/// the page's focus was: on a button, on an inline control that is no stop,
+/// or on a tab, which its tablist keeps as its stop.
 #[test]
 fn a_dialog_popover_shown_from_a_focused_page_control_focuses_its_first_stop() {
     let source = r#"component App
@@ -992,23 +997,130 @@ fn a_dialog_popover_shown_from_a_focused_page_control_focuses_its_first_stop() {
     column width="100%" height="100%"
       button "Edit" testId="edit" press=edit height=30
       dialog id="box" popover="auto" width=200
-        button "Later" testId="later" height=30
-        button "Sooner" testId="sooner" tabindex=1 height=30
+        button "First" testId="first" height=30
+        button "Indexed" testId="indexed" tabindex=1 height=30
 "#;
+    let edit = "      button \"Edit\" testId=\"edit\" press=edit height=30\n";
     let inline = source.replace(
-        "      button \"Edit\" testId=\"edit\" press=edit height=30\n",
+        edit,
         "      text\n        text \"Edit\" testId=\"edit\" tabindex=-1 press=edit\n",
     );
-    assert_ne!(inline, source);
+    let tab = source.replace(
+        edit,
+        "      row role=\"tablist\" aria-label=\"Views\"\n        button \"Edit\" role=\"tab\" testId=\"edit\" press=edit height=30\n",
+    );
+    assert!(inline != source && tab != source);
     let mut actual = Vec::new();
     let mut expected = Vec::new();
-    for source in [source, &inline] {
+    for source in [source, &inline, &tab] {
         let mut p = boot(source);
         assert_eq!(p.set_focus(Some(id(&p, "edit")), 0.), None);
         tap(&mut p, "edit");
-        assert!(p.alert.is_some());
+        assert!(!p.alerts.is_empty());
         actual.push(p.focus());
-        expected.push(Some(id(&p, "sooner")));
+        expected.push(Some(id(&p, "first")));
+    }
+    assert_eq!(actual, expected);
+}
+
+/// A fragment's starting point is no part of the dialog focusing steps: the
+/// dialog's first stop takes the focus, though the fragment's target lies
+/// after it.
+#[test]
+fn a_dialog_popover_shown_after_a_fragment_focuses_its_first_stop() {
+    let source = r##"routes nav
+  home "/"
+component App
+  action follow(url: string)
+    nav = go(nav, url)
+  action back
+    nav = back(nav)
+  action edit
+    showPopover("box")
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` position="absolute" inset=0
+          link href="#end" testId="link"
+            text "End"
+          button "Edit" press=edit aria-keyshortcuts="Alt+E" height=30
+          dialog id="box" popover="auto" width=200
+            button "First" testId="first" height=30
+            box id="end" testId="end" height=30
+            button "Second" testId="second" height=30
+"##;
+    let mut p = boot(source);
+    tap(&mut p, "link");
+    p.run_commands(|| ());
+    p.frame();
+    assert_eq!(
+        (p.focus, p.focus_start),
+        (None, Some(id(&p, "end"))),
+        "the fragment is the starting point"
+    );
+    // A shortcut, unlike a tap, moves no focus before the dialog opens.
+    p.hardware_key("AltLeft", "Alt", true, false);
+    p.hardware_key("KeyE", "e", true, false);
+    p.hardware_key("KeyE", "e", false, false);
+    p.hardware_key("AltLeft", "Alt", false, false);
+    p.run_commands(|| ());
+    p.frame();
+    assert!(!p.alerts.is_empty());
+    assert_eq!(p.focus, Some(id(&p, "first")));
+}
+
+/// An opening `dialog` looks for its first stop among its own nodes: that
+/// is its button, never the link or the tab in the page's text before it.
+/// Tab then reaches the link in the dialog's own text, leaves a popover for
+/// the page's first stop and stays inside a modal dialog, and Shift+Tab
+/// returns.
+#[test]
+fn a_dialogs_first_stop_is_never_in_the_pages_text() {
+    let popover = r#"component App
+  view
+    column width="100%" height="100%"
+      text
+        text "Read the "
+        text "guide" href="https://example.com/guide" testId="guide"
+      row role="tablist" aria-label="Views"
+        text
+          text "As a "
+          text "grid" role="tab" tabindex=0
+      button "Open" testId="open" popovertarget="box" width=120 height=30
+      dialog id="box" popover="auto" width=200
+        button "Save" testId="save" height=30
+        text
+          text "See the "
+          text "terms" href="https://example.com/terms" testId="terms"
+"#;
+    let modal = popover
+        .replace(
+            "popovertarget=\"box\"",
+            "commandfor=\"box\" command=\"show-modal\"",
+        )
+        .replace(" popover=\"auto\"", "");
+    assert_ne!(modal, popover);
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for (source, after_terms) in [(popover, "guide"), (&modal, "save")] {
+        let mut p = boot(source);
+        p.key_down("Tab", 0.);
+        let mut seen = vec![p.focus];
+        tap(&mut p, "open");
+        assert!(!p.alerts.is_empty());
+        seen.push(p.focus);
+        for _ in 0..2 {
+            p.key_down("Tab", 0.);
+            seen.push(p.focus);
+        }
+        p.move_focus(true, 0.);
+        seen.push(p.focus);
+        actual.push(seen);
+        expected.push(
+            ["guide", "save", "terms", after_terms, "terms"]
+                .map(|name| Some(id(&p, name)))
+                .to_vec(),
+        );
     }
     assert_eq!(actual, expected);
 }
@@ -1072,4 +1184,101 @@ fn a_removed_popover_cannot_take_back_between_commit_and_layout() {
     assert!(!p.system_back(6.), "the shell takes Back");
     assert_eq!(p.dispatched_back(3, serial, 6.), -1);
     assert_eq!(p.back_layers().popover, 0);
+}
+
+#[test]
+fn manual_popover_survives_other_popovers_selects_and_modal_dialogs() {
+    let mut p = boot(
+        r#"component App
+  state picked = "a"
+  action choose(v: string)
+    picked = v
+  action openModal
+    showModal("dlg")
+  action closeModal
+    close("dlg")
+  view
+    column width=600 height=400
+      button "Panel" testId="open-panel" popovertarget="panel"
+      button "Panel2" testId="open-panel2" popovertarget="panel2"
+      button "Other" testId="open-other" popovertarget="other"
+      button "Modal" testId="open-modal" press=openModal
+      column id="panel" testId="panel" popover="manual" width=200 height=80
+        text "Stays" testId="stays"
+        select value=picked change=choose testId="sel"
+          option value="a" testId="opt-a" "Alpha"
+          option value="b" testId="opt-b" "Beta"
+      column id="panel2" testId="panel2" popover="manual" width=180 height=60
+        text "Second"
+      column id="other" testId="other" popover="auto" width=200 height=80
+        text "Other"
+      dialog id="dlg" testId="dlg" width=240 height=120
+        button "Done" testId="done" press=closeModal
+"#,
+    );
+    // Open manual panel, then auto popover: both remain open.
+    tap(&mut p, "open-panel");
+    let panel = id(&p, "panel");
+    let panel2 = id(&p, "panel2");
+    let other = id(&p, "other");
+    let dlg = id(&p, "dlg");
+    assert_eq!(p.alert_roots(), vec![panel]);
+
+    tap(&mut p, "open-other");
+    assert_eq!(
+        p.alert_roots(),
+        vec![panel, other],
+        "opening auto keeps manual open"
+    );
+
+    // Escape closes only the auto popover, leaving the manual panel open.
+    assert!(p.dismiss_surface(10.));
+    assert_eq!(
+        p.alert_roots(),
+        vec![panel],
+        "dismissing auto leaves manual open"
+    );
+
+    // Opening a second manual popover keeps both open; toggling the first closes only it.
+    tap(&mut p, "open-panel2");
+    assert_eq!(p.alert_roots(), vec![panel, panel2]);
+    tap(&mut p, "open-panel2");
+    assert_eq!(
+        p.alert_roots(),
+        vec![panel],
+        "toggling second manual leaves first open"
+    );
+
+    // Opening a select inside the manual panel keeps the panel open; choosing closes only select.
+    let _ = p.frame();
+    tap(&mut p, "sel");
+    assert!(p.shape_surface_open(), "select surface opened");
+    assert_eq!(
+        p.alert_roots(),
+        vec![panel],
+        "opening select keeps manual panel open"
+    );
+    tap(&mut p, "opt-b");
+    assert!(!p.shape_surface_open(), "choosing option closes select");
+    assert_eq!(
+        p.alert_roots(),
+        vec![panel],
+        "closing select leaves manual panel open"
+    );
+
+    // Opening a modal dialog keeps manual panel behind it and restores it when modal closes.
+    tap(&mut p, "open-modal");
+    assert_eq!(p.alert_roots(), vec![panel, dlg]);
+    assert!(p.alert_inert());
+    tap(&mut p, "done");
+    assert!(!p.alert_inert());
+    assert_eq!(
+        p.alert_roots(),
+        vec![panel],
+        "closing modal restores manual panel"
+    );
+
+    // Explicitly toggling the manual panel closes it.
+    tap(&mut p, "open-panel");
+    assert!(p.alert_roots().is_empty());
 }

@@ -133,7 +133,11 @@ impl<D: DataSource> Storage<D> {
         if let Answer::Later(request) = &mut answer {
             // Storage becomes a continuation below: a deadline on it is
             // refused, not dropped.
-            if let Some(why) = request.timeout_refusal().or(request.long_poll_refusal()) {
+            if let Some(why) = request
+                .timeout_refusal()
+                .or(request.long_poll_refusal())
+                .or(request.independent_continuation_refusal())
+            {
                 return Err(unavailable(why));
             }
             if request.http != exact_runner::HttpScheduling::Ordered
@@ -229,6 +233,14 @@ impl<D: DataSource> exact_runner::DataSourceWrapper for Storage<D> {
 
     fn ambient_taint(&self, source: &str) -> (bool, bool) {
         self.source.ambient_taint(source)
+    }
+
+    fn dropped_reply(&mut self, store: &mut Store, outcome: &Outcome) {
+        self.source.dropped_reply(store, outcome);
+    }
+
+    fn abandoned_work_in_flight(&self) -> bool {
+        self.source.abandoned_work_in_flight()
     }
 
     fn preload(&self) -> Result<bool, DataError> {

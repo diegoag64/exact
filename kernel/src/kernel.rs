@@ -28,10 +28,12 @@ pub(crate) mod block;
 mod cover;
 mod document;
 mod edge_bar;
+mod edge_scrollers;
 mod environment;
 mod geometry;
 mod height_targets;
 mod history;
+mod in_place;
 use history::RetainedReceipt;
 pub(crate) mod ignore;
 mod intrinsic;
@@ -40,11 +42,13 @@ pub(crate) mod margins;
 pub(crate) mod observe;
 mod observed_max;
 pub(crate) mod owner;
+mod owner_layout;
 mod owner_update;
 mod provenance;
 pub(crate) mod readers;
 mod regions;
 mod replacement;
+mod reports;
 mod root_fit;
 mod segments;
 mod session_update;
@@ -59,7 +63,7 @@ mod trim;
 mod wide;
 
 pub(crate) use block::{apply as apply_block, publication_start, Blocks};
-pub use block::{BlockAxis, BlockMeasure, BlockShown, HostBlock};
+pub use block::{BlockAxis, BlockMeasure, BlockShown, BlockSpace, HostBlock};
 pub(crate) use cover::{
     apply as apply_cover, chain_changed as cover_chain_changed,
     children_changed as cover_children_changed, contributed_padding as cover_padding, is_room,
@@ -67,13 +71,15 @@ pub(crate) use cover::{
 };
 pub use cover::{credited_edges, HostCover};
 pub use edge_bar::BarEdgeEffect;
-pub use keyboard::{Keyboard, KeyboardFacts, KeyboardPolicy, KeyboardReport};
+pub use keyboard::{Keyboard, KeyboardFacts, KeyboardPolicy, KeyboardReport, PairedSearch};
 pub use margins::OwnerMargins;
 pub use owner_update::{
-    decode_registration, encode_registration, BarRegion, OwnerChrome, OwnerUpdate, VerticalBarEdge,
+    decode_registration, encode_registration, BarRegion, Overscan, OwnerChrome, OwnerUpdate,
+    VerticalBarEdge,
 };
 pub use provenance::{Contribution, Operation};
 pub use regions::{RegionKind, ReservedRegion};
+pub(crate) use scroll_terms::reach_sets;
 pub use scroll_terms::ScrollTerms;
 pub use session_update::SessionUpdate;
 pub use sticky::StickyConstraint;
@@ -156,6 +162,16 @@ impl<'a> NodeRef<'a> {
     /// `style.position_type`.
     pub fn layout_position(&self) -> crate::PositionType {
         crate::style::top_layer::layout_position(self.arena, self.slot)
+    }
+
+    /// Containing block of a `position: fixed` node (LLP 1083.001 D2).
+    pub fn fixed_containing_block(&self) -> Option<crate::FixedContainingBlock> {
+        crate::style::fixed::containing_block(self.arena, self.slot)
+    }
+
+    /// Whether this node establishes a CSS containing block for `position: fixed` descendants.
+    pub fn is_fixed_containing_block(&self) -> bool {
+        crate::style::fixed::establishes_cb(self.arena, self.slot)
     }
 
     /// The editor content box in this native field's local frame (LLP 1104 D5).
@@ -253,9 +269,20 @@ impl<'a> NodeRef<'a> {
     /// Empty means true; missing/invalid values inherit. None leaves the
     /// editor's platform/user default in charge, without changing authored props.
     pub fn spellcheck(&self) -> Option<bool> {
+        self.inherited_html_bool(PropId::Spellcheck)
+    }
+
+    /// The nearest explicit HTML `writingsuggestions` hint in the logical tree
+    /// (HTML Living Standard §6.10.2). Empty means true; missing/invalid values
+    /// inherit; None leaves the platform default in charge.
+    pub fn writing_suggestions(&self) -> Option<bool> {
+        self.inherited_html_bool(PropId::WritingSuggestions)
+    }
+
+    fn inherited_html_bool(&self, prop: PropId) -> Option<bool> {
         let mut slot = Some(self.slot);
         while let Some(current) = slot {
-            if let Some(value) = self.arena.props(current).str(PropId::Spellcheck) {
+            if let Some(value) = self.arena.props(current).str(prop) {
                 if value.is_empty() || value.eq_ignore_ascii_case("true") {
                     return Some(true);
                 }
@@ -302,44 +329,24 @@ impl<'a> NodeRef<'a> {
         runs
     }
 
-    /// Whether this is an image in a paragraph's text (LLP 1011.002): its
-    /// paragraph measures and places it.
-    pub fn is_inline_image(&self) -> bool {
-        self.arena.is_inline_image(self.slot)
-    }
-
-    /// The box an image in a paragraph's text reserves there, as its run
-    /// carries it (LLP 1011.002); `None` for any other node.
-    pub fn inline_box(&self) -> Option<crate::InlineBox> {
-        self.arena
-            .is_run_image(self.slot)
-            .then(|| crate::text::inline_box::inline_image(self.arena, self.slot).reserved)
-    }
-
-    /// [`Self::text_runs`]' text as it is read and copied (LLP 1011.002
-    /// D4): an image's `aria-label` in its run's place, nothing without one.
-    pub fn read_runs(&self) -> Vec<std::borrow::Cow<'a, str>> {
+    /// The node each of a paragraph's [`Self::text_runs`] is made from, in
+    /// their order: a text leaf, or an image in the text (LLP 1011.002).
+    /// Empty for a text input, whose runs are its own.
+    pub fn text_leaves(&self) -> Vec<ViewId> {
         let mut leaves = Vec::new();
         self.arena.text_leaves(self.slot, &mut leaves);
-        let arena = self.arena;
-        self.text_runs()
-            .into_iter()
-            .zip(leaves)
-            .map(|(run, leaf)| match run.inline {
-                Some(_)
-                    if arena.computed_source(leaf, StyleId::Visibility).visibility
-                        != crate::Visibility::Visible =>
-                {
-                    "".into()
-                }
-                Some(_) => arena
-                    .props(leaf)
-                    .str(PropId::AccessibilityLabel)
-                    .unwrap_or("")
-                    .into(),
-                None => run.text,
-            })
-            .collect()
+        for leaf in &mut leaves {
+            *leaf = self.arena.local_id(*leaf);
+        }
+        leaves
+    }
+
+    /// [`Self::text_runs`]' text as it is read and set in a title
+    /// (LLP 1011.002 D4): an image's `aria-label` in its run's place, and
+    /// nothing for an image that has none, is `aria-hidden` or is not
+    /// `visibility: visible`.
+    pub fn read_runs(&self) -> Vec<std::borrow::Cow<'a, str>> {
+        self.arena.read_runs(self.slot)
     }
 
     /// The scale this paragraph is drawn at, as its last layout chose it
@@ -383,6 +390,8 @@ pub struct Kernel {
     provisional_layouts: u64,
     /// The layouts made whose frames and observations stand.
     layouts: u64,
+    /// What hosts' reports changed of the geometry facts' inputs (LLP 1123 D6).
+    reports: reports::Reports,
     receipts: VecDeque<RetainedReceipt>,
     document_commit: Option<Box<txn::DocumentCommit>>,
     region: Option<crate::region::RegionState>,
@@ -491,6 +500,7 @@ impl Kernel {
             incarnation: 1,
             provisional_layouts: 0,
             layouts: 0,
+            reports: Default::default(),
             receipts: VecDeque::new(),
             document_commit: None,
             region: None,
@@ -640,6 +650,7 @@ impl Kernel {
         let mut result = self.region_pass(slot, offer, inputs)?;
         self.solve_region_observations(slot, offer, inputs, &withheld, &mut result)?;
         self.layouts += 1;
+        self.reports.laid_out(&self.arena);
         Ok(result)
     }
 
@@ -784,6 +795,7 @@ impl Kernel {
         let relayout = &mut |k: &mut Kernel| Ok(k.lay_out_roots(slot, offer)?);
         self.solve_observations(slot, relayout, &[], &mut receipt)?;
         self.layouts += 1;
+        self.reports.laid_out(&self.arena);
         receipt.epoch = self.epoch;
         if engine(&mut self.layout).provisional_chrome() {
             self.provisional_layouts += 1;
@@ -1112,6 +1124,7 @@ impl Kernel {
             incarnation: self.incarnation,
             provisional_layouts: self.provisional_layouts,
             layouts: self.layouts,
+            reports: self.reports.clone(),
             receipts: VecDeque::new(),
             document_commit: None,
             region: None,

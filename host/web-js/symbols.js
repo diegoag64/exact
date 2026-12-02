@@ -1,42 +1,29 @@
-import { symbolSize, symbolPlaceholder, symbolMask, syncSymbolPlaceholder, symbolFit, tintFit } from "../web/symbol-geometry.js";
+import { symbolSize, symbolPlaceholder, symbolMask, syncSymbolPlaceholder, symbolFit, tintPass } from "../web/symbol-geometry.js";
 // Symbol images on the JS target (`image "symbol:<role>"`, LLP 1011): the
 // web host's rendering (`glue.js` `refreshSymbols`) — the role's path as a
 // mask in the node's `color` (LLP 1081 stage 2, as the Apple hosts draw a
 // page symbol; a native face or a bar sets its own ink),
-// sized by its font — after each commit and each change of a root's sidebar. A
+// sized by its font — in the pass over the page's pictures (image-pass.js). A
 // dynamic source names a role from `table`, the plan's own strings that are
 // roles, or, for one its data names (ledger diary F10), from every role,
 // loaded once (`symbol-roles.js`, the build's). Imported by an app's module
-// only when its plan draws a symbol or a tinted raster, binds an image's
-// source, or names an `app:/` file (below).
-import { After, PropHooks, Hooks, inflight, journal, clock, data, onEnd } from "./rt.js";
+// only when an image's written source is a symbol or an `app:/` file
+// (below); a plan that only binds sources loads it when one first names a
+// symbol or a file (image-source.js). The app fills the runtime link through symbols-link.js before this module runs.
+import { rt } from "./rt-link.js";
 import { loadOnce } from '../web/load-once.js';
+import { Images, ScaleDown, image, template, tints, taken, runFullRefresh, watch } from "./image-pass.js";
 
-const loads = {};
-// The commit pass visits symbols, app:/ images and tinted rasters until their
-// scope ends, in place of document-wide queries (LLP 1071.001 A7).
-const Images = new Set();
-const image = e => { if (!Images.has(e)) { Images.add(e); onEnd(() => Images.delete(e)); } };
+const { PropHooks, Hooks, inflight, journal, clock, data, onMount } = rt;
+const loads = {}, AppURLs = new Map();
 Hooks.image = e => {
   const s = e.getAttribute("data-symbol-source");
   if (s?.startsWith("symbol:icon|")) draw(e, s.slice(7));
   else if (s || e.hasAttribute("data-app-src")) image(e);
-  else template(e, e.getAttribute("src"));
+  else template(e, e.getAttribute("src"), true);
 };
 
 let Table = {}, rolesReady = false;
-let Pending = false;
-function schedule() {
-  if (typeof window === "undefined" || globalThis.__exactRender) return refresh();
-  if (Pending) return;
-  Pending = true;
-  // After runs before navigation projection and queued root-font commands.
-  // A microtask reads their final styles without waiting on a visible frame.
-  queueMicrotask(() => {
-    Pending = false;
-    refresh();
-  });
-}
 // A role, or an icon token (LLP 1121 D10): by name, by `sf/<name>`, or the build's own form,
 // `icon|sf|viewBox|path|svg`; an icon's SVG that is no template is shown as the file. An
 // even-odd icon's path starts with the even-odd marker (stage 14 C2). `iconForm` is the page's
@@ -60,6 +47,7 @@ const iconForm = name => {
 };
 const draw = (e, name) => {
   image(e);
+  if (e.$kept) e.$kept = e.$appPending = 0;
   // A form that is no icon draws nothing: no path, viewBox or rule.
   const form = name.startsWith("icon|") ? iconForm(name) : undefined;
   const [path, flags = 0, box, file, evenOdd] = form === undefined ? (Object.hasOwn(Table, name) ? Table[name] : [""]) : form ?? ["", 0, "", "", 0];
@@ -70,74 +58,81 @@ const draw = (e, name) => {
     e.style.removeProperty("--exact-symbol-mask"); e.symbolKey = e.symbolMask = null;
     e.src = `assets/${file}`; return;
   }
-  e.setAttribute("data-symbol-path", path); e.toggleAttribute("data-symbol-fill", !!(flags & 1)); e.toggleAttribute("data-symbol-mirror", !!(flags & 2));
+  // An adopted symbol has its path, and writing it again is a mutation the pass's observer reads.
+  if (e.getAttribute("data-symbol-path") !== path) e.setAttribute("data-symbol-path", path);
+  e.toggleAttribute("data-symbol-fill", !!(flags & 1)); e.toggleAttribute("data-symbol-mirror", !!(flags & 2));
   // An icon's paths are each filled nonzero under its own viewBox (`d`s joined by `;`), or
   // even-odd where its SVG says so (the mask's `fill-rule`, `refresh`).
   e.toggleAttribute("data-symbol-nonzero", (!!form || !!box) && !evenOdd);
   e.toggleAttribute("data-symbol-evenodd", (!!form || !!box) && !!evenOdd);
-  if (box) e.setAttribute("data-symbol-viewbox", box); else e.removeAttribute("data-symbol-viewbox");
+  if (!box) e.removeAttribute("data-symbol-viewbox"); else if (e.getAttribute("data-symbol-viewbox") !== box) e.setAttribute("data-symbol-viewbox", box);
 };
 function everyRole() {
+  // With every role, each symbol; with none, each picture that kept another for its role, as the role's empty box.
+  const drawn = every => { for (const e of Images) if (e.hasAttribute("data-symbol-source") && (every || e.$kept)) { template(e, null); draw(e, e.getAttribute("data-symbol-source").slice(7)); } runFullRefresh(); };
   inflight.n++;
   loadOnce(loads, "All", () => import("./symbol-roles.js").then(m => {
     Table = { ...m.default, ...Table };
-    for (const e of document.querySelectorAll("#exact-root img[data-symbol-source]")) draw(e, e.getAttribute("data-symbol-source").slice(7));
     rolesReady = true;
-    refresh();
-  }), error => journal.push(`t=${clock.now} symbol roles: unavailable: ${error.message}`)).finally(() => inflight.n--);
+    drawn(true);
+  }), error => { journal.push(`t=${clock.now} symbol roles: unavailable: ${error.message}`); drawn(false); }).finally(() => inflight.n--);
 }
 // In forced colours the mask takes the parent's used foreground. Explicit inheritance
 // lets preserve-parent-color use that foreground while keeping the mask's background paint.
 // https://www.w3.org/TR/css-color-adjust-1/#forced-color-adjust-prop
-const STYLE = '@property --exact-tint{syntax:"<color>";inherits:false;initial-value:#000}:where(img[data-symbol-path]){--exact-tint:currentcolor}:where(img[data-symbol-file]){width:1em;height:1em;object-fit:contain}img[data-symbol-path]{background-color:var(--exact-tint)!important;mask-image:var(--exact-symbol-mask);mask-repeat:no-repeat;mask-position:var(--exact-symbol-position,center);mask-size:var(--exact-symbol-fit,contain);mask-origin:content-box;mask-clip:content-box}' +
+// The shell's sheet registers `--exact-tint` (host/web/index.html). A sheet added to a live document that holds an
+// `@property` rule restyles every element, in Chromium and in WebKit, even for a property registered the same way.
+const STYLE = ':where(img[data-symbol-path]){--exact-tint:currentcolor}:where(img[data-symbol-path]:not([data-symbol-source^="symbol:icon||"],[data-symbol-sized],[data-exact-width],[data-exact-height])){width:calc(1em * var(--exact-symbol-scale,1));height:calc(1em * var(--exact-symbol-scale,1))}:where(img[data-symbol-path]:not([data-symbol-source^="symbol:icon||"])){aspect-ratio:1}:where(img[data-symbol-file]){width:1em;height:1em;object-fit:contain}img[data-symbol-path]{background-color:var(--exact-tint)!important;mask-image:var(--exact-symbol-mask);mask-repeat:no-repeat;mask-position:var(--exact-symbol-position,center);mask-size:var(--exact-symbol-fit,contain);mask-origin:content-box;mask-clip:content-box}' +
   '@media (forced-colors:active){img[data-symbol-path]{color:inherit!important;forced-color-adjust:preserve-parent-color;background-color:currentColor!important}}';
-/** `table`: role → [path, filled], for sources a binding names. */
+let Styled = false;
+const sheet = () => { if (!Styled) { Styled = true; document.head.append(Object.assign(document.createElement("style"), { textContent: STYLE })); } };
+/** What this module does once for a page whatever its state, its sheet and the tint-rule scan: the entry runs it in a
+ * task before the first render's (build.mjs). */
+export const prepare = () => { sheet(); tints(); };
+/** The load of every role, once a source has asked for it: image-source.js's wait for a symbol lasts until it lands. */
+export const roles = () => loads.All;
+/** `table`: role → [path, filled], for sources a binding names. Answers the refresh of every image it keeps. */
 export function symbols(table) {
   Table = table;
+  AppURLs.clear();
   if (typeof document === "undefined") return;
-  document.head.append(Object.assign(document.createElement("style"), { textContent: STYLE }));
+  sheet();
   // A hook before this one (pictures.js: a package's scheme) takes its sources first.
   const prior = PropHooks.src;
   PropHooks.src = (e, v) => {
-    if (prior?.(e, v)) return true;
-    // A source that is no longer a symbol drops the symbol's rendering first,
-    // so neither `refresh` nor the role table's late load paints it back over
-    // what the new source shows (an `app:/` file lands asynchronously).
+    // Drop any previous symbol or app:/ rendering before delegating (including to
+    // pictures.js) so a late app-file reply or old symbol mask cannot paint over it.
     if (!v?.startsWith("symbol:")) unsymbol(e);
+    if (e.localName === "img" && e.$app && !v?.startsWith("app:/")) { e.$app = null; e.$appPending = 0; e.$appSeq = (e.$appSeq ?? 0) + 1; e.removeAttribute("data-app-src"); }
+    if (prior?.(e, v)) { template(e, null); return true; }
     if (e.localName === "img" && v?.startsWith("app:/")) { appSource(e, v); return true; }
-    if (e.localName === "img" && e.$app) { e.$app = null; e.removeAttribute("data-app-src"); }
     // A `data:` source past its bound shows nothing, as on every host (LLP 1011 §2; exact_raster::MAX_DATA_URL_BYTES).
     if (e.localName === "img" && v?.startsWith("data:") && v.length > DATA_LIMIT) { journal.push(`t=${clock.now} image refused: a data: source is over ${DATA_LIMIT} bytes`); e.removeAttribute("src"); return true; }
     if (e.localName !== "img" || !v?.startsWith("symbol:")) { template(e, v); return false; }
-    template(e, null);
-    if (!Object.hasOwn(Table, v.slice(7)) && !loads.All && !v.startsWith("symbol:icon|")) everyRole();
-    e.setAttribute("data-symbol-source", v); draw(e, v.slice(7));
+    const known = Object.hasOwn(Table, v.slice(7)) || v.startsWith("symbol:icon|");
+    if (!known && !loads.All) everyRole();
+    e.$unsymbol = () => unsymbol(e);
+    // Until every role is here, a role the table has not got keeps what its picture shows: the marks a renderer gave
+    // this source, drawn from every role, or the picture before it, a file or another symbol, which `everyRole`
+    // draws over in one step. That file is its source no longer, so its `load` and `error` are unsaid (elements.js
+    // `settle`, by `$appPending`) until it is the source again (`unsymbol`). A picture that showed nothing is the
+    // role's empty box.
+    const src = e.getAttribute("src"), same = e.getAttribute("data-symbol-source") === v;
+    if (!known && !rolesReady && (same || e.getAttribute("data-symbol-path") || (src && src !== e.symbolPlaceholder))) { if (!same) { e.setAttribute("data-symbol-source", v); e.$kept = 1; } image(e); if (e.$kept) e.$appPending = -1; }
+    else { template(e, null); e.setAttribute("data-symbol-source", v); draw(e, v.slice(7)); }
     // Decorative unless its author named it (`alt`, `aria-label`), as the template writes it.
     if (!e.getAttribute("alt")) e.alt = "";
     return true;
   };
-  After.push(schedule);
-  if (typeof window !== "undefined" && !globalThis.__exactRender) {
-    // A bare plan need not commit on resize, nor when the colour scheme or the
-    // contrast recolours a title, whose colour the symbol on its face takes (as
-    // glue.js `mediaChanged` refreshes too). Projection can follow the resize
-    // listener, so observe its published marker rather than repeat its rule.
-    addEventListener("resize", schedule);
-    for (const query of ["(prefers-color-scheme: dark)", "(prefers-contrast: more)"]) matchMedia(query).addEventListener("change", schedule);
-    matchMedia("(forced-colors: active)").addEventListener("change", event => { if (!event.matches) schedule(); });
-    const observer = new MutationObserver(schedule);
-    observer.observe(document.getElementById("exact-root"), {
-      attributes: true, subtree: true, attributeFilter: ["data-exact-sidebar"],
-    });
-    observer.observe(document.documentElement, {
-      attributes: true, attributeFilter: ["dir"],
-    });
-  }
+  return watch(refresh);
 }
 function unsymbol(e) {
   if (!e.hasAttribute?.("data-symbol-source") && !e.hasAttribute?.("data-symbol-path")) return;
   for (const a of ["data-symbol-path", "data-symbol-fill", "data-symbol-mirror", "data-symbol-source", "data-symbol-viewbox", "data-symbol-nonzero", "data-symbol-evenodd", "data-symbol-file"]) e.removeAttribute(a);
   e.style.removeProperty("--exact-symbol-mask"); e.style.removeProperty("--exact-symbol-fit"); e.style.removeProperty("--exact-symbol-position");
+  // A file kept while a role waited for every role may be the source again, loaded meanwhile with its `load` unsaid
+  // (elements.js `ready`). `$kept` and not `$appPending`, which the end of the source's effect has cleared.
+  if (e.$kept) { e.$kept = e.$appPending = 0; queueMicrotask(() => e.$appReady?.forEach(ready => ready())); }
   if (e.getAttribute("src") === e.symbolPlaceholder) e.removeAttribute("src");
   e.symbolKey = e.symbolMask = e.symbolPlaceholder = e.symbolRefusal = null;
 }
@@ -148,54 +143,59 @@ function unsymbol(e) {
 
 const DATA_LIMIT = 1024 * 1024;
 function appSource(e, v) {
-  image(e); e.$app = v;
-  if (e.getAttribute("data-app-src") !== v) e.setAttribute("data-app-src", v);
-  inflight.n++;
-  (loadOnce(loads, "Files", () => import(new URL("./picker-glue.js", import.meta.url).href).then(() => globalThis.exact.appURL)))
-    .then(appURL => appURL(v, data.appId))
-    .then(url => { if (e.$app === v && e.getAttribute("src") !== url) { if (url) e.setAttribute("src", url); else e.removeAttribute("src"); template(e, url || null); } })
-    .catch(() => {}).finally(() => inflight.n--);
-}
-// A raster with a `-exact-tint-color` is a template (element.rs `host_css`, LLP
-// 1011 §3): its alpha masks the tint. A source that becomes a raster takes
-// the mask; one that becomes a symbol (or no tint) drops it.
-const TEMPLATE = ["mask-image", "mask-size", "mask-repeat", "mask-position", "mask-origin", "mask-clip", "--exact-tint-offset"];
-// The selectors whose rules declare `--exact-tint` (the class rules nest under the root's selector, as `& .c1`), read
-// from the sheets once, and again when a sheet is added (this module's own, a loaded piece's): the scan per image
-// built was 6% of a scrolling feed's task time (LLP 1071.001 A5).
-let Tints = null, Sheets = 0;
-const collect = (rules, into) => { for (const r of rules) { if (r.selectorText && r.style?.getPropertyValue("--exact-tint")) into.add(r.selectorText.replace(/^&\s*/, "")); if (r.cssRules) collect(r.cssRules, into); } };
-const tints = () => { const n = document.styleSheets.length; if (!Tints || n !== Sheets) { Sheets = n; Tints = new Set(); for (const sh of document.styleSheets) { try { collect(sh.cssRules, Tints); } catch {} } } return Tints; };
-const tinted = e => !!e.style.getPropertyValue("--exact-tint") || (e.classList.length > 0 && [...e.classList].some(c => tints().has("." + c)));
-function template(e, v) {
-  if (e.localName !== "img" || !v || !tinted(e)) {
-    if (e.$template) {
-      for (const p of TEMPLATE) e.style.removeProperty(p);
-      e.style.removeProperty("background-color");
-      e.style.setProperty("object-position", "var(--exact-object-position,50% 50%)");
-      e.$template = false;
-    }
-    return;
-  }
   image(e);
-  e.style.setProperty("background-color", "var(--exact-tint)");
-  e.style.setProperty("mask-image", `url(${JSON.stringify(v)})`);
-  e.style.setProperty("mask-size", "var(--exact-tint-size,100% 100%)");
-  e.style.setProperty("mask-repeat", "no-repeat");
-  e.style.setProperty("mask-position", "var(--exact-object-position,50% 50%)");
-  e.style.setProperty("mask-origin", "content-box");
-  e.style.setProperty("mask-clip", "content-box");
-  e.style.setProperty("--exact-tint-offset", "-100000px 0");
-  e.style.setProperty("object-position", "var(--exact-tint-offset,var(--exact-object-position,50% 50%))");
-  e.$template = true;
-  if (!globalThis.__exactRender) tintFit(e);
+  const changed = e.$app !== v;
+  e.$app = v;
+  const seq = (e.$appSeq = (e.$appSeq ?? 0) + 1);
+  if (e.getAttribute("data-app-src") !== v) e.setAttribute("data-app-src", v);
+  if (changed) {
+    e.removeAttribute("src");
+    template(e, null);
+    e.$settled = null;
+    e.$why = null;
+  }
+  onMount(() => {
+    if (e.$appSeq !== seq || e.$app !== v) return;
+    const appId = data.appId;
+    const key = `${appId ?? ""}\0${v}`;
+    const cached = globalThis.exact?.appURLCached ? globalThis.exact.appURLCached(v) : AppURLs.get(key);
+    if (cached && e.getAttribute("src") !== cached) {
+      e.$appPending = seq;
+      e.setAttribute("src", cached);
+      template(e, cached);
+    }
+    inflight.n++;
+    (loadOnce(loads, "Files", () => import(new URL("./picker-glue.js", import.meta.url).href).then(() => globalThis.exact.appURL)))
+      .then(appURL => appURL(v, appId))
+      .then(url => {
+        if (url) AppURLs.set(key, url);
+        else AppURLs.delete(key);
+        const next = url || null;
+        if (e.$appSeq !== seq || e.$app !== v) return;
+        const confirmed = e.$appPending === seq && next && e.getAttribute("src") === next;
+        if (e.$appPending === seq) e.$appPending = 0;
+        if (e.getAttribute("src") !== next) {
+          if (next) e.setAttribute("src", next); else e.removeAttribute("src");
+          template(e, next);
+          taken();
+        } else if (confirmed && e.$appReady) {
+          for (const fn of e.$appReady) fn();
+        }
+      })
+      .catch(() => { if (e.$appPending === seq) e.$appPending = 0; })
+      .finally(() => inflight.n--);
+  }, (e.$appMountKey ??= {}));
 }
-function refresh() {
+function refresh(targets) {
   if (typeof window === "undefined" || globalThis.__exactRender) return; // the render host's document answers no query and computes no style; the page's glue sizes its symbols
   const symbols = [], rasters = [];
-  for (const el of Images) {
+  for (const el of targets ?? Images) {
     if (!el.isConnected) continue;
     if (el.$app === undefined && el.hasAttribute("data-app-src")) appSource(el, el.getAttribute("data-app-src"));
+    if (el.hasAttribute("data-symbol-source") && !el.getAttribute("data-symbol-path") && !el.hasAttribute("data-symbol-file")) {
+      const role = el.getAttribute("data-symbol-source").slice(7);
+      if (Object.hasOwn(Table, role)) draw(el, role);
+    }
     if (el.hasAttribute("data-symbol-path")) symbols.push(el);
     else if (el.$template) rasters.push(el);
   }
@@ -207,7 +207,7 @@ function refresh() {
     return [[el, style]]; });
   for (const [el, style] of titles) Object.assign(el.style, style);
   const configs = symbols.map(el => { const cs = getComputedStyle(el);
-    return { el, point: parseFloat(cs.fontSize) * (parseFloat(cs.getPropertyValue("--exact-symbol-scale")) || 1), weight: Number(cs.fontWeight), objectFit: cs.objectFit, rtl: cs.direction === "rtl" }; });
+    return { el, point: parseFloat(cs.fontSize) * (parseFloat(cs.getPropertyValue("--exact-symbol-scale")) || 1), weight: Number(cs.fontWeight), objectFit: cs.objectFit, position: cs.objectPosition || "50% 50%", rtl: cs.direction === "rtl" }; });
   for (const { el, point, weight, rtl } of configs) {
     const path = el.getAttribute("data-symbol-path"), filled = el.hasAttribute("data-symbol-fill"), nonzero = el.hasAttribute("data-symbol-nonzero"), mirror = rtl && el.hasAttribute("data-symbol-mirror"), box = el.getAttribute("data-symbol-viewbox") || "0 0 24 24", source = el.getAttribute("data-symbol-source"), key = `${path}:${filled}:${point}:${weight}:${box}:${nonzero}:${mirror}:${source}`;
     // As the web host says it (glue.js `refreshSymbols`), once every role is here.
@@ -224,9 +224,14 @@ function refresh() {
     el.style.setProperty("--exact-symbol-mask", el.symbolMask);
   }
   // Sources can set intrinsic size synchronously; percentage padding must resolve against the resulting layout.
-  const fits = configs.map(({ el, point, objectFit }) => [el, ...symbolFit(el,
-    ...symbolSize(el.getAttribute("data-symbol-viewbox") || "0 0 24 24", point, el.getAttribute("data-symbol-source")), objectFit)]);
+  const fits = configs.map(({ el, point, objectFit, position }) => {
+    if (objectFit === "scale-down") ScaleDown.add(el); else ScaleDown.delete(el);
+    return [el, symbolFit(el,
+      ...symbolSize(el.getAttribute("data-symbol-viewbox") || "0 0 24 24", point, el.getAttribute("data-symbol-source")), objectFit), position];
+  });
   for (const [el, fit, position] of fits) { el.style.setProperty("--exact-symbol-fit", fit); el.style.setProperty("--exact-symbol-position", position); }
   // A symbol's new intrinsic size can change the space its raster siblings have.
-  for (const el of rasters) tintFit(el);
+  tintPass(rasters, ScaleDown);
+  // Discard style writes made by refresh() itself so syncSymbolPlaceholder refits do not self-trigger.
+  taken();
 }

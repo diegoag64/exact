@@ -54,16 +54,18 @@ impl<D: DataSource> Bridge<D> {
     /// 2 for a content-fit limit that an authored size may exceed, 3 for a
     /// position-area's region (`BlockAxis::Region`), 4 to fit the root's
     /// border box to the allocation, or 5 for the axis a host sizes to the
-    /// content (`BlockAxis::Content`);
+    /// content (`BlockAxis::Content`), or 6 to stretch an automatic root;
     /// then a u32 tactic: four two-bit side indices, top/right/bottom/left
     /// (28 bytes including view and kind). Kind 5 takes a block back.
     /// Kinds 6 and 13 place a block (LLP 1123 D2):
     /// f32 x, y, width, height, then the u32 containing view and f32 content
     /// offsets x and y (36 bytes). Kind 6 is a fixed allocation and ignores
     /// the offsets; kind 13 is a scrollport, including at offset zero.
-    /// Kind 7 forgets either placement. Kind 8 reports UIKit's grouped-list
-    /// card and cell margins: f32 the card's left and right
-    /// insets, then the cell's left and right margins; kind 9 clears them.
+    /// Kind 7 forgets either placement. Kind 31 reports UIKit's grouped-list
+    /// card and cell margins in one layout: f32 the card's left inset, the
+    /// cell's left and right margins, and the measured cell width; kind 9
+    /// clears them. Kind 30 is a box a native bar replaces in place
+    /// (`HostCover::Room`), its first f32 the height the bar keeps.
     /// Kind 12 reports scrollbar gutters in the right and bottom fields.
     /// Kind 14 shows a split's own placeholder (LLP 1116.006 D2,
     /// `Runner::show_split_placeholder`) and kind 15 hides it again; their
@@ -78,17 +80,24 @@ impl<D: DataSource> Bridge<D> {
     /// `exact_kernel::encode_registration` writes it, refused as an update is.
     /// Kind 23 says how a split shows a block's route against its stack's
     /// top (LLP 1127 D8): its first f32 1 beside it, 2 under a pane over
-    /// it, 0 in its stack. Kind 24 sizes a table header’s column in points.
+    /// it, 3 hidden though its stack selects it (a split's detail the router
+    /// keeps behind the folded list, LLP 1127 D12), 0 in its stack.
+    /// Kind 24 sizes a table header’s column in points.
     /// NaN restores automatic sizing. Kind 27 says whether a given block is
     /// a navigation bar's item (LLP 1141.004 D3): its first f32 1 for one,
     /// 0 for none. Kind 28 reports the widths of navigation beside the route
     /// on its physical left and right (LLP 1123 D9), two nonnegative floats.
+    /// Kind 32 says whether the stack whose root route is the view shows the
+    /// route above it in place (LLP 1123, "A route in place of another"):
+    /// its first f32 1 where it does (a split's detail while the split is
+    /// expanded and not moving its columns), 0 where it does not; the next
+    /// commit reads it.
     pub fn covers(&mut self, len: usize) -> u32 {
         let bytes = self.input.get(..len).unwrap_or(&[]);
         let out = if let Ok(records) = records(bytes) {
             let (mut covers, mut margins, mut lists, mut restyles) =
                 (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            let (mut locals, mut shown) = (Vec::new(), Vec::new());
+            let (mut locals, mut shown, mut in_place) = (Vec::new(), Vec::new(), Vec::new());
             let mut owners = BlockChanges::default();
             for r in records {
                 match owners.push(r) {
@@ -100,11 +109,12 @@ impl<D: DataSource> Bridge<D> {
                 let edge = |i: usize| f32::from_le_bytes(word(i));
                 let (view, kind) = (u32::from_le_bytes(word(0)), u32::from_le_bytes(word(4)));
                 match kind {
-                    8 => margins.push((
+                    31 => margins.push((
                         view,
                         Some(exact_kernel::GroupedMargins {
-                            card: [edge(8), edge(12)],
-                            cell: [edge(16), edge(20)],
+                            card: [edge(8), 0.0],
+                            cell: [edge(12), edge(16)],
+                            width: Some(edge(20)),
                         }),
                     )),
                     9 => margins.push((view, None)),
@@ -125,9 +135,11 @@ impl<D: DataSource> Bridge<D> {
                         match edge(8) {
                             1.0 => exact_kernel::BlockShown::Beside,
                             2.0 => exact_kernel::BlockShown::Under,
+                            3.0 => exact_kernel::BlockShown::Hidden,
                             _ => exact_kernel::BlockShown::InStack,
                         },
                     )),
+                    32 => in_place.push((view, edge(8) == 1.0)),
                     24 => {
                         let width = edge(8);
                         restyles.push((
@@ -169,6 +181,7 @@ impl<D: DataSource> Bridge<D> {
                     &restyles,
                     &locals,
                     &shown,
+                    &in_place,
                     owners.reports,
                 )
             })
@@ -374,7 +387,7 @@ impl<D: DataSource> Bridge<D> {
 
 /// One axis of a host block from its wire length and policy: 0 a size, 1 a
 /// maximum, 2 a content-fit limit, 3 a position-area's region, 4 a pane's
-/// border box, 5 the axis a container sizes to the content.
+/// border box, 5 size to content, 6 stretch an automatic root.
 fn block_axis(length: f32, policy: f32) -> exact_kernel::BlockAxis {
     match policy {
         0.0 => exact_kernel::BlockAxis::Is(length),
@@ -382,6 +395,7 @@ fn block_axis(length: f32, policy: f32) -> exact_kernel::BlockAxis {
         3.0 => exact_kernel::BlockAxis::Region(length),
         4.0 => exact_kernel::BlockAxis::Fill(length),
         5.0 => exact_kernel::BlockAxis::Content(length),
+        6.0 => exact_kernel::BlockAxis::Stretch(length),
         _ => exact_kernel::BlockAxis::AtMost(length),
     }
 }

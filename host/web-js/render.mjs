@@ -19,6 +19,8 @@ import { createCSS, createDocument, esc } from './dom.js';
 import { cachingFetch, directives, FRESH } from './http-cache.mjs';
 import { canonical, matchPattern, mountedHref, withBase } from './route-pattern.js';
 import { select, tokens } from './page-style.mjs';
+import { headTags } from './head-tags.js';
+import { lightDarkHalves } from './theme-color.js';
 import { buildPageFiles, pageRoute, writeCrawlerFiles } from '../web/crawl.mjs';
 import { buildBase, generationOf, treeAt, withGenerationBase } from '../web/generations.mjs';
 import { lockHeld } from '../web/build-lock.mjs';
@@ -92,6 +94,19 @@ export function shellPlaces(seen) {
 }
 /** Where the build puts the Markdown it compiled: before the shell's entry, whatever a head entry's text spells. */
 export const markdownAt = (shell) => shellPlaces(blanked(shell)).entry;
+/** What of the Markdown it compiled the build puts in the shell, which every page carries: the sources in the order the
+ * app gave them, up to `bound` bytes as the page holds them, and how many are left to the parser. */
+export function boundedMarkdown(compiled, bound) {
+  const kept = [];
+  let bytes = 0;
+  for (const entry of compiled) {
+    const size = Buffer.byteLength(JSON.stringify(entry).replace(/</g, '\\u003c'));
+    if (bytes + size > bound) { break; }
+    kept.push(entry);
+    bytes += size;
+  }
+  return { kept, bytes, left: compiled.length - kept.length };
+}
 // The shell's compiled Markdown (`markdownAt`): its own script element's text, not one a script's text spells.
 const MARKDOWN = '<script type="application/vnd.exact.markdown">';
 const builtMarkdown = (shell, seen) => {
@@ -102,14 +117,6 @@ const builtMarkdown = (shell, seen) => {
 const UNAVAILABLE = "<title>Unavailable</title>\n<p>This page couldn't be rendered.</p>\n";
 const unesc = s => s.replace(/&(amp|lt|gt|quot);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"' })[e]);
 
-/** `url` if it navigates (document_url.rs `navigable`), made absolute against the manifest's origin (page.rs `absolute`). */
-function crawlable(url, origin, base = "/") {
-  url = url.replace(/^[\0- ]+|[\0- ]+$/g, '').replace(/[\t\n\r]/g, '');
-  try { if (!['http:', 'https:', 'mailto:', 'tel:'].includes(new URL(url, 'https://render.invalid/').protocol)) return null; } catch { return null; }
-  if (base !== '/') url = mountedHref(/^[?#]/.test(url) ? '/' + url : url, base);
-  if (!origin || /^[a-z0-9+.-]+:/i.test(url) || url.startsWith('//')) return url;
-  return origin.replace(/\/+$/, '') + (url.startsWith('/') ? '' : '/') + url;
-}
 // Use Place's default zone inside each realm, keeping Intl prototypes and exceptions local to that render.
 // A render that formats in the default zone notes it: its page then waits for no interaction (\`infer\`).
 const utcIntl = new vm.Script(`{
@@ -197,19 +204,24 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
   const fetched = closed ? () => Promise.reject(new Error('network data is unavailable during Markdown compilation'))
     : cachingFetch((input, init) => outbound(input, { ...init, credentials: 'omit' }));
   const name = unesc(/<title>([^<]*)<\/title>/.exec(shell)?.[1] ?? '');
-  // The head's fields a crawler reads after the title and viewport, as page.rs `page_head` writes them.
-  const crawled = (out, location) => {
-    const meta = (key, n, v) => `<meta ${key}="${n}" content="${esc(v, true)}">`, title = out.title ?? name;
-    const canonical = out.canonical ? crawlable(out.canonical, out.origin, base) : null, image = out.image ? crawlable(out.image, out.origin, base) : null;
-    const url = canonical ?? (out.origin ? crawlable(location, out.origin) : null);
-    return (out.description ? meta('name', 'description', out.description) : '') + (out.robots ? meta('name', 'robots', out.robots) : '')
-      + (canonical ? `<link rel="canonical" href="${esc(canonical, true)}">` : '')
-      + meta('property', 'og:type', 'website') + meta('property', 'og:site_name', name) + meta('property', 'og:title', title)
-      + (out.description ? meta('property', 'og:description', out.description) : '') + (url ? meta('property', 'og:url', url) : '')
-      + (image ? meta('property', 'og:image', image) : '')
-      + meta('name', 'twitter:card', image ? 'summary_large_image' : 'summary') + meta('name', 'twitter:title', title)
-      + (out.description ? meta('name', 'twitter:description', out.description) : '') + (image ? meta('name', 'twitter:image', image) : '');
+  const themeColorTags = (raw, kind) => {
+    const t = String(raw ?? '').trim();
+    if (!t || /var\(|-exact-/i.test(t)) return [];
+    const tag = (v, media) => `<meta name="theme-color" content="${esc(v, true)}"${media ? ` media="${media}"` : ''} data-exact-theme="${kind}">`;
+    const pair = lightDarkHalves(t);
+    return pair && pair[0] && pair[1] ? [tag(pair[1], '(prefers-color-scheme: dark)'), tag(pair[0])] : [tag(t)];
   };
+  const disableManifestThemeColors = html => html.replace(/<meta\s+name="theme-color"[^>]*>/gi, tag => {
+    if (/data-exact-theme=/i.test(tag)) return tag;
+    const media = /\smedia="([^"]*)"/i.exec(tag);
+    const stripped = media ? tag.replace(/\smedia="[^"]*"/i, '') : tag;
+    return stripped.replace(/>$/, ` data-exact-media="${media ? media[1] : ''}" media="not all">`);
+  });
+  // The view's head tags after the title and viewport, as page.rs `page_head` writes them: each `data-exact-head`,
+  // the mark by which the runtime knows the tags it keeps from any other a server or the app wrote (document.js).
+  const mounted = base === '/' ? null : url => mountedHref(url, base);
+  const crawled = (out, location) => headTags(out, out.title ?? name, name, location, out.origin, mounted)
+    .map(([key, n, v]) => key === 'rel' ? `<link rel="canonical" href="${esc(v, true)}" data-exact-head>` : `<meta ${key}="${n}" content="${esc(v, true)}" data-exact-head>`).join('');
   // The shell's places, as page.rs `head_js`/`body_js` compose them: what
   // comes before anything the render decides (the head a server flushes as
   // a request arrives), then the head's fields, the document and its
@@ -217,6 +229,8 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
   // The root carries what the build wrote on it: `data-audio-session` (LLP 1096 D7). The root, the entry and the
   // sheet are found in `seen`, outside every script element.
   const seen = blanked(shell), { ROOT, entry, entryEnd, entryURL } = shellPlaces(seen);
+  const shellHasManifestTheme = /<meta\s+name="theme-color"/i.test(seen);
+  const staticCanvas = /:root\{[^}]*--exact-root-background:([^;{}]+)/.exec(shell)?.[1]?.trim() ?? '';
   const title = shell.indexOf('<title>'), stop = shell.indexOf('>\n', shell.indexOf('<meta name="viewport"', title)) + 2;
   const root = ROOT?.index ?? -1, rootAttrs = ROOT?.[1] ?? '';
   // The build's preloads are before its sheet; after it, `host.web.head`'s entries are the app's, left as written.
@@ -228,16 +242,19 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
   const htmlTag = language => language ? `<html lang="${esc(language[0], true)}" dir="${language[1]}">` : `<html lang="${shellLang}" dir="ltr">`;
   // A fixed `userInterfaceStyle` (the shell's `<meta name="color-scheme">`, look.mjs) is the system scheme a page renders in.
   const fixedScheme = /<meta name="color-scheme" content="(light|dark)">/.exec(seen)?.[1];
-  // The shell's sheet as rules, when the build analyzed it: a page then carries only those its document can match, after
-  // its render, and the head sent before the render carries none (page-style.mjs, LLP 1048.007 D4).
-  let rules = null;
-  try { rules = JSON.parse(read('.gen/page-style.json').toString('utf8')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  const sheet = rules ? /<style>[\s\S]*?<\/style>\n?/ : /(?!)/;
+  // The shell's sheet as rules, as the build analyzed it: a page carries only those its document can match, after its
+  // render, and the head sent before the render carries none (page-style.mjs, LLP 1048.007 D4). A site that lacks the
+  // file, or holds one that does not parse, is incomplete: its pages would carry the whole sheet, so none renders.
+  const analyzed = read('.gen/page-style.json').toString('utf8');
+  let rules;
+  try { rules = JSON.parse(analyzed); } catch (error) { throw new Error(`.gen/page-style.json: ${error.message}`); }
+  const sheet = /<style>[\s\S]*?<\/style>\n?/;
   const rebase = head => generation ? withGenerationBase(head, generation, base) : head;
   // A rendered page paints without the runtime, which only adopts it, so its preloads are low priority (page.rs `push_low`).
   const headOf = (preload, language) => rebase(shell.slice(0, title).replace(/<html[^>]*>/, () => htmlTag(language)) + `<script>${capture}</script>\n`
-    // The TypeScript seam's line is the shell's alone: a page loads the seam at its first ask (LLP 1047.003 D6).
-    + shell.slice(stop, early).replace(/<link rel="modulepreload" href="[^"]*" data-exact-asks>\n/g, '').replace(/(<link rel="modulepreload" href="[^"]*")>\n/g, preload ? '$1 fetchpriority="low">\n' : '')
+    // The TypeScript seam's line is the shell's alone: a page loads the seam at its first ask (LLP 1047.003 D6). So is
+    // symbols.js's: a page that shows a symbol asks for it as its entry starts (image-source.js).
+    + shell.slice(stop, early).replace(/<link rel="modulepreload" href="[^"]*" data-exact-asks>\n/g, '').replace(/<link rel="preload" as="image" [^>]*data-exact-launch>\n/g, '').replace(/(<link rel="modulepreload" href="[^"]*")>\n/g, preload ? '$1 fetchpriority="low">\n' : '')
     + shell.slice(early, root).replace(sheet, ''));
   const preloads = (shell.slice(stop, early).match(/<link rel="modulepreload" href="[^"]*">\n/g) ?? []).map(l => l.replace('>', ' fetchpriority="low">')).join('');
   // A realm for one render: a document, a context with the server bundle run in it, and its location, which `begin`
@@ -254,7 +271,7 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
     // (http-cache.mjs `FRESH`), whether a source drew randomness (`random`/`moduleRandom`), and whether a source read
     // the ambient clock (`clock`/`moduleClock`, LLP 1195.000 D2.4) — so how long its page may be given again (`keep`),
     // and whether it may be shared or written by render=build at all.
-    const read = { fresh: Infinity, random: false, clock: false, moduleClock: false, moduleRandom: false }, prefers = new Set();
+    const read = { fresh: Infinity, random: false, clock: false, moduleClock: false, moduleRandom: false, viewport: false }, prefers = new Set();
     let loaded = false;
     const noted = response => { read.fresh = Math.min(read.fresh, response?.[FRESH] ?? 0); return response; };
     // A call the platform refuses drew nothing
@@ -274,7 +291,7 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
     };
     // `SubtleCrypto`'s own operations, the calls `salted` judges; what it inherits, such as `toString`, passes through
     const operations = new Set(Object.getOwnPropertyNames(SubtleCrypto.prototype).filter(name => name !== 'constructor'));
-    const owner = new AbortController(), timers = new Set(), errors = [];
+    const owner = new AbortController(), timers = new Set(), errors = [], missingOrigin = new Set();
     let disposed = false;
     const dispose = () => { disposed = true; owner.abort(); for (const timer of timers) clearTimeout(timer); timers.clear(); };
     const failedCallback = error => { if (!disposed) errors.push(`callback: ${error?.message ?? error}`); };
@@ -299,8 +316,10 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
           const value = String(input);
           try { input = new URL(value, document.URL).href; }
           catch (error) {
-            if (!document.URL && URL.canParse(value, 'https://render.invalid/'))
+            if (!document.URL && URL.canParse(value, 'https://render.invalid/')) {
+              missingOrigin.add(value);
               throw Object.assign(new TypeError("relative fetch has no page origin: set app.origin in app.json, pass an absolute HTTP(S) page URL to the renderer, or write an absolute fetch URL"), {kind: 'Refused'});
+            }
             throw error;
           }
         }
@@ -381,7 +400,7 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
       matchMedia: media => ({ media, matches: prefers.has(media.replace(/\s+/g, '')), addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }),
       setTimeout: later, clearTimeout: stopTimer, queueMicrotask: fn => queueMicrotask(() => callback(fn)),
       performance, console, Request: PageRequest, Response, Headers, URL, URLSearchParams, TextEncoder, TextDecoder, AbortController, AbortSignal,
-      ReadableStream, WritableStream, TransformStream, CountQueuingStrategy, ByteLengthQueuingStrategy, CompressionStream, DecompressionStream,
+      ReadableStream, WritableStream, TransformStream, CountQueuingStrategy, ByteLengthQueuingStrategy, CompressionStream, DecompressionStream, TextEncoderStream, TextDecoderStream,
       fetch: fetchOwned,
       crypto: { subtle: new Proxy(crypto.subtle, { get: (subtle, name) => !operations.has(name) ? Reflect.get(subtle, name) : (...a) => {
         const made = subtle[name](...a);
@@ -395,6 +414,7 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
       // reads during bundle evaluation latch module-wide taint across the reset below.
       __exactClock: () => { if (loaded) read.clock = true; else read.moduleClock = true; },
       __exactAmbientEntropy: () => { if (loaded) read.random = true; else read.moduleRandom = true; },
+      __exactViewport: () => { if (loaded) read.viewport = true; },
       ...(closed ? { __exactMarkdown: new Map() } : {}),
       __exactMarkdownBuilt: JSON.parse(builtMarkdown(shell, seen)),
     }, { codeGeneration: { strings: false } });
@@ -407,7 +427,7 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
     try { script.runInContext(ctx); } catch (error) { dispose(); throw error; }
     loaded = true;
     // Reset per-render observations while preserving module-level ambient taint (LLP 1195.000 D2.4).
-    Object.assign(read, { fresh: Infinity, random: false, clock: false });
+    Object.assign(read, { fresh: Infinity, random: false, clock: false, viewport: false });
     const at = (path) => {
       const explicit = URL.canParse(path) ? new URL(path) : null;
       if (explicit && !['https:', 'http:'].includes(explicit.protocol)) throw new TypeError('render needs a page path or an absolute HTTP(S) URL');
@@ -424,7 +444,7 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
     };
     const mount = new URL(base, 'http://render.invalid');
     at(mount.pathname + mount.search);
-    return { ctx, at, read, prefers, dispose, errors };
+    return { ctx, at, read, prefers, dispose, errors, missingOrigin };
   };
   // The next render's realm, made once the last render is done and nothing waits (`render.ahead` false turns it off).
   let ahead = null, making = false;
@@ -443,7 +463,8 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
     try { url = made.at(location); } catch (error) { made.dispose(); throw error; }
     Object.assign(made.ctx, { innerWidth: viewport.width, innerHeight: viewport.height });
     made.prefers.clear();
-    for (const [on, query] of [[fixedScheme ? fixedScheme === 'dark' : viewport.dark, '(prefers-color-scheme:dark)'], [viewport.reducedMotion, '(prefers-reduced-motion:reduce)'], [viewport.reducedTransparency, '(prefers-reduced-transparency:reduce)']]) if (on) made.prefers.add(query);
+    made.missingOrigin.clear();
+    for (const [on, query] of [[fixedScheme ? fixedScheme === 'dark' : viewport.dark, '(prefers-color-scheme:dark)'], [viewport.reducedMotion, '(prefers-reduced-motion:reduce)'], [viewport.reducedTransparency, '(prefers-reduced-transparency:reduce)'], [viewport.touch, '(pointer:coarse)'], [viewport.touch, '(hover:none)']]) if (on) made.prefers.add(query);
     // The capture script imports the entry by the policy; an interaction
     // page drops the head's modulepreloads, and an undeclared one adds them
     // after its head once its render chose `eager` (page.rs `head_js`).
@@ -459,11 +480,15 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
         const activate = info.activate === 'inferred' ? infer(out) : info.activate;
         const late = info.activate === 'inferred' && activate !== 'interaction' ? preloads : '';
         const wake = activate === 'interaction' && out.wake.length ? ` data-wake="${esc(JSON.stringify(out.wake), true)}"` : '';
-        const fields = `<title>${esc(out.title ?? name)}</title><meta name="viewport" content="${viewportMeta}">${crawled(out, url.pathname + url.search)}`;
+        const canvas = ctx.document.documentElement.style.getPropertyValue('--exact-root-background');
+        const headTheme = out.themeColor ? themeColorTags(out.themeColor, 'head') : [];
+        const canvasTheme = !out.themeColor && !shellHasManifestTheme ? themeColorTags(canvas || staticCanvas, 'canvas') : [];
+        const themeTags = (headTheme.length ? headTheme : canvasTheme).join('');
+        const fields = `<title>${esc(out.title ?? name)}</title><meta name="viewport" content="${viewportMeta}">${crawled(out, url.pathname + url.search)}${themeTags}`;
         const revalidate = info.activate !== 'never' && (out.outstanding || out.continuing);
         const checkpoint = `{"location":${JSON.stringify(url.pathname + url.search)},"time":${JSON.stringify(out.time)},"logic":null,"answers":${out.answers}${out.urls ? `,"urls":${JSON.stringify(out.urls)}` : ''},"pending":${JSON.stringify(out.pending)}${out.open.length ? `,"open":${JSON.stringify(out.open)}` : ''}${out.readers.length ? `,"readers":${JSON.stringify(out.readers)}` : ''}${out.instances.length ? `,"instances":${JSON.stringify(out.instances)}` : ''}${revalidate ? ',"revalidate":true' : ''}}`;
         const digest = createHash('sha256').update(out.root).digest('hex').slice(0, 16);
-        const style = rules ? `<style data-exact-page>${select(rules, tokens(out.root + shell.slice(root)))}</style>\n` : '';
+        const style = `<style data-exact-page>${select(rules, tokens(out.root + shell.slice(root)))}</style>\n`;
         // A page made per request that waits for the reader names its answers past 1 KB rather than holding them: they
         // are needed only once the reader acts, and the capture script fetches them with the runtime (LLP 1048.007 D10).
         const deferred = faults === undefined && activate === 'interaction' && (info.policy === 'request' || info.policy === 'cached') && checkpoint.length > 1024;
@@ -472,9 +497,8 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
           + `<script type="application/vnd.exact.checkpoint" data-digest="${digest}" data-activate="${activate}" data-entry="${entryURL}"${wake}${src}>${deferred ? '' : checkpoint.replace(/</g, '\\u003c')}</script>${shell.slice(entryEnd)}`;
         // A complete page marks html and names the preloads in its head; a streamed head has gone already, so the rest
         // marks it before the body and names them after the head's fields, as page.rs does.
-        const whole = late ? headOf(true, info.language) : head;
+        const whole = headTheme.length && shellHasManifestTheme ? disableManifestThemeColors(late ? headOf(true, info.language) : head) : (late ? headOf(true, info.language) : head);
         // The canvas a bound root background gave the html element (canvas.rs).
-        const canvas = ctx.document.documentElement.style.getPropertyValue('--exact-root-background');
         const htmlAttrs = (out.scrollDocument ? 'data-scrolldocument ' : '') + (canvas ? `style="--exact-root-background:${esc(canvas, true)}" ` : '');
         const markedHead = htmlAttrs ? whole.replace('<html ', `<html ${htmlAttrs}`) : whole;
         const mark = [out.scrollDocument && 'document.documentElement.setAttribute("data-scrolldocument","")',
@@ -492,7 +516,7 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
         // at most 60 s (LLP 1048.007 D8).
         const drew = read.random || read.moduleRandom, clocked = read.clock || read.moduleClock;
         const keep = status === 200 && settled && !out.failed?.length && out.activation?.kept === false && !out.rust && !drew && !clocked && read.fresh > 0 && read.fresh < Infinity ? Math.min(read.fresh, 60000) : 0;
-        return { html: markedHead + body(''), rest: marked + body(late), status, settled, failed: out.failed ?? [], refused, render: out.render, location, policy: info.policy, activate, keep, drew, clocked, robots: out.robots, origin: out.origin };
+        return { html: markedHead + body(''), rest: marked + body(late), status, settled, failed: out.failed ?? [], missingOrigin: [...made.missingOrigin], refused, render: out.render, location, policy: info.policy, activate, keep, drew, clocked, viewport: read.viewport, robots: out.robots, origin: out.origin };
       } finally { made.dispose(); }
     } };
   }
@@ -548,7 +572,7 @@ const refusedLine = ([name, api]) => `resource ${name} is pending: ${api} needs 
 const PAGE = { width: 390, height: 844 }, DESKTOP = { width: 1280, height: 800 };
 /** The viewport a request is rendered at, as the render host chooses it (LLP 1048.006 D2, viewport.rs `Hints`): its client
  * hints, else the class its user agent names — a desktop browser's 1280×800, a phone's or a client that says nothing the
- * page viewport. */
+ * page viewport. A phone's primary input is its touch screen (`touch`): a coarse pointer that cannot hover. */
 export function viewportOf(header) {
   const get = name => header(name)?.trim().replace(/^"|"$/g, '');
   const size = v => { const n = Number(v); return v && n >= 100 && n <= 10000 ? n : null; };
@@ -556,7 +580,7 @@ export function viewportOf(header) {
   const mobile = said === '?1' || phoneUA === true ? true : said === '?0' || phoneUA === false ? false : null;
   const at = mobile === false ? DESKTOP : PAGE;
   return { width: size(get('sec-ch-viewport-width') ?? get('viewport-width')) ?? at.width, height: size(get('sec-ch-viewport-height')) ?? at.height,
-    dark: get('sec-ch-prefers-color-scheme') === 'dark', reducedMotion: get('sec-ch-prefers-reduced-motion') === 'reduce', reducedTransparency: get('sec-ch-prefers-reduced-transparency') === 'reduce' };
+    dark: get('sec-ch-prefers-color-scheme') === 'dark', reducedMotion: get('sec-ch-prefers-reduced-motion') === 'reduce', reducedTransparency: get('sec-ch-prefers-reduced-transparency') === 'reduce', touch: mobile === true };
 }
 // What a page laid out by the viewport asks for and varies by (LLP 1048.006 D3).
 const HINTS = 'Sec-CH-Viewport-Width, Sec-CH-Viewport-Height, Sec-CH-Prefers-Color-Scheme, Sec-CH-Prefers-Reduced-Motion, Sec-CH-Prefers-Reduced-Transparency';
@@ -564,7 +588,8 @@ const HINTS = 'Sec-CH-Viewport-Width, Sec-CH-Viewport-Height, Sec-CH-Prefers-Col
 export function pageServer(dist, render = renderer(dist), log = console.log) {
   const cache = new Map();
   // Whether the plan reads the viewport, from its first render: then a page asks for the hints and varies by them.
-  let reads = false;
+  // And whether it reads the primary input (`pointer`, `hover`): only then is a phone's page kept apart for it.
+  let reads = false, input = false;
   const brotli = header => /\bbr\b/.test(header('accept-encoding') ?? '');
   const varies = extra => ({ vary: `Accept-Encoding${reads ? `, ${HINTS}, Sec-CH-UA-Mobile, User-Agent` : ''}`, ...(reads ? { 'accept-ch': HINTS } : {}), ...extra });
   const send = (header, html, status, cacheControl) => {
@@ -576,7 +601,7 @@ export function pageServer(dist, render = renderer(dist), log = console.log) {
   const shared = page => page.policy === 'cached' && !page.drew && !page.clocked;
   return async function page(location, header) {
     // Laid out for the reader's viewport (LLP 1048.006), and kept per viewport.
-    const viewport = viewportOf(header), key = `${location} ${JSON.stringify(viewport)}`;
+    const viewport = viewportOf(header), key = () => `${location} ${JSON.stringify({ ...viewport, touch: input && viewport.touch })}`;
     const query = new URL(location, 'http://render.invalid').searchParams;
     const driven = render.production === false && ['', '1'].includes(query.get('agent')) && query.get('failFetch') === '1';
     let faults;
@@ -588,18 +613,19 @@ export function pageServer(dist, render = renderer(dist), log = console.log) {
         parseFaults(faults);
       } catch { return send(header, 'Invalid fetch fixtures.\n', 400, 'no-store'); }
     }
-    const t = performance.now(), hit = !driven && cache.get(key);
+    const t = performance.now(), hit = !driven && cache.get(key());
     const asked = directives(header('cache-control')), revalidate = asked.has('no-cache') || asked.has('no-store') || Number(asked.get('max-age')) === 0;
     if (hit && hit.until > Date.now() && !revalidate) return send(header, hit.html, hit.status, hit.cacheControl);
     const begun = await render.begin(location, viewport, faults);
     reads = !!begun.readsViewport;
+    input = !!begun.readsInput;
     const keep = page => {
       // Keep a `cached` route's page 60 s and share it, unless its render drew randomness: a draw is the device's (LLP
       // 1069.005 D2), and a shared page gives every reader the same one. Keep a `request` route's page as long as what
       // it was made of (`keep`). Keep nothing for a request that asks no cache to store its response (RFC 9111
       // §5.2.1.5), as the render host does.
       const ms = driven || page.status !== 200 || asked.has('no-store') ? 0 : shared(page) ? 60000 : page.policy === 'request' ? page.keep : 0;
-      if (ms > 0) { if (cache.size >= 64) cache.delete(cache.keys().next().value); cache.set(key, { html: page.html, status: page.status, until: Date.now() + ms, cacheControl: shared(page) ? 'public, max-age=0, s-maxage=60' : 'no-store' }); }
+      if (ms > 0) { if (cache.size >= 64) cache.delete(cache.keys().next().value); cache.set(key(), { html: page.html, status: page.status, until: Date.now() + ms, cacheControl: shared(page) ? 'public, max-age=0, s-maxage=60' : 'no-store' }); }
       log(`render ${page.location} ${page.status} ${(performance.now() - t).toFixed(1)}ms bytes=${page.html.length}${page.flushed ? ' flushed' : ''}`);
       for (const failure of page.failed) log(`  ${page.location}: resource ${failure}`);
       for (const refused of page.refused) log(`  ${page.location}: ${refusedLine(refused)}`);
@@ -734,16 +760,22 @@ if (import.meta.main) {
         } catch (error) { console.error(error.message); failed = true; }
       }
       const files = buildPageFiles(dist, pages, routes);
+      const warnedViewport = new Set();
       let origin = null;
       for (const [i, p] of pages.entries()) {
         const page = await render(withBase(p.location, buildBase(dist)));
         // Write no page whose render drew randomness or read the ambient clock (LLP 1048.000 D7, LLP 1069.005 D2, LLP 1195.000 D2.4)
         if (page.drew || page.clocked) {
           failed = true;
-          const why = page.drew && page.clocked ? 'drew randomness and read the ambient clock'
-            : page.drew ? 'drew randomness' : 'read the ambient clock';
-          console.error(`${p.location}: route \`${pageRoute(p, routes)?.name}\` is render=build, but its render ${why}, and a page made at build would bake a build-time value for every reader (LLP 1195.000 D2.4). Declare the route render=request, rendered for each request, or render=client, rendered in the browser`);
+          // A draw is LLP 1069.005 D2's to refuse; `Math.random()`, which is one, and the clock are LLP 1195.000 D2.4's.
+          const why = [page.drew && 'drew randomness', page.clocked && 'read the ambient clock'].filter(Boolean).join(' and ');
+          console.error(`${p.location}: route \`${pageRoute(p, routes)?.name}\` is render=build, but its render ${why}, and a page made at build would bake a build-time value for every reader (${page.drew ? 'LLP 1069.005 D2, ' : ''}LLP 1195.000 D2.4). Declare the route render=request, rendered for each request, or render=client, rendered in the browser`);
           continue;
+        }
+        const routeName = pageRoute(p, routes)?.name ?? p.location;
+        if (page.viewport && !warnedViewport.has(routeName)) {
+          warnedViewport.add(routeName);
+          console.warn(`warning: route \`${routeName}\` is render=build and read exactViewport(); static HTML bakes the build-time viewport (${PAGE.width}x${PAGE.height}) until hydration. Prefer \`@media (min-width: ...)\` or fluid CSS (responsive-columns recipe), or declare the route render=cached, render=request, or render=client`);
         }
         docs.push({ location: canonical(p.location), notfound: p.notfound, status: page.status, robots: page.robots });
         origin ??= page.origin;
@@ -752,6 +784,9 @@ if (import.meta.main) {
         writeFileSync(resolve(dist, file), page.html);
         console.log(`${p.location} → ${file} (${page.html.length} B${page.settled ? '' : ', at the deadline'})`);
         for (const failure of page.failed) console.log(`  ${p.location}: resource ${failure}`);
+        if (page.failed.length && page.missingOrigin?.length && !page.failed.some(f => f.includes('app.origin'))) {
+          console.log(`  ${p.location}: relative fetch (${page.missingOrigin.join(', ')}) had no page origin at build; set app.origin in app.json or answer from local data when the request fails`);
+        }
         for (const refused of page.refused) console.log(`  ${p.location}: ${refusedLine(refused)}`);
       }
       if (failed) process.exitCode = 1;
@@ -759,6 +794,9 @@ if (import.meta.main) {
     } else for (const location of args.slice(1)) {
       const page = await render(withBase(location, buildBase(dist)));
       for (const failure of page.failed) console.error(`${location}: resource ${failure}`);
+      if (page.failed.length && page.missingOrigin?.length && !page.failed.some(f => f.includes('app.origin'))) {
+        console.error(`${location}: relative fetch (${page.missingOrigin.join(', ')}) had no page origin at build; set app.origin in app.json or answer from local data when the request fails`);
+      }
       process.stdout.write(page.html);
     }
   }

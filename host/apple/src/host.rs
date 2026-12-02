@@ -8,6 +8,8 @@
 //! then emits changed frames and scroll content sizes; other presentation
 //! values follow. The mirror remembers what the presenter has been told.
 
+#[path = "host_intrinsics.rs"]
+mod intrinsics;
 #[path = "host_replies.rs"]
 mod replies;
 use crate::{batch::Batch, style};
@@ -126,20 +128,22 @@ mod clip_motion_tests;
 #[path = "filter_motion_tests.rs"]
 mod filter_motion_tests;
 #[path = "layout.rs"]
-mod layout;
+pub(crate) mod layout;
 #[cfg(test)]
 #[path = "turn_motion_tests.rs"]
 mod turn_motion_tests;
-use layout::{content_size, published_content_box};
+use layout::{published_content_box, scroll_overflow::content_extent};
+#[path = "reach.rs"]
+mod reach;
 #[path = "resize.rs"]
 mod resize;
 #[path = "scale.rs"]
 mod scale;
 #[path = "share_in.rs"]
-mod share_in;
+pub(crate) mod share_in;
 #[path = "snapshot.rs"]
 pub(crate) mod snapshot;
-pub(crate) use scale::LaunchLayout;
+pub(crate) use scale::{LaunchGeometry, LaunchLayout};
 #[path = "clip_handover.rs"]
 mod clip_handover;
 #[cfg(test)]
@@ -204,7 +208,7 @@ pub(crate) struct Mirror {
     paragraph: Option<Box<exact_kernel::ParagraphStamp>>,
     children: Box<[ViewId]>,
     frame: Option<(f32, f32, f32, f32)>,
-    content: Option<(f32, f32)>,
+    content: Option<(f32, f32, f32, f32)>,
     fit_height: Option<f32>,
     flow: Box<[exact_kernel::FlowShape]>,
     /// Boxed: only a text field has one, and inline it was a quarter of the mirror.
@@ -232,6 +236,7 @@ pub struct Host<D: DataSource> {
     preload_content: Vec<String>,
     preload_accepted: bool,
     runner: Runner<D>,
+    reported_router_revision: u64,
     admitting_frame: bool,
     font_hook: Option<(crate::measure::FontsFn, *mut std::ffi::c_void, usize)>,
     /// Whether the plan declares a `head`, and the title the presenter was
@@ -277,6 +282,7 @@ pub struct Host<D: DataSource> {
     fit_routes: Vec<(ViewId, Option<[f32; 10]>)>,
     /// Each sticky node's constraint as the presenter last heard it (LLP 1083).
     stickies: IdMap<ViewId, exact_kernel::StickyConstraint>,
+    reach_sent: reach::ReachSent,
     /// The scrollers scroll and view timelines read (LLP 1057.003 D5).
     timeline_scrolls: timeline_scroll::TimelineScrolls,
     /// Each multi-column record as the presenter last heard it (LLP 1093 D7).
@@ -615,6 +621,7 @@ impl<D: DataSource> Host<D> {
         });
         exact_runner::page::set_awaits_present(was);
         let mut runner = runner.map_err(HostError::Runner)?;
+        runner.mark_inputs(layout.mark_inputs);
         runner.read_only_store(crate::watch_sync::read_only_names());
         // Its own roles from here, not those of the session it replaces (a
         // caller's scope is that one's; LLP 1121 stage 5).
@@ -653,6 +660,7 @@ impl<D: DataSource> Host<D> {
             .map(|p| p.settle(&mut runner))
             .transpose()?
             .unwrap_or_default();
+        let store_refresh_pending = runner.store().has_unavailable();
         let mut host = Host {
             launch_store: None,
             widget_changed: links.io.map(|io| io.widget_changed),
@@ -667,6 +675,7 @@ impl<D: DataSource> Host<D> {
             hatches: paragraph::HatchWords::of(runner.plan()),
             flat: flat::Flat::new(layout.flat_nodes, runner.plan()),
             runner,
+            reported_router_revision: 0,
             admitting_frame: false,
             font_hook,
             mirror: IdMap::default(),
@@ -687,6 +696,7 @@ impl<D: DataSource> Host<D> {
             inert_entry: false,
             fit_routes: Vec::new(),
             stickies: IdMap::default(),
+            reach_sent: Default::default(),
             timeline_scrolls: Default::default(),
             fragments: IdMap::default(),
             tables: IdMap::default(),
@@ -735,7 +745,7 @@ impl<D: DataSource> Host<D> {
             now_ms: 0.0,
             data_activated: false,
             source_prepared: None,
-            store_refresh_pending: false,
+            store_refresh_pending,
             store_activation_pending: false,
             store_retry_names: Vec::new(),
             preload_wake: Default::default(),
@@ -774,15 +784,15 @@ impl<D: DataSource> Host<D> {
         host.present_first_tree(previous, &order, &mut batch);
         host.declared_told = host.runner.declared_parents();
         host.emit_title(&mut batch);
+        if has_heads || previous.is_some_and(|old| old.has_heads) {
+            host.emit_route_head_titles(&mut batch);
+        }
         host.emit_language(&mut batch);
         colors::emit_roles(&mut batch);
         for s in host.runner.take_surface_updates() {
             batch.surface(&s);
         }
-        // @ref LLP 1038 D7 — drain once, after all commits in this batch.
-        if let Some(change) = host.runner.take_router_change() {
-            batch.router(&change);
-        }
+        host.emit_router(&mut batch);
         for c in host.runner.take_commands() {
             batch.command(&c.name, &c.args, c.source);
         }
@@ -1234,42 +1244,6 @@ impl<D: DataSource> Host<D> {
         self.in_inert_entry(|host| host.commit(&a.receipts, error))
     }
 
-    /// An image loaded: its intrinsic size, in points (`None` when it failed
-    /// or was cleared). Lays out again; the batch carries the frames that
-    /// moved — the image's, and everything its size pushed.
-    pub fn set_intrinsic(&mut self, view: ViewId, size: Option<(f32, f32)>) -> String {
-        self.presence.unauthored = true;
-        self.height_targets_dirty = true;
-        let mut batch = Batch::new();
-        batch.controls = self.option_part(view);
-        let error = match self.runner.kernel_mut().set_intrinsic_size(view, size) {
-            Ok(()) => self.layout_resized(view, &mut batch).err(),
-            Err(e) => Some(format!("intrinsic: {e:?}")),
-        };
-        self.finish(batch, error)
-    }
-
-    /// Several images' intrinsic sizes at once — the symbols a batch just
-    /// created — under one layout. A refusal for one view (it is gone, or
-    /// not an image) leaves the others set and is the batch's error.
-    pub fn set_intrinsics(&mut self, sizes: &[(ViewId, Option<(f32, f32)>)]) -> String {
-        self.presence.unauthored = true;
-        self.height_targets_dirty = true;
-        let mut batch = Batch::new();
-        let mut error = None;
-        for &(view, size) in sizes {
-            batch.controls |= self.option_part(view);
-            if let Err(e) = self.runner.kernel_mut().set_intrinsic_size(view, size) {
-                error.get_or_insert(format!("intrinsic: {e:?}"));
-            }
-            self.inline_image_resized(view, &mut batch);
-        }
-        if let Err(e) = self.layout(&mut batch) {
-            error.get_or_insert(e);
-        }
-        self.finish(batch, error)
-    }
-
     /// The viewport changed: lay out again; the batch carries the frames
     /// A surface changed its current public record, or was disposed.
     pub fn surface_record(&mut self, name: &str, json: Option<&str>) -> String {
@@ -1470,8 +1444,8 @@ fn kind_for(node: &NodeRef<'_>) -> &'static str {
         NodeType::Canvas => "canvas",
         NodeType::WebView => "iframe",
         NodeType::Video => "video",
-        // A head takes no space; its title is the window's (LLP 1048.003 D1).
-        NodeType::Head => "view",
+        // A head takes no space and draws nothing; its title is the window's (LLP 1048.003 D1).
+        NodeType::Head => "head",
     }
 }
 

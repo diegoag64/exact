@@ -1,6 +1,6 @@
 // The JS target's decision to scroll to a fragment (host/web-js/router.js; LLP 1153 D5): a navigation counts only when a
 // commit that lands assigns its very value to the router, and the scroll waits for every owned request in flight, a
-// mutation's too, as the runner's `fragment_command` waits on `has_pending`. rt.js and router.js run beside stand-ins for the
+// mutation's too, as the runner's `fragment_command` waits on `has_pending`. rt.js, router.js and document.js run beside stand-ins for the
 // modules they import, and a fragment.js that records what it is asked.
 import { afterAll, test, expect } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,7 +11,7 @@ import { stageRuntime } from './stand-ins.mjs';
 const dir = mkdtempSync(resolve(tmpdir(), 'exact-js-fragment-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const REAL = ['rt.js', 'clock.js', 'resources.js', 'tree.js', 'events.js', 'pieces.js', 'mount.js', 'strings.js', 'request-send.js', 'shape.js', 'held.js', 'font-family.js', 'observers.js', 'grid.js', 'overlay.js', 'roster.js', 'router.js', 'route-pattern.js', 'schedule.js', 'budget.js', 'elements.js'];
-stageRuntime(dir, REAL);
+stageRuntime(dir, [...REAL, 'document.js', 'document-scroll.js'], { 'navigation.js': { pageSaid: '() => []' } });
 writeFileSync(resolve(dir, 'fragment.js'), `const asked = globalThis.fragmentAsked;
 export const arm = (root, op) => asked.push(['arm', op.fragment, op.activation]);
 export const scroll = (root, visit, fragment, log, activation) => asked.push(['scroll', fragment, activation]);
@@ -26,10 +26,12 @@ test('a fragment scrolls for a navigation a landed commit assigns the router, on
   const asked = globalThis.fragmentAsked = [], applied = [];
   try {
     const rt = await import(resolve(dir, 'rt.js'));
+    const { installDocumentScroll } = await import(resolve(dir, 'document-scroll.js'));
+    installDocumentScroll();
     await import(resolve(dir, 'fragment.js')); // loaded, so router.js's own import of it answers in a turn
     rt.routes([['home', '/', null, true, false], ['item', '/item/:id', 0, false, false]]);
     const nav = rt.sig(rt.launch('/item/7#moves'), null, 'nav');
-    rt.router(nav, { apply: op => applied.push(op), project() {}, holdLink() { return null; }, personScrolls: 0 });
+    rt.router(nav, { apply: op => applied.push(op), connect() {}, activate() {}, project() {}, holdLink() { return null; }, personScrolls: 0 });
     await until(() => asked.length >= 2);
     expect(asked).toEqual([['arm', 'moves', 1], ['scroll', 'moves', 1]]); // the launch's
     const moves = () => rt.x_go(nav(), '/item/7#moves');
@@ -166,4 +168,68 @@ test('a launch spends the ids the route corpus says', async () => {
     const want = expected.tabs.map(({ name, stack }) => ({ name, stack: stack.map(({ id, name, url, tab }) => ({ id, name, url, tab })) }));
     expect({ arg, tab, visits, next }).toEqual({ arg, tab: expected.tab, visits: want, next: expected.next });
   }
+});
+
+test('router.js launches flat untabbed siblings alone, keeps indented chains and explicit tab roots', async () => {
+  const rt = await import(resolve(dir, 'rt.js'));
+  const names = r => r[1].find(t => t[0] === r[0])[1].map(e => [e[0], e[1], e[2]]);
+  rt.routes([
+    ['home', '/', -1, 0, 0],
+    ['product', '/p/:slug', -1, 0, 0],
+    ['reviews', '/p/:slug/reviews', 1, 0, 0],
+    ['about', '/about', 0, 0, 0],
+    ['notfound', '', -1, 0, 1],
+  ]);
+  const prod = rt.launch('/p/shoes', []);
+  expect([names(prod), prod[2]]).toEqual([[[0, 'product', '/p/shoes']], 1]);
+  const rev = rt.launch('/p/shoes/reviews', []);
+  expect([names(rev), rev[2]]).toEqual([[[0, 'product', '/p/shoes'], [1, 'reviews', '/p/shoes/reviews']], 2]);
+  const about = rt.launch('/about', []);
+  expect([names(about), about[2]]).toEqual([[[0, 'home', '/'], [1, 'about', '/about']], 2]);
+  const missing = rt.launch('/missing', []);
+  expect([names(missing), missing[2]]).toEqual([[[0, 'notfound', '/missing']], 1]);
+
+  rt.routes([
+    ['home', '/', -1, 1, 0],
+    ['person', '/people/:person', -1, 0, 0],
+    ['notfound', '', -1, 0, 1],
+  ]);
+  expect(names(rt.launch('/people/7', []))).toEqual([[0, 'home', '/'], [1, 'person', '/people/7']]);
+  expect(names(rt.launch('/missing', []))).toEqual([[0, 'home', '/'], [1, 'notfound', '/missing']]);
+});
+
+test('router.js enforces route external=none and fallback= on cold launch and navigateRoot while keeping internal verbs', async () => {
+  const rt = await import(resolve(dir, 'rt.js'));
+  const topUrl = r => rt.x_top(r)[2];
+  rt.routes(
+    [
+      ['home', '/', -1, 0, 0, 1, 2],
+      ['item', '/notifications/item/:id', -1, 0, 0, 0],
+      ['unknown', '/notifications/unknown', -1, 0, 0, 0],
+      ['transfer', '/transfer', -1, 0, 0, 1, 2],
+      ['secret', '/secret', -1, 0, 0, 1],
+      ['notfound', '', -1, 0, 1, 1, 2],
+    ],
+    [1, 2],
+  );
+  // Bare `/` opens home on normal web launch.
+  const home = rt.launch('/', []);
+  expect(topUrl(home)).toBe('/');
+  // External cold launch to allowlisted route succeeds.
+  expect(topUrl(rt.launch('/notifications/item/42', []))).toBe('/notifications/item/42');
+  // External cold launch to disallowed or unknown route redirects to fallback.
+  expect(topUrl(rt.launch('/transfer?amount=99', []))).toBe('/notifications/unknown');
+  expect(topUrl(rt.launch('/bogus', []))).toBe('/notifications/unknown');
+  // External cold launch to disallowed route without fallback boots cleanly at `/`.
+  expect(topUrl(rt.launch('/secret', []))).toBe('/');
+  // Internal verbs still reach `external=none` routes.
+  expect(topUrl(rt.x_push(home, '/transfer'))).toBe('/transfer');
+  expect(topUrl(rt.x_go(home, '/secret'))).toBe('/secret');
+  // Warm `navigateRoot` enforces the same policy.
+  const heard = [];
+  rt.navigateTo(loc => heard.push(loc));
+  expect(rt.navigateRoot('/notifications/item/7')).toBe(true);
+  expect(rt.navigateRoot('/transfer')).toBe(true);
+  expect(rt.navigateRoot('/secret')).toBe(false);
+  expect(heard).toEqual(['/notifications/item/7', '/notifications/unknown']);
 });

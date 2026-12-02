@@ -24,8 +24,8 @@ import { guardFlags } from '../../scripts/help.mjs';
 import { slashRelative, within } from '../../scripts/paths.mjs';
 
 import { INSTALL_FILES, INSTALL_PUBLIC, INSTALL_ROOT, installRoute, installNetworkPage } from '../../scripts/install-page.mjs';
-import { COMPRESSIBLE, acceptedEncodings, bodyDigest, compressionCache, matchesETag } from './compression.mjs';
-import { buildBase, foreignBeside, generationPath, keepGeneration, reapGenerations, servedFile } from './generations.mjs';
+import { compressible, acceptedEncodings, bodyDigest, byteRange, compressionCache, matchesETag } from './compression.mjs';
+import { buildBase, foreignBeside, generationPath, keepGeneration, reapGenerations, servedFile, treeNames } from './generations.mjs';
 import { builtFile } from '../web-js/content-names.mjs';
 
 const PUBLIC_FILES = new Set([
@@ -1000,9 +1000,9 @@ export async function serveBuildTree(dist, req, res, { base = buildBase(dist), p
     if (page) {
       const headers = { 'content-type': 'text/html; charset=utf-8', 'cache-control': page.cacheControl, ...(page.acceptCH ? { 'accept-ch': page.acceptCH } : {}), ...(page.retryAfter ? { 'retry-after': page.retryAfter } : {}) };
       // A page made for this request is compressed as it goes: brotli at quality 5 takes a few milliseconds for a
-      // page and is a tenth of its size, which the reader's first paint waits on (LLP 1048.007 D6).
+      // page and is a tenth of its size, which the reader's first paint waits on (LLP 1048.007 D6). A range counts the page's own bytes, as a file's.
       const accepted = compression ? acceptedEncodings(req.headers['accept-encoding']) : new Set();
-      const encoding = ['br', 'gzip'].find(name => accepted.has(name));
+      const encoding = !page.stream && page.status === 200 && byteRange(req) ? undefined : ['br', 'gzip'].find(name => accepted.has(name));
       const vary = [compression && 'Accept-Encoding', negotiated && 'Accept', ...(page.vary ?? '').split(', ').filter(v => v && v !== 'Accept-Encoding' && v !== 'Accept')].filter(Boolean).join(', ');
       if (page.stream) {
         // A navigation's head, sent before the render settles (LLP 1048.005), each part flushed through the encoder.
@@ -1031,13 +1031,13 @@ export async function serveBuildTree(dist, req, res, { base = buildBase(dist), p
   if (!compression || r.status !== 200) { sendStaticBody(req, res, r.body, { 'content-type': type, 'cache-control': 'no-store', ...(negotiated ? { vary: 'Accept' } : {}) }, r.status); return; }
   const body = Buffer.isBuffer(r.body) ? r.body : Buffer.from(r.body), digest = bodyDigest(body);
   let encoding = null;
-  if (COMPRESSIBLE.has(type)) {
+  if (compressible(type)) {
     const accepted = acceptedEncodings(req.headers['accept-encoding']);
-    encoding = ['br', 'gzip'].find(name => accepted.has(name) && compression.get(digest, name)) ?? null;
+    encoding = byteRange(req) ? null : ['br', 'gzip'].find(name => accepted.has(name) && compression.get(digest, name)) ?? null;
     void compression.warm(digest, body);
   }
   const headers = { 'content-type': type, 'cache-control': r.immutable ? 'public, max-age=31536000, immutable' : 'no-cache', etag: `"${digest}${encoding ? `-${encoding}` : ''}"`,
-    ...(COMPRESSIBLE.has(type) || negotiated ? { vary: [negotiated && 'Accept', COMPRESSIBLE.has(type) && 'Accept-Encoding'].filter(Boolean).join(', ') } : {}), ...(encoding ? { 'content-encoding': encoding } : {}) };
+    ...(compressible(type) || negotiated ? { vary: [negotiated && 'Accept', compressible(type) && 'Accept-Encoding'].filter(Boolean).join(', ') } : {}), ...(encoding ? { 'content-encoding': encoding } : {}) };
   if (matchesETag(req.headers['if-none-match'], headers.etag)) {
     const { 'content-type': _, 'content-encoding': __, ...validators } = headers;
     res.writeHead(304, validators); res.end(); return;
@@ -1114,24 +1114,24 @@ export function webEnvelope(app, bytes, assets, live = {}) {
   };
 }
 
+/** The media type of each extension this server names. The render host names the same (`content_type`, host/render/src/files.rs). */
+export const WEB_CONTENT_TYPES = {
+  '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json',
+  '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8', '.xml': 'application/xml', '.wasm': 'application/wasm', '.plan': 'application/vnd.exact.plan',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.vtt': 'text/vtt', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.oga': 'audio/ogg',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.pdf': 'application/pdf',
+  '.svg': 'image/svg+xml', '.ttf': 'font/ttf', '.otf': 'font/otf', '.woff': 'font/woff', '.woff2': 'font/woff2', '.wgsl': 'text/wgsl',
+  // A game's baked assets (game/README "Assets"): binary, and compressible. Warming brotli-11 variants of every family (rivals: 43 MiB)
+  // takes CPU time at server start, off the request path; a request before its variant exists gets identity bytes.
+  '.model': 'application/vnd.exact.model', '.tex': 'application/vnd.exact.texture',
+};
 export function webContentType(route) {
   if (route === '/exact.json') return 'application/vnd.exact.envelope+json';
   if (route === '/manifest.json') return 'application/manifest+json';
   if (route === '/.well-known/apple-app-site-association') return 'application/json';
   // The auth callback page (LLP 1069.006 D4): one static page at exactly this path.
   if (route === AUTH_CALLBACK) return 'text/html';
-  return {
-    '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json',
-    '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8', '.xml': 'application/xml', '.wasm': 'application/wasm', '.plan': 'application/vnd.exact.plan',
-    '.mp4': 'video/mp4', '.webm': 'video/webm', '.vtt': 'text/vtt', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.oga': 'audio/ogg',
-    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.pdf': 'application/pdf',
-    '.svg': 'image/svg+xml', '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.wgsl': 'text/wgsl',
-    // A game's baked assets (game/README "Assets"): binary, and compressible.
-    // Warming brotli-11 variants of every family (rivals: 43 MiB) takes CPU
-    // time at server start, off the request path; a request before its
-    // variant exists gets identity bytes.
-    '.model': 'application/vnd.exact.model', '.tex': 'application/vnd.exact.texture',
-  }[extname(route).toLowerCase()] ?? 'application/octet-stream';
+  return WEB_CONTENT_TYPES[extname(route).toLowerCase()] ?? 'application/octet-stream';
 }
 
 /** Cache policy is enforced by the supported origin server, not metadata
@@ -1145,19 +1145,19 @@ export function webCacheControl(found) {
   return found.route.startsWith(UPDATE_TREE) && !INSTALL_PUBLIC.includes(found.route) ? 'no-store' : 'no-cache';
 }
 
-/** Warm every compressible file the server will answer for: a local build's
- * public files, or a published root's current release. */
+/** Warm every compressible file the server will answer for: a local build's public files, a published root's current
+ * release, or (`js`) every file a JS-target build's server sends by name, each as that server reads it. */
 export { compressionCache };
 export async function warmCompression(dist, compression, js = false) {
-  let names;
-  try { names = listPublicFiles(dist); } catch { names = []; }
-  if (!js && !names.includes('app.wasm')) {
+  let names = []; try { names = listPublicFiles(dist); } catch { /* none */ }
+  if (js) names = [...new Set([...names, ...treeNames(dist)])];
+  else if (!names.includes('app.wasm')) {
     try { names = parseWebRoot(readFileSync(resolve(dist, webRootPath))).files.map(card => card.name); } catch { return 0; }
   }
   let warmed = 0;
-  await Promise.all(names.filter(name => COMPRESSIBLE.has(webContentType('/' + name))).map(async name => {
-    const found = await readStaticFileAsync(dist, '/' + name);
-    if (found) { await compression.warm(bodyDigest(found.body), found.body); warmed++; }
+  await Promise.all(names.filter(name => compressible(webContentType('/' + name))).map(async name => {
+    const found = await (js ? servedFile(dist, buildBase(dist) + name.split('/').map(encodeURIComponent).join('/')) : readStaticFileAsync(dist, '/' + name));
+    if (found?.body && (found.status ?? 200) === 200) { await compression.warm(bodyDigest(found.body), Buffer.isBuffer(found.body) ? found.body : Buffer.from(found.body)); warmed++; }
   }));
   return warmed;
 }
@@ -1215,9 +1215,9 @@ export async function readWebRequest(dist, pathname, accept = '', admittedPlan =
 export function sendStaticBody(req, res, body, headers = {}, status = 200) {
   const bytes = Buffer.isBuffer(body) ? body : Buffer.from(body);
   const size = bytes.length;
-  const range = status === 200 && req.method !== 'HEAD' && !req.headers['if-range'] && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
+  const range = status === 200 && byteRange(req);
   const common = { ...headers, 'accept-ranges': 'bytes' };
-  if (range && (range[1] || range[2])) {
+  if (range) {
     const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
     const end = range[1] && range[2] ? Math.min(size - 1, Number(range[2])) : size - 1;
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= size || end < start) {
@@ -1241,11 +1241,11 @@ export async function serveStatic(dist, req, res, listener, compression = null) 
   if (!found.immutable && !found.published && INSTALL_FILES.includes(found.route)) body = installNetworkPage(body, listener ?? {host:req.socket.localAddress,port:req.socket.localPort});
   body = Buffer.isBuffer(body) ? body : Buffer.from(body);
   const type = webContentType(found.route), digest = bodyDigest(body);
-  const compressed = compression && COMPRESSIBLE.has(type);
+  const compressed = compression && compressible(type);
   let encoding = null;
   if (compressed) {
     const accepted = acceptedEncodings(req.headers['accept-encoding']);
-    encoding = ['br', 'gzip'].find(name => accepted.has(name) && compression.get(digest, name)) ?? null;
+    encoding = byteRange(req) ? null : ['br', 'gzip'].find(name => accepted.has(name) && compression.get(digest, name)) ?? null;
     void compression.warm(digest, body);
   }
   const vary = [index && 'Accept', compressed && 'Accept-Encoding'].filter(Boolean).join(', ');
@@ -1341,8 +1341,8 @@ function settleBuild(dist) {
   const env = source ? rebuildEnvironment(source, dist, marker.release) : process.env;
   const changed = settingChanges(marker.env, env, app);
   if (!changed.length) return 0;
-  const said = (s) => (s ? `${JSON.stringify(s.value)} (${s.source})` : 'unset');
-  const what = changed.map(({ name, built, now }) => `import.meta.env.${name} was built as ${said(built)} and is ${said(now)} here`).join('; ');
+  const said = (s) => (s ? s.source : 'unset');
+  const what = changed.map(({ name, built, now }) => `import.meta.env.${name} was built from ${said(built)} and is ${said(now)} here`).join('; ');
   if (!app) {
     console.error(`${dist}: ${what}, and the app's sources are not beside this build to build it again: build it with these settings (bun exact.mjs web-build), or serve it with the ones it was built with`);
     return 2;

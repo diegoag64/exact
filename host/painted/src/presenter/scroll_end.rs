@@ -37,7 +37,7 @@ pub(super) struct State {
     reader_previous: BTreeMap<ViewId, Pending>,
     /// The scrollers a reader's finger is dragging, or its fling is moving
     /// (`scroll_drag.rs`): their samples owe no completion until it is over.
-    held: BTreeMap<ViewId, Option<NodeKey>>,
+    pub(super) held: BTreeMap<ViewId, Option<NodeKey>>,
     command_work: bool,
 }
 
@@ -336,6 +336,7 @@ impl<D: DataSource> Presenter<D> {
             .into_iter()
             .chain(self.scroll_end_due())
             .chain(self.wheel_snap_due())
+            .chain(self.wheel_zoom_due())
             .chain(self.held_tap_due())
             .reduce(f64::min)
     }
@@ -415,13 +416,20 @@ impl<D: DataSource> Presenter<D> {
         self.snap_motion_landed(view);
         self.dirty |= self.snap_probe_needed();
         let now = self.host.now();
+        let animating = self.zoom_animating(view);
         if let Some(p) = self
             .scroll_end
             .pending
             .get_mut(&view)
             .filter(|p| p.kind == Completion::Reader)
         {
-            p.due = now;
+            // A held write that animates is still moving the container: the
+            // scroll ends with it (LLP 1057.001.000 D2).
+            if animating {
+                p.kind = Completion::Glide;
+            } else {
+                p.due = now;
+            }
         }
     }
 

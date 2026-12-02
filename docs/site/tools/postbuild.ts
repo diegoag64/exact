@@ -8,7 +8,7 @@ const SITE = resolve(import.meta.dir, '..');
 const DIST = resolve(SITE, process.argv[2] ?? 'dist');
 const ORIGIN = site.origin;
 
-type Page = { path: string; route: string; title: string; description: string; source: string; section: string; updated: string; breadcrumbs: { name: string; path: string }[] };
+type Page = { path: string; route: string; title: string; headTitle: string; description: string; source: string; section: string; updated: string; breadcrumbs: { name: string; path: string }[] };
 const pages: Page[] = JSON.parse(readFileSync(join(SITE, 'content/pages.json'), 'utf8'));
 if (!existsSync(join(DIST, 'routes.json'))) throw new Error(`${DIST} has no routes.json: run web-build first`);
 
@@ -82,13 +82,42 @@ const EXPO = {
   '@type': 'Organization',
   '@id': 'https://expo.dev/#organization',
   name: 'Expo',
+  legalName: '650 Industries, Inc.',
+  description: 'Expo is an open-source platform for making universal native apps for Android, iOS, and the web with JavaScript and React.',
   url: 'https://expo.dev',
+  contactPoint: { '@type': 'ContactPoint', contactType: 'customer support', email: 'support@expo.dev' },
+  address: {
+    '@type': 'PostalAddress',
+    streetAddress: '624 University Ave, FL1',
+    addressLocality: 'Palo Alto',
+    addressRegion: 'CA',
+    postalCode: '94301',
+    addressCountry: 'US',
+  },
   logo: { '@type': 'ImageObject', url: 'https://docs.expo.dev/static/images/expo-logo.svg' },
+  sameAs: [
+    'https://github.com/expo',
+    'https://www.npmjs.com/org/expo',
+    'https://x.com/expo',
+    'https://bsky.app/profile/expo.dev',
+    'https://www.linkedin.com/company/expo-dev/',
+    'https://www.youtube.com/@expodevelopers',
+  ],
 };
 const byExpo = { '@id': EXPO['@id'] };
+const WEBSITE = {
+  '@type': 'WebSite',
+  '@id': `${ORIGIN}/#website`,
+  name: site.name,
+  description: site.description,
+  keywords: site.keywords,
+  inLanguage: 'en',
+  publisher: byExpo,
+  ...(ORIGIN ? { url: `${ORIGIN}/` } : {}),
+};
+const graph = (...nodes: object[]) => ({ '@context': 'https://schema.org', '@graph': [...nodes, WEBSITE, EXPO] });
 function structuredData(p: Page): object {
-  const url = ORIGIN ? { url: ORIGIN + p.path } : {};
-  if (p.path === '/') return { '@context': 'https://schema.org', '@graph': [{ '@type': 'WebSite', name: site.name, description: site.description, inLanguage: 'en', publisher: byExpo, ...url }, EXPO] };
+  if (p.path === '/') return graph();
   const article = {
     '@type': 'TechArticle',
     headline: p.title,
@@ -99,27 +128,29 @@ function structuredData(p: Page): object {
     ...(ORIGIN ? { image: ORIGIN + site.shareImage } : {}),
     author: byExpo,
     publisher: byExpo,
-    isPartOf: { '@type': 'WebSite', name: site.name, ...(ORIGIN ? { url: `${ORIGIN}/` } : {}) },
-    ...url,
+    isPartOf: { '@id': WEBSITE['@id'] },
+    ...(ORIGIN ? { url: ORIGIN + p.path } : {}),
   };
-  if (!ORIGIN || !p.breadcrumbs.length) return { '@context': 'https://schema.org', '@graph': [article, EXPO] };
+  if (!ORIGIN || !p.breadcrumbs.length) return graph(article);
   const breadcrumb = {
     '@type': 'BreadcrumbList',
     itemListElement: [...p.breadcrumbs, { name: p.title, path: p.path }].map(({ name, path }, i) => ({ '@type': 'ListItem', position: i + 1, name, item: ORIGIN + path })),
   };
-  return { '@context': 'https://schema.org', '@graph': [article, breadcrumb, EXPO] };
+  return graph(article, breadcrumb);
 }
 const headFor = (p: Page | undefined) =>
-  p ? `${ORIGIN ? `<link rel="canonical" href="${esc(ORIGIN + p.path)}">` : ''}<link rel="alternate" type="text/markdown" href="${esc(ORIGIN + (p.path === '/' ? '/index' : p.path))}.md"><link rel="llms-txt" href="/llms.txt"><meta property="og:locale" content="${site.locale}"><meta name="twitter:site" content="${site.twitterSite}"><script type="application/ld+json">${json(structuredData(p))}</script>` : '';
+  p ? `<link rel="alternate" type="text/markdown" href="${esc(ORIGIN + (p.path === '/' ? '/index' : p.path))}.md"><link rel="llms-txt" href="/llms.txt"><meta property="og:locale" content="${site.locale}"><meta name="twitter:site" content="${site.twitterSite}"><script type="application/ld+json">${json(structuredData(p))}</script>` : '';
 
-const SHARED_TITLE_TAGS = [/<meta property="og:title" content="[^"]*">/, /<meta name="twitter:title" content="[^"]*">/];
+const SHARED_TITLE_TAGS = [/<meta property="og:title" content="[^"]*"[^>]*>/, /<meta name="twitter:title" content="[^"]*"[^>]*>/];
 function withSharedTitles(html: string, p: Page | undefined): string {
   if (!p) return html;
   return SHARED_TITLE_TAGS.reduce((text, tag) => {
     if (!tag.test(text)) throw new Error(`postbuild: ${p.path} has no tag matching ${tag.source}`);
-    return text.replace(tag, found => found.replace(/content="[^"]*"/, () => `content="${esc(p.title)}"`));
+    return text.replace(tag, found => found.replace(/content="[^"]*"/, () => `content="${esc(p.headTitle)}"`));
   }, html);
 }
+const withShareImageVariants = (html: string) =>
+  html.replace(/<meta property="og:image" content="([^"]+)"[^>]*>/, (tag, url) => `${tag}<meta property="og:image:url" content="${url}"><meta property="og:image:secure_url" content="${url}">`);
 
 const byFile = new Map(pages.map(p => [htmlOf(p.path), p]));
 let prepainted = 0;
@@ -127,7 +158,7 @@ for (const f of readdirSync(DIST, { recursive: true, encoding: 'utf8' }).filter(
   const text = readFileSync(join(DIST, f), 'utf8');
   if (!text.includes(BASE) || text.includes(PREPAINT)) continue;
   const page = byFile.get(f.split('\\').join('/'));
-  writeFileSync(join(DIST, f), withSharedTitles(text, page).replace(/<link rel="icon" href="[^"]*">/, FAVICON).replace(BASE, PREPAINT + headFor(page)));
+  writeFileSync(join(DIST, f), withShareImageVariants(withSharedTitles(text, page)).replace(/<link rel="icon" href="[^"]*">/, FAVICON).replace(BASE, PREPAINT + headFor(page)));
   prepainted++;
 }
 
@@ -185,6 +216,7 @@ writeFileSync(
     '/*',
     `  Link: </llms.txt>; rel="llms-txt"${ORIGIN ? ', </sitemap.xml>; rel="sitemap"' : ''}`,
     '  X-Llms-Txt: /llms.txt',
+    `  Origin-Trial: ${site.webmcpOriginTrialToken}`,
     '/*.md',
     '  Content-Type: text/markdown; charset=utf-8',
     "# A font the browser must revalidate is requested again when the runtime replaces the page's sheet, and the text falls back when that answer is late.",
@@ -219,5 +251,5 @@ if (ORIGIN) {
   for (const file of ['ard.json', 'ai-catalog.json']) writeFileSync(join(DIST, '.well-known', file), `${JSON.stringify(catalog, null, 2)}\n`);
 }
 
-console.log(`${DIST}: head (favicon, stored choices, Markdown link, JSON-LD${ORIGIN ? ', canonical' : ''}) on ${prepainted} pages, _redirects (${rules.filter(rule => !rule.startsWith('#')).length} rules), _headers, ${pages.length} .md pages and 404.md, ${Object.keys(redirects).length} moved-page fallbacks, robots.txt, llms.txt, sitemap.md${ORIGIN ? ', sitemap.xml, .well-known/ard.json and .well-known/ai-catalog.json' : ''}`);
+console.log(`${DIST}: head (favicon, stored choices, Markdown link, JSON-LD) on ${prepainted} pages, _redirects (${rules.filter(rule => !rule.startsWith('#')).length} rules), _headers, ${pages.length} .md pages and 404.md, ${Object.keys(redirects).length} moved-page fallbacks, robots.txt, llms.txt, sitemap.md${ORIGIN ? ', sitemap.xml, .well-known/ard.json and .well-known/ai-catalog.json' : ''}`);
 if (!ORIGIN) console.log('  no origin: set it in constants/site.ts (or SITE_ORIGIN) for sitemap.xml, the agent catalog, canonical links and JSON-LD URLs');

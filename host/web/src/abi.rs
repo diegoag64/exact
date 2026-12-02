@@ -307,7 +307,12 @@ impl<D: DataSource> Bridge<D> {
             fold: self.fold,
             ..exact_runner::Viewport::default()
         };
-        let (checkpoint, launch_facts) = (self.checkpoint.take(), self.launch());
+        let (checkpoint, mut launch_facts) = (self.checkpoint.take(), self.launch());
+        launch_facts.external_launch = checkpoint.is_none()
+            && launch
+                .rsplit('\n')
+                .next()
+                .is_some_and(|l| !l.is_empty() && l != "/");
         let sequence = self
             .host
             .as_ref()
@@ -363,7 +368,13 @@ impl<D: DataSource> Bridge<D> {
             fold: self.fold,
             ..exact_runner::Viewport::default()
         };
-        let booted = exact_runner::time::launching_with(self.launch(), || {
+        let mut launch_facts = self.launch();
+        launch_facts.external_launch = carried.is_none()
+            && launch
+                .rsplit('\n')
+                .next()
+                .is_some_and(|l| !l.is_empty() && l != "/");
+        let booted = exact_runner::time::launching_with(launch_facts, || {
             Host::boot_linked(
                 self.links,
                 &plan,
@@ -544,6 +555,7 @@ impl<D: DataSource> Bridge<D> {
     /// 42 a text field's `input`, `change` and `select` with its selection
     /// (x2apps codeedit #2); 48 is replacement input with that selection payload.
     pub fn dispatch(&mut self, view: u32, kind: u32, len: usize, now_ms: f64) -> u32 {
+        let (kind, act) = Event::unmark_kind(kind);
         let payload =
             String::from_utf8_lossy(&self.input[..len.min(self.input.len())]).into_owned();
         let event = match kind {
@@ -572,16 +584,26 @@ impl<D: DataSource> Bridge<D> {
             // with its code and repeat, and focusin (46) and focusout (47) with
             // their targets, toggle (50), scrollend (51), a file drag's enter
             // and leave (55, 56), a paste with files (57), an iframe's record (58), an atom's press (59),
-            // a left swipe (61), a scroll drag's start (62) and release (63), and a drag source's start (69) and end
-            // (70) (`Event::of_host_kind`).
-            6 | 10 | 13 | 19 | 20 | 21 | 28..=48 | 50..=59 | 61..=63 | 65 | 69 | 70 => {
+            // a left swipe (61), a scroll drag's start (62) and release (63), a drag source's start (69) and end
+            // (70), and a drag's `dragover` (71) (`Event::of_host_kind`).
+            6 | 10 | 13 | 19 | 20 | 21 | 28..=48 | 50..=59 | 61..=63 | 65 | 69..=71 => {
                 match Event::of_host_kind(kind, &payload) {
                     Ok(event) => event,
                     Err(error) => return self.refuse(error),
                 }
             }
-            // @ref LLP 1038 D8 — the next ABI kind after scroll.
+            // @ref LLP 1038 D8 — the next ABI kind after scroll; 72 is external entry.
             14 => Event::Navigate(payload),
+            72 => {
+                let target = match self.host.as_mut() {
+                    Some(h) => match h.runner_mut().resolve_external(&payload) {
+                        Ok(target) => target,
+                        Err(reason) => return self.refuse(&reason),
+                    },
+                    None => return self.refuse("not booted"),
+                };
+                Event::Navigate(target)
+            }
             15 => {
                 let Some(event) = Event::height_release_payload(&payload) else {
                     return self.refuse("invalid height release");
@@ -630,10 +652,13 @@ impl<D: DataSource> Bridge<D> {
                     Event::Input(on)
                 }
             }
+            1 => Event::Change(payload.into()),
+            Event::ACT_END_KIND if act && len == 0 => Event::ActEnd,
+            _ if act => return self.refuse(&format!("unknown event kind {kind}")),
             _ => Event::Change(payload.into()),
         };
         let out = match self.host.as_mut() {
-            Some(h) => h.dispatch_at(view, event, now_ms),
+            Some(h) => h.dispatch_at(view, event.acted(act), now_ms),
             None => "{\"ops\":[],\"timers\":false,\"error\":\"not booted\"}".to_string(),
         };
         self.emit(out)
@@ -755,27 +780,6 @@ impl<D: DataSource> Bridge<D> {
             |h| h.changed(&topic),
         );
         self.emit(out)
-    }
-
-    /// The date the next boot's first settle reads; the running host is
-    /// not told. A date that does not validate leaves the last one.
-    pub fn set_launch_time(&mut self, epoch_at_zero: f64, utc_offset: f64) {
-        let time = exact_runner::time::WallTime {
-            epoch_at_zero,
-            utc_offset,
-        };
-        if time.validate().is_ok() {
-            self.launch_facts.time = Some(time);
-        }
-    }
-
-    /// Where the viewer is, for the next boot's first settle
-    /// (`locale NUL timeZone NUL seed`); the running host is not told.
-    pub fn set_launch_place(&mut self, len: usize) {
-        let text = std::str::from_utf8(&self.input[..len.min(self.input.len())]).unwrap_or("");
-        if let Some(place) = exact_runner::time::Place::launched(text) {
-            self.launch_facts.place = Some(place);
-        }
     }
 
     /// The locale and time zone, as `locale NUL timeZone` in the input buffer.

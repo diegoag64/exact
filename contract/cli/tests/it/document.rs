@@ -58,6 +58,7 @@ fn the_innermost_active_head_wins_field_by_field() {
             image: some("/assets/site.png"),
             canonical: some("/"),
             robots: some("index"),
+            theme_color: None,
             status: None,
             edited: false,
         }
@@ -71,6 +72,7 @@ fn the_innermost_active_head_wins_field_by_field() {
             image: some("/assets/site.png"),
             canonical: some("/post/7"),
             robots: some("index"),
+            theme_color: None,
             status: None,
             edited: false,
         }
@@ -170,6 +172,7 @@ fn heads_take_no_space_and_the_agent_reports_the_active_one() {
             "image": "/assets/site.png",
             "canonical": "/post/7",
             "robots": "index",
+            "themeColor": null,
             "status": null,
             "edited": false,
         })
@@ -202,7 +205,7 @@ fn head_fields_belong_to_head_and_head_takes_only_them() {
         (
             "component A\n  view\n    column\n      head title=\"x\" testId=\"h\"\n",
             "lower-attr-tag",
-            "`head` takes only title, description, image, canonical, robots, status, edited; `testId` is not one",
+            "`head` takes only title, description, image, canonical, robots, themeColor, status, edited; `testId` is not one",
         ),
         (
             "component A\n  view\n    column\n      head title=\"x\" width=10\n",
@@ -476,4 +479,268 @@ fn scroll_document_binds_an_expression_too() {
         assert_eq!(error.id, id, "{src}: {error}");
         assert!(error.message.contains(says), "{src}: {}", error.message);
     }
+}
+
+#[test]
+fn back_history_warns_only_for_statically_unnamed_routes() {
+    let src = r#"routes nav
+  home "/"
+    next "/next"
+
+component App
+  state show = true
+  state label = ""
+  view
+    main navigationBack="back" navigationKey=`${top(nav).id}`
+      for entry in stack(nav) key=entry.id
+        if show
+          column navigationKey="loop"
+            header
+              text "" role="heading" aria-level=1
+        column navigationKey="headerless"
+          text "Page"
+        column navigationKey="unicode"
+          header
+            text "\u{00A0}\u{200D}" role="heading"
+          head title="\u{2800}\u{E0100}"
+        column navigationKey="heading"
+          header
+            text "Named" role="heading"
+        column navigationKey="head"
+          head title="Named"
+        column navigationKey="computed"
+          head title=label
+        column navigationKey="conditional"
+          if show
+            head title="Maybe"
+        column navigationKey="explicit"
+          head title=none description="Book details"
+"#;
+    let lines = |src: &str, warnings: Vec<contract::CompileError>| {
+        warnings
+            .into_iter()
+            .filter(|w| w.id == "lower-route-untitled")
+            .map(|w| {
+                assert!(w.message.contains("`head title`"));
+                assert!(w.message.contains("`head title=none`"));
+                src.lines()
+                    .nth(w.span.line as usize - 1)
+                    .unwrap()
+                    .trim()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    let (built, warnings) = contract::compile_warned(src);
+    built.unwrap();
+    assert_eq!(
+        lines(src, warnings),
+        [
+            "column navigationKey=\"loop\"",
+            "column navigationKey=\"headerless\"",
+            "column navigationKey=\"unicode\"",
+        ]
+    );
+    let (built, warnings) =
+        contract::compile_warned("component App\n  view\n    main\n      text \"\"\n");
+    built.unwrap();
+    assert!(warnings.iter().all(|w| w.id != "lower-route-untitled"));
+
+    let web = crate::scratch::Scratch::new(format!("web-only-back-title-{}", std::process::id()));
+    let path = web.join("app.contract");
+    std::fs::write(&path, src).unwrap();
+    std::fs::write(
+        web.join("app.json"),
+        r#"{"name":"Back History","app":{"id":"test.history","name":"Back History"},"host":{"web":{}}}"#,
+    )
+    .unwrap();
+    let (built, warnings) = contract::compile_path_all_with_warnings(&path, false);
+    built.unwrap();
+    assert!(warnings.iter().all(|w| w.id != "lower-route-untitled"));
+}
+
+/// Back's history names the routes under the top of a stack, so an app whose stacks never hold two routes is not
+/// warned: one of tab roots alone, or one whose other routes are presented over the stack, as a sheet or a dialog.
+/// The not-found screen the compiler writes is no pushed route of the author's.
+#[test]
+fn back_history_warns_only_where_a_stack_holds_two_routes() {
+    let app = |routes: &str, second: &str| {
+        format!(
+            "routes nav\n{routes}\ncomponent App\n  view\n    main navigationBack=\"back\" navigationKey=`${{top(nav).id}}`\n      for e in stack(nav) key=e.id\n        if e.name == \"home\"\n          column navigationKey=`${{e.id}}`\n            text \"Home\"\n        else\n          column navigationKey=`${{e.id}}` {second}\n            text \"More\"\n"
+        )
+    };
+    let untitled = |src: &str| {
+        let (built, warnings) = contract::compile_warned(src);
+        built.unwrap();
+        warnings
+            .iter()
+            .filter(|w| w.id == "lower-route-untitled")
+            .count()
+    };
+    let nested = "  home \"/\"\n    more \"/more\"";
+    assert_eq!(untitled(&app(nested, "")), 2, "two pushed routes");
+    assert_eq!(
+        untitled(&app("  tab home \"/\"\n  tab more \"/more\"", "")),
+        0,
+        "tab roots alone"
+    );
+    assert_eq!(untitled(&app("  home \"/\"", "")), 0, "one route");
+    for presented in [
+        "navigationPresentation=\"modal\"",
+        "navigationPresentation=(true ? \"sheet\" : \"push\")",
+        "role=\"dialog\"",
+    ] {
+        assert_eq!(untitled(&app(nested, presented)), 0, "{presented}");
+    }
+    let once = app(nested, "").replace(
+        "        else\n          column navigationKey=`${e.id}` \n            text \"More\"\n",
+        "",
+    );
+    assert_eq!(
+        untitled(&once),
+        0,
+        "one route element and the compiler's not-found screen"
+    );
+}
+
+#[test]
+fn a_head_takes_no_place_among_a_routes_children() {
+    let src = r#"routes nav
+  home "/"
+
+component App
+  view
+    main navigationBack="back" navigationKey=`${top(nav).id}`
+      for entry in stack(nav) key=entry.id
+        column navigationKey="before"
+          head title="Sections"
+          header
+            text "" role="heading"
+        column navigationKey="after"
+          header
+            text "" role="heading"
+          head title="Sections"
+        column navigationKey="alone"
+          head title="Items"
+          text "Page"
+        column navigationKey="listed" display="flex" flex-direction="column"
+          header
+            text "" role="heading"
+          head title="Sections"
+          list flex=1 min-height=0
+            text "Row"
+"#;
+    let (built, warnings) = contract::compile_warned(src);
+    built.unwrap();
+    // A `head` takes no space, so it is no box held fixed above the list
+    assert!(
+        warnings.iter().all(|w| w.id != "lower-list-beside-fixed"),
+        "{warnings:?}"
+    );
+    let lines = warnings
+        .iter()
+        .filter(|w| w.id == "lower-head-before-header")
+        .map(|w| src.lines().nth(w.span.line as usize - 1).unwrap().trim())
+        .collect::<Vec<_>>();
+    assert_eq!(lines, ["head title=\"Sections\""]);
+    let before = warnings
+        .iter()
+        .find(|w| w.id == "lower-head-before-header")
+        .unwrap();
+    assert!(before.message.contains("Move `head` after the `header`"));
+}
+
+#[test]
+fn head_none_omits_only_its_title_and_route_heads_keep_their_scope() {
+    let src = r#"routes nav
+  home "/"
+    book "/book"
+
+component App
+  view
+    main navigationBack="back" navigationKey=`${top(nav).id}`
+      for entry in stack(nav) key=entry.id
+        column navigationKey=`${entry.id}` testId=entry.name
+          if entry.name == "home"
+            head title="Home"
+          else
+            head title="Shallow"
+            column
+              head title="Earlier"
+              head title="Book"
+              head title=none description="Book details"
+"#;
+    let boot = |src| {
+        Runner::boot(
+            contract::compile(src).unwrap(),
+            boxed(Posts),
+            Kernel::with_monospace(),
+            Default::default(),
+            "/book",
+        )
+        .unwrap()
+    };
+    let mut runner = boot(src);
+    assert_eq!(runner.head().title.as_deref(), Some("Book"));
+    assert_eq!(runner.head().description.as_deref(), Some("Book details"));
+    let owns_description = runner.document_tree().unwrap();
+    assert_eq!(owns_description.head().title.as_deref(), Some("Book"));
+    let state: serde_json::Value = serde_json::from_str(&agent::state(&runner)).unwrap();
+    assert_eq!(state["head"]["title"], "Book");
+    assert_eq!(state["head"]["description"], "Book details");
+
+    let src = format!("{src}              dialog\n                column\n                  head title=\"Dialog\"\n");
+    let runner = boot(&src);
+    let route_id = |name| {
+        runner
+            .kernel()
+            .node_by_key(runner.kernel().find_by_test_id(name)[0])
+            .unwrap()
+            .id
+    };
+    let titles = runner.route_head_titles();
+    assert_eq!(titles.get(&route_id("home")), Some(&Some("Home")));
+    assert_eq!(titles.get(&route_id("book")), Some(&Some("Book")));
+}
+
+#[test]
+fn head_theme_color_follows_innermost_active_head_and_rejects_other_tags() {
+    let src = r##"
+component App
+  state lit = true
+  action flip
+    lit = not lit
+  view
+    column
+      head title="Home" themeColor="#112233"
+      if lit
+        column
+          head themeColor="#f5e663"
+      else
+        column
+          head themeColor=none
+      text "ok"
+"##;
+    let mut runner = Runner::boot(
+        contract::compile(src).unwrap(),
+        boxed(Posts),
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    assert_eq!(runner.head().theme_color.as_deref(), Some("#f5e663"));
+    let state: serde_json::Value = serde_json::from_str(&agent::state(&runner)).unwrap();
+    assert_eq!(state["head"]["themeColor"], "#f5e663");
+
+    runner.act("flip", vec![]).unwrap();
+    assert_eq!(runner.head().theme_color.as_deref(), Some("#112233"));
+
+    // `themeColor` belongs to `head` alone.
+    let err = contract::compile(
+        "component A\n  view\n    column themeColor=\"#fff\"\n      text \"x\"\n",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("belongs to `head`"), "{err}");
 }

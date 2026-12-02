@@ -235,7 +235,7 @@ pub fn flicked(
     (mandatory || (rest - projected).abs() <= port * PROXIMITY).then_some(rest)
 }
 
-/// CSS Scroll Snap 1 §5.5, a re-snap after layout changes: a scroller that
+/// CSS Scroll Snap 1 §4.1.3, a re-snap after layout changes: a scroller that
 /// `rested` on an area (its node and the position) and is now at `current`
 /// goes where that area now rests, when layout moved it; when the area went
 /// and the scroller is still where it rested, to the position nearest.
@@ -812,7 +812,7 @@ impl<D: DataSource> Presenter<D> {
         })
     }
 
-    fn wheel_now(&self) -> f64 {
+    pub(super) fn wheel_now(&self) -> f64 {
         self.live_time().unwrap_or_else(|| self.host.now())
     }
 

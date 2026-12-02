@@ -201,6 +201,9 @@ impl Kernel {
             r.within(&self.arena, slot);
         }
         if let Some(layout) = self.layout.as_deref_mut() {
+            if let Some(tree) = layout.tree() {
+                tree.observe_button_edit(&self.arena, slot);
+            }
             for &row in self.arena.children(slot) {
                 crate::grouped::restyle(&self.arena, layout, row);
             }
@@ -219,7 +222,15 @@ impl Kernel {
             .arena
             .slot_of(view)
             .ok_or(LayoutError::UnknownView(view))?;
-        let lengths = margins.map_or([0.0; 4], |m| [m.card[0], m.card[1], m.cell[0], m.cell[1]]);
+        let lengths = margins.map_or([0.0; 5], |m| {
+            [
+                m.card[0],
+                m.card[1],
+                m.cell[0],
+                m.cell[1],
+                m.width.unwrap_or(0.0),
+            ]
+        });
         if !lengths.iter().all(|l| l.is_finite() && *l >= 0.0) {
             return Err(LayoutError::InvalidIntrinsicSize(view).into());
         }
@@ -266,6 +277,8 @@ pub(crate) fn apply(arena: &NodeArena, slot: u32, s: &mut taffy::style::Style) {
             s.border = taffy::geometry::Rect::zero();
             s.aspect_ratio = None;
         }
+        // An owner's root's cover under the owner layout pads nothing: its content root clears
+        Some(HostCover::Edges(_)) if owner_root(arena, slot) => {}
         Some(HostCover::Edges(_)) => {
             let cleared = applied_padding(arena, slot);
             let [top, right, bottom, left] = added_padding(arena, slot);
@@ -315,7 +328,7 @@ pub(crate) fn apply(arena: &NodeArena, slot: u32, s: &mut taffy::style::Style) {
     // The solver sizes and places absolute descendants inside the cleared
     // containing block (LLP 1123 D3). Mark matching inset references so they
     // clear the same edge once, after percentages and calculations resolve.
-    if s.position == taffy::style::Position::Absolute {
+    if s.position.is_out_of_flow() {
         let env = crate::kernel::owner::env_for(arena, slot, &style);
         for (authored, edge) in [
             (&style.top, Edge::Top),
@@ -343,9 +356,13 @@ fn scroller_insets_bottom(arena: &NodeArena, slot: u32) -> bool {
         let flowing = |&&c: &&u32| {
             let s = arena.style(c);
             s.display != crate::Display::None
-                // A popover is out of flow, open or closed (`style::top_layer`).
-                && crate::style::top_layer::layout_position(arena, c) != crate::PositionType::Absolute
+                // A head is the document's metadata: no box (LLP 1048.003 D1).
+                && !arena.node_type(c).is_metadata()
+                // A popover or fixed box is out of flow (`style::top_layer`, LLP 1083.001).
+                && !crate::style::top_layer::layout_position(arena, c).is_out_of_flow()
                 && !arena.cover(c).is_some_and(HostCover::replaces)
+                // A box its host gave a block is laid out there, out of its parent's layout (`block.rs`)
+                && !super::block::owns(arena, c)
         };
         let Some(&last) = arena.children(at).iter().rev().find(flowing) else {
             return false;
@@ -476,15 +493,24 @@ pub(crate) fn contributed_padding(arena: &NodeArena, slot: u32) -> [f32; 4] {
 }
 
 /// The points a cover adds to the box's padding for layout (`apply`), top,
-/// right, bottom and left: the host's sizing, not the box's CSS padding.
+/// right, bottom and left: the host's sizing, not the box's CSS padding. None
+/// on an owner's root under `Kernel::set_owner_layout`, whose band its content
+/// root clears instead (LLP 1123 D3).
 pub(crate) fn added_padding(arena: &NodeArena, slot: u32) -> [f32; 4] {
     match arena.cover(slot) {
-        Some(HostCover::Edges(edges)) => {
+        Some(HostCover::Edges(edges)) if !owner_root(arena, slot) => {
             let off = arena.style(slot).rare.safe_area;
             std::array::from_fn(|i| if off & (1 << i) != 0 { 0.0 } else { edges[i] })
         }
         _ => [0.0; 4],
     }
+}
+
+/// Whether `slot` is an owner's root under `Kernel::set_owner_layout`: laid out
+/// in its own block, out of its parent's flow, its content root clearing its
+/// band, so an edge cover pads it nothing (LLP 1123 D2, D3).
+fn owner_root(arena: &NodeArena, slot: u32) -> bool {
+    arena.observations.owner_layout && super::block::owns(arena, slot)
 }
 
 /// AppKit leaves this distance between row rectangles regardless of their content.

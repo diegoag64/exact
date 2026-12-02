@@ -123,11 +123,17 @@ import ExactDialogs
 #if EXACT_LINK_SHARE
 import ExactSharing
 #endif
+#if EXACT_LINK_SHOW_FILE
+import ExactShowFile
+#endif
 #if EXACT_LINK_DRAG_OUT
 import ExactDragOut
 #endif
 #if EXACT_LINK_DRAG_IN && os(iOS)
 import ExactDragIn
+#endif
+#if EXACT_LINK_CALLS
+import ExactCalls
 #endif
 public enum ExactComposition {
     public static let app: ExactApp = {
@@ -262,12 +268,18 @@ public enum ExactComposition {
         #if EXACT_LINK_SHARE
         ExactSharing.install()
         #endif
+        #if EXACT_LINK_SHOW_FILE
+        ExactShowFile.install()
+        #endif
         #if EXACT_LINK_DRAG_OUT
         ExactDragOut.install()
         #endif
         // The Mac takes drops in its core (FileDragMac.swift), and tvOS has no drag
         #if EXACT_LINK_DRAG_IN && os(iOS)
         ExactDragIn.install()
+        #endif
+        #if EXACT_LINK_CALLS
+        ExactCalls.install()
         #endif
     }
 }

@@ -11,7 +11,16 @@ pub(super) fn presentation<'a>(name: &str, value: &'a str, weight: u16) -> Cow<'
         }
         .map(|n| n.to_string()),
         "font-style" if value.eq_ignore_ascii_case("oblique") => Some("italic".into()),
-        "font-size" => crate::length_pixels(value, false).map(|n| n.to_string()),
+        // A percentage is of the parent's size, as `em` is.
+        "font-size" => crate::length_pixels(value, false)
+            .map(|n| n.to_string())
+            .or_else(|| {
+                value
+                    .strip_suffix('%')
+                    .and_then(|n| exact_num::parse_f64(n.trim()).ok())
+                    .filter(|n| n.is_finite() && *n >= 0.0)
+                    .map(|n| format!("{}em", n / 100.0))
+            }),
         "opacity" | "fill-opacity" | "stroke-opacity" | "stop-opacity" | "flood-opacity" => value
             .strip_suffix('%')
             .and_then(|n| exact_num::parse_f64(n.trim()).ok())
@@ -59,7 +68,12 @@ pub(super) fn families(value: &str) -> Option<Vec<(bool, String)>> {
                 return Err(ParseError::custom(()));
             }
             if generic {
-                name = canonical;
+                // Only a native host reads a picture's families, and there
+                // `-apple-system` is `system-ui`.
+                name = match canonical.as_str() {
+                    "-apple-system" => "system-ui".into(),
+                    _ => canonical,
+                };
             }
             Ok((!generic, name))
         })

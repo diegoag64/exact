@@ -5,9 +5,9 @@
 // marked `"launch": true` keeps the build's value as the one a launch's replaces (LLP 1153.002). The
 // native bake writes this file into its stage beside `__exact_config.mjs`, which imports it
 // (js/bake/src/resident.rs `ENV`); the web build and the scripts import it from here.
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { dirname, extname, isAbsolute, normalize, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { parseEnv } from 'node:util';
 import { dlopen, FFIType } from 'bun:ffi';
 import { createRequire } from 'node:module';
@@ -152,8 +152,23 @@ export function settingValues(app, names, env = process.env, { windows = process
   }));
 }
 
+const valueDigest = (value) => createHash('sha256').update(String(value)).digest('hex');
+
+/** Redact a setting record entry to `{ sha256, length, source, launch? }` so receipts and logs never carry raw values (LLP 1153 D4.5, #2723). */
+export function redactSetting(entry) {
+  if (!entry || typeof entry !== 'object') return entry;
+  const sha256 = typeof entry.sha256 === 'string' ? entry.sha256 : typeof entry.value === 'string' ? valueDigest(entry.value) : undefined;
+  const length = typeof entry.length === 'number' ? entry.length : typeof entry.value === 'string' ? Buffer.byteLength(entry.value, 'utf8') : undefined;
+  return { ...(sha256 !== undefined ? { sha256 } : {}), ...(length !== undefined ? { length } : {}), source: entry.source, ...(entry.launch ? { launch: true } : {}) };
+}
+
+/** Redact every entry in a setting record (`redactSetting`). */
+export const redactSettings = (record) => Object.fromEntries(Object.entries(record ?? {}).map(([name, entry]) => [name, redactSetting(entry)]));
+
+const settingDigest = (entry) => entry == null ? null : typeof entry.sha256 === 'string' ? entry.sha256 : typeof entry.value === 'string' ? valueDigest(entry.value) : null;
+
 /** The web build's input digest entries for the app `app` (its directory and manifest): each declared name, keyed
- * `import.meta.env.NAME`, with what the bake inlines for it (its value and source, a default included) as JSON, or
+ * `import.meta.env.NAME`, with its redacted digest and source (`redactSetting`) as JSON, or
  * null where it would refuse. Defaults come from the build's recorded modules without running them. */
 export function settingInputs(app, env = process.env, { modules = new Map(), resolveImport } = {}) {
   const names = settingNames(app.manifest?.env);
@@ -164,24 +179,48 @@ export function settingInputs(app, env = process.env, { modules = new Map(), res
       record = inlineSettings(modules.get('app.ts') ?? '', app.dir, parse, env, {modules,resolveImport}).record;
     }
   } catch { /* A refused graph has no inlined values. */ }
-  return Object.fromEntries(names.map(name => [`import.meta.env.${name}`, record[name] ? JSON.stringify(record[name]) : null]));
+  return Object.fromEntries(names.map(name => [`import.meta.env.${name}`, record[name] ? JSON.stringify(redactSetting(record[name])) : null]));
+}
+
+const capturedStageMaps = new Map();
+/** Drop the cached stage package-origin record for `path`. */
+export function invalidatePackageOriginCache(path) {
+  capturedStageMaps.delete(path);
+}
+function readCapturedMap(path, parse) {
+  let stat;
+  try { stat = statSync(path, { bigint: true }); }
+  catch { capturedStageMaps.delete(path); return null; }
+  const cached = capturedStageMaps.get(path);
+  if (cached && cached.mtimeNs === stat.mtimeNs && cached.ctimeNs === stat.ctimeNs && cached.size === stat.size && cached.ino === stat.ino) {
+    return cached.value;
+  }
+  try {
+    const value = parse(JSON.parse(fs.readFileSync(path, 'utf8')));
+    if (capturedStageMaps.size >= 64) capturedStageMaps.delete(capturedStageMaps.keys().next().value);
+    capturedStageMaps.set(path, { mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs, size: stat.size, ino: stat.ino, value });
+    return value;
+  } catch {
+    capturedStageMaps.delete(path);
+    return null;
+  }
 }
 
 /** The source of a captured package file or a probe beneath it, including checker-only declarations. */
 export function packageOrigin(stage, file) {
+  const validRoots = pairs => pairs.every(([at, from]) => typeof at === 'string' && typeof from === 'string') ? pairs.sort((a, b) => b[0].length - a[0].length) : null;
   for (const [name, rootsOf] of [
-    ['__exact_declarations.json', record => record.packages.map(([at,from]) => [resolve(stage,at),from])],
-    ['__exact_packages.json', record => record.packages.map(([key,from]) => [resolve(stage,'node_modules/.packages',key),from])],
+    ['__exact_declarations.json', record => validRoots(record.packages.map(([at, from]) => [resolve(stage, at), from]))],
+    ['__exact_packages.json', record => validRoots(record.packages.map(([key, from]) => [resolve(stage, 'node_modules/.packages', key), from]))],
   ]) {
-    try {
-      const roots = rootsOf(JSON.parse(readFileSync(resolve(stage,name),'utf8'))).sort((a,b)=>b[0].length-a[0].length);
-      const match = roots.find(([at])=>file===at || file.startsWith(at+sep));
-      if (match) return resolve(match[1],relative(match[0],file));
-    } catch { /* This capture has no packages of that kind. */ }
+    const roots = readCapturedMap(resolve(stage, name), rootsOf);
+    if (!roots) continue;
+    const match = roots.find(([at]) => file === at || file.startsWith(at + sep));
+    if (match) return resolve(match[1], relative(match[0], file));
   }
-  if (file.startsWith(stage+sep) && relative(stage,file).split(sep).includes('node_modules')) {
-    try { return resolve(JSON.parse(readFileSync(resolve(stage,'__exact_paths.json'),'utf8')).app,relative(stage,file)); }
-    catch { /* An unstaged fixture already names its source. */ }
+  if (file.startsWith(stage + sep) && relative(stage, file).split(sep).includes('node_modules')) {
+    const app = readCapturedMap(resolve(stage, '__exact_paths.json'), record => typeof record.app === 'string' ? record.app : null);
+    if (app) return resolve(app, relative(stage, file));
   }
   return file;
 }
@@ -560,10 +599,10 @@ export function settingChanges(record, env = process.env, app = null, { launch =
   const shell = app ? null : settingEnvironment(env, windows);
   return Object.entries(record).flatMap(([name, was]) => {
     if (launch && was?.launch && childValue(launch, name, windows) !== undefined) return [];
-    const value = shell?.(name);
-    const now = read ? read[name] ?? (was?.source === 'default' ? was : null)
-      : value !== undefined ? { value, source: 'environment' } : was;
-    return now?.value === was?.value ? [] : [{ name, built: was, now }];
+    const built = redactSetting(was), value = shell?.(name);
+    const now = read ? (read[name] ? redactSetting(read[name]) : (was?.source === 'default' ? built : null))
+      : value !== undefined ? redactSetting({ value, source: 'environment' }) : built;
+    return settingDigest(now) === settingDigest(built) ? [] : [{ name, built, now }];
   });
 }
 
@@ -592,7 +631,7 @@ export function bakedSettings(baked, app) {
   let typescriptSources;
   try { typescriptSources = JSON.parse(readFileSync(resolve(baked,'app.sources.json'),'utf8')); } catch { /* no TypeScript module */ }
   writeSourceInputs(app, typescriptSources);
-  return { ...(record.env ? {settings:{dir:app,env:record.env}} : {}), ...(typescriptSources ? {typescriptSources} : {}) };
+  return { ...(record.env ? {settings:{dir:app,env:redactSettings(record.env)}} : {}), ...(typescriptSources ? {typescriptSources} : {}) };
 }
 
 // A native build's settings (a Linux or Android executable, the Canvas reader's APK) are bound to the executable a
@@ -637,12 +676,12 @@ export function builtSettings(out) {
       sourceInputs = JSON.parse(readFileSync(resolve(out,'app.sources.json'),'utf8'));
     } catch { /* no data module */ }
   }
-  return { ...(Object.keys(record).length ? { env: record } : {}), ...(sourceInputs ? {sourceInputs} : {}) };
+  return { ...(Object.keys(record).length ? { env: redactSettings(record) } : {}), ...(sourceInputs ? {sourceInputs} : {}) };
 }
 
-/** What the agent's `logs` and the build say of each setting a build inlined: `import.meta.env.NAME = "value" (source)`,
- * and of one a launch may give, that a launch's value replaces it natively. */
-export const settingLines = (record) => Object.entries(record ?? {}).map(([name, { value, source, launch }]) => `import.meta.env.${name} = ${JSON.stringify(value)} (${source}${launch ? '; a launch that sets it replaces it, except on Android and the web' : ''})`);
+/** What the agent's `logs` and the build say of each setting a build inlined: `import.meta.env.NAME (source)`,
+ * never its value (LLP 1153 D4.7, #2723), and of one a launch may give, that a launch's value replaces it natively. */
+export const settingLines = (record) => Object.entries(record ?? {}).map(([name, { source, launch }]) => `import.meta.env.${name} (${source}${launch ? '; a launch that sets it replaces it, except on Android and the web' : ''})`);
 
 /** The values in a web build's marker, as a drive reports them. */
 export const builtSettingLines = dist => { try { return settingLines(JSON.parse(readFileSync(resolve(dist, '.exact-build.json'), 'utf8')).env); } catch { return []; } };
@@ -659,4 +698,108 @@ export function bakedSettingChanges(bin, app, { launch = null } = {}) {
   const record = boundSettings(bin);
   if (!record) return [`${bin}.settings.json (none, or another build's)`];
   return settingChanges(record.env, process.env, app.dir, { launch }).map(({ name }) => `import.meta.env.${name}`);
+}
+
+const STAGE_SOURCE = /\.[cm]?[jt]sx?$/;
+const STAGE_DECLARATION = /\.d\.[cm]?ts$/;
+const STAGE_SPECIFIER = /(?:\bfrom|\bimport|\brequire|\bmodule|\b(?:types|path)\s*=)(?:\s|\(|\/\*[\s\S]*?\*\/|\/\/[^\n]*)*(['"])([^'"\r\n]+)\1/g;
+const STAGE_EXTS = ['.ts', '.tsx', '.d.ts', '.mts', '.d.mts', '.cts', '.d.cts', '.js', '.jsx', '.mjs', '.cjs'];
+const STAGE_ALIAS = {
+  '.js': ['.ts', '.tsx', '.d.ts', '.js'],
+  '.jsx': ['.tsx', '.d.ts', '.jsx'],
+  '.mjs': ['.mts', '.d.mts', '.mjs'],
+  '.cjs': ['.cts', '.d.cts', '.cjs'],
+};
+
+function resolveStageTarget(stage, candidate) {
+  const inside = file => {
+    const rel = relative(stage, file);
+    if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) return null;
+    if (rel.split(sep).includes('node_modules')) return null;
+    try { return statSync(file).isFile() ? file : null; } catch { return null; }
+  };
+  const direct = inside(candidate);
+  if (direct) return direct;
+  const ext = extname(candidate);
+  if (Object.hasOwn(STAGE_ALIAS, ext)) {
+    const stem = candidate.slice(0, -ext.length);
+    for (const alt of STAGE_ALIAS[ext]) {
+      const hit = inside(stem + alt);
+      if (hit) return hit;
+    }
+  }
+  for (const suffix of STAGE_EXTS) {
+    const hit = inside(candidate + suffix);
+    if (hit) return hit;
+  }
+  for (const suffix of STAGE_EXTS) {
+    const hit = inside(join(candidate, 'index' + suffix));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** Staged `node_modules` mirrors and the captured source files whose bare imports
+ * need declarations staged (#2374). When `app.ts` or `__exact_entry.ts` exists,
+ * walks only files reachable from the entry (plus ambient `*.d.ts` files included
+ * by `__exact_tsconfig.json`) so unrelated files inside mounted `typescript.sources`
+ * folders do not pull in conflicting package declarations. */
+export function stagedSourceFiles(stage) {
+  const mirrors = [], all = [], declarations = [];
+  const walk = dir => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory() && entry.name === 'node_modules') mirrors.push(path);
+      else if (entry.isDirectory()) walk(path);
+      else if (entry.isFile() && STAGE_SOURCE.test(entry.name)) {
+        if (STAGE_DECLARATION.test(entry.name)) declarations.push(path);
+        if (!entry.name.startsWith('__exact_') && path !== resolve(stage, 'app.js')) all.push(path);
+      }
+    }
+  };
+  walk(stage);
+  const entry = resolve(stage, '__exact_entry.ts'), app = resolve(stage, 'app.ts');
+  if (!existsSync(entry) && !existsSync(app)) return { mirrors, files: all };
+  let paths = {};
+  try { paths = JSON.parse(readFileSync(resolve(stage, '__exact_tsconfig.json'), 'utf8')).compilerOptions?.paths ?? {}; } catch { /* no tsconfig */ }
+  const patterns = Object.entries(paths).map(([key, targets]) => {
+    const star = key.indexOf('*');
+    return { key, star, prefix: star < 0 ? key : key.slice(0, star), suffix: star < 0 ? '' : key.slice(star + 1), targets: Array.isArray(targets) ? targets : [] };
+  });
+  const seen = new Set(), queue = [];
+  const add = file => { if (file && !seen.has(file)) { seen.add(file); queue.push(file); } };
+  if (existsSync(entry)) add(entry);
+  if (existsSync(app)) add(app);
+  for (const d of declarations) add(d);
+  try {
+    const inputs = JSON.parse(readFileSync(resolve(stage, '__exact_inputs.json'), 'utf8'));
+    for (const [rel] of inputs.modules ?? []) {
+      const hit = resolveStageTarget(stage, resolve(stage, rel));
+      if (hit && STAGE_SOURCE.test(hit)) add(hit);
+    }
+  } catch { /* no recorded inputs yet */ }
+  while (queue.length) {
+    const file = queue.shift();
+    let text;
+    try { text = readFileSync(file, 'utf8'); } catch { continue; }
+    const dir = dirname(file);
+    for (const [, , spec] of text.matchAll(STAGE_SPECIFIER)) {
+      if (spec.startsWith('./') || spec.startsWith('../')) {
+        const hit = resolveStageTarget(stage, resolve(dir, spec));
+        if (hit && STAGE_SOURCE.test(hit)) add(hit);
+        continue;
+      }
+      for (const pat of patterns) {
+        if (pat.star < 0 ? spec !== pat.key : !(spec.startsWith(pat.prefix) && spec.endsWith(pat.suffix) && spec.length >= pat.prefix.length + pat.suffix.length)) continue;
+        const mid = pat.star < 0 ? '' : spec.slice(pat.prefix.length, spec.length - pat.suffix.length);
+        for (const target of pat.targets) {
+          const hit = resolveStageTarget(stage, resolve(stage, pat.star < 0 ? target : target.replace('*', mid)));
+          if (hit && STAGE_SOURCE.test(hit)) { add(hit); break; }
+        }
+        break;
+      }
+    }
+  }
+  const files = [...seen].filter(path => !basename(path).startsWith('__exact_') && path !== resolve(stage, 'app.js'));
+  return { mirrors, files };
 }

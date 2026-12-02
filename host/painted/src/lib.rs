@@ -57,6 +57,7 @@ pub mod com;
 pub mod content_region;
 pub mod delivery;
 pub mod desktop;
+pub mod drag_formats;
 pub mod screen_capture;
 // The packages' own Rust names this crate so; `desktop_tests.rs` compiles it here.
 #[cfg(test)]
@@ -220,6 +221,26 @@ fn test_compile(source: &str) -> Vec<u8> {
     plan.unwrap().encode()
 }
 
+/// What a test that needs a GPU device opened: the device, a backend on it or a presenter
+/// booted with one. `None` on a machine with no adapter, where the test skips what needs
+/// the device; under `EXACT_REQUIRED=1`, which the hourly lane sets, that fails with the
+/// adapter's error instead. Any other failure to open fails everywhere.
+#[cfg(test)]
+pub(crate) fn test_device<T, E: std::fmt::Display>(opened: Result<T, E>) -> Option<T> {
+    let error = match opened {
+        Ok(device) => return Some(device),
+        Err(error) => error.to_string(),
+    };
+    // A presenter's refusal is its painter's, wrapped: `Painter("no GPU: no adapter: …")`.
+    let reason = error.strip_prefix("Painter(\"").unwrap_or(&error);
+    let reason = reason.strip_prefix("no GPU: ").unwrap_or(reason);
+    let skipped =
+        reason.starts_with("no adapter: ") && std::env::var("EXACT_REQUIRED").as_deref() != Ok("1");
+    assert!(skipped, "{error}");
+    eprintln!("skipped for want of a GPU adapter: {error}");
+    None
+}
+
 /// An empty directory `<name>-<pid>` under the temp dir, removed when dropped.
 #[cfg(test)]
 pub(crate) struct TestDir(std::path::PathBuf);
@@ -247,4 +268,39 @@ impl std::ops::Deref for TestDir {
     fn deref(&self) -> &std::path::Path {
         &self.0
     }
+}
+
+/// Whether this is the child process the calling test runs alone in. The parent starts
+/// that child with a home of its own and returns false once it has passed. For a test
+/// that changes what the process shares (its `app:/` directories, its pad registry),
+/// which the tests beside it read.
+#[cfg(test)]
+pub(crate) fn own_process() -> bool {
+    const CHILD: &str = "EXACT_PAINTED_OWN_PROCESS_TEST";
+    let name = std::thread::current().name().unwrap().to_owned();
+    if std::env::var(CHILD).is_ok_and(|test| test == name) {
+        return true;
+    }
+    let home = TestDir::new(&format!("exact-painted-{}", name.replace("::", "-")));
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &name, "--nocapture"])
+        .env(CHILD, &name)
+        .env("HOME", &*home)
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove("EXACT_AGENT")
+        .env_remove("EXACT_AGENT_STORAGE")
+        .env_remove("EXACT_AGENT_STORAGE_FRESH")
+        .env_remove("EXACT_AGENT_PADS")
+        .env_remove("EXACT_STORE")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    // A name that matches no test exits 0 too.
+    assert!(
+        output.status.success() && said.contains("1 passed"),
+        "{said}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
 }

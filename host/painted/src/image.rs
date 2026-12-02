@@ -52,8 +52,18 @@ mod crop;
 mod decode_tests;
 #[path = "image/jpeg.rs"]
 mod jpeg_decode;
+#[path = "image/order.rs"]
+pub(crate) mod order;
 #[path = "image/package.rs"]
 mod package;
+#[cfg(test)]
+#[path = "image/priority_tests.rs"]
+mod priority_tests;
+#[path = "image/plan.rs"]
+mod sizing;
+use sizing::{drawn_pixels, plain_box, plan_view, resize_changes_view, PARTS};
+#[cfg(test)]
+use sizing::{drawn_size, plan, resize_changes_decode};
 pub(crate) mod sampling;
 #[cfg(windows)]
 #[path = "image/windows_bitmap.rs"]
@@ -67,6 +77,7 @@ pub use published::PublishedImage;
 pub(crate) use published::Publisher;
 #[path = "image/remote.rs"]
 mod remote;
+pub(crate) use remote::keep_on_disk;
 #[path = "image/svg.rs"]
 mod svg_picture;
 #[cfg(test)]
@@ -91,18 +102,27 @@ struct View {
     displayed_source: String,
     source_id: Option<Arc<SourceOwner>>,
     request: Option<(RequestId, PixelSize)>,
+    requested_demand: Option<Demand>,
     accepted: Option<RequestId>,
     requested_for: (f32, f32),
+    requested_box_pixels: (f32, f32),
     requested_fit: exact_kernel::ObjectFit,
     requested_rendering: exact_kernel::ImageRendering,
     requested_scale: f32,
+    requested_device_scale: f32,
     lease: Option<RasterLease>,
+    /// The content box in device pixels, and (`desired`) times the zooms
+    /// above it; `scale` is the device's times those zooms.
+    box_pixels: (f32, f32),
     desired: (f32, f32),
+    scale: f32,
     /// Asked for: in the viewport, or mounted where a host asks pictures at
     /// mount (`EXACT_PICTURES_AT_MOUNT`).
     visible: bool,
     /// In the viewport itself: what a retry and a download's urgency go by.
     on_screen: bool,
+    /// Viewport-order rank (`image::order`): smaller is closer / more urgent.
+    rank: u32,
     refusal: Option<Refusal>,
     symbol_size: Option<f32>,
     /// How the box fits the picture, where it clips the picture to itself
@@ -135,6 +155,23 @@ struct View {
     rejected: Option<u64>,
 }
 impl View {
+    fn priority(&self) -> Priority {
+        if self.on_screen {
+            Priority::Visible
+        } else {
+            Priority::Overscan
+        }
+    }
+    fn effective_rank(&self, urgent: bool) -> u32 {
+        if urgent {
+            order::RANK_FILLS_SCREEN
+        } else {
+            self.rank
+        }
+    }
+    fn packed_order(&self, urgent: bool) -> u64 {
+        order::pack(self.priority(), self.effective_rank(urgent))
+    }
     /// This assignment's `load` (no `error`) or `error`, if neither has gone.
     fn settle(&mut self, id: ViewId, error: Option<String>) -> Option<LoadEvent> {
         if std::mem::replace(&mut self.settled, true) {
@@ -265,8 +302,8 @@ pub struct Images {
     /// no file and is the same shown or not).
     pictures: bool,
     pub(crate) settled: Option<u64>,
-    /// Device pixels per point, as the last sync said: what an SVG picture
-    /// is drawn at.
+    /// Device pixels per point, as the last sync said: an SVG picture is
+    /// drawn again when it changes.
     scale: f32,
     /// The paint thread's text engine, when it is this thread (the
     /// presenter sets it): an SVG picture with text is painted here, with
@@ -290,6 +327,11 @@ pub struct Images {
     /// The screen in device pixels, as the presenter last said: a picture
     /// that fills it is downloaded first.
     pub(crate) screen: (f32, f32),
+    /// Per-scroller scroll travel direction for viewport-order ranking.
+    pub(crate) scroll_tracker: order::ScrollTracker,
+    /// Scratch buffers reused across `poll()` calls to rank sources and views without allocating.
+    source_orders: std::collections::HashMap<u64, u64>,
+    poll_order: Vec<(u64, ViewId)>,
 }
 
 /// Accepted pixels and natural size, or explicit empty-source removal.
@@ -335,6 +377,9 @@ impl Images {
             box_index: None,
             package: package::Pictures::default(),
             screen: (0., 0.),
+            scroll_tracker: Default::default(),
+            source_orders: Default::default(),
+            poll_order: Vec::new(),
         }
     }
     pub(crate) fn candidate(&self, assets: Assets) -> Self {
@@ -357,6 +402,11 @@ impl Images {
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|v| *v > 0.0)
             .unwrap_or(8.0);
+        let floor = if viewports < 8.0 {
+            (floor * (viewports / 8.0)).max(12.0 * 1024.0 * 1024.0)
+        } else {
+            floor
+        };
         let cap = (192.0f64 * 1024.0 * 1024.0).max(pixels * 4.0 * viewports);
         let budget = if pixels.is_finite() && pixels > 0.0 {
             (pixels * 4.0 * viewports).clamp(floor, cap)
@@ -375,6 +425,10 @@ impl Images {
     /// The shared session ledger, including allocations retained by old owners.
     pub fn stats(&self) -> Stats {
         self.backend.session.stats()
+    }
+    #[cfg(test)]
+    pub(crate) fn observe_decode(&self, hook: impl Fn(&Bitmap) + Send + Sync + 'static) {
+        *self.backend.hook.lock().unwrap() = Some(Arc::new(move |_, bitmap| hook(bitmap)));
     }
     /// Whether a current image assignment was refused, including decode failure.
     pub fn has_refusals(&self) -> bool {
@@ -419,6 +473,20 @@ impl Images {
         visible: &dyn Fn(ViewId) -> bool,
         on_screen: &dyn Fn(ViewId) -> bool,
     ) -> Vec<Report> {
+        self.sync_placed(kernel, live, scale, &|id| {
+            order::Placement::from_visibility(visible(id), on_screen(id))
+        })
+    }
+
+    /// [`Images::sync_shown`] with per-view viewport placement and rank
+    /// (`image::order::Placement`).
+    pub(crate) fn sync_placed(
+        &mut self,
+        kernel: &Kernel,
+        live: &[ViewId],
+        scale: f32,
+        placed: &dyn Fn(ViewId) -> order::Placement,
+    ) -> Vec<Report> {
         let mut reports = Vec::new();
         let mut seen = std::collections::HashSet::with_capacity(live.len().min(SUBSCRIPTIONS));
         self.deferred = 0;
@@ -457,15 +525,21 @@ impl Images {
                 displayed_source: String::new(),
                 source_id: None,
                 request: None,
+                requested_demand: None,
                 accepted: None,
                 requested_for: (0., 0.),
+                requested_box_pixels: (0., 0.),
                 requested_fit: fit,
                 requested_rendering: Default::default(),
                 requested_scale: scale,
+                requested_device_scale: scale,
                 lease: None,
+                box_pixels: (0., 0.),
                 desired: (0., 0.),
+                scale,
                 visible: true,
                 on_screen: true,
+                rank: 1,
                 refusal: None,
                 symbol_size: None,
                 fit: None,
@@ -482,13 +556,13 @@ impl Images {
             });
             let (left, top, right, bottom) = kernel.resolved_padding(node.key).unwrap_or_default();
             let border = node.style.border_widths();
-            view.desired = (
+            view.box_pixels = (
                 (node.frame.width - left - right - border[1] - border[3]).max(0.) * scale,
                 (node.frame.height - top - bottom - border[0] - border[2]).max(0.) * scale,
             );
             if file_icon(source).is_some() {
                 if let Some(size) = crate::paint::button::image_size(kernel, &node) {
-                    view.desired = (size * scale, size * scale);
+                    view.box_pixels = (size * scale, size * scale);
                 }
             }
             // A shared-element destination can borrow pixels outside the source's visible crop.
@@ -501,12 +575,12 @@ impl Images {
             view.rendering =
                 node.computed_row(exact_kernel::StyleId::ImageRendering, |s| s.image_rendering);
             if let Some(side) = self.status_sizes.get(id) {
-                view.desired = (*side as f32, *side as f32);
+                view.box_pixels = (*side as f32, *side as f32);
                 view.fit = Some(exact_kernel::ObjectFit::Contain);
                 view.object_fit = exact_kernel::ObjectFit::Contain;
             }
             if let Some((side, fit)) = self.bar_sizes.get(id) {
-                view.desired = (*side as f32, *side as f32);
+                view.box_pixels = (*side as f32, *side as f32);
                 // Keep whole-image decoding when object-position shifts the crop
                 // off center so painting can sample the requested edge.
                 view.fit = (!shared
@@ -521,6 +595,7 @@ impl Images {
                 if let Some((request, _)) = view.request.take() {
                     self.backend.cancel(request);
                 }
+                view.requested_demand = None;
                 (view.retries, view.retry_at) = (0, None);
                 view.rejected = None;
                 view.source_id = None;
@@ -542,8 +617,15 @@ impl Images {
             }
             // Only a picture loads by whether it shows: a symbol's never asked.
             self.pictures = true;
-            view.visible = visible(*id);
-            view.on_screen = view.visible && on_screen(*id);
+            let placement = placed(*id);
+            view.scale = scale * placement.zoom;
+            view.desired = (
+                view.box_pixels.0 * placement.zoom,
+                view.box_pixels.1 * placement.zoom,
+            );
+            view.visible = placement.visible;
+            view.on_screen = placement.visible && placement.on_screen;
+            view.rank = placement.rank;
             if !view.on_screen {
                 (view.retries, view.retry_at) = (0, None);
             }
@@ -557,11 +639,13 @@ impl Images {
                 if let Some((request, _)) = view.request.take() {
                     self.backend.cancel(request);
                 }
+                view.requested_demand = None;
                 (view.source_id, view.lease, view.refusal) = (None, None, None);
                 (view.retries, view.retry_at) = (0, None);
                 view.rejected = None;
+                // Its answer's pixels are reported as its natural size, which layout reads: asked at the box, not the zoom.
                 self.package
-                    .want(*id, source, view.desired, view.object_fit, view.visible);
+                    .want(*id, source, view.box_pixels, view.object_fit, view.visible);
                 view.source = source.to_owned();
                 view.displayed_source = view.source.clone();
                 continue;
@@ -581,7 +665,18 @@ impl Images {
                     if status != Some(RequestStatus::Decoding) {
                         self.backend.cancel(request);
                         view.request = None;
+                        view.requested_demand = None;
                     }
+                }
+                // Release an unsettled remote download when leaving the active
+                // window so queued or in-flight fetches with no live view cancel.
+                if view.request.is_none()
+                    && view
+                        .source_id
+                        .as_ref()
+                        .is_some_and(|source| source.in_flight_remote())
+                {
+                    view.source_id = None;
                 }
                 view.lease = None;
                 self.bitmaps.remove(id);
@@ -591,6 +686,7 @@ impl Images {
                 if let Some((request, _)) = view.request.take() {
                     self.backend.cancel(request);
                 }
+                view.requested_demand = None;
                 (view.retries, view.retry_at) = (0, None);
                 view.source.clear();
                 view.source_id = None;
@@ -618,6 +714,7 @@ impl Images {
                 if let Some((request, _)) = view.request.take() {
                     self.backend.cancel(request);
                 }
+                view.requested_demand = None;
                 view.source = source.to_owned();
                 view.source_id = None;
                 view.refusal = None;
@@ -723,9 +820,50 @@ impl Images {
         if let Some(text) = &self.painter {
             self.backend.finish_pictures(text);
         }
+        // Compute each active source's best viewport order across its live views
+        // and visit views in viewport order so queue caps admit visible ones first.
+        self.source_orders.clear();
+        self.poll_order.clear();
+        let screen = self.screen;
+        for (&id, view) in &self.views {
+            let urgent = view.on_screen
+                && screen.0 > 0.
+                && view.box_pixels.0 >= screen.0 * 0.9
+                && view.box_pixels.1 >= screen.1 * 0.5;
+            let ord = if view.visible {
+                view.packed_order(urgent)
+            } else {
+                order::PACKED_UNPLACED
+            };
+            self.poll_order.push((ord, id));
+            if let Some(source) = &view.source_id {
+                let ord = if source.canvas.load(std::sync::atomic::Ordering::Relaxed) {
+                    ord.min(order::pack(Priority::Visible, 1))
+                } else {
+                    ord
+                };
+                self.source_orders
+                    .entry(source.id)
+                    .and_modify(|best| *best = (*best).min(ord))
+                    .or_insert(ord);
+            }
+        }
+        for view in self.views.values() {
+            if let Some(source) = &view.source_id {
+                if let Some(&ord) = self.source_orders.get(&source.id) {
+                    source.set_order(ord);
+                }
+            }
+        }
+        self.poll_order.sort_unstable();
         let mut reports = Vec::new();
-        let scale = self.scale;
-        for (id, view) in &mut self.views {
+        let device_scale = self.scale;
+        for idx in 0..self.poll_order.len() {
+            let (ord, id) = self.poll_order[idx];
+            let Some(view) = self.views.get_mut(&id) else {
+                continue;
+            };
+            let scale = view.scale;
             // (An `error` ends its source assignment: nothing more is asked.)
             if self.boot_visible_only && !view.visible
                 || view.source.is_empty()
@@ -759,9 +897,9 @@ impl Images {
             }
             // A picture on screen that fills it (a viewer's) is downloaded first.
             let urgent = view.on_screen
-                && self.screen.0 > 0.
-                && view.desired.0 >= self.screen.0 * 0.9
-                && view.desired.1 >= self.screen.1 * 0.5;
+                && screen.0 > 0.
+                && view.box_pixels.0 >= screen.0 * 0.9
+                && view.box_pixels.1 >= screen.1 * 0.5;
             if let Some(source) = view.source_id.as_ref().filter(|_| urgent) {
                 // (One already asked for, grown to fill it: its waiting download moves up.)
                 self.backend.promote(source);
@@ -781,35 +919,46 @@ impl Images {
             if let Some(published) = published {
                 let demand = Demand {
                     view: view.key,
-                    priority: Priority::Visible,
+                    priority: view.priority(),
+                    rank: view.effective_rank(urgent),
                     ..published
                 };
                 if let Ok(request) = self.backend.session.request_cached(demand) {
                     view.request = Some((request, published.key.pixels));
+                    view.requested_demand = Some(demand);
                     view.requested_for = view.desired;
+                    view.requested_box_pixels = view.box_pixels;
                     view.requested_fit = view.object_fit;
                     view.requested_rendering = view.rendering;
                     view.requested_scale = scale;
+                    view.requested_device_scale = device_scale;
                     view.part = false;
                     view.refusal = None;
                     if let Some(lease) = self.backend.session.take_ready(request) {
                         if let Some(bitmap) = lease.payload::<Arc<Bitmap>>() {
-                            self.bitmaps.insert(*id, bitmap.clone());
+                            self.bitmaps.insert(id, bitmap.clone());
                             let natural = bitmap.natural();
-                            reports.push((*id, Some((natural.0 as f32, natural.1 as f32))));
+                            reports.push((id, Some((natural.0 as f32, natural.1 as f32))));
                             view.lease = Some(lease);
                             view.accepted = Some(request);
                             view.displayed_source = view.source.clone();
-                            self.load_events.extend(view.settle(*id, None));
+                            self.load_events.extend(view.settle(id, None));
                         }
                     }
                 }
             }
             if view.source_id.is_none() {
-                match self
-                    .backend
-                    .source(self.generation, &view.source, &self.assets, urgent)
-                {
+                // Off-window remote URLs do not start downloads until they enter the window.
+                if !view.visible && exact_plan::has_http_scheme(&view.source) {
+                    continue;
+                }
+                match self.backend.source_ranked(
+                    self.generation,
+                    &view.source,
+                    &self.assets,
+                    urgent,
+                    ord,
+                ) {
                     Ok(source) => {
                         view.source_id = Some(source);
                         view.refusal = None;
@@ -818,7 +967,7 @@ impl Images {
                         view.refusal = Some(e);
                         if !passing(e) {
                             self.load_events
-                                .extend(view.settle(*id, Some(refusal_text(e).into())));
+                                .extend(view.settle(id, Some(refusal_text(e).into())));
                         }
                         continue;
                     }
@@ -859,7 +1008,7 @@ impl Images {
                     if !transient || spent {
                         let message = self.backend.message(source);
                         let message = message.unwrap_or_else(|| refusal_text(e).into());
-                        self.load_events.extend(view.settle(*id, Some(message)));
+                        self.load_events.extend(view.settle(id, Some(message)));
                     }
                     continue;
                 }
@@ -873,11 +1022,12 @@ impl Images {
                     let status = self.backend.session.status(request);
                     if status == Some(RequestStatus::Failed(Refusal::DecodeFailed)) {
                         let message = refusal_text(Refusal::DecodeFailed).into();
-                        self.load_events.extend(view.settle(*id, Some(message)));
+                        self.load_events.extend(view.settle(id, Some(message)));
                     }
                     if status != Some(RequestStatus::Decoding) {
                         self.backend.cancel(request);
                         view.request = None;
+                        view.requested_demand = None;
                     }
                 }
                 continue;
@@ -889,20 +1039,21 @@ impl Images {
             // output/scratch reservation. Only a real budget wait downsizes.
             let mut admission_budget = SESSION_BYTES;
             if let Some((request, pixels)) = view.request {
-                match self.backend.session.status(request) {
+                let status = self.backend.session.status(request);
+                match status {
                     Some(RequestStatus::Ready) => {
                         if let Some(lease) = (view.accepted != Some(request))
                             .then(|| self.backend.session.take_ready(request))
                             .flatten()
                         {
                             if let Some(bitmap) = lease.payload::<Arc<Bitmap>>() {
-                                self.bitmaps.insert(*id, bitmap.clone());
+                                self.bitmaps.insert(id, bitmap.clone());
                                 let natural = bitmap.natural();
-                                reports.push((*id, Some((natural.0 as f32, natural.1 as f32))));
+                                reports.push((id, Some((natural.0 as f32, natural.1 as f32))));
                                 view.lease = Some(lease);
                                 view.accepted = Some(request);
                                 view.displayed_source = view.source.clone();
-                                self.load_events.extend(view.settle(*id, None));
+                                self.load_events.extend(view.settle(id, None));
                             }
                         }
                     }
@@ -910,10 +1061,11 @@ impl Images {
                         view.refusal = Some(e);
                         self.backend.cancel(request);
                         view.request = None;
+                        view.requested_demand = None;
                         // A decode that fails for good (others are asked again below).
                         if e == Refusal::DecodeFailed {
                             self.load_events
-                                .extend(view.settle(*id, Some(refusal_text(e).into())));
+                                .extend(view.settle(id, Some(refusal_text(e).into())));
                         }
                         continue;
                     }
@@ -926,26 +1078,48 @@ impl Images {
                         if smaller.as_ref().is_ok_and(|p| p.pixels != pixels) {
                             self.backend.cancel(request);
                             view.request = None;
+                            view.requested_demand = None;
                         }
                     }
                     None => {
                         self.backend.forget(request);
                         view.request = None;
+                        view.requested_demand = None;
                     }
                     _ => {}
+                }
+                // Update queued demands in place when priority or rank changes.
+                if view.request.is_some()
+                    && matches!(
+                        status,
+                        Some(RequestStatus::Queued | RequestStatus::WaitingBudget)
+                    )
+                {
+                    if let Some(mut demand) = view.requested_demand {
+                        let priority = view.priority();
+                        let rank = view.effective_rank(urgent);
+                        if demand.priority != priority || order::rank_changed(demand.rank, rank) {
+                            demand.priority = priority;
+                            demand.rank = rank;
+                            if self.backend.session.request(demand).is_ok() {
+                                view.requested_demand = Some(demand);
+                            }
+                        }
+                    }
                 }
             }
             if let Some((request, _)) = view.request {
                 // A part was cut for the box as it was: any other box (or
                 // fit) gets the whole picture, now and from here on.
                 let recut = view.part
-                    && (view.requested_for != view.desired
+                    && (view.requested_box_pixels != view.box_pixels
                         || view.fit != Some(exact_kernel::ObjectFit::Cover));
                 view.resized |= recut;
                 // A changed offered size replaces demand, retaining old pixels.
-                if recut || resize_changes_view(header, view, scale) {
+                if recut || resize_changes_view(header, view, device_scale) {
                     self.backend.cancel(request);
                     view.request = None;
+                    view.requested_demand = None;
                 }
             }
             if view.request.is_none() && !matches!(view.refusal, Some(Refusal::DecodeFailed)) {
@@ -955,7 +1129,7 @@ impl Images {
                         view.refusal = Some(e);
                         if !passing(e) {
                             self.load_events
-                                .extend(view.settle(*id, Some(refusal_text(e).into())));
+                                .extend(view.settle(id, Some(refusal_text(e).into())));
                         }
                         continue;
                     }
@@ -997,25 +1171,25 @@ impl Images {
                         generation: self.generation,
                         pixels: decode.pixels,
                         variant: decode.storage(),
-                        crop: if header.is_svg() {
-                            svg_picture::scale_crop(scale)
-                        } else {
-                            decode.crop
-                        },
+                        crop: decode.crop,
                     },
                     metadata: header.metadata,
                     cost: decode.cost,
-                    priority: Priority::Visible,
+                    priority: view.priority(),
+                    rank: view.effective_rank(urgent),
                 };
                 match self.backend.request(demand, false) {
                     Ok(request) => {
                         #[cfg(target_os = "macos")]
                         exact_ink::device::apple::trace_mark(c"image request", || source as f64);
                         view.request = Some((request, decode.full()));
+                        view.requested_demand = Some(demand);
                         view.requested_for = view.desired;
+                        view.requested_box_pixels = view.box_pixels;
                         view.requested_fit = view.object_fit;
                         view.requested_rendering = view.rendering;
                         view.requested_scale = scale;
+                        view.requested_device_scale = device_scale;
                         view.part = !decode.crop.whole();
                         view.refusal = None;
                         // A picture the cache holds is ready as it is asked
@@ -1028,13 +1202,13 @@ impl Images {
                         ) {
                             if let Some(lease) = self.backend.session.take_ready(request) {
                                 if let Some(bitmap) = lease.payload::<Arc<Bitmap>>() {
-                                    self.bitmaps.insert(*id, bitmap.clone());
+                                    self.bitmaps.insert(id, bitmap.clone());
                                     let natural = bitmap.natural();
-                                    reports.push((*id, Some((natural.0 as f32, natural.1 as f32))));
+                                    reports.push((id, Some((natural.0 as f32, natural.1 as f32))));
                                     view.lease = Some(lease);
                                     view.accepted = Some(request);
                                     view.displayed_source = view.source.clone();
-                                    self.load_events.extend(view.settle(*id, None));
+                                    self.load_events.extend(view.settle(id, None));
                                 }
                             }
                         }
@@ -1044,7 +1218,7 @@ impl Images {
                         // One asking again cannot get past: its `error`.
                         if !passing(e) {
                             self.load_events
-                                .extend(view.settle(*id, Some(refusal_text(e).into())));
+                                .extend(view.settle(id, Some(refusal_text(e).into())));
                         }
                     }
                 }
@@ -1107,7 +1281,7 @@ impl Images {
                             }
                     }
                     Some(Prepared::Failed(_)) => false,
-                    _ => true,
+                    _ => v.visible || !exact_plan::has_http_scheme(&v.source),
                 }
         })
     }
@@ -1274,6 +1448,9 @@ impl Images {
         self.generation = self.backend.generation();
         self.publisher = Publisher::new(&self.backend, self.generation);
         self.settled = None;
+        self.scroll_tracker.clear();
+        self.source_orders.clear();
+        self.poll_order.clear();
     }
     #[cfg(unix)]
     pub(crate) fn wake_fd(&self) -> std::os::fd::RawFd {
@@ -1312,171 +1489,4 @@ impl Drop for Images {
     fn drop(&mut self) {
         self.backend.retire(self.generation);
     }
-}
-
-/// The plan for a view's box: a raster's, or an SVG picture's at the box's
-/// own pixels (LLP 1011.001 D1).
-fn plan_view(
-    header: png_decode::Header,
-    view: &View,
-    scale: f32,
-    available: u64,
-) -> Result<png_decode::DecodePlan, Refusal> {
-    if header.is_svg() {
-        return svg_picture::plan(header, view.desired, svg_ask(view, scale), available);
-    }
-    if view.rendering != exact_kernel::ImageRendering::Auto {
-        let natural = header.metadata.natural;
-        if let Ok(decode) = png_decode::DecodePlan::new(header, (natural.width, natural.height)) {
-            if decode.peak_bytes() <= available {
-                return Ok(decode);
-            }
-        }
-    }
-    plan(
-        header,
-        drawn_size(header, view.desired, view.object_fit, scale),
-        available,
-    )
-}
-
-// Resolve in points: object-fit:none and scale-down compare intrinsic CSS
-// dimensions, then the device scale determines the raster's pixel demand.
-fn drawn_size(
-    header: png_decode::Header,
-    desired: (f32, f32),
-    fit: exact_kernel::ObjectFit,
-    scale: f32,
-) -> (f32, f32) {
-    drawn_pixels(header.metadata.natural, desired, fit, scale)
-}
-
-/// The pixels a picture of `natural` size covers in a box of `desired`.
-fn drawn_pixels(
-    natural: PixelSize,
-    desired: (f32, f32),
-    fit: exact_kernel::ObjectFit,
-    scale: f32,
-) -> (f32, f32) {
-    crate::paint::object_fit(
-        (natural.width, natural.height),
-        fit,
-        &exact_kernel::object::Position::default(),
-        (0., 0., desired.0 / scale, desired.1 / scale),
-        &exact_kernel::Env::default(),
-    )
-    .map_or(desired, |(_, _, w, h)| (w * scale, h * scale))
-}
-
-fn svg_ask(view: &View, scale: f32) -> svg_picture::Ask {
-    svg_picture::Ask {
-        fit: view.object_fit,
-        scale,
-    }
-}
-
-fn plan(
-    header: png_decode::Header,
-    desired: (f32, f32),
-    available: u64,
-) -> Result<png_decode::DecodePlan, Refusal> {
-    let natural = header.metadata.natural;
-    let scale = if desired.0 > 0. || desired.1 > 0. {
-        (desired.0 / natural.width as f32)
-            .max(desired.1 / natural.height as f32)
-            .min(1.)
-    } else {
-        1.
-    }
-    .min(2048. / natural.width.max(natural.height) as f32);
-    let longest = natural.width.max(natural.height);
-    let wanted = (longest as f32 * scale).ceil().max(1.) as u32;
-    let bucket = if header.snaps() {
-        wanted.div_ceil(32).saturating_mul(32)
-    } else {
-        wanted.div_ceil(128).saturating_mul(128)
-    }
-    .min(longest);
-    let mut pixels = (
-        (u64::from(natural.width) * u64::from(bucket)).div_ceil(u64::from(longest)) as u32,
-        (u64::from(natural.height) * u64::from(bucket)).div_ceil(u64::from(longest)) as u32,
-    );
-    loop {
-        let candidate = png_decode::DecodePlan::new(header, pixels);
-        if candidate
-            .as_ref()
-            .is_ok_and(|p| p.peak_bytes() <= available)
-            || pixels == (1, 1)
-        {
-            return candidate;
-        }
-        pixels = (pixels.0.div_ceil(2), pixels.1.div_ceil(2));
-    }
-}
-
-/// `EXACT_PICTURE_PARTS=0`: every picture is decoded whole, to compare.
-static PARTS: std::sync::LazyLock<bool> =
-    std::sync::LazyLock::new(|| std::env::var("EXACT_PICTURE_PARTS").map_or(true, |v| v != "0"));
-
-/// Whether a node's box is nothing but its content: no padding and no
-/// border, so the box a picture is clipped to is the node's frame.
-fn plain_box(style: &exact_kernel::StyleProps) -> bool {
-    use exact_kernel::Dimension;
-    let none = |d: &Dimension| matches!(d, Dimension::Points(p) if *p == 0.0);
-    style.object_position == exact_kernel::object::Position::default()
-        && style.border_widths() == [0.0; 4]
-        && none(&style.padding_top)
-        && none(&style.padding_right)
-        && none(&style.padding_bottom)
-        && none(&style.padding_left)
-}
-
-/// Whether a view's box, resized, wants another decode: a raster's by its
-/// longest side, an SVG picture's by either axis.
-fn resize_changes_view(header: png_decode::Header, view: &View, scale: f32) -> bool {
-    let (previous, next) = (view.requested_for, view.desired);
-    if header.is_svg() {
-        let prev_ask = svg_picture::Ask {
-            fit: view.requested_fit,
-            scale: view.requested_scale,
-        };
-        return svg_picture::resize_changes(header, prev_ask, previous, svg_ask(view, scale), next);
-    }
-    if view.rendering != view.requested_rendering {
-        return true;
-    }
-    // The source's own samples serve every size; a thumbnail the budget
-    // forced follows the box as `auto`'s does.
-    let natural = header.metadata.natural;
-    if view.rendering != exact_kernel::ImageRendering::Auto
-        && view
-            .request
-            .is_some_and(|(_, full)| (full.width, full.height) == (natural.width, natural.height))
-    {
-        return false;
-    }
-    resize_changes_decode(
-        header,
-        drawn_size(header, previous, view.requested_fit, view.requested_scale),
-        drawn_size(header, next, view.object_fit, scale),
-    )
-}
-
-fn resize_changes_decode(
-    header: png_decode::Header,
-    previous: (f32, f32),
-    next: (f32, f32),
-) -> bool {
-    if previous == next {
-        return false;
-    }
-    let (Ok(before), Ok(after)) = (
-        plan(header, previous, SESSION_BYTES),
-        plan(header, next, SESSION_BYTES),
-    ) else {
-        return false;
-    };
-    let before = before.pixels.width.max(before.pixels.height);
-    let after = after.pixels.width.max(after.pixels.height);
-    u64::from(after) * 4 > u64::from(before) * 5 || u64::from(after) * 2 < u64::from(before)
 }

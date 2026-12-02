@@ -223,40 +223,12 @@ pub(crate) fn style_json_rows(
                 systems.extend(c.system_name().map(|s| (name, s)));
                 true
             }
-            RowValue::ClipPath(p) if p.shape_value_count() > 0 => {
-                let (shape, values) = p.shape_data().unwrap();
-                let values = values.iter().map(|n| num(*n)).collect::<Vec<_>>().join(",");
-                let rule = if p.rule() == exact_kernel::FillRule::Evenodd {
-                    "evenodd"
-                } else {
-                    "nonzero"
-                };
-                let _ = write!(
-                    out,
-                    "{{\"shape\":\"{shape}\",\"values\":[{values}],\"rule\":\"{rule}\"}}"
-                );
-                true
-            }
             RowValue::ClipPath(p) => {
-                let commands: Vec<_> = p
-                    .commands()
-                    .iter()
-                    .map(|(command, values)| {
-                        let values = values.iter().map(|n| num(*n)).collect::<Vec<_>>().join(",");
-                        format!("[\"{command}\",[{values}]]")
-                    })
-                    .collect();
-                let rule = match p.rule() {
-                    exact_kernel::FillRule::Evenodd => "evenodd",
-                    exact_kernel::FillRule::Nonzero => "nonzero",
-                };
-                let _ = write!(
-                    out,
-                    "{{\"rule\":\"{rule}\",\"commands\":[{}]}}",
-                    commands.join(",")
-                );
+                clip_json(p, &mut out);
                 true
             }
+            // `auto` is the node's own outline, which needs no row (LLP 1077 D20)
+            RowValue::LiftShape(s) => s.shape().map(|p| clip_json(p, &mut out)).is_some(),
             // @ref LLP 1077 D2 — a mask is a gradient, as the background's.
             RowValue::MaskImage(g) => match g.gradient().map(gradient_json) {
                 Some(json) if !json.is_empty() => {
@@ -285,7 +257,7 @@ pub(crate) fn style_json_rows(
                 true
             }
             // @ref LLP 1077 D4 — `[{"o":[x,y],"b":blur,"s":spread,"i":1,"c":colour}]`,
-            // the first painted on top; `i` only on an inset one.
+            // the first painted on top; `i` only on an inset one; omitted `c` is `currentcolor`.
             RowValue::BoxShadow(list) if list.0.is_empty() => false,
             RowValue::BoxShadow(list) => {
                 out.push('[');
@@ -304,8 +276,10 @@ pub(crate) fn style_json_rows(
                     if s.inset {
                         out.push_str(",\"i\":1");
                     }
-                    out.push_str(",\"c\":");
-                    push_color_value(&mut out, s.color);
+                    if let Some(color) = s.color {
+                        out.push_str(",\"c\":");
+                        push_color_value(&mut out, color);
+                    }
                     out.push('}');
                 }
                 out.push(']');
@@ -900,7 +874,7 @@ fn paint_over(computed: &mut StyleProps, shown: &Shown) {
         let mut list = computed.box_shadow.0.clone();
         if list.is_empty() {
             list.push(exact_kernel::BoxShadow {
-                color: ColorValue::Fixed(exact_kernel::Color::TRANSPARENT),
+                color: Some(ColorValue::Fixed(exact_kernel::Color::TRANSPARENT)),
                 offset: exact_kernel::Vec2 { x: 0.0, y: 0.0 },
                 blur: 0.0,
                 spread: 0.0,
@@ -915,7 +889,7 @@ fn paint_over(computed: &mut StyleProps, shown: &Shown) {
             list[0].blur = g.z as f32;
         }
         if let Some(c) = color {
-            list[0].color = fixed(c);
+            list[0].color = Some(fixed(c));
         }
         computed.box_shadow = exact_kernel::style::BoxShadows(list);
         computed.mask.set(StyleId::BoxShadow);
@@ -1123,6 +1097,11 @@ fn style_json_shown(
         ),
     );
     computed.mask.set(StyleId::TextColor);
+    // `normal` is the surrounding scheme, which a view has when it is sent
+    // none: a hosted readout's, the bar's (LLP 1141.004 D3).
+    if computed.color_scheme == exact_kernel::ColorScheme::Normal {
+        computed.mask.clear(StyleId::ColorScheme);
+    }
     paint_over(&mut computed, shown);
     if own && shown.get(Property::Color).is_some() && says_moving_color(node) {
         computed.written.set(StyleId::TextColor);
@@ -1235,6 +1214,13 @@ fn style_json_shown(
             "{\"direction_natural\":true,".to_owned() + &json[1..]
         };
     }
+    if node.node_type == NodeType::Image && node.image_ignores_intrinsic() {
+        json = if json == "{}" {
+            "{\"fixed_box\":true}".into()
+        } else {
+            "{\"fixed_box\":true,".to_owned() + &json[1..]
+        };
+    }
     // @ref LLP 1053.000.000.000 D2 — an auto glass group's spacing rides the
     // string the host compares, so a gap, direction or display change sends it.
     if let Some(points) = glass_auto_spacing(node) {
@@ -1286,4 +1272,35 @@ pub fn num(n: f32) -> String {
     let mut s = String::new();
     push_num(&mut s, n);
     s
+}
+
+/// A clip path as the host reads it (`ClipGeometry`): a basic shape's name and
+/// its length pairs [px, percent], which the host resolves at the box's size,
+/// or a path's absolute commands; with its fill rule.
+fn clip_json(p: &exact_kernel::clip::ClipPath, out: &mut String) {
+    let rule = match p.rule() {
+        exact_kernel::FillRule::Evenodd => "evenodd",
+        exact_kernel::FillRule::Nonzero => "nonzero",
+    };
+    if let Some((shape, values)) = p.shape_data() {
+        let values = values.iter().map(|n| num(*n)).collect::<Vec<_>>().join(",");
+        let _ = write!(
+            out,
+            "{{\"shape\":\"{shape}\",\"values\":[{values}],\"rule\":\"{rule}\"}}"
+        );
+        return;
+    }
+    let commands: Vec<_> = p
+        .commands()
+        .iter()
+        .map(|(command, values)| {
+            let values = values.iter().map(|n| num(*n)).collect::<Vec<_>>().join(",");
+            format!("[\"{command}\",[{values}]]")
+        })
+        .collect();
+    let _ = write!(
+        out,
+        "{{\"rule\":\"{rule}\",\"commands\":[{}]}}",
+        commands.join(",")
+    );
 }

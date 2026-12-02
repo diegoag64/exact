@@ -30,12 +30,15 @@ final class OwnerUpdateMacTests: XCTestCase {
         return try Data(contentsOf: dir.appendingPathComponent("app.plan"))
     }
 
-    /// A session whose pane is shown as an owner in a container filling a full-size-content window, sampling owners.
-    private func owner() throws -> (ExactSession, NodeView, BlockView, NSWindow) {
+    /// A session whose pane is shown as an owner in a container filling a full-size-content window, sampling owners, under
+    /// the owner layout where `ownerLayout`.
+    private static let paneText = "component App\n  view\n    column\n      column testId=\"pane\"\n        text \"Pane\"\n"
+    private func owner(ownerLayout: Bool = false, source: String = paneText) throws -> (ExactSession, NodeView, BlockView, NSWindow) {
         _ = NSApplication.shared
-        let s = ExactApp.shared.makeSession(label: "owner-update-mac")
+        let s = ExactApp.shared.makeSession(label: "owner-update-mac", ownerLayout: ownerLayout)
         session = s
-        XCTAssertNil(s.boot(plan: try plan("component App\n  view\n    column testId=\"pane\"\n      text \"Pane\"\n"), size: CGSize(width: 600, height: 400)).error)
+        // The pane lies in the page's root, as a split's pane does: a root is laid out in its offer, never in a block
+        XCTAssertNil(s.boot(plan: try plan(source), size: CGSize(width: 600, height: 400)).error)
         let p = s.presenter
         let node = try XCTUnwrap(p.views.values.first { $0.props["testId"] == "pane" })
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 600, height: 400), styleMask: [.titled, .resizable, .fullSizeContentView],
@@ -47,9 +50,74 @@ final class OwnerUpdateMacTests: XCTestCase {
         container.autoresizingMask = [.width, .height]
         content.addSubview(container)
         window.orderFront(nil)
-        p.blocks.samplesOwners = true
+        if !ownerLayout { p.blocks.samplesOwners = true }
         p.blocks.show(node, in: container, block: .size(container.bounds.size))
         return (s, node, container, window)
+    }
+
+    /// Under the owner layout an owner's update goes with its block (LLP 1123 D2), so its content root clears the band it
+    /// carries and its first box lies below the title bar its full-size content view spans, and no cover pads it (D3);
+    /// without the owner layout a cover pads it to the same place.
+    func testUnderTheOwnerLayoutAnOwnersUpdateGoesWithItsBlockAndNoCoverPadsIt() throws {
+        for on in [true, false] {
+            let (s, node, container, window) = try owner(ownerLayout: on)
+            let safe = container.safeAreaInsets.top
+            XCTAssertGreaterThan(safe, 0, "under the title bar")
+            let text = try XCTUnwrap(node.subviews.compactMap { $0 as? NodeView }.first)
+            let top = { text.convert(text.laidOutBox, to: container).minY }
+            let deadline = Date().addingTimeInterval(5)
+            while abs(top() - safe) > 0.5, Date() < deadline { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
+            XCTAssertEqual(top(), safe, accuracy: 0.5, "owner layout \(on): the first box lies below the title bar")
+            XCTAssertEqual(s.presenter.covers.delivered[node.id] != nil, !on, "owner layout \(on): a cover pads it only without the owner layout")
+            if on { XCTAssertTrue(s.presenter.blocks.pending.isEmpty, "its update went with its block") }
+            s.destroy(); session = nil
+            window.close(); windows.removeAll()
+        }
+    }
+
+    /// Under the owner layout a pane's scroller at its top reaches under the title bar, and D14's writer puts its content
+    /// back below the bar from the kernel's terms: its scroll view runs to its container's top, AppKit's adjustment off,
+    /// its top content inset the band (LLP 1123 D13, D14).
+    func testUnderTheOwnerLayoutAPanesScrollerReachesUnderTheTitleBarAndIsWritten() throws {
+        let source = "component App\n  view\n    column\n      column testId=\"pane\" height=\"100%\"\n        scroll testId=\"list\" flex=1 min-height=0\n          column height=1000\n"
+        let (s, _, container, _) = try owner(ownerLayout: true, source: source)
+        let list = try XCTUnwrap(s.presenter.views.values.first { $0.props["testId"] == "list" }), sv = try XCTUnwrap(list.scroll)
+        let safe = container.safeAreaInsets.top
+        XCTAssertGreaterThan(safe, 0, "under the title bar")
+        let deadline = Date().addingTimeInterval(5)
+        while ScrollInsetsMac.claim(of: sv) == nil, Date() < deadline { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
+        XCTAssertNotNil(ScrollInsetsMac.claim(of: sv), "the writer holds it")
+        XCTAssertEqual(sv.convert(sv.bounds, to: container).minY, 0, accuracy: 0.5, "it reaches the container's top")
+        XCTAssertEqual(list.convert(list.bounds, to: container).minY, safe, accuracy: 0.5, "its box lies below the title bar")
+        XCTAssertFalse(sv.automaticallyAdjustsContentInsets)
+        XCTAssertEqual(sv.contentInsets.top, safe, accuracy: 0.5, "its content starts below the bar")
+    }
+
+    /// The session's update on AppKit (LLP 1123 D2): its band is the session view's safe area, the title bar over a
+    /// full-size content view, which the page's viewport fills; it has no margins, since AppKit fits no page inside the
+    /// safe area (D13, D17), no keyboard, and the view among its relations; the kernel takes it.
+    func testTheSessionsUpdateIsTheSessionViewsSafeArea() throws {
+        _ = NSApplication.shared
+        let s = ExactApp.shared.makeSession(label: "session-update-mac", ownerLayout: true)
+        session = s
+        XCTAssertNil(s.boot(plan: try plan("component App\n  view\n    column\n      text \"Page\"\n"), size: CGSize(width: 600, height: 400)).error)
+        let view = ExactView(session: s)
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 600, height: 400), styleMask: [.titled, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        windows.append(window)
+        window.contentView = view
+        window.orderFront(nil)
+        view.layoutSubtreeIfNeeded()
+        let update = s.presenter.sessionUpdate(of: view)
+        XCTAssertGreaterThan(view.safeAreaInsets.top, 0, "under the title bar")
+        XCTAssertEqual(update.band.top, view.safeAreaInsets.top / s.presenter.viewport.magnification, accuracy: 0.01)
+        XCTAssertEqual(update.margins, .zero)
+        XCTAssertEqual(update.keyboard, .unreported)
+        XCTAssertNil(update.keyboardPolicy)
+        XCTAssertTrue(update.relations.contains { $0.relation == OwnerUpdateMac.Relation.session && $0.target.id == TargetIds.id(of: view) })
+        XCTAssertNotNil(update.configuration)
+        XCTAssertNil(s.runtime.ownerReports(session: update.encode()).error)
     }
 
     func testAnOwnersUpdateIsItsContainersBandMapAndConfiguration() throws {

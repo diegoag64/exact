@@ -20,17 +20,17 @@ export function helperClassifications(group) {
     ["runner:runner/src/geometry/modal.rs", "Scrolled::top_layer_backdrop"],
     ["runner:runner/src/head.rs", "Head::fields"],
     ["runner:runner/src/orientation.rs", "conflict_line Lock::json session Session::lock types"],
-    ["runner:runner/src/page.rs", "Page::bits Page::field Page::from_bits Page::gpu_tier Page::in_background Page::navigation_type Page::visibility_state"],
+    ["runner:runner/src/page.rs", "Page::bits Page::field Page::from_bits Page::gpu_tier Page::in_background Page::navigation_type Page::visibility_state Platform::from_name"],
     ["runner:runner/src/runner/resize.rs", "ResizeRect::parse ResizeRect::value"],
     ["runner:runner/src/runner/forma.rs", "Forma::color Forma::dark Forma::font Forma::get Forma::has Forma::inputs Forma::length Forma::measures_json Forma::number Forma::tuple Token::new"],
-    ["runner:runner/src/store.rs", "Store::clock_ms Store::entropy_draws Store::observe_entropy Store::set_clock_ms"],
+    ["runner:runner/src/store.rs", "Store::clock_ms Store::entropy_draws Store::observe_entropy Store::observe_entropy_draws Store::set_clock_ms"],
     ["runner:runner/src/time.rs", "agent_seed launching launching_with Place::field Place::launched Place::validate posix_locales WallTime::field WallTime::validate without_launch_time"],
-    ["runner:runner/src/viewport_reads.rs", "Media::holds Reads::any Reads::key Reads::media Reads::of Reads::reads"],
+    ["runner:runner/src/viewport_reads.rs", "Media::holds Reads::any Reads::key Reads::media Reads::of Reads::of_code Reads::reads"],
     ["runner:runner/src/viewport.rs",
       "Contrast::keyword DisplayMode::keyword even_segments Fold::validate Gamut::keyword Geometry::field Geometry::of Geometry::restore Hover::keyword " +
       "Pointer::keyword Posture::from_bits Posture::from_keyword Posture::keyword Preferences::bits Preferences::color_scheme Preferences::from_bits ScreenReader::from_bits ScreenReader::keyword Update::keyword " +
       "Viewport::field Viewport::sized Viewport::validate"],
-    ["runner:runner/src/wakelock.rs", "bound bound_prop holders"],
+    ["runner:runner/src/wakelock.rs", "bound bound_prop delivery_holders holders Runner::delivery_held"],
   ]),
   group("picker results", ["one-shot"], "current picker/share request and its app file roots", "UI-owned",
     "The named public runner-crate source is the picker results API or its value/admission helper. host/painted/src/picker.rs configures app file roots and copies/selects paths for the current picker/share. Persistent copies are separate from the UI continuation receiving them.", [
@@ -112,14 +112,15 @@ export function helperClassifications(group) {
     ["runner:runner/src/request.rs", "Request::wake"],
   ]),
   group("UI input", ["one-shot"], "current mounted view, action binding or interaction", "UI-owned",
-    "The named public runner-crate source is the UI input API or its value/admission helper. runner/src/runner/event.rs dispatches through a mounted view and its action binding; no independent operation identity is supplied.", [
+    "The named public runner-crate source is the UI input API or its value/admission helper. runner/src/runner/event.rs dispatches through a mounted view, and event/binding.rs through its retained action binding; no independent operation identity is supplied.", [
     ["runner:runner/src/runner/host_kinds.rs", "Event::scroll_payload"],
     ["runner:runner/src/runner/event.rs",
-      "ActionBinding::retained_utf8_bytes Event::checked_payload Event::focus_payload Event::height_release_payload Event::key Event::pan_payload " +
+      "Event::acted Event::bare Event::checked_payload Event::focus_payload Event::height_release_payload Event::key Event::pan_payload " +
       "Event::pan_release_payload Event::press Event::pressed Event::record Event::transform_geometry_payload Event::transform_release_payload " +
-      "KeyModifiers::held KeyModifiers::split"],
+      "Event::unacted Event::unmark_kind"],
+    ["runner:runner/src/runner/event/binding.rs", "ActionBinding::retained_utf8_bytes"],
     ["runner:runner/src/runner/event/frame_navigation.rs", "FrameNavigation::parse FrameNavigation::value other"],
-    ["runner:runner/src/runner/event/keyboard.rs", "KeyboardEvent::chord KeyboardEvent::parse KeyboardEvent::value"],
+    ["runner:runner/src/runner/event/keyboard.rs", "KeyModifiers::held KeyModifiers::split KeyboardEvent::chord KeyboardEvent::parse KeyboardEvent::value"],
     ["runner:runner/src/runner/field.rs", "Event::edit_payload Event::field_payload FieldSelection::at_end FieldSelection::caret FieldSelection::clamped FieldSelection::parse FieldSelection::through_rewrite SelectionDirection::name SelectionDirection::of utf16_len"],
     ["runner:runner/src/runner/host_kinds.rs", "Event::clipboard_payload Event::media_payload Event::of_host_kind Event::paste_files_payload Event::selection_change_payload Event::selection_payload"],
     ["runner:runner/src/runner/modules/declared/desktop.rs", "chord_refusal"],
@@ -152,7 +153,7 @@ export function helperClassifications(group) {
   ]),
   group("shared tokens", ["one-shot"], "share token in the live router; copying may outlive the initiating view", "UI-owned",
     "The named public runner-crate source is the shared tokens API or its value/admission helper. runner/src/runner/picker/shared.rs:596-630 updates only a token accepted by router.share. Copied files can survive, but this completion targets the current router token.", [
-    ["runner:runner/src/runner/picker/shared.rs", "Claimed::copy Claimed::copy_with Claims::claim Claims::new is_token location Pending::from_json received_line shared_path SharedFiles::value ShareTarget::from_json token"],
+    ["runner:runner/src/runner/picker/shared.rs", "Claimed::copy Claimed::copy_checked Claimed::copy_with Claims::claim Claims::claim_checked Claims::new is_token location Pending::from_json received_line shared_path SharedFiles::validate SharedFiles::value ShareTarget::from_json token"],
   ]),
   group("module lifecycle", ["one-shot"], "module binding, source instance or session configuration", "UI-owned",
     "The named public runner-crate source is the module lifecycle API or its value/admission helper. runner/src/runner/modules/bound.rs binds live module instances; runner/src/runner/kept.rs data_ready reconciles the current source/store before settlement.", [
@@ -163,7 +164,8 @@ export function helperClassifications(group) {
   ]),
   group("navigation", ["one-shot"], "current router, visit, tab or navigation operation", "UI-owned",
     "The named public runner-crate source is the navigation API or its value/admission helper. runner/src/runner/router.rs validates visits against the live router; replacement/retirement changes that owner.", [
-    ["runner:runner/src/runner/router.rs", "launch_matches RouterChange::location routing"],
+    ["runner:runner/src/runner/router.rs", "launch_matches routing"],
+    ["runner:runner/src/runner/router_change.rs", "RouterChange::location"],
     ["runner:runner/src/runner/split.rs", "press_writes_router"],
   ]),
   group("timer fires", ["one-shot"], "session timer generation/deadline or one frame task", "UI-owned",
@@ -200,9 +202,13 @@ export function helperClassifications(group) {
     ["painted:host/painted/src/canvas/requests.rs", "CanvasHost::journal"],
   ]),
   group("session lifecycle", ["one-shot"], "host/session startup and platform configuration", "UI-owned",
-    "canvas/jni_start.rs starts or adopts the process's canvas session; canvas/tls.rs installs its Android trust provider.", [
-    ["painted:host/painted/src/canvas/jni_start.rs", "Java_dev_exact_canvas_Native_adopt Java_dev_exact_canvas_Native_start Java_dev_exact_canvas_Native_startAsync"],
+    "canvas/jni_start.rs starts or adopts the process's canvas session and binds its APK AssetManager; snapshot/jni.rs binds the APK AssetManager for widget renders; canvas/tls.rs installs its Android trust provider; canvas/jni_extensions.rs retires idle HTTP pools on Android network changes. " +
+    "app/launch.rs reads Linux launch arguments and converts between launch settings and instance handoff URIs.", [
+    ["painted:host/painted/src/app/launch.rs", "Config::handoff_uris Config::read_linux_launch LaunchArgument::from_uri"],
+    ["painted:host/painted/src/canvas/jni_start.rs", "Java_dev_exact_canvas_Native_adopt Java_dev_exact_canvas_Native_assets Java_dev_exact_canvas_Native_start Java_dev_exact_canvas_Native_startAsync"],
+    ["painted:host/painted/src/snapshot/jni.rs", "Java_dev_exact_widgets_Native_assets"],
     ["painted:host/painted/src/canvas/tls.rs", "initialize Java_dev_exact_canvas_Native_trust"],
+    ["painted:host/painted/src/canvas/jni_extensions.rs", "Java_dev_exact_canvas_Native_resetHttpPool reset_http_pool"],
     ["runner:runner/src/launch_env.rs", "value"],
   ]),
   group("delivery", ["durable operation"], "installed app/update stream and its current reader", "durable",
@@ -219,10 +225,10 @@ export function helperClassifications(group) {
     "runner/router.rs host_root commits the current router's host root; painted stage/authored.rs retains the route's transition parts until arrival; stage/zoom.rs resolves the live source and retains geometry only for its route's transition.", [
     ["apple:host/apple/src/abi/exports.rs", "exact_host_root exact_route_part"],
     ["runner:runner/src/runner/router.rs", "Runner::host_root"],
-    ["painted:host/painted/src/flights.rs", "Host::flying Host::start_flights"],
+    ["painted:host/painted/src/flights.rs", "Host::end_route_flights_outside Host::flying Host::start_flight"],
     ["painted:host/painted/src/presenter/arrive.rs", "Presenter::focus_landed"],
     ["painted:host/painted/src/presenter/stage/authored.rs", "Presenter::entrance Presenter::hold_arriving Presenter::top_of"],
-    ["painted:host/painted/src/presenter/stage/zoom.rs", "Presenter::navigation_container Presenter::source_node Presenter::source_rect Presenter::sync_sources"],
+    ["painted:host/painted/src/presenter/stage/zoom.rs", "Presenter::navigation_container Presenter::return_container Presenter::source_node Presenter::source_rect Presenter::sync_sources"],
   ]),
   group("module announcements", ["subscription"], "bound module, app topic and its current readers", "UI-owned",
     "Store::announce_topic records changed app topics; exact_peer_changed delivers them to another session. Canvas extension activation checks the current plan's declared action before raising its event.", [
@@ -240,7 +246,7 @@ export function helperClassifications(group) {
   ]),
   group("UI facts", ["one-shot"], "current session's launch and presentation configuration", "UI-owned",
     "Apple ABI setters configure the current Bridge. chooses_scheme reads the plan's command use, without starting work.", [
-    ["apple:host/apple/src/abi/exports.rs", "exact_flat_nodes exact_set_launch_direction exact_set_launch_window exact_set_natural_text"],
+    ["apple:host/apple/src/abi/exports.rs", "exact_launch_modes exact_set_launch_direction exact_set_launch_window exact_set_natural_text"],
     ["runner:runner/src/uses.rs", "chooses_scheme"],
     ["web:host/web/src/abi.rs", "exact_chooses_scheme"],
   ]),
@@ -254,9 +260,10 @@ export function helperClassifications(group) {
     ["runner:runner/src/runner.rs", "Runner::plan_site_of"],
     ["runner:runner/src/runner/checkpoint.rs", "Runner::record_render_request"],
     ["runner:runner/src/runner/owned.rs", "Runner::bake_launch_answers Runner::instance_resources"],
-    ["runner:runner/src/runner/source.rs", "Native::library_load_time Native::record_library_load"],
+    ["runner:runner/src/runner/source.rs", "BackgroundClock::set#since:1 BackgroundClock::set#total:1 Native::background_time_at Native::library_load_time Native::record_library_load Native::set_background"],
     ["runner:runner/src/sandbox.rs", "device line"],
-    ["runner:runner/src/stdlib.rs", "format_time_two_digit"],
+    ["runner:runner/src/stdlib.rs", "format_time_iso format_time_two_digit"],
+    ["runner:runner/src/storage.rs", "AppPath::canonical AppPath::components AppPath::join_under AppPath::root AppRoot::index AppRoot::name AppRoot::parse StorageRoots::new StorageRoots::resolve StorageRoots::resolve_dir StorageRoots::root_dir parse_app_dir parse_app_path validate_component"],
     ["runner:runner/src/uses.rs", "sources_can_be_remote"],
     ["runner:runner/src/vm.rs", "Owned::request Owned::send Owned::shared"],
   ]),
@@ -268,7 +275,7 @@ export function helperClassifications(group) {
     ["painted:host/painted/src/presenter/tabs.rs", "Presenter::type_ahead_key"],
     ["painted:host/painted/src/presenter/top.rs", "Presenter::surface_type_ahead"],
     ["painted:host/painted/src/presenter/top/invoke.rs", "Presenter::context_menu_at"],
-    ["painted:host/painted/src/presenter/top/status.rs", "Presenter::collapse_status_menu Presenter::dismiss_status_menu Presenter::open_status_menu Presenter::status_menu_key Presenter::status_menu_left Presenter::status_menu_pointer Presenter::status_menu_wheel Presenter::status_press Presenter::take_status_exit"],
+    ["painted:host/painted/src/presenter/top/status.rs", "Presenter::collapse_status_menu Presenter::dismiss_status_menu Presenter::open_status_menu Presenter::status_menu_invoke Presenter::status_menu_key Presenter::status_menu_left Presenter::status_menu_pointer Presenter::status_menu_wheel Presenter::status_press Presenter::take_status_exit"],
   ]),
   group("presentation helpers", ["one-shot"], "current painted frame, geometry, menu or paint resource", "UI-owned",
     "paint/shared.rs retains the host's current flight frames; top/status.rs projects and paints the live menu. These helpers create no runner request.", [
@@ -278,15 +285,36 @@ export function helperClassifications(group) {
     ["painted:host/painted/src/paint/shared.rs", "SharedState::update"],
     ["painted:host/painted/src/presenter/alert.rs", "Presenter::alert_anchor_scroll Presenter::backdrop"],
     ["painted:host/painted/src/presenter/collection.rs", "Presenter::list_claim"],
-    ["painted:host/painted/src/presenter/owners.rs", "Presenter::owner_updates"],
-    ["painted:host/painted/src/presenter/reach.rs", "Presenter::displaced_scroll Presenter::renew_reach Presenter::rests_at_end Presenter::set_box_extension Presenter::set_box_reach Presenter::set_scroll_claim Presenter::tell_covered"],
+    ["painted:host/painted/src/presenter/owners.rs", "Presenter::owner_updates Presenter::sync_owners"],
+    ["painted:host/painted/src/presenter/reach.rs", "Presenter::displaced_scroll Presenter::renew_reach Presenter::rests_at_end Presenter::set_box_extension Presenter::set_box_reach Presenter::set_scroll_claim Presenter::sync_reach Presenter::tell_covered"],
     ["painted:host/painted/src/presenter/top.rs", "Presenter::surface_clock"],
-    ["painted:host/painted/src/presenter/top/status.rs", "Presenter::place_status_items Presenter::status_icon Presenter::status_items Presenter::status_menu Presenter::status_menu_ancestors Presenter::status_menu_pixels Presenter::status_popover Presenter::status_quit_removed Presenter::with_exit"],
+    ["painted:host/painted/src/presenter/top/status.rs", "Presenter::collect_status_menu Presenter::place_status_items Presenter::status_icon Presenter::status_items Presenter::status_menu Presenter::status_menu_ancestors Presenter::status_menu_pixels Presenter::status_menu_tree Presenter::status_popover Presenter::status_quit_removed Presenter::with_exit"],
   ]),
   group("surface wakes", ["subscription"], "process-local surface wake pipe for the live host event loop", "UI-owned",
     "host/painted/src/surfaces/wake.rs and canvas/surface.rs expose the non-blocking socketpair fd signaled by SurfaceWaker::wake (LLP 1009 D12) so Linux and Android event loops poll resting surfaces without creating any runner request.", [
     ["painted:host/painted/src/canvas/surface.rs", "CanvasHost::surface_wake_fd"],
     ["painted:host/painted/src/surfaces/wake.rs", "Presenter::surface_wake_fd"],
+  ]),
+  group("picture results", ["one-shot"], "pending picture request, module/source identity and current presentation consumers", "UI-owned",
+    "host/painted/src/presenter/pictures.rs matches picture answers to pending picture requests; presenter/images.rs delivers image loads to current consumers. These outcomes are not durable app operations.", [
+    ["apple:host/apple/src/abi/exports.rs", "exact_picture"],
+    ["painted:host/painted/src/canvas/jni.rs",
+      "Java_dev_exact_canvas_Native_copyImage Java_dev_exact_canvas_Native_copyImageToBuffer Java_dev_exact_canvas_Native_hardwarePictures " +
+      "Java_dev_exact_canvas_Native_imageBuffer Java_dev_exact_canvas_Native_pendingPictures"],
+    ["painted:host/painted/src/canvas/jni_extensions.rs", "Java_dev_exact_canvas_Native_picture Java_dev_exact_canvas_Native_pictureChanged"],
+    ["painted:host/painted/src/canvas/requests.rs", "CanvasHost::picture_answer CanvasHost::picture_changed"],
+    ["painted:host/painted/src/presenter/images.rs", "Presenter::deliver_image_loads Presenter::finish_boot_images Presenter::pictures_need_paint Presenter::poll_images Presenter::settle_pictures Presenter::wait_images"],
+    ["painted:host/painted/src/presenter/pictures.rs", "Presenter::bind_pictures Presenter::picture_answered Presenter::picture_changed"],
+  ]),
+  group("share acknowledgements", ["durable operation"], "active acknowledged inbox share until durable host retirement and token revocation", "durable",
+    "runner/src/share_ack.rs tracks exact-share-ack: tickets, validates canonical UUIDs, and binds/revokes launch share tokens (LLP 1133.024 D3, D4). The Apple host retires the App Group inbox directory atomically via same-volume staging and F_FULLFSYNC before revoking tokens and completing the ticket.", [
+    ["runner:runner/src/request.rs", "Request::is_share_ack Request::share_ack"],
+    ["runner:runner/src/runner/picker/shared.rs", "Claims::claim_inner#tokens:2"],
+    ["runner:runner/src/share_ack.rs", "AckRequest::from_json AckRequest::to_json arm begin_claim bind_id canonical_uuid clear_token complete conflicts_with_live finish_claim forgotten has_live_uuid has_visit is_live_ticket requeue_settled revoke stage_id take_any_settled"],
+  ]),
+  group("declared list hydration", ["one-shot"], "session-scoped entry reference for a host-reported call hydrated into a runner-kept list", "UI-owned",
+    "runner/src/runner/modules/declared/handed.rs allocates a session-scoped list entry reference (matching Runner::apply_effect#next_ticket:1) when the host hydrates a cold incoming call into the runner's calls list (LLP 1133.033 D12).", [
+    ["runner:runner/src/runner/modules/declared/handed.rs", "Runner::listed_hydrate_linked#next_ticket:1"],
   ]),
   ];
 }

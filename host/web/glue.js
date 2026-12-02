@@ -1,10 +1,10 @@
-import { onVisualViewport, listItem, syncListItemRoles, sheetLeaves, liveById, sourceField, popoverCommand, contextAt, placePopovers, grantOrigins, createGrantSet, grantError, rawGrantText, scopedGrantSet, deferredFulfill, refusal, commitGuestOrigin, guestMessageAuthorized, pageGivenFiles, focusController, runFocusCommands, controlEvent, environment, onKeyboard, preferences, updateCode, orientationCode, onPreferences, inertAncestor, modalLayers, stampOpenings, editMenu, navigation, afterPaintPieces, afterPaint, presenceLoader, animationClock, scrollFollowers, renderMarkup, navigableURL, navigates, refuseURL, frameURL, dataURL, releaseAssets, devFirst, reportPlace, reportTime, launchLocation, pageReporter, appRootFontSize, valuedControl, typedControl, settleValue, foldBits, foldEnv, onFold, preferFold, fold, animationClocks, onSelection, noteFit, refitTexts, pageTitle, pageStore, routeFlags, scrollDrag } from "./navigation.js";
+import { onVisualViewport, listItem, syncListItemRoles, sheetLeaves, liveById, sourceField, popoverCommand, contextAt, placePopovers, grantOrigins, createGrantSet, grantError, rawGrantText, scopedGrantSet, deferredFulfill, refusal, commitGuestOrigin, guestMessageAuthorized, pageGivenFiles, focusController, runFocusCommands, controlEvent, environment, onKeyboard, preferences, updateCode, orientationCode, onPreferences, inertAncestor, modalLayers, stampOpenings, editMenu, navigation, afterPaintPieces, afterPaint, presenceLoader, animationClock, scrollFollowers, renderMarkup, navigableURL, navigates, refuseURL, frameURL, dataURL, releaseAssets, devFirst, reportPlace, reportTime, launchLocation, pageReporter, appRootFontSize, valuedControl, typedControl, settleValue, foldBits, foldEnv, onFold, preferFold, fold, animationClocks, onSelection, noteFit, refitTexts, pageTitle, pageStore, routeFlags, scrollDrag, pageScroller, isDocumentScroll, syncDocumentScrollLock } from "./navigation.js";
 import { send, applyBatch } from "./wasm/commit.js";
 import { positionContexts, contextPanel } from "./wasm/context.js";
 import { refreshSymbols, syncViewportFit } from "./wasm/views.js";
 import { boot, loadRust, main, reportColors, replacements } from "./wasm/boot.js";
 import { agentInputReady, agent, agentSettled } from "./wasm/agent.js";
-import { loadOnce } from './load-once.js';
+import { loadOnce, retryTransient, isTransientLoadError, isModuleFetchError, classifyScriptError, nextTry, armOnline, clearOnline, watchOnline } from './load-once.js';
 
 placePopovers();
 stampOpenings();
@@ -210,7 +210,10 @@ export const rustImports = Object.fromEntries([
 // storage-environment.js's `agentSeed`: a loopback page only; -1 is none.
 export const dataImports = {
   random: (ptr, len) => {
-    crypto.getRandomValues(new Uint8Array(host.wasm.memory.buffer, ptr, len));
+    const offset = ptr >>> 0, count = len >>> 0;
+    if (count > 65536) throw new Error(`exact_data.random: at most 65536 bytes a draw, not ${count}`);
+    if (offset + count > host.wasm.memory.buffer.byteLength) throw new Error("exact_data.random: buffer out of bounds");
+    if (count > 0) crypto.getRandomValues(new Uint8Array(host.wasm.memory.buffer, offset, count));
   },
   agent_seed: () => {
     const url = launchURL(), seed = Number(url.searchParams.get("seed") ?? 1);
@@ -229,7 +232,7 @@ export function loadAfterPaint(file, exported) {
     const script = Object.assign(document.createElement("script"), { type: "module" });
     script.src = new URL(file, import.meta.url).href;
     script.onload = () => resolve(globalThis.exact[exported]);
-    script.onerror = () => { script.remove(); reject(new Error("host module loader failed: " + file)); };
+    script.onerror = () => { script.remove(); reject(Object.assign(new Error("host module loader failed: " + file), { url: script.src, scriptLoadError: true })); };
     document.head.append(script);
   }) : Promise.resolve(globalThis.exact[exported]);
 }
@@ -495,12 +498,18 @@ const resizeRunner = () => {
     host.wasm.exact_set_update?.(updateCode());
     host.wasm.exact_set_orientation?.(orientationCode());
     host.wasm.exact_set_screen_reader(pageFacts.screenReaderCode());
+    const size = `${innerWidth}x${innerHeight}`, resized = host.movesSize !== size;
+    host.movesSize = size;
     const batch = JSON.parse(readOut(host.wasm.exact_resize(innerWidth, innerHeight, now(), preferences() | foldBits(), told)));
     // Only a size the runner took is told: a refused one is asked again, never followed by geometry alone.
     if (!batch.error) {
-      host.toldSize = `${innerWidth}x${innerHeight}`;
+      host.toldSize = size;
     }
-    applyBatch(presence.resize(batch));
+    // @ref LLP 1063 D6 — a resize, at a size other than the one the layout moves were laid out at (boot's, until the
+    // runner runs at another), takes new boxes without animating and ends the moves under way. Another fact's batch (a
+    // preference, the fold) is applied as a commit's is: the moves under way keep running, and what the app commits in
+    // answer plays.
+    applyBatch(resized ? presence.resize(batch) : batch);
   }
 };
 // The window's `resize` comes here alone: the page's facts follow the size, never before it.
@@ -510,6 +519,8 @@ const mediaChanged = (event) => {
   pageChanged();
   requestAnimationFrame(positionContexts);
 };
+// The root is fitted before the runner hears a resize, whose batch projects (`onVisualViewport`)
+onVisualViewport(syncViewportFit);
 addEventListener("resize", mediaChanged);
 onPreferences(mediaChanged);
 export const foldChanged = mediaChanged;
@@ -525,10 +536,12 @@ matchMedia("(forced-colors: active)").addEventListener("change", (event) => {
 // @ref LLP 1081 stage 2 — a symbol draws in its `color`: a zero-specificity default, so a native face's or a bar's own ink wins.
 // In forced colours preserve-parent-color takes the parent's used foreground when color inherits.
 // https://www.w3.org/TR/css-color-adjust-1/#forced-color-adjust-prop
-symbolStyle.textContent = "@property --exact-tint{syntax:\"<color>\";inherits:false;initial-value:#000}:where(img[data-symbol-path]){--exact-tint:currentcolor}img[data-symbol-path]{background-color:var(--exact-tint)!important;mask-image:var(--exact-symbol-mask);mask-repeat:no-repeat;mask-position:var(--exact-symbol-position,center);mask-size:var(--exact-symbol-fit,contain);mask-origin:content-box;mask-clip:content-box}" +
+// The shell's sheet registers `--exact-tint` (index.html): this sheet, added to a live document, would restyle every
+// element if it held the `@property` rule (symbols.js `STYLE`).
+symbolStyle.textContent = ":where(img[data-symbol-path]){--exact-tint:currentcolor}:where(img[data-symbol-path]:not([data-symbol-source^=\"symbol:icon||\"],[data-symbol-sized],[data-exact-width],[data-exact-height])){width:calc(1em * var(--exact-symbol-scale,1));height:calc(1em * var(--exact-symbol-scale,1))}:where(img[data-symbol-path]:not([data-symbol-source^=\"symbol:icon||\"])){aspect-ratio:1}img[data-symbol-path]{background-color:var(--exact-tint)!important;mask-image:var(--exact-symbol-mask);mask-repeat:no-repeat;mask-position:var(--exact-symbol-position,center);mask-size:var(--exact-symbol-fit,contain);mask-origin:content-box;mask-clip:content-box}" +
   "@media (forced-colors:active){img[data-symbol-path]{color:inherit!important;forced-color-adjust:preserve-parent-color;background-color:currentColor!important}}";
 // An image's `load` and `error` (LLP 1011 §2) as HTML `<img>` fires them, once per source, the error with its message (rt.js `imageEvent`); a symbol fires neither. A tinted raster paints
-// through its CSS mask (element.rs `host_css`), a CORS fetch: from an origin that sends no CORS headers it paints nothing, so a CORS probe of the source decides. An adopted page's image may have settled before this attached.
+// through its CSS mask, a CORS fetch, and is fetched in CORS mode itself (element_symbol.rs `image_marks`): from an origin that sends no CORS headers it fails, and a probe outside CORS mode says whether the file is there, for the message. One whose author chose another mode loads, and a CORS probe says whether its mask does. An adopted page's image may have settled before this attached.
 export const IMAGE_ERROR = "the image did not load", CORS_ERROR = "a tinted image from another origin needs CORS (Access-Control-Allow-Origin)", imageProbes = new Map();
 // The app's `value` into an editor as a person types: the changed middle only (`setRangeText` keeps the selection where a whole assignment throws the caret to the end), never mid-composition — held, applied at compositionend. LLP 1045 D5.
 export const composing = new WeakSet(), heldValues = new WeakMap(), compositionFlush = new WeakMap();
@@ -553,10 +566,60 @@ export const loadDecorations = (el) => (loadOnce(host, "decorationsModule", () =
   }
 }).catch((error) => console.error("exact: decorations:", error));
 // a plain textarea's paint-only decorations (LLP 1114.007), after first paint; they follow their attributes and typing themselves
-// LLP 1048.003 D4: `<html data-scrolldocument>` while an element is the page's scroller, and `data-exact-frame` on its ancestors while it is the one, which the shell's rule reads (never a `:has()` over the tree), as host/web-js/document.js `markDocument`.
+// LLP 1048.003 D4: `<html data-scrolldocument>` while an element is the page's scroller, and `data-exact-frame` on its ancestors while it is the one, which the shell's rule reads (never a `:has()` over the tree), as host/web-js/document-scroll.js `markDocument`.
+const hiddenScrollDoc = (el) => {
+  for (let a = el; a; a = a.parentElement) {
+    if (a.style?.getPropertyValue?.("visibility") === "hidden" || a.style?.getPropertyValue?.("display") === "none") return true;
+  }
+  return false;
+};
+const docScrolling = new Set();
+const dispatchDocScroll = (prop, ending) => (ev) => {
+  if (!isDocumentScroll(ev)) return;
+  const targets = [];
+  for (const el of [...scrollDocs]) {
+    if (!el.isConnected || retiredViews.has(el)) {
+      scrollDocs.delete(el);
+      docScrolling.delete(el);
+    } else if (pageScroller(el)) {
+      if (ending) {
+        if (docScrolling.has(el) && el[prop]?.size) targets.push([el, [...el[prop]]]);
+      } else {
+        docScrolling.add(el);
+        if (el[prop]?.size) targets.push([el, [...el[prop]]]);
+      }
+    }
+  }
+  if (ending) docScrolling.clear();
+  for (const [el, fns] of targets) {
+    for (const fn of fns) {
+      if (el[prop]?.has(fn) && !retiredViews.has(el) && pageScroller(el)) fn(ev);
+    }
+  }
+};
 host.pagePath = [];
-export const scrollDocs = new Set(), markScrollDocument = () => {
-  const live = [...scrollDocs].filter((el) => el.isConnected ? el.getAttribute("data-scrolldocument") === "true" : !scrollDocs.delete(el)), path = [];
+host.docScrollListening = false;
+export const scrollDocs = new Set();
+export function markScrollDocument() {
+  const live = [], path = [];
+  for (const el of scrollDocs) {
+    if (!el.isConnected || retiredViews.has(el)) {
+      scrollDocs.delete(el);
+      docScrolling.delete(el);
+      if (el.isConnected && el.getAttribute?.("data-scrolldocument") === "true") el.setAttribute("data-exact-offpage", "");
+    } else if (el.getAttribute("data-scrolldocument") === "true") {
+      if (hiddenScrollDoc(el)) el.setAttribute("data-exact-offpage", "");
+      else live.push(el);
+    } else {
+      el.removeAttribute("data-exact-offpage");
+    }
+  }
+  for (const el of live) el.removeAttribute("data-exact-offpage");
+  if (live.length > 0 && !host.docScrollListening && typeof addEventListener === "function") {
+    host.docScrollListening = true;
+    addEventListener("scroll", dispatchDocScroll("exactDocScroll", false), { passive: true });
+    addEventListener("scrollend", dispatchDocScroll("exactDocScrollEnd", true), { passive: true });
+  }
   document.documentElement.toggleAttribute("data-scrolldocument", live.length > 0);
   for (let a = live.length === 1 ? live[0].parentElement : null; a && a.id !== "exact-root"; a = a.parentElement) {
     path.push(a);
@@ -572,8 +635,8 @@ export const scrollDocs = new Set(), markScrollDocument = () => {
     }
   }
   host.pagePath = path;
-};
-onVisualViewport(syncViewportFit);
+  if (typeof syncDocumentScrollLock === "function") syncDocumentScrollLock(live);
+}
 host.sending = 0;
 // batches being applied: a dispatch run while another's applies (a focus it moved) is one deeper
 // LLP 1016: grants come from one whole-set parse; `unparsed` names why an
@@ -769,7 +832,7 @@ globalThis.exact = {
   },
   // the GPU tier's reader and teller (gpu-tier.js); a fetch a realm aborted between batches (module-glue.js door 23); a commit ended, which may settle a request a replacement waits for (wasm/commit.js `applyBatch`); the kept documents' list changed (documents-glue.js, LLP 1069.010.000 D5)
   // @ref LLP 1038 D8/D11 — synchronous for the serialized popstate caller.
-  navigate: (location) => {
+  navigate: (location, external = false) => {
     const nav = root.firstElementChild;
     if (!host.inputReady || !nav?.hasAttribute("navigationBack")) {
       return {
@@ -777,7 +840,7 @@ globalThis.exact = {
         error: "no navigation root"
       };
     }
-    const batch = JSON.parse(readOut(host.wasm.exact_dispatch(Number(nav.dataset.view), 14, writeIn(location), now())));
+    const batch = JSON.parse(readOut(host.wasm.exact_dispatch(Number(nav.dataset.view), external ? 72 : 14, writeIn(location), now())));
     applyBatch(batch);
     return batch;
   },
@@ -912,14 +975,32 @@ export function dropSurface(id) {
   const queued = globalThis.exact.pendingSurfaces;
   if (queued) {
     globalThis.exact.pendingSurfaces = queued.filter((s) => s.id !== id);
+    if (!globalThis.exact.pendingSurfaces.length) clearOnline(host, "gpuOnline");
   }
 }
 // a surface gone before its module loads asks none
 export function loadGpuIfNeeded() {
-  if (host.gpuLoading || !(globalThis.exact.pendingSurfaces ?? []).length) {
-    return;
+  if (host.gpuLoading || host.gpuFailedPermanent || globalThis.exact.gpu || !(globalThis.exact.pendingSurfaces ?? []).length) {
+    return host.gpuLoading;
   }
-  loadOnce(host, "gpuLoading", () => loadAfterPaint(globalThis.exact.compat?.inputs?.gpuModules ? "./gpu-modules.js" : "./gpu-glue.js", "gpu"), (error) => console.error("exact gpu:", error));
+  const file = globalThis.exact.compat?.inputs?.gpuModules ? "./gpu-modules.js" : "./gpu-glue.js";
+  const needed = () => !globalThis.exact.gpu && !host.gpuFailedPermanent && (globalThis.exact.pendingSurfaces?.length ?? 0) > 0;
+  const online = watchOnline();
+  return loadOnce(host, "gpuLoading", () => retryTransient(async () => {
+    const src = nextTry(file, host, "gpuTries");
+    let value;
+    try { value = await loadAfterPaint(src, "gpu"); }
+    catch (error) { throw await classifyScriptError(error?.url ?? src, error, undefined, error?.scriptLoadError ?? isModuleFetchError(error)); }
+    if (!value && !globalThis.exact.gpu) throw Object.assign(new Error("host module did not register: " + src), { transient: false });
+    return value;
+  }, { canRetry: needed }).then((value) => { online.stop(); clearOnline(host, "gpuOnline"); return value; }), (error) => {
+    const reconnected = online.seen();
+    online.stop();
+    if (isTransientLoadError(error) && needed() && reconnected) return loadGpuIfNeeded();
+    console.error("exact gpu:", error);
+    if (isTransientLoadError(error) && needed()) armOnline(host, "gpuOnline", () => loadGpuIfNeeded());
+    else if (!isTransientLoadError(error)) { host.gpuFailedPermanent = true; clearOnline(host, "gpuOnline"); }
+  });
   // @ref LLP 1009 D6
 }
 host.ready = main();

@@ -150,6 +150,7 @@ extension Presenter {
             return node.grid?.origin ?? .zero
         }
         guard let holder = view.superview else { return .zero }
+        if let fixed = fixedOverlay.gridOrigin(above: holder) { return fixed }
         // A node lifted over the tab container is placed from its parent's origin (LLP 1083.000 D4)
         if let parent = navigation.lifted?.parent(of: view) { return parent.grid?.origin ?? .zero }
         if let found = origin(holder) { return found }
@@ -171,10 +172,21 @@ extension Presenter {
         v.transform = .identity
         // A box that does not scroll is drawn past its frame by its reach (LLP 1123 D13)
         let reached = v.reached(place)
-        v.frame = reached?.frame ?? (groupedLists?.carriesRows == true ? groupedLists?.cellFrame(of: v, at: place) ?? place.drawn : place.drawn)
+        let framed = reached?.frame ?? v.unreachedFrame(at: place)
+        if v.kind == "native", framed.size != v.frame.size, UIView.inheritedAnimationDuration > 0, let natives = session?.natives {
+            natives.resize(v) { v.frame = framed }
+        } else if v.frame != framed {
+            v.frame = framed
+        }
         if let origin = reached?.origin ?? (v.reach != .zero && v.scrollView == nil ? .zero : nil), v.bounds.origin != origin { v.bounds.origin = origin }
         v.textRasterGeometryChanged()
+        // A scroller the kernel gives terms is placed with its reach as the batch writes it (`OwnerBlocks.write`), so a
+        // box and a reach that move in one batch place its scroll view once
+        #if os(iOS)
+        if applying, v.extras?.scrollTerms != nil, v.scroll != nil { owners.write(v.id) } else { v.scroll?.frame = v.scrollFrame }
+        #else
         v.scroll?.frame = v.scrollFrame
+        #endif
         if v.fieldWaits, rect.width > 0 || rect.height > 0 { v.makeWaitingField() } // its box laid out (MenuHost.waitingFields)
         v.layoutField()
         v.layoutTextArea()
@@ -182,10 +194,12 @@ extension Presenter {
         v.overlay?.frame = v.bounds
         v.placeExtension()
         v.web?.frame = v.bounds
+        if v.reach != .zero || reached != nil { v.fitArrangement() }
         v.fitScroll()
         v.applyTransform()
         if v.surface != nil { v.applySurface() } // its size is the laid-out one plus `layoutResize`
         menus.framed(v)
+        fixedOverlay.raise(in: v)
         stickies.regridded(v.id)
         if moved { if applying { gridMoved.append(v) } else { regridChildren(of: v) } }
     }
@@ -259,7 +273,7 @@ extension Presenter {
             let i = sv.adjustedContentInset
             let offset = CGPoint(x: PixelGrid.clamp(sv.contentOffset.x, -i.left, sv.contentSize.width + i.right - sv.bounds.width, scale: s),
                                  y: PixelGrid.clamp(sv.contentOffset.y, -i.top, sv.contentSize.height + i.bottom - sv.bounds.height, scale: s))
-            if sv.contentOffset != offset { sv.contentOffset = offset }
+            if sv.contentOffset != offset { ScrollView.writingOffset { sv.contentOffset = offset } }
         }
         flats.flush()
         // Carry the rows into their cells again in the same work, as a

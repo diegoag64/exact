@@ -4,6 +4,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { marked } from 'marked';
+import { site as siteConfig } from '../constants/site.ts';
 import pages from '../content/pages.json';
 import { bySection } from '../tools/page-lists.ts';
 import { promptOf } from '../tools/prompts.ts';
@@ -136,6 +137,18 @@ test('a chat fetcher gets Markdown at a published page path', async () => {
   expect(await get('/sitemap', fetcher)).toEqual({ status: 404, type: 'text/html', location: null });
 });
 
+test("a page sends the site's WebMCP origin trial token next to the discovery headers", async () => {
+  const response = await fetch(`${origin}/start`, { method: 'HEAD' });
+  expect([response.status, response.headers.get('Origin-Trial'), response.headers.get('X-Llms-Txt')])
+    .toEqual([200, siteConfig.webmcpOriginTrialToken, '/llms.txt']);
+  expect(response.headers.get('Link')).toContain('</llms.txt>; rel="llms-txt"');
+  const VERSION_SIGNATURE_AND_LENGTH_BYTES = 69;
+  const token = Buffer.from(siteConfig.webmcpOriginTrialToken, 'base64').subarray(VERSION_SIGNATURE_AND_LENGTH_BYTES);
+  const { origin: tokenOrigin, feature, expiry } = JSON.parse(token.toString());
+  expect([tokenOrigin, feature]).toEqual([`${siteConfig.origin}:443`, 'WebMCP']);
+  expect(expiry * 1000).toBeGreaterThan(Date.now());
+});
+
 test('a JSON HEAD 404 carries the Pages discovery headers', async () => {
   const response = await fetch(`${origin}/nope`, { method: 'HEAD', headers: { Accept: 'application/json' } });
   expect([response.status, response.headers.get('Content-Type'), response.headers.get('Vary'), response.headers.get('X-Llms-Txt')])
@@ -143,6 +156,14 @@ test('a JSON HEAD 404 carries the Pages discovery headers', async () => {
   expect(response.headers.get('Link')).toContain('</llms.txt>; rel="llms-txt"');
   expect([response.headers.get('Access-Control-Allow-Origin'), response.headers.get('Cache-Control')]).toEqual(['*', 'no-store']);
   expect(await response.text()).toBe('');
+});
+
+test('a page answers 406 with the Pages discovery headers when Accept names no type the site serves', async () => {
+  const response = await fetch(`${origin}/start`, { headers: { Accept: 'application/x-content-negotiation-probe' } });
+  expect([response.status, response.headers.get('Content-Type'), response.headers.get('Vary'), response.headers.get('X-Llms-Txt'), response.headers.get('Access-Control-Allow-Origin')])
+    .toEqual([406, 'text/plain; charset=utf-8', 'Accept, User-Agent', '/llms.txt', '*']);
+  expect(response.headers.get('Link')).toContain('</llms.txt>; rel="llms-txt"');
+  expect(await response.text()).toContain(`text/markdown: ${origin}/start.md`);
 });
 
 test('Markdown, the worker and the files it does not see', async () => {
@@ -153,6 +174,8 @@ test('Markdown, the worker and the files it does not see', async () => {
     .toEqual([200, 'text/markdown; charset=utf-8', 'Accept, User-Agent', link, '/llms.txt', 'noindex']);
   expect((await response.text()).startsWith('---\ntitle: ')).toBe(true);
   expect(await get('/start.md')).toEqual({ status: 200, type: 'text/markdown', location: null });
+  const copy = await fetch(`${origin}/start.md`);
+  expect(copy.headers.get('Link')).toBe(siteConfig.origin ? `${link}, <${siteConfig.origin}/start>; rel="canonical"` : link);
   expect(await get('/nope.md')).toEqual({ status: 404, type: 'text/markdown', location: null });
 
   const file = await fetch(`${origin}/app.plan`);

@@ -52,3 +52,191 @@ test('a direct visit loads its runtime from the asset base and replays the first
     } finally { server.stop(true); }
   }, {}, { host: { web: { base } } });
 }, 120000);
+
+const withModule = `shape Reading
+  n: number
+
+routes nav
+  wait "/" render=build activate=interaction
+  idle "/idle" render=build activate=idle
+
+component App
+  state count = 0
+  resource reading = read(count) as shape Reading else empty()
+  action add
+    count = count + 1
+  view
+    column
+      button press=add
+        text \`Count \${count}\`
+      text \`Read \${reading.n}\`
+`;
+const files = {
+  // Each answer watches the topic the page module announces.
+  'app.ts': `import type { Answer } from './app.contract.d.ts';
+export const grants = '';
+let n = 0;
+export const answer: Answer = (_source, _args, _store, _storage, native) => {
+  if (native?.available) native.watch('reading');
+  return { n: ++n };
+};
+`,
+  'modules/web/index.js': `globalThis.loaded = performance.now();
+export function connect({ changed, agent, now }) {
+  if (globalThis.refuse) { globalThis.refuse = 0; globalThis.refused = (globalThis.refused ?? 0) + 1; throw new Error('refused'); }
+  globalThis.connected = (globalThis.connected ?? 0) + 1;
+  globalThis.agent = agent;
+  globalThis.announce = changed;
+  globalThis.now = now;
+  if (globalThis.early) changed('reading');
+  addEventListener('click', event => (globalThis.clicks ??= []).push(event.isTrusted), true);
+}
+`,
+};
+
+// LLP 1067 D5: the page module is the app's own code beside the page, so a page that waits for its reader connects it
+// without its runtime.
+test('a rendered page connects its page module once after first paint, and its runtime takes that connection', async () => {
+  const engines = await drivable(['chromium', 'webkit']);
+  await renderedPages(withModule, async (_, html, dist) => {
+    const asked = [];
+    // `fail`: how many answers for the module are a 500. `held`: what a request waits for, the module's (`module`) or
+    // the plan's sheet's (`sheet`), with `arrived` called as the request comes.
+    let fail = 0, held = {};
+    const hold = name => { let release, arrived; const came = new Promise(r => { arrived = r; }); held[name] = { arrived, until: new Promise(r => { release = r; }) }; return { came, release }; };
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
+      const { pathname, search } = new URL(req.url);
+      if (pathname === '/' || pathname === '/idle') return new Response(html(pathname.slice(1)), { headers: { 'Content-Type': 'text/html' } });
+      if (pathname.endsWith('.js')) asked.push(pathname + search);
+      const waits = held[pathname === '/modules/index.js' ? 'module' : /^\/style-.*\.css$/.test(pathname) ? 'sheet' : ''];
+      if (waits) { waits.arrived(); await waits.until; }
+      if (pathname === '/modules/index.js' && fail-- > 0) return new Response(null, { status: 500 });
+      const file = Bun.file(resolve(dist, pathname.slice(1)));
+      return await file.exists() ? new Response(file, { headers: { 'Cache-Control': 'no-store' } }) : new Response(null, { status: 404 });
+    } });
+    const press = async page => {
+      await page.getByRole('button', { name: 'Count 0' }).click();
+      await page.getByRole('button', { name: 'Count 1' }).waitFor({ timeout: 5000 });
+    };
+    try {
+      for (const engine of engines) {
+        const browser = await suiteBrowser(engine);
+        try {
+          for (const path of ['/', '/idle']) {
+            const page = await browser.newPage();
+            asked.length = 0;
+            await page.goto(new URL(path, server.url).href);
+            await page.waitForFunction(() => globalThis.connected === 1, null, { timeout: 5000 });
+            const painted = await page.evaluate(() => Math.min(...performance.getEntriesByType('paint').map(e => e.startTime)) <= globalThis.loaded);
+            // The page that waits has asked for no script but the module.
+            if (path === '/') expect([engine, asked, await page.evaluate(() => !!self.exact.ready)]).toEqual([engine, ['/modules/index.js'], false]);
+            // Until the runtime has a clock the module's is the time since navigation, then it is the page's.
+            if (path === '/') expect([engine, await page.evaluate(() => { const from = performance.now(), now = globalThis.now(); return from <= now && now <= performance.now(); })]).toEqual([engine, true]);
+            await press(page);
+            expect([engine, path, await page.evaluate(() => globalThis.now() === self.exact.clock.now)]).toEqual([engine, path, true]);
+            // The module heard the reader's press, then the runtime's replay of it, which is no browser event.
+            if (path === '/') expect([engine, await page.evaluate(() => globalThis.clicks)]).toEqual([engine, [true, false]]);
+            // The connection made before the runtime loaded reaches it: the answer that watched the topic is asked again.
+            await page.evaluate(() => globalThis.announce('reading'));
+            await page.getByText('Read 2').waitFor({ timeout: 5000 });
+            expect([engine, path, painted, await page.evaluate(() => globalThis.connected), asked.filter(p => p.startsWith('/modules/'))])
+              .toEqual([engine, path, true, 1, ['/modules/index.js']]);
+            await page.close();
+          }
+          const page = await browser.newPage();
+          // Under the agent the runtime connects it, with the driver's clock.
+          await page.goto(new URL('/?agent', server.url).href);
+          await page.waitForFunction(() => globalThis.connected === 1, null, { timeout: 5000 });
+          expect([engine, await page.evaluate(() => globalThis.agent)]).toEqual([engine, true]);
+          // A module that did not load is the runtime's to load, from the URL its retry asks.
+          asked.length = 0;
+          fail = 1;
+          await page.goto(server.url.href);
+          await page.waitForFunction(() => self.exact.nativeAttempt === 1, null, { timeout: 5000 });
+          await press(page);
+          await page.waitForFunction(() => globalThis.connected === 1, null, { timeout: 5000 });
+          expect([engine, asked.filter(p => p.startsWith('/modules/'))]).toEqual([engine, ['/modules/index.js', '/modules/index.js?exact-native-retry=1']]);
+          // The reader presses while the page's own load of the module is out. The runtime waits for that load, and
+          // when it has failed loads the module itself, from the URL its retry asks.
+          asked.length = 0;
+          fail = 1;
+          const module = hold('module');
+          await page.goto(server.url.href);
+          await module.came;
+          await page.evaluate(() => {
+            const load = self.exact.nativeLoad, then = load.then.bind(load);
+            load.then = (...handlers) => { self.waited = true; return then(...handlers); };
+          });
+          await press(page);
+          await page.waitForFunction(() => self.waited, null, { timeout: 5000 });
+          held = {};
+          module.release();
+          await page.waitForFunction(() => globalThis.connected === 1, null, { timeout: 5000 });
+          expect([engine, asked.filter(p => p.startsWith('/modules/'))]).toEqual([engine, ['/modules/index.js', '/modules/index.js?exact-native-retry=1']]);
+          // A topic the module announced before the runtime loaded reaches the runtime before its first render, where
+          // no answer watches it. The answer asked afterwards reads the module as it is then, and is not asked again
+          // for that topic: the next announcement gives its second answer.
+          const sheet = hold('sheet');
+          await page.addInitScript(() => { globalThis.early = true; });
+          await page.goto(server.url.href);
+          await page.waitForFunction(() => self.exact.nativeTopics?.size === 1, null, { timeout: 5000 });
+          await page.getByRole('button', { name: 'Count 0' }).click();
+          await sheet.came;
+          await page.waitForFunction(() => self.exact.nativeChanged && !self.exact.nativeTopics.size, null, { timeout: 5000 });
+          // The runtime tells the topic in a task of its own, queued before this one.
+          await page.evaluate(() => new Promise(done => setTimeout(done)));
+          held = {};
+          sheet.release();
+          await page.getByRole('button', { name: 'Count 1' }).waitFor({ timeout: 5000 });
+          await page.getByText('Read 1').waitFor({ timeout: 5000 });
+          await page.evaluate(() => globalThis.announce('reading'));
+          await page.getByText('Read 2').waitFor({ timeout: 5000 });
+          // A module whose `connect` threw is the runtime's to load afresh, as one that did not load is: the instance
+          // that refused is not connected a second time.
+          asked.length = 0;
+          await page.addInitScript(() => { globalThis.refuse = 1; });
+          await page.goto(server.url.href);
+          await page.waitForFunction(() => self.exact.nativeAttempt === 1, null, { timeout: 5000 });
+          await press(page);
+          await page.waitForFunction(() => globalThis.connected === 1, null, { timeout: 5000 });
+          expect([engine, await page.evaluate(() => globalThis.refused), asked.filter(p => p.startsWith('/modules/'))])
+            .toEqual([engine, 1, ['/modules/index.js', '/modules/index.js?exact-native-retry=1']]);
+        } finally { await browser.close(); }
+      }
+    } finally { server.stop(true); }
+  }, files);
+}, 120000);
+
+test('an app with no app.ts connects its page module on a rendered page, a shell and under the agent', async () => {
+  await renderedPages(`routes nav
+  home "/" render=build activate=interaction
+  shell "/shell"
+
+component App
+  state count = 0
+  action add
+    count = count + 1
+  view
+    button press=add
+      text \`Count \${count}\`
+`, async (_, html, dist) => {
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
+      const { pathname } = new URL(req.url);
+      if (pathname === '/') return new Response(html(''), { headers: { 'Content-Type': 'text/html' } });
+      const file = Bun.file(resolve(dist, pathname === '/shell' ? 'shell.html' : pathname.slice(1)));
+      return await file.exists() ? new Response(file) : new Response(null, { status: 404 });
+    } });
+    const browser = await suiteBrowser('chromium');
+    try {
+      for (const [path, agent] of [['/', false], ['/shell', false], ['/?agent', true]]) {
+        const page = await browser.newPage();
+        await page.goto(new URL(path, server.url).href);
+        await page.waitForFunction(() => globalThis.connected === 1, null, { timeout: 5000 });
+        await page.getByRole('button', { name: 'Count 0' }).click();
+        await page.getByRole('button', { name: 'Count 1' }).waitFor({ timeout: 5000 });
+        expect([path, await page.evaluate(() => [globalThis.connected, globalThis.agent])]).toEqual([path, [1, agent]]);
+        await page.close();
+      }
+    } finally { await browser.close(); server.stop(true); }
+  }, { 'modules/web/index.js': files['modules/web/index.js'] });
+}, 120000);

@@ -655,7 +655,9 @@ pub fn web_linked(plan: &exact_plan::Plan, inputs: &serde_json::Value) -> String
             | Capability::ContentIndex
             | Capability::Dialogs
             | Capability::DragOut
-            | Capability::DragIn => {}
+            | Capability::DragIn
+            | Capability::Calls
+            | Capability::ShowFile => {}
         }
     }
     entry

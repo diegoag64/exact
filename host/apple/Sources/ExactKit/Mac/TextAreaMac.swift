@@ -33,33 +33,32 @@ package final class TextArea: NSTextView {
     /// The source's length at the last selection change: a change that
     /// comes with a new length is an edit's.
     var markupLength = 0
-    /// Its inline atoms' accessibility elements, which the field's host lists
-    /// after the field, and the window and colour changes their pills are
-    /// drawn again for (FieldAtoms.swift, LLP 1045.000 D8).
+    /// Its inline atoms' and task checkboxes' accessibility elements, which the field's host lists
+    /// after the field, and the window and colour changes their attachments are drawn again for.
     var atomElements: [AtomElement] = []
+    var taskElements: [TaskElement] = []
     var atomLook: (window: ObjectIdentifier?, tokens: [NSObjectProtocol]) = (nil, [])
     /// Where the atom under the pointer starts, and the tracking that finds it, while a kind has `:hover` paint.
     package var hoveredAtom: Int?
     var atomHover: (AnyObject, NSTrackingArea)?
-    // A pill is its atom's element where assistive technology points (`atomElement(atScreen:)`).
+    // A pill or task box is its element where assistive technology points (`atomElement(atScreen:)`).
     package override func accessibilityHitTest(_ point: NSPoint) -> Any? { atomElement(atScreen: point) ?? super.accessibilityHitTest(point) }
-    // A press on a pill is the atom's (D7); the arrow over one, as over a token.
+    // A press on a pill or task box goes to `AtomCatcher`; the arrow over one, as over a token.
     package override func hitTest(_ point: NSPoint) -> NSView? { atomHit(point) ?? super.hitTest(point) }
     package override func resetCursorRects() { super.resetCursorRects(); addAtomCursorRects() }
-    // A pill is a picture drawn for one appearance: drawn again for another.
+    // Attachments are pictures drawn for one appearance: drawn again for another.
     package override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); if markup != nil { owner?.restyleMarkup() } }
-    package override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); observeAtomLook(!atomElements.isEmpty) }
-    // A new width rewraps the text: the pills' tooltip and cursor rectangles follow.
+    package override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); observeAtomLook(!atomElements.isEmpty || !taskElements.isEmpty) }
+    // A new width rewraps the text: attachment frames, tooltips and cursor rectangles follow.
     package override func setFrameSize(_ size: NSSize) {
         let rewraps = size.width != frame.width
         super.setFrameSize(size)
-        if rewraps, !atomElements.isEmpty { atomsChanged() }
+        if rewraps, !atomElements.isEmpty || !taskElements.isEmpty { atomsChanged() }
     }
-    // Typed text never takes a link's marks from the character before the
-    // caret (its closing parenthesis, or its `[`).
+    // Typed text never takes a link's, atom's or task's marks from the character before the caret.
     package override var typingAttributes: [NSAttributedString.Key: Any] {
         get { super.typingAttributes }
-        set { var shown = newValue; shown[.markupHidden] = nil; shown[.markupOpener] = nil; shown[.markupAtom] = nil; super.typingAttributes = shown }
+        set { var shown = newValue; shown[.markupHidden] = nil; shown[.markupOpener] = nil; shown[.markupAtom] = nil; shown[.markupTask] = nil; super.typingAttributes = shown }
     }
     // AppKit asks the first responder for the mask: the native bezel's
     // scroll view, or the bare node's whole authored box.
@@ -128,7 +127,7 @@ package final class TextArea: NSTextView {
             if let atom = attributes[.markupAtom] as? MarkupAtom {
                 let label = storage.atomRange(at: run.location)?.location == run.location ? atom.spokenName : ""
                 shown.replaceCharacters(in: local, with: label)
-            } else if attributes[.markupHidden] != nil { shown.deleteCharacters(in: local) }
+            } else if attributes[.markupHidden] != nil || attributes[.markupTask] != nil { shown.deleteCharacters(in: local) }
         }
         return shown
     }
@@ -415,15 +414,23 @@ extension NodeView {
     /// `spellcheck` as the author wrote it; nil when they said nothing.
     var inputSpellChecking: Bool? { props["spellcheck"].map { $0.lowercased() != "false" } }
 
-    /// What `autocorrect` and `spellcheck` ask of an editor: a textarea's
-    /// text view or an input's field editor. Only what the author wrote is
-    /// written (LLP 1115.000 D7.7). Unsaid, both are the person's: what
-    /// AppKit gave the editor from System Settings (Correct spelling
-    /// automatically) and what they chose since in Edit ▸ Spelling and
-    /// Grammar, which a write at every update used to undo.
+    /// `writingsuggestions` as the author wrote it; nil when they said nothing.
+    var inputWritingSuggestions: Bool? { props["writingSuggestions"].map { $0.lowercased() != "false" } }
+
+    /// What `autocorrect`, `spellcheck` and `writingsuggestions` ask of an
+    /// editor: a textarea's text view or an input's field editor. Only what the
+    /// author wrote is written (LLP 1115.000 D7.7). Unsaid, each stays the
+    /// person's: what AppKit gave the editor from System Settings and what they
+    /// chose since in Edit ▸ Spelling and Grammar.
     func applyTextChecking(_ v: NSTextView) {
         v.writes(\.isAutomaticSpellingCorrectionEnabled, inputCorrection, held: &heldCorrection)
         v.writes(\.isContinuousSpellCheckingEnabled, inputSpellChecking, held: &heldSpelling)
+        if #available(macOS 14.0, *) {
+            v.writes(\.inlinePredictionType, inputWritingSuggestions.map { $0 ? .default : .no }, held: &heldInlinePrediction)
+        }
+        if #available(macOS 15.0, *) {
+            v.writes(\.writingToolsBehavior, inputWritingSuggestions.map { $0 ? .default : .none }, held: &heldWritingTools)
+        }
         v.keepsTypedText(inputCorrection == false)
     }
 
@@ -621,6 +628,8 @@ extension NodeView {
 private var heldSubstitutions: UInt8 = 0
 private var heldCorrection: UInt8 = 0
 private var heldSpelling: UInt8 = 0
+private var heldInlinePrediction: UInt8 = 0
+private var heldWritingTools: UInt8 = 0
 
 extension NSTextView {
     /// A switch the author may have written. While they say what it is, it
@@ -628,8 +637,8 @@ extension NSTextView {
     /// when they say nothing it is given back and then left alone. The
     /// window's one field editor serves every field, so a field that says
     /// nothing must not keep the last field's answer.
-    func writes(_ path: ReferenceWritableKeyPath<NSTextView, Bool>, _ value: Bool?, held key: UnsafeRawPointer) {
-        let held = objc_getAssociatedObject(self, key) as? Bool
+    func writes<T: Equatable>(_ path: ReferenceWritableKeyPath<NSTextView, T>, _ value: T?, held key: UnsafeRawPointer) {
+        let held = objc_getAssociatedObject(self, key) as? T
         if let value {
             if held == nil { objc_setAssociatedObject(self, key, self[keyPath: path], .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
             if self[keyPath: path] != value { self[keyPath: path] = value }

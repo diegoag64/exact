@@ -14,11 +14,12 @@ static NEXT_CATALOG: AtomicU64 = AtomicU64::new(1);
 /// font reads, parsing or catalog construction.
 pub(crate) struct CatalogSnapshot {
     collection: fontique::Collection,
-    files: Arc<HashMap<u64, Arc<std::path::Path>>>,
+    files: Arc<HashMap<u64, Arc<str>>>,
     locale: String,
     #[cfg(target_os = "android")]
     density: f32,
     families: Vec<Vec<FamilyChoice>>,
+    system_alone: Vec<u16>,
     declared: HashMap<(u16, u16, bool), catalog::FaceId>,
     sans: String,
 }
@@ -35,11 +36,12 @@ pub(crate) struct CaptureCost {
 pub(super) struct Recipe {
     pub label: u64,
     collection: fontique::Collection,
-    files: Arc<HashMap<u64, Arc<std::path::Path>>>,
+    files: Arc<HashMap<u64, Arc<str>>>,
     locale: String,
     #[cfg(target_os = "android")]
     density: f32,
     families: Vec<Vec<FamilyChoice>>,
+    system_alone: Vec<u16>,
     declared: HashMap<(u16, u16, bool), catalog::FaceId>,
     sans: String,
     pub cost: CaptureCost,
@@ -53,6 +55,7 @@ impl CatalogSnapshot {
             #[cfg(target_os = "android")]
             density: catalog.density,
             families: catalog.families.clone(),
+            system_alone: catalog.system_alone.clone(),
             declared: catalog.declared_faces.clone(),
             sans: catalog.sans.clone(),
         })
@@ -80,6 +83,7 @@ impl CatalogSnapshot {
             #[cfg(target_os = "android")]
             density: self.density,
             families: self.families,
+            system_alone: self.system_alone,
             declared: self.declared,
             sans: self.sans,
             cost,
@@ -101,6 +105,7 @@ impl Recipe {
         #[cfg(target_os = "android")]
         catalog.use_density(self.density);
         catalog.families = self.families.clone();
+        catalog.system_alone = self.system_alone.clone();
         catalog.declared_faces = self.declared.clone();
         catalog.sans = self.sans.clone();
         catalog

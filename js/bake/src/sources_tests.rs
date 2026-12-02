@@ -815,15 +815,16 @@ fn android_image_module_uses_symbols_accepted_by_rust_2018() {
 fn a_linked_entry_names_its_source_from_the_link() {
     let inputs = |app: &str| serde_json::json!({"app": app, "linked": []});
     for mode in ["off", "native", "tiered", "wasm"] {
-        let a = super::embedded_entry(mode, &inputs("com.example.a"), true).unwrap();
-        let b = super::embedded_entry(mode, &inputs("com.example.b"), true).unwrap();
+        let a = crate::linked::embedded_entry(mode, &inputs("com.example.a"), true, false).unwrap();
+        let b = crate::linked::embedded_entry(mode, &inputs("com.example.b"), true, false).unwrap();
         assert_eq!(a, b);
         assert!(!a.contains("com.example.a"), "{a}");
         assert!(
             a.contains(".named(::exact_apple::baked::identity().app)"),
             "{a}"
         );
-        let embedded = super::embedded_entry(mode, &inputs("com.example.a"), false).unwrap();
+        let embedded =
+            crate::linked::embedded_entry(mode, &inputs("com.example.a"), false, false).unwrap();
         assert!(embedded.contains(".named(\"com.example.a\")"), "{embedded}");
     }
 }
@@ -1054,4 +1055,124 @@ fn private_checks_keep_editor_declarations() {
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
+}
+
+#[test]
+fn embedded_rust_zero_sources_admits_signed_typescript_ota_automatically() {
+    if !exact_js::ENGINE_LINKED {
+        return;
+    }
+    if std::env::var_os("EXACT_TEST_EMBEDDED_RUST_OTA").is_none() {
+        let out = Scratch::new(&std::env::temp_dir()).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "sources_tests::embedded_rust_zero_sources_admits_signed_typescript_ota_automatically",
+            ])
+            .env("EXACT_TEST_EMBEDDED_RUST_OTA", "1")
+            .env("OUT_DIR", &out.0)
+            .env("TARGET", "x86_64-unknown-linux-gnu")
+            .env_remove("EXACT_UPDATE_TRUST")
+            .env_remove("EXACT_UPDATE_RECEIPT")
+            .env_remove("EXACT_UPDATE_GENESIS")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+
+    use exact_runner::{DataError, DataSource, Value};
+    struct Rust;
+    impl DataSource for Rust {
+        fn app_id(&self) -> &str {
+            "test.embedded.ota"
+        }
+        fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
+            match name {
+                "rustOnly" => Ok(Value::str("Rust")),
+                _ => Err(DataError::UnknownSource(name.into())),
+            }
+        }
+    }
+
+    let app = Scratch::new(&std::env::temp_dir()).unwrap();
+    std::fs::create_dir_all(app.0.join("data/src")).unwrap();
+    std::fs::write(
+        app.0.join("data/Cargo.toml"),
+        "[package]\nname = \"helper-data\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(app.0.join("data/src/lib.rs"), "pub struct Helper;\n").unwrap();
+    std::fs::write(
+        app.0.join("app.json"),
+        serde_json::json!({
+            "app": { "id": "test.embedded.ota", "name": "EmbeddedOTA" },
+            "deploy": { "store": { "linux": "A" } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.contract"),
+        "component App\n  resource feed = feed() as shape string\n  view\n    text feed\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.ts"),
+        "import type { TypeScriptSources, TypeScriptAnswer } from './app.contract.d.ts';\nexport const appId = 'test.embedded.ota';\nexport const grants = '';\nconst sources: TypeScriptSources = { feed: () => 'from ts' };\nexport const answer: TypeScriptAnswer = (source, args, store, storage, native) => sources[source](args, store, storage, native);\n",
+    )
+    .unwrap();
+
+    // Zero Rust sources with rustMode == "off" admits store.L == "A" automatically.
+    let empty_composer = super::Composer {
+        rust_sources: vec![],
+        compose: Box::new(|module| {
+            Box::new(exact_data::Mixed::new(module, Rust, &["feed"], &[]).unwrap())
+        }),
+    };
+    super::build_sources(
+        &app.0,
+        "linux",
+        Some((&Rust, false)),
+        Some(empty_composer),
+        false,
+    )
+    .unwrap();
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let compat: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("compat.json")).unwrap()).unwrap();
+    assert_eq!(compat["inputs"]["store"]["L"], "A");
+    assert_eq!(compat["inputs"]["rustMode"], "off");
+    assert!(compat["inputs"]["dataCrate"]["tree"].is_string());
+
+    // Without a declared composer (`build_mixed`), updating is still refused.
+    let err = super::build_sources(&app.0, "linux", Some((&Rust, false)), None, false).unwrap_err();
+    assert!(err.contains("deploy.store.<platform> = 0"), "{err}");
+
+    // With any Rust-owned source, updating is still refused even when rustMode == "off".
+    std::fs::write(
+        app.0.join("app.contract"),
+        "component App\n  resource feed = feed() as shape string\n  resource r = rustOnly() as shape string\n  view\n    column\n      text feed\n      text r\n",
+    )
+    .unwrap();
+    let owned_composer = super::Composer {
+        rust_sources: vec!["rustOnly".into()],
+        compose: Box::new(|module| {
+            Box::new(exact_data::Mixed::new(module, Rust, &["feed"], &["rustOnly"]).unwrap())
+        }),
+    };
+    let err = super::build_sources(
+        &app.0,
+        "linux",
+        Some((&Rust, false)),
+        Some(owned_composer),
+        false,
+    )
+    .unwrap_err();
+    assert!(err.contains("deploy.store.<platform> = 0"), "{err}");
 }

@@ -12,7 +12,12 @@ test('a page keeps the rules its markup can meet, and the custom properties they
   expect(select(rules, tokens('<b class="c9">'))).toBe('.c9{x:1}');
 });
 
-// LLP 1047.003 D1 (page-style.mjs `inside`).
+// A page's tokens are read from its root on, and its `<html>`, which is before that, has a `dir` and a `lang`.
+test("a page keeps the rules that read its document's direction and language", () => {
+  const rules = analyze(':where([dir="rtl"]){--x:1}[lang="ar"] p{x:2}[dir="rtl"] q{x:3}');
+  expect(select(rules, tokens('<p>x</p>'))).toBe(':where([dir="rtl"]){--x:1}[lang="ar"] p{x:2}');
+});
+
 test("a plan's sheet leaves out the rules that need, inside the root, a tag or an attribute nothing writes", () => {
   expect([
     '#exact-root dialog', '#exact-root>div input', '#exact-root a~[data-x]', ':where(#exact-root dialog)::backdrop',
@@ -35,4 +40,17 @@ test("a plan's sheet leaves out the rules that need, inside the root, a tag or a
   // A page of that plan selects from the plan's sheet as from the whole one.
   const page = tokens('<div id="exact-root"><select role="tab"></select></div>');
   expect(select(planRules(rules, without), page)).toBe(select(rules, page));
+});
+
+// A site that renders its pages holds the build's analyzed sheet. Without it a page would carry the whole sheet, so
+// no page renders, and the error names the file.
+test('a renderer needs the analyzed sheet', async () => {
+  const { renderer } = await import('./render.mjs');
+  const files = { 'shell.html': '<html><head><title>T</title><meta name="viewport" content="width=device-width">\n</head><body><div id="exact-root"></div></body></html>', '.gen/server.js': '' };
+  const read = path => { if (!(path in files)) throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' }); return Buffer.from(files[path]); };
+  expect(() => renderer('', { read })).toThrow('.gen/page-style.json');
+  files['.gen/page-style.json'] = '{';
+  expect(() => renderer('', { read })).toThrow('.gen/page-style.json');
+  files['.gen/page-style.json'] = '[]';
+  expect(typeof renderer('', { read })).toBe('function');
 });

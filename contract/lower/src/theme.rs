@@ -716,8 +716,12 @@ pub(crate) fn check_pins(text: &str, axes: &[(String, Vec<String>)]) -> Result<(
 /// The design's tokens bound for the lint, each of its kind with its first
 /// tuple's value (a type or family token's family as stack 0, which no row
 /// the lint checks reads), and the kinds the style checks ask (`MEASURES`):
-/// a length token stands in a length row as the build reads it. A design
-/// that does not fold binds every name as a colour, as before.
+/// a length token stands in a length row as the build reads it. Each is
+/// bound by the name the design writes, as [`bind::bind`] binds it: a row
+/// names a token over a role (`background`) so. Forma's checked name for
+/// such a token is the role's row spelling (`-exact-background`), which is
+/// bound too, as the build binds it. A design that does not fold binds
+/// every name as a colour.
 pub(crate) fn lint_scope(file: &File) -> exact_kernel::style::theme::ThemeScope {
     let mut params = crate::params::tokens(file);
     let unkinded = crate::params::declared(&params).1;
@@ -754,26 +758,24 @@ pub(crate) fn lint_scope(file: &File) -> exact_kernel::style::theme::ThemeScope 
         );
     };
     crate::scale::declare(folding.tokens.iter().map(|t| t.name.clone()).collect());
+    let written = folding.design.tokens.iter().map(|t| &t.name.value);
+    let tokens = || written.clone().zip(&folding.tokens);
     MEASURES.with(|m| {
-        *m.borrow_mut() = folding
-            .tokens
-            .iter()
-            .filter(|t| t.kind != forma::Kind::Color && kind_code(t.kind).is_some())
-            .map(|t| {
+        *m.borrow_mut() = tokens()
+            .filter(|(_, t)| t.kind != forma::Kind::Color && kind_code(t.kind).is_some())
+            .map(|(name, t)| {
                 let mut values: Vec<String> = Vec::new();
                 for v in t.values.iter().map(|v| v.css()) {
                     if !values.contains(&v) {
                         values.push(v);
                     }
                 }
-                (t.name.clone(), t.kind, values)
+                (name.clone(), t.kind, values)
             })
             .collect()
     });
-    let entries: Vec<(String, String, exact_kernel::style::theme::Kind, bool)> = folding
-        .tokens
-        .iter()
-        .filter_map(|t| {
+    let entries: Vec<(String, String, bool, exact_kernel::style::theme::Kind, bool)> = tokens()
+        .filter_map(|(name, t)| {
             let kind = kernel_kind(t.kind)?;
             let first = t.values.first().map(|v| v.css()).unwrap_or_default();
             let value = match kind {
@@ -782,13 +784,20 @@ pub(crate) fn lint_scope(file: &File) -> exact_kernel::style::theme::ThemeScope 
                     .unwrap_or(first),
             };
             let varies = t.values.windows(2).any(|w| w[0] != w[1]);
-            Some((t.name.clone(), value, kind, varies))
+            // The role a token overrides, by its row spelling, as the
+            // build binds it beside the token: a row may name either.
+            let role = role_named(name)
+                .filter(|(id, _)| !roles::tint(*id))
+                .map(|(_, row)| (row, value.clone(), true, kind, varies));
+            Some([Some((name.clone(), value, false, kind, varies)), role])
         })
+        .flatten()
+        .flatten()
         .collect();
     exact_kernel::style::theme::bind(&exact_kernel::style::theme::kinded(
         entries
             .iter()
-            .map(|(n, v, k, va)| (n.as_str(), v.as_str(), false, *k, *va)),
+            .map(|(n, v, role, k, va)| (n.as_str(), v.as_str(), *role, *k, *va)),
     ))
 }
 

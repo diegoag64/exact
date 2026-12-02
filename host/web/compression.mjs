@@ -9,9 +9,14 @@ import { createHash } from 'node:crypto';
 // the request path — the server warms its tree at startup — and a request that
 // arrives first gets the identity bytes. A variant no smaller is not kept.
 
-export const COMPRESSIBLE = new Set(['application/wasm', 'text/javascript', 'text/css', 'text/html', 'application/json',
-  'application/manifest+json', 'application/vnd.exact.envelope+json', 'image/svg+xml', 'text/wgsl',
-  'application/vnd.exact.model', 'application/vnd.exact.texture']);
+// The media types worth compressing. TrueType and OpenType fonts store their tables uncompressed; WOFF and WOFF2
+// compress their own (WOFF 2.0 §5), as raster image, audio and video formats compress their data, and stay out.
+// The render host holds the same list (`COMPRESSIBLE`, host/render/src/encode.rs).
+export const COMPRESSIBLE = new Set(['application/wasm', 'text/javascript', 'text/css', 'text/html', 'text/plain', 'text/markdown',
+  'application/json', 'application/manifest+json', 'application/vnd.exact.envelope+json', 'application/xml', 'image/svg+xml',
+  'text/wgsl', 'font/ttf', 'font/otf', 'application/vnd.exact.model', 'application/vnd.exact.texture']);
+/** Whether a body of this `Content-Type` is worth compressing: its media type, whatever its parameters. */
+export const compressible = type => COMPRESSIBLE.has(type.split(';')[0].trim());
 export function compressionCache(limit = 256 * 1024 * 1024) {
   const variants = new Map(), pending = new Map();
   let held = 0;
@@ -47,3 +52,30 @@ export function acceptedEncodings(header = '') {
 }
 export const matchesETag = (header, etag) => typeof header === 'string'
   && header.split(',').some(tag => { const t = tag.trim(); return t === '*' || t.replace(/^W\//, '') === etag; });
+
+/** Static author assets under `/assets/` and `/deck/` (not injected HTML documents) validate via ETag in dev. */
+export const isDevAsset = route => /^\/(assets|deck)\//.test(route) && !/\.html?$/i.test(route);
+
+/** The one byte range `req` asks for, as its match (first and last position, either empty), where a server here answers
+ * with it: a GET with no `If-Range` (RFC 9110 §14.2). A range counts the bytes of the representation sent, and a part of
+ * a compressed body is no part of the file, so that request is sent the unencoded one. */
+export function byteRange(req) {
+  const range = req.method !== 'HEAD' && !req.headers['if-range'] && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
+  return range && (range[1] || range[2]) ? range : null;
+}
+
+/** Serve a dev-server response: author assets get `ETag` + `Cache-Control: no-cache` with `304` on `If-None-Match`
+ * (keeping `Range` and `HEAD` intact via `sendBody`); all other dev responses keep `Cache-Control: no-store`. */
+export function sendDevBody(req, res, route, body, headers, sendBody, status = 200) {
+  if (status === 200 && isDevAsset(route)) {
+    const bytes = Buffer.isBuffer(body) ? body : Buffer.from(body);
+    const etag = `"${bodyDigest(bytes)}"`;
+    if (!req.headers.range && matchesETag(req.headers['if-none-match'], etag)) {
+      res.writeHead(304, { 'cache-control': 'no-cache', etag, ...(headers.vary ? { vary: headers.vary } : {}) });
+      res.end();
+      return;
+    }
+    return sendBody(req, res, bytes, { ...headers, 'cache-control': 'no-cache', etag }, status);
+  }
+  return sendBody(req, res, body, { ...headers, 'cache-control': 'no-store' }, status);
+}

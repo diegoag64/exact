@@ -35,6 +35,16 @@ final class FieldChromeCache: @unchecked Sendable {
     private(set) var barItem = barItemFont(UITraitCollection.current)
     private(set) var presentedProvisional = 0
     private(set) var misses = 0
+    #if !os(tvOS)
+    /// Reused by the first in-content native search field so cold launch constructs `UISearchTextField` once.
+    private var spareSearchChrome: SearchChrome?
+    func takeSpareSearchChrome() -> SearchChrome? {
+        precondition(Thread.isMainThread)
+        let chrome = spareSearchChrome
+        spareSearchChrome = nil
+        return chrome
+    }
+    #endif
     // UITextField exposes text/editing rects, but no public bezel radius or
     // stroke API. This UITextView extension uses a 5pt radius and 0.5pt
     // separator stroke, checked beside a roundedRect field in the fixture.
@@ -127,9 +137,10 @@ final class FieldChromeCache: @unchecked Sendable {
             // text clears the magnifier, and the clear button's room is kept
             // whether or not it shows, so editing never moves the text.
             let field: UITextField
+            var reusableSearch: SearchChrome?
             if kind == 2 {
-                let search = UISearchTextField(frame: .zero)
-                search.clearButtonMode = .always
+                let search = SearchChrome(frame: .zero)
+                reusableSearch = search
                 field = search
             } else {
                 field = UITextField(frame: .zero)
@@ -144,6 +155,15 @@ final class FieldChromeCache: @unchecked Sendable {
             let height = max(font.lineHeight, fitted.height)
             field.bounds = CGRect(x: 0, y: 0, width: 320, height: height)
             let rect = field.textRect(forBounds: field.bounds)
+            #if !os(tvOS)
+            if let search = reusableSearch, spareSearchChrome == nil {
+                search.text = nil
+                search.font = nil
+                search.keyboardType = .default
+                search.bounds = .zero
+                spareSearchChrome = search
+            }
+            #endif
             result = ExactFieldChrome(top: Float(max(0, rect.minY)), right: Float(max(0, 320 - rect.maxX)),
                 bottom: Float(max(0, height - rect.maxY)), left: Float(max(0, rect.minX)),
                 minimum_height: Float(height), provisional: 0)
@@ -161,14 +181,10 @@ extension TextEngine {
         FieldChromeCache.barItemFont(traits).pointSize
     }
 
-    // Register the platform descriptor alongside declared families. Its id is
-    // picked after the plan catalog, so no Contract stack can collide with it.
-    func registerControlFont(_ font: UIFont) -> UInt16 {
-        let id = platformControlID ?? UInt16((catalog.keys.max() ?? 7) + 1)
-        platformControlID = id; platformControlFont = font
+    func registerControlFont(_ font: UIFont, family: UInt16) {
+        platformControlID = family; platformControlFont = font
         platformControlName = font.familyName.data(using: .utf8)! as NSData
         clearFonts()
-        return id
     }
     func controlFont(size: CGFloat, weight: Int, family: Int, italic: Bool) -> UIFont? {
         guard family == platformControlID.map(Int.init), let base = platformControlFont else { return nil }
@@ -192,7 +208,7 @@ extension TextEngine {
         let weight = traits?[.weight] as? CGFloat ?? 0
         return weight >= UIFont.Weight.bold.rawValue ? 700 : weight >= UIFont.Weight.semibold.rawValue ? 600 : 400
     }
-    static let controlText: ExactControlTextFn = { ctx, kind in
+    static let controlText: ExactControlTextFn = { ctx, kind, family in
         guard let ctx else { return ExactControlFont() }
         let engine = Unmanaged<TextEngine>.fromOpaque(ctx).takeUnretainedValue()
         guard let cache = engine.fieldChrome else { return ExactControlFont() }
@@ -201,11 +217,11 @@ extension TextEngine {
             if kind == 5 { return cache.barItem }
             return engine.buttonMeasurements?.font(kind) ?? cache.body
         }
-        let id = kind == 0 ? engine.registerControlFont(font) : engine.platformControlID ?? engine.registerControlFont(font)
+        if kind == 0 || engine.platformControlID == nil { engine.registerControlFont(font, family: family) }
         let weight = UInt16(controlWeight(font)), italic = font.fontDescriptor.symbolicTraits.contains(.traitItalic)
-        if kind == 0 { Owner.shared.callMain { if let painter = engine.painter { _ = painter.registerControlFont(font) } } }
+        if kind == 0 { Owner.shared.callMain { engine.painter?.registerControlFont(font, family: family) } }
         return ExactControlFont(family: engine.platformControlName.bytes.assumingMemoryBound(to: UInt8.self), family_len: engine.platformControlName.length,
-                                family_id: id, size: Float(font.pointSize), weight: weight, italic: italic ? 1 : 0)
+                                size: Float(font.pointSize), weight: weight, italic: italic ? 1 : 0)
     }
     static let fieldChromeMeasure: ExactFieldChromeFn = { ctx, request in
         guard let ctx, let request = request?.pointee else { return ExactFieldChrome() }

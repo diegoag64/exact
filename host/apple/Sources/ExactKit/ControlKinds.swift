@@ -250,9 +250,16 @@ package struct ButtonFace: Equatable {
     var leading = true
     package var label: String?
     package var fits = true
-    /// A tab's badge (LLP 1075.003 §9.9): the text of the filled box beside
+    /// A tab's text badge (LLP 1075.003 §9.9): the text of the filled box beside
     /// its face, which the kernel reads from the tab's children.
     var badge: String?
+    /// A tab or bar button's badge metadata (dot or text + authored colors, #2489).
+    package struct ItemBadge: Equatable {
+        package var text: String?
+        package var background: BatchValue
+        package var foreground: BatchValue?
+    }
+    package var itemBadge: ItemBadge?
     package var style: String?
     var ios = ButtonFace.unsaid
     var iosBefore26 = ButtonFace.unsaid
@@ -279,6 +286,13 @@ package struct ButtonFace: Equatable {
         label = o["label"] as? String
         fits = o["fits"] as? Bool ?? true
         badge = o["badge"] as? String
+        if let ib = o["itemBadge"] as? [String: Any], let bg = ib["background"] {
+            itemBadge = ItemBadge(
+                text: ib["text"] as? String,
+                background: ButtonFaceRows.decode(bg),
+                foreground: ib["foreground"].map(ButtonFaceRows.decode)
+            )
+        }
         style = o["style"] as? String
         ios = o["ios"] as? String ?? ios
         iosBefore26 = o["iosBefore26"] as? String ?? iosBefore26
@@ -298,10 +312,6 @@ package struct ButtonFace: Equatable {
     #else
     static let unsaid = "bordered"
     #endif
-
-    /// The text a platform entry shows (a menu row, a confirmation's action):
-    /// the title, else the label (a symbol-only button's).
-    var shown: String? { title ?? label }
 
     /// A platform name without its stand-in mark, and whether it had one.
     static func drawn(_ name: String) -> (name: String, standIn: Bool) {
@@ -337,19 +347,52 @@ package struct ButtonFaceRows: Equatable {
     var imageGap: CGFloat?
     init() {}
     init(_ object: [String: Any]) {
-        func value(_ v: Any) -> BatchValue {
-            if let s = v as? String { return .string(s) }
-            if let n = v as? NSNumber { return .number(n.doubleValue) }
-            if let a = v as? [Any] { return .array(a.map(value)) }
-            if let o = v as? [String: Any] {
-                let values = o.mapValues(value)
-                if let c = CalculatedLength(values) { return .calculation(c) }
-                return .object(values)
-            }
-            return .null
-        }
-        func rows(_ name: String) -> NodeStyle { (object[name] as? [String: Any] ?? [:]).mapValues(value) }
+        func rows(_ name: String) -> NodeStyle { (object[name] as? [String: Any] ?? [:]).mapValues(Self.decode) }
         title = rows("title"); subtitle = rows("subtitle"); symbol = rows("symbol"); button = rows("button")
         imageGap = (object["imageGap"] as? NSNumber).map { CGFloat($0.doubleValue) }
+    }
+    static func decode(_ v: Any) -> BatchValue {
+        if let s = v as? String { return .string(s) }
+        if let n = v as? NSNumber { return .number(n.doubleValue) }
+        if let a = v as? [Any] { return .array(a.map(decode)) }
+        if let o = v as? [String: Any] {
+            let values = o.mapValues(decode)
+            if let c = CalculatedLength(values) { return .calculation(c) }
+            return .object(values)
+        }
+        return .null
+    }
+}
+
+// @ref LLP 1069.001 D4 — a select, a range and a date or time control show
+// the value their own `input` or `change` action committed. The runner
+// writes `value` when that action assigns what the binding reads, the value
+// it had included; a choice no action committed stays until the bound value
+// changes.
+extension ControlHost {
+    /// A batch wrote `id`'s `value`: its control shows it at its next sync.
+    func valueWritten(_ id: UInt32) {
+        guard let kind = kinds[id], kind == "select" || kind == "range" || ControlKinds.dates.contains(kind) else { return }
+        writtenValues.insert(id)
+        if delivering?.id == id { delivering?.wrote = true }
+    }
+
+    /// Sends a value control's own `input` and `change`. True when a batch
+    /// wrote its `value` meanwhile: the action committed one.
+    @discardableResult
+    package func deliver(_ id: UInt32, _ value: String, input: Bool, change: Bool) -> Bool {
+        let outer = delivering
+        delivering = (id, false)
+        defer { delivering = outer }
+        presenter.controlValue(id, value, input: input, change: change)
+        return delivering?.wrote == true
+    }
+
+    /// What `id` shows once its own `input` action committed a value, nil
+    /// when it committed none: what the `change` after it carries, as the
+    /// web's `change` reads the element its `input` action left.
+    func committedValue(_ id: UInt32) -> String? {
+        guard delivering?.id == id, delivering?.wrote == true, let props = presenter.views[id]?.props else { return nil }
+        return kinds[id] == "range" ? RangeSpec.format(RangeSpec(props).shown(props)) : props["value"] ?? ""
     }
 }

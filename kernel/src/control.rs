@@ -410,10 +410,25 @@ pub struct ButtonRasterImage {
     pub size: Option<(f32, f32)>,
 }
 
+/// A badge child on a tab or bar button (LLP 1075.003 §9.9, #2489): either a
+/// string badge (`text: Some(...)`) or an indicator dot (`text: None`), with
+/// its box's fill and any explicitly authored text foreground color.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ButtonBadge {
+    /// The badge's text, or `None` for an indicator dot.
+    pub text: Option<String>,
+    /// The badge box's `background-color` (always visible when present).
+    pub background: crate::style::ColorValue,
+    /// Explicitly authored `color` on the badge text or box, `None` when unsaid.
+    pub foreground: Option<crate::style::ColorValue>,
+}
+
 /// A button's face (LLP 1069.011.000 D1): what every host projection shows
 /// of it — a toolbar item, a tab, a menu row, a swipe action, a shortcut —
 /// read live from its direct children, a custom `button` (`Pressable`) and a
-/// native one (`ControlKind::Button`) alike.
+/// native one (`ControlKind::Button`) alike. A `display: none` child is no
+/// part of it. An `aria-hidden` text is drawn, so it is in the face; leaving
+/// it out of a name is its reader's rule.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PressFace {
     /// Its first `text` child's text, processed by its effective `white-space`
@@ -439,11 +454,13 @@ pub struct PressFace {
     /// and one `image`, with nothing else (LLP 1069.011.000 D1). A native
     /// button can additionally carry `subtitle` without fitting a projection.
     pub fits: bool,
-    /// A tab's badge (LLP 1075.003 §9.9): the text of the one shown, filled
-    /// box beside a tab's face that holds only a text, which a tab bar shows
-    /// as its item's badge. None for every other button, and where a tab has
-    /// no such box or two.
+    /// A tab or bar button's text badge (LLP 1075.003 §9.9): the text of the
+    /// one shown, filled box beside its face that holds only a text. None for
+    /// indicator dots, other buttons, and where a button has no such box or two.
     pub badge: Option<String>,
+    /// A tab or bar button's full badge metadata (dot or text, with authored
+    /// colors) when one filled badge box sits beside the button's face (#2489).
+    pub item_badge: Option<ButtonBadge>,
 }
 
 /// Whether `node` is an `option`: a text node the `option` tag made.
@@ -977,11 +994,27 @@ pub fn textarea_value(value: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// The displayed value of a text field whose binding supplies its text.
+/// Whether an input's `type` is one whose value HTML holds as a line of text.
+pub fn is_text_input_type(props: &PropList) -> bool {
+    matches!(
+        props.str(PropId::Type).unwrap_or("text"),
+        "text" | "search" | "url" | "tel" | "email" | "password"
+    )
+}
+
+/// The value a text field shows when its binding supplies its text: a
+/// textarea's API value, and a text input's value without U+000A and U+000D,
+/// as HTML's [value sanitization algorithm] strips them. A number field
+/// shows its value as written. The result borrows the prop where the field
+/// shows it as written, so an owned one differs from it.
+///
+/// [value sanitization algorithm]: https://html.spec.whatwg.org/multipage/input.html#value-sanitization-algorithm
 pub fn bound_field_value(props: &PropList) -> std::borrow::Cow<'_, str> {
     let value = props.str(PropId::Value).unwrap_or("");
     if props.str(PropId::SemanticTag) == Some("textarea") {
         textarea_value(value)
+    } else if is_text_input_type(props) && value.contains(['\n', '\r']) {
+        value.replace(['\n', '\r'], "").into()
     } else {
         value.into()
     }
@@ -989,12 +1022,7 @@ pub fn bound_field_value(props: &PropList) -> std::borrow::Cow<'_, str> {
 
 /// HTML's maxlength applies to text field types and textarea, not number or controls.
 pub fn text_maxlength(props: &crate::PropList) -> Option<usize> {
-    if props.str(PropId::SemanticTag) != Some("textarea")
-        && !matches!(
-            props.str(PropId::Type).unwrap_or("text"),
-            "text" | "search" | "url" | "tel" | "email" | "password"
-        )
-    {
+    if props.str(PropId::SemanticTag) != Some("textarea") && !is_text_input_type(props) {
         return None;
     }
     props
@@ -1024,6 +1052,43 @@ mod tests {
     use super::*;
     use crate::wire::Op;
     use crate::PropValue;
+
+    #[test]
+    fn bound_field_value_follows_the_field_type() {
+        let raw = " a\nb\r\nc\rd ";
+        let stripped = " abcd ";
+        for (tag, kind, value, expected) in [
+            ("input", None, raw, stripped),
+            ("input", Some("text"), raw, stripped),
+            ("input", Some("search"), raw, stripped),
+            ("input", Some("tel"), raw, stripped),
+            ("input", Some("url"), raw, stripped),
+            ("input", Some("email"), raw, stripped),
+            ("input", Some("password"), raw, stripped),
+            ("input", Some("number"), raw, raw),
+            ("input", None, stripped, stripped),
+            ("input", None, "\r\n", ""),
+            ("textarea", None, "a\r\nb\rc", "a\nb\nc"),
+        ] {
+            let mut props = PropList::default();
+            props.set(PropId::SemanticTag, tag.into());
+            props.set(PropId::Value, value.into());
+            if let Some(kind) = kind {
+                props.set(PropId::Type, kind.into());
+            }
+            let shown = bound_field_value(&props);
+            assert_eq!(shown, expected, "{tag} {kind:?}");
+            assert_eq!(
+                matches!(shown, std::borrow::Cow::Borrowed(_)),
+                value == expected,
+                "{tag} {kind:?} {value:?}"
+            );
+        }
+        assert!(matches!(
+            bound_field_value(&PropList::default()),
+            std::borrow::Cow::Borrowed("")
+        ));
+    }
 
     fn select() -> Kernel {
         let mut k = Kernel::with_monospace();

@@ -43,3 +43,65 @@ pub(super) fn unused(em: &Em, roots: bool) -> Vec<&'static str> {
     ];
     left_out(ALL, used)
 }
+
+/// Route containers deferred while covered on `render=build` (LLP 1038); empty
+/// for plans with no `render=build` routes so client-only apps emit zero overhead.
+pub(crate) fn deferred_route_sites(plan: &exact_plan::Plan) -> Vec<exact_plan::NodesId> {
+    if plan
+        .routes
+        .iter()
+        .any(|r| r.render == exact_plan::RenderPolicy::Build)
+    {
+        exact_runner::instance::tabs::route_sites(plan)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Emit the argument list for `routes(...)` in `router.js`. Plans with no
+/// `external=none` policy keep the compact 5-element tuple form (zero byte overhead).
+pub(crate) fn routes_args(plan: &exact_plan::Plan) -> String {
+    let rows: Vec<String> = plan
+        .routes
+        .iter()
+        .map(|r| {
+            let base = format!(
+                "[{},{},{},{},{}",
+                serde_json::to_string(plan.str(r.name)).unwrap(),
+                serde_json::to_string(plan.str(r.pattern)).unwrap(),
+                r.parent.map_or(-1, |p| p.0 as i64),
+                r.tab as u8,
+                r.notfound as u8
+            );
+            if r.external == exact_plan::ExternalPolicy::None {
+                match r.external_fallback {
+                    Some(fb) => format!("{base},1,{}]", fb.0),
+                    None => format!("{base},1]"),
+                }
+            } else {
+                format!("{base}]")
+            }
+        })
+        .collect();
+    if plan.routes_external == "none" || plan.routes_external_fallback.is_some() {
+        format!(
+            "[{}],[{},{}]",
+            rows.join(","),
+            u8::from(plan.routes_external == "none"),
+            plan.routes_external_fallback.map_or(-1, |fb| fb.0 as i64)
+        )
+    } else {
+        format!("[{}]", rows.join(","))
+    }
+}
+
+/// A drag's `url`, `files` or files and names, and its formatted text and
+/// pictures: bound even when constant, for `drag.js`'s hooks to admit as the
+/// runner does on other hosts (LLP 1094.000 D1, D2, D14, D19).
+pub fn admitted_on_the_page(id: u16) -> bool {
+    id == PropId::DataTransferUrl as u16
+        || id == PropId::DataTransferFiles as u16
+        || id == PropId::DataTransferEntries as u16
+        || id == PropId::DataTransferMarkup as u16
+        || id == PropId::DataTransferPictures as u16
+}

@@ -274,7 +274,7 @@ test("a change to Swift test files alone reaches their classes and those of the 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('hosted touch tests run on the simulator whose XCTest runner injects their input', () => {
+test('scene, touch and hinge declarations select their iOS test runs', () => {
   const dir = realpathSync(mkdtempSync(resolve(tmpdir(), 'hosted-touch-')));
   writeFileSync(resolve(dir, 'History.swift'), `final class HistoryTests: XCTestCase {
     func testStack() {
@@ -284,11 +284,15 @@ test('hosted touch tests run on the simulator whose XCTest runner injects their 
       throw missing("scene", "a native stack")
       throw missing("touch", "XCTest opens its menu")
     }
+    func testPanes() {
+      throw missing("hinge", "two panes")
+    }
   }`);
   try {
     const hosted = hostedTests(dir), touch = hostedTests(dir, 'touch');
     expect(touch).toEqual(['ExactKitTests/HistoryTests/testMenu']);
-    expect(hosted.filter(t => !touch.includes(t))).toEqual(['ExactKitTests/HistoryTests/testStack']);
+    expect(hostedTests(dir, 'hinge')).toEqual(['ExactKitTests/HistoryTests/testPanes']);
+    expect(hosted.filter(t => !touch.includes(t))).toEqual(['ExactKitTests/HistoryTests/testPanes', 'ExactKitTests/HistoryTests/testStack']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -557,4 +561,16 @@ test("this checkout's parity suites follow the paint walk and their own gallery"
   expect(picked(['scripts/motionparity.mjs'])).toEqual(['parity:motion', 'parity:svg']);
   expect(picked(['scripts/fixtures/transcript.txt'])).toEqual(['parity:motion', 'parity:svg']);
   expect(picked(['host/apple/Sources/ExactKit/Session.swift'])).toEqual([]);
+}, 120_000);
+
+// The scroll render bench's check follows what an app hands the render server, and the bench's own files (LLP 1144 D7)
+test("this checkout selects the scroll render bench's check for the Apple host, the kernel and the bench", () => {
+  const repo = new Repo(), graph = new Graph(repo);
+  const catalogue = suites(repo).filter(s => s.id === 'bench:scroll-render');
+  const picked = file => select(graph, [file], catalogue).map(s => s.suite.id);
+  for (const file of ['host/apple/feel/render.m', 'kernel/src/lib.rs', 'textflow/src/lib.rs', 'bench/scroll-render/baseline.json']) {
+    expect(picked(file), file).toEqual(['bench:scroll-render']);
+  }
+  for (const file of ['host/linux/src/lib.rs', 'docs/testing.md']) expect(picked(file), file).toEqual([]);
+  expect(commands(catalogue.map(suite => ({ suite })))).toEqual([['bun', 'bench/scroll-render/run.mjs', 'run', '--hourly', '--apps', 'exact', '--check']]);
 }, 120_000);

@@ -189,7 +189,7 @@ impl<D: DataSource> Host<D> {
         while let Some(node) = stack.pop().and_then(|key| kernel.node_by_key(key)) {
             let owner = node.key == region.binding.owner;
             let content = within(kernel, node.key, region.binding.content);
-            let exclusion = node.layout_position() == exact_kernel::PositionType::Absolute
+            let exclusion = node.layout_position().is_out_of_flow()
                 && node.style.wrap_flow == WrapFlow::Both
                 && (content
                     || node
@@ -732,7 +732,7 @@ impl<D: DataSource> Host<D> {
             if style::effective_overflow(&live) != (Overflow::Visible, Overflow::Visible) {
                 // Preserve the ordinary native overflow computation while current;
                 // it cannot run against live B for an old selected A.
-                n.mirror.content = Some(content_size(&live, kernel));
+                n.mirror.content = Some(content_extent(&live, kernel));
             }
         }
         let region = slot_region(&self.content_region).unwrap();
@@ -890,8 +890,8 @@ impl<D: DataSource> Host<D> {
                 );
             }
             if self.layout_withheld || old.is_none_or(|m| m.content != node.mirror.content) {
-                if let Some((w, h)) = node.mirror.content {
-                    staged.content(node.header.id, w, h, None);
+                if let Some(c) = node.mirror.content {
+                    staged.content_at(node.header.id, c, None);
                 }
             }
         }

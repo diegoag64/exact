@@ -48,9 +48,12 @@ final class ScrollSnapIOSTests: XCTestCase {
 
     func testWindowEdgeTieKeepsTheEarlierUnmountedRow() throws {
         let session = ExactApp.shared.makeSession(label: "tie-snap")
-        defer { session.destroy() }
-        XCTAssertNil(session.boot(plan: try fixturePlan("SCROLL_SNAP"), size: CGSize(width: 300, height: 500)).error)
         let p = session.presenter
+        // In a window: a list that has been in none reports nothing, and the runner keeps the rows it opened with (`CollectionHost.flush`)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 300, height: 500))
+        defer { session.destroy(); window.isHidden = true }
+        window.addSubview(p.viewport); p.viewport.frame = window.bounds; window.makeKeyAndVisible()
+        XCTAssertNil(session.boot(plan: try fixturePlan("SCROLL_SNAP"), size: window.bounds.size).error)
         let node = try XCTUnwrap(p.views.values.first { $0.props["testId"] == "strip" })
         let scroll = try XCTUnwrap(node.scroll)
         scroll.contentOffset.x = 3000
@@ -200,8 +203,9 @@ final class ScrollSnapIOSTests: XCTestCase {
         XCTAssertEqual(node.snappedOffset(CGPoint(x: 0, y: 110), in: scroll).y, 133, accuracy: 0.01, "where the marker moved to")
     }
 
-    private func strip(_ aligns: [(String, Double, Double)], vertical: Bool = false, type: String? = nil, stop: String = "normal") throws -> (NodeView, UIScrollView) {
-        let p = Presenter()
+    private func strip(_ aligns: [(String, Double, Double)], vertical: Bool = false, type: String? = nil, stop: String = "normal",
+                       presenter: Presenter? = nil) throws -> (NodeView, UIScrollView) {
+        let p = presenter ?? Presenter()
         p.viewport.frame = CGRect(x: 0, y: 0, width: 300, height: 100)
         var ops: [[String: Any]] = [["op": "create", "id": 1, "kind": "view", "style": ["overflow_x": vertical ? "hidden" : "scroll", "overflow_y": vertical ? "scroll" : "hidden", "scroll_snap_type": type ?? (vertical ? "y mandatory" : "x mandatory")]]]
         for (i, (align, x, w)) in aligns.enumerated() {
@@ -229,7 +233,7 @@ final class ScrollSnapIOSTests: XCTestCase {
                 var target = vertical ? CGPoint(x: 17, y: projection) : CGPoint(x: projection, y: 17)
                 node.scrollViewWillEndDragging(scroll, withVelocity: .zero, targetContentOffset: &target)
                 XCTAssertEqual(vertical ? target.y : target.x, expected, accuracy: 0.01)
-                XCTAssertEqual(vertical ? target.x : target.y, 17)
+                XCTAssertEqual(vertical ? target.x : target.y, vertical ? scroll.contentOffset.x : scroll.contentOffset.y)
             }
             Agent.scroll(from: scroll, dx: vertical ? 0 : 190, dy: vertical ? 190 : 0)
             XCTAssertEqual(vertical ? scroll.contentOffset.y : scroll.contentOffset.x, 225, accuracy: 0.01)
@@ -242,7 +246,7 @@ final class ScrollSnapIOSTests: XCTestCase {
             node.heightRecognizer = SheetAtScrollStart()
             var target = CGPoint(x: 275, y: 275)
             node.scrollViewWillEndDragging(scroll, withVelocity: CGPoint(x: 0, y: 1), targetContentOffset: &target)
-            XCTAssertEqual(target.x, vertical ? 275 : 300)
+            XCTAssertEqual(target.x, vertical ? scroll.contentOffset.x : 300)
             XCTAssertEqual(target.y, vertical ? 45 : 0)
         }
     }
@@ -324,7 +328,7 @@ final class ScrollSnapIOSTests: XCTestCase {
         XCTAssertEqual(target.x, 150)
     }
 
-    /// CSS Scroll Snap 1 §5.5: a batch that moves the areas keeps a scroller
+    /// CSS Scroll Snap 1 §4.1.3: a batch that moves the areas keeps a scroller
     /// at rest on the area it rested on.
     func testALayoutChangeKeepsTheAreaItRestedOn() throws {
         let p = Presenter()
@@ -346,6 +350,110 @@ final class ScrollSnapIOSTests: XCTestCase {
         XCTAssertEqual(scroll.contentOffset.x, 300, accuracy: 0.01, "nothing moved")
         p.apply(wireBatch(cards(200)))
         XCTAssertEqual(scroll.contentOffset.x, 400, accuracy: 0.01, "the third card, where it now is")
+    }
+
+    private func snapType(_ type: String, both: Bool = false, smooth: Bool = false, display: String? = nil) -> [String: Any] {
+        var style = ["overflow_x": "scroll", "overflow_y": both ? "scroll" : "hidden", "scroll_snap_type": type]
+        if smooth { style["scroll_behavior"] = "smooth" }
+        if let display { style["display"] = display }
+        return ["op": "style", "id": 1, "style": style]
+    }
+
+    private func scrollLeft(_ offset: Int) -> [String: Any] {
+        ["op": "props", "id": 1, "set": ["scrollLeft": String(offset)]]
+    }
+
+    func testEnablingMandatorySnapSettlesAndDisablingItForgetsTheArea() throws {
+        let p = Presenter()
+        let (_, sv) = try strip((0..<3).map { ("start", Double($0) * 300, 300) }, type: "none", presenter: p)
+        p.apply(wireBatch([scrollLeft(260)]))
+        XCTAssertEqual(sv.contentOffset.x, 260, accuracy: 0.01)
+        p.apply(wireBatch([snapType("x mandatory")]))
+        XCTAssertEqual(sv.contentOffset.x, 300, accuracy: 0.01, "the nearest page")
+        p.apply(wireBatch([snapType("none")]))
+        XCTAssertEqual(sv.contentOffset.x, 300, accuracy: 0.01)
+        sv.contentOffset.x = 260
+        p.apply(wireBatch([snapType("x")]))
+        XCTAssertEqual(sv.contentOffset.x, 260, accuracy: 0.01, "neither `none` nor proximity snaps it")
+        p.apply(wireBatch([snapType("x mandatory"), ["op": "frame", "id": 11, "x": 580, "y": 0, "w": 300, "h": 100]]))
+        XCTAssertEqual(sv.contentOffset.x, 0, accuracy: 0.01, "nearest, not the page it rested on before `none`, which moved")
+        p.apply(wireBatch([snapType("x")]))
+        sv.contentOffset.x = 510
+        p.apply(wireBatch([snapType("x mandatory"), ["op": "style", "id": 10, "style": ["scroll_snap_align": "none"]]]))
+        XCTAssertEqual(sv.contentOffset.x, 580, accuracy: 0.01, "nearest when the page it rested on is gone")
+    }
+
+    func testTurningProximityMandatoryKeepsTheMovedAreaUntilAFreeRelease() throws {
+        let p = Presenter()
+        let (node, sv) = try strip((0..<6).map { ("start", Double($0) * 150, 150) }, type: "x", presenter: p)
+        func cards(_ step: Double) -> [[String: Any]] {
+            (0..<6).map { ["op": "frame", "id": 10 + $0, "x": Double($0) * step, "y": 0, "w": 200, "h": 100] }
+                + [["op": "content", "id": 1, "w": 6 * step, "h": 100]]
+        }
+        sv.contentOffset.x = rest(node, sv, from: 280)
+        XCTAssertEqual(sv.contentOffset.x, 300, accuracy: 0.01)
+        p.apply(wireBatch([snapType("x mandatory")] + cards(200)))
+        XCTAssertEqual(sv.contentOffset.x, 400, accuracy: 0.01, "the third card")
+        p.apply(wireBatch([snapType("x"), scrollLeft(590)]))
+        p.apply(wireBatch([snapType("x mandatory"), ["op": "frame", "id": 12, "x": 450, "y": 0, "w": 200, "h": 100]]))
+        XCTAssertEqual(sv.contentOffset.x, 600, accuracy: 0.01, "nearest to an authored offset, not the card it had rested on, which moved")
+        p.apply(wireBatch([snapType("x")] + cards(600)))
+        sv.contentOffset.x = 290
+        XCTAssertEqual(rest(node, sv, from: 290), 290, accuracy: 0.01, "a free release")
+        p.apply(wireBatch([snapType("x mandatory")]))
+        XCTAssertEqual(sv.contentOffset.x, 0, accuracy: 0.01, "nearest to the free release, not the card it rested on before it")
+    }
+
+    func testATypeChangeSettlesTheAxesItsTypeNames() throws {
+        let p = Presenter()
+        let (_, sv) = try strip((0..<3).map { ("start", Double($0) * 300, 300) }, presenter: p)
+        p.apply(wireBatch([snapType("x mandatory", both: true),
+                           ["op": "frame", "id": 1, "x": 0, "y": 0, "w": 300, "h": 300],
+                           ["op": "content", "id": 1, "w": 900, "h": 900],
+                           ["op": "frame", "id": 11, "x": 300, "y": 300, "w": 300, "h": 300],
+                           ["op": "props", "id": 1, "set": ["scrollLeft": "260", "scrollTop": "260"]]]))
+        XCTAssertEqual(sv.contentOffset, CGPoint(x: 260, y: 260))
+        p.apply(wireBatch([snapType("none", both: true), snapType("x mandatory", both: true)]))
+        XCTAssertEqual(sv.contentOffset, CGPoint(x: 260, y: 260))
+        p.apply(wireBatch([snapType("y mandatory", both: true)]))
+        XCTAssertEqual(sv.contentOffset, CGPoint(x: 260, y: 300))
+        p.apply(wireBatch([snapType("both mandatory", both: true)]))
+        XCTAssertEqual(sv.contentOffset, CGPoint(x: 300, y: 300))
+    }
+
+    func testEnablingMandatorySnapWaitsForTheAuthoredAnimation() throws {
+        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else {
+            throw missing("scene", "UIKit animates offsets in a scene's window")
+        }
+        let p = Presenter()
+        let (node, sv) = try strip((0..<3).map { ("start", Double($0) * 300, 300) }, type: "none", presenter: p)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 300, height: 300)
+        let controller = UIViewController()
+        controller.view.addSubview(p.viewport)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        waitForMainQueue("the scroller's first layout")
+        p.apply(wireBatch([snapType("x mandatory", smooth: true), scrollLeft(260)]))
+        XCTAssertTrue(node.authoredScrollAnimating)
+        XCTAssertTrue(node.scrollSnap?.typeChangeOwed == true)
+        XCTAssertEqual(sv.contentOffset.x, 0, accuracy: 0.01)
+        waitFor("the scroll animation and re-snap", facts: {
+            "offset \(sv.contentOffset.x), UIKit motion \(sv.scrollsItself), authored motion \(node.authoredScrollAnimating), window \(sv.window === window)"
+        }) { !node.authoredScrollAnimating && sv.contentOffset.x == 300 }
+        XCTAssertFalse(node.scrollSnap?.typeChangeOwed == true)
+    }
+
+    func testEnablingMandatorySnapWaitsForTheLayoutBox() throws {
+        let p = Presenter()
+        let (node, sv) = try strip((0..<3).map { ("start", Double($0) * 300, 300) }, type: "none", presenter: p)
+        p.apply(wireBatch([scrollLeft(260)]))
+        p.apply(wireBatch([snapType("x mandatory", display: "none")]))
+        XCTAssertTrue(node.scrollSnap?.typeChangeOwed == true)
+        p.apply(wireBatch([snapType("x mandatory")]))
+        XCTAssertEqual(sv.contentOffset.x, 300, accuracy: 0.01)
     }
 
     /// LLP 1008 §9 as amended for #219: a flick reaches at least the next
@@ -372,9 +480,15 @@ final class ScrollSnapIOSTests: XCTestCase {
         XCTAssertTrue(paged.pagesByViewport(pagedScroll))
         paged.pageIfPager(pagedScroll)
         XCTAssertTrue(pagedScroll.isPagingEnabled)
-        for case let area as NodeView in pagedScroll.subviews { area.style["scroll_snap_stop"] = .string("normal") }
+        for case let area as NodeView in (pagedScroll as? ScrollView)?.content?.subviews ?? [] { area.style["scroll_snap_stop"] = .string("normal") }
         paged.pageIfPager(pagedScroll)
         XCTAssertFalse(pagedScroll.isPagingEnabled, "off again once its pages may be passed over")
+        let (hidden, hiddenScroll) = try strip(pages, stop: "always")
+        let sv = try XCTUnwrap(hiddenScroll as? ScrollView)
+        sv.scrollsX = false; sv.scrollsY = true
+        XCTAssertFalse(hidden.pagesByViewport(sv), "a snap type on hidden x does not enable UIKit paging")
+        XCTAssertNil(hidden.snapTarget(CGPoint(x: 280, y: 0), in: sv))
+        XCTAssertEqual(hidden.scrollSnap?.rested[0] ?? .init(), .init(), "a person's scroll records no rest on hidden x")
         let (free, freeScroll) = try strip(pages)
         XCTAssertFalse(free.pagesByViewport(freeScroll), "`normal` may pass over pages")
         let (cards, cardScroll) = try strip((0..<6).map { ("start", Double($0) * 150, 150.0) }, stop: "always")
@@ -385,7 +499,7 @@ final class ScrollSnapIOSTests: XCTestCase {
         padded.style["scroll_padding_left"] = 20
         XCTAssertFalse(padded.pagesByViewport(paddedScroll), "a padded snapport is not the scrollport UIKit pages by")
         let (margined, marginedScroll) = try strip(pages, stop: "always")
-        for case let area as NodeView in marginedScroll.subviews { area.style["scroll_margin_left"] = -10 }
+        for case let area as NodeView in (marginedScroll as? ScrollView)?.content?.subviews ?? [] { area.style["scroll_margin_left"] = -10 }
         XCTAssertEqual(margined.snappedOffset(CGPoint(x: 290, y: 0), in: marginedScroll).x, 310, "its snap positions are 10 past the pages")
         XCTAssertFalse(margined.pagesByViewport(marginedScroll), "UIKit would rest at 300, where no snap position is")
         let (centred, centredScroll) = try strip(pages.map { ("center", $0.1, $0.2) }, stop: "always")
@@ -398,7 +512,7 @@ final class ScrollSnapIOSTests: XCTestCase {
     }
 
     /// A pager's rest is recorded for a re-snap after layout (CSS Scroll Snap 1
-    /// §5.5) whether or not anything listens for `scrolldragend`.
+    /// §4.1.3) whether or not anything listens for `scrolldragend`.
     func testAPagerKeepsThePageItRestedOnAcrossALayoutChange() throws {
         let p = Presenter()
         p.viewport.frame = CGRect(x: 0, y: 0, width: 300, height: 100)

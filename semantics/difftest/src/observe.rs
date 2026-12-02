@@ -59,6 +59,33 @@ pub fn value(v: &Value) -> String {
     }
 }
 
+/// The runtime type skeleton of `v` as `names.js` / `js/drive.mjs` `typed()` reads it,
+/// without carrying any values: lets the JS driver distinguish erased records (`{…}`),
+/// lists (`[…]`), options (`none` / `some(…)`), and unit (`()`).
+fn value_type_json(v: &Value) -> String {
+    match v {
+        Value::Number(_) => "\"n\"".into(),
+        Value::Bool(_) => "\"b\"".into(),
+        v if v.is_str() => "\"s\"".into(),
+        Value::Unit => "\"u\"".into(),
+        Value::Option(None) => "[\"?\",\"*\"]".into(),
+        Value::Option(Some(inner)) => format!("[\"?\",{}]", value_type_json(inner)),
+        Value::List(items) => {
+            let parts: Vec<String> = items.iter().map(value_type_json).collect();
+            format!("[\"#\",[{}]]", parts.join(","))
+        }
+        Value::Record(items) => {
+            let parts: Vec<String> = items
+                .iter()
+                .enumerate()
+                .map(|(i, x)| format!("\"{i}\":{}", value_type_json(x)))
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        }
+        _ => "\"*\"".into(),
+    }
+}
+
 /// Every live element in structural preorder.
 fn preorder(r: &Runner<Oracle>) -> Vec<ViewId> {
     fn walk(r: &Runner<Oracle>, id: ViewId, out: &mut Vec<ViewId>) {
@@ -123,7 +150,11 @@ pub(crate) fn boot(
 ) -> Result<Runner<Oracle>, exact_runner::RunnerError> {
     let snapshot = oracle.snapshot();
     let every = oracle.prerendered;
-    let launch = oracle.launch.clone();
+    let mut launch = oracle.launch.clone();
+    // Match the JS target's per-target module answers from the very first boot
+    // settle so resources that are unavailable on web (e.g. powerState) use
+    // their `else` fallback instead of retaining a macOS boot answer (#2255).
+    launch.module_target = Some("web");
     let mut r = exact_runner::time::launching_with(launch, || {
         Runner::boot_with_delivery_linked(
             exact_runner::RunnerLinks::ALL,
@@ -204,6 +235,9 @@ fn state(r: &mut Runner<Oracle>, plan: &Plan, out: &mut Vec<String>) {
         .into_iter()
         .filter(|c| c.name != "scrollToFragment")
     {
+        if let Some(step) = r.data().command_types.borrow_mut().last_mut() {
+            step.push((c.name.clone(), c.args.iter().map(value_type_json).collect()));
+        }
         let args: String = c.args.iter().map(|a| format!(" {}", value(a))).collect();
         out.push(format!("command {}{args}", c.name));
     }
@@ -296,6 +330,7 @@ impl Driver {
                         }
                     }
                 }
+                r.data().command_types.borrow_mut().push(Vec::new());
                 state(&mut r, &plan, &mut out);
                 Some(r)
             }
@@ -311,6 +346,11 @@ impl Driver {
     }
 
     /// Whether another event can be delivered.
+    /// The source the runner asks, with what it has answered so far.
+    pub(crate) fn oracle(&self) -> &Oracle {
+        &self.oracle
+    }
+
     pub fn live(&self) -> bool {
         self.runner.as_ref().is_some_and(|r| !r.is_poisoned())
     }
@@ -326,6 +366,7 @@ impl Driver {
         let r = self.runner.as_mut().expect("live runner");
         let mut before = Vec::new();
         state(r, &self.plan, &mut before);
+        r.data().command_types.borrow_mut().push(Vec::new());
         let mut out = Vec::new();
         let mut due = None;
         let mut journaled = r.journal_start() + r.journal().count();
@@ -416,7 +457,8 @@ impl Driver {
         if !r.is_poisoned() {
             state(r, &self.plan, &mut after);
         }
-        let moved_without_trace = traced == 0 && !r.is_poisoned() && before != after;
+        let moved_without_trace =
+            traced == 0 && !r.is_poisoned() && moved_untraced(before, &after, &out);
         if (receipts > traced || moved_without_trace) && !out.iter().any(|l| l == OMITTED_COMMIT) {
             out.push(OMITTED_COMMIT.into());
         }
@@ -501,6 +543,43 @@ impl Driver {
             })
             .collect()
     }
+}
+
+/// Whether the configuration moved beyond what the step's trace accounts
+/// for. A refused `next` accounts for at most one dropped send from its
+/// queue (LLP 1092 D3). The differential comparison still checks the count.
+pub(super) fn moved_untraced(before: &[String], after: &[String], step: &[String]) -> bool {
+    let refused_queues: Vec<_> = step
+        .iter()
+        .filter_map(|line| line.strip_prefix("ran queue ")?.strip_suffix(" refused"))
+        .collect();
+    before.len() != after.len()
+        || before.iter().zip(after).any(|(before, after)| {
+            if before == after {
+                return false;
+            }
+            let Some(((queue, before), (after_queue, after))) =
+                before.rsplit_once(' ').zip(after.rsplit_once(' '))
+            else {
+                return true;
+            };
+            let Some(name) = queue
+                .strip_prefix("queued ")
+                .filter(|_| queue == after_queue)
+            else {
+                return true;
+            };
+            let dropped = before
+                .parse::<usize>()
+                .ok()
+                .zip(after.parse().ok())
+                .and_then(|(before, after)| before.checked_sub(after));
+            let refusals = refused_queues
+                .iter()
+                .filter(|&&queue| queue == name)
+                .count();
+            dropped.is_none_or(|dropped| dropped > refusals)
+        })
 }
 
 /// The bindings that trapped since journal line `from` (counted from boot),
@@ -810,6 +889,7 @@ pub const OMITTED_KINDS: &[&str] = &[
     "a wake's delivery and expiry",
     "a drop deadline",
     "a transport-end action",
+    "the end of a refused queued send",
     "the advance tail's presence",
     "polls",
     "live times",

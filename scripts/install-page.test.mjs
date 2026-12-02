@@ -15,9 +15,10 @@ import { basename, dirname, join } from 'node:path';
 import { createServer } from 'node:http';
 import { sourceProvenance, allowHostArgs, allowHostName, developmentGate, developmentInstallPage, installData, installPage, installProblems, writeInstallPages, installBrowserOrigins, installNetworkPage, localInstallURL } from './install-page.mjs';
 import { readManifest, rustPolicy, rebuildPolicy } from './app.mjs';
-import { compressionCache, developmentOpenPage, listPublicFiles, readStaticFile, serveStatic, staticWatchChanges, applyStaticTreeChange, warmCompression } from '../host/web/serve.mjs';
+import { compressionCache, developmentOpenPage, listPublicFiles, readStaticFile, serveBuildTree, serveStatic, staticWatchChanges, applyStaticTreeChange, warmCompression, WEB_CONTENT_TYPES } from '../host/web/serve.mjs';
 import { request as httpRequest } from 'node:http';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
+import { COMPRESSIBLE } from '../host/web/compression.mjs';
 import { publishRoot } from './deploy.mjs';
 import { DirectoryOrigin, webReleasePath } from './origin.mjs';
 import { developmentLinks } from '../host/apple/build.mjs';
@@ -917,6 +918,19 @@ test('a page takes its language from the manifest, en when it names none', () =>
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
 
+test('the render host compresses the media types this server does', () => {
+  const list = /const COMPRESSIBLE: &\[&str\] = &\[([^\]]*)\]/.exec(readFileSync(new URL('../host/render/src/encode.rs', import.meta.url), 'utf8'))[1];
+  assert.deepEqual([...list.matchAll(/"([^"]+)"/g)].map(m => m[1]).sort(), [...COMPRESSIBLE].sort());
+});
+
+test('the render host names the media type this server does for each extension this server knows', () => {
+  const arms = /fn content_type\(extension: &str\) -> &'static str \{\s*match extension\.to_ascii_lowercase\(\)\.as_str\(\) \{([^}]*)\}/.exec(readFileSync(new URL('../host/render/src/files.rs', import.meta.url), 'utf8'))[1];
+  const theirs = Object.fromEntries([...arms.matchAll(/((?:"\w+"(?: \| )?)+) => "([^"]+)"/g)].flatMap(([, extensions, type]) => extensions.match(/\w+/g).map(extension => [`.${extension}`, type])));
+  // The render host says a script's, a sheet's and a page's charset, where this server leaves it to the document.
+  const differ = Object.entries(WEB_CONTENT_TYPES).filter(([extension, type]) => ![type, `${type}; charset=utf-8`].includes(theirs[extension]));
+  assert.deepEqual(differ.map(([extension, type]) => `${extension}: ${type}, not ${theirs[extension]}`), []);
+});
+
 test('the production server sends warm bodies compressed, with validators', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'exact-serve-'));
   const glue = Buffer.from('export const glue = 1;\n'.repeat(2000)), page = '<!doctype html><title>x</title>' + '<p>page</p>'.repeat(200);
@@ -925,10 +939,20 @@ test('the production server sends warm bodies compressed, with validators', asyn
   // A game's baked assets compress too (garden's art: 6.65 MiB -> 1.82 MiB gzip).
   mkdirSync(join(dir, 'assets'), { recursive: true }); const model = Buffer.alloc(8192, 3);
   writeFileSync(join(dir, 'assets/crop.model'), model); writeFileSync(join(dir, 'assets/0-srgb-straight.bc.tex'), Buffer.alloc(8192, 5));
+  // Text of every type and the fonts whose tables are stored uncompressed go compressed; WOFF2 compresses its own.
+  const text = Buffer.from('a line of text\n'.repeat(600));
+  const compressed = { '/robots.txt': 'text/plain; charset=utf-8', '/sitemap.xml': 'application/xml', '/assets/notes.md': 'text/markdown; charset=utf-8', '/assets/face.ttf': 'font/ttf', '/assets/face.otf': 'font/otf' };
+  const asIs = { '/assets/face.woff': 'font/woff', '/assets/face.woff2': 'font/woff2', '/assets/dot.png': 'image/png' };
+  for (const path of Object.keys({ ...compressed, ...asIs })) writeFileSync(join(dir, path), text);
+  // A site's own files at its root, which only a JS-target build's server sends, and warms with the rest of its tree.
+  const site = { '/llms.txt': 'text/plain; charset=utf-8', '/notes.md': 'text/markdown; charset=utf-8' };
+  for (const path of Object.keys(site)) writeFileSync(join(dir, path), 'a line of the site\n'.repeat(600));
   // A fresh resident reader: a timed-out test's cleanup can kill the shared one.
   closeFilesystemReader();
   const compression = compressionCache();
-  assert.equal(await warmCompression(dir, compression), 6);
+  assert.equal(await warmCompression(dir, compression), 6 + Object.keys(compressed).length);
+  const tree = compressionCache();
+  assert.equal(await warmCompression(dir, tree, true), 6 + Object.keys({ ...compressed, ...site }).length);
   const get = (server, path, headers = {}) => new Promise((done, fail) => {
     const req = httpRequest({ host: '127.0.0.1', port: server.address().port, path, headers }, res => {
       const chunks = []; res.on('data', c => chunks.push(c)); res.on('end', () => done({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
@@ -938,6 +962,7 @@ test('the production server sends warm bodies compressed, with validators', asyn
   const listen = handler => new Promise(done => { const server = createServer(handler); server.listen(0, '127.0.0.1', () => done(server)); });
   const production = await listen((req, res) => serveStatic(dir, req, res, null, compression));
   const plain = await listen((req, res) => serveStatic(dir, req, res));
+  const built = await listen((req, res) => serveBuildTree(dir, req, res, { compression: tree }));
   try {
     const br = await get(production, '/glue.js', { 'accept-encoding': 'gzip, br' });
     assert.equal(br.headers['content-encoding'], 'br'); assert.equal(br.headers.vary, 'Accept-Encoding');
@@ -945,6 +970,31 @@ test('the production server sends warm bodies compressed, with validators', asyn
     const crop = await get(production, '/assets/crop.model', { 'accept-encoding': 'br' });
     assert.equal(crop.headers['content-encoding'], 'br'); assert.equal(crop.headers['content-type'], 'application/vnd.exact.model');
     assert.deepEqual(brotliDecompressSync(crop.body), model);
+    const sent = async (server, path) => { const { headers } = await get(server, path, { 'accept-encoding': 'br, gzip' }); return [headers['content-type'], headers['content-encoding'], headers.vary]; };
+    for (const [path, type] of Object.entries(compressed)) assert.deepEqual(await sent(production, path), [type, 'br', 'Accept-Encoding'], path);
+    for (const [path, type] of Object.entries(asIs)) assert.deepEqual(await sent(production, path), [type, undefined, undefined], path);
+    for (const [path, type] of Object.entries(compressed)) assert.deepEqual(await sent(built, path), [type, 'br', 'Accept-Encoding'], path);
+    for (const [path, type] of Object.entries(site)) assert.deepEqual(await sent(built, path), [type, 'br', 'Accept-Encoding'], path);
+    // A page's Markdown, negotiated at the page's address.
+    const notes = await get(built, '/notes', { accept: 'text/markdown', 'accept-encoding': 'br' });
+    assert.deepEqual([notes.headers['content-type'], notes.headers['content-encoding'], notes.headers.vary], [site['/notes.md'], 'br', 'Accept, Accept-Encoding']);
+    for (const [path, type] of Object.entries(asIs)) assert.deepEqual(await sent(built, path), [type, undefined, undefined], path);
+    // A range counts the file's bytes: its request gets them unencoded, whatever encodings it accepts.
+    for (const server of [production, built]) {
+      const part = await get(server, '/robots.txt', { 'accept-encoding': 'br', range: 'bytes=1024-2047' });
+      assert.deepEqual([part.status, part.headers['content-encoding'], part.headers['content-range'], part.headers.vary], [206, undefined, `bytes 1024-2047/${text.length}`, 'Accept-Encoding']);
+      assert.deepEqual(part.body, text.subarray(1024, 2048));
+    }
+    // So does a page rendered for its request, which is compressed as it goes.
+    const rendered = mkdtempSync(join(tmpdir(), 'exact-serve-page-')), html = '<!doctype html>' + '<p>rendered</p>'.repeat(600);
+    for (const [file, body] of [['shell.html', '<p>shell</p>'], ['routes.json', JSON.stringify({ routes: [{ name: 'home', pattern: '/', render: 'request' }] })], ['.exact-build.json', JSON.stringify({ exactBuild: 1, target: 'js', files: [] })]]) writeFileSync(join(rendered, file), body);
+    const rendering = await listen((req, res) => serveBuildTree(rendered, req, res, { compression: compressionCache(), pages: async () => ({ html, status: 200, cacheControl: 'no-store' }) }));
+    try {
+      const whole = await get(rendering, '/', { accept: 'text/html', 'accept-encoding': 'br' });
+      assert.deepEqual([whole.status, whole.headers['content-encoding'], brotliDecompressSync(whole.body).toString()], [200, 'br', html]);
+      const part = await get(rendering, '/', { accept: 'text/html', 'accept-encoding': 'br', range: 'bytes=1024-2047' });
+      assert.deepEqual([part.status, part.headers['content-encoding'], part.headers['content-range'], part.body.toString()], [206, undefined, `bytes 1024-2047/${html.length}`, html.slice(1024, 2048)]);
+    } finally { rendering.close(); rmSync(rendered, { recursive: true, force: true }); }
     const gz = await get(production, '/glue.js', { 'accept-encoding': 'gzip, br;q=0' });
     assert.equal(gz.headers['content-encoding'], 'gzip'); assert.deepEqual(gunzipSync(gz.body), glue);
     const identity = await get(production, '/glue.js', { 'accept-encoding': 'identity' });
@@ -960,7 +1010,7 @@ test('the production server sends warm bodies compressed, with validators', asyn
     assert.equal(drive.headers['content-encoding'], undefined, 'a driver or test server sends identity bytes');
     assert.equal(drive.headers.etag, identity.headers.etag);
     assert.equal((await get(plain, '/missing.js')).headers['cache-control'], 'no-store');
-  } finally { production.close(); plain.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { production.close(); plain.close(); built.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
 

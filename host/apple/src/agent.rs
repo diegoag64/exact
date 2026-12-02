@@ -4,14 +4,18 @@ use super::*;
 use std::fmt::Write;
 
 impl<D: DataSource> Host<D> {
-    /// The `then`s an agent's input settled, the clock unmoved
-    /// ([`exact_runner::Runner::land_then`]); `first`, only when one is the
-    /// earliest work due ([`exact_runner::Runner::land_then_first`]).
-    pub fn land_then(&mut self, first: bool) -> String {
-        let a = if first {
-            self.runner.land_then_first()
-        } else {
-            self.runner.land_then()
+    /// Land due work with the clock unmoved: `mode` 2 runs
+    /// [`exact_runner::Runner::land_then`], 3 runs [`exact_runner::DueMode::First`],
+    /// and 4 enters close/quit drain (suppressing canvas frames, surface updates
+    /// and commands) and runs [`exact_runner::DueMode::Queues`].
+    pub fn land_then(&mut self, mode: u32) -> String {
+        let a = match mode {
+            3 => self.runner.land_due(exact_runner::DueMode::First),
+            4 => {
+                self.holds_told.quit_drain = true;
+                self.runner.land_due(exact_runner::DueMode::Queues)
+            }
+            _ => self.runner.land_then(),
         };
         self.advanced(a)
     }
@@ -19,6 +23,14 @@ impl<D: DataSource> Host<D> {
     /// Action endings are delivery, separate from the agent's recent history.
     pub fn take_ended_actions(&mut self) -> String {
         format!("{{\"ended\":{}}}", self.runner.take_ended_actions())
+    }
+
+    pub(crate) fn agent_batch(&mut self, request: &str) -> Option<Result<String, String>> {
+        if exact_runner::json::field_str(request, "op").as_deref() == Some("pictureHold") {
+            let held = exact_runner::json::field_bool(request, "held");
+            return Some(Ok(self.set_picture_hold(held)));
+        }
+        self.drop_stream(request)
     }
 
     pub(crate) fn drop_stream(&mut self, request: &str) -> Option<Result<String, String>> {

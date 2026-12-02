@@ -7,6 +7,7 @@ use super::{
     err, infer, record_source, ComponentTypes, Ref, Scope, Shapes, Sink, Ty, TypeError, Types,
 };
 mod derives;
+pub(super) mod subtree;
 
 use crate::calls::CAPTURE;
 use contract_syntax::inline::calls::shown;
@@ -355,7 +356,10 @@ pub(crate) fn check_component(
                 })
                 .collect();
             let result = crate::each::answer(r, &ct.resources[i]);
-            sink.keep_unit(record_source(&mut ct, &r.source, params, result, r.span));
+            let own = shapes.widget_sources.contains(&r.source);
+            sink.keep_unit(record_source(
+                &mut ct, &r.source, params, result, own, r.span,
+            ));
         }
         // @ref LLP 1048.003 D6 — a placeholder is a source call over values:
         // the build answers it once for every launch, so its arguments read
@@ -409,7 +413,10 @@ pub(crate) fn check_component(
                 .map(|arg| sink.keep(crate::source_argument(arg, &p.source, &values, shapes)))
                 .collect();
             let result = crate::each::answer(r, &ct.resources[i]);
-            sink.keep_unit(record_source(&mut ct, &p.source, params, result, p.span));
+            let own = shapes.widget_sources.contains(&p.source);
+            sink.keep_unit(record_source(
+                &mut ct, &p.source, params, result, own, p.span,
+            ));
         }
     }
     // A slot or parameter left `?` by a refusal above is not news.
@@ -468,7 +475,7 @@ pub(crate) fn check_component(
 }
 
 impl Scope {
-    fn push_name(&mut self, name: (String, Ref, Ty)) {
+    pub(crate) fn push_name(&mut self, name: (String, Ref, Ty)) {
         let last = self
             .frames
             .len()
@@ -614,6 +621,7 @@ pub(crate) fn handler_attr(name: &str) -> bool {
             | "wheel"
             | "drop"
             | "dragenter"
+            | "dragover"
             | "dragleave"
             | "dragstart"
             | "dragend"
@@ -779,7 +787,8 @@ fn refine_params_from_view(
                                     return err(
                                         "type-argument",
                                         format!(
-                                            "`{name}` expects `{}`, given `{t}`{}",
+                                            "`{}` expects `{}`, given `{t}`{}",
+                                            shown(name),
                                             ct.actions[ai][i],
                                             super::enums::rejection(&ct.actions[ai][i], arg)
                                         ),
@@ -805,8 +814,8 @@ fn refine_params_from_view(
                             return err(
                                     "type-cannot-infer",
                                     format!(
-                                        "cannot infer what `{}=` carries to `{name}`: this `input`'s `type` is neither a literal nor a choice between text fields' (`shown ? \"text\" : \"password\"`)",
-                                        a.name
+                                        "cannot infer what `{}=` carries to `{}`: this `input`'s `type` is neither a literal nor a choice between text fields' (`shown ? \"text\" : \"password\"`)",
+                                        a.name, shown(name)
                                     ),
                                     attrs
                                         .iter()
@@ -936,7 +945,7 @@ fn refine_params_from_view(
                                             "type-handler-payload",
                                             format!(
                                                 "declare `{param}: {ty}` in `{}`{keep}: `{}=` passes its captured arguments, then its payload, a `{ty}`, which lands on `{param}`, declared `{declared}`",
-                                                c.actions[ai].name, a.name
+                                                shown(&c.actions[ai].name), a.name
                                             ),
                                             a.span,
                                         );
@@ -1174,7 +1183,8 @@ pub(crate) fn action_call(
         return err(
             "type-arity",
             format!(
-                "`{name}` takes at most {} argument(s), given {}{}",
+                "`{}` takes at most {} argument(s), given {}{}",
+                shown(name),
                 params.len(),
                 args.len(),
                 crate::shadows::note(name, Some(scope.component()), shapes)
@@ -1188,7 +1198,8 @@ pub(crate) fn action_call(
             return err(
                 "type-argument",
                 format!(
-                    "`{name}` expects `{pt}`, given `{t}`{}{}",
+                    "`{}` expects `{pt}`, given `{t}`{}{}",
+                    shown(name),
                     super::enums::rejection(pt, arg),
                     crate::shadows::note(name, Some(scope.component()), shapes)
                 ),

@@ -1,6 +1,6 @@
 //! A route's in-flow overflow at the window offer, after first pixel.
 use super::*;
-use exact_kernel::{BlockAxis, Display, PositionType};
+use exact_kernel::{BlockAxis, Display};
 
 #[derive(Default)]
 pub(super) struct Journal {
@@ -141,10 +141,12 @@ impl<D: DataSource> Host<D> {
     }
 
     fn route_overflow_window(&self) -> Option<(f32, f32)> {
-        // The native view reports the window before keyboard avoidance.
+        // The native view reports the window before keyboard avoidance. The
+        // window may be wider than the page, which shares it with a sidebar
+        // or a detail's pane (LLP 1115.002 D8.2 item 7).
         let window = self.runner.kernel().env().screen?;
-        (same_size(self.viewport, window) && self.runner.viewport().keyboard_height == 0.0)
-            .then_some(window)
+        ((self.viewport.1 - window.1).abs() <= 0.5 && self.runner.viewport().keyboard_height == 0.0)
+            .then_some(self.viewport)
     }
 
     /// Whether the nearest scroller above the route's visible overflow, an
@@ -157,7 +159,10 @@ impl<D: DataSource> Host<D> {
         let mut id = route.id;
         while let Some(node) = kernel.node(id) {
             if id != route.id && scrolls(&node) {
-                return bottom <= node.frame.y + layout::content_size(&node, kernel).1 + 0.5;
+                return bottom
+                    <= node.frame.y
+                        + layout::scroll_overflow::content_extent(&node, kernel).3
+                        + 0.5;
             }
             if kernel.host_block(id).is_some()
                 || style::effective_overflow(&node) != (Overflow::Visible, Overflow::Visible)
@@ -197,7 +202,7 @@ fn flow_bottom(route: &NodeRef<'_>, kernel: &Kernel) -> f32 {
             continue;
         };
         if node.style.display == Display::None
-            || node.layout_position() == PositionType::Absolute
+            || node.layout_position().is_out_of_flow()
             || kernel.host_block(id).is_some()
             || node.node_type.is_metadata()
             || node.node_type.is_svg_element()

@@ -16,7 +16,7 @@ use crate::util::debug::debug_log;
 use crate::compute::common::absolute::AbsolutePass;
 use crate::compute::ratio::{container_sizes_through_ratio, sizes_through_ratio};
 use crate::util::sys::f32_max;
-use crate::util::sys::Vec;
+use crate::util::sys::{new_vec_with_capacity, Vec};
 use crate::util::MaybeMath;
 use crate::util::{MaybeResolve, ResolveOrZero};
 use crate::{
@@ -329,7 +329,7 @@ use super::common::scrollable_overflow::{
     compute_scrollable_overflow_contribution, finalize_scrollable_overflow, ScrollableOverflowContainer,
 };
 use super::common::sizing_keyword::{
-    keyword_bounds, own_keyword_bounds, resolve_sizing_keyword,
+    has_keyword_bounds, keyword_bounds, own_keyword_bounds, resolve_sizing_keyword,
 };
 
 /// Per-child data that is accumulated and modified over the course of the layout algorithm
@@ -375,6 +375,10 @@ struct BlockItem {
     min_size: Size<Option<f32>>,
     /// The maximum allowable size of this item
     max_size: Size<Option<f32>>,
+    /// EXACT PATCH 89: whether the item has an aspect ratio.
+    has_ratio: bool,
+    /// EXACT PATCH 89: whether a minimum or maximum size is a content keyword.
+    keyword_bounds: bool,
 
     /// The overflow style of the item
     overflow: Point<Overflow>,
@@ -664,7 +668,7 @@ fn compute_inner(
 
     // EXACT PATCH 78: the items' keyword bounds, now that the width they stretch to is known.
     let inner_width = container_outer_width - content_box_inset.horizontal_axis_sum();
-    for item in items.iter_mut() {
+    for item in items.iter_mut().filter(|item| item.keyword_bounds) {
         let margins = item.margin.resolve_or_zero(Some(inner_width), |val, basis| tree.calc(val, basis));
         let stretch = f32_max(inner_width - margins.horizontal_axis_sum(), 0.0);
         let (min, max) =
@@ -978,7 +982,9 @@ fn generate_item_list(
     direction: Direction,
 ) -> Vec<BlockItem> {
     let parent_justify = (justify_items.keyword != AlignItemsKeyword::Normal).then_some(justify_items);
-    tree.child_ids(node)
+    // EXACT PATCH 90: sized once; the filter hides the length from `collect`.
+    let mut items = new_vec_with_capacity(tree.child_count(node));
+    items.extend(tree.child_ids(node)
         .map(|child_node_id| (child_node_id, tree.get_block_child_style(child_node_id)))
         .filter(|(_, style)| style.box_generation_mode() != BoxGenerationMode::None)
         .enumerate()
@@ -1070,6 +1076,8 @@ fn generate_item_list(
                 size,
                 min_size,
                 max_size,
+                has_ratio: child_style.aspect_ratio().is_some(),
+                keyword_bounds: has_keyword_bounds(child_style.min_size(), child_style.max_size()),
                 overflow,
                 contain,
                 scrollbar_width: child_style.scrollbar_width(),
@@ -1088,8 +1096,8 @@ fn generate_item_list(
                 can_be_collapsed_through: false,
                 final_layout: None,
             }
-        })
-        .collect()
+        }));
+    items
 }
 
 /// Resolve the `stretch` sizing keyword for an item's height style. In the block axis the
@@ -1207,7 +1215,7 @@ fn perform_absolute_layout_on_absolute_children(
     pass: AbsolutePass,
     inline_bounds: Line<f32>,
 ) -> Rect<f32> {
-    let contains = tree.get_core_container_style(node).position() != Position::Static;
+    let claims = tree.get_core_container_style(node).is_containing_block();
     let mut absolute_overflow_rect = Rect::ZERO;
     for item in items.iter().filter(|item| item.position.is_out_of_flow()) {
         let rtl = pass.direction.is_rtl();
@@ -1224,7 +1232,7 @@ fn perform_absolute_layout_on_absolute_children(
             };
             position.safe.x = alignment.is_safe().then_some(start);
         }
-        if contains {
+        if claims.for_position(item.position) {
             absolute_overflow_rect =
                 absolute_overflow_rect.union(pass.place(tree, item.node_id, position, None, Point::ZERO));
         } else {

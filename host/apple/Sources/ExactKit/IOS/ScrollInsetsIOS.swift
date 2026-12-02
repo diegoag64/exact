@@ -5,8 +5,7 @@ import UIKit
 /// A native scroll view whose own layout clears some depth of the occupied region on some edges, top right bottom
 /// left, as a grouped list insets its cards from the side safe area its layout uses (LLP 1123 D9: each native scroll
 /// view an owner hosts reports the band it consumes). D14's writer writes the occupied depth less that there, and the
-/// indicators, which the layout does not move, the whole of it, but for the vertical indicator's sides, which take
-/// none (`ScrollInsetsIOS.insets`).
+/// indicators, which the layout does not move, by D14's indicator rule (`ScrollInsetsIOS.insets`).
 package protocol BandConsumer: AnyObject {
     var consumedBand: [CGFloat] { get }
 }
@@ -22,8 +21,9 @@ package protocol BandConsumer: AnyObject {
 /// container region, it adds the occupied depth less *P* whatever its sign, so a negative inset
 /// inside the root reaches the scroller, a scroller under another takes none of the band that one
 /// took, and an ignored region cancels *P*. On an edge a native scroll view's own layout consumes
-/// (`BandConsumer`), it adds the occupied depth less what that layout clears, less *P*. Activation
-/// (stage 5) writes every scroller through it; until then only its tests do.
+/// (`BandConsumer`), it adds the occupied depth less what that layout clears, less *P*. Under the
+/// owner layout each of Exact's scrollers is written through it from the kernel's terms
+/// (`NodeView.writeTerms`); native lists and lent views join at activation (stage 5).
 package struct ScrollInsetsIOS: Equatable {
     package var content: UIEdgeInsets
     package var verticalIndicator: UIEdgeInsets
@@ -37,30 +37,50 @@ package struct ScrollInsetsIOS: Equatable {
     /// grid, and clamped to the new range unless the scroll view is moving itself, and records the
     /// insets it kept the offset under (`ScrollView.kept(under:)`). Exact's reactions to the insets
     /// run once the writes end (`SafeAreaSteps`). Out of a window, or out of `owner`, the band is
-    /// unavailable (D9) and nothing is written; activation writes the scroller when it enters one.
+    /// unavailable (D9) and nothing is written; `ScrollView` writes it again when it enters one.
+    ///
+    /// `title` is the depth of a large title's inline bar, projected into the scroller's final frame, for the scroller a
+    /// navigation bar collapses its large title with, which its top indicator takes for the title's part (D14). A
+    /// scroll view the writer has written keeps its inputs, so a padding mask's change writes it again
+    /// (`ScrollView.paddingInset`).
     package static func write(_ scroll: UIScrollView, in owner: UIView, terms: Terms, rows: Rows,
-                              held: [CGFloat] = [0, 0, 0, 0], consumed lent: [CGFloat]? = nil) {
-        guard scroll.window != nil, scroll.isDescendant(of: owner) else { return }
+                              held: [CGFloat] = [0, 0, 0, 0], consumed lent: [CGFloat]? = nil, title: CGFloat? = nil) {
+        guard let window = scroll.window, scroll.isDescendant(of: owner) else { return }
+        (scroll as? any SafeIndicators)?.rewrite = { [weak scroll, weak owner] in
+            guard let scroll, let owner else { return }
+            write(scroll, in: owner, terms: terms, rows: rows, held: held, consumed: lent, title: title)
+        }
+        writing += 1
+        defer { writing -= 1 }
         SafeAreaSteps.stepping {
             let before = scroll.adjustedContentInset, free = scroll.scrollsItself
             let top = scroll.contentOffset.y + before.top, left = scroll.contentOffset.x + before.left
             // A list that keeps its end and is there keeps it; the rest keep CSS `scrollTop` and `scrollLeft`
             let atEnd = (scroll as? ScrollView).flatMap { !free && $0.restsAtEnd ? $0 : nil }
+            // The first write claims the scroll view and keeps what it held, which `release` gives back: its insets with
+            // its own safe area's indicator term taken out by the claim (`SafeIndicatorTerm`), and both policies
+            if let own = scroll as? any SafeIndicators, !own.writtenWhole {
+                own.writtenWhole = true
+                own.baseline = Baseline(of: scroll)
+            }
             if scroll.contentInsetAdjustmentBehavior != rows.adjustment { scroll.contentInsetAdjustmentBehavior = rows.adjustment }
             if scroll.automaticallyAdjustsScrollIndicatorInsets { scroll.automaticallyAdjustsScrollIndicatorInsets = false }
-            if let own = scroll as? any SafeIndicators, !own.writtenWhole { own.writtenWhole = true }
             let adjusted = scroll.adjustedContentInset, inset = scroll.contentInset
             let platform = edges(UIEdgeInsets(top: adjusted.top - inset.top, left: adjusted.left - inset.left,
                                               bottom: adjusted.bottom - inset.bottom, right: adjusted.right - inset.right))
             // What a lent scroll view's own layout cleared (`LentScrollIOS`), or a native list's
             let consumed = lent ?? (scroll as? BandConsumer)?.consumedBand ?? [0, 0, 0, 0]
-            var next = insets(terms: terms, rows: rows, held: held, band: band(of: scroll, in: owner), platform: platform, consumed: consumed)
-            // The indicators keep inside a padding edge that masks the scroll view (`ScrollView.clip(toPaddingEdge:inset:)`)
-            if let clip = (scroll as? ScrollView)?.paddingInset, clip != .zero {
-                next.verticalIndicator = next.verticalIndicator.adding(clip)
-                next.horizontalIndicator = next.horizontalIndicator.adding(clip)
-            }
+            // The device's own band is the window's safe area over the scroller; the indicators keep inside a padding edge
+            // that masks the scroll view (`ScrollView.clip(toPaddingEdge:inset:)`)
+            let mask = (scroll as? ScrollView).map { edges($0.paddingInset) } ?? [0, 0, 0, 0]
             let half = 0.5 / max(scroll.traitCollection.displayScale, 1)
+            // A paired search's owner gives its ordinary band (LLP 1123, "Paired search"); where UIKit's band holds more,
+            // the keys or the search field, the writer takes D14's signed branch, so what UIKit supplies counts once
+            let raw = band(of: scroll, in: owner)
+            let given = owner.ordinaryBand.map { band(of: scroll, in: owner, insets: $0) } ?? raw
+            let next = insets(terms: terms, rows: rows, held: held, band: given, platform: platform, consumed: consumed,
+                              device: band(of: scroll, in: window), title: title, mask: mask,
+                              signed: (0..<4).map { given[$0] < raw[$0] - half })
             if !near(inset, next.content, half) { scroll.contentInset = next.content }
             if !near(scroll.verticalScrollIndicatorInsets, next.verticalIndicator, half) {
                 scroll.verticalScrollIndicatorInsets = next.verticalIndicator
@@ -69,17 +89,71 @@ package struct ScrollInsetsIOS: Equatable {
                 scroll.horizontalScrollIndicatorInsets = next.horizontalIndicator
             }
             let now = scroll.adjustedContentInset
-            let target = PixelGrid.offset(CGPoint(x: left - now.left, y: atEnd?.end(under: now) ?? top - now.top), in: scroll, clamped: !free)
-            if !PixelGrid.same(scroll.contentOffset, target, in: scroll) { scroll.contentOffset = target }
+            let target = PixelGrid.offset(CGPoint(x: left - now.left, y: atEnd?.heldEnd(under: now) ?? top - now.top), in: scroll, clamped: !free)
+            if !PixelGrid.same(scroll.contentOffset, target, in: scroll) { ScrollView.writingOffset { scroll.contentOffset = target } }
+            (scroll as? ScrollView)?.kept(under: now)
+            (scroll as? any SafeIndicators)?.written = Baseline(of: scroll)
+        }
+    }
+
+    /// Gives a scroll view the writer holds back as its first write found it, once the kernel withdraws its terms (LLP
+    /// 1123 D14): its content and indicator insets and both adjustment policies (`Baseline`), CSS `scrollTop` and
+    /// `scrollLeft` kept, on the pixel grid and clamped unless it is moving itself. The host's other writers may write
+    /// it again, and the writer claims it anew with the next terms. A scroll view the writer does not hold is left alone.
+    package static func release(_ scroll: UIScrollView) {
+        guard let own = scroll as? any SafeIndicators, own.writtenWhole else { return }
+        let base = own.baseline ?? Baseline()
+        own.rewrite = nil
+        own.baseline = nil
+        own.written = nil
+        writing += 1
+        defer { writing -= 1 }
+        SafeAreaSteps.stepping {
+            let before = scroll.adjustedContentInset
+            let top = scroll.contentOffset.y + before.top, left = scroll.contentOffset.x + before.left
+            scroll.contentInset = base.content
+            scroll.verticalScrollIndicatorInsets = base.verticalIndicator
+            scroll.horizontalScrollIndicatorInsets = base.horizontalIndicator
+            scroll.contentInsetAdjustmentBehavior = base.adjustment
+            scroll.automaticallyAdjustsScrollIndicatorInsets = base.indicatorsAdjust
+            // Unclaimed, the scroll view's own safe area term goes back on its indicators (`SafeIndicatorTerm`)
+            own.writtenWhole = false
+            let now = scroll.adjustedContentInset
+            let target = PixelGrid.offset(CGPoint(x: left - now.left, y: top - now.top), in: scroll, clamped: !scroll.scrollsItself)
+            if !PixelGrid.same(scroll.contentOffset, target, in: scroll) { ScrollView.writingOffset { scroll.contentOffset = target } }
             (scroll as? ScrollView)?.kept(under: now)
         }
     }
 
+    /// What a scroll view held as the writer claimed it, which `release` gives back.
+    package struct Baseline: Equatable {
+        package var content = UIEdgeInsets.zero
+        package var verticalIndicator = UIEdgeInsets.zero
+        package var horizontalIndicator = UIEdgeInsets.zero
+        package var adjustment: UIScrollView.ContentInsetAdjustmentBehavior = .never
+        package var indicatorsAdjust = true
+
+        package init() {}
+
+        init(of scroll: UIScrollView) {
+            content = scroll.contentInset
+            verticalIndicator = scroll.verticalScrollIndicatorInsets
+            horizontalIndicator = scroll.horizontalScrollIndicatorInsets
+            adjustment = scroll.contentInsetAdjustmentBehavior
+            indicatorsAdjust = scroll.automaticallyAdjustsScrollIndicatorInsets
+        }
+    }
+
     /// D14's insets from the terms, the rows and the held terms, with the scroller's native `band`,
-    /// UIKit's adjustment `platform` (`adjustedContentInset − contentInset`) and the depth a native
-    /// list's layout clears itself, `consumed` (`BandConsumer`), each top right bottom left.
+    /// UIKit's adjustment `platform` (`adjustedContentInset − contentInset`), the depth a native
+    /// list's layout clears itself, `consumed` (`BandConsumer`), the device's own band over the
+    /// scroller, `device` (the window's safe area), a large title's inline depth, `title`, and a
+    /// padding mask's depth, `mask`, each top right bottom left. `signed` names the edges where
+    /// UIKit's adjustment holds what the policy excludes, which take the signed branch.
     package static func insets(terms: Terms, rows: Rows, held: [CGFloat] = [0, 0, 0, 0], band: [CGFloat],
-                               platform: [CGFloat], consumed: [CGFloat] = [0, 0, 0, 0]) -> ScrollInsetsIOS {
+                               platform: [CGFloat], consumed: [CGFloat] = [0, 0, 0, 0], device: [CGFloat] = [0, 0, 0, 0],
+                               title: CGFloat? = nil, mask: [CGFloat] = [0, 0, 0, 0],
+                               signed: [Bool] = [false, false, false, false]) -> ScrollInsetsIOS {
         var content = [CGFloat](repeating: 0, count: 4), occupied = content
         let containers = terms.container(band: band)
         for e in 0..<4 {
@@ -89,29 +163,40 @@ package struct ScrollInsetsIOS: Equatable {
             // cancelled, unclamped; an inset cannot undo what it clears of an ignored one, which it is to clear none of,
             // nor what it clears past a shallower reservation, which it is to clear no more than
             let past = occupied[e] - (terms.container[e] ? consumed[e] : 0) - platform[e]
-            let clamped = terms.container[e] && terms.reserved[e] == nil && reaches && consumed[e] == 0
+            let clamped = terms.container[e] && terms.reserved[e] == nil && reaches && consumed[e] == 0 && !signed[e]
             content[e] = rows.authored[e] + held[e] + (clamped ? max(0, past) : past)
         }
-        // The vertical indicator takes no side band: it lies at the scroll view's side, as UIKit's own does, never over
-        // content that keeps to the band's inner edge (`SafeIndicatorTerm`)
-        let follow = { (authored: [CGFloat], sides: Bool) in
-            (0..<4).map { e in authored[e] + (rows.indicatorsFollow && (sides || e % 2 == 0) ? occupied[e] : 0) }
+        // D14's indicators, written whole with UIKit's adjustment off. A large title's part of the top edge is its inline
+        // bar's depth where Exact reserves nothing there, every other obstruction keeping its whole depth
+        var covered = occupied
+        if let title, terms.reserved[0] == nil { covered[0] = max(min(containers[0], title), terms.keyboard[0], 0) }
+        let indicator = { (authored: [CGFloat]) in
+            (0..<4).map { e -> CGFloat in
+                guard rows.indicatorsFollow else { return authored[e] }
+                // The whole occupied depth where anything beyond the device's own band covers the content; over that band
+                // alone, none, or the band under a positive authored term, as UIKit's adjustment gives a write
+                let beyond = covered[e] > device[e] + within
+                let sum = (beyond ? covered[e] : authored[e] > 0 ? device[e] : 0) + authored[e]
+                // A padding mask's room is a floor: the track stays inside the mask
+                return mask[e] > 0 ? max(sum, mask[e]) : sum
+            }
         }
-        return ScrollInsetsIOS(content: edgeInsets(content), verticalIndicator: edgeInsets(follow(rows.verticalIndicator, false)),
-                               horizontalIndicator: edgeInsets(follow(rows.horizontalIndicator, true)))
+        return ScrollInsetsIOS(content: edgeInsets(content), verticalIndicator: edgeInsets(indicator(rows.verticalIndicator)),
+                               horizontalIndicator: edgeInsets(indicator(rows.horizontalIndicator)))
     }
 
     /// D14's native `band` for `scroll`, top right bottom left, in the scroller's own coordinates,
     /// where its insets are written: its bounds' overlap with the unsafe area of its owner's view, as
-    /// UIKit gives that view, at most that area's depth on each edge however small the scroller (D9),
-    /// so a scroller scaled under its owner takes the band at its own scale. A scroll view's own `safeAreaInsets` do not serve: UIKit
+    /// UIKit gives that view or as `insets` give it (`UIView.ordinaryBand`), at most that area's
+    /// depth on each edge however small the scroller (D9), so a scroller scaled under its owner
+    /// takes the band at its own scale. A scroll view's own `safeAreaInsets` do not serve: UIKit
     /// gives a view none of the band past its superview's box, so a scroll view that reach outsets
     /// reads less than it overlaps (LLP 1123, the evidence row "Outset scroll view"). It reads the
     /// overlap at the current offsets of the scroll views above, and it holds Exact's own writes to
     /// the owner's controller, which D11's writers are to take out.
-    package static func band(of scroll: UIView, in owner: UIView) -> [CGFloat] {
+    package static func band(of scroll: UIView, in owner: UIView, insets: UIEdgeInsets? = nil) -> [CGFloat] {
         let whole = scroll.convert(owner.bounds, from: owner), frame = scroll.bounds
-        let safe = scroll.convert(owner.bounds.inset(by: owner.safeAreaInsets), from: owner)
+        let safe = scroll.convert(owner.bounds.inset(by: insets ?? owner.safeAreaInsets), from: owner)
         let depth = { (value: CGFloat, most: CGFloat) in min(max(0, value), max(0, most)) }
         return [depth(safe.minY - frame.minY, safe.minY - whole.minY), depth(frame.maxX - safe.maxX, whole.maxX - safe.maxX),
                 depth(frame.maxY - safe.maxY, whole.maxY - safe.maxY), depth(safe.minX - frame.minX, safe.minX - whole.minX)]
@@ -119,6 +204,27 @@ package struct ScrollInsetsIOS: Equatable {
 
     /// The kernel's terms for one scroller, shared with AppKit's writer.
     package typealias Terms = ScrollTerms
+
+    /// How many writes are under way, which the claim's report leaves out (`claimed`).
+    nonisolated(unsafe) static var writing = 0
+    #if EXACT_INSPECT
+    /// The writes to a property D14's writer holds that another setter made (`UIScrollView.writerHolds`), each its
+    /// property's name, which a development build keeps for tests and logs to the session's log.
+    nonisolated(unsafe) package static var foreignWrites: [String] = []
+    #endif
+
+    /// Reports a change to the held `property` of `scroll`, the scroll view of `node`, made outside the writer, in a
+    /// development build; a refresh control's room is UIKit's. Exact's scroll views call it from their setters.
+    package static func claimed(_ scroll: some SafeIndicators, of node: NodeView?, _ property: String, _ changed: Bool) {
+        #if EXACT_INSPECT
+        guard changed, scroll.writtenWhole, writing == 0 else { return }
+        #if os(iOS)
+        if scroll.refreshControl?.isRefreshing == true { return }
+        #endif
+        foreignWrites.append(property)
+        node?.presenter?.session?.log("\(property) of a scroll view D14's writer holds was written by another setter")
+        #endif
+    }
 
     /// What an author wrote on the scroller (D14's rows), each length top right bottom left.
     package struct Rows: Equatable {
@@ -148,6 +254,9 @@ package struct ScrollInsetsIOS: Equatable {
         }
     }
 
+    /// How far an occupied depth may pass the device's band and still be the band alone: under half a pixel at 2x.
+    private static let within: CGFloat = 0.25
+
     private static func near(_ first: UIEdgeInsets, _ second: UIEdgeInsets, _ within: CGFloat) -> Bool {
         abs(first.top - second.top) < within && abs(first.left - second.left) < within
             && abs(first.bottom - second.bottom) < within && abs(first.right - second.right) < within
@@ -161,4 +270,139 @@ package struct ScrollInsetsIOS: Equatable {
         UIEdgeInsets(top: edges[0], left: edges[3], bottom: edges[2], right: edges[1])
     }
 }
+
+extension UIScrollView {
+    /// Whether D14's writer holds the scroll view: from its first write (`SafeIndicators.writtenWhole`) the writer alone
+    /// writes its content and indicator insets and both adjustment policies, and the host's other writers leave it
+    /// (LLP 1123, the insets model's writer). A development build reports any other write to them (`ScrollView`).
+    /// Under the owner layout the writer holds a box's scroll view, or a grouped list's collection, from its creation
+    /// and after it lets it go, so that no other writer changes what the writer's claim finds or gives back; the
+    /// document's viewport only from its first write.
+    package var writerHolds: Bool {
+        guard let own = self as? any SafeIndicators else { return false }
+        return own.writtenWhole || ownerLayoutScroller
+    }
+
+    /// Whether it is a box's scroll view or a grouped list's collection in a session under the owner layout.
+    private var ownerLayoutScroller: Bool {
+        let node = self is Viewport ? nil : (self as? ScrollView)?.scrollingNode ?? (self as? any GroupedScroller)?.scrollingNode
+        return node?.presenter?.session?.ownerLayout == true
+    }
+}
+
+#if os(iOS) || os(tvOS)
+extension NodeView {
+    /// Applies the kernel's terms (`OwnerBlocks.applyReach`) to its scroll view: their reach first, frame and offset
+    /// together (`setReach`), or the frame alone where the box moved and the reach did not, and then, once the scroll
+    /// view is in its owner's window, D14's writer for its insets, from the terms and its rows, in the view of the
+    /// controller that presents it (`ViewPresentation.controller`), the room a native list keeps around its sections, its
+    /// padding and footer space (`mountNativeScrollView`), held (LLP 1123 D13, D14). A scroll view that enters a window
+    /// later writes its insets then (`didMoveToWindow`). With its terms withdrawn, it reaches nothing and the writer
+    /// gives it back as it found it (`ScrollInsetsIOS.release`).
+    package func writeTerms() {
+        guard let sv = scrollView else { return }
+        guard let terms = extras?.scrollTerms else {
+            if reach != .zero { setReach(.zero) } else { placeScroll(sv) }
+            ScrollInsetsIOS.release(sv)
+            return
+        }
+        let reach = ScrollInsetsIOS.edgeInsets(terms.reach)
+        if !reachGiven || self.reach != reach { setReach(reach) } else { placeScroll(sv) }
+        guard let owner = ViewPresentation.controller(for: self, layout: true)?.view else { return }
+        let room = extras?.nativeScrollContentInsets ?? .zero
+        // A keyboard toolbar's term stays out of the content's least height (`scrollFloor`), so short content rises only
+        // by what the toolbar covers of it (LLP 1123 D7, `overlays-content`)
+        let keyboard = presenter?.keyboardPolicy == "overlays-content" ? terms.keyboard[2] : 0
+        if (extras?.keyboardInset ?? 0) != keyboard {
+            more.keyboardInset = keyboard
+            fitScroll()
+        }
+        ScrollInsetsIOS.write(sv, in: owner, terms: terms, rows: ScrollInsetsIOS.Rows(style: style),
+                              held: ScrollInsetsIOS.edges(room.adding(UIEdgeInsets(top: 0, left: 0, bottom: extras?.pinnedRoom ?? 0, right: 0))),
+                              title: inlineTitleDepth)
+    }
+
+    /// Writes the terms its node kept to the scroll view it now has, with the batch's other scrollers: a new backend
+    /// reaches as the old one did, without new terms, and one that enters a window writes the insets the writer skipped.
+    package func writeKeptTerms() {
+        if scrollView != nil, extras?.scrollTerms != nil { presenter?.owners.write(id) }
+    }
+
+    /// Places its scroll view at its box and reach where a batch's frame op moved the box and left the placement to this
+    /// write (`Presenter.frame`), its content fitted to the port; inside an animation UIKit has open, only if the last
+    /// frame showed it (`moveOrPlace`).
+    private func placeScroll(_ sv: UIScrollView) {
+        guard sv.frame != scrollFrame else { return }
+        moveOrPlace {
+            sv.frame = scrollFrame
+            syncScrollCorner()
+            fitScroll()
+        }
+    }
+
+    /// The depth of the inline bar of the large title its route's navigation bar collapses with it, projected into its
+    /// scroll view's frame: D14's title part, which the top indicator takes as UIKit's own track follows the collapsed
+    /// title. `nil` unless it is the scroller a shown navigation bar collapses an always-large title with. Also `nil` on
+    /// tvOS, which has no large titles.
+    var inlineTitleDepth: CGFloat? {
+        #if os(iOS)
+        guard let sv = scrollView, let window = sv.window,
+              let route = presenter?.navigation.routeSurfaces.values.first(where: { $0.collapseScroll === self }),
+              route.navigationItem.largeTitleDisplayMode == .always, let navigation = route.navigationController,
+              !navigation.isNavigationBarHidden, navigation.navigationBar.prefersLargeTitles else { return nil }
+        let bar = navigation.navigationBar
+        let bottom = bar.convert(bar.bounds, to: window).minY + InlineBar.height(beside: bar)
+        return max(0, bottom - sv.convert(sv.bounds, to: window).minY)
+        #else
+        return nil
+        #endif
+    }
+}
+
+#if os(iOS)
+
+/// The height of a navigation bar showing its title inline, in the configuration of a bar that may be showing a large
+/// one: what a bar of its own measures at that bar's width, laid hidden in its window with its size classes. UIKit
+/// gives no public height of the collapsed bar while the title is large, and D14 needs it before the first collapse.
+/// Out of a window a bar measures UIKit's former 44 points, not the inline bar's (58 on the iPhone Duo and 54 on the
+/// iPhone 18 Pro under iOS 27, measured), so the probe goes into the window for the measure, kept for the last
+/// window, width and size classes.
+enum InlineBar {
+    private static let probe: UINavigationBar = {
+        let bar = UINavigationBar()
+        bar.prefersLargeTitles = false
+        bar.items = [UINavigationItem(title: "")]
+        bar.isHidden = true
+        return bar
+    }()
+    private static var measured: (key: [AnyHashable], height: CGFloat)?
+
+    static func height(beside bar: UINavigationBar) -> CGFloat {
+        guard let window = bar.window else { return bar.bounds.height }
+        let traits = bar.traitCollection
+        let key: [AnyHashable] = [ObjectIdentifier(window), bar.bounds.width, traits.horizontalSizeClass.rawValue, traits.verticalSizeClass.rawValue]
+        if let measured, measured.key == key { return measured.height }
+        probe.traitOverrides.horizontalSizeClass = traits.horizontalSizeClass
+        probe.traitOverrides.verticalSizeClass = traits.verticalSizeClass
+        window.addSubview(probe)
+        defer { probe.removeFromSuperview() }
+        let height = probe.sizeThatFits(CGSize(width: bar.bounds.width, height: .greatestFiniteMagnitude)).height
+        measured = (key, height)
+        return height
+    }
+}
+#endif
+#endif
+extension UIView {
+    nonisolated(unsafe) private static var ordinaryBandKey: UInt8 = 0
+
+    /// The band of an owner view whose host sources it apart from UIKit's, which D14's writer reads in place of the
+    /// view's safe area: a paired search's results' ordinary band, whose bottom holds neither the keys nor the search
+    /// field UIKit counts in their safe area (LLP 1123, "Paired search"). `nil` for every other view.
+    package var ordinaryBand: UIEdgeInsets? {
+        get { (objc_getAssociatedObject(self, &Self.ordinaryBandKey) as? NSValue)?.uiEdgeInsetsValue }
+        set { objc_setAssociatedObject(self, &Self.ordinaryBandKey, newValue.map { NSValue(uiEdgeInsets: $0) }, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+    }
+}
+
 #endif

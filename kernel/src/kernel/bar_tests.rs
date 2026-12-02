@@ -12,7 +12,7 @@ fn root(rows: &[(StyleId, &'static str)], ops: Vec<Op>) -> Kernel {
     let mut ops = ops;
     ops.insert(0, style(2, vec![], &all));
     let mut k = owner(390.0, 844.0, ops);
-    k.set_scrollport_bars(true);
+    k.set_owner_layout(true);
     k.set_owner_band(2, Some([47.0, 0.0, 34.0, 0.0]), &[])
         .unwrap();
     lay_out(&mut k);
@@ -180,6 +180,40 @@ fn descendants_observe_the_bars_and_a_bar_only_the_earlier_ones() {
     ops.extend([children(1, &[2]), children(2, &[3, 4, 5])]);
     let k = root(&[], ops);
     assert_eq!(k.observation(4).unwrap()[0], Some(0.0));
+    assert_eq!(k.observation(5).unwrap()[0], Some(80.0));
+}
+
+#[test]
+fn a_roots_bars_begin_at_its_own_edge_where_its_placement_sets_it_in() {
+    // The root set 60 points in from its block's top, past the 47-point band, clears none of it
+    // (LLP 1123 D3): its bars begin at its own top edge, and 5, at its top, observes their 80 points
+    let mut ops = create(3..=5);
+    ops.push(style(3, vec![], &[bar("top"), (StyleId::Height, "50")]));
+    ops.push(style(4, vec![], &[bar("top"), (StyleId::Height, "30")]));
+    let reads = vec![(StyleId::PaddingLeft, observed(Edge::Top, None))];
+    let pinned = [
+        (StyleId::PositionType, "absolute"),
+        (StyleId::Top, "0"),
+        (StyleId::Height, "10"),
+    ];
+    ops.push(style(5, reads, &pinned));
+    let set_in = [
+        (StyleId::SafeAreaIgnore, "none"),
+        (StyleId::PositionType, "absolute"),
+        (StyleId::Top, "60"),
+        (StyleId::Right, "0"),
+        (StyleId::Bottom, "0"),
+        (StyleId::Left, "0"),
+    ];
+    ops.insert(0, style(2, vec![], &set_in));
+    ops.extend([children(1, &[2]), children(2, &[3, 4, 5])]);
+    let mut k = owner(390.0, 844.0, ops);
+    k.set_owner_layout(true);
+    k.set_owner_band(2, Some([47.0, 0.0, 34.0, 0.0]), &[])
+        .unwrap();
+    lay_out(&mut k);
+    assert_eq!(frame(&k, 2).1, 60.0);
+    assert_eq!(frame(&k, 3).1, 60.0);
     assert_eq!(k.observation(5).unwrap()[0], Some(80.0));
 }
 
@@ -767,10 +801,10 @@ fn a_scrollers_child_stays_in_its_flow_unless_the_kernel_lays_scrollport_bars_ou
     let mut k = root(&[], ops);
     let at = |k: &Kernel| (frame(k, 4).1, frame(k, 5).1);
     assert_eq!(at(&k), (47.0, 0.0));
-    k.set_scrollport_bars(false);
+    k.set_owner_layout(false);
     lay_out(&mut k);
     assert_eq!(at(&k), (0.0, 50.0));
-    k.set_scrollport_bars(true);
+    k.set_owner_layout(true);
     lay_out(&mut k);
     assert_eq!(at(&k), (47.0, 0.0));
 }
@@ -848,7 +882,7 @@ fn a_clipping_parents_bar_reserves_as_padding_as_any_boxs_does() {
 /// with `rows` and what `ops` makes. Frames are in the document's space.
 fn document(band: [f32; 4], rows: &[(StyleId, &'static str)], mut ops: Vec<Op>) -> Kernel {
     let mut k = Kernel::with_monospace();
-    k.set_scrollport_bars(true);
+    k.set_owner_layout(true);
     ops.splice(0..0, create(1..=2));
     ops.push(style(1, vec![], &[(StyleId::Height, "844")]));
     ops.push(style(2, vec![], rows));
