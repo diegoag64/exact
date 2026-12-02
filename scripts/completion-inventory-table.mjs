@@ -233,7 +233,7 @@ export const classifications = [
     ["apple:host/apple/src/canvas_exports.rs", "exact_canvas_defer exact_canvas_display exact_canvas_draw exact_canvas_held exact_canvas_performance_record exact_canvas_performance_requested exact_canvas_snapshotted exact_set_canvas_text"],
     ["painted:host/painted/src/canvas/jni.rs", "Java_dev_exact_canvas_Native_canvasBuffer Java_dev_exact_canvas_Native_canvasFrame"],
     ["painted:host/painted/src/host_canvas.rs", "Host::canvas_wants_frame"],
-    ["painted:host/painted/src/presenter/headset.rs", "Presenter::headset_focused Presenter::headset_frame"],
+    ["painted:host/painted/src/surfaces/headset.rs", "Presenter::headset_focused Presenter::headset_frame"],
     ["painted:host/painted/src/scale.rs", "Host::canvas_performance_record"],
     ["painted:host/painted/src/surfaces/capture.rs", "Presenter::draw_and_capture_canvases"],
     ["runner:runner/src/runner.rs", "Runner::take_surface_updates"],

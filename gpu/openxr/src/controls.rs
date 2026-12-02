@@ -128,7 +128,10 @@ impl Controls {
                 match instance.suggest_interaction_profile_bindings(at, &with) {
                     Ok(()) => suggested.push(profile),
                     Err(e) => {
-                        log(true, &format!("controllers: {profile} refused vibration: {e}"));
+                        log(
+                            true,
+                            &format!("controllers: {profile} refused vibration: {e}"),
+                        );
                         match instance.suggest_interaction_profile_bindings(at, bindings) {
                             Ok(()) => suggested.push(profile),
                             Err(e) => log(true, &format!("controllers: {profile} refused: {e}")),
@@ -182,7 +185,11 @@ impl Controls {
             if let Some(profile) = touch_plus {
                 suggest(profile, &touch, &mut suggested)?;
             }
-            suggest("/interaction_profiles/oculus/touch_controller", &touch, &mut suggested)?;
+            suggest(
+                "/interaction_profiles/oculus/touch_controller",
+                &touch,
+                &mut suggested,
+            )?;
 
             let mut simple = Vec::new();
             for p in both("aim/pose")? {
@@ -198,7 +205,11 @@ impl Controls {
             for p in both("menu/click")? {
                 simple.push(xr::Binding::new(&menu, p));
             }
-            suggest("/interaction_profiles/khr/simple_controller", &simple, &mut suggested)?;
+            suggest(
+                "/interaction_profiles/khr/simple_controller",
+                &simple,
+                &mut suggested,
+            )?;
         }
         if suggested.is_empty() {
             return Err("no interaction profile took the bindings".into());
@@ -252,14 +263,24 @@ impl Controls {
     /// a hand with no controller, plays nothing.
     pub(crate) fn vibrate<G>(&self, session: &xr::Session<G>, request: &str) {
         let Some(pulse) = Pulse::parse(request) else {
-            log(true, &format!("controllers: a vibration not understood: {request}"));
+            log(
+                true,
+                &format!("controllers: a vibration not understood: {request}"),
+            );
             return;
         };
         let vibration = xr::HapticVibration::new()
             .amplitude(pulse.amplitude)
             .duration(xr::Duration::from_nanos((pulse.seconds * 1e9) as i64))
-            .frequency(if pulse.frequency > 0.0 { pulse.frequency } else { xr::FREQUENCY_UNSPECIFIED });
-        if let Err(e) = self.haptic.apply_feedback(session, self.hands[pulse.hand], &vibration) {
+            .frequency(if pulse.frequency > 0.0 {
+                pulse.frequency
+            } else {
+                xr::FREQUENCY_UNSPECIFIED
+            });
+        if let Err(e) = self
+            .haptic
+            .apply_feedback(session, self.hands[pulse.hand], &vibration)
+        {
             log(true, &format!("controllers: vibration: {e}"));
         }
     }
@@ -460,7 +481,12 @@ impl Pulse {
         };
         let number = |key: &str| -> f32 {
             after(key)
-                .map(|v| v.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))).map_or(v, |end| &v[..end]))
+                .map(|v| {
+                    v.find(|c: char| {
+                        !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))
+                    })
+                    .map_or(v, |end| &v[..end])
+                })
                 .and_then(|v| v.parse::<f32>().ok())
                 .filter(|v| v.is_finite())
                 .unwrap_or(0.0)
@@ -488,10 +514,30 @@ mod tests {
 
     #[test]
     fn a_pulse_reads_as_the_town_writes_it() {
-        let p = Pulse::parse(r#"{"xr":{"hand":"left","amplitude":0.4,"seconds":0.018,"frequency":0}}"#).unwrap();
-        assert_eq!(p, Pulse { hand: 0, amplitude: 0.4, seconds: 0.018, frequency: 0.0 });
-        let p = Pulse::parse(r#"{"xr":{"frequency":160,"seconds":2,"amplitude":3,"hand":"right"}}"#).unwrap();
-        assert_eq!(p, Pulse { hand: 1, amplitude: 1.0, seconds: 1.0, frequency: 160.0 });
+        let p =
+            Pulse::parse(r#"{"xr":{"hand":"left","amplitude":0.4,"seconds":0.018,"frequency":0}}"#)
+                .unwrap();
+        assert_eq!(
+            p,
+            Pulse {
+                hand: 0,
+                amplitude: 0.4,
+                seconds: 0.018,
+                frequency: 0.0
+            }
+        );
+        let p =
+            Pulse::parse(r#"{"xr":{"frequency":160,"seconds":2,"amplitude":3,"hand":"right"}}"#)
+                .unwrap();
+        assert_eq!(
+            p,
+            Pulse {
+                hand: 1,
+                amplitude: 1.0,
+                seconds: 1.0,
+                frequency: 160.0
+            }
+        );
         assert!(Pulse::parse(r#"{"xr":{"hand":"both","amplitude":0.4}}"#).is_none());
         assert!(Pulse::parse(r#"{"xr":{"amplitude":0.4}}"#).is_none());
         let p = Pulse::parse(r#"{"xr":{"hand":"right","amplitude":NaN}}"#).unwrap();

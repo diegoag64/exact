@@ -729,8 +729,9 @@ pub fn messages(id: u32) -> Option<String> {
 /// Drain the requests for a headset's controllers
 /// ([`crate::haptics::xr_request`]), one JSON object a line; empty for none.
 pub fn xr_haptics(id: u32) -> String {
-    with(|m| m.take_xr_haptics(id)).unwrap_or_default().join("
-")
+    with(|m| m.take_xr_haptics(id))
+        .unwrap_or_default()
+        .join("\n")
 }
 
 /// The canvas's size in points, before a bind. Returns 0 on success.
@@ -857,14 +858,6 @@ pub fn error() -> String {
         return own;
     }
     with(|m| m.take_error()).unwrap_or_default()
-}
-
-/// The external Vulkan seams' exports are Android's and Windows' (`vulkan.rs`).
-#[cfg(not(any(target_os = "android", windows)))]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __vulkan_exports {
-    () => {};
 }
 
 /// The exports for one app's registry, C ABI (see LLP 1009 D2).

@@ -1247,14 +1247,6 @@ impl Module {
         }
     }
 
-    /// Take the requests for a headset's controllers, oldest first.
-    pub fn take_xr_haptics(&mut self, id: u32) -> Vec<String> {
-        self.instances
-            .get_mut(&id)
-            .map(|i| std::mem::take(&mut i.xr_haptics))
-            .unwrap_or_default()
-    }
-
     /// Drain the strings posted since the host last asked, exactly once.
     pub fn take_messages(&mut self, id: u32) -> Vec<String> {
         self.instances

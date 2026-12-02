@@ -218,7 +218,11 @@ impl Module {
     pub(crate) fn xr_haptics(&self, id: u32) -> Vec<String> {
         // SAFETY: the module's own export.
         let len = unsafe { (self.xr_haptics)(id) };
-        self.out(len).lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect()
+        self.out(len)
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(str::to_string)
+            .collect()
     }
 
     /// Deliver a headset's input; the module's refusal when it refused.

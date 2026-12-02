@@ -1,6 +1,6 @@
 import { hostFixtureFile as readFileSync } from './glue-fixture.mjs';
 import { assetDelivery } from '../gpu-assets.js';
-import { retryTransient, isTransientLoadError, classifyScriptError, withTry, fetchText, initWasm, armOnline, clearOnline, watchOnline } from '../load-once.js';
+import { retryTransient, isTransientLoadError, failureOutcome, classifyScriptError, withTry, fetchText, initWasm, armOnline, clearOnline, watchOnline } from '../load-once.js';
 import { placementStyle, restoreChild, supplyChildren as supplySurfaceChildren, placeChildren as placeSurfaceChildren } from '../gpu-children.js';
 import { inertAncestor } from '../navigation/layers.js';
 import assert from 'node:assert/strict';
@@ -80,7 +80,7 @@ export async function fixture(options = {}) {
     .replace('import { chooseTier, TIERS } from "./gpu-tier.js";', 'const TIERS = ["high", "mid", "low"], chooseTier = async () => "high";')
     .replace('import { showRefusal } from "./gpu-refusal.js";', 'const showRefusal = () => {};')
     .replace('import { placementStyle, restoreChild, supplyChildren as supplySurfaceChildren, placeChildren as placeSurfaceChildren } from "./gpu-children.js";', '')
-    .replace('import { retryTransient, isTransientLoadError, classifyScriptError, withTry, fetchText, initWasm, armOnline, clearOnline, watchOnline } from "./load-once.js";', '')
+    .replace('import { retryTransient, isTransientLoadError, failureOutcome, classifyScriptError, withTry, fetchText, initWasm, armOnline, clearOnline, watchOnline } from "./load-once.js";', '')
     .replaceAll('import.meta.url', '"http://fixture/"')
     .replace('import { pacer } from "./pace.js";', 'const pacer = () => Object.assign(now => now, {period_ms: 1000 / 120});') // the frame clock is tested in pace.test.mjs
     .replace('await import(`./gpu.js?g=${version}`)', 'await candidate(version)')
@@ -126,9 +126,9 @@ export async function fixture(options = {}) {
     }
   }
   await new (Object.getPrototypeOf(async function() {}).constructor)(
-    'padPoller', 'inertAncestor', 'assetDelivery', 'placementStyle', 'restoreChild', 'supplySurfaceChildren', 'placeSurfaceChildren', 'retryTransient', 'isTransientLoadError', 'classifyScriptError', 'withTry', 'fetchText', 'initWasm', 'armOnline', 'clearOnline', 'watchOnline', 'globalThis', 'candidate', 'document', 'Element', 'devicePixelRatio', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'location', 'console', 'window', 'performance', 'setTimeout', 'clearTimeout', 'getComputedStyle', 'loadJobs',
+    'padPoller', 'inertAncestor', 'assetDelivery', 'placementStyle', 'restoreChild', 'supplySurfaceChildren', 'placeSurfaceChildren', 'retryTransient', 'isTransientLoadError', 'failureOutcome', 'classifyScriptError', 'withTry', 'fetchText', 'initWasm', 'armOnline', 'clearOnline', 'watchOnline', 'globalThis', 'candidate', 'document', 'Element', 'devicePixelRatio', 'MutationObserver', 'ResizeObserver', 'requestAnimationFrame', 'cancelAnimationFrame', 'location', 'console', 'window', 'performance', 'setTimeout', 'clearTimeout', 'getComputedStyle', 'loadJobs',
     source + `;exact.finishRestore = (view) => { const e = surfaces.get(view); e.pendingRestore = {bytes:new Uint8Array([7])}; finishRestore(e, gpu); };`
-  )(options.padPoller ?? (() => {}), inertAncestor, settings => assetDelivery({...settings, ...options.delivery}), placementStyle, restoreChild, supplySurfaceChildren, placeSurfaceChildren, retryTransient, isTransientLoadError, classifyScriptError, withTry, fetchText, initWasm, armOnline, clearOnline, watchOnline, { exact, matchMedia: options.matchMedia, ...options.globals }, async version => version ? nextGpu : gpu, document, Element, 3, class { constructor(fn) { observers.push(fn); } observe() {} disconnect() {} },
+  )(options.padPoller ?? (() => {}), inertAncestor, settings => assetDelivery({...settings, ...options.delivery}), placementStyle, restoreChild, supplySurfaceChildren, placeSurfaceChildren, retryTransient, isTransientLoadError, failureOutcome, classifyScriptError, withTry, fetchText, initWasm, armOnline, clearOnline, watchOnline, { exact, matchMedia: options.matchMedia, ...options.globals }, async version => version ? nextGpu : gpu, document, Element, 3, class { constructor(fn) { observers.push(fn); } observe() {} disconnect() {} },
     class { constructor(fn) { resizes.push(fn); } observe() {} disconnect() {} }, fn => { if (fn.name === "frame") frame = fn; return 1; }, () => {}, { search: '' }, { error: (...args) => diagnostics.push(args.join(' ')), warn: (...args) => diagnostics.push(args.join(' ')), info() {} }, window,
     options.performance ?? globalThis.performance, (fn, ms) => {
       if (ms === 1000) { const id = timerId--; metricTimers.set(id, fn); return id; }

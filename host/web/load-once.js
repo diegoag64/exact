@@ -26,6 +26,16 @@ export function httpError(label, status) {
   return Object.assign(new Error(`${label}: HTTP ${status}`), { status });
 }
 
+/** A failed load's outcome for `api.recovery`: the module's own JSON outcome when it gave one, else the error's text. */
+export function failureOutcome(error) {
+  const text = typeof error === "string" ? error : error?.message ?? String(error);
+  try {
+    const outcome = JSON.parse(text);
+    if (outcome?.status === "failed" && typeof outcome.code === "string" && typeof outcome.error === "string") return outcome;
+  } catch {}
+  return {status:"failed", code:error?.code ?? "recovery", error:text};
+}
+
 export function isTransientLoadError(error) {
   if (!error || error.code === 'no-adapter' || error.transient === false) return false;
   if (typeof error.status === 'number') return error.status === 408 || error.status === 429 || error.status >= 500;

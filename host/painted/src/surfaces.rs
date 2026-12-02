@@ -617,8 +617,7 @@ impl Surfaces {
     }
 
     fn lifecycle(&mut self, hidden: bool, interrupted: bool) {
-        // The headset's session, not the window, pauses and resumes the
-        // canvas it draws (`gpu/openxr/src/session.rs`).
+        // The headset's session, not the window, pauses and resumes its canvas (`gpu/openxr/src/session.rs`).
         for canvas in self.canvases.values().filter(|c| !Self::in_headset(c)) {
             let abi = &self.abis[&canvas.artifact];
             if self.hidden != hidden {

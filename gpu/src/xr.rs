@@ -108,6 +108,14 @@ impl XrEye {
 }
 
 impl Module {
+    /// Take the requests for a headset's controllers, oldest first.
+    pub fn take_xr_haptics(&mut self, id: u32) -> Vec<String> {
+        self.instances
+            .get_mut(&id)
+            .map(|i| std::mem::take(&mut i.xr_haptics))
+            .unwrap_or_default()
+    }
+
     /// The immersive session ended: every surface prepares for its page again.
     pub fn end_xr(&mut self) {
         for inst in self.instances.values_mut() {
@@ -340,4 +348,12 @@ impl Module {
         inst.dirty = true;
         Some(wants)
     }
+}
+
+/// The external Vulkan seams' exports are Android's and Windows' (`vulkan.rs`).
+#[cfg(not(any(target_os = "android", windows)))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __vulkan_exports {
+    () => {};
 }

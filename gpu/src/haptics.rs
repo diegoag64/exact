@@ -34,7 +34,10 @@ pub const XR_QUEUE: usize = 64;
 /// message does, and it plays nothing.
 pub fn xr_request(message: &str) -> Option<&str> {
     let body = message.strip_prefix(PREFIX)?.trim();
-    body.strip_prefix('{')?.trim_start().starts_with("\"xr\"").then_some(body)
+    body.strip_prefix('{')?
+        .trim_start()
+        .starts_with("\"xr\"")
+        .then_some(body)
 }
 
 /// The longest a pattern may last, seconds: what a pattern says beyond it is
@@ -230,7 +233,8 @@ mod tests {
 
     #[test]
     fn a_controller_request_is_told_from_a_phone_s() {
-        let xr = r#"exact:haptics {"xr":{"hand":"left","amplitude":0.4,"seconds":0.018,"frequency":0}}"#;
+        let xr =
+            r#"exact:haptics {"xr":{"hand":"left","amplitude":0.4,"seconds":0.018,"frequency":0}}"#;
         assert_eq!(xr_request(xr), Some(&xr[PREFIX.len()..]));
         assert_eq!(xr_request(&Haptic::texture(0.5, 0.5).message()), None);
         assert_eq!(xr_request(&Haptic::Stop.message()), None);
