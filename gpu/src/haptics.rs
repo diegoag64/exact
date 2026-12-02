@@ -17,6 +17,26 @@
 /// What prefixes a haptic message.
 pub const PREFIX: &str = "exact:haptics ";
 
+/// The most headset controller requests ([`xr_request`]) a canvas keeps
+/// undrained: an OpenXR host drains them every frame, so more means none is
+/// draining, and the oldest go.
+pub const XR_QUEUE: usize = 64;
+
+/// A headset controller's request, when `message` is one: the JSON after
+/// [`PREFIX`] when it is an object whose one member is `"xr"`, as
+/// `exact:haptics {"xr":{"hand":"left","amplitude":0.4,"seconds":0.02,"frequency":0}}`.
+///
+/// `hand` is `left` or `right`, `amplitude` 0–1, `seconds` the pulse's
+/// length, `frequency` Hz (0: the controller's own). While a native headset
+/// draws the canvas ([`crate::headset`]) the module keeps these apart from
+/// its other messages, for the OpenXR host to drain (`gpu_xr_haptics`) and
+/// play on the controller; otherwise they reach the host as any haptic
+/// message does, and it plays nothing.
+pub fn xr_request(message: &str) -> Option<&str> {
+    let body = message.strip_prefix(PREFIX)?.trim();
+    body.strip_prefix('{')?.trim_start().starts_with("\"xr\"").then_some(body)
+}
+
 /// The longest a pattern may last, seconds: what a pattern says beyond it is
 /// cut there. Core Haptics' continuous event lasts at most 30 s.
 pub const PATTERN_SECONDS: f32 = 30.0;
@@ -207,6 +227,15 @@ fn number(s: &mut String, v: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_controller_request_is_told_from_a_phone_s() {
+        let xr = r#"exact:haptics {"xr":{"hand":"left","amplitude":0.4,"seconds":0.018,"frequency":0}}"#;
+        assert_eq!(xr_request(xr), Some(&xr[PREFIX.len()..]));
+        assert_eq!(xr_request(&Haptic::texture(0.5, 0.5).message()), None);
+        assert_eq!(xr_request(&Haptic::Stop.message()), None);
+        assert_eq!(xr_request(r#"exact:audio {"xr":1}"#), None);
+    }
 
     #[test]
     fn a_texture_is_clamped_and_a_stop_is_null() {

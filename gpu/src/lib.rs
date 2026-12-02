@@ -721,6 +721,10 @@ struct Instance {
     factory: Factory,
     surface: Box<dyn Surface>,
     messages: Vec<String>,
+    /// Requests for a headset's controllers ([`haptics::xr_request`]),
+    /// kept from `messages` while a native headset draws: the OpenXR host
+    /// drains them each frame (`gpu_xr_haptics`).
+    xr_haptics: Vec<String>,
     published: Option<String>,
     performance: performance::Reporting,
     /// An acquired image retained while the surface prepares a complete
@@ -1074,6 +1078,7 @@ impl Module {
                 factory,
                 surface,
                 messages: Vec::new(),
+                xr_haptics: Vec::new(),
                 published: None,
                 performance: performance::Reporting::default(),
                 presentation,
@@ -1239,6 +1244,14 @@ impl Module {
         }
     }
 
+    /// Take the requests for a headset's controllers, oldest first.
+    pub fn take_xr_haptics(&mut self, id: u32) -> Vec<String> {
+        self.instances
+            .get_mut(&id)
+            .map(|i| std::mem::take(&mut i.xr_haptics))
+            .unwrap_or_default()
+    }
+
     /// Drain the strings posted since the host last asked, exactly once.
     pub fn take_messages(&mut self, id: u32) -> Vec<String> {
         self.instances
@@ -1266,7 +1279,7 @@ impl Module {
         if reply.is_some() || !messages.is_empty() {
             inst.invalidate();
         }
-        inst.messages.extend(messages);
+        inst.take_in(messages);
         if let Some(record) = inst.surface.published() {
             inst.published = Some(record);
         }
@@ -1400,6 +1413,7 @@ impl Module {
                 // Outputs from the replaced state (including fresh setup) must not
                 // be delivered alongside the restored state. Refusals keep them.
                 inst.messages.clear();
+                inst.xr_haptics.clear();
                 inst.published = None;
                 inst.presented.forget_record();
                 inst.presented.reset();

@@ -726,6 +726,13 @@ pub fn messages(id: u32) -> Option<String> {
     (!messages.is_empty()).then(|| json::strings(&messages))
 }
 
+/// Drain the requests for a headset's controllers
+/// ([`crate::haptics::xr_request`]), one JSON object a line; empty for none.
+pub fn xr_haptics(id: u32) -> String {
+    with(|m| m.take_xr_haptics(id)).unwrap_or_default().join("
+")
+}
+
 /// The canvas's size in points, before a bind. Returns 0 on success.
 pub fn size(id: u32, width: f32, height: f32) -> u32 {
     match with(|m| m.size(id, width, height)) {

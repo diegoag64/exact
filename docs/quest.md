@@ -233,6 +233,14 @@ hand. Poses reach the picture a tick late and interpolated, as every
 transform does; late latching (drawing a hand at the frame's own pose) is not
 done.
 
+**Vibration.** The same action set has a haptic action bound to each
+profile's `/user/hand/{left,right}/output/haptic`. A canvas asks for a pulse
+by posting `exact:haptics {"xr":{"hand":"right","amplitude":0.6,"seconds":0.03,"frequency":0}}`
+from `Surface::messages`; after each frame the host drains the module's
+requests (`gpu_xr_haptics`) and plays each on that hand (`gpu/README.md`,
+"A module's own haptics"). A runtime that refuses a profile's haptic binding
+gets the profile again without it.
+
 ### Driving the controllers without hands
 
 A debug stand-in, in any build, for hands nobody has (a headset on a desk, a

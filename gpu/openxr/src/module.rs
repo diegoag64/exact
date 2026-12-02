@@ -79,6 +79,7 @@ exports! {
     vulkan_format: "gpu_vulkan_format" => unsafe extern "C" fn(u32) -> u32,
     xr_focus: "gpu_xr_focus" => unsafe extern "C" fn(u32, *mut f32) -> u32,
     xr_stereo_mode: "gpu_xr_stereo_mode" => unsafe extern "C" fn(u32) -> u32,
+    xr_haptics: "gpu_xr_haptics" => unsafe extern "C" fn(u32) -> u32,
     error: "gpu_error" => unsafe extern "C" fn() -> u32,
     out_ptr: "gpu_out_ptr" => unsafe extern "C" fn() -> *const u8,
 }
@@ -210,6 +211,14 @@ impl Module {
         // SAFETY: the module's own export.
         let len = unsafe { (self.xr_stereo_mode)(id) };
         self.out(len)
+    }
+
+    /// Canvas `id`'s requests for the controllers since the last call
+    /// (`exact_gpu::haptics::xr_request`), oldest first.
+    pub(crate) fn xr_haptics(&self, id: u32) -> Vec<String> {
+        // SAFETY: the module's own export.
+        let len = unsafe { (self.xr_haptics)(id) };
+        self.out(len).lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect()
     }
 
     /// Deliver a headset's input; the module's refusal when it refused.

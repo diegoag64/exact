@@ -771,6 +771,16 @@ macro_rules! __vulkan_exports {
                 _ => 0,
             }
         }
+        /// Canvas `id`'s requests for the headset's controllers since the
+        /// last call, one JSON object a line, in gpu_out_ptr; its length (0
+        /// for none). The OpenXR host plays them (`exact_gpu::haptics::xr_request`).
+        #[no_mangle]
+        pub extern "C" fn gpu_xr_haptics(id: u32) -> u32 {
+            let bytes = $crate::native::xr_haptics(id).into_bytes();
+            let len = bytes.len() as u32;
+            EXACT_GPU_OUT.with(|out| *out.borrow_mut() = bytes);
+            len
+        }
         /// How canvas `id` drew its last stereo frame, in gpu_out_ptr; its length.
         #[no_mangle]
         pub extern "C" fn gpu_xr_stereo_mode(id: u32) -> u32 {

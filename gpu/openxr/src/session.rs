@@ -842,6 +842,12 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
     // The module hands the image back in COLOR_ATTACHMENT_OPTIMAL.
     let drawn = module.render_stereo(id, &target, now_ms);
     let encode_ms = encode.elapsed().as_secs_f64() * 1e3;
+    // What the frame asked the controllers to feel, played now.
+    if let Some(controls) = headset.controls.as_ref() {
+        for request in module.xr_haptics(id) {
+            controls.vibrate(&headset.session, &request);
+        }
+    }
     if capture.is_some() && drawn.is_ok() {
         let what = fixed.as_deref().unwrap_or("the tracked head");
         headset.capture.take(module, swapchain.size, what);

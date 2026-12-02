@@ -9,6 +9,12 @@
 //!
 //! The debug script file (`xr-input`, [`crate::script::Injector`]) stands
 //! in for hands nobody has.
+//!
+//! Each hand's controller also vibrates ([`Controls::vibrate`]): one haptic
+//! action bound to each profile's `output/haptic`, played as the canvas asks
+//! (`exact_gpu::haptics::xr_request`). A runtime that refuses a profile's
+//! haptic binding is given that profile again without it, so a refusal
+//! costs the vibration, never the controllers.
 
 use crate::platform::log;
 use crate::script::{button, Injector, XrInput, XrPose, INJECT_FILE};
@@ -37,6 +43,8 @@ pub(crate) struct Controls {
     primary: xr::Action<bool>,
     secondary: xr::Action<bool>,
     menu: xr::Action<bool>,
+    /// Each hand's vibration.
+    haptic: xr::Action<xr::Haptic>,
     /// What the tracked devices last read (poses hold while untracked).
     tracked: XrInput,
     /// What was last delivered: an unchanged frame is not an event.
@@ -94,6 +102,7 @@ impl Controls {
         let primary = action!(bool, "primary", "A or X");
         let secondary = action!(bool, "secondary", "B or Y");
         let menu = action!(bool, "menu", "Menu");
+        let haptic = action!(xr::Haptic, "haptic", "Vibration");
 
         // Each profile's bindings; a runtime that refuses one keeps the other.
         let mut suggested = Vec::new();
@@ -103,6 +112,30 @@ impl Controls {
                     path(&format!("/user/hand/left/input/{suffix}"))?,
                     path(&format!("/user/hand/right/input/{suffix}"))?,
                 ])
+            };
+            let felt = [
+                path("/user/hand/left/output/haptic")?,
+                path("/user/hand/right/output/haptic")?,
+            ];
+            // A profile's bindings with the vibration; refused, without it.
+            let suggest = |profile: &'static str,
+                           bindings: &[xr::Binding<'_>],
+                           suggested: &mut Vec<&'static str>|
+             -> Result<(), String> {
+                let mut with = bindings.to_vec();
+                with.extend(felt.iter().map(|p| xr::Binding::new(&haptic, *p)));
+                let at = path(profile)?;
+                match instance.suggest_interaction_profile_bindings(at, &with) {
+                    Ok(()) => suggested.push(profile),
+                    Err(e) => {
+                        log(true, &format!("controllers: {profile} refused vibration: {e}"));
+                        match instance.suggest_interaction_profile_bindings(at, bindings) {
+                            Ok(()) => suggested.push(profile),
+                            Err(e) => log(true, &format!("controllers: {profile} refused: {e}")),
+                        }
+                    }
+                }
+                Ok(())
             };
             let mut touch = Vec::new();
             for p in both("aim/pose")? {
@@ -147,16 +180,9 @@ impl Controls {
             ));
             // Touch Plus takes the same inputs, by the same paths.
             if let Some(profile) = touch_plus {
-                match instance.suggest_interaction_profile_bindings(path(profile)?, &touch) {
-                    Ok(()) => suggested.push(profile),
-                    Err(e) => log(true, &format!("controllers: {profile} refused: {e}")),
-                }
+                suggest(profile, &touch, &mut suggested)?;
             }
-            let profile = "/interaction_profiles/oculus/touch_controller";
-            match instance.suggest_interaction_profile_bindings(path(profile)?, &touch) {
-                Ok(()) => suggested.push(profile),
-                Err(e) => log(true, &format!("controllers: {profile} refused: {e}")),
-            }
+            suggest("/interaction_profiles/oculus/touch_controller", &touch, &mut suggested)?;
 
             let mut simple = Vec::new();
             for p in both("aim/pose")? {
@@ -172,11 +198,7 @@ impl Controls {
             for p in both("menu/click")? {
                 simple.push(xr::Binding::new(&menu, p));
             }
-            let profile = "/interaction_profiles/khr/simple_controller";
-            match instance.suggest_interaction_profile_bindings(path(profile)?, &simple) {
-                Ok(()) => suggested.push(profile),
-                Err(e) => log(true, &format!("controllers: {profile} refused: {e}")),
-            }
+            suggest("/interaction_profiles/khr/simple_controller", &simple, &mut suggested)?;
         }
         if suggested.is_empty() {
             return Err("no interaction profile took the bindings".into());
@@ -214,6 +236,7 @@ impl Controls {
             primary,
             secondary,
             menu,
+            haptic,
             tracked: XrInput::default(),
             sent: None,
             inject: Injector::default(),
@@ -222,6 +245,23 @@ impl Controls {
             since_poll: 0,
             active: [false; 2],
         })
+    }
+
+    /// Vibrate a controller as the canvas asked: `request` is the JSON of
+    /// `exact_gpu::haptics::xr_request`. A request that does not parse, or
+    /// a hand with no controller, plays nothing.
+    pub(crate) fn vibrate<G>(&self, session: &xr::Session<G>, request: &str) {
+        let Some(pulse) = Pulse::parse(request) else {
+            log(true, &format!("controllers: a vibration not understood: {request}"));
+            return;
+        };
+        let vibration = xr::HapticVibration::new()
+            .amplitude(pulse.amplitude)
+            .duration(xr::Duration::from_nanos((pulse.seconds * 1e9) as i64))
+            .frequency(if pulse.frequency > 0.0 { pulse.frequency } else { xr::FREQUENCY_UNSPECIFIED });
+        if let Err(e) = self.haptic.apply_feedback(session, self.hands[pulse.hand], &vibration) {
+            log(true, &format!("controllers: vibration: {e}"));
+        }
     }
 
     /// The runtime changed a hand's interaction profile: say which, once.
@@ -393,5 +433,68 @@ impl Controls {
             self.sent = Some(input);
         }
         (changed.then_some(input), messages)
+    }
+}
+
+/// One vibration a canvas asked for (`exact_gpu::haptics::xr_request`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Pulse {
+    /// 0 left, 1 right.
+    pub hand: usize,
+    /// 0–1.
+    pub amplitude: f32,
+    /// Its length, at most a second.
+    pub seconds: f32,
+    /// Hz; 0 for the controller's own.
+    pub frequency: f32,
+}
+
+impl Pulse {
+    /// `{"xr":{"hand":"left","amplitude":0.4,"seconds":0.02,"frequency":0}}`,
+    /// its members in any order; each number clamped to its range, and a
+    /// missing or non-finite one 0 (a missing hand: none).
+    pub(crate) fn parse(request: &str) -> Option<Pulse> {
+        let after = |key: &str| -> Option<&str> {
+            let at = request.find(&format!("\"{key}\""))? + key.len() + 2;
+            Some(request[at..].trim_start().strip_prefix(':')?.trim_start())
+        };
+        let number = |key: &str| -> f32 {
+            after(key)
+                .map(|v| v.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))).map_or(v, |end| &v[..end]))
+                .and_then(|v| v.parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.0)
+        };
+        let hand = after("hand")?;
+        let hand = if hand.starts_with("\"left\"") {
+            0
+        } else if hand.starts_with("\"right\"") {
+            1
+        } else {
+            return None;
+        };
+        Some(Pulse {
+            hand,
+            amplitude: number("amplitude").clamp(0.0, 1.0),
+            seconds: number("seconds").clamp(0.0, 1.0),
+            frequency: number("frequency").clamp(0.0, 1000.0),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pulse;
+
+    #[test]
+    fn a_pulse_reads_as_the_town_writes_it() {
+        let p = Pulse::parse(r#"{"xr":{"hand":"left","amplitude":0.4,"seconds":0.018,"frequency":0}}"#).unwrap();
+        assert_eq!(p, Pulse { hand: 0, amplitude: 0.4, seconds: 0.018, frequency: 0.0 });
+        let p = Pulse::parse(r#"{"xr":{"frequency":160,"seconds":2,"amplitude":3,"hand":"right"}}"#).unwrap();
+        assert_eq!(p, Pulse { hand: 1, amplitude: 1.0, seconds: 1.0, frequency: 160.0 });
+        assert!(Pulse::parse(r#"{"xr":{"hand":"both","amplitude":0.4}}"#).is_none());
+        assert!(Pulse::parse(r#"{"xr":{"amplitude":0.4}}"#).is_none());
+        let p = Pulse::parse(r#"{"xr":{"hand":"right","amplitude":NaN}}"#).unwrap();
+        assert_eq!(p.amplitude, 0.0);
     }
 }
