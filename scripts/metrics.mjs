@@ -122,12 +122,19 @@ if (process.argv.includes('--stress-url')) {
 // and Caltrain's by 208 and 227 B. While that chunk imported rt.js, Rolldown split navigation.js and rt-link.js out of
 // RealWorld's entry. They are the entry's again: 8,046 B more in it, and 1,353 B and two files fewer in its closure.
 // These six moved by that change's own difference. Main was over all ten when it landed, which they do not take in.
+// A select, a range and a date or time control show the value their own action committed (expo/exact#2624): the video
+// player's two were raised by 429 and 427 B, where its select links the check of its action's writes (events.js
+// `filterInput`, tree.js `controlValue`), and RealWorld's by 11 and 9 B for the argument that tells that check a
+// control from a text field. No other row links any of it. These four moved by that change's own difference too.
+// The starter's, RealWorld's and Caltrain's were raised the same day by 1,233, 1,278 and 1,278 B (entry) and 1,255,
+// 1,296 and 1,312 B (eager closure): a plan with a navigation root keeps the page's place in each history entry and
+// puts it back on Back and Forward (document-scroll.js `Places`, LLP 1048.003 D4). Hello and the video player link none.
 const JS_TARGET_BYTES = {
   hello: { target: 14 * 1024, entry: 10750, eager: 10750 },
-  starter: { target: 45 * 1024, entry: 56744, eager: 70590 },
-  realworld: { target: 45 * 1024, entry: 77049, eager: 100051 },
-  'video-player': { target: 17 * 1024, entry: 34653, eager: 43472 },
-  caltrain: { target: 25 * 1024, entry: 72636, eager: 110281 },
+  starter: { target: 45 * 1024, entry: 57977, eager: 71845 },
+  realworld: { target: 45 * 1024, entry: 78338, eager: 101356 },
+  'video-player': { target: 17 * 1024, entry: 35082, eager: 43899 },
+  caltrain: { target: 25 * 1024, entry: 73914, eager: 111593 },
 };
 
 const brotli = (b) => brotliCompressSync(b, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: b.length } }).length;

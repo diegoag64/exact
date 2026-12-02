@@ -200,12 +200,13 @@ impl<'a> NodeRef<'a> {
     /// The node whose own row supplies `id` here: this node when it sets the
     /// row; for a row the schema marks inherited, the nearest logical ancestor
     /// that does; `None` when the initial value applies (LLP 1035.000 D1).
+    /// For line height this also names a text style inherited through a clear.
     /// Which rows have own values stays in `style.mask`, and which declarations the
     /// author wrote in `style.written`; this is where a computed value came
     /// from.
     pub fn source_of(&self, id: StyleId) -> Option<ViewId> {
         self.arena
-            .inherited_source(self.slot, id)
+            .provenance_source(self.slot, id)
             .map(|s| self.arena.local_id(s))
     }
 
@@ -408,6 +409,9 @@ pub struct Kernel {
     /// before this kernel's measurer measured any: a new one asks about
     /// every symbol again (`measure_symbols`).
     symbol_revision: Option<u64>,
+    /// The measurer's revision the kernel last measured UIKit's segmented controls under
+    /// (`Kernel::measure_segments`): a new one measures every group again.
+    segments_revision: Option<u64>,
     /// Paragraphs whose inline-image box changed outside a commit (`inline_image_resized`).
     pub(crate) inline_image_paragraphs: Vec<NodeKey>,
     /// This kernel as a holder of wide colours, for the table's sweep.
@@ -509,6 +513,7 @@ impl Kernel {
             detached: false,
             awaiting: Default::default(),
             symbol_revision: None,
+            segments_revision: None,
             inline_image_paragraphs: Vec::new(),
             wide: Default::default(),
         }
@@ -535,6 +540,7 @@ impl Kernel {
             self.layout = Some(Box::new(LayoutTree::rebuild(&mut self.arena)));
         }
         self.measure_symbols(true);
+        self.measure_segments();
         self.reopen_whole();
     }
 
@@ -1110,6 +1116,8 @@ impl Kernel {
         // Public arena cloning itself creates a fresh paragraph namespace;
         // rehydration is not the only way callers can fork authored state.
         let mut arena = self.arena.clone();
+        // What this kernel's measurer answered is not the new one's to give
+        arena.segment_measures.clear();
         let layout: Option<Box<dyn LayoutMirror>> = Some(Box::new(LayoutTree::rebuild(&mut arena)));
         let mut selectors = SelectorIndex::new();
         for slot in arena.iter_live() {
@@ -1133,6 +1141,7 @@ impl Kernel {
             detached: self.detached,
             awaiting: Default::default(),
             symbol_revision: None,
+            segments_revision: None,
             inline_image_paragraphs: Vec::new(),
             wide: Default::default(),
         }

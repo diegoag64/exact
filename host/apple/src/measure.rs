@@ -158,6 +158,10 @@ pub struct CRequest {
     /// first strong character's (`exact_text_paragraph_bases`), `direction`
     /// where it has none; `direction` still resolves alignment.
     pub natural: u8,
+    /// Whether the Markdown source gives its pieces a unitless line height.
+    pub has_markup_line_height_ratio: u8,
+    /// That ratio, resolved at each piece's font size rather than the source's.
+    pub markup_line_height_ratio: f64,
 }
 
 /// What the callback returns.
@@ -332,6 +336,7 @@ pub struct CallbackMeasurer {
     time_format: Option<crate::time::TimeFormatFn>,
     field_chrome: Option<crate::control_text::FieldChromeFn>,
     button_measure: Option<crate::control_text::ButtonMeasureFn>,
+    segmented_measure: Option<crate::control_text::SegmentedMeasureFn>,
     measure_revision: Option<std::rc::Rc<std::cell::Cell<u64>>>,
     lines: Option<LinesFn>,
     /// Each inline box's origin (LLP 1011.002 D2), with `ctx`.
@@ -357,6 +362,7 @@ impl CallbackMeasurer {
             time_format: None,
             field_chrome: None,
             button_measure: None,
+            segmented_measure: None,
             measure_revision: None,
             lines,
             inline_boxes: None,
@@ -489,6 +495,16 @@ impl CallbackMeasurer {
         self
     }
 
+    /// Measure the host's segmented controls with `callback`
+    /// (`TextMeasurer::segmented_size`).
+    pub fn with_segmented_measure(
+        mut self,
+        callback: Option<crate::control_text::SegmentedMeasureFn>,
+    ) -> Self {
+        self.segmented_measure = callback;
+        self
+    }
+
     /// The runtime bumps this when measuring traits change, even if fonts do not.
     pub(crate) fn with_measure_revision(
         mut self,
@@ -539,6 +555,14 @@ impl CallbackMeasurer {
             &owned
         };
         let shapes = crate::textflow::Shapes::new(request.exclusions);
+        let markup = request.paragraph.markup == exact_kernel::Markup::Markdown;
+        let ratio = match (
+            markup,
+            request.runs.first().map(|run| run.style.line_height),
+        ) {
+            (true, Some(exact_kernel::LineHeight::Number(n))) => Some(n),
+            _ => None,
+        };
         let c = CRequest {
             view: stamp.map_or(0, ParagraphStamp::view),
             node_index: stamp.map_or(0, |s| s.owner().index),
@@ -566,7 +590,7 @@ impl CallbackMeasurer {
             direction: request.paragraph.direction as u8,
             exclusions: shapes.flat.as_ptr(),
             exclusion_count: shapes.flat.len(),
-            markup: u8::from(request.paragraph.markup == exact_kernel::Markup::Markdown),
+            markup: u8::from(markup),
             text_indent: request.paragraph.text_indent,
             hyphens: c_hyphens(request.paragraph.hyphens),
             lang: self.language.as_ptr(),
@@ -580,6 +604,8 @@ impl CallbackMeasurer {
             faces: request.atoms.faces.as_ptr(),
             faces_len: request.atoms.faces.len(),
             natural: u8::from(request.paragraph.natural),
+            has_markup_line_height_ratio: u8::from(ratio.is_some()),
+            markup_line_height_ratio: ratio.unwrap_or_default(),
         };
         // The one foreign call: the app's function, with the structs above
         // alive for its duration and read-only.
@@ -659,6 +685,11 @@ impl TextMeasurer for CallbackMeasurer {
     ) -> Option<exact_kernel::ButtonMeasure> {
         self.button_measure
             .map(|f| crate::control_text::button_measure(f, self.ctx, request))
+    }
+
+    fn segmented_size(&mut self, request: &exact_kernel::SegmentedRequest) -> Option<(f32, f32)> {
+        let f = self.segmented_measure?;
+        crate::control_text::segmented_size(f, self.ctx, request)
     }
 
     fn symbol_size(&mut self, request: &exact_kernel::SymbolRequest<'_>) -> Option<(f32, f32)> {

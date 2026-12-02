@@ -806,8 +806,8 @@ package final class Presenter {
     package func afterBatch(_ work: @escaping () -> Void) { if applying { waiting.append((nil, work, {})) } else { work() } }
     /// Symbols and projected controls report after the batch that creates
     /// them: all sizes from a turn reach the runner under one layout.
-    struct QueuedIntrinsic { weak var view: NodeView?; let generation: Int; let size: CGSize? }
-    var intrinsicSizes: [QueuedIntrinsic] = []
+    package struct QueuedIntrinsic { package weak var view: NodeView?; let generation: Int; let size: CGSize? }
+    package var intrinsicSizes: [QueuedIntrinsic] = []
     package func queueIntrinsicSize(_ view: NodeView, generation: Int, _ size: CGSize?) {
         if intrinsicSizes.isEmpty {
             DispatchQueue.main.async { [weak self] in self?.flushIntrinsicSizes() }
@@ -832,7 +832,7 @@ package final class Presenter {
     /// and makes its correction without the presenter's whole finalization
     /// pass, unless work waits on a batch (a focus, a callback, a scroll).
     private func applySnapshots(_ batch: Batch) -> Bool {
-        guard !applying, !pageGeometryOwed, batch.error == nil, !batch.controls, batch.rootTabs == nil, !batch.splitChanged, !batch.ops.isEmpty, batch.ops.allSatisfy({ $0.op == .collections }),
+        guard !applying, !pageGeometryOwed, batch.error == nil, !batch.controls, batch.rootTabs == nil, batch.segmentGroups == nil, !batch.splitChanged, !batch.ops.isEmpty, batch.ops.allSatisfy({ $0.op == .collections }),
               waiting.isEmpty, pendingScrolls.isEmpty, pendingFocus == nil else { return false }
         collections.beginBatch(batch)
         collections.endBatch(); settleOwedSnaps()
@@ -861,7 +861,7 @@ package final class Presenter {
         let languageChanged = takeLanguage(batch)
         defer { applyLanguage(batch, documentChanged: languageChanged); applyWakeLock(batch); applyOrientationLock(batch) }
         if applySnapshots(batch) { return }
-        takeRootTabs(batch)
+        takeRootTabs(batch); if let groups = batch.segmentGroups { segments.take(groups) }
         PaintOrder.begin(); let schemes = ColorSchemes.begin(); defer { schemes.end() }
         let post = Self.signpostLog.signpostsEnabled ? Self.signposts.beginInterval("apply") : nil
         let phase = HostPhases.shared.begin(.apply)
@@ -1128,7 +1128,7 @@ package final class Presenter {
                 case "layout": v.layoutOffset = CGPoint(x: x, y: CGFloat(op.y)); v.layoutResize = CGSize(width: CGFloat(op.w), height: CGFloat(op.h)); v.applyTransform(); v.applySurface()
                 case "scale": v.scale = CGPoint(x: x, y: CGFloat(op.y)); v.applyTransform()
                 case "rotate": v.rotate = x; v.rotationAxis = [op.y, op.w, op.h]; v.applyTransform()
-                case "opacity": v.presentOpacity(x)
+                case "opacity": v.presentOpacity(x); navigation.presentOpacity(id, x)
                 case "flight": flightHost.present(id, x)
                 default: break
                 }

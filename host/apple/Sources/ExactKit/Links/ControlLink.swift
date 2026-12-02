@@ -99,6 +99,13 @@ package final class NoControlKinds: ControlKinding {
 package protocol SegmentHosting: AnyObject {
     func sync()
     func reset()
+    /// What the kernel decides UIKit draws for each tablist and radio group a
+    /// batch says changed (`Batch.segmentGroups`), taken before its ops apply.
+    func take(_ groups: [SegmentGroup])
+    /// A new runtime replaced the one this host heard and told, its views
+    /// kept: what the old one decided goes, as the new one's first batch says
+    /// each group again, and the next `sync` reports each size it owes again.
+    func forgetReports()
     #if EXACT_AGENT
     func observation(_ node: NodeView) -> [String: Any]?
     /// The inspection walk's accounting.
@@ -141,6 +148,8 @@ package final class NoSegments: SegmentHosting {
     package init() {}
     package func sync() {}
     package func reset() {}
+    package func take(_ groups: [SegmentGroup]) {}
+    package func forgetReports() {}
     package func observation(_ node: NodeView) -> [String: Any]? { nil }
     package func inspectionOwns(_ view: PlatformView) -> Bool { false }
     package func hides(_ node: NodeView) -> Bool { false }
@@ -167,6 +176,17 @@ package final class NoSegments: SegmentHosting {
 package enum ControlLink {
     /// A presenter's segmented tablists and radio groups.
     package static var makeSegments: ((Presenter) -> any SegmentHosting)?
+    #if os(macOS)
+    /// The size the segment host reports for the control it makes for a
+    /// request's segments, measured on main in the session's view
+    /// (`SegmentedMeasureCache`).
+    package static var measureSegments: ((SegmentedMeasureRequest, PlatformView) -> CGSize?)?
+    #else
+    /// The height the segment host reports for its control at each
+    /// `-exact-control-size`, measured on main in a view at the session's
+    /// traits (`SegmentedMeasureCache`).
+    package static var segmentHeights: ((PlatformView) -> [String: CGFloat])?
+    #endif
     /// A control host's optional kinds.
     package static var make: ((ControlHost) -> any ControlKinding)?
     #if EXACT_AGENT

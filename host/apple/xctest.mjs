@@ -72,6 +72,7 @@ export function compileFixtures(root, run, env, dir, prefix, appId) {
   contract([resolve(root, 'host/apple/tests/fixtures/share-ack.contract'), '-o', env[`${prefix}_SHARE_ACK_PLAN`] = resolve(dir, 'share-ack.plan')]);
   contract([resolve(root, 'host/apple/tests/fixtures/table-access.contract'), '-o', env[`${prefix}_TABLE_ACCESS_PLAN`] = resolve(dir, 'table-access.plan')]);
   contract([resolve(root, 'scripts/fixtures/prose-list.contract'), '-o', env[`${prefix}_PROSE_LIST_PLAN`] = resolve(dir, 'prose-list.plan')]);
+  contract([resolve(root, 'host/apple/tests/fixtures/body-leading.contract'), '-o', env[`${prefix}_BODY_LEADING_PLAN`] = resolve(dir, 'body-leading.plan')]);
   if (prefix === 'TEST_RUNNER_EXACT') {
     contract([resolve(root, 'host/apple/tests/fixtures/media-cover.contract'), '-o', env[`${prefix}_MEDIA_COVER_PLAN`] = resolve(dir, 'media-cover.plan')]);
     contract([resolve(root, 'host/apple/tests/fixtures/header-family.contract'), '-o', env[`${prefix}_HEADER_FAMILY_PLAN`] = resolve(dir, 'header-family.plan')]);
@@ -269,6 +270,8 @@ export function compileFixtures(root, run, env, dir, prefix, appId) {
   contract([resolve(root, 'host/apple/tests/fixtures/live-accent.contract'), '-o', env[`${prefix}_LIVE_ACCENT_PLAN`] = resolve(dir, 'live-accent.plan')]);
   // HeaderSearchFieldIOSTests' route search over a scroller whose keyboard dismissal is unsaid.
   contract([resolve(root, 'host/apple/tests/fixtures/header-search-keys.contract'), '-o', env[`${prefix}_HEADER_SEARCH_KEYS_PLAN`] = resolve(dir, 'header-search-keys.plan')]);
+  // SearchKeyboardIOSTests' bar search whose input action assigns its value for some texts only.
+  contract([resolve(root, 'host/apple/tests/fixtures/header-search-draft.contract'), '-o', env[`${prefix}_HEADER_SEARCH_DRAFT_PLAN`] = resolve(dir, 'header-search-draft.plan')]);
   // CollectionRideIOSTests' first edit after a list settles on UIKit's reports (LLP 1010 §6.12).
   contract([resolve(root, 'host/apple/tests/fixtures/list-first-edit.contract'), '-o', env[`${prefix}_LIST_FIRST_EDIT_PLAN`] = resolve(dir, 'list-first-edit.plan')]);
   // ListOpensAtEndIOSTests': 31 tall mixed rows opening at end with reachstart (#2286).

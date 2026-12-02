@@ -117,10 +117,11 @@ pub use text::case::{
 };
 pub use text::inline_box::{FontEdges, InlineBox, INLINE_BOX_TEXT};
 pub use text::{
-    InlineEdges, Markup, MarkupAtoms, MonospaceMeasurer, OverEdge, ParagraphStamp, SymbolRequest,
-    TextEdges, TextMeasureRequest, TextMeasurer, TextMetrics, TextRun, TextStyle, UnderEdge,
+    InlineEdges, Markup, MarkupAtoms, MonospaceMeasurer, OverEdge, ParagraphStamp, SegmentFace,
+    SegmentedRequest, SymbolRequest, TextEdges, TextMeasureRequest, TextMeasurer, TextMetrics,
+    TextRun, TextStyle, UnderEdge,
 };
-pub use transform::TransformDragBinding;
+pub use transform::{TransformClamp, TransformDragAxis, TransformDragBinding, TransformDragBounds};
 pub use txn::{CommitReceipt, Exit, MAX_DEPTH};
 pub use wire::{look_rows, FrameBuilder, Op, LOOK_FOCUS_VISIBLE, LOOK_HOVER};
 

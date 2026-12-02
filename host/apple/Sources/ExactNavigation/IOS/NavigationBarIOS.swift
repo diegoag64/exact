@@ -60,7 +60,8 @@ final class RouteNavigationBar: UINavigationBar {
         #endif
         guard appearance.backgroundEffect == nil, appearance.backgroundImage == nil,
               (appearance.backgroundColor?.resolvedColor(with: traitCollection).cgColor.alpha ?? 0) == 0 else { return hit }
-        if let title = item.titleView, !title.isHidden, title.alpha >= 0.01,
+        if let title = item.titleView, !title.isHidden,
+           ((title as? HeaderTitleView)?.visibleOpacity ?? title.alpha) >= 0.01,
            title.bounds.contains(title.convert(point, from: self)) { return hit }
         if ((item.leftBarButtonItems ?? []) + (item.rightBarButtonItems ?? [])).contains(where: { item in
             guard let view = item.customView, view.window != nil, view.window === self.window,
@@ -960,10 +961,7 @@ extension NavigationHost {
         search.scope(c.scoped)
         search.dress()
         search.ink()
-        // The Contract's value wins, as an input's does (`writeValue`): a
-        // value the app wrote since the last sync is shown even while the
-        // reader types (a Clear Search button empties the field it is typing
-        // in); between such writes, and while text is marked, the typing stands.
+        // A write of the same text reaches the bar by `valueWritten`.
         search.setValue(field.props["value"] ?? "")
         search.item = c.navigationItem
         if !searching(c) { search.applyHiding() }
