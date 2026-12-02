@@ -63,62 +63,24 @@ impl Document {
         out.push_str("<meta name=\"viewport\" ");
         attr(&mut out, "content", &viewport)?;
         out.push('>');
-        let meta = |out: &mut String, key: &str, name: &str, value: &str| {
-            let _ = write!(out, "<meta {key}=\"{name}\" ");
-            let mut content = String::new();
-            escape(&mut content, value, true).map_err(|reason| DocumentError {
+        for (key, name, value) in head_tags(head, title, site, location) {
+            let (tag, attribute) = if key == "rel" {
+                ("link", "href")
+            } else {
+                ("meta", "content")
+            };
+            let mut escaped = String::new();
+            escape(&mut escaped, &value, true).map_err(|reason| DocumentError {
                 view: 0,
                 reason: format!("the head's `{name}`: {reason}"),
             })?;
-            let _ = write!(out, "content=\"{content}\">");
-            Ok::<(), DocumentError>(())
-        };
-        if let Some(description) = &head.description {
-            meta(&mut out, "name", "description", description)?;
+            let _ = write!(
+                out,
+                "<{tag} {key}=\"{name}\" {attribute}=\"{escaped}\" data-exact-head>"
+            );
         }
-        if let Some(robots) = &head.robots {
-            meta(&mut out, "name", "robots", robots)?;
-        }
-        let canonical = head
-            .canonical
-            .as_deref()
-            .filter(|url| navigable(url))
-            .map(|url| absolute(url, site.origin));
-        if let Some(url) = &canonical {
-            out.push_str("<link rel=\"canonical\" ");
-            attr(&mut out, "href", url)?;
-            out.push('>');
-        }
-        let image = head
-            .image
-            .as_deref()
-            .filter(|url| navigable(url))
-            .map(|url| absolute(url, site.origin));
-        let url = canonical.or_else(|| site.origin.map(|origin| absolute(location, Some(origin))));
-        meta(&mut out, "property", "og:type", "website")?;
-        meta(&mut out, "property", "og:site_name", site.name)?;
-        meta(&mut out, "property", "og:title", title)?;
-        if let Some(description) = &head.description {
-            meta(&mut out, "property", "og:description", description)?;
-        }
-        if let Some(url) = &url {
-            meta(&mut out, "property", "og:url", url)?;
-        }
-        if let Some(image) = &image {
-            meta(&mut out, "property", "og:image", image)?;
-        }
-        let card = if image.is_some() {
-            "summary_large_image"
-        } else {
-            "summary"
-        };
-        meta(&mut out, "name", "twitter:card", card)?;
-        meta(&mut out, "name", "twitter:title", title)?;
-        if let Some(description) = &head.description {
-            meta(&mut out, "name", "twitter:description", description)?;
-        }
-        if let Some(image) = &image {
-            meta(&mut out, "name", "twitter:image", image)?;
+        if let Some(theme_color) = &head.theme_color {
+            emit_theme_color(&mut out, theme_color)?;
         }
         fonts(&mut out, plan)?;
         if !self.keyframes.is_empty() {
@@ -126,6 +88,112 @@ impl Document {
         }
         Ok(out)
     }
+}
+
+/// A view's head as tags in a page's `<head>`, in order, each `(key, name,
+/// value)`: `<meta key="name" content="value">`, and the canonical `<link
+/// rel="canonical" href="value">`. An empty field is none, and a URL that does
+/// not navigate is dropped. `og:url` is the canonical, else `location` where
+/// the site has an origin. `page_head` writes each `data-exact-head`: the
+/// runtime keeps the marked tags as the page moves and leaves any other
+/// (host/web-js/head-tags.js, which `head_cases.tsv` holds to this rule).
+pub fn head_tags(
+    head: &exact_runner::Head,
+    title: &str,
+    site: &Site<'_>,
+    location: &str,
+) -> Vec<(&'static str, &'static str, String)> {
+    let said = |field: &Option<String>| field.clone().filter(|value| !value.is_empty());
+    let url = |field: &Option<String>| {
+        said(field)
+            .filter(|url| navigable(url))
+            .map(|url| absolute(&super::document_url::parsed(&url), site.origin))
+    };
+    let (description, canonical, image) = (
+        said(&head.description),
+        url(&head.canonical),
+        url(&head.image),
+    );
+    let page = canonical
+        .clone()
+        .or_else(|| site.origin.map(|origin| absolute(location, Some(origin))));
+    let card = if image.is_some() {
+        "summary_large_image"
+    } else {
+        "summary"
+    };
+    [
+        ("name", "description", description.clone()),
+        ("name", "robots", said(&head.robots)),
+        ("rel", "canonical", canonical),
+        ("property", "og:type", Some("website".to_owned())),
+        ("property", "og:site_name", Some(site.name.to_owned())),
+        ("property", "og:title", Some(title.to_owned())),
+        ("property", "og:description", description.clone()),
+        ("property", "og:url", page),
+        ("property", "og:image", image.clone()),
+        ("name", "twitter:card", Some(card.to_owned())),
+        ("name", "twitter:title", Some(title.to_owned())),
+        ("name", "twitter:description", description),
+        ("name", "twitter:image", image),
+    ]
+    .into_iter()
+    .filter_map(|(key, name, value)| value.map(|value| (key, name, value)))
+    .collect()
+}
+
+/// Split a balanced `light-dark(light, dark)` expression into its trimmed halves.
+fn light_dark_halves(raw: &str) -> Option<(&str, &str)> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("light-dark(") || !trimmed.ends_with(')') {
+        return None;
+    }
+    let inner = &trimmed["light-dark(".len()..trimmed.len() - 1];
+    let mut depth = 0usize;
+    for (i, byte) in inner.bytes().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => return Some((inner[..i].trim(), inner[i + 1..].trim())),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Emit concrete `<meta name="theme-color" ... data-exact-theme="head">` tags for prerendered HTML.
+/// Values reading CSS variables or `-exact-*` roles wait for browser hydration.
+fn emit_theme_color(out: &mut String, raw: &str) -> Result<(), DocumentError> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.is_empty() || lower.contains("var(") || lower.contains("-exact-") {
+        return Ok(());
+    }
+    let write_tag = |out: &mut String, value: &str, media: Option<&str>| {
+        let mut content = String::new();
+        escape(&mut content, value, true).map_err(|reason| DocumentError {
+            view: 0,
+            reason: format!("the head's `themeColor`: {reason}"),
+        })?;
+        out.push_str("<meta name=\"theme-color\" content=\"");
+        out.push_str(&content);
+        out.push('"');
+        if let Some(media) = media {
+            let _ = write!(out, " media=\"{media}\"");
+        }
+        out.push_str(" data-exact-theme=\"head\">");
+        Ok::<(), DocumentError>(())
+    };
+    if let Some((light, dark)) = light_dark_halves(trimmed) {
+        if !light.is_empty() && !dark.is_empty() {
+            write_tag(out, dark, Some("(prefers-color-scheme: dark)"))?;
+            write_tag(out, light, None)?;
+        }
+    } else {
+        write_tag(out, trimmed, None)?;
+    }
+    Ok(())
 }
 
 /// The first navigation root's selected route heading, as `navigation.js`'s `routeTitle` reads it.
@@ -891,8 +959,10 @@ fn route_table(plan: &Plan) -> exact_route::Table {
                 parent: r.parent.map(|p| p.0 as usize),
                 tab: r.tab,
                 notfound: r.notfound,
+                ..Default::default()
             })
             .collect(),
+        ..Default::default()
     }
 }
 

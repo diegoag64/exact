@@ -24,15 +24,25 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod drag_html;
 mod drag_name;
+mod font_generic;
+pub use font_generic::css_family_name;
 mod http_url;
+pub use drag_html::{
+    canonical_html, css_number, css_value, escape_html, read_piece,
+    resolve_roles as resolve_html_roles, Around, Canonical, Hole as HtmlHole, Part as HtmlPart,
+    Roles as HtmlRoles,
+};
 pub use drag_name::{decode_drag_entries, drag_name_refusal, offered_drag_name, DRAG_NAMES_MARK};
 pub use http_url::{has_http_scheme, http_url_refusal};
 pub mod asm;
 pub mod builder;
 pub mod bytes;
 mod entry;
+pub mod media;
 pub mod pool;
+pub use media::{MEDIA_HAS_MAX, MEDIA_HAS_MIN, MEDIA_MAX_INCLUSIVE, MEDIA_MIN_INCLUSIVE};
 mod unsettled;
 pub use entry::entry_identifier;
 /// ActivityKit's ordered placement identities (LLP 1126.001 WP8).
@@ -76,6 +86,10 @@ pub mod generated {
 }
 
 pub use generated::*;
+
+/// The stack id a host binds to its own font (the control font on Apple).
+/// No plan or runtime font stack has this id.
+pub const HOST_FONT_STACK: u16 = u16::MAX;
 
 impl ParamsRow {
     /// An action call appends `@c` and a serial to the caller's parameter to keep
@@ -338,7 +352,7 @@ pub enum PlanError {
     },
     /// The eight generic stacks at ids 0–7 are missing or out of order.
     GenericStacks,
-    /// A `u16` kernel row cannot carry this many stack ids.
+    /// The plan's stacks reach the reserved host font stack id.
     TooManyStacks(usize),
     /// A node or region nests deeper than [`MAX_SITE_DEPTH`], or its parents
     /// form a cycle; realization recurses once per level.
@@ -747,7 +761,7 @@ impl Plan {
                 coordinates.push(coordinate);
             }
         }
-        if self.stacks.len() > u16::MAX as usize + 1 {
+        if self.stacks.len() > usize::from(HOST_FONT_STACK) {
             return Err(PlanError::TooManyStacks(self.stacks.len()));
         }
         for (i, stack) in self.stacks.iter().enumerate() {
@@ -759,11 +773,8 @@ impl Plan {
             }
         }
         for (i, member) in self.stack_members.iter().enumerate() {
-            let valid = match member.kind {
-                StackMemberKind::Family => member.family.is_some(),
-                _ => member.family.is_none(),
-            };
-            if !valid {
+            // A family member names its family; every other kind is a generic.
+            if (member.kind == StackMemberKind::Family) != member.family.is_some() {
                 return Err(PlanError::StackMember { member: i as u32 });
             }
         }
@@ -808,6 +819,38 @@ impl Plan {
                 field: "state",
             });
         }
+        // @ref LLP 1048.003 D3 — media rules by node (preserving source cascade order within one node).
+        if let Some(i) = self
+            .media
+            .windows(2)
+            .position(|pair| pair[0].node.0 > pair[1].node.0)
+        {
+            return Err(PlanError::BadReference {
+                table: "media",
+                row: i as u32 + 1,
+                field: "node",
+            });
+        }
+        for (i, row) in self.media.iter().enumerate() {
+            if !row.is_valid() {
+                return Err(PlanError::BadReference {
+                    table: "media",
+                    row: i as u32,
+                    field: "flags",
+                });
+            }
+            if row
+                .bindings
+                .iter()
+                .any(|b| self.binding(b).kind != BindingKind::Style)
+            {
+                return Err(PlanError::BadReference {
+                    table: "media",
+                    row: i as u32,
+                    field: "bindings",
+                });
+            }
+        }
         self.validate_texts()?;
         self.validate_site_depth()?;
         self.validate_acyclic_types()
@@ -815,7 +858,25 @@ impl Plan {
 
     /// Every node and region sits at most [`MAX_SITE_DEPTH`] levels below
     /// the root, following node parents and arm regions (no recursion here).
+    /// A site with a parent is in its parent's arm, so a walk out through
+    /// arms (`frame_cut`) follows these same edges and ends too.
     fn validate_site_depth(&self) -> Result<(), PlanError> {
+        let sites = self.nodes.iter().map(|n| ("nodes", n.parent, n.arm));
+        let sites = sites.zip(0..).chain(
+            self.regions
+                .iter()
+                .map(|r| ("regions", r.parent, r.arm))
+                .zip(0..),
+        );
+        for ((table, parent, arm), row) in sites {
+            if parent.is_some_and(|p| self.node(p).arm != arm) {
+                return Err(PlanError::BadReference {
+                    table,
+                    row,
+                    field: "arm",
+                });
+            }
+        }
         // Sites: nodes first, then regions. 0 = unknown, u32::MAX = on the path.
         let first_region = self.nodes.len();
         let mut depth = vec![0u32; first_region + self.regions.len()];
@@ -951,9 +1012,8 @@ impl Plan {
 
     /// This plan without its resources' compiled values (`initial` and
     /// `initial_args`), the data pool rebuilt to hold only what its other
-    /// rows still name. It is what a data module binds with: a source reads
-    /// the plan's declarations there, never the bake's answers, which can be
-    /// most of a baked plan's bytes.
+    /// rows still name. Used where the full plan structure is kept without
+    /// the bake's cached answers; data module binding uses [`Self::for_data_bind`].
     pub fn without_compiled_values(&self) -> Plan {
         let mut plan = self.clone();
         for row in &mut plan.resources {
@@ -976,6 +1036,110 @@ impl Plan {
         });
         plan.data = std::borrow::Cow::Owned(data);
         plan
+    }
+
+    /// This plan reduced to what a running GUI app's data module binds with:
+    /// app identity, source signatures (`sources`, `source_params`), only the
+    /// `types` and `fields` reachable from those signatures, and the string
+    /// pool rebuilt from only the names those tables reference. Drops all UI
+    /// tables, UI-only types/enums, bytecode, data pools, and UI strings so
+    /// op 1 bind requests stay within the 16 MiB logic ABI message limit.
+    pub fn for_data_bind(&self) -> Plan {
+        let mut reachable = vec![false; self.types.len()];
+        let mut stack: Vec<TypesId> = Vec::new();
+        for src in &self.sources {
+            stack.push(src.ty);
+            for p in src.params.iter() {
+                stack.push(self.source_params[p.0 as usize].ty);
+            }
+        }
+        while let Some(id) = stack.pop() {
+            let i = id.0 as usize;
+            if i >= self.types.len() || reachable[i] {
+                continue;
+            }
+            reachable[i] = true;
+            let row = &self.types[i];
+            if let Some(elem) = row.elem {
+                stack.push(elem);
+            }
+            for f in row.fields.iter() {
+                stack.push(self.fields[f.0 as usize].ty);
+            }
+        }
+        let mut remap = vec![None; self.types.len()];
+        let mut next = 0u32;
+        for (i, &keep) in reachable.iter().enumerate() {
+            if keep {
+                remap[i] = Some(TypesId(next));
+                next += 1;
+            }
+        }
+        let map_ty = |id: TypesId| remap[id.0 as usize].expect("reachable type");
+        let mut names =
+            builder::PlanBuilder::new(self.kernel_schema_digest, self.compiler_identity);
+        let mut fields = Vec::new();
+        let mut types = Vec::with_capacity(next as usize);
+        for (i, row) in self.types.iter().enumerate() {
+            if !reachable[i] {
+                continue;
+            }
+            let start = fields.len() as u32;
+            for f in row.fields.iter() {
+                let field = &self.fields[f.0 as usize];
+                fields.push(FieldsRow {
+                    name: names.str(self.str(field.name)),
+                    ty: map_ty(field.ty),
+                });
+            }
+            types.push(TypesRow {
+                kind: row.kind,
+                elem: row.elem.map(map_ty),
+                fields: if row.fields.len == 0 {
+                    FieldsRange::default()
+                } else {
+                    FieldsRange {
+                        start,
+                        len: row.fields.len,
+                    }
+                },
+                name: names.str(self.str(row.name)),
+            });
+        }
+        let mut source_params = Vec::new();
+        let mut sources = Vec::with_capacity(self.sources.len());
+        for row in &self.sources {
+            let start = source_params.len() as u32;
+            for p in row.params.iter() {
+                source_params.push(SourceParamsRow {
+                    ty: map_ty(self.source_params[p.0 as usize].ty),
+                });
+            }
+            sources.push(SourcesRow {
+                name: names.str(self.str(row.name)),
+                params: if row.params.len == 0 {
+                    SourceParamsRange::default()
+                } else {
+                    SourceParamsRange {
+                        start,
+                        len: row.params.len,
+                    }
+                },
+                ty: map_ty(row.ty),
+            });
+        }
+        let base = names.finish().expect("valid plan with interned names");
+        Plan {
+            app_id: self.app_id.clone(),
+            snapshot_entry: self.snapshot_entry.clone(),
+            surface: self.surface.clone(),
+            snapshot_refresh: self.snapshot_refresh,
+            sources,
+            source_params,
+            types,
+            fields,
+            ..base
+        }
     }
 }
 
@@ -1123,6 +1287,13 @@ pub fn runner_owned_source(name: &str) -> bool {
 }
 
 impl Plan {
+    /// Whether a data source that names `app_id` is this plan's app: the
+    /// identity gate (LLP 1023 D5). Unnamed (empty, either side) matches
+    /// anything, so fixtures and stand-ins stay bootable.
+    pub fn is_app(&self, app_id: &str) -> bool {
+        self.app_id.is_empty() || app_id.is_empty() || self.app_id == app_id
+    }
+
     /// The bit a platform holds in a `hatches` row's mask (LLP
     /// 1075.003.000.001 §4.3), in the order the manifest's names are listed.
     pub fn hatch_platform_bit(platform: &str) -> u16 {
@@ -1228,6 +1399,16 @@ impl Plan {
     pub fn resource_each(&self, r: &ResourcesRow) -> Option<(Code, Code)> {
         let mut each = r.each.iter().map(|a| self.arg(a).expr);
         Some((each.next()?, each.next()?))
+    }
+
+    /// Data sources owned by application executors, excluding runner, native-module and HTTP fetch rows.
+    pub fn application_source_rows(&self) -> impl Iterator<Item = &SourcesRow> {
+        self.sources.iter().filter(|row| {
+            let name = self.str(row.name);
+            !runner_owned_source(name)
+                && self.module_named(name).is_none()
+                && self.fetch_named(name).is_none()
+        })
     }
 
     /// The declared row of source `name`, when the runner answers it with

@@ -59,13 +59,23 @@ pub(crate) struct MeasurementToken {
     generation: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeightSource {
+    /// Initial list estimate; never measured for this key.
+    Estimate,
+    /// Restored from departed-key recall; unconfirmed in this incarnation,
+    /// so it yields the report anchor if changed, yet survives re-eviction.
+    Recalled,
+    /// Measured in this incarnation (or seeded across plan replacement).
+    Measured,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct RowHeight {
     height: f64,
     generation: u64,
     measured_epoch: Option<u64>,
-    /// Its height is the list's estimate: no layout has measured the row yet
-    estimated: bool,
+    source: HeightSource,
 }
 
 /// A short-lived anchor around a mutation, sharing an immutable order snapshot.
@@ -97,6 +107,10 @@ pub(crate) struct Anchor {
 }
 
 impl Anchor {
+    pub(super) fn beyond(&self) -> f64 {
+        self.beyond
+    }
+
     /// Only the mounted neighbors travel to the next plan (LLP 1029.000.002 D5).
     pub(super) fn keep_window(&mut self, mut positions: Vec<usize>) {
         if let Some(row) = self.row {
@@ -151,6 +165,7 @@ pub(crate) struct SizeIndex {
     /// A row list's `gap`, which each row's height counts after it: the
     /// rows end that much before their heights' sum (`sizing.rs`).
     gap: f64,
+    recalled: super::recalled::RecalledHeights,
     #[cfg(test)]
     rebuilds: usize,
     #[cfg(test)]
@@ -182,6 +197,7 @@ impl SizeIndex {
             trailing: 0.0,
             leading: 0.0,
             gap: 0.0,
+            recalled: super::recalled::RecalledHeights::default(),
             #[cfg(test)]
             rebuilds: 0,
             #[cfg(test)]
@@ -221,21 +237,48 @@ impl SizeIndex {
         let mut rows = Vec::with_capacity(keys.len());
         let mut generation = self.next_generation;
         let fresh = self.positions.is_empty();
-        for key in keys.iter() {
+        let has_recalled = !self.recalled.is_empty();
+        let mut survivors = 0usize;
+        let mut restored = Vec::new();
+        for (i, key) in keys.iter().enumerate() {
             let row = if let Some(&old) = self.positions.get(key).filter(|_| !fresh) {
+                survivors += 1;
                 self.rows[old]
             } else {
                 generation = next_generation(generation)?;
-                RowHeight {
-                    height: self.estimate,
-                    generation,
-                    measured_epoch: None,
-                    estimated: true,
+                if let Some(body) = has_recalled.then(|| self.recalled.get(key)).flatten() {
+                    restored.push(i);
+                    RowHeight {
+                        height: body + self.gap,
+                        generation,
+                        measured_epoch: None,
+                        source: HeightSource::Recalled,
+                    }
+                } else {
+                    RowHeight {
+                        height: self.estimate,
+                        generation,
+                        measured_epoch: None,
+                        source: HeightSource::Estimate,
+                    }
                 }
             };
             rows.push(row);
         }
         let tree = SumTree::new(&rows)?;
+        for i in restored {
+            self.recalled.remove(&keys[i]);
+        }
+        if survivors < self.rows.len() {
+            for (old, key) in self.order.iter().enumerate() {
+                if !positions.contains_key(key) {
+                    let row = self.rows[old];
+                    if row.source != HeightSource::Estimate && row.height > self.gap {
+                        self.recalled.put(Rc::clone(key), row.height - self.gap);
+                    }
+                }
+            }
+        }
         self.order = Rc::from(keys);
         self.positions = positions;
         self.rows = rows;
@@ -268,6 +311,8 @@ impl SizeIndex {
         let mut fresh = std::collections::BTreeSet::new();
         // Middle keys new to the index, which `positions` must gain.
         let mut added = Vec::new();
+        let mut restored = Vec::new();
+        let has_recalled = !self.recalled.is_empty();
         let mut generation = self.next_generation;
         let mut rows = Vec::with_capacity(self.len() - (end - start) + middle.len());
         rows.extend_from_slice(&self.rows[..start]);
@@ -302,17 +347,40 @@ impl SizeIndex {
                 None => {
                     added.push(i);
                     generation = next_generation(generation)?;
-                    RowHeight {
-                        height: self.estimate,
-                        generation,
-                        measured_epoch: None,
-                        estimated: true,
+                    if let Some(body) = has_recalled.then(|| self.recalled.get(key)).flatten() {
+                        restored.push(i);
+                        RowHeight {
+                            height: body + self.gap,
+                            generation,
+                            measured_epoch: None,
+                            source: HeightSource::Recalled,
+                        }
+                    } else {
+                        RowHeight {
+                            height: self.estimate,
+                            generation,
+                            measured_epoch: None,
+                            source: HeightSource::Estimate,
+                        }
                     }
                 }
             });
         }
         rows.extend_from_slice(&self.rows[end..]);
         self.tree.replace(&rows, &self.rows)?;
+        for i in restored {
+            self.recalled.remove(&middle[i].0);
+        }
+        for (rel, dst) in moved.iter().enumerate() {
+            if dst.is_none() {
+                let old = start + rel;
+                let row = self.rows[old];
+                if row.source != HeightSource::Estimate && row.height > self.gap {
+                    self.recalled
+                        .put(Rc::clone(&self.order[old]), row.height - self.gap);
+                }
+            }
+        }
         let after = start + middle.len();
         self.positions.retain(|_, position| {
             if *position >= end {
@@ -342,7 +410,7 @@ impl SizeIndex {
     #[cfg(test)]
     pub(crate) fn fingerprint(&self) -> String {
         format!(
-            "{:?} {:?} {:?} {} {} {:?} {:?}",
+            "{:?} {:?} {:?} {} {} {:?} {:?} {:?}",
             self.order,
             self.positions
                 .iter()
@@ -351,7 +419,8 @@ impl SizeIndex {
             self.next_generation,
             self.epoch,
             self.tree.sums,
-            self.tree.measured
+            self.tree.measured,
+            self.recalled.ordered_entries()
         )
     }
 
@@ -376,9 +445,12 @@ impl SizeIndex {
         self.rows.get(index).map(|row| row.height)
     }
 
-    /// Whether the row's height is still the list's estimate, never measured.
+    /// Whether the row's height has not been measured in this incarnation
+    /// (either the list estimate or a height recalled after leaving the source).
     pub(crate) fn estimated(&self, index: usize) -> bool {
-        self.rows.get(index).is_some_and(|row| row.estimated)
+        self.rows
+            .get(index)
+            .is_some_and(|row| row.source != HeightSource::Measured)
     }
 
     /// The lead plus the height of rows `[0, end)`, including `end == len()`; O(log N).
@@ -434,10 +506,12 @@ impl SizeIndex {
     }
 
     /// A new estimate (`estimate`, the gap after a row included) and gap:
-    /// the rows at `kept` (sorted positions) keep their sizes and
-    /// measurements, moved by the change of gap, but for one of no extent
-    /// (not displayed, so no gap around it), which stays at none; every
-    /// other row takes the estimate, unmeasured. O(N).
+    /// every row in `kept` and every row with a measured or recalled size
+    /// keeps its size, moved by the change of gap (except one of no extent,
+    /// which is not displayed and has no gap around it); only unmeasured
+    /// estimated rows take the new estimate. Recalled heights are preserved
+    /// across estimate changes and cleared only on width/typography
+    /// invalidation (`clear_recalled`). O(N).
     pub(crate) fn resize(
         &mut self,
         estimate: f64,
@@ -448,14 +522,14 @@ impl SizeIndex {
         let gap = valid_height(gap)?;
         let mut rows = self.rows.clone();
         for (i, row) in rows.iter_mut().enumerate() {
-            if kept.binary_search(&i).is_ok() {
+            if kept.binary_search(&i).is_ok() || row.source != HeightSource::Estimate {
                 if row.height > 0.0 {
                     row.height = (row.height - self.gap + gap).max(gap);
                 }
             } else {
                 row.height = estimate;
                 row.measured_epoch = None;
-                row.estimated = true;
+                row.source = HeightSource::Estimate;
             }
         }
         self.tree = SumTree::new(&rows)?;
@@ -624,15 +698,42 @@ impl SizeIndex {
             size
         }
     }
+    /// Drop departed-key height recall on cross-size or typography invalidation
+    /// (ordinary non-in-place data updates call `invalidate_all` alone and keep it).
+    pub(crate) fn clear_recalled(&mut self) {
+        self.recalled.clear();
+    }
+
     /// A previous plan's measured size estimates a surviving row until the new
     /// layout measures it. A zero estimate would keep changed content offscreen.
     pub(super) fn seed_height(&mut self, key: &str, size: f64) -> Result<(), IndexError> {
         if let Some(i) = self.position(key).filter(|_| size > 0.0) {
             self.tree.set(i, size)?;
             self.rows[i].height = size;
-            self.rows[i].estimated = false;
+            self.rows[i].source = HeightSource::Measured;
         }
         Ok(())
+    }
+
+    /// Update an unmeasured row's height to its positive provisional laid-out
+    /// size without marking it measured or upgrading `source` (LLP 1010 §6.5).
+    pub(super) fn set_provisional_height_at(
+        &mut self,
+        i: usize,
+        height: f64,
+    ) -> Result<bool, IndexError> {
+        let height = valid_height(height)?;
+        if height <= 0.0
+            || self.rows.get(i).is_none_or(|row| {
+                row.measured_epoch == Some(self.epoch)
+                    || (row.height - height).abs() <= MEASURE_NOISE
+            })
+        {
+            return Ok(false);
+        }
+        self.tree.set(i, height)?;
+        self.rows[i].height = height;
+        Ok(true)
     }
 
     pub(crate) fn set_measured_height(
@@ -667,7 +768,7 @@ impl SizeIndex {
         self.tree.set(i, height)?;
         self.rows[i].height = height;
         self.rows[i].measured_epoch = Some(self.epoch);
-        self.rows[i].estimated = false;
+        self.rows[i].source = HeightSource::Measured;
         self.tree.set_epoch(i, self.epoch);
         Ok(true)
     }

@@ -304,11 +304,7 @@ impl<D: DataSource> Presenter<D> {
             route,
             sheet: sheet.unwrap_or_default(),
             stacked_sheets,
-            popover: self
-                .alert
-                .as_ref()
-                .filter(|_| self.alert_root().is_some() && self.alert_takes_back())
-                .map_or(0, |open| open.serial),
+            popover: self.dismissible_alert().map_or(0, |open| open.serial),
             menu: self.menu.unwrap_or_default(),
             window: self.surface().map_or(0, |window| window.serial),
             opening: self.requests.opening_back_layers.clone(),
@@ -415,14 +411,17 @@ impl<D: DataSource> Presenter<D> {
                 self.activate_with(control, now_ms, false);
                 None
             }
-            Back::Navigate(root, location) => self
-                .host
-                .dispatch_at(root, Event::Navigate(location), now_ms)
-                .or(self.after_commit()),
-            Back::Pop(visit) => match self.host.host_back(visit, now_ms) {
-                Ok(_) => self.after_commit(),
+            // A Back by the root's `navigate` or a pop starts no work of the person's (LLP 1123
+            // D6); the authored control's press above is theirs
+            Back::Navigate(root, location) => self.not_the_persons(|p| {
+                (p.host)
+                    .dispatch_at(root, Event::Navigate(location), now_ms)
+                    .or(p.after_commit())
+            }),
+            Back::Pop(visit) => self.not_the_persons(|p| match p.host.host_back(visit, now_ms) {
+                Ok(_) => p.after_commit(),
                 Err(error) => Some(error),
-            },
+            }),
             Back::Refused => Some(
                 "system Back refused: the route's navigationBack control is disabled or has no press handler"
                     .into(),
@@ -451,7 +450,9 @@ impl<D: DataSource> Presenter<D> {
         let Some(root) = self.navigation_root() else {
             return false;
         };
-        let error = self.host.host_forward(root, now_ms).or(self.after_commit());
+        // A Forward starts no work of the person's, as a Back by the root's `navigate` (LLP 1123 D6)
+        let error =
+            self.not_the_persons(|p| p.host.host_forward(root, now_ms).or(p.after_commit()));
         if let Some(error) = error {
             self.host.log(error);
         }

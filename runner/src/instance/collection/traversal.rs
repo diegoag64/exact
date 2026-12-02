@@ -9,6 +9,13 @@ impl Collection {
             stack.extend(row.row.roots.iter().filter(|c| inner.may_hold(c)));
         }
     }
+    /// [`Self::add_children`] for a walk that changes the rows' lists.
+    pub(in crate::instance) fn add_children_mut<'a>(&'a mut self, stack: &mut Vec<&'a mut Child>) {
+        let Some(inner) = &self.inner else { return };
+        for row in &mut self.mounted {
+            stack.extend(row.row.roots.iter_mut().filter(|c| inner.may_hold(&**c)));
+        }
+    }
     /// How many rows the list has, mounted or not.
     pub(in crate::instance) fn logical_len(&self) -> usize {
         self.index.len()
@@ -318,6 +325,8 @@ impl Tree {
                 axis: c.axis,
                 parent: c.parent,
                 restored: c.restored,
+                live: c.live,
+                at_end: c.at_end,
                 seeking: c.target.is_some() && !c.request_waits(),
                 waiting: c.request_waits(),
                 request: c.request,
@@ -381,7 +390,10 @@ impl Tree {
         let Some(c) = find_collection_mut(&mut self.children, view) else {
             return;
         };
-        if revision != c.revision {
+        if revision < c.offset_revision || revision > c.revision {
+            return;
+        }
+        if revision < c.revision && c.correction.is_some() {
             return;
         }
         if let Some(g) = c
@@ -391,8 +403,10 @@ impl Tree {
         {
             g.offset = offset;
             g.scroll_sequence = sequence;
-            // Main applied this snapshot's correction before noting travel.
-            c.correction = None;
+            if revision == c.revision {
+                // Main applied this snapshot's correction before noting travel.
+                c.correction = None;
+            }
         }
     }
 
@@ -483,7 +497,7 @@ impl Tree {
             for row in &mut collection.mounted {
                 row.epoch = advance(&mut collection.next_epoch)?;
             }
-            advance(&mut collection.revision)?;
+            collection.bump_revision()?;
         }
         Ok(())
     }

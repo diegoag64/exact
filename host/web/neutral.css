@@ -208,8 +208,10 @@
      author's the same way.
      Something pressable in a row answers as the look's controls do, with a wash over whatever ground it has and
      never the dim the shell gives a pressable that is no row: the hover's (above, and here for a row that is a link
-     of text) and a stronger one while it is held. An authored press replaces it, as it replaces the dim. The
-     keyboard's ring is drawn inside the row, where the list's own clip cannot cut it. */
+     of text) and a stronger one while it is held. An authored press replaces it, as it replaces the dim: the input
+     glue marks a pressed node that writes its own press `data-exact-press-own`, since a selector on `style` text is
+     matched again at every inline style change. The keyboard's ring is drawn inside the row, where the list's own
+     clip cannot cut it. */
   /* A row's inset (LLP 1138): the cell's margin at each end, the row's box the cell, as the kernel's `list-row-inset`
      gives every host that lays out itself. The row is the list's child, the one in a windowed row's wrapper, or a
      swipe's content, its first child where the swipe has no leading actions (a `delete=` row's); the swipe itself takes
@@ -220,14 +222,14 @@
   @media (any-hover: hover) { :where(html:not([data-exact-input="touch"])) {
     #exact-root :where([data-listrows], [data-listrows] > :is([data-listitemkey], [data-exact-list-item])) > a[data-view][href]:hover:not([disabled]:not([disabled="false"]), [disabled]:not([disabled="false"]) *, [data-button-style], [data-exact-surface], :has(:is(button, a[href], input, select, textarea, [data-exact-on~="press"]):hover)) { background-image: var(--exact-hover-wash, linear-gradient(var(--exact-wash) 0 0)); --exact-wash: var(--exact-quaternary-fill); }
   } }
-  #exact-root [data-listrows] :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [style*="--exact-press:"], [style*="--exact-press-translate:"], [style*="--exact-press-opacity:"], [style*="--exact-press-background-color:"], [style*="--exact-press-color:"], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a) { background-image: linear-gradient(var(--exact-tertiary-fill) 0 0); }
+  #exact-root [data-listrows] :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [data-exact-press-own], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a) { background-image: linear-gradient(var(--exact-tertiary-fill) 0 0); }
   /* Hide the platform separators beside the row's own press (D16), including windowed and swipe content roots.
      Controls inside a row keep their own feedback; authored cards and shadows keep their own ground and edges. */
-  #exact-root [data-listrows] > :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [style*="--exact-press:"], [style*="--exact-press-translate:"], [style*="--exact-press-opacity:"], [style*="--exact-press-background-color:"], [style*="--exact-press-color:"], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a, [data-exact-said~="background-color"], [data-exact-said~="background-image"]):not([data-exact-said~="box-shadow"]),
-  #exact-root [data-listrows] > :is([data-listitemkey], [data-exact-list-item]):has(> :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [style*="--exact-press:"], [style*="--exact-press-translate:"], [style*="--exact-press-opacity:"], [style*="--exact-press-background-color:"], [style*="--exact-press-color:"], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a, [data-exact-said~="background-color"], [data-exact-said~="background-image"])):not([data-exact-said~="box-shadow"]),
-  #exact-root [data-listrows] > [swipecontent]:has(> :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [style*="--exact-press:"], [style*="--exact-press-translate:"], [style*="--exact-press-opacity:"], [style*="--exact-press-background-color:"], [style*="--exact-press-color:"], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a, [data-exact-said~="background-color"], [data-exact-said~="background-image"]):first-child):not([data-exact-said~="box-shadow"]),
-  #exact-root [data-listrows] > :is([data-listitemkey], [data-exact-list-item]):has(> [swipecontent] > :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [style*="--exact-press:"], [style*="--exact-press-translate:"], [style*="--exact-press-opacity:"], [style*="--exact-press-background-color:"], [style*="--exact-press-color:"], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a, [data-exact-said~="background-color"], [data-exact-said~="background-image"]):first-child):not([data-exact-said~="box-shadow"]),
-  #exact-root [data-listrows] > :not([data-exact-said~="box-shadow"]):has(+ :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [style*="--exact-press:"], [style*="--exact-press-translate:"], [style*="--exact-press-opacity:"], [style*="--exact-press-background-color:"], [style*="--exact-press-color:"], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a, [data-exact-said~="background-color"], [data-exact-said~="background-image"]), + :is([data-listitemkey], [data-exact-list-item]) > :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [style*="--exact-press:"], [style*="--exact-press-translate:"], [style*="--exact-press-opacity:"], [style*="--exact-press-background-color:"], [style*="--exact-press-color:"], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a, [data-exact-said~="background-color"], [data-exact-said~="background-image"]), + [swipecontent] > :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [style*="--exact-press:"], [style*="--exact-press-translate:"], [style*="--exact-press-opacity:"], [style*="--exact-press-background-color:"], [style*="--exact-press-color:"], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a, [data-exact-said~="background-color"], [data-exact-said~="background-image"]):first-child, + :is([data-listitemkey], [data-exact-list-item]) > [swipecontent] > :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [style*="--exact-press:"], [style*="--exact-press-translate:"], [style*="--exact-press-opacity:"], [style*="--exact-press-background-color:"], [style*="--exact-press-color:"], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a, [data-exact-said~="background-color"], [data-exact-said~="background-image"]):first-child) { box-shadow: none; &[data-exact-list-item] > :not([data-exact-said~="box-shadow"]) { box-shadow: none; } }
+  #exact-root [data-listrows] > :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [data-exact-press-own], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a, [data-exact-said~="background-color"], [data-exact-said~="background-image"]):not([data-exact-said~="box-shadow"]),
+  #exact-root [data-listrows] > :is([data-listitemkey], [data-exact-list-item]):has(> :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [data-exact-press-own], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a, [data-exact-said~="background-color"], [data-exact-said~="background-image"])):not([data-exact-said~="box-shadow"]),
+  #exact-root [data-listrows] > [swipecontent]:has(> :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [data-exact-press-own], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a, [data-exact-said~="background-color"], [data-exact-said~="background-image"]):first-child):not([data-exact-said~="box-shadow"]),
+  #exact-root [data-listrows] > :is([data-listitemkey], [data-exact-list-item]):has(> [swipecontent] > :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [data-exact-press-own], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a, [data-exact-said~="background-color"], [data-exact-said~="background-image"]):first-child):not([data-exact-said~="box-shadow"]),
+  #exact-root [data-listrows] > :not([data-exact-said~="box-shadow"]):has(+ :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [data-exact-press-own], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a, [data-exact-said~="background-color"], [data-exact-said~="background-image"]), + :is([data-listitemkey], [data-exact-list-item]) > :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [data-exact-press-own], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a, [data-exact-said~="background-color"], [data-exact-said~="background-image"]), + [swipecontent] > :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [data-exact-press-own], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a, [data-exact-said~="background-color"], [data-exact-said~="background-image"]):first-child, + :is([data-listitemkey], [data-exact-list-item]) > [swipecontent] > :is(button, a[data-view][href], [data-exact-on~="press"])[data-pressed]:not(:disabled, [data-button-style], [data-native], input, select, textarea, [data-action], [data-exact-press-own], [data-exact-on~="pointerdown"], [data-exact-on~="pointerup"], [data-exact-surface], [data-exact-text] a, [data-exact-said~="background-color"], [data-exact-said~="background-image"]):first-child) { box-shadow: none; &[data-exact-list-item] > :not([data-exact-said~="box-shadow"]) { box-shadow: none; } }
   #exact-root [data-listrows] :is(button:not([data-native]), a[data-view][href], [data-exact-on~="press"]):focus-visible { outline-offset: -2px; }
 
   /* A row that navigates shows no chevron (D4.16), as a web app's rows do not, where iOS draws its disclosure
@@ -321,7 +323,7 @@
   #exact-root [data-groupedrowseparator]:is([role="tablist"]:has(> button[data-button-style][role="tab"], > :where([data-exact-list-item]) > button[data-button-style][role="tab"]):not(:has(> [aria-controls], > :where([data-exact-list-item]) > [aria-controls])), [role="radiogroup"]:has(> button[data-button-style][role="radio"], > :where([data-exact-list-item]) > button[data-button-style][role="radio"])) { width: auto; background-color: transparent; border-radius: 0; }
 
   /* The root tab bar, narrow: a bar of the page's ground under a 1 px line, each tab its symbol over its label, the
-     selected one in the accent. As UIKit's, the root's bar along the bottom (`placeTabBar` in routes.js) reaches the
+     selected one in the accent. As UIKit's, the root's bar along the bottom (`placeTabBar` in tab-bar.js) reaches the
      window's bottom and sides while its tabs keep inside the safe area, above the home indicator
      (`viewport-fit=cover`). */
   :where(#exact-root [role="tablist"]:has(> [role="tab"][aria-controls], > :where([data-exact-list-item]) > [role="tab"][aria-controls])) { background-color: var(--exact-background); box-shadow: none; border-top: 1px solid var(--exact-separator); }
@@ -334,6 +336,15 @@
   :where(#exact-root [data-exact-above-tab-bar]) { --exact-safe-area-inset-bottom: 0px; }
   :where(#exact-root [data-exact-above-tab-bar] :is(:modal, :popover-open)) { --exact-safe-area-inset-bottom: env(safe-area-inset-bottom, 0px); }
   #exact-root :is([role="tablist"], [role="tablist"] > :where([data-exact-list-item])) > button[role="tab"][aria-controls]:is([data-button-style="bordered"], [data-button-style="gray"]) { min-height: 3.5rem; border: none; padding: .375rem .5rem; font-size: .75rem; --exact-button-leading-areas: "image" "space" "title"; --exact-button-columns: minmax(var(--exact-button-title-min, min-content), auto); --exact-button-space: var(--exact-button-row-space); --exact-button-space-width: 0px; --exact-button-space-height: 2px; justify-items: center; }
+  /* In the root's bar along the bottom, the bar's padding is the room below a tab's label, so the look's tab gives up
+     as much of its padding as the inset covers of its bottom padding: its minimum height (3.5rem at a zero inset) is
+     that much less, and the padding it keeps is split evenly above and below. Where that reduced minimum still sets
+     the bar's height, the bar is as much shorter, and a tab's face, centred, ends half that much nearer the inset; at
+     any height the tab takes, its face is centred where it was at that height. A tab whose author wrote a block padding
+     edge skips this, keeping the look's minimum and its padding on an edge the author did not write. A tab that keeps
+     the default `overflow: clip` (index.html) and ends at the bar's content edge stops its face there, short of the
+     padding; an offset moves the tab, its clip with it. */
+  #exact-root :is([role="tablist"][data-exact-tab-bar], [role="tablist"][data-exact-tab-bar] > :where([data-exact-list-item])) > button[role="tab"][aria-controls]:is([data-button-style="bordered"], [data-button-style="gray"]):not([data-exact-said~="padding-block"], [data-exact-padding-top], [data-exact-padding-bottom]) { min-height: calc(3.5rem - min(.375rem, env(safe-area-inset-bottom, 0px))); padding-block: calc(.375rem - min(.375rem, env(safe-area-inset-bottom, 0px)) / 2); }
   #exact-root :is([role="tablist"], [role="tablist"] > :where([data-exact-list-item])) > button[role="tab"][aria-controls]:is([data-button-style="bordered"], [data-button-style="gray"]) > img { width: 1.375rem; height: 1.375rem; }
   #exact-root :is([role="tablist"], [role="tablist"] > :where([data-exact-list-item])) > button[role="tab"][aria-controls]:is([data-button-style="bordered"], [data-button-style="gray"]):enabled { color: var(--exact-secondary-label); }
   #exact-root :is([role="tablist"], [role="tablist"] > :where([data-exact-list-item])) > button[role="tab"][aria-controls]:is([data-button-style="bordered"], [data-button-style="gray"]):enabled[aria-selected="true"] { color: var(--exact-accent, AccentColor); }
@@ -371,7 +382,7 @@
   /* A level-1 heading in a route's bar stands where iOS draws its large title, in a bar that collapses as the page
      scrolls. The web's bar never collapses, so the title keeps its level's size (`title1`, LLP 1115 D3) and takes at
      least the large title's line, centred in it by equal margins: the bar is as tall as with the large title, and the
-     title stays centred beside the bar's buttons. The line uses iOS's large-title line height, 1.2 (about 41 pt for
+     title's line stays centred in the bar. The line uses iOS's large-title line height, 1.2 (about 41 pt for
      its 34 pt). Wasm supplies the large title's size from the kernel's ramp at the current root; the JS target uses
      the style's proportional `rem` size. A title with no text yet keeps the line, and so does a smaller size
      or line height the author writes, as on iOS, where the bar reads neither. Margins leave the heading's box to the
@@ -400,11 +411,17 @@
      author wrote `appearance: none` on, or anything in it (navigation.js makes no item of it). A symbol
      beside words (a title's chevron, a chip's) or inside a box of the item's keeps its size (the LLP says how iOS
      draws those). Only native face text is ignored when empty; custom text can still draw an authored box. */
-  #exact-root :is([navigationkey], [navigationkey] > :where([data-exact-list-item])) > header[data-exact-bar] :is(button, [data-exact-on~="press"]):not([data-exact-said~="appearance"], :is([data-exact-said~="appearance"], [role="tablist"], [role="status"], [popover], dialog, :is(button, [data-exact-on~="press"]):not(:has([data-exact-text][role="heading"]))) *, :has(> :not(img[data-symbol-path], :where(button[data-button-style]) > [data-exact-text]:empty))) {
+  #exact-root :is([navigationkey], [navigationkey] > :where([data-exact-list-item])) > header[data-exact-bar] :is(button, [data-exact-on~="press"]):not([data-exact-said~="appearance"], :is([data-exact-said~="appearance"], [role="tablist"], [role="status"], [popover], dialog, :is(button, [data-exact-on~="press"]):not(:has([data-exact-text][role="heading"]))) *, :has(> :not(img[data-symbol-path], :where(button[data-button-style]) > [data-exact-text]:empty, :where(button[data-button-style]) > :not(img, [data-exact-text]):where(:empty, :has(> [data-exact-text]:only-child))))) {
     & > img[data-symbol-path] { font-size: 1.2941rem !important; width: calc(var(--exact-symbol-scale, 1) * 1em) !important; height: calc(var(--exact-symbol-scale, 1) * 1em) !important; }
     & > img[data-symbol-path]:not([data-symbol-path=""], [data-symbol-source^="symbol:icon||"]) { --exact-symbol-scale: 1.2; }
     &[data-button-style] > img[data-symbol-path] { margin: calc((1rem - var(--exact-symbol-scale, 1) * 1em) / 2); }
   }
+  /* A bar button's badge (#2489: a filled box beside a header or bottom-toolbar button's face, empty for an
+     indicator dot or holding one text): shares the symbol's cell so the button keeps its size; what the author
+     wrote on the box wins. */
+  :where(#exact-root :is(header, [toolbarPlacement="bottom"]) button[data-button-style]:not([role="tab"]) > :not(img, [data-exact-text])) { grid-area: image; justify-self: start; align-self: start; margin-inline-start: calc(50% + .3125rem); box-sizing: border-box; border-radius: .5625rem; background-color: var(--exact-system-red); pointer-events: none; }
+  :where(#exact-root :is(header, [toolbarPlacement="bottom"]) button[data-button-style]:not([role="tab"]) > :not(img, [data-exact-text]):empty) { min-width: calc(1.125rem / 2); height: calc(1.125rem / 2); }
+  :where(#exact-root :is(header, [toolbarPlacement="bottom"]) button[data-button-style]:not([role="tab"]) > :not(img, [data-exact-text]):not(:empty)) { min-width: 1.125rem; height: 1.125rem; padding-inline: .3125rem; display: flex; align-items: center; justify-content: center; color: #fff; font-size: .8125rem; font-weight: 400; white-space: nowrap; }
   /* A pressable nobody styled in a bar dims where a pointer hovers, as a bar button dims under a finger on iOS, in
      place of the unsaid wash, which would fill a box the button does not show (around a chevron or a word). It dims
      to the shell's press dim. The rule weighs no more than
@@ -442,6 +459,26 @@
      over a neighbour or pushing the bar's buttons off the screen, as UIKit's navigation bar truncates its title.
      Unsaid only: an author's own `white-space`, `overflow` or `text-overflow` wins. */
   :where(#exact-root :is([navigationkey], :is([navigationPresentation="modal"], [navigationPresentation="popover"]), :is([navigationkey], :is([navigationPresentation="modal"], [navigationPresentation="popover"])) > :where([data-exact-list-item])) > header:where(:not([data-exact-site], [data-exact-said~="appearance"]))) :where(h1, h2, h3, h4, h5, h6, [role="heading"]) { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* A word beside a bar's title shares the title's middle. Centred by their boxes, a button's word and a larger title
+     keep their capitals' middles level, as the system font sets its capitals in the middle of its line, but not their
+     baselines, and the word reads as sitting high. So in a route's bar that holds a word the title rises by half of how
+     much further its capitals reach above its x-height than the bar's text's do, which gives the two x-heights one
+     middle, the line CSS takes as the middle of text (`vertical-align: middle`, CSS 2.1 §10.8.1). A word is a button's
+     among the header's own children, other than the author's Back control the bar hides (`data-exact-bar-back`), or the
+     words of the Back the bar draws (`data-exact-back-word`, navigation.js); a title is a heading among them. The bar's
+     text is measured on the header, whose font its buttons inherit (`--exact-bar-cap`, `--exact-bar-ex`). The rise
+     (`--exact-title-rise`) is a `translate`, which an author's own replaces whole; it moves no box, so the bar's layout
+     and the kernel's (`neutral_title_layout`) stay as they are, but it makes the title a stacking context, painted over
+     what it overlaps. So a bar of a modal or a popover route is left alone, as one may be laid out as a dialog with its
+     title over its close button. */
+  @property --exact-bar-cap { syntax: "<length>"; inherits: true; initial-value: 0px; }
+  @property --exact-bar-ex { syntax: "<length>"; inherits: true; initial-value: 0px; }
+  @property --exact-title-rise { syntax: "<length>"; inherits: false; initial-value: 0px; }
+  :where(#exact-root :is([navigationkey], [navigationkey] > [data-exact-list-item]):not([navigationPresentation="modal"], [navigationPresentation="popover"], :is([navigationPresentation="modal"], [navigationPresentation="popover"]) > *) > header[data-exact-bar]:is([data-exact-back-word], :has(> button:not([data-exact-bar-back]) > [data-exact-text]:not(:empty)))) {
+    --exact-bar-cap: 1cap;
+    --exact-bar-ex: 1ex;
+    & > :where(h1, h2, h3, h4, h5, h6, [role="heading"]) { --exact-title-rise: calc((1cap - 1ex - (var(--exact-bar-cap) - var(--exact-bar-ex))) / 2); translate: 0 calc(-1 * var(--exact-title-rise)); }
+  }
   /* Replace a sheet bar's symbol-only button with its accessible name (LLP 1116.020 D2), as a web dialog's actions
      are words, but for a close symbol after the title, which is a web dialog's close button. Size it to that word,
      preserving the look's padding even when the symbol had an authored width. A word that cannot fit ends in an
@@ -477,14 +514,16 @@
 
   /* A popover is a raised surface, and opens at its invoker: under it, from its inline start, and where that does not
      fit, the other way. A menu's rows are rows: the label's ink (red when destructive), a wash under the pointer. A
-     context menu opens at the pointer (the runtimes leave it there, `--exact-context-x`, `-y`), and one whose author wrote
-     `left` or `top` opens at that point (`--exact-inset-x`, `-y`), each the other way where it does not fit. An `alertdialog`
+     context menu opens at the pointer (the runtimes leave it there, `--exact-context-x`, `-y`, and mark the popover
+     `data-exact-context-point`), and one whose author wrote `left` or `top` opens at that point (`--exact-inset-x`, `-y`,
+     marked `data-exact-inset-point`), each the other way where it does not fit. An `alertdialog`
      popover stays centred, but a chooser its invoker opened (LLP 1021: actions, at most a cancel, no text or field;
      navigation.js marks it `data-exact-chooser`) is drawn there as a menu headed by its name, as the Mac draws one,
      with no row for its cancel where Escape and a click outside cancel (any popover but a `manual` one). The page is
      not told the kernel's shape, so one with text stays centred even where the kernel calls it a chooser. */
   :where(#exact-root [popover]) { border: none; border-radius: calc(12px * var(--exact-curve-reach)); corner-shape: var(--exact-curve); padding: 0; background-color: var(--exact-secondary-grouped-background); color: var(--exact-label); box-shadow: var(--exact-raised); }
-  :where(#exact-root [popover]:is([role="menu"], [data-exact-chooser])) { box-sizing: border-box; min-width: 11rem; max-width: min(20rem, calc(100vw - 16px)); padding: 4px; }
+  :where(#exact-root [popover]:is([role="menu"], [data-exact-chooser])) { box-sizing: border-box; min-width: 11rem; max-width: min(20rem, calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
+  :where(#exact-root [popover]:is([role="menu"], [data-exact-chooser]) > *) { flex-shrink: 0; }
   /* A popover of the author's own content keeps it off its edges by the web's margin, as UIKit's and AppKit's keep a
      view controller's content inside its layout margins (16 pt); the browser has none of its own. In `rem`, so it is
      one value across the page that follows the reader's text size, not the popover's font. */
@@ -496,19 +535,36 @@
      takes none. */
   @supports (position-area: block-end) {
     :where(#exact-root [popover]:is(:not([role="alertdialog"]), [data-exact-chooser])) { inset: auto; margin: 4px 16px 4px 0; position-area: block-end span-inline-end; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; }
+    :where(#exact-root [popover]:is([role="menu"], [data-exact-chooser])) { position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline, --exact-menu-down-span, --exact-menu-clamp; }
+    :where(#exact-root [popover]:is([role="menu"], [data-exact-chooser])[data-exact-popover-lower]) { position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline, --exact-menu-up-span, --exact-menu-clamp-bottom; }
     :where(:root:dir(rtl)) :where(#exact-root [popover]:is(:not([role="alertdialog"]), [data-exact-chooser])) { margin-left: 16px; margin-right: 0; }
-    :where(#exact-root [popover][style*="--exact-context-x"]) { margin: 0; position-area: none; left: var(--exact-context-x); top: var(--exact-context-y); position-try-fallbacks: --exact-context-start, --exact-context-up, --exact-context-up-start; }
-    :where(#exact-root [popover][style*="--exact-inset-x"]) { margin-inline: 0; position-area: none; position-try-fallbacks: --exact-inset-start, --exact-inset-up, --exact-inset-up-start; }
+    :where(#exact-root [popover][data-exact-context-point]) { margin: 0; position-area: none; left: var(--exact-context-x); top: var(--exact-context-y); position-try-fallbacks: --exact-context-start, --exact-context-up, --exact-context-up-start, --exact-context-clamp-x, --exact-context-clamp; }
+    :where(#exact-root [popover][data-exact-context-point][data-exact-popover-lower]) { position-try-fallbacks: --exact-context-start, --exact-context-up, --exact-context-up-start, --exact-context-up-clamp-x, --exact-context-clamp-bottom; }
+    :where(#exact-root [popover][data-exact-inset-point]) { margin-inline: 0; position-area: none; position-try-fallbacks: --exact-inset-start, --exact-inset-up, --exact-inset-up-start, --exact-inset-up-clamp-x, --exact-inset-clamp-bottom; }
     :where(#exact-root [popover][data-exact-inset-author]:is(:not([role="alertdialog"]), [data-exact-chooser])) { margin: 0; position-area: none; position-try-fallbacks: none; }
+    /* Closed, a popover has no fallback, its author's included: WebKit holds a document's first paint until `load`
+       while an element it does not render has one (measured in WebKit 27.2). A sheet that lays a closed popover out,
+       on hover or through a close transition, declares that popover's fallbacks there with `!important`. */
+    :where(#exact-root [popover]:not(:popover-open)) { position-try-fallbacks: none !important; }
   }
   #exact-root [data-exact-chooser]:not([popover="manual" i]) > button:not([data-exact-on~="press"]) { display: none !important; }
   :where(#exact-root [data-exact-chooser][aria-label])::before { content: attr(aria-label) / ""; display: block; padding: .25em .625em; color: var(--exact-secondary-label); font-size: smaller; }
+  @position-try --exact-menu-down-span { position-area: block-end span-all; margin: 4px 8px; }
+  @position-try --exact-menu-up-span { position-area: block-start span-all; margin: 4px 8px; }
+  @position-try --exact-menu-clamp { position-area: none; margin: 0; left: auto; right: 8px; top: 8px; bottom: auto; }
+  @position-try --exact-menu-clamp-bottom { position-area: none; margin: 0; left: auto; right: 8px; top: auto; bottom: 8px; }
   @position-try --exact-context-start { left: auto; right: calc(100% - var(--exact-context-x)); }
   @position-try --exact-context-up { top: auto; bottom: calc(100% - var(--exact-context-y)); }
   @position-try --exact-context-up-start { left: auto; right: calc(100% - var(--exact-context-x)); top: auto; bottom: calc(100% - var(--exact-context-y)); }
+  @position-try --exact-context-clamp-x { left: auto; right: 8px; }
+  @position-try --exact-context-up-clamp-x { left: auto; right: 8px; top: auto; bottom: calc(100% - var(--exact-context-y)); }
+  @position-try --exact-context-clamp { left: auto; right: 8px; top: 8px; bottom: auto; }
+  @position-try --exact-context-clamp-bottom { left: auto; right: 8px; top: auto; bottom: 8px; }
   @position-try --exact-inset-start { left: auto; right: calc(100% - var(--exact-inset-x)); }
   @position-try --exact-inset-up { top: auto; bottom: calc(100% - var(--exact-inset-y)); }
   @position-try --exact-inset-up-start { left: auto; right: calc(100% - var(--exact-inset-x)); top: auto; bottom: calc(100% - var(--exact-inset-y)); }
+  @position-try --exact-inset-up-clamp-x { left: auto; right: 8px; top: auto; bottom: calc(100% - var(--exact-inset-y)); }
+  @position-try --exact-inset-clamp-bottom { left: auto; right: 8px; top: auto; bottom: 8px; }
   /* A menu's rows take the menu's ink: the label's, which the menu's surface says, or a colour the author wrote on the
      menu, as a written background is its surface. */
   :where(#exact-root :is([role="menu"], [data-exact-chooser])) { color: var(--exact-label); }
@@ -565,7 +621,7 @@
 
   /* A modal route is a sheet (D4.8): the page's ground over a scrim, above its siblings and the tab bar (`z-index`:
      WebKit paints a sidebar that scrolls over the scrim otherwise). Narrow, it is iOS's sheet, from 12 px below the
-     window's safe area at the top to its bottom, its top corners rounded; wide (900 px, the navigation glue's
+     window's safe area at the top to its bottom, its top corners rounded; wide (840 px, the navigation glue's
      `WIDE`), a card as tall as iPad's form sheet (45rem, less with its 64 px margin in a short window), or, when it
      is a dialog (above), as tall as its content and the 20 px a sheet over a sheet gives up, up to that. It slides
      up as it opens and back down as it closes (navigation.js `sheetLeaves`), unless the person asks for less motion.
@@ -579,8 +635,8 @@
      at its bottom, as a sheet is fixed to the window whatever the bar beneath it clears (a full-screen route stays in
      its stack's box and keeps that box's); a wide window's card, clear of every edge, has none at all. */
   #exact-root :is([navigationPresentation="modal"], [navigationPresentation="popover"]:where(:not(:popover-open)), [data-exact-in-sheet]:where(:not(:popover-open))) { --exact-safe-area-inset-top: 0px; --exact-safe-area-inset-bottom: env(safe-area-inset-bottom, 0px); }
-  @media (min-width: 900px) { #exact-root :is([navigationPresentation="modal"], [navigationPresentation="popover"]:where(:not(:popover-open)), [data-exact-in-sheet]:where(:not(:popover-open))) { --exact-safe-area-inset-right: 0px; --exact-safe-area-inset-bottom: 0px; --exact-safe-area-inset-left: 0px; } }
-  @starting-style { #exact-root :is([navigationPresentation="modal"], [navigationPresentation="popover"]:where(:not(:popover-open))) { translate: 0 100vh; } }
+  @media (min-width: 840px) { #exact-root :is([navigationPresentation="modal"], [navigationPresentation="popover"]:where(:not(:popover-open)), [data-exact-in-sheet]:where(:not(:popover-open))) { --exact-safe-area-inset-right: 0px; --exact-safe-area-inset-bottom: 0px; --exact-safe-area-inset-left: 0px; } }
+  @starting-style { #exact-root :is([navigationPresentation="modal"]:not([data-exact-split="inspector"]), [navigationPresentation="popover"]:where(:not(:popover-open))) { translate: 0 100vh; } }
   /* The scrim is one box under the stack's top sheet, fixed to the window: the routes' parent's, which navigation.js
      `project` marks `data-exact-scrim` while a sheet is presented (a sheet's own would slide with it, inside its
      clip). It fades by `opacity` as the first sheet rises and the last leaves. A presented route beneath the top
@@ -604,7 +660,7 @@
      each presented route there, which stands above both, under a second shade of its own. navigation.js `sheetStack`
      counts the sheets that dim each (`--exact-sheet-stack-page-dims` on the parent, `-dims` on a route), and a box
      is as dark as that many dims laid one over another, or as one where a browser cannot count them. */
-  @media (min-width: 900px) {
+  @media (min-width: 840px) {
     #exact-root [data-exact-scrim]::after { content: ""; position: fixed; inset: 0; z-index: 0; --exact-sheet-stack-dims: var(--exact-sheet-stack-page-dims, 0); }
     #exact-root :is([navigationPresentation="modal"], [navigationPresentation="popover"]:where(:not(:popover-open)), [navigationPresentation="fullscreen"], [data-exact-in-sheet]:where(:not(:popover-open)))::before { content: ""; position: absolute; inset: 0; z-index: 2147483647; }
     #exact-root [data-exact-scrim]::after, #exact-root :is([navigationPresentation="modal"], [navigationPresentation="popover"]:where(:not(:popover-open)), [navigationPresentation="fullscreen"], [data-exact-in-sheet]:where(:not(:popover-open)))::before { pointer-events: none; background-color: var(--exact-scrim); opacity: min(1, var(--exact-sheet-stack-dims, 0)); transition: opacity .4s cubic-bezier(.32, .72, 0, 1), background-color .4s cubic-bezier(.32, .72, 0, 1); }
@@ -615,7 +671,7 @@
   /* Narrow, a sheet another covers steps back, as UIKit's does on an iPhone (iOS 27): narrower about its top, which
      stays where it was, so its top edge shows above the tallest sheet over it, which stands lower by the stack's
      offset. */
-  @media (width < 900px) {
+  @media (width < 840px) {
     #exact-root [data-exact-scrim="on"] > :is([navigationPresentation="modal"], [navigationPresentation="popover"]:where(:not(:popover-open)), [data-exact-in-sheet]:where(:not(:popover-open)))[data-exact-covered], #exact-root [data-exact-scrim="on"] > :where([data-exact-list-item]) > :is([navigationPresentation="modal"], [navigationPresentation="popover"]:where(:not(:popover-open)), [data-exact-in-sheet]:where(:not(:popover-open)))[data-exact-covered] { scale: .93; transform-origin: 50% 0; }
     #exact-root :is([navigationPresentation="modal"], [navigationPresentation="popover"]:where(:not(:popover-open)), [data-exact-in-sheet]:where(:not(:popover-open)))[data-exact-sheet-stacked]:not([data-exact-covered], [data-exact-detent], [data-exiting]) { top: calc(env(safe-area-inset-top, 0px) + 12px + 10px) !important; }
   }
@@ -629,7 +685,7 @@
      the inset once. A window under 480 px tall is UIKit's compact height, where a sheet
      is always the tallest; and on a touch screen a field with the focus raises it to the tallest, as UIKit does for
      the keyboard, which would cover a shorter one. */
-  @media (width < 900px) { @media (min-height: 480px) {
+  @media (width < 840px) { @media (min-height: 480px) {
     #exact-root :is([navigationPresentation="modal"], [navigationPresentation="popover"]:where(:not(:popover-open)), [data-exact-in-sheet]:where(:not(:popover-open)))[data-exact-detent] { inset: auto 0 0 !important; height: calc(var(--exact-sheet-detent) + env(safe-area-inset-bottom, 0px)) !important; max-height: calc(100% - env(safe-area-inset-top, 0px) - 12px) !important; }
     #exact-root :is([navigationPresentation="modal"], [navigationPresentation="popover"]:where(:not(:popover-open)), [data-exact-in-sheet]:where(:not(:popover-open))):is([data-exact-detent="fit-content"], [data-exact-detent="fit-capped"]) { height: calc-size(fit-content, size + env(safe-area-inset-bottom, 0px)) !important; }
     @supports not (height: calc-size(fit-content, size)) { #exact-root :is([navigationPresentation="modal"], [navigationPresentation="popover"]:where(:not(:popover-open)), [data-exact-in-sheet]:where(:not(:popover-open))):is([data-exact-detent="fit-content"], [data-exact-detent="fit-capped"]):not([data-exact-bottom-scroller]) { height: fit-content !important; border-bottom: env(safe-area-inset-bottom, 0px) solid transparent; } }
@@ -644,13 +700,13 @@
      padding, which it leaves alone. Unlike UIKit's inset, the content stops at the border rather than scrolling under
      the home indicator. An author's bottom border on that scroller replaces it. A wide window's card is clear of the
      edge. */
-  @media (width < 900px) { :where(#exact-root :is([navigationPresentation="modal"], [navigationPresentation="popover"]:where(:not(:popover-open)), [data-exact-in-sheet]:where(:not(:popover-open))) [data-exact-bottom-inset]) { border-bottom: env(safe-area-inset-bottom, 0px) solid transparent; } }
+  @media (width < 840px) { :where(#exact-root :is([navigationPresentation="modal"], [navigationPresentation="popover"]:where(:not(:popover-open)), [data-exact-in-sheet]:where(:not(:popover-open))) [data-exact-bottom-inset]) { border-bottom: env(safe-area-inset-bottom, 0px) solid transparent; } }
   /* A full-screen route's ground where its author wrote none: clear, in a colour no author writes, which
      navigation.js `overPage` reads to tell that route from one whose author wrote a background. It stands on the
      sheets' level, so the stack's order, which is the routes' order in the document, decides which presented route is
      drawn above another, as UIKit presents each above the one it is presented from. */
   #exact-root [navigationPresentation="fullscreen"] { background-color: rgb(1 2 3 / 0); z-index: 1; }
-  @media (min-width: 900px) {
+  @media (min-width: 840px) {
     /* iPadOS 27 form sheets. A sheet presented over another is 20 pt shorter about its centre than it is alone,
        which for one with a preferred content size is that size: alone it is 20 pt taller. So a card here is 20 px
        shorter over a sheet, and a dialog, whose content's height is its preferred one, is as tall as its content
@@ -687,17 +743,22 @@
     #exact-root :is([navigationPresentation="modal"], [navigationPresentation="popover"]:where(:not(:popover-open)), [data-exact-in-sheet]:where(:not(:popover-open)))[data-exact-covered][data-exact-under-sheet="other"]::after { opacity: 1; }
     #exact-root :is([navigationPresentation="modal"], [navigationPresentation="popover"]:where(:not(:popover-open)), [data-exact-in-sheet]:where(:not(:popover-open)))[data-exact-sheet-stacked] { --exact-sheet-stack-offset: 10px; --exact-sheet-stack-fall: clamp(calc(var(--exact-sheet-stack-took, 0px) / 2), calc(2 * var(--exact-sheet-stack-offset) - var(--exact-sheet-stack-room)), calc(2 * var(--exact-sheet-stack-offset))); top: calc(2 * var(--exact-sheet-stack-fall) - var(--exact-sheet-stack-took, 0px)) !important; }
     #exact-root :is([navigationPresentation="modal"], [navigationPresentation="popover"]:where(:not(:popover-open)), [data-exact-in-sheet]:where(:not(:popover-open)))[data-exact-sheet-stacked="same"] { --exact-sheet-stack-fall: clamp(var(--exact-sheet-stack-offset), calc(2 * var(--exact-sheet-stack-offset) - var(--exact-sheet-stack-room)), calc(2 * var(--exact-sheet-stack-offset))); }
+    /* LLP 1127 D14 — a `navigationInspector=true` modal route projects as a trailing non-modal column beside a wide split.
+       The shell's rule for the column (index.html) is restated here to outrank the sheet's frame above; the width
+       stays the shell's. */
+    #exact-root [navigationPresentation="modal"][data-exact-split="inspector"] { position: absolute !important; inset-block: 0 !important; inset-inline: auto 0 !important; margin: 0 !important; width: var(--exact-split-inspector) !important; height: auto !important; max-height: none !important; z-index: auto; border-radius: 0; box-shadow: none; border-inline-start: 1px solid var(--exact-separator); translate: none; transition: none; }
+    #exact-root [navigationPresentation="modal"][data-exact-split="inspector"]::before, #exact-root [navigationPresentation="modal"][data-exact-split="inspector"]::after { content: none; }
   }
   /* @ref LLP 1123 D7 — a popover route the browser presents (route-popovers.js) stands beside its anchor on the side its
      arrows allow, by anchor positioning, the next side where that one has no room; its size is its own, within the
      window less its margin, its content scrolling past that; no sheet frame, slide or scrim. Its surface is a popover's. */
   #exact-root [data-exact-route-popover]:popover-open { position: fixed !important; inset: auto !important; margin: 8px; padding: 0; position-area: var(--exact-popover-area); position-try-fallbacks: var(--exact-popover-fallbacks); max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto; overscroll-behavior: contain; translate: none; }
-  #exact-root :is([navigationPresentation="modal"], [navigationPresentation="popover"]):is(:has(> header:first-child > :is(h1, h2, h3, h4, h5, h6, [role="heading"]), > :where([data-exact-list-item]):first-child > header > :is(h1, h2, h3, h4, h5, h6, [role="heading"])):has(> header:first-child > button, > :where([data-exact-list-item]):first-child > header > button):not(:has(> header:first-child > :not(h1, h2, h3, h4, h5, h6, [role="heading"], button), > :where([data-exact-list-item]):first-child > header > :not(h1, h2, h3, h4, h5, h6, [role="heading"], button)), :has(> header:first-child:is([data-exact-site], [data-exact-said~="appearance"]), > :where([data-exact-list-item]):first-child > header:is([data-exact-site], [data-exact-said~="appearance"])), :has(> :is(header:first-child, :where([data-exact-list-item]):first-child) ~ :not(dialog, [popover], [data-exact-list-item="layer"]) ~ :not(dialog, [popover], [data-exact-list-item="layer"]))), :has(> :first-child:where(:not([data-exact-list-item])) > header:first-child > :is(h1, h2, h3, h4, h5, h6, [role="heading"]), > :first-child:where(:not([data-exact-list-item])) > :where([data-exact-list-item]):first-child > header > :is(h1, h2, h3, h4, h5, h6, [role="heading"])):has(> :first-child:where(:not([data-exact-list-item])) > header:first-child > button, > :first-child:where(:not([data-exact-list-item])) > :where([data-exact-list-item]):first-child > header > button):not(:has(> :first-child:where(:not([data-exact-list-item])) > header:first-child > :not(h1, h2, h3, h4, h5, h6, [role="heading"], button), > :first-child:where(:not([data-exact-list-item])) > :where([data-exact-list-item]):first-child > header > :not(h1, h2, h3, h4, h5, h6, [role="heading"], button)), :has(> :first-child:where(:not([data-exact-list-item])) > header:first-child:is([data-exact-site], [data-exact-said~="appearance"]), > :first-child:where(:not([data-exact-list-item])) > :where([data-exact-list-item]):first-child > header:is([data-exact-site], [data-exact-said~="appearance"])), :has(> :first-child:where(:not([data-exact-list-item])) > :is(header:first-child, :where([data-exact-list-item]):first-child) ~ :not(dialog, [popover], [data-exact-list-item="layer"]) ~ :not(dialog, [popover], [data-exact-list-item="layer"]))), :has(> :where([data-exact-list-item]:first-child) > :first-child > header:first-child > :is(h1, h2, h3, h4, h5, h6, [role="heading"]), > :where([data-exact-list-item]:first-child) > :first-child > :where([data-exact-list-item]):first-child > header > :is(h1, h2, h3, h4, h5, h6, [role="heading"])):has(> :where([data-exact-list-item]:first-child) > :first-child > header:first-child > button, > :where([data-exact-list-item]:first-child) > :first-child > :where([data-exact-list-item]):first-child > header > button):not(:has(> :where([data-exact-list-item]:first-child) > :first-child > header:first-child > :not(h1, h2, h3, h4, h5, h6, [role="heading"], button), > :where([data-exact-list-item]:first-child) > :first-child > :where([data-exact-list-item]):first-child > header > :not(h1, h2, h3, h4, h5, h6, [role="heading"], button)), :has(> :where([data-exact-list-item]:first-child) > :first-child > header:first-child:is([data-exact-site], [data-exact-said~="appearance"]), > :where([data-exact-list-item]:first-child) > :first-child > :where([data-exact-list-item]):first-child > header:is([data-exact-site], [data-exact-said~="appearance"])), :has(> :where([data-exact-list-item]:first-child) > :first-child > :is(header:first-child, :where([data-exact-list-item]):first-child) ~ :not(dialog, [popover], [data-exact-list-item="layer"]) ~ :not(dialog, [popover], [data-exact-list-item="layer"])))) {
+  #exact-root :is([navigationPresentation="modal"]:not([data-exact-split="inspector"]), [navigationPresentation="popover"]):is(:has(> header:first-child > :is(h1, h2, h3, h4, h5, h6, [role="heading"]), > :where([data-exact-list-item]):first-child > header > :is(h1, h2, h3, h4, h5, h6, [role="heading"])):has(> header:first-child > button, > :where([data-exact-list-item]):first-child > header > button):not(:has(> header:first-child > :not(h1, h2, h3, h4, h5, h6, [role="heading"], button), > :where([data-exact-list-item]):first-child > header > :not(h1, h2, h3, h4, h5, h6, [role="heading"], button)), :has(> header:first-child:is([data-exact-site], [data-exact-said~="appearance"]), > :where([data-exact-list-item]):first-child > header:is([data-exact-site], [data-exact-said~="appearance"])), :has(> :is(header:first-child, :where([data-exact-list-item]):first-child) ~ :not(dialog, [popover], [data-exact-list-item="layer"]) ~ :not(dialog, [popover], [data-exact-list-item="layer"]))), :has(> :first-child:where(:not([data-exact-list-item])) > header:first-child > :is(h1, h2, h3, h4, h5, h6, [role="heading"]), > :first-child:where(:not([data-exact-list-item])) > :where([data-exact-list-item]):first-child > header > :is(h1, h2, h3, h4, h5, h6, [role="heading"])):has(> :first-child:where(:not([data-exact-list-item])) > header:first-child > button, > :first-child:where(:not([data-exact-list-item])) > :where([data-exact-list-item]):first-child > header > button):not(:has(> :first-child:where(:not([data-exact-list-item])) > header:first-child > :not(h1, h2, h3, h4, h5, h6, [role="heading"], button), > :first-child:where(:not([data-exact-list-item])) > :where([data-exact-list-item]):first-child > header > :not(h1, h2, h3, h4, h5, h6, [role="heading"], button)), :has(> :first-child:where(:not([data-exact-list-item])) > header:first-child:is([data-exact-site], [data-exact-said~="appearance"]), > :first-child:where(:not([data-exact-list-item])) > :where([data-exact-list-item]):first-child > header:is([data-exact-site], [data-exact-said~="appearance"])), :has(> :first-child:where(:not([data-exact-list-item])) > :is(header:first-child, :where([data-exact-list-item]):first-child) ~ :not(dialog, [popover], [data-exact-list-item="layer"]) ~ :not(dialog, [popover], [data-exact-list-item="layer"]))), :has(> :where([data-exact-list-item]:first-child) > :first-child > header:first-child > :is(h1, h2, h3, h4, h5, h6, [role="heading"]), > :where([data-exact-list-item]:first-child) > :first-child > :where([data-exact-list-item]):first-child > header > :is(h1, h2, h3, h4, h5, h6, [role="heading"])):has(> :where([data-exact-list-item]:first-child) > :first-child > header:first-child > button, > :where([data-exact-list-item]:first-child) > :first-child > :where([data-exact-list-item]):first-child > header > button):not(:has(> :where([data-exact-list-item]:first-child) > :first-child > header:first-child > :not(h1, h2, h3, h4, h5, h6, [role="heading"], button), > :where([data-exact-list-item]:first-child) > :first-child > :where([data-exact-list-item]):first-child > header > :not(h1, h2, h3, h4, h5, h6, [role="heading"], button)), :has(> :where([data-exact-list-item]:first-child) > :first-child > header:first-child:is([data-exact-site], [data-exact-said~="appearance"]), > :where([data-exact-list-item]:first-child) > :first-child > :where([data-exact-list-item]):first-child > header:is([data-exact-site], [data-exact-said~="appearance"])), :has(> :where([data-exact-list-item]:first-child) > :first-child > :is(header:first-child, :where([data-exact-list-item]):first-child) ~ :not(dialog, [popover], [data-exact-list-item="layer"]) ~ :not(dialog, [popover], [data-exact-list-item="layer"])))) {
     /* Give the component that frames a dialog one row. Its body can scroll while its actions stay at the foot. */
     &:not(:has(> header, > :where([data-exact-list-item]) > header)) { display: grid !important; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
       & > :first-child:where(:not([data-exact-list-item])), & > :where([data-exact-list-item]:first-child) > :first-child { min-height: 0; }
     }
-    @media (min-width: 900px) {
+    @media (min-width: 840px) {
       & { --exact-sheet-stack-fits: route; height: fit-content !important; max-height: calc(min(45rem, calc(100vh - 64px)) - 2 * var(--exact-sheet-stack-offset)) !important; }
       &:not(:has(> header, > :where([data-exact-list-item]) > header)) { --exact-sheet-stack-fits: box; }
       /* The frame's rows: its title, its content, the room, its buttons. */

@@ -98,7 +98,9 @@ impl<D: DataSource> Runner<D> {
     ) -> Result<Option<CommitReceipt>, RunnerError> {
         self.hear_aborted();
         if let Some(message) = self.failed_tickets.remove(&ticket) {
-            return self.executor_failed(ticket, message);
+            let result = self.executor_failed(ticket, message);
+            self.data.dropped_reply(&mut self.store, &outcome);
+            return result;
         }
         if self.is_background(ticket) {
             // Its own path (LLP 1097 D5): no commit, no `then`, no update.
@@ -135,6 +137,7 @@ impl<D: DataSource> Runner<D> {
         }
         let Some(pos) = self.pending.iter().position(|p| p.ticket == ticket) else {
             self.log(super::lines::dropped(ticket, &summary));
+            self.data.dropped_reply(&mut self.store, &outcome);
             // A module's reply carrying handles that is not delivered
             // disposes of them (LLP 1133.009 D6).
             self.dispose_dropped();
@@ -527,6 +530,9 @@ impl<D: DataSource> Runner<D> {
                     if !p.ask_again.context {
                         self.log(super::lines::asked_again(p.ticket, &name, false));
                     }
+                    if p.ask_again.untraced {
+                        self.note_untraced_ask(i);
+                    }
                     self.force_refresh(i);
                 }
                 self.resources[i].state = Some(ResourceState {
@@ -601,6 +607,7 @@ impl<D: DataSource> Runner<D> {
             .filter(|n| n.target == previous.target)
         {
             next.ask_again.refresh |= previous.ask_again.refresh;
+            next.ask_again.untraced |= previous.ask_again.untraced;
             next.ask_again.context |=
                 previous.ask_again.context && next.stream.is_none() && !next.upload;
             next.module_again = next.module_again.or(previous.module_again);

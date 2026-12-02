@@ -220,7 +220,7 @@ impl Em<'_> {
         scope: &Scope,
         seen: Vec<Seen>,
     ) -> Result<(), String> {
-        // A tinted image's source stamps its template rows inline (symbols.js `template`).
+        // A tinted image's source stamps its template rows inline (image-pass.js `template`).
         let tinted = parts.tag == "img"
             && (parts.css.contains("--exact-tint")
                 || seen.iter().any(|s| s.raw.contains("\"--exact-tint\"")));
@@ -425,17 +425,15 @@ pub(crate) fn compared(l: Lit) -> Result<Lit, Refusal> {
     }
 }
 
-/// R4 on a tinted image: what symbols.js `template` stamps inline when its
-/// source changes (symbols.js 143, 151-156).
-const TEMPLATE: [&str; 8] = [
+/// R4 on a tinted image: the fill and the offset its template's rule owns
+/// (index.html; a symbol's, symbols.js `STYLE`), and what symbols.js
+/// `template` and symbol-geometry.js `tintFit` write inline.
+const TEMPLATE: [&str; 5] = [
     "background-color",
+    "object-position",
     "mask-image",
     "mask-size",
-    "mask-repeat",
     "mask-position",
-    "mask-origin",
-    "mask-clip",
-    "object-position",
 ];
 
 pub(crate) fn refuse_prop(prop: &str, tinted: bool) -> Result<(), Refusal> {

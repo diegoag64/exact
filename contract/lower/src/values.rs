@@ -138,6 +138,9 @@ fn named(e: &StyleValueError, v: &exact_kernel::StyleValue) -> Option<&'static s
             exact_kernel::style::FontFeatures::check(t).err()
         }
         StyleValueError::BadCornerShape { .. } => exact_kernel::corner::CornerShape::check(t).err(),
+        StyleValueError::BadLiftShape { .. } => {
+            exact_kernel::clip::LiftShape::check(t).err().flatten()
+        }
         StyleValueError::BadColor { .. } => exact_color::refusal(t),
         StyleValueError::BadMaskImage { .. } => {
             exact_kernel::gradient::BackgroundImage::check_mask(t).err()
@@ -164,6 +167,7 @@ pub(crate) fn describe(e: &StyleValueError) -> String {
         StyleValueError::BadColor { .. } => "a color is a CSS colour: hex, `rgb()`, `hsl()`, `hwb()`, a named colour, `transparent`, or one in its own space: `color(display-p3 1 0 0)`, `oklch()`, `oklab()`, `lab()`, `lch()` (LLP 1100) — `light-dark(a, b)` of two, a role (`\"-exact-secondary-label\"`, `\"CanvasText\"`: LLP 1095, LLP 1081), or `-exact-platform-color(ios <name>Color, …, <fallback>)` written whole as a string literal".into(),
         StyleValueError::BadShapeOutside { .. } => "expected none, circle(), ellipse(), inset() with one round radius, or polygon() with at most 64 vertices; lengths are points/px or percentages".into(),
         StyleValueError::BadClipPath { .. } => "expected none, polygon(), inset() with optional round radii, circle(), ellipse() (px or %), path() with valid SVG path data in CSS pixels, or url(#id) on an SVG element".into(),
+        StyleValueError::BadLiftShape { .. } => "expected auto, or one of `clip-path`'s shapes: inset() with optional round radii, circle(), ellipse(), polygon() (px or %), or path() with SVG path data in CSS pixels".into(),
         StyleValueError::BadAspectRatio { .. } => "expected auto, a ratio (`16 / 9`, or a number), or both (`auto 4 / 3`); numbers are nonnegative".into(),
         StyleValueError::BadAspectFit { .. } => "expected none or a positive ratio, width over height (`16 / 9`, or a number); both numbers and their quotient finite and above zero".into(),
         StyleValueError::BadBackgroundImage { .. } => "expected none, or up to four of linear-gradient(…), radial-gradient(…) and conic-gradient(…)".into(),
@@ -173,7 +177,7 @@ pub(crate) fn describe(e: &StyleValueError) -> String {
         StyleValueError::BadFontFeatures { .. } => "expected normal, or up to sixteen OpenType features as `\"cv05\", \"tnum\" 1, \"liga\" off`: a quoted four-character tag and an optional non-negative integer, `on` or `off` (CSS Fonts 4 §6.12)".into(),
         StyleValueError::BadCornerShape { .. } => "expected one to four of round, squircle, square, bevel, scoop, notch, superellipse(<number>) or -exact-continuous".into(),
         StyleValueError::BadDragTimeline { .. } => "expected none, or a `--name` and an optional axis (`x` or `y`)".into(),
-        StyleValueError::BadAnimationTimeline { .. } => "expected auto, a `--name`, `scroll([nearest | root | self] [block | inline | x | y])` or `view([axis] [inset])`".into(),
+        StyleValueError::BadAnimationTimeline { .. } => "expected auto, none, a `--name`, `scroll([nearest | root | self] [block | inline | x | y])` or `view([axis] [inset])`".into(),
         StyleValueError::BadAnimationRange { .. } => "expected normal, or one or two distinct ends, each normal, a length or percentage, or a range name (cover, contain, entry, exit, entry-crossing, exit-crossing) with an optional length or percentage (`0px 300px`, `entry 20% cover 50%`)".into(),
         StyleValueError::BadPositionTryFallbacks { .. } => "expected none, or comma-separated attempts, each one to three of flip-block, flip-inline and flip-start, applied in order; flip-x, flip-y and named rules are not implemented".into(),
         StyleValueError::BadTimelineScope { .. } => "expected none, all, or `--name`s separated by commas".into(),
@@ -191,12 +195,12 @@ pub(crate) fn describe(e: &StyleValueError) -> String {
         StyleValueError::BadTransformOrigin { .. } => "`transform-origin` is one or two of left, center, right, top, bottom, a length or a percentage".into(),
         StyleValueError::BadAnimation { .. } => "not a CSS `animation` shorthand: `<name> <duration> [<easing>] [<delay>] [<count>|infinite] [<direction>] [<fill-mode>] [<play-state>]`".into(),
         StyleValueError::Unsupported { .. } => "this row has no dynamic form".into(),
-        StyleValueError::BadGridTracks { .. } => "expected at most 10,000 CSS grid tracks the kernel can lay out: px, rem, %, fr, auto, min-content, max-content, calc()/min()/max()/clamp() over px, rem and %, fit-content(px or %), minmax(), repeat() (including auto-fill/auto-fit), and named lines; a length token (`var(--name)`, or its name) with one value in every app mode is its value; env() is not a track".into(),
+        StyleValueError::BadGridTracks { .. } => "expected at most 10,000 CSS grid tracks the kernel can lay out: px, rem, viewport units, %, fr, auto, min-content, max-content, calc()/min()/max()/clamp() over px, rem, viewport units and %, fit-content(px or %), minmax(), repeat() (including auto-fill/auto-fit), and named lines; a length token (`var(--name)`, or its name) with one value in every app mode is its value; env() and container units are not tracks".into(),
         StyleValueError::BadGridPlacement { .. } => "expected `auto`, a nonzero or named line through 10,000, or `span N` through 10,000, optionally followed by `/` and a second line".into(),
         StyleValueError::BadTextStroke { reason, .. } => (*reason).into(),
         StyleValueError::BadSymbolPalette { .. } => "expected none, or one to three colours".into(),
         StyleValueError::BadRotateAxis { .. } => "expected an angle, and optionally an axis: `x`, `y`, `z` or three numbers".into(),
-        StyleValueError::BadBoxShadow { .. } => "expected none, or shadows separated by commas: `inset? <x> <y> [<blur> [<spread>]] <colour>`".into(),
+        StyleValueError::BadBoxShadow { .. } => "expected none, or shadows separated by commas: `inset? <x> <y> [<blur> [<spread>]] [<colour>|currentcolor]`".into(),
         StyleValueError::BadBackdropFilter { reason, .. } => (*reason).into(),
     }
 }
@@ -220,9 +224,8 @@ fn scheme_colour(a: &Attr, rows: &[StyleId]) -> Result<(), LowerError> {
     fn reads_scheme(e: &Expr) -> bool {
         match e {
             Expr::Member(_, field, _) if field == "prefersColorScheme" => true,
-            Expr::Member(inner, _, _) | Expr::Unary(_, inner, _) | Expr::Some(inner, _) => {
-                reads_scheme(inner)
-            }
+            Expr::Member(inner, _, _) => reads_scheme(inner),
+            Expr::Unary(_, inner, _) | Expr::Some(inner, _) => reads_scheme(inner),
             Expr::Binary(_, l, r, _) => reads_scheme(l) || reads_scheme(r),
             Expr::Ternary(c, y, n, _) => reads_scheme(c) || reads_scheme(y) || reads_scheme(n),
             Expr::Call(_, args, _) => args.iter().any(reads_scheme),
@@ -705,28 +708,17 @@ fn style_value(
                         if let Some(edit) = edits::value_edit(&a.name, value, rows, &e) {
                             return err("lower-attr-value", edit, span);
                         }
-                        // A viewport-pinned box (authoring bench, t6-todo-more). A pixel row
-                        // takes `14px` as CSS does (LLP 1102 §3.10), and a maximum takes
-                        // `none` (§3.11), so neither needs a hint here.
-                        let hint = (a.name == "position"
-                            && matches!(value, Expr::Str(t, _) if t.trim() == "fixed"))
-                        .then(|| {
-                            "; `fixed` is not a row (LLP 1001): pin a box to the viewport \
-                             with `absolute`, directly inside a viewport-sized root that \
-                             does not scroll (its content scrolls in a `scroll` beside it)"
-                                .to_string()
-                        })
-                        .or_else(|| match value {
+                        let hint = match value {
                             // A notification haptic reports a task's outcome, which a
                             // press has not had at touch-down.
                             Expr::Str(t, _) if rows == [StyleId::PressHaptic] && matches!(t.as_str(), "success" | "warning" | "error") => {
                                 Some(format!("; \"{t}\" is an outcome, which a press has not had at touch-down: play it from the action that has it, `haptic(\"{t}\")`"))
                             }
-                            Expr::Str(t, _) => {
+                            Expr::Str(t, _) => edits::list_style_hint(&a.name, t).or_else(|| {
                                 edits::role_hint(t, false).map(|e| format!("; {}", e.clause()))
-                            }
+                            }),
                             _ => None,
-                        });
+                        };
                         return err(
                             "lower-attr-value",
                             format!(
@@ -988,7 +980,7 @@ pub(crate) fn aria_bool_literal(name: &str, prop: PropId, value: &Expr) -> Optio
 }
 pub(crate) fn bool_words(prop: PropId) -> Option<(&'static str, &'static str)> {
     match prop {
-        PropId::Spellcheck => Some(("true", "false")),
+        PropId::Spellcheck | PropId::WritingSuggestions => Some(("true", "false")),
         PropId::Autocorrect => Some(("on", "off")),
         _ => None,
     }
@@ -1165,7 +1157,7 @@ pub(crate) fn check_prop_value(
         PropId::NavigationEdgeAttachedInCompactHeight => Some((&["true", "false"], "`navigationEdgeAttachedInCompactHeight` takes \"true\" (in a short window, as an iPhone's in landscape, the sheet rests on the screen's bottom edge as it does in a tall one) or \"false\" (the default: the platform's, a sheet that covers the short window's height)")),
         PropId::NavigationWidthFollowsPreferredContentSize => Some((&["true", "false"], "`navigationWidthFollowsPreferredContentSize` takes \"true\" (a sheet on a short window's bottom edge takes its content's preferred width) or \"false\" (the default: the window's width)")),
         PropId::NavigationScrollExpands => Some((&["true", "false"], "`navigationScrollExpands` takes \"true\" (scrolling the sheet's content at its top grows the sheet to its next detent) or \"false\" (the content scrolls and the sheet keeps its height); unsaid, the platform's: it grows on a sheet with several detents")),
-        PropId::NavigationFullSizeContent => Some((&["true", "false"], "`navigationFullSizeContent` takes \"true\" (AppKit's content runs under its chrome: a popover route's under its arrow, the window's root route's under the title bar and toolbar) or \"false\"")),
+        PropId::NavigationFullSizeContent => Some((&["true", "false"], "`navigationFullSizeContent` takes \"true\" (content runs under platform chrome: macOS popover arrow, macOS window title bar/toolbar, or Android full-height modal sheet status bar) or \"false\"")),
         PropId::NavigationPopoverOverlapsSource => Some((&["true", "false"], "`navigationPopoverOverlapsSource` takes \"true\" (the popover may cover its anchor where it cannot fit beside it) or \"false\" (the default: it keeps beside its anchor)")),
         PropId::NavigationPopoverAdaptation => Some((&["sheet", "none"], "`navigationPopoverAdaptation` takes \"sheet\" (the default: in a compact-width window, as an iPhone's in portrait, the popover is a sheet, as the platform adapts it) or \"none\" (a popover there too)")),
         PropId::NavigationSizing => Some((&["page", "form", "automatic"], "`navigationSizing` takes \"automatic\" (the default: the platform's sheet, a form sheet on iPadOS 18 and later and a page sheet before), \"page\" (a page sheet, the window's full width on an iPad) or \"form\" (a form sheet, centred at a standard size in a regular-width window)")),

@@ -7,6 +7,7 @@ import { rolldown } from 'rolldown';
 import { chromium as playwright } from 'playwright-core';
 import { chromium } from '../../../../scripts/agent-launch.mjs';
 import { renderer } from '../../../web-js/render.mjs';
+import { analyze } from '../../../web-js/page-style.mjs';
 import { localImports, stageHostGlue } from '../../../web-js/glue.mjs';
 import { hostFixtureFile } from '../glue-fixture.mjs';
 import { buildMotion } from '../../../web-js/module.mjs';
@@ -42,13 +43,14 @@ try {
       writeFileSync(resolve(gen, 'entry.js'), `import './page-checkpoint.js'; import app from './app.js'; import { journal } from './rt.js'; app(); globalThis.journal=journal; globalThis.ready=true;`);
       writeFileSync(resolve(gen, 'server-entry.js'), `import app from './app.js'; globalThis.__start=async()=>{app();return {activate:'eager',policy:'build'}};globalThis.__render=async()=>({hero:document.heroPreload(),root:document.rootHTML(),time:0,answers:'[]',pending:[],open:[],readers:[],instances:[]});`);
       for (const [entry, file] of [['entry.js', 'app.js'], ['server-entry.js', '.gen/server.js']]) {
-        const bundle = await rolldown({ input: resolve(gen, entry), logLevel: 'silent', external: ['./draw.js'] });
+        const bundle = await rolldown({ input: resolve(gen, entry), tsconfig: false, logLevel: 'silent', external: ['./draw.js'] });
         await bundle.write({ file: resolve(dir, file), format: 'iife', codeSplitting: false });
         await bundle.close();
       }
       const css = readFileSync(resolve(dir, 'app.css'), 'utf8');
       const shell = `<!doctype html><html><head><title>Paint</title><meta name="viewport" content="width=device-width">\n<style>${css}</style></head><body><div id="exact-root"></div><script type="module" data-entry src="./app.js"></script></body></html>`;
       writeFileSync(resolve(dir, 'shell.html'), shell);
+      writeFileSync(resolve(dir, '.gen/page-style.json'), JSON.stringify(analyze(css).map(rule => rule.slice(0, 3))));
       // rendered at the path it is served from, where its runtime adopts it (LLP 1048.000 D6)
       const rendered = (await renderer(dir)(`/${i}/index.html`)).html;
       const rust = readFileSync(resolve(dir, 'rust.html'), 'utf8');

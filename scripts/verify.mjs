@@ -57,11 +57,11 @@ import { guardFlags } from './help.mjs';
 import { holderOf } from './port-lock.mjs';
 import { selectBackendOrigin } from '../js/bake/src/typescript.mjs';
 import { contractVerify, semanticsSummary } from './verify-semantics.mjs';
+import { rustVerify } from './verify-rust.mjs';
 import { axGroup, byRule, FIRST, firstGrounds, groups, launchNotes, placesOf, RELAUNCH, ruleOf, largeRemedy, iosNavigationContent, iosTabBar } from './verify-findings.mjs';
 import { cargoDiagnosticFilter } from './cargo-check.mjs';
 import { duoLeg, resolveDuoChoice, startParallelDuo } from './verify-duo.mjs';
 export { byRule, groups, ruleOf, largeRemedy };
-
 import { serverModules } from './app-imports.mjs';
 import { appServer, answering, heldLine, serverRun, startServer, whenEnded } from './app-server.mjs';
 export { appServer, answering, driveServer, heldLine, onThisMachine, recordedServerAddress, serverChoice, serverRun, serverUrl, startServer, withAppServer } from './app-server.mjs';
@@ -133,7 +133,7 @@ async function windowsBuild(app) {
   return said.length || code ? { ms: Date.now() - started, code, said, warnings: [] } : null;
 }
 /** A drive's own options on a host: iOS shows UIKit's bars; Windows opens at app.json's window size, as a person sees it. */
-const hostOpen = (host, app) => host === 'ios' ? { chrome: 'platform' } : host === 'windows' ? { size: windowsWindow(app.manifest) } : {};
+const hostOpen = (host, app, touch) => host === 'ios' ? { chrome: 'platform', ...(touch ? { touch } : {}) } : host === 'windows' ? { size: windowsWindow(app.manifest) } : {};
 
 /** The app as it opens on the desktop of the console session, on the store of the person signed in there
  * (host/windows/build.mjs `openOnDesktop`): the picture a person sees, and a grader beside a WinUI app, with Segoe UI,
@@ -394,7 +394,7 @@ async function checkHere(s, { screen, sizes = [null], shot, state, ax = true }) 
       const run = r.check[i] ?? {}, vp = run.viewport ?? { w: size?.[0], h: size?.[1] }, kept = shot?.(vp, run.asked ?? run.scheme);
       // Every finding's line, which the check's text caps (`hidden`).
       const all = run.findings?.length && run.findings.every((f) => f.line) ? run.findings.map((f) => f.line) : null;
-      return { screen, size: [vp.w, vp.h], scheme: run.scheme, asked: run.asked, ...(kept ? { shot: kept } : {}), findings: run.findings ?? [], accepted: run.accepted ?? [], lines: [...failed, ...(all ?? g.lines)], hidden: all ? 0 : g.hidden, advice: g.advice };
+      return { screen, size: [vp.w, vp.h], scheme: run.scheme, asked: run.asked, ...(run.incomplete ? { incomplete: run.incomplete } : {}), ...(kept ? { shot: kept } : {}), findings: run.findings ?? [], accepted: run.accepted ?? [], lines: [...failed, ...(all ?? g.lines)], hidden: all ? 0 : g.hidden, advice: g.advice };
     }));
   }
   return Object.defineProperty(runs, 'ax', { value: read });
@@ -623,7 +623,7 @@ export function selectVerifyFiles(appDir, specs, all = null) {
   return { files: selected, partial: { selected: selected.length, total: new Set([...totalFiles, ...selected]).size } };
 }
 
-async function tests(host, app, shots, running, selectedFiles = null, { baseline = null } = {}) {
+async function tests(host, app, shots, running, selectedFiles = null, { baseline = null, touch } = {}) {
   const { runTests } = await import('./agent-test.mjs');
   const persisted = persistedStates(app.dir), files = selectedFiles ?? authoredTests(app.dir);
   if (!files.length) return { none: true };
@@ -645,7 +645,7 @@ async function tests(host, app, shots, running, selectedFiles = null, { baseline
           process.stderr.write(`verify ${host}: ${status} ${quoted(res.name, 40)} (${secs(ms)}${count ? `, ${plural(count, 'finding')}` : ''})\n`);
         },
         atEnd: (s, t) => atEnd(s, { ...t, index: first + t.index }),
-        ...(i ? { storage: `test${i}` } : {}), ...hostOpen(host, app),
+        ...(i ? { storage: `test${i}` } : {}), ...hostOpen(host, app, touch),
       });
       out.passed += r.passed; out.failed += r.failed;
       // A failure the test did not arrange is a finding (LLP 1146 D4): `runTests` says it in a note.
@@ -696,7 +696,7 @@ export function tourNews(visited, toured) {
 
 /** `verify ios` on an iPhone Duo (verify-duo.mjs): the first screen and the tests' ends, in each pose. `passed` names the
  * tests that passed on the other simulator, by file and place; one that fails here is the leg's `failed`. */
-async function onDuo(app, { pick, remember = false, chosen = null, phoneUdid = null, shots, running, freshServer, passed, selectedFiles = null }) {
+async function onDuo(app, { pick, remember = false, chosen = null, phoneUdid = null, shots, running, freshServer, passed, selectedFiles = null, touch }) {
   const [{ open }, { runTests }, { checkOp }, { authoredTests }] = await Promise.all([import('./agent.mjs'), import('./agent-test.mjs'), import('./agent-check.mjs'), import('./app.mjs')]);
   const check = async (s, screen, pose) => {
     if (systemAlert(await s.state())) throw new Error('a system alert is up');
@@ -713,7 +713,7 @@ async function onDuo(app, { pick, remember = false, chosen = null, phoneUdid = n
     if (running) await freshServer();
     for (const [i, file] of files.entries()) {
       const label = testLabel(app.dir, file);
-      await runTests({ host: 'ios', file, app: app.selector, running, storage: `verify-duo${i}`, replayShots: resolve(shots, 'duo', String(i)), ...hostOpen('ios', app),
+      await runTests({ host: 'ios', file, app: app.selector, running, storage: `verify-duo${i}`, replayShots: resolve(shots, 'duo', String(i)), ...hostOpen('ios', app, touch),
         atEnd: (t, { name, failures }) => atScreen(t, name, failures.length ? null : undefined),
         atResult: (t) => atResult(t.failures.length && passed.has(`${label} ${t.index}`) ? { name: t.name, file: label, failures: t.failures } : null) });
     }
@@ -725,10 +725,10 @@ async function onDuo(app, { pick, remember = false, chosen = null, phoneUdid = n
  * transitions ended, then `check both`, its captures kept in `shots`. A run per scheme, `{ screen, size, scheme,
  * asked, shot, findings, lines, hidden }` (`lines`: check's own text for it, with a line for a resource that
  * failed), and at the phone's width what it shows (`seen`), for the relaunch, and its accessibility tree (`ax`). */
-async function checkAt(host, app, size, store, shots, { baseline = null } = {}) {
+async function checkAt(host, app, size, store, shots, { baseline = null, appServerUrl } = {}) {
   const [{ open }, { driveStore, removeBrowserProfile }] = await Promise.all([import('./agent.mjs'), import('./agent-launch.mjs')]);
   const fresh = { EXACT_AGENT_STORAGE_FRESH: '1', EXACT_AGENT_EPHEMERAL_PORT: '1' };
-  const s = await open({ host, app: app.selector, storage: store, env: fresh, ax: readsAx(host), ...(size ? { size } : hostOpen(host, app)) });
+  const s = await open({ host, app: app.selector, storage: store, appServerUrl, env: fresh, ax: readsAx(host), ...(size ? { size } : hostOpen(host, app)) });
   try {
     await s.clock('data');
     await s.clock('settle');
@@ -886,7 +886,7 @@ export function judgeRelaunch(test, fresh, after, { busy = [], failed = {}, held
 
 /** The facts a launch is made under that a test may pin (agent-launch.mjs `launchFacts`): the date at the clock's zero, the
  * zone, the locale and the seed. Media preferences are applied through the session before observations. */
-const LAUNCH_FACTS = ['epoch', 'timeZone', 'locale', 'seed'];
+const LAUNCH_FACTS = ['epoch', 'timeZone', 'locale', 'seed', 'platform'];
 const launchOf = (launch) => Object.fromEntries(LAUNCH_FACTS.filter((k) => launch?.[k] != null).map((k) => [k, launch[k]]));
 /** The media preferences and module permissions a launch applied, which a launch under its facts applies again. */
 const preferencesOf = (launch) => ({ ...launch?.media, ...launch?.permissions });
@@ -908,9 +908,9 @@ export function pinnedLaunch(test, defaults) {
 }
 
 /** What a fresh launch shows under `launch`'s facts on an empty scratch store, for `seen`'s comparison. */
-async function freshUnder(host, app, launch, store) {
+async function freshUnder(host, app, launch, store, appServerUrl) {
   const [{ open }, { driveStore, removeBrowserProfile }] = await Promise.all([import('./agent.mjs'), import('./agent-launch.mjs')]);
-  const s = await open({ host, app: app.selector, storage: store, env: { EXACT_AGENT_STORAGE_FRESH: '1', EXACT_AGENT_EPHEMERAL_PORT: '1', EXACT_STORE: 'memory' }, ax: readsAx(host), ...launchOf(launch), substitutes: launch?.substitutes, restoreSubstitutes: true, ...(host === 'web' ? { size: WEB_SIZES[0] } : hostOpen(host, app)) });
+  const s = await open({ host, app: app.selector, storage: store, appServerUrl, env: { EXACT_AGENT_STORAGE_FRESH: '1', EXACT_AGENT_EPHEMERAL_PORT: '1', EXACT_STORE: 'memory' }, ax: readsAx(host), ...launchOf(launch), substitutes: launch?.substitutes, restoreSubstitutes: true, ...(host === 'web' ? { size: WEB_SIZES[0] } : hostOpen(host, app)) });
   try {
     for (const [name, value] of Object.entries(preferencesOf(launch))) await s.prefer({ [name]: value });
     await s.clock('data');
@@ -926,9 +926,9 @@ async function freshUnder(host, app, launch, store) {
  * reached, as a `reload` relaunches), at the phone's width (iOS: the simulator's, with UIKit's bars), not emptied:
  * its first loads on real time, in REAL_STEP steps until nothing is in flight or REAL_MS pass, then its transitions
  * end; then `check both` (the web: at both widths, one capture kept). */
-async function relaunch(host, app, test, fresh, shots, { baseline = null } = {}) {
+async function relaunch(host, app, test, fresh, shots, { baseline = null, appServerUrl } = {}) {
   const [{ open }, { driveStore, removeBrowserProfile }] = await Promise.all([import('./agent.mjs'), import('./agent-launch.mjs')]);
-  const s = await open({ host, app: app.selector, storage: test.store, env: { EXACT_STORE: 'memory' }, ax: readsAx(host), ...launchOf(relaunchFacts(test)), substitutes: test.end.launch?.substitutes, restoreSubstitutes: true, ...(host === 'web' ? { size: WEB_SIZES[0], ...(test.end.port ? { port: test.end.port } : {}) } : hostOpen(host, app)) });
+  const s = await open({ host, app: app.selector, storage: test.store, appServerUrl, env: { EXACT_STORE: 'memory' }, ax: readsAx(host), ...launchOf(relaunchFacts(test)), substitutes: test.end.launch?.substitutes, restoreSubstitutes: true, ...(host === 'web' ? { size: WEB_SIZES[0], ...(test.end.port ? { port: test.end.port } : {}) } : hostOpen(host, app)) });
   try {
     for (const [name, value] of Object.entries(preferencesOf(test.end?.launch))) await s.prefer({ [name]: value });
     const started = performance.now(), b = (st) => (st.background?.queued ?? 0) + (st.background?.inFlight ?? 0);
@@ -1035,8 +1035,11 @@ export function report({ host, built, compiler = [], server, tested, checks, ax 
     }
   }
   // Every screen, launch and scheme in one group: each finding once, said where unless it was everywhere.
-  for (const e of checks.filter((c) => c.error)) { broken++; out.push(`check ${e.label}: could not drive: ${firstLine(e.error)}`); }
-  const runs = checks.filter((c) => !c.error && !c.unchecked);
+  for (const e of checks.filter((c) => c.error || c.incomplete)) {
+    broken++;
+    out.push(`check ${e.label ?? `${screenOf(e)} · ${schemeOf(e)}`}: ${e.error ? `could not drive: ${firstLine(e.error)}` : `incomplete: ${firstLine(e.incomplete)}`}`);
+  }
+  const runs = checks.filter((c) => !c.error && !c.incomplete && !c.unchecked);
   for (const l of new Set(checks.filter((c) => c.unchecked).flatMap((c) => c.lines))) { out.push(l); findings++; counted('failed resource'); }
   if (runs.length) {
     const shown = distinctFindings(runs), count = shown.length + Math.max(0, ...runs.map((r) => r.hidden));
@@ -1201,10 +1204,10 @@ export function report({ host, built, compiler = [], server, tested, checks, ax 
 async function deviceMain(argv, emitJSON, declined, ended) {
   const args = guardFlags('verify', argv);
   const value = (flag) => args.indexOf(flag) >= 0 ? args[args.indexOf(flag) + 1] : undefined;
-  const json = args.includes('--json'), sim = value('--sim'), copyTo = value('--shots'), duoFlag = value('--duo'), duoPick = duoFlag ?? process.env.EXACT_DUO;
+  const json = args.includes('--json'), sim = value('--sim'), copyTo = value('--shots'), duoFlag = value('--duo'), duoPick = duoFlag ?? process.env.EXACT_DUO, touch = value('--touch');
   // The app's variant (LLP 1030.008 D3), for every process verify starts; the app it resolves claims it.
   if (value('--variant')) { process.env.EXACT_VARIANT = value('--variant'); delete process.env.EXACT_VARIANT_APP; }
-  const flagged = new Set([args.indexOf('--app') + 1, args.indexOf('--sim') + 1, args.indexOf('--shots') + 1, args.indexOf('--duo') + 1, args.indexOf('--variant') + 1].filter((i) => i > 0));
+  const flagged = new Set([args.indexOf('--app') + 1, args.indexOf('--sim') + 1, args.indexOf('--shots') + 1, args.indexOf('--duo') + 1, args.indexOf('--variant') + 1, args.indexOf('--touch') + 1].filter((i) => i > 0));
   const { resolveApp } = await import('./app.mjs');
   const app = resolveApp(value('--app'));
   const positional = args.filter((a, i) => !a.startsWith('-') && !flagged.has(i));
@@ -1219,6 +1222,7 @@ async function deviceMain(argv, emitJSON, declined, ended) {
   }
   const host = chosen.host;
   if (!['web', 'ios', 'windows', 'android'].includes(host)) { console.error(`verify: web, ios, windows or android, not ${host} (test ${host} runs the tests there)`); return declined(2); }
+  if (touch !== undefined && (!['platform', 'agent'].includes(touch) || host !== 'ios')) { console.error(host !== 'ios' ? `verify: --touch is iOS only (not ${host})` : `verify: --touch takes platform or agent, not ${touch}`); return declined(2); }
   let selectedFiles = null, partial = null;
   if (fileSpecs.length) {
     try { ({ files: selectedFiles, partial } = selectVerifyFiles(app.dir, fileSpecs)); }
@@ -1291,7 +1295,11 @@ async function deviceMain(argv, emitJSON, declined, ended) {
       const s = heldSize; heldSize = null;
       try { s.finish(); } finally { if (forgetSize) { forgetSize(); forgetSize = null; } }
     } else if (forgetSize) { forgetSize(); forgetSize = null; }
-    if (phoneKeyboard) { const kb = phoneKeyboard; phoneKeyboard = null; await kb.close().catch(() => {}); }
+    if (phoneKeyboard) {
+      const kb = phoneKeyboard;
+      phoneKeyboard = null;
+      try { await kb.close(); } catch {}
+    }
   };
   try {
     const wantsDuo = host === 'ios' && !scopedDuo && (app.manifest.host?.ios?.deviceFamily ?? ['iphone']).includes('iphone');
@@ -1307,7 +1315,7 @@ async function deviceMain(argv, emitJSON, declined, ended) {
         if (wantsDuo) {
           resolvedDuo = resolveDuoChoice({ pick: duoPick, app: app.id, dir: app.dir, phoneUdid, remember: Boolean(duoFlag) });
           if (!running) {
-            parallelDuo = startParallelDuo({ app, chosen: resolvedDuo, shots, selectedFiles, accept: ACCEPT, phoneUdid });
+            parallelDuo = startParallelDuo({ app, chosen: resolvedDuo, shots, selectedFiles, accept: ACCEPT, phoneUdid, touch });
           }
         }
         let booted = phoneDev.state === 'Booted';
@@ -1329,7 +1337,7 @@ async function deviceMain(argv, emitJSON, declined, ended) {
       }
     }
     const baseline = heldSize?.baseline ?? null;
-    const launch = (size, n) => checkAt(host, app, size, host === 'web' ? `verify.${tag}.t${n}` : 'verify', shots, { baseline })
+    const launch = (size, n) => checkAt(host, app, size, host === 'web' ? `verify.${tag}.t${n}` : 'verify', shots, { baseline, appServerUrl: running?.url })
       .catch((e) => [{ size: null, label: size ? size.join('x') : host, error: e.message }]);
     // An app with a server opens its first screen before the tests write to it: an empty database's.
     if (running) {
@@ -1340,10 +1348,10 @@ async function deviceMain(argv, emitJSON, declined, ended) {
         serverHealth();
       }
       await freshServer();
-      tested = await tests(host, app, shots, running, selectedFiles, { baseline });
+      tested = await tests(host, app, shots, running, selectedFiles, { baseline, touch });
     }
     else if (host === 'web') [tested, toured, ...firsts] = await Promise.all([tests(host, app, shots, null, selectedFiles), largeTour(app, null, selectedFiles), ...WEB_SIZES.map(launch)]);
-    else { tested = await tests(host, app, shots, null, selectedFiles, { baseline }); firsts = [await launch(null, 0)]; }
+    else { tested = await tests(host, app, shots, null, selectedFiles, { baseline, touch }); firsts = [await launch(null, 0)]; }
     serverHealth();
     results = tested?.results ?? [];
     const fresh = firsts.find((runs) => runs.seen)?.seen ?? null;
@@ -1358,7 +1366,7 @@ async function deviceMain(argv, emitJSON, declined, ended) {
         if (different) {
           // Read the empty server at the relaunch's date before replay writes to it.
           if (running) await freshServer();
-          against = await freshUnder(host, app, relaunchFacts(chosen), host === 'web' ? `verify.${tag}.fresh` : 'verify');
+          against = await freshUnder(host, app, relaunchFacts(chosen), host === 'web' ? `verify.${tag}.fresh` : 'verify', running?.url);
           serverHealth();
           if (running) await freshServer();
         }
@@ -1366,7 +1374,7 @@ async function deviceMain(argv, emitJSON, declined, ended) {
           const { runTests } = await import('./agent-test.mjs');
           const atEnd = testEnd(host, shots, persistedStates(app.dir), false);
           const replay = await runTests({ host, app: app.selector, file: resolve(app.dir, chosen.file), testIndex: chosen.index, running,
-            atEnd, ...hostOpen(host, app), replayLaunch: launchOf(chosen.end.launch), replayShots: resolve(shots, 'replay') });
+            atEnd, ...hostOpen(host, app, touch), replayLaunch: launchOf(chosen.end.launch), replayShots: resolve(shots, 'replay') });
           replayStore = replay.results.find(r => r.store)?.store ?? null;
           if (replay.results.length !== 1 || replay.results[0].skipped || replay.passed + replay.failed !== 1)
             throw new Error('replay requires exactly one executed result for the chosen test');
@@ -1375,7 +1383,7 @@ async function deviceMain(argv, emitJSON, declined, ended) {
             throw new Error(again.failures.join('\n') || again.end?.error || 'the chosen test did not leave a store');
           chosen = { ...chosen, ...again };
         }
-        const result = await relaunch(host, app, chosen, against, shots, { baseline });
+        const result = await relaunch(host, app, chosen, against, shots, { baseline, appServerUrl: running?.url });
         serverHealth();
         return result;
       })().catch((e) => ({ test: chosen.name, error: e.message }));
@@ -1399,7 +1407,7 @@ async function deviceMain(argv, emitJSON, declined, ended) {
       }
     }
     if (wantsDuo && !parallelDuo) {
-      duo = await onDuo(app, { pick: duoPick, remember: Boolean(duoFlag), chosen: resolvedDuo, phoneUdid: phoneUdid ?? firsts.find((runs) => runs.udid)?.udid ?? null, shots, running, freshServer, passed, selectedFiles });
+      duo = await onDuo(app, { pick: duoPick, remember: Boolean(duoFlag), chosen: resolvedDuo, phoneUdid: phoneUdid ?? firsts.find((runs) => runs.udid)?.udid ?? null, shots, running, freshServer, passed, selectedFiles, touch });
       serverHealth();
     }
     if (host === 'windows') {
@@ -1470,21 +1478,21 @@ async function main(argv) {
   if (backend >= 0) { selectBackendOrigin(args[backend + 1]); args.splice(backend, 2); }
   const { resolveApp } = await import('./app.mjs');
   const app = resolveApp(args.includes('--app') ? args[args.indexOf('--app') + 1] : undefined);
-  const semantics = contractVerify(app, json);
+  const semantics = contractVerify(app, json), rust = rustVerify(app, { strict: args.includes('--strict') });
   let device = null, code, refused = false, verdict = null;
   try { code = await deviceMain(args, result => { device = result; }, (exit) => { refused = true; return exit; }, line => { verdict = line; }); }
   catch (e) { code = 1; device = { error: e.message, exit: 1 }; if (!json) console.error(`verify: ${e.message}`); }
-  if (refused) { semantics.stop(); if (json && device) console.log(JSON.stringify(device)); return code; }
-  const done = await semantics.done;
-  const exit = code || done.exit;
-  if (json) { console.log(JSON.stringify({ ...device, semantics: { exit: done.exit, output: done.output }, exit })); return exit; }
+  if (refused) { semantics.stop(); rust.stop(); if (json && device) console.log(JSON.stringify(device)); return code; }
+  const [done, rustDone] = await Promise.all([semantics.done, rust.done]);
+  const exit = code || done.exit || (rustDone?.exit ?? 0);
+  if (json) { console.log(JSON.stringify({ ...device, semantics: { exit: done.exit, output: done.output }, ...(rustDone ? { rust: rustDone.json } : {}), exit })); return exit; }
   const kept = resolve(app.dir, '.exact', 'verify', 'properties.txt');
   mkdirSync(dirname(kept), { recursive: true });
   writeFileSync(kept, `${done.output}${done.errors}`);
-  const listed = relative(process.cwd(), kept);
-  const [summary, ...details] = semanticsSummary(done, listed.startsWith('..') ? kept : listed);
+  const listed = relative(process.cwd(), kept), [summary, ...details] = semanticsSummary(done, listed.startsWith('..') ? kept : listed);
+  if (rustDone?.lines?.length) console.log(rustDone.lines.join('\n'));
   if (details.length) console.log(details.join('\n'));
-  console.log(verdict ? `${verdict}; ${summary}` : summary);
+  console.log([verdict, summary, rustDone?.summary].filter(Boolean).join('; '));
   return exit;
 }
 

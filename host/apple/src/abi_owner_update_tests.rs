@@ -89,6 +89,7 @@ fn an_owner_update_rides_the_covers_door_after_its_block() {
     let bytes = [block(route, 390.0), record(route, &update().encode())].concat();
     let batch = covers(&mut bridge, &bytes);
     assert!(batch.contains("\"error\":null"), "{batch}");
+    assert!(!batch.contains("\"refused\""), "{batch}");
     assert_eq!(
         read(&bridge, route, readers),
         ([210.0, KEYBOARD], Some(390.0))
@@ -111,6 +112,7 @@ fn a_bad_update_refuses_the_whole_call() {
         &[block(route, 300.0), record(route, &[2])].concat(),
     );
     assert!(refused.contains("presence byte"), "{refused}");
+    assert!(refused.contains("\"refused\":true"), "{refused}");
     assert_eq!(read(&bridge, route, readers), before);
     // One the kernel refuses, a nonfinite keyboard frame, beside another block
     let mut bad = update();
@@ -123,6 +125,7 @@ fn a_bad_update_refuses_the_whole_call() {
         refused.contains("nothing in the call was applied"),
         "{refused}"
     );
+    assert!(refused.contains("\"refused\":true"), "{refused}");
     assert_eq!(read(&bridge, route, readers), before);
     // Two for one owner
     let twice = [
@@ -132,6 +135,7 @@ fn a_bad_update_refuses_the_whole_call() {
     .concat();
     let refused = covers(&mut bridge, &[block(route, 300.0), twice].concat());
     assert!(refused.contains("two for view"), "{refused}");
+    assert!(refused.contains("\"refused\":true"), "{refused}");
     assert_eq!(read(&bridge, route, readers), before);
 }
 
@@ -192,6 +196,7 @@ fn an_owner_update_rides_exact_views_trailer_beside_its_block() {
         refused.contains("nothing in the call was applied"),
         "{refused}"
     );
+    assert!(refused.contains("\"refused\":true"), "{refused}");
     assert_eq!(
         read(&bridge, route, readers),
         ([210.0, KEYBOARD], Some(390.0))
@@ -207,6 +212,7 @@ fn an_owner_update_rides_exact_views_trailer_beside_its_block() {
     let len = bridge.view(len);
     let refused = String::from_utf8_lossy(bridge.output_bytes(len as usize)).into_owned();
     assert!(refused.contains("view: an owner update"), "{refused}");
+    assert!(refused.contains("\"refused\":true"), "{refused}");
 }
 
 /// `update()` with its keyboard dismissed.
@@ -257,6 +263,7 @@ fn an_update_for_a_view_that_is_gone_refuses_only_itself() {
         &[block(route, 300.0), record(gone, &update().encode())].concat(),
     );
     assert!(batch.contains("UnknownView"), "{batch}");
+    assert!(!batch.contains("\"refused\""), "{batch}");
     assert_eq!(read(&bridge, route, readers).1, Some(300.0));
 }
 
@@ -400,4 +407,439 @@ fn facts(bridge: &Bridge<StorageModule>, view: u32) -> Option<exact_kernel::Keyb
         .runner()
         .kernel()
         .keyboard_facts(view)
+}
+
+#[test]
+fn the_launch_modes_set_the_owner_layout_for_every_boot_after_them() {
+    // Bit 1 of `exact_launch_modes` lays every boot out under stage 5's owner layout from its first layout: a
+    // scroller's own bar then lies on its scrollport, out of its content's flow, so the row after it starts at the
+    // scroller's padding, not 50 below it, in the boot's own batch, for a boot, a prepared boot and a replacement alike;
+    // bit 0 alone, or a runtime never told, leaves it off (LLP 1123, "stage 5, the switch"). Each boot installs its own
+    // plan, found by its marker, with its own padding, so the row moves at each
+    let plan = |marker: &str, padding: u32| {
+        let source = format!(
+            "component Page\n  view\n    column\n      box testId=\"{marker}\" width=390 height=844 padding-top={padding} overflow-y=\"scroll\"\n        box -exact-safe-area-bar=\"top\" height=50\n        box testId=\"row\" height=20\n"
+        );
+        contract::compile(&source).unwrap().encode()
+    };
+    let (booted, prepared, replaced) = (
+        plan("booted", 10),
+        plan("prepared", 20),
+        plan("replaced", 30),
+    );
+    // The row's top in the batch the call returned, which must carry no error, under `marker`'s plan
+    let row = |bridge: &Bridge<StorageModule>, count: u32, marker: &str| -> f64 {
+        let batch: serde_json::Value =
+            serde_json::from_slice(bridge.output_bytes(count as usize)).unwrap();
+        assert!(batch["error"].is_null(), "{batch}");
+        let kernel = bridge.host.as_ref().unwrap().runner().kernel();
+        assert_eq!(
+            kernel.find_by_test_id(marker).len(),
+            1,
+            "{marker} is the live plan"
+        );
+        let id = kernel
+            .node_by_key(kernel.find_by_test_id("row")[0])
+            .unwrap()
+            .id;
+        let ops = batch["ops"].as_array().unwrap();
+        let frame = ops.iter().find(|op| op["op"] == "frame" && op["id"] == id);
+        frame
+            .and_then(|op| op["y"].as_f64())
+            .unwrap_or_else(|| panic!("no frame for the row: {batch}"))
+    };
+    let mut seen = Vec::new();
+    for bits in [None, Some(1), Some(2), Some(3)] {
+        let mut bridge = Bridge::new();
+        if let Some(bits) = bits {
+            bridge.set_launch_modes(bits);
+        }
+        let count = bridge.boot(
+            &booted,
+            StorageModule::default(),
+            Hooks::none(),
+            390.0,
+            844.0,
+        );
+        let first = row(&bridge, count, "booted");
+        bridge.input_write(&prepared);
+        bridge.prepare_plan(
+            prepared.len(),
+            StorageModule::default(),
+            Hooks::none(),
+            390.0,
+            844.0,
+        );
+        let count = bridge.commit_plan();
+        let then = row(&bridge, count, "prepared");
+        bridge.input_write(&replaced);
+        let count = bridge.boot_plan(
+            replaced.len(),
+            StorageModule::default(),
+            Hooks::none(),
+            390.0,
+            844.0,
+        );
+        seen.push((bits, [first, then, row(&bridge, count, "replaced")]));
+    }
+    let (off, on) = ([60.0, 70.0, 80.0], [10.0, 20.0, 30.0]);
+    assert_eq!(
+        seen,
+        [(None, off), (Some(1), off), (Some(2), on), (Some(3), on)]
+    );
+}
+
+/// A session update with every field present and no two edges alike but its margins, which its band leaves at 0, and
+/// its bytes in the hosts' wire form, which
+/// `OwnerUpdateIOSTests` asserts Swift's `SessionUpdateWire` encodes alike.
+const SESSION_GOLDEN: &str = "00006c420000803f0000084200000040010000000b0000000000000002000000000000000100006c420000000000000842000000000100000000000000000000c94300805a440401000000030c000000000000000100000000000000000100000000000000000000c94300805a440200000000000001440000c9430000b3430102010000803f00000000000000000000803f000000000000a0410107000000000000000101000000050000000000000001000020410000a0410000f041000020420000803f0000004000004040000080400100000000000000000000000000000000";
+
+#[test]
+fn a_session_update_encodes_to_the_hosts_golden_bytes() {
+    use exact_kernel::style::targets::{ChainEntry, NativeTargets, Relation};
+    use exact_kernel::{KeyboardPolicy, RegionKind, ReservedRegion, WindowMap};
+    let target = |id, generation, insets| NativeTarget {
+        id,
+        generation,
+        insets,
+        frame: Some([0.0, 0.0, 402.0, 874.0]),
+    };
+    let update = exact_kernel::SessionUpdate {
+        band: [59.0, 1.0, 34.0, 2.0],
+        targets: NativeTargets {
+            chain: vec![ChainEntry {
+                target: target(11, 2, Some([59.0, 0.0, 34.0, 0.0])),
+                kinds: 4,
+            }],
+            relations: vec![(Relation::Window, target(12, 1, None))],
+        },
+        keyboard: KeyboardReport::Shown(Keyboard {
+            frame: [0.0, 516.0, 402.0, 358.0],
+            docked: true,
+        }),
+        keyboard_policy: Some(KeyboardPolicy::ResizesVisual),
+        window_map: Some(WindowMap([1.0, 0.0, 0.0, 1.0, 0.0, 20.0])),
+        configuration: Some(7),
+        regions: Some(vec![ReservedRegion {
+            id: 5,
+            kind: RegionKind::Occlusion,
+            frame: [10.0, 20.0, 30.0, 40.0],
+            margins: [1.0, 2.0, 3.0, 4.0],
+            active: true,
+        }]),
+        // Every edge's band is the view's here, so the session's margins are 0 (D13)
+        margins: [0.0; 4],
+    };
+    let bytes = update.encode();
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex, SESSION_GOLDEN);
+    assert_eq!(
+        exact_kernel::SessionUpdate::decode(&bytes),
+        Ok(update.clone())
+    );
+    // And a kernel takes it: no positional chain kind, every target a first report
+    let (bridge, _, _) = page();
+    let kernel = bridge.host.as_ref().unwrap().runner().kernel();
+    assert_eq!(kernel.check_session_update(&update), Ok(()));
+}
+
+#[test]
+fn one_call_applies_an_owners_update_a_registration_and_the_sessions_update() {
+    // The route is an owner by its block, so its column reads the owner's segments; the box outside it reads the
+    // session's keyboard, and the reader below it the registered map's top inset
+    let plan = contract::compile(
+        "component Page\n  view\n    column\n      box testId=\"route\" width=390 height=400\n        box testId=\"column\" padding-top=\"var(--exact-viewport-segment-left-1-0, 7px)\"\n      box testId=\"outside\" height=300 padding-top=\"var(--exact-keyboard-inset-bottom, 7px)\"\n      box testId=\"reader\" padding-top=\"var(--exact-target-map-safe-area-inset-top, 7px)\"\n",
+    )
+    .unwrap()
+    .encode();
+    let mut bridge = Bridge::new();
+    bridge.boot(&plan, StorageModule::default(), Hooks::none(), 390.0, 844.0);
+    let k = bridge.host.as_ref().unwrap().runner().kernel();
+    let id = |test: &str| k.node_by_key(k.find_by_test_id(test)[0]).unwrap().id;
+    let [route, column, outside, reader] = ["route", "column", "outside", "reader"].map(id);
+    let keyboard = exact_kernel::SessionUpdate {
+        keyboard: KeyboardReport::Shown(Keyboard {
+            frame: [0.0, 516.0, 390.0, 328.0],
+            docked: true,
+        }),
+        ..Default::default()
+    };
+    let call = [
+        block(route, 390.0),
+        record(route, &update().encode()),
+        registration("map", Some(&map(9, 1))),
+        session_record(&keyboard),
+    ]
+    .concat();
+    let batch = covers(&mut bridge, &call);
+    assert!(batch.contains("\"error\":null"), "{batch}");
+    let seen = (
+        top_padding(&bridge, column),
+        facts(&bridge, outside).is_some_and(|f| f.docked),
+        top_padding(&bridge, reader),
+    );
+    assert_eq!(seen, (210.0, true, 30.0));
+}
+
+#[test]
+fn under_the_owner_layout_a_batch_carries_the_terms_the_reach_and_the_placement_that_changed() {
+    // A route under the owner layout holds a scroller at its top and a filled box at its bottom:
+    // with a band, the batch carries the scroller's terms, the box's reach and where the route's
+    // root lies by its own placement, at its block's edges; the same update again carries none of
+    // them; with the band gone the scroller's terms go again, reaching nothing, and the box's reach
+    // is taken back, while the route's placement, which no band moves, is not sent again
+    let plan = contract::compile(
+        "component Page\n  view\n    column\n      box testId=\"route\" width=390 height=844\n        box testId=\"scroller\" height=400 overflow-y=\"scroll\"\n          box height=900\n        box testId=\"fill\" height=363 background-color=\"#336699\"\n",
+    )
+    .unwrap()
+    .encode();
+    let mut bridge = Bridge::new();
+    bridge.set_launch_modes(2);
+    bridge.boot(&plan, StorageModule::default(), Hooks::none(), 390.0, 844.0);
+    let k = bridge.host.as_ref().unwrap().runner().kernel();
+    let id = |test: &str| k.node_by_key(k.find_by_test_id(test)[0]).unwrap().id;
+    let (route, scroller, fill) = (id("route"), id("scroller"), id("fill"));
+    let band = |band| OwnerUpdate {
+        band,
+        ..OwnerUpdate::default()
+    };
+    let sent = |batch: &str| -> Vec<serde_json::Value> {
+        let batch: serde_json::Value = serde_json::from_str(batch).unwrap();
+        assert!(batch["error"].is_null(), "{batch}");
+        let ops = batch["ops"].as_array().cloned().unwrap_or_default();
+        ops.into_iter()
+            .filter(|op| {
+                ["scrollTerms", "reach", "rootOffset"].contains(&op["op"].as_str().unwrap_or(""))
+            })
+            .collect()
+    };
+    let banded = record(route, &band(Some([47.0, 0.0, 34.0, 0.0])).encode());
+    let first = sent(&covers(
+        &mut bridge,
+        &[block(route, 390.0), banded.clone()].concat(),
+    ));
+    assert_eq!(first.len(), 3, "{first:?}");
+    assert_eq!(first[0]["id"], scroller);
+    assert_eq!(
+        first[0]["scrollTerms"]["reach"],
+        serde_json::json!([47, 0, 0, 0])
+    );
+    assert_eq!(
+        first[0]["scrollTerms"]["bandReaches"],
+        serde_json::json!([true, true, true, true])
+    );
+    assert_eq!(
+        first[1],
+        serde_json::json!({"op": "reach", "id": fill, "reach": [0, 0, 34, 0]})
+    );
+    assert_eq!(
+        first[2],
+        serde_json::json!({"op": "rootOffset", "id": route, "offset": [0, 0, 0, 0]})
+    );
+    assert_eq!(
+        sent(&covers(&mut bridge, &banded)),
+        Vec::<serde_json::Value>::new()
+    );
+    let gone = sent(&covers(&mut bridge, &record(route, &band(None).encode())));
+    assert_eq!(gone.len(), 2, "{gone:?}");
+    assert_eq!(gone[0]["id"], scroller);
+    assert_eq!(
+        gone[0]["scrollTerms"]["reach"],
+        serde_json::json!([0, 0, 0, 0])
+    );
+    assert_eq!(
+        gone[0]["scrollTerms"]["bandReaches"],
+        serde_json::json!([false, false, false, false])
+    );
+    assert_eq!(gone[1], serde_json::json!({"op": "reach", "id": fill}));
+}
+
+#[test]
+fn a_batch_carries_styled_and_holder_reach_separately_until_the_childs_block_is_withdrawn() {
+    let plan = contract::compile(
+        r##"component Page
+  view
+    column
+      column testId="route" width=390 height="100%"
+        box -exact-safe-area-bar="top" height=50
+        box testId="holder" flex-grow=1 background-color="#336699"
+          box testId="pane"
+"##,
+    )
+    .unwrap()
+    .encode();
+    let mut bridge = Bridge::new();
+    bridge.set_launch_modes(2);
+    bridge.boot(&plan, StorageModule::default(), Hooks::none(), 390.0, 844.0);
+    let k = bridge.host.as_ref().unwrap().runner().kernel();
+    let id = |test: &str| k.node_by_key(k.find_by_test_id(test)[0]).unwrap().id;
+    let [route, holder, pane] = ["route", "holder", "pane"].map(id);
+    let band = OwnerUpdate {
+        band: Some([47.0, 0.0, 34.0, 0.0]),
+        ..OwnerUpdate::default()
+    };
+    let reaches = |batch: &str| -> Vec<serde_json::Value> {
+        let batch: serde_json::Value = serde_json::from_str(batch).unwrap();
+        assert!(batch["error"].is_null(), "{batch}");
+        batch["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| (op["op"] == "reach" || op["op"] == "holderReach") && op["id"] == holder)
+            .cloned()
+            .collect()
+    };
+    let initial = [
+        block(route, 390.0),
+        record(route, &band.encode()),
+        block(pane, 390.0),
+    ]
+    .concat();
+    assert_eq!(
+        reaches(&covers(&mut bridge, &initial)),
+        [
+            serde_json::json!({"op": "reach", "id": holder, "reach": [97, 0, 34, 0]}),
+            serde_json::json!({"op": "holderReach", "id": holder, "reach": [0, 0, 34, 0]}),
+        ]
+    );
+    let forget: Vec<u8> = [pane, 5, 0, 0, 0, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    assert_eq!(
+        reaches(&covers(&mut bridge, &forget)),
+        [serde_json::json!({"op": "holderReach", "id": holder})]
+    );
+}
+
+#[test]
+fn under_the_owner_layout_a_batch_carries_the_scrollers_each_owner_registers() {
+    // The route's scroller meets its top band and nothing scrolls at its bottom: the batch carries
+    // the scroller on the top and none on the bottom, the same update again carries nothing, and
+    // with the band gone neither edge has one
+    let plan = contract::compile(
+        "component Page\n  view\n    column\n      box testId=\"route\" width=390 height=844\n        box testId=\"scroller\" height=400 overflow-y=\"scroll\"\n          box height=900\n        box height=363\n",
+    )
+    .unwrap()
+    .encode();
+    let mut bridge = Bridge::new();
+    bridge.set_launch_modes(2);
+    bridge.boot(&plan, StorageModule::default(), Hooks::none(), 390.0, 844.0);
+    let k = bridge.host.as_ref().unwrap().runner().kernel();
+    let id = |test: &str| k.node_by_key(k.find_by_test_id(test)[0]).unwrap().id;
+    let (route, scroller) = (id("route"), id("scroller"));
+    let band = |band| OwnerUpdate {
+        band,
+        ..OwnerUpdate::default()
+    };
+    let sent = |batch: &str| -> Vec<serde_json::Value> {
+        let batch: serde_json::Value = serde_json::from_str(batch).unwrap();
+        assert!(batch["error"].is_null(), "{batch}");
+        let ops = batch["ops"].as_array().cloned().unwrap_or_default();
+        ops.into_iter()
+            .filter(|op| op["op"] == "edgeScrollers")
+            .collect()
+    };
+    let banded = record(route, &band(Some([47.0, 0.0, 34.0, 0.0])).encode());
+    let first = sent(&covers(
+        &mut bridge,
+        &[block(route, 390.0), banded.clone()].concat(),
+    ));
+    assert_eq!(
+        first,
+        vec![serde_json::json!({"op": "edgeScrollers", "id": route, "edges": [scroller, null]})]
+    );
+    assert_eq!(
+        sent(&covers(&mut bridge, &banded)),
+        Vec::<serde_json::Value>::new()
+    );
+    let gone = sent(&covers(&mut bridge, &record(route, &band(None).encode())));
+    assert_eq!(
+        gone,
+        vec![serde_json::json!({"op": "edgeScrollers", "id": route, "edges": [null, null]})]
+    );
+}
+
+#[test]
+fn under_the_owner_layout_a_routes_own_placement_goes_out_and_comes_back_with_its_block() {
+    // A route set 80 points in from its block's left by its own inset, 310 wide: its offsets go out
+    // with its block, the right edge 0 as its width fills the rest, and are taken back with the block
+    let plan = contract::compile(
+        "component Page\n  view\n    column\n      box testId=\"route\" position=\"absolute\" left=80 width=310 height=844\n        box height=100\n",
+    )
+    .unwrap()
+    .encode();
+    let mut bridge = Bridge::new();
+    bridge.set_launch_modes(2);
+    bridge.boot(&plan, StorageModule::default(), Hooks::none(), 390.0, 844.0);
+    let k = bridge.host.as_ref().unwrap().runner().kernel();
+    let route = k.node_by_key(k.find_by_test_id("route")[0]).unwrap().id;
+    let offsets = |batch: &str| -> Vec<serde_json::Value> {
+        let batch: serde_json::Value = serde_json::from_str(batch).unwrap();
+        assert!(batch["error"].is_null(), "{batch}");
+        let ops = batch["ops"].as_array().cloned().unwrap_or_default();
+        ops.into_iter()
+            .filter(|op| op["op"] == "rootOffset")
+            .collect()
+    };
+    let given = offsets(&covers(&mut bridge, &block(route, 390.0)));
+    assert_eq!(
+        given,
+        vec![serde_json::json!({"op": "rootOffset", "id": route, "offset": [0, 0, 0, 80]})]
+    );
+    let none: Vec<u8> = [route, 5, 0, 0, 0, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    assert_eq!(
+        offsets(&covers(&mut bridge, &none)),
+        vec![serde_json::json!({"op": "rootOffset", "id": route})]
+    );
+}
+
+#[test]
+fn under_the_owner_layout_a_presented_route_waits_for_its_block() {
+    // A press presents `sheet`: the press's commit lays nothing of it out, its new views placed at zero size, and the
+    // block its host gives it in the presentation's setup lays it out (LLP 1123, "a presented owner waits for its block")
+    let plan = contract::compile(
+        "routes nav\n  home \"/\"\n  sheet \"/sheet\"\ncomponent App\n  action open\n    nav = push(nav, \"/sheet\")\n  view\n    main width=\"100%\" height=\"100%\"\n      button press=open testId=\"open\" width=60 height=20\n      for e in stack(nav) key=e.id\n        column navigationKey=`${e.id}` navigationPresentation=(e.name == \"sheet\" ? \"modal\" : \"\") testId=`route-${e.name}` position=\"absolute\" inset=0\n          box testId=`body-${e.name}` height=100\n",
+    )
+    .unwrap()
+    .encode();
+    let mut bridge = Bridge::new();
+    bridge.set_launch_modes(2);
+    bridge.boot(&plan, StorageModule::default(), Hooks::none(), 390.0, 844.0);
+    let id = |bridge: &Bridge<StorageModule>, test: &str| {
+        let k = bridge.host.as_ref().unwrap().runner().kernel();
+        k.node_by_key(k.find_by_test_id(test)[0]).unwrap().id
+    };
+    let open = id(&bridge, "open");
+    let len = bridge.dispatch(open, 0, 0, 0.0);
+    let batch: serde_json::Value =
+        serde_json::from_slice(bridge.output_bytes(len as usize)).unwrap();
+    assert!(batch["error"].is_null(), "{batch}");
+    let (route, body) = (id(&bridge, "route-sheet"), id(&bridge, "body-sheet"));
+    let pending = |bridge: &Bridge<StorageModule>, view: u32| {
+        bridge
+            .host
+            .as_ref()
+            .unwrap()
+            .runner()
+            .kernel()
+            .inside_pending(view)
+    };
+    assert!(pending(&bridge, body) && !pending(&bridge, id(&bridge, "body-home")));
+    // The height of the last frame a batch gives `view`
+    let height = |batch: &serde_json::Value, view: u32| {
+        let ops = batch["ops"].as_array().cloned().unwrap_or_default();
+        (ops.iter().rev())
+            .find(|op| op["op"] == "frame" && op["id"] == view)
+            .and_then(|op| op["h"].as_f64())
+    };
+    assert_eq!(height(&batch, body).unwrap_or(0.0), 0.0, "{batch}");
+    let given: serde_json::Value =
+        serde_json::from_str(&covers(&mut bridge, &block(route, 390.0))).unwrap();
+    assert!(given["error"].is_null(), "{given}");
+    assert_eq!(height(&given, body), Some(100.0), "{given}");
+    assert!(!pending(&bridge, body));
 }

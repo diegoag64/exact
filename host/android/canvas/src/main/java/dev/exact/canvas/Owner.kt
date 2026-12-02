@@ -128,7 +128,7 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
     private fun postMain(work: () -> Unit) = postMain(main, work)
     private fun postMain(to: Handler, work: () -> Unit) {
         timerReports.mainWork++
-        to.post {
+        val r = Runnable {
             try { work() } finally {
                 handler.post {
                     timerReports.mainWork--
@@ -136,7 +136,33 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
                 }
             }
         }
+        // The cold boot's handoff goes ahead of a frame already queued: Choreographer stamps its frame with the vsync's
+        // time, from before the boot ended, so a plain post ran after the first traversal, which then drew nothing. A
+        // first traversal that comes first runs it itself ([coldDraw]). At time 1 it goes ahead of every timed
+        // message, and the queue keeps the handoffs in order.
+        if (to === mainNow) { handoff.add(r); to.sendMessageAtTime(android.os.Message.obtain(to) { runHandoff() }, 1) }
+        else to.post(r)
     }
+    private val handoff = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
+    private val handedOff = java.util.concurrent.CountDownLatch(1)
+    private fun runHandoff() { while (true) (handoff.poll() ?: return).run() }
+
+    private var coldWaited = false
+
+    /** On the main thread, before a cold reader's [view] draws: whether it draws now. Its first traversal waits for the
+     * boot's handoff (its chrome, requests and start), up to most of a vsync's period, and runs it, so that traversal
+     * draws the first frame: drawing nothing, the next is a period on. A layout the chrome requests is done a
+     * traversal later, and until then the frame waits too. */
+    fun coldDraw(view: ExactView): Boolean {
+        if (!coldWaited && (view.booting || waitingForColdWindow)) {
+            coldWaited = true
+            val ms = (1000f / (view.display?.refreshRate ?: 60f) - 3f).toLong().coerceIn(4L, 14L)
+            if (handedOff.await(ms, java.util.concurrent.TimeUnit.MILLISECONDS)) runHandoff()
+        }
+        // A reader its parent does not lay out (gone) keeps its request, and would hold every sibling's draw.
+        return !view.booting && !waitingForColdWindow && (!view.isLayoutRequested || view.visibility == android.view.View.GONE)
+    }
+
     fun timerReader(view: Any) {
         handler.post {
             timerReports.replace(view)
@@ -285,6 +311,7 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
                 produce()
             } else coldChrome = null
             postMain(if (cold) mainNow else main) { done(ok) }
+            if (cold) handedOff.countDown()
         }
         return cold
     }
@@ -478,25 +505,63 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
         if (led) { led = false; if (Native.refine(-1, 0f) and 1 != 0) produce() }
     }
 
+    /** A move's point, and where the word for a pair that comes after it goes, with its sample ([Paired]). */
+    private class TouchSample(val x: Float, val y: Float, val tool: Int, val at: Long, val paired: Paired?, val h: Int)
+    /** The primary finger's moves queued for the exact thread as one batch, which the next move joins: null once the
+     * exact thread takes it or another touch event is queued after it, so no move is told before an event that came
+     * first. Guarded by [lock]; the main thread writes only the open batch. */
+    private var moves: ArrayList<TouchSample>? = null
+    private fun endMoves() = synchronized(lock) { moves = null }
+
     /** A touch: answered within [waitMs] if exact2 is free (as LLP 1072's events are synchronous, so the response is
-     * in this frame), else published when it is. Whether it was answered. */
-    fun touch(action: Int, x: Float, y: Float, tool: Int, waitMs: Long, at: Long, history: MotionEvent?, released: ((IntArray) -> Unit)? = null): Boolean {
+     * in this frame), else published when it is. Whether it was answered. A move joins the batch still queued before
+     * it: its points but the last are velocity samples (action 5), so one commit carries them. */
+    fun touch(action: Int, x: Float, y: Float, tool: Int, waitMs: Long, at: Long, history: MotionEvent?, released: ((IntArray) -> Unit)? = null, paired: Paired? = null): Boolean {
+        if (action == 2) {
+            val batch = ArrayList<TouchSample>()
+            synchronized(lock) {
+                val open = moves
+                val to = open ?: batch.also { moves = it }
+                if (history != null) for (h in 0 until history.historySize)
+                    to.add(TouchSample(history.getHistoricalX(0, h), history.getHistoricalY(0, h), tool, history.historyNanos(h), paired, h))
+                to.add(TouchSample(x, y, tool, at, paired, -1))
+                if (open != null) return false
+            }
+            return answer(waitMs) {
+                synchronized(lock) { if (moves === batch) moves = null }
+                for ((i, s) in batch.withIndex()) {
+                    Native.touch(if (i == batch.lastIndex) 2 else 5, s.x, s.y, s.tool, s.at)
+                    pairTo(s.paired, s.h)
+                }
+            }
+        }
+        endMoves()
         // Android recycles the delivered event as soon as the reader returns.
         val batch = history?.let { MotionEvent.obtain(it) }
         return answer(waitMs) {
-            try { batch?.forwardHistory(tool) } finally { batch?.recycle() }
+            try { batch?.forwardHistory(tool) { h -> pairTo(paired, h) } } finally { batch?.recycle() }
             val list = Native.touch(action, x, y, tool, at)
             if (list != null && released != null) main.post { released(list) }
+            pairTo(paired, -1)
             if (action == 0 && ahead) { handler.removeCallbacks(aheadSlice); handler.post(aheadSlice) }
         }
     }
 
     /** A finger past the touch's first ([Native.finger]) on the exact thread, waiting as a touch does. */
-    fun finger(action: Int, id: Int, x: Float, y: Float, tool: Int, at: Long, primaryX: Float, primaryY: Float, waitMs: Long): Boolean = answer(waitMs) { Native.finger(action, id, x, y, tool, at, primaryX, primaryY) }
+    fun finger(action: Int, id: Int, x: Float, y: Float, tool: Int, at: Long, peer: Int, peerX: Float, peerY: Float, waitMs: Long, paired: Paired? = null): Boolean {
+        endMoves()
+        return answer(waitMs) { Native.finger(action, id, x, y, tool, at, peer, peerX, peerY); pairTo(paired, -1) }
+    }
+
+    /** exact2's word for the pair of fingers the reader waits on ([Native.paired]), after sample [h] ([Paired]), to
+     * [done] on the main thread, once it has one. */
+    private fun pairTo(done: Paired?, h: Int) {
+        if (done != null) Native.paired()?.let { w -> postMain { done(h, w) } }
+    }
 
     /** [Native.touching] on the exact thread, in order with the touch's own events and waiting for nothing: a
      * replacement the finger held applies in the frame this then produces. */
-    fun touching(on: Boolean) { handler.post { if (Native.touching(on)) produce() } }
+    fun touching(on: Boolean) { endMoves(); handler.post { if (Native.touching(on)) produce() } }
 
     /** ahead=0: off. What the press of the touch that is down would open is laid out ahead of its release (exact2's
      * `ahead`: its text shaped, in a scratch tree; nothing shown or committed), a slice of at most [AHEAD_US] of
@@ -597,7 +662,7 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
         android.os.Trace.beginSection("exact native frame")
         val started = System.nanoTime()
         val fresh = Native.frame(vsync)
-        val picture = Native.presentToken()
+        val picture = if (fresh != null) Native.presentToken() else 0L
         late = System.nanoTime() - started > frameNanos
         android.os.Trace.endSection()
         val told = Native.scrollers()
@@ -931,7 +996,8 @@ internal object Exact {
 
     /** A drag is at ([x], [y]) px, left, or a field took its drop ([DragIn], LLP 1094.001 D5): on exact2's thread,
      * which sends the nodes under it their enters and leaves and publishes what they changed. */
-    fun dragOver(x: Float, y: Float) = dragged { Native.dragOver(x, y) }
+    fun dragOver(x: Float, y: Float, files: Boolean) = dragged { Native.dragOver(x, y, files) }
+    fun dragPaused() = dragged { Native.dragPaused() }
     fun dragLeft() = dragged { Native.dragLeft() }
     fun dragDropped(x: Float, y: Float) = dragged { Native.dragDropped(x, y) }
 

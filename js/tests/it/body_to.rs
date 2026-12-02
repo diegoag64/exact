@@ -18,9 +18,15 @@ fn big() -> Vec<u8> {
         .collect()
 }
 
-/// A server on 127.0.0.1: `/big` answers 200 with [`big`] in 64 KiB chunks
-/// (chunked transfer coding), anything else 404 with a short body. Each
-/// request's first line is sent on `seen`.
+const BODIES: &[(&str, &[u8])] = &[
+    ("/empty", b""),
+    ("/ascii", b"plain"),
+    ("/unicode", "雨é😀".as_bytes()),
+    ("/bom", b"\xef\xbb\xbf{}"),
+    ("/invalid", b"\0\xff"),
+];
+
+/// A loopback server with buffered replies and a large, chunked download.
 struct Server {
     port: u16,
     seen: Receiver<String>,
@@ -53,6 +59,24 @@ impl Server {
                         let _ = stream.write_all(b"\r\n");
                     }
                     let _ = stream.write_all(b"0\r\n\r\n");
+                } else if let Some((_, body)) = first
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|path| BODIES.iter().find(|(name, _)| *name == path))
+                {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(body);
+                } else if let Some(status) = match first.split_whitespace().nth(1) {
+                    Some("/204") => Some("204 No Content"),
+                    Some("/205") => Some("205 Reset Content"),
+                    Some("/304") => Some("304 Not Modified"),
+                    _ => None,
+                } {
+                    let _ = write!(stream, "HTTP/1.1 {status}\r\nconnection: close\r\n\r\n");
                 } else {
                     let _ = stream.write_all(
                         b"HTTP/1.1 404 Not Found\r\ncontent-length: 13\r\nconnection: close\r\n\r\nno such thing",
@@ -154,12 +178,85 @@ fn a_2xx_body_goes_to_the_file_and_a_reply_that_is_not_2xx_to_the_module() {
         "404 null no such thing connection,content-length"
     );
     assert_eq!(std::fs::read(root.0.join("data/kept.bin")).unwrap(), b"old");
-    let names: Vec<_> = std::fs::read_dir(root.0.join("data"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .filter(|n| n.to_string_lossy().starts_with(".exact-"))
+    // A root keeps `.exact-staging`, a directory per launch; no file is left
+    // in a launch's, nor staged beside the target.
+    let names = |dir: std::path::PathBuf| -> Vec<String> {
+        let entries = std::fs::read_dir(dir).into_iter().flatten();
+        entries
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    let staging = root.0.join("data/.exact-staging");
+    let left: Vec<_> = (names(root.0.join("data")).into_iter())
+        .filter(|n| n.starts_with(".exact-") && n != ".exact-staging")
+        .chain(
+            (names(staging.clone()).into_iter())
+                .filter(|launch| !launch.starts_with('.'))
+                .flat_map(|launch| names(staging.join(launch)))
+                .filter(|n| n != ".lock"),
+        )
         .collect();
-    assert!(names.is_empty(), "a staging file was left: {names:?}");
+    assert!(left.is_empty(), "a staging file was left: {left:?}");
+}
+
+#[test]
+fn a_download_writes_exact_bytes_and_names_only_what_was_written() {
+    let root = Root::new();
+    let mut m = root.module();
+    m.activate().unwrap();
+    let mut s = Store::new(super::storage::GRANTS, Vec::<(String, Vec<u8>)>::new());
+    let server = Server::start();
+    let executor = executor(&server, Some(&root));
+    let path = root.0.join("data/download.bin");
+    let args = args("download", "app:/data/download.bin");
+
+    let cases = BODIES
+        .iter()
+        .map(|&(url, body)| (url, 200, Some(body)))
+        .chain([
+            ("/204", 204, Some(&b""[..])),
+            ("/205", 205, Some(&b""[..])),
+            ("/304", 304, None),
+        ]);
+    for (url, status, written) in cases {
+        std::fs::write(&path, b"earlier contents").unwrap();
+        let Answer::Later(request) = m.answer(&mut s, "work", &args).unwrap() else {
+            panic!("expected a download request");
+        };
+        let outcome = run(&executor, &server, url, request);
+        let Outcome::Response(response) = &outcome else {
+            panic!("{url}: {outcome:?}");
+        };
+        assert_eq!(response.status, status, "{url}");
+        assert!(response.body.is_empty(), "{url}");
+        assert_eq!(
+            response.body_written(),
+            written.map(|bytes| bytes.len() as u64),
+            "{url}"
+        );
+        let Answer::Now(value) = m.parse(&mut s, "work", &args, outcome).unwrap() else {
+            panic!("{url}: the response did not settle");
+        };
+        let receipt = written.map_or_else(
+            || "null".to_owned(),
+            |bytes| {
+                format!(
+                    r#"{{"path":"app:/data/download.bin","bytes":{}}}"#,
+                    bytes.len()
+                )
+            },
+        );
+        let value = text(value);
+        assert!(
+            value.starts_with(&format!("{status} {receipt}  ")),
+            "{url}: {value}"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            written.unwrap_or(b"earlier contents"),
+            "{url}"
+        );
+    }
 }
 
 /// What `fetch` refuses itself, before any request: each a TypeError.

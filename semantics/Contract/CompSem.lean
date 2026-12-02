@@ -581,12 +581,13 @@ def cliteral : Nat → CProgram → Frame → Locals → Expr → Expr
   | _ + 1, _, _, _, e => e
 
 /-- Render a component's view. Returns the elements and the instances
-live after it (their states, kept or initialized now). -/
-def crender : Nat → RCx → Locals → List CNode → Store → Result (List CVNode × Store)
+live after it (their states, kept or initialized now), and whether the
+next expanded site is still the first. Even an empty arm or loop takes a site. -/
+def crender : Nat → RCx → Locals → List CNode → Store → Result (List CVNode × Store × Bool)
   | 0, _, _, _, _ => .error outOfFuel
-  | _ + 1, _, _, [], live => .ok ([], live)
+  | _ + 1, cx, _, [], live => .ok ([], live, cx.tabs.first)
   | fuel + 1, cx, ls, n :: rest, live => do
-    let (here, live) ← (match n with
+    let (here, live, first) ← (match n with
       | .element tag pos props hs kids => do
         let text ← ctext fuel cx.env cx.frame ls tag pos
         let testId ← ctestId fuel cx.env cx.frame ls props
@@ -601,13 +602,13 @@ def crender : Nat → RCx → Locals → List CNode → Store → Result (List C
         let kids := if windowed then kids.map (fun child => match child with
           | .each .. => .element "#window" [] [] [] [child]
           | _ => child) else kids
-        let (kids, live) ← (if navigation.opened then
+        let (kids, live, _) ← (if navigation.opened then
           crender fuel { cx with tabs := cx.tabs.children props } ls kids live
-          else pure ([], live))
+          else pure ([], live, false))
         pure ([{ tag, testId, text, handlers,
                  control := elementControl tag props,
                  windowed := tag == "#window",
-                 navigation, children := kids : CVNode }], live)
+                 navigation, children := kids : CVNode }], live, false)
       | .when id c thn els => do
         match ← ceval fuel cx.env cx.frame ls c with
         | .bool true => crender fuel (cx.enter id (.num 0) 0) ls thn live
@@ -620,7 +621,8 @@ def crender : Nat → RCx → Locals → List CNode → Store → Result (List C
         | _ => .error (.type "`match` on a value that is not an option")
       | .each id x ix list key body => do
         let items ← (← ceval fuel cx.env cx.frame ls list).asList
-        crenderRows fuel cx ls id x ix key body items 0 [] live
+        let (rows, live) ← crenderRows fuel cx ls id x ix key body items 0 [] live
+        pure (rows, live, false)
       | .use id name args fill => do
         let C ← cx.env.comp name
         let path := cx.path ++ [{ comp := cx.comp, node := id }]
@@ -637,7 +639,7 @@ def crender : Nat → RCx → Locals → List CNode → Store → Result (List C
         let slots ← csettleOwned fuel cx C f path slots
         let cx' : RCx := { cx with
           env := { cx.env with store := (path, slots) :: cx.env.store },
-          frame := f, comp := name, path, tabs := cx.tabs.enter,
+          frame := f, comp := name, path, tabs := cx.tabs.splice,
           provides := cx.provides ++ C.provides.map fun (x, e) => (x, e, f, []),
           fill := if C.slot then Option.some (.mk fill cx.frame ls cx.provides cx.fill) else Option.none }
         crender fuel cx' [] C.view (live ++ [(path, slots)])
@@ -650,10 +652,10 @@ def crender : Nat → RCx → Locals → List CNode → Store → Result (List C
             | .inst c _ _ => c)
           let step : Step := { comp := cx.comp, node := id }
           let cx' : RCx := { cx with frame := f, comp := cname, path := cx.path ++ [step],
-                                     provides := provides, fill := outer, tabs := cx.tabs.enter }
-          crender fuel cx' ls' nodes live : Result (List CVNode × Store))
-    let (more, live) ← crender fuel { cx with tabs := cx.tabs.next } ls rest live
-    pure (here ++ more, live)
+                                     provides := provides, fill := outer, tabs := cx.tabs.splice }
+          crender fuel cx' ls' nodes live : Result (List CVNode × Store × Bool))
+    let (more, live, first) ← crender fuel { cx with tabs := cx.tabs.next first } ls rest live
+    pure (here ++ more, live, first)
 where
   crenderRows : Nat → RCx → Locals → Nat → String → Option String → Expr → List CNode →
       List Value → Nat → List Value → Store → Result (List CVNode × Store)
@@ -666,7 +668,7 @@ where
         | .none => ls'
       let k ← rowKey (← ceval fuel cx.env cx.frame ls' key)
       let dup := (seen.filter (Value.same k ·)).length
-      let (vs, live) ← crender fuel (cx.enter id k dup) ls' body live
+      let (vs, live, _) ← crender fuel (cx.enter id k dup) ls' body live
       let (more, live) ← crenderRows fuel cx ls id x ix key body items (i + 1) (seen ++ [k]) live
       pure (vs ++ more, live)
 
@@ -678,7 +680,7 @@ def ctabIndex : List CVNode → Tabs.Index
 def crenderTabs : Nat → RCx → Result (List CVNode × Store)
   | 0, _ => .error outOfFuel
   | n + 1, cx => do
-    let (view, live) ← crender fuel cx [] cx.env.prog.root.view []
+    let (view, live, _) ← crender fuel cx [] cx.env.prog.root.view []
     let opened := Tabs.toOpen (ctabIndex view)
     if opened.isEmpty then pure (view, live) else
       crenderTabs n { cx with
@@ -826,16 +828,19 @@ def cdispatch (p : CProgram) (o : Oracle) (c : CConfig) (target : String) (event
         (c, .refused (.unsupported s!"a payload for a `{n.control.getD ""}` control")) else
       callHandler p o c h payload.toList
 
+/-- The timer `isDue` holds for that fires first (`Timer.precedes`), with its index. -/
+private def cdueTimer (timers : List Timer) (isDue : Timer → Bool) : Option (Timer × Nat) :=
+  timers.zipIdx.foldl (fun best (tm, i) =>
+    if isDue tm then
+      match best with
+      | .none => some (tm, i)
+      | .some (b, _) => if tm.precedes b then some (tm, i) else best
+    else best) none
+
 /-- `Contract.advance`, with the root's actions run as above. -/
 def cadvance (p : CProgram) (o : Oracle) (c : CConfig) (t : F64)
     (applyChanges : Bool := false) : CConfig × Outcome :=
-  let due (c : CConfig) : Option (Timer × Nat) :=
-    (c.timers.zipIdx).foldl (fun best (tm, i) =>
-      if tm.next ≤ t then
-        match best with
-        | .none => Option.some (tm, i)
-        | .some (b, j) => if tm.precedes b then Option.some (tm, i) else Option.some (b, j)
-      else best) Option.none
+  let due (c : CConfig) := cdueTimer c.timers (·.next ≤ t)
   let pick (c : CConfig) : Option (String × F64 × String) :=
     match dueThen (rootProgram p) c.armed t, due c with
     | .some (m, w, a), .some (tm, _) => if w ≤ tm.next then Option.some (m, w, a) else Option.none
@@ -871,6 +876,37 @@ def cadvance (p : CProgram) (o : Oracle) (c : CConfig) (t : F64)
         | (c, .refused e) => resumeRefused applyChanges c e (go n)
         | (c, out@(.poisoned _)) => (c, out)
   if t < c.now then (c, .ok) else go timerFireLimit c
+
+/-- `Observe.land`, with the root's actions run as above: the root's armed
+`then`s at the current clock, each its own commit, and a change task due by
+now only as the landing's one commit. -/
+def cland (p : CProgram) (o : Oracle) (c : CConfig) : CConfig × Outcome :=
+  let rp := rootProgram p
+  let pending (c : CConfig) :=
+    let timer := cdueTimer c.timers (fun tm => tm.change && tm.next ≤ c.now)
+    let continuation := (dueThen rp c.armed c.now).filter fun (_, w, _) =>
+      timer.all fun (tm, _) => w ≤ tm.next
+    (continuation, timer)
+  let rec go : Nat → CConfig → CConfig × Outcome
+    | 0, c =>
+      if (pending c).1.isNone then (c, .ok)
+      else (c, .refused (.refused "too many timer fires"))
+    | n + 1, c =>
+      if c.poisoned then (c, .refused (.refused "poisoned")) else
+      let (continuation, timer) := pending c
+      match continuation, timer with
+      | .some (m, _, a), _ =>
+        let c := { c with armed := c.armed.filter (·.1 != m) }
+        match crunAction p o c .root a [] with
+        | (c, .ok) => go n c
+        | (c, out) => (c, out)
+      | .none, .some (tm, i) =>
+        if n + 1 < timerFireLimit then (c, .ok) else
+        let c := { c with timers := c.timers.set i tm.fired,
+                          now := if tm.next < c.now then c.now else tm.next }
+        crunAction p o c .root tm.action []
+      | .none, .none => (c, .ok)
+  go timerFireLimit c
 
 /-! ## Observation -/
 
@@ -974,7 +1010,7 @@ def crun (p : CProgram) (o : Oracle) (events : List Observe.ScriptEvent) : List 
       | .keyPress target key _ down up, _ => ckeyPress p o c target key down up
       | .answerSource source _ _, _ => csourceChanged p o c source
       | _, some event => cstep p o c event
-      | _, none => (c, Outcome.ok)
+      | _, none => cland p o c
     acc := acc ++ Observe.lines rp e.label c'.toConfig out before
     c := c'
     match out with

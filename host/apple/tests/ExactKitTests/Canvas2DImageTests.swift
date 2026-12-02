@@ -1,6 +1,7 @@
 import XCTest
 import CoreGraphics
 import ImageIO
+@testable import ExactKit
 @testable import ExactSurfaces
 
 final class Canvas2DImageTests: XCTestCase {
@@ -21,11 +22,11 @@ final class Canvas2DImageTests: XCTestCase {
         return data as Data
     }
 
-    private func draw(_ host: Canvas2DHost, _ image: CGImage) throws -> CGContext {
+    private func draw(_ host: Canvas2DHost, _ image: CGImage, src: String = "p") throws -> CGContext {
         var data = Data()
         func u32(_ value: UInt32) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
         u32(0x4432_4345); u32(1)
-        let records: [(Canvas2DOp, [Double])] = [(.image, [1, 112]),
+        let records: [(Canvas2DOp, [Double])] = [(.image, [1] + src.utf8.map(Double.init)),
             (.drawImage, [1, 0, 0, Double(image.width), Double(image.height), 0, 0, Double(image.width), Double(image.height)])]
         for (op, numbers) in records {
             u32(op.rawValue); u32(UInt32(numbers.count))
@@ -79,11 +80,13 @@ final class Canvas2DImageTests: XCTestCase {
 
     func testReplacedImageHandlesDrawThePublishedPixels() throws {
         let host = Canvas2DHost()
+        let lock = NSLock()
         var bytes = Data()
-        host.assetBytes = { _ in bytes }
+        host.assetBytes = { _ in lock.withLock { bytes } }
         for color: [UInt8] in [[255, 0, 0, 255], [0, 255, 0, 255]] {
             let image = try XCTUnwrap(Canvas2DSpace.srgb8.image(color, width: 1, height: 1))
-            bytes = try XCTUnwrap(canvas2DEncode(image, type: "image/png", quality: nil))
+            let encoded = try XCTUnwrap(canvas2DEncode(image, type: "image/png", quality: nil))
+            lock.withLock { bytes = encoded }
             let loaded = expectation(description: "published pixels decoded")
             host.onImage = { _, _ in loaded.fulfill() }
             if host.canvasImage("p") == nil { host.load(["p"]) }
@@ -96,15 +99,17 @@ final class Canvas2DImageTests: XCTestCase {
 
     func testAHandleWhoseFileWasMissingDecodesItOncePublished() throws {
         let host = Canvas2DHost()
+        let lock = NSLock()
         var bytes: Data?
-        host.assetBytes = { _ in bytes }
+        host.assetBytes = { _ in lock.withLock { bytes } }
         let missing = expectation(description: "missing file reported")
         host.onImage = { _, image in XCTAssertNil(image); missing.fulfill() }
         host.load(["p"])
         wait(for: [missing], timeout: 10)
         let color: [UInt8] = [0, 0, 255, 255]
         let image = try XCTUnwrap(Canvas2DSpace.srgb8.image(color, width: 1, height: 1))
-        bytes = try XCTUnwrap(canvas2DEncode(image, type: "image/png", quality: nil))
+        let encoded = try XCTUnwrap(canvas2DEncode(image, type: "image/png", quality: nil))
+        lock.withLock { bytes = encoded }
         let loaded = expectation(description: "published pixels decoded")
         host.onImage = { _, image in XCTAssertNotNil(image); loaded.fulfill() }
         host.pictureChanged("p")
@@ -118,8 +123,9 @@ final class Canvas2DImageTests: XCTestCase {
         let host = Canvas2DHost()
         let image = try XCTUnwrap(Canvas2DSpace.srgb8.image([0, 0, 255, 255], width: 1, height: 1))
         let png = try XCTUnwrap(canvas2DEncode(image, type: "image/png", quality: nil))
+        let lock = NSLock()
         var published = false
-        host.assetBytes = { src in src == "decoded" || published ? png : nil }
+        host.assetBytes = { src in src == "decoded" || lock.withLock { published } ? png : nil }
         let answered = expectation(description: "both answered")
         answered.expectedFulfillmentCount = 2
         host.onImage = { _, _ in answered.fulfill() }
@@ -128,10 +134,33 @@ final class Canvas2DImageTests: XCTestCase {
         XCTAssertNotNil(host.canvasImage("decoded"))
         host.drop(["failed", "decoded"])
         XCTAssertNil(host.canvasImage("decoded"))
-        published = true
+        lock.withLock { published = true }
         host.pictureChanged("failed")
         host.pictureChanged("decoded")
         XCTAssertEqual(host.loadingCount, 0)
+    }
+
+    func testLocalAssetBytesReadRunsOffTheMainThread() throws {
+        XCTAssertTrue(Thread.isMainThread)
+        let host = Canvas2DHost(), bytes = try jpeg(orientation: nil)
+        let lock = NSLock()
+        var readOnMain: Bool?
+        var requestedName: String?
+        host.assetBytes = { name in
+            lock.withLock { readOnMain = Thread.isMainThread; requestedName = name }
+            return bytes
+        }
+        let loaded = expectation(description: "local handle decoded off main")
+        host.onImage = { src, image in
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertEqual(src, "/assets/hero.jpg")
+            XCTAssertNotNil(image)
+            loaded.fulfill()
+        }
+        host.load(["/assets/hero.jpg"])
+        wait(for: [loaded], timeout: 10)
+        XCTAssertEqual(lock.withLock { readOnMain }, false, "assetBytes must not run synchronously on main")
+        XCTAssertEqual(lock.withLock { requestedName }, "assets/hero.jpg")
     }
 
     func testImageHandlesReportAndDrawAllExifOrientationsAtFullSize() throws {
@@ -161,5 +190,67 @@ final class Canvas2DImageTests: XCTestCase {
             XCTAssertEqual(try pixel(context, x: w + 5, y: 5), [0, 0, 0, 0])
             XCTAssertEqual(try pixel(context, x: 5, y: h + 5), [0, 0, 0, 0])
         }
+    }
+
+    func testAppFileHandlesDecodeDrawEncodeReloadAndRefuseSymlinks() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("canvas2d-app-\(UUID().uuidString)")
+        let freeze = root.appendingPathComponent("freeze", isDirectory: true)
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("canvas2d-outside-\(UUID().uuidString).png")
+        try FileManager.default.createDirectory(at: freeze, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: outside)
+        }
+        AppFiles.learn(["roots": ["tmp": root.path]])
+
+        let host = Canvas2DHost()
+        host.assetBytes = { _ in XCTFail("app:/ handles must not read bundled assets"); return nil }
+        let src = "app:/tmp/freeze/screen-0.png"
+        let disk = freeze.appendingPathComponent("screen-0.png")
+
+        func encode(_ color: [UInt8]) throws -> Data {
+            let img = try XCTUnwrap(Canvas2DSpace.srgb8.image(color, width: 1, height: 1))
+            return try XCTUnwrap(canvas2DEncode(img, type: "image/png", quality: nil))
+        }
+
+        let first: [UInt8] = [220, 40, 20, 255]
+        try encode(first).write(to: disk)
+        let loaded = expectation(description: "app:/ handle decoded")
+        host.onImage = { name, image in
+            XCTAssertEqual(name, src)
+            XCTAssertNotNil(image)
+            loaded.fulfill()
+        }
+        host.load([src])
+        wait(for: [loaded], timeout: 10)
+        let drawn = try draw(host, try XCTUnwrap(host.canvasImage(src)), src: src)
+        XCTAssertEqual(try pixel(drawn, x: 0, y: 0), first)
+        XCTAssertNotNil(canvas2DEncode(try XCTUnwrap(drawn.makeImage()), type: "image/png", quality: nil))
+
+        // Replacing the file and notifying pictureChanged decodes the new pixels.
+        let second: [UInt8] = [20, 180, 90, 255]
+        try encode(second).write(to: disk, options: .atomic)
+        let reloaded = expectation(description: "app:/ handle reloaded")
+        host.onImage = { name, image in
+            XCTAssertEqual(name, src)
+            XCTAssertNotNil(image)
+            reloaded.fulfill()
+        }
+        host.pictureChanged(src)
+        wait(for: [reloaded], timeout: 10)
+        let redrawn = try draw(host, try XCTUnwrap(host.canvasImage(src)), src: src)
+        XCTAssertEqual(try pixel(redrawn, x: 0, y: 0), second)
+
+        // Symbolic links inside the app root are refused.
+        try encode(first).write(to: outside)
+        try FileManager.default.createSymbolicLink(at: freeze.appendingPathComponent("escape.png"), withDestinationURL: outside)
+        let escaped = expectation(description: "symlink handle refused")
+        host.onImage = { name, image in
+            XCTAssertEqual(name, "app:/tmp/freeze/escape.png")
+            XCTAssertNil(image)
+            escaped.fulfill()
+        }
+        host.load(["app:/tmp/freeze/escape.png"])
+        wait(for: [escaped], timeout: 10)
     }
 }

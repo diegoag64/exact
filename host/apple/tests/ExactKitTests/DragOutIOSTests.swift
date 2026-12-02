@@ -139,7 +139,8 @@ final class DragOutIOSTests: XCTestCase {
     }
 
     /// LLP 1094.000 D16: each node that joins a drag hears `dragstart` once
-    /// UIKit's callback returns, at the point in its box where it joined,
+    /// UIKit's callback returns, at the point in its box where it joined and
+    /// that point in the viewport (D18), each card its own through its end,
     /// and `dragend` with the drag's outcome; a drag offers no move, and a
     /// node that stops being draggable keeps its interaction until its drag
     /// ends, lifting nothing new.
@@ -149,7 +150,7 @@ final class DragOutIOSTests: XCTestCase {
         let heardCard = { (id: Int, props: [String: Any]) in
             self.card(id, props).map { op in op["op"] as? String == "create" && op["id"] as? Int == id ? op.merging(["handlers": ["dragstart", "dragend"]]) { $1 } : op }
         }
-        // The first card carries a file and its text, each an item of its own, and is one source
+        // The first card carries a file with its text on the file's item, and is one source
         let p = presenter(heardCard(10, ["draggable": "true", "dataTransferText": "Mount Fuji", "dataTransferFiles": "assets/apple/1016-thumb.jpg"])
             + heardCard(20, ["draggable": "true", "dataTransferText": "Rainbow Mountain"])
             + [["op": "frame", "id": 20, "x": 20.0, "y": 200.0, "w": 200.0, "h": 120.0],
@@ -162,25 +163,25 @@ final class DragOutIOSTests: XCTestCase {
         let first = try XCTUnwrap(drags(card).first), second = try XCTUnwrap(drags(try XCTUnwrap(p.views[20])).first)
         let session = PointDragSession(at: CGPoint(x: 120, y: 80), in: window)
         session.carried = sources.dragInteraction(first, itemsForBeginning: session)
-        XCTAssertEqual(session.carried.count, 2)
+        XCTAssertEqual(session.carried.count, 1)
         sources.dragInteraction(first, sessionWillBegin: session)
         XCTAssertTrue(session.localContext is OwnDrag)
         XCTAssertFalse(sources.dragInteraction(first, sessionAllowsMoveOperation: session))
         XCTAssertEqual(heard, [], "nothing runs inside UIKit's callback")
         settle()
-        XCTAssertEqual(heard, ["10 69 100.0,60.0"])
+        XCTAssertEqual(heard, ["10 69 100.0,60.0,120.0,80.0"])
         let added = sources.dragInteraction(second, itemsForAddingTo: session, withTouchAt: CGPoint(x: 30, y: 40))
         session.carried += added
         sources.dragInteraction(first, session: session, willAdd: added, for: second)
         settle()
-        XCTAssertEqual(heard, ["10 69 100.0,60.0", "20 69 30.0,40.0"])
+        XCTAssertEqual(heard, ["10 69 100.0,60.0,120.0,80.0", "20 69 30.0,40.0,50.0,240.0"])
         // The card turned undraggable mid-drag keeps its interaction for the drag's end, and lifts nothing new
         p.apply(wireBatch([["op": "props", "id": 10, "set": ["draggable": "false"]]]))
         XCTAssertTrue(drags(card).first === first)
         XCTAssertTrue(sources.dragInteraction(first, itemsForBeginning: PointDragSession(at: CGPoint(x: 120, y: 80), in: window)).isEmpty)
         sources.dragInteraction(first, session: session, didEndWith: .copy)
         settle()
-        XCTAssertEqual(heard.suffix(2), ["10 70 100.0,60.0\ncopy", "20 70 30.0,40.0\ncopy"])
+        XCTAssertEqual(heard.suffix(2), ["10 70 100.0,60.0,120.0,80.0\ncopy", "20 70 30.0,40.0,50.0,240.0\ncopy"])
         XCTAssertTrue(drags(card).isEmpty, "its drag over, the undraggable card's interaction comes off")
         // A cancelled drag ends `none`; a node gone by then hears none
         heard = []
@@ -190,7 +191,7 @@ final class DragOutIOSTests: XCTestCase {
         settle()
         sources.dragInteraction(second, session: again, didEndWith: .cancel)
         settle()
-        XCTAssertEqual(heard, ["20 69 100.0,80.0", "20 70 100.0,80.0\nnone"])
+        XCTAssertEqual(heard, ["20 69 100.0,80.0,120.0,280.0", "20 70 100.0,80.0,120.0,280.0\nnone"])
         heard = []
         let last = PointDragSession(at: CGPoint(x: 120, y: 280), in: window)
         last.carried = sources.dragInteraction(second, itemsForBeginning: last)
@@ -199,7 +200,7 @@ final class DragOutIOSTests: XCTestCase {
         p.apply(wireBatch([["op": "children", "id": 1, "ids": [10]], ["op": "destroy", "id": 21], ["op": "destroy", "id": 20]]))
         sources.dragInteraction(second, session: last, didEndWith: .copy)
         settle()
-        XCTAssertEqual(heard, ["20 69 100.0,80.0"])
+        XCTAssertEqual(heard, ["20 69 100.0,80.0,120.0,280.0"])
     }
 
     /// The lift reads what the touch lands on now, as the window routes it:
@@ -345,21 +346,29 @@ final class DragOutIOSTests: XCTestCase {
         XCTAssertEqual(drag.name, "Share")
     }
 
-    /// With files, the URL and the text are items of their own (LLP 1094.000 D4).
-    func testTheItemsAreTheFilesThenTheURLThenTheText() throws {
+    /// Each file is an item, and the node's URL and text are further forms of
+    /// the first file's item, after the file (LLP 1094.000 D4).
+    func testTheItemsAreTheFilesWithTheURLAndTextOnTheFirst() throws {
         let p = page(["draggable": "true", "dataTransferFiles": "assets/apple/1016-thumb.jpg\napp:/data/notes.pdf",
                       "dataTransferUrl": "https://example.com/1016", "dataTransferText": "Mount Fuji"])
         let items = DragItems.items(of: try XCTUnwrap(p.views[10]), in: nil)
-        XCTAssertEqual(items.count, 4, "one item a file, then the URL and the text")
-        guard items.count == 4 else { return }
-        XCTAssertEqual(items.prefix(2).map { $0.itemProvider.suggestedName }, ["1016-thumb.jpg", "notes.pdf"])
-        XCTAssertEqual(items[0].itemProvider.registeredTypeIdentifiers, [UTType.jpeg.identifier], "the file alone, its type its extension's")
-        XCTAssertEqual(items[1].itemProvider.registeredTypeIdentifiers, [UTType.pdf.identifier])
-        XCTAssertTrue(items[2].itemProvider.hasItemConformingToTypeIdentifier(UTType.url.identifier))
-        XCTAssertFalse(items[2].itemProvider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier))
-        XCTAssertTrue(items[3].itemProvider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier))
-        XCTAssertFalse(items[3].itemProvider.hasItemConformingToTypeIdentifier(UTType.url.identifier))
-        XCTAssertEqual(items.map { ($0.localObject as? DragItems.Lifted)?.id }, [10, 10, 10, 10])
+        XCTAssertEqual(items.count, 2, "one item a file")
+        guard items.count == 2 else { return }
+        XCTAssertEqual(items.map { $0.itemProvider.suggestedName }, ["1016-thumb.jpg", "notes.pdf"])
+        let first = items[0].itemProvider.registeredTypeIdentifiers
+        XCTAssertEqual(first.first, UTType.jpeg.identifier, "the file first, its type its extension's")
+        XCTAssertLessThan(try XCTUnwrap(first.firstIndex(of: UTType.url.identifier)), try XCTUnwrap(first.firstIndex(of: UTType.utf8PlainText.identifier)), "then the URL, then the text")
+        XCTAssertEqual(first.last, NodeItem.type, "Exact's type last")
+        XCTAssertEqual(items[1].itemProvider.registeredTypeIdentifiers, [UTType.pdf.identifier, NodeItem.type], "a later file alone")
+        XCTAssertEqual(items.map { ($0.localObject as? DragItems.Lifted)?.id }, [10, 10])
+        // A first file that is itself text leaves the URL and text an item of their own, after the files
+        let notes = DragItems.items(of: try XCTUnwrap(page(["draggable": "true", "dataTransferFiles": "app:/data/notes.txt",
+                                                            "dataTransferText": "Mount Fuji"]).views[10]), in: nil)
+        XCTAssertEqual(notes.count, 2)
+        XCTAssertEqual(notes.first?.itemProvider.registeredTypeIdentifiers, [UTType.plainText.identifier, NodeItem.type], "the text file alone")
+        XCTAssertTrue(notes.last?.itemProvider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) == true)
+        XCTAssertNil(notes.last?.itemProvider.suggestedName)
+        XCTAssertFalse(notes.last?.itemProvider.registeredTypeIdentifiers.contains(NodeItem.type) == true, "Exact's type marks a file's item alone")
     }
 
     /// Each file is offered under the name `dataTransferNames` holds at its
@@ -371,7 +380,7 @@ final class DragOutIOSTests: XCTestCase {
         let node = try XCTUnwrap(p.views[10])
         let items = DragItems.items(of: node, in: nil)
         XCTAssertEqual(items.map { $0.itemProvider.suggestedName }, ["Mount Fuji.jpg", "notes.pdf", "Fuji.png.jpg"])
-        XCTAssertEqual(items.map { $0.itemProvider.registeredTypeIdentifiers }, [[UTType.jpeg.identifier], [UTType.pdf.identifier], [UTType.jpeg.identifier]])
+        XCTAssertEqual(items.map { $0.itemProvider.registeredTypeIdentifiers.first }, [UTType.jpeg.identifier, UTType.pdf.identifier, UTType.jpeg.identifier])
         XCTAssertEqual(DragItems.name(of: node), "Mount Fuji.jpg")
     }
 
@@ -440,6 +449,58 @@ final class DragOutIOSTests: XCTestCase {
         XCTAssertNil(DragSources.preview(of: view), "a hidden node lifts nothing")
     }
 
+    /// An authored lift (D4): the outline reaches past the node, on UIKit's ground where the node has no fill,
+    /// on its fill where it has one, and on an authored ground over both; the drag and the menu read the same rows,
+    /// and a box that clips is judged by the outline.
+    func testAnAuthoredLiftReachesPastTheNodeOnItsGround() throws {
+        let host = UIViewController()
+        let p = page(["draggable": "true", "dataTransferText": "a"])
+        host.view.frame = window.bounds
+        window.rootViewController = host
+        host.view.addSubview(p.viewport)
+        let view = try XCTUnwrap(p.views[10])
+        func inset(_ px: Double, _ radii: [Double]) -> [String: Any] {
+            ["shape": "inset", "values": Array(repeating: [px, 0.0], count: 4).flatMap { $0 } + (radii + radii).flatMap { [$0, 0.0] }, "rule": "nonzero"]
+        }
+        func style(_ rows: [String: Any]) {
+            p.apply(wireBatch([["op": "style", "id": 10, "style": rows]]))
+            view.layer.displayIfNeeded()
+        }
+        func resolved(_ c: UIColor?) -> UIColor? { c?.resolvedColor(with: view.traitCollection) }
+        func drag() throws -> UIPreviewParameters { try XCTUnwrap(DragSources.preview(of: view)).parameters }
+        let menu = { LiftTarget.parameters(of: view, source: view) }
+        let uikits = resolved(UIPreviewParameters().backgroundColor), platter = view.bounds.insetBy(dx: -12, dy: -12)
+        XCTAssertEqual(try drag().backgroundColor, .clear, "its own outline and no fill: clear in the drag")
+        XCTAssertEqual(resolved(menu().backgroundColor), uikits, "and UIKit's in the menu")
+        XCTAssertFalse(LiftStage.cut(view, around: try drag().visiblePath?.bounds), "nothing clips it")
+        style(["lift_shape": inset(-12, [20, 20, 20, 20])])
+        let rounded = UIBezierPath(roundedRect: platter, cornerRadius: 20).cgPath
+        XCTAssertEqual(try drag().visiblePath?.cgPath, rounded, "one radius: UIKit's own rounded rectangle, 12 points past each edge")
+        XCTAssertEqual(menu().visiblePath?.cgPath, rounded, "the menu's is the same")
+        XCTAssertEqual(resolved(try drag().backgroundColor), resolved(UIDragPreviewParameters().backgroundColor), "a platter with no fill is on UIKit's ground")
+        XCTAssertEqual(resolved(menu().backgroundColor), uikits)
+        let parent = try XCTUnwrap(p.views[1])
+        parent.clipsToBounds = true
+        XCTAssertFalse(LiftStage.cut(view), "the card's own bounds grow inside the clip")
+        XCTAssertTrue(LiftStage.cut(view, around: menu().visiblePath?.bounds), "the outline past them does not")
+        parent.clipsToBounds = false
+        style(["lift_shape": inset(-12, [20, 20, 20, 20]), "background_color": [0, 128, 128, 255]])
+        XCTAssertEqual(try drag().backgroundColor?.cgColor.components?.map { ($0 * 255).rounded() }, [0, 128, 128, 255], "the node's fill under the whole outline")
+        XCTAssertEqual(menu().backgroundColor?.cgColor.components?.map { ($0 * 255).rounded() }, [0, 128, 128, 255])
+        style(["lift_shape": inset(-12, [20, 20, 20, 20]), "background_color": [0, 128, 128, 255], "lift_background": [0, 0, 0, 0]])
+        XCTAssertEqual(try drag().backgroundColor?.cgColor.alpha, 0, "an authored ground over the fill: transparent")
+        XCTAssertEqual(menu().backgroundColor?.cgColor.alpha, 0)
+        style(["lift_background": [255, 0, 0, 255]])
+        XCTAssertNil(try drag().visiblePath, "an authored ground on the node's own outline, the view's rectangle")
+        XCTAssertEqual(try drag().backgroundColor?.cgColor.components?.map { ($0 * 255).rounded() }, [255, 0, 0, 255])
+        XCTAssertEqual(menu().backgroundColor?.cgColor.components?.map { ($0 * 255).rounded() }, [255, 0, 0, 255], "in the menu alike")
+        style(["lift_shape": inset(-12, [20, 8, 20, 8])])
+        let unequal = try XCTUnwrap(try drag().visiblePath)
+        XCTAssertTrue(platter.insetBy(dx: -0.5, dy: -0.5).contains(unequal.bounds) && unequal.bounds.insetBy(dx: -0.5, dy: -0.5).contains(platter),
+                      "the same platter: \(unequal.bounds)")
+        XCTAssertNotEqual(unequal.cgPath, rounded, "radii that differ are -exact-continuous's outline")
+    }
+
     func testAControlOfANodeInsideKeepsTheContact() throws {
         let p = presenter([["op": "create", "id": 10, "kind": "view", "props": ["draggable": "true", "dataTransferText": "a"]],
                            ["op": "create", "id": 12, "kind": "view", "props": ["testId": "inner"]], ["op": "children", "id": 10, "ids": [12]], ["op": "roots", "ids": [10]],
@@ -500,16 +561,21 @@ final class DragOutIOSTests: XCTestCase {
 
     /// LLP 1094.000 D17: an `app:/` file's load returns its progress at once,
     /// which counts the copy to the file's size; a cancel before the copy,
-    /// during it and as it ends each answers the user's cancel once and
-    /// removes that load's folder alone, and the lift's other loads go on.
+    /// during it and as it ends each answers the user's cancel once, journals
+    /// it to the session, and removes that load's folder alone, and the
+    /// lift's other loads go on.
     func testAnAppFilesLoadCountsItsCopyAndItsCancelStopsIt() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("drag-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("big.bin"), size = 48 << 20
         try Data(count: size).write(to: file)
+        let session = ExactApp.shared.makeSession(label: "drag-out-cancel")
+        defer { session.destroy() }
+        XCTAssertNil(session.boot(size: CGSize(width: 390, height: 844)).error)
+        let cancels = { session.agent(#"{"op":"logs","since":0}"#).components(separatedBy: "drag: app:/data/big.bin could not be read: the destination cancelled its copy").count - 1 }
         let scratch = DragItems.Scratch()
-        let load = DragItems.appFile("app:/data/big.bin", "big.bin", scratch, DragFiles.Journal(), open: { _, _ in .success(Darwin.open(file.path, O_RDONLY)) })
+        let load = DragItems.appFile("app:/data/big.bin", "big.bin", scratch, DragFiles.Journal(session: session), open: { _, _ in .success(Darwin.open(file.path, O_RDONLY)) })
         let loads = { (scratch: DragItems.Scratch) in Set((try? FileManager.default.contentsOfDirectory(atPath: scratch.directory.path)) ?? []) }
         /// One load: the progress it returned, then what it answered, and how often.
         func run(_ before: (Progress) -> Void = { _ in }, cancelAt: Int64? = nil) -> (Progress, URL?, Error?, Int) {
@@ -540,6 +606,7 @@ final class DragOutIOSTests: XCTestCase {
             XCTAssertEqual(answered, 1, name)
             XCTAssertEqual(loads(scratch), kept, "\(name): that load's folder alone goes")
         }
+        waitFor("each cancel is journaled") { cancels() == 2 }
         XCTAssertNil(run().2, "the lift's next load goes on")
         let delivered = loads(scratch)
         // An empty file's copy calls back for no block: a cancel once its total is set is read after the copy is closed

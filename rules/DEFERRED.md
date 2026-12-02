@@ -44,7 +44,7 @@ substreams with dedicated `clock_reader` and module-sticky bake/SSR taint (hard-
 `typescriptRuntime` bump (19). Still out on Exact2: actor-owned `WebSocket`/`EventSource`/
 `setInterval` (reserved for Exact3 LLP 1192) and global `Buffer`.
 
-**iPad split views (Charlie, 2026-11-24, "ask panel about questions then follow recs of panel"; panel 4–0).** LLP 1127 D19. An iPad tab splits only when its first route says `navigationSplit="split"`. The untabbed directory default stays automatic. Column counts, display mode, split behaviour, compact column, column width controls and a split event wait for an app that needs them. A presented route as the root of a split is deferred.
+**iPad split views (Charlie, 2026-11-24, "ask panel about questions then follow recs of panel"; panel 4–0; amended 2026-11-30, `#2375`).** LLP 1127 D19. An iPad tab splits only when its first route says `navigationSplit="split"` or a literal width in px (`1..=999999`). The untabbed directory default stays automatic. Column counts, display mode, split behaviour, compact column, authored split breakpoints and a split event wait for an app that needs them. A presented route as the root of a split is deferred.
 
 **Expanded (James, 2026-11-24: "We can make the ruling"):** `swipe=action`
 with `swipe-flick` (LLP 1057.001 §8), the platform's discrete swipe in one
@@ -124,9 +124,28 @@ setting. Take: the discovery of alternates from catalogs, where every extra
 out: Android, until its own RFC (LLP 1163.000 D5); tvOS, until a consumer asks;
 the Mac's Dock tile; switching without the person's tap.
 
-**Android adaptive icon background (Charlie, 2026-11-24, "recs ok").** AA6 (panel 4–0),
-LLP 1163 D6. Fully opaque artwork supplies the bleed from a low-pass copy of its edge colours (#1614).
-Any transparency in the source keeps the light launch colour, or the top-left RGB if none is named.
+**Android adaptive icon background (Charlie, 2026-11-24, "recs ok"; amended
+2026-11-29 on #2248).** AA6 (panel 4–0), LLP 1163 D6. `host.android.iconBackgroundColor`
+admits a single opaque `#RRGGBB` sRGB override for the adaptive launcher icon's
+background plate (taking precedence over both artwork bleed and `background_color`),
+hashed into the icon cache and Android compatibility cohort. Without it, fully opaque
+artwork supplies the bleed from a low-pass copy of its edge colours (#1614), and any
+transparency keeps the light launch colour or the top-left RGB. Still out:
+`useMonochromeIconForeground` (Exact makes sizes and formats, not appearances, LLP 1163 D3),
+separate `exact_icon_round.xml` / `${appRoundIcon}`, and legacy pre-API-26 density mipmaps
+(dead weight at `minSdk >= 29`).
+
+**Show file preview (`showFile`, Charlie, 2026-11-30, #2221; LLP 1069.012).**
+`showFile(path, title=)` joins Contract's core host commands beside `share` and
+`saveFile` for opening an `fs.read`-checked `app:/` file in the platform's
+viewer (`QLPreviewController` over a scratch copy on iOS, `QLPreviewView` in an
+owned `NSWindow` on macOS, `Intent.ACTION_VIEW` via `Files` `ContentProvider` on
+Android, `Launcher.LaunchFileAsync` over a passive extension allowlist on
+Windows, strictly allowlisted passive inline MIME tab or `<a download>` on the
+web, and `unavailable` on tvOS, Linux, and Terminal), held under the agent as
+`tap @t closed` with journal-only outcome. Still out: `doc:/` handles,
+multi-file preview, macOS `QLPreviewPanel` HUD mode, and readable completion
+facts.
 
 **Expanded (Charlie, 2026-10-11, events ruling):** `keycapture=` admits DOM
 capture-phase key dispatch for the coding-agent desktop app's early shortcuts;
@@ -600,6 +619,14 @@ clone's Carbon registration. Still refused: helper daemons, jump lists
 can fade its window on a chord and restore it on `globalshortcutup`.
 The ruling admits release from Carbon and the desktop Linux GlobalShortcuts portal.
 Windows registers presses only.
+**Expanded (Charlie, 2026-12-02, "recs all good"; 5-model panel 5–0; LLP 1133.025 D4, D6, D7, D14; #2660).**
+The *"Linux cells until a desktop host"* condition is met by the Wayland host (`host/linux/src/window.rs`).
+Admits Wayland status items (`-exact-menu="status"` via `org.kde.StatusNotifierItem` + `com.canonical.dbusmenu`
+over `zbus`), `host.linux.window` (`width`, `height`, `minWidth`, `minHeight`, `keepRunning`), `hideWindow()`
+and close-to-tray via destroy-and-recreate (keeping `Presenter` alive), bare `focus()` activation via
+`xdg_activation_v1` (consuming and unsetting startup `XDG_ACTIVATION_TOKEN`), and single-instance
+`org.freedesktop.Application` handoff. Still refused on Linux: `@exact/login-item`, `@exact/dock` attention,
+launch-hidden, X11/XEmbed, helper daemons, window position restoration, and kiosk/DRM status items.
 **Expanded (Daehyeon Mun, 2026-10-28, waived; LLP 1021 §5.3.3; built
 2026-10-28):** File ▸ Close Window's chord, `-exact-menu-keys="close-window=…"`
 on the root, for the T3 Code clone, whose original leaves Close Window without
@@ -702,6 +729,19 @@ The Expo Services Active Users widget can list the person’s projects. Edit
 Widget reads the list the app published to the App Group. Its refresh and
 render receive the selected ID. Computing options in the extension, images,
 dependent parameters and entity choices on watchOS and Android stay deferred.
+
+**Expanded (Charlie, 2026-11-29, #2089, "waiver is ok, granted"; LLP 1126.005):**
+On iOS and macOS, a content-index kind may be `within` another, and a widget's
+row of it lists only the entries within its parent row's choice; a kind may be
+kept out of the system's search with `"search": false`; and the app reads the
+configurations of its placed widgets of a kind with `placedWidgets`
+(`@exact/widgets`). Consumer: the Expo Services app's Observe widgets, whose
+Environment row must list the chosen project's environments, whose
+environments must not appear in Spotlight, and whose background fetch must ask
+only for what placed widgets show. Still deferred:
+computing options in the extension, images, a default entry for an entity
+row, a row that follows a fixed `enum` row, entity choices and `within` on
+watchOS and Android, and placed widgets on Android and the watch.
 
 **Expanded (Charlie, 2026-11-18, #710, "the `rules/DEFERRED.md` waiver is
 granted"; LLP 1126.004):** controls, a button the system draws outside the
@@ -1753,6 +1793,13 @@ reading. Nothing that isn't HTML is added by it.
   development trust and take development-only app config (AA3, panel 3–1,
   LLP 1133.001 D5 and 1133.021 §9 item 7). SwiftPM dependencies build in
   release configuration and the APK stays non-debuggable.
+  **Expanded (Charlie, 2026-12-02, "recs all good"; 5-model panel 5–0; LLP
+  1133.021; #2576):** structured text-pill marker badges (`MapMarker.badge`
+  with required `label` and optional CSS `backgroundColor`/`color`/
+  `borderColor`/`selected` supporting `light-dark()`) and marker stacking
+  (`MapMarker.zIndex`) across Web, Apple (iOS/macOS/tvOS), and Android.
+  Arbitrary Contract-subtree marker views (LLP 1133.021 §11) and
+  `MapMarker.image` + `anchor` stay refused/deferred.
 - **Expanded (Charlie, 2026-10-26, "Accept r5, services first
   (Recommended)", waived; LLP 1133.033 §13 question 9):** a foreground
   service the host keeps on Android, claimed by a package for a capture
@@ -1760,14 +1807,24 @@ reading. Nothing that isn't HTML is added by it.
   by the lines `device.microphone-background` and `device.calls`, which
   also derive iOS's `audio` mode; `@exact/calls`, the system's call screen
   through CallKit and Core-Telecom and Media Session's call actions on the
-  web. Consumer: the recorder's background takes; Harmony's test call,
-  which stays out of App Store builds until a real call transport exists
-  (question 4). Unblocks a take that goes on while the person uses another
-  app or locks the phone, and a call in the system's call screen, without
-  app Swift or Kotlin. Take: none named; the ruling is its own waiver.
-  Still refused (LLP 1133.033 §11): foreground services for an app's own
-  work, ringing an app that is not running (PushKit, FCM), a call's media
-  transport, and the rest of §11's list.
+  web. Consumer: the recorder's background takes; Harmony's test call
+  (development-scoped via `development device.calls`). Unblocks a take that
+  goes on while the person uses another app or locks the phone, and a call in
+  the system's call screen, without app Swift or Kotlin. Take: none named; the
+  ruling is its own waiver. Still refused (LLP 1133.033 §11): foreground
+  services for an app's own work, a call's media transport, and the rest of
+  §11's list.
+- **Expanded (Charlie, 2026-12-01, waived; LLP 1133.033 D12, expo/exact#2348):**
+  `device.calls` admitted unconditionally in production builds (apps with
+  test-only calls scope the line with `development`), and host-owned incoming-call
+  push wake waived and admitted (PushKit + CallKit on iOS first, Android
+  high-priority FCM `exact-call` follow-up) together with a sticky Tier-3
+  `AVAudioSession` activation/deactivation hook on `@exact/calls` for app-own
+  call transports (`RTCAudioSession` with `useManualAudio = true`). Consumer:
+  calling app with an app-own WebRTC Swift module (`expo/exact#2348`). Take:
+  none named; push's own ruling (Q7's precondition) has already landed. Still
+  refused: app-own Swift launch hooks that own `PKPushRegistry` or a second
+  `CXProvider`, and a built-in call media transport.
 - **Expanded (Charlie, 2026-11-27, waived; LLP 1156.008.001 B2):** host-owned
   `device.geolocation-service` foreground location service on Android
   (`ForegroundService.Location` with `FOREGROUND_SERVICE_LOCATION`, deriving iOS's
@@ -1813,7 +1870,8 @@ reading. Nothing that isn't HTML is added by it.
   its edit to Photos and opens a recent photo from a strip under limited
   access. Unblocks saving an edit and opening a library photo without app
   Swift. Take: none named. Still out, each until a consumer asks (LLP
-  1133.019 §9): videos in the library and a Live Photo's movie; albums as
+  1133.019 §9, amended 2026-12-01 for expo/exact#2463 so `addToPhotoLibrary`
+  saves movies on Apple and Android): reading videos from the library and a Live Photo's movie; albums as
   shared words; editing a photo in place, reverting it and deleting;
   download progress for an iCloud photo; a change-details protocol for a
   large grid; filters and
@@ -2498,6 +2556,7 @@ one reasonable "view" at a time; the count is the cost. (Charlie, 2026-08-29.)
 **Admitted (Charlie, 2026-11-24, "ask panel about questions then follow recs of panel"; panel 4–0).** Pocket Lab's Fold lab can move an iOS simulator's hinge
 with `fold <degrees>` in a drive or authored test (LLP 1078 D7). The driver acts outside the app and waits for the device's angle. The wire still has ten operations.
 **Admitted (Charlie, 2026-11-25, "ask panel about questions then follow recs of panel"; panel 4–0).** A drive or authored test can turn an iOS simulator with `rotate` and wait for its scene's interface orientation (AJ1, LLP 1078 D7). This reaches the landscape tray on a closed Duo. The driver acts outside the app.
+**Admitted (Charlie, 2026-11-30, on expo/exact#2342: "fix all of these issues in the best possible way").** A drive or authored test sends the ops after `session <label>` to another window's session, by the label the host already routes each request by (LLP 1031 D9, LLP 1030.004 D3): a Mac window's name, or a sample host's session. The wire still has ten operations.
 **Admitted (Charlie, 2026-11-24, "ask panel about questions then follow recs of panel"; panel 4–0).** Android reads posture and viewport segments from Jetpack WindowManager for Pocket Lab (LLP 1078 D11).
 
 Not shipping: causal trace, behavior diff and verify, mutation
@@ -2707,3 +2766,11 @@ and `setAspectRatio(ratio)` (LLP 1178 D1). AppKit saves the resulting frame.
 window, pass clicks through it, fade it over a duration and drag it from
 a page region (LLP 1178 D1, 1069.010 and 1039 D8). Hiding the traffic
 lights and choosing the window backdrop stay in app Swift.
+
+**Async Rust future executor over Exact host transport (panel 5–0, 2026-12-02, expo/exact#2838, expo/exact#2841):**
+Running Rust futures that await Exact's grant-checked host transport (either inside
+a browser Wasm data module / Web Worker or as an in-process native async bridge)
+stays deferred in `exact2` (belonging to `exact3`'s stateful data actor model,
+LLP 1192). On the web, Rust data sources chain host requests across `answer`/`parse`
+and `Store` writes (`docs/recipes/web-rust-data.md`); on linked native hosts,
+blocking/long-lived work uses `Work::Later` independent continuations (LLP 1162 D1).

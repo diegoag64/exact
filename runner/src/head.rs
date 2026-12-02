@@ -28,6 +28,9 @@ pub struct Head {
     pub canonical: Option<String>,
     /// Directions to crawlers (`noindex`, `nofollow`, …).
     pub robots: Option<String>,
+    /// The browser-chrome theme colour (`<meta name="theme-color">`, web only;
+    /// LLP 1048.003 D1, amended 2026-11-30).
+    pub theme_color: Option<String>,
     /// The HTTP status the view declares (LLP 1048.000 D11): 404 or 410 for
     /// a not-found view, 503 for a view of failed data. Native hosts ignore
     /// it.
@@ -40,23 +43,25 @@ pub struct Head {
 impl Head {
     /// Each text field with its `head` attribute name, in declaration
     /// order; `status` is the one number.
-    pub fn fields(&self) -> [(&'static str, Option<&str>); 5] {
+    pub fn fields(&self) -> [(&'static str, Option<&str>); 6] {
         [
             ("title", self.title.as_deref()),
             ("description", self.description.as_deref()),
             ("image", self.image.as_deref()),
             ("canonical", self.canonical.as_deref()),
             ("robots", self.robots.as_deref()),
+            ("themeColor", self.theme_color.as_deref()),
         ]
     }
 }
 
-const FIELDS: [PropId; 5] = [
+const FIELDS: [PropId; 6] = [
     PropId::HeadTitle,
     PropId::HeadDescription,
     PropId::HeadImage,
     PropId::HeadCanonical,
     PropId::HeadRobots,
+    PropId::HeadThemeColor,
 ];
 
 /// A node as the head's walk reads it: its type, props and children.
@@ -109,10 +114,11 @@ pub(crate) fn activity(
     let mut stack: Vec<_> = roots.iter().map(|&id| (id, false, false)).collect();
     while let Some((id, was_inactive, was_hidden)) = stack.pop() {
         let Some(at) = node(id) else { continue };
-        let under = kernel.host_block_shown(id) == BlockShown::Under;
+        let shown = kernel.host_block_shown(id);
+        let kept = shown == BlockShown::Hidden;
         let flags = (
-            was_inactive || under || inactive.contains(&id),
-            was_hidden || hidden.contains(&id),
+            was_inactive || shown == BlockShown::Under || kept || inactive.contains(&id),
+            was_hidden || kept || hidden.contains(&id),
         );
         result.insert(id, flags);
         if at.1.str(PropId::NavigationBack).is_some() {
@@ -142,6 +148,51 @@ impl<D: DataSource> Runner<D> {
         head_of(self.roots(), |id| kernel_node(kernel, id))
     }
 
+    /// Back history titles for the logical routes, including covered routes
+    /// (LLP 1075.003 §9.10). Each route starts a new head scope.
+    pub fn route_head_titles(&self) -> std::collections::BTreeMap<ViewId, Option<&str>> {
+        let kernel = self.kernel();
+        let mut titles = std::collections::BTreeMap::new();
+        let mut stack: Vec<_> = self
+            .roots()
+            .into_iter()
+            .rev()
+            .map(|id| (id, None, 0))
+            .collect();
+        while let Some((id, mut route, depth)) = stack.pop() {
+            let Some((kind, props, children)) = kernel_node(kernel, id) else {
+                continue;
+            };
+            if props.str(PropId::NavigationKey).is_some()
+                && props.str(PropId::NavigationBack).is_none()
+            {
+                route = Some(id);
+                titles.insert(id, None);
+            } else if props.str(PropId::SemanticTag) == Some("dialog")
+                || matches!(
+                    props.str(PropId::AccessibilityRole),
+                    Some("dialog" | "alertdialog")
+                )
+            {
+                route = None;
+            }
+            if kind == NodeType::Head {
+                if let (Some(route), Some(title)) = (route, props.str(PropId::HeadTitle)) {
+                    let best = titles.get_mut(&route).expect("route scope");
+                    if best.is_none_or(|(at, _)| depth >= at) {
+                        *best = Some((depth, title));
+                    }
+                }
+            } else {
+                stack.extend(children.iter().rev().map(|child| (child, route, depth + 1)));
+            }
+        }
+        titles
+            .into_iter()
+            .map(|(id, best)| (id, best.map(|(_, title)| title)))
+            .collect()
+    }
+
     /// Whether `id` lies under a route its navigation root has not selected:
     /// a screen a stack keeps mounted under its top, or any screen of a tab
     /// that is not the selected one (LLP 1075.003 §3.7; shop F16), which
@@ -168,7 +219,13 @@ fn inactive_with(kernel: &Kernel, id: ViewId, covered_shows: bool) -> bool {
     // A route its host shows under a pane over it (a split's detail under
     // the list that overlays it, a split's column under a sheet) is not
     // live, though shown (LLP 1127 D8).
-    let under = |id: ViewId| !covered_shows && kernel.host_block_shown(id) == BlockShown::Under;
+    // A route its host keeps out of sight, though its stack selects it (a split's detail behind the
+    // folded list, LLP 1127 D12), is neither live nor shown.
+    let under = |id: ViewId| match kernel.host_block_shown(id) {
+        BlockShown::Under => !covered_shows,
+        BlockShown::Hidden => true,
+        _ => false,
+    };
     if under(id) {
         return true;
     }
@@ -208,7 +265,6 @@ fn inactive_with(kernel: &Kernel, id: ViewId, covered_shows: bool) -> bool {
 /// container (LLP 1123 D2): the route over it covers it, unless that host
 /// says it shows the route beside the stack's top (`Kernel::host_block_shown`).
 fn beside_a_pane(kernel: &Kernel, root: &HeadNode<'_>, route: ViewId) -> bool {
-    use exact_kernel::BlockAxis;
     let Some(key) = root.1.str(PropId::NavigationKey) else {
         return false;
     };
@@ -238,7 +294,7 @@ fn beside_a_pane(kernel: &Kernel, root: &HeadNode<'_>, route: ViewId) -> bool {
         && stack
             .find(|n| key_of(n.id) == Some(key))
             .and_then(|selected| kernel.host_block(selected.id))
-            .is_some_and(|b| matches!((b.width, b.height), (BlockAxis::Is(_), BlockAxis::Is(_))))
+            .is_some_and(|b| b.width.fixed_length().is_some() && b.height.fixed_length().is_some())
 }
 
 /// The active head of the tree under `roots`, as `node` reads it: the walk
@@ -248,7 +304,7 @@ pub(crate) fn head_of<'a>(
     roots: Vec<ViewId>,
     node: impl Fn(ViewId) -> Option<HeadNode<'a>>,
 ) -> Head {
-    let mut best: [Option<(usize, &str)>; 5] = [None; 5];
+    let mut best: [Option<(usize, &str)>; 6] = [None; 6];
     let mut status: Option<(usize, u16)> = None;
     let mut edited: Option<(usize, bool)> = None;
     let mut off = std::collections::HashSet::new();
@@ -286,7 +342,7 @@ pub(crate) fn head_of<'a>(
             stack.push((child, depth + 1));
         }
     }
-    let [title, description, image, canonical, robots] =
+    let [title, description, image, canonical, robots, theme_color] =
         best.map(|slot| slot.map(|(_, value)| value.to_owned()));
     Head {
         title,
@@ -294,6 +350,7 @@ pub(crate) fn head_of<'a>(
         image,
         canonical,
         robots,
+        theme_color,
         status: status.map(|(_, code)| code),
         edited: edited.is_some_and(|(_, on)| on),
     }
@@ -355,7 +412,6 @@ fn under_a_sheet<'a>(
     node: &impl Fn(ViewId) -> Option<HeadNode<'a>>,
     at: &HeadNode<'a>,
 ) -> Vec<ViewId> {
-    use exact_kernel::BlockAxis;
     let Some(key) =
         at.1.str(PropId::NavigationBack)
             .and(at.1.str(PropId::NavigationKey))
@@ -398,7 +454,7 @@ fn under_a_sheet<'a>(
             };
             let page = (0..top).rev().find(|i| !sheet(rs[*i])).unwrap_or(0);
             let pane = kernel.host_block(rs[page]).is_some_and(|b| {
-                matches!((b.width, b.height), (BlockAxis::Is(_), BlockAxis::Is(_)))
+                b.width.fixed_length().is_some() && b.height.fixed_length().is_some()
             });
             let list = (page > 0 && pane && kernel.host_block(rs[0]).is_none()).then_some(rs[0]);
             Some(rs[page..top].iter().copied().chain(list).collect())

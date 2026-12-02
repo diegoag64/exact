@@ -147,9 +147,8 @@ fn scrolls_down(node: &exact_kernel::NodeRef<'_>) -> bool {
     }
 }
 
-/// Whether an element above `node` is `disabled`: a header, or a box in
-/// it, that holds the item disables it as it disables the item's press in
-/// the page.
+/// A disabled header, tablist or other ancestor disables a projected item
+/// as it disables the item's press in the page.
 fn disabled_above(kernel: &exact_kernel::Kernel, node: &exact_kernel::NodeRef<'_>) -> bool {
     std::iter::successors(node.parent.and_then(|id| kernel.node(id)), |n| {
         n.parent.and_then(|id| kernel.node(id))
@@ -418,6 +417,18 @@ impl<D: DataSource> Presenter<D> {
         let _accent = crate::paint::accent_scope(&node);
         let tint = (node.style.written.has(exact_kernel::StyleId::TextColor))
             .then(|| crate::paint::rgba(node.text_color().resolve(dark)));
+        let item_badge = if badge.is_none() {
+            kernel
+                .press_face(id)
+                .and_then(|f| f.item_badge)
+                .map(|b| look::ItemBadge {
+                    text: b.text,
+                    fill: crate::paint::rgba(b.background.resolve(dark)),
+                    ink: b.foreground.map(|c| crate::paint::rgba(c.resolve(dark))),
+                })
+        } else {
+            None
+        };
         Some(Button {
             node: id,
             title: row.title,
@@ -425,6 +436,7 @@ impl<D: DataSource> Presenter<D> {
             symbol: if badge.is_some() { None } else { row.symbol },
             symbol_direction: row.symbol_direction,
             badge,
+            item_badge,
             // An inert button is no enabled item, as an inert tab is none,
             // and nor is one under a disabled header or box: a press on it
             // in the page reaches nothing (`press_enabled`).
@@ -613,7 +625,9 @@ impl<D: DataSource> Presenter<D> {
                         symbol: row.symbol,
                         symbol_direction: row.symbol_direction,
                         selected: node.props.bool(PropId::AccessibilitySelected) == Some(true),
-                        enabled: row.enabled && !self.host.authored_visibility(*id).1,
+                        enabled: row.enabled
+                            && !self.host.authored_visibility(*id).1
+                            && !disabled_above(kernel, &node),
                         badge: kernel.press_face(*id).and_then(|face| face.badge),
                     })
                 })
@@ -865,7 +879,7 @@ impl<D: DataSource> Presenter<D> {
                 .node_by_key(shown)
                 .map(|n| n.id)
                 .and_then(|id| self.sheet_bar_picture(id, width, top_modal == Some(modal)));
-            self.set_sheet_bar(modal, bar);
+            self.set_sheet_bar(modal, shown, bar);
         }
         let mut out = BTreeMap::new();
         for key in crossing {

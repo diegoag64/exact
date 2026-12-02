@@ -10,9 +10,14 @@ export function symbolSize(text, point, source) {
   return [point * (w / Math.max(w, h)), point * (h / Math.max(w, h))];
 }
 
+// Spelled as document.rs writes a served symbol's, so the pass finds a served source of its size already there. Each
+// side is rounded to the thousandth of a pixel by the same operations on a double there and here: they give one double,
+// of which Rust and JavaScript both print the shortest decimal. Unrounded the two differ, since `24 * 1.2` prints as
+// 28.799999999999997 and document.rs holds a font size as a 32-bit float where a computed style gives a decimal.
 export function symbolPlaceholder(width, height) {
-  const ratio = width === height ? '' : ` viewBox="0 0 ${width} ${height}"`;
-  return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"${ratio}/>`)}`;
+  width = Math.round(width * 1000) / 1000; height = Math.round(height * 1000) / 1000;
+  const ratio = width === height ? '' : ` viewBox='0 0 ${width} ${height}'`;
+  return `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='${width}' height='${height}'${ratio}/%3E`;
 }
 
 export function symbolMask(path, filled, nonzero, box, width, height, weight, mirror) {
@@ -26,19 +31,38 @@ export function symbolMask(path, filled, nonzero, box, width, height, weight, mi
   return `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" ${width === height ? `width="${width}" height="${height}" ` : ''}viewBox="${minX} ${minY} ${w} ${h}">${body}</svg>`)}")`;
 }
 
-const pendingRefits = new Set();
+const pendingRefits = new Map();
 function refitAfterPlaceholder({ currentTarget: el }) {
   const refit = el.symbolRefit;
   el.symbolRefit = null;
-  if (!el.isConnected || el.getAttribute('src') !== el.symbolPlaceholder || pendingRefits.has(refit)) return;
-  pendingRefits.add(refit);
-  requestAnimationFrame(() => { pendingRefits.delete(refit); refit(); });
+  if (!el.isConnected || el.getAttribute('src') !== el.symbolPlaceholder) return;
+  // Icons without fixed CSS dimensions (path-only templates or symbols with authored
+  // auto/sizing rules) can shift sibling layout on placeholder load and need a full refit.
+  const full = el.getAttribute('data-symbol-source')?.startsWith('symbol:icon||')
+    || el.hasAttribute('data-symbol-sized')
+    || el.hasAttribute('data-exact-width')
+    || el.hasAttribute('data-exact-height')
+    || el.style.width === 'auto'
+    || el.style.height === 'auto';
+  if (!pendingRefits.has(refit)) {
+    pendingRefits.set(refit, full ? null : new Set([el]));
+    requestAnimationFrame(() => {
+      const batch = pendingRefits.get(refit);
+      pendingRefits.delete(refit);
+      batch ? refit(batch) : refit();
+    });
+  } else if (full) {
+    pendingRefits.set(refit, null);
+  } else {
+    pendingRefits.get(refit)?.add(el);
+  }
 }
 
 export function syncSymbolPlaceholder(el, refit) {
   const src = el.symbolPlaceholder;
-  if (el.getAttribute('src') === src) return;
-  el.src = src;
+  // A served symbol holds the source already and may still be loading it.
+  if (el.getAttribute('src') !== src) el.src = src;
+  else if (el.complete) return;
   if (el.complete && el.currentSrc === el.src) return;
   // An uncached placeholder can change the layout after the commit's fit pass.
   el.symbolRefit = refit;
@@ -54,13 +78,12 @@ function fitsContentBox(cs, width, height) {
   return width <= w && height <= h;
 }
 
-// SVG's default preserveAspectRatio meets the viewBox inside a filled viewport.
+// SVG's default preserveAspectRatio meets the viewBox inside a filled viewport. Only `scale-down` reads the box, which
+// brings style up to date after the pass's writes: the caller reads every other value before them.
 export function symbolFit(el, width, height, fit) {
-  const cs = getComputedStyle(el);
-  const fits = fit === 'scale-down' && fitsContentBox(cs, width, height);
-  return [fit === 'none' || fit === 'scale-down' && fits ? `${width}px ${height}px`
-    : fit === 'fill' ? '100% 100%' : fit === 'scale-down' ? 'contain' : fit,
-    cs.objectPosition || '50% 50%'];
+  const fits = fit === 'scale-down' && fitsContentBox(getComputedStyle(el), width, height);
+  return fit === 'none' || fits ? `${width}px ${height}px`
+    : fit === 'fill' ? '100% 100%' : fit === 'scale-down' ? 'contain' : fit;
 }
 
 const rasterMaskSize = {
@@ -71,17 +94,39 @@ const rasterMaskSize = {
   'scale-down': 'var(--exact-tint-fit,contain)',
 };
 
-// A raster mask follows the computed fit and position, using the decoded size for scale-down.
-export function tintFit(el) {
-  if (!globalThis.CSS?.supports || !el.style.getPropertyValue('mask-size')) return;
-  const cs = getComputedStyle(el);
-  const fit = cs.objectFit;
-  const fits = fit === 'scale-down' && el.complete && fitsContentBox(cs, el.naturalWidth, el.naturalHeight);
+// A tinted raster's mask follows the computed fit and position, using the decoded size for scale-down: its computed
+// `object-fit`, and each declaration its own style needs for that, none where its style or the page's rule
+// (index.html) already gives the value. Reads only, so a pass over many pictures reads them all before it writes.
+export function tintFits(el) {
+  if (!globalThis.CSS?.supports || !el.hasAttribute('data-exact-tinted')) return [null, []];
+  const cs = getComputedStyle(el), fit = cs.objectFit, writes = [];
+  if (!rasterMaskSize[fit]) return [fit, writes]; // out of the document, it computes nothing
+  const want = (name, value, computed, resolved = value) => { const own = el.style.getPropertyValue(name); if (own ? own !== value : computed !== resolved) writes.push([name, value]); };
   // Validate after var() substitution: an invalid mask-position would reset to top left.
   const position = cs.getPropertyValue('--exact-object-position').trim();
-  el.style.setProperty('mask-size', rasterMaskSize[fit]);
-  el.style.setProperty('mask-position', CSS.supports('object-position', position) ? position : '50% 50%');
-  if (fit !== 'scale-down') return;
-  if (!el.complete) { el.addEventListener('load', () => tintFit(el), { once: true }); return; }
-  el.style.setProperty('--exact-tint-fit', fits ? 'auto' : 'contain');
+  want('mask-size', rasterMaskSize[fit], cs.maskSize, fit === 'scale-down' ? cs.getPropertyValue('--exact-tint-fit').trim() || 'contain' : undefined);
+  want('mask-position', CSS.supports('object-position', position) ? position : '50% 50%', cs.maskPosition);
+  if (fit !== 'scale-down') return [fit, writes];
+  if (!el.complete) { el.addEventListener('load', () => tintFit(el), { once: true }); return [fit, writes]; }
+  want('--exact-tint-fit', fitsContentBox(cs, el.naturalWidth, el.naturalHeight) ? 'auto' : 'contain');
+  return [fit, writes];
+}
+export function tintFit(el) {
+  for (const [name, value] of tintFits(el)[1]) el.style.setProperty(name, value);
+}
+
+// A pass over tinted rasters: each one's fit and mask, all read before any is written. `scaleDown` keeps the ones whose
+// fit follows their box, for the caller to pass again when a box may have changed.
+export function tintPass(rasters, scaleDown) {
+  const tints = rasters.map(el => {
+    const [fit, writes] = tintFits(el);
+    // A class's mask is the build's URL for the file, which is not the picture's where the page's release moves its
+    // `src` (elements.js `releaseAsset`).
+    if (!el.style.getPropertyValue('mask-image') && getComputedStyle(el).maskImage !== `url("${el.src}")`) writes.push(['mask-image', `url(${JSON.stringify(el.getAttribute('src'))})`]);
+    return [el, fit, writes];
+  });
+  for (const [el, fit, writes] of tints) {
+    for (const [name, value] of writes) el.style.setProperty(name, value);
+    if (fit === 'scale-down') scaleDown.add(el); else scaleDown.delete(el);
+  }
 }

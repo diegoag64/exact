@@ -1,24 +1,43 @@
 // The router on the JS target (LLP 1038; route/src), re-exported by rt.js: the verbs and reads, the route table, and the
 // router slot's changes to the browser's history.
-import { Refusal, effect, After, journal, clock, commit, W, pressFeedback, fact, Hosts, Resources, Assigned, refused, useTraversal, launchVisits } from "./rt.js";
+import { Refusal, effect, After, journal, clock, commit, W, fact, Hosts, Resources, Assigned, refused, useRouterValidation, launchVisits, Origin } from "./rt.js";
 import { Counting } from "./held.js";
-import { projectRoots } from "./document.js";
-import { canonical, locationOf, fragmentOf, enc, dec, matchPattern } from "./route-pattern.js";
+import { navigationRoots, History, Navigate, dispatchNavigation, useExternalNavigation } from "./document.js";
+import { canonical, fragmentOf, dec, matchPattern, segmentOf } from "./route-pattern.js";
 import { loadOnce } from '../web/load-once.js';
 
 const loads = {};
-export { canonical, locationOf };
+export { canonical };
 const say = line => journal.push(`t=${clock.now} ${line}`);
 // A Router is [tab, tabs, next]; a Tab [name, stack]; an Entry
 // [id, name, url, tab, params, fragment], params positional in the table's
 // first-declaration order of distinct `:names`.
 export let Routes = [], Names = []; // read by marks.js for a navigation's route pattern
+let ExtDefault = false, ExtFallback = -1;
 const names = p => p.split("/").filter(s => s[0] === ":").map(s => s.slice(1));
-/** The plan's route table: [name, pattern, parent, tab, notfound] rows. */
-export function routes(table) {
-  Routes = table.map(([name, pattern, parent, tab, notfound]) => ({ name, pattern, parent, tab, notfound }));
+/** The plan's route table: [name, pattern, parent, tab, notfound, ext?, fb?] rows. */
+export function routes(table, ext = null) {
+  Routes = table.map(([name, pattern, parent, tab, notfound, external = 0, fb = -1]) => ({ name, pattern, parent, tab, notfound, ext: !!external, fb }));
+  ExtDefault = !!ext?.[0];
+  ExtFallback = ext?.[1] ?? -1;
   Names = [];
   for (const r of Routes) if (!r.notfound) for (const n of names(r.pattern)) if (!Names.includes(n)) Names.push(n);
+  useExternalNavigation(navigateExternal);
+}
+/** Mirror of `exact_route::Table::check_external` (LLP 1038 D8). */
+function checkExternal(location) {
+  const url = canonical(location), m = matchRoute(url);
+  if (!m) {
+    if (!ExtDefault) return { ok: location };
+    const fb = ExtFallback >= 0 ? Routes[ExtFallback] : null;
+    if (fb) { const target = canonical(fb.pattern); return { ok: target, why: `no route accepts external entry (${url}); opening ${target}` }; }
+    return { err: `no route accepts external entry (${url})` };
+  }
+  const r = Routes[m[0]];
+  if (!r.ext) return { ok: location };
+  const fb = r.fb >= 0 ? Routes[r.fb] : null;
+  if (fb) { const target = canonical(fb.pattern); return { ok: target, why: `route \`${r.name}\` does not accept external entry (${url}); opening ${target}` }; }
+  return { err: `route \`${r.name}\` does not accept external entry (${url})` };
 }
 const empty = () => Names.map(() => "");
 function matchRoute(url) {
@@ -33,7 +52,6 @@ function rootFor(i) {
   if (!Routes[i].notfound) for (let c = i, k = 0; c != null && c >= 0 && k <= Routes.length; c = Routes[c].parent, k++) if (rs.includes(c)) return c;
   return rs[0];
 }
-const segmentOf = v => { if (["", ".", ".."].includes(v)) throw new Refusal("a path parameter cannot be empty, `.` or `..`"); return enc(v, b => !/[A-Za-z0-9\-_.!~*'()]/.test(String.fromCharCode(b))); };
 const path = (r, values) => r.pattern.split("/").map(s => s[0] === ":" ? segmentOf(values.shift() ?? "") : s).join("/");
 const segments = p => p === "/" ? [] : p.replace(/^\//, "").split("/");
 const isStructuralPrefix = (a, b) => !!b && a.length <= b.length && a.every((s, j) => s[0] === ":" ? b[j][0] === ":" : s === b[j]);
@@ -42,9 +60,9 @@ function chain(location) {
   if (!m) return [];
   const [index, params] = m, root = rootFor(index);
   if (root == null) return [];
-  const idx = [index];
-  if (!Routes[index].notfound) for (let p = Routes[index].parent; idx.at(-1) !== root && p != null && p >= 0; p = Routes[p].parent) { if (idx.includes(p)) return []; idx.push(p); }
-  if (!idx.includes(root)) idx.push(root);
+  const idx = [index], hasTabs = Routes.some(r => r.tab);
+  for (let p = Routes[index].parent; idx.at(-1) !== root && p != null && p >= 0; p = Routes[p].parent) { if (idx.includes(p)) return []; idx.push(p); }
+  if (hasTabs && !idx.includes(root)) idx.push(root);
   const leafPat = Routes[index].notfound ? null : segments(canonical(Routes[index].pattern)), parts = segments(url.split("?")[0]);
   return idx.reverse().map(i => {
     const r = Routes[i], own = empty(), pat = segments(canonical(r.pattern));
@@ -55,8 +73,10 @@ function chain(location) {
       own[Names.indexOf(n)] = v;
       values.push(v);
     }
-    return { name: r.name, url: i === index ? url : canonical(path(r, values)), tab: Routes[root].name, params: own };
-  });
+    const at = i === index ? url : canonical(path(r, values));
+    // An ancestor whose location an earlier, partly overlapping route names is left out (exact-route `chain`).
+    return i === index || matchPattern(Routes, at) === i ? { name: r.name, url: at, tab: Routes[root].name, params: own } : null;
+  }).filter(d => d);
 }
 const entry = (id, d, fragment = "") => [id, d.name, d.url, d.tab, d.params, fragment];
 function refuse(r, why) { say(`router: ${why}`); return r; }
@@ -71,18 +91,49 @@ const copy = r => [r[0], r[1].map(t => [t[0], t[1].slice()]), r[2]];
  * address bar. After a reload the page's earlier visits (`before`), which Back returns to, are beneath it, as the
  * runner's own `go` to each in turn leaves them; the browser's Back then pops to the visit beneath. */
 export function launch(location, before = launchVisits()) {
+  if (location && location !== "/") {
+    const ext = checkExternal(stripShareIdParam(location));
+    if (ext.err) { say(`router external launch refused: ${ext.err}`); location = "/"; before = []; }
+    else if (ext.why) { say(`router external launch refused: ${ext.why}`); location = ext.ok; before = []; }
+  }
   if (!chain(location).length) { say(`router launch refused: no route matches ${canonical(location)}`); location = "/"; before = []; }
   const visits = [...before.filter(v => chain(v).length), location];
   return visits.slice(1).reduce(go_, open_(["", [], 0], visits[0]));
 }
 /** A reload's router carry: keep only a stack the new table still describes; otherwise launch its old top. */
-export function carryRouter(old, location) { const tabs = roots().map(i => Routes[i].name), stacks = old?.[1], valid = Array.isArray(stacks) && stacks.length === tabs.length && stacks.every((t, i) => t?.[0] === tabs[i] && Array.isArray(t[1]) && t[1].every(e => { const m = e?.length === 6 && matchRoute(e[2] ?? ""); return m && Routes[m[0]].name === e[1]; })); if (!valid) return launch(stacks?.find(t => t?.[0] === old?.[0])?.[1]?.at(-1)?.[2] ?? location); const out = copy(old); for (const t of out[1]) for (const e of t[1]) e[4] = matchRoute(e[2])[1]; return out; }
+export function carryRouter(old, location) { const tabs = roots().map(i => Routes[i].name), stacks = old?.[1], valid = Array.isArray(stacks) && stacks.length === tabs.length && stacks.every((t, i) => t?.[0] === tabs[i] && Array.isArray(t[1]) && t[1].every(e => { const m = e?.length === 6 && matchRoute(e[2] ?? ""); return m && Routes[m[0]].name === e[1]; })); if (!valid) return launch(stacks?.find(t => t?.[0] === old?.[0])?.[1]?.at(-1)?.[2] ?? location); const out = copy(old); for (const t of out[1]) for (const e of t[1]) { const clean = canonical(stripShareIdParam(e[2])); if (clean !== e[2]) e[2] = clean; e[4] = matchRoute(e[2])[1]; } return out; }
+const SHARE_ID_PARAM = "_exact_share";
+/** Strip the reserved `_exact_share` launch token on non-claim navigations (LLP 1133.024 D3).
+ * Normalizes leading/trailing control characters and removes literal `\t`/`\n`/`\r` first
+ * (matching `route-pattern.js::clean`) so normalization can never reassemble `_exact_share`. */
+function stripShareIdParam(location) {
+  const cleaned = location.replace(/^[\0- ]+|[\0- ]+$/g, "").replace(/[\t\n\r]/g, "");
+  const hashAt = cleaned.indexOf("#");
+  const beforeFrag = hashAt < 0 ? cleaned : cleaned.slice(0, hashAt);
+  const qAt = beforeFrag.indexOf("?");
+  if (qAt < 0) return location;
+  const query = beforeFrag.slice(qAt + 1);
+  const pairs = query.split("&").filter(Boolean);
+  let changed = false;
+  const kept = [];
+  for (const pair of pairs) {
+    const eq = pair.indexOf("=");
+    const key = eq < 0 ? pair : pair.slice(0, eq);
+    if (dec(key, true) === SHARE_ID_PARAM) changed = true;
+    else kept.push(pair);
+  }
+  if (!changed) return location;
+  const base = beforeFrag.slice(0, qAt);
+  const fragment = hashAt < 0 ? "" : cleaned.slice(hashAt);
+  return kept.length ? `${base}?${kept.join("&")}${fragment}` : `${base}${fragment}`;
+}
 function open_(r, location) {
+  location = stripShareIdParam(location);
   const c = chain(location);
   if (!c.length) return refuse(r, `no route matches ${canonical(location)}`);
   const out = copy(r);
-  // The location's own tab is seeded at its chain's root visit: a query on a root location changes no id (exact-route `open`).
-  if (!out[1].length) for (const i of roots()) out[1].push([Routes[i].name, [mint(out, Routes[i].name === c[0].name ? c[0] : { name: Routes[i].name, url: canonical(Routes[i].pattern), tab: Routes[i].name, params: empty() })]]);
+  // The location's own tab is seeded at its chain's first visit: a query on a root location or a flat untabbed sibling spends id 0 (exact-route `open`).
+  if (!out[1].length) for (const i of roots()) out[1].push([Routes[i].name, [mint(out, Routes[i].name === c[0].tab ? c[0] : { name: Routes[i].name, url: canonical(Routes[i].pattern), tab: Routes[i].name, params: empty() })]]);
   const t = out[1].find(t => t[0] === c[0].tab), leaf = c.length - 1, fragment = fragmentOf(location);
   if (!t) return refuse(r, `unknown tab ${c[0].tab}`);
   // The leaf takes the location's fragment; an ancestor kept keeps its own.
@@ -92,6 +143,7 @@ function open_(r, location) {
 }
 function dest(r, location) { const url = canonical(location), m = matchRoute(url); return m && { name: Routes[m[0]].name, params: m[1], url, tab: r[0] }; }
 function push_(r, location) {
+  location = stripShareIdParam(location);
   if (!r[1].length) return open_(r, location);
   const d = dest(r, location), i = sel(r);
   if (!d) return refuse(r, `no route matches ${canonical(location)}`);
@@ -104,6 +156,7 @@ function push_(r, location) {
   const out = copy(r); out[1][i][1].push(mint(out, d, fragment)); return out;
 }
 function replace_(r, location) {
+  location = stripShareIdParam(location);
   if (!r[1].length) return open_(r, location);
   const d = dest(r, location), i = sel(r);
   if (!d) return refuse(r, `no route matches ${canonical(location)}`);
@@ -117,6 +170,7 @@ function select_(r, name) {
   const out = copy(r); if (r[0] === name) out[1][i][1].length = 1; out[0] = name; return out;
 }
 function go_(r, location) {
+  location = stripShareIdParam(location);
   const url = canonical(location), fragment = fragmentOf(location);
   if (!matchRoute(url)) return refuse(r, `no route matches ${url}`);
   const s = stack_(r), at = s.map(e => e[2]).lastIndexOf(url);
@@ -147,29 +201,27 @@ export function x_sharedFiles(e, name) {
   if (!files && token) say(`router sharedFiles refused: no share under \`${name}\` this launch`);
   return files ?? [[], 0, 0];
 }
+/** The web has no durable share inbox, so `shareId(entry)` always answers `""` (LLP 1133.024 D3). */
+export const x_shareId = () => "";
 /** What the host copied of a share so far: `files` Picked records, then the counts. */
 export function setShared(token, files, dropped, pending) {
   say(`share: ${files.length} files set, ${pending} pending, ${dropped} dropped`);
-  Shared.set(token, [files, dropped, pending]); commit(() => sharedSet().bump(), "shared");
+  Shared.set(token, [files, dropped, pending]); Origin.as(Origin.person(), () => commit(() => sharedSet().bump(), "shared"));
 }
-export { segmentOf }; // `encodeRouteSegment` is budget.js's, checked
 export const x_path = (name, ...values) => path(Routes.find(r => r.name === name && !r.notfound), values);
 /** The router slot's changes, to the browser's history (`navigation.js`,
  * the web host's own), and a popstate back as the navigation root's
  * `navigate` (LLP 1038 D7, D11). */
-let RouterSlot = null, Shown = null, Navigate = null, History = null, Early = null; export const pageHistory = () => History; // the page's navigation.js, which the agent observes: its own copy's state is never written
-/** The plan's navigation roots, with a router or without (document.js `projectRoots`). A page with one loads the input
- * piece after first paint: the focus follows its routes (input-glue.js `arrive`; LLP 1115.000 D4.2). */
-export function navigationRoots(history) { History = history; useTraversal(traversal, history); projectRoots(history, location => Navigate ? (Navigate(location), true) : false, say, After, hostBack, hostGo, href => { const match = matchRoute(canonical(href)); return match !== null && !Routes[match[0]].notfound; }, canonical); pressFeedback(); }
+let RouterSlot = null, Shown = null, Early = null;
 /** The platform's own Back from the selected visit `id`, with no `navigate` handler (LLP 1115 D5): the router's `back`
  * as a commit of its own, the runner's `host_back`. */
-function hostBack(id) { const r = RouterSlot?.n.v; if (r && validRouter(r) && top_(r)[0] === id && depth_(r) > 1) commit(() => W(RouterSlot, back_(r)), "host back"); }
+function hostBack(id) { const r = RouterSlot?.n.v; if (r && validRouter(r) && top_(r)[0] === id && depth_(r) > 1) Origin.as(Origin.person(), () => commit(() => W(RouterSlot, back_(r)), "host back")); }
 /** The platform's own navigation to `location`, with no `navigate` handler (LLP 1115.000 D4.3: the browser's Forward, a
  * link to a declared route): the router's `go` as a commit of its own, the runner's `host_go`; nothing when `go` leaves
  * the router as it is. */
 function hostGo(location) {
   const r = RouterSlot?.n.v; if (!r || !validRouter(r)) return;
-  const next = navigating(go_)(r, location); if (next !== r) commit(() => W(RouterSlot, next), "host go");
+  const next = navigating(go_, r, location); if (next !== r) Origin.as(Origin.person(), () => commit(() => W(RouterSlot, next), "host go"));
 }
 // @ref LLP 1153 D5 — the scroll to a fragment, the browser's own step made once the route's data has arrived (the
 // runner's `fragment_command`): no resource waiting for its source and no owned request in flight, a mutation's
@@ -183,13 +235,11 @@ function hostGo(location) {
 let Navigations = [], Due = null, Scheduled = null, Activations = 0;
 const fragments = () => loadOnce(loads, "Fragments", () => import("./fragment.js"));
 const pageRoot = () => document.getElementById("exact-root");
-function navigating(f) {
-  return (r, location) => {
-    let next = f(r, location); const fragment = fragmentOf(location), t = top_(next);
-    // A new value even where nothing changed, so that assigning it is told from assigning the router itself (`assigned`).
-    if (fragment && t[2] === canonical(location) && t[5] === fragment) { if (next === r) next = copy(r); Navigations.push([next, t[0], fragment]); }
-    return next;
-  };
+function navigating(f, r, location) {
+  let next = f(r, location); const fragment = fragmentOf(location), t = top_(next);
+  // A new value even where nothing changed, so that assigning it is told from assigning the router itself (`assigned`).
+  if (fragment && t[2] === canonical(location) && t[5] === fragment) { if (next === r) next = copy(r); Navigations.push([next, t[0], fragment]); }
+  return next;
 }
 /** The navigation the commit just made assigned the router, once: none when the commit was refused. */
 function assigned() {
@@ -241,7 +291,8 @@ function traversal() {
   return pop?.ua;
 }
 export function router(slot, history) {
-  RouterSlot = slot; Assigned.n = slot.n; navigationRoots(history); After.push(afterCommit);
+  RouterSlot = slot; Assigned.n = slot.n; useRouterValidation(routerValid);
+  navigationRoots(history, traversal, hostBack, hostGo, routeMatches); After.push(afterCommit);
   // An author's own `scrollIntoView` wins over a fragment's scroll not yet made, or held while pictures load; its
   // `scrollBy` over one held.
   const own = Hosts.scrollIntoView; Hosts.scrollIntoView = (...a) => { const d = Due ?? Scheduled; if (d) { say(`fragment #${d.fragment}: the app's own scrollIntoView took its place`); Due = Scheduled = null; } globalThis.exact?.fragment?.cancel(); return own(...a); };
@@ -278,7 +329,7 @@ export function router(slot, history) {
     else if (op) { Due = Scheduled = null; loads.Fragments?.then(f => f.cancel()); }
   });
   // `effect` runs once synchronously. Its first apply follows
-  // `projectRoots`' projection, so publish those initial visits now.
+  // `navigationRoots`' projection, so publish those initial visits now.
   history.project(document.getElementById("exact-root"), say);
 }
 /** `location` (a path and query) routed in place as a link to it is: the navigation root's `navigate` handler, else the
@@ -290,7 +341,13 @@ export function goTo(location) {
   if (Navigate) Navigate(location); else hostGo(location);
   return RouterSlot?.n?.v === before ? `the app's router took no step to ${said}` : "";
 }
-export const navigateTo = f => { Navigate = f; }, navigateRoot = location => Navigate ? (Navigate(location), true) : false; // the agent's `type <root> <location>` (LLP 1038 D11)
+/** External navigation (agent `type <root> <location>`, notification `navigate=`; LLP 1038 D8/D11). */
+function navigateExternal(location) {
+  const ext = checkExternal(stripShareIdParam(location));
+  if (ext.err) { say(`router external refused: ${ext.err}`); return false; }
+  if (ext.why) { say(`router external refused: ${ext.why}`); location = ext.ok; }
+  return dispatchNavigation(location);
+}
 export const routeAt = location => matchRoute(canonical(location))?.[0] ?? -1;
 /** Whether `location` names a declared route, never only the notfound fallback: the runner's `route_matches`. */
 export const routeMatches = location => { const m = matchRoute(canonical(location)); return m !== null && !Routes[m[0]].notfound; };
@@ -318,13 +375,23 @@ export function validRouter(r) {
 /** At each commit (rt.js), before settlement: the router slot holds a valid router, or the commit is refused, as the
  * runner's `router_change`. The last value found valid is remembered. */
 let Valid = null;
-export function routerValid() {
-  const v = RouterSlot?.n.v;
-  if (!RouterSlot || v === Valid) return true;
+function routerValid() {
+  const v = RouterSlot.n.v;
+  if (v === Valid) return true;
   if (!validRouter(v)) return false;
   Valid = v; return true;
 }
 /** A verb or read of an invalid router traps, as the runner's (its `call_verb`); `searchParam` reads any entry. */
-const checked = f => (r, ...a) => { if (!validRouter(r)) throw new Refusal("a router verb or read of an invalid router"); return f(r, ...a); };
-export const x_open = checked(navigating(open_)), x_push = checked(navigating(push_)), x_replace = checked(navigating(replace_)), x_back = checked(back_), x_select = checked(select_), x_go = checked(navigating(go_));
-export const x_stack = checked(stack_), x_top = checked(top_), x_depth = checked(depth_), x_params = checked(params_);
+function check(r) {
+  if (!validRouter(r)) throw new Refusal("a router verb or read of an invalid router");
+}
+export function x_open(r, location) { check(r); return navigating(open_, r, location); }
+export function x_push(r, location) { check(r); return navigating(push_, r, location); }
+export function x_replace(r, location) { check(r); return navigating(replace_, r, location); }
+export function x_go(r, location) { check(r); return navigating(go_, r, location); }
+export function x_back(r) { check(r); return back_(r); }
+export function x_select(r, name) { check(r); return select_(r, name); }
+export function x_stack(r) { check(r); return stack_(r); }
+export function x_top(r) { check(r); return top_(r); }
+export function x_depth(r) { check(r); return depth_(r); }
+export function x_params(r, name) { check(r); return params_(r, name); }

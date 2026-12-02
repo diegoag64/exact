@@ -21,10 +21,14 @@ import ExactKit
 struct HeaderTitle: Equatable {
     let id: UInt32, testId: String?
     let heading: NodeView
+    let authoredLabel: String?
     /// The projected font for equality; the view resolves unsaid metrics
     /// again in its own traits when Dynamic Type changes.
     let font: UIFont?
     let family: Int?
+    /// The heading's own tint where its colour is the tint: the `accent-color` written at or above
+    /// it below its route. Nil where it draws the bar's.
+    let accent: UIColor?
     let avatar: BadgeFace?
     let subtitle: String
     /// The nodes the title shows besides the heading: the avatar's box and
@@ -71,6 +75,10 @@ struct HeaderTitle: Equatable {
         }
         let wrapper = tap ?? chain.last(where: { a in !apart.contains { inside($0, a) } })
         let group = wrapper ?? header
+        // An `accent-color` at or above the route is the bar's to take (`showNavigationBar`), which
+        // a hatch's tint replaces; one below it is the title's own. The header is the route's first
+        // child (`HeaderRule`).
+        let barOwner = header.authoredLine.first { $0 !== header } ?? header
         var avatar: BadgeFace?, subtitle = "", glyphs: [Glyph] = [], passed = false, spoken: String?, rtl = false
         var placed: [NodeView] = []
         // A hosted element the bar lifted is read at its place: the title may take it.
@@ -81,6 +89,11 @@ struct HeaderTitle: Equatable {
         /// keeps its own look, so it is no line of glyphs).
         func passive(_ node: NodeView) -> Bool {
             !node.isButton && !node.actsAsButton && !node.handlers.contains("press") && node.channels("background_color") == nil
+        }
+        func words(_ node: NodeView) -> String? {
+            guard node.isParagraph else { return nil }
+            let text = node.accessibleText
+            return text.unicodeScalars.allSatisfy(\.properties.isWhitespace) ? nil : text
         }
         var titleGlyphs: [TitleGlyph] = [], headingImages: [NodeView] = []
         if let row = heading.superview as? NodeView, row.style["display"]?.string == "flex",
@@ -117,7 +130,7 @@ struct HeaderTitle: Equatable {
                     symbols = true
                     if let name = child.faceSymbol { out.append(Glyph(symbol: name, text: "")) }
                 } else if child.isParagraph {
-                    if !child.accessibleText.isEmpty { out.append(Glyph(symbol: nil, text: child.accessibleText)) }
+                    if let text = words(child) { out.append(Glyph(symbol: nil, text: text)) }
                 } else { return nil }
             }
             return symbols && out.contains { $0.symbol == nil } ? (out, drawn) : nil
@@ -152,10 +165,11 @@ struct HeaderTitle: Equatable {
                     if !(passed && child.channels("background_color") != nil) { walk(child) }
                     continue
                 }
-                if wrapper != nil, !passed, avatar == nil, !heading.isDescendant(of: child), let face = BadgeFace(box: child, authored: true) {
+                if wrapper != nil, !passed, avatar == nil, !heading.isDescendant(of: child),
+                   let face = BadgeFace(box: child, authored: true, barOwner: barOwner) {
                     avatar = face; placed.append(child); continue
                 }
-                if passed, subtitle.isEmpty, child.isParagraph, !child.accessibleText.isEmpty { subtitle = child.accessibleText; placed.append(child); continue }
+                if passed, subtitle.isEmpty, let text = words(child) { subtitle = text; placed.append(child); continue }
                 if passed, subtitle.isEmpty, let pieces = line(child) { take(child, pieces); continue }
                 // After the heading, a filled box (a pill, a badge) keeps its
                 // own look: nothing in it is the subtitle.
@@ -170,7 +184,9 @@ struct HeaderTitle: Equatable {
         testId = group.props["testId"]
         self.family = family
         self.heading = heading
+        authoredLabel = heading.authoredLabel
         font = heading.authoredTitleFont(over: .preferredFont(forTextStyle: .headline, compatibleWith: heading.traitCollection))
+        accent = heading.ownColor("text_color")?.tintAlpha == nil ? nil : heading.accent(below: barOwner)
         self.avatar = avatar
         self.subtitle = subtitle
         self.placed = placed
@@ -191,12 +207,14 @@ struct HeaderTitle: Equatable {
         return avatar != nil || tap != nil || !glyphs.isEmpty || !titleGlyphs.isEmpty || !subtitled
     }
 
-    /// Everything the title is drawn from.
+    /// Everything the title is drawn from but `accent`: what a route's projection compares.
     var source: String {
         let typography = font.map { "\($0.fontName)/\($0.pointSize)/\(TextEngine.controlWeight($0))" } ?? ""
-        return "\(id):\(avatar?.source ?? ""):\(subtitle):\(spoken):\(rtl):\(glyphs.map { "\($0.symbol ?? "")/\($0.text)" }.joined(separator: "\u{1F}")):\(tap ?? 0):\(accessibilityDisabled):\(titleGlyphs.map(\.source).joined(separator: "\u{1F}")):\(typography)"
+        return "\(id):\(avatar?.source ?? ""):\(authoredLabel ?? ""):\(subtitle):\(spoken):\(rtl):\(glyphs.map { "\($0.symbol ?? "")/\($0.text)" }.joined(separator: "\u{1F}")):\(tap ?? 0):\(accessibilityDisabled):\(titleGlyphs.map(\.source).joined(separator: "\u{1F}")):\(typography)"
     }
-    static func == (a: HeaderTitle, b: HeaderTitle) -> Bool { a.source == b.source && a.font == b.font && a.family == b.family }
+    static func == (a: HeaderTitle, b: HeaderTitle) -> Bool {
+        a.source == b.source && a.font == b.font && a.family == b.family && a.accent === b.accent
+    }
 
     static func holdsHeading(_ node: NodeView) -> Bool {
         node.container.subviews.contains { child in
@@ -253,7 +271,11 @@ extension HeaderShape {
 /// authored font or the bar's headline over a footnote subtitle, a tap
 /// pressing the group.
 final class HeaderTitleView: UIControl {
-    private weak var host: NavigationHost?
+    private weak var hostRef: NavigationHost?
+    private var host: NavigationHost? {
+        get { hostRef?.livePresenter != nil ? hostRef : nil }
+        set { hostRef = newValue }
+    }
     private var tap: UInt32?
     #if os(iOS)
     /// The pressable group the title stands for, as mounted when the title last updated
@@ -279,7 +301,7 @@ final class HeaderTitleView: UIControl {
     }
 
     init(host: NavigationHost) {
-        self.host = host
+        self.hostRef = host
         super.init(frame: CGRect(x: 0, y: 0, width: 200, height: 44))
         title.textColor = .label
         title.font = .preferredFont(forTextStyle: .headline)
@@ -312,6 +334,9 @@ final class HeaderTitleView: UIControl {
             view.subtitle.font = .preferredFont(forTextStyle: .footnote, compatibleWith: view.traitCollection)
             view.update(group, title: text, ink: view.shownInk ?? .label)
         }
+        registerForTraitChanges(UITraitCollection.systemTraitsAffectingColorAppearance) { (view: HeaderTitleView, _: UITraitCollection) in
+            view.drawAvatar(tintChanged: true)
+        }
         isAccessibilityElement = true
     }
     required init?(coder: NSCoder) { nil }
@@ -321,6 +346,28 @@ final class HeaderTitleView: UIControl {
         return CGSize(width: fitted.width, height: max(44, fitted.height))
     }
     override var isHighlighted: Bool { didSet { stack.alpha = isHighlighted ? 0.5 : 1 } }
+    /// An original bitmap follows no tint: the avatar's tint parts are drawn again when the bar's
+    /// tint changes, when UIKit greys it behind a modal and when it returns.
+    override func tintColorDidChange() {
+        super.tintColorDidChange()
+        drawAvatar(tintChanged: true)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { drawAvatar(tintChanged: true) }
+    }
+
+    /// The avatar drawn in the tint the title has in its bar. `tintChanged`: only a face with a
+    /// tint part, which is all a change of tint or of colour appearance redraws.
+    private func drawAvatar(tintChanged: Bool = false) {
+        guard let face = shown?.0.avatar else { avatar.image = nil; return }
+        // Out of a window the title is in no bar: the face keeps the tint its nodes carry until
+        // one holds it.
+        let view = window == nil ? nil : self
+        let dimmed = tintAdjustmentMode == .dimmed
+        if let image = tintChanged ? face.redrawn(dimmed: dimmed, in: view) : face.image(dimmed: dimmed, in: view) { avatar.image = image }
+    }
 
     /// The subtitle as drawn: its glyph line's symbols inline at the text's
     /// size and colour, an item two spaces from the next, or its text.
@@ -398,11 +445,12 @@ final class HeaderTitleView: UIControl {
         if let shown, shown.0 == group, shown.0.testId == group.testId, shown.1 == text, shownInk?.isEqual(ink) == true { return }
         shown = (group, text)
         shownInk = ink
+        title.tintColor = group.accent
         title.textColor = ink
         #if EXACT_INSPECT
         groupId = group.id
         #endif
-        avatar.image = group.avatar?.image
+        drawAvatar()
         avatar.isHidden = group.avatar == nil
         avatarWidth.constant = group.avatar?.size ?? 0
         avatarHeight.constant = group.avatar?.size ?? 0
@@ -417,9 +465,10 @@ final class HeaderTitleView: UIControl {
         if group.titleGlyphs.isEmpty { title.text = text }
         subtitle.attributedText = Self.line(group, font: subtitle.font, colour: subtitle.textColor)
         subtitle.isHidden = group.subtitle.isEmpty
+        texts.isHidden = text.isEmpty && group.titleGlyphs.isEmpty && group.subtitle.isEmpty
         texts.alignment = group.avatar == nil ? .center : .leading
         isEnabled = group.tap != nil
-        accessibilityLabel = text
+        accessibilityLabel = group.authoredLabel ?? text
         accessibilityValue = group.subtitle.isEmpty ? nil : group.spoken
         accessibilityTraits = group.tap == nil ? .header : group.accessibilityDisabled ? [.button, .notEnabled] : .button
         accessibilityIdentifier = group.testId
@@ -614,17 +663,23 @@ extension NavigationHost {
             nav.navigationBar.tintColor = c?.node.ownAccent
             stack.barTint = c?.node.ownAccent
         }
-        guard !searching(c) else { return }
         let shows = c.map { routeShowsBar($0, in: $0.navigationController ?? nav) } ?? barShows(nav)
+        let inSearch = searching(c)
+        // UIKit owns bar visibility while a route's search is active (`hidesNavigationBarDuringPresentation`),
+        // except when Exact itself hid the bar for a bar-less route pushed over that search and is restoring it.
+        if inSearch { guard shows, stack.hidBar else { return } }
+        stack.hidBar = !shows
         guard nav.isNavigationBarHidden == shows else { return }
         nav.setNavigationBarHidden(!shows, animated: animated)
+        // A zoom's cancelled pop leaves the bar it hid at alpha 0, shown again but invisible.
+        if shows, nav.transitionCoordinator?.isCancelled == true { nav.navigationBar.alpha = 1 }
         // A bar that comes back for a large title (a route with no bar turned
         // into a sign-in form) opens it over a scroller at its start, as a
         // first screen's opens; left to UIKit, it came back inline.
         #if !os(tvOS)
-        guard shows, let c, c.navigationItem.largeTitleDisplayMode == .always else { return }
-        let open = { [weak self, weak c] in
-            guard let self, let c, let sv = self.contentScrollView(of: c), sv.contentOffset.y <= 0.5 - sv.adjustedContentInset.top else { return }
+        guard shows, !inSearch, let c, c.navigationItem.largeTitleDisplayMode == .always else { return }
+        let open = { [weak self, weak presenter = livePresenter, weak c] in
+            guard let self, presenter != nil, let c, let sv = self.contentScrollView(of: c), sv.contentOffset.y <= 0.5 - sv.adjustedContentInset.top else { return }
             self.restAtTop(sv, in: c)
         }
         if let transition = nav.transitionCoordinator { transition.animate(alongsideTransition: nil) { _ in open() } } else { DispatchQueue.main.async(execute: open) }
@@ -802,8 +857,8 @@ extension NavigationHost {
         // However the transition ends (a custom interactive pop's cancel tells
         // the delegate nothing), the stack it leaves takes its wish then.
         if let coordinator = nav.transitionCoordinator {
-            coordinator.animate(alongsideTransition: nil) { [weak self, weak nav] _ in
-                guard let self, let nav, nav.transitionCoordinator == nil, let top = nav.topViewController else { return }
+            coordinator.animate(alongsideTransition: nil) { [weak self, weak presenter = livePresenter, weak nav] _ in
+                guard let self, presenter != nil, let nav, nav.transitionCoordinator == nil, let top = nav.topViewController else { return }
                 self.followTabBarWish(nav, for: top, animated: false)
             }
         }
@@ -869,8 +924,8 @@ extension NavigationHost {
     func refollowTabBarWish() {
         guard let tabs = tabController, let nav = selectedTabStack(tabs), nav.topViewController != nil else { return }
         if let resizing = tabs.transitionCoordinator ?? nav.transitionCoordinator {
-            let taken = resizing.animate(alongsideTransition: nil) { [weak self, weak nav] _ in
-                guard let self, let nav, nav.transitionCoordinator == nil, let top = nav.topViewController else { return }
+            let taken = resizing.animate(alongsideTransition: nil) { [weak self, weak presenter = livePresenter, weak nav] _ in
+                guard let self, presenter != nil, let nav, nav.transitionCoordinator == nil, let top = nav.topViewController else { return }
                 self.followTabBarWish(nav, for: top, animated: false)
             }
             if taken { return }

@@ -92,8 +92,10 @@ function fetchInCall(input, options) {
   if (globalThis.__exactRender && (options?.exactBodyFrom !== undefined || options?.exactBodyTo !== undefined)) return fetchNow(input, options);
   // An upload or a download to a file is never held (Request::is_held).
   const kind = held && options.exactBodyFrom === undefined && options.exactBodyTo === undefined ? 'held' : 'plain';
-  const wait = answering.call ? { call: answering.call, kind } : { call: currentContext(), loose: answering.loose };
-  return counting(kind, () => fetchNow(input, options, protocols, wait));
+  const owner = answering.call ?? currentContext();
+  const wait = answering.call ? { call: answering.call, kind } : { call: owner, loose: answering.loose };
+  if (kind !== 'held' && owner && !letGo(owner)) wait.keep = owner;
+  return counting(kind, () => fetchNow(input, options, protocols, wait), false, wait);
 }
 /** Work an answer awaits that is no held fetch (a fetch, `crypto.subtle`, `native.later`, a kept key): counted on
  * its answer (`call.plain`), so the answer is never held while it is out (LLP 1016.000 D9). */
@@ -102,12 +104,17 @@ globalThis.__exact_ordinary = ordinary; // for host modules ts-fetch.js does not
 // A render waits for I/O even after its source returns a value or its answer Promise settles.
 let RenderIO = 0;
 export const unfinishedIO = () => RenderIO > 0;
-function counting(kind, start, background) {
+function counting(kind, start, background, wait) {
   if (globalThis.__exactRender) RenderIO++;
   const call = answering.call;
   // The hook that counted the start counts the end, so the two always pair.
   const loose = answering.loose;
-  const end = () => { if (globalThis.__exactRender) RenderIO--; if (call) { call[kind]--; if (kind === 'held') answering.heldReply(call); call.recount?.(); } else loose(-1); };
+  const end = () => {
+    if (globalThis.__exactRender) RenderIO--;
+    // A let-go call whose admitted effectful fetch outlives it keeps running as module work (LLP 1146 D2).
+    if (wait?.effects && letGo(wait.keep)) wait.keep.kept = true;
+    if (call) { call[kind]--; if (kind === 'held') answering.heldReply(call); call.recount?.(); } else loose(-1);
+  };
   if (call) { call[kind] = (call[kind] ?? 0) + 1; call.recount?.(); } else loose(1);
   let out;
   try { out = start(); } catch (e) { end(); throw e; }
@@ -203,10 +210,21 @@ function held(options) {
   for (const key of [...INHERITED, 'redirect']) if (!Object.hasOwn(own, key)) inherited[key] = options[key];
   return Object.assign(Object.create(inherited), own);
 }
-// The origin a fetch carries (LLP 1133.036 D6): its answer's, or, after the answer's first await, where no call is
-// traced, the least privileged of the answers in flight (LLP 1133.002 D12).
-export const activeCall = () => answering.call ?? [...answering.untraced].find(c => !c.settled);
-export const fetchOrigin = () => activeCall()?.origin ?? 'app';
+// The origin a fetch carries (LLP 1133.036 D6, LLP 1133.002 D12): on the full runtime, the least privileged cause
+// in flight (`Origin.dataCause`), matching data-code module calls; on a minimal stub, the active or least-privileged
+// untraced call's origin.
+const ORIGIN_RANK = { device: 0, wake: 1, tool: 2, action: 3, app: 4 };
+export const activeCall = () => {
+  if (answering.call) return answering.call;
+  let least = null;
+  for (const c of answering.untraced) if (!c.settled && (!least || (ORIGIN_RANK[c.origin] ?? 0) < (ORIGIN_RANK[least.origin] ?? 0))) least = c;
+  return least;
+};
+export const fetchOrigin = () => {
+  const dataCause = answering.page?.Origin?.dataCause;
+  if (dataCause) return dataCause().origin;
+  return activeCall()?.origin ?? 'app';
+};
 function fetchOf(input, options, call, protocols, wait) {
   if (options?.exactStream === undefined && options?.exactBodyFrom === undefined && options?.exactBodyTo === undefined) return fetchWith(tsGrantSet, input, options, null, undefined, undefined, fetchOrigin(), false, !!activeCall()?.forced, wait);
   if (options.exactStream !== undefined && options.exactBodyTo !== undefined) return Promise.reject(new TypeError("exactBodyTo: a stream's body is its messages, not a file"));
@@ -307,7 +325,7 @@ function stream(input, init, redirect, protocols) {
   if (call.stream) return Promise.reject(new Error('an answer streams one request'));
   // Checked and opened by ts-stream.js, which only a streaming module loads. It goes out with the origin of the
   // answer that asked it (LLP 1133.036 D6), taken now: the stream opens after this turn.
-  call.stream = { input, init, redirect, protocols, origin: call.origin };
+  call.stream = { input, init, redirect, protocols, origin: fetchOrigin() };
   if (later) try { call.late(); } catch (e) { call.stream = null; return Promise.reject(e); }
   return new Promise(() => {});
 }
@@ -603,8 +621,27 @@ const minimalProcess = Object.freeze({
   versions: Object.freeze({}),
   release: Object.freeze({}),
 });
+const formatUuid = b => {
+  b[6] = b[6] & 0x0f | 0x40; b[8] = b[8] & 0x3f | 0x80;
+  return Array.from(b, (x, i) => (i === 4 || i === 6 || i === 8 || i === 10 ? '-' : '') + x.toString(16).padStart(2, '0')).join('');
+};
+let pageProcessId;
+function currentProcessId() {
+  if (answering.processStream) return answering.processId ??= formatUuid(answering.processStream(16));
+  if (!pageProcessId) {
+    pageProcessId = globalThis.__exactProcessId ??= (typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : formatUuid(globalThis.crypto.getRandomValues(new Uint8Array(16))));
+  }
+  return pageProcessId;
+}
 const guarded = {
   exactHost() { answerOnly('exactHost()'); return 'web'; },
+  exactProcess() {
+    answerOnly('exactProcess()');
+    if (globalThis.__exactRender) throw Object.assign(new Error('exactProcess() is unavailable during render'), { code: 'bake', renderDeferred: true, unavailable: 'process identity' });
+    return Object.freeze({ id: currentProcessId() });
+  },
   Date: GuardedDate, Math: GuardedMath, Function: NoFunction, eval: noEval, process: minimalProcess,
   Intl: Object.freeze(Object.create(NativeIntl, { DateTimeFormat: { value: DateTimeFormat } })),
   setTimeout(callback, delay, ...args) {
@@ -649,14 +686,13 @@ const guarded = {
       const b = seeded(16);
       if (!b) return globalThis.crypto.randomUUID();
       // The v4 bits and text of js/src/crypto.js `formatUuid`: one seed draws one id on every host.
-      b[6] = b[6] & 0x0f | 0x40; b[8] = b[8] & 0x3f | 0x80;
-      return Array.from(b, (x, i) => (i === 4 || i === 6 || i === 8 || i === 10 ? '-' : '') + x.toString(16).padStart(2, '0')).join('');
+      return formatUuid(b);
     } }),
 };
 function answerOnly(api) {
   if (overlaying.on) throw inOverlay(api);
   const call = currentContext();
-  if (!call || call.settled)
+  if (!call || call.settled || (letGo(call) && !call.kept))
     // ts-data.js sets `page` once the app's module has run, as Hermes's prelude ends `initializing` at its first call.
     throw new Error(`${api} is unavailable ${answering.page ? 'outside an answer' : 'during module initialization'}; call it inside an answer`);
 }
@@ -673,7 +709,7 @@ function seeded(n) {
   return stream(n);
 }
 export const { Date, Math, Intl, setTimeout, setInterval, requestAnimationFrame, requestIdleCallback, clearTimeout, clearInterval,
-  cancelAnimationFrame, cancelIdleCallback, performance, scheduler, queueMicrotask, process, crypto, exactHost } = guarded;
+  cancelAnimationFrame, cancelIdleCallback, performance, scheduler, queueMicrotask, process, crypto, exactHost, exactProcess } = guarded;
 // Not a binding of this module's own: its `fetch` keeps the page's `AbortSignal.timeout` for `exactTimeout`.
 export { GuardedAbortSignal as AbortSignal, ModuleResponse as Response };
 // By name, since no binding of this module may be named `Function` or `eval` here; a module imports `eval` under
@@ -700,13 +736,19 @@ const page = globalThis;
 // refusal alone (ts-fetch-refused.js); the data glue sets it (ts-data.js), so the request paths link only where they can be
 // reached (LLP 1047.002 D3).
 let Fetch = null;
+// Fallback wrapper so `typeof appGlobal.fetch === 'function'` even before `useFetch` runs,
+// and an alias captured at module load still reaches the wired `Fetch` inside answers (#2496).
+const boundFetch = function fetch(...args) {
+  if (!Fetch) throw new Error('fetch() outside an answer');
+  return Fetch.apply(this, args);
+};
 // The module's own: `fetch` and `guarded`'s names (`Date`, `Function`, `eval`, …) are data properties of the proxy's
 // target, so a read, write, definition, descriptor or deletion of one behaves as on any object, and never reaches the
 // page, whose own code keeps its `Date` and `Function` (`globalThis.Function = globalThis.Function` would otherwise
 // install the stand-in as the page's). Deleting one defines the module's original again, so a read never falls through
 // to the page's; one the module made non-configurable cannot be deleted, as on any object.
 const target = Object.create(null), mine = new Set(['fetch', ...Object.keys(guarded)]);
-const original = name => Reflect.defineProperty(target, name, { value: name === 'fetch' ? Fetch : guarded[name], writable: true, enumerable: false, configurable: true });
+const original = name => Reflect.defineProperty(target, name, { value: name === 'fetch' ? (Fetch ?? boundFetch) : guarded[name], writable: true, enumerable: false, configurable: true });
 for (const name of mine) original(name);
 export const useFetch = f => { Fetch = f; original('fetch'); };
 export const appGlobal = new Proxy(target, {

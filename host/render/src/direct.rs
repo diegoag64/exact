@@ -16,7 +16,8 @@ use crate::{activation, direct_for, encoded, retire, settle_at, Ids, Projection,
 use exact_plan::{ActivatePolicy, PaintPolicy};
 use exact_runner::DataSource;
 use exact_web::document::{
-    before_root, digest, project_tree, read_checkpoint, route_at, Document, Site, Writing,
+    before_root_with, digest, project_tree, read_checkpoint, route_at, Document, NodeTables, Site,
+    Writing,
 };
 use std::time::Duration;
 
@@ -32,8 +33,8 @@ pub(crate) struct Streamed {
 /// `late`: whether the page, by the activation its render decides, needs
 /// the entry's preloads its early head left out. `Ok(None)` when the page
 /// has no direct render (the plan); nothing was sent. A tree the fold
-/// cannot cover is rendered with a kernel here, keeping any boot document's
-/// head and swap.
+/// cannot cover is written with a kernel here ([`crate::with_kernel`]),
+/// keeping any boot document's head and swap.
 /// `limit` bounds what is sent: a page past it is the error, with what went
 /// before it sent.
 #[allow(clippy::too_many_arguments)]
@@ -50,6 +51,7 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
     late: impl Fn(ActivatePolicy) -> bool,
     limit: usize,
     checkpoints: Option<&crate::serve::deferred::Checkpoints>,
+    tables: Option<&NodeTables>,
     send: &mut dyn FnMut(&[u8]),
 ) -> Result<Option<Streamed>, String> {
     if !direct_for(plan, Ids::Any, Projection::Auto)? {
@@ -64,6 +66,7 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
     // before the runtime adopts. A page with nothing to wait for has no
     // boot document: it settles as it boots.
     let paints_boot = route_at(plan, location).is_some_and(|r| r.paint == PaintPolicy::Boot);
+    let defer_media = tables.is_some_and(|t| !t.media.is_empty());
     let mut boot: Option<Boot> = None;
     let mut page = {
         let mut on_boot = |runner: &mut exact_runner::Runner<crate::Anonymous<D>>| {
@@ -78,6 +81,8 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
                 style: Some(&rewrite),
                 sink: None,
                 prioritize_image: true,
+                tables,
+                anchors: None,
             };
             let Ok((document, _)) = project_tree(&tree, runner, writing) else {
                 return;
@@ -115,29 +120,19 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
             delivery,
             paints_boot.then_some(&mut on_boot as &mut dyn FnMut(&mut _)),
             None,
+            defer_media,
         )?
     };
     let tree = match page.runner.document_tree() {
         Ok(tree) => tree,
         Err(why) => {
-            crate::log(format_args!("render {location}: with a kernel ({why})"));
-            retire(page, data);
-            // The kernel's render is another runner's: no view of it is a
+            // The kernel's document is another runner's: no view of it is a
             // boot control's, and the swap drops every queued event.
             if let Some(boot) = &mut boot {
                 boot.controls.clear();
             }
-            let rendered = crate::render_with_at(
-                plan,
-                data,
-                viewport,
-                location,
-                site,
-                deadline,
-                Ids::Any,
-                Projection::Kernel,
-                crate::render_time(),
-                delivery,
+            let rendered = crate::with_kernel(
+                plan, data, page, &why, viewport, location, site, deadline, delivery, None, tables,
             )?;
             let late = late(rendered.activate);
             let body = crate::page::body_js(shell, js, &rendered, late, false, checkpoints);
@@ -167,10 +162,18 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
     };
     let state = read_checkpoint(&page.checkpoint).map_err(|e| format!("the checkpoint: {e}"))?;
     let handlers = tree.handlers(plan);
-    let (activate, wake) = activation(plan, location, &state, &handlers, page.clocked, &viewport);
+    let (activate, wake) = activation(
+        plan,
+        location,
+        &state,
+        &handlers,
+        page.clocked,
+        &viewport,
+        true,
+    );
     // The head's fields, before any element: the tree's head, its first
     // root's viewport policies, and the `@keyframes` its elements name.
-    let (keyframes, scroll, hero_image) = before_root(&tree, plan);
+    let (keyframes, scroll, hero_image) = before_root_with(&tree, plan, tables);
     let runner = &page.runner;
     let first = |id| {
         tree.roots()
@@ -226,6 +229,8 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
                 style: Some(&rewrite),
                 sink: Some(&mut sink),
                 prioritize_image: true,
+                tables,
+                anchors: None,
             },
         )
     };
@@ -364,8 +369,10 @@ pub fn boot_swap_js() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page::body_js;
     use exact_plan::Value;
     use exact_runner::{Answer, DataError, Outcome, Request, Response, Store};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc, Mutex};
     /// The host work these tests hand out (LLP 1047.001 D12).
     struct TestWork;
@@ -396,7 +403,18 @@ component Cards
         text card font-size="1.5rem"
 "#;
 
-    struct Cards(Arc<Mutex<Option<mpsc::Receiver<()>>>>);
+    /// Holds its answer until the receiver hears, and counts the requests it runs.
+    struct Cards(Arc<Mutex<Option<mpsc::Receiver<()>>>>, Arc<AtomicUsize>);
+
+    impl Cards {
+        fn held(hold: &Arc<Mutex<Option<mpsc::Receiver<()>>>>) -> Cards {
+            Cards(hold.clone(), Default::default())
+        }
+
+        fn ready() -> Cards {
+            Cards(Default::default(), Default::default())
+        }
+    }
 
     impl DataSource for Cards {
         fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
@@ -408,6 +426,7 @@ component Cards
         }
 
         fn continuation(&mut self, _: u64) -> Option<Box<dyn FnOnce() -> Outcome + Send>> {
+            self.1.fetch_add(1, Ordering::SeqCst);
             let hold = self.0.lock().unwrap().take();
             Some(Box::new(move || {
                 if let Some(hold) = hold {
@@ -445,7 +464,7 @@ component Cards
         let mut sent = String::new();
         let streamed = render_js(
             &plan,
-            &|| Cards(hold.clone()),
+            &|| Cards::held(&hold),
             Default::default(),
             "/",
             &Site::default(),
@@ -455,6 +474,7 @@ component Cards
             &Js::of(SHELL).unwrap(),
             |_| false,
             usize::MAX,
+            None,
             None,
             &mut |bytes| {
                 sent.push_str(std::str::from_utf8(bytes).unwrap());
@@ -498,6 +518,64 @@ component Cards
         assert!(cached.contains(">first<") && cached.contains(">second<"));
     }
 
+    /// A tree the fold does not cover (a `rem` length) is written by a kernel from the settled page's checkpoint: the
+    /// page a kernel render serves, with each source asked once.
+    #[test]
+    fn a_page_the_fold_does_not_cover_asks_each_source_once() {
+        use crate::compare::{without_clock, without_digest};
+        let plan = contract::compile(SOURCE).unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let data = || Cards(Default::default(), asked.clone());
+        let asks = || asked.swap(0, Ordering::SeqCst);
+        let js = Js::of(SHELL).unwrap();
+        let served =
+            |page: &Rendered| without_digest(&body_js(SHELL, &js, page, false, false, None));
+        let render = |projection| {
+            crate::render_with_at(
+                &plan,
+                &data,
+                Default::default(),
+                "/",
+                &Site::default(),
+                Duration::from_secs(30),
+                Ids::Any,
+                projection,
+                0.0,
+                &Default::default(),
+            )
+            .unwrap()
+        };
+        let kernel = render(Projection::Kernel);
+        assert!(kernel.document.root.contains(">second<"));
+        assert_eq!(asks(), 1);
+        let auto = render(Projection::Auto);
+        assert_eq!(asks(), 1);
+        assert_eq!(served(&auto), served(&kernel));
+        let streamed = render_js(
+            &exact_runner::Program::new(plan.clone()),
+            &data,
+            Default::default(),
+            "/",
+            &Site::default(),
+            Duration::from_secs(30),
+            &Default::default(),
+            SHELL,
+            &js,
+            |_| false,
+            usize::MAX,
+            None,
+            None,
+            &mut |_| {},
+        )
+        .unwrap()
+        .expect("a streamed page");
+        assert_eq!(asks(), 1);
+        assert_eq!(
+            without_clock(&without_digest(&streamed.body)),
+            without_clock(&served(&kernel))
+        );
+    }
+
     /// A boot control's queued events go to its own view in the settled
     /// page, or nowhere: a loading branch's button the answer replaced is not
     /// the button now at its place.
@@ -527,7 +605,7 @@ component Cards
         let mut sent = String::new();
         render_js(
             &plan,
-            &|| Cards(hold.clone()),
+            &|| Cards::held(&hold),
             Default::default(),
             "/",
             &Site::default(),
@@ -537,6 +615,7 @@ component Cards
             &Js::of(SHELL).unwrap(),
             |_| false,
             usize::MAX,
+            None,
             None,
             &mut |bytes| {
                 sent.push_str(std::str::from_utf8(bytes).unwrap());
@@ -559,13 +638,14 @@ component Cards
         assert!(sent.contains(&swap), "{sent}");
         let result = crate::compare::location(
             &plan,
-            &|| Cards(Arc::new(Mutex::new(None))),
+            &Cards::ready,
             Default::default(),
             "/",
             &Site::default(),
             Duration::from_secs(30),
             Some(SHELL),
             &Default::default(),
+            None,
         );
         assert!(result.contains("\"same\":true"), "{result}");
     }
@@ -575,13 +655,14 @@ component Cards
         let plan = contract::compile(&SOURCE.replace(" font-size=\"1.5rem\"", "")).unwrap();
         let result = crate::compare::location(
             &plan,
-            &|| Cards(Arc::new(Mutex::new(None))),
+            &Cards::ready,
             Default::default(),
             "/",
             &Site::default(),
             Duration::from_secs(30),
             Some(SHELL),
             &Default::default(),
+            None,
         );
         assert!(result.contains("\"same\":true"), "{result}");
     }

@@ -998,6 +998,8 @@ mod tests {
             services: Default::default(),
             content_region: None,
             launch: "/".into(),
+            launch_external: false,
+            launch_documents: Vec::new(),
             plan: plan.into(),
             fallback_plan: None,
             assets: PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/caltrain")),

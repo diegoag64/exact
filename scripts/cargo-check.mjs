@@ -97,6 +97,18 @@ export function webToolchainEnv(env, { linksWasm = false, recheck = false } = {}
   return cargoEnvironment({ ...env, RUSTUP_TOOLCHAIN: WEB_TOOLCHAIN, EXACT_WEB_SIZE: WEB_SIZE });
 }
 
+/** Check that the pinned stable toolchain carries `llvm-tools` on macOS: `withHostDeployment()` runs
+ * Cargo through `/bin/sh` (`exact-rustc`), which SIP strips `DYLD_FALLBACK_LIBRARY_PATH` from, so
+ * `rust-objcopy` aborts with `SIGABRT` unless `lib/rustlib/<host>/lib/libLLVM.dylib` is installed. */
+export function stableLlvmToolsFault(channel, env = process.env, execute = spawnSync) {
+  const printed = execute('rustc', [`+${channel}`, '--print', 'sysroot', '--print', 'host-tuple'], { cwd: ROOT, env, encoding: 'utf8' });
+  if (printed.status !== 0) return null;
+  const [sysroot, host = ''] = printed.stdout.trim().split('\n');
+  if (!sysroot || !host.endsWith('-apple-darwin')) return null;
+  if (existsSync(resolve(sysroot, 'lib/rustlib', host, 'lib/libLLVM.dylib'))) return null;
+  return `${channel} lacks llvm-tools (rust-objcopy needs libLLVM.dylib under exact-rustc): rustup component add llvm-tools --toolchain ${channel}`;
+}
+
 /** Cargo's unused-patch diagnostics for the patches every outside workspace must carry (LLP 1036.001 D2).
  * Match both package and canonical path; an author's patch with the same name still needs attention.
  * Cargo shares one help block across consecutive unused patches, so keep it if any of them is the author's. */
@@ -148,7 +160,7 @@ export function cargoDiagnosticsCommand(command, args, options) {
 export function buildCommand(command, args, app, env, stderr = 'pipe', recover) {
   if (command === 'cargo') env = cargoEnvironment(env);
   const options = { cwd: app.workspace, env, stdio: ['ignore', 'pipe', stderr], encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 };
-  const run = () => spawnSync(...cargoDiagnosticsCommand(...androidCargo(...appleCargo(command, args, options))));
+  const run = () => spawnSync(...cargoDiagnosticsCommand(...windowsCargo(...androidCargo(...appleCargo(command, args, options)))));
   let result = run();
   // Cargo fetches locked sources once when an offline build needs them (LLP 1054 O2).
   if (command === 'cargo' && result.status !== 0 && OFFLINE_MISSING.test(result.stderr ?? '')) {
@@ -555,12 +567,16 @@ export function appleCargo(command, arguments_, options = {}, platform = process
  * before r28 align to 4 KB. */
 export const ANDROID_PAGE_SIZE = '-Clink-arg=-Wl,-z,max-page-size=16384';
 
+/** Compact relative relocations into `.relr.dyn` (supported from API 28; Exact's minSdk is 29), shrinking `.rela.dyn`
+ * and speeding up dynamic linking at launch. */
+export const ANDROID_RELR = '-Clink-arg=-Wl,--pack-dyn-relocs=android+relr';
+
 /** C++ exception support for C++ that a build script compiles (`CXXSTDLIB_aarch64_linux_android`, `androidToolchainEnv`):
  * the NDK's libc++_static.a leaves `__cxa_throw` and the `std` exceptions' typeinfo to libc++abi.a, and a shared library
  * links with them undefined, so the device refuses to load it. An archive, so a library without C++ takes nothing. */
 const ANDROID_CXXABI = '-Clink-arg=-lc++abi';
 
-/** A Cargo run for an Android target with ANDROID_PAGE_SIZE and ANDROID_CXXABI added to every rustflags source
+/** A Cargo run for an Android target with ANDROID_PAGE_SIZE, ANDROID_RELR and ANDROID_CXXABI added to every rustflags source
  * it may use, and none made: CARGO_ENCODED_RUSTFLAGS or RUSTFLAGS when set, the target's own variable when set, and `build.rustflags`
  * through `--config`, which Cargo joins with the configuration's array and CARGO_BUILD_RUSTFLAGS. A new target source
  * would displace `build.rustflags` (a game's `-fp-contract=off`), and a variable would reach the host Cargo runs that
@@ -569,11 +585,324 @@ export function androidCargo(command, arguments_, options = {}) {
   const target = arguments_.find((value, index) => value.startsWith('--target=') || arguments_[index - 1] === '--target')?.replace(/^--target=/, '');
   if (command !== 'cargo' || !target?.endsWith('-linux-android')) return [command, arguments_, options];
   const environment = { ...(options.env ?? process.env) };
-  const add = (value, separator) => [value, ...[ANDROID_PAGE_SIZE, ANDROID_CXXABI].filter((flag) => !value.split(separator).includes(flag))].filter(Boolean).join(separator);
+  const add = (value, separator) => [value, ...[ANDROID_PAGE_SIZE, ANDROID_RELR, ANDROID_CXXABI].filter((flag) => !value.split(separator).includes(flag))].filter(Boolean).join(separator);
   if (environment.CARGO_ENCODED_RUSTFLAGS !== undefined) environment.CARGO_ENCODED_RUSTFLAGS = add(environment.CARGO_ENCODED_RUSTFLAGS, '\x1f');
   else if (environment.RUSTFLAGS !== undefined) environment.RUSTFLAGS = add(environment.RUSTFLAGS.trim(), ' ');
   const own = `CARGO_TARGET_${target.toUpperCase().replaceAll('-', '_')}_RUSTFLAGS`;
   if (environment[own] !== undefined) environment[own] = add(environment[own].trim(), ' ');
   const separator = arguments_.indexOf('--'), at = separator < 0 ? arguments_.length : separator;
-  return [command, [...arguments_.slice(0, at), '--config', `build.rustflags=${JSON.stringify([ANDROID_PAGE_SIZE, ANDROID_CXXABI])}`, ...arguments_.slice(at)], { ...options, env: environment }];
+  return [command, [...arguments_.slice(0, at), '--config', `build.rustflags=${JSON.stringify([ANDROID_PAGE_SIZE, ANDROID_RELR, ANDROID_CXXABI])}`, ...arguments_.slice(at)], { ...options, env: environment }];
+}
+
+/** Statically link the MSVC C/C++ runtime into Windows release binaries that do not link Hermes
+ * (`expo/exact#2192`), so the executable runs without the Visual C++ Redistributable DLLs. */
+export const WINDOWS_STATIC_CRT = '-Ctarget-feature=+crt-static';
+
+const splitEnvSpaceFlags = value => String(value).split(' ').map(token => token.trim()).filter(Boolean);
+const splitConfigSpaceFlags = value => String(value).trim().split(/[ \t\r\n]+/).filter(Boolean);
+const splitEncodedFlags = value => value === '' ? [] : String(value).split('\x1f');
+const envKeys = (environment, upper) => Object.keys(environment).filter(key => key.toUpperCase() === upper);
+const envEntry = (environment, upper) => {
+  const keys = envKeys(environment, upper);
+  const key = keys.find(candidate => candidate === upper) ?? keys[0];
+  return key === undefined ? null : { key, value: environment[key] };
+};
+const flagTokens = (flags, { encoded = false, fromConfig = false } = {}) => {
+  if (typeof flags === 'string') return encoded ? splitEncodedFlags(flags) : fromConfig ? splitConfigSpaceFlags(flags) : splitEnvSpaceFlags(flags);
+  return Array.isArray(flags) ? flags : [];
+};
+const mergeFlagSource = (previous, next) => Array.isArray(previous) && Array.isArray(next) ? [...previous, ...next] : next;
+const hasCrtStaticFlag = (tokens, sign) => {
+  const wanted = `${sign}crt-static`;
+  const featureList = value => /^target[-_]feature=(.+)$/.exec(value)?.[1] ?? null;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i].trim();
+    let list = null;
+    if (token.startsWith('-C') && token.length > 2) list = featureList(token.slice(2));
+    else if (token.startsWith('--codegen=')) list = featureList(token.slice('--codegen='.length));
+    else if ((token === '-C' || token === '--codegen') && i + 1 < tokens.length) list = featureList(tokens[++i].trim());
+    if (list && list.split(',').includes(wanted)) return true;
+  }
+  return false;
+};
+
+const targetCfgCache = new Map();
+function targetCfgFacts(target) {
+  if (targetCfgCache.has(target)) return targetCfgCache.get(target);
+  const rawArch = target.split('-')[0], arch = rawArch === 'i686' ? 'x86' : rawArch;
+  const fallback = {
+    booleans: new Set(['windows']),
+    values: new Map([
+      ['target_os', new Set(['windows'])], ['target_env', new Set(['msvc'])],
+      ['target_family', new Set(['windows'])], ['target_vendor', new Set(['pc'])],
+      ['target_arch', new Set([arch])], ['target_pointer_width', new Set([arch === 'x86' ? '32' : '64'])],
+      ['target_endian', new Set(['little'])],
+    ]),
+    knownKeys: new Set(['windows', 'unix', 'target_os', 'target_env', 'target_family', 'target_vendor', 'target_arch', 'target_pointer_width', 'target_endian']),
+  };
+  const probe = spawnSync('rustc', ['--target', target, '--print', 'cfg'], { encoding: 'utf8' });
+  if (probe.status !== 0 || !probe.stdout.trim()) { targetCfgCache.set(target, fallback); return fallback; }
+  const booleans = new Set(), values = new Map();
+  for (const line of probe.stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq < 0) booleans.add(trimmed);
+    else {
+      const k = trimmed.slice(0, eq), v = trimmed.slice(eq + 1).replace(/^"|"$/g, '');
+      if (!values.has(k)) values.set(k, new Set());
+      values.get(k).add(v);
+    }
+  }
+  const facts = { booleans, values, knownKeys: new Set([...fallback.knownKeys, 'target_feature', ...booleans, ...values.keys()]) };
+  targetCfgCache.set(target, facts);
+  return facts;
+}
+
+/** Evaluate a Cargo `target.'cfg(...)'` selector against `rustc --target <target> --print cfg`.
+ * Returns `true` (matches), `false` (does not match), or `null` (unknown predicate). */
+function evaluateWindowsMsvcCfg(selector, target) {
+  if (!selector.startsWith('cfg(') || !selector.endsWith(')')) return false;
+  const { booleans, values, knownKeys } = targetCfgFacts(target);
+  const body = selector.slice(4, -1).trim();
+  let at = 0;
+  const skip = () => { while (at < body.length && /\s/.test(body[at])) at++; };
+  const parseExpr = () => {
+    skip();
+    const ident = /^[A-Za-z_][A-Za-z0-9_]*/.exec(body.slice(at))?.[0];
+    if (!ident) return null;
+    at += ident.length; skip();
+    if (body[at] === '(') {
+      at++;
+      const items = [];
+      for (;;) {
+        skip();
+        if (at >= body.length) return null;
+        if (body[at] === ')') { at++; break; }
+        items.push(parseExpr());
+        skip();
+        if (body[at] === ',') { at++; continue; }
+        if (body[at] === ')') { at++; break; }
+        return null;
+      }
+      if (ident === 'not') return items.length === 1 && items[0] !== null ? !items[0] : null;
+      if (ident === 'all') return items.includes(false) ? false : items.includes(null) ? null : true;
+      if (ident === 'any') return items.includes(true) ? true : items.includes(null) ? null : false;
+      return null;
+    }
+    if (body[at] === '=') {
+      at++; skip();
+      if (body[at] !== '"') return null;
+      const end = body.indexOf('"', at + 1);
+      if (end < 0) return null;
+      const value = body.slice(at + 1, end);
+      at = end + 1;
+      if (ident === 'target_feature' && value === 'crt-static') return null;
+      return knownKeys.has(ident) ? (values.get(ident)?.has(value) ?? false) : null;
+    }
+    return knownKeys.has(ident) ? booleans.has(ident) : null;
+  };
+  const result = parseExpr();
+  skip();
+  return at === body.length ? result : null;
+}
+
+function collectWindowsCargoConfig(cwd, environment, cargoArgs, targets) {
+  const sources = new Map();
+  const ingest = configuration => {
+    if (configuration.build?.rustflags !== undefined) {
+      sources.set('build.rustflags', mergeFlagSource(sources.get('build.rustflags'), configuration.build.rustflags));
+    }
+    for (const [selector, target] of Object.entries(configuration.target ?? {})) {
+      if (target?.rustflags === undefined) continue;
+      if (targets.includes(selector) || targets.some(t => evaluateWindowsMsvcCfg(selector, t) !== false)) {
+        const key = `target.${JSON.stringify(selector)}.rustflags`;
+        sources.set(key, mergeFlagSource(sources.get(key), target.rustflags));
+      }
+    }
+  };
+  for (const { configuration } of cargoConfigurations(cwd, environment, 'configure Windows CRT', true)) ingest(configuration);
+  for (let i = 0; i < cargoArgs.length; i++) {
+    const arg = cargoArgs[i];
+    const spec = arg === '--config' ? cargoArgs[++i] : arg.startsWith('--config=') ? arg.slice('--config='.length) : null;
+    if (!spec) continue;
+    try {
+      const parsed = spec.includes('=') ? Bun.TOML.parse(spec) : existsSync(resolve(cwd, spec)) ? Bun.TOML.parse(readFileSync(resolve(cwd, spec), 'utf8')) : null;
+      if (parsed) ingest(parsed);
+    } catch {}
+  }
+  return sources;
+}
+
+function checkWindowsCrtConflict(mode, tokens, source) {
+  if (mode === 'static' && hasCrtStaticFlag(tokens, '-')) {
+    throw new Error(`Windows static-CRT release conflicts with -crt-static in ${source}; remove -crt-static to build a standalone executable.`);
+  }
+  if (mode === 'dynamic' && hasCrtStaticFlag(tokens, '+')) {
+    throw new Error(`Windows Hermes build requires dynamic MSVC CRT, which conflicts with +crt-static in ${source}; remove +crt-static when building this app.`);
+  }
+}
+
+const HERMES_TREE_LINES = [
+  /^exact-js\s/,
+  /^hermes-lean-sys\s.*\[(?:[^\]]*,)?(?:link|link-lean)(?:,[^\]]*)?\]/,
+  /^ibex2\s.*\[(?:[^\]]*,)?bindings(?:,[^\]]*)?\]/,
+];
+
+/** Ask Cargo's own resolver whether a package's Windows MSVC target runtime dependency tree links Hermes
+ * (`exact-js`, `hermes-lean-sys` with `link`/`link-lean`, or `ibex2` with `bindings`). Uses `cargo tree`
+ * under the proposed static-CRT flags so resolver 1/2/3, platform cfgs, and `cfg(target_feature = "crt-static")`
+ * match the actual compile. */
+export function packageLinksWindowsHermes(pkgName, cwd, target, env, reproFlags = []) {
+  const treeArgs = ['tree', ...reproFlags, '-p', pkgName, '--target', target, '-e', 'normal,no-proc-macro', '--prefix', 'none', '-f', '{p} [{f}]'];
+  const probeEnv = cargoEnvironment({ ...env, EXACT_WINDOWS_CRT: 'probe-static' });
+  const run = () => spawnSync(...windowsCargo('cargo', treeArgs, { cwd, env: probeEnv, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }));
+  let result = run();
+  if (result.status !== 0 && OFFLINE_MISSING.test(result.stderr ?? '')) {
+    const fetched = spawnSync('cargo', ['fetch', '--locked'], { cwd, env: probeEnv, stdio: ['ignore', 'inherit', 'inherit'] });
+    if (fetched.status === 0) result = run();
+  }
+  if (result.error || result.status !== 0) {
+    throw new Error(`cargo tree -p ${pkgName} --target ${target} failed: ${result.error?.message ?? result.stderr ?? `exit ${result.status}`}`);
+  }
+  return result.stdout.split(/\r?\n/).some(line => HERMES_TREE_LINES.some(pattern => pattern.test(line)));
+}
+
+/** Decide the Windows MSVC CRT mode (`'static'`, `'dynamic'`, or `null`) for `buildBake`.
+ * Release builds without Hermes link the CRT statically; Hermes builds keep the dynamic CRT and refuse
+ * conflicting `+crt-static` flags. Non-release builds return `null` unless user flags enable `+crt-static`. */
+export function windowsCrtMode(platform, target, profile, units, env, reproFlagsOf) {
+  if (platform !== 'windows' || !target?.endsWith('-windows-msvc')) return null;
+  const release = (profile ?? 'release') === 'release';
+  if (!release) {
+    const hasStatic = units.some(({ cwd }) => {
+      const sources = collectWindowsCargoConfig(cwd, env, [], [target]);
+      const targetVar = `CARGO_TARGET_${target.toUpperCase().replaceAll('-', '_')}_RUSTFLAGS`;
+      const envHasStatic = ['CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'CARGO_BUILD_RUSTFLAGS', targetVar].some(upper => {
+        const entry = envEntry(env, upper);
+        return entry && hasCrtStaticFlag(flagTokens(entry.value, { encoded: upper === 'CARGO_ENCODED_RUSTFLAGS' }), '+');
+      });
+      const srcStatic = [...sources.values()].some(flags => hasCrtStaticFlag(flagTokens(flags, { fromConfig: true }), '+'));
+      return envHasStatic || srcStatic;
+    });
+    if (!hasStatic) return null;
+  }
+  const linksHermes = units.some(({ name, cwd }) => packageLinksWindowsHermes(name, cwd, target, env, reproFlagsOf(cwd)));
+  if (linksHermes) return 'dynamic';
+  return release ? 'static' : null;
+}
+
+/** Fingerprint fields for Windows CRT selection and effective Windows rustflags (`scripts/app.mjs` receipt). */
+export function windowsFlagFingerprint(platform, target, env, workspaces) {
+  if (platform !== 'windows') return {};
+  const dirs = Array.isArray(workspaces) ? [...new Set(workspaces)] : [workspaces];
+  const targetVar = `CARGO_TARGET_${target.toUpperCase().replaceAll('-', '_')}_RUSTFLAGS`;
+  const envFlags = Object.fromEntries(['CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'CARGO_BUILD_RUSTFLAGS', targetVar]
+    .map(upper => [upper, envEntry(env, upper)?.value ?? null]).filter(([, value]) => value !== null));
+  const configFlags = Object.fromEntries(dirs.sort().map((cwd, index) => {
+    const sources = collectWindowsCargoConfig(cwd, env, [], [target]);
+    return [dirs.length === 1 ? 'workspace' : `workspace-${index}`, Object.fromEntries([...sources.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))];
+  }).filter(([, entries]) => Object.keys(entries).length));
+  return {
+    ...(env.EXACT_WINDOWS_CRT ? { EXACT_WINDOWS_CRT: env.EXACT_WINDOWS_CRT } : {}),
+    ...(Object.keys(envFlags).length || Object.keys(configFlags).length
+      ? { windowsRustflags: { env: envFlags, config: configFlags } } : {}),
+  };
+}
+
+/** Apply `EXACT_WINDOWS_CRT` (`'static'`, `'dynamic'`, or `'probe-static'`) to a Windows MSVC Cargo
+ * invocation, preserving Cargo's rustflags precedence, argument boundaries, and fallthrough from
+ * empty target tables to `build.rustflags` (such as a game's `-fp-contract=off`). */
+export function windowsCargo(command, arguments_, options = {}) {
+  const separator = arguments_.indexOf('--'), at = separator < 0 ? arguments_.length : separator;
+  const cargoArgs = arguments_.slice(0, at);
+  const targets = cargoArgs.flatMap((arg, index) => arg === '--target' && index + 1 < at ? [cargoArgs[index + 1]]
+    : arg.startsWith('--target=') ? [arg.slice('--target='.length)] : []);
+  const environment = { ...(options.env ?? process.env) };
+  const mode = envEntry(environment, 'EXACT_WINDOWS_CRT')?.value;
+  const allowed = mode === 'probe-static' ? ['build', 'rustc', 'check', 'test', 'clippy', 'tree'] : ['build', 'rustc', 'check', 'test', 'clippy'];
+  if (command !== 'cargo' || !['static', 'dynamic', 'probe-static'].includes(mode)
+    || !allowed.includes(cargoArgs[0])
+    || !targets.length || !targets.every(value => value.endsWith('-windows-msvc'))) {
+    return [command, arguments_, options];
+  }
+  const cwd = options.cwd ?? process.cwd();
+  const sources = collectWindowsCargoConfig(cwd, environment, cargoArgs, targets);
+  const appendTokens = (tokens, delimiter) => (tokens.includes(WINDOWS_STATIC_CRT) ? tokens : [...tokens, WINDOWS_STATIC_CRT]).join(delimiter);
+  const configurationArgs = [];
+  const set = (key, value) => configurationArgs.push('--config', `${key}=${JSON.stringify(value)}`);
+  const inject = mode === 'static' || mode === 'probe-static';
+  const applyTopEnvVar = (upper, encoded) => {
+    const entry = envEntry(environment, upper);
+    if (entry === null) return false;
+    const tokens = flagTokens(entry.value, { encoded });
+    checkWindowsCrtConflict(mode, tokens, entry.key);
+    if (inject && !(mode === 'probe-static' && hasCrtStaticFlag(tokens, '-'))) {
+      for (const key of envKeys(environment, upper)) {
+        environment[key] = appendTokens(flagTokens(environment[key], { encoded }), encoded ? '\x1f' : ' ');
+      }
+    }
+    return true;
+  };
+  // Cargo gives CARGO_ENCODED_RUSTFLAGS, then RUSTFLAGS, absolute precedence even when empty.
+  if (applyTopEnvVar('CARGO_ENCODED_RUSTFLAGS', true) || applyTopEnvVar('RUSTFLAGS', false)) {
+    return [command, [...cargoArgs, ...configurationArgs, ...arguments_.slice(at)], { ...options, env: environment }];
+  }
+  // Target-level sources win over build.rustflags ONLY when non-empty; leave empty ones untouched so
+  // Cargo keeps falling through to build.rustflags (e.g. a game's `-fp-contract=off`).
+  const nonEmptyTargetVars = new Set(), matchedTargets = new Set();
+  for (const target of targets) {
+    const upper = `CARGO_TARGET_${target.toUpperCase().replaceAll('-', '_')}_RUSTFLAGS`;
+    const entry = envEntry(environment, upper);
+    const tokens = entry !== null ? flagTokens(entry.value) : [];
+    if (tokens.length) {
+      nonEmptyTargetVars.add(upper);
+      matchedTargets.add(target);
+      checkWindowsCrtConflict(mode, tokens, entry.key);
+      if (inject && !(mode === 'probe-static' && hasCrtStaticFlag(tokens, '-'))) {
+        for (const key of envKeys(environment, upper)) environment[key] = appendTokens(flagTokens(environment[key]), ' ');
+      }
+    }
+  }
+  for (const [key, flags] of sources) {
+    if (!key.startsWith('target.')) continue;
+    const selector = JSON.parse(key.slice(7, -10));
+    const variable = /^[\w-]+$/.test(selector) ? `CARGO_TARGET_${selector.toUpperCase().replaceAll('-', '_')}_RUSTFLAGS` : null;
+    if (typeof flags !== 'string' && !(Array.isArray(flags) && flags.every(value => typeof value === 'string'))) {
+      throw new Error(`Cannot configure Windows CRT because Cargo ${key} is not a string or string array. Fix its configuration before building.`);
+    }
+    const tokens = flagTokens(flags, { fromConfig: true });
+    if (!tokens.length) continue; // Empty target rustflags fall through to build.rustflags.
+    // Always check configured target rustflags even when the target env var is also set (Cargo merges both).
+    checkWindowsCrtConflict(mode, tokens, key);
+    for (const target of targets) {
+      if (selector === target || evaluateWindowsMsvcCfg(selector, target) === true) matchedTargets.add(target);
+    }
+    if (variable && nonEmptyTargetVars.has(variable)) continue;
+    if (inject && !(mode === 'probe-static' && hasCrtStaticFlag(tokens, '-'))) {
+      if (typeof flags === 'string') set(key, appendTokens(tokens, ' '));
+      else if (!flags.includes(WINDOWS_STATIC_CRT)) set(key, [WINDOWS_STATIC_CRT]);
+    }
+  }
+  if (matchedTargets.size < targets.length) {
+    const buildEnv = envEntry(environment, 'CARGO_BUILD_RUSTFLAGS');
+    const buildTokens = buildEnv !== null ? flagTokens(buildEnv.value) : [];
+    const flags = sources.get('build.rustflags') ?? [];
+    if (typeof flags !== 'string' && !(Array.isArray(flags) && flags.every(value => typeof value === 'string'))) {
+      throw new Error('Cannot configure Windows CRT because Cargo build.rustflags is not a string or string array. Fix its configuration before building.');
+    }
+    const configTokens = flagTokens(flags, { fromConfig: true });
+    // Cargo can merge CARGO_BUILD_RUSTFLAGS with configured build.rustflags: check both for conflicts.
+    if (buildTokens.length) checkWindowsCrtConflict(mode, buildTokens, buildEnv.key);
+    if (configTokens.length) checkWindowsCrtConflict(mode, configTokens, 'build.rustflags');
+    if (buildTokens.length) {
+      if (inject && !(mode === 'probe-static' && hasCrtStaticFlag(buildTokens, '-'))) {
+        for (const key of envKeys(environment, 'CARGO_BUILD_RUSTFLAGS')) environment[key] = appendTokens(flagTokens(environment[key]), ' ');
+      }
+    } else if (inject && !(mode === 'probe-static' && hasCrtStaticFlag(configTokens, '-'))) {
+      if (typeof flags === 'string') set('build.rustflags', appendTokens(configTokens, ' '));
+      else if (!flags.includes(WINDOWS_STATIC_CRT)) set('build.rustflags', [WINDOWS_STATIC_CRT]);
+    }
+  }
+  return [command, [...cargoArgs, ...configurationArgs, ...arguments_.slice(at)], { ...options, env: environment }];
 }

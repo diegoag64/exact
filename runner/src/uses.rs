@@ -258,15 +258,24 @@ pub enum Capability {
     /// whose host lifts it to the system with its data.
     DragOut,
     /// A drag into the app on UIKit (LLP 1094.001 D4): a node hearing `drop`,
-    /// `dragenter` or `dragleave`, whose host takes drags from other apps.
+    /// `dragenter`, `dragover` or `dragleave`, whose host takes drags from
+    /// other apps.
     /// The Mac takes them in its core ([`Uses::MAC_CORE`]), the web in its
     /// documents glue ([`Capability::Documents`]).
     DragIn,
+    /// Host-owned CallKit & PushKit carrier on iOS (LLP 1133.033 D9, D12):
+    /// linked when `device.calls` or `device.calls-push` is granted.
+    Calls,
+    /// `showFile(path, title=)` (LLP 1069.012): Apple's Quick Look preview
+    /// (`QuickLook` / `QuickLookUI`), linked separately from
+    /// [`Capability::Share`] so links and `share(…)` do not pull Quick Look's
+    /// framework closure into launch. Native only ([`apple_uses`]).
+    ShowFile,
 }
 
 impl Capability {
     /// Every capability, in bit order.
-    pub const ALL: [Capability; 63] = [
+    pub const ALL: [Capability; 65] = [
         Capability::Markdown,
         Capability::Motion,
         Capability::Collections,
@@ -330,6 +339,8 @@ impl Capability {
         Capability::Dialogs,
         Capability::DragOut,
         Capability::DragIn,
+        Capability::Calls,
+        Capability::ShowFile,
     ];
 
     /// The name an entry, a refusal and a report use.
@@ -398,6 +409,8 @@ impl Capability {
             Capability::Dialogs => "dialogs",
             Capability::DragOut => "drag_out",
             Capability::DragIn => "drag_in",
+            Capability::Calls => "calls",
+            Capability::ShowFile => "show_file",
         }
     }
 
@@ -407,14 +420,14 @@ impl Capability {
         Capability::ALL.into_iter().find(|c| c.name() == name)
     }
 
-    const fn bit(self) -> u64 {
+    const fn bit(self) -> u128 {
         1 << self as u32
     }
 }
 
 /// A set of capabilities.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Uses(u64);
+pub struct Uses(u128);
 
 impl Uses {
     /// The core alone.
@@ -448,7 +461,9 @@ impl Uses {
         .with(Capability::Widgets)
         .with(Capability::ContentIndex)
         .with(Capability::Dialogs)
-        .with(Capability::DragIn);
+        .with(Capability::DragIn)
+        .with(Capability::Calls)
+        .with(Capability::ShowFile);
 
     /// The native roster's entries the Mac's core presents itself, which a
     /// macOS set never names: a `dialog` is an entry of the top-layer stack
@@ -456,7 +471,8 @@ impl Uses {
     /// (`FileDragMac.swift`).
     pub const MAC_CORE: Uses = Uses::NONE
         .with(Capability::Dialogs)
-        .with(Capability::DragIn);
+        .with(Capability::DragIn)
+        .with(Capability::Calls);
 
     /// What every Android APK ships whatever its plan uses, so a later
     /// generation may use it: the root's drag adapters, `DragIn.kt` and
@@ -708,7 +724,7 @@ fn plan_uses(plan: &Plan, mut uses: Uses) -> Uses {
             }
             // Dropped and pasted files become `doc:` handles; the web's drag
             // is heard beside its drop (files.js), and UIKit's is a module's.
-            EventKind::Drop | EventKind::Dragenter | EventKind::Dragleave => {
+            EventKind::Drop | EventKind::Dragenter | EventKind::Dragover | EventKind::Dragleave => {
                 uses = uses.with(Capability::Documents).with(Capability::DragIn)
             }
             EventKind::Paste => uses = uses.with(Capability::Documents),
@@ -860,7 +876,7 @@ fn code_uses(plan: &Plan, mut command_capability: impl FnMut(&str) -> Option<Cap
                 }
             } else if let Some(name) = command_name(plan, &i) {
                 match name {
-                    "share" => uses = uses.with(Capability::Share),
+                    "share" | "showFile" => uses = uses.with(Capability::Share),
                     "showPicker" => uses = uses.with(Capability::Picker),
                     "requestPermission" => uses = uses.with(Capability::Documents),
                     name if DOCUMENT_PICKERS.contains(&name) => {
@@ -965,6 +981,13 @@ pub fn chooses_scheme(plan: &Plan) -> bool {
     runs_command(plan, &["setScheme"])
 }
 
+/// Whether an action can cross-fade the window into its commit
+/// (`startViewTransition()`, LLP 1013.003): a painted host then keeps the
+/// drawing of each frame it shows, to fade from.
+pub fn transitions_window(plan: &Plan) -> bool {
+    runs_command(plan, &["startViewTransition"])
+}
+
 fn runs_command(plan: &Plan, names: &[&str]) -> bool {
     let mut runs = false;
     plan.each_code(&mut |code| {
@@ -1035,27 +1058,49 @@ pub fn uses_background_video(plan: &Plan) -> bool {
 // Follow the result of a bound choice back to its producing instructions.
 // A runtime string can opt in. A choice between two pausing literals cannot.
 fn may_continue(plan: &Plan, code: &[u8]) -> bool {
+    str_can_be(plan, code, |policy| policy == "continuesIfPossible")
+}
+
+/// Whether a string expression can evaluate to a value `used` accepts:
+/// follows branches ending in string literals and returns `true` for any
+/// non-literal producer, backward jump, or malformed bytecode.
+pub(crate) fn str_can_be(plan: &Plan, code: &[u8], used: impl Fn(&str) -> bool) -> bool {
+    if let Some(value) = constant_str(plan, code) {
+        return used(value);
+    }
     let body = plan.read_code(code).0;
-    if let Some(policy) = constant_str(plan, code) {
-        return policy == "continuesIfPossible";
+    let mut instructions = Vec::new();
+    for item in crate::vm::instructions(body) {
+        let Ok(inst) = item else { return true };
+        instructions.push(inst);
+    }
+    if instructions.is_empty() {
+        return true;
     }
     let mut results = std::collections::BTreeSet::new();
     let mut next = body.len();
-    let instructions: Vec<_> = crate::vm::instructions(body).flatten().collect();
     for i in instructions.iter().rev() {
         match i.op {
             Opcode::Return => {
                 results.insert(i.pc);
             }
-            Opcode::Jump if results.contains(&(i.args[0] as usize)) => {
-                results.insert(i.pc);
+            Opcode::Jump => {
+                let target = i.args[0] as usize;
+                if target <= i.pc {
+                    return true;
+                }
+                if results.contains(&target) {
+                    results.insert(i.pc);
+                }
             }
-            Opcode::Jump => {}
             Opcode::DropLocal if results.contains(&next) => {
                 results.insert(i.pc);
             }
             Opcode::Str if results.contains(&next) => {
-                if plan.str(StrId(i.args[0] as u32)) == "continuesIfPossible" {
+                let Some(value) = plan.strings.get(i.args[0] as usize) else {
+                    return true;
+                };
+                if used(value) {
                     return true;
                 }
             }
@@ -1064,7 +1109,7 @@ fn may_continue(plan: &Plan, code: &[u8]) -> bool {
         }
         next = i.pc;
     }
-    false
+    results.contains(&0)
 }
 
 pub(crate) fn constant_str<'a>(plan: &'a Plan, code: &[u8]) -> Option<&'a str> {
@@ -1205,5 +1250,24 @@ mod grant_tests {
         assert!(!Uses::NONE
             .with_grants("auth.callback app:/oauth")
             .has(Capability::AuthSession));
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    /// Only an action that runs `startViewTransition()` makes a painted host
+    /// keep its window's drawings; the name in a string does not.
+    #[test]
+    fn a_plan_transitions_its_window_only_when_an_action_runs_the_command() {
+        let plan = |run: &str| {
+            let source = format!(
+                "component A\n  state on = false\n  action go\n    on = !on\n{run}  view\n    text \"startViewTransition\"\n"
+            );
+            contract::compile(&source).unwrap_or_else(|e| panic!("{source}: {e:?}"))
+        };
+        assert!(super::transitions_window(&plan(
+            "    startViewTransition()\n"
+        )));
+        assert!(!super::transitions_window(&plan("")));
     }
 }

@@ -35,6 +35,11 @@ impl<D: DataSource> Runner<D> {
             page,
             SOURCE,
             |r, previous, mut readers| {
+                let was_background = previous.in_background() || previous.frozen;
+                let now_background = page.in_background() || page.frozen;
+                if was_background != now_background {
+                    r.native_slot().set_background(now_background);
+                }
                 // The GPU tier is read through `exactViewport` (LLP 1139.003 D2).
                 let tier = previous.gpu_tier != page.gpu_tier;
                 readers.retain(|i| r.page_reads_changed(*i, *previous));
@@ -57,6 +62,9 @@ impl<D: DataSource> Runner<D> {
                 if result.is_err() {
                     let audio = r.seams.audio;
                     audio.suspend(r, false);
+                    if was_background != now_background {
+                        r.native_slot().set_background(was_background);
+                    }
                 } else if previous.in_background() != page.in_background() {
                     r.samples_visibility(page.in_background());
                     r.tell_foreground();
@@ -185,7 +193,7 @@ impl<D: DataSource> Runner<D> {
         for f in ty.fields.iter() {
             let name = self.plan.str(self.plan.field(f).name);
             if name == "platform" {
-                fields.push(Value::str(self.platform.name()));
+                fields.push(Value::str(self.platform.page.name()));
                 continue;
             }
             // `window.name`, the session's for its life (LLP 1030.004 D2).

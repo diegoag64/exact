@@ -248,9 +248,15 @@ impl PlanBuilder {
     /// A string restricted to these finite members. String rows with fields
     /// carry the members as field names (each field has the primitive string type).
     pub fn string_enum(&mut self, values: &[String]) -> TypesId {
+        self.named_string_enum("enum", values)
+    }
+
+    /// A string restricted to finite members with an explicit declared name
+    /// (`"enum"` for an inline `enum<...>`, or the authored name for `enum Name`).
+    pub fn named_string_enum(&mut self, name: &str, values: &[String]) -> TypesId {
         let string = self.primitive(TypeKind::String);
         let fields: Vec<_> = values.iter().map(|v| (v.as_str(), string)).collect();
-        let id = self.record("enum", &fields);
+        let id = self.record(name, &fields);
         let before = type_key(&self.plan.types[id.0 as usize]);
         self.plan.types[id.0 as usize].kind = TypeKind::String;
         self.retyped(id, before);
@@ -509,6 +515,8 @@ impl PlanBuilder {
             paint: PaintPolicy::Settled,
             pages: StrId(0),
             pages_args: Bytes { offset: 0, len: 0 },
+            external: ExternalPolicy::Link,
+            external_fallback: None,
         });
         let id = RoutesId(self.plan.routes.len() as u32 - 1);
         self.plan.routes[id.0 as usize].pages = self.str("");
@@ -540,6 +548,29 @@ impl PlanBuilder {
         row.render = render;
         row.activate = activate;
         row.paint = paint;
+    }
+
+    /// A route's external-entry policy and optional literal fallback route
+    /// (LLP 1038 D2/D8, expo/exact#2250).
+    pub fn set_route_external(
+        &mut self,
+        id: RoutesId,
+        external: ExternalPolicy,
+        fallback: Option<RoutesId>,
+    ) {
+        let row = &mut self.plan.routes[id.0 as usize];
+        row.external = external;
+        row.external_fallback = fallback;
+    }
+
+    /// Table-level default external-entry policy and fallback route (LLP 1038 D2/D8).
+    pub fn set_routes_external(&mut self, external: ExternalPolicy, fallback: Option<RoutesId>) {
+        self.plan.routes_external = if external == ExternalPolicy::None {
+            "none".into()
+        } else {
+            String::new()
+        };
+        self.plan.routes_external_fallback = fallback;
     }
 
     /// The root slot filled with the launch location. @ref LLP 1038 D2/D5.
@@ -1163,6 +1194,37 @@ impl PlanBuilder {
                     len: bindings.len() as u32,
                 },
             });
+        }
+    }
+
+    /// Node `id`'s width media rules (LLP 1048.003 D3), in source cascade order.
+    pub fn set_media(&mut self, id: NodesId, media: &[(u8, f64, f64, Vec<BindingsRow>)]) {
+        for (flags, min_px, max_px, bindings) in media {
+            let bstart = self.plan.bindings.len() as u32;
+            self.plan.bindings.to_mut().extend_from_slice(bindings);
+            self.plan.media.push(MediaRow {
+                node: id,
+                flags: *flags,
+                min_px: *min_px,
+                max_px: *max_px,
+                bindings: BindingsRange {
+                    start: bstart,
+                    len: bindings.len() as u32,
+                },
+            });
+        }
+    }
+
+    /// Whether `code` is a single literal constant (`Number`, `Bool`, `Str`, or `None`) + `Return`.
+    pub fn is_literal_code(&self, code: Code) -> bool {
+        let bytes = self.plan.read_code(self.plan.code(code)).0;
+        let ret = Opcode::Return as u8;
+        match bytes.first().copied() {
+            Some(op) if op == Opcode::Number as u8 => bytes.len() == 10 && bytes[9] == ret,
+            Some(op) if op == Opcode::Str as u8 => bytes.len() == 6 && bytes[5] == ret,
+            Some(op) if op == Opcode::Bool as u8 => bytes.len() == 3 && bytes[2] == ret,
+            Some(op) if op == Opcode::None as u8 => bytes.len() == 2 && bytes[1] == ret,
+            _ => false,
         }
     }
 

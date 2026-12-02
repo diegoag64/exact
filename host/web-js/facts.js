@@ -14,11 +14,13 @@
 //   surface's published record, decoded against each reader's shape.
 import { data, Resources, commit, R, Refusal, Kept, say, Sounds } from "./rt.js";
 import * as rt from "./rt.js";
-import { environment, screenOrientation, keyboardInset, onKeyboard, displayMode, preferences, UPDATES, updateCode, onPreferences, pageReporter, fold, foldEnv, onFold, preferFold, preferDisplayMode, drawnBox } from "./navigation.js";
+import { environment, screenOrientation, keyboardInset, onKeyboard, displayMode, preferences, UPDATES, updateCode, onPreferences, pageReporter, fold, foldEnv, onFold, preferFold, preferDisplayMode, drawnBox, launchPlatform } from "./navigation.js";
 
+const asShown = (shown, f) => rt.Origin ? rt.Origin.asShown(shown, f) : f();
+const pageShown = () => rt.Origin ? rt.Origin.pageShown() : true;
 const again = (source, why, snaps) => {
   const changed = () => {
-    if (!rt.deferForReplacement(changed)) return commit(() => { for (const r of Resources) if (r.source === source) R(r); }, why, undefined, snaps?.());
+    if (!rt.deferForReplacement(changed)) return asShown(pageShown(), () => commit(() => { for (const r of Resources) if (r.source === source) R(r); }, why, undefined, snaps?.()));
   };
   return changed;
 };
@@ -85,7 +87,7 @@ function shareReporter() {
   if (!facts) return;
   (globalThis.exact ??= {}).page = { prefer: p => { facts.prefer(p); pageChanged(); if (p?.["gpu-tier"] || p?.["screen-reader"]) viewportChanged(); return facts.read(); }, read: () => facts.read() };
 }
-const pageFields = f => ({ platform: "web", visibilityState: f["visibility-state"], frozen: f.frozen, onLine: f.online, canShare: f["can-share"], canShareFiles: f["can-share-files"], canSharePictures: f["can-share-pictures"], canOpenFiles: f["can-open-files"], pictureInPictureEnabled: globalThis.document?.pictureInPictureEnabled === true, hasFocus: f["has-focus"], navigationType: f["navigation-type"], persisted: f.persisted, restores: f.restores, iframePartition: f["iframe-partition"] === true, name: windowName(), presented: f.presented === true });
+const pageFields = f => ({ platform: launchPlatform() ?? "web", visibilityState: f["visibility-state"], frozen: f.frozen, onLine: f.online, canShare: f["can-share"], canShareFiles: f["can-share-files"], canSharePictures: f["can-share-pictures"], canOpenFiles: f["can-open-files"], pictureInPictureEnabled: globalThis.document?.pictureInPictureEnabled === true, hasFocus: f["has-focus"], navigationType: f["navigation-type"], persisted: f.persisted, restores: f.restores, iframePartition: f["iframe-partition"] === true, name: windowName(), presented: f.presented === true });
 // `window.name`, an empty one set to `main` the first time it is read, so the tab the person opened is `main` and one a
 // link's `target` opened keeps its name (LLP 1030.004 D2). A render has no window: `main`.
 const windowName = () => typeof window === "object" && typeof window.name === "string" ? (window.name ||= "main") : "main";
@@ -124,11 +126,11 @@ export function watchPage(freezes = false) {
     const before = pageFields(previous), after = pageFields(next);
     const readers = Resources.filter(r => r.source === "exactPage" && pageReaders[r.name]?.[0].some(k => before[k] !== after[k]));
     if (!readers.length && !(pageFreezes && previous.frozen !== next.frozen)) { previous = next; return; }
-    // Transport consumes the edge in the readers' commit (LLP 1125 D4).
-    if (commit(() => {
+    // Transport consumes the edge in the readers' commit (LLP 1125 D4); a hidden page keeps no cause of its own (D7a).
+    if (asShown(next["visibility-state"] !== "hidden", () => commit(() => {
       Sounds.frozen = next.frozen;
       for (const r of readers) R(r);
-    }, "page") !== false) previous = next;
+    }, "page")) !== false) previous = next;
     else Sounds.frozen = previous.frozen;
   };
   facts.onChange(pageChanged);
@@ -155,10 +157,15 @@ const geometryAbsent = { available: false, generation: 0, size: null, frame: nul
  * `none` there where that node or an ancestor of it is transformed, since a bounding rectangle does not recover its
  * own coordinates; unavailable where the element is gone or has no box. The quantities only a native host has, and the observations and
  * margins until the web's owners report them (D17), are `none`. An answer the layout moves is answered again in a
- * commit of its own, its `generation` the number of the layout it reads; at D6's bound of eight such commits in a row
- * the answers hold until a commit or a resize with another cause. */
+ * commit of its own, its `generation` the number of the layout it reads, and so is one a scroll moves, compared once a
+ * frame after it. At D6's bound of eight such commits in a row the answers hold until a layout with another cause: a
+ * commit, a resize of the window, a scroll or the person's input. What continues a correction's chain instead is
+ * what the correction itself caused: a resize report of an element its commit resized, and, while the chain is held,
+ * any scroll or resize report, so a box whose resize handler answers its own growth stops at the bound while a
+ * scroll, an animation or an outside resize after a settled correction is followed. */
 export function geometry(readers) {
-  let generation = 0, chain = 0, ours = false;
+  // `held`: the chain reached the bound, which the development alert says once
+  let generation = 0, chain = 0, ours = false, held = false;
   // What each reader was told, by its name and arguments, so instances of one declaration reading other elements keep
   // their own; compared with the generation left out, which a refresh moves for every reader
   const told = new Map();
@@ -178,24 +185,49 @@ export function geometry(readers) {
     told.set(key(name, args), { name, args, json: JSON.stringify(shapedAnswer(name, args, 0)) });
     return shapedAnswer(name, args);
   };
-  // An answer the layout moved since it was read, answered again; at the bound, held
+  // An answer the layout moved since it was read, answered again; at the bound, held. A correction's own commit
+  // counts toward the bound, a report of its layout (`"continue"`) neither counts nor restarts it, and anything else
+  // restarts it
   const check = (cause) => {
-    chain = cause === "geometry" ? chain + 1 : 0;
+    chain = cause === "geometry" ? chain + 1 : cause === "continue" ? chain : 0;
+    const was = held;
+    held = false;
+    if (cause !== "geometry" && cause !== "continue") rt.Reporting?.own?.clear();
     // Only what a live instance reads now is kept: arguments a reader has left, and a reader gone, leave nothing
     const live = new Set(Resources.filter((r) => r.source === "exactGeometry" && !r.gone).map((r) => key(r.name, r.asked)));
     for (const k of told.keys()) if (!live.has(k)) told.delete(k);
     const moved = [...new Set([...told.values()].filter((t) => JSON.stringify(shapedAnswer(t.name, t.args, 0)) !== t.json).map((t) => t.name))];
     if (!moved.length) return;
-    if (chain >= 8) return say("geometry-feedback: a geometry fact moved its own layout eight times in a row; its answers hold until another cause lays the page out (LLP 1123 D6)");
+    if (chain >= 8) {
+      if (!was) say("geometry-feedback: a geometry fact moved its own layout eight times in a row; its answers hold until another cause lays the page out (LLP 1123 D6)");
+      held = true;
+      return;
+    }
     generation++;
     ours = true;
     // A refreshed name's snapshots go, and those its readers still read come back with the reads: an instance that
     // has gone reads nothing and leaves none
     for (const [k, t] of told) if (moved.includes(t.name)) told.delete(k);
-    commit(() => { for (const r of Resources) if (r.source === "exactGeometry" && moved.includes(r.name)) R(r); }, "geometry");
+    // An observed element this correction resizes will report it: that report is the correction's own
+    const size = (e) => { const r = e.getBoundingClientRect(); return r.width + "," + r.height; };
+    const before = [...rt.Reporting?.watched ?? []].map((e) => [e, size(e)]);
+    asShown(pageShown(), () => commit(() => { for (const r of Resources) if (r.source === "exactGeometry" && moved.includes(r.name)) R(r); }, "geometry"));
+    for (const [e, s] of before) if (e.isConnected && size(e) !== s) rt.Reporting.own.add(e);
   };
-  rt.After?.push(() => { const cause = ours ? "geometry" : "commit"; ours = false; check(cause); });
-  if (typeof addEventListener === "function") addEventListener("resize", () => check("resize"));
+  rt.After?.push(() => {
+    const cause = ours ? "geometry" : rt.Reporting?.now && (held || rt.Reporting.own?.delete(rt.Reporting.now)) ? "continue" : "commit";
+    ours = false;
+    check(cause);
+  });
+  if (typeof addEventListener !== "function") return;
+  addEventListener("resize", () => check("resize"));
+  // A scroll moves the boxes it holds without a commit: compare them once a frame after one, while anything is read
+  let scrolled = 0;
+  addEventListener("scroll", () => {
+    if (!scrolled && told.size) scrolled = requestAnimationFrame(() => { scrolled = 0; check(held ? "continue" : "scroll"); });
+  }, { capture: true, passive: true });
+  // The person's input lays the page out anew, so what follows it is no correction's
+  for (const type of ["pointerdown", "wheel", "keydown", "touchstart"]) addEventListener(type, () => { held = false; }, { capture: true, passive: true });
 }
 /** The web has no native chain, and no settle loop that leaves a box unsettled until D17: each answered unavailable. */
 export function nativeChain(readers) {
@@ -206,7 +238,7 @@ export function safeAreaUnsettled(readers) {
 }
 
 // Replaced with string literals by build.mjs for both the page and its renderer.
-export const deliveryFacts = { stream: "embedded", seq: 0, embeddedSeq: 0, staged: false, sunset: "", interpreted: [], compatibilityId: "", version: globalThis.__exactVersion ?? "", buildNumber: globalThis.__exactBuildNumber ?? "", production: globalThis.__exactProduction ?? false, L: "0", E: [] };
+export const deliveryFacts = { stream: "embedded", seq: 0, embeddedSeq: 0, staged: false, sunset: "", interpreted: [], compatibilityId: "", version: globalThis.__exactVersion ?? "", buildNumber: globalThis.__exactBuildNumber ?? "", production: globalThis.__exactProduction ?? false, refusedReason: "", refusedSeq: 0, L: "0", E: [] };
 export function delivery(readers) {
   (data.reserved ??= {}).exactDelivery = (_, a, name) => {
     const [fields, baked] = readers[name];
@@ -256,7 +288,7 @@ export function surfaces(readers, source = "exactSurface", report = "surfaceReco
     put(json);
     // A record a reader refuses leaves the last one standing; `state.surfaceRefusals` says why.
     why = null;
-    if (!commit(() => { for (const r of Resources) if (r.source === source && readers[r.name]?.[0] === surface) R(r); }, `surface ${surface}`)) {
+    if (!asShown(pageShown(), () => commit(() => { for (const r of Resources) if (r.source === source && readers[r.name]?.[0] === surface) R(r); }, `surface ${surface}`))) {
       put(was); refusals.set(surface, why ?? "refused");
     } else {
       refusals.delete(surface);
@@ -299,12 +331,8 @@ function surfaceKeeps(readers) {
     if (size > limit) throw Error('too large');
     return {value, size:size + 5};
   };
-  let cleared = false;
   const available = () => {
-    try { if (globalThis.__exactRender || typeof localStorage === 'undefined') return false; } catch { return false; }
-    if (data.keepSurfaceAnswers !== false) return true;
-    if (!cleared) { cleared = true; try { for (const key of entries()) localStorage.removeItem(key); } catch {} }
-    return false;
+    try { return !globalThis.__exactRender && typeof localStorage !== 'undefined'; } catch { return false; }
   };
   const entries = () => Array.from({length: localStorage.length}, (_, i) => localStorage.key(i)).filter(k => k?.startsWith(prefix));
   const remove = name => { try { if (available()) localStorage.removeItem(prefix + name); } catch {} };

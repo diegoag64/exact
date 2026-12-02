@@ -1,12 +1,11 @@
 //! The runner: boot, actions, events, resources, timers, the clock.
-//!
 //! @ref LLP 1004 D3 (the refusal tuple) / D4 (the data seam) / D5 (restart)
 //! Each event settles derives and changed resource arguments, evaluates all
 //! sites, and applies one atomic kernel batch; hosts then lay out and paint.
 //! Kernel validation precedes every write; a refusal leaves the kernel untouched.
 mod admission;
 mod advance;
-pub use advance::{Advanced, Timed};
+pub use advance::{Advanced, DueMode, Timed};
 mod capture;
 mod native_timers;
 mod retirement;
@@ -17,6 +16,7 @@ mod background;
 mod commit;
 mod console;
 mod drag_files;
+mod drag_html;
 pub use console::Console;
 mod completion;
 mod control;
@@ -88,9 +88,9 @@ mod snapshot;
 mod source;
 mod tabs;
 pub use source::{
-    Announce, BackgroundState, DataError, DataSource, DataSourceWrapper, InFlight, Interrupt,
-    Native, NativeCall, NativeHandler, Overlaid, PreloadWake, QueuedSendReplacer, Report, Reporter,
-    ResourceChange, SnapshotModule, Target, Write, BACKGROUND,
+    Announce, BackgroundState, DataError, DataSource, DataSourceWrapper, GrantsData, InFlight,
+    Interrupt, Native, NativeCall, NativeHandler, Overlaid, PreloadWake, QueuedSendReplacer,
+    Report, Reporter, ResourceChange, SnapshotModule, Target, Write, BACKGROUND,
 };
 mod delivery;
 mod links;
@@ -100,7 +100,7 @@ mod device;
 mod device_links;
 mod document;
 pub use device::{Hold, HoldAnswer};
-pub use device_links::{AuthLinks, DeviceLinks, PickerLinks};
+pub use device_links::{AuthLinks, DeviceLinks, PickerLinks, ShareLinks};
 pub mod picker;
 pub use picker::{Picked, PickerRequest, PICKED};
 mod dated;
@@ -191,7 +191,7 @@ pub use carry::Carried;
 pub use checkpoint::Checkpoint;
 use exact_kernel::{CommitReceipt, Kernel, ViewId};
 use exact_plan::{ActionsId, Code, EventKind, MutationMode, MutationsId, NodesId, Plan, Value};
-pub use router::{launch_matches, routing, RouterChange, Routing};
+pub use router::{launch_matches, routing, InputCommit, RouterChange, Routing};
 pub use split::{press_writes_router, RouteInspector, StackSplit};
 pub use uploads::{UploadEnd, UploadMark};
 
@@ -526,7 +526,7 @@ pub struct Runner<D: DataSource> {
     socket_reader: sockets::Readers,
     /// The host's live view of its long polls' backoff waits (D8), if it has one.
     retry_reader: Option<crate::RetryReader>,
-    mutation_requests: u64,
+    sent_log: queue::SentLog,
     /// Resources an action asked to re-request; consumed by the next settle
     /// that can ask them (LLP 1054.000.000 D2).
     refresh_next: Vec<usize>,
@@ -609,11 +609,11 @@ pub struct Runner<D: DataSource> {
     // @ref LLP 1123 D6 — the geometry facts' answers and their bound.
     geometry: geometry_facts::Facts,
     // @ref LLP 1069.000 D2 — visibility, connectivity, the share sheet.
-    platform: crate::page::Platform,
-    // @ref LLP 1094.000 D2 — each node's standing drag refusals, by its url
-    // or its files, each by what was refused, so a refusal is journaled once
-    // while it stands.
-    drag_refused: std::collections::HashMap<(exact_kernel::ViewId, bool), Vec<String>>,
+    platform: crate::page::BootPlatform,
+    // @ref LLP 1094.000 D2, D19 — each node's standing drag refusals by part, each journaled once while it
+    // stands, and its formatted text as bound with what it is admitted against.
+    drag_refused: std::collections::HashMap<(ViewId, drag_files::DragPart), Vec<String>>,
+    drag_html: std::collections::HashMap<ViewId, drag_html::DragHtml>,
     page: crate::page::Page,
     presented: crate::page::Presented, // `exactPage().presented` (LLP 1069.000 D2)
     window_name: String,               // the page's `name` (LLP 1030.004 D2)
@@ -649,7 +649,8 @@ pub struct Runner<D: DataSource> {
     held: held::Held,
     fonts: std::rc::Rc<std::cell::RefCell<crate::bridge::RuntimeFonts>>,
     /// Auth sessions (LLP 1069.006): live ones, and answers to deliver.
-    auth: crate::auth::Sessions,
+    pub(crate) auth: crate::auth::Sessions,
+    pub(crate) share_ack: crate::share_ack::PendingAcks,
     /// The device capabilities linked (LLP 1047 D3): [`DeviceLinks`].
     device_links: DeviceLinks<D>,
     /// The view whose event is being dispatched, stamped on the commands
@@ -766,9 +767,8 @@ impl<D: DataSource> Runner<D> {
         }
         // The identity gate (LLP 1023 D5): a plan naming one app against a
         // data crate naming another is a poisoned boot — the seam's names
-        // and shapes cannot be trusted to line up. Unnamed (empty, either
-        // side) matches anything: fixtures and stand-ins stay bootable.
-        if !plan.app_id.is_empty() && !data.app_id().is_empty() && plan.app_id != data.app_id() {
+        // and shapes cannot be trusted to line up.
+        if !plan.is_app(data.app_id()) {
             return Err(RunnerError::AppMismatch {
                 plan: plan.app_id.clone(),
                 host: data.app_id().to_string(),
@@ -805,11 +805,11 @@ impl<D: DataSource> Runner<D> {
         }
         let same_logic = carried.is_none_or(|c| c.data_revision.as_deref() == data.revision());
         data.bind(plan);
-        // A cold boot forgets the kept answers no resource seeds (`kept::obsolete`); an
-        // app granting Health forgets them all, at every boot (LLP 1069.008.000 D7).
+        // A cold boot forgets the kept answers no resource seeds (`kept::obsolete`); an app
+        // granting Health, at every boot, each not kept under `keep` (LLP 1069.008.000 D7).
         let private = crate::device::keeps_no_answers(data.grants());
         let obsolete_kept = match carried {
-            _ if private => kept::all(snapshot.iter().map(|(name, _)| name)),
+            _ if private => kept::unmarked(plan, &snapshot),
             None => kept::obsolete(plan, snapshot.iter().map(|(name, _)| name)),
             Some(_) => Vec::new(),
         };
@@ -827,7 +827,7 @@ impl<D: DataSource> Runner<D> {
                 let compatible = same_logic && kept::compatible_on_reload(plan, carried, resource);
                 let transient =
                     (plan.resources.iter()).any(|r| r.transient && plan.str(r.name) == resource);
-                if private || !compatible || transient {
+                if !compatible || transient {
                     store.forget_kept(name);
                 }
             }
@@ -862,9 +862,9 @@ impl<D: DataSource> Runner<D> {
             Some(routing) => routing(plan)?,
             None => None,
         };
-        let launched_place = crate::time::launch_place();
-        let sites = program.sites(links.keyframes);
-        let strings = program.strings();
+        let platform = crate::page::BootPlatform::resolve()?;
+        let (launched_place, sites) = (crate::time::launch_place(), program.sites(links.keyframes));
+        let strings = program.strings_for(platform.page.keyboard());
         // Its own buffers before its role overrides, which forget the token
         // edits keyed on them: a dropped runner's edits may key the same addresses.
         let plan = program.into_plan();
@@ -977,7 +977,7 @@ impl<D: DataSource> Runner<D> {
             sockets: Vec::new(),
             socket_reader: Default::default(),
             retry_reader: None,
-            mutation_requests: 0,
+            sent_log: Default::default(),
             refresh_next: Vec::new(),
             late_ready: false,
             owned_launch: false,
@@ -997,7 +997,7 @@ impl<D: DataSource> Runner<D> {
             wakes: Default::default(),
             calls: Default::default(),
             presence: seams::PresenceState(seams.presence.state()),
-            module_target: None,
+            module_target: crate::time::launch_module_target(),
             seams,
             delivery,
             viewport,
@@ -1008,8 +1008,9 @@ impl<D: DataSource> Runner<D> {
             live_times: Default::default(),
             text_axes: seams::TextAxesState(seams.text_axes.state()),
             place: launched_place.clone().unwrap_or_default(),
-            platform: crate::page::Platform::at_boot(),
+            platform,
             drag_refused: Default::default(),
+            drag_html: Default::default(),
             window_name: crate::time::launch_window_name(),
             host_direction: crate::time::launch_direction(),
             surface_records: Default::default(),
@@ -1035,10 +1036,12 @@ impl<D: DataSource> Runner<D> {
             replacement_pending: None,
             journal: std::collections::VecDeque::new(),
             console: Default::default(),
-            faults: faults::Faults::from_env().map_err(RunnerError::InvalidFaults)?,
+            faults: faults::Faults::for_boot(carried.and_then(|c| c.faults.as_deref()))
+                .map_err(RunnerError::InvalidFaults)?,
             device_holds: Vec::new(),
             held_replies: Vec::new(),
             auth: Default::default(),
+            share_ack: Default::default(),
             device_links: DeviceLinks::CORE,
             input_source: None,
             journal_start: 0,
@@ -1049,6 +1052,7 @@ impl<D: DataSource> Runner<D> {
         };
         runner.seams.modules.launch_substitutes(&mut runner)?;
         runner.record_replacement(carried);
+        runner.restore_carried_share(carried);
         runner.init_slots(carried, launch)?;
         runner.carry_modes(carried.map_or(&[], |c| &c.modes));
         runner.ask_kept_scheme();
@@ -1076,9 +1080,10 @@ impl<D: DataSource> Runner<D> {
         // placeholder is the fallback (settlement); either way the resource is asked again at
         // `data_ready`.
         let ready = runner.data.ready();
-        runner.keeping.on = !private && (!ready || carried.is_some_and(|c| c.keeps_answers));
-        runner.seed_at_boot(&seeded, ready, private);
-        runner.carry_waiting_in(carried.filter(|_| same_logic), private);
+        runner.keeping.on = !ready || carried.is_some_and(|c| c.keeps_answers);
+        runner.keeping.private = private;
+        runner.seed_at_boot(&seeded, ready);
+        runner.carry_waiting_in(carried.filter(|_| same_logic));
         // A seeded answer asked again, an open stream's or, on a device with
         // its own store, a store reader's, shows until it answers: asked now
         // when its source can answer, else at `data_ready`.
@@ -1130,9 +1135,6 @@ impl<D: DataSource> Runner<D> {
         let line = lines::boot(carried.is_some(), runner.kernel.live_count(), receipt.epoch);
         runner.log(line);
         runner.persist_boot();
-        if let Some(spec) = carried.and_then(|c| c.faults.as_deref()) {
-            runner.faults = faults::Faults::parse(spec).unwrap_or_default();
-        }
         for (name, n) in carried
             .map(|c| c.forgot_waiting.as_slice())
             .unwrap_or_default()
@@ -1153,11 +1155,6 @@ impl<D: DataSource> Runner<D> {
         runner.roles.install();
         runner.origins.booted();
         Ok(runner)
-    }
-
-    /// The auth sessions this runner keeps (LLP 1069.006; [`crate::auth`]).
-    pub fn auth_mut(&mut self) -> &mut crate::auth::Sessions {
-        &mut self.auth
     }
 
     /// Append a line to the journal the agent API's `logs` reads, stamped
@@ -1434,11 +1431,9 @@ impl<D: DataSource> Runner<D> {
         self.full = full;
     }
 
-    /// Rebind a list row that leaves the window to the item the window
-    /// needs next, instead of destroying it and building one (LLP 1078; off
-    /// by default). The receipts name every view of a rebound row
-    /// `renewed`: a host that turns this on resets what it keeps by view
-    /// for each of them, as for a new one.
+    /// Rebind a list row that leaves the window to the item the window needs next, instead of destroying it and
+    /// building one (LLP 1078; off by default). The receipts name every view of a rebound row `renewed`: a host that
+    /// turns this on resets what it keeps by view for each of them, as for a new one.
     pub fn set_row_reuse(&mut self, on: bool) {
         self.reuse = on;
     }
@@ -1490,6 +1485,10 @@ impl<D: DataSource> Runner<D> {
     fn eval(&self, code: Code, params: &[Value], frames: &[Frame]) -> Result<Value, RunnerError> {
         let env = self.env(params, frames);
         Ok(vm::eval(self.plan.code(code), &env, &[])?.value)
+    }
+    /// The auth sessions this runner keeps (LLP 1069.006; [`crate::auth`]).
+    pub fn auth_mut(&mut self) -> &mut crate::auth::Sessions {
+        &mut self.auth
     }
 }
 #[cfg(test)]

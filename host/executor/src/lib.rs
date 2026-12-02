@@ -123,6 +123,7 @@ struct Running {
     /// Who claimed the terminal transition: only its outcome settles it.
     claim: asynch::Claim,
     cached: bool,
+    independent_continuation: bool,
     cache_exchange: Option<cache::Exchange>,
     cache_barrier: bool,
     cache_replacing: Option<cache::Key>,
@@ -506,11 +507,10 @@ impl Core {
         }
     }
 
-    /// Start `lane`'s workers, once, when the first request for it is
-    /// admitted: the ordered owner, or the independent lane's six, which an
-    /// app that reads only its own files never needs. False when a thread
-    /// could not be made: no job is admitted then, and the workers that did
-    /// start retire with the core.
+    /// Start `lane`'s workers on demand: the ordered owner once, and the
+    /// independent lane's workers one at a time up to `INDEPENDENT` as
+    /// concurrency grows. False when a thread could not be made: no job is
+    /// admitted then, and the workers that did start retire with the core.
     fn start_workers(&self, state: &mut State, lane: usize) -> bool {
         let mut waiting = self.idle.lock().unwrap();
         let Some(starters) = waiting.as_mut() else {
@@ -518,11 +518,25 @@ impl Core {
         };
         let idle = if self.machine.is_some() {
             std::mem::take(starters)
-        } else {
-            let (now, later) = std::mem::take(starters)
+        } else if lane == 0 {
+            starters
+                .iter()
+                .position(|(i, _, _)| *i == 0)
+                .map(|p| starters.remove(p))
                 .into_iter()
-                .partition(|(index, _, _)| usize::from(*index != 0) == lane);
-            *starters = later;
+                .collect()
+        } else {
+            let queued = state.jobs[1].len() + state.jobs[0].iter().filter(|j| j.overlap).count();
+            let need = (state.shared_workers_busy + queued + 1)
+                .min(INDEPENDENT)
+                .saturating_sub(state.shared_workers_started);
+            let mut now = Vec::with_capacity(need);
+            for _ in 0..need {
+                let Some(p) = starters.iter().position(|(i, _, _)| *i != 0) else {
+                    break;
+                };
+                now.push(starters.remove(p));
+            }
             now
         };
         if starters.is_empty() {
@@ -878,6 +892,7 @@ fn read(request: &Request, work: bool) -> bool {
         && request.surface.is_none()
         && !request.is_native()
         && !request.is_auth()
+        && !request.is_share_ack()
 }
 
 fn has_ready(state: &State) -> bool {
@@ -998,13 +1013,13 @@ fn reservation(request: &Request) -> Result<(usize, usize, usize), String> {
     {
         return Err("a stream is independent HTTP (LLP 1016.000)".into());
     }
-    let (lane, body) = match request.http {
-        HttpScheduling::Ordered => (0, MAX_BODY),
-        HttpScheduling::Independent { max_response_bytes } => {
+    let (lane, body) = match (request.http, request.independent_continuation) {
+        (HttpScheduling::Ordered, Some(max_response_bytes)) => (1, max_response_bytes as usize),
+        (HttpScheduling::Ordered, None) => (0, MAX_BODY),
+        (HttpScheduling::Independent { max_response_bytes }, _) => {
             if request.storage.is_some() || request.continuation.is_some() {
                 return Err("only HTTP may opt into independent transport".into());
             }
-            // 1..=64 MiB, or 1 GiB for a body written to a file.
             if let Some(why) = request.ceiling_refusal() {
                 return Err(why.into());
             }
@@ -1043,17 +1058,14 @@ fn reservation(request: &Request) -> Result<(usize, usize, usize), String> {
     if bytes > MAX_REQUEST {
         return Err(format!("{bytes} request bytes (maximum {MAX_REQUEST}, including URL, headers and body). Send a larger body from an app file with exactBodyFrom"));
     }
-    // A plain independent reply is read into one buffer of its ceiling
-    // (`body_to::receive`; the asynchronous core grows its buffer only up to
-    // the ceiling). Elsewhere Vec growth while collecting can reserve up to
-    // twice it. Headers, error text and queue bookkeeping have a separate
-    // allowance.
-    let body = if reads_within_ceiling(request) {
-        body
+    // A plain independent reply reads into one buffer of its ceiling; elsewhere
+    // Vec growth can reserve up to twice it, plus header and queue headroom.
+    let limit = if request.is_independent_continuation() {
+        bytes + body + std::mem::size_of::<Completed>()
     } else {
-        body.saturating_mul(2)
+        let cap = body.saturating_mul(2 - usize::from(reads_within_ceiling(request)));
+        bytes + cap.max(32 << 10) + MAX_HEADERS * 2
     };
-    let limit = bytes + body.max(32 << 10) + MAX_HEADERS * 2;
     // Admission charges the request buffers; the worker charges the
     // ceiling when it starts the job, waiting for bytes (LLP 1054.000 R3).
     // A ceiling the lane can never hold is refused here, not left waiting.
@@ -1458,25 +1470,22 @@ mod forget;
 mod lane;
 mod reach;
 use lane::Lane;
-
+mod admission;
 mod body;
 mod body_to;
-
-mod admission;
 mod cache;
+pub use cache::{freshness_of, Freshness};
 mod shared_cache;
 pub use shared_cache::SharedHttpCache;
-pub mod preload;
-pub mod pump;
-mod reads;
-
-#[cfg(test)]
-mod read_tests;
-
 #[cfg(test)]
 mod idle_tests;
 #[cfg(test)]
 mod lane_tests;
+pub mod preload;
+pub mod pump;
+#[cfg(test)]
+mod read_tests;
+mod reads;
 #[cfg(test)]
 mod scope_tests;
 #[cfg(test)]

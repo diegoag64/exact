@@ -327,7 +327,7 @@ component Badge
     assert!(!js.contains("pf(v"), "{js}");
 }
 
-/// Round 1 B1: a tinted image's template rows (symbols.js `template`) are
+/// Round 1 B1: a tinted image's template rows (image-pass.js `template`) are
 /// glue-written there; a dynamic source makes the tint a binding too.
 #[test]
 fn a_tinted_images_template_rows_keep_their_effects() {
@@ -343,6 +343,18 @@ fn a_tinted_images_template_rows_keep_their_effects() {
     );
     // An untinted image's background still lowers.
     lowered("image \"symbol:star\" width=20 height=20 background-color=(s == \"a\" ? \"#00FF00\" : \"#0000FF\")");
+}
+
+/// A source written before its tint would find none (image-pass.js `template`)
+/// and be no template until it changed.
+#[test]
+fn an_images_tint_is_written_before_its_source() {
+    let js = emit(&format!(
+        "{HEAD}      image (s == \"a\" ? \"assets/a.png\" : \"assets/b.png\") -exact-tint-color=\"currentcolor\" width=16 height=16\n"
+    ))
+    .js;
+    let (tint, source) = (js.find("\"--exact-tint\""), js.find(",\"src\","));
+    assert!(tint.is_some() && tint < source, "{js}");
 }
 
 /// Round 1 B2: `revert-layer` is refused; the CSS-wide keywords that mean

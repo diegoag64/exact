@@ -23,7 +23,7 @@ pub(crate) struct ContentBox {
 pub struct Batch {
     /// Deferred store read and data activation still need a retry (LLP 1126.001 WP12).
     pub store_status: Option<(bool, bool)>,
-    ops: Vec<String>,
+    pub(crate) ops: Vec<String>,
     /// The first frame updates the native views left by the previous runner.
     pub(crate) replaces_tree: bool,
     /// The views this batch creates: each starts at its presentation's
@@ -69,6 +69,8 @@ pub struct Batch {
     pub controls: bool,
     /// Whether the batch used provisional field chrome; presenters count these batches.
     pub layout_provisional: bool,
+    /// The call changed nothing: the host sends what it carried again (LLP 1123 D2).
+    pub refused: bool,
     /// Image handles a 2D canvas asked for (LLP 1056 D9): the presenter
     /// decodes each and answers `exact_canvas_image`.
     images: Vec<String>,
@@ -95,6 +97,8 @@ pub struct Batch {
     /// Whether the app must finish work an answer started, when that
     /// changed (`Host::finish_moved`).
     pub must_finish: Option<bool>,
+    /// Whether any mounted element holds warm OTA replacement (`Host::delivery_hold_moved`).
+    pub delivery_hold: Option<bool>,
     /// Every navigation root's tabs, a JSON array, when they changed
     /// (`Host::navigation_shapes`, LLP 1115.001 D11).
     pub root_tabs: Option<String>,
@@ -396,8 +400,14 @@ impl Batch {
     /// @ref LLP 1038 D7 — one coalesced router change beside commands; its
     /// `url` carries the visit's fragment, and `scroll` asks for the scroll
     /// to it (LLP 1153 D5).
-    pub fn router(&mut self, change: &exact_runner::RouterChange) {
-        let mut s = format!("{{\"op\":\"router\",\"top\":{},\"url\":", change.top);
+    pub fn router(&mut self, revision: u64, change: Option<&exact_runner::RouterChange>) {
+        let mut s = format!("{{\"op\":\"router\",\"revision\":\"{revision}\"");
+        let Some(change) = change else {
+            s.push('}');
+            self.ops.push(s);
+            return;
+        };
+        let _ = write!(s, ",\"top\":{},\"url\":", change.top);
         quote(&change.location(), &mut s);
         s.push_str(",\"fragment\":");
         quote(&change.fragment, &mut s);
@@ -454,6 +464,7 @@ impl Batch {
             && self.wakelock.is_none()
             && self.orientationlock.is_none()
             && self.must_finish.is_none()
+            && self.delivery_hold.is_none()
             && self.root_tabs.is_none()
             && self.route_inspectors.is_none()
     }
@@ -1066,14 +1077,12 @@ impl Batch {
     /// Scrollable extent, with an independent natural height for a fitted
     /// detent. The presenter applies its client-size minimum to the extent.
     pub fn content(&mut self, id: u32, w: f32, h: f32, fit_height: Option<f32>) {
-        let fitted = fit_height
-            .map(|h| format!(",\"fitHeight\":{}", crate::style::num(h)))
-            .unwrap_or_default();
-        self.ops.push(format!(
-            "{{\"op\":\"content\",\"id\":{id},\"w\":{},\"h\":{}{fitted}}}",
-            crate::style::num(w),
-            crate::style::num(h)
-        ));
+        self.content_at(id, (0.0, 0.0, w, h), fit_height);
+    }
+    pub(crate) fn content_at(&mut self, id: u32, e: (f32, f32, f32, f32), fit: Option<f32>) {
+        let op =
+            crate::host::layout::scroll_overflow::format_content_op(id, e.0, e.1, e.2, e.3, fit);
+        self.ops.push(op);
     }
 
     /// `{"op":"present","id":…,"property":…,"x":…,"y":…}` — a motion
@@ -1182,6 +1191,7 @@ impl Batch {
             ("canvasOwed", self.canvas_owed),
             ("replacesTree", self.replaces_tree),
             ("layoutProvisional", self.layout_provisional),
+            ("refused", self.refused),
             ("controls", self.controls),
             ("facts", self.facts),
             ("landing", self.landing),
@@ -1202,6 +1212,9 @@ impl Batch {
         }
         if let Some(must) = self.must_finish {
             let _ = write!(s, ",\"mustFinish\":{must}");
+        }
+        if let Some(held) = self.delivery_hold {
+            let _ = write!(s, ",\"deliveryHold\":{held}");
         }
         if let Some(warning) = &self.budget_warning {
             s.push_str(",\"budgetWarning\":");
@@ -1311,22 +1324,8 @@ pub fn value_json(v: &exact_plan::Value, out: &mut String) {
 }
 
 #[cfg(test)]
-mod timer_tests {
-    #[test]
-    fn batches_carry_deadlines_and_omit_them_without_timers() {
-        let next = super::Batch::new().finish(Some(16.0), false, 0.0, None);
-        assert!(next.contains("\"timer_due_ms\":16,"), "{next}");
-        assert!(next.contains("\"timers\":true"), "{next}");
-        let empty = super::Batch::new().finish(None, false, 0.0, None);
-        assert!(!empty.contains("timer_due_ms"), "{empty}");
-        assert!(empty.contains("\"timers\":false"), "{empty}");
-        assert!(!empty.contains("frames"), "{empty}");
-        let mut frames = super::Batch::new();
-        frames.frames = true;
-        let frames = frames.finish(None, false, 0.0, None);
-        assert!(frames.contains("\"frames\":true"), "{frames}");
-    }
-}
+#[path = "batch_timer_tests.rs"]
+mod timer_tests;
 
 #[cfg(test)]
 mod finish_bytes_tests {

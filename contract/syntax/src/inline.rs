@@ -93,6 +93,9 @@ pub struct Expanded {
     /// For each of `root.states`, the instance whose component declared it
     /// (0 for the root's own; a lifted `name#N` names its child's).
     pub state_instances: Vec<u32>,
+    /// For each of `root.actions`, what owns it (`Root` for the root's own;
+    /// the use site's owner for a child's lifted action).
+    pub action_owners: Vec<Owner>,
     /// For each of `root.actions`, the same.
     pub action_instances: Vec<u32>,
     /// For each of `root.resources`, what owns it (LLP 1035.005.004 D1):
@@ -121,6 +124,9 @@ pub struct Expanded {
     pub owned_uses: Vec<OwnedUse>,
     /// Each region tag's declaring instance, for compile-time cost reports.
     pub region_instances: BTreeMap<u32, u32>,
+    /// Tags of synthetic lazy `tabpanel` `Node::When` regions (LLP 1075.003 §9.14),
+    /// which always carry a literal `true` condition and must not be pruned.
+    pub lazy_panels: BTreeSet<u32>,
     /// Local source steps shared by rendered elements and keyed regions.
     pub steps: Vec<SourceStep>,
     /// The source step of each keyed region, indexed by its expansion tag.
@@ -485,12 +491,14 @@ fn expand_with_sites(
         source_keys: BTreeMap::new(),
         each_steps: BTreeMap::new(),
         site_depth: 0,
+        first: true,
         provides: Vec::new(),
         fill: None,
         arms: Vec::new(),
         tabs: false,
         next_tag: 1,
         region_instances: BTreeMap::new(),
+        lazy_panels: BTreeSet::new(),
         thunks: Vec::new(),
         extra_states: Vec::new(),
         extra_actions: Vec::new(),
@@ -546,9 +554,11 @@ fn expand_with_sites(
         owners.push(owner);
         state_instances.push(instance);
     }
+    let mut action_owners = vec![Owner::Root; root.actions.len()];
     let mut action_instances = vec![0; root.actions.len()];
-    for (a, instance) in ctx.extra_actions {
+    for (a, owner, instance) in ctx.extra_actions {
         root.actions.push(a);
+        action_owners.push(owner);
         action_instances.push(instance);
     }
     let mut resource_owners = vec![Owner::Root; root.resources.len()];
@@ -585,9 +595,11 @@ fn expand_with_sites(
         owners,
         instances: ctx.instances,
         region_instances: ctx.region_instances,
+        lazy_panels: ctx.lazy_panels,
         steps: ctx.steps.into_rows(),
         each_steps: ctx.each_steps,
         state_instances,
+        action_owners,
         action_instances,
         resource_owners,
         resource_instances,
@@ -623,6 +635,8 @@ struct Ctx<'a> {
     /// Emitted view/region sites above the node being expanded. A component
     /// use and a slot's `children` are replaced, so neither consumes a site.
     site_depth: usize,
+    /// No site of the expanded view precedes this one.
+    first: bool,
     /// Provided bindings in force, outermost component first, each already
     /// substituted into the scope of the component that provides it.
     provides: Vec<Binding>,
@@ -631,18 +645,19 @@ struct Ctx<'a> {
     fill: Option<Rc<Fill>>,
     /// The region arms enclosing the current site, outermost first.
     arms: Vec<Owner>,
-    /// Whether the current site lies between a navigation root and its
-    /// routes, where a `tabpanel` is a tab built when first selected.
+    /// Whether the nearest keyed ancestor is a navigation root. A root
+    /// binds `navigationBack` or is the first site of the expanded view.
     tabs: bool,
     /// The next region tag.
     next_tag: u32,
     region_instances: BTreeMap<u32, u32>,
+    lazy_panels: BTreeSet<u32>,
     /// The children's `state`s lifted into the root, with their owners and
     /// the instance that declared them.
     extra_states: Vec<(Binding, Owner, u32)>,
     thunks: Vec<Thunk>,
-    /// The children's `action`s lifted into the root, with their instance.
-    extra_actions: Vec<(Action, u32)>,
+    /// The children's `action`s lifted into the root, with their owner and instance.
+    extra_actions: Vec<(Action, Owner, u32)>,
     /// The children's requests lifted into the root, with their owners and
     /// the instance that declared them (LLP 1035.005.004 D1).
     extra_resources: Vec<(ResourceDecl, Owner, u32)>,
@@ -754,6 +769,8 @@ fn inline_nodes(
             );
             continue;
         }
+        let first = ctx.first;
+        ctx.first &= !is_site;
         ctx.site_depth += usize::from(is_site);
         let parent = ctx.place.len();
         let outer = ctx.outer_step;
@@ -831,7 +848,7 @@ fn inline_nodes(
                     });
                 let tabs = ctx.tabs;
                 if has("navigationKey") {
-                    ctx.tabs = has("navigationBack");
+                    ctx.tabs = first || has("navigationBack");
                 }
                 // Its rows come and go with its window (LLP 1068): a
                 // repetition no request may be under.
@@ -847,6 +864,7 @@ fn inline_nodes(
                 // arm does, so that state starts when the tab is built.
                 let children = if panel {
                     let tag = ctx.tag();
+                    ctx.lazy_panels.insert(tag);
                     let then = ctx.in_arm(tag, 0, |ctx| inline_nodes(children, subst, ctx, None));
                     then.map(|then| {
                         vec![Node::When {
@@ -1126,16 +1144,22 @@ fn rename_nodes(
         .collect()
 }
 
-// Style and surface names are syntax; only their conditions and arguments are values.
+// Style and surface names are syntax; only their conditions and arguments are values. `DataTransfer(…)` has no
+// value of its own either: each argument is its own binding (LLP 1094.000 D1), so each is a value by itself.
 fn map_attr_value(a: &Attr, mut f: impl FnMut(&Expr) -> Expr) -> Expr {
     match (a.name.as_str(), &a.value) {
-        ("class", Expr::Ternary(cond, yes, no, span)) => {
-            Expr::Ternary(Box::new(f(cond)), yes.clone(), no.clone(), *span)
-        }
+        ("class", e) => crate::class::map_conds(e, &mut f),
         ("surface", Expr::Call(name, args, span)) => {
             Expr::Call(name.clone(), args.iter().map(f).collect(), *span)
         }
-        ("class" | "surface", e) => e.clone(),
+        ("dataTransfer", Expr::Call(name, args, span)) => {
+            let args = args.iter().map(|arg| match arg {
+                Expr::NamedArg(n, value, at) => Expr::NamedArg(n.clone(), Box::new(f(value)), *at),
+                other => f(other),
+            });
+            Expr::Call(name.clone(), args.collect(), *span)
+        }
+        ("surface", e) => e.clone(),
         (_, e) => f(e),
     }
 }

@@ -33,7 +33,9 @@ pub use symbols::link as link_symbol_palette;
 pub mod calc;
 mod floor;
 mod keyword;
+mod placement;
 pub use keyword::SizeKeyword;
+pub(crate) use placement::{placement_rows, Placing};
 mod handles;
 pub(crate) use handles::less;
 mod intern;
@@ -52,7 +54,9 @@ pub use exact_motion::color::css::link_wide as link_wide_colors;
 
 mod link;
 pub use link::link_all;
+mod row_value;
 mod viewport;
+pub use row_value::RowValue;
 pub use viewport::ViewportUnit;
 pub mod cells;
 mod color_parse;
@@ -194,10 +198,15 @@ impl Dimension {
     /// padding) reads.
     pub fn at_basis(&self, env: &Env, basis: f32) -> f32 {
         let basis = f64::from(basis);
-        match self.resolve(env) {
-            Dimension::Points(v) => v,
-            Dimension::Percent(p) => calc::narrow(basis * f64::from(p) / 100.0),
-            Dimension::Calc(p, x) => calc::narrow(basis * f64::from(p) / 100.0 + f64::from(x)),
+        // A length that reads no environment is resolved already: a painted radius, each frame.
+        let resolved = match self {
+            Dimension::Points(_) | Dimension::Percent(_) | Dimension::Calc(..) => None,
+            _ => Some(self.resolve(env)),
+        };
+        match resolved.as_ref().unwrap_or(self) {
+            Dimension::Points(v) => *v,
+            Dimension::Percent(p) => calc::narrow(basis * f64::from(*p) / 100.0),
+            Dimension::Calc(p, x) => calc::narrow(basis * f64::from(*p) / 100.0 + f64::from(*x)),
             Dimension::Compare(c) => calc::narrow(c.wide(env, Some(basis)).unwrap_or(0.0)),
             _ => 0.0,
         }
@@ -891,93 +900,6 @@ impl From<Color> for ColorValue {
     }
 }
 
-/// One style row's value, read by id — the read-side twin of [`StyleValue`]
-/// for consumers that lower rows generically (a web host emitting CSS).
-#[derive(Debug, Clone, PartialEq)]
-pub enum RowValue<'a> {
-    /// CSS line-height, retaining its kind.
-    LineHeight(LineHeight),
-    /// A validated CSS clipping path.
-    ClipPath(&'a crate::clip::ClipPath),
-    /// CSS shape-outside, resolved after layout (LLP 1043.000 D1).
-    ShapeOutside(&'a exact_textflow::ShapeOutside),
-    /// CSS `aspect-ratio` as authored (LLP 1053 G1).
-    AspectRatio(&'a crate::ratio::AspectRatio),
-    /// `-exact-safe-area-aspect-fit` (LLP 1123 D16).
-    AspectFit(&'a crate::ratio::AspectFit),
-    /// Ordered invoker-popover flip attempts (LLP 1021 D2).
-    PositionTryFallbacks(&'a crate::position_try::PositionTryFallbacks),
-    /// `-exact-drag-timeline` (LLP 1057.003).
-    DragTimeline(&'a crate::timeline::DragTimeline),
-    /// CSS `animation-timeline` (LLP 1057.003).
-    AnimationTimeline(&'a crate::timeline::AnimationTimeline),
-    /// CSS `animation-range` (LLP 1057.003).
-    AnimationRange(&'a crate::timeline::AnimationRange),
-    /// CSS `timeline-scope` (LLP 1057.003 D4).
-    TimelineScope(&'a crate::timeline::TimelineScope),
-    /// A node's runtime custom properties (LLP 1123 D5).
-    SafeAreaProperties(&'a crate::style::safe_area_properties::SafeAreaProperties),
-    /// CSS `scroll-timeline-name` or `view-timeline-name` (LLP 1057.003 D5).
-    TimelineName(&'a crate::timeline::TimelineName),
-    /// CSS `view-timeline-inset` (LLP 1057.003 D5).
-    ViewTimelineInset(&'a crate::timeline::ViewTimelineInset),
-    /// SVG paint (LLP 1055 D2).
-    Paint(&'a crate::svg::Paint),
-    /// SVG `stroke-dasharray` (LLP 1055 D2).
-    DashArray(&'a crate::svg::DashArray),
-    /// CSS `transform` on an SVG element (LLP 1055.000 D5).
-    Transform(&'a crate::svg::TransformList),
-    /// CSS `transform-origin` (LLP 1055.000 D5).
-    TransformOrigin(&'a crate::svg::TransformOrigin),
-    /// CSS `object-position`, relative to the space left by the object.
-    ObjectPosition(&'a crate::object::Position),
-    /// SVG `paint-order` (LLP 1055.000 D7).
-    PaintOrder(&'a crate::svg::PaintOrder),
-    /// SVG `marker-start`, `marker-mid`, `marker-end` (LLP 1055.000 D9).
-    Marker(&'a crate::svg::MarkerRef),
-    /// CSS `filter` on SVG elements (LLP 1055.000 D14).
-    Filter(&'a crate::svg::filter::FilterList),
-    /// CSS `background-image`: `none` or one gradient (LLP 1066).
-    BackgroundImage(&'a crate::gradient::BackgroundImage),
-    /// CSS `box-shadow`: `none` or a list (LLP 1077 D4).
-    BoxShadow(&'a BoxShadows),
-    /// CSS `backdrop-filter`, in authored order (LLP 1053.000 D1).
-    BackdropFilter(&'a BackdropFilter),
-    /// CSS `text-shadow` (LLP 1077 D3).
-    TextShadow(&'a TextShadow),
-    /// CSS `font-variation-settings` (LLP 1019 D9).
-    FontVariations(&'a FontVariations),
-    /// CSS `font-feature-settings` (CSS Fonts 4 §6.12).
-    FontFeatures(&'a FontFeatures),
-    /// CSS `mask-image`: `none` or one gradient (LLP 1077 D2).
-    MaskImage(&'a crate::gradient::BackgroundImage),
-    /// CSS `corner-shape` (LLP 1077 D1).
-    CornerShape(&'a crate::corner::CornerShape),
-    /// CSS `rotate`'s axis (LLP 1077 D8).
-    RotateAxis(&'a space::RotateAxis),
-    /// A symbol's palette (LLP 1077 D10).
-    SymbolPalette(&'a symbols::SymbolPalette),
-    /// A dimension.
-    Dimension(Dimension),
-    /// A number (`f32`, `u8`, `u16`, `u32`, `i32` rows).
-    Number(f64),
-    /// A colour a row holds: fixed, or a `light-dark()` pair a host resolves
-    /// (LLP 1034 D1).
-    ColorValue(ColorValue),
-    /// Two numbers.
-    Vec2(Vec2),
-    /// An enum value, by its declared (CSS) name.
-    Enum(&'static str),
-    /// Grid tracks.
-    Tracks(&'a GridTracks),
-    /// A grid placement.
-    Placement(&'a GridPlacement),
-    /// The `transition` row.
-    Transitions(&'a Transitions),
-    /// The `animation` row (LLP 1055 D5).
-    Animations(&'a Animations),
-}
-
 /// Two floats.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Vec2 {
@@ -1251,10 +1173,9 @@ impl StyleProps {
             PositionType::Static => taffy::style::Position::Static,
             PositionType::Relative => taffy::style::Position::Relative,
             PositionType::Absolute => taffy::style::Position::Absolute,
-            // @ref LLP 1083 D1 — a sticky box lays out as a relative one
-            // whose insets are not offsets: the host moves it as its
-            // scroller scrolls (`sticky.rs`).
+            // @ref LLP 1083 D1 — sticky lays out relative; insets are thresholds.
             PositionType::Sticky => taffy::style::Position::Relative,
+            PositionType::Fixed => taffy::style::Position::Fixed,
         };
         let y = if !self.mask.has(StyleId::OverflowY) && node_type.scrolls_by_default() {
             Overflow::Auto
@@ -1342,6 +1263,7 @@ impl StyleProps {
     }
 }
 
+pub(crate) use engine::measured_by_width;
 pub use engine::taffy_style;
 
 pub(crate) fn style_in_block(
@@ -1454,11 +1376,9 @@ pub(crate) fn style_in_block(
     let reserved = crate::kernel::block::reservation::lay_out(arena, slot, &style, &env, &mut s);
     crate::kernel::bar::lay_out(arena, slot, reserved, &mut s);
     crate::kernel::ignore::lay_out(arena, slot, &mut s);
-    // @ref LLP 1115.002 D8.2 — the containing block a host gave the subtree.
     crate::kernel::apply_block(arena, slot, block, &mut s);
-    // @ref LLP 1074 T1 — a root is the containing block of every absolutely
-    // positioned box no positioned ancestor holds, on every host: a static
-    // root is `relative` (its insets apply, as on the web's root element).
+    fixed::apply(arena, slot, block, &mut s);
+    // @ref LLP 1074 T1 — a static root is the fallback containing block.
     if arena.is_root(slot) && s.position == taffy::style::Position::Static {
         s.position = taffy::style::Position::Relative;
     }
@@ -1486,10 +1406,10 @@ pub(crate) fn plus(
 }
 
 mod decoration;
-// Whether a row's numbers are finite.
 mod finite;
 #[cfg(test)]
 mod finite_tests;
+pub(crate) mod fixed;
 pub mod snap;
 #[cfg(test)]
 mod tests;

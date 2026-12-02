@@ -107,7 +107,7 @@ pub(crate) fn emit(
     let pictures = asset_islands(app, &assets);
     let (widget_assets, plans) = crate::widgets::emit(
         out,
-        matches!(platform, "ios" | "macos") && app.join("app.ts").is_file(),
+        matches!(platform, "ios" | "macos" | "android" | "linux") && app.join("app.ts").is_file(),
         entries,
     )?;
     assets.extend(widget_assets);
@@ -142,6 +142,7 @@ pub(crate) fn emit(
     if let Some(required) = required {
         graph["artifacts"][0]["requires"]["appleUses"] = required;
     }
+    apply_android_permissions(&mut graph, app, &plan, &compat.inputs, true)?;
     // What the binary links for its plan and, on Apple, its entries' plans,
     // as `link::name_into` decides it.
     let entry_plans = entries.values().map(|entry| &entry.plan);
@@ -186,6 +187,9 @@ pub(crate) fn emit(
         "version":compat.embedded["version"],"buildNumber":compat.embedded["buildNumber"]});
     if platform == "linux" {
         compat.embedded["displayName"] = json!(manifest.name);
+        if let Some(window) = manifest.json.pointer("/host/linux/window") {
+            compat.embedded["window"] = window.clone();
+        }
     }
     if plans.as_object().is_some_and(|p| !p.is_empty()) {
         compat.embedded["plans"] = plans;
@@ -557,11 +561,13 @@ fn read_rust_artifact(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+const MAX_SHAPE_DEPTH: usize = 128;
+
 // Shapes use semantic names and field order, never plan-local row numbers.
 // The same source signature survives unrelated declarations being inserted.
 fn shape(plan: &exact_plan::Plan, ty: exact_plan::TypesId, depth: usize) -> Result<Value, String> {
     use exact_plan::TypeKind;
-    if depth > 128 {
+    if depth > MAX_SHAPE_DEPTH {
         return Err("artifact source shape exceeds 128 levels".into());
     }
     let row = plan.type_(ty);
@@ -606,6 +612,47 @@ pub(crate) fn apple_icons(plan: &exact_plan::Plan) -> Result<Vec<Value>, String>
     Ok(icons.into_values().collect())
 }
 
+/// Decode a plan for `exact-bake graph`: the main app plan, the live watch
+/// plan, or a widget/Live Activity snapshot entry declared in `manifest`.
+fn decode_graph_plan(
+    plan_bytes: &[u8],
+    manifest: &contract::Manifest,
+    entry: Option<&str>,
+) -> Result<exact_plan::Plan, String> {
+    if let Some(name) = entry {
+        if name.is_empty() {
+            return exact_plan::Plan::decode(plan_bytes).map_err(|e| format!("the plan: {e:?}"));
+        }
+        if name == "watch" && manifest.watch()?.is_some() {
+            return exact_plan::Plan::decode(plan_bytes).map_err(|e| format!("the plan: {e:?}"));
+        }
+        let declared = manifest.widgets()?.iter().any(|w| w.kind == name)
+            || manifest.live_activities()?.iter().any(|a| a.kind == name);
+        if !declared {
+            return Err(format!("unknown entry `{name}` in app.json"));
+        }
+        return exact_plan::Plan::decode_snapshot(plan_bytes, name)
+            .map_err(|e| format!("the plan: {e:?}"));
+    }
+    match exact_plan::Plan::decode(plan_bytes) {
+        Ok(plan) => Ok(plan),
+        Err(exact_plan::PlanError::WrongEntry) => {
+            for kind in manifest
+                .widgets()?
+                .into_iter()
+                .map(|w| w.kind)
+                .chain(manifest.live_activities()?.into_iter().map(|a| a.kind))
+            {
+                if let Ok(plan) = exact_plan::Plan::decode_snapshot(plan_bytes, &kind) {
+                    return Ok(plan);
+                }
+            }
+            Err(format!("the plan: {:?}", exact_plan::PlanError::WrongEntry))
+        }
+        Err(e) => Err(format!("the plan: {e:?}")),
+    }
+}
+
 /// The plan's requirement graph against a cohort's compatibility inputs
 /// (`exact-bake graph`): what a publisher that starts from a signed stream
 /// head, not a native bake, checks a new plan against.
@@ -615,12 +662,29 @@ pub fn plan_graph(
     target: &str,
     app: &Path,
 ) -> Result<Value, String> {
-    let plan = exact_plan::Plan::decode(plan_bytes).map_err(|e| format!("the plan: {e:?}"))?;
+    plan_graph_entry(plan_bytes, inputs, target, app, None)
+}
+
+/// Like [`plan_graph`], validating that `plan_bytes` belongs to `entry` when
+/// named (a declared widget, Live Activity, or watch entry; `""` for the main
+/// app plan).
+pub fn plan_graph_entry(
+    plan_bytes: &[u8],
+    inputs: &Value,
+    target: &str,
+    app: &Path,
+    entry: Option<&str>,
+) -> Result<Value, String> {
+    let manifest = contract::Manifest::read(app)?;
+    let plan = decode_graph_plan(plan_bytes, &manifest, entry)?;
     let mut inputs = inputs.clone();
     if !target.contains("watchos") {
         crate::icon_rules::raster_inputs(app, &mut inputs, [&plan])?;
     }
     let mut graph = artifact_graph(&plan, &inputs, &[], false, target)?;
+    if !plan.snapshot_entry.is_empty() {
+        graph["entry"] = json!(plan.snapshot_entry);
+    }
     let node = &mut graph["artifacts"][0];
     node["sha256"] = json!(hash(plan_bytes));
     node["bytes"] = json!(plan_bytes.len());
@@ -639,13 +703,123 @@ pub fn plan_graph(
     // What it needs the cohort to link, from the manifest and the grants
     // `inputs` name as a bake composes it. A plan pushed alone brings no Rust
     // source (that is native code, a binary change), so no declared host work.
-    let manifest = contract::Manifest::read(app)?;
     if let Some(required) =
         crate::link::apple_requirement(app, &plan, std::iter::empty(), &inputs, &manifest, false)?
     {
         requires["appleUses"] = required;
     }
+    apply_android_permissions(&mut graph, app, &plan, &inputs, false)?;
     Ok(graph)
+}
+
+/// Record the Android permissions `plan` requires beyond `grantCeiling` —
+/// module-name-derived permissions, bound Android packages' `manifest.permissions`
+/// and `app.json` `host.android.permissions` — on `app.plan` so publication
+/// checks them against `androidLinked.permissions` even without a module receipt
+/// (LLP 1030.006 D4a, LLP 1133.030 D9).
+fn apply_android_permissions(
+    graph: &mut Value,
+    app: &Path,
+    plan: &exact_plan::Plan,
+    inputs: &Value,
+    watch: bool,
+) -> Result<(), String> {
+    if !inputs.get("androidLinked").is_some_and(|v| !v.is_null()) {
+        return Ok(());
+    }
+    let (permissions, files) =
+        contract::native::android_required_permissions(app, plan, inputs["grantCeiling"].as_str())?;
+    if watch {
+        for path in [app.join("package.json")]
+            .into_iter()
+            .filter(|p| p.exists())
+            .chain(files)
+        {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+    graph["artifacts"][0]["requires"]["androidPermissions"] = json!(permissions);
+    Ok(())
+}
+
+/// Sources answered by the runner rather than an app data module: their fields
+/// are bound to the installed binary.
+fn is_reserved_source(name: &str) -> bool {
+    exact_plan::runner_owned_source(name) || exact_runner::native_geometry::is_geometry(name)
+}
+
+/// Sources answered by native code in the installed binary (runner-owned
+/// reserved sources and native package extensions), which a paired TypeScript
+/// or Rust logic module cannot replace.
+fn is_binary_source(plan: &exact_plan::Plan, name: &str) -> bool {
+    is_reserved_source(name) || plan.module_named(name).is_some()
+}
+
+fn compatible_container(a: &Value, b: &Value) -> bool {
+    match (
+        a.get("kind").and_then(Value::as_str),
+        b.get("kind").and_then(Value::as_str),
+    ) {
+        (Some("Record"), Some("Record")) => true,
+        (Some(k1 @ ("Option" | "List")), Some(k2)) if k1 == k2 => matches!(
+            (a.get("item"), b.get("item")),
+            (Some(ai), Some(bi)) if ai == bi || compatible_container(ai, bi)
+        ),
+        _ => false,
+    }
+}
+
+/// Union `extra` into `base` for reserved sources that allow multiple readers
+/// with distinct shapes. Identical fields deduplicate, compatible nested
+/// containers merge recursively, and conflicting types for the same field name
+/// are both kept so the classifier refuses a binary that satisfies only one.
+fn merge_reserved_shape(base: &mut Value, extra: &Value, depth: usize) -> Result<(), String> {
+    if depth > MAX_SHAPE_DEPTH {
+        return Err("artifact source shape exceeds 128 levels".into());
+    }
+    if base == extra {
+        return Ok(());
+    }
+    match (
+        base.get("kind").and_then(Value::as_str),
+        extra.get("kind").and_then(Value::as_str),
+    ) {
+        (Some("Record"), Some("Record")) => {
+            let Some(base_fields) = base.get_mut("fields").and_then(Value::as_array_mut) else {
+                return Ok(());
+            };
+            let Some(extra_fields) = extra.get("fields").and_then(Value::as_array) else {
+                return Ok(());
+            };
+            for field in extra_fields {
+                let Some(name) = field.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let extra_ty = &field["type"];
+                if base_fields.iter().any(|f| {
+                    f.get("name").and_then(Value::as_str) == Some(name) && &f["type"] == extra_ty
+                }) {
+                    continue;
+                }
+                if let Some(existing) = base_fields.iter_mut().find(|f| {
+                    f.get("name").and_then(Value::as_str) == Some(name)
+                        && compatible_container(&f["type"], extra_ty)
+                }) {
+                    merge_reserved_shape(&mut existing["type"], extra_ty, depth + 1)?;
+                } else {
+                    base_fields.push(field.clone());
+                }
+            }
+            Ok(())
+        }
+        (Some(a @ ("Option" | "List")), Some(b)) if a == b => {
+            if let (Some(base_item), Some(extra_item)) = (base.get_mut("item"), extra.get("item")) {
+                merge_reserved_shape(base_item, extra_item, depth + 1)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// `pictures`: whether an SVG image the app bundles can show an island
@@ -669,6 +843,31 @@ fn artifact_graph(
             json!({"params":params,"result":shape(plan, row.ty, 0)?}),
         );
     }
+    // `plan.sources` keeps only the first reader's shape for runner-owned
+    // sources. Merge every reserved resource reader so requirements cover all
+    // fields the plan can ask the installed binary to fill.
+    for row in &plan.resources {
+        let name = plan.str(row.source);
+        if !is_reserved_source(name) {
+            continue;
+        }
+        let result_ty = if row.each.len != 0 {
+            plan.type_(row.ty)
+                .elem
+                .ok_or("list resource type has no element")?
+        } else {
+            row.ty
+        };
+        let extra = shape(plan, result_ty, 0)?;
+        if let Some(entry) = sources.get_mut(name) {
+            merge_reserved_shape(&mut entry["result"], &extra, 0)?;
+        }
+    }
+    let replaceable_sources: Vec<&str> = sources
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !is_binary_source(plan, name))
+        .collect();
     // Every surface row includes deferred templates and branches. This is
     // prior plan demand, not a claim to enumerate the native module's exports.
     let mut calls = serde_json::Map::new();
@@ -758,7 +957,7 @@ fn artifact_graph(
     // What the APK was composed from (LLP 1030.006 D4a): a plan that uses a
     // capability or a package extension the installed APK did not link is a
     // new APK. The classifier compares these as subsets of `androidLinked`.
-    if inputs.get("androidLinked").is_some() {
+    if inputs.get("androidLinked").is_some_and(|v| !v.is_null()) {
         requires.insert(
             "androidUses".into(),
             json!(crate::compat::android_uses(plan)),
@@ -808,7 +1007,16 @@ fn artifact_graph(
         json!({})
     };
     if rust {
-        requires.remove("sources");
+        let retained: serde_json::Map<String, Value> = sources
+            .iter()
+            .filter(|(name, _)| is_binary_source(plan, name))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if retained.is_empty() {
+            requires.remove("sources");
+        } else {
+            requires.insert("sources".into(), Value::Object(retained));
+        }
         requires.extend(rust_requirements.as_object().unwrap().clone());
     }
     let plan_bytes = plan.encode();
@@ -921,7 +1129,7 @@ fn artifact_graph(
         }
     }
     Ok(
-        json!({"version":1,"appleIcons":icons,"sources":sources,"extensions":extensions,"surfaceCalls":calls,"loads":loads,"uses":uses,"mediaSession":media_session,"backgroundVideo":exact_runner::uses::uses_background_video(plan),"launchBackground":launch::launch_background(plan),"launchGround":launch::launch_ground(plan),"artifacts":artifacts}),
+        json!({"version":1,"appleIcons":icons,"sources":sources,"replaceableSources":replaceable_sources,"extensions":extensions,"surfaceCalls":calls,"loads":loads,"uses":uses,"mediaSession":media_session,"backgroundVideo":exact_runner::uses::uses_background_video(plan),"launchBackground":launch::launch_background(plan),"launchGround":launch::launch_ground(plan),"artifacts":artifacts}),
     )
 }
 
@@ -1114,5 +1322,7 @@ fn hash(bytes: &[u8]) -> String {
 mod launch;
 #[cfg(test)]
 mod launch_tests;
+#[cfg(test)]
+mod sources_tests;
 #[cfg(test)]
 mod tests;

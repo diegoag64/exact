@@ -156,6 +156,7 @@ impl Engine {
             dirty: Default::default(),
             animations: Default::default(),
             animating: Default::default(),
+            newly_clocked: Default::default(),
             lowered: Default::default(),
             forced: Default::default(),
             held: Default::default(),
@@ -167,6 +168,7 @@ impl Engine {
             paths: Default::default(),
             filters: Default::default(),
             clips: Default::default(),
+            picture_hold: false,
             links,
         }
     }

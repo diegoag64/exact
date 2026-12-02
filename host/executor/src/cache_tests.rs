@@ -673,7 +673,7 @@ fn the_render_style_core_does_not_enable_the_private_cache() {
 
 #[test]
 fn age_and_freshness_use_rfc_9111_arithmetic_and_monotonic_residence() {
-    let headers = |pairs: &[(&str, &str)]| {
+    let headers = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
         pairs
             .iter()
             .map(|(k, v)| ((*k).into(), (*v).into()))
@@ -1236,6 +1236,34 @@ fn verbatim_paths_that_the_transport_sends_do_not_share_entries() {
             assert_eq!(reply.body, path.as_bytes());
         }
         assert_eq!(server.count(), 3);
+    }
+}
+
+#[test]
+fn urls_the_transport_reserializes_key_as_they_are_sent() {
+    // The transport sends a URL holding a byte a URI cannot as the URL parser
+    // serializes it: `\` is `/` in a special URL, and a space is `%20`.
+    for asynchronous in [false, true] {
+        let server = Server::new();
+        let (core, woke) = server.core(asynchronous, true);
+        for (written, sent) in [("\\a", "/a"), ("\\b", "/b")] {
+            server.plan(sent, Plan::new(200, FRESH, sent.as_bytes()));
+            let (reply, cached) = read(&core, &woke, &server, 1, written);
+            assert!(!cached, "{written}");
+            assert_eq!(reply.body, sent.as_bytes(), "{written}");
+        }
+        // A write to the encoded spelling drops the entry a space keyed.
+        server.plan("/x%20y", Plan::new(200, FRESH, b"old"));
+        assert_eq!(read(&core, &woke, &server, 1, "/x y").0.body, b"old");
+        let mut post = server.request("/x%20y");
+        post.method = "POST".into();
+        let mut write = job(2, post);
+        write.class = RequestClass::Ordered;
+        server.plan("/x%20y", Plan::new(200, &[], b"saved"));
+        ask(&core, &woke, write);
+        server.plan("/x%20y", Plan::new(200, FRESH, b"new"));
+        assert_eq!(read(&core, &woke, &server, 3, "/x y").0.body, b"new");
+        assert_eq!(server.count(), 5);
     }
 }
 

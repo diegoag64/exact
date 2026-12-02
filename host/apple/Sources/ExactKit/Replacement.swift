@@ -32,6 +32,17 @@ package enum ReplacementCompletion: Equatable {
 }
 
 extension ExactApp {
+    /// The running plan applied again in every session with the app's state carried and every view built new: a
+    /// fresh build of what the screens show, which the test runner compares with what the steps left (`rebuild`).
+    /// A delivered generation goes through the dev loop's path; otherwise each session applies the plan it booted
+    /// (`bootedPlan`, else the one baked into the library) as a host's plan replacement does, its focus kept.
+    func rebuild() -> Bool {
+        if let plan = lastPlan { return applyTogether(plan, label: "rebuild", resolver: resolver, token: selectedToken, identity: devGeneration, commit: { true }) == .applied }
+        let booted = sessions.filter { $0.booted && $0.state != .destroyed }
+        let baked = booted.contains { $0.bootedPlan == nil } ? Runtime.bakedPlan() : Data()
+        return !booted.isEmpty && booted.map { $0.apply($0.bootedPlan ?? baked, label: "rebuild") }.allSatisfy { $0 }
+    }
+
     /// `development`: requests in flight hold it for a second at most, as
     /// the web's dev loop does (LLP 1007 §6). `now`: the person asked for it,
     /// so no interaction holds it. `producer`: what brought it, which
@@ -82,6 +93,46 @@ extension NodeView {
 }
 
 extension ExactSession {
+    func reload() -> Batch { boot(size: nil, fallbackSize: nil) }
+
+    func reloadSelectedPlan(_ plan: Data, size: CGSize?) -> Batch {
+        guard !app.transaction else {
+            return Batch(ops: [], timers: false, motion: false, clock: nil, error: "a replacement is already committing")
+        }
+        var batch = Batch(ops: [], timers: false, motion: false, clock: nil, error: nil, pending: true)
+        guard !app.replacements.holdsUpdate else { return batch }
+        let selected = app.selectedToken
+        // This reload does not own a delivery candidate.
+        let result = app.replacements.submit(token: 0, now: true, session: self, attempt: { [weak self] in
+            guard let self, state != .destroyed else { return .refused("the session ended") }
+            guard let candidate = prepare(plan, resolver: app.resolver, token: selected, size: size) else {
+                if requestsPending { return .held("requests") }
+                if modulePending { return .held("module") }
+                return .refused(preparationError ?? "the selected plan was not prepared")
+            }
+            guard let committed = commit(candidate) else {
+                if requestsPending { return .held("requests") }
+                if modulePending {
+                    // The live runner changed during preparation. Try again on the next run-loop turn.
+                    app.replacements.changed()
+                    return .held("state changed")
+                }
+                return .refused("the selected plan was not committed")
+            }
+            batch = committed
+            presentCommitted(committed, label: "selected")
+            return .applied
+        }, finished: { result in
+            if case .ended(.refused, let reason) = result {
+                fputs("exact: reload refused: \(reason)\n", stderr)
+            }
+        })
+        if case .refused(let reason) = result {
+            return Batch(ops: [], timers: false, motion: false, clock: nil, error: reason)
+        }
+        return batch
+    }
+
     /// Only a retained native editor can finish the input method's marked text.
     func displacedCompositions(_ batch: Batch) -> Set<ObjectIdentifier> {
         #if os(macOS)
@@ -148,6 +199,7 @@ package final class ReplacementQueue {
     }
     unowned let app: ExactApp
     private var candidate: Candidate?
+    var holdsUpdate: Bool { candidate.map { $0.token != 0 } ?? false }
     private var latestSubmission: UUID?
     /// What the held candidate waits for, and since when.
     private(set) var reason: String?
@@ -158,19 +210,54 @@ package final class ReplacementQueue {
     private var observer: CFRunLoopObserver?
     private var scheduled = false
     private var changedSinceAttempt = false
+    /// Live sessions whose mounted tree currently sets `deliveryHold=true` (LLP 1030.003 D5).
+    private var heldSessions: Set<ObjectIdentifier> = []
+    /// Active Exact package sessions holding warm replacements (`"label:key"`).
+    private var packageHolds: Set<String> = []
+    private var packageHoldObserver: NSObjectProtocol?
 
     init(_ app: ExactApp) {
         self.app = app
+        packageHoldObserver = NotificationCenter.default.addObserver(forName: Notification.Name("exact.replacement.hold"), object: nil, queue: nil) { [weak self] note in
+            guard let info = note.object as? [String: Any],
+                  let session = info["session"] as? String, let key = info["key"] as? String,
+                  let held = info["held"] as? Bool else { return }
+            let token = "\(session):\(key)"
+            let apply = { [weak self] in
+                guard let self else { return }
+                if held {
+                    packageHolds.insert(token)
+                } else if packageHolds.remove(token) != nil {
+                    changed()
+                }
+            }
+            if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
+        }
         #if os(macOS)
         watchInput()
         #endif
     }
 
+    deinit {
+        if let packageHoldObserver { NotificationCenter.default.removeObserver(packageHoldObserver) }
+    }
+
+    /// Record whether `session`'s mounted tree holds warm OTA replacement (`deliveryHold=true`).
+    func setSessionHold(_ session: ExactSession, _ held: Bool) {
+        let id = ObjectIdentifier(session)
+        if held {
+            heldSessions.insert(id)
+        } else if heldSessions.remove(id) != nil {
+            changed()
+        }
+    }
+
     /// Apply now, or keep `attempt` until no interaction holds it and try it
     /// then. A held candidate it replaces is superseded.
-    func submit(token: UInt64, now: Bool = false, producer: AnyObject? = nil, checkMarked: ((NodeView) -> Bool)? = nil, attempt: @escaping () -> ExactApplyResult,
+    func submit(token: UInt64, now: Bool = false, producer: AnyObject? = nil, session: ExactSession? = nil, checkMarked: ((NodeView) -> Bool)? = nil, attempt: @escaping () -> ExactApplyResult,
                 finished: @escaping (ReplacementCompletion) -> Void) -> ExactApplyResult {
-        let next = Candidate(token: token, now: now, producer: producer.map(ObjectIdentifier.init), sessions: app.sessions.map(WeakSession.init), checkMarked: checkMarked, attempt: attempt, finished: finished)
+        let sessions = session.map { [$0] } ?? app.sessions
+        let next = Candidate(token: token, now: now, producer: producer.map(ObjectIdentifier.init), sessions: sessions.map(WeakSession.init), checkMarked: checkMarked, attempt: attempt, finished: finished)
         let old = take()
         latestSubmission = next.id
         candidate = next
@@ -209,6 +296,11 @@ package final class ReplacementQueue {
 
     /// A session went: the held candidate is dropped once none it was held for is left.
     func destroyed(_ session: ExactSession) {
+        let removedSession = heldSessions.remove(ObjectIdentifier(session)) != nil
+        let prefix = "\(session.label):"
+        let before = packageHolds.count
+        packageHolds = packageHolds.filter { !$0.hasPrefix(prefix) }
+        if removedSession || packageHolds.count != before { changed() }
         guard let held = candidate,
               !held.sessions.contains(where: { $0.session.map { $0 !== session && $0.state != .destroyed } ?? false })
         else { return }
@@ -304,6 +396,7 @@ package final class ReplacementQueue {
             if transitioning((root as? UIWindow)?.rootViewController) { return "gesture" }
             #endif
         }
+        if sessions.contains(where: { heldSessions.contains(ObjectIdentifier($0)) }) || !packageHolds.isEmpty { return "app" }
         return nil
     }
 
@@ -321,8 +414,9 @@ package final class ReplacementQueue {
 
     /// What a view under `root` says the person holds: a gesture recognizer
     /// that has begun and not ended and, on UIKit, a first responder with
-    /// marked text or a scroll view following a finger. UIKit cancels a
-    /// view's touch when a scroll view's pan takes it, with the finger still down
+    /// marked text or a scroll view tracking, dragging or decelerating. UIKit
+    /// cancels a view's touch when a scroll view's pan takes it, with the
+    /// finger still down
     /// ([`cancelsTouchesInView`](https://developer.apple.com/documentation/uikit/uigesturerecognizer/cancelstouchesinview)).
     private func held(under root: PlatformView) -> String? {
         var views = [root]
@@ -331,7 +425,7 @@ package final class ReplacementQueue {
             let recognizers = view.gestureRecognizers
             #else
             if view.isFirstResponder, (view as? UITextInput)?.markedTextRange != nil { return "composition" }
-            if let scroll = view as? UIScrollView, scroll.isTracking || scroll.isDragging { return "gesture" }
+            if let scroll = view as? UIScrollView, scroll.isTracking || scroll.isDragging || scroll.isDecelerating { return "gesture" }
             let recognizers = view.gestureRecognizers ?? []
             #endif
             for recognizer in recognizers where recognizer.state == .began || recognizer.state == .changed {

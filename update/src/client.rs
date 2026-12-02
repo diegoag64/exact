@@ -23,7 +23,9 @@
 use crate::binary::{Activate, Baked};
 use crate::envelope::sha256_hex;
 use crate::store::{
-    Check, EmbeddedAsset, Generation, PreparedSelection, Selection, SelectionRefusal, Status, Store,
+    refusal::{self, Refusal},
+    Check, EmbeddedAsset, Generation, PreparedSelection, Selection, SelectionRefusal, Status,
+    Store,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -71,6 +73,8 @@ pub struct Client {
     booted_selection: bool,
     started: bool,
     succeeded: bool,
+    /// Non-leaking classification of the last refused check or boot selection.
+    last_refusal: Option<Refusal>,
     /// Shared with every check begun and not yet finished or dropped.
     checks: std::sync::Arc<()>,
 }
@@ -90,7 +94,7 @@ pub struct CheckRequest {
 pub struct DownloadedCheck {
     dir: PathBuf,
     head: String,
-    downloaded: Result<crate::store::Downloaded, String>,
+    downloaded: Result<crate::store::Downloaded, (String, Refusal)>,
     embedded: HashMap<String, Option<EmbeddedAsset>>,
     check: std::sync::Arc<()>,
 }
@@ -180,6 +184,7 @@ impl Client {
             booted_selection: false,
             started: false,
             succeeded: false,
+            last_refusal: None,
             checks: Default::default(),
         })
     }
@@ -220,7 +225,25 @@ impl Client {
     /// a corrupt plan returns refreshed fallback status instead of booting or
     /// counting that selection.
     pub fn prepare_selected(&mut self) -> Result<Option<PreparedSelection>, SelectionRefusal> {
-        let prepared = self.store.prepare_selected();
+        let selected_seq = self.store.select().seq;
+        let prepared = self.store.prepare_selected().and_then(|candidate| {
+            if let Some(selection) = &candidate {
+                if let Err(reason) = self.require_module_pair(selection) {
+                    return Err(self.store.refuse_prepared(&selection.generation, reason));
+                }
+            }
+            Ok(candidate)
+        });
+        let prepared = match prepared {
+            Ok(ok) => Ok(ok),
+            Err(mut refusal) => {
+                let r = Refusal::new("boot", selected_seq);
+                self.last_refusal = Some(r);
+                refusal.status.refused_reason = r.reason;
+                refusal.status.refused_seq = r.seq;
+                Err(refusal)
+            }
+        };
         self.booted_selection = matches!(prepared, Ok(Some(_)));
         prepared
     }
@@ -269,10 +292,12 @@ impl Client {
     /// together so a host cannot publish one without the other.
     pub fn entry_refused(&mut self, entry: &str, why: &str) -> (String, Status) {
         self.booted_selection = false;
+        let refused_seq = self.store.select().seq;
         self.store.entry_refused();
+        self.last_refusal = Some(Refusal::new("boot", refused_seq));
         (
             format!("exact update: entry {entry} refused at boot: {why}; booted entry zero"),
-            self.store.status(),
+            self.status(),
         )
     }
 
@@ -286,7 +311,12 @@ impl Client {
         why: impl Into<String>,
     ) -> SelectionRefusal {
         self.booted_selection = false;
-        self.store.refuse_prepared(generation, why)
+        let mut refusal = self.store.refuse_prepared(generation, why);
+        let r = Refusal::new("corrupt", generation.seq);
+        self.last_refusal = Some(r);
+        refusal.status.refused_reason = r.reason;
+        refusal.status.refused_seq = r.seq;
+        refusal
     }
 
     /// First pixel: the selection that booted is good (LLP 1026 D11), once
@@ -300,13 +330,29 @@ impl Client {
         Ok(())
     }
 
+    /// Record a non-leaking check refusal (for example when `begin_check`
+    /// fails because no update origin is configured) and return its host-log
+    /// [`Outcome`].
+    pub fn refuse_check(&mut self, reason: &'static str, why: String) -> Outcome {
+        self.last_refusal = Some(Refusal::new(reason, 0));
+        Outcome::Refused(why)
+    }
+
+    /// Record a non-leaking live-activation refusal (`deliveryActivate()` /
+    /// `immediate`) without disturbing the running generation or the staged
+    /// entry on disk (#2470).
+    pub fn refuse_activation(&mut self, seq: u64, why: &str) -> Status {
+        self.last_refusal = Some(refusal::classify_activation(why, seq));
+        self.status()
+    }
+
     /// One check against the head, over the host's `fetch` — every URL the
     /// store needs goes through it, the head first. Never an error: a
     /// refusal is an [`Outcome`] the host logs.
     pub fn check(&mut self, fetch: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Outcome {
         match self.begin_check() {
             Ok(request) => self.finish_check(request.fetch(fetch)),
-            Err(why) => Outcome::Refused(why),
+            Err(why) => self.refuse_check("origin", why),
         }
     }
 
@@ -329,7 +375,10 @@ impl Client {
     /// applied; boot and activation state changed during the fetch survives.
     pub fn finish_check(&mut self, downloaded: DownloadedCheck) -> Outcome {
         if downloaded.dir != self.dir() || self.head_url.as_deref() != Some(&downloaded.head) {
-            return Outcome::Refused("the update client changed during its check".into());
+            return self.refuse_check(
+                "refused",
+                "the update client changed during its check".into(),
+            );
         }
         // Another check still outstanding may have written an entry and
         // blobs that no record names yet: collection waits for the last.
@@ -339,22 +388,57 @@ impl Client {
         let head = downloaded.head;
         let downloaded = match downloaded.downloaded {
             Ok(downloaded) => downloaded,
-            Err(why) => return Outcome::Refused(why),
+            Err((why, refusal)) => {
+                self.last_refusal = Some(refusal);
+                return Outcome::Refused(why);
+            }
         };
+        let seq = downloaded.envelope.stream.seq;
         let mut embedded = |name: &str| self.embedded.get(name).cloned().flatten();
         match self
             .store
             .finish_check(downloaded, &head, &mut embedded, collect)
         {
-            Ok(Check::Current { .. }) => Outcome::Current,
-            Ok(Check::Staged { entry, seq, .. }) => Outcome::Staged { entry, seq },
-            Err(why) => Outcome::Refused(why),
+            Ok(Check::Current { .. }) => {
+                self.last_refusal = None;
+                Outcome::Current
+            }
+            Ok(Check::Staged { entry, seq, .. }) => {
+                self.last_refusal = None;
+                Outcome::Staged { entry, seq }
+            }
+            Err(why) => {
+                self.last_refusal = Some(refusal::classify(&why, seq));
+                Outcome::Refused(why)
+            }
         }
     }
 
     /// The staged generation, pinned but not applied.
     pub fn prepare_activation(&mut self) -> Result<Option<PreparedSelection>, String> {
-        self.store.prepare_activation()
+        let selection = self.store.prepare_activation()?;
+        if let Some(candidate) = &selection {
+            self.require_module_pair(candidate)?;
+        }
+        Ok(selection)
+    }
+
+    fn require_module_pair(&self, selection: &PreparedSelection) -> Result<(), String> {
+        if !self.baked.requires_typescript_pair {
+            return Ok(());
+        }
+        let names = selection.assets.names();
+        let typescript: Vec<&str> = names
+            .iter()
+            .map(String::as_str)
+            .filter(|name| name.starts_with("typescript/"))
+            .collect();
+        if typescript != ["typescript/app.hbc", "typescript/app.module.json"]
+            || names.iter().any(|name| name.starts_with("rust/"))
+        {
+            return Err("signed generation requires its TypeScript module pair".into());
+        }
+        Ok(())
     }
 
     /// Commit the exact candidate accepted by the host. A new generation
@@ -364,6 +448,7 @@ impl Client {
         self.started = false;
         self.succeeded = false;
         self.booted_selection = true;
+        self.last_refusal = None;
         Ok(())
     }
 
@@ -374,7 +459,12 @@ impl Client {
 
     /// What the app and the agent are told (`Store::status`).
     pub fn status(&self) -> Status {
-        self.store.status()
+        let mut status = self.store.status();
+        if let Some(refusal) = self.last_refusal {
+            status.refused_reason = refusal.reason;
+            status.refused_seq = refusal.seq;
+        }
+        status
     }
 }
 
@@ -510,6 +600,43 @@ mod tests {
             c.check(&mut fetch).to_string(),
             "refused: down: https://o.example/.exact/prod/abc/exact.json"
         );
+        // Refusal status reports a typed non-leaking code, never the raw URL.
+        assert_eq!(c.status().refused_reason, "network");
+        assert_eq!(c.status().refused_seq, 0);
+        // A rollback head carries its refused seq and clears once a valid check succeeds.
+        let plan_v2 = b"plan-v2";
+        let plan_v1 = b"plan-v1";
+        let mut fetch_v2 = |url: &str| -> Result<Vec<u8>, String> {
+            if url.ends_with("exact.json") {
+                Ok(head(2, plan_v2))
+            } else {
+                Ok(plan_v2.to_vec())
+            }
+        };
+        assert!(matches!(
+            c.check(&mut fetch_v2),
+            Outcome::Staged { seq: 2, .. }
+        ));
+        assert_eq!(c.status().refused_reason, "");
+        assert_eq!(c.status().refused_seq, 0);
+        let mut fetch_v1 = |url: &str| -> Result<Vec<u8>, String> {
+            if url.ends_with("exact.json") {
+                Ok(head(1, plan_v1))
+            } else {
+                Ok(plan_v1.to_vec())
+            }
+        };
+        assert!(matches!(c.check(&mut fetch_v1), Outcome::Refused(_)));
+        assert_eq!(c.status().refused_reason, "rollback");
+        assert_eq!(c.status().refused_seq, 1);
+        // Live activation refusal populates refusedReason and refusedSeq without dropping staged (#2470).
+        let refused = c.refuse_activation(2, "boot: Runner(Data { resource: \"hello\" })");
+        assert_eq!(refused.refused_reason, "boot");
+        assert_eq!(refused.refused_seq, 2);
+        assert!(refused.staged);
+        let incompatible = c.refuse_activation(2, "Rust replacement is disabled in this binary");
+        assert_eq!(incompatible.refused_reason, "incompatible");
+        assert_eq!(incompatible.refused_seq, 2);
         let _ = std::fs::remove_dir_all(&base);
         let _ = std::fs::remove_dir_all(&assets);
     }
@@ -789,6 +916,132 @@ mod tests {
         ));
         let prepared = client.prepare_activation().unwrap().unwrap();
         assert_eq!(&*prepared.plan, b"plan one");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows durable store is not qualified (LLP 1026 D11a)"
+    )]
+    fn hermes_binary_with_rust_off_requires_signed_typescript_module_pair() {
+        let compat = r#"{"id":"abc","inputs":{"app":"com.exact.t","keys":null,"trust":"development","store":{"L":"A"},"executors":["hermes","native"],"rustMode":"off"},"delivery":{"activate":"next-launch","channel":"prod","origin":"https://o.example"}}"#;
+        let head_with_assets = |seq: u64, plan: &[u8], assets: &[(&str, &[u8])]| {
+            let mut blobs = std::collections::HashMap::<String, Vec<u8>>::new();
+            blobs.insert(sha256_hex(plan), plan.to_vec());
+            let mut cards = Vec::new();
+            for (name, bytes) in assets {
+                let sha = sha256_hex(bytes);
+                blobs.insert(sha.clone(), bytes.to_vec());
+                cards.push(serde_json::json!({
+                    "name": name,
+                    "sha256": sha,
+                    "bytes": bytes.len(),
+                    "url": format!("../../blobs/{sha}")
+                }));
+            }
+            let index = serde_json::to_vec(&serde_json::json!({ "assets": cards })).unwrap();
+            let index_sha = sha256_hex(&index);
+            blobs.insert(index_sha.clone(), index.clone());
+            let envelope = serde_json::json!({
+                "exact": 1,
+                "app": { "id": "com.exact.t" },
+                "stream": { "channel": "prod", "compatibilityId": "abc", "seq": seq },
+                "plan": {
+                    "sha256": sha256_hex(plan),
+                    "bytes": plan.len(),
+                    "url": format!("../../blobs/{}", sha256_hex(plan))
+                },
+                "assets": {
+                    "sha256": index_sha,
+                    "bytes": index.len(),
+                    "count": assets.len(),
+                    "url": format!("../../blobs/{index_sha}")
+                }
+            });
+            (serde_json::to_vec(&envelope).unwrap(), blobs)
+        };
+
+        // Plan-only, incomplete TS pair, and rust/-bearing bundles are refused on both activation and launch.
+        for (label, assets) in [
+            ("plan-only", vec![]),
+            ("incomplete-ts", vec![("typescript/app.hbc", &b"hbc"[..])]),
+            (
+                "rust-pair",
+                vec![
+                    ("rust/app.module.json", &b"{}"[..]),
+                    ("rust/app.module.wasm", &b"wasm"[..]),
+                ],
+            ),
+            (
+                "both-pairs",
+                vec![
+                    ("typescript/app.hbc", &b"hbc"[..]),
+                    ("typescript/app.module.json", &b"{}"[..]),
+                    ("rust/app.module.json", &b"{}"[..]),
+                ],
+            ),
+        ] {
+            let base = temp(&format!("ts-pair-refuse-{label}"));
+            let mut client =
+                Client::open_at(&base, &base, compat, b"embedded", Some(ORIGIN)).unwrap();
+            let (env_bytes, blobs) = head_with_assets(1, b"plan v1", &assets);
+            let outcome = client.check(&mut |url| {
+                if url.ends_with("exact.json") {
+                    Ok(env_bytes.clone())
+                } else {
+                    let sha = url.rsplit('/').next().unwrap();
+                    Ok(blobs.get(sha).unwrap().clone())
+                }
+            });
+            assert!(
+                matches!(outcome, Outcome::Staged { seq: 1, .. }),
+                "{label}: {outcome:?}"
+            );
+            assert!(
+                client.prepare_activation().is_err(),
+                "{label}: prepare_activation must refuse"
+            );
+            let mut relaunch =
+                Client::open_at(&base, &base, compat, b"embedded", Some(ORIGIN)).unwrap();
+            assert!(
+                relaunch.prepare_selected().is_err(),
+                "{label}: prepare_selected must refuse and fall back to entry zero"
+            );
+            assert_eq!(relaunch.status().entry, None, "{label}");
+            let _ = std::fs::remove_dir_all(&base);
+        }
+
+        // Complete signed TypeScript module pair succeeds on both activation and launch.
+        let base = temp("ts-pair-admit");
+        let mut client = Client::open_at(&base, &base, compat, b"embedded", Some(ORIGIN)).unwrap();
+        let (env_bytes, blobs) = head_with_assets(
+            1,
+            b"plan v2",
+            &[
+                ("typescript/app.hbc", b"hbc"),
+                ("typescript/app.module.json", b"{}"),
+            ],
+        );
+        let outcome = client.check(&mut |url| {
+            if url.ends_with("exact.json") {
+                Ok(env_bytes.clone())
+            } else {
+                let sha = url.rsplit('/').next().unwrap();
+                Ok(blobs.get(sha).unwrap().clone())
+            }
+        });
+        assert!(matches!(outcome, Outcome::Staged { seq: 1, .. }));
+        assert_eq!(
+            &*client.prepare_activation().unwrap().unwrap().plan,
+            b"plan v2"
+        );
+        let mut relaunch =
+            Client::open_at(&base, &base, compat, b"embedded", Some(ORIGIN)).unwrap();
+        assert_eq!(
+            &*relaunch.prepare_selected().unwrap().unwrap().plan,
+            b"plan v2"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }

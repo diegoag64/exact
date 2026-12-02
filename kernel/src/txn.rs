@@ -1333,6 +1333,9 @@ fn invalidate_text(arena: &mut NodeArena, layout: &mut dyn LayoutMirror, slot: u
     arena.flags_mut(owner).insert(NodeFlags::TEXT_DIRTY);
     if let Some(node) = arena.taffy(owner) {
         layout.mark_dirty(node);
+        if let Some(tree) = layout.tree() {
+            tree.runs_changed(arena, owner, node);
+        }
     }
 }
 
@@ -1421,7 +1424,9 @@ pub(crate) fn style_changed(
         control_env_changed(arena, layout, slot);
         receipt.layout_invalidated = true;
     }
-    if mask.intersects(StyleMask::LAYOUT) {
+    if mask.intersects(StyleMask::LAYOUT)
+        || crate::style::fixed::style_changed(arena, layout, slot, &mask)
+    {
         arena.flags_mut(slot).insert(NodeFlags::STYLE_DIRTY);
         if let Some(node) = arena.taffy(slot) {
             layout.restyle(arena, slot, node);

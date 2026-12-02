@@ -16,7 +16,11 @@ import ExactKit
 /// controller of its own.
 final class PlainTab: UIViewController {
     private(set) var route: RouteController?
-    weak var host: NavigationHost?
+    private weak var hostRef: NavigationHost?
+    var host: NavigationHost? {
+        get { hostRef?.livePresenter != nil ? hostRef : nil }
+        set { hostRef = newValue }
+    }
     /// At launch only the content is mounted here. Its controller receives
     /// its first containment and appearance from the real owner.
     var bootContent = false
@@ -112,9 +116,20 @@ final class PendingTab: UIViewController {
 }
 
 extension NavigationHost {
+    static func tabSplitWidth(_ said: String?) -> Double? {
+        guard let said, !said.isEmpty, said.count <= 6, said.first != "0",
+              said.allSatisfy(\.isASCII), said.allSatisfy(\.isNumber),
+              let value = Double(said), value >= 1 else { return nil }
+        return value
+    }
+
+    static func tabSplitAsked(_ said: String?) -> Bool {
+        said == "split" || tabSplitWidth(said) != nil
+    }
+
     func tabWantsSplit(_ route: RouteController?) -> Bool {
         UIDevice.current.userInterfaceIdiom == .pad && !ExactEnv.authoredChrome &&
-            route?.node.props["navigationSplit"] == "split" &&
+            Self.tabSplitAsked(route?.node.props["navigationSplit"]) &&
             !NavigationRules.presents(route?.node.props["navigationPresentation"])
     }
 
@@ -125,10 +140,10 @@ extension NavigationHost {
     /// the one stack of a root without tabs: a split's two columns.
     var primaryStacks: [UIViewController] {
         if let bootOwner { return [bootOwner] }
-        guard !tabPanels.isEmpty else { return [primaryNavigation, split?.detail].compactMap { $0 } }
+        guard !tabPanels.isEmpty else { return [primaryNavigation, split?.detail, split?.inspector].compactMap { $0 } }
         let held = moreTab
         return tabPanels.indices.flatMap { index -> [UIViewController] in
-            if let columns = tabSplits[tabPanels[index]] { return [columns.list, columns.detail] }
+            if let columns = tabSplits[tabPanels[index]] { return [columns.list, columns.detail] + [columns.inspector].compactMap { $0 } }
             return [index == held ? more : routesStack(index)].compactMap { $0 }
         }
     }
@@ -147,7 +162,7 @@ extension NavigationHost {
     func makeTabStack(_ panel: UInt32, _ routes: [RouteController], navigation: Bool) -> UIViewController {
         if tabWantsSplit(routes.first) {
             // The tab's first route asked (LLP 1127 D19), whatever the runner has yet answered
-            let requested = StackSplit(asked: true, list: nil, width: nil, rows: [:])
+            let requested = StackSplit(asked: true, list: nil, width: Self.tabSplitWidth(routes.first?.node.props["navigationSplit"]), rows: [:])
             let rule = splitRule(routes.first) ?? nil
             let columns = makeSplit(first: routes, rule: rule ?? requested)
             tabSplits[panel] = columns
@@ -174,10 +189,12 @@ extension NavigationHost {
             setRoutes(routes, in: plain)
             return plain
         }
-        let nav = makeNavigation(first: routes.first?.node)
-        prepareRoutes(routes, in: nav)
-        nav.setViewControllers(routes, animated: false)
-        watchPops(nav)
+        let nav = makeNavigation(first: routes.first?.node, lazy: routes.isEmpty)
+        if !routes.isEmpty {
+            prepareRoutes(routes, in: nav)
+            nav.setViewControllers(routes, animated: false)
+            watchPops(nav)
+        }
         return nav
     }
 
@@ -189,12 +206,16 @@ extension NavigationHost {
     func setRoutes(_ routes: [RouteController], in stack: UIViewController) {
         let nav = stack as? UINavigationController
         if let nav, nav.stackRoutes.isEmpty, let first = routes.first {
-            nav.setNavigationBarHidden(!(barShows(nav) && bar(of: first.node, pushed: false) != .hidden), animated: false)
+            prepareBar(nav)
+            let hidden = !(barShows(nav) && bar(of: first.node, pushed: false) != .hidden)
+            nav.setNavigationBarHidden(hidden, animated: false)
+            stacks[ObjectIdentifier(nav)]?.hidBar = hidden
         }
         prepareRoutes(routes, in: stack)
         if let plain = stack as? PlainTab { return plain.show(routes.first) }
         guard let nav else { return }
         if !nav.stackRoutes.elementsEqual(routes, by: ===) { writeStack(nav.stackFront + routes, in: nav, animated: false) }
+        if !routes.isEmpty { watchPops(nav) }
     }
 
     /// Build the tabs More's list shows a row for that the runner has not
@@ -224,8 +245,8 @@ extension NavigationHost {
     func syncNextTurn() {
         guard !resyncOwed else { return }
         resyncOwed = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+        DispatchQueue.main.async { [weak self, weak presenter = livePresenter] in
+            guard let self, let presenter else { return }
             let held = pendingSync
             // Let UIKit first apply what it deferred to layout (More shows a tab selected in code in a later turn,
             // LLP 1075.003 §9.16), so More's delegate calls and the press they make run before this sync, not inside
@@ -273,6 +294,7 @@ extension NavigationHost {
         guard nav !== adoptedMore else { return }
         if let old = adoptedMore { retireStack(old) }
         registerStack(nav)
+        prepareBar(nav)
         adoptedMore = nav
         #endif
     }

@@ -2,28 +2,29 @@ import { expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { suiteBrowser } from '../../scripts/agent-launch.mjs';
+import { engineTests } from '../../scripts/coverage.mjs';
 import { hostFixtureFile } from '../web/tests/glue-fixture.mjs';
 
 // The runtime's modules in Chrome, over an empty `#exact-root`.
 const root = resolve(import.meta.dir, '../..');
-async function fixture(run) {
+async function fixture(run, engine = 'chromium') {
   let browser, server;
   try {
     server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
       const path = new URL(request.url).pathname;
       if (path === '/favicon.ico') return new Response(null, { status: 204 });
       if (path === '/app.css') return new Response('');
-      if (path === '/') return new Response('<link rel="stylesheet" href="/app.css"><div id="exact-root"></div>', { headers: { 'content-type': 'text/html' } });
+      if (path === '/') return new Response('<!doctype html><link rel="stylesheet" href="/app.css"><div id="exact-root"></div>', { headers: { 'content-type': 'text/html' } });
       if (path.endsWith('/names.js')) return new Response('export const sourceTypes={};', { headers: { 'content-type': 'text/javascript' } });
       const local = path.startsWith('/host/') ? resolve(root, '.' + path) : resolve(root, 'host', path.slice(1));
       const file = existsSync(local) ? local : resolve(root, 'host/web-js', path.split('/').pop());
       const actual = existsSync(file) ? file : resolve(root, 'host/web', path.split('/').pop());
       return new Response(hostFixtureFile(actual), { headers: { 'content-type': path.endsWith('.css') ? 'text/css' : 'text/javascript' } });
     } });
-    browser = await suiteBrowser('chromium');
+    browser = await suiteBrowser(engine);
     const page = await browser.newPage();
     await page.goto(server.url.href);
-    await run(page);
+    await run(page, browser);
   } finally { await browser?.close(); server?.stop(true); }
 }
 
@@ -127,6 +128,7 @@ test('autofocus candidates follow DOM order after a move and are offered only on
 
 test.each([false, true])('deferred adoption preserves autofocus suppression (carried reload: %s)', carried => fixture(async page => {
   const result = await page.evaluate(async carried => {
+    await import('/host/web-js/page-checkpoint.js'); // hears the reader's acts on waiting rows
     const rt = await import('/host/web-js/rt.js');
     const { prepareDev } = await import('/host/web-js/checkpoint.js');
     const root = document.getElementById('exact-root');
@@ -164,6 +166,7 @@ test.each([false, true])('deferred adoption preserves autofocus suppression (car
 // A row waiting for its adoption slice has run no `h()`: its rendered field is a candidate from the mount's offer on.
 test.each(['earlier', 'parsed'])('a rendered field awaiting adoption is a candidate at mount (%s)', mode => fixture(async page => {
   const result = await page.evaluate(async mode => {
+    await import('/host/web-js/page-checkpoint.js'); // hears the reader's acts on waiting rows
     const rt = await import('/host/web-js/rt.js');
     const root = document.getElementById('exact-root');
     root.innerHTML = '<div>' + '<div></div>'.repeat(5) + '<div><input autofocus></div>' + '<div></div>'.repeat(4) + '</div><input autofocus>';
@@ -195,6 +198,224 @@ test.each(['earlier', 'parsed'])('a rendered field awaiting adoption is a candid
   // Offered at mount, the waiting field takes the focus (or keeps the parser's); the field after it waits its turn.
   expect(result).toEqual({ atMount: 'waiting', afterCommit: mode === 'parsed' ? 'after' : 'waiting', identity: true });
 }));
+
+// Rows wait under two lists and under a list inside the first list's rows, with every slice held.
+test('a list that changes adopts its own waiting rows and leaves the other lists\' to their slices', () => fixture(async page => {
+  const result = await page.evaluate(async () => {
+    await import('/host/web-js/page-checkpoint.js'); // hears the reader's acts on waiting rows
+    const rt = await import('/host/web-js/rt.js');
+    const root = document.getElementById('exact-root');
+    const group = '<section>' + '<b></b>'.repeat(3) + '</section>';
+    root.innerHTML = `<div>${group.repeat(6)}</div><div>${'<p></p>'.repeat(4)}</div>`;
+    const rendered = [...root.querySelectorAll('section, b, p')];
+    rt.checkpoint().kept = new Map();
+    const now = performance.now.bind(performance), postTask = scheduler.postTask;
+    let elapsed = now(), slice = null;
+    const built = { group: 0, inner: 0, other: 0 }, steps = [];
+    let lists;
+    // Whether each list still holds rows that wait (`each`'s record for shared.js).
+    const waiting = n => [...(n.$r ? [n.$r().lazy] : []), ...(n.kids ?? []).flatMap(waiting)];
+    const step = name => steps.push([name, built.group, built.inner, built.other]);
+    const inner = rt.sig([0, 1, 2]), other = rt.sig([0, 1, 2, 3]);
+    performance.now = () => elapsed += 100;
+    scheduler.postTask = f => { slice = f; return new Promise(() => {}); };
+    try {
+      rt.mount(() => lists = rt.scope(() => {
+        rt.each(rt.h(root, 'div', 0, 0, 0), () => [0, 1, 2, 3, 4, 5], item => item(), (p, item) => {
+          built.group++;
+          rt.each(rt.h(p, 'section', 0, 0, 0), item() ? () => [0, 1, 2] : inner, item => item(), p => { built.inner++; rt.h(p, 'b', 0, 0, 0); }, 1);
+        }, 1);
+        rt.each(rt.h(root, 'div', 0, 0, 0), other, item => item(), p => { built.other++; rt.h(p, 'p', 0, 0, 0); }, 1);
+      }));
+      performance.now = now;
+      step('mount');
+      rt.commit(() => rt.W(other, [3, 0, 1, 2, 4]));
+      step('the second list changes');
+      rt.commit(() => rt.W(inner, [2, 1]));
+      step('the first group\'s list changes');
+      root.firstChild.children[4].lastChild.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      step('a press in the fifth group');
+      while (slice) { const f = slice; slice = null; f(); }
+      step('the slices');
+    } finally { performance.now = now; scheduler.postTask = postTask; }
+    const kept = rendered.filter(e => e.isConnected);
+    return { steps, kept: kept.length, adopted: kept.every(e => e.$exactTree), settled: rt.inflight.n, waiting: waiting(lists),
+      shape: [...root.children].map(list => [...list.children].map(e => e.children.length)),
+      afresh: rt.journal.filter(line => line.includes('afresh')) };
+  });
+  expect(result.steps).toEqual([
+    ['mount', 1, 1, 1],
+    ['the second list changes', 1, 1, 5],
+    ['the first group\'s list changes', 1, 3, 5],
+    ['a press in the fifth group', 2, 6, 5],
+    ['the slices', 6, 18, 5],
+  ]);
+  // Every rendered element but the removed `b` is the one the plan now owns, and no list holds a row that waited.
+  expect(result).toMatchObject({ kept: 27, adopted: true, settled: 0, afresh: [], waiting: [false, false, false, false, false, false, false, false],
+    shape: [[2, 3, 3, 3, 3, 3], [0, 0, 0, 0, 0]] });
+}));
+
+// LLP 1048.001 D5. Rows 1 to 12 wait for their slices, which never run. Each from the third on is rendered otherwise
+// than the plan builds it, so adopting it builds it afresh. Whether a press ends in a click, and where it lands, is
+// the browser's, so the browser's own input is what these drive.
+const engineTest = await engineTests(['chromium', 'webkit']);
+// WebKit's Tab stops at fields only; with Option it stops at a button too.
+const TAB = { chromium: 'Tab', webkit: 'Alt+Tab' };
+for (const engine of ['chromium', 'webkit']) engineTest[engine](`a press, a key or an edit on a waiting row built afresh reaches the new row's control on ${engine}`, () => fixture(async (page, browser) => {
+  const render = () => {
+    const root = document.getElementById('exact-root');
+    const pick = i => `<button data-exact-on="press" data-testid="pick-${i}">Pick ${i}</button>`;
+    const field = i => `<input data-exact-on="input" data-testid="field-${i}">`;
+    const stale = i => `<section>${pick(i)}${field(i)}</section>`;
+    root.innerHTML = '<div>' + [
+      `<div>${pick(0)}${field(0)}</div>`,
+      `<div>${pick(1)}${field(1)}</div>`,
+      // Another button stands where this one was rendered.
+      `<div><button data-exact-on="press" data-testid="archive-2">Apply</button><i></i></div>`,
+      // The same controls, and the row differs after them, as the eighth row does.
+      `<div>${pick(3)}${field(3)}<i></i></div>`,
+      stale(4),
+      `<section><input type="checkbox" data-exact-on="change" data-testid="check-5"></section>`,
+      `<section><input type="range" data-exact-on="input" data-testid="range-6"></section>`,
+      `<div>${field(7)}<i></i></div>`,
+      stale(8), stale(9), stale(10), stale(11), stale(12),
+      // The same button under another row element, and under another label.
+      stale(13),
+      `<div><button data-exact-on="press" data-testid="pick-14">Choose</button>${field(14)}<i></i></div>`,
+      stale(15),
+      `<div><button data-exact-on="press" data-testid="pick-16">Choose</button><i></i></div>`,
+      // A link with no handler of its own.
+      `<section><a href="#seventeen" data-testid="link-17">Seventeen</a></section>`,
+    ].join('') + '</div>';
+    for (const e of root.firstChild.children) e.dataset.rendered = '';
+    // What the reader typed and selected before the runtime ran.
+    const typed = root.querySelector('[data-testid=field-3]');
+    typed.value = 'early';
+    typed.focus();
+    typed.setSelectionRange(1, 3);
+  };
+  const mount = async (early = [['click', 'archive-2'], ['click', 'pick-3'], ['input', 'field-3']]) => {
+    await import('/host/web-js/page-checkpoint.js');
+    const rt = await import('/host/web-js/rt.js');
+    const root = document.getElementById('exact-root'), at = name => root.querySelector(`[data-testid=${name}]`);
+    // What capture.js kept of the reader's acts before the runtime ran.
+    globalThis.exact = { taps: () => early.map(([type, name]) => ({ type, target: at(name) })) };
+    rt.checkpoint().kept = new Map();
+    const heard = [];
+    root.addEventListener('focusin', ev => ev.target.dataset.testid === 'field-7' && heard.push('focusin field-7'));
+    root.addEventListener('beforeinput', ev => heard.push(`beforeinput ${ev.target.dataset.testid} ${ev.data}`));
+    root.addEventListener('click', ev => ev.target.localName === 'a' && heard.push(`click ${ev.target.dataset.testid}`));
+    globalThis.state = () => ({
+      heard: heard.splice(0),
+      afresh: [...root.firstChild.children].flatMap((e, i) => 'rendered' in e.dataset ? [] : [i]),
+      dropped: rt.journal.filter(line => line.includes(' dropped ')).map(line => line.slice(line.indexOf(' ') + 1)),
+      focus: document.activeElement.dataset.testid ?? null,
+    });
+    const now = performance.now.bind(performance), scheduler = globalThis.scheduler;
+    let elapsed = now();
+    // The adoption's budget ends with the first row, and no slice runs.
+    performance.now = () => elapsed += 100;
+    Object.defineProperty(globalThis, 'scheduler', { value: { postTask: () => new Promise(() => {}) }, configurable: true });
+    try {
+      rt.mount(() => rt.each(rt.h(root, 'div', 0, 0, 0), () => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17], item => item(), (p, item) => {
+        const i = item(), row = rt.h(p, 'div', 0, 0, 0);
+        if (i === 17) return rt.h(row, 'a', 0, { href: '#seventeen', 'data-testid': 'link-17' }, 'Seventeen');
+        const value = (type, kind, name) => rt.on(rt.h(row, 'input', 0, { ...(type ? { type } : {}), 'data-exact-on': kind, 'data-testid': `${name}-${i}` }, 0), kind, value => heard.push(`${name} ${i} ${value}`), rt.onValue);
+        if (i === 5) return value('checkbox', 'change', 'check');
+        if (i === 6) return value('range', 'input', 'range');
+        if (i !== 7) rt.on(rt.h(row, 'button', 0, { 'data-exact-on': 'press', 'data-testid': i === 2 ? 'delete-2' : `pick-${i}` }, i === 2 ? 'Apply' : `Pick ${i}`), 'press',
+          ([shift, , , , x]) => heard.push(`${i === 2 ? 'delete' : 'pick'} ${i}${shift ? ' shift' : ''}${x > 0 ? ' at' : ''}`), rt.onPress);
+        if (i !== 16) value(0, 'input', 'field');
+        if ([3, 7, 14, 16].includes(i)) rt.h(row, 'b', 0, 0, 0);
+      }, 1));
+    } finally {
+      performance.now = now;
+      Object.defineProperty(globalThis, 'scheduler', { value: scheduler, configurable: true });
+    }
+  };
+  // The driver's own `click` and `tap` act again when their target leaves the document under them, so these press at
+  // a point.
+  const center = async (on, name) => { const box = await on.getByTestId(name).boundingBox(); return [box.x + box.width / 2, box.y + box.height / 2]; };
+  const state = (on = page) => on.evaluate(() => state());
+  await page.evaluate(render);
+  // The pointer rests on a waiting row as the runtime starts.
+  await page.mouse.move(...await center(page, 'pick-10'));
+  await page.evaluate(mount);
+  // An early press and edit go to the same controls of the row built afresh for them, whose field shows what the reader
+  // left in it, selection included. The press on a button that another took the place of is dropped. The row under
+  // the pointer is built afresh as the runtime starts.
+  expect(await state()).toEqual({ heard: ['pick 3', 'field 3 early'], afresh: [2, 3, 10], dropped: ['document: an early click was dropped (its element is gone)'], focus: 'field-3' });
+  expect(await page.getByTestId('field-3').evaluate(e => [e.value, e.selectionStart, e.selectionEnd])).toEqual(['early', 1, 3]);
+  // A key in the field that held the focus is the new field's, over the selection, and its edit is heard before it.
+  await page.keyboard.press('k');
+  expect(await state()).toMatchObject({ heard: ['beforeinput field-3 k', 'field 3 ekly'], focus: 'field-3' });
+  // A press with no move before it finds the new button.
+  await page.mouse.down();
+  await page.mouse.up();
+  expect(await state()).toMatchObject({ heard: ['pick 10 at'], afresh: [2, 3, 10] });
+  // A row that is the plan's projection is adopted in place.
+  await page.getByTestId('pick-1').click();
+  expect(await state()).toMatchObject({ heard: ['pick 1 at'], afresh: [2, 3, 10] });
+  // The pointer reaching a row builds it afresh, so the press is the browser's own on the new button, with its keys.
+  await page.keyboard.down('Shift');
+  await page.mouse.click(...await center(page, 'pick-4'));
+  await page.keyboard.up('Shift');
+  expect(await state()).toMatchObject({ heard: ['pick 4 shift at'], afresh: [2, 3, 4, 10] });
+  // Shift let go while the button is held changes nothing but the click's keys.
+  await page.mouse.move(...await center(page, 'pick-11'));
+  await page.keyboard.down('Shift');
+  await page.mouse.down();
+  await page.keyboard.up('Shift');
+  await page.mouse.up();
+  expect(await state()).toMatchObject({ heard: ['pick 11 at'], afresh: [2, 3, 4, 10, 11] });
+  // A box is checked and a slider dragged as on any row.
+  await page.mouse.click(...await center(page, 'check-5'));
+  expect(await state()).toMatchObject({ heard: ['check 5 true'], afresh: [2, 3, 4, 5, 10, 11] });
+  const slider = await page.getByTestId('range-6').boundingBox();
+  await page.mouse.move(slider.x + 4, slider.y + slider.height / 2);
+  await page.mouse.down();
+  for (const x of [40, 80, 120]) await page.mouse.move(slider.x + x, slider.y + slider.height / 2);
+  await page.mouse.up();
+  const dragged = await state();
+  expect(dragged.heard.length).toBeGreaterThan(1);
+  expect(dragged.heard.every(line => line.startsWith('range 6 '))).toBe(true);
+  // Tab moves the focus into the next row, built afresh around it, and the list hears the focus arrive once.
+  await page.getByTestId('range-6').focus();
+  await page.keyboard.press('Tab');
+  expect(await state()).toMatchObject({ heard: ['focusin field-7'], afresh: [2, 3, 4, 5, 6, 7, 10, 11], focus: 'field-7' });
+  // An act with no pointer or focus before it is lost on a row built afresh, and the journal says so.
+  await page.getByTestId('pick-9').evaluate(e => e.click());
+  await page.getByTestId('field-12').evaluate(e => e.dispatchEvent(new Event('input', { bubbles: true })));
+  await page.getByTestId('link-17').evaluate(e => e.click());
+  expect(await state()).toMatchObject({ heard: [], afresh: [2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 17], dropped: ['document: an early click was dropped (its element is gone)',
+    'document: a click was dropped (its row was built afresh)', 'document: an input was dropped (its row was built afresh)', 'document: a click was dropped (its row was built afresh)'] });
+  expect(new URL(page.url()).hash).toBe('');
+  // A button is the same control under another row element or another label: an early press reaches it, and so does
+  // the key that follows the focus into its row.
+  const keys = await browser.newPage();
+  await keys.goto(page.url());
+  await keys.evaluate(render);
+  await keys.evaluate(mount, [['click', 'pick-13'], ['click', 'pick-14']]);
+  expect(await state(keys)).toEqual({ heard: ['pick 13', 'pick 14'], afresh: [3, 13, 14], dropped: [], focus: 'field-3' });
+  await keys.getByTestId('field-14').focus();
+  for (const i of [15, 16]) {
+    await keys.keyboard.press(TAB[engine]);
+    expect(await state(keys)).toMatchObject({ heard: [], focus: `pick-${i}` });
+    await keys.keyboard.press('Enter');
+    // WebKit puts a key's click at the button's centre.
+    expect(await state(keys)).toMatchObject({ heard: [`pick ${i}${engine === 'webkit' ? ' at' : ''}`], focus: `pick-${i}` });
+    if (i === 15) await keys.keyboard.press(TAB[engine]);
+  }
+  expect((await state(keys)).afresh).toEqual([3, 13, 14, 15, 16]);
+  // A finger's tap is the new button's.
+  const touch = await browser.newPage({ hasTouch: true });
+  await touch.goto(page.url());
+  await touch.evaluate(render);
+  await touch.evaluate(mount);
+  await state(touch);
+  await touch.touchscreen.tap(...await center(touch, 'pick-8'));
+  expect(await state(touch)).toMatchObject({ heard: ['pick 8 at'], afresh: [2, 3, 8] });
+}, engine), 30000);
 
 // expo/exact#543: a box whose transform changes frame after frame is its own compositor layer while it changes, and
 // is not once the transform has held for 200 ms; one change, or another property's, promotes nothing.

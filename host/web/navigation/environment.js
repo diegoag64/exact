@@ -1,5 +1,5 @@
 import { beneathApp } from "./type.js";
-import { agentParameters } from "./agent-parameters.js";
+import { agentParameters, editQuery } from "./agent-parameters.js";
 const AGENT_ADMITTED = true; // false in a release, as the release gate writes it (agent-gate.mjs, LLP 1069.007 D2)
 // Read safe-area insets from probe padding and keyboard height from the visual viewport
 let probe;
@@ -27,10 +27,22 @@ export function shortcutKeyboard(nav = globalThis.navigator) {
   if (/^Win/i.test(platform)) return 2;
   return /^Android/i.test(platform) ? 4 : 3;
 }
-/** Resolve only modifier tokens. A server render has no reader's platform. */
-export function resolveShortcuts(chords, nav = globalThis.navigator) {
+// The runner's ten `Platform::name()` values and their `formatShortcut` keyboard codes (`null` keeps the reader's).
+const AGENT_PLATFORMS = { android: 4, ios: 1, linux: 3, macos: 1, terminal: null, tvos: 1, web: null, windows: 2, watchos: 1, headless: 0 };
+const readLaunched = () => { try { return launched(); } catch { return null; } };
+/** Launch-only `prefer platform`: the platform reported by `exactPage().platform` and `formatShortcut`. */
+export function launchPlatform(params = null) {
+  const p = AGENT_ADMITTED ? (params ?? readLaunched()) : null;
+  if (!(AGENT_ADMITTED && p && ["", "1"].includes(p.get("agent")))) return null;
+  const value = p.get("platform");
+  if (!value) return null;
+  if (!Object.hasOwn(AGENT_PLATFORMS, value)) {
+    throw new Error(`platform: unknown platform ${JSON.stringify(value)}; choose from ${Object.keys(AGENT_PLATFORMS).join(", ")}`);
+  }
+  return value;
+}
+function resolveChord(chords, keyboard) {
   if (!chords || !/(?:^|[+\s\u0085])Mod(?=$|[+\s\u0085])/.test(chords)) return chords;
-  const keyboard = shortcutKeyboard(nav);
   if (!keyboard) return null;
   const primary = keyboard === 1 ? "Meta" : "Control";
   return chords.split(/[\s\u0085]+/).filter(Boolean).flatMap(chord => {
@@ -42,7 +54,11 @@ export function resolveShortcuts(chords, nav = globalThis.navigator) {
     return shortcutParts(resolved) ? [resolved] : [];
   }).join(" ") || null;
 }
-/** `env(keyboard-inset-height)` (LLP 1039 D9), as the browser reports it: the VirtualKeyboard API's rect where the page overlays the keyboard, else how far the visual viewport falls short of the layout viewport's bottom while something takes the screen below it. The layout viewport is the root's client box (`innerHeight` grows with a page wider than the device), and a pinch zoom shrinks the visual viewport by its scale with nothing below it, so only what the scaled visual viewport leaves of the layout viewport's height counts as keys, at most that. Under `interactive-widget=resizes-content` without the VirtualKeyboard API the keys shrink the page itself, which then has nothing over it: 0. */
+/** Resolve only modifier tokens. A server render has no reader's platform. */
+export function resolveShortcuts(chords, nav = globalThis.navigator) {
+  return resolveChord(chords, shortcutKeyboard(nav));
+}
+/** `env(keyboard-inset-height)` (LLP 1039 D9), as the browser reports it: the VirtualKeyboard API's rect where the page overlays the keyboard, else how far the visual viewport falls short of the layout viewport's bottom while something takes the screen below it. The layout viewport is the root's client box (`innerHeight` grows with a page wider than the device), and a pinch zoom shrinks the visual viewport by its scale with nothing below it, so only what the scaled visual viewport leaves of the layout viewport's height counts as keys, at most how far the visual viewport's bottom lies above the layout viewport's. Under `interactive-widget=resizes-content` without the VirtualKeyboard API Chromium's keys shrink the layout viewport too, which then has nothing over it: 0. Safari ignores that policy and shrinks only the visual viewport, so there it reads that shortfall. */
 export function keyboardInset(platform = globalThis) {
   const rect = platform.navigator?.virtualKeyboard?.boundingRect;
   if (rect?.height > 0) {
@@ -65,22 +81,43 @@ export function keyboardPolicy(platform = globalThis) {
 export function onKeyboard(changed, platform = globalThis) {
   platform.navigator?.virtualKeyboard?.addEventListener?.("geometrychange", changed);
 }
-/** The root's height under `interactive-widget=resizes-content` (`resizes`), which Safari ignores: its keys shrink only the visual viewport. The root then takes the visual viewport's height while the page is at its own scale and does not scroll itself, so what ends at the root's bottom stays above the keys. Each target calls it as the visual viewport resizes (`onVisualViewport`). */
+/** The root's height under `interactive-widget=resizes-content` (`resizes`), which Safari ignores: its keys shrink only the visual viewport. The root then takes the visual viewport's height while the page is at its own scale, does not scroll itself and has no VirtualKeyboard overlaying it (the page's policy is then `overlays-content`, `keyboardPolicy`), so what ends at the root's bottom stays above the keys. While the visual viewport is so a pixel or more shorter than the layout viewport's client box, keys cover what the root gave up and the root is marked `data-exact-above-keys`: its tab bar along the bottom is hidden, as the keys cover UIKit's (tab-bar.js). A pan of the visual viewport returns none of that height, so the mark stays through one. Chromium's keys resize the layout viewport as well and leave nothing below the root, so no mark. A marked root that this call made shorter can have left the editor that has the focus below its bottom, where Safari does not bring it back. In the next frame's callbacks, so after the commit that answers the keys has laid the page out and before that frame is painted, what has the focus inside the root and can be typed in (`:read-write`: a text field, a textarea or an editable region), unless it is whole in view, is scrolled to the middle of its scroller, where WebKit's `scrollIntoViewIfNeeded` puts one: flush against the keys, a field's focus ring is cut off. A root that grows, or whose height changes with nothing over the page, as a window's does and as Chromium's keys make it, moves no scroller: the reader may have scrolled the field away. Each target calls it as the visual viewport resizes (`onVisualViewport`). */
 export function fitVisualViewport(root, resizes) {
   const vv = globalThis.visualViewport;
-  root.style.height = resizes && vv?.scale === 1 && !document.documentElement.hasAttribute("data-scrolldocument") ? `${Math.min(innerHeight, vv.height)}px` : "";
+  const fit = !!resizes && vv?.scale === 1 && !document.documentElement.hasAttribute("data-scrolldocument") && globalThis.navigator?.virtualKeyboard?.overlaysContent !== true;
+  const above = fit && document.documentElement.clientHeight - vv.height >= 1, was = parseFloat(root.style.height);
+  root.toggleAttribute("data-exact-above-keys", above);
+  root.style.height = fit ? `${Math.min(innerHeight, vv.height)}px` : "";
+  // A root that was not fitted has no height to compare (`NaN`), and is taken as made shorter
+  if (above && !(parseFloat(root.style.height) >= was)) {
+    requestAnimationFrame(() => {
+      const editor = document.activeElement;
+      if (!root.contains(editor) || !editor.matches(":read-write")) return;
+      const top = editor.getBoundingClientRect().top, reveal = (block) => editor.scrollIntoView({ block, inline: "nearest", behavior: "instant" });
+      // The least scroll moves only a box that is not whole in view
+      reveal("nearest");
+      if (editor.getBoundingClientRect().top !== top) reveal("center");
+    });
+  }
 }
-/** Calls `fit` as the visual viewport resizes, and as the window does, whose `resize` comes before the visual viewport's: both listeners are made before the route projection's, so a projection measures the root at its new height. */
+/** Calls `fit` as the visual viewport resizes and as the window does. Each target calls this before it adds a listener of either event that commits or projects, so a commit that answers the resize, and its projection, measure the root at its new height. The capture phase would not put `fit` first: Chromium runs a window's and a visual viewport's listeners in the order they were added, whatever their phase. */
 export function onVisualViewport(fit) {
   globalThis.visualViewport?.addEventListener("resize", fit);
   addEventListener("resize", fit);
 }
 // Read CSS when the JS fold interfaces are absent (LLP 1078 D6). Share agent substitutes with agent-navigation.js; they change facts, not CSS env() resolution (D7).
+// Where the browser reports segments to script, that report alone is read: as the device opens, Safari on the iPhone Duo
+// (iOS 27.1 simulator) reports one segment to script while a segment media query read earlier still counts two and
+// `env(viewport-segment-*)` places none, until the frame's media queries are evaluated. Both read together would be two
+// segments with no rectangles, which ends a split for that moment.
 const r2 = (x) => Math.round(x * 100) / 100;
 function readFold() {
   const posture = globalThis.navigator?.devicePosture?.type ?? (foldMedia("(device-posture: folded)") ? "folded" : "continuous");
   const segments = globalThis.viewport?.segments;
-  if (Array.isArray(segments) && segments.length >= 2) {
+  if (Array.isArray(segments) && segments.length < 2) {
+    return { posture, cols: 1, rows: 1, rects: [] };
+  }
+  if (Array.isArray(segments)) {
     const rects = segments.map((s) => [
       s.x,
       s.y,
@@ -529,11 +566,20 @@ export function placeReporter(params, platform = globalThis) {
       if (!Number.isSafeInteger(value) || value < 0 || value >= 2 ** 32) {
         throw new Error("seed: a whole number from 0 through 2^32 - 1 (4294967295)");
       }
+      const preferred = launchPlatform(params);
+      const sourceFaults = params.has("failFetch") && typeof platform.__exactLaunchFaults === "string"
+        ? platform.__exactLaunchFaults.split(/\r?\n/).filter((line) => {
+            const payload = line.split("\t")[5];
+            if (!payload) return false;
+            try { return JSON.parse(payload)?.source === true; } catch { return false; }
+          }).join("\n")
+        : "";
       return [
         params.get("locale") ?? "en-US",
         params.get("timeZone") ?? "UTC",
         value,
-        params.get("formatLocale") ?? ""
+        params.get("formatLocale") ?? "",
+        ...(sourceFaults ? [preferred ?? "", sourceFaults] : preferred ? [preferred] : [])
       ].join("\0");
     }
     // Take a render's seed, 0, as its time facts do (host/web-js/build.mjs `exactTime`), since a draw there would count
@@ -579,37 +625,45 @@ export function timeReporter(params, platform = globalThis) {
 // LLP 1038 D5: the platform's location as the launch reads it, its path, query and fragment, excluding agent-only
 // parameters where the launch is a drive. Agent mode is the launch's, so a later location's own `agent` is the app's query.
 export function launchLocation(platform = globalThis, launch = launchURL(platform)) {
-  const { pathname, search, hash = "" } = platform.location, q = new URLSearchParams(search);
+  const { pathname, search, hash = "" } = platform.location;
   // the fragment is the launch's too (LLP 1153 D5)
   if (!(AGENT_ADMITTED && ["", "1"].includes(launch.searchParams.get("agent")))) {
     return pathname + search + hash;
   }
-  for (const k of agentParameters) {
-    q.delete(k);
-  }
-  const rest = q.toString();
-  return pathname + (rest ? "?" + rest : "") + hash;
+  return pathname + editQuery(search, agentParameters) + hash;
 }
 /** The locations of this document's history entries before the current one, oldest first, by the Navigation API: after
  * a reload, the visits Back returns to without loading a page (`NavigationHistoryEntry.sameDocument`), each as the launch
- * reads it. */
+ * reads it. Stops at the first entry with no readable URL (the HTML spec permits `NavigationHistoryEntry.url === null`,
+ * as WebKit reports after a reload) so returned visits stay aligned with their history indices. */
 export function launchVisits(platform = globalThis) {
   const entries = platform.navigation?.entries?.() ?? [], at = platform.navigation?.currentEntry?.index ?? -1;
-  let from = at;
-  while (from > 0 && entries[from - 1].sameDocument) {
-    from--;
-  }
-  const visits = entries.slice(from, Math.max(at, 0));
-  // Read the launch only for a visit: without one the platform may have no location (a test's)
-  if (!visits.length) {
+  if (at <= 0 || at >= entries.length) {
     return [];
   }
+  const urls = [];
+  for (let i = at - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (!entry?.sameDocument || typeof entry.url !== "string" || !entry.url) {
+      break;
+    }
+    try {
+      urls.push(new URL(entry.url));
+    } catch {
+      break;
+    }
+  }
+  // Read the launch only for a visit: without one the platform may have no location (a test's)
+  if (!urls.length) {
+    return [];
+  }
+  urls.reverse();
   const launch = launchURL(platform);
-  return visits.map((entry) => launchLocation({ location: new URL(entry.url) }, launch));
+  return urls.map((location) => launchLocation({ location }, launch));
 }
 // The URL this document launched at, its navigation's, which history entries the app pushes leave as it was (Navigation
 // Timing): agent mode and a drive's facts are the launch's (storage-environment.js `launchHref`)
-const launchURL = (platform = globalThis) => new URL(platform.performance?.getEntriesByType?.("navigation")[0]?.name ?? platform.location.href);
+const launchURL = (platform = globalThis) => new URL(platform.performance?.getEntriesByType?.("navigation")[0]?.name || platform.location.href);
 const launched = () => launchURL().searchParams;
 let pageTime;
 export const reportTime = (elapsed) => (pageTime ??= timeReporter(launched()))(elapsed);
@@ -625,14 +679,22 @@ function shortcutParts(chord) {
   else if (chord.endsWith("++")) { parts.splice(-2); key = "Plus"; }
   else key = parts.pop();
   if (!parts.every(m => ["Control", "Alt", "Shift", "Meta"].includes(m))) return null;
-  if ((key.length === 1 && !/[\s\p{Cc}]/u.test(key)) || /^(Arrow(?:Up|Down|Left|Right)|Enter|Escape|Space|Tab|Backspace|Delete|Home|End|PageUp|PageDown|Insert|Plus|F(?:[1-9]|[12]\d|3[0-5]))$/.test(key)) return { key, parts };
+  if ((key.length === 1 && !/[\s\p{Cc}]/u.test(key)) || /^(Arrow(?:Up|Down|Left|Right)|Enter|Escape|Space|Tab|Backspace|Delete|Home|End|PageUp|PageDown|Insert|PrintScreen|Plus|F(?:[1-9]|[12]\d|3[0-5]))$/.test(key)) return { key, parts };
   return null;
 }
+function shortcutDisplayKeyboard(nav, platform) {
+  const preferred = platform !== undefined ? platform : nav === globalThis.navigator ? launchPlatform() : null;
+  if (preferred && Object.hasOwn(AGENT_PLATFORMS, preferred)) {
+    const code = AGENT_PLATFORMS[preferred];
+    if (code !== null) return code;
+  }
+  return shortcutKeyboard(nav);
+}
 /** The cap for one aria-keyshortcuts chord, in the reader's keyboard notation (LLP 1021 §5.3). */
-export function formatShortcut(chord, nav = globalThis.navigator) {
-  const keyboard = shortcutKeyboard(nav);
+export function formatShortcut(chord, nav = globalThis.navigator, platform = undefined) {
+  const keyboard = shortcutDisplayKeyboard(nav, platform);
   if (!keyboard || /[\s\p{Cc}]/u.test(chord)) return "";
-  const resolved = resolveShortcuts(chord, nav);
+  const resolved = resolveChord(chord, keyboard);
   if (!resolved) return "";
   const parsed = shortcutParts(resolved);
   if (!parsed) return "";
@@ -645,7 +707,7 @@ export function formatShortcut(chord, nav = globalThis.navigator) {
     Enter: ["↩", "Enter", "Enter"], Escape: ["⎋", "Esc", "Esc"], Space: ["Space", "Spacebar", "Space"],
     Tab: ["⇥", "Tab", "Tab"], Backspace: ["⌫", "Backspace", "Backspace"], Delete: ["⌦", "Delete", "Delete"],
     Home: ["↖", "Home", "Home"], End: ["↘", "End", "End"], PageUp: ["⇞", "Page up", "Page Up"],
-    PageDown: ["⇟", "Page down", "Page Down"], Insert: ["Insert", "Insert", "Insert"], Plus: ["+", "Plus sign", "+"],
+    PageDown: ["⇟", "Page down", "Page Down"], Insert: ["Insert", "Insert", "Insert"], PrintScreen: ["Print Screen", "Print Screen", "Print"], Plus: ["+", "Plus sign", "+"],
     ",": [",", "Comma", ","], ".": [".", "Period", "."], "-": ["-", "Minus sign", "-"]
   };
   if (Object.hasOwn(named, key)) key = named[key][apple ? 0 : windows ? 1 : 2];

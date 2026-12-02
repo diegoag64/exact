@@ -90,9 +90,10 @@ export async function answer(req) {
   const at = Holds.findIndex(h => h.ticket === req.ticket);
   if (at < 0) return null;
   const h = Holds[at], value = req.op === 'type' ? String(req.text ?? '') : null;
-  if (value == null && req.choice !== 'cancel' && !(h.capability === 'share' && req.choice === 'shared'))
-    return { error: `@${h.ticket} (${h.capability}): tap takes cancel${h.capability === 'share' ? ' or shared' : ''}, not ${req.choice}` };
-  const why = value != null ? h.check?.(value) ?? (h.capability === 'share' ? 'answered by tap, not type' : null) : null;
+  const tapChoice = h.capability === 'share' ? 'shared' : h.capability === 'showFile' ? 'closed' : null;
+  if (value == null && req.choice !== 'cancel' && !(tapChoice && req.choice === tapChoice))
+    return { error: `@${h.ticket} (${h.capability}): tap takes cancel${tapChoice ? ` or ${tapChoice}` : ''}, not ${req.choice}` };
+  const why = value != null ? h.check?.(value) ?? (tapChoice ? 'answered by tap, not type' : null) : null;
   if (why) return { error: `@${h.ticket} (${h.capability}): ${why}` };
   Holds.splice(at, 1); inflight.n--;
   const n = value == null ? 0 : (h.capability === 'pick' ? paths(value) : documentPaths(value)).length;
@@ -206,6 +207,42 @@ Hosts.share = (title, text, url, files) => {
     .then(() => 'share: shared', e => e?.name === 'AbortError' ? 'share: dismissed' : `share: refused: ${e?.name ?? e}`).then(say);
 };
 
+// ---------------------------------------------------------------- showFile (show_file.rs)
+// Strictly passive inline extensions opened in an opener-severed tab synchronously
+// inside dispatch; all active/unknown types (.html, .htm, .xhtml, .svg, .xml, etc.)
+// skip `window.open` and download as `application/octet-stream` (LLP 1069.012 D3).
+const PASSIVE_INLINE_EXT = new Set([
+  'pdf', 'txt', 'log', 'md', 'markdown', 'csv', 'tsv', 'json', 'yaml', 'yml', 'css',
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico',
+  'mp3', 'wav', 'm4a', 'ogg', 'flac',
+  'mp4', 'webm', 'mov', 'm4v',
+]);
+Hosts.showFile = (path, title) => {
+  const refuse = why => say(`showFile: refused: ${why}`);
+  if (typeof path !== 'string') return refuse('path must be a string');
+  if (title != null && typeof title !== 'string') return refuse('title= must be a string');
+  const rest = path.startsWith('app:/') ? path.slice(5).split('/') : [];
+  if (rest.length < 2 || !['data', 'cache', 'tmp'].includes(rest[0]) || rest.some(p => !p || p === '.' || p === '..' || p.includes('\0')))
+    return refuse(`${path} is not a plain app:/ path`);
+  if (!coversPath(appGrantSet(), 'fs.read', path)) return refuse(`${path} is outside the app's fs.read grants`);
+  const base = rest.at(-1), resolvedTitle = title ? title : base;
+  const source = globalThis.event?.currentTarget, anchor = source instanceof Element ? viewId(source) : null;
+  if (clock.agent) {
+    return hold('showFile', null, { path, title: resolvedTitle, anchor }, (_, req) => {
+      say(req.choice === 'closed' ? 'showFile: closed' : 'showFile: dismissed');
+    });
+  }
+  let tab = null;
+  if (PASSIVE_INLINE_EXT.has(extension(base)) && typeof globalThis.open === 'function') {
+    tab = globalThis.open('', '_blank');
+    if (tab) { try { tab.opener = null; } catch {} }
+  }
+  counted(glue().then(m => m.showFile(path, resolvedTitle, tab)).then(say, e => {
+    try { tab?.close?.(); } catch {}
+    refuse(e?.message ?? e);
+  }));
+};
+
 // ---------------------------------------------------------------- the document pickers (file_pickers.rs)
 // What the person chooses becomes a `doc:/<n>/<name>` path the app reaches
 // through `storage.fs` (the glue's handles; storage-request.js routes it).
@@ -227,25 +264,38 @@ const docs = () => loadOnce(loads, "Docs", () => import(new URL('./documents-glu
 // (drag-in.js), all heard with the `DragEvent` record. The innermost element
 // with the handler takes it, over a text field too when it carries files
 // (the field's own drop is the default this prevents); a field inserts a
-// drag of plain text itself. A `dragover` it takes is accepted, or the
-// browser would open dropped files itself.
+// drag of plain text itself. A drag it takes is accepted at the `dragenter`
+// that reaches it and at each `dragover`, or the browser would open dropped
+// files itself: HTML's drag-and-drop processing model takes the drag's
+// operation from that enter, and WebKit fires no `dragover` in that step, so
+// a release right after it would drop nothing.
 const allowed = e => () => !inertAncestor(e) && !e.matches(':disabled'); // a disabled control, never a box (review b5-b 4)
 // The glue fetched after the first paint, so a drag's enter and a paste find it loaded; the agent waits for it (rt.js `pieces`).
 const warm = (then = () => {}) => { const p = painted().then(docs).then(then); OnHooks.loading = Promise.all([OnHooks.loading, p]); return p; };
 OnHooks.drop = (e, f) => {
   warm();
-  e.addEventListener('dragover', ev => { if (allowed(e)() && takes(e, ev)) { ev.preventDefault(); ev.dataTransfer.dropEffect = 'copy'; } });
+  // The hover answers a `dragover` from the node that takes the drop there (documents-glue.js, LLP 1094.000 D18)
+  e.exactDrop = { allowed: allowed(e), capture: ev => record(e, ev).slice(0, 2) };
+  const accept = ev => { if (allowed(e)() && takes(e, ev)) { ev.preventDefault(); ev.dataTransfer.dropEffect = 'copy'; } };
+  e.addEventListener('dragenter', accept);
+  e.addEventListener('dragover', accept);
   e.addEventListener('drop', ev => {
-    if (!allowed(e)() || !takes(e, ev)) return;
+    // The tracker found the drop's target at the release, before any crossing ran (`exactDropAt`, LLP 1094.000 D18):
+    // no other node takes it
+    if (!allowed(e)() || (ev.exactDropAt ? ev.exactDropAt.el !== e : !takes(e, ev))) return;
     ev.preventDefault(); ev.stopPropagation(); ev.exactTaken = true;
-    const [offsetX, offsetY] = record(e, ev), held = [ev.shiftKey, ev.ctrlKey, ev.altKey, ev.metaKey];
-    counted(receive(ev, docs, (found, text, url) => e.isConnected && (f([offsetX, offsetY, found, text, url, 'copy', ...held]), true), say));
+    const [offsetX, offsetY] = ev.exactDropAt?.line ?? record(e, ev), held = [ev.shiftKey, ev.ctrlKey, ev.altKey, ev.metaKey];
+    // A node gone, or made inert or disabled while its files were read, takes nothing
+    counted(receive(ev, docs, (found, text, url) => e.isConnected && allowed(e)() && (f([offsetX, offsetY, found, text, url, 'copy', ...held, ev.clientX, ev.clientY]), true), say));
   });
 };
-// A drag's `dragenter` and `dragleave` (documents-glue.js `hearDrags`): the
-// point and no data (the DOM keeps a drag's data from a page until the drop).
+// A drag's `dragenter`, `dragover` and `dragleave` (documents-glue.js `hearDrags`): the point and no data (the DOM
+// keeps a drag's data from a page until the drop); a `dragover`, heard at a display frame, carries the host's answer
+// for the node there (LLP 1094.000 D18).
 OnHooks.drag = (e, kind, f) => {
-  warm(() => x().documents.hearDrags(e, kind, allowed(e), ev => f([...record(e, ev).slice(0, 2), [], '', '', 'none', ev.shiftKey, ev.ctrlKey, ev.altKey, ev.metaKey])));
+  // Each with the offsets documents-glue.js took for it before any handler of its step ran (`exactLine`)
+  const offsets = ev => record(e, ev).slice(0, 2);
+  warm(() => x().documents.hearDrags(e, kind, allowed(e), ev => f([...(ev.exactLine ?? offsets(ev)), [], '', '', kind === 'dragover' ? ev.exactAnswer : 'none', ev.shiftKey, ev.ctrlKey, ev.altKey, ev.metaKey, ev.clientX, ev.clientY]), offsets));
 };
 // A paste's files (`clipboardData.files`), minted in the paste's own event; none before the glue has loaded.
 OnHooks.pasteWarm = () => warm();

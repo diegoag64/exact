@@ -213,9 +213,19 @@ impl<D: DataSource + Default> CanvasHost<D> {
         self.force = true;
     }
 
+    /// Record whether a native Android extension holds warm OTA replacement (LLP 1030.003 D5).
+    pub fn hold_replacement(&mut self, key: &str, held: bool) {
+        if self.p.set_package_hold(key.to_owned(), held) {
+            self.force = true;
+        }
+    }
+
     /// Android's visibility and execution eligibility, composed by `Exact.executionEligible`
     /// from Activity and promoted service ownership. Release gated streams before returning.
     pub fn page_hidden(&mut self, hidden: bool, eligible: bool) {
+        if !hidden && self.p.host().runner().page().hidden {
+            ibex2::transport::retire_idle_http_pools();
+        }
         self.force |= self
             .p
             .page_execution(hidden, eligible, super::agent::seekable());

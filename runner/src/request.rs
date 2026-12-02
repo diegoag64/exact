@@ -103,6 +103,9 @@ pub struct Request {
     /// Executor-local continuation token, not an HTTP request. The browser
     /// drains its module's microtasks; native hosts take source-owned worker work.
     pub continuation: Option<u64>,
+    /// Maximum retained reply bytes for a lane-1 handoff continuation
+    /// (`Request::independent`, LLP 1162 D1); `None` keeps the continuation ordered.
+    pub independent_continuation: Option<u32>,
     /// Whether a continuation is local module/storage work eligible for `RequestClass::Local`.
     pub local: bool,
     /// Portable storage operation; independent of HTTP and native closures.
@@ -310,6 +313,7 @@ impl Request {
                 max_response_bytes: 1 << 20,
             },
             continuation: None,
+            independent_continuation: None,
             local: false,
             storage: None,
             surface: None,
@@ -360,6 +364,25 @@ impl Request {
             && self.storage.is_none()
             && self.surface.is_none()
     }
+    /// A durable share acknowledgement (`acknowledgeShare`, LLP 1133.024 D3):
+    /// the body is [`crate::share_ack::AckRequest`]'s JSON; the independent lane,
+    /// a 64 KiB reply.
+    pub fn share_ack(body: Vec<u8>) -> Request {
+        Request {
+            url: crate::share_ack::SHARE_ACK_URL.into(),
+            http: HttpScheduling::Independent {
+                max_response_bytes: 64 << 10,
+            },
+            ..Request::native(body)
+        }
+    }
+    /// A durable share acknowledgement, for the host's share inbox arm, not the network.
+    pub fn is_share_ack(&self) -> bool {
+        self.url == crate::share_ack::SHARE_ACK_URL
+            && self.continuation.is_none()
+            && self.storage.is_none()
+            && self.surface.is_none()
+    }
     /// A long native call, for the source's native handler, not the network.
     pub fn is_native(&self) -> bool {
         self.url == NATIVE_URL
@@ -386,9 +409,13 @@ impl Request {
             && self.long_poll.is_none()
             && !self.is_held()
     }
-    /// Native ordered lane is mandatory for storage and continuations, even
-    /// when an invalid HTTP annotation will cause their admission to refuse.
+    /// Native ordered lane is mandatory for storage and default continuations,
+    /// even when an invalid HTTP annotation will cause their admission to refuse.
+    /// An independent handoff continuation (`Request::independent`) leaves lane 0.
     pub fn is_ordered(&self) -> bool {
+        if self.is_independent_continuation() {
+            return false;
+        }
         self.http == HttpScheduling::Ordered
             || self.storage.is_some()
             || self.continuation.is_some()
@@ -407,6 +434,7 @@ impl Request {
             && !self.upload_progress
             && !self.is_native()
             && !self.is_auth()
+            && !self.is_share_ack()
             && self.body_from.is_none()
             && self.body_to.is_none()
     }
@@ -425,6 +453,7 @@ impl Request {
             && !self.upload_progress
             && !self.is_native()
             && !self.is_auth()
+            && !self.is_share_ack()
             && self.body_from.is_none()
             && self.body_to.is_none()
     }
@@ -434,6 +463,7 @@ impl Request {
             module: None,
             http: HttpScheduling::Ordered,
             continuation: None,
+            independent_continuation: None,
             local: false,
             storage: None,
             surface: None,
@@ -484,6 +514,7 @@ impl Request {
             module: None,
             http: HttpScheduling::Ordered,
             continuation: None,
+            independent_continuation: None,
             local: false,
             storage: None,
             surface: None,
@@ -615,7 +646,7 @@ impl Request {
     /// with good terms. Every host and seam checks it before anything is sent.
     pub fn long_poll_refusal(&self) -> Option<&'static str> {
         let poll = self.long_poll.as_deref()?;
-        let other = self.is_native() || self.is_auth();
+        let other = self.is_native() || self.is_auth() || self.is_share_ack();
         if other || self.surface.is_some() || self.storage.is_some() || self.continuation.is_some()
         {
             return Some("exactLongPoll: a long poll is an HTTP request's, not other host work's");
@@ -710,6 +741,7 @@ impl Request {
             && self.surface.is_none()
             && !self.is_native()
             && !self.is_auth()
+            && !self.is_share_ack()
     }
 
     /// With its body read from the app file `path` when the host runs it
@@ -748,6 +780,7 @@ impl Request {
             || self.surface.is_some()
             || self.is_native()
             || self.is_auth()
+            || self.is_share_ack()
         {
             Some("only HTTP takes exactBodyFrom")
         } else {
@@ -784,6 +817,7 @@ impl Request {
             || self.surface.is_some()
             || self.is_native()
             || self.is_auth()
+            || self.is_share_ack()
         {
             Some("only HTTP takes exactBodyTo")
         } else {
@@ -861,6 +895,7 @@ impl Request {
             || self.surface.is_some()
             || self.is_native()
             || self.is_auth()
+            || self.is_share_ack()
         {
             Some("only HTTP takes a timeout")
         } else {
@@ -895,6 +930,11 @@ impl Request {
     /// Yield to a host-owned executor without inventing a network URL or
     /// grant, for a source `S` that declares it hands out such work
     /// ([`crate::HostWork`], LLP 1047.001 D12).
+    ///
+    /// Linked native sources only: continuations do not cross the Rust Wasm
+    /// module seam (`exact-logic-abi`, LLP 1029.000 §3). Portable multi-step
+    /// work chains host requests (`Request::get`/`post`/`stream`/`auth`/`storage`)
+    /// across `answer` and `parse` (see `docs/recipes/web-rust-data.md`).
     pub fn continuation<S: crate::HostWork + ?Sized>(token: u64) -> Self {
         Self {
             continuation: Some(token),

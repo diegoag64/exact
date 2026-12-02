@@ -11,6 +11,7 @@ mod ack;
 #[cfg(test)]
 mod ack_tests;
 mod anchoring;
+mod turns;
 pub(in crate::presenter) use ack::Origin;
 #[cfg(test)]
 mod tests;
@@ -108,6 +109,10 @@ struct Cursor {
     reader_moved: bool,
     /// The last report said its smooth correction glides (`glide.rs`).
     animating: bool,
+    /// The offset of the list's last report when the person's act moved it (LLP 1123 D6): the
+    /// reports of the pass that follows are the act's, and so are the edges they reach, while
+    /// the list is away from it in the range it has then.
+    act: Option<f64>,
 }
 
 #[derive(PartialEq)]
@@ -641,12 +646,12 @@ impl<D: DataSource> Presenter<D> {
             // Explicit requests win over end-following in the same commit.
             if changed_top {
                 if let Some(top) = top {
-                    target.1 = top.clamp(0., bounds.max.1 as f64) as f32;
+                    target.1 = top.clamp(bounds.min.1 as f64, bounds.max.1 as f64) as f32;
                 }
             }
             if changed_left {
                 if let Some(left) = left {
-                    target.0 = left.clamp(0., bounds.max.0 as f64) as f32;
+                    target.0 = left.clamp(bounds.min.0 as f64, bounds.max.0 as f64) as f32;
                 }
             }
             target = bounds.clamp(target);
@@ -837,7 +842,10 @@ impl<D: DataSource> Presenter<D> {
                     self.host.scaled_presented(),
                 )
             });
-            ((node.frame.width, node.frame.height), bounds.max)
+            (
+                (node.frame.width, node.frame.height),
+                (bounds.max.0 - bounds.min.0, bounds.max.1 - bounds.min.1),
+            )
         });
         Event::Scroll(ScrollEvent {
             left: x as f64,
@@ -925,48 +933,6 @@ impl<D: DataSource> Presenter<D> {
         self.collection_scroll_turn(view, false, true);
     }
 
-    /// A wheel moved `view`: its collection turn now, or after the frame
-    /// when turns are deferred.
-    pub(super) fn collection_scrolled_or_deferred(&mut self, view: ViewId, before: (f32, f32)) {
-        let moved = self.scroll_of(view) != before;
-        match &mut self.deferred_collections {
-            Some(views) => {
-                if let Some((_, changed)) = views.iter_mut().find(|(id, _)| *id == view) {
-                    *changed |= moved;
-                } else {
-                    views.push((view, moved));
-                }
-            }
-            None => self.collection_scroll_turn(view, false, moved),
-        }
-    }
-
-    /// Run a scrolled list's collection turn (feedback, rows mounted and
-    /// unmounted, the commit's layout) after the frame that shows the new
-    /// offset rather than before it: the frame paints the rows already
-    /// mounted — the list's overscan covers the travel — and the turn runs
-    /// in the time left before the next one (RecyclerView's prefetch after
-    /// the frame). The host calls [`Presenter::run_deferred_collections`]
-    /// once its frame is submitted.
-    pub fn set_deferred_collections(&mut self, on: bool) {
-        if !on {
-            self.run_deferred_collections();
-        }
-        self.deferred_collections = on.then(Vec::new);
-    }
-
-    /// The collection turns deferred since the last call; whether any ran.
-    pub fn run_deferred_collections(&mut self) -> bool {
-        let views = match &mut self.deferred_collections {
-            Some(views) if !views.is_empty() => std::mem::take(views),
-            _ => return false,
-        };
-        for (id, moved) in views {
-            self.collection_scroll_turn(id, false, moved);
-        }
-        true
-    }
-
     // Only Arrange's prevalidated, adapter-owned edge step uses this order.
     // External scroll still retires stale contact before accepting new facts.
     pub(super) fn collection_scrolled_by_arrange(&mut self, view: ViewId) {
@@ -982,6 +948,9 @@ impl<D: DataSource> Presenter<D> {
         }
         if let Some(cursor) = self.collection.cursors.get_mut(&view) {
             cursor.reader_moved |= moved;
+            if moved && self.host.in_act() && cursor.act.is_none() {
+                cursor.act = Some(cursor.sent.as_ref().map_or(0.0, |(sent, _)| sent.offset));
+            }
             if !cursor.anchored {
                 cursor.advance();
             }
@@ -1168,10 +1137,7 @@ impl<D: DataSource> Presenter<D> {
             let Some(view) = self.collection.queue.pop_front() else {
                 break;
             };
-            if self.collection.limit.is_some() && !sliced.insert(view) {
-                self.collection.queue.push_front(view);
-                break;
-            }
+            let correction_only = self.collection.limit.is_some() && !sliced.insert(view);
             // This list's snapshot; every list's only to find a pin's owner.
             let Some(snapshot) = self.host.collection(view) else {
                 self.collection.cursors.remove(&view);
@@ -1344,6 +1310,11 @@ impl<D: DataSource> Presenter<D> {
             if self.scroll.get(&view).copied() != before {
                 moved.push((view, key));
             }
+            if correction_only {
+                cursor.queued = true;
+                self.collection.queue.push_front(view);
+                break;
+            }
             // While it glides, where the glide is headed is the port the runner plans from (§11).
             let gliding = self.glides.target(view);
             let feedback_main = if let Some(to) = gliding {
@@ -1432,9 +1403,15 @@ impl<D: DataSource> Presenter<D> {
                 && !snapshot.pending
                 && cursor.animating == gliding.is_some();
             let landing = cursor.animating && gliding.is_none();
+            let mut act = false;
             if !unchanged {
                 cursor.sent = Some((feedback.clone(), velocity));
                 cursor.animating = gliding.is_some();
+                // (a clamp that put the list back where the act's move began leaves it bare, with
+                // both offsets read in the range the report has, an acknowledged picture's too)
+                let range = (-g.origin, g.max as f64 - g.origin);
+                let at = |offset: f64| offset.clamp(range.0, range.1);
+                act = (cursor.act).is_some_and(|from| at(feedback.offset) != at(from));
             }
             if let Some(completion) = requested_scroll {
                 self.scroll_end_requested(view, before.unwrap_or_default(), completion);
@@ -1454,6 +1431,9 @@ impl<D: DataSource> Presenter<D> {
                 // blank for one to four frames, against 35% for two).
                 lean: velocity != 0.0 && *LEAN,
                 animating: gliding.is_some(),
+                // A report of what the person's act moved reaches its edges as the act's
+                // dispatches; one that a correction's layout or anything else moved does not
+                act,
                 ..CollectionFill::default()
             };
             self.tell_covered(view, g.axis);
@@ -1490,6 +1470,7 @@ impl<D: DataSource> Presenter<D> {
             self.collection.scroll_event(view, key);
         }
         self.finish_collection_scroll_ends();
+        self.collections_end_act();
         if self.collection.pending() || !moved.is_empty() {
             self.executor.notify();
             self.dirty = true;

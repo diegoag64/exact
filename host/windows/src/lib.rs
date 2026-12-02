@@ -46,6 +46,7 @@ mod placement;
 #[cfg(windows)]
 mod probe;
 pub mod screen_capture;
+pub mod show_file;
 #[cfg(windows)]
 mod timers;
 #[cfg(windows)]
@@ -218,6 +219,9 @@ fn refuse() -> i32 {
 
 #[cfg(test)]
 extern crate self as exact_windows;
+
+#[cfg(test)]
+mod symbol_effect_tests;
 
 #[cfg(test)]
 mod clipboard_package {

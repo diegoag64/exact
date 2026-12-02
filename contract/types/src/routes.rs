@@ -17,8 +17,10 @@ pub fn table(routes: &contract_syntax::RoutesDecl) -> exact_route::Table {
                 parent: r.parent,
                 tab: r.tab,
                 notfound: r.notfound,
+                ..Default::default()
             })
             .collect(),
+        ..Default::default()
     }
 }
 
@@ -105,12 +107,14 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
     // table the author wrote and checked: the check above is of that table,
     // so a missing `/` is still refused.
     if contract_syntax::implicit_notfound(file) {
+        let root = table.routes.iter().position(|r| r.tab).unwrap_or(0);
         table.routes.push(exact_route::Route {
             name: "notfound".into(),
             pattern: String::new(),
-            parent: None,
+            parent: Some(root),
             tab: false,
             notfound: true,
+            ..Default::default()
         });
     }
     for s in &file.shapes {
@@ -499,5 +503,5 @@ pub(super) fn pages_source(
         });
     }
     let list = Ty::List(Box::new(Ty::String));
-    record_source(ct, source, params, list, field.span)
+    record_source(ct, source, params, list, false, field.span)
 }

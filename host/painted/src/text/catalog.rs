@@ -10,7 +10,6 @@ use fontique::{
     SourceId, SourceInfo, SourceKind,
 };
 use parley::{FontContext, FontData, LayoutContext};
-use std::path::Path;
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
 use swash::zeno::{Angle, Format, Transform as ZenoTransform, Vector};
 
@@ -99,7 +98,9 @@ pub(super) struct Catalog {
     pub(super) fonts: FontContext,
     pub(super) layout: LayoutContext<u32>,
     /// Each file-backed blob's path (LLP 1076 §3.3).
-    pub(super) files: Arc<HashMap<u64, Arc<Path>>>,
+    pub(super) files: Arc<HashMap<u64, Arc<str>>>,
+    /// In-memory blobs (declared APK/OTA app fonts) materialized once under `$HOME/.exact-fonts/`.
+    materialized: HashMap<u64, Option<Arc<str>>>,
     pub(super) locale: String,
     #[cfg(target_os = "android")]
     pub(super) density: f32,
@@ -113,6 +114,10 @@ pub(super) struct Catalog {
     slots: HashMap<FaceKey, u32>,
     faces: Vec<(FontData, FaceKey)>,
     pub(super) families: Vec<Vec<FamilyChoice>>,
+    /// The stacks besides stack 0 (`system-ui`) that are the device's
+    /// default family: a compiled `-apple-system` alone, and a run-time
+    /// list that is either name alone.
+    pub(super) system_alone: Vec<u16>,
     pub(super) declared_faces: HashMap<(u16, u16, bool), FaceId>,
     pub(super) sans: String,
 }
@@ -128,11 +133,14 @@ impl Catalog {
             .iter()
             .skip(self.families.len().saturating_sub(compiled))
         {
-            let chosen = self.installed_stack(
-                exact_runner::bridge::runtime_family_members(list)
-                    .into_iter()
-                    .map(|m| (m.quoted, m.name)),
-            );
+            let members = exact_runner::bridge::runtime_family_members(list);
+            if let [one] = members.as_slice() {
+                let kind = StackMemberKind::generic(&one.name).filter(|_| !one.quoted);
+                if kind.map(StackMemberKind::native) == Some(StackMemberKind::SystemUi) {
+                    self.system_alone.push(self.families.len() as u16);
+                }
+            }
+            let chosen = self.installed_stack(members.into_iter().map(|m| (m.quoted, m.name)));
             self.families.push(chosen);
         }
         let end = self.families.len() as u16;
@@ -169,7 +177,7 @@ impl Catalog {
             let generic = match name.to_ascii_lowercase().as_str() {
                 "serif" | "ui-serif" => Some(FamilyChoice::Serif),
                 "monospace" | "ui-monospace" => Some(FamilyChoice::Monospace),
-                "system-ui" | "ui-sans-serif" | "sans-serif" | "ui-rounded" => {
+                "system-ui" | "-apple-system" | "ui-sans-serif" | "sans-serif" | "ui-rounded" => {
                     Some(FamilyChoice::SansSerif)
                 }
                 _ => None,
@@ -203,7 +211,7 @@ impl Catalog {
     /// families as the collection has them.
     pub(super) fn with_collection(
         mut collection: fontique::Collection,
-        files: Arc<HashMap<u64, Arc<Path>>>,
+        files: Arc<HashMap<u64, Arc<str>>>,
         locale: &str,
     ) -> Self {
         super::fallback::configure(&mut collection, locale);
@@ -224,15 +232,15 @@ impl Catalog {
     /// A catalog over faces already configured (another catalog's copy).
     pub(super) fn attach(
         fonts: FontContext,
-        files: Arc<HashMap<u64, Arc<Path>>>,
+        files: Arc<HashMap<u64, Arc<str>>>,
         locale: &str,
     ) -> Self {
         #[cfg(target_os = "android")]
         let density = crate::fields::hosting().map_or(1., |h| h.scale);
         #[cfg(target_os = "android")]
-        let layout = super::android_advances::context(&files, density);
+        let layout = super::android_advances::context(&files, density, locale);
         #[cfg(not(target_os = "android"))]
-        let layout = LayoutContext::new();
+        let layout = super::sa_breaks::layout_context(locale);
         Self {
             fonts,
             layout,
@@ -260,7 +268,9 @@ impl Catalog {
                 vec![FamilyChoice::Monospace],
                 vec![FamilyChoice::SansSerif],
             ],
+            system_alone: Vec::new(),
             declared_faces: HashMap::new(),
+            materialized: HashMap::new(),
         }
     }
 
@@ -284,7 +294,7 @@ impl Catalog {
     /// A catalog of exactly these font files, each face a lazily mapped
     /// blob as installed faces are (fixtures).
     #[cfg(test)]
-    pub(super) fn from_files(paths: &[&Path], sans: &str) -> Self {
+    pub(super) fn from_files(paths: &[&std::path::Path], sans: &str) -> Self {
         let mut registry = Registry::default();
         for path in paths {
             registry.add(super::font_cache::scan([path]).0);
@@ -316,7 +326,9 @@ impl Catalog {
         #[cfg(target_os = "android")]
         next.use_density(self.density);
         next.families = self.families.clone();
+        next.system_alone = self.system_alone.clone();
         next.declared_faces = self.declared_faces.clone();
+        next.materialized = self.materialized.clone();
         next.sans = self.sans.clone();
         next
     }
@@ -380,6 +392,7 @@ impl Catalog {
     pub(super) fn with_assets(self, plan: &Plan, assets: &Assets) -> Self {
         let mut next = self;
         next.families = vec![Vec::new(); plan.stacks.len()];
+        next.system_alone.clear();
         let mut registry = Registry::default();
         // Each declared family: its stack, alias, and faces (weight, italic).
         type Staged = Vec<(u16, bool, fontique::FontInfo)>;
@@ -389,6 +402,9 @@ impl Catalog {
                 let member = plan.stack_member(member_id);
                 if member.kind != StackMemberKind::Family {
                     next.families[stack_index].push(generic_choice(member.kind));
+                    if member.kind == StackMemberKind::AppleSystem && stack.members.len == 1 {
+                        next.system_alone.push(stack_index as u16);
+                    }
                     continue;
                 }
                 let family_id = member.family.expect("validated family member");
@@ -476,7 +492,8 @@ impl Catalog {
             next.files = Arc::new(files);
             #[cfg(target_os = "android")]
             {
-                next.layout = super::android_advances::context(&next.files, next.density);
+                next.layout =
+                    super::android_advances::context(&next.files, next.density, &next.locale);
             }
             for (stack_index, primary, alias, staged) in declared {
                 for (weight, italic, info) in staged.iter().filter(|_| primary) {
@@ -503,7 +520,7 @@ impl Catalog {
 
     /// The face CSS font matching picks for a run's family, weight and
     /// style, as font data.
-    fn resolved_face(
+    pub(super) fn resolved_face(
         &mut self,
         family: u16,
         weight: u16,
@@ -511,24 +528,33 @@ impl Catalog {
         stretch: f32,
     ) -> Option<FontData> {
         let choices = self.choice(family);
-        let fonts = &mut self.fonts;
-        let mut query = fonts.collection.query(&mut fonts.source_cache);
-        query.set_families(choices.iter().map(FamilyChoice::family_query));
-        query.set_attributes(Attributes::new(
-            FontWidth::from_percentage(stretch),
-            if italic {
-                FontStyle::Italic
-            } else {
-                FontStyle::Normal
-            },
-            FontWeight::new(f32::from(weight)),
-        ));
-        let mut found = None;
-        query.matches_with(|font| {
-            found = Some(FontData::new(font.blob.clone(), font.index));
-            QueryStatus::Stop
-        });
-        found
+        FamilyChoice::first_available(
+            &choices,
+            &mut self.fonts,
+            Attributes::new(
+                FontWidth::from_percentage(stretch),
+                if italic {
+                    FontStyle::Italic
+                } else {
+                    FontStyle::Normal
+                },
+                FontWeight::new(f32::from(weight)),
+            ),
+        )
+    }
+
+    /// The file and collection index for `family`/`weight`/`italic`/`stretch`,
+    /// materializing in-memory app fonts once under `$HOME/.exact-fonts/` so
+    /// native fields (`EditText`) and painted text open the same file (#2684).
+    pub(super) fn resolved_face_file(
+        &mut self,
+        family: u16,
+        weight: u16,
+        italic: bool,
+        stretch: f32,
+    ) -> Option<(Arc<str>, u32)> {
+        let font = self.resolved_face(family, weight, italic, stretch)?;
+        self.materialize_file(&font)
     }
 
     /// The face CSS font matching picks for a run's family, weight and style.
@@ -816,7 +842,39 @@ impl Catalog {
     pub(super) fn file(&self, font: &FontData) -> Option<(Arc<str>, u32)> {
         self.files
             .get(&font.data.id())
-            .map(|p| (Arc::from(p.to_string_lossy().as_ref()), font.index))
+            .map(|p| (p.clone(), font.index))
+    }
+
+    /// Like [`Self::file`], materializing an in-memory font blob (e.g. an
+    /// Android APK/OTA app font) once to `$HOME/.exact-fonts/<hash>.ttf` so
+    /// both Canvas text and native `EditText` fields can load it by path (#2684).
+    pub(super) fn materialize_file(&mut self, font: &FontData) -> Option<(Arc<str>, u32)> {
+        let blob = font.data.id();
+        if let Some(path) = self.files.get(&blob) {
+            return Some((path.clone(), font.index));
+        }
+        if let Some(path) = self.materialized.get(&blob) {
+            return path.clone().map(|p| (p, font.index));
+        }
+        let bytes = font.data.data();
+        let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        let dir = std::path::Path::new(&std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
+            .join(".exact-fonts");
+        let path = dir.join(format!("{hash:016x}.ttf"));
+        let ok = path.exists() || {
+            let tmp = dir.join(format!("{hash:016x}.{}.tmp", std::process::id()));
+            std::fs::create_dir_all(&dir).is_ok()
+                && std::fs::write(&tmp, bytes).is_ok()
+                && (std::fs::rename(&tmp, &path).is_ok() || {
+                    let _ = std::fs::remove_file(&tmp);
+                    path.exists()
+                })
+        };
+        let path: Option<Arc<str>> = ok.then(|| Arc::from(path.to_string_lossy().as_ref()));
+        self.materialized.insert(blob, path.clone());
+        path.map(|p| (p, font.index))
     }
     /// Drop Parley's scratch after a giant paragraph: it keeps its high-water
     /// allocations (about 50 MiB after a 1 MiB paragraph; the storage
@@ -825,11 +883,12 @@ impl Catalog {
         if text_bytes >= 256 * 1024 {
             #[cfg(target_os = "android")]
             {
-                self.layout = super::android_advances::context(&self.files, self.density);
+                self.layout =
+                    super::android_advances::context(&self.files, self.density, &self.locale);
             }
             #[cfg(not(target_os = "android"))]
             {
-                self.layout = LayoutContext::new();
+                self.layout = super::sa_breaks::layout_context(&self.locale);
             }
         }
     }
@@ -841,11 +900,18 @@ pub(crate) fn scaler_id(font: &FontData) -> [u64; 2] {
     [font.data.id(), u64::from(font.index)]
 }
 
+/// The installed face a generic member is drawn in (a family member is
+/// chosen by its name, before this).
 fn generic_choice(kind: StackMemberKind) -> FamilyChoice {
     match kind {
         StackMemberKind::UiSerif | StackMemberKind::Serif => FamilyChoice::Serif,
         StackMemberKind::UiMonospace | StackMemberKind::Monospace => FamilyChoice::Monospace,
-        _ => FamilyChoice::SansSerif,
+        StackMemberKind::SystemUi
+        | StackMemberKind::AppleSystem
+        | StackMemberKind::UiSansSerif
+        | StackMemberKind::SansSerif
+        | StackMemberKind::UiRounded
+        | StackMemberKind::Family => FamilyChoice::SansSerif,
     }
 }
 
@@ -944,6 +1010,22 @@ fn monospace_family(c: &mut fontique::Collection, configured: &str) -> Option<St
 }
 
 impl FamilyChoice {
+    pub(crate) fn first_available(
+        families: &[Self],
+        fonts: &mut FontContext,
+        attributes: Attributes,
+    ) -> Option<FontData> {
+        let mut query = fonts.collection.query(&mut fonts.source_cache);
+        query.set_families(families.iter().map(Self::family_query));
+        query.set_attributes(attributes);
+        let mut found = None;
+        query.matches_with(|font| {
+            found = Some(FontData::new(font.blob.clone(), font.index));
+            QueryStatus::Stop
+        });
+        found
+    }
+
     /// The authored families in Parley's shaping order.
     pub(crate) fn stack(families: &[Self]) -> parley::FontFamily<'_> {
         match families {

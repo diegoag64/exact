@@ -150,6 +150,7 @@ impl Lexer {
                         "component"
                             | "font"
                             | "shape"
+                            | "enum"
                             | "style"
                             | "decoration"
                             | "atom"
@@ -557,6 +558,22 @@ impl Lexer {
                     pos = end;
                     continue;
                 }
+                if c == '@'
+                    && trimmed[pos..].starts_with("@media")
+                    && !bytes
+                        .get(pos + 6)
+                        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+                {
+                    out.push(Token {
+                        kind: TokenKind::Punct("@media"),
+                        span: Span {
+                            end_col: col_of(pos + 6).col,
+                            ..span
+                        },
+                    });
+                    pos += 6;
+                    continue;
+                }
                 let mut matched = None;
                 for p in PUNCT {
                     if trimmed[pos..].starts_with(p) {
@@ -567,9 +584,11 @@ impl Lexer {
                 let p = matched.ok_or_else(|| {
                     // `c` is one byte; the refusal names the whole character.
                     let c = trimmed[pos..].chars().next().unwrap_or(c);
+                    // A test's `tap` and `type` steps answer a held ticket by its target.
+                    let ticket = trimmed.starts_with("tap ") || trimmed.starts_with("type ");
                     LexError {
                         id: "syntax-unexpected-char",
-                        message: if c == '@' {
+                        message: if c == '@' && ticket {
                             "unexpected `@`: quote a held ticket target in a test step, as `tap \"@browser\" dismissed` or `type \"@date\" \"2026-10-10\"`".into()
                         } else {
                             format!("unexpected `{c}`")

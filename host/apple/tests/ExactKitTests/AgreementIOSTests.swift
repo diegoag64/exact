@@ -167,10 +167,63 @@ final class AgreementIOSTests: XCTestCase {
         withExtendedLifetime(controller) {}
     }
 
+    /// LLP 1083.001 D4: a fixed node hangs in a holder on its containing
+    /// block (a host-given block's `3`, an ancestor's `4`), and is hidden
+    /// there when an ancestor it left is.
+    func testAContainingBlocksFixedHolderIsWalkedAndAForeignViewInItIsAStray() throws {
+        let p = Presenter()
+        window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
+        p.viewport.frame = window.bounds
+        window.addSubview(p.viewport)
+        window.makeKeyAndVisible()
+        func box(_ id: Int, _ host: String? = nil, style: [String: Any] = [:]) -> [String: Any] {
+            ["op": "create", "id": id, "kind": "view", "props": host.map { ["fixedHost": $0] } ?? [:], "style": style]
+        }
+        let rect = CGRect(x: 0, y: 0, width: 300, height: 300)
+        p.apply(wireBatch([
+            box(1), box(2, style: ["overflow_y": "scroll"]), box(3, "block:2:2"), box(4, "cb:2:2"),
+            ["op": "children", "id": 2, "ids": [3, 4]],
+            ["op": "children", "id": 1, "ids": [2]],
+            ["op": "roots", "ids": [1]],
+        ] + (1...4).map { ["op": "frame", "id": $0, "x": 0.0, "y": 0.0, "w": 300.0, "h": 300.0] }))
+        let block = try XCTUnwrap(p.views[2])
+        let holders = try [3, 4].map { try XCTUnwrap(p.views[$0]?.superview as? FixedHolder, "#\($0) hangs in a holder") }
+        XCTAssertTrue(holders[0].superview === block && holders[1].superview === block.container && block.container !== block)
+        let k = KernelFrames([(1, nil), (2, 1), (3, 2), (4, 2)].map { KernelFrame(id: $0.0, parent: $0.1, rect: rect, bits: 0) })
+        let clean = agree(p, k)
+        XCTAssertEqual(clean.counts, [:], "each holder is accounted for: \(clean.found)")
+        XCTAssertEqual(clean.hiddenCompared, 4, "the fixed nodes are matched in their holders")
+        for holder in holders {
+            let foreign = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
+            holder.addSubview(foreign)
+            let r = agree(p, k)
+            XCTAssertEqual(r.counts, ["stray": 1], "\(r.found)")
+            XCTAssertEqual(r.found.first?["class"] as? String, "UIView")
+            XCTAssertEqual(r.found.first?["under"] as? Int, 2)
+            foreign.removeFromSuperview()
+        }
+        p.apply(wireBatch([["op": "props", "id": 3, "set": ["fixedHidden": "true"]]]))
+        let hidden = agree(p, k)
+        XCTAssertEqual(hidden.counts, [:], "\(hidden.found)")
+        XCTAssertEqual(hidden.claimed, ["fixed": 1])
+        let unmounted = FixedHolder(frame: block.bounds)
+        block.addSubview(unmounted)
+        var r = agree(p, k)
+        XCTAssertEqual(r.counts, ["stray": 1], "a holder the overlay did not mount is no one's: \(r.found)")
+        XCTAssertEqual(r.found.first?["class"] as? String, "FixedHolder")
+        unmounted.removeFromSuperview()
+        // A hatched block's own subviews are its hatch's; its holder's are not.
+        p.apply(wireBatch([["op": "props", "id": 2, "set": ["hatch": "x"]]]))
+        holders[0].addSubview(UIView())
+        r = agree(p, k)
+        XCTAssertEqual(r.counts, ["stray": 1], "\(r.found)")
+        XCTAssertEqual(r.found.first?["under"] as? Int, 2)
+    }
+
     /// A paragraph's words are painted in a text box view of its own
     /// (`NodeView.makeTextBox`), which the walk accounts to the paragraph:
     /// not a stray, and `text` of it in the dump.
-    func testAParagraphsTextBoxIsItsOwnNotAStray() throws {
+    func testAParagraphsWordsAreItsOwnNotAStray() throws {
         let session = ExactApp.shared.makeSession(label: "agreement-text")
         defer { session.destroy() }
         let p = session.presenter
@@ -191,14 +244,14 @@ final class AgreementIOSTests: XCTestCase {
         p.textRasters.settleVisible([text])
         let end = Date().addingTimeInterval(2)
         while !text.textRasterReady, Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
-        let box = try XCTUnwrap(text.specs?.rasterView)
-        XCTAssertTrue(box.superview === text, "the words hang in the paragraph's own view")
+        let words = try XCTUnwrap(text.textView)
+        XCTAssertTrue(words is CoverageImageView && words.superview === text, "the words hang in the paragraph's own view, with no box")
         let k = KernelFrames([KernelFrame(id: 1, parent: nil, rect: CGRect(x: 0, y: 0, width: 400, height: 400), bits: 0),
                               KernelFrame(id: 2, parent: 1, rect: CGRect(x: 0, y: 0, width: 400, height: 40), bits: 0)])
         let r = agree(p, k)
         XCTAssertEqual(r.counts, [:], "\(r.found)")
         let entries = try XCTUnwrap(p.inspectionDump(text, kind: "view", depth: 2, limit: 50, flatOnly: nil) { v, r in v.convert(r ?? v.bounds, to: p.viewport) }["entries"] as? [[String: Any]])
-        let entry = try XCTUnwrap(entries.first { $0["class"] as? String == "TextBoxView" })
+        let entry = try XCTUnwrap(entries.first { $0["class"] as? String == "CoverageImageView" })
         XCTAssertEqual(entry["role"] as? String, "text")
         XCTAssertEqual(entry["owner"] as? Int, 2)
     }

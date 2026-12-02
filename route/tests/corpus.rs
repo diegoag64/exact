@@ -679,7 +679,12 @@ fn path_errors_identify_names_and_ordered_parameters_without_changing_validation
         "/archive/2026/%C3%A9%2Fa%3Fb"
     );
     for routes in [vec![], vec![fallback]] {
-        let error = Table { routes }.path("missing", &[]).unwrap_err();
+        let error = Table {
+            routes,
+            ..Default::default()
+        }
+        .path("missing", &[])
+        .unwrap_err();
         assert_eq!(
             error.message,
             "unknown path route `missing`; no routes can be used with path"
@@ -803,6 +808,7 @@ fn structural_prefix_ancestors_use_positional_url_segments() {
                 parent: None,
                 tab: true,
                 notfound: false,
+                ..Default::default()
             },
             Route {
                 name: "trip".into(),
@@ -810,6 +816,7 @@ fn structural_prefix_ancestors_use_positional_url_segments() {
                 parent: Some(0),
                 tab: false,
                 notfound: false,
+                ..Default::default()
             },
             Route {
                 name: "place".into(),
@@ -817,6 +824,7 @@ fn structural_prefix_ancestors_use_positional_url_segments() {
                 parent: Some(1),
                 tab: false,
                 notfound: false,
+                ..Default::default()
             },
             Route {
                 name: "room".into(),
@@ -824,6 +832,7 @@ fn structural_prefix_ancestors_use_positional_url_segments() {
                 parent: Some(1),
                 tab: false,
                 notfound: false,
+                ..Default::default()
             },
             Route {
                 name: "alt".into(),
@@ -831,8 +840,10 @@ fn structural_prefix_ancestors_use_positional_url_segments() {
                 parent: Some(1),
                 tab: false,
                 notfound: false,
+                ..Default::default()
             },
         ],
+        ..Default::default()
     };
     table
         .check()
@@ -867,4 +878,270 @@ fn structural_prefix_ancestors_use_positional_url_segments() {
         non_prefix[1].params.get("id").map(String::as_str),
         Some("A7")
     );
+}
+
+/// A partial overlap the checks allow ("literal before parameter") must not
+/// let a deep link's ancestor take a location that names the earlier route:
+/// every entry's url matches back to its own screen and parameters.
+#[test]
+fn a_deep_link_never_synthesizes_an_ancestor_another_route_names() {
+    let route = |name: &str, pattern: &str, parent| Route {
+        name: name.into(),
+        pattern: pattern.into(),
+        parent,
+        tab: false,
+        notfound: false,
+        ..Default::default()
+    };
+    let table = Table {
+        routes: vec![
+            route("home", "/", None),
+            route("new", "/item/new", Some(0)),
+            route("item", "/item/:item", Some(0)),
+            route("edit", "/item/:item/edit", Some(2)),
+        ],
+        ..Default::default()
+    };
+    table.check().expect("a literal before a parameter checks");
+    for d in table.chain("/item/new/edit") {
+        assert_eq!(
+            table.matches(&d.url),
+            Some(Match {
+                name: d.name.clone(),
+                params: d.params.clone()
+            }),
+            "{} at {}",
+            d.name,
+            d.url
+        );
+    }
+    assert_eq!(
+        table
+            .chain("/item/7/edit")
+            .iter()
+            .map(|d| d.url.as_str())
+            .collect::<Vec<_>>(),
+        ["/", "/item/7", "/item/7/edit"]
+    );
+
+    // The runner refuses a router value whose entries do not round trip.
+    let mut runner = exact_runner::Runner::boot(
+        runner_plan::plan(&table),
+        NoData,
+        exact_kernel::Kernel::with_monospace(),
+        Default::default(),
+        "/item/new/edit",
+    )
+    .unwrap();
+    runner
+        .act("back", vec![])
+        .expect("Back from a deep link's leaf");
+    let r = runner.carry().router.unwrap().1;
+    assert_eq!(top(&r).map(|e| e.name.as_str()), Some("home"));
+}
+
+#[test]
+fn untabbed_flat_siblings_launch_alone_while_indented_and_tabbed_keep_ancestors() {
+    let untabbed = Table {
+        routes: vec![
+            Route {
+                name: "home".into(),
+                pattern: "/".into(),
+                parent: None,
+                tab: false,
+                notfound: false,
+                ..Default::default()
+            },
+            Route {
+                name: "product".into(),
+                pattern: "/p/:slug".into(),
+                parent: None,
+                tab: false,
+                notfound: false,
+                ..Default::default()
+            },
+            Route {
+                name: "reviews".into(),
+                pattern: "/p/:slug/reviews".into(),
+                parent: Some(1),
+                tab: false,
+                notfound: false,
+                ..Default::default()
+            },
+            Route {
+                name: "about".into(),
+                pattern: "/about".into(),
+                parent: Some(0),
+                tab: false,
+                notfound: false,
+                ..Default::default()
+            },
+            Route {
+                name: "notfound".into(),
+                pattern: String::new(),
+                parent: None,
+                tab: false,
+                notfound: true,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    untabbed.check().unwrap();
+    let names = |loc: &str| {
+        untabbed
+            .chain(loc)
+            .into_iter()
+            .map(|d| (d.name, d.url, d.tab))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names("/p/shoes"),
+        vec![("product".into(), "/p/shoes".into(), "home".into())]
+    );
+    assert_eq!(
+        names("/p/shoes/reviews"),
+        vec![
+            ("product".into(), "/p/shoes".into(), "home".into()),
+            ("reviews".into(), "/p/shoes/reviews".into(), "home".into()),
+        ]
+    );
+    assert_eq!(
+        names("/about"),
+        vec![
+            ("home".into(), "/".into(), "home".into()),
+            ("about".into(), "/about".into(), "home".into()),
+        ]
+    );
+    assert_eq!(
+        names("/missing"),
+        vec![("notfound".into(), "/missing".into(), "home".into())]
+    );
+
+    // Launching a flat sibling spends id 0 without wasting an unused first-route entry.
+    let launched = success(Router::launch(&untabbed, "/p/shoes"));
+    assert_eq!(launched.next, 1);
+    assert_eq!(depth(&launched), 1);
+    assert_eq!(top(&launched).unwrap().id, 0);
+    assert_eq!(top(&launched).unwrap().name, "product");
+
+    let rev = success(Router::launch(&untabbed, "/p/shoes/reviews"));
+    assert_eq!(rev.next, 2);
+    assert_eq!(
+        stack(&rev)
+            .iter()
+            .map(|e| (e.id, e.name.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(0, "product"), (1, "reviews")]
+    );
+
+    // Indented `notfound` in an untabbed table retains its declared parent.
+    let mut indented_nf = untabbed.clone();
+    indented_nf.routes[4].parent = Some(0);
+    indented_nf.check().unwrap();
+    assert_eq!(
+        indented_nf
+            .chain("/missing")
+            .into_iter()
+            .map(|d| d.name)
+            .collect::<Vec<_>>(),
+        vec!["home", "notfound"]
+    );
+}
+
+#[test]
+fn external_route_policy_checks_admit_redirect_and_refuse() {
+    use exact_route::{ExternalEntry, ExternalPolicy};
+    let table = Table {
+        routes: vec![
+            Route {
+                name: "home".into(),
+                pattern: "/".into(),
+                external: ExternalPolicy::None,
+                external_fallback: Some(2),
+                ..Default::default()
+            },
+            Route {
+                name: "item".into(),
+                pattern: "/notifications/item/:id".into(),
+                external: ExternalPolicy::Link,
+                ..Default::default()
+            },
+            Route {
+                name: "unknown".into(),
+                pattern: "/notifications/unknown".into(),
+                external: ExternalPolicy::Link,
+                ..Default::default()
+            },
+            Route {
+                name: "transfer".into(),
+                pattern: "/transfer".into(),
+                external: ExternalPolicy::None,
+                external_fallback: Some(2),
+                ..Default::default()
+            },
+            Route {
+                name: "secret".into(),
+                pattern: "/secret".into(),
+                external: ExternalPolicy::None,
+                external_fallback: None,
+                ..Default::default()
+            },
+            Route {
+                name: "notfound".into(),
+                notfound: true,
+                external: ExternalPolicy::None,
+                external_fallback: Some(2),
+                ..Default::default()
+            },
+        ],
+        external: ExternalPolicy::None,
+        external_fallback: Some(2),
+    };
+    table.check().unwrap();
+    assert_eq!(
+        table.check_external("/notifications/item/42?src=push"),
+        ExternalEntry::Admit
+    );
+    assert_eq!(
+        table.check_external("/notifications/unknown"),
+        ExternalEntry::Admit
+    );
+    assert_eq!(
+        table.check_external("/a/../transfer?amount=99#go"),
+        ExternalEntry::Redirect {
+            route: Some("transfer".into()),
+            fallback: "/notifications/unknown".into(),
+        }
+    );
+    assert_eq!(
+        table.check_external("/secret"),
+        ExternalEntry::Refuse {
+            route: Some("secret".into()),
+        }
+    );
+    assert_eq!(
+        table.check_external("/bogus/path"),
+        ExternalEntry::Redirect {
+            route: Some("notfound".into()),
+            fallback: "/notifications/unknown".into(),
+        }
+    );
+    // Table without `notfound` falls back to table-level external default.
+    let mut no_nf = table.clone();
+    no_nf.routes.pop();
+    assert_eq!(
+        no_nf.check_external("/bogus/path"),
+        ExternalEntry::Redirect {
+            route: None,
+            fallback: "/notifications/unknown".into(),
+        }
+    );
+    // Invalid fallback targets are refused by `Table::check`.
+    let mut bad_param = table.clone();
+    bad_param.routes[3].external_fallback = Some(1);
+    assert!(bad_param.check().is_err());
+    let mut bad_none = table.clone();
+    bad_none.routes[3].external_fallback = Some(4);
+    assert!(bad_none.check().is_err());
 }

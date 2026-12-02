@@ -71,6 +71,8 @@ extension Agent {
             o.x = min(max(o.x, -i.left), max(-i.left, sv.contentSize.width + i.right - sv.bounds.width))
             if let owner = sv.superview as? NodeView, owner.scrollView === sv { o = owner.snappedOffset(o, in: sv, revealing: v) }
             o = PixelGrid.offset(o, in: sv)
+            if !sv.allowsHorizontalScroll { o.x = sv.contentOffset.x }
+            if !sv.allowsVerticalScroll { o.y = sv.contentOffset.y }
             if o != sv.contentOffset { sv.contentOffset = o; scrolled = true }
         }
         return scrolled
@@ -83,6 +85,7 @@ extension Agent {
         var up: UIView? = hit, found: NodeView?
         while let u = up, u !== sv {
             if u is UIScrollView { return nil }
+            if let holder = u as? FixedHolder, presenter.fixedOverlay.covers(sv, via: holder) { up = sv; break }
             if let n = u as? NodeView {
                 if n.props["popover"] != nil { return nil }
                 if found == nil, ["sticky", "fixed"].contains(n.layoutPosition) { found = n }
@@ -129,7 +132,9 @@ extension Agent {
         var port = sv.pageBounds.inset(by: sv.adjustedContentInset)
         guard let window = sv.window else { return port }
         var covers = bars(over: sv).map { $0.convert($0.bounds, to: nil) }
-        if let top = keyboardTopInWindow() {
+        // Not over keys a cover holds clear when the target lies on them (KeysCoverIOS.swift)
+        let overClearedKeys = v.map { KeysCover.takes($0, at: $0.convert(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY), to: nil)) } ?? false
+        if let top = keyboardTopInWindow(), !overClearedKeys {
             covers.append(CGRect(x: window.bounds.minX, y: top, width: window.bounds.width, height: max(0, window.bounds.maxY - top)))
         }
         port = Self.port(port, clearOf: covers.map { sv.convert($0, from: nil) })

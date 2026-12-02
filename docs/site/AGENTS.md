@@ -50,7 +50,11 @@ Pages' 100 rules, and the worker. It sets `SITE_PUBLISH=1`, so `tools/gen.ts` le
 `constants/navigation.ts` marks `hidden`: `/_components`, which only the tests open. `bun run build`
 keeps them: run it, not `build:pages`, before `bun exact.mjs test web`. The worker (`worker/index.ts`) answers a request that prefers
 `text/markdown` as `bun start` does, sends the Markdown to `ChatGPT-User`, `Claude-User` and
-`Perplexity-User` when they do not ask for it, and marks every host but the site's origin `noindex`. `bun
+`Perplexity-User` when they do not ask for it, and marks every host but the site's origin `noindex`. At a
+page's path, an `Accept` header that gives HTML and Markdown a quality of 0 gets a 406 that lists both
+URLs (RFC 9110 §15.5.7). A request with no `Accept` header gets the HTML. A
+page's `.md` copy carries `Link: <page URL>; rel="canonical"`, because a Markdown file has no `<head>` to
+name its page in; other `.md` files carry none. `bun
 run test:worker` tests the worker, and `bun run test:pages` the tree under `wrangler pages dev`.
 
 `constants/redirects.ts` holds the redirects. A moved page goes in `redirects`. A page split from a
@@ -80,6 +84,41 @@ the index is the Algolia Crawler's: it crawls the deployed site from `sitemap.xm
 and writes DocSearch records (`hierarchy.lvl0` to `lvl6`, `content`, `url`), so nothing here
 holds a write key. Its configuration lives in the Algolia dashboard (Data sources, Crawler).
 
+The dialog groups hits by `hierarchy.lvl0`, as docs.expo.dev groups its own by section: the
+reader's section first, then the others by name. A heading names the section's tab before the
+section when the two differ, as in "Home › Recipes". Each page shows its `description`, or its
+matching text when the description does not hold the query, and up to five matching sections. The
+query asks Algolia to rank the reader's `section` and `mainSection` (its tab) higher. The crawler's
+record extractor writes `description` from the page's `<meta name="description">`, `section` and
+`mainSection`, and a lower `weight.pageRank` for the Pitfalls pages. With nothing typed, the dialog
+lists the pages that `searchSuggestions` in `constants/navigation.ts` names.
+
+## Analytics
+
+The docs report to the GA4 property "https://exact.expo.dev - GA4" (Measurement ID `G-L6GVXZ5W6J`)
+with the events docs.expo.dev sends, and without cookies, so they show no consent banner.
+`assets/analytics.js`, which `host.web.head` in `app.json` loads on every page, posts each event to
+`/_event` with `sendBeacon`. It stores nothing on the device and loads nothing from Google.
+`worker/analytics.ts` forwards the event to GA4's Measurement Protocol after checking it against its
+list of events and parameters. It names the visitor by an HMAC, keyed by the API secret, of the day,
+the IP address and the User-Agent, so a visitor counts once a day and cannot be followed across days.
+It sends the country, region and city Cloudflare gives the request, never the address. A referrer
+loses its query.
+
+- The worker forwards only on `exact.expo.dev` and only when the Pages project has the secret
+  `GA4_API_SECRET` (GA4: Admin, Data streams, Measurement Protocol API secrets). A local build and a
+  pull request's preview send nothing, and neither does a browser that sends Global Privacy Control
+  or Do Not Track.
+- The script sends a `page_view` when a page loads, and again once the title changes after a route
+  changes the path or the query. A session lasts as long as the page is open.
+- The vote buttons (`helpful-yes`, `helpful-no`) send `page_vote_up` and `page_vote_down`.
+- On the home page, a click sends `home_click` (section, link text, link URL), and a section that
+  scrolls into view sends `home_section_view`. The section is the nearest `data-home-section`, a
+  word that `app.json` declares under `data`.
+- A new event or parameter goes in both files: the worker drops what its list does not name.
+  `tests/browser.test.mjs` answers `https://exact.expo.dev` from the local build and records what the
+  page posts, and `tests/worker.test.ts` covers what the worker forwards.
+
 ## WebMCP tools
 
 `app.contract` declares six tools for a browser's agent, and `intents.tools` in `app.json` holds
@@ -89,12 +128,22 @@ them for readers.
 - A tool that reads writes what it asks for to state, and the resource `answered` (`answerTool`
   in `app.ts`) holds the answer. The call ends when that resource settles. A tool whose action
   has a `send` is not read-only for the agent (`readOnlyHint`).
+- A read tool's fetches are `exactHeld: true` (`../reference.md`, a long poll). The router
+  scrolls to a link's fragment only once no counted request is in flight, and a held one does not
+  count, so a table-of-contents link still scrolls while an agent's `search_docs` waits for
+  Algolia. The search dialog's own query is not held.
 - `app.ts` can fetch only `/assets/` files from the site's own origin. The tools read
   `/assets/markdown/<route>.md` and `/assets/llms.txt`, a copy of `/llms.txt` that
   `tools/postbuild.ts` writes.
 - A tool's parameters are all required, each a string, a number or a bool, so an empty string
   stands for one left out.
 - `tests/browser.test.mjs` gives the page a stand-in `document.modelContext` and calls each tool.
+- Chrome gives a page `document.modelContext` only with its WebMCP flag, or with an origin trial
+  token for the page's origin. `webmcpOriginTrialToken` in `constants/site.ts` is the token for
+  `https://exact.expo.dev`, and the `/*` rule in `_headers` sends it as `Origin-Trial`. It expires
+  on 30 March 2027, and `tests/pages.test.ts` fails from then on: register a new one in the
+  [Chrome Origin Trials console](https://developer.chrome.com/origintrials/#/register_trial/4163014905550602241).
+  Previews, `exact-docs.pages.dev` and `localhost` do not match the token and still need the flag.
 
 ## Descriptions
 
@@ -106,3 +155,28 @@ section with no such sentence takes the first sentence of each item of its list,
 180 characters. A sentence over 180 characters ends at its last full stop that fits, or is cut.
 `bun run build` stops when two pages share a description, or when one is under 40 characters or
 ends with a colon. It names each page whose description is cut and carries on.
+
+## Titles
+
+A page's `<title>` is its heading and " - Exact Docs", and its `og:title` and `twitter:title` are
+its heading. SEO audits measure a `<title>` at 20 px Arial and rate one wider than 600 px as too
+long, so `bun run build` stops when a `<title>` is wider. Write a shorter title for that page in `headTitles` in
+`constants/navigation.ts`, keyed by the page's path: the head and the share tags use it, and the
+heading, the path and the JSON-LD headline keep the heading. The build also stops when a key names
+no page, and when two pages share a `<title>`, as two guides' sections with one heading do: give one
+of them its own title in `headTitles`, and its own description in its guide's `sectionDescriptions`.
+
+## Markdown parity
+
+A page's Markdown carries everything that its HTML says. HTML that only a reader in a browser needs
+carries `data-markdown-ignore`: the hidden agent note, the prompt card's title and subtitle, and the
+previous and next links. `app.json` declares the word under `data`, as the build requires for each
+`data-*` word. afdocs' `markdown-content-parity` skips an element with the attribute, so it compares
+the content alone. Give new HTML-only text of this kind the same attribute.
+
+## Link text
+
+A link's text names what it opens, as "[Drags on iOS](...)" does, not "more" or "here".
+`tools/seo-check.ts` stops the build on a link whose whole text is one of the phrases that
+Lighthouse's `link-text` audit fails (`LIGHTHOUSE_VAGUE_LINK_TEXTS`), and it skips the links
+Lighthouse skips: a fragment of the same page, `mailto:`, `javascript:` and `rel="nofollow"`.

@@ -360,6 +360,11 @@ impl Deps {
                 binding_arms[b.0 as usize] = plan.node(look.node).arm;
             }
         }
+        for media in &plan.media {
+            for b in media.bindings.iter() {
+                binding_arms[b.0 as usize] = plan.node(media.node).arm;
+            }
+        }
         let mut deps = Deps {
             layout: Some(layout),
             bindings: plan
@@ -700,9 +705,14 @@ fn scan(
             Opcode::Call if Stdlib::from_wire(index as u8) == Some(Stdlib::PerformanceNow) => {
                 reads.bits.set(layout.clock())
             }
-            // A share's files arrive by `set_shared`, after the location (LLP
-            // 1133.024 D3): no input the scan sees changes with them.
-            Opcode::Call if Stdlib::from_wire(index as u8) == Some(Stdlib::SharedFiles) => {
+            // A share's files and acknowledged share id arrive after the location
+            // (LLP 1133.024 D3): no input the scan sees changes with them.
+            Opcode::Call
+                if matches!(
+                    Stdlib::from_wire(index as u8),
+                    Some(Stdlib::SharedFiles | Stdlib::ShareId)
+                ) =>
+            {
                 reads.opaque = true
             }
             Opcode::LoadItem | Opcode::LoadBound | Opcode::LoadIndex => {

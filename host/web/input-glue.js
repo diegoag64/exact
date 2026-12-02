@@ -1,5 +1,5 @@
 import { navigation, clickFromInput, suppressPointerClick, focusStack, viewChildren, viewParent, modalLayers } from './navigation.js';
-import { receive, takes } from './drag-in.js';
+import { dragEvent } from './drag-in.js';
 // Input-only glue: loaded after the baked first pixel, independently of data readiness.
 import "./prompt-glue.js"; // a prompt's Return
 import "./alert-message.js"; // a grouped alert's message box
@@ -34,6 +34,8 @@ const physicalKey = e => {
 };
 /** The modifiers an event holds, as a chord prefix (a pointer record's last field; glue.js's press writes the same). */
 const modifiers = e => (e.shiftKey ? "Shift+" : "") + (e.ctrlKey ? "Control+" : "") + (e.altKey ? "Alt+" : "") + (e.metaKey ? "Meta+" : "");
+/** A `DragEvent`'s point line: from the content box, then from the viewport (LLP 1094.000 D18), and the modifiers. */
+const dragLine = (el, e) => `${pointerLine(el, e).split(",").slice(0, 2)},${e.clientX},${e.clientY},${modifiers(e)}`;
 /** The `PointerEvent` line of `e` at `el`: the point from its content box in its own CSS px (a scale undone), the button and the buttons, pressure, device, id, the viewport point (LLP 1094 D11) and modifiers. */
 function pointerLine(el, e, lifted = false, button = e.button ?? -1) {
   const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
@@ -314,6 +316,41 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
   };
   const presses = new Map();
   const DEFAULT_TIMING = [120, 0, "cubic-bezier(.16,1,.3,1)"]; // LLP 1061 D7
+  const CSS_WIDE = /^(?:unset|initial|inherit|revert|revert-layer)$/i;
+  // A cleared or refused custom property can carry a CSS-wide keyword (e.g. `unset`);
+  // treat it as absent rather than an authored press row or JSON timing map.
+  const ownPress = (el, name) => {
+    const value = el.style.getPropertyValue(name).trim();
+    return value && !CSS_WIDE.test(value) ? value : "";
+  };
+  // Validate easing via Web Animations (`KeyframeEffect`) so lists, CSS-wide keywords,
+  // `var()`, and non-finite curves never throw in `Element.animate()`.
+  const validEasing = s => {
+    if (typeof s !== "string" || !s.trim()) return false;
+    if (typeof KeyframeEffect === "function") {
+      try { new KeyframeEffect(null, null, { easing: s }); return true; } catch { return false; }
+    }
+    return typeof CSS === "undefined" || typeof CSS.supports !== "function"
+      || (!s.includes(",") && !CSS_WIDE.test(s.trim()) && !/^\s*var\(/i.test(s) && CSS.supports("animation-timing-function", s));
+  };
+  const validTiming = e => Array.isArray(e) && e.length >= 3
+    && typeof e[0] === "number" && Number.isFinite(e[0]) && e[0] >= 0
+    && typeof e[1] === "number" && Number.isFinite(e[1])
+    && validEasing(e[2]);
+  const parsePressTiming = row => {
+    if (!row) return null;
+    try {
+      const value = JSON.parse(row);
+      if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+      const entries = Object.entries(value);
+      if (!entries.length) return {};
+      const out = {};
+      for (const [k, v] of entries) if (validTiming(v)) out[k] = v;
+      return Object.keys(out).length ? out : null;
+    } catch {
+      return null;
+    }
+  };
   const DISABLED = ":disabled,[disabled]:not([disabled='false'])";
   const unavailable = el => !el.isConnected || !root.contains(el) || el.closest(`${DISABLED},[data-exiting]`) || inertAncestor(el);
   let held = null;
@@ -392,7 +429,7 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
     // Re-read with only the kept declarations on, under the same key: the look beneath of what isn't kept, and the
     // node's own images and masks.
     if (state.rule) hold(el, state, Object.values(kept).join("; "), []);
-    const cs = getComputedStyle(el), own = name => el.style.getPropertyValue(name) ? cs.getPropertyValue(name).trim() : "";
+    const cs = getComputedStyle(el), own = name => ownPress(el, name) ? cs.getPropertyValue(name).trim() : "";
     // A transition the read itself started (Firefox's transition styles see the animation, so taking a kept
     // declaration off is a change there) toward the very look beneath the kept one was written from: none of the
     // node's, cancelled at once. One toward another look is the base's own move, the node's to time (D8).
@@ -516,7 +553,7 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
     // Each boundary below it eases from the colour it shows (a look's included; its own rule is off) to the press's,
     // resolved in the boundary's modes: the JS target's is a token's property, which resolves there; the wasm host
     // resolves it on each boundary, by the pressed view (`--exact-press-color-below-<view>`, host/web/src/host/looks.rs).
-    const own = el.style.getPropertyValue("--exact-press-color"), view = el.getAttribute("data-view");
+    const own = ownPress(el, "--exact-press-color"), view = el.getAttribute("data-view");
     const pressed = own && view ? `var(--exact-press-color-below-${view}, ${own})` : own;
     below.forEach((b, n) => {
       const base = getComputedStyle(b).color, mark = `${state.key}.${n}`;
@@ -535,7 +572,7 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
     for (const [b, mark] of below) if (b.getAttribute("data-x-pr") === mark) b.removeAttribute("data-x-pr");
   };
   const targets = (el, state) => {
-    const own = row => el.style.getPropertyValue(row);
+    const own = row => ownPress(el, row);
     const authored = PRESS_PAINT ? Object.keys(PAINT_ROWS).filter(p => PAINT_ROWS[p].some(own)) : [];
     state.painted = authored.length > 0;
     if (own("--exact-press")) authored.push("scale");
@@ -586,13 +623,15 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
     if (property === "button") el.setAttribute("data-exact-button-press", "");
     if (ms + wait <= 0) animation.finish();
   };
+  // `data-exact-press-own`: the pressed node writes its own press, which the look's row wash yields to (neutral.css). The sheet reads this mark, since a selector on `style` text is matched again at every inline style change.
+  const markPressed = (el, down) => { el.toggleAttribute("data-pressed", down); el.toggleAttribute("data-exact-press-own", down && el.matches('[style*="--exact-press:"], [style*="--exact-press-translate:"], [style*="--exact-press-opacity:"], [style*="--exact-press-background-color:"], [style*="--exact-press-color:"]')); };
   const endPress = (el, state) => {
     presses.delete(el);
     if (!presses.size) { sheets.disconnect(); gone.disconnect(); }
     state.observer.disconnect();
     cancelAnimationFrame(state.frame);
     for (const property of state.tracks.keys()) dropTrack(el, state, property);
-    el.removeAttribute("data-pressed");
+    markPressed(el, false);
     if (PRESS_PAINT && state.rule) {
       el.removeAttribute("data-exact-painting");
       drop(state);
@@ -601,6 +640,7 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
   const repaint = (el, state, stale = false) => {
     state.stale ||= stale;
     if (lostLive(el)) return endPress(el, state);
+    if (state.down) markPressed(el, true);
     let current = targets(el, state);
     for (const property of state.tracks.keys()) {
       if (!current.includes(property)) dropTrack(el, state, property);
@@ -651,11 +691,10 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
     state.frame = 0;
     state.deferred = false;
     state.down = down;
-    el.toggleAttribute("data-pressed", down);
+    markPressed(el, down);
     const current = targets(el, state);
     refreshPaint(el, state);
-    const row = el.style.getPropertyValue("--exact-press-timing");
-    const timings = row ? JSON.parse(row) : null;
+    const timings = parsePressTiming(ownPress(el, "--exact-press-timing"));
     for (const property of new Set([...state.tracks.keys(), ...current])) {
       const timing = property === "button" || property === "dim" ? DEFAULT_TIMING
         : timings ? timings[property] : nativeButton(el) ? null : DEFAULT_TIMING;
@@ -846,14 +885,15 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
   };
   // In the page: under `root`, through any shadow root's host.
   const inPage = (el) => { while (el && !root.contains(el)) el = el.getRootNode?.().host; return !!el; };
-  // The pointer last used, as `data-exact-input` on the page, which every hover look reads (neutral.css, looks.rs): a
-  // finger's tap leaves the browser's `:hover` on what it touched, which no platform shows. Writing the mark restyles
-  // the whole page, so a finger's is written as it lifts, before the `:hover` its tap leaves, and not as it lands,
-  // where the restyle would hold up the scroll the finger may start. The page starts with its primary pointer's.
+  // Whether the pointer last used was a finger, as `data-exact-input` on the page, which every hover look reads
+  // (neutral.css, looks.rs): a tap leaves the browser's `:hover` on what it touched, which no platform shows. Any write
+  // of the mark restyles the whole page, so the head writes the primary pointer's before the document has an element
+  // (scheme.js), a pointer writes only a change of it, and a finger writes as it lifts, before the `:hover` its tap
+  // leaves, and not as it lands, where the restyle would hold up the scroll the finger may start.
   const canHover = STATE_LOOKS && matchMedia("(any-hover: hover)"), html = document.documentElement;
   html.dataset.exactInput ??= matchMedia("(pointer: coarse)").matches ? "touch" : "mouse";
   const touching = () => html.dataset.exactInput === "touch";
-  const used = e => { if (html.dataset.exactInput !== e.pointerType) html.dataset.exactInput = e.pointerType; };
+  const used = e => { if (touching() !== (e.pointerType === "touch")) html.dataset.exactInput = e.pointerType; };
   for (const type of ["pointerover", "pointerdown", "pointermove"]) addEventListener(type, e => { if (e.pointerType !== "touch") used(e); }, true);
   for (const type of ["pointerup", "pointercancel"]) addEventListener(type, e => { if (e.pointerType === "touch") used(e); }, true);
   // The focused node's `:focus-visible` as last seen: a focus look's edge is its flipping. (`:hover` can't be read
@@ -1199,6 +1239,7 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
   };
   return {
     arrive, // once the piece is made (the stack as it stands), then after each commit's tree, its focus commands and its `autofocus`
+    dragLine, // a drag's record at `el` at the current layout, which documents-glue.js takes before a step's handlers run
     ...(WASM_HOST && {
       // @ref LLP 1005 §3 — `pointerdown`/`pointerup`, DOM's own: the primary
       // button or a touch going down on the node, then up or cancelled, bubbling to every enabled ancestor that hears either
@@ -1286,15 +1327,9 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
         if (kind === "beforeunload") return el.isConnected && fire(36, "");
         if (el.matches(":disabled") || inertAncestor(el)) return;
         if (kind === "wheel") return e.exactStopped || fire(37, `${pointerLine(el, e).split(",").slice(0, 2)},${e.deltaX},${e.deltaY},${e.deltaMode},${modifiers(e)}`);
-        if (kind === "dragover") { if (takes(el, e)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } return; }
-        if (kind === "dragenter" || kind === "dragleave") return fire(kind === "dragenter" ? 55 : 56, `${pointerLine(el, e).split(",").slice(0, 2)},${modifiers(e)}`);
-        if (kind === "drop") {
-          if (!takes(el, e)) return;
-          e.preventDefault(); e.stopPropagation(); e.exactTaken = true;
-          const at = `${pointerLine(el, e).split(",").slice(0, 2)},${modifiers(e)}`;
-          const live = () => el.isConnected && !retiredViews.has(el);
-          return track(receive(e, documents, (found, text, url) => live() && (fire(38, `${at}\n${JSON.stringify([found, text, url])}`), true), log));
-        }
+        // A node gone, or made inert or disabled while a drop's files were read, takes nothing
+        const live = () => el.isConnected && !retiredViews.has(el) && !el.matches(":disabled") && !inertAncestor(el);
+        if (dragEvent(kind, el, e, { fire, line: dragLine, live, track, glue: documents, say: log })) return;
         // A field keeps the browser's own double-click, and a text field its edit menu (navigation.js `editMenu`); a control's input has no edit menu, so its node's `contextmenu` runs.
         if (kind === "contextmenu" ? editMenu(e.target) : e.target.closest("input,textarea,[contenteditable]")) return;
         e.preventDefault(); e.stopPropagation();

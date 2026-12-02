@@ -46,8 +46,8 @@ pub(crate) fn colour_codec(row: StyleId) -> bool {
 /// An attribute that may hold a colour: a colour row, or a shorthand
 /// (`border`, `outline`, `background`) that sets one.
 fn colour_attr(name: &str) -> bool {
-    // A state part's row (LLP 1121 D8) is the row it is.
-    let name = contract_syntax::state::state_of(name).map_or(name, |(_, row)| row);
+    // A state part's row (LLP 1121 D8) or `@media` row is the row it is.
+    let name = contract_syntax::media::base_attr(name);
     match crate::tags::attr(name) {
         Some(crate::tags::AttrTarget::Styles(rows)) => rows.iter().any(|r| colour_codec(*r)),
         Some(crate::tags::AttrTarget::Shorthand) => true,
@@ -169,19 +169,18 @@ fn order(nodes: &[Node], out: &mut std::collections::HashMap<usize, usize>) {
     }
 }
 
-/// The styles an element's `class=` names: one, or a choice's two.
+/// The styles an element's `class=` names (one or any nested ternary choice).
 fn class_names(attrs: &[Attr]) -> Vec<&str> {
-    match attrs.iter().find(|a| a.name == "class").map(|c| &c.value) {
-        Some(Expr::Ident(name, _)) => vec![name.as_str()],
-        Some(Expr::Ternary(_, yes, no, _)) => [&**yes, &**no]
-            .into_iter()
-            .filter_map(|e| match e {
-                Expr::Ident(name, _) => Some(name.as_str()),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
+    attrs
+        .iter()
+        .find(|a| a.name == "class")
+        .map(|c| {
+            contract_syntax::class::style_names(&c.value)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Whether `grouped::style` refuses `tag`, its class's rows with its own.
@@ -843,7 +842,7 @@ impl Read {
 /// (`rows::Left`).
 fn leave(left: &mut super::rows::Left, a: &Attr) {
     leave_expr(left, &a.value);
-    let name = contract_syntax::state::state_of(&a.name).map_or(a.name.as_str(), |(_, row)| row);
+    let name = contract_syntax::media::base_attr(&a.name);
     let style = a.name == "atomFaces"
         || matches!(
             crate::tags::attr(name),
@@ -867,7 +866,7 @@ fn leave_expr(left: &mut super::rows::Left, e: &Expr) {
 
 /// An attribute that sets a row a length or number token may name.
 fn measure_attr(name: &str) -> bool {
-    let name = contract_syntax::state::state_of(name).map_or(name, |(_, row)| row);
+    let name = contract_syntax::media::base_attr(name);
     match crate::tags::attr(name) {
         Some(crate::tags::AttrTarget::Styles(rows)) => rows.iter().any(|r| {
             use exact_kernel::style::theme::{admits, Kind};

@@ -552,8 +552,15 @@ export function unitDepInfo(message, workspace, metadata) {
   };
   const sameBytes = (product, file) => product === file || existsSync(product)
     && statSync(product).size === statSync(file).size && readFileSync(product).equals(readFileSync(file));
+  // Only Unix-style library archives/shared libs carry Cargo's `lib` prefix; Windows DLLs, MSVC
+  // `.lib` staticlibs, `.wasm`, and executables do not (so a crate named `libfoo` keeps `libfoo.d`).
+  const isCopiedArtifact = path => /\.(wasm|rlib|a|dylib|so|dll)$/.test(path) || (/\.lib$/.test(path) && !/\.dll\.lib$/.test(path));
+  const hasLibPrefix = (path, executable) => !executable && /\.(rlib|rmeta|a|dylib|so)$/.test(path);
+  const depStem = (unit, stripLib) => (stripLib ? unit.replace(/^lib/, '') : unit);
   for (const file of message.filenames) {
-    const stem = basename(file).replace(/\.[^.]+$/, '').replace(/^lib/, '');
+    const executable = file === message.executable || message.target.kind?.includes('custom-build');
+    const extension = executable ? (file.endsWith('.exe') ? '.exe' : '') : (/\.[^.]+$/.exec(basename(file))?.[0] ?? '');
+    const stem = depStem(extension ? basename(file, extension) : basename(file), hasLibPrefix(file, executable));
     // Selected libraries are copied out of deps; Cargo's sibling summary .d
     // omits env-dep rows. Read rustc's exact unit file, also on a cache hit,
     // when the product beside it is the reported file's bytes: another
@@ -582,8 +589,7 @@ export function unitDepInfo(message, workspace, metadata) {
   // Cargo copies libraries and executables out of deps, and aliases build scripts
   // in their build directory. Match the copied bytes; refuse ambiguous evidence.
   const custom = message.target.kind?.includes('custom-build');
-  // A cdylib (a game's GPU crate: libX.dylib, libX.so) is copied the same way.
-  for (const file of message.filenames.filter(path => /\.(rlib|a|dylib|so)$/.test(path) || path === message.executable || custom)) {
+  for (const file of message.filenames.filter(path => isCopiedArtifact(path) || path === message.executable || custom)) {
     const directory = custom ? dirname(intermediate(file)) : resolve(dirname(intermediate(file)), 'deps');
     if (!existsSync(directory)) continue;
     const executable = custom || file === message.executable;
@@ -592,7 +598,7 @@ export function unitDepInfo(message, workspace, metadata) {
     const bytes = readFileSync(file), matches = [];
     for (const name of readdirSync(directory)) {
       if (!name.startsWith(stem + '-') || (!executable && !name.endsWith(extension))) continue;
-      const unit = executable ? (extension ? name.slice(0, -extension.length) : name) : name.slice(3, -extension.length);
+      const unit = depStem(extension ? name.slice(0, -extension.length) : name, hasLibPrefix(file, executable));
       if (!/^[a-f0-9]+$/.test(unit.slice(unit.lastIndexOf('-') + 1))) continue;
       const product = resolve(directory, name);
       if (statSync(product).size !== bytes.length || !readFileSync(product).equals(bytes)) continue;
@@ -603,10 +609,10 @@ export function unitDepInfo(message, workspace, metadata) {
     const found = resolveMatch(matches, message.target.name);
     if (found) return found;
   }
-  // Cargo 1.100 puts units under build/<package>/<hash>/out,
-  // reporting only the copied product, including executables.
+  // Cargo 1.100 places units under build/<package>/<hash>/out; copied products
+  // (libraries and executables) report only their copied path.
   const pkg = metadata?.packages?.find(p => p.id === message.package_id);
-  for (const file of message.filenames.filter(path => /\.(wasm|a|rlib)$/.test(path) || path === message.executable)) {
+  for (const file of message.filenames.filter(path => isCopiedArtifact(path) || path === message.executable)) {
     if (!pkg) continue;
     const directory = resolve(dirname(intermediate(file)), 'build', pkg.name);
     if (!existsSync(directory)) continue;
@@ -620,7 +626,7 @@ export function unitDepInfo(message, workspace, metadata) {
       for (const name of readdirSync(out).filter(name => name === `${stem}${extension}` || name === `${stem}-${hash}${extension}`)) {
         const product = resolve(out, name);
         const unit = extension ? name.slice(0, -extension.length) : name;
-        const candidate = resolve(out, (executable || extension === '.wasm' ? unit : unit.replace(/^lib/, '')) + '.d');
+        const candidate = resolve(out, depStem(unit, hasLibPrefix(file, executable)) + '.d');
         if (!existsSync(candidate) || statSync(product).size !== bytes.length || !readFileSync(product).equals(bytes)) continue;
         if (names(readFileSync(candidate, 'utf8'), candidate)) matches.push({ candidate, linked: sameFile(product, file) });
       }
@@ -640,13 +646,24 @@ export const sourcePath = (path, platform = process.platform) => platform === 'w
 /** The dep-info Cargo writes beside binary `product`: `<name>.d`, beside
  * `<name>` or `<name>.exe` alike. */
 export const depInfoOf = (product) => product.replace(/\.exe$/i, '') + '.d';
-/** The package directory of a source a dep-info lists: the path before its
- * last `src` component, by either separator. null outside one, and for a build
- * script's output, whose path has a `src` only when a folder above it is named so. */
-export function crateDir(file) {
+/** The package directory of a source a dep-info lists: the nearest ancestor
+ * holding a `[package]` `Cargo.toml` (skipping workspace-only manifests and
+ * build-script outputs under `build/.../out/`). */
+export function crateDir(file, manifests = new Map()) {
   if (buildScriptDir(file)) return null;
-  const at = Math.max(file.lastIndexOf('/src/'), file.lastIndexOf('\\src\\'));
-  return at < 0 ? null : file.slice(0, at);
+  for (let at = dirname(resolve(file)); ; at = dirname(at)) {
+    const manifest = resolve(at, 'Cargo.toml');
+    if (!manifests.has(manifest)) {
+      let hasPackage = false;
+      if (existsSync(manifest)) {
+        try { hasPackage = Boolean(Bun.TOML.parse(readFileSync(manifest, 'utf8'))?.package); }
+        catch { hasPackage = false; }
+      }
+      manifests.set(manifest, hasPackage);
+    }
+    if (manifests.get(manifest)) return at;
+    if (at === dirname(at)) return null;
+  }
 }
 /** The build script directory of a file under its `out/`, in either
  * Cargo layout and by either separator. null for others. */
@@ -688,9 +705,9 @@ export function fresh(product, dep, also = []) {
     const files = text.slice(text.indexOf(': ') + 2).trim().split(/(?<!\\)\s+/).map(f => f.replace(/\\ /g, ' '));
     // A build script's relative paths are its package's: the package is
     // found by name among the crate roots the dep-info lists.
-    const roots = new Map();
+    const roots = new Map(), packageManifests = new Map();
     for (const f of files) {
-      const dir = crateDir(f);
+      const dir = crateDir(f, packageManifests);
       if (dir && !roots.has(dir)) roots.set(dir, /^name\s*=\s*"([^"]+)"/m.exec(readFileSync(resolve(dir, 'Cargo.toml'), 'utf8'))?.[1]);
     }
     const built = statSync(product).mtimeMs;
@@ -801,4 +818,33 @@ export function refreshCargoRustBindings(targetDir, target, profile, packages, e
  * or to the manifest of the workspace or of any crate it was built from. */
 export function freshCompiler(product) {
   return fresh(product, depInfoOf(product), [resolve(ROOT, 'Cargo.lock'), resolve(ROOT, 'Cargo.toml')]);
+}
+
+function targetMatchesWasm32(target) {
+  if (!target) return true;
+  if (target === 'wasm32-unknown-unknown') return true;
+  if (/not\s*\(\s*target_arch\s*=\s*"wasm32"\s*\)/.test(target)) return false;
+  if (/\b(?:unix|windows|macos|ios|tvos|android|linux|target_os|target_vendor|target_family)\b/.test(target)) return false;
+  return /\bwasm32\b/.test(target);
+}
+
+/** Whether `rootId`'s normal `wasm32-unknown-unknown` dependency graph pulls in
+ * `getrandom` 0.3 or 0.4, so the build should pass `--cfg getrandom_backend="custom"`
+ * without forcing unused `exact_data` imports into modules that never call `getrandom`
+ * (LLP 1069.005 D5, expo/exact#2840). */
+export function usesWasmGetrandom(metadata, rootId = metadata?.resolve?.root) {
+  const nodes = new Map((metadata?.resolve?.nodes ?? []).map(n => [n.id, n]));
+  const pkgs = new Map((metadata?.packages ?? []).map(p => [p.id, p]));
+  const seen = new Set(), stack = rootId ? [rootId] : [...(metadata?.workspace_members ?? [])];
+  while (stack.length) {
+    const id = stack.pop();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const pkg = pkgs.get(id);
+    if (pkg?.name === 'getrandom' && /^0\.[34]\./.test(pkg.version)) return true;
+    for (const dep of nodes.get(id)?.deps ?? []) {
+      if (dep.dep_kinds?.some(k => k.kind === null && targetMatchesWasm32(k.target))) stack.push(dep.pkg);
+    }
+  }
+  return false;
 }

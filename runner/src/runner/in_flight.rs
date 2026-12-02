@@ -33,13 +33,11 @@ impl<D: DataSource> Runner<D> {
         // A family is current when every member it lists is.
         for i in 0..self.resources.len() {
             if self.is_family(i) {
-                let members = (0..self.resources.len())
-                    .filter(|&m| self.member(m).is_some_and(|x| x.family == i && !x.gone));
-                let all = members
-                    .collect::<Vec<_>>()
-                    .iter()
-                    .all(|&m| self.resources[m].current);
-                self.resources[i].current = all;
+                let members: Vec<usize> = (0..self.resources.len())
+                    .filter(|&m| self.member(m).is_some_and(|x| x.family == i && !x.gone))
+                    .collect();
+                let all = members.iter().all(|&m| self.resources[m].current);
+                self.resources[i].current = self.list_current(i, &members, all);
             }
         }
     }
@@ -54,6 +52,9 @@ impl<D: DataSource> Runner<D> {
         state: Option<&ResourceState>,
         now: &[Value],
     ) -> bool {
+        if let Some(current) = self.geometry_current(i, state, now) {
+            return current;
+        }
         let Some(s) = state else { return false };
         if s.placeholder || s.slept {
             return false;
@@ -158,14 +159,16 @@ impl<D: DataSource> Runner<D> {
     /// Work an answer started that the app must finish before it is
     /// suspended or ends: a request with effects in flight, an answer's, a
     /// kept one or a handler's (LLP 1146 D2), an upload the host admitted
-    /// (LLP 1133.008.000 D8), or the module's storage still landing (LLP
-    /// 1097 D10). A host keeps the app running while there is (an iOS
-    /// background task, a quit held), so a reply lands and what its turn
-    /// writes is persisted.
+    /// (LLP 1133.008.000 D8), an unfinished `queue` mutation (LLP 1092 D2),
+    /// or the module's storage still landing (LLP 1097 D10). A host keeps
+    /// the app running while there is (an iOS background task, a quit held),
+    /// so replies, queued turns and what they write are persisted.
     pub fn must_finish(&self) -> bool {
-        self.effects_in_flight()
-            || self.pending.iter().any(PendingReq::admitted_upload)
-            || self.background_operations() > 0
+        !self.poisoned
+            && (self.effects_in_flight()
+                || self.pending.iter().any(PendingReq::admitted_upload)
+                || self.has_unfinished_queues()
+                || self.background_operations() > 0)
     }
 
     /// Whether a request with effects the host has not refused is in flight

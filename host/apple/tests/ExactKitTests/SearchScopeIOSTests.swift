@@ -3,6 +3,7 @@ import UIKit
 import XCTest
 @testable import ExactKit
 @testable import ExactNavigation
+@testable import ExactCollections
 
 /// LLP 1134: a filter tablist right after a header whose search field the
 /// bar projects is that search bar's scope bar (`scripts/fixtures/search-scope.contract`).
@@ -295,6 +296,96 @@ final class SearchScopeIOSTests: XCTestCase {
         until("at its top under the lower bar") {
             sv.adjustedContentInset.top > open + 0.5 && abs(sv.contentOffset.y + sv.adjustedContentInset.top) < 0.5 && still()
         }
+    }
+
+    /// A filter that leaves the scope bar while a reselect is in flight moves the list's offset with the page's band, and
+    /// UIKit's animation carries that move to its end: the reselect still rests at the top under the bar as it is when
+    /// the scroll lands, not that far below it.
+    func testAReselectRestsAtTheTopAsTheFilterLeavesTheBarInFlight() throws {
+        guard UIApplication.shared.connectedScenes.first is UIWindowScene else { throw missing("scene", "the bar is a scene window's") }
+        guard #available(iOS 17.4, *) else { throw XCTSkip("`isScrollAnimating` tells the reselect's flight") }
+        let (session, route) = try fixture()
+        let p = session.presenter, host = p.navigationHost, list = try node(session, "list"), sv = try XCTUnwrap(list.scrollView)
+        let still = { !sv.isDecelerating && !sv.isScrollAnimating && !Agent(session: session).nativeInFlight() }
+        until("the list is under the bar") { route.collapseScroll === list && sv.adjustedContentInset.top > 0 && still() }
+        list.pendingScrollTop = 600
+        list.applyPendingScroll()
+        until("the list is down") { abs(sv.contentOffset.y + sv.adjustedContentInset.top - 600) < 0.5 && still() }
+        host.scrollToTop(route)
+        XCTAssertTrue(sv.isScrollAnimating, "the reselect animates, and the filter leaves the bar in flight")
+        p.press(try node(session, "pick-plain").id)
+        until("at its top under the bar without the search") {
+            route.navigationItem.searchController == nil && abs(sv.contentOffset.y + sv.adjustedContentInset.top) < 0.5 && still()
+        }
+    }
+
+    /// A smooth `scrollTop` write lands where it asked as the bar is when the scroll lands, though the filter leaving the
+    /// scope bar in flight moved the offset with the page's band and the bar's room with UIKit's safe area.
+    func testASmoothScrollTopLandsAtItsTargetAsTheFilterLeavesTheBarInFlight() throws {
+        guard UIApplication.shared.connectedScenes.first is UIWindowScene else { throw missing("scene", "the bar is a scene window's") }
+        guard #available(iOS 17.4, *) else { throw XCTSkip("`isScrollAnimating` tells the write's flight") }
+        let (session, route) = try fixture()
+        let p = session.presenter, list = try node(session, "list"), sv = try XCTUnwrap(list.scrollView)
+        let css = { sv.contentOffset.y + sv.adjustedContentInset.top }
+        let still = { !sv.isDecelerating && !sv.isScrollAnimating && !Agent(session: session).nativeInFlight() }
+        until("the list is under the bar") { route.collapseScroll === list && sv.adjustedContentInset.top > 0 && still() }
+        list.pendingScrollTop = 600
+        list.applyPendingScroll()
+        until("the list is down") { abs(css() - 600) < 0.5 && still() }
+        var smooth = list.style
+        smooth["scroll_behavior"] = .string("smooth")
+        list.applyStyle(smooth)
+        list.applyProps(set: ["scrollTop": "100"], clear: [])
+        list.applyPendingScroll()
+        XCTAssertTrue(sv.isScrollAnimating, "the write animates, and the filter leaves the bar in flight")
+        p.press(try node(session, "pick-plain").id)
+        until("at its scrollTop under the bar without the search") {
+            route.navigationItem.searchController == nil && abs(css() - 100) < 0.5 && still()
+        }
+    }
+
+    /// A collection's smooth scroll to a row (LLP 1070.000 §6.2) rests the row at the top of the list under the bar as
+    /// the bar is when the scroll lands, though the filter leaves the scope bar in flight and UIKit's safe area changes
+    /// the bar's room: the motion eases on from where the list is (LLP 1010 §6.8), and nothing moves the list after it.
+    func testASmoothScrollToARowRestsItAtTheTopAsTheFilterLeavesTheBarInFlight() throws {
+        guard UIApplication.shared.connectedScenes.first is UIWindowScene else { throw missing("scene", "the bar is a scene window's") }
+        guard #available(iOS 17.4, *) else { throw XCTSkip("`isScrollAnimating` tells a UIKit scroll's flight") }
+        let (session, route) = try fixture()
+        let p = session.presenter
+        p.press(try node(session, "virtualize").id)
+        until("the list is a collection under the bar") {
+            (try? node(session, "list")).map { p.listHost.entries[$0.id] != nil && route.collapseScroll === $0 && ($0.scrollView?.adjustedContentInset.top ?? 0) > 0 } == true
+        }
+        let list = try node(session, "list"), sv = try XCTUnwrap(list.scrollView)
+        let still = { !sv.isDecelerating && !sv.isScrollAnimating && !p.listHost.animating.contains(list.id) && !Agent(session: session).nativeInFlight() }
+        // How far a book's top is below the top of the list under the bar
+        let below = { (n: Int) -> CGFloat? in
+            guard let book = try? self.node(session, "book-\(n)"), book.window != nil else { return nil }
+            return book.convert(book.bounds, to: sv).minY - sv.contentOffset.y - sv.adjustedContentInset.top
+        }
+        p.press(try node(session, "seek-20").id)
+        until("book 20 rests at the top under the bar") { abs(below(20) ?? .infinity) < 0.5 && still() }
+        // Each offset the list takes, under the bar as it is then, and whether the motion wrote it
+        var writes: [(top: CGFloat, moving: Bool)] = []
+        let watch = sv.observe(\.contentOffset) { sv, _ in writes.append((sv.contentOffset.y + sv.adjustedContentInset.top, p.listHost.offsetDrivers[list.id] != nil)) }
+        defer { watch.invalidate() }
+        let start = sv.contentOffset.y, bar = sv.adjustedContentInset.top
+        p.press(try node(session, "seek-40").id)
+        // The filter leaves the bar once the list is a fifth of the way to where it is headed
+        until("the list is on its way to book 40") {
+            guard p.listHost.offsetDrivers[list.id] != nil, let target = p.listHost.animationTargets[list.id] else { return false }
+            return sv.contentOffset.y - start > 0.2 * (target.y - start)
+        }
+        var movedInFlight = false
+        p.press(try node(session, "pick-plain").id)
+        until("book 40 rests at the top under the bar without the search") {
+            if p.listHost.offsetDrivers[list.id] != nil, sv.adjustedContentInset.top != bar { movedInFlight = true }
+            return route.navigationItem.searchController == nil && abs(below(40) ?? .infinity) < 0.5 && still()
+        }
+        XCTAssertTrue(movedInFlight, "the bar's room changed while the list moved")
+        let rest = sv.contentOffset.y + sv.adjustedContentInset.top, last = writes.lastIndex { $0.moving }
+        XCTAssertEqual(last.map { writes[$0].top } ?? -1, rest, accuracy: 0.5, "the motion's last write is where the list rests: \(writes)")
+        XCTAssertTrue(last.map { writes[($0 + 1)...].allSatisfy { abs($0.top - rest) < 0.5 } } ?? false, "nothing moves the list after the motion: \(writes)")
     }
 
     /// LLP 1134, amended: under a vertical bar (an iPhone Duo) a filter after the search stays the page's, with no

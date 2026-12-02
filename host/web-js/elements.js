@@ -69,11 +69,38 @@ export const releaseAsset = (k, v) => (k === "src" || k === "poster") && /^\/(as
     catch { return false; }
   })()) ? "." + v : v;
 
+// Replaced at build time with `{ "assets/...": "<hash>" }` for referenced media assets (LLP 1153.004); stays `null`
+// when unused so the bundler folds `assetUrl` away.
+const ASSET_HASHES = null;
+export function assetUrl(tag, k, v, e) {
+  if (!ASSET_HASHES) return v;
+  let out = v;
+  if (typeof v === "string" && ((k === "src" && (tag === "img" || tag === "video" || tag === "audio")) || (k === "poster" && tag === "video"))) {
+    const q = v.search(/[?#]/), base = q < 0 ? v : v.slice(0, q), m = /^(\.\/|\/)?(assets\/.+)$/.exec(base);
+    if (m) {
+      let rel = m[2];
+      try { rel = decodeURIComponent(rel); } catch { rel = null; }
+      const hash = rel && Object.hasOwn(ASSET_HASHES, rel) ? ASSET_HASHES[rel] : null;
+      if (hash) {
+        const slash = rel.lastIndexOf("/"), dot = rel.lastIndexOf(".");
+        const named = dot > slash + 1 ? `${rel.slice(0, dot)}-${hash}${rel.slice(dot)}` : `${rel}-${hash}`;
+        out = `${m[1] ?? ""}${m[2] === rel ? named : named.split("/").map(encodeURIComponent).join("/")}${q < 0 ? "" : v.slice(q)}`;
+      }
+    }
+  }
+  if (e && k === "src" && tag === "img") e.$unhashedSrc = out !== v ? v : null;
+  return out;
+}
+
 // An image's `load` and `error` (LLP 1011 §2) as HTML `<img>` fires them, once per source, the error with its message (glue.js `imageEvents`); a symbol fires neither. A tinted raster paints
-// through its CSS mask (element.rs `host_css`), a CORS fetch: from an origin that sends no CORS headers it paints nothing, so a CORS probe of the source decides. An adopted page's image may have settled before this attached.
-const IMAGE_ERROR = "the image did not load", CORS_ERROR = "a tinted image from another origin needs CORS (Access-Control-Allow-Origin)", Probes = new Map(), srcOf = e => e.$why != null ? `why:${e.$why}` : e.currentSrc; // `$why`: a package picture's refusal (pictures.js), which an image's `error` says
-export function imageEvent(e, kind, f, inflight) {
-  const probe = src => Probes.get(src) ?? (inflight.n++, Probes.set(src, new Promise(ok => { Object.assign(new Image(), { crossOrigin: "anonymous", onload: () => ok(true), onerror: () => ok(false) }).src = src; }).finally(() => inflight.n--)).get(src));
-  const settle = failed => { const src = srcOf(e); if (!e.isConnected || e.hasAttribute("data-symbol-path") || e.$settled?.[kind] === src) return; (failed || !getComputedStyle(e).maskImage?.includes("url(") || /^(data|blob):/.test(src) || new URL(src, location.href).origin === location.origin ? Promise.resolve(!failed) : probe(src)).then(ok => { if (srcOf(e) !== src || !e.isConnected || (e.$settled ??= {})[kind] === src) return; e.$settled[kind] = src; if (ok ? kind === "load" : kind === "error") ok ? f() : f(failed ? (e.$why ?? IMAGE_ERROR) : CORS_ERROR); }); };
-  e.addEventListener("load", () => settle(false)); e.addEventListener("error", () => settle(true)); if (e.complete && e.getAttribute("src")) setTimeout(() => e.complete && settle(!e.naturalWidth));
+// through its CSS mask, a CORS fetch, and is fetched in CORS mode itself (element_symbol.rs `image_marks`): from an origin that sends no CORS headers it fails, and a probe outside CORS mode says whether the file is there, for the message. One whose author chose another mode loads, and a CORS probe says whether its mask does. An adopted page's image may have settled before this attached.
+const IMAGE_ERROR = "the image did not load", CORS_ERROR = "a tinted image from another origin needs CORS (Access-Control-Allow-Origin)", Probes = new Map(), srcOf = e => e.$why != null ? `why:${e.$why}` : e.currentSrc, verdictKey = (e, src) => `${e.$srcGen ?? 0}\0${e.getAttribute("src") ?? ""}\0${e.getAttribute("data-exact-picture") ?? ""}\0${e.getAttribute("data-app-src") ?? ""}\0${src}`; // `$why`: a package picture's refusal (pictures.js), which an image's `error` says
+export function imageEvent(e, kind, f, inflight, onMount = g => g(), onEnd = () => {}) {
+  let gone = false, timer = null;
+  const probe = (src, cors) => { const key = `${cors}\0${src}`; return Probes.get(key) ?? (inflight.n++, Probes.set(key, new Promise(ok => { Object.assign(new Image(), cors ? { crossOrigin: "anonymous" } : {}, { onload: () => ok(true), onerror: () => ok(false) }).src = src; }).finally(() => inflight.n--)).get(key)); };
+  const settle = failed => { const src = srcOf(e), key = verdictKey(e, src); if (gone || !e.isConnected || e.$appPending || (!failed && !e.getAttribute("src")) || e.hasAttribute("data-symbol-path") || e.$settled?.[kind] === key) return; const cors = e.crossOrigin === "anonymous", away = e.hasAttribute("data-exact-tinted") && e.$why == null && !/^(data|blob):/.test(src) && new URL(src, location.href).origin !== location.origin; (away && failed === cors ? probe(src, !cors) : Promise.resolve(null)).then(probed => { const ok = !failed && probed !== false; if (gone || verdictKey(e, srcOf(e)) !== key || !e.isConnected || e.$appPending || (e.$settled ??= {})[kind] === key) return; e.$settled[kind] = key; if (ok ? kind === "load" : kind === "error") ok ? f() : f(failed && !probed ? (e.$why ?? IMAGE_ERROR) : CORS_ERROR); }); };
+  const ready = () => { if (!gone && !e.$appPending && e.complete && e.getAttribute("src")) settle(!e.naturalWidth); };
+  (e.$appReady ??= new Set()).add(ready);
+  onEnd(() => { gone = true; clearTimeout(timer); e.$appReady?.delete(ready); });
+  e.addEventListener("load", () => settle(false)); e.addEventListener("error", () => settle(true)); onMount(() => { if (!gone && !e.$appPending && e.complete && e.getAttribute("src")) timer = setTimeout(() => !gone && !e.$appPending && e.complete && e.getAttribute("src") && settle(!e.naturalWidth)); });
 }

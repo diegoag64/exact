@@ -2,7 +2,9 @@
 //! checkpoint, and the locations a build renders.
 
 use exact_runner::{Answer, DataError, DataSource, Store, Value};
-use exact_web::document::{build_locations, checkpoint, digest, read_checkpoint, route_at, Site};
+use exact_web::document::{
+    build_locations, checkpoint, digest, head_tags, read_checkpoint, route_at, Site,
+};
 use exact_web::Host;
 
 #[derive(Clone, Default)]
@@ -45,17 +47,54 @@ component A
     for want in [
         "<title>Post &amp; &lt;Title&gt;</title>",
         r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#,
-        r#"<meta name="description" content="A &lt;b&gt;bold&lt;/b&gt; &quot;claim&quot;">"#,
-        r#"<meta name="robots" content="index, follow">"#,
-        r#"<link rel="canonical" href="https://example.com/post/7">"#,
-        r#"<meta property="og:site_name" content="Site &amp; Co">"#,
-        r#"<meta property="og:url" content="https://example.com/post/7">"#,
-        r#"<meta property="og:image" content="https://example.com/assets/card.png">"#,
-        r#"<meta name="twitter:card" content="summary_large_image">"#,
+        r#"<meta name="description" content="A &lt;b&gt;bold&lt;/b&gt; &quot;claim&quot;" data-exact-head>"#,
+        r#"<meta name="robots" content="index, follow" data-exact-head>"#,
+        r#"<link rel="canonical" href="https://example.com/post/7" data-exact-head>"#,
+        r#"<meta property="og:site_name" content="Site &amp; Co" data-exact-head>"#,
+        r#"<meta property="og:url" content="https://example.com/post/7" data-exact-head>"#,
+        r#"<meta property="og:image" content="https://example.com/assets/card.png" data-exact-head>"#,
+        r#"<meta name="twitter:card" content="summary_large_image" data-exact-head>"#,
     ] {
         assert!(head.contains(want), "{want}\n{head}");
     }
     assert!(!head.contains("preload"), "{head}");
+}
+
+/// Every case of head_cases.tsv, which head-tags.js and document-glue.js read
+/// too: a render and a moved page give one head.
+#[test]
+fn a_head_s_tags_follow_the_shared_cases() {
+    let field = |text: &str| match text {
+        "-" => None,
+        "\"\"" => Some(String::new()),
+        text => Some(text.to_owned()),
+    };
+    for line in include_str!("../../src/head_cases.tsv").lines() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let cells: Vec<_> = line.split('\t').collect();
+        if cells[7] != "/" {
+            continue;
+        }
+        let head = exact_runner::Head {
+            description: field(cells[1]),
+            robots: field(cells[2]),
+            canonical: field(cells[3]),
+            image: field(cells[4]),
+            ..Default::default()
+        };
+        let site = Site {
+            name: cells[5],
+            origin: Some(cells[6]).filter(|&origin| origin != "-"),
+        };
+        let title = field(cells[0]).unwrap_or_default();
+        let tags: Vec<_> = head_tags(&head, &title, &site, cells[8])
+            .into_iter()
+            .map(|(_, name, value)| format!("{name}={value}"))
+            .collect();
+        assert_eq!(tags, cells[9..], "{line}");
+    }
 }
 
 #[test]
@@ -101,8 +140,8 @@ component A
             .unwrap();
         for want in [
             format!("<title>{title}</title>"),
-            format!("<meta property=\"og:title\" content=\"{title}\">"),
-            format!("<meta name=\"twitter:title\" content=\"{title}\">"),
+            format!("<meta property=\"og:title\" content=\"{title}\" data-exact-head>"),
+            format!("<meta name=\"twitter:title\" content=\"{title}\" data-exact-head>"),
         ] {
             assert!(head.contains(&want), "{location}: {want}\n{head}");
         }
@@ -164,7 +203,7 @@ fn without_a_head_or_route_heading_the_title_is_the_apps() {
     for absent in ["description", "canonical", "og:url", "og:image", "robots"] {
         assert!(!head.contains(absent), "{absent}: {head}");
     }
-    assert!(head.contains(r#"<meta name="twitter:card" content="summary">"#));
+    assert!(head.contains(r#"<meta name="twitter:card" content="summary" data-exact-head>"#));
     // A script-bearing canonical or image is dropped, never written.
     let host2 = host(
         "component A\n  view\n    column\n      head canonical=\"javascript:alert(1)\" image=\"javascript:alert(2)\"\n      text \"a\"\n",
@@ -541,6 +580,46 @@ fn the_plans_fonts_are_declared_for_a_reader_without_javascript() {
         "{}",
         doc.root
     );
+}
+
+#[test]
+fn page_head_emits_concrete_theme_color_and_splits_light_dark() {
+    for (authored, expected, unexpected) in [
+        (
+            "#f5e663",
+            vec![r##"<meta name="theme-color" content="#f5e663" data-exact-theme="head">"##],
+            vec![],
+        ),
+        (
+            "light-dark(#f1f0ec, #14110d)",
+            vec![
+                r##"<meta name="theme-color" content="#14110d" media="(prefers-color-scheme: dark)" data-exact-theme="head">"##,
+                r##"<meta name="theme-color" content="#f1f0ec" data-exact-theme="head">"##,
+            ],
+            vec![],
+        ),
+        ("var(--brand)", vec![], vec![r#"name="theme-color""#]),
+        ("-exact-background", vec![], vec![r#"name="theme-color""#]),
+    ] {
+        let src = format!(
+            "component A\n  view\n    column\n      head themeColor=\"{authored}\"\n      text \"a\"\n"
+        );
+        let plan = contract::compile(&src).unwrap();
+        let host = Host::boot(&plan.encode(), Says(""), Default::default(), "/")
+            .unwrap()
+            .0;
+        let head = host
+            .document()
+            .unwrap()
+            .page_head(host.runner().plan(), &SITE, "/")
+            .unwrap();
+        for needle in expected {
+            assert!(head.contains(needle), "{authored}: {head}");
+        }
+        for needle in unexpected {
+            assert!(!head.contains(needle), "{authored}: {head}");
+        }
+    }
 }
 
 #[test]

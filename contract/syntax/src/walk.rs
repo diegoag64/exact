@@ -4,6 +4,8 @@
 //! one edit here. Rebuilding a tree still needs its own match.
 
 use crate::ast::{Attr, Expr, Node, TemplatePart};
+use crate::Span;
+use std::sync::Arc;
 
 /// The names a node or an expression binds over one list or operand under
 /// it: a `for`'s item and position over its body, a `match`'s `some(x)`
@@ -139,6 +141,285 @@ impl Node {
             .chain(second)
             .chain(positional)
             .chain(attrs.iter().map(|a| &a.value))
+    }
+
+    /// Rewrite a node list top-down without Rust recursion. Each node passes
+    /// through `step`: [`Rewrite::Keep`] preserves the node and descends into
+    /// its child lists; [`Rewrite::Splice`] replaces the node with the given
+    /// nodes and feeds them through `step` in source order.
+    pub fn rewrite_tree(nodes: Vec<Node>, mut step: impl FnMut(Node) -> Rewrite) -> Vec<Node> {
+        enum Parent {
+            Root,
+            Element {
+                tag: String,
+                positional: Vec<Expr>,
+                attrs: Vec<Attr>,
+                span: Span,
+                instance: u32,
+                place: Option<u32>,
+            },
+            Use {
+                name: String,
+                args: Vec<Attr>,
+                span: Span,
+            },
+            WhenThen {
+                tag: u32,
+                cond: Expr,
+                otherwise: Vec<Node>,
+                span: Span,
+            },
+            WhenElse {
+                tag: u32,
+                cond: Expr,
+                then: Vec<Node>,
+                span: Span,
+            },
+            Each {
+                tag: u32,
+                var: String,
+                index: Option<String>,
+                list: Expr,
+                key: Expr,
+                span: Span,
+            },
+            MatchSome {
+                tag: u32,
+                subject: Expr,
+                var: String,
+                none: Vec<Node>,
+                span: Span,
+            },
+            MatchNone {
+                tag: u32,
+                subject: Expr,
+                some: (String, Vec<Node>),
+                span: Span,
+            },
+        }
+        struct Frame {
+            pending: Vec<Node>,
+            out: Vec<Node>,
+            parent: Parent,
+        }
+        fn reversed(mut list: Vec<Node>) -> Vec<Node> {
+            list.reverse();
+            list
+        }
+        let mut stack = vec![Frame {
+            pending: reversed(nodes),
+            out: Vec::new(),
+            parent: Parent::Root,
+        }];
+        loop {
+            let next = stack.last_mut().expect("root frame").pending.pop();
+            let Some(node) = next else {
+                let done = stack.pop().expect("frame");
+                match done.parent {
+                    Parent::Root => return done.out,
+                    Parent::WhenThen {
+                        tag,
+                        cond,
+                        otherwise,
+                        span,
+                    } => {
+                        stack.push(Frame {
+                            pending: reversed(otherwise),
+                            out: Vec::new(),
+                            parent: Parent::WhenElse {
+                                tag,
+                                cond,
+                                then: done.out,
+                                span,
+                            },
+                        });
+                    }
+                    Parent::MatchSome {
+                        tag,
+                        subject,
+                        var,
+                        none,
+                        span,
+                    } => {
+                        stack.push(Frame {
+                            pending: reversed(none),
+                            out: Vec::new(),
+                            parent: Parent::MatchNone {
+                                tag,
+                                subject,
+                                some: (var, done.out),
+                                span,
+                            },
+                        });
+                    }
+                    parent => {
+                        let rebuilt = match parent {
+                            Parent::Element {
+                                tag,
+                                positional,
+                                attrs,
+                                span,
+                                instance,
+                                place,
+                            } => Node::Element {
+                                tag,
+                                positional,
+                                attrs,
+                                children: done.out,
+                                span,
+                                instance,
+                                place,
+                            },
+                            Parent::Use { name, args, span } => Node::Use {
+                                name,
+                                args,
+                                children: done.out,
+                                span,
+                            },
+                            Parent::WhenElse {
+                                tag,
+                                cond,
+                                then,
+                                span,
+                            } => Node::When {
+                                tag,
+                                cond,
+                                then,
+                                otherwise: done.out,
+                                span,
+                            },
+                            Parent::Each {
+                                tag,
+                                var,
+                                index,
+                                list,
+                                key,
+                                span,
+                            } => Node::Each {
+                                tag,
+                                var,
+                                index,
+                                list,
+                                key,
+                                body: done.out,
+                                span,
+                            },
+                            Parent::MatchNone {
+                                tag,
+                                subject,
+                                some,
+                                span,
+                            } => Node::Match {
+                                tag,
+                                subject,
+                                some,
+                                none: done.out,
+                                span,
+                            },
+                            Parent::Root | Parent::WhenThen { .. } | Parent::MatchSome { .. } => {
+                                unreachable!()
+                            }
+                        };
+                        stack.last_mut().expect("parent frame").out.push(rebuilt);
+                    }
+                }
+                continue;
+            };
+            match step(node) {
+                Rewrite::Splice(mut items) => {
+                    items.reverse();
+                    stack.last_mut().expect("frame").pending.extend(items);
+                }
+                Rewrite::Keep(node) => match node {
+                    Node::Element {
+                        tag,
+                        positional,
+                        attrs,
+                        children,
+                        span,
+                        instance,
+                        place,
+                    } => stack.push(Frame {
+                        pending: reversed(children),
+                        out: Vec::new(),
+                        parent: Parent::Element {
+                            tag,
+                            positional,
+                            attrs,
+                            span,
+                            instance,
+                            place,
+                        },
+                    }),
+                    Node::Use {
+                        name,
+                        args,
+                        children,
+                        span,
+                    } => stack.push(Frame {
+                        pending: reversed(children),
+                        out: Vec::new(),
+                        parent: Parent::Use { name, args, span },
+                    }),
+                    Node::When {
+                        tag,
+                        cond,
+                        then,
+                        otherwise,
+                        span,
+                    } => stack.push(Frame {
+                        pending: reversed(then),
+                        out: Vec::new(),
+                        parent: Parent::WhenThen {
+                            tag,
+                            cond,
+                            otherwise,
+                            span,
+                        },
+                    }),
+                    Node::Each {
+                        tag,
+                        var,
+                        index,
+                        list,
+                        key,
+                        body,
+                        span,
+                    } => stack.push(Frame {
+                        pending: reversed(body),
+                        out: Vec::new(),
+                        parent: Parent::Each {
+                            tag,
+                            var,
+                            index,
+                            list,
+                            key,
+                            span,
+                        },
+                    }),
+                    Node::Match {
+                        tag,
+                        subject,
+                        some: (var, body),
+                        none,
+                        span,
+                    } => stack.push(Frame {
+                        pending: reversed(body),
+                        out: Vec::new(),
+                        parent: Parent::MatchSome {
+                            tag,
+                            subject,
+                            var,
+                            none,
+                            span,
+                        },
+                    }),
+                    leaf @ Node::Children { .. } => {
+                        stack.last_mut().expect("frame").out.push(leaf);
+                    }
+                },
+            }
+        }
     }
 
     /// Every node in `nodes` and under them, each before the nodes under it
@@ -312,8 +593,8 @@ impl Expr {
             }
             Expr::Template(parts, _) => ([None, None, None], &[], parts),
             Expr::List(items, _) | Expr::Call(_, items, _) => ([None, None, None], items, &[]),
+            Expr::Member(a, _, _) => ([free(a), None, None], &[], &[]),
             Expr::Some(a, _)
-            | Expr::Member(a, _, _)
             | Expr::NamedArg(_, a, _)
             | Expr::Unary(_, a, _)
             | Expr::Typed(a, _, _) => ([free(a), None, None], &[], &[]),
@@ -379,12 +660,16 @@ impl Expr {
             }
             Expr::Template(parts, _) => ([None, None, None], &mut [], parts),
             Expr::List(items, _) | Expr::Call(_, items, _) => ([None, None, None], items, &mut []),
+            Expr::Member(a, _, _) => ([free(Arc::make_mut(a)), None, None], &mut [], &mut []),
             Expr::Some(a, _)
-            | Expr::Member(a, _, _)
             | Expr::NamedArg(_, a, _)
             | Expr::Unary(_, a, _)
             | Expr::Typed(a, _, _) => ([free(a), None, None], &mut [], &mut []),
-            Expr::Binary(_, a, b, _) => ([free(a), free(b), None], &mut [], &mut []),
+            Expr::Binary(_, a, b, _) => (
+                [free(Arc::make_mut(a)), free(Arc::make_mut(b)), None],
+                &mut [],
+                &mut [],
+            ),
             Expr::Ternary(a, b, c, _) => ([free(a), free(b), free(c)], &mut [], &mut []),
             Expr::Match {
                 subject,
@@ -447,6 +732,15 @@ impl Expr {
             Some(e)
         })
     }
+}
+
+/// Result of one top-down step in [`Node::rewrite_tree`].
+#[derive(Debug, Clone)]
+pub enum Rewrite {
+    /// Keep the node and descend into its child lists.
+    Keep(Node),
+    /// Replace the node with these nodes and feed them through the step in source order.
+    Splice(Vec<Node>),
 }
 
 #[cfg(test)]

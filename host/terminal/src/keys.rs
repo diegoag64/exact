@@ -28,12 +28,12 @@ impl<D: DataSource> Host<D> {
         // `input=` hears every keystroke; `change=` hears the commit (Enter, blur).
         let receipt = self
             .runner
-            .dispatch(id, Event::Input(ControlValue::Text(next)));
+            .dispatch(id, Event::Input(ControlValue::Text(next)).acted(self.act));
         self.after_commit();
         let accepted = self
             .kernel()
             .node(id)
-            .and_then(|n| n.props.str(PropId::Value))
+            .map(|n| exact_kernel::control::bound_field_value(n.props))
             .unwrap_or_default();
         if self.focus == Some(id)
             && (accepted != previous || receipt.is_ok_and(|r| r.reconcile_field.is_some()))
@@ -43,7 +43,7 @@ impl<D: DataSource> Host<D> {
             let carried = exact_runner::FieldSelection::at_end(
                 &next[..clusters[..caret].iter().map(String::len).sum()],
             )
-            .through_rewrite(&next, accepted)
+            .through_rewrite(&next, &accepted)
             .end as usize;
             let mut units = 0;
             self.caret = accepted

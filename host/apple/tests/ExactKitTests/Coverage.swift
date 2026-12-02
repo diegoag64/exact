@@ -1,20 +1,26 @@
 import Foundation
 import XCTest
+@testable import ExactKit
 
 /// A prerequisite this run lacks (a built module, a font, Metal, a scene):
 /// thrown, a skip that names it, and under EXACT_REQUIRED=1, which the async
 /// lane sets (scripts/coverage.mjs; forwarded by build.mjs as
 /// TEST_RUNNER_EXACT_REQUIRED), a failure, so a lane run cannot pass having
 /// skipped what it tests. A test that does not apply here (an OS version)
-/// still throws `XCTSkip` itself.
+/// still throws `XCTSkip` itself. A missing `hinge` is a failure only in the
+/// run `iosTestRuns` opens a simulator's hinge for (EXACT_HINGE=180), and a
+/// skip in every other, under EXACT_REQUIRED too.
 func missing(_ kind: String, _ why: String) -> Error {
     let message = "missing \(kind): \(why)"
-    return ProcessInfo.processInfo.environment["EXACT_REQUIRED"] == "1" ? MissingPrerequisite(message: message) : XCTSkip(message)
+    let (key, value) = kind == "hinge" ? ("EXACT_HINGE", "180") : ("EXACT_REQUIRED", "1")
+    return ProcessInfo.processInfo.environment[key] == value
+        ? MissingPrerequisite(message: message, requirement: "\(key)=\(value)") : XCTSkip(message)
 }
 
 struct MissingPrerequisite: Error, CustomStringConvertible {
     let message: String
-    var description: String { "\(message) (EXACT_REQUIRED=1)" }
+    let requirement: String
+    var description: String { "\(message) (\(requirement))" }
 }
 
 /// For a test that needs Caltrain's archive: its plan calls Caltrain's data
@@ -36,6 +42,16 @@ func fixturePlan(_ key: String) throws -> Data {
     return try Data(contentsOf: URL(fileURLWithPath: path))
 }
 
+extension XCTestCase {
+    /// Sessions made until this test ends sample their frames from boot, as one the agent launched under its clock
+    /// does (`FrameSampler.atBoot`); any other samples only while a recording runs (LLP 1079 D3).
+    func sampleFramesFromBoot() {
+        let atBoot = FrameSampler.atBoot
+        FrameSampler.atBoot = true
+        addTeardownBlock { FrameSampler.atBoot = atBoot }
+    }
+}
+
 #if os(iOS)
 @testable import ExactKit
 import UIKit
@@ -43,6 +59,20 @@ import UIKit
 /// Require the same foreground eligibility as a real touch's aim.
 func requireFront(_ window: UIWindow?) throws {
     if let refusal = Agent.frontRefusal(window) { throw missing("foreground", refusal) }
+}
+
+/// The keys in a test process. An app makes its window and its first `ExactView` before its keys first show; a test
+/// process makes a window for each test, so a test's window can come after another test's keys.
+enum TestKeys {
+    /// Whether the keys have shown in this process
+    nonisolated(unsafe) static var shown = false
+
+    /// From `installTestComposition`, as the bundle loads: the watch an app's first `ExactView` starts, and the note
+    /// that the keys have shown
+    static func install() {
+        KeyboardWindow.watch()
+        NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: nil) { _ in shown = true }
+    }
 }
 
 extension XCTestCase {

@@ -341,7 +341,103 @@ for (const engine of ['chromium', 'firefox', 'webkit']) engineTest[engine](`${en
     expect(seen.transitions).toBe(0);
     expect(seen.rest).toEqual([1, 0, 1, 'rgb(0, 0, 0)', 'rgb(255, 255, 255)']);
     expect(seen.immediate).toEqual([0.5, 40, 0.5, 'rgb(255, 0, 0)', 'rgb(0, 0, 255)']);
+
+    // CSS-wide keywords (e.g. `unset` from a cleared row) must not throw JSON.parse
+    // or count as authored press rows (#2127).
+    const cleared = await page.evaluate(async () => {
+      const root = document.getElementById('exact-root');
+      const errors = [];
+      const onError = e => errors.push(String(e.error ?? e.message ?? e));
+      window.addEventListener('error', onError);
+      try {
+        const keywords = [
+          'unset', 'initial', 'inherit', 'revert', 'revert-layer',
+          '{"scale":42}', '{"scale":[120,0,"cubic-bezier(0.2,inf,0.8,1)"]}',
+          '{"scale":[240,0,"linear,ease"]}', '{"scale":[240,0,"inherit"]}', '{"scale":[240,0,"var(--x)"]}',
+        ];
+        const results = [];
+        for (const kw of keywords) {
+          root.innerHTML = `<div data-exact-on="press" style="--exact-press:0.5;scale:calc(var(--exact-press-factor,1));width:80px;height:40px">Press</div>`;
+          const el = root.firstElementChild, box = el.getBoundingClientRect();
+          el.style.setProperty('--exact-press-timing', kw);
+          const pointer = (type, buttons) => el.dispatchEvent(new PointerEvent(type, {
+            bubbles: true, pointerType: 'mouse', pointerId: 1, isPrimary: true, button: 0, buttons,
+            clientX: box.x + box.width / 2, clientY: box.y + box.height / 2,
+          }));
+          pointer('pointerdown', 1);
+          const a = el.getAnimations().find(x => x.effect.getKeyframes().some(k => '--exact-press-scale-progress' in k));
+          const duration = a?.effect.getTiming().duration ?? null;
+          pointer('pointerup', 0);
+          results.push({ kw, duration });
+        }
+        // Cleared press rows holding `unset` must not register authored press tracks,
+        // and removing cleared inline press properties restores default dim eligibility.
+        root.innerHTML = `<div data-exact-on="press" style="--exact-press:unset;--exact-press-translate:unset;--exact-press-opacity:unset;--exact-press-color:unset;--exact-press-background-color:unset;--exact-press-timing:unset;width:80px;height:40px">Unset</div>`;
+        const clearedEl = root.firstElementChild;
+        exact.hold(clearedEl, 'active');
+        const clearedShown = exact.pressShown(clearedEl);
+        const clearedTracks = clearedEl.getAnimations().map(a => Object.keys(a.effect.getKeyframes()[0]));
+        exact.hold(clearedEl, null);
+        for (const p of ['--exact-press', '--exact-press-translate', '--exact-press-opacity', '--exact-press-color', '--exact-press-background-color']) {
+          clearedEl.style.removeProperty(p);
+        }
+        const restoredDims = Number(getComputedStyle(clearedEl).getPropertyValue('--exact-dims'));
+        return { errors, results, clearedShown, clearedTracks, restoredDims };
+      } finally {
+        window.removeEventListener('error', onError);
+      }
+    });
+    expect(cleared.errors).toEqual([]);
+    expect(cleared.results).toEqual([
+      { kw: 'unset', duration: 120 },
+      { kw: 'initial', duration: 120 },
+      { kw: 'inherit', duration: 120 },
+      { kw: 'revert', duration: 120 },
+      { kw: 'revert-layer', duration: 120 },
+      { kw: '{"scale":42}', duration: 120 },
+      { kw: '{"scale":[120,0,"cubic-bezier(0.2,inf,0.8,1)"]}', duration: 120 },
+      { kw: '{"scale":[240,0,"linear,ease"]}', duration: 120 },
+      { kw: '{"scale":[240,0,"inherit"]}', duration: 120 },
+      { kw: '{"scale":[240,0,"var(--x)"]}', duration: 120 },
+    ]);
+    expect(cleared.clearedShown).toBeNull();
+    expect(cleared.clearedTracks).toEqual([]);
+    expect(cleared.restoredDims).toBe(1);
   } finally {
     await browser.close();
   }
+}, 30_000);
+
+// A list row washes while pressed unless the pressed node writes its own press (neutral.css). The sheet finds
+// that by `data-exact-press-own`, which the input glue keeps beside `data-pressed` as the node's style changes.
+engineTest.chromium('a pressed row that writes its own press is marked and takes no wash', async () => {
+  const browser = await suiteBrowser('chromium');
+  try {
+    const page = await browser.newPage();
+    await page.goto(server.url.href);
+    await page.waitForFunction(() => window.ready);
+    const seen = await page.evaluate(async () => {
+      document.getElementById('exact-root').innerHTML = '<div data-listrows="true"><div id="plain" data-exact-on="press" style="height:40px">Plain</div><div id="own" data-exact-on="press" style="height:40px;--exact-press-color:red">Own</div></div>';
+      const pointer = (el, type) => { const box = el.getBoundingClientRect(); el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'mouse', pointerId: 1, isPrimary: true, button: 0, buttons: type === 'pointerdown' ? 1 : 0, clientX: box.x + box.width / 2, clientY: box.y + box.height / 2 })); };
+      const marks = el => [el.hasAttribute('data-pressed'), el.hasAttribute('data-exact-press-own'), getComputedStyle(el).backgroundImage.startsWith('linear-gradient(')];
+      // The glue hears a style change in a mutation observer, a microtask after it.
+      const written = async (el, change) => { change(el.style); await Promise.resolve(); return marks(el); };
+      const plain = document.getElementById('plain'), own = document.getElementById('own'), results = {};
+      pointer(plain, 'pointerdown');
+      results.plain = marks(plain);
+      results.added = await written(plain, style => style.setProperty('--exact-press', '0.9'));
+      results.removed = await written(plain, style => style.removeProperty('--exact-press'));
+      pointer(plain, 'pointerup');
+      await new Promise(done => { const wait = () => plain.hasAttribute('data-pressed') ? requestAnimationFrame(wait) : done(); wait(); });
+      results.released = marks(plain);
+      pointer(own, 'pointerdown');
+      results.own = marks(own);
+      // The sheet reads the mark, not the style's text: without the mark the row washes, its press property still written.
+      own.removeAttribute('data-exact-press-own');
+      results.unmarked = marks(own);
+      pointer(own, 'pointerup');
+      return results;
+    });
+    expect(seen).toEqual({ plain: [true, false, true], added: [true, true, false], removed: [true, false, true], released: [false, false, false], own: [true, true, false], unmarked: [true, false, true] });
+  } finally { await browser.close(); }
 }, 30_000);

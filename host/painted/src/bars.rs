@@ -138,8 +138,28 @@ impl<D: DataSource> Host<D> {
         self.navigation.bars.room = room;
         self.navigation.bars.subtitled_above = subtitled_above;
         self.navigation.bars.sheet_above = sheet_above;
+        if room.is_none() {
+            self.navigation.bars.sheet_top_insets.clear();
+        }
         match self.project_bars() {
             true => self.layout().map(|_| true),
+            false => Ok(false),
+        }
+    }
+
+    /// Update each open modal sheet's top status-bar overlap for
+    /// `navigationFullSizeContent="true"` (LLP 1115.001 D10) and re-project
+    /// bars when any sheet's overlap changed.
+    pub(crate) fn set_sheet_top_insets(
+        &mut self,
+        insets: BTreeMap<exact_kernel::NodeKey, f32>,
+    ) -> Result<bool, String> {
+        if self.navigation.bars.sheet_top_insets == insets {
+            return Ok(false);
+        }
+        self.navigation.bars.sheet_top_insets = insets;
+        match self.project_bars() {
+            true => self.layout_unauthored().map(|_| true),
             false => Ok(false),
         }
     }
@@ -156,8 +176,8 @@ impl<D: DataSource> Host<D> {
         }
     }
 
-    pub(crate) fn show_authored_popover(&mut self, id: Option<ViewId>) -> Result<(), String> {
-        self.navigation.shown_popover = id;
+    pub(crate) fn show_authored_popovers(&mut self, ids: Vec<ViewId>) -> Result<(), String> {
+        self.navigation.shown_popovers = ids;
         self.project_bars();
         self.layout().map(|_| ())
     }
@@ -190,7 +210,7 @@ impl<D: DataSource> Host<D> {
             wanted.extend(
                 popovers
                     .into_iter()
-                    .filter(|id| Some(*id) != self.navigation.shown_popover)
+                    .filter(|id| !self.navigation.shown_popovers.contains(id))
                     .map(|id| (id, HostCover::Whole)),
             );
         }
@@ -234,7 +254,7 @@ impl<D: DataSource> Host<D> {
                 }
             }
             let env = kernel.arena().env();
-            let width = self.viewport().0;
+            let (width, height) = self.viewport();
             let (sheet_margin, _) = crate::presenter::sheet_span(width);
             let split = self.navigation.split.active.as_ref();
             let sides = |x: f32, end: f32| {
@@ -243,12 +263,21 @@ impl<D: DataSource> Host<D> {
                     (env.right - (width - end).max(0.)).max(0.),
                 )
             };
+            let vertical = |y: f32, end: f32| {
+                (
+                    (env.top - y.max(0.)).max(0.),
+                    (env.bottom - (height - end).max(0.)).max(0.),
+                )
+            };
             if let Some((s, id)) = split.and_then(|s| Some((s, s.placeholder?))) {
                 if let Some(n) = kernel.node(id) {
-                    let x = s.pane().0 + n.frame.x;
+                    let (px, py, _, _) = s.pane();
+                    let (x, y) = (px + n.frame.x, py + n.frame.y);
                     let (left, right) = sides(x, x + n.frame.width);
-                    if left > 0. || right > 0. {
-                        wanted.insert(id, HostCover::Edges([0., right, 0., left]));
+                    let (top, bottom) = vertical(y, y + n.frame.height);
+                    let cover = [top, right, bottom, left];
+                    if cover != [0.0; 4] {
+                        wanted.insert(id, HostCover::Edges(cover));
                     }
                 }
             }
@@ -290,8 +319,15 @@ impl<D: DataSource> Host<D> {
                                 sheet: true,
                             });
                         }
+                        let top_inset = self
+                            .navigation
+                            .bars
+                            .sheet_top_insets
+                            .get(&modal.key)
+                            .copied()
+                            .unwrap_or(0.0);
                         let cover = [
-                            crate::presenter::sheet_handle(&modal) + bar_top,
+                            top_inset + crate::presenter::sheet_handle(&modal) + bar_top,
                             (env.right - sheet_margin).max(0.0),
                             foot,
                             (env.left - sheet_margin).max(0.0),
@@ -332,16 +368,27 @@ impl<D: DataSource> Host<D> {
                     }
                     let frame = node.frame;
                     // A detail's frame is local to its pane. Other route frames are in the page.
-                    let x = frame.x + split.filter(|s| s.block(*route)).map_or(0., |s| s.pane().0);
+                    let pane = split
+                        .filter(|s| s.block(*route))
+                        .map_or((0., 0.), |s| (s.pane().0, s.pane().1));
+                    let (x, y) = (frame.x + pane.0, frame.y + pane.1);
                     let (left, right) = sides(x, x + frame.width);
-                    let cover = [top, right, below, left];
+                    let (unsafe_top, unsafe_bottom) = vertical(y, y + frame.height);
+                    let transparent = node.props.str(PropId::NavigationBar) == Some("transparent");
+                    let cover_top = if transparent {
+                        0.0
+                    } else {
+                        top.max(unsafe_top)
+                    };
+                    let cover = [cover_top, right, below.max(unsafe_bottom), left];
                     if cover != [0.0; 4] {
                         wanted.insert(*route, HostCover::Edges(cover));
                     }
                     // The page supplies the local sides used to position a route.
                     // Feeding its resulting overlap back into those lengths can
                     // move the route straight back under the cutout.
-                    let band = [top.max(env.top), env.right, below.max(env.bottom), env.left];
+                    let band_top = if transparent { 0.0 } else { top.max(env.top) };
+                    let band = [band_top, env.right, below.max(env.bottom), env.left];
                     bands.insert(*route, band);
                     if top > 0.0 || below > 0.0 {
                         locals.insert(*route, band);
@@ -365,6 +412,11 @@ impl<D: DataSource> Host<D> {
                 _ => *split,
             };
             wanted.insert(*id, cover);
+        }
+        // Under the owner layout each route's update carries the band its bars take, which its content root clears
+        // (LLP 1123 D2, D3): no cover pads an owner, and what a bar or the shell takes whole stays taken
+        if self.runner.kernel().owner_layout() {
+            wanted.retain(|_, cover| *cover == HostCover::Whole);
         }
         let bars = &mut self.navigation.bars;
         (bars.root, bars.routes, bars.tabs, bars.stacks) = (root, routes, tabs, stacks);

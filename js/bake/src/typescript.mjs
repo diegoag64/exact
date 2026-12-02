@@ -14,7 +14,7 @@ import { resolve, relative, dirname, basename, join, sep, isAbsolute, toNamespac
 // The bake writes the binding's generator beside this file in its stage (js/bake/src/resident.rs `BINDING`).
 import { moduleBinding, languageModelToolCheck, languageModelToolNote, languageModelTools, languageModelToolSources, TOOL_CHECK, unownedTools } from './__exact_binding.mjs';
 // And the settings' reader beside it (resident.rs `ENV`).
-import { checkPreloadBackend, checkerOutput, declaredSettings, envReads, inlineSettings, moduleResolution, orderImportEdges, packageOrigin, productionManifest, recordSourceInputs, resolutionCandidates, settingSources } from './__exact_env.mjs';
+import { checkPreloadBackend, checkerOutput, declaredSettings, envReads, inlineSettings, invalidatePackageOriginCache, moduleResolution, orderImportEdges, packageOrigin, productionManifest, recordSourceInputs, redactSettings, resolutionCandidates, settingSources, stagedSourceFiles } from './__exact_env.mjs';
 import { grantsDeclaration, launchGrants as grantsWithLaunches, launchModule, launchSource } from './__exact_launch_setting.mjs';
 export { launchModule, launchSource };
 // And the check of what package code may use (resident.rs `PORTABLE`).
@@ -465,21 +465,13 @@ export function stagePackages(stage, parse) {
       }
     }
   };
-  // The captured sources, from where each was captured, and every staged
-  // `node_modules` (the app's capture holds none).
-  const mirrors=[];
-  const sources=(dir)=>{
-    for (const entry of readdirSync(dir,{withFileTypes:true})) {
-      const path=join(dir,entry.name);
-      if (entry.isDirectory() && entry.name==='node_modules') mirrors.push(path);
-      else if (entry.isDirectory()) sources(path);
-      else if (entry.isFile() && /\.[cm]?[jt]sx?$/.test(entry.name) && !entry.name.startsWith('__exact_') && path!==resolve(stage,'app.js')) {
-        const root=roots.find(([at])=>within(path,at));
-        need(readFileSync(path,'utf8'),dirname(resolve(root[1],relative(root[0],path))),root,null,slash(relative(stage,path)));
-      }
-    }
-  };
-  sources(stage);
+  // The reachable captured sources, from where each was captured, and every
+  // staged `node_modules` (the app's capture holds none).
+  const { mirrors, files: capturedFiles } = stagedSourceFiles(stage);
+  for (const path of capturedFiles) {
+    const root = roots.find(([at]) => within(path, at));
+    need(readFileSync(path, 'utf8'), dirname(resolve(root[1], relative(root[0], path))), root, null, slash(relative(stage, path)));
+  }
   while (queue.length) need(...queue.shift());
   // A later ordinary dependency may have occupied a nearer slot. The checker
   // must not silently read that copy for an app-owned peer.
@@ -513,7 +505,7 @@ export function stagePackages(stage, parse) {
     peerRefusals:peerRefusals.sort(),
   });
   const recordPath=resolve(stage,PACKAGES);
-  if (!existsSync(recordPath) || readFileSync(recordPath,'utf8')!==record) writeFileSync(recordPath,record);
+  if (!existsSync(recordPath) || readFileSync(recordPath,'utf8')!==record) { writeFileSync(recordPath,record); invalidatePackageOriginCache(recordPath); }
 }
 
 // Package code (LLP 1027 D5, "Package code"). A package's JavaScript is
@@ -538,21 +530,26 @@ export const CODE_WARNINGS='__exact_code_warnings.json';
 // stage is made of them, so nothing else is taken.
 const NAME=/^(?:@[a-z0-9~][\w.~-]*\/)?[a-z0-9~][\w.~-]*$/i, VERSION=/^(?:[0-9a-z][\w.+-]*)?$/i;
 // The package a file belongs to: the nearest `package.json` that names one. For the type check's advice
-// (`checkFiles`, `entries`), a nameless entry manifest ends the walk, so its source is not called the enclosing
-// package's; the capture walks past it, since a package ships nested ones for its subpaths (zod's
-// `v4/classic/package.json`), and a file there is the enclosing package's code. A nested `{"type":"module"}` ends neither.
+// (`checkFiles`, `entries`), a nameless or subpath-named entry manifest ends the walk, so its source is not called the
+// enclosing package's; the capture walks past it (zod's nameless `v4/classic/package.json`, Apollo Client 3's
+// versionless `"name": "@apollo/client/core"`), attributing its files to the enclosing package and still refusing a
+// standalone invalid manifest with no enclosing package. A nested `{"type":"module"}` ends neither.
 function packageOf(file, installed, entries=false) {
+  let bad=null;
   for (let dir=dirname(file);;) {
     let json=null;
     try { json=JSON.parse(readFileSync(join(dir,'package.json'),'utf8')); } catch { /* none here, or not JSON */ }
     if (typeof json?.name==='string' && json.name) {
       const version=typeof json.version==='string' ? json.version : '';
-      if (!NAME.test(json.name) || !VERSION.test(version)) throw new Error(`${join(dir,'package.json')}: not an npm package name and version (${JSON.stringify(json.name)}, ${JSON.stringify(version)})`);
-      return {root:dir,key:json.name+'@'+version,name:json.name,json,installed:new Set(installed ? [installed] : [])};
+      if (!NAME.test(json.name) || !VERSION.test(version)) {
+        const err=`${join(dir,'package.json')}: not an npm package name and version (${JSON.stringify(json.name)}, ${JSON.stringify(version)})`;
+        if (json.version!==undefined || NAME.test(json.name)) throw new Error(err);
+        bad??=err;
+      } else return {root:dir,key:json.name+'@'+version,name:json.name,json,installed:new Set(installed ? [installed] : [])};
     }
     if (entries && json && ['exports','main','types'].some(key=>Object.hasOwn(json,key))) return null;
     const up=dirname(dir);
-    if (up===dir) return null;
+    if (up===dir) { if (bad) throw new Error(bad); return null; }
     dir=up;
   }
 }
@@ -811,7 +808,7 @@ export function capturedSources(stage, refusals=null, discovery=false) {
         files:listed, edges:resolved, digests,
       });
       const path=resolve(stage,RECORD);
-      if (!existsSync(path) || readFileSync(path,'utf8')!==record) writeFileSync(path,record);
+      if (!existsSync(path) || readFileSync(path,'utf8')!==record) { writeFileSync(path,record); invalidatePackageOriginCache(path); }
       writeFileSync(resolve(stage,CODE_WARNINGS),JSON.stringify([...warned].sort()));
     },
   };
@@ -1026,7 +1023,8 @@ export async function configure(stage, incremental=false, parse, web=false, buil
     // `import.meta.env` first: a `const origin` it sets is a literal the backend selection may then override.
     const settings=inlineSettings(authored,app,parse,process.env,{launches:!web,modules,resolveImport,syntaxError});
     for (const [file,code] of modules) if (file!=='app.ts' && readFileSync(resolve(stage,file),'utf8')!==code) writeFileSync(resolve(stage,file),code);
-    writeFileSync(resolve(stage,'__exact_env.json'), JSON.stringify(settings.record));
+    writeFileSync(resolve(stage,'__exact_env.json'), JSON.stringify(redactSettings(settings.record)));
+    if (!web && Object.keys(settings.record).length) writeFileSync(resolve(stage,'__exact_env_values.json'), JSON.stringify(settings.record));
     // Grants fold the imported constants as inlined, over the graph the settings were read from; locations name the authored text.
     const staged=file=>{ try { return readFileSync(resolve(stage,file),'utf8'); } catch { return undefined; } };
     const load=recordedConstants(resolveImport,file=>modules.get(file) ?? staged(file),file=>authoredModules.get(file));
@@ -1239,6 +1237,11 @@ export function usedPackages(app) {
   };
   visit(join(app,'app.contract'), true);
   visit(tsFile(join(app,'app')), false);
+  try {
+    const resolved = join(app, '.shells/app.json'), file = statSync(resolved, { throwIfNoEntry: false })?.isFile() ? resolved : join(app, 'app.json');
+    const pkgs = JSON.parse(readFileSync(file, 'utf8'))?.rust?.data?.packages;
+    if (Array.isArray(pkgs)) for (const spec of pkgs) if (typeof spec === 'string' && spec && !spec.startsWith('.') && !spec.startsWith('exact:') && !spec.startsWith('node:')) names.add(packageName(spec));
+  } catch {}
   return { names, text: texts.join('\n') };
 }
 
@@ -1311,7 +1314,7 @@ export function androidImplementations(app, extensions) {
   return moduleInterfaces(app).filter(i=>extensions[i.name.split('/').at(-1)] === i.name).flatMap(i=>{
     const impl=implementationFor(app,i,'android'), dirs=impl?.json.platform==='android' && impl.json.sources?.kotlin;
     if (!impl || !dirs?.length || !impl.json.class) return [];
-    return [{extension:i.name.split('/').at(-1),className:impl.json.class,reader:impl.json.reader === true,dirs:dirs.map(d=>resolve(impl.dir,d)),views:packageViewTags(i,impl),mavenSource:resolve(impl.dir,'exact.json'),maven:impl.json.maven === undefined ? [] : impl.json.maven,manifest:impl.json.manifest ?? null,start:i.declaration?.start==='load'}];
+    return [{extension:i.name.split('/').at(-1),className:impl.json.class,reader:impl.json.reader === true,dirs:dirs.map(d=>resolve(impl.dir,d)),views:packageViewTags(i,impl),mavenSource:resolve(impl.dir,'exact.json'),maven:impl.json.maven === undefined ? [] : impl.json.maven,mavenRepositories:impl.json.mavenRepositories === undefined ? [] : impl.json.mavenRepositories,manifest:impl.json.manifest ?? null,start:i.declaration?.start==='load'}];
   });
 }
 
@@ -1476,7 +1479,8 @@ export async function ambientDiagnostics(app) {
   const found=[];
   let mounts={};
   try { mounts=JSON.parse(readFileSync(resolve(app,'app.json'),'utf8')).typescript?.sources ?? {}; } catch { /* plain Contract directory */ }
-  const bundle=await rolldown({input:resolve(app,'app.ts'), logLevel:'silent', external:source=>!!packageName(source),
+  const ownTsconfig=resolve(app,'tsconfig.json');
+  const bundle=await rolldown({input:resolve(app,'app.ts'), tsconfig:existsSync(ownTsconfig) ? ownTsconfig : false, logLevel:'silent', external:source=>!!packageName(source),
     plugins:[{name:'contract-ambient', async resolveId(source,importer) {
       if (!importer || !source.startsWith('.')) return null;
       const path=resolve(dirname(importer),source), child=relative(app,path).split(sep);

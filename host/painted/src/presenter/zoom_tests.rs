@@ -392,9 +392,9 @@ fn stationary_fingers_release_nothing_in_either_order() {
     }
 }
 
-#[test]
-fn a_two_finger_pan_y_leaves_the_vertical_scroller_its_axis() {
-    let src = PHOTO
+/// [`PHOTO`] at `pan-y` in a list 150 high.
+fn listed_photo() -> String {
+    PHOTO
         .replace("touch-action=\"none\"", "touch-action=\"pan-y\"")
         .replace(
             "  view\n",
@@ -409,7 +409,12 @@ fn a_two_finger_pan_y_leaves_the_vertical_scroller_its_axis() {
             }
         })
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+}
+
+#[test]
+fn a_two_finger_pan_y_leaves_the_vertical_scroller_its_axis() {
+    let src = listed_photo();
     // Windows reports one pointer at a time. A planted finger and a moving
     // finger change the span even when the moving finger travels along the scroll axis.
     let mut p = boot_source(&src);
@@ -448,6 +453,172 @@ fn a_two_finger_pan_y_leaves_the_vertical_scroller_its_axis() {
         assert_eq!(number(&p, "releases"), 0.);
         assert!(p.scroll_of(named(&p, "port")).1 > 0.);
     }
+}
+
+/// The reader's own finger, as `CanvasHost` names it.
+const OWN: u64 = u64::MAX;
+
+/// What `note_pair` kept for the reader after a sample, at `scale`.
+fn noted(p: &mut Presenter<NoData>, scale: f32) -> Option<Vec<i32>> {
+    p.note_pair(scale);
+    p.take_pair()
+}
+
+/// The pair of fingers down on [`listed_photo`] at (100, 60) and (200, 60),
+/// the second the reader's 4.
+fn listed_pair() -> Presenter<NoData> {
+    let mut p = boot_source(&listed_photo());
+    p.set_shell_taps();
+    p.set_pointer_kind(PointerKind::Touch);
+    p.pointer_down(100., 60., 0.).unwrap();
+    assert!(p
+        .begin_transform_pinch((OWN, (100., 60.)), 4, (200., 60.), 0.)
+        .unwrap());
+    assert_eq!(noted(&mut p, 1.), None);
+    p
+}
+
+#[test]
+fn the_reader_hears_the_sample_where_a_pair_became_a_scroll_and_its_travel() {
+    // Three pixels a point, as the reader's 3x screen sends them: 110 px to 86 px is 8.000002 points in f32, past
+    // a slop of 8 points that 24 px exactly would not pass.
+    let at = |px: f32| px / 3.;
+    let mut p = boot_source(&listed_photo());
+    p.set_shell_taps();
+    p.set_pointer_kind(PointerKind::Touch);
+    p.slop = 8.;
+    p.pointer_down(at(150.), at(110.), 0.).unwrap();
+    assert!(p
+        .begin_transform_pinch((OWN, (at(150.), at(110.))), 4, (at(450.), at(110.)), 0.)
+        .unwrap());
+    assert_eq!(noted(&mut p, 3.), None);
+    for (y, ms) in [(98., 20), (86., 30)] {
+        p.transform_finger(
+            (4, (at(450.), at(y))),
+            Some((OWN, (at(150.), at(y)))),
+            2,
+            0.,
+            ms as f64,
+        )
+        .unwrap();
+        if y == 98. {
+            assert_eq!(noted(&mut p, 3.), None);
+        }
+    }
+    let w = noted(&mut p, 3.).unwrap();
+    assert_eq!(&w[..2], &[2, 1]);
+    assert!((f32::from_bits(w[2] as u32) + 24.).abs() < 0.001);
+    assert_eq!(&w[3..5], &[-1, 4]);
+    // The list's own words follow, so a reader that never heard it can drag it.
+    assert_eq!(w.len(), 5 + 11);
+    assert_eq!(w[5], named(&p, "port") as i32);
+    assert!(p.contact_position().is_none());
+    // Told once.
+    assert_eq!(p.take_pair(), None);
+}
+
+#[test]
+fn the_reader_hears_a_pair_become_the_transform_or_exact2_let_go() {
+    // A spread is the transform's.
+    let mut p = listed_pair();
+    p.transform_finger((4, (240., 60.)), None, 2, 0., 20.)
+        .unwrap();
+    assert_eq!(noted(&mut p, 1.).unwrap(), [1]);
+
+    // A finger joining a drag the transform already holds makes it the transform's at once.
+    let mut p = boot_source(PHOTO);
+    p.set_shell_taps();
+    p.set_pointer_kind(PointerKind::Touch);
+    p.pointer_down(100., 100., 0.).unwrap();
+    p.pointer_move(130., 100., 10.).unwrap();
+    p.pointer_move(100., 100., 20.).unwrap();
+    assert!(p
+        .begin_transform_pinch((OWN, (100., 100.)), 4, (200., 100.), 30.)
+        .unwrap());
+    assert_eq!(noted(&mut p, 1.).unwrap(), [1]);
+
+    // Both fingers lift before the pair moved: exact2 lets go, and the reader decides alone.
+    let mut p = listed_pair();
+    p.transform_finger((4, (200., 60.)), None, 1, 0., 20.)
+        .unwrap();
+    assert_eq!(noted(&mut p, 1.), None);
+    p.transform_finger((OWN, (100., 60.)), None, 1, 0., 30.)
+        .unwrap();
+    assert_eq!(noted(&mut p, 1.).unwrap(), [0]);
+    assert!(!p.waits_on_pair());
+
+    // A finger exact2 pairs nothing with, where it keeps the touch.
+    let mut p = boot_source(PHOTO);
+    p.set_pointer_kind(PointerKind::Touch);
+    p.pointer_down(100., 100., 0.).unwrap();
+    assert_eq!(noted(&mut p, 1.).unwrap(), [3]);
+}
+
+#[test]
+fn a_transform_its_last_lift_begins_and_ends_is_the_transforms() {
+    // The pair turns about its midpoint, which stays: within the slop, no
+    // travel, and the span grows less than it.
+    let mut p = listed_pair();
+    p.transform_finger((OWN, (100., 50.)), None, 2, 0., 10.)
+        .unwrap();
+    p.transform_finger((4, (200., 70.)), Some((OWN, (100., 50.))), 2, 0., 10.)
+        .unwrap();
+    p.transform_finger((4, (200., 70.)), None, 1, 0., 20.)
+        .unwrap();
+    assert_eq!(noted(&mut p, 1.), None);
+    // The finger left goes sideways with its lift, which the photo claims.
+    p.transform_finger((OWN, (140., 50.)), None, 1, 0., 30.)
+        .unwrap();
+    assert!(p.contact_position().is_none());
+    assert_eq!(noted(&mut p, 1.).unwrap(), [1]);
+}
+
+#[test]
+fn a_pair_whose_contact_a_commit_retires_is_told_at_its_next_sample() {
+    // The handle goes while the pair is undecided, and the list stays.
+    let src = listed_photo()
+        .replace(
+            "  state zoom = 1\n",
+            "  state zoom = 1\n  state on = true\n  action off\n    on = false\n",
+        )
+        .replace(
+            "          box transformDragFor",
+            "          if on\n            box transformDragFor",
+        )
+        + "\n      button \"Off\" press=off testId=\"off\"";
+    let mut p = boot_source(&src);
+    p.set_shell_taps();
+    p.set_pointer_kind(PointerKind::Touch);
+    let photo = p.rect_of(named(&p, "photo")).unwrap();
+    let (x, y) = (photo.0 + 10., photo.1 + 10.);
+    p.pointer_down(x, y, 0.).unwrap();
+    assert!(p
+        .begin_transform_pinch((OWN, (x, y)), 4, (x + 100., y), 0.)
+        .unwrap());
+    assert_eq!(noted(&mut p, 1.), None);
+    press(&mut p, "off");
+    assert!(p.contact_position().is_none());
+    // The reader still waits, and its next sample, whatever it is, hears that exact2 let go.
+    assert!(p.waits_on_pair());
+    assert_eq!(noted(&mut p, 1.).unwrap(), [0]);
+}
+
+#[test]
+fn a_second_finger_on_a_pressable_child_of_the_photo_is_no_pair() {
+    let src = PHOTO.replace(
+        "testId=\"photo\"",
+        "testId=\"photo\"\n          box press=release(0, 0, 1, 0, 0, 0) width=60 height=60",
+    );
+    let mut p = boot_source(&src);
+    p.set_shell_taps();
+    p.set_pointer_kind(PointerKind::Touch);
+    p.pointer_down(200., 200., 0.).unwrap();
+    // The finger lands on the button: exact2 pairs nothing, and the reader's host cancels the touch.
+    assert!(!p
+        .begin_transform_pinch((OWN, (200., 200.)), 4, (20., 20.), 10.)
+        .unwrap());
+    p.pointer_cancel(10.).unwrap();
+    assert_eq!(noted(&mut p, 1.).unwrap(), [0]);
 }
 
 #[test]
@@ -555,4 +726,157 @@ fn holding_the_second_tap_past_the_timeout_delivers_no_double_click() {
     p.pointer_down(100., 100., 130.).unwrap();
     p.pointer_up(100., 100., 2150.).unwrap();
     assert_eq!(number(&p, "releases"), 0.);
+}
+
+/// `source` booted on a display clock the test keeps: `step(p, at)` moves it
+/// to `at` and presents what changed.
+fn on_clock(source: &str) -> (Presenter<NoData>, impl Fn(&mut Presenter<NoData>, f64)) {
+    let mut p = boot_source(source);
+    let wall = std::rc::Rc::new(std::cell::Cell::new(0.0));
+    let read = wall.clone();
+    p.set_live_clock(Some(std::rc::Rc::new(move || read.get())));
+    let step = move |p: &mut Presenter<NoData>, at: f64| {
+        wall.set(at);
+        p.tick(at);
+        assert_eq!(p.advance(at), None);
+        if p.dirty() {
+            let _ = p.frame();
+        }
+    };
+    step(&mut p, 0.);
+    (p, step)
+}
+
+/// The reader's finger drags the port 25 across.
+fn pan(p: &mut Presenter<NoData>, id: ViewId) {
+    p.reader_under(150., 150., 1.);
+    assert_eq!(p.reader_drag_began(id), None);
+    assert_eq!(p.reader_scrolled(id, (25., 0.), 0), Some((25., 0.)));
+}
+
+/// What a `scrollend` adds to `ends` where the host dispatches it.
+const ONE_END: f64 = if cfg!(windows) { 0. } else { 1. };
+
+#[test]
+fn pan_to_pinch_holds_scrollend_and_pending_zoom_writes_until_pinch_ends() {
+    for smooth in [false, true] {
+        let mut src = APP
+            .replace("state ends = 0", "state ends = 0\n  state dragEnds = 0")
+            .replace("scrollend=ended", "scrollend=ended scrolldragend=dragEnded")
+            .replace(
+                "  action ended\n    ends = ends + 1",
+                "  action ended\n    ends = ends + 1\n  action dragEnded(e: ScrollDragEvent)\n    dragEnds = dragEnds + 1",
+            );
+        if smooth {
+            src = src.replace(
+                "scroll testId=\"port\"",
+                "scroll testId=\"port\" scroll-behavior=\"smooth\"",
+            );
+        }
+        let (mut p, step) = on_clock(&src);
+        press(&mut p, "two");
+        step(&mut p, 500.);
+        step(&mut p, 700.);
+        assert_eq!(zoom(&p), 2.);
+        let ends_before = number(&p, "ends");
+        let id = named(&p, "port");
+        pan(&mut p, id);
+        p.scroll_end_reader_sampled(id, 750.);
+        // A write during the pan is held through the pinch the pan becomes.
+        press(&mut p, "four");
+        assert_eq!(zoom(&p), 2., "zoom write stays held during pan");
+
+        // Android's handoff: the pinch begins, then the pan ends.
+        p.zoom_pinch_began(id);
+        assert_eq!(
+            p.reader_drag_ended(id, (0., 0.), Some((25., 0.)), false),
+            None
+        );
+        assert_eq!(number(&p, "dragEnds"), 1.);
+        step(&mut p, 1200.);
+        assert_eq!(
+            number(&p, "ends"),
+            ends_before,
+            "no scrollend on pan->pinch (smooth={smooth})"
+        );
+        assert_eq!(zoom(&p), 2., "the write stays held (smooth={smooth})");
+
+        p.zoom_pinch_ended(id);
+        assert_eq!(p.after_commit(), None);
+        step(&mut p, 1300.);
+        if smooth {
+            // The held write animates: the scroll is not over until it lands.
+            assert!(zoom(&p) > 2. && zoom(&p) < 4.);
+            assert_eq!(number(&p, "ends"), ends_before);
+        }
+        step(&mut p, 1600.);
+        step(&mut p, 2200.);
+        assert_eq!(
+            zoom(&p),
+            4.,
+            "held write applies at the pinch's end (smooth={smooth})"
+        );
+        assert_eq!(
+            number(&p, "ends"),
+            ends_before + ONE_END,
+            "one scrollend once everything has settled (smooth={smooth})"
+        );
+    }
+}
+
+#[test]
+fn a_pans_held_echo_does_not_undo_the_pinch_it_becomes() {
+    // The app mirrors nothing the scroll reports, but writes 2 during the pan:
+    // the zoom the double tap reported, so the app's echo.
+    let (mut p, step) = on_clock(&APP.replace("    zoom = e.scrollZoom\n", ""));
+    let id = named(&p, "port");
+    let port = port(&mut p);
+    assert!(p.zoom_double_tap((port.0 + 5., port.1 + 5.)));
+    step(&mut p, 500.);
+    step(&mut p, 1000.);
+    assert_eq!(zoom(&p), 2.);
+    pan(&mut p, id);
+    press(&mut p, "two");
+    let centre = (port.0 + 160., port.1 + 110.);
+    p.zoom_pinch_began(id);
+    assert_eq!(p.reader_drag_ended(id, (0., 0.), None, false), None);
+    p.zoom_pinched(id, 1.25, centre, centre);
+    p.zoom_pinched(id, 1.2, centre, centre);
+    p.zoom_pinch_ended(id);
+    assert_eq!(p.after_commit(), None);
+    step(&mut p, 1500.);
+    step(&mut p, 2000.);
+    assert!((zoom(&p) - 3.).abs() < 1e-4, "{}", zoom(&p));
+}
+
+#[test]
+fn a_pinch_whose_scroller_stops_zooming_still_ends_its_scroll() {
+    // The pan's `scrolldragend` takes the zoom away and leaves the scroller.
+    let src = APP
+        .replace("state ends = 0", "state ends = 0\n  state zooms = true")
+        .replace(
+            "  action ended\n",
+            "  action stop(e: ScrollDragEvent)\n    zooms = false\n  action ended\n",
+        )
+        .replace("-exact-max-zoom=high ", "class=(zooms ? Zooms : none) ")
+        .replace("scrollend=ended", "scrollend=ended scrolldragend=stop")
+        .replace(
+            "component App",
+            "style Zooms\n  -exact-max-zoom=4\n\ncomponent App",
+        );
+    let (mut p, step) = on_clock(&src);
+    press(&mut p, "two");
+    step(&mut p, 500.);
+    assert_eq!(zoom(&p), 2.);
+    let ends_before = number(&p, "ends");
+    let id = named(&p, "port");
+    pan(&mut p, id);
+    p.zoom_pinch_began(id);
+    assert_eq!(p.reader_drag_ended(id, (0., 0.), None, false), None);
+    assert_eq!(zoom(&p), 1., "the scroller no longer zooms");
+    p.zoom_pinch_ended(id);
+    assert_eq!(p.after_commit(), None);
+    step(&mut p, 1000.);
+    step(&mut p, 1500.);
+    assert_eq!(number(&p, "ends"), ends_before + ONE_END);
 }

@@ -119,6 +119,21 @@ fn each_argument_binds_its_prop_and_a_bound_draggable_follows_state() {
     assert!(uses(&plan).has(Capability::DragOut) && !uses(&still).has(Capability::DragOut));
 }
 
+/// `DataTransfer(…)` has no value of its own (D1): a component that reads a prop in two of its arguments, a
+/// collection's photos and their names, binds the prop within each argument, as each is its own binding, and
+/// its drag carries both.
+#[test]
+fn a_component_reading_a_prop_in_two_arguments_drags_both() {
+    let src = "component App\n  view\n    Pair(ids=[\"1016\", \"1017\"])\ncomponent Pair\n  props\n    ids: string[]\n  view\n    box testId=\"pair\" draggable=true dataTransfer=DataTransfer(files=ids.map((i) => `assets/${i}.jpg`), names=ids.map((i) => `Landmark ${i}`))\n      text \"Pair\"\n";
+    let r = boot_source(src, Platform::Ios, "");
+    assert_eq!(drag(&r, "pair").3, "assets/1016.jpg\nassets/1017.jpg");
+    assert_eq!(
+        held(&r, "pair", PropId::DataTransferNames).as_deref(),
+        Some("Landmark 1016.jpg\nLandmark 1017.jpg")
+    );
+    assert!(refusals(&r).is_empty(), "{:?}", refusals(&r));
+}
+
 #[test]
 fn the_runner_admits_files_by_the_grants_and_the_host_reach_and_journals_a_refusal_as_it_writes_the_prop(
 ) {
@@ -308,6 +323,55 @@ fn each_refusal_names_what_to_write_instead() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// LLP 1077 D20: a lift's outline is `auto` or a clip path's shape, and nothing shapes a lift where the
+/// platform's cell or a paragraph's lines lift instead (LLP 1094.000 D4).
+#[test]
+fn a_lift_shape_is_refused_by_name_and_where_nothing_lifts_by_it() {
+    let refused = |src: &str| contract::compile(src).err().map(|e| (e.id, e.message));
+    let within = |body: &str| format!("component A\n  view\n    {body}\n");
+    let shaped = "column -exact-lift-shape=\"inset(-12px round 20px)\" -exact-lift-background=\"transparent\" draggable=true dataTransfer=DataTransfer(text=\"a\")\n      text \"a\"";
+    assert!(refused(&within(shaped)).is_none());
+    for (value, says) in [
+        ("none", "a lift always has an outline"),
+        ("url(#clip)", "names an SVG clip path"),
+        ("square", "expected auto, or one of `clip-path`'s shapes"),
+    ] {
+        let (got, message) = refused(&within(&format!(
+            "column -exact-lift-shape=\"{value}\"\n      text \"a\""
+        )))
+        .unwrap_or_default();
+        assert!(message.contains(says), "{value}: {got} {message}");
+    }
+    let section = |row: &str| {
+        format!("list appearance=\"auto\"\n      section\n        column\n          {row}\n            text \"r\"")
+    };
+    for body in [
+        section("column -exact-lift-shape=\"inset(-8px)\""),
+        section("column -exact-lift-background=\"red\""),
+    ] {
+        assert_eq!(
+            refused(&within(&body)).unwrap_or_default().0,
+            "lower-lift-grouped",
+            "{body}"
+        );
+    }
+    let classed = format!(
+        "style Lifted\n  -exact-lift-shape=\"inset(-8px round 12px)\"\n\n{}",
+        within(&section("column class=Lifted"))
+    );
+    let (got, message) = refused(&classed).unwrap_or_default();
+    assert!(
+        got == "lower-lift-grouped" && message.contains("the platform's own cells"),
+        "a class that sets it is refused too: {got} {message}"
+    );
+    let run = within("text\n      text \"a\"\n      text \"b\" -exact-lift-shape=\"inset(-4px)\"");
+    let (got, message) = refused(&run).unwrap_or_default();
+    assert!(
+        got == "lower-attr-tag" && message.contains("a run lifts by its lines"),
+        "{got} {message}"
+    );
+}
+
 #[test]
 fn expect_drag_reads_each_form_and_names_them_when_it_cannot() {
     let src = "test \"drag\"\n  expect drag \"card\" has \"image/jpeg\" name \"1016-thumb.jpg\"\n  expect drag \"row\" has \"text/plain\" == \"Mount Fuji\"\n  expect drag \"card\" missing \"text/plain\"\n  expect drag \"off\" none\n";
@@ -343,7 +407,7 @@ fn scroll_into_view_commits_admit_drag_data_on_action_and_materialized_rows() {
   state items = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35]
   action poisonAndSeek
     badUrl = "javascript:alert(1)"
-    badFiles = ["Info.plist", "app:/secret/key.txt"]
+    badFiles = ["Info.plist", "app:/data/secret/key.txt"]
     scrollIntoView("feed", 30, block="start")
   view
     column height=400 width=300
@@ -373,7 +437,9 @@ fn scroll_into_view_commits_admit_drag_data_on_action_and_materialized_rows() {
         "{logged:?}"
     );
     assert!(
-        logged.iter().any(|l| l.contains("app:/secret/key.txt")),
+        logged
+            .iter()
+            .any(|l| l.contains("app:/data/secret/key.txt is outside the app's fs.read grants")),
         "{logged:?}"
     );
     assert!(

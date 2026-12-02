@@ -136,6 +136,8 @@ fn direct_window_blinks_without_a_softbuffer_surface() {
         title: WindowTitle::default(),
         min_size: (1., 1.),
         config: Config::from_env(&plan, ""),
+        titlebar: None,
+        own_app: Default::default(),
         window: Some(window),
         surface: None,
         preparing: None,
@@ -602,6 +604,8 @@ fn test_app<D: DataSource>(
         title: WindowTitle::default(),
         min_size: (1., 1.),
         config: Config::from_env(plan, ""),
+        titlebar: None,
+        own_app: Default::default(),
         window: None,
         surface: None,
         preparing: None,
@@ -696,6 +700,7 @@ pub(crate) fn run_carrier_tests(events: EventLoop<crate::accessibility::Event>) 
         app.wait(events, |_| (Some(retry), Some(retry)));
         assert_eq!(events.control_flow(), ControlFlow::WaitUntil(app.started + Duration::from_secs_f64(wake / 1000.)));
         file_drop::tests::shell_selection_over_an_editor(events, app.proxy.clone()).unwrap();
+        file_drop::tests::drag_out_and_in_round_trip(events, app.proxy.clone()).unwrap();
         document_title_reaches_the_window_without_drawing(events, app.proxy.clone());
         closing_lands_the_storage_an_answer_started(events, app.proxy.clone());
         an_ended_app_is_served_no_more(events, app.proxy.clone());

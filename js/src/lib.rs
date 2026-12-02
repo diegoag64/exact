@@ -63,6 +63,8 @@ mod crypto;
 mod crypto_subtle;
 mod door;
 mod engine;
+#[cfg(all(test, exact_js_engine))]
+mod feed_seam_tests;
 mod launch;
 mod module_work;
 mod native;
@@ -107,7 +109,6 @@ use std::sync::Arc;
 use std::time::Instant;
 use turn::{TurnClock, TurnTime};
 use watch::{Watch, Watched};
-use wire::outcome_to_json;
 
 type NativeFactory = fn(&str) -> Box<dyn NativeModule>;
 
@@ -312,6 +313,8 @@ struct HostState {
     module_tainted_entropy: bool,
     /// Its seed, until the journal has said the first draw is seeded.
     agent_unsaid: Option<u64>,
+    /// Launch seed under the agent (`exactProcess().id`), kept across draws.
+    agent_seed: Option<u64>,
     /// `CryptoKey`s by handle, never on the heap (LLP 1069.005 D1b, LLP 1195.000 D5 P0b).
     keys: HashMap<u64, crypto_subtle::NativeKey>,
     next_key: u64,
@@ -340,6 +343,11 @@ struct HostState {
     baking: bool,
     /// The settings a launch may give this module: its grants' `env.launch` names (LLP 1153.002).
     launch: Vec<String>,
+    /// This module renders the web's pages (`render_web`): a formatter given no locale formats in `language`,
+    /// or `en-US` with none, where another module's formats in the platform's.
+    render: bool,
+    /// The plan's base strings table (`bind`), which a render shows (LLP 1060 D4); empty with no table.
+    language: String,
     /// A replacement candidate must answer successfully before it can be installed.
     validating: bool,
     readonly_secrets: bool,
@@ -348,6 +356,8 @@ struct HostState {
     /// Delivering between answers (a background round, a let-go call's
     /// steps): there is no store, and storage is not refused as at bake.
     between_answers: bool,
+    /// Delivering a background storage round, where draws are allowed without a store.
+    in_background: bool,
     storage_changed: bool,
     /// How much of module work may yet settle a waiting answer: kept
     /// requests in flight and live answers' steps they left (op 21,
@@ -429,6 +439,7 @@ pub struct Module {
     document_owner: u64,
     logs: Logs,
     overruns: u32,
+    reporting_overrun: bool,
     /// The Canvas 2D roster the bake read (LLP 1056 D1), known before the
     /// engine loads.
     canvas_surfaces: Vec<(String, usize)>,
@@ -521,6 +532,7 @@ impl Module {
             document_owner: 0,
             logs: Vec::new(),
             overruns: 0,
+            reporting_overrun: false,
             canvas_surfaces: Vec::new(),
             agent_seed: None,
             main_thread: true,
@@ -560,6 +572,7 @@ impl Module {
                 .map_or(0.0, |d| d.as_millis() as f64)
         };
         self.host.agent_unsaid = seed;
+        self.host.agent_seed = seed;
         self
     }
 
@@ -630,12 +643,15 @@ impl Module {
         let native_slot = template.native_slot.clone();
         let secrets = template.host.secrets.clone();
         let launch = template.host.launch.clone();
+        let render = template.host.render;
         Box::new(move || {
             let mut module = Module::new(bytecode, app_id, grants)
                 .with_agent_seed(agent_seed)
                 .with_preloads(preloads);
-            // A render's template reads no launch's value (`render_web`), nor does its instance.
+            // A render's template reads no launch's value and no locale of this machine (`render_web`), nor does
+            // its instance.
             module.host.launch = launch;
+            module.host.render = render;
             // Before `activate`, which loads: a worker's answers wait for
             // their storage (LLP 1097 D6).
             module.main_thread = false;
@@ -1093,7 +1109,7 @@ impl Module {
         let started = Instant::now();
         let budget_ms = self.turn_budget_ms(source, started);
         // (its own time on this thread's CPU clock, a wall backstop beside it: turn.rs)
-        let clock = TurnClock::start(&self.turn_time);
+        let mut clock = TurnClock::start(&self.turn_time, &self.native_slot);
         let mut begun = None;
         let result: Result<Step, DataError> = (|| {
             let engine = self.engine.as_mut().expect("checked above");
@@ -1110,6 +1126,7 @@ impl Module {
                         DataError::Unavailable(format!("`{source}`: a call with no id"))
                     })?;
                 begun = Some(call);
+                clock.mark_drain();
                 engine
                     .drain()
                     .map_err(|e| DataError::Unavailable(format!("`{source}` threw: {e}")))?;
@@ -1183,10 +1200,17 @@ impl Module {
                 "`{source}` was interrupted"
             )));
         }
-        if let Some(why) = over {
+        if let Some(overrun) = over {
+            let overrun = overrun.with_drain(self.foreign_steps());
             self.overruns += 1;
             self.finish_let_go();
-            return Err(over_budget(source, &why));
+            let err = over_budget(source, &overrun.why);
+            if session {
+                if let DataError::Overrun(ref message) = err {
+                    self.report_overrun(target, source, &overrun, message);
+                }
+            }
+            return Err(err);
         }
         let answer = match result {
             Err(e) => Err(e),
@@ -1298,7 +1322,7 @@ impl Module {
         let started = Instant::now();
         let budget_ms = self.turn_budget_ms(source, started);
         // (its own time on this thread's CPU clock, a wall backstop beside it: turn.rs)
-        let clock = TurnClock::start(&self.turn_time);
+        let clock = TurnClock::start(&self.turn_time, &self.native_slot);
         let engine = self.engine.as_mut().expect("checked above");
         let text = engine
             .call(
@@ -1307,14 +1331,17 @@ impl Module {
             )
             .map_err(|e| DataError::Unavailable(format!("`{source}`'s overlay threw: {e}")))?;
         let deadline = self.snapshot_deadline.is_some();
-        if let Some(why) = clock.judge(
+        if let Some(overrun) = clock.judge(
             budget_ms,
             deadline,
             self.main_thread,
             source,
             &mut self.logs,
         ) {
-            return Err(DataError::Overrun(format!("`{source}`'s overlay {why}")));
+            return Err(DataError::Overrun(format!(
+                "`{source}`'s overlay {}",
+                overrun.why
+            )));
         }
         let reply = exact_js_value::json::parse(text.as_bytes())
             .map(Json::from)
@@ -1340,6 +1367,45 @@ impl Module {
                 reply.get("message").and_then(Json::as_str).unwrap_or("")
             ))),
         }
+    }
+
+    pub(crate) fn foreign_steps(&mut self) -> u64 {
+        self.engine
+            .as_mut()
+            .and_then(|e| e.call("__exact_foreign_steps", ["", "", ""]).ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    }
+
+    /// Dispatch a native turn overrun as an `error` event on the data module's
+    /// global after the refused turn ends (LLP 1175 D2, #2390). Non-recursive,
+    /// carrying source name and timings only (never arguments or values).
+    pub(crate) fn report_overrun(
+        &mut self,
+        target: Option<Target>,
+        source: &str,
+        overrun: &turn::Overrun,
+        message: &str,
+    ) {
+        if self.host.baking || self.reporting_overrun {
+            return;
+        }
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        let payload = serde_json::json!({
+            "ownMs": overrun.own_ms,
+            "wallMs": overrun.wall_ms,
+            "budgetMs": overrun.budget_ms,
+            "message": message,
+        })
+        .to_string();
+        self.reporting_overrun = true;
+        self.host.turn = Some(Module::reporter(target, source));
+        let _ = engine.call("__exact_overrun", [source, &payload, ""]);
+        let _ = engine.drain();
+        self.host.turn = None;
+        self.reporting_overrun = false;
     }
 }
 

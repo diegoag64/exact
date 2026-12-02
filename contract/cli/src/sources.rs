@@ -35,6 +35,7 @@ thread_local! {
 }
 
 pub(crate) struct Sources {
+    pub(crate) frame_components: Option<Vec<contract_syntax::Component>>,
     paths: Vec<PathBuf>,
     /// Where each source came from, by source id (LLP 1091 D10).
     pub(crate) origins: Vec<Origin>,
@@ -596,7 +597,9 @@ pub(crate) fn graph_base(
 ) -> GraphBase {
     let root_key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mut loader = Loader::new(app_root, path, root_key.clone(), src, &root_key);
-    let loaded = loader.load_entries(&root_key, src, frame);
+    let loaded = loader
+        .load_entries(&root_key, src, frame)
+        .and_then(|()| loader.load_rust_data_packages());
     // The components' params (LLP 1121 D15), named as the build names them
     // (an icon param naming another): an icon param's SVG is read too.
     for unit in &mut loader.units {
@@ -710,6 +713,7 @@ impl<'a> Loader<'a> {
             root_given: path.to_path_buf(),
             entry: 0,
             sources: Sources {
+                frame_components: None,
                 paths: vec![first],
                 origins: vec![Origin::App],
                 digests: vec![digest(src)],
@@ -969,12 +973,18 @@ impl Loader<'_> {
                 .unwrap_or(path)
                 .display()
                 .to_string();
-            for s in &unit.file.shapes {
+            for name_decl in unit
+                .file
+                .shapes
+                .iter()
+                .map(|s| &s.name)
+                .chain(unit.file.enums.iter().map(|e| &e.name))
+            {
                 let generated = unique[index]
-                    .get(&(Kind::Call, s.name.clone()))
+                    .get(&(Kind::Call, name_decl.clone()))
                     .cloned()
-                    .unwrap_or_else(|| s.name.clone());
-                for name in [s.name.clone(), generated] {
+                    .unwrap_or_else(|| name_decl.clone());
+                for name in [name_decl.clone(), generated] {
                     let owners = foreign_shapes.entry(name).or_default();
                     owners.push((index, shown.clone()));
                 }
@@ -990,7 +1000,9 @@ impl Loader<'_> {
                     unit.file
                         .shapes
                         .iter()
-                        .filter_map(move |s| unique_of[u].get(&(Kind::Call, s.name.clone())))
+                        .map(|s| &s.name)
+                        .chain(unit.file.enums.iter().map(|e| &e.name))
+                        .filter_map(move |name| unique_of[u].get(&(Kind::Call, name.clone())))
                 })
                 .cloned()
                 .collect(),
@@ -1182,6 +1194,7 @@ impl Loader<'_> {
                                     })
                                     && !unit.file.fns.iter().any(|f| f.name == name)
                                     && !unit.file.shapes.iter().any(|s| s.name == name)
+                                    && !unit.file.enums.iter().any(|e| e.name == name)
                             })
                     };
                     // A shape named `action` would be what every other file's bare
@@ -1332,6 +1345,7 @@ impl Loader<'_> {
             fonts,
             sounds,
             shapes: all!(shapes),
+            enums: all!(enums),
             styles: all!(styles),
             decorations: all!(decorations),
             decoration_scopes: files
@@ -1364,6 +1378,7 @@ impl Loader<'_> {
             deferred: Vec::new(),
         };
         if entry != 0 {
+            self.sources.frame_components = Some(file.components.clone());
             file.retain_component_tree(0);
         }
         file
@@ -1392,6 +1407,7 @@ fn compiler_call(name: &str) -> bool {
 fn declarations(file: &File) -> impl Iterator<Item = (Kind, &str)> {
     (file.components.iter().map(|c| (Kind::Component, &*c.name)))
         .chain(file.shapes.iter().map(|s| (Kind::Call, &*s.name)))
+        .chain(file.enums.iter().map(|e| (Kind::Call, &*e.name)))
         .chain(file.fns.iter().map(|f| (Kind::Call, &*f.name)))
         .chain(file.modules.iter().map(|m| (Kind::Call, &*m.name)))
         .chain(file.styles.iter().map(|s| (Kind::Style, &*s.name)))

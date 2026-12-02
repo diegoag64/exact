@@ -2,7 +2,7 @@
 // the wall clock `drive` and `paint` move it, under the agent the driver does.
 import { rt as Link } from './rt-link.js';
 import { beatAfter, timerOrder } from './beat.js';
-import { commit, journal, say, Poisoned, Rev, Sched, Clocked, Writes, Listener, Now, read, Invocation, Origin, deferForReplacement } from './rt.js';
+import { commit, journal, say, Poisoned, Rev, Sched, Clocked, Writes, Listener, Now, read, Origin, deferForReplacement } from './rt.js';
 import { Mutations, Ticket } from './resources.js';
 import { start } from './mount.js';
 export const clock = { now: 0, timers: [], agent: false, generation: 1, epoch: 0 };
@@ -18,16 +18,46 @@ export function time() {
 // A release build never enters agent mode (LLP 1069.007 D2): its build writes this false, as the wasm host's files
 // are gated.
 const AGENT_ADMITTED = true;
+const AGENT_EPOCH = 1767225600000;
+function agentLaunchURL() {
+  try {
+    const href = globalThis.performance?.getEntriesByType?.('navigation')[0]?.name ?? globalThis.location?.href;
+    if (!href) return null;
+    const url = new URL(href);
+    return AGENT_ADMITTED && ['', '1'].includes(url.searchParams.get('agent')) ? url : null;
+  } catch {
+    return null;
+  }
+}
 /** Whether the agent drives this page (or a render does): the clock is then the driver's. */
-export const agentMode = () =>
-  !!globalThis.__exactRender || (AGENT_ADMITTED && ['', '1'].includes(new URL(globalThis.performance?.getEntriesByType?.('navigation')[0]?.name ?? location.href).searchParams.get('agent')));
+export const agentMode = () => !!globalThis.__exactRender || !!agentLaunchURL();
+/** The launch seed under a loopback agent drive, or -1 (LLP 1069.005 D2b). */
+export function agentSeed() {
+  if (globalThis.__exactRender) return -1;
+  const url = agentLaunchURL();
+  if (!url || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return -1;
+  const seed = Number(url.searchParams.get('seed') ?? 1);
+  return Number.isSafeInteger(seed) && seed >= 0 && seed < 2 ** 32 ? seed : 1;
+}
+/** Launch wall-clock Unix epoch at `clock.now == 0` (LLP 1195.000 D2). */
+export function launchEpoch() {
+  if (globalThis.__exactRender) return 0;
+  if (globalThis.exact?.epochAtZero != null) return globalThis.exact.epochAtZero;
+  const url = agentLaunchURL();
+  if (url) {
+    const raw = url.searchParams.get('epoch'),
+      n = raw == null ? AGENT_EPOCH : Number(raw);
+    return Number.isSafeInteger(n) && n >= 0 ? n : AGENT_EPOCH;
+  }
+  return Math.floor(Date.now() - clock.now);
+}
 let Order = 0;
 export const order = () => Order++,
   // every task, for the agent's `state.tasks`
   Tasks = [];
 /** A timer: `every(ms, action, once)`, due from mount; `i` its declaration order. */
 export function every(ms, action, once, name, wait = 0, max = 0, tolerance = 0, index = order()) {
-  clock.timers.push({ due: clock.now + ms, ms, action, once, name, wait, max, tolerance, i: index });
+  clock.timers.push({ due: clock.now + ms, ms, action, once, name, wait, max, tolerance, i: index, cause: Origin.cause() });
   Tasks.push(clock.timers.at(-1));
   if (!clock.agent) drive();
 }
@@ -38,7 +68,7 @@ export function every(ms, action, once, name, wait = 0, max = 0, tolerance = 0, 
 const vf = (base, k) => base + (k * 1000) / 60;
 /** `every(frame, action)`. */
 export function frames(action, name, index = order()) {
-  clock.timers.push({ due: vf(clock.now, 1), base: clock.now, k: 1, frame: true, action, name, i: index });
+  clock.timers.push({ due: vf(clock.now, 1), base: clock.now, k: 1, frame: true, action, name, i: index, cause: Origin.cause() });
   Tasks.push(clock.timers.at(-1));
   if (!clock.agent) paint();
 }
@@ -124,7 +154,15 @@ export function advance(to, wall, stop, timers = true) {
       };
     sample();
     Instant = wall ? (next?.wait || next?.change ? clock.now : at) : null;
-    const ok = fire(head ? () => Sched.next(head) : then ? () => Origin.run(then.thenOrigin, () => Invocation.run(then.thenInvocation, () => commit(then.then, `${then.name} then`)), then.thenInput) : next.action);
+    const ok = fire(
+      head
+        ? () => Sched.next(head)
+        : then
+          ? () => Origin.as(then.thenCause ?? Origin.none(), () => commit(then.then, `${then.name} then`))
+          : next.cause
+            ? () => Origin.as(next.cause, next.action)
+            : next.action,
+    );
     Instant = null;
     sample();
     if (repeat && clock.timers.includes(next))
@@ -204,7 +242,7 @@ export function paint() {
         t.k = 1;
         t.due = vf(at, 1);
         (clock.timerFirings ??= Array(7).fill(0))[6]++;
-        fire(t.action);
+        fire(t.cause ? () => Origin.as(t.cause, t.action) : t.action);
       }
     // Frames whose tasks changed nothing and read no clock would change
     // nothing again until state does: the loop parks until a commit writes
@@ -231,6 +269,20 @@ export function pauseTimers() {
   clearTimeout(driving);
   globalThis.cancelAnimationFrame?.(painting);
   driving = painting = 0;
+}
+/** Drain work due by `to` before an input arrives (Runner::run_held): continues past change receipt boundaries and
+ * recoverable refusals, stopping on completion, poison, non-finite clock, or the 4096-step timer fire limit.
+ * Returns whether the drain stopped at the fire limit. */
+export function advanceBeforeInput(to, wall) {
+  if (deferForReplacement(() => advanceBeforeInput(to, wall))) return false;
+  if (!Number.isFinite(to) || Poisoned) return false;
+  for (let steps = 0; steps < 4096; steps++) {
+    const result = advance(to, wall);
+    if (result === false || Poisoned) return false;
+    if (result === true) continue;
+    if (typeof result === 'string' && result.includes('(TIMER_FIRE_LIMIT)')) return true;
+  }
+  return true;
 }
 // Read untracked (an action's body, a handler's curried argument evaluated as the event arrives) it is the clock now:
 // the commit's time, or outside one the time the runner would evaluate the arguments at. A derive, resource or the

@@ -39,6 +39,11 @@ pub(crate) unsafe extern "C" fn host_door(
     let a = String::from_utf8_lossy(std::slice::from_raw_parts(a as *const u8, a_len));
     let b = String::from_utf8_lossy(std::slice::from_raw_parts(b as *const u8, b_len));
     let reply: Result<Option<String>, String> = match op {
+        #[cfg(all(test, exact_js_engine))]
+        254 => {
+            super::feed_seam_tests::mark(&a);
+            Ok(None)
+        }
         op if state.refused_ops.contains(&op) => Err(format!("__exact_host: no op {op}")),
         1 => fetch(state, &a, &b, None),
         // A locked presence name throws `InvalidAccessError` (LLP 1133.010 D5).
@@ -148,7 +153,7 @@ pub(crate) unsafe extern "C" fn host_door(
                 Ok(state.later.then(|| "later".into()))
             } else {
                 if let Some(store) = state.store {
-                    (*store).observe_external_read();
+                    (*store).observe_native_call();
                 }
                 // A synchronous package read belongs to the host, even when
                 // the app has a native data module of its own.
@@ -156,7 +161,13 @@ pub(crate) unsafe extern "C" fn host_door(
                     && serde_json::from_str::<serde_json::Value>(&b)
                         .ok()
                         .is_some_and(|v| exact_runner::Native::sync_form(&v).is_some());
+                let deferring = state.deferring();
                 match (&mut state.native, state.store) {
+                    // Bake and candidate validation link no live app module:
+                    // the prelude throws storage's `code: 'bake'` refusal so
+                    // validation defers the resource until live activation
+                    // adopts the module (LLP 1067 D4, #2470).
+                    _ if deferring => Err("bake".into()),
                     (_, Some(_)) if extension => {
                         let call = state.hosted_call.as_ref().expect("checked above");
                         call(b.as_bytes())
@@ -173,9 +184,6 @@ pub(crate) unsafe extern "C" fn host_door(
                             .map(|reply| Some(String::from_utf8_lossy(&reply).into_owned())),
                         None => Err("the app's module answers no native.call".into()),
                     },
-                    // The bake links no module. The prelude throws storage's
-                    // `code: 'bake'` refusal for it (LLP 1067 D4).
-                    _ if state.baking => Err("bake".into()),
                     _ if state.between_answers => Err(no_store("native.call")),
                     (None, Some(_)) => Err(
                         "NotSupportedError: no app native module is installed for native.call"
@@ -192,6 +200,13 @@ pub(crate) unsafe extern "C" fn host_door(
         // The answer drew randomness (LLP 1069.005 D2, LLP 1195.000 D2.3/D2.5):
         // `a == "ambient"` is `Math.random()`, which also latches module-sticky
         // entropy taint even when no store is attached (module init).
+        8 if a != "ambient"
+            && state.store.is_none()
+            && state.between_answers
+            && !state.in_background =>
+        {
+            Err(no_store("crypto"))
+        }
         8 => {
             if a == "ambient" {
                 state.module_tainted_entropy = true;
@@ -233,6 +248,23 @@ pub(crate) unsafe extern "C" fn host_door(
             }
             Ok((state.store.is_some() && !state.deferring()).then(|| "native".into()))
         }
+        12 if a == "process" => {
+            if let Some(store) = state.store {
+                (*store).observe_external_read();
+            }
+            Ok((state.store.is_some() && !state.deferring())
+                .then(|| exact_data::crypto::process_id(state.agent_seed)))
+        }
+        // A render's default locale (`render_web`), which the prelude gives a
+        // formatter that names none; elsewhere none, and the engine's own is
+        // the platform's.
+        12 if a == "locale" => Ok(state.render.then(|| {
+            if state.language.is_empty() {
+                "en-US".into()
+            } else {
+                state.language.clone()
+            }
+        })),
         12 => Ok(crypto::auth_callback(state, &a)),
         // A journal line the runtime writes (LLP 1097 D8): a failed or
         // refused storage operation, an unhandled rejection. `logs` reads
@@ -285,9 +317,15 @@ pub(crate) unsafe extern "C" fn host_door(
             19 => "store.locked",
             _ => "store.protect",
         })),
-        18..=20 => Ok(state.store.map(|s| {
+        18 => match state.store {
+            Some(s) => (*s)
+                .try_has(&a)
+                .map(|yes| Some(if yes { "1" } else { "0" }.to_string()))
+                .map_err(store_error),
+            None => Ok(None),
+        },
+        19..=20 => Ok(state.store.map(|s| {
             let yes = match op {
-                18 => (*s).has(&a),
                 19 => (*s).locked(&a),
                 _ => {
                     (*s).observe_external_read();

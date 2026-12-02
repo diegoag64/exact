@@ -1115,7 +1115,7 @@ fn a_connection_is_kept_for_the_next_request() {
     // says `Connection: close`.
     super::warm_transport();
     let dir = dist("kept");
-    std::fs::write(dir.join("shell.html"), JS_SHELL).unwrap();
+    super::js_site(&dir, &contract::compile(SRC).unwrap());
     let served = run(Serve {
         dist: dir.to_path_buf(),
         port: 0,
@@ -1217,7 +1217,7 @@ pub(super) fn unchunk(mut body: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn a_navigation_renders_an_uncovered_tree_only_once_more_with_a_kernel() {
+fn a_tree_the_fold_does_not_cover_asks_its_sources_once() {
     static READS: AtomicUsize = AtomicUsize::new(0);
     struct Cards;
     impl DataSource for Cards {
@@ -1251,7 +1251,7 @@ component Site
     .unwrap();
     super::warm_transport();
     let dir = dist("navigation-kernel-fallback");
-    std::fs::write(dir.join("shell.html"), JS_SHELL).unwrap();
+    super::js_site(&dir, &plan);
     let serve = Serve {
         dist: dir.to_path_buf(),
         port: 0,
@@ -1265,7 +1265,7 @@ component Site
         generations: None,
     };
     let served = serving(Server::bind(serve, plan, "").unwrap(), || Cards);
-    for (target, reads) in [("/px", 1), ("/rem", 2)] {
+    for (target, reads) in [("/px", 1), ("/rem", 1)] {
         for navigate in [false, true] {
             let dest = if navigate {
                 "Sec-Fetch-Dest: document\r\n"
@@ -1298,7 +1298,7 @@ fn a_navigation_gets_the_head_before_the_render_and_the_rest_after() {
     // @ref LLP 1071 D6 — the early flush (host/render/src/stream.rs).
     super::warm_transport();
     let dir = dist("flush");
-    std::fs::write(dir.join("shell.html"), JS_SHELL).unwrap();
+    super::js_site(&dir, &contract::compile(SRC).unwrap());
     let served = run(Serve {
         dist: dir.to_path_buf(),
         port: 0,
@@ -1327,7 +1327,7 @@ fn a_navigation_gets_the_head_before_the_render_and_the_rest_after() {
     stream.set_read_timeout(Some(BOUND)).unwrap();
     stream.write_all(navigate("/post/slow").as_bytes()).unwrap();
     let mut bytes = Vec::new();
-    while !String::from_utf8_lossy(&bytes).contains("</style>") {
+    while !String::from_utf8_lossy(&bytes).contains("</script>") {
         let mut chunk = [0u8; 4096];
         let n = stream.read(&mut chunk).unwrap();
         assert!(n > 0, "closed before the head");
@@ -1357,13 +1357,13 @@ fn a_navigation_gets_the_head_before_the_render_and_the_rest_after() {
     assert!(!headers.contains("etag"), "{headers}");
     assert!(headers.contains("content-security-policy: "), "{headers}");
     let page = String::from_utf8(unchunk(&rest[at + 4..])).unwrap();
-    // The first chunk was the head: the capture script and the stylesheet,
-    // before the render's title. A page held at its deadline runs its
+    // The first chunk was the head: the capture script, before the render's
+    // title and the page's own rules. A page held at its deadline runs its
     // runtime at once, so the preload follows the head's fields.
     let preload = "<link rel=\"modulepreload\" href=\"./app.js\" fetchpriority=\"low\">";
     assert!(first_chunk.contains(exact_render::capture_js()));
     assert!(!first_chunk.contains(preload));
-    assert!(first_chunk.contains("<style>p{margin:0}</style>"));
+    assert!(!first_chunk.contains("p{margin:0}"));
     assert!(!first_chunk.contains("<title>"));
     assert!(page.find("<title>") < page.find(preload), "{page}");
     assert!(page.contains("data-activate=\"eager\""), "{page}");

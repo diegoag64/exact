@@ -75,8 +75,9 @@ pub struct Device {
     pub companion: Option<&'static str>,
     /// Whether the row applies on tvOS, which bakes the iOS plan (D5).
     pub tvos: bool,
-    /// An app granting it keeps no answers across launches (D7): its data
-    /// must not sit in `exact.kept.*` outside the platform's protection.
+    /// An app granting it keeps no answers across launches but those of the
+    /// resources its author marks `keep` (D7): its data must not sit in
+    /// `exact.kept.*` outside the platform's protection.
     pub keeps_no_answers: bool,
     /// The row this one asks for less of (a declared deviation, as
     /// `geolocation-approximate` is of `geolocation`, LLP 1133.002 D7): an app
@@ -165,6 +166,11 @@ pub const DEVICES: &[Device] = &[
         tvos: false,
         ..ROW
     },
+    // The microphone (LLP 1133.008.000 D5). Android's `RECORD_AUDIO` comes
+    // from opening one in the app (any use of `getUserMedia` or
+    // `startSpeechRecognition` under this line, their `derives`), not from the
+    // line alone: `recordVideoWithCameraApp` needs the line for iOS's usage
+    // key, and on Android the camera app records under its own permission.
     Device {
         name: "microphone",
         sandbox: Some(Sandbox::Keys(&["device.audio-input"])),
@@ -172,7 +178,6 @@ pub const DEVICES: &[Device] = &[
         macos: &["NSMicrophoneUsageDescription"],
         hardened: Some("com.apple.security.device.audio-input"),
         web: Some("microphone"),
-        android: &["android.permission.RECORD_AUDIO"],
         ..ROW
     },
     // @ref LLP 1133.033 D3 — a microphone capture keeps running while the app
@@ -206,6 +211,7 @@ pub const DEVICES: &[Device] = &[
     Device {
         name: "calls",
         sandbox: Some(sandbox::NONE),
+        ios_flags: &["ExactCalls"],
         ios_modes: &["audio", "voip"],
         android: &[
             "android.permission.MANAGE_OWN_CALLS",
@@ -216,6 +222,20 @@ pub const DEVICES: &[Device] = &[
         ],
         android_services: &["call:phoneCall", "call:microphone"],
         needs: Some("microphone"),
+        tvos: false,
+        ..ROW
+    },
+    // @ref LLP 1133.033 D12 (amended 2026-12-01; expo/exact#2348) — VoIP push
+    // wakes for `@exact/calls`. Requires `device.calls` (not `device.notifications`
+    // or `device.push`), names no purpose, derives `aps-environment`, and
+    // registers `.voIP` `PKPushRegistry` at launch on iOS.
+    Device {
+        name: "calls-push",
+        sandbox: Some(sandbox::NONE),
+        purpose: false,
+        needs: Some("calls"),
+        ios_flags: &["ExactCallsPush"],
+        ios_entitlements: &["aps-environment"],
         tvos: false,
         ..ROW
     },
@@ -973,8 +993,8 @@ pub fn granted(spec: &str, name: &str) -> bool {
     checked(spec).is_ok_and(|all| all.iter().any(|g| RULES[g.row].name == name))
 }
 
-/// Whether `spec` grants a device whose app keeps no answers
-/// (LLP 1069.008.000 D7).
+/// Whether `spec` grants a device whose app keeps no answers but those of
+/// resources marked `keep` (LLP 1069.008.000 D7).
 pub fn keeps_no_answers(spec: &str) -> bool {
     checked(spec).is_ok_and(|all| all.iter().any(|g| RULES[g.row].keeps_no_answers))
 }
@@ -1066,6 +1086,30 @@ mod tests {
         assert!(named[0].contains("names no purpose"), "{named:?}");
     }
 
+    /// LLP 1133.033 D12 (amended 2026-12-01): `device.calls-push` needs
+    /// `device.calls`, names no purpose, requires no `device.notifications`,
+    /// and derives `aps-environment` + `ExactCallsPush` on iOS only.
+    #[test]
+    fn calls_push_needs_calls_and_names_no_purpose() {
+        let ok = device_grants(
+            "device.microphone purpose.mic\ndevice.calls purpose.calls\ndevice.calls-push",
+        )
+        .unwrap();
+        let calls = ok.iter().find(|g| g.device.name == "calls").unwrap();
+        assert_eq!(calls.device.ios_flags, ["ExactCalls"]);
+        let push = ok.iter().find(|g| g.device.name == "calls-push").unwrap();
+        assert!(push.purpose.is_empty());
+        assert_eq!(push.device.ios_flags, ["ExactCallsPush"]);
+        assert_eq!(push.device.ios_entitlements, ["aps-environment"]);
+        assert!(!push.device.tvos && push.device.macos_profile.is_empty());
+        let alone = device_grants("device.calls-push").unwrap_err();
+        assert!(alone[0].contains("(grant-needs)"), "{alone:?}");
+        let named =
+            device_grants("device.microphone m\ndevice.calls c\ndevice.calls-push purpose.push")
+                .unwrap_err();
+        assert!(named[0].contains("names no purpose"), "{named:?}");
+    }
+
     /// LLP 1133.004.000 D5: Android's notifications line derives the runtime
     /// permission and the boot permission a timed post is armed again with.
     #[test]
@@ -1114,6 +1158,7 @@ mod tests {
                 ("speech-recognition", "purpose.speech")
             ]
         );
+        assert!(all[0].device.android.is_empty());
         assert!(granted(spec, "microphone") && !granted(spec, "camera"));
         let errors = device_grants(
             "device.lidar purpose.x\ndevice.camera\ndevice.camera \"Takes photos.\"\ndevice.microphone a b\ndevice.geolocation a\ndevice.geolocation b",

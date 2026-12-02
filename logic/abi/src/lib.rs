@@ -5,6 +5,7 @@ use exact_plan::{
     bytes::{Reader, Writer},
     Plan, Value,
 };
+use exact_runner::failure::FailureCode;
 use exact_runner::{
     Answer, CacheMode, DataError, DataSource, FailureKind, HttpScheduling, LongPoll, Outcome,
     Overlaid, Redirect, Request, Response, Socket, SocketCall, SocketOp, Store, SurfaceOutcome,
@@ -12,6 +13,8 @@ use exact_runner::{
 };
 
 pub mod draw;
+#[cfg(all(target_arch = "wasm32", getrandom_backend = "custom"))]
+mod random;
 pub mod sources;
 
 /// Seam version, independent of the plan format version.
@@ -450,6 +453,14 @@ fn encode_result(w: &mut Writer, result: Result<Answer, DataError>) {
             w,
             Err(DataError::Unavailable(r.preload_refusal().unwrap().into())),
         ),
+        // Protocols on work other than a WebSocket stream (LLP 1016.000) are
+        // refused, never dropped so the host admits the request without them.
+        Ok(Answer::Later(r)) if r.protocols_refusal().is_some() => encode_result(
+            w,
+            Err(DataError::Unavailable(
+                r.protocols_refusal().unwrap().into(),
+            )),
+        ),
         // A long poll that is no stream's independent GET, or with bad terms (LLP
         // 1016.000 D8), is refused before it crosses, ahead of every other kind.
         Ok(Answer::Later(r))
@@ -604,6 +615,14 @@ fn encode_result(w: &mut Writer, result: Result<Answer, DataError>) {
             w.u8(u8::from(r.grants.is_some()));
             w.string(r.grants.as_deref().unwrap_or(""));
         }
+        // A stream at the seam is independent (tags 9 to 11): one still on the
+        // ordered lane is refused, never sent as an ordered request.
+        Ok(Answer::Later(r)) if r.stream && r.http == HttpScheduling::Ordered => encode_result(
+            w,
+            Err(DataError::Unavailable(
+                "an ordered stream cannot cross the Rust module seam; answer Answer::stream".into(),
+            )),
+        ),
         // The seam's HTTP kinds carry no redirect mode yet: a module asking
         // for one is refused, never silently followed.
         Ok(Answer::Later(r)) if r.redirect != Redirect::Follow => encode_result(
@@ -671,7 +690,7 @@ fn encode_result(w: &mut Writer, result: Result<Answer, DataError>) {
         Ok(Answer::Later(r)) if r.continuation.is_some() => encode_result(
             w,
             Err(DataError::Unavailable(
-                "executor-local continuations cannot cross the Rust module seam".into(),
+                "executor-local continuations cannot cross the Rust module seam (LLP 1029.000 §3): chain host requests (Request::get/post, Request::stream, Request::auth, Request::storage) across answer/parse and commit shared state through Store, or gate native-only continuations with #[cfg(not(target_arch = \"wasm32\"))] (see docs/recipes/web-rust-data.md)".into(),
             )),
         ),
         Ok(Answer::Later(_)) => encode_result(
@@ -680,12 +699,21 @@ fn encode_result(w: &mut Writer, result: Result<Answer, DataError>) {
                 "request combines multiple host-work kinds".into(),
             )),
         ),
+        // A coded failure keeps its class and reason (LLP 1109 D3) as
+        // additive tag 18, which an older host refuses; one with neither is
+        // `Unavailable`, as the TypeScript seam reads it (`seam_error`).
+        Err(DataError::Failed(code, message, reason))
+            if code != FailureCode::Error || !reason.is_empty() =>
+        {
+            w.u8(18);
+            w.string(code.name());
+            w.string(&message);
+            w.string(&reason);
+        }
         Err(e) => {
             let (tag, message) = match e {
                 DataError::UnknownSource(s) => (2, s),
                 DataError::BadArguments(s) => (3, s),
-                // A coded failure's class is the TypeScript seam's and the
-                // runner's (LLP 1109 D3): a Rust source's own is `error`.
                 // (an overrun is exact-js's; a Rust module's seam never makes one)
                 DataError::Unavailable(s)
                 | DataError::Interface(s)
@@ -790,6 +818,12 @@ fn read_result(r: &mut Reader<'_>) -> Result<Result<Answer, DataError>, String> 
         2 => Err(DataError::UnknownSource(r.string().map_err(error)?)),
         3 => Err(DataError::BadArguments(r.string().map_err(error)?)),
         4 => Err(DataError::Unavailable(r.string().map_err(error)?)),
+        18 => {
+            let code = FailureCode::from_name(&r.string().map_err(error)?)
+                .ok_or("invalid failure code")?;
+            let message = r.string().map_err(error)?;
+            Err(DataError::Failed(code, message, r.string().map_err(error)?))
+        }
         _ => return Err("invalid result tag".into()),
     };
     if let (Some(name), Ok(Answer::Later(request))) = (preload, &mut answer) {
@@ -853,6 +887,7 @@ fn read_http(r: &mut Reader<'_>, tag: u8) -> Result<Request, String> {
             HttpScheduling::Ordered
         },
         continuation: None,
+        independent_continuation: None,
         local: false,
         storage: None,
         surface: None,

@@ -10,6 +10,8 @@ fn snapshot() -> CollectionSnapshot {
         axis: exact_runner::ListAxis::Vertical,
         parent: None,
         restored: false,
+        live: false,
+        at_end: false,
         seeking: false,
         waiting: false,
         request: 0,
@@ -23,6 +25,7 @@ fn snapshot() -> CollectionSnapshot {
             offset: 200.,
             from: None,
             smooth: false,
+            to_end: false,
         }),
         pending: false,
     }

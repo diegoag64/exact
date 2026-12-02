@@ -18,11 +18,16 @@ use super::*;
 /// `--compare` renders each location with a kernel and without one (LLP
 /// 1048.004 D6) and prints `same`, or the first difference (`differs`), or
 /// why the page has no kernel-free render (`direct`) — with `--shell` the
-/// streamed page too; any difference fails the run.
+/// streamed page too; any difference fails the run. A JavaScript shell's
+/// pages are composed with the build's `.gen/page-style.json` and
+/// `.gen/nodes.json` beside it (LLP 1048.007 D4): without either the run
+/// fails, naming the file.
 /// `--build` renders every location the plan declares `render=build`
 /// (`exact_web::document::build_locations`) and every page a build route's
 /// `pages=` source lists, and refuses a page whose render drew randomness:
-/// its line holds an `error` naming its route instead (LLP 1048.000 D7).
+/// its line holds an `error` naming its route instead (LLP 1048.000 D7). A
+/// build's pages, and a `render=build` route's wherever it is named, are
+/// rendered at clock zero: an unchanged page is the same bytes in every build.
 /// `baked` is the app's own plan; the web build passes the one it extracted
 /// from the shipped wasm instead. `data` makes the app's source: a fresh one
 /// for each render (two per render, D6), for each enumeration, and for the
@@ -33,7 +38,9 @@ use super::*;
 /// <s>] [--generations <dir>]` is the server instead ([`Server`]): the built
 /// web app on loopback, its plan the dist's own `app.plan` unless `--plan`
 /// names one; `--generations` keeps builds at their versioned URLs and sends
-/// deltas between them ([`Serve::generations`]).
+/// deltas between them ([`Serve::generations`]). A JavaScript build with a
+/// route the server renders needs the same two files in the dist, and the
+/// server does not start without them.
 /// It prints `serving http://127.0.0.1:<port>/`, then a line per render.
 pub fn main<D: DataSource + 'static>(baked: &[u8], data: fn() -> D) -> std::process::ExitCode {
     main_with(
@@ -61,7 +68,9 @@ pub fn main_with<D: DataSource + 'static>(
     let mut build = false;
     let mut compare = false;
     let mut deadline = DEADLINE;
-    let (mut shell, mut rules) = (None::<String>, None::<String>);
+    let mut shell = None::<String>;
+    // A JavaScript shell's places with the build's analyzed sheet, and its node tables (LLP 1048.007 D4).
+    let mut js_site = None;
     let (mut serve, mut planned) = (None::<std::path::PathBuf>, false);
     let mut generations = None::<std::path::PathBuf>;
     let mut plan_path = None::<std::path::PathBuf>;
@@ -109,10 +118,12 @@ pub fn main_with<D: DataSource + 'static>(
                 None => return usage(),
             },
             "--shell" => match args.next().map(|path| {
-                // The build's analyzed sheet beside it (LLP 1048.007 D4).
-                let beside = std::path::Path::new(&path).with_file_name(".gen/page-style.json");
-                rules = std::fs::read_to_string(beside).ok();
-                std::fs::read_to_string(path)
+                let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                if page::is_js(&text) {
+                    let dir = std::path::Path::new(&path).parent().unwrap_or("".as_ref());
+                    js_site = Some(files::js_site(dir, &text)?);
+                }
+                Ok::<_, String>(text)
             }) {
                 Some(Ok(text)) => shell = Some(text),
                 Some(Err(e)) => {
@@ -172,6 +183,13 @@ pub fn main_with<D: DataSource + 'static>(
             return ExitCode::FAILURE;
         }
     };
+    if let Some(Err(e)) = js_site
+        .as_ref()
+        .map(|(_, tables)| files::same_plan(tables, &decoded))
+    {
+        eprintln!("render: --shell: {e}");
+        return ExitCode::FAILURE;
+    }
     if let Some(dist) = serve {
         let grants = exact_runner::grants::with_declared(data().grants(), &decoded);
         let config = Serve {
@@ -252,6 +270,7 @@ pub fn main_with<D: DataSource + 'static>(
         // The not-found document, or any location the router sends there.
         let notfound = *listed || route.is_some_and(|r| r.notfound);
         let mut line = format!("{{\"location\":{}", json(location));
+        let active_tables = js_site.as_ref().map(|(_, tables)| tables);
         if compare {
             let fields = compare::location(
                 &decoded,
@@ -262,6 +281,7 @@ pub fn main_with<D: DataSource + 'static>(
                 deadline,
                 shell.as_deref(),
                 &delivery,
+                active_tables,
             );
             failed |= fields.starts_with(",\"same\":false");
             line.push_str(&fields);
@@ -269,12 +289,17 @@ pub fn main_with<D: DataSource + 'static>(
             writeln!(out, "{line}").expect("render: the output");
             continue;
         }
-        let ids = if shell.as_deref().is_some_and(page::is_js) {
+        let ids = if js_site.is_some() {
             Ids::Any
         } else {
             Ids::Runtime
         };
-        let rendered = render_with_at(
+        // @ref LLP 1048.000 D5, D7 — a page the build keeps is every reader's, whenever it was built: its clock reads
+        // zero, as a launch's does, so its document and checkpoint hold no build time. Any other page is a request's,
+        // rendered at this machine's date.
+        let kept = build || route.is_some_and(|r| r.render == RenderPolicy::Build);
+        let now_ms = if kept { 0.0 } else { render_time() };
+        let rendered = render_with_faults_at(
             &decoded,
             &data,
             viewport,
@@ -283,14 +308,16 @@ pub fn main_with<D: DataSource + 'static>(
             deadline,
             ids,
             Projection::Kernel,
-            render_time(),
+            now_ms,
             &delivery,
+            None,
+            active_tables,
         )
         .and_then(|rendered| {
             let page = shell
                 .as_deref()
-                .map(|shell| match &rules {
-                    Some(rules) => page_with_rules(shell, rules, &rendered),
+                .map(|shell| match &js_site {
+                    Some((js, _)) => Ok(page::page_with(shell, js, &rendered, None)),
                     None => page(shell, &rendered),
                 })
                 .transpose()?;

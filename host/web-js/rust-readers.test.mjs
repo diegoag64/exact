@@ -1,3 +1,4 @@
+import { stageHostHelpers } from '../web/tests/stand-ins.mjs';
 import { hostFixtureFile } from '../web/tests/glue-fixture.mjs';
 // Store readers at Rust-module startup and across the adapter's calls (LLP 1027 D4, LLP 1146 §2.3).
 import { afterAll, expect, test } from 'bun:test';
@@ -200,13 +201,14 @@ test("a Rust source's store read reaches rt.js whether its call answers or fails
     const source = readFileSync(resolve(ROOT, 'host/web-js', name), 'utf8').replace(/'\.\.\/web\/([a-z-]+\.js)'/g, "'./$1'");
     writeFileSync(resolve(dir, name), source);
   }
+  stageHostHelpers(dir);
   for (const name of ['http-body.js', 'grant-admission.js', 'faults.js', 'navigation.js', 'address-space.js']) writeFileSync(resolve(dir, name), hostFixtureFile(resolve(ROOT, 'host/web', name)));
   writeFileSync(resolve(dir, 'admission-data.js'), `import {createGrantSet} from './admission.js';export const rustGrantSet=createGrantSet(${JSON.stringify(set)}),tsGrantSet=createGrantSet(${JSON.stringify(normalized(''))});\n`);
   writeFileSync(resolve(dir, 'rt-link.js'), 'export const rt = {};\n');
   writeFileSync(resolve(dir, 'storage-request.js'), "export const createStorageRequests = () => ({ run: async () => { throw new Error('storage failed'); } });\n");
   const memory = new WebAssembly.Memory({ initial: 1 }), out = 32768;
   let capture = false;
-  let output = new Uint8Array(), read = false, draws = 0, fails = false, unknown = false, socket = false, writes = false, cache, preload, prefetch = false, method = 'GET', abi = 12;
+  let output = new Uint8Array(), read = false, draws = 0, fails = false, coded = null, unknown = false, socket = false, writes = false, cache, preload, prefetch = false, method = 'GET', abi = 12;
   let held = false, heldTag;
   const scopes = [], targets = [];
   const response = fill => {
@@ -215,7 +217,7 @@ test("a Rust source's store read reaches rt.js whether its call answers or fails
     u32(12); fill({ u8, u32, string }); output = Uint8Array.from(bytes); new Uint8Array(memory.buffer, out, output.length).set(output);
   };
   const exports = {
-    memory, exact_logic_abi: () => abi, exact_logic_create: () => 1, exact_logic_alloc: () => 0, exact_logic_dealloc() {},
+    memory, exact_logic_abi: () => abi, exact_logic_create: () => 1, exact_logic_alloc: () => 16, exact_logic_dealloc() {},
     exact_logic_output: () => out, exact_logic_output_len: () => output.length,
     exact_logic_call(_session, pointer) {
       const code = new Uint8Array(memory.buffer)[pointer + 4];
@@ -243,7 +245,7 @@ test("a Rust source's store read reaches rt.js whether its call answers or fails
           if (prefetch) w.u8(14);
           if (preload !== undefined) { w.u8(13); w.string(preload); }
           if (capture) { w.u8(16); w.string('ink'); w.string('app:/tmp/ink.png'); w.u8(1); w.string(''); }
-          else if (socket) { if (cache !== undefined) { w.u8(12); w.string(cache); } w.u8(11); w.u32(1 << 20); w.u8(0); w.string(''); w.string('GET'); w.string('wss://api.example/book'); w.u32(0); w.u32(0); w.u32(0); } else if (unknown) { w.u8(2); w.string('reader'); } else if (fails) { w.u8(3); w.string('nothing kept'); } else { if (cache !== undefined) { w.u8(12); w.string(cache); } w.u8(1); w.u8(0); w.string(''); w.string(method); w.string('https://api.example/me'); w.u32(0); w.u32(0); }
+          else if (socket) { if (cache !== undefined) { w.u8(12); w.string(cache); } w.u8(11); w.u32(1 << 20); w.u8(0); w.string(''); w.string('GET'); w.string('wss://api.example/book'); w.u32(0); w.u32(0); w.u32(0); } else if (unknown) { w.u8(2); w.string('reader'); } else if (coded) { w.u8(18); for (const part of coded) w.string(part); } else if (fails) { w.u8(3); w.string('nothing kept'); } else { if (cache !== undefined) { w.u8(12); w.string(cache); } w.u8(1); w.u8(0); w.string(''); w.string(method); w.string('https://api.example/me'); w.u32(0); w.u32(0); }
         });
       }
       else throw new Error(`unexpected logic call ${code}`);
@@ -357,6 +359,21 @@ test("a Rust source's store read reaches rt.js whether its call answers or fails
       expect(error.refuse).toBe(!mutation);
     }
     delete globalThis.__exactDrew; draws = 0;
+    // A coded failure (tag 18) fails with its class and reason, applying its writes as a refusal's are applied.
+    const { failureCode, failureReason } = await import(pathToFileURL(resolve(ROOT, 'host/web-js/shape.js')).href);
+    writes = true; kept.length = 0;
+    for (const [failure, reason] of [['error', 'MY_CODE'], ['storage', '']]) {
+      coded = [failure, 'x', reason];
+      for (const mutation of [false, true]) {
+        let error;
+        try { data.answer('reader', [], store, 'receipt', mutation); } catch (e) { error = e; }
+        expect([error?.message, failureCode(error), failureReason(error), !!error.refuse]).toEqual(['x', failure, reason, false]);
+      }
+    }
+    expect(kept).toEqual(Array(4).fill(['k', 'private']));
+    coded = ['nonsense', 'x', ''];
+    expect(() => data.answer('reader', [], store)).toThrow('invalid failure code');
+    writes = false; coded = null; kept.length = 0;
     [read, fails] = [true, false];
     expect(data.answer('reader', [], store).store).toBe(true);
     expect(data.parse('reader', [], failed, store).store).toBe(true);
@@ -422,6 +439,7 @@ test("a Rust long poll's reply that is no event reaches no message", async () =>
     const source = readFileSync(resolve(ROOT, 'host/web-js', name), 'utf8').replace(/'\.\.\/web\/([a-z-]+\.js)'/g, "'./$1'");
     writeFileSync(resolve(dir, name), source);
   }
+  stageHostHelpers(dir);
   for (const name of ['grant-admission.js', 'faults.js', 'navigation.js', 'address-space.js']) writeFileSync(resolve(dir, name), hostFixtureFile(resolve(ROOT, 'host/web', name)));
   writeFileSync(resolve(dir, 'http-body.js'), `export const boundedHttpBody = r => r.arrayBuffer(), longPollRefusal = () => null;
 export function streamed(req, _grants, message) {
@@ -435,7 +453,7 @@ export function streamed(req, _grants, message) {
   const memory = new WebAssembly.Memory({ initial: 1 }), out = 32768;
   let output = new Uint8Array();
   const exports = {
-    memory, exact_logic_abi: () => 12, exact_logic_create: () => 1, exact_logic_alloc: () => 0, exact_logic_dealloc() {},
+    memory, exact_logic_abi: () => 12, exact_logic_create: () => 1, exact_logic_alloc: () => 16, exact_logic_dealloc() {},
     exact_logic_output: () => out, exact_logic_output_len: () => output.length,
     exact_logic_call(_session, pointer) {
       const code = new Uint8Array(memory.buffer)[pointer + 4], bytes = [];
@@ -566,6 +584,7 @@ test('a Rust call after a refused or trapped one runs in a fresh instance', asyn
     const source = readFileSync(resolve(ROOT, 'host/web-js', name), 'utf8').replace(/'\.\.\/web\/([a-z-]+\.js)'/g, "'./$1'");
     writeFileSync(resolve(dir, name), source);
   }
+  stageHostHelpers(dir);
   for (const name of ['http-body.js', 'grant-admission.js', 'faults.js', 'navigation.js', 'address-space.js']) writeFileSync(resolve(dir, name), hostFixtureFile(resolve(ROOT, 'host/web', name)));
   writeFileSync(resolve(dir, 'admission-data.js'), `import {createGrantSet} from './admission.js';export const rustGrantSet=createGrantSet(${JSON.stringify(normalized(''))}),tsGrantSet=createGrantSet(${JSON.stringify(normalized(''))});\n`);
   writeFileSync(resolve(dir, 'rt-link.js'), 'export const rt = {};\n');
@@ -581,7 +600,7 @@ test('a Rust call after a refused or trapped one runs in a fresh instance', asyn
       u32(12); fill({ u8, u32, string }); output = Uint8Array.from(bytes); new Uint8Array(memory.buffer, out, output.length).set(output);
     };
     return { exports: {
-      memory, exact_logic_abi: () => 12, exact_logic_create: () => 1, exact_logic_alloc: () => 0, exact_logic_dealloc() {},
+      memory, exact_logic_abi: () => 12, exact_logic_create: () => 1, exact_logic_alloc: () => 16, exact_logic_dealloc() {},
       exact_logic_output: () => out, exact_logic_output_len: () => output.length,
       exact_logic_call(_session, pointer) {
         const code = new Uint8Array(memory.buffer)[pointer + 4];
@@ -614,6 +633,45 @@ test('a Rust call after a refused or trapped one runs in a fresh instance', asyn
     expect(data.logic.exports.exact_logic_abi()).toBe(12);
   } finally {
     [WebAssembly.instantiate, WebAssembly.Instance] = [instantiate, Instance];
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a refused wasm allocation reports the byte count and operation before creating a typed array', async () => {
+  const dir = scratch('exact-rust-alloc-refusal-');
+  for (const name of ['rust-data.js', 'admission.js', 'held.js']) {
+    const source = readFileSync(resolve(ROOT, 'host/web-js', name), 'utf8').replace(/'\.\.\/web\/([a-z-]+\.js)'/g, "'./$1'");
+    writeFileSync(resolve(dir, name), source);
+  }
+  for (const name of ['grant-admission.js', 'faults.js', 'navigation.js', 'address-space.js', 'load-once.js']) writeFileSync(resolve(dir, name), hostFixtureFile(resolve(ROOT, 'host/web', name)));
+  writeFileSync(resolve(dir, 'http-body.js'), 'export const boundedHttpBody = r => r.arrayBuffer(), longPollRefusal = () => null, streamed = () => Promise.resolve({ kind: 2, body: new Uint8Array() });\n');
+  writeFileSync(resolve(dir, 'admission-data.js'), `import {createGrantSet} from './admission.js';export const rustGrantSet=createGrantSet(${JSON.stringify(normalized(''))}),tsGrantSet=rustGrantSet;\n`);
+  writeFileSync(resolve(dir, 'rt-link.js'), 'export const rt = {};\n');
+  const memory = new WebAssembly.Memory({ initial: 1 }), out = 32768;
+  let output = new Uint8Array();
+  const exports = {
+    memory, exact_logic_abi: () => 12, exact_logic_create: () => 1,
+    exact_logic_alloc: len => len > 32 ? 0 : 16,
+    exact_logic_dealloc() {},
+    exact_logic_output: () => out, exact_logic_output_len: () => output.length,
+    exact_logic_call(_session, pointer) {
+      const code = new Uint8Array(memory.buffer)[pointer + 4], bytes = [];
+      const u32 = v => bytes.push(v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24 & 255), string = v => { const e = new TextEncoder().encode(v); u32(e.length); bytes.push(...e); };
+      u32(12);
+      if (code === 0) { bytes.push(0); string('test.rust'); string(''); } else bytes.push(0, 0, 3);
+      output = Uint8Array.from(bytes); new Uint8Array(memory.buffer, out, output.length).set(output);
+      return 0;
+    },
+  };
+  const instantiate = WebAssembly.instantiate;
+  WebAssembly.instantiate = async () => ({ instance: { exports } });
+  try {
+    const module = await import(pathToFileURL(resolve(dir, 'rust-data.js')).href);
+    const oversizedPlan = new ArrayBuffer(64);
+    await expect(module.install({ q: [] }, {}, async p => p.endsWith('.plan') ? oversizedPlan : new ArrayBuffer(0)))
+      .rejects.toThrow('Rust module refused to allocate 73 bytes for operation 1');
+  } finally {
+    WebAssembly.instantiate = instantiate;
     rmSync(dir, { recursive: true, force: true });
   }
 });

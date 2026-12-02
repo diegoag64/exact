@@ -42,6 +42,23 @@ pub fn confirmation_is_alert(texts: u32, actions: u32, cancels: u32) -> bool {
 }
 
 impl<D: DataSource> Bridge<D> {
+    /// Copy the immutable binary bake receipt to the output buffer.
+    pub fn baked_compat(&mut self, compat: &str) -> u32 {
+        self.copy_out(compat.as_bytes())
+    }
+
+    /// Copy the plan baked into the library to the output buffer: what a carried
+    /// restart of a baked app boots again (`rebuild`).
+    pub fn baked_plan(&mut self, plan: &[u8]) -> u32 {
+        self.copy_out(plan)
+    }
+
+    fn copy_out(&mut self, bytes: &[u8]) -> u32 {
+        self.output.clear();
+        self.output.extend_from_slice(bytes);
+        self.output.len() as u32
+    }
+
     /// The first ask for `perf` (`exact_measure_work`): this runtime counts
     /// its plan sites' work from now, where its bake counts any, and every
     /// runtime booted after counts from boot.
@@ -97,6 +114,41 @@ impl<D: DataSource> Bridge<D> {
                 .as_ref()
                 .is_some_and(|h| h.runner().route_one_location()),
         )
+    }
+
+    /// Dispatch kind 72: external warm navigation (universal link, custom
+    /// scheme, push tap, shortcut, or agent URL open; LLP 1038 D8). Enforces
+    /// the route table's `external=` policy once in the runner before
+    /// delivering to the navigation root (when `view != 0`) or `host_go`.
+    pub(super) fn dispatch_external_navigate(
+        &mut self,
+        view: u32,
+        payload: String,
+        act: bool,
+        now_ms: f64,
+    ) -> u32 {
+        let out = match self.host.as_mut() {
+            Some(h) => match h.runner_mut().resolve_external(&payload) {
+                Ok(target) => {
+                    if view != 0 {
+                        h.dispatch_at(
+                            view,
+                            exact_runner::Event::Navigate(target).acted(act),
+                            now_ms,
+                        )
+                    } else if h.runner().route_matches(&target) {
+                        h.host_go(&target, now_ms)
+                    } else {
+                        h.runner_mut()
+                            .log("navigate refused: no navigation root handler or matching route");
+                        h.refused(Some("no navigation root handler or matching route".into()))
+                    }
+                }
+                Err(reason) => h.refused(Some(reason)),
+            },
+            None => super::not_booted(),
+        };
+        self.emit(out)
     }
 
     /// `exact_module_invoke`: a package's call of the app's handler,
@@ -303,6 +355,30 @@ impl<D: DataSource> Bridge<D> {
         self.emit(out)
     }
 
+    /// Dispatches reserved presenter-handled requests (`exact-auth:` and
+    /// `exact-share-ack:`), returning true if handled.
+    pub(super) fn host_request_arm(
+        h: &mut crate::host::Host<D>,
+        x: &dyn crate::executor::Io,
+        presenter: &mut crate::batch::Batch,
+        r: &exact_runner::RequestOut,
+    ) -> bool {
+        if r.request.is_auth() {
+            Self::auth_arm(h, x, presenter, r);
+            return true;
+        }
+        if r.request.is_share_ack() {
+            match exact_runner::share_ack::arm(h.runner_mut(), r, true) {
+                exact_runner::share_ack::Arm::Settled => x.notify(),
+                exact_runner::share_ack::Arm::Dispatch(req) => {
+                    presenter.share_ack(r.ticket, &req.id)
+                }
+            }
+            return true;
+        }
+        false
+    }
+
     /// An `exact-auth:` request (LLP 1069.006 D3): refused now (the
     /// executor wakes to deliver it), or handed to the session to open an
     /// `ASWebAuthenticationSession` — which, under the agent, holds it
@@ -328,6 +404,9 @@ impl<D: DataSource> Bridge<D> {
     ) {
         for ticket in auth::forgotten(h.runner_mut()) {
             presenter.auth_cancel(ticket);
+        }
+        for ticket in exact_runner::share_ack::forgotten(h.runner_mut()) {
+            presenter.share_ack_cancel(ticket);
         }
     }
 
@@ -536,11 +615,14 @@ impl<D: DataSource> Bridge<D> {
     /// the root route asks for the split (LLP 1127 D1). `null` where
     /// `Runner::stack_split` answers `None`; each host admits a split from the
     /// answer by its own rule (LLP 1127 D22). Not a batch: nothing changes.
-    pub fn stack_split(&mut self, view: u32, retained: u32) -> u32 {
+    pub fn stack_split(&mut self, view: u32, retained: u32, results: u32) -> u32 {
         let json = self
             .host
             .as_ref()
-            .and_then(|h| h.runner().stack_split(view, (retained != 0).then_some(retained)))
+            .and_then(|h| {
+                h.runner()
+                    .stack_split_excluding(view, (retained != 0).then_some(retained), (results != 0).then_some(results))
+            })
             .map(|split| {
                 let rows: Vec<String> = split
                     .rows
@@ -589,7 +671,8 @@ impl<D: DataSource> Bridge<D> {
     /// A grouped list's sections and rows (`exact_grouped_list`, LLP 1084
     /// D4), as JSON in the output buffer: `{"style","sections":[{"view",
     /// "header",("headerView": a custom header's node, whose views the host carries,
-    /// "headerParts": whether it holds a control or a press, each its own element),
+    /// "headerParts": whether it holds a control or a press, each its own element),("headerSticky": true where its author
+    /// wrote `position: sticky` on the header),
     /// "footer","headerLook","footerLook","card","spaceAbove","rows":[{"view","custom","symbol",("symbolPath","symbolViewBox": an
     /// svg-only icon's, `icon_path::push_json`),"title",
     /// "secondary","subtitle","accessory","accessoryView","target","pressable","action",
@@ -669,6 +752,9 @@ impl<D: DataSource> Bridge<D> {
                             ",\"headerView\":{view},\"headerParts\":{}",
                             s.header_parts
                         ));
+                    }
+                    if s.header_sticky {
+                        json.push_str(",\"headerSticky\":true");
                     }
                     json.push_str(",\"footer\":");
                     opt(&s.footer, &mut json);

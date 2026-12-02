@@ -13,15 +13,46 @@ use std::collections::BTreeSet;
 /// then follow them (links.js). A static link's the template wrote whole
 /// (element.rs `props_of`).
 pub(super) fn links(plan: &Plan, parts: &[Option<Parts>]) -> bool {
-    parts.iter().zip(plan.nodes.iter()).any(|(p, n)| {
-        p.as_ref().is_some_and(|p| p.tag == "a")
-            && n.bindings.iter().map(|b| plan.binding(b)).any(|b| {
-                b.kind == BindingKind::Prop
-                    && [PropId::Href, PropId::Rel, PropId::Target]
-                        .iter()
-                        .any(|id| b.id == *id as u16)
-                    && style::literal(plan, plan.code(b.expr)).is_none()
-            })
+    parts
+        .iter()
+        .zip(plan.nodes.iter())
+        .any(|(p, n)| p.as_ref().is_some_and(|p| p.tag == "a") && binds_link(plan, &n))
+}
+
+/// A link that binds its `href`, `rel` or `target` carries its author's own
+/// `rel` and `target`, in place of what element.rs `props_of` wrote for the
+/// static ones alone: links.js writes what the three need as the bound ones
+/// arrive.
+pub(crate) fn authored_link(
+    plan: &Plan,
+    node: &exact_plan::NodesRow,
+    authored: Option<exact_kernel::NodeRef<'_>>,
+    parts: &mut Parts,
+) {
+    if parts.tag != "a" || !binds_link(plan, node) {
+        return;
+    }
+    // A tab's `rel` is no attribute (element.rs `props_of`).
+    let tab = authored
+        .as_ref()
+        .is_some_and(|n| n.props.str(PropId::AccessibilityRole) == Some("tab"));
+    for (name, id) in [("rel", PropId::Rel), ("target", PropId::Target)] {
+        let said = authored.as_ref().and_then(|n| n.props.str(id));
+        match said.filter(|_| !(tab && id == PropId::Rel)) {
+            Some(v) => parts.props.insert(name.into(), v.into()),
+            None => parts.props.remove(name),
+        };
+    }
+}
+
+/// Whether the node binds `href`, `rel` or `target` to other than a literal.
+fn binds_link(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+    node.bindings.iter().map(|b| plan.binding(b)).any(|b| {
+        b.kind == BindingKind::Prop
+            && [PropId::Href, PropId::Rel, PropId::Target]
+                .iter()
+                .any(|id| b.id == *id as u16)
+            && style::literal(plan, plan.code(b.expr)).is_none()
     })
 }
 
@@ -29,6 +60,16 @@ pub(super) fn links(plan: &Plan, parts: &[Option<Parts>]) -> bool {
 /// iframes.js keeps.
 pub(super) fn iframes(parts: &[Option<Parts>]) -> bool {
     parts.iter().flatten().any(|p| p.tag == "iframe")
+}
+
+/// Whether any node may say `prop`, literal or bound. The plan's nodes include deferred arms and component mounts.
+pub(super) fn has_prop(plan: &Plan, prop: PropId) -> bool {
+    plan.nodes.iter().any(|n| {
+        n.bindings
+            .iter()
+            .map(|b| plan.binding(b))
+            .any(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
+    })
 }
 
 /// Whether the view has a List, whose rows list-items.js keeps as list items
@@ -220,6 +261,25 @@ mod tests {
         assert!(js.contains("import\"./list-items.js\";"), "{js}");
         let js = emitted("      for x in [1, 2] key=x\n        text `${x}`\n");
         assert!(!js.contains("list-items.js"), "{js}");
+    }
+
+    #[test]
+    fn page_scrolling_links_where_a_plan_can_make_a_page_scroller() {
+        let root = "component App\n  view\n    main navigationKey=\"home\" navigationBack=\"back\"\n      column navigationKey=\"home\"\n        text \"Page\"\n";
+        let root = crate::emit::emit(&contract::compile(root).unwrap(), false, false)
+            .unwrap()
+            .js;
+        for js in [
+            emitted("      scroll document height=100\n        text \"Page\"\n"),
+            emitted("      if on\n        scroll document=(not on) height=100\n          text \"Page\"\n"),
+            root,
+        ] {
+            let install = js.find("$installDocumentScroll();");
+            assert!(js.contains("from\"./document-scroll.js\";"), "{js}");
+            assert!(install.is_some() && install < js.find("mount($R=>"), "{js}");
+        }
+        let js = emitted("      scroll height=100\n        text \"Page\"\n");
+        assert!(!js.contains("document-scroll.js"), "{js}");
     }
 
     /// @ref LLP 1047.002 D1 — button-fill.js (a bound fill on a button that is

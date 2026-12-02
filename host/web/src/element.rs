@@ -17,7 +17,7 @@ mod symbol;
 use exact_kernel::svg::Paint;
 use exact_kernel::SortedMap;
 use exact_kernel::{Kernel, NodeFacts, NodeRef, NodeType, PropId, PropValue, StyleId};
-pub use semantic::{attributes_by_data, tags_by_data};
+pub use semantic::{as_popover_position, attributes_by_data, tab_stop, tags_by_data};
 pub(super) use svg::svg_props;
 pub use svg::{attribute_rows, svg_props_of};
 
@@ -75,7 +75,7 @@ pub fn folds(
 /// flex button becomes one only where its height is its content's: none of
 /// its own, nothing to grow into, and not stretched across a row by `outer`.
 fn content_tall(b: &NodeFacts<'_>, outer: Option<&NodeFacts<'_>>) -> bool {
-    use exact_kernel::{AlignItems, AlignSelf, Display, FlexDirection, PositionType};
+    use exact_kernel::{AlignItems, AlignSelf, Display, FlexDirection};
     let s = b.style;
     let Some(o) = outer.map(|o| o.style) else {
         return false;
@@ -83,7 +83,7 @@ fn content_tall(b: &NodeFacts<'_>, outer: Option<&NodeFacts<'_>>) -> bool {
     let sized = !s.height.is_content_sized()
         || !s.min_height.is_content_sized()
         || s.rare.aspect_ratio != Default::default()
-        || s.position_type == PositionType::Absolute;
+        || s.position_type.is_out_of_flow();
     !sized
         && match (o.display, o.flex_direction) {
             (Display::Block, _) => true,
@@ -238,8 +238,18 @@ fn grouped_separator_color() -> Option<exact_kernel::ColorValue> {
 pub fn host_css_of(
     node: &NodeFacts<'_>,
     parent: Option<&NodeFacts<'_>>,
+    css: String,
+    tag: &str,
+) -> String {
+    host_css_with_assets(node, parent, css, tag, None)
+}
+
+pub(super) fn host_css_with_assets(
+    node: &NodeFacts<'_>,
+    parent: Option<&NodeFacts<'_>>,
     mut css: String,
     tag: &str,
+    assets: Option<&std::collections::HashMap<String, String>>,
 ) -> String {
     if tag == "span" && !node.is_inline_run() && !css.split(';').any(|d| d.starts_with("display:"))
     {
@@ -281,9 +291,10 @@ pub fn host_css_of(
             css.push(';');
         }
     }
+    semantic::popover_position(node, &mut css);
     if node.node_type == NodeType::Canvas {
         if !(css.starts_with("position:") || css.contains(";position:")) {
-            css.push_str("position:relative;");
+            css.push_str(semantic::host_position(node));
         }
         if !node.style.mask.has(StyleId::Isolation) {
             css.push_str("isolation:isolate;");
@@ -312,29 +323,17 @@ pub fn host_css_of(
     if node.is_root && node.style.position_type == exact_kernel::PositionType::Static {
         css.push_str("position:relative;");
     }
-    // A raster image with a `-exact-tint-color` is a template (LLP 1011 §3): its
-    // alpha masks the tint, fitted and positioned in the content box as
-    // `object-fit` fits the picture, which moves out of the box, where the
-    // replaced element's own clip hides it. `scale-down` needs the natural
-    // size, which only the page knows: the glue sets `--exact-tint-fit`.
-    // This masks the box paint too (declared in LLP 1001 §1). An img cannot
-    // paint a ::before/::after layer; keep its replaced-element sizing.
-    if node.node_type == NodeType::Image && node.style.mask.has(StyleId::TintColor) {
-        if let Some(source) = node
-            .props
-            .str(PropId::ImageSource)
-            .filter(|s| !s.starts_with("symbol:"))
-        {
-            if !node.style.mask.has(StyleId::ObjectPosition) {
-                css.push_str("--exact-object-position:50% 50%;");
-            }
-            if !node.style.mask.has(StyleId::ObjectFit) {
-                css.push_str("--exact-tint-size:100% 100%;");
-            }
-            css.push_str("background-color:var(--exact-tint);mask-image:url(");
-            css.push_str(&crate::css::css_string(source));
-            css.push_str(");mask-size:var(--exact-tint-size);mask-repeat:no-repeat;mask-position:var(--exact-object-position,50% 50%);mask-origin:content-box;mask-clip:content-box;--exact-tint-offset:-100000px 0;object-position:var(--exact-tint-offset,var(--exact-object-position));");
-        }
+    // A tinted raster's own file (`symbol::tinted_raster`). The mask covers the
+    // box's paint too (declared in LLP 1001 §1): an img cannot paint a
+    // ::before/::after layer, and keeps its replaced-element sizing.
+    if let Some(source) = symbol::tinted_raster(node) {
+        let source = match assets {
+            Some(assets) => super::document::rewrite_media_asset(assets, "img", "src", source),
+            None => std::borrow::Cow::Borrowed(source),
+        };
+        css.push_str("mask-image:url(");
+        css.push_str(&crate::css::css_string(&source));
+        css.push_str(");");
     }
     // @ref LLP 1053.000 D4 — linked when the plan names a material.
     if let (Some(name), Some(material)) = (
@@ -424,8 +423,8 @@ pub(super) fn in_button(kernel: &Kernel, node: &NodeRef<'_>) -> bool {
 }
 
 /// A link's `rel`: the author's tokens, then each of `need` it lacks,
-/// compared ASCII case-insensitively as HTML's link types are (rt.js
-/// `linkRel` writes the same as a bound `href`, `target` or `rel` changes).
+/// compared ASCII case-insensitively as HTML's link types are (links.js
+/// `written` writes the same as a bound `href`, `target` or `rel` changes).
 pub(super) fn link_rel(authored: Option<&str>, need: &[&str]) -> String {
     let mut tokens: Vec<&str> = authored
         .unwrap_or_default()
@@ -886,6 +885,7 @@ pub fn props_of(node: &NodeFacts<'_>) -> SortedMap<String, String> {
             PropId::Autocapitalize => "autocapitalize",
             PropId::Autocorrect => "autocorrect",
             PropId::Spellcheck => "spellcheck",
+            PropId::WritingSuggestions => "writingsuggestions",
             PropId::Value => "value",
             PropId::ScrollTop => "scrollTop",
             PropId::ScrollLeft => "scrollLeft",
@@ -939,6 +939,8 @@ pub fn props_of(node: &NodeFacts<'_>) -> SortedMap<String, String> {
             PropId::Wakelock => "data-exact-wakelock",
             // Read by orientationlock-glue.js (LLP 1133.029 D7).
             PropId::Orientationlock => "data-exact-orientationlock",
+            // Native warm OTA replacement hold (LLP 1030.003 D5); the web reloads on navigation.
+            PropId::DeliveryHold => continue,
             // Read by the JS target's midi.js (LLP 1125 D8): the inputs, newline-joined.
             PropId::MidiInputs => "data-exact-midiinputs",
             PropId::SwipeIndicator => "swipeIndicator",
@@ -1310,40 +1312,13 @@ pub fn props_of(node: &NodeFacts<'_>) -> SortedMap<String, String> {
         out.insert("data-native".into(), String::new());
     }
     if node.node_type == NodeType::Image {
-        if let Some(role) = node
-            .props
-            .str(PropId::ImageSource)
-            .and_then(|s| s.strip_prefix("symbol:"))
-        {
-            // A role, an icon token's form, or `sf/` a role's Apple name (LLP 1121 D10).
-            let symbol = exact_kernel::symbol_path(role);
-            out.insert("data-symbol-source".into(), format!("symbol:{role}"));
-            match exact_kernel::Icon::parse(role).filter(|i| i.path.is_empty() && !i.svg.is_empty())
-            {
-                // An icon's SVG that is no template: the page draws the file.
-                Some(icon) => {
-                    out.insert("src".into(), format!("assets/{}", icon.svg));
-                    out.insert("data-symbol-file".into(), String::new());
-                }
-                None => {
-                    out.insert(
-                        "data-symbol-path".into(),
-                        symbol.map(|s| s.d).unwrap_or("").into(),
-                    );
-                }
-            }
-            // How it is filled, and by which rule (element_symbol.rs).
-            symbol::fill_marks(&mut out, role, symbol);
-            // Decorative unless the author named it (`alt`, `aria-label`).
-            if !out.contains_key("alt") {
-                out.insert("alt".into(), String::new());
-            }
-        }
+        symbol::image_marks(&mut out, node);
     }
+    semantic::popover_insets(&mut out, node);
     // A link to an absolute URL leaves the app, as natively (the system
     // browser): a new browsing context, unless the author named a `target`
     // (chat F11, hn-reader F3). `external` marks the default, which the JS
-    // target's runtime recomputes as a bound `href` changes (rt.js `P`).
+    // target's runtime recomputes as a bound `href` changes (links.js).
     // The tokens a new browsing context needs join the author's `rel`
     // (`noreferrer`, say), which keeps its own (LLP 1141.002 D1).
     if element(node) == "a" {

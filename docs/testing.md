@@ -150,7 +150,11 @@ virtual clock retains its virtual time.
 - **Each test sets up what it uses.** macOS XCTest classes run one per process
   (`host/apple/xctest.mjs`). iOS classes share processes: the bare and hosted
   runs each divide their classes between two simulator clones, and the touch
-  run uses one app. A class's tests can fall in more than one run, and the
+  run's tests share one hosted process, one after another, except a test that
+  says `missing("process", …)`: it runs before them, in a process of its own.
+  On a simulator with a hinge, the tests that say `missing("hinge", …)` share
+  one hosted process on the simulator itself, opened to 180°. A
+  class's tests can fall in more than one run, and the
   classes that precede a class differ from run to run, so a class cannot rely
   on an earlier class. The bundle installs the development composition as it
   loads (`TestsInstall.swift`), so the capabilities a
@@ -182,10 +186,10 @@ virtual clock retains its virtual time.
   files in `tests/ExactKitTests`, `bun scripts/affected.mjs` names, for each
   platform, the classes those files declare or extend and the classes of any
   file that names one of them (a subclass, a caller of a helper), and after the
-  push the async lane runs those iOS classes alone. A change to a file of shared
+  push the async lane runs those classes alone. A change to a file of shared
   helpers (one that declares a function, a type or an extension other files can
   use) or to anything else the XCTests read (the host, a fixture, a resource)
-  runs every class. The lane runs no macOS class.
+  runs every class.
 - **A Bun file that mocks a module runs in a global of its own.** Bun's
   `mock.module` replaces a module for the whole process and does not relink a
   module already loaded, so files that mock or import the same module
@@ -254,6 +258,26 @@ Ordinary app launches keep their saved website data.
 - **A settled UI is a condition.** After a transition or an animation, wait for
   the condition the product itself uses (`Agent.nativeInFlight()` on Apple, the
   agent's `clock settle`), not a hardcoded sleep timeout.
+- **Test motion by what a viewer sees.** Hold a layout move to what LLP 1063 D10
+  promises with `host/web/motion-check.mjs`, on the boxes it is shown and laid
+  out at, sampled under the page's clock, not on its keyframes or its
+  animations' names, which a correct rewrite changes. Add a case to the seeded
+  scenarios of `host/web/tests/motion-contract.test.mjs` rather than a test of
+  its own. What a host paints but does not report, such as WebKit's added
+  `translate`, needs a film (`host/web/tests/presence-webkit.test.mjs`).
+
+- **The end of each test is compared with a fresh build.** On iOS, `test` reads
+  every shown node's box after a test's last step (`boxes`, in the content of the
+  nearest scroller, so scrolling does not count), boots the same state again with
+  every view built new (`rebuild`, the dev loop's restart with the app's state
+  carried), and reads them again. A box that differs by a point or more fails the
+  test: the host kept layout from what happened before, such as a fold and back,
+  which a person sees until something re-renders. Fix the host, not the test.
+  The restart keeps the focus but not a component's own `state`, so a test whose
+  tree is not the same after it (each node's type, props and focus) is not
+  compared, with a note, nor is one whose screen does not settle or whose plan
+  does not apply again. A component's own `state` that changes only styles is
+  not in the tree: when such a test fails, check that state before the host.
 
 For a `contextPopover` source, use `tap <source> drag 0 0 press 1000` under
 `--touch platform`, then `clock settle`. `tap <action>` selects UIKit's
@@ -305,8 +329,30 @@ snapshot and reports an unqualified interaction as a skip.
 On iPhone 18 Pro with iOS 27.0, the long press performs an adjacent Back in both
 fixtures and exposes no menu. Nonadjacent selection, repeated-URL identity and
 authored navigation through the menu remain unqualified there.
+
+Tests that declare `missing("hinge", …)` need an open iPhone Duo's scene. A Duo
+simulator boots closed, and a clone is a boot. So on a simulator with a hinge the
+runner opens the selected simulator to 180° with the Duo smoke's hinge helper,
+runs these tests on it without clones, and closes it again. In that run
+`missing("hinge", …)` fails its test, as any other missing prerequisite does.
+In every other run it skips, under `EXACT_REQUIRED=1` too.
+
 Tests that declare `missing("touch", …)` run on the selected simulator without
 clones, so their fixture and the touch runner share one screen.
+A test that needs the device turned asks the touch runner (`{"op":"orientation"}`,
+`TabsIOSTests.turn`) and turns it upright again in its `tearDown`: the next test
+gets the same simulator, and UIKit refuses a scene's own request to turn on an iPad.
+A touch test whose real touch must reach a window over the keys' picture also
+declares `missing("process", …)` and checks that no keys have shown in its
+process (`TestKeys.shown`). The runner (`iosTestRuns`) runs it before the other
+touch tests, on a touch runner no drive has used. On the iPhone 18 Pro with
+iOS 27.0, once another test's keys have shown, a later test's window receives
+no real touch over the picture, while an app makes its window before its keys
+ever show. After the keyboard tests it failed in a process of its own too, on
+the same simulator and touch runner. One such test is measured: a second would
+run after the first's keys. The bundle
+starts the keyboard's window watch as it loads (`TestKeys.install`), as an app's
+first `ExactView` does before its keys show.
 
 With `EXACT_SIM` naming an iPhone Duo, rebuild Duo Lab and the host fixture, then run
 `bun scripts/smoke.mjs duo --only navigation,navigation-gestures,host-navigation`.
@@ -503,3 +549,31 @@ still breaks the gate's budget.
   symbolicated backtrace at every wait on a lower-priority thread, and its
   diagnostics collection can wait out a 600 s timeout; `build.mjs --test --ios`
   runs without both.
+
+## Measuring the host's speed
+
+- **Measure the release build with the feel probe.** `host/apple/feel/probe.mjs`
+  with `measure <step>` times a transition and labels whose its late frames'
+  time was (Exact's host, its runtime, the app's JS or modules, a platform
+  framework); a SwiftUI twin of the screen, probed the same way, is the baseline
+  (`host/apple/feel/README.md`).
+- **Keep the work under accessibility's overrides.** A Time Profiler trace of a
+  drive by the touch runner has accessibility on, and
+  `-[UIApplicationAccessibility sendEvent:]` wraps every touch: an override that
+  calls the same selector passes through, and the app's work is under it. Such a
+  trace still shows where the time goes: drop only accessibility's own frames,
+  and compare its absolute numbers only with runs that had accessibility on too.
+  A Mac benchmark does not stand for iOS: measure on the simulator or a phone.
+- **Hot paths do only the needed work.** A trace that names a host function
+  and its cost is evidence enough to change that function. No unconditional
+  `NSLog` or `print` (`caps` counts them); a class check before a protocol
+  check, whose first test of a class searches every loaded conformance (Swift's
+  runtime lookups under UIKit's or SwiftUI's own frames are the platform's); in
+  a development build (`EXACT_INSPECT`, `EXACT_AGENT`), a private class looked
+  up once, not by its name's string; the first responder found once per pass;
+  a derived image kept across a resize and remade off the main thread.
+- **Read why a speed-up was not taken before you try it.** A comment at the
+  code may name the test that failed or the measurement that showed no gain.
+  Do not land that change, or a narrower form of it, after a failed test until
+  you know its cause, or after no gain until a measurement on the target shows
+  one; a temporary change to find either is fine. Keep the named test passing.

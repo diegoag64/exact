@@ -1,10 +1,13 @@
 /-
 Component expansion in Lean, mirroring `contract_syntax::inline`
 (contract/syntax/src/inline.rs, inline/subst.rs, inline/derives.rs,
-inline/calls.rs) step for step, names and numbering included, so that
-`difftest expansion` can compare its output with the Rust expander's
-structurally and `Contract.ExpandProof` can relate it to the
-component-level semantics (`Contract.CompSem`).
+inline/calls.rs) step for step, names and numbering included except a use's
+namespace, so that `difftest expansion` can compare its output with the
+Rust expander's structurally and `Contract.ExpandProof` can relate it to the
+component-level semantics (`Contract.CompSem`). A use's lifted members
+carry the expansion counter (`lifted`), where Rust writes the hash of the
+use's place; `difftest expansion` reads the one as the other
+(`ExpandCheck.structDiff`).
 
   * `Subst`: capture-avoiding substitution (subst.rs): a binder whose name
     a replacement mentions is renamed `x@k`.
@@ -300,6 +303,9 @@ structure Ctx where
   fill : Option Fill := .none
   /-- The region arms around the site, innermost first. -/
   arms : List Owner := []
+  /-- No site of the expanded view precedes this one. -/
+  first : Bool := true
+  /-- The nearest keyed ancestor binds `navigationBack` or is the expanded view's first site. -/
   tabs : Bool := false
   extraStates : List StateDecl := []
   extraActions : List ActionDecl := []
@@ -758,12 +764,17 @@ def hygiene (records : List String) (actions : List ActionDecl) : TailM (List Ac
 
 /-! ## Inlining (inline.rs) -/
 
+/-- Map every condition in a nested `class=` ternary tree while preserving style and `none` leaves. -/
+def mapClassConds (f : Expr → Expr) : Expr → Expr
+  | .ternary c a b => .ternary (f c) (mapClassConds f a) (mapClassConds f b)
+  | e => e
+
 /-- Style and surface names are syntax; only their conditions and arguments are values. -/
 def mapAttrValue (f : Expr → Expr) (name : String) (e : Expr) : Expr :=
   match name, e with
-  | "class", .ternary c a b => .ternary (f c) a b
+  | "class", e => mapClassConds f e
   | "surface", .call a args => .call a (args.map f)
-  | "class", _ | "surface", _ => e
+  | "surface", _ => e
   | _, _ => f e
 
 def mapPositional (f : Expr → Expr) (tag : String) (e : Expr) : Expr :=
@@ -996,7 +1007,11 @@ def inlineNodes (p : CProgram) : Nat → Subst → List CNode → ExM (List Node
 
 def inlineNode (p : CProgram) : Nat → Subst → CNode → ExM (List Node)
   | 0, _, _ => refuse "out of fuel"
-  | fuel + 1, s, nd =>
+  | fuel + 1, s, nd => do
+    let first := (← get).first
+    match nd with
+    | .use .. | .children .. => pure ()
+    | _ => modify fun ctx => { ctx with first := false }
     match nd with
     | .element tag pos props hs kids => do
       let hs ← hs.mapM fun (ev, a, args) => do
@@ -1007,8 +1022,7 @@ def inlineNode (p : CProgram) : Nat → Subst → CNode → ExM (List Node)
       let panel := tabs && !kids.isEmpty &&
         ((lookupField "role" props).map tabLiteral matches .some (.str "tabpanel")) &&
         props.all (fun (name, e) => name != "virtualized" || (tabLiteral e matches .bool false))
-      if (lookupField "navigationKey" props).isSome then
-        modify fun ctx => { ctx with tabs := (lookupField "navigationBack" props).isSome }
+      modify fun ctx => { ctx with tabs := tabScope tabs first props }
       let kids ← if panel then do
           let arm ← freshTag
           let body ← inArm arm 0 (inlineNodes p fuel s kids)

@@ -398,7 +398,7 @@ extension NodeView {
     /// when no corner is rounded. `nil`: `draw(_:)` paints them.
     private var imagePlan: (shown: CGRect, unit: CGRect, radius: CGFloat, corners: CACornerMask)? {
         guard kind == "image", !hasSymbolLeaf, style["image_rendering"]?.string != "pixelated", style["tint_color"] == nil, let bitmap = raster?.image else { return nil }
-        let content = contentBox()
+        let content = drawnContentBox()
         let rect = RasterGeometry.rect(natural: bitmap.naturalSize, content: content, fit: style["object_fit"]?.string ?? "fill", position: style["object_position"]?.array)
         guard let crop = RasterGeometry.crop(rect, to: content, flipped: layer?.contentsAreFlipped() ?? true) else { return nil }
         let radii = cornerRadii(in: bounds)
@@ -407,8 +407,16 @@ extension NodeView {
             && radius <= min(bounds.width, bounds.height) / 2 + 0.01
         // A shape the layer's radius cannot say draws (LLP 1077 D1).
         let shape = CornerShape(style["corner_shape"])
-        let fits = radius == 0 || (oneRadius && content == bounds && crop.shown == content && (shape == nil || shape?.isAppleContinuous == true))
-        return fits ? (crop.shown, crop.unit, radius, cornerMask(radii)) : nil
+        // The picture fills the content box to within a hundredth of a point:
+        // `object-fit: cover` scales the axis it fits to the box's length
+        // through a division, which can leave it 1e-14 short (a 225×360
+        // cover in a 119×179 box was 118.99999999999999 wide at x 7e-15),
+        // and an exact comparison sent every cover narrower than its box to
+        // `draw(_:)`, resampled on the CPU each time it came into view.
+        let filled = abs(crop.shown.minX - content.minX) < 0.01 && abs(crop.shown.minY - content.minY) < 0.01
+            && abs(crop.shown.maxX - content.maxX) < 0.01 && abs(crop.shown.maxY - content.maxY) < 0.01
+        let fits = radius == 0 || (oneRadius && content == bounds && filled && (shape == nil || shape?.isAppleContinuous == true))
+        return fits ? (filled ? content : crop.shown, crop.unit, radius, cornerMask(radii)) : nil
     }
 
     /// An image whose pixels normally come from a sublayer.

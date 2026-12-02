@@ -802,10 +802,12 @@ fn lint_components(
                         let coerced = svg::coerce_lengths(tag, false, attrs, None);
                         let attrs = coerced.as_deref().unwrap_or(attrs);
                         // Activity compilation consumes `slot` before lowering (LLP 1126.001 WP8).
-                        // `delete=` is lowering's, a list row's swipe (`swipe_rows.rs`).
+                        // `delete=` is lowering's, a list row's swipe (`swipe_rows.rs`), and `disclosure=` a
+                        // row's chevron (`disclosure.rs`).
                         for a in attrs.iter().filter(|a| {
                             a.name != "class"
                                 && a.name != "delete"
+                                && a.name != "disclosure"
                                 && a.name != "slot"
                                 // A swipe's selectors, which the written-view walk judges (LLP 1057.001 §8)
                                 && !(matches!(a.name.as_str(), "swipe-flick" | "swipe-follow") && !native::is_module_tag(tag))
@@ -822,27 +824,45 @@ fn lint_components(
                                 errors.extend(dataset::refused(a));
                                 continue;
                             }
-                            // A state part's row (`:hover opacity`, LLP 1121 D8): one
-                            // its state takes, checked as the row the fold lowers it to.
+                            // A state part's row (`:hover opacity`, LLP 1121 D8) or `@media` row.
                             let row;
-                            let a = match contract_syntax::state::state_of(&a.name) {
-                                Some((state, name)) => {
-                                    let written = contract_syntax::Attr {
-                                        name: name.to_string(),
-                                        ..a.clone()
-                                    };
-                                    if let Some(e) = crate::states::refusal(state, &written, false)
-                                    {
-                                        errors.push(e);
-                                        continue;
-                                    }
-                                    row = contract_syntax::Attr {
-                                        name: crate::states::checked_as(state, name),
-                                        ..written
-                                    };
-                                    &row
+                            let a = if let Some((state, name)) =
+                                contract_syntax::state::state_of(&a.name)
+                            {
+                                let written = contract_syntax::Attr {
+                                    name: name.to_string(),
+                                    ..a.clone()
+                                };
+                                if let Some(e) = crate::states::refusal(state, &written, false) {
+                                    errors.push(e);
+                                    continue;
                                 }
-                                None => a,
+                                row = contract_syntax::Attr {
+                                    name: crate::states::checked_as(state, name),
+                                    ..written
+                                };
+                                &row
+                            } else if let Some((query, name)) =
+                                contract_syntax::media::media_of(&a.name)
+                            {
+                                if !crate::media_rules::is_admitted_style(name, &a.value) {
+                                    errors.push(LowerError {
+                                        id: "lower-media-attr",
+                                        message: format!(
+                                            "`{name}` cannot be used inside `@media {query}`: `@media` sets CSS style properties only{}",
+                                            css_hint(name).unwrap_or_default()
+                                        ),
+                                        span: a.span,
+                                    });
+                                    continue;
+                                }
+                                row = contract_syntax::Attr {
+                                    name: name.to_string(),
+                                    ..a.clone()
+                                };
+                                &row
+                            } else {
+                                a
                             };
                             let check = |a: &contract_syntax::Attr| match tags::attr_valued(
                                 &a.name, &a.value,
@@ -985,6 +1005,10 @@ pub(crate) fn css_hint(name: &str) -> Option<String> {
              `border-bottom` on each cell draws a rule between rows"
                 .into(),
         ),
+        "list-style-position" => Some(format!(
+            "; leave it off: {}",
+            crate::edits::MARKER_POSITION
+        )),
         _ => None,
     }
 }

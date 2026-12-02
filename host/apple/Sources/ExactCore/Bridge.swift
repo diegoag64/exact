@@ -59,6 +59,8 @@ public struct Batch {
     public var canvasOwed = false
     /// A control's viewless contents changed (LLP 1069.011 §9).
     public var layoutProvisional = false
+    /// The call changed nothing: what it carried is to be sent again (LLP 1123 D2).
+    public var refused = false
     /// This batch applies over the previous generation’s presented tree.
     public var replacesTree = false
     public var controls = false
@@ -82,6 +84,8 @@ public struct Batch {
     public var orientation: OrientationRequest? = nil
     /// Whether the app must finish work an answer started, when that changed (`ExactKit/Holds.swift`).
     public var mustFinish: Bool? = nil
+    /// Whether any mounted element holds warm OTA replacement (`deliveryHold=true`, LLP 1030.003 D5).
+    public var deliveryHold: Bool? = nil
     /// Every navigation root's tabs, when they changed (LLP 1115.001 D11).
     public var rootTabs: [RootTabs]? = nil
     public var routeInspectors: [RouteInspector]? = nil
@@ -173,9 +177,9 @@ package struct ControlRead: Equatable {
 /// host retains (0 for none), the answer's JSON (`null` for a stack that
 /// pushes), and the newest batch the runtime had made when it was read.
 package struct SplitRead {
-    package let view: UInt32, retained: UInt32, json: Data, sequence: UInt64
-    package init(view: UInt32, retained: UInt32, json: Data, sequence: UInt64) {
-        (self.view, self.retained, self.json, self.sequence) = (view, retained, json, sequence)
+    package let view: UInt32, retained: UInt32, results: UInt32, json: Data, sequence: UInt64
+    package init(view: UInt32, retained: UInt32, results: UInt32 = 0, json: Data, sequence: UInt64) {
+        (self.view, self.retained, self.results, self.json, self.sequence) = (view, retained, results, json, sequence)
     }
 }
 
@@ -247,7 +251,7 @@ package final class Runtime {
     /// On the owner, the stack whose split rule a batch that can change it
     /// carries (`Batch.split`): the one main last asked the runtime about, and
     /// the last JSON read for it (`Batch.splitChanged`).
-    package var splitAsked: (view: UInt32, retained: UInt32)?
+    package var splitAsked: (view: UInt32, retained: UInt32, results: UInt32)?
     package var splitReadJson: (view: UInt32, json: Data)?
     package init(hooks: RuntimeHooks = .headless) {
         self.hooks = hooks
@@ -317,7 +321,10 @@ package final class Runtime {
     }
     package func on(layout: Bool = false, _ body: () -> Batch, caller: String = #function) -> Batch {
         if enter(caller, layout: layout) { return Runtime.heldBatch }
-        if Thread.isMainThread { entered &+= 1 } // (`later` calls on the owner: the spy counts main's)
+        // Host views are read on main only. A call on another thread (one of `later`'s on the owner, a headless
+        // session's turn) installs nothing: the top layer last installed stands.
+        guard Thread.isMainThread else { return Owner.shared.sync(body, busy: Runtime.busy) }
+        entered &+= 1
         let (open, modal, backdrop) = topLayer?() ?? ([], nil, nil)
         return Owner.shared.sync({
             installTopLayer(open, modal: modal, backdrop: backdrop)
@@ -390,20 +397,42 @@ package final class Runtime {
     package func useRowReuse(_ on: Bool) {
         self.on { () -> Void in _ = exact_row_reuse(rt, on ? 1 : 0) }
     }
-    package func useFlatNodes(_ enabled: Bool) {
-        on { () -> Void in _ = exact_flat_nodes(rt, enabled ? 1 : 0) }
+    /// The modes of the boots after this call: flat nodes (LLP 1171 D4), stage 5's owner layout (LLP 1123, "stage
+    /// 5, the switch"), and whether the host marks the person's acts, so the session keeps the budget of geometry
+    /// corrections (LLP 1123 D6).
+    package func setLaunchModes(flatNodes: Bool, ownerLayout: Bool, markInputs: Bool = false) {
+        setLaunchModes((flatNodes ? 1 : 0) | (ownerLayout ? 2 : 0) | (markInputs ? 4 : 0))
     }
+    /// The launch modes last set, as `exact_launch_modes` takes them.
+    package private(set) var launchModes: UInt32 = 0
+    private func setLaunchModes(_ bits: UInt32) {
+        launchModes = bits
+        on { () -> Void in _ = exact_launch_modes(rt, bits) }
+    }
+    /// Whether the boots after this call mark the person's acts (LLP 1123 D6), the other modes as last set.
+    package func setMarksInputs(_ marks: Bool) { setLaunchModes(marks ? launchModes | 4 : launchModes & ~4) }
+
+    /// Whether the dispatch being made is a person's act's (LLP 1123 D6, `PersonAct`): the session says so while
+    /// the act's own dispatches are made, so each carries the act's lineage.
+    package var marksAct: (() -> Bool)?
+    /// The mark every `exact_dispatch` puts on its kind (`Event::ACT_KIND` in the runner): set while a person's act
+    /// makes the dispatch.
+    package var actMark: UInt32 { marksAct?() == true ? 0x8000_0000 : 0 }
     /// The wake for a request's reply (LLP 1016 D2), on the executor's thread.
     package func setWake(_ wake: ExactWakeFn?, ctx: UnsafeMutableRawPointer?) {
         let ctx = UInt(bitPattern: ctx)
         on { exact_set_wake(rt, wake, UnsafeMutableRawPointer(bitPattern: ctx)) }
     }
     /// This binary's baked `compat.json`, read on a throwaway runtime.
-    package static func bakedCompat() -> Data {
+    package static func bakedCompat() -> Data { baked(exact_baked_compat) }
+    /// This binary's baked plan, read on a throwaway runtime: what a baked app boots again with its state carried (`rebuild`).
+    package static func bakedPlan() -> Data { baked(exact_baked_plan) }
+    private static func baked(_ copy: (ExactRuntime) -> UInt32) -> Data {
         let runtime = Runtime(hooks: .headless)
         defer { runtime.destroy() }
         return runtime.on(busy: Data()) {
-            let length = exact_baked_compat(runtime.rt)
+            // The copy can move the output buffer, so its address is read after it
+            let length = copy(runtime.rt)
             return Data(bytes: exact_out(runtime.rt), count: Int(length))
         }
     }
@@ -434,6 +463,23 @@ package final class Runtime {
     }
     /// Boot the plan baked into the library under a viewport; the first batch.
     package func boot(width: CGFloat, height: CGFloat) -> Batch { islands(on { replaced(read(exact_boot(rt, Float(width), Float(height)))) }) }
+    /// Run the baked boot on the owner thread without blocking main, delivering
+    /// the batch and island flags on the owner before main awaits completion.
+    package func startBoot(width: CGFloat, height: CGFloat, completion: @escaping (Batch, UInt8, Bool) -> Void) {
+        let rt = self.rt
+        Owner.shared.post { [weak self] in
+            guard let self else { return }
+            let batch = self.replaced(self.read(exact_boot(rt, Float(width), Float(height))))
+            let svg = CoreExports.svgIslands?(rt) ?? 0
+            let early = exact_evaluates_from_draw(rt) != 0
+            completion(batch, svg, early)
+        }
+    }
+    /// Apply the island and data-eval flags collected during `startBoot`.
+    package func finishIslands(svg: UInt8, evaluatesFromDraw early: Bool) {
+        evaluatesFromDraw = early
+        hooks.prewarmIslands?(svg)
+    }
     /// Whether the data source's activation evaluates a TypeScript module on
     /// the owner, which the presenter then posts from the first draw's own
     /// callback (`exact_evaluates_from_draw`, LLP 1027.008 D1). Read after
@@ -559,23 +605,23 @@ package final class Runtime {
                 let writes = exact_press_writes_router(rt, row.row)
                 return SplitPress(row: row.row, list: row.list, writesRouter: writes == 2 ? nil : writes == 1)
             }
-            var batch = read(exact_dispatch(rt, view, 0, write(line), now))
+            var batch = read(exact_dispatch(rt, view, 0 | actMark, write(line), now))
             batch.splitPress = press
             return batch
         }
     }
     /// The pointer over the view (`true`) or gone from it.
-    package func hover(_ view: UInt32, over: Bool, now: Double) -> Batch { on { read(exact_dispatch(rt, view, over ? 2 : 3, 0, now)) } }
-    package func lookMotion(_ view: UInt32, states: UInt8, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 64, write(String(states)), now)) } }
-    package func focus(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 4, 0, now)) } }
-    package func blur(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 5, 0, now)) } }
+    package func hover(_ view: UInt32, over: Bool, now: Double) -> Batch { on { read(exact_dispatch(rt, view, (over ? 2 : 3) | actMark, 0, now)) } }
+    package func lookMotion(_ view: UInt32, states: UInt8, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 64 | actMark, write(String(states)), now)) } }
+    package func focus(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 4 | actMark, 0, now)) } }
+    package func blur(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 5 | actMark, 0, now)) } }
     package func focusEvent(_ view: UInt32, entering: Bool, target: String, related: String?, now: Double) -> Batch {
         let payload = "\(target.utf8.count):\(target)" + (related.map { "1\($0)" } ?? "0")
-        return on { read(exact_dispatch(rt, view, entering ? 46 : 47, write(payload), now)) }
+        return on { read(exact_dispatch(rt, view, (entering ? 46 : 47) | actMark, write(payload), now)) }
     }
-    package func contextmenu(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 10, 0, now)) } }
+    package func contextmenu(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 10 | actMark, 0, now)) } }
     /// DOM's `beforeunload` (36) at a node that hears it (studio diary R17).
-    package func beforeunload(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 36, 0, now)) } }
+    package func beforeunload(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 36 | actMark, 0, now)) } }
 
     /// `at`: when the input was sampled, on its own timeline carried onto the
     /// clock from where the drag began; the release velocity reads it.
@@ -627,22 +673,22 @@ package final class Runtime {
         }
     }
     /// A swipe's action: `swiperight` or `swipeleft`, which the node followed, or `swipe`, the platform's discrete one.
-    package func swipe(_ view: UInt32, _ kind: SwipeKind, now: Double) -> Batch { on { read(exact_dispatch(rt, view, kind.rawValue, 0, now)) } }
+    package func swipe(_ view: UInt32, _ kind: SwipeKind, now: Double) -> Batch { on { read(exact_dispatch(rt, view, kind.rawValue | actMark, 0, now)) } }
     /// The history swipe the Mac tracks (LLP 1115.000 D5.5): its phase,
     /// `back` or `forward`, how far along that way (0 or more), and where
     /// the pointer was as it began, in the viewport.
     package func historySwipe(_ view: UInt32, phase: String, direction: String, amount: Double, client: CGPoint, now: Double) -> Batch {
-        on { read(exact_dispatch(rt, view, 60, write("\(phase),\(direction),\(amount),\(Double(client.x)),\(Double(client.y))"), now)) }
+        on { read(exact_dispatch(rt, view, 60 | actMark, write("\(phase),\(direction),\(amount),\(Double(client.x)),\(Double(client.y))"), now)) }
     }
-    package func refresh(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 22, 0, now)) } }
+    package func refresh(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 22 | actMark, 0, now)) } }
     package func pan(_ view: UInt32, dx: Double, dy: Double, now: Double) -> Batch {
         return on {
-            read(exact_dispatch(rt, view, 20, write("\(dx),\(dy)"), now))
+            read(exact_dispatch(rt, view, 20 | actMark, write("\(dx),\(dy)"), now))
         }
     }
     /// A pan that began ended at (vx, vy) viewport px/s (LLP 1057 §10.6).
     package func panRelease(_ view: UInt32, vx: Double, vy: Double, now: Double) -> Batch {
-        on { read(exact_dispatch(rt, view, 28, write("\(vx),\(vy)"), now)) }
+        on { read(exact_dispatch(rt, view, 28 | actMark, write("\(vx),\(vy)"), now)) }
     }
     /// The pan contact's samples, where the platform measures no velocity:
     /// the engine's tracker (LLP 1057.001 §3), viewport px at `t` seconds.
@@ -678,20 +724,20 @@ package final class Runtime {
     package func scroll(_ view: UInt32, metrics: [Double], now: Double) -> Batch {
         return on {
             let n = write(metrics.map { "\($0)" }.joined(separator: ","))
-            return read(exact_dispatch(rt, view, 13, n, now))
+            return read(exact_dispatch(rt, view, 13 | actMark, n, now))
         }
     }
     /// A scroll finished (DOM's `scrollend`), after its last `scroll`.
-    package func scrollend(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 51, 0, now)) } }
+    package func scrollend(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 51 | actMark, 0, now)) } }
     /// A drag of the scroller began (`scrollViewWillBeginDragging`).
-    package func scrolldragstart(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 62, 0, now)) } }
+    package func scrolldragstart(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 62 | actMark, 0, now)) } }
     /// That drag let go: velocity in points per millisecond, positive as the
     /// offset grows, and the offset the scroll will rest at, when known.
     package func scrolldragend(_ view: UInt32, velocity: CGPoint, target: CGPoint?, now: Double) -> Batch {
         on {
             var text = "\(Double(velocity.x)),\(Double(velocity.y))"
             if let target { text += ",\(Double(target.x)),\(Double(target.y))" }
-            return read(exact_dispatch(rt, view, 63, write(text), now))
+            return read(exact_dispatch(rt, view, 63 | actMark, write(text), now))
         }
     }
     /// The agent's `tap <list> into <key>` (LLP 1070.000 §5).
@@ -724,9 +770,16 @@ package final class Runtime {
     /// Count each plan site's work for `perf` from now, if not yet (LLP 1079 D1).
     package func measureWork() { on { _ = exact_measure_work(rt) } }
     /// `calls`, in order, on the owner and not waited for: each batch goes to
-    /// `done` there (LLP 1027.007 P1).
+    /// `done` there (LLP 1027.007 P1). The caller reads the top layer here, on
+    /// the main thread where `tellSoon` runs. The read walks the host's views
+    /// and on iOS asks UIKit for the first responder, which only the main
+    /// thread may do.
     package func later(_ calls: [(Runtime) -> Batch], done: @escaping (RuntimeCompletion) -> Void) {
-        post(count: calls.count, done: done) { [self] index in calls[index](self) }
+        var top: TopLayerGeometry = ([], nil, nil)
+        post(count: calls.count, prepare: { top = topLayer?() ?? ([], nil, nil) }, done: done) { [self] index in
+            if index == 0 { installTopLayer(top.frames, modal: top.modal, backdrop: top.backdrop) }
+            return calls[index](self)
+        }
     }
     /// A frame's tick on the owner, not waited for (LLP 1072 §7.1); `frame`
     /// is the display frame it is for (LLP 1003.001 D5), and `presentOnly` as `tick`'s.
@@ -752,39 +805,40 @@ package final class Runtime {
             return read(feedback(rt, n, now))
         }
     }
-    package func dblclick(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 11, 0, now)) } }
+    package func dblclick(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 11 | actMark, 0, now)) } }
     /// `pointerdown` (29), `pointerup` (30) or `pointermove` (31) with its
     /// record (LLP 1005 §3, LLP 1056 §3 stage 3).
     package func pointer(_ view: UInt32, _ kind: PointerKind, _ sample: PointerSample, now: Double) -> Batch {
-        on { read(exact_dispatch(rt, view, kind.rawValue, write(sample.line), now)) }
+        on { read(exact_dispatch(rt, view, kind.rawValue | actMark, write(sample.line), now)) }
     }
     /// The clipboard's `copy` (32), `cut` (33) or `paste` (34) with its
     /// plain text; a `contextmenu` (10) with its pointer line, a `wheel`
     /// (37), a `drop` (38), a file drag's `dragenter` (55) or `dragleave` (56), a
-    /// paste with files (57), a popover `toggle` (50), or a reporting pinch (67, 68) with theirs (`Event::of_host_kind`).
+    /// paste with files (57), a popover `toggle` (50), or a reporting pinch (67, 68) with theirs (`Event::of_host_kind`);
+    /// a person's act's end (`0xFFFF_FFFF`, `Event::ActEnd`) with none, at any view.
     package func clipboard(_ view: UInt32, _ kind: UInt32, _ text: String, now: Double) -> Batch {
-        on { read(exact_dispatch(rt, view, kind, write(text), now)) }
+        on { read(exact_dispatch(rt, view, kind | actMark, write(text), now)) }
     }
     /// `selectionchange` (35): a `text`'s part of the selection, its source
     /// UTF-16 offsets, rectangle count and coordinates, then its text.
     package func selectionChange(_ view: UInt32, _ text: String, start: Int, end: Int, rects: [CGRect], now: Double) -> Batch {
         let boxes = rects.flatMap { [$0.minX, $0.minY, $0.width, $0.height].map { String(Double($0)) } }
         let payload = ([String(start), String(end), String(rects.count)] + boxes + [text]).joined(separator: ",")
-        return on { read(exact_dispatch(rt, view, 35, write(payload), now)) }
+        return on { read(exact_dispatch(rt, view, 35 | actMark, write(payload), now)) }
     }
-    package func submit(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 7, 0, now)) } }
+    package func submit(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 7 | actMark, 0, now)) } }
     package func media(_ view: UInt32, event: String, payload: String, now: Double) -> Batch {
         return on {
             let n = write(event + "\n" + payload)
-            return read(exact_dispatch(rt, view, 19, n, now))
+            return read(exact_dispatch(rt, view, 19 | actMark, n, now))
         }
     }
-    package func load(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 8, 0, now)) } }
+    package func load(_ view: UInt32, now: Double) -> Batch { on { read(exact_dispatch(rt, view, 8 | actMark, 0, now)) } }
     /// An iframe's `navigate`, `currententrychange`, `navigatesuccess` or
     /// `navigateerror` (58) with its `FrameNavigation` record as JSON (@ref
     /// LLP 1020.002 D2), or its `newwindow` or `download` with theirs (D5).
     package func frameNavigation(_ view: UInt32, event: String, record: String, now: Double) -> Batch {
-        on { read(exact_dispatch(rt, view, 58, write(event + "\n" + record), now)) }
+        on { read(exact_dispatch(rt, view, 58 | actMark, write(event + "\n" + record), now)) }
     }
     package func surfaceRecord(_ name: String, _ json: String?) -> Batch {
         return on {
@@ -795,7 +849,7 @@ package final class Runtime {
     package func message(_ view: UInt32, _ value: String, now: Double) -> Batch {
         return on {
             let n = write(value)
-            return read(exact_dispatch(rt, view, 9, n, now))
+            return read(exact_dispatch(rt, view, 9 | actMark, n, now))
         }
     }
     /// A key down (kind 6), up (43) or capture (44, #140) at the view: its chord by the
@@ -803,37 +857,37 @@ package final class Runtime {
     package func key(_ view: UInt32, _ payload: String, up: Bool = false, capture: Bool = false, now: Double) -> Batch {
         return on {
             let n = write(payload)
-            return read(exact_dispatch(rt, view, capture ? 44 : up ? 43 : 6, n, now))
+            return read(exact_dispatch(rt, view, (capture ? 44 : up ? 43 : 6) | actMark, n, now))
         }
     }
 
     package func fieldEvent(_ view: UInt32, _ kind: UInt32, _ payload: String, now: Double) -> Batch {
-        on { read(exact_dispatch(rt, view, kind, write(payload), now)) }
+        on { read(exact_dispatch(rt, view, kind | actMark, write(payload), now)) }
     }
     /// A checkbox's state: `change` when `commit`, else `input`.
     package func checked(_ view: UInt32, _ checked: Bool, commit: Bool, now: Double) -> Batch {
         return on {
             let n = write(checked ? "true" : "false")
-            return read(exact_dispatch(rt, view, commit ? 24 : 25, n, now))
+            return read(exact_dispatch(rt, view, (commit ? 24 : 25) | actMark, n, now))
         }
     }
     /// A file input's picked files, one tab-separated line each (LLP 1069.002 D3).
     package func picked(_ view: UInt32, _ payload: String, now: Double) -> Batch {
         return on {
             let n = write(payload)
-            return read(exact_dispatch(rt, view, 26, n, now))
+            return read(exact_dispatch(rt, view, 26 | actMark, n, now))
         }
     }
-    /// A dialog closed after restoring its focus (LLP 1021).
-    package func dialogClose(_ view: UInt32, now: Double) -> Batch {
-        on { read(exact_dispatch(rt, view, 49, write(""), now)) }
+    /// A dialog closed (LLP 1021), or an iframe’s message channel closed (LLP 1020 §11).
+    package func closeEvent(_ view: UInt32, now: Double) -> Batch {
+        on { read(exact_dispatch(rt, view, 49 | actMark, write(""), now)) }
     }
-    /// HTML's `cancel`: a file input's picker was dismissed (LLP 1069.002
-    /// D2), or a person's close request closed a dialog.
-    package func pickerCancel(_ view: UInt32, now: Double) -> Batch {
+    /// HTML's `cancel`: the person dismissed what `view` opened, a file input's picker (LLP 1069.002 D2), a
+    /// dialog by a close request, or a header search by its close button.
+    package func cancel(_ view: UInt32, now: Double) -> Batch {
         return on {
             let n = write("")
-            return read(exact_dispatch(rt, view, 27, n, now))
+            return read(exact_dispatch(rt, view, 27 | actMark, n, now))
         }
     }
     /// Shared Markdown selection facts; the editor retains its own range.
@@ -849,7 +903,7 @@ package final class Runtime {
             // The selected atom's source (LLP 1045.000 D3) before the link, which may hold a line break.
             let atom = state["atom"] as? String ?? ""
             let n = write(formats + "\n" + (mixed ? "1" : "0") + "\n" + unavailable + "\n" + atom + "\n" + link)
-            return read(exact_dispatch(rt, view, 21, n, now))
+            return read(exact_dispatch(rt, view, 21 | actMark, n, now))
         }
     }
     // @ref LLP 1038 D8/D11 — Rust owns URL interpretation on every host.
@@ -934,8 +988,10 @@ package final class Runtime {
     package func naturalText(_ natural: Bool) { on { () -> Void in _ = exact_set_natural_text(rt, natural ? 1 : 0) } }
     package func navigate(_ view: UInt32, _ location: String, now: Double) -> Batch {
         return on {
-            let n = write(location)
-            return read(exact_dispatch(rt, view, 14, n, now))
+            let external = location.hasPrefix("\0")
+            let payload = external ? String(location.dropFirst()) : location
+            let n = write(payload)
+            return read(exact_dispatch(rt, view, (external ? 72 : 14) | actMark, n, now))
         }
     }
     /// The platform's own Back from the visit keyed `key` (LLP 1115 D5).
@@ -990,8 +1046,10 @@ package final class Runtime {
         post(done: done) { [self] _ in read(exact_fire_native_timer(rt, timer.index, timer.generation, now)) }
     }
     package func advance(now: Double, untilRequest: Bool = false) -> Batch { on { read(exact_advance(rt, now, untilRequest ? 1 : 0)).made(by: .advance) } }
-    /// The `then`s an agent's input settled, the clock unmoved (LLP 1012 §2).
-    package func landThen() -> Batch { on { read(exact_advance(rt, 0, 2)).made(by: .advance) } }
+    /// The `then`s an agent's input settled, the clock unmoved (LLP 1012 §2);
+    /// `queuesOnly` enters close/quit drain and lands only due queue turns and
+    /// required `then` actions without canvas frames.
+    package func landThen(queuesOnly: Bool = false) -> Batch { on { read(exact_advance(rt, 0, queuesOnly ? 4 : 2)).made(by: .advance) } }
     /// Those `then`s only when one is the earliest work due (LLP 1072.000 §4 B).
     package func landThenFirst() -> Batch { on { read(exact_advance(rt, 0, 3)).made(by: .advance) } }
     /// A timer advance on the owner, not waited for (LLP 1072.000): what is

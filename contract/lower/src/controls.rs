@@ -62,6 +62,43 @@ fn canonical_type_expr(value: &Expr) -> Option<Expr> {
     }
 }
 
+pub(crate) fn check_search_results_placement(
+    tag: &str,
+    parent: Option<&str>,
+    attrs: &[contract_syntax::Attr],
+) -> Result<(), LowerError> {
+    let Some(placement) = attrs.iter().find(|a| a.name == "searchResultsPlacement") else {
+        return Ok(());
+    };
+    let search = attrs
+        .iter()
+        .rev()
+        .find(|a| a.name == "type")
+        .is_some_and(|a| matches!(&a.value, Expr::Str(kind, _) if kind == "search"));
+    if tag != "input" || parent != Some("header") || !search {
+        return err(
+            "lower-attr-tag",
+            "`searchResultsPlacement` belongs on a header's `input type=\"search\"`",
+            placement.span,
+        );
+    }
+    if !attrs.iter().any(|a| a.name == "aria-controls") {
+        return err(
+            "lower-attr-tag",
+            "`searchResultsPlacement` requires `aria-controls` to name the results root",
+            placement.span,
+        );
+    }
+    if !matches!(&placement.value, Expr::Str(value, _) if value == "detail") {
+        return err(
+            "lower-attr-value",
+            "`searchResultsPlacement` accepts only `detail`. Omit it for list-local results",
+            placement.span,
+        );
+    }
+    Ok(())
+}
+
 /// @ref LLP 1141.002 D1 — `rel` has HTML's meaning on a `link` or `form`,
 /// and on a tab, where `search` names the app's search tab; anywhere else it
 /// is refused. `role="search"` on a tab (a control that names a panel) is
@@ -782,7 +819,7 @@ fn always_empty(e: &Expr) -> bool {
 }
 
 /// Every literal a value can be: itself, or each arm of a choice.
-fn literals(e: &Expr) -> Option<Vec<&str>> {
+pub(crate) fn literals(e: &Expr) -> Option<Vec<&str>> {
     match e {
         Expr::Str(s, _) => Some(vec![s.as_str()]),
         Expr::Ternary(_, a, b, _) => {
@@ -1011,7 +1048,8 @@ impl Lowerer<'_> {
             a.name == "aria-label"
                 && (!may_be_empty(&a.value) || guarded(&a.value, self.guards.iter()))
         });
-        // A tab that names its panel may hold its badge beside its face (LLP 1075.003 §9.9).
+        // A tab that names its panel, or a button in a navigation bar/toolbar,
+        // may hold one badge beside its face (LLP 1075.003 §9.9, #2489).
         let panel_tab = attrs.iter().any(|a| a.name == "aria-controls")
             && attrs
                 .iter()
@@ -1019,14 +1057,15 @@ impl Lowerer<'_> {
                 .find(|a| a.name == "role")
                 .and_then(|a| literals(&a.value))
                 .is_some_and(|roles| roles == ["tab"]);
-        if panel_tab && badges(children) > 1 {
+        let allows_badge = panel_tab || self.bar_context;
+        if allows_badge && badges(&self.styles, children) > 1 {
             return err(
                 "lower-button-style-attr",
-                "a tab shows one badge: a filled box holding one `text`; write a custom `button` for more",
+                "a tab or bar button shows one badge: a filled box (empty for an indicator dot, or holding one `text`); write a custom `button` for more",
                 span,
             );
         }
-        let faces = face_counts(self, children, panel_tab)?;
+        let faces = face_counts(self, children, allows_badge)?;
         if faces.contains(&(0, 0)) {
             return err(
                 "lower-button-content",
@@ -1121,32 +1160,86 @@ fn symbol_source(source: &Expr) -> bool {
     }
 }
 
-/// A tab's badge (LLP 1075.003 §9.9): a box, not a text, an image or a
-/// control, whose only child is one `text` with nothing inside it. It stands
-/// beside the tab's face: UIKit's tab bar item shows its text as the item's
-/// badge, and the web paints the box on the tab.
-pub(crate) fn is_badge(node: &contract_syntax::Node) -> bool {
+/// A tab or bar button's badge (LLP 1075.003 §9.9, #2489): a box, not a text,
+/// an image or a control, whose only child is one `text` with nothing inside it
+/// (a string badge) or that has no children and writes a `background-color` (an
+/// indicator dot). It stands beside the button's face.
+pub(crate) fn is_badge(
+    styles: &std::collections::BTreeMap<String, Vec<contract_syntax::Attr>>,
+    node: &contract_syntax::Node,
+) -> bool {
     use contract_syntax::Node;
-    let Node::Element { tag, children, .. } = node else {
+    let Node::Element {
+        tag,
+        attrs: badge_attrs,
+        children,
+        ..
+    } = node
+    else {
         return false;
     };
-    !matches!(
+    if matches!(
         tag.as_str(),
         "text" | "image" | "button" | "link" | "input" | "select" | "textarea"
-    ) && matches!(children.as_slice(), [Node::Element { tag, children, .. }] if tag == "text" && children.is_empty())
+    ) {
+        return false;
+    }
+    if matches!(
+        children.as_slice(),
+        [Node::Element { tag, children, .. }] if tag == "text" && children.is_empty()
+    ) {
+        return true;
+    }
+    children.is_empty() && has_background_fill(styles, badge_attrs)
+}
+
+fn attr_sets_bg(a: &contract_syntax::Attr) -> bool {
+    matches!(
+        a.name.as_str(),
+        "background" | "background-color" | "backgroundColor"
+    )
+}
+
+fn class_expr_has_bg(
+    styles: &std::collections::BTreeMap<String, Vec<contract_syntax::Attr>>,
+    expr: &Expr,
+) -> bool {
+    match expr {
+        Expr::Ident(style_name, _) => styles
+            .get_key_value(style_name.as_str())
+            .is_some_and(|(_, rows)| rows.iter().any(attr_sets_bg)),
+        Expr::Ternary(_, yes, no, _) => {
+            class_expr_has_bg(styles, yes) || class_expr_has_bg(styles, no)
+        }
+        _ => false,
+    }
+}
+
+fn has_background_fill(
+    styles: &std::collections::BTreeMap<String, Vec<contract_syntax::Attr>>,
+    badge_attrs: &[contract_syntax::Attr],
+) -> bool {
+    badge_attrs.iter().any(attr_sets_bg)
+        || badge_attrs
+            .iter()
+            .find(|a| a.name == "class")
+            .is_some_and(|c| class_expr_has_bg(styles, &c.value))
 }
 
 /// The most badges any arm of `nodes` shows.
-fn badges(nodes: &[contract_syntax::Node]) -> usize {
+fn badges(
+    styles: &std::collections::BTreeMap<String, Vec<contract_syntax::Attr>>,
+    nodes: &[contract_syntax::Node],
+) -> usize {
     use contract_syntax::Node;
     nodes
         .iter()
         .map(|node| match node {
             Node::When {
                 then, otherwise, ..
-            } => badges(then).max(badges(otherwise)),
-            Node::Match { some, none, .. } => badges(&some.1).max(badges(none)),
-            node => usize::from(is_badge(node)),
+            } => badges(styles, then).max(badges(styles, otherwise)),
+            Node::Match { some, none, .. } => badges(styles, &some.1).max(badges(styles, none)),
+            node => usize::from(is_badge(styles, node)),
         })
         .sum()
 }
@@ -1176,7 +1269,7 @@ fn face_counts(
     };
     for node in nodes {
         let here: Vec<(u8, u8)> = match node {
-            node if badge && is_badge(node) => vec![(0, 0)],
+            node if badge && is_badge(&lower.styles, node) => vec![(0, 0)],
             Node::Element {
                 tag,
                 positional,
@@ -1194,7 +1287,8 @@ fn face_counts(
                 }
                 let class = lower.class_rows(attrs)?.map(|(_, rows)| rows).unwrap_or_default();
                 for a in class.iter().chain(attrs) {
-                    if matches!(a.name.as_str(), "class" | "testId") { continue; }
+                    // An image's `disclosure` is its row's chevron's, which `disclosure.rs` judges
+                    if matches!(a.name.as_str(), "class" | "testId") || tag == "image" && a.name == "disclosure" { continue; }
                     let allowed = match crate::tags::attr(&a.name) {
                         Some(crate::tags::AttrTarget::Styles(rows)) => rows.iter().all(|r| {
                             if tag == "text" {
@@ -1379,7 +1473,7 @@ mod tests {
         let label = Expr::Ident("label".into(), span);
         let none = Expr::None(span);
         let empty = Expr::Str(String::new(), span);
-        let unequal = |a, b| Expr::Binary(BinOp::Ne, Box::new(a), Box::new(b), span);
+        let unequal = |a: Expr, b: Expr| Expr::Binary(BinOp::Ne, a.into(), b.into(), span);
         assert_eq!(ruled_out(&unequal(label.clone(), empty)), [&label]);
         assert!(ruled_out(&unequal(label.clone(), none.clone())).is_empty());
         assert!(ruled_out(&unequal(none, label)).is_empty());

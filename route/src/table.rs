@@ -9,7 +9,8 @@
 
 use crate::location::decode;
 use crate::{
-    canonical, encode_uri_component, CheckError, Destination, Match, Params, PathError, Table,
+    canonical, encode_uri_component, CheckError, Destination, ExternalEntry, ExternalPolicy, Match,
+    Params, PathError, Table,
 };
 
 impl Table {
@@ -152,7 +153,74 @@ impl Table {
                 "the first tab's root must be `/`, or declare `notfound`".into(),
             ));
         }
+        let check_fallback = |at: usize, fb: usize| -> Result<(), CheckError> {
+            let Some(target) = self.routes.get(fb) else {
+                return Err(reject(
+                    "route-pattern",
+                    at,
+                    "external fallback refers to an unknown route".into(),
+                ));
+            };
+            if target.notfound || !names_in(&target.pattern).is_empty() {
+                return Err(reject(
+                    "route-pattern",
+                    at,
+                    format!("external fallback `{}` needs a literal path", target.name),
+                ));
+            }
+            if target.external != ExternalPolicy::Link {
+                return Err(reject(
+                    "route-pattern",
+                    at,
+                    format!(
+                        "external fallback `{}` must admit external entry (`external=link`)",
+                        target.name
+                    ),
+                ));
+            }
+            Ok(())
+        };
+        if let Some(fb) = self.external_fallback {
+            check_fallback(0, fb)?;
+        }
+        for (i, route) in self.routes.iter().enumerate() {
+            if let Some(fb) = route.external_fallback {
+                check_fallback(i, fb)?;
+            }
+        }
         Ok(())
+    }
+
+    /// Check whether an external entry (universal link, custom scheme, push tap,
+    /// shortcut, or external launch URL) to `location` is admitted, redirected
+    /// to a declared fallback route, or refused (LLP 1038 D8).
+    pub fn check_external(&self, location: &str) -> ExternalEntry {
+        let url = canonical(location);
+        let Some((index, _)) = self.match_index(&url) else {
+            if self.external == ExternalPolicy::Link {
+                return ExternalEntry::Admit;
+            }
+            if let Some(fb) = self.external_fallback.and_then(|i| self.routes.get(i)) {
+                return ExternalEntry::Redirect {
+                    route: None,
+                    fallback: canonical(&fb.pattern),
+                };
+            }
+            return ExternalEntry::Refuse { route: None };
+        };
+        let route = &self.routes[index];
+        if route.external == ExternalPolicy::Link {
+            return ExternalEntry::Admit;
+        }
+        if let Some(fb) = route.external_fallback.and_then(|i| self.routes.get(i)) {
+            return ExternalEntry::Redirect {
+                route: Some(route.name.clone()),
+                fallback: canonical(&fb.pattern),
+            };
+        }
+        ExternalEntry::Refuse {
+            route: Some(route.name.clone()),
+        }
     }
 
     /// Match only declared patterns: a fallback never makes a literal valid.
@@ -286,8 +354,11 @@ impl Table {
     }
 
     /// The declared root-to-leaf chain without ids, or empty on no match.
-    /// Only the leaf carries the incoming query. Notfound belongs to the first
-    /// tab and carries the unmatched location verbatim in canonical form.
+    /// Only the leaf carries the incoming query. Tables with explicit `tab`
+    /// rows keep the tab root beneath every route (and `notfound`); untabbed
+    /// tables follow indentation alone so flat unindented siblings launch as
+    /// `[route]`. An ancestor whose formatted location an earlier route matches
+    /// is left out, so every entry's url matches back to its own screen.
     pub fn chain(&self, location: &str) -> Vec<Destination> {
         let url = canonical(location);
         let Some((index, params)) = self.match_index(&url) else {
@@ -296,25 +367,24 @@ impl Table {
         let Some(root) = self.root_for(index) else {
             return Vec::new();
         };
+        let has_tabs = self.routes.iter().any(|r| r.tab);
         let tab = self.routes[root].name.clone();
         let mut indices = vec![index];
-        if !self.routes[index].notfound {
-            let mut parent = self.routes[index].parent;
-            while *indices.last().unwrap_or(&root) != root {
-                let Some(p) = parent else {
-                    break;
-                };
-                if indices.contains(&p) {
-                    return Vec::new();
-                }
-                let Some(route) = self.routes.get(p) else {
-                    return Vec::new();
-                };
-                indices.push(p);
-                parent = route.parent;
+        let mut parent = self.routes[index].parent;
+        while *indices.last().unwrap_or(&root) != root {
+            let Some(p) = parent else {
+                break;
+            };
+            if indices.contains(&p) {
+                return Vec::new();
             }
+            let Some(route) = self.routes.get(p) else {
+                return Vec::new();
+            };
+            indices.push(p);
+            parent = route.parent;
         }
-        if !indices.contains(&root) {
+        if has_tabs && !indices.contains(&root) {
             indices.push(root);
         }
         indices.reverse();
@@ -324,7 +394,7 @@ impl Table {
         let url_parts = segments(url.split('?').next().unwrap_or(&url));
         indices
             .into_iter()
-            .map(|i| {
+            .filter_map(|i| {
                 let route = &self.routes[i];
                 let anc_canonical = canonical(&route.pattern);
                 let anc_segs = segments(&anc_canonical);
@@ -350,14 +420,24 @@ impl Table {
                     url.clone()
                 } else {
                     let refs: Vec<&str> = values.iter().map(String::as_str).collect();
-                    canonical(&self.path(&route.name, &refs).unwrap_or_default())
+                    let entry_url = canonical(&self.path(&route.name, &refs).unwrap_or_default());
+                    // An earlier route that overlaps this ancestor in part
+                    // (`/item/new` before `/item/:item`) names its location,
+                    // so the ancestor has none of its own and is left out.
+                    if self
+                        .match_pattern_index(&entry_url)
+                        .is_none_or(|(m, _)| m != i)
+                    {
+                        return None;
+                    }
+                    entry_url
                 };
-                Destination {
+                Some(Destination {
                     name: route.name.clone(),
                     url: entry_url,
                     tab: tab.clone(),
                     params: own,
-                }
+                })
             })
             .collect()
     }

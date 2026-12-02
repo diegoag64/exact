@@ -6,7 +6,7 @@
 
 mod android;
 mod mixed;
-pub use mixed::{build_beside, build_mixed, build_mixed_with, hands_out_work};
+pub use mixed::{build_beside, build_mixed, build_mixed_with, hands_out_work, named};
 mod beside;
 pub mod cli;
 mod launch;
@@ -150,14 +150,7 @@ fn with_module_identity(compat: &str, meta: &serde_json::Value) -> Result<String
     ))
 }
 
-/// `logic.rs`'s entry over `embedded_data()`. A linked bake names an unnamed
-/// source by the identity the link carries, as `module.rs` reads `APP`, so
-/// the archive compiles the same for apps that differ only in identity.
-fn embedded_entry(mode: &str, inputs: &serde_json::Value, linked: bool) -> Result<String, String> {
-    // A mixed app's composer places its own children (`.placed(..)`): the entry never wraps it again.
-    let app = linked.then_some(linked::LINKED_APP);
-    contract::rust_entry_composed("ExactEmbeddedData", "embedded_data()", mode, inputs, app)
-}
+/// `logic.rs`'s entry over `embedded_data()` (see [`linked::embedded_entry`]).
 
 /// The module's identity, revision and bytecode accessors. A linked bake
 /// reads the grants and bytecode from the mapped data. A package filling the
@@ -234,6 +227,7 @@ fn build_sources(
     }
     snapback_glue(app)?;
     let stage = Scratch::new(&std::env::temp_dir())?;
+    let declared_rust_roster = composer.is_some();
     let baked = bake_in(
         app,
         &Tools::default(),
@@ -291,14 +285,25 @@ fn build_sources(
         mixed_grants(&meta, rust.map(|(rust, _)| rust), manifest.variant_base())?,
         Some(&baked.entries),
         Some(&meta),
-        &meta["env"],
+        &baked.env_values,
         // A native slot's `native.later()` is work the executor runs.
         native.slot.is_some() || rust.is_some_and(|(_, work)| work),
     )?;
-    // A TypeScript app's update carries its module pair (`typescript/`); a
-    // mixed app's two modules travel as one generation, which no host takes yet.
+    let rust_sources: Vec<String> = meta["rustSources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str().map(str::to_owned))
+        .collect();
+    // A TypeScript app's update carries its module pair (`typescript/`). A
+    // mixed app with an embedded Rust crate (`rustMode == "off"`) that owns no
+    // Contract sources takes signed TypeScript updates automatically (LLP
+    // 1030.007, amended 2026-11-30); paired two-module delivery is not yet
+    // implemented.
     let updating = compat.inputs["store"]["L"] != "0";
-    if updating && rust.is_some() {
+    let embedded_rust_only =
+        declared_rust_roster && compat.inputs["rustMode"] == "off" && rust_sources.is_empty();
+    if updating && rust.is_some() && !embedded_rust_only {
         return Err("a TypeScript and Rust app currently requires deploy.store.<platform> = 0; signed delivery of both modules is not implemented".into());
     }
     // The Apple entry's host: the update composition when the binary has a store.
@@ -361,12 +366,6 @@ fn build_sources(
     // (`exact_data::Mixed::new`, LLP 1153.003 D2).
     if rust.is_some() {
         let plan = exact_plan::Plan::decode(&baked.plan).map_err(|e| format!("{e:?}"))?;
-        let rust_sources: Vec<String> = meta["rustSources"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|name| name.as_str().map(str::to_owned))
-            .collect();
         metadata.push_str(&format!(
             "#[allow(dead_code)]\npub const TYPESCRIPT_SOURCES: &[&str] = &{:?};\n",
             contract::typescript_sources(&plan, &rust_sources)
@@ -391,10 +390,26 @@ fn build_sources(
         } else {
             mode
         };
-        let mut entry = embedded_entry(mode, &compat.inputs, outside && platform != "web")?;
+        let plan = exact_plan::Plan::decode(&baked.plan).map_err(|e| format!("{e:?}"))?;
+        let unreached = linked::ts_unreached(
+            platform,
+            rust.is_some(),
+            updating,
+            &compat,
+            mode,
+            native.slot.is_some(),
+            &plan,
+            &baked.entries,
+            &meta,
+        );
+        let mut entry = linked::embedded_entry(
+            mode,
+            &compat.inputs,
+            outside && platform != "web",
+            unreached,
+        )?;
         // The web entry links what the plan uses (LLP 1047 D3).
         if platform == "web" {
-            let plan = exact_plan::Plan::decode(&baked.plan).map_err(|e| format!("{e:?}"))?;
             entry.push_str(&contract::web_linked(&plan, &compat.inputs));
         }
         replace_changed(&out.join("logic.rs"), entry.as_bytes())?;
@@ -588,6 +603,8 @@ pub struct Baked {
     pub declarations: String,
     /// App identity, grants, ABI and content hashes; not a signing receipt.
     pub receipt: String,
+    /// In-memory raw `import.meta.env` values for `{env:NAME}` preload expansion (LLP 1153 D4.5); never serialized to receipts.
+    pub env_values: serde_json::Value,
     /// Files loaded by the bundler and type checker, for build freshness.
     pub source_inputs: Vec<u8>,
     /// Development-only source locations, keyed by the final plan digest.
@@ -1092,6 +1109,7 @@ fn bake_in(
         "__exact_grants.json",
         "__exact_portable.mjs",
         "__exact_env.json",
+        "__exact_env_values.json",
         "__exact_paths.json",
         "__exact_declarations.json",
         "__exact_packages.json",
@@ -1202,15 +1220,17 @@ fn bake_in(
             .to_string()
             .as_bytes(),
     )?;
-    if let BakeMode::Development {
+    let compiled_js = if let BakeMode::Development {
         compiler: Some(compiler),
     } = mode
     {
-        compiler.compile(stage, &tools.hermesc)?;
+        compiler.compile(stage, &tools.hermesc)
     } else {
-        compile_once(stage, tools)?;
-        compile_bytecode(stage, &tools.hermesc)?;
-    }
+        compile_once(stage, tools).and_then(|()| compile_bytecode(stage, &tools.hermesc))
+    };
+    let env_values = launch::take_values(stage);
+    compiled_js?;
+    let env_values = env_values?;
     let backend: serde_json::Value = serde_json::from_slice(
         &std::fs::read(stage.join("__exact_backend.json")).map_err(|e| e.to_string())?,
     )
@@ -1282,7 +1302,7 @@ fn bake_in(
             .map_or_else(|| e.to_string(), |map| map.bake_error(&e).to_string())
     })?;
     warnings.extend(deferred_warnings);
-    let android_permissions = android::module_permissions(&plan, &grants, &app);
+    let android_permissions = android::module_permissions(&plan, &grants, &app)?;
     let plan = plan.encode();
     let source_map = source_map.map(|map| map.json(&plan));
     let packages = package_code(stage)?.packages;
@@ -1322,6 +1342,7 @@ fn bake_in(
         bytecode,
         declarations,
         receipt,
+        env_values,
         source_inputs: std::fs::read(stage.join("__exact_inputs.json"))
             .map_err(|e| e.to_string())?,
         source_map,

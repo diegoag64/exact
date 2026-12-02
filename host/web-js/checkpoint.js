@@ -24,17 +24,18 @@ function encode(v, t) {
 export function answers(resources, types, sourceTypes) {
   const out = [], open = [], readers = [], instances = [], urls = [];
   const write = (r, type) => {
-    // Leave out an answer not yet given, and a runner's own source (the date, the viewport), which is the reader's
-    // device: the runtime asks it again, as `Runner::document_checkpoint` leaves it out
-    if (r.settled === undefined || r.owned) {
+    // Leave out an answer not yet given, a placeholder, and a runner's own source (the date, the viewport), which is
+    // the reader's device: the runtime asks it again, as `Runner::document_checkpoint` leaves it out
+    if (r.settled === undefined || r.owned || r.placeholder) {
       return;
     }
     const params = sourceTypes[r.source]?.[0] ?? [];
     // List in `open`, for the reader's page to ask again, an answer whose work goes on past the render: a ticket kept
-    // (an open stream, rt.js `land`, or a request still pending; one not yet sent leaves the page to `revalidate`), or
-    // the call that gave it watched a document or was refused storage or visitor credentials (ts-data.js
-    // `refuseInRender`): each of a list's elements by its own answer
-    if (r.ticket || r.renderCall?.watchedInRender || r.renderCall?.refused) {
+    // (an open stream, rt.js `land`, or a request still pending; one not yet sent leaves the page to `revalidate`), a
+    // stale or failed refresh keeping a baked/previous value, or the call that gave it watched a document or was
+    // refused storage or visitor credentials (ts-data.js `refuseInRender`): each of a list's elements by its own
+    // answer
+    if (r.ticket || r.stale || r.failed || r.renderCall?.watchedInRender || r.renderCall?.refused) {
       open.push(out.length);
     }
     if (r.store) {
@@ -48,7 +49,22 @@ export function answers(resources, types, sourceTypes) {
   };
   // a child's resource writes each instance's answer
   resources.forEach(({ r }, i) => r.each ? r.members().forEach(element => write(element, types[i][1])) : r.instances ? r.members().forEach(own => write(own, types[i])) : write(r, types[i]));
+  if (typeof globalThis.__exactViewport === 'function' && Resources.some(r => !r.gone && r.source === 'exactViewport' && usedByEffect(r.node))) {
+    globalThis.__exactViewport();
+  }
   return { answers: `[${out.join(',')}]`, open, readers, instances, ...(!globalThis.__exactProduction ? { urls } : {}) };
+}
+
+function usedByEffect(root) {
+  const seen = new Set(), stack = [root];
+  while (stack.length) {
+    const n = stack.pop();
+    if (!n || n.gone || seen.has(n)) continue;
+    seen.add(n);
+    if (n.effect) return true;
+    for (const o of n.obs) stack.push(o);
+  }
+  return false;
 }
 
 // The JS dev loop's checkpoint handoff. Its separate MIME type keeps rt.js's

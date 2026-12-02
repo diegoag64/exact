@@ -122,13 +122,15 @@ pub(crate) struct DefaultContext {
 }
 
 impl NodeArena {
-    pub(crate) fn refresh_sticky(&mut self, slot: u32) {
+    /// The sets a slot's style puts it in: sticky, a scroller, a box that can reach.
+    pub(crate) fn refresh_style_sets(&mut self, slot: u32) {
         // Sticky for layout: a popover's platform start's sticky is not.
         if crate::style::top_layer::layout_position(self, slot) == crate::PositionType::Sticky {
             self.sticky_slots.insert(slot);
         } else {
             self.sticky_slots.remove(slot);
         }
+        self.refresh_reach_sets(slot);
         // What moves a box in or out of sticky moves it out of or into the
         // top layer: its block follows at the next layout.
         let lifted = crate::style::top_layer::lifted(self, slot);
@@ -149,8 +151,28 @@ impl NodeArena {
         }
     }
 
+    /// Puts the slot in the scrollers or the boxes that can reach, or neither, as its type and
+    /// style make it (`Kernel::scrollers`, `Kernel::reaching_boxes`).
+    pub(crate) fn refresh_reach_sets(&mut self, slot: u32) {
+        let (scrolls, reaches) = crate::kernel::reach_sets(self, slot);
+        for (set, member) in [
+            (&mut self.reach_slots.0, scrolls),
+            (&mut self.reach_slots.1, reaches),
+        ] {
+            if member {
+                set.insert(slot);
+            } else {
+                set.remove(slot);
+            }
+        }
+    }
+
     pub(crate) fn is_neutral_header(&self, slot: u32) -> bool {
-        metrics::column() == Column::Neutral
+        self.is_neutral_header_in(slot, metrics::column())
+    }
+
+    fn is_neutral_header_in(&self, slot: u32, column: Column) -> bool {
+        column == Column::Neutral
             && self.props(slot).str(PropId::SemanticTag) == Some("header")
             && self
                 .parent(slot)
@@ -173,8 +195,8 @@ impl NodeArena {
 
     /// The neutral sheet's large-title line belongs to level-1 text in
     /// the route's first header, outside any dialog or popover.
-    pub(crate) fn neutral_header_title(&self, slot: u32) -> bool {
-        if metrics::column() != Column::Neutral
+    pub(crate) fn neutral_header_title_in(&self, slot: u32, column: Column) -> bool {
+        if column != Column::Neutral
             || self.node_type(slot) != NodeType::Text
             || self.props(slot).str(PropId::AccessibilityRole) != Some("heading")
             || self.props(slot).get(PropId::AccessibilityHeadingLevel) != Some(&PropValue::Int(1))
@@ -190,7 +212,7 @@ impl NodeArena {
             {
                 return false;
             }
-            if header.is_none() && self.is_neutral_header(s) {
+            if header.is_none() && self.is_neutral_header_in(s, column) {
                 header = Some(s);
             }
             at = self.parent(s);

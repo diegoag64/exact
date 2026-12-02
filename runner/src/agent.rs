@@ -418,14 +418,14 @@ fn answer_hold<D: DataSource>(
     }
     match runner.answer_hold(ticket, &reply) {
         Ok(hold) => {
-            // A share has nothing to deliver but its journal line (LLP
-            // 1069.003 D2), so every host's answer is this one.
-            if let ("share", crate::HoldAnswer::Choice(c), Some((_, answered))) = (
-                hold.capability.as_str(),
-                &reply,
-                runner.device_links().share,
-            ) {
-                answered(runner, c, refused.as_deref());
+            // A share or showFile has nothing to deliver but its journal line
+            // (LLP 1069.003 D2, LLP 1069.012 D2), so every host's answer is this one.
+            if let (crate::HoldAnswer::Choice(c), Some(s)) = (&reply, runner.device_links().share) {
+                match hold.capability.as_str() {
+                    "share" => (s.share_answered)(runner, c, refused.as_deref()),
+                    "showFile" => (s.show_file_answered)(runner, c, refused.as_deref()),
+                    _ => {}
+                }
             }
             let mut s = format!("{{\"ticket\":{ticket},\"capability\":");
             quote(&hold.capability, &mut s);
@@ -542,7 +542,8 @@ pub fn shown_value<'a>(props: &exact_kernel::PropList, value: &'a str) -> &'a st
 
 /// `state`'s reply with every string a live password field holds shown as
 /// [`MASKED`], as the tree shows the field: the slot it writes, and a derive
-/// or answer that copies it, are the same secret (LLP 1156.001 D6). A value
+/// or answer that copies it, are the same secret (LLP 1156.001 D6). So is the
+/// value the field shows, its bound value without line breaks. A value
 /// is matched whole, as a JSON string, so a longer string that contains it
 /// is left as it is. `expect state` asks `"reveal":true` to compare, and prints
 /// nothing it read.
@@ -556,9 +557,17 @@ fn masked<D: DataSource>(runner: &Runner<D>, mut s: String) -> String {
             continue;
         };
         if shown_value(node.props, value) == MASKED {
-            let mut secret = String::new();
-            quote(value, &mut secret);
-            s = s.replace(&secret, "\"•••\"");
+            let mut mask = |held: &str| {
+                let mut secret = String::new();
+                quote(held, &mut secret);
+                s = s.replace(&secret, "\"•••\"");
+            };
+            mask(value);
+            // A value of line breaks alone shows nothing, and `""` is no secret.
+            match exact_kernel::control::bound_field_value(node.props) {
+                std::borrow::Cow::Owned(shown) if !shown.is_empty() => mask(&shown),
+                _ => {}
+            }
         }
     }
     s
@@ -789,16 +798,8 @@ pub fn node<D: DataSource>(runner: &Runner<D>, id: u32) -> String {
     }
     // A scroller's terms for its host's writer (LLP 1123 D13, D14), each top right bottom left
     if let Some(t) = kernel.scroll_terms(node.key) {
-        let edges = |v: [f32; 4]| v.map(|x| num(x as f64).to_string()).join(",");
-        let _ = write!(
-            s,
-            ",\"scrollTerms\":{{\"reach\":[{}],\"reserved\":[{}],\"keyboard\":[{}],\"bandReaches\":[{}],\"container\":[{}]}}",
-            edges(t.reach),
-            t.reserved.map(|r| r.map_or("null".into(), |x| num(x as f64).to_string())).join(","),
-            edges(t.keyboard),
-            t.band_reaches.map(|b| b.to_string()).join(","),
-            t.container.map(|c| c.to_string()).join(",")
-        );
+        s.push_str(",\"scrollTerms\":");
+        crate::json::scroll_terms(&t, &mut s);
     }
     // A non-scrolling box's reach (LLP 1123 D13) where it reaches on some edge, each top right
     // bottom left
@@ -806,11 +807,8 @@ pub fn node<D: DataSource>(runner: &Runner<D>, id: u32) -> String {
         .box_reach(node.key)
         .filter(|r| r.iter().any(|&x| x != 0.0))
     {
-        let _ = write!(
-            s,
-            ",\"reach\":[{}]",
-            r.map(|x| num(x as f64).to_string()).join(",")
-        );
+        s.push_str(",\"reach\":");
+        crate::json::edges(r, &mut s);
     }
     // A box's extension (LLP 1123 D13): how far its picture is mirrored past its border box, each
     // top right bottom left
@@ -1021,6 +1019,35 @@ pub fn state_at<D: DataSource>(runner: &Runner<D>, request: &str, observed_ms: f
     // Why each failed resource failed (app farm round 1: a shape refusal
     // showed only in the journal while the view kept its placeholder).
     let _ = write!(s, ",\"mutationRequests\":{}", runner.mutation_requests());
+    let sent = runner.sent_sources();
+    if !sent.is_empty() {
+        s.push_str(",\"sent\":{");
+        for (i, (source, (times, args))) in sent.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            quote(source, &mut s);
+            let _ = write!(s, ":{{\"times\":{times},\"last\":[");
+            let params = plan
+                .sources
+                .iter()
+                .find(|r| plan.str(r.name) == source)
+                .map(|r| r.params);
+            for (j, arg) in args.iter().enumerate() {
+                if j > 0 {
+                    s.push(',');
+                }
+                match params.and_then(|p| p.iter().nth(j)) {
+                    Some(pid) => {
+                        typed_json(plan, plan.source_params[pid.0 as usize].ty, arg, &mut s)
+                    }
+                    None => crate::instance::value_json(arg, &mut s),
+                }
+            }
+            s.push_str("]}");
+        }
+        s.push('}');
+    }
     let failed = runner.failed_resources();
     if !failed.is_empty() {
         s.push_str(",\"failed\":{");
@@ -1031,6 +1058,22 @@ pub fn state_at<D: DataSource>(runner: &Runner<D>, request: &str, observed_ms: f
             quote(name, &mut s);
             s.push(':');
             quote(why, &mut s);
+        }
+        s.push('}');
+    }
+    let failed_muts = runner.failed_mutations();
+    if !failed_muts.is_empty() {
+        s.push_str(",\"mutationFailures\":{");
+        for (i, (name, code, message)) in failed_muts.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            quote(name, &mut s);
+            s.push_str(":{\"code\":");
+            quote(code, &mut s);
+            s.push_str(",\"message\":");
+            quote(message, &mut s);
+            s.push('}');
         }
         s.push('}');
     }
@@ -1217,6 +1260,9 @@ fn delivery<D: DataSource>(runner: &Runner<D>, s: &mut String) {
     s.push_str(",\"buildNumber\":");
     quote(&d.build_number, s);
     let _ = write!(s, ",\"production\":{}", d.production);
+    s.push_str(",\"refusedReason\":");
+    quote(&d.refused_reason, s);
+    let _ = write!(s, ",\"refusedSeq\":{}", d.refused_seq);
     s.push_str(",\"L\":");
     quote(&d.store.to_string(), s);
     s.push_str(",\"E\":[");
@@ -1325,7 +1371,58 @@ fn faults<D: DataSource>(runner: &Runner<D>, request: &str) -> String {
     if after_key(request, "dropStream").is_some() {
         return error("drop stream is unavailable on this host");
     }
-    if let Some(prefix) = field_str(request, "answerStream") {
+    if let Some(source) = field_str(request, "answerSource") {
+        let value: serde_json::Value = match serde_json::from_str(full_request) {
+            Ok(v) => v,
+            Err(e) => return error(&e.to_string()),
+        };
+        let Some(answer) = value["faults"].get("value") else {
+            return error("answer source needs a JSON value");
+        };
+        let Some(row) = runner
+            .plan()
+            .sources
+            .iter()
+            .find(|s| runner.plan().str(s.name) == source)
+        else {
+            return error(&format!(
+                "answer source {source}: the app has no source `{source}`"
+            ));
+        };
+        if let Err(e) = crate::entry::decode_source_answer(runner.plan(), row.ty, answer) {
+            return error(&format!("answer source {source}: {e}"));
+        }
+        if let Err(e) = table.answer_source(&source, answer.clone()) {
+            return error(&e);
+        }
+        runner.announce_source(&source);
+    } else if let Some(source) = field_str(request, "failSource") {
+        let value: serde_json::Value = match serde_json::from_str(full_request) {
+            Ok(v) => v,
+            Err(e) => return error(&e.to_string()),
+        };
+        let message = match value["faults"].get("message") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(s)) => Some(s.as_str()),
+            Some(_) => return error("fail source: message must be a string"),
+        };
+        let times = match value["faults"].get("times") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                Some(n) if n >= 1 => Some(n),
+                _ => return error("fail source: `times` is a positive integer"),
+            },
+        };
+        if let Err(e) = table.arm_source(&source, message, times) {
+            return error(&e);
+        }
+    } else if let Some(source) = field_str(request, "passSource") {
+        if !table.pass_source(&source) {
+            return error(&format!(
+                "pass source \"{source}\": no source fault was armed for it"
+            ));
+        }
+    } else if let Some(prefix) = field_str(request, "answerStream") {
         let value: serde_json::Value = match serde_json::from_str(full_request) {
             Ok(v) => v,
             Err(e) => return error(&e.to_string()),

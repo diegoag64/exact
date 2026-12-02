@@ -9,6 +9,23 @@ use crate::layout::{LayoutMirror, LayoutTree};
 use crate::style::taffy_style;
 
 impl crate::arena::NodeArena {
+    /// Whether the last layout flowed the content from the end of each axis, x then y, so that it
+    /// overflows past the start, where its scroll origin lies (right to left, `row-reverse`,
+    /// `column-reverse`, `wrap-reverse`; Taffy's `ScrollableOverflow::is_reversed`).
+    pub(crate) fn content_reversed(&self, slot: u32) -> [bool; 2] {
+        self.contents[slot as usize].1
+    }
+}
+
+impl<'a> crate::NodeRef<'a> {
+    /// Whether the last layout flowed this node's content from the end of each axis, x then y
+    /// (right to left, `row-reverse`, `column-reverse`, `wrap-reverse`).
+    pub fn content_reversed(&self) -> [bool; 2] {
+        self.arena.content_reversed(self.slot)
+    }
+}
+
+impl crate::arena::NodeArena {
     /// The last layout's scrollport in root coordinates, inside the borders and classic scrollbars.
     pub(crate) fn scrollport(&self, slot: u32) -> Option<Frame> {
         let inset = self.inset(slot)?;
@@ -50,12 +67,17 @@ impl Kernel {
     /// lay out, the browser's), is in no root's layout or was under
     /// `display: none` when last laid out.
     pub fn laid_out_frame(&self, key: NodeKey) -> Option<(Frame, bool)> {
+        let slot = self.laid_out_slot(key)?;
+        Some((self.arena.frame(slot), self.unsettled(slot)))
+    }
+
+    pub(super) fn laid_out_slot(&self, key: NodeKey) -> Option<u32> {
         let slot = self.arena.resolve(key)?;
         if self.arena.is_inline_run(slot) || self.arena.flags(slot).has(NodeFlags::CREATED) {
             return None;
         }
         self.root_above(slot)?;
-        Some((self.arena.frame(slot), self.unsettled(slot)))
+        Some(slot)
     }
 
     /// A node's border box as if its `height` were `auto`, with presented
@@ -190,8 +212,8 @@ impl Kernel {
                         let cs = self.arena.style(c);
                         c == slot
                             || (cs.display != crate::Display::None
-                                && crate::style::top_layer::layout_position(&self.arena, c)
-                                    != crate::PositionType::Absolute)
+                                && !crate::style::top_layer::layout_position(&self.arena, c)
+                                    .is_out_of_flow())
                     })
                     .collect();
             }
@@ -460,6 +482,27 @@ impl Kernel {
             at = self.arena.parent(s);
         }
         self.arena.is_root(top).then_some(top)
+    }
+
+    /// Whether layout under `key` still stands in for a size a host reports
+    /// and has not yet: a replaced element's natural size, or a control's or a
+    /// native module's (LLP 1069.001 D3, LLP 1024 D4), which until then lays
+    /// out at a fallback. A hidden node takes no room, and a determinate
+    /// progress bar's size is its own whatever its host reports.
+    pub fn awaits_host_size(&self, key: NodeKey) -> bool {
+        let Some(slot) = self.arena.resolve(key) else {
+            return false;
+        };
+        self.arena.subtree(slot).into_iter().any(|s| {
+            let node_type = self.arena.node_type(s);
+            !self.arena.flags(s).has(NodeFlags::HIDDEN)
+                && self.arena.intrinsic(s).is_none()
+                && (node_type.is_replaced()
+                    || matches!(node_type, NodeType::Control | NodeType::NativeView))
+                && crate::ControlKind::of(node_type, self.arena.props(s))
+                    != Some(crate::ControlKind::ProgressBar)
+                && self.arena.props(s).str(crate::PropId::SemanticTag) != Some("audio")
+        })
     }
 
     /// Whether text under `slot` is estimated, or an image or video still

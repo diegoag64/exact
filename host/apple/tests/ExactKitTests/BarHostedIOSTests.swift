@@ -446,6 +446,94 @@ final class BarHostedIOSTests: XCTestCase {
         XCTAssertEqual(second.trailing.map(\.id), [6])
     }
 
+    func testABoxedButtonKeepsItsSymbolWordsAndAccessibleName() throws {
+        let p = route([
+            ["op": "create", "id": 4, "kind": "button", "handlers": ["press"]],
+            ["op": "create", "id": 5, "kind": "view", "style": ["display": "flex", "column_gap": 6, "align_items": "center"]],
+            ["op": "create", "id": 6, "kind": "view"],
+            ["op": "create", "id": 7, "kind": "image", "props": ["imageSource": "symbol:add", "symbolName": "plus", "accessibilityLabel": "Plus"]],
+            text(8, "Add", ["semanticTag": "p"]),
+        ], kids: [4], more: [
+            ["op": "children", "id": 4, "ids": [5]], ["op": "children", "id": 5, "ids": [6]],
+            ["op": "children", "id": 6, "ids": [7, 8]],
+        ])
+        let shape = try XCTUnwrap(bar(p).trailing.first)
+        XCTAssertEqual(shape.title, "Add")
+        XCTAssertNotNil(shape.image(dimmed: false))
+        let controller = RouteController(try XCTUnwrap(p.views[1]))
+        func item() throws -> UIBarButtonItem {
+            try XCTUnwrap(p.navigationHost.barItems(bar(p).trailing, controller).first)
+        }
+        XCTAssertEqual(try item().accessibilityLabel, "Plus Add")
+        p.apply(wireBatch([["op": "children", "id": 6, "ids": [7]]]))
+        XCTAssertEqual(try item().accessibilityLabel, "Plus")
+        p.apply(wireBatch([["op": "props", "id": 4, "set": ["accessibilityLabel": "New"], "clear": []]]))
+        XCTAssertEqual(try item().accessibilityLabel, "New")
+        p.apply(wireBatch([
+            ["op": "props", "id": 4, "set": [:], "clear": ["accessibilityLabel"]],
+            ["op": "props", "id": 7, "set": [:], "clear": ["accessibilityLabel"]],
+        ]))
+        XCTAssertNil(try item().accessibilityLabel)
+    }
+
+    func testTextNodesSupplyWordsToAButtonBadgeAndReadoutRegardlessOfTag() throws {
+        let time = ["semanticTag": "time"]
+        let p = route([
+            ["op": "create", "id": 4, "kind": "button", "handlers": ["press"]],
+            text(5, "2 minutes ago", time),
+            ["op": "create", "id": 6, "kind": "button", "handlers": ["press"]],
+            ["op": "create", "id": 7, "kind": "view", "style": dot],
+            text(8, "0:42", time), status(9), text(10, "Updated", ["semanticTag": "p"]),
+            text(11, "at", ["semanticTag": "strong"]), text(12, "about", ["semanticTag": "em"]),
+            text(13, "3 PM", time),
+        ], kids: [4, 6, 9], more: [
+            ["op": "children", "id": 4, "ids": [5]], ["op": "children", "id": 6, "ids": [7]],
+            ["op": "children", "id": 7, "ids": [8]], ["op": "children", "id": 9, "ids": [10, 11, 12, 13]],
+        ])
+        let controller = RouteController(try XCTUnwrap(p.views[1]))
+        let shape = try bar(p)
+        let items = p.navigationHost.barItems(shape.trailing, controller)
+        XCTAssertEqual(items.first?.title, "2 minutes ago")
+        let badge = try XCTUnwrap(shape.trailing.first { $0.id == 6 }?.badge)
+        XCTAssertEqual(badge.text, "0:42")
+        XCTAssertNotNil(items.dropFirst().first?.image)
+        XCTAssertEqual(items.last?.customView?.accessibilityElements?.compactMap {
+            ($0 as? UIAccessibilityElement)?.accessibilityLabel
+        }, ["Updated at about 3 PM"])
+    }
+
+    func testABlankTextDoesNotTakeTheSubtitle() throws {
+        let p = route([
+            text(4, ""), text(5, " "), text(6, "2 minutes ago", ["semanticTag": "time"]),
+            text(7, " "), ["op": "create", "id": 8, "kind": "view"],
+        ], kids: [4, 5, 6, 7])
+        func check() throws {
+            let group = try XCTUnwrap(bar(p).group)
+            XCTAssertEqual(group.subtitle, "2 minutes ago")
+            XCTAssertEqual(group.placed.map(\.id), [6])
+        }
+        try check()
+        p.apply(wireBatch([
+            ["op": "children", "id": 2, "ids": [8]], ["op": "children", "id": 8, "ids": [3, 4, 5, 6, 7]],
+        ]))
+        try check()
+        p.apply(wireBatch([["op": "props", "id": 6, "set": ["text": "3 minutes ago"], "clear": []]]))
+        XCTAssertEqual(try bar(p).group?.subtitle, "3 minutes ago")
+    }
+
+    func testABlankTextDoesNotSupplyWordsToAGlyphLine() throws {
+        let p = route([
+            ["op": "create", "id": 4, "kind": "view", "style": ["display": "flex"]],
+            ["op": "create", "id": 5, "kind": "image", "props": ["imageSource": "symbol:sf/bell.slash", "symbolName": "bell.slash"]],
+            text(6, " "), text(7, "Muted"),
+        ], kids: [4], more: [["op": "children", "id": 4, "ids": [5, 6, 7]]])
+        let group = try XCTUnwrap(bar(p).group)
+        XCTAssertEqual(group.glyphs, [.init(symbol: "bell.slash", text: ""), .init(symbol: nil, text: "Muted")])
+        XCTAssertEqual(group.subtitle, "Muted")
+        p.apply(wireBatch([["op": "children", "id": 4, "ids": [5, 6]]]))
+        XCTAssertNil(try bar(p).group, "a symbol without words is not a glyph line")
+    }
+
     /// A second text after the subtitle is no item; once the first goes, it
     /// is the subtitle.
     func testASecondTextIsNoItemAndTheSubtitleOnceTheFirstGoes() throws {
@@ -603,6 +691,154 @@ final class BarHostedIOSTests: XCTestCase {
         XCTAssertEqual(element.accessibilityLabel, "Sync")
     }
 
+    /// What is built for VoiceOver alone leaves out a run `aria-hidden` takes out, on it or on a run around
+    /// it, an image in the text among them: a readout's name and value, and a bar button's label, whose
+    /// drawn title keeps the run.
+    func testReadoutNamesAndValuesOmitAriaHiddenRuns() throws {
+        let quiet = ["accessibilityElementsHidden": "true"]
+        func image(_ id: Int, in paragraph: Int, _ label: String, _ more: [String: String] = [:]) -> [String: Any] {
+            ["id": id, "parent": paragraph, "paint": true, "props": ["text": "\u{fffc}", "inlineBox": "12 12 0 0", "accessibilityLabel": label].merging(more) { $1 }]
+        }
+        func runs(_ id: Int) -> [String: Any] {
+            ["op": "paragraph", "id": id, "runs": [
+                ["id": id + 1, "parent": id, "paint": true, "props": ["text": "Ready"]],
+                ["id": id + 2, "parent": id, "paint": true, "props": ["text": " ●", "accessibilityElementsHidden": "true"]],
+                ["id": id + 3, "parent": id, "paint": false, "props": quiet],
+                ["id": id + 4, "parent": id + 3, "paint": true, "props": ["text": " now"]],
+                image(id + 5, in: id, " done"), image(id + 6, in: id, " mark", quiet),
+            ]]
+        }
+        let p = route([status(4, ["accessibilityLabel": "Sync"]), ["op": "create", "id": 10, "kind": "text"], status(5), ["op": "create", "id": 20, "kind": "text"],
+                       ["op": "create", "id": 6, "kind": "button", "handlers": ["press"]], ["op": "create", "id": 30, "kind": "text"]],
+                      kids: [4, 5, 6], more: [["op": "children", "id": 4, "ids": [10]], ["op": "children", "id": 5, "ids": [20]], ["op": "children", "id": 6, "ids": [30]]])
+        p.apply(wireBatch([runs(10), runs(20), ["op": "paragraph", "id": 30, "runs": [
+            ["id": 31, "parent": 30, "paint": true, "props": ["text": "Live"]],
+            ["id": 32, "parent": 30, "paint": true, "props": ["text": " ●"].merging(quiet) { $1 }],
+        ]]]))
+        let route = RouteController(try XCTUnwrap(p.views[1]))
+        let shape = try bar(p)
+        let items = p.navigationHost.barItems(shape.trailing, route)
+        let labelled = try XCTUnwrap(stops(in: try XCTUnwrap(items.first?.customView)).first)
+        XCTAssertEqual(labelled.accessibilityLabel, "Sync")
+        XCTAssertEqual(labelled.accessibilityValue, "Ready done")
+        XCTAssertEqual(stops(in: try XCTUnwrap(items.dropFirst().first?.customView)).map(\.accessibilityLabel), ["Ready done"])
+        XCTAssertEqual(shape.trailing.last?.title, "Live ●")
+        XCTAssertEqual(shape.trailing.last?.label, "Live")
+    }
+
+    func testReadoutNamesAndValuesOmitControlsWithTheirOwnStops() throws {
+        _ = try checkReadoutNamesAndValues()
+    }
+
+    func testAReadoutsSwitchKeepsItsOwnStop() throws {
+        guard Presenter.axRuntimeLoaded else { throw missing("accessibility", "UIKit exposes the switch with its accessibility runtime") }
+        let (view, toggle) = try checkReadoutNamesAndValues()
+        let switchStops = stops(in: view)
+        XCTAssertEqual(switchStops.map(\.accessibilityLabel), ["Notifications", "Alerts"])
+        XCTAssertTrue(switchStops.last === toggle)
+    }
+
+    private func checkReadoutNamesAndValues() throws -> (UIView, UISwitch) {
+        func button(_ id: Int) -> [String: Any] { ["op": "create", "id": id, "kind": "button", "handlers": ["press"]] }
+        let alerts: [String: Any] = ["op": "create", "id": 16, "kind": "control",
+                                     "props": ["type": "checkbox", "accessibilityRole": "switch", "accessibilityLabel": "Alerts"]]
+        let p = route([status(4), text(5, "Offline"), button(6), text(7, "Retry"),
+                       status(8, ["accessibilityLabel": "Sync"]), text(9, "Failed"), button(10), text(11, "Again"),
+                       status(12), button(13), text(14, "Reconnect"), status(15), alerts, text(17, "Notifications")],
+                      kids: [4, 8, 12, 15],
+                      more: [["op": "children", "id": 4, "ids": [5, 6]], ["op": "children", "id": 6, "ids": [7]],
+                             ["op": "children", "id": 8, "ids": [9, 10]], ["op": "children", "id": 10, "ids": [11]],
+                             ["op": "children", "id": 12, "ids": [13]], ["op": "children", "id": 13, "ids": [14]],
+                             ["op": "children", "id": 15, "ids": [17, 16]]])
+        let route = RouteController(try XCTUnwrap(p.views[1]))
+        let shape = try bar(p)
+        XCTAssertEqual(shape.trailing.map(\.id), [4, 8, 12, 15])
+        let items = p.navigationHost.barItems(shape.trailing, route)
+        let nameless = try XCTUnwrap(items.first?.customView)
+        XCTAssertEqual(stops(in: nameless).map(\.accessibilityLabel), ["Offline", "Retry"])
+        XCTAssertEqual(nameless.largeContentTitle, "Offline")
+        XCTAssertEqual((items[0].menuRepresentation as? UIAction)?.title, "Offline")
+        let labelledView = try XCTUnwrap(items.dropFirst().first?.customView)
+        let labelled = stops(in: labelledView)
+        XCTAssertEqual(labelled.map(\.accessibilityLabel), ["Sync", "Again"])
+        XCTAssertEqual(labelled.first?.accessibilityValue, "Failed")
+        XCTAssertEqual(labelledView.largeContentTitle, "Sync, Failed")
+        XCTAssertEqual((items[1].menuRepresentation as? UIAction)?.title, "Sync")
+        let buttonOnly = try XCTUnwrap(items.dropFirst(2).first?.customView)
+        XCTAssertEqual(stops(in: buttonOnly).map(\.accessibilityLabel), ["Reconnect"])
+        XCTAssertNil(buttonOnly.largeContentTitle)
+        XCTAssertNil(items[2].menuRepresentation)
+        let switchReadout = try XCTUnwrap(items.dropFirst(3).first?.customView as? HostedItemView)
+        let toggle = try XCTUnwrap(p.controls.controls[16] as? UISwitch)
+        XCTAssertEqual(stops(in: switchReadout).first?.accessibilityLabel, "Notifications")
+        XCTAssertEqual((items[3].menuRepresentation as? UIAction)?.title, "Notifications")
+        XCTAssertEqual(switchReadout.largeContentTitle, "Notifications")
+        p.apply(wireBatch([["op": "props", "id": 12, "set": ["accessibilityLabel": "Network"]]]))
+        let namedButtonOnly = stops(in: buttonOnly)
+        XCTAssertEqual(namedButtonOnly.map(\.accessibilityLabel), ["Network", "Reconnect"])
+        XCTAssertNil(namedButtonOnly.first?.accessibilityValue)
+        XCTAssertEqual(buttonOnly.largeContentTitle, "Network")
+        XCTAssertEqual((items[2].menuRepresentation as? UIAction)?.title, "Network")
+        return (switchReadout, toggle)
+    }
+
+    func testAReadoutSpeaksAnInlineLinkOnce() throws {
+        let p = route([status(4), ["op": "create", "id": 5, "kind": "text"]],
+                      kids: [4], more: [["op": "children", "id": 4, "ids": [5]]])
+        p.apply(wireBatch([["op": "paragraph", "id": 5, "runs": [
+            ["id": 6, "parent": 5, "paint": true, "props": ["text": "Offline "]],
+            ["id": 7, "parent": 5, "paint": true, "props": ["text": "Retry", "href": "/retry"]],
+        ]]]))
+        let route = RouteController(try XCTUnwrap(p.views[1]))
+        let item = try XCTUnwrap(p.navigationHost.barItems(try bar(p).trailing, route).first)
+        let view = try XCTUnwrap(item.customView as? HostedItemView)
+        XCTAssertEqual((item.menuRepresentation as? UIAction)?.title, "Offline")
+        let readoutStops = stops(in: view)
+        XCTAssertEqual(readoutStops.map(\.accessibilityLabel), ["Offline", "Retry"])
+        let link = try XCTUnwrap(readoutStops.last as? UIAccessibilityElement)
+        XCTAssertEqual(link.accessibilityTraits, .link)
+        XCTAssertEqual((link as? InspectionOwned)?.inspectionViewId, 7)
+    }
+
+    /// A native control is made after the batch's ops: the readout it joins is named without it once it
+    /// is. A readout that is itself a control speaks at that stop alone.
+    func testAReadoutIsNamedOnceItsControlsAreMade() throws {
+        func checkbox(_ id: Int, _ role: String, _ label: String) -> [String: Any] {
+            ["op": "create", "id": id, "kind": "control", "props": ["type": "checkbox", "accessibilityRole": role, "accessibilityLabel": label]]
+        }
+        let p = route([status(4), text(5, "Online"), checkbox(7, "status", "Armed")], kids: [4, 7], more: [["op": "children", "id": 4, "ids": [5]]])
+        let route = RouteController(try XCTUnwrap(p.views[1]))
+        let shape = try bar(p)
+        XCTAssertEqual(shape.trailing.map(\.hosted), [true, true])
+        let items = p.navigationHost.barItems(shape.trailing, route)
+        let online = try XCTUnwrap(items.first?.customView as? HostedItemView)
+        XCTAssertEqual(stops(in: online).first?.accessibilityLabel, "Online")
+        p.apply(wireBatch([checkbox(6, "switch", "Alerts"), ["op": "children", "id": 4, "ids": [5, 6]], ["op": "props", "id": 5, "set": ["text": "Connected"]]]))
+        XCTAssertNotNil(p.controls.controls[6])
+        XCTAssertEqual(stops(in: online).first?.accessibilityLabel, "Connected")
+        XCTAssertEqual(online.largeContentTitle, "Connected")
+        XCTAssertEqual((items.first?.menuRepresentation as? UIAction)?.title, "Connected")
+        let armed = try XCTUnwrap(items.last?.customView as? HostedItemView)
+        XCTAssertNotNil(p.controls.controls[7])
+        XCTAssertFalse(armed.accessibilityElements?.first is UIAccessibilityElement, "no stop of the readout's")
+        XCTAssertNil(armed.largeContentTitle)
+        XCTAssertNil(items.last?.menuRepresentation)
+    }
+
+    /// A Markdown atom's element is its paragraph's: the atom keeps its stop, and the words around it
+    /// stay the readout's.
+    func testAReadoutKeepsTheWordsAroundAMarkdownAtom() throws {
+        let words: [String: Any] = ["op": "create", "id": 5, "kind": "text", "handlers": ["atompress"], "props": [
+            "text": "Assigned to [Ada](act:ada)", "markup": "markdown",
+            "atoms": #"[{"name":"act","link":"act:","role":"button"}]"#, "atomFaces": #"[{"source":"[Ada](act:ada)","label":"Ada"}]"#,
+        ]]
+        let p = route([status(4), words], kids: [4], more: [["op": "children", "id": 4, "ids": [5]]])
+        let route = RouteController(try XCTUnwrap(p.views[1]))
+        let view = try XCTUnwrap(p.navigationHost.barItems(try bar(p).trailing, route).first?.customView as? HostedItemView)
+        XCTAssertEqual(view.accessibilityElements?.count, 2, "the readout and the atom")
+        XCTAssertEqual((view.accessibilityElements?.first as? UIAccessibilityElement)?.accessibilityLabel, "Assigned to Ada")
+    }
+
     func testANamelessReadoutAddsNoVoiceOverStop() throws {
         let p = route([status(4), progress(5), text(6, "Hidden", style: ["visibility": "hidden"])],
                       kids: [4], more: [["op": "children", "id": 4, "ids": [5, 6]]])
@@ -702,6 +938,10 @@ final class BarHostedIOSTests: XCTestCase {
     /// tap on the item; a readout is hosted, its entry in UIKit's overflow
     /// menu its name, dimmed. On History a native button's `color` is its
     /// item's tint, and a filled button of one compiled text is UIKit's item.
+    /// On About a readout's unsaid colour is the label's in the bar's traits:
+    /// in a light bar over a dark window, the words of a readout under a
+    /// `color-scheme="dark"` box are dark, and a readout that writes its own
+    /// scheme keeps it.
     func testALinkItemAndAReadoutDoWhatTheElementDoes() throws {
         guard UIApplication.shared.connectedScenes.first is UIWindowScene else { throw missing("scene", "a link item follows through the app, which a hosted test has") }
         let session = try session(), p = session.presenter
@@ -728,6 +968,16 @@ final class BarHostedIOSTests: XCTestCase {
         XCTAssertNil(try item("note-button", on: history).customView, "UIKit's own item")
         try XCTUnwrap(item("about-link", on: history).target as? BarPress).press()
         until("a tap on the item followed the link") { nav.viewControllers.count == 3 }
+        let unsaid = try node("unsaid-text"), dark = try node("dark-text")
+        // UIKit shows a readout before the kernel hears it is the bar's item; its rows come again once it has.
+        until("About's readouts are in its bar, in the bar's rows") {
+            unsaid.isDescendant(of: nav.navigationBar) && dark.isDescendant(of: nav.navigationBar) && unsaid.colorScheme == .unspecified
+        }
+        window.overrideUserInterfaceStyle = .dark
+        nav.navigationBar.overrideUserInterfaceStyle = .light
+        window.updateTraitsIfNeeded()
+        XCTAssertEqual(unsaid.textChannels("text_color"), [0, 0, 0, 255], "the bar's light label colour, not the box's or the window's")
+        XCTAssertEqual(dark.textChannels("text_color"), [255, 255, 255, 255], "a scheme written on the readout is kept")
     }
 
     /// LLP 1141.004 D3: at the accessibility text sizes a long press shows a readout in the Large Content
@@ -804,6 +1054,95 @@ final class BarHostedIOSTests: XCTestCase {
         // `auto` is UIKit's own colour
         p.apply(wireBatch([["op": "style", "id": 5, "style": ["accent_color": "auto", "written": ["accent_color"]]]]))
         XCTAssertEqual(indicator.color, ControlHost.platformInk, "`auto` leaves UIKit's")
+    }
+
+    /// A button `visibility` hides, with all it holds, is no item: UIKit's bar keeps no room for an item
+    /// it does not show, where the page keeps the button's box. A hidden button is an item while
+    /// something in it computes `visible`, and again once it is shown.
+    func testAButtonVisibilityHidesWholeIsNoItemAndKeepsNoRoom() throws {
+        let hidden: [String: Any] = ["visibility": "hidden"]
+        let symbol = ["imageSource": "symbol:sf/bell.slash", "symbolName": "bell.slash"]
+        let p = route([["op": "create", "id": 4, "kind": "button", "props": ["href": "/help", "accessibilityLabel": "Help"], "style": hidden],
+                       ["op": "create", "id": 5, "kind": "image", "props": symbol, "style": hidden],
+                       ["op": "create", "id": 6, "kind": "button", "handlers": ["press"], "style": hidden], text(7, "Sync", style: hidden),
+                       ["op": "create", "id": 8, "kind": "button", "handlers": ["press"], "style": hidden], text(9, "Shown"),
+                       ["op": "create", "id": 10, "kind": "button", "handlers": ["press"], "style": hidden],
+                       ["op": "create", "id": 11, "kind": "image", "props": ["imageSource": "https://example.com/photo.png"]]],
+                      kids: [4, 6, 8, 10],
+                      more: [["op": "children", "id": 4, "ids": [5]], ["op": "children", "id": 6, "ids": [7]], ["op": "children", "id": 8, "ids": [9]],
+                             ["op": "children", "id": 10, "ids": [11]]])
+        XCTAssertEqual(try bar(p).trailing.map(\.id), [8, 10], "only the buttons holding what computes `visible`, a picture too")
+        XCTAssertEqual(try bar(p).trailing.first?.title, "Shown")
+        XCTAssertEqual(try bar(p).unseen.map(\.id), [4, 6])
+        let route = RouteController(try XCTUnwrap(p.views[1]))
+        XCTAssertEqual(p.navigationHost.barItems(try bar(p).trailing, route).count, 2, "no item, so no room")
+        p.apply(wireBatch([["op": "style", "id": 4, "style": [:]], ["op": "style", "id": 5, "style": [:]]]))
+        XCTAssertEqual(try bar(p).trailing.map(\.id), [4, 8, 10], "shown, the link is an item")
+        XCTAssertEqual(try bar(p).trailing.first?.symbol, "bell.slash")
+    }
+
+    /// A readout is in the overflow menu by its name (D3), the one VoiceOver has for it in the bar. Where
+    /// VoiceOver finds no readout there (`aria-hidden` on it or on a box around it, or words `visibility`
+    /// hides) it has no entry: UIKit's menu has no row VoiceOver passes over. A hidden readout whose words
+    /// compute `visible` has both. The entry follows the name.
+    func testAReadoutVoiceOverPassesOverHasNoOverflowEntry() throws {
+        let quiet = ["accessibilityElementsHidden": "true"]
+        let p = route([status(4, quiet), text(5, "Idle"), ["op": "create", "id": 6, "kind": "view", "props": quiet], status(7), text(8, "Saved"),
+                       status(9), text(10, "Live"), status(11), progress(12), text(13, "Hidden", style: ["visibility": "hidden"]),
+                       status(14, style: ["visibility": "hidden"]), text(15, "Seen")],
+                      kids: [4, 6, 9, 11, 14],
+                      more: [["op": "children", "id": 4, "ids": [5]], ["op": "children", "id": 6, "ids": [7]], ["op": "children", "id": 7, "ids": [8]],
+                             ["op": "children", "id": 9, "ids": [10]], ["op": "children", "id": 11, "ids": [12, 13]], ["op": "children", "id": 14, "ids": [15]]])
+        let route = RouteController(try XCTUnwrap(p.views[1]))
+        let made = p.navigationHost.barItems(try bar(p).trailing, route).filter { $0.customView is HostedItemView }
+        func entries() -> [String?] { made.map { ($0.menuRepresentation as? UIAction)?.title } }
+        func counts() throws -> [Int] { try made.map { stops(in: try XCTUnwrap($0.customView)).count } }
+        XCTAssertEqual(entries(), [nil, nil, "Live", nil, "Seen"], "no name, so no entry")
+        XCTAssertEqual(try counts(), [0, 0, 1, 0, 1])
+        p.apply(wireBatch([["op": "props", "id": 4, "clear": ["accessibilityElementsHidden"]], ["op": "props", "id": 6, "clear": ["accessibilityElementsHidden"]]]))
+        XCTAssertEqual(entries(), ["Idle", "Saved", "Live", nil, "Seen"], "the entries return with the names")
+        XCTAssertEqual(try counts(), [1, 1, 1, 0, 1])
+        p.apply(wireBatch([["op": "props", "id": 9, "set": quiet]]))
+        XCTAssertEqual(entries(), ["Idle", "Saved", nil, nil, "Seen"], "and go with them")
+        XCTAssertEqual(try counts(), [1, 1, 0, 0, 1])
+    }
+
+    /// On a pushed route laid out by the kernel, where a hidden link's symbol computes hidden with it: the
+    /// link has no item, and the agent's tap on it is refused and follows nothing, also where the tap's own
+    /// pointer handlers hide it. An item's press after its link is hidden follows nothing either. A native
+    /// button `visibility` hides has no item. Shown, the link is an item the tap follows.
+    func testALinkVisibilityHidesTakesNoTapUntilItIsShown() throws {
+        guard UIApplication.shared.connectedScenes.first is UIWindowScene else { throw missing("scene", "a link item follows through the app, which a hosted test has") }
+        let session = try session(), p = session.presenter
+        let nav = try XCTUnwrap(p.navigationHost.primaryNavigation)
+        for (link, depth) in [("history-link", 2), ("about-link", 3)] {
+            p.press(try node(link, in: p).id)
+            until("\(link) is followed") { nav.viewControllers.count == depth && nav.transitionCoordinator == nil }
+        }
+        let history = nav.viewControllers[1], about = try XCTUnwrap(nav.topViewController as? RouteController)
+        XCTAssertNotNil(shown("stop", on: history), "History's shown items")
+        XCTAssertNil(shown("hidden-button", on: history), "none for a native button")
+        let link = try node("hidden-link", in: p), show = try node("show-link", in: p), hide = try node("hide-link", in: p)
+        XCTAssertNil(shown("hidden-link", on: about), "no item")
+        let refused = p.navigationHost.activateChrome(link)
+        XCTAssertNotNil(refused?["error"], "\(refused ?? [:])")
+        p.press(show.id)
+        until("the shown link is an item") { self.shown("hidden-link", on: about) != nil }
+        let press = try XCTUnwrap(item("hidden-link", on: about).target as? BarPress)
+        let raced = p.navigationHost.activateChrome(link, before: { _ in
+            p.press(hide.id)
+            self.until("the tap's pointer handlers hid the link") { link.cssVisibilityHidden }
+            return true
+        })
+        XCTAssertNotNil(raced?["error"], "\(raced ?? [:])")
+        press.press()
+        waitForMainQueue()
+        XCTAssertEqual(nav.viewControllers.count, 3, "no tap or press followed the hidden link")
+        p.press(show.id)
+        until("the link is an item again") { self.shown("hidden-link", on: about) != nil }
+        let reply = p.navigationHost.activateChrome(link)
+        XCTAssertNil(reply?["error"], "\(reply ?? [:])")
+        until("the agent's tap followed the shown link") { nav.viewControllers.count == 1 }
     }
 }
 #endif

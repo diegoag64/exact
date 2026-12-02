@@ -30,7 +30,7 @@ pub(super) struct Layers {
 }
 
 impl Surfaces {
-    pub(crate) fn detach_painter_window(&mut self) {
+    fn detach_window_canvas(&mut self) {
         if let Some(abi) = self
             .window_artifact
             .take()
@@ -39,6 +39,10 @@ impl Surfaces {
             unsafe { abi.symbol::<unsafe extern "C" fn()>(b"gpu_window_detach")() };
         }
         self.window_layers = None;
+    }
+
+    pub(crate) fn detach_painter_window(&mut self) {
+        self.detach_window_canvas();
         self.direct_window = None;
         self.startup_device = None;
         self.preparing_device = None;
@@ -46,6 +50,16 @@ impl Surfaces {
     }
 
     pub(super) fn window_canvas(&self) -> Option<u32> {
+        // An HWND that has presented through a flip-model swap chain cannot
+        // switch back to the CPU window upload after detaching the swap chain.
+        // Keep overlay windows on readback even when they have no cutout.
+        if self
+            .window_owner
+            .as_ref()
+            .is_some_and(exact_ink::device::d3d11::Window::has_unpainted)
+        {
+            return None;
+        }
         if self.canvases.len() != 1 {
             return None;
         }
@@ -89,19 +103,13 @@ impl<D: DataSource> Presenter<D> {
             .flatten();
         if let Some(view) = candidate {
             let artifact = &self.surfaces.canvases[&view].artifact;
-            if let Some(previous) = self
+            if self
                 .surfaces
                 .window_artifact
                 .as_ref()
-                .filter(|old| *old != artifact)
+                .is_some_and(|old| old != artifact)
             {
-                if let Some(abi) = self.surfaces.abis.get(previous) {
-                    unsafe {
-                        abi.symbol::<unsafe extern "C" fn()>(b"gpu_window_detach")();
-                    }
-                }
-                self.surfaces.window_artifact = None;
-                self.surfaces.window_layers = None;
+                self.surfaces.detach_window_canvas();
             }
             let cached = !self.dirty()
                 && self.surfaces.placements(&self.host, true).is_empty()
@@ -181,11 +189,14 @@ impl<D: DataSource> Presenter<D> {
         }
         self.surfaces.window_layers = None;
         if self.surfaces.window_artifact.is_none() {
-            return Ok(self.frame_for(crate::paint::FrameTarget::Window));
+            let frame = self.frame_for(crate::paint::FrameTarget::Window);
+            self.keep_shown(frame.as_ref(), self.brush.scale);
+            return Ok(frame);
         }
         let frame = self
             .frame_for(crate::paint::FrameTarget::Window)
             .expect("CPU window frame has pixels");
+        self.keep_shown(Some(&frame), self.brush.scale);
         if let Some(abi) = self
             .surfaces
             .window_artifact
@@ -423,6 +434,7 @@ impl DirectWindow {
         use exact_ink::device::Device;
         device.attach_window(self.window.clone(), size)?;
         let pixels = p.frame();
+        p.keep_shown(Some(&pixels), p.brush.scale);
         let target = device.create_target(size[0], size[1])?;
         device.upload_texture(target, [0, 0], size, pixels.data())?;
         self.ever_presented |= device.present(target)? > 0.;
@@ -556,6 +568,7 @@ impl DirectWindow {
             self.use_cpu(p, "WARP composition recovery");
         }
         let pixels = p.frame();
+        p.keep_shown(Some(&pixels), p.brush.scale);
         if self.fallback.is_none() && retry_due {
             let opened = (|| {
                 let mut d = (self.open)(true)?;

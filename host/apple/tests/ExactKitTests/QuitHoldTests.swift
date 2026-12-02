@@ -1,6 +1,9 @@
 import XCTest
 @testable import ExactKit
 @testable import ExactNativeViews
+#if os(macOS)
+import AppKit
+#endif
 
 /// LLP 1097 D10: a quit is held while the module's storage lands, and let
 /// go when it has or when the bound passes.
@@ -52,6 +55,40 @@ final class QuitHoldTests: XCTestCase {
         XCTAssertEqual(probe.ended, 1)
         XCTAssertFalse(hold.holding)
     }
+
+    func testCancelStopsHoldingWithoutEndingAndInjectedClockEnforcesExactBounds() {
+        var now = Date(timeIntervalSinceReferenceDate: 100)
+        var ended = 0
+        let macQuit = QuitHold(every: 10, bound: 5, now: { now }, pending: { true }, end: { ended += 1 })
+        XCTAssertTrue(macQuit.hold())
+        now = Date(timeIntervalSinceReferenceDate: 104.99)
+        macQuit.check()
+        XCTAssertTrue(macQuit.holding)
+        XCTAssertEqual(ended, 0)
+        now = Date(timeIntervalSinceReferenceDate: 105.0)
+        macQuit.check()
+        XCTAssertFalse(macQuit.holding)
+        XCTAssertEqual(ended, 1)
+
+        var agentEnded = 0
+        let agentExit = QuitHold(every: 10, bound: 1.5, now: { now }, pending: { true }, end: { agentEnded += 1 })
+        XCTAssertTrue(agentExit.hold())
+        now = Date(timeIntervalSinceReferenceDate: 106.49)
+        agentExit.check()
+        XCTAssertTrue(agentExit.holding)
+        XCTAssertEqual(agentEnded, 0)
+        now = Date(timeIntervalSinceReferenceDate: 106.5)
+        agentExit.check()
+        XCTAssertFalse(agentExit.holding)
+        XCTAssertEqual(agentEnded, 1)
+
+        var cancelledEnded = 0
+        let closeHold = QuitHold(every: 10, bound: 5, now: { now }, pending: { true }, end: { cancelledEnded += 1 })
+        XCTAssertTrue(closeHold.hold())
+        closeHold.cancel()
+        XCTAssertFalse(closeHold.holding)
+        XCTAssertEqual(cancelledEnded, 0, "cancelling transfers ownership without invoking end")
+    }
 }
 
 /// LLP 1069.010 Q4: a native module's quit work joins the quit's one hold.
@@ -62,7 +99,7 @@ final class ModuleQuitHoldTests: XCTestCase {
     nonisolated(unsafe) static var asked = 0
     nonisolated(unsafe) static var done: (() -> Void)?
 
-    static func table(size: UInt32) -> [UInt8] {
+    static func installTable(size: UInt32, roster: String = "{}") {
         var t = [UInt8](repeating: 0, count: 216)
         func put<T>(_ value: T, _ offset: Int) { withUnsafeBytes(of: value) { for (i, b) in $0.enumerated() { t[offset + i] = b } } }
         let none: @convention(c) (UnsafeMutableRawPointer?) -> Void = { _ in }
@@ -70,16 +107,19 @@ final class ModuleQuitHoldTests: XCTestCase {
             ModuleQuitHoldTests.asked += 1
             ModuleQuitHoldTests.done = { fn?(ctx) }
         }
-        put(NativeViews.tableMajor, 0); put(size, 4); put(UnsafeRawPointer(strdup("{}")), 8)
+        put(NativeViews.tableMajor, 0); put(size, 4)
         for offset in [16, 24, 32, 48, 72, 80, 88, 96] { put(unsafeBitCast(none, to: UnsafeRawPointer.self), offset) }
         put(unsafeBitCast(willQuit, to: UnsafeRawPointer.self), 208)
-        return t
+        roster.withCString { roster in
+            put(UnsafeRawPointer(roster), 8)
+            t.withUnsafeBytes { NativeViews.install(table: $0.baseAddress!) }
+        }
     }
 
     func natives(size: UInt32 = 216) -> NativeViews {
         Self.asked = 0
         Self.done = nil
-        Self.table(size: size).withUnsafeBytes { NativeViews.install(table: $0.baseAddress!) }
+        Self.installTable(size: size)
         let natives = NativeViews()
         natives.install(module: UnsafeMutableRawPointer(bitPattern: 1)!)
         return natives
@@ -137,7 +177,7 @@ final class ModuleQuitHoldTests: XCTestCase {
     func testAModuleMadeDuringTheHoldIsAskedWhenMade() {
         Self.asked = 0
         Self.done = nil
-        Self.table(size: 216).withUnsafeBytes { NativeViews.install(table: $0.baseAddress!) }
+        Self.installTable(size: 216)
         let natives = NativeViews()
         natives.willQuit()
         XCTAssertEqual(Self.asked, 0, "no module yet")
@@ -158,5 +198,30 @@ final class ModuleQuitHoldTests: XCTestCase {
         XCTAssertEqual(Self.asked, 0)
         XCTAssertFalse(natives.quitWorkPending)
         XCTAssertFalse(QuitHold(pending: { natives.quitWorkPending }, end: {}).hold())
+    }
+}
+
+/// `prepareAppModule` binds the module's extensions when the session's
+/// instance was made before it, as a first-frame view or an early call makes
+/// it: until they are bound, every package name is answered by its substitute.
+final class NativeModuleBindingTests: XCTestCase {
+    func testPreparationBindsExtensionsOfAnExistingModuleInstance() throws {
+        #if os(macOS)
+        _ = NSApplication.shared
+        #endif
+        let plan = try fixturePlan("FIXED_PAGE")
+        let session = ExactApp.shared.makeSession(label: "module-binding")
+        defer { session.destroy(); NativeViews.uninstallTable() }
+        XCTAssertNil(session.boot(plan: plan, size: CGSize(width: 300, height: 400)).error)
+        let natives = try XCTUnwrap(session.natives as? NativeViews)
+        ModuleQuitHoldTests.installTable(size: 216, roster: #"{"extensions":{"names":["probe"]}}"#)
+        natives.hasAppModule = true
+        natives.install(module: UnsafeMutableRawPointer(bitPattern: 1)!)
+
+        let line = "modules bound here: probe"
+        XCTAssertFalse(session.agent(#"{"op":"logs"}"#).contains(line))
+        natives.prepareAppModule()
+        let journal = session.agent(#"{"op":"logs"}"#)
+        XCTAssertTrue(journal.contains(line), journal)
     }
 }

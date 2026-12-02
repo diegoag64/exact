@@ -68,8 +68,18 @@ impl<D: DataSource> Host<D> {
     /// against everywhere, root and every sheet, never a sheet's viewport,
     /// so no length follows a sheet's height. `None`: the layout viewport.
     pub fn set_screen(&mut self, screen: Option<(f32, f32)>) -> String {
-        let env = self.runner.kernel().env().with_screen(screen);
-        self.set_environment(env)
+        self.set_view(Some(screen), None, None, None, None, None, &[], &[])
+    }
+
+    /// What the runner answers `exactViewport()` and media queries from: the
+    /// window's width where the host told one (`Env::screen`), over the layout
+    /// viewport's height, which a keyboard trims (LLP 1039 D9). A page laid
+    /// out in one column of its window reads the window's width, as its `vw`
+    /// does (LLP 1115.002 D8.2 item 7).
+    fn read_size(&self, (width, height): (f32, f32)) -> (f64, f64) {
+        let screen = self.runner.kernel().env().screen;
+        let width = screen.map_or(width, |(w, _)| if w > 0.0 { w } else { width });
+        (f64::from(width), f64::from(height))
     }
 
     pub(super) fn set_environment(&mut self, env: Env) -> String {
@@ -142,7 +152,7 @@ impl<D: DataSource> Host<D> {
     ) -> String {
         let _roles = self.runner.bind_roles(); // Its own (LLP 1121 stage 5).
                                                // @ref LLP 1039 D2 — merge re-answer and relayout, once.
-        let size = Some((f64::from(width), f64::from(height)));
+        let size = Some(self.read_size((width, height)));
         let receipt = match self.runner.set_view(size, keyboard, None) {
             Ok(receipt) => receipt,
             Err(e) => {
@@ -268,7 +278,7 @@ impl<D: DataSource> Host<D> {
             env = env.with_regions(regions);
         }
         if !env.is_finite() {
-            return self.finish(Batch::new(), Some("view: invalid environment".into()));
+            return self.refuse_call("view: invalid environment".into());
         }
         if size.is_some() || keyboard.is_some() {
             let now = self.runner.viewport();
@@ -281,18 +291,18 @@ impl<D: DataSource> Host<D> {
                 ..now
             };
             if let Err(e) = candidate.validate() {
-                return self.finish(Batch::new(), Some(format!("viewport: {e:?}")));
+                return self.refuse_call(format!("viewport: {e:?}"));
             }
         }
         // Rects off the kernel's grid are refused before anything changes.
         if let Some(rects) = &segments {
             let next = env.with_segments(env.cols, env.rows, rects.clone());
             if !next.segments_consistent() || !next.is_finite() {
-                return self.finish(Batch::new(), Some("view: segments off the grid".into()));
+                return self.refuse_call("view: segments off the grid".into());
             }
         }
         if let Some(why) = self.refused_report(&owners) {
-            return self.finish(Batch::new(), Some(why));
+            return self.refuse_call(why);
         }
         // The window's aspect-fit guide for the first root (LLP 1123 D16): the kernel refuses a
         // malformed rectangle before it changes anything, and so before the blocks are applied
@@ -300,15 +310,18 @@ impl<D: DataSource> Host<D> {
             (Some(fit), Some(root)) => match self.runner.kernel_mut().set_root_fit(root, fit) {
                 Ok(fitted) => fitted,
                 Err(e) => {
-                    return self.finish(
-                        Batch::new(),
-                        Some(format!("view: the aspect-fit guide is refused: {e:?}")),
-                    )
+                    return self
+                        .refuse_call(format!("view: the aspect-fit guide is refused: {e:?}"))
                 }
             },
             _ => false,
         };
-        let (mut batch, error) = if size.is_some() {
+        // A window that widens beside a page that keeps its width is a resize to
+        // what reads the width: due timers see the old one, and motion snaps
+        let told = screen.map(|s| f64::from(s.map_or(self.viewport.0, |(w, _)| w)));
+        let widens = size.is_none() && told.is_some_and(|w| w != self.runner.viewport().width);
+        self.presence.snap |= widens;
+        let (mut batch, error) = if size.is_some() || widens {
             if let Some(now) = now_ms {
                 self.now_ms = now.max(self.now_ms);
             }
@@ -330,7 +343,9 @@ impl<D: DataSource> Host<D> {
                 self.resize_inner(width, height, keyboard, batch, error, Some(previous))
             }
             None => {
-                match self.runner.set_view(None, keyboard, None) {
+                // A window that widened beside a page that did not: the width read follows it
+                let read = screen.is_some().then(|| self.read_size(self.viewport));
+                match self.runner.set_view(read, keyboard, None) {
                     Ok(Some(receipt)) => {
                         return self.commit_into(
                             &[Timed {

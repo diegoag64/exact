@@ -1,4 +1,5 @@
 // UIKit moves the scrollport; row construction follows outside its layout pass.
+// Run `bun bench/scroll-pump/run.mjs` when changing work scheduled during scrolling.
 // @ref LLP 1044.000 §6 S5; LLP 1010 §6 — visible-only rescue, bounded lead.
 #if os(iOS) || os(tvOS)
 import UIKit
@@ -23,11 +24,16 @@ package final class ScrollPump: NSObject, UIScrollViewDelegate {
     /// Seconds a glimpse took per row it built, per list.
     private var glimpseCosts: [UInt32: TimeInterval] = [:]
     private var textPending = false
+    private var scrolledWhileApplying = false
     private var refreshingText = false
     private var textQueued = false
     private var refreshInterval = 1.0 / 60
     private var lastScroll = -Double.infinity
     private var lastSlice = -Double.infinity
+    /// Scrollers a finger dragged, which UIKit then moves until they rest (`dragBegan`)
+    private let moving = NSHashTable<UIScrollView>.weakObjects()
+    /// Owed work asked for the clock while a scroller moved; the clock starts once none does (`scrollEnded`)
+    private var heldForRest = false
 
     /// When the main run loop last woke: what this turn has already spent
     /// (a long timer or display-link handler before the pump's slice).
@@ -207,7 +213,10 @@ package final class ScrollPump: NSObject, UIScrollViewDelegate {
     }
     /// A scroller moved: sample a collection's travel and schedule its text.
     package func scrolled(_ node: NodeView?) {
-        guard let p = presenter, !p.applying, !inScroll else { return }
+        guard let p = presenter else { return }
+        if p.applying { scrolledWhileApplying = true; return }
+        // Re-entry while this scroll pass already paints visible text and schedules the pump loses nothing.
+        guard !inScroll else { return }
         ImageLink.pixelated?.refresh(in: p)
         inScroll = true
         defer { inScroll = false }
@@ -216,6 +225,10 @@ package final class ScrollPump: NSObject, UIScrollViewDelegate {
         p.session?.sampler?.activity()
         armRest(after: Self.restDelay)
         p.leaves?.scrolled()
+        #if os(iOS)
+        // A drag held still over what scrolled is found again at the next frame (LLP 1094.000 D18)
+        p.dragIn?.scrolled()
+        #endif
         p.menus.rehostPopovers()
         // Give pixels to what this frame shows before it commits. Queue a
         // slice only for text within reach or pending rows. Every UIKit
@@ -250,6 +263,7 @@ package final class ScrollPump: NSObject, UIScrollViewDelegate {
     }
     #endif
     package func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        dragBegan(scrollView)
         presenter?.elementScrolls.userScrolled(scrollView)
         if let session = presenter?.session { session.frameHealth.beginScroll(scrollView, session: session) }
         #if os(iOS)
@@ -261,15 +275,28 @@ package final class ScrollPump: NSObject, UIScrollViewDelegate {
         if PinchLift.consume(for: scrollView) { targetContentOffset.pointee = scrollView.contentOffset }
     }
     #endif
-    package func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) { if !decelerate { presenter?.session?.frameHealth.endScroll(scrollView) } }
-    package func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { presenter?.session?.frameHealth.endScroll(scrollView) }
+    package func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { presenter?.session?.frameHealth.endScroll(scrollView); scrollEnded() }
+    }
+    package func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        presenter?.session?.frameHealth.endScroll(scrollView)
+        scrollEnded()
+    }
     package func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { presenter?.elementScrolls.revealEnded(scrollView) }
 
-    func batchApplied() {
+    func batchApplied(moved: Bool = false) {
         // A list that never scrolls, or whose rows change in place (live
         // prices), leaves launch's pixels and replaced labels in the caches
         // just the same: rest after a change as after a scroll.
         armRest(after: Self.restDelay)
+        let movedOffset = scrolledWhileApplying
+        scrolledWhileApplying = false
+        // A batch that moved a scroll offset (whose scroll callback was skipped
+        // while applying) or moved frames can expose offscreen owed paragraphs;
+        // paint what now shows before this frame commits (expo/exact#2471).
+        if (movedOffset || moved), let p = presenter {
+            p.paintVisibleText()
+        }
         textPending = true
         start()
     }
@@ -342,10 +369,36 @@ package final class ScrollPump: NSObject, UIScrollViewDelegate {
         return rows
     }
     /// Frames from the app's clock (`FrameClock`) while rows or text owe work,
-    /// with one request shared by successive slices.
+    /// with one request shared by successive slices. None while UIKit moves a
+    /// scroller, from `dragBegan` until `scrollEnded`: UIKit's updates run the
+    /// slice each scroll callback queues. The clock asks for the display's
+    /// full rate while UIKit's deceleration keeps its own, lower as the scroll
+    /// slows, so on a ProMotion display a running clock shows frames in which
+    /// the scroll has not moved.
     private func start() {
+        if scrollerMoves { heldForRest = true; stop(); return }
         guard !FrameClock.shared.wants(self) else { return }
         FrameClock.shared.want(self, .scroll, rate: FrameClock.full(on: presenter?.viewport.window?.screen)) { [weak self] in self?.tick($0) }
+    }
+    /// A finger began dragging `scrollView`, which UIKit's updates move from now until it rests, before any scroll
+    /// callback of the gesture: a clock the pump holds is let go, and what it was asked for waits for the rest.
+    package func dragBegan(_ scrollView: UIScrollView) {
+        moving.add(scrollView)
+        if FrameClock.shared.wants(self) { stop(); heldForRest = true }
+    }
+    private var scrollerMoves: Bool {
+        moving.allObjects.contains { $0.window != nil && ($0.isTracking || $0.isDecelerating) }
+    }
+    /// A scroller came to rest: its drag ended without a fling, or its
+    /// deceleration ended. Work still owed takes the clock held for it, unless
+    /// another scroller moves. A scroller that left its window moves no more,
+    /// so the next request after it starts the clock.
+    package func scrollEnded() {
+        guard heldForRest, !scrollerMoves, let p = presenter else { return }
+        heldForRest = false
+        guard (textPending && p.textRasters.hasRoom) || !p.collections.fillPending.isEmpty else { return }
+        scheduleAfterScroll()
+        start()
     }
     /// Once scrolling has been still for `restDelay` after a scroll or a
     /// batch, the session trims its caches. Cold pictures survive within a
@@ -465,14 +518,20 @@ package final class ScrollPump: NSObject, UIScrollViewDelegate {
         restTimer?.invalidate(); restTimer = nil
         travel.removeAll(); costs.removeAll(); glimpseCosts.removeAll()
         updateRasterTravel()
-        textPending = false; textQueued = false
+        textPending = false; scrolledWhileApplying = false; textQueued = false
         lastScroll = -.infinity; lastSlice = -.infinity
+        moving.removeAllObjects(); heldForRest = false
     }
     func forget(_ id: UInt32) {
-        forgetTravel(id); costs[id] = nil; glimpseCosts[id] = nil
+        if !travel.isEmpty { forgetTravel(id) }
+        if !costs.isEmpty { costs[id] = nil }
+        if !glimpseCosts.isEmpty { glimpseCosts[id] = nil }
     }
     /// A smooth correction ended: no travel sample outlives it.
-    func forgetTravel(_ id: UInt32) { travel[id] = nil; updateRasterTravel() }
+    func forgetTravel(_ id: UInt32) {
+        guard travel.removeValue(forKey: id) != nil else { return }
+        updateRasterTravel()
+    }
 
 }
 #endif

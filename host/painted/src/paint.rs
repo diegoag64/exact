@@ -47,6 +47,7 @@ pub(crate) mod scrollbar;
 pub use gradient::GradientPaint;
 pub(crate) use overlay::TopSurface;
 pub(crate) mod field;
+mod fixed;
 mod fragments;
 pub(crate) use fragments::{center as tap_point, hits, slop_hits};
 pub(crate) use lift::{scheme_of, Ghost, Lift};
@@ -89,11 +90,14 @@ pub(crate) mod tape;
 #[cfg(test)]
 pub(crate) use svg::fitted;
 pub(crate) use svg::paint_symbol;
+mod motion;
+pub(crate) mod symbol_effect;
 mod text_clip;
 mod text_decoration;
 mod text_shadow;
 mod text_stroke;
 mod tint;
+mod window_fade;
 pub(crate) mod zoom;
 use inline::{presented_color, presented_text_colors, text_backgrounds, text_palette};
 pub use presented::{PaintValues, Presented};
@@ -108,8 +112,9 @@ pub type Rect4 = (f32, f32, f32, f32);
 // once; geometry is evaluated at the published frame with ordinary f32 order.
 struct BoxPaint {
     radii: [Dimension; 4],
-    /// What a radius that is a calculation with a percentage resolves under.
-    env: exact_kernel::Env,
+    /// What a radius that is a calculation with a percentage resolves under;
+    /// `None` when no radius reads the environment.
+    env: Option<exact_kernel::Env>,
     /// CSS `background-clip` (LLP 1077 D6).
     clip: exact_kernel::BackgroundClip,
     corners: Option<exact_kernel::corner::CornerShape>,
@@ -123,6 +128,7 @@ struct BoxPaint {
     /// The ordered backdrop functions, or the winning material's blur.
     backdrop: BackdropFilter,
 }
+#[derive(Clone, Copy)]
 struct BoxGeometry {
     outer: Shape,
     content: Rect4,
@@ -141,13 +147,22 @@ impl BoxGeometry {
 }
 impl BoxPaint {
     fn capture(node: &NodeRef<'_>, kernel: &Kernel, dark: bool) -> Self {
-        let effective = node.computed_style(exact_kernel::StyleMask::EMPTY);
-        let s = &effective;
+        let effective = node.effective_style();
+        let s = &*effective;
         let widths = s.border_widths();
-        let current = node.computed_row(StyleId::TextColor, |s| s.text_color);
-        let colors = s.border_colors(current);
-        // A length may read the safe area where the box is (LLP 1123 D9)
-        let env = kernel.env_of(node.id);
+        // `currentcolor`, read only when a drawn side, the background or a shadow takes it.
+        let current =
+            std::cell::LazyCell::new(|| node.computed_row(StyleId::TextColor, |s| s.text_color));
+        let fill = s.background_color.unwrap_or_else(|| *current);
+        let colors = match widths.iter().any(|w| *w > 0.0) {
+            true => s.border_colors(*current).map(|c| rgba(c.resolve(dark))),
+            false => [[0; 4]; 4],
+        };
+        let (radii, env) = border::radii(node, kernel, s);
+        // A background the author did not write is the contrast palette's.
+        let contrast = (!s.written.has(StyleId::BackgroundColor))
+            .then(look::contrast)
+            .flatten();
         // Layout resolves percentage padding against the containing block's width.
         let (left, top, right, bottom) = kernel.resolved_padding(node.key).unwrap_or_default();
         // @ref LLP 1053.000 D4 — a material wins over `backdrop-filter`; a
@@ -158,14 +173,8 @@ impl BoxPaint {
                 .expect("the schema declares ultra-thin")
         });
         Self {
-            radii: [
-                s.border_radius_top_left.clone(),
-                s.border_radius_top_right.clone(),
-                s.border_radius_bottom_right.clone(),
-                s.border_radius_bottom_left.clone(),
-            ]
-            .map(|d| d.resolve(&env)),
-            env: env.clone(),
+            radii,
+            env,
             corners: Some(s.rare.corner_shape).filter(|c| !c.is_round()),
             clip: s.background_clip,
             widths,
@@ -175,17 +184,16 @@ impl BoxPaint {
                 s.border_style_bottom,
                 s.border_style_left,
             ],
-            colors: colors.map(|c| rgba(c.resolve(dark))),
-            background: match (look::contrast(), material) {
+            colors,
+            background: match (contrast, material) {
                 (Some(palette), _)
-                    if !s.written.has(StyleId::BackgroundColor)
-                        && s.background_color.is_some_and(|c| c.resolve(dark).a() != 0) =>
+                    if s.background_color.is_some_and(|c| c.resolve(dark).a() != 0) =>
                 {
                     palette.window
                 }
                 // The material's tint (a glass's `-exact-glass-tint` in place of the table's) where the
                 // author painted no background, as the web's rule sits under an inline one (LLP 1053.000 D4).
-                (_, Some(m)) if s.background_color.unwrap_or(current).resolve(dark).a() == 0 => {
+                (_, Some(m)) if fill.resolve(dark).a() == 0 => {
                     if m.ios.starts_with("glass") && s.written.has(StyleId::GlassTint) {
                         rgba(s.rare.glass_tint.resolve(dark))
                     } else if dark {
@@ -194,10 +202,13 @@ impl BoxPaint {
                         m.light
                     }
                 }
-                _ => rgba(s.background_color.unwrap_or(current).resolve(dark)),
+                _ => rgba(fill.resolve(dark)),
             },
             gradients: gradient::Captured::capture(s, dark),
-            shadows: shadow::ShadowPaint::capture(s, dark),
+            shadows: match s.box_shadow.shadows() {
+                [] => Vec::new(),
+                _ => shadow::ShadowPaint::capture(s, rgba(current.resolve(dark)), dark),
+            },
             backdrop: material.map_or_else(
                 || s.backdrop_filter.clone(),
                 |m| BackdropFilter(vec![BackdropOp::Blur(m.blur)]),
@@ -212,11 +223,7 @@ impl BoxPaint {
         BoxGeometry {
             inset: (pad[3] + widths[3], pad[0] + widths[0]),
             bleed: [0.0; 4],
-            outer: Shape::elliptical(
-                rect,
-                border::resolve_radii(self.radii.clone(), &self.env, w, h),
-            )
-            .with_corners(self.corners),
+            outer: Shape::elliptical(rect, self.outer_radii(w, h)).with_corners(self.corners),
             content: (
                 x + widths[3] + pad[3],
                 y + widths[0] + pad[0],
@@ -353,8 +360,8 @@ pub struct Painter {
     pub(crate) window_canvas: Option<ViewId>,
     pub(crate) gpu_canvases: std::collections::BTreeMap<ViewId, bool>,
     pub(crate) media: native::Media,
-    boxless_audio: Option<Vec<ViewId>>,
-    pub(crate) alert: Option<alert::Picture>,
+    boxless_native: Option<Vec<ViewId>>,
+    pub(crate) alerts: Vec<alert::Picture>,
     markers: HashMap<ViewId, HashMap<ViewId, String>>,
     /// Shared with the kernel measurer.
     pub text: Shared,
@@ -439,6 +446,10 @@ pub struct Painter {
     pub(crate) focus_presses: bool,
     /// Material's ripples, each from its press's touch (`ripple.rs`).
     pub(crate) ripples: ripple::Ripples,
+    /// Each symbol's `-exact-symbol-effect` (`symbol_effect.rs`).
+    pub(crate) symbol_effects: symbol_effect::SymbolEffects,
+    /// `startViewTransition()`'s kept drawing and fade (`window_fade.rs`).
+    pub(crate) window: window_fade::WindowFade,
     /// The background the last box painted shows, its states' over its own,
     /// which its `background-clip: text` fills with (`text_clip`).
     clipped: Option<(ViewId, [u8; 4])>,
@@ -448,6 +459,8 @@ pub struct Painter {
     rows: rows::Rows,
     /// The `svg` painting now: its elements the reader animates.
     svg_layers: Vec<(ViewId, Presented)>,
+    /// Active SVG clip bounds in the painter's coordinate space (points).
+    svg_clip: Option<Rect4>,
     /// How many boxes the last walk painted: the next one's room.
     boxes_hint: usize,
     /// Numeric text rolling (LLP 1077 D15), and the clock it rolls by.
@@ -480,8 +493,10 @@ struct Walk<'a, 'b> {
     /// row inherits from its wrapper shows, one its own nodes set does not
     /// (`lift.rs`; b6 review B4).
     reveal: Option<ViewId>,
-    alert: Option<exact_kernel::NodeKey>,
+    alerts: Rc<[exact_kernel::NodeKey]>,
     dialog: Option<ViewId>,
+    fixed: fixed::FixedWalk,
+    native_passes: native::Passes,
 }
 
 impl Painter {
@@ -512,7 +527,7 @@ impl Painter {
             window_canvas: None,
             gpu_canvases: Default::default(),
             media: Default::default(),
-            boxless_audio: None,
+            boxless_native: None,
             markers: HashMap::new(),
             text,
             scale,
@@ -524,7 +539,7 @@ impl Painter {
             output: Default::default(),
             #[cfg(test)]
             rank_passes: 0,
-            alert: None,
+            alerts: Vec::new(),
             paint_epoch: None,
             fresh_order: HashMap::new(),
             rank_increments: 0,
@@ -559,6 +574,8 @@ impl Painter {
             held_press: None,
             focus_presses: false,
             ripples: Default::default(),
+            symbol_effects: Default::default(),
+            window: Default::default(),
             clipped: None,
             field_content: HashMap::new(),
             field_text: HashMap::new(),
@@ -569,6 +586,7 @@ impl Painter {
             rows: Default::default(),
             boxes_hint: 0,
             svg_layers: Vec::new(),
+            svg_clip: None,
             numerals: Default::default(),
             labels: Default::default(),
             stage: Default::default(),
@@ -580,53 +598,6 @@ impl Painter {
     /// The active backend's name.
     pub fn backend(&self) -> &'static str {
         self.backend.name()
-    }
-
-    pub(crate) fn recycle_frame(&mut self, pixels: Arc<Pixmap>) {
-        if let Ok(pixels) = Arc::try_unwrap(pixels) {
-            self.backend.recycle_frame(pixels);
-        }
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn recycle_window_layers(
-        &mut self,
-        below: Pixmap,
-        above: Arc<Pixmap>,
-        rows: (u32, u32),
-    ) {
-        // Damage snapshots contain only the overlay after a split, not a
-        // complete CPU picture. A window repaint rebuilds both layers.
-        self.damage.pixels = None;
-        self.damage.next.clear();
-        self.backend
-            .recycle_window_layers(below, Arc::try_unwrap(above).ok(), Some(rows));
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn take_window_underlay(&mut self) -> Option<WindowLayer> {
-        self.backend.take_window_underlay()
-    }
-
-    /// Something the painter animates owes a frame: a number rolling, a
-    /// field's label floating, a ripple spreading or fading.
-    pub(crate) fn moving(&self) -> bool {
-        let (now, still) = (self.numerals.now, self.numerals.still);
-        self.numerals.rolling() || self.labels.moving() || self.ripples.moving(now, still)
-    }
-
-    /// When the last of them comes to rest, ms.
-    pub(crate) fn settles_at(&self) -> Option<f64> {
-        let now = self.numerals.now;
-        (self.numerals.settles_at().into_iter())
-            .chain(self.labels.settles_at())
-            .chain(self.ripples.settles_at(now))
-            .reduce(f64::max)
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn window_overlay_rows(&self) -> Option<(u32, u32)> {
-        self.backend.window_overlay_rows()
     }
 
     /// Another backend from here on (the CPU's, once the GPU's failed a frame).
@@ -806,9 +777,12 @@ impl Painter {
             replay,
             ranks: self.ranks.clone(),
             reveal: None,
-            alert: self.alert.as_ref().map(|a| a.key),
+            alerts: self.alerts.iter().map(|a| a.key).collect(),
             dialog: None,
+            fixed: Default::default(),
+            native_passes: Default::default(),
         };
+        walk.fixed.push_viewport();
         let old_bars = std::mem::take(&mut self.scrollbars.bars);
         self.held_media(scene.kernel);
         self.rows_begin(&walk);
@@ -822,9 +796,12 @@ impl Painter {
             self.paint_stage(&mut walk, *root, Some(*root) == last);
         }
         self.replay_kept(&walk, &kept, scene.roots.len(), space);
+        self.flush_fixed(&mut walk);
         self.paint_sheets(&mut walk);
         self.paint_ghost(&mut walk);
         self.paint_alert(&mut walk);
+        self.finish_native_passes(&mut walk);
+        self.window_fade(&mut walk, page, last, target != FrameTarget::Geometry);
         self.rows_end();
         if let Some(menu) = &scene.menu {
             self.menu(menu);
@@ -851,9 +828,7 @@ impl Painter {
         }
         // Publication is the ownership boundary. On Err the previous accepted
         // set remains intact; candidate leases simply unwind with `walk`.
-        self.numerals.painted();
-        self.labels.painted();
-        self.ripples.painted(self.numerals.now, self.numerals.still);
+        self.motion_painted(scene.kernel);
         if finished.is_ok() {
             self.accepted_text = Rc::new(walk.text);
             self.field_text = walk.fields;
@@ -911,18 +886,16 @@ impl Painter {
         if walk.skip == Some(node.key) || node.node_type.is_svg_element() {
             return;
         }
-        if (walk.scene.hidden)(id) || walk.draws_alert_elsewhere(&node) || node.is_inline_run() {
+        if walk.draws_alert_elsewhere(&node) || node.is_inline_run() {
             return;
         }
-        if node.style.display == Display::None
-            || (node.props.str(PropId::SemanticTag) == Some("dialog") && walk.dialog != Some(id))
-        {
-            self.unpainted(walk, &node);
+        if self.unpainted_if_hidden(walk, &node) || self.paint_fixed_enter(walk, &node) {
             return;
         }
         // The roles drawn in the accent read the nearest authored accent color.
         let _accent = accent_scope(&node);
-        let p = (walk.scene.presented)(id);
+        let mut p = (walk.scene.presented)(id);
+        self.symbol_effect(&node, &mut p);
         self.row_node(walk, &node, &p);
         // @ref LLP 1077 D8 — turned or moved in space: painted apart, warped.
         if self.spatial(walk, &node, &p, ts, offset, clip_rect) {
@@ -969,6 +942,8 @@ impl Painter {
             hit_parent
         } else if layer.transform() {
             hit_parent.pre_translate(p.layout[0], p.layout[1])
+        } else if !hit_p.moves() {
+            hit_parent
         } else {
             hit_parent.pre_concat(hit_p.transform((x, y, w, h), origin))
         };
@@ -1052,10 +1027,23 @@ impl Painter {
         // A clip that draws no area clips the whole box (CSS Masking 1 §5)
         let hidden = css.draws_nothing();
         let path_clip = !hidden && css.has_path() && self.backend.push_css_clip(&css, clip_ts);
-        if !hidden {
+        let pushed_block = walk.fixed.push_block(
+            walk.scene.kernel,
+            &node,
+            ts,
+            offset,
+            clip_rect,
+            walk.hit_space,
+        );
+        if hidden {
+            self.unpainted(walk, &node);
+        } else {
             self.without_grid(transformed, |painter| {
-                painter.box_content(walk, &node, rect, ts, offset, clip_rect);
+                painter.box_content(walk, &node, rect, ts, offset, clip_rect, &p);
             });
+        }
+        if pushed_block {
+            self.flush_fixed(walk);
         }
         shape::clip_hits(
             &mut walk.boxes[hit_start..],
@@ -1084,6 +1072,7 @@ impl Painter {
         self.layer_close(layer);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn content(
         &mut self,
         walk: &mut Walk<'_, '_>,
@@ -1092,14 +1081,14 @@ impl Painter {
         ts: Transform,
         offset: PaintOffset,
         clip_rect: Option<Rect4>,
+        shown: &Presented,
     ) {
         let owner = walk.boxes.len() - 1;
         let paints_self = paints(walk.scene.kernel, node.id, walk.reveal);
-        let shown = (walk.scene.presented)(node.id);
         // States follow motion (LLP 1061 D7, LLP 1121 D8).
         let mut paint = BoxPaint::capture(node, walk.scene.kernel, self.dark)
             .presented(&shown.colors)
-            .states(node, &shown, self.dark)
+            .states(node, shown, self.dark)
             .grouped(walk, node.id, self.dark);
         self.split_row(node, &mut paint);
         if self.bare(node) {
@@ -1108,12 +1097,15 @@ impl Painter {
         self.clipped = Some((node.id, paint.background));
         let mut geometry = paint.geometry(rect);
         // @ref LLP 1063 — a layout transition's size is the surface's alone, as a reach is (LLP 1123 D13).
-        let mut surface = paint.geometry(grid::outward(
+        let mut surface = match grid::outward(
             shown.reached(shown.surface(rect)),
             shown.reach,
             ts,
             self.scale,
-        ));
+        ) {
+            same if same == rect => geometry,
+            other => paint.geometry(other),
+        };
         self.flight_geometry(node, &mut geometry);
         self.flight_geometry(node, &mut surface);
         // A text node still walks its runs so a visible inline paints.
@@ -1129,7 +1121,7 @@ impl Painter {
             self.extension_strip(
                 kernel,
                 node,
-                &shown,
+                shown,
                 paint.background,
                 surface.outer.rect,
                 rect,
@@ -1219,7 +1211,7 @@ impl Painter {
                     let sheet = node.style.mask.has(StyleId::TintColor)
                         && !node.style.written.has(StyleId::TintColor);
                     let ink = if sheet {
-                        image_tint(node, &shown, self.dark)
+                        image_tint(node, shown, self.dark)
                     } else {
                         presented_color(walk, node, self.dark)
                     };
@@ -1351,8 +1343,17 @@ impl Painter {
         if paints_self {
             self.alert_title(walk, node, ts, child_offset);
         }
+        let pushed_cb =
+            walk.fixed
+                .enter_children(node, clips, ts, child_offset, child_rect, walk.hit_space);
         let child_start = walk.boxes.len();
         self.children(walk, node, ts, child_offset, child_rect);
+        if pushed_cb {
+            self.flush_fixed(walk);
+        }
+        if clips {
+            walk.fixed.pop_clip();
+        }
         if scrolls {
             walk.scroll_grids.pop();
         }
@@ -1456,34 +1457,9 @@ pub fn rgba(c: exact_kernel::Color) -> [u8; 4] {
 
 /// The bounding box of a rectangle under a transform.
 pub fn bbox(ts: Transform, r: Rect4) -> Rect4 {
-    if ts.is_identity() {
-        return r;
-    }
-    let corners = [
-        (r.0, r.1),
-        (r.0 + r.2, r.1),
-        (r.0, r.1 + r.3),
-        (r.0 + r.2, r.1 + r.3),
-    ];
-    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-    for (cx, cy) in corners {
-        let mut p = Point::from_xy(cx, cy);
-        ts.map_point(&mut p);
-        x0 = x0.min(p.x);
-        y0 = y0.min(p.y);
-        x1 = x1.max(p.x);
-        y1 = y1.max(p.y);
-    }
-    (x0, y0, x1 - x0, y1 - y0)
+    space::bbox(ts, r)
 }
-
-pub(crate) fn intersect(a: Rect4, b: Rect4) -> Rect4 {
-    let x0 = a.0.max(b.0);
-    let y0 = a.1.max(b.1);
-    let x1 = (a.0 + a.2).min(b.0 + b.2);
-    let y1 = (a.1 + a.3).min(b.1 + b.3);
-    (x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
-}
+pub(crate) use space::intersect;
 
 #[cfg(test)]
 mod inline_image_tests;

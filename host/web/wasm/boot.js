@@ -78,7 +78,11 @@ export async function loadRust() {
     return;
   }
   loadOnce(host, "rustLoading", () => loadAfterPaint("./rust-glue.js", "createRustRuntime").then((create) => {
-    host.rustLoader = create(() => host.memory);
+    host.rustLoader = create(() => host.memory, {
+      agentSeed: () => dataImports.agent_seed(),
+      clockNow: () => now(),
+      clockEpoch: () => reportTime(now())[0],
+    });
   }));
   await host.rustLoading;
 }
@@ -348,6 +352,9 @@ async function bootNow(bytes, assets = host.devAssets, current = () => true, mod
   if (batch.error) {
     throw new Error(batch.error);
   }
+  // @ref LLP 1063 D6 — the window's size the layout moves are laid out at, which a run of the resize runner at another
+  // size changes (glue.js `resizeRunner`)
+  host.movesSize = `${innerWidth}x${innerHeight}`;
   if (host.wasm.exact_presence?.()) {
     presence.preload();
   }
@@ -542,7 +549,7 @@ export async function main() {
     exact_js: { call: moduleCall },
     exact_rust: rustImports,
     exact_data: dataImports,
-    exact_clock: { now: () => performance.now() - t0 },
+    exact_clock: { now: () => now(), epoch: () => reportTime(now())[0] },
     exact_geometry: {
       shown: (view, first) => {
         if (first) {

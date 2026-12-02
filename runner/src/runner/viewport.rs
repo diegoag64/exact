@@ -94,15 +94,23 @@ impl<D: DataSource> Runner<D> {
             viewport,
             SOURCE,
             |r, _, readers| {
+                let prev_window = r.ids.theme.window;
+                let contrast_moved = r.sync_contrast_window();
                 let result = r.recommit(readers, "preferences").and_then(|receipt| {
-                    if (bold || appearance) && receipt.is_none() {
+                    if (bold || appearance || contrast_moved) && receipt.is_none() {
                         r.commit_again(Vec::new(), "appearance").map(Some)
                     } else {
                         Ok(receipt)
                     }
                 });
-                if bold && result.is_err() {
-                    let _ = r.kernel.set_bold_text(!preferences.bold_text);
+                if result.is_err() {
+                    if bold {
+                        let _ = r.kernel.set_bold_text(!preferences.bold_text);
+                    }
+                    if contrast_moved {
+                        r.ids.theme.window = prev_window;
+                        r.ids.theme.moved = true;
+                    }
                 }
                 result
             },
@@ -130,12 +138,18 @@ impl<D: DataSource> Runner<D> {
     ) -> Result<Option<CommitReceipt>, RunnerError> {
         let geometry = crate::viewport::Geometry::of(&self.kernel);
         let changed = self.viewport_geometry != geometry;
+        let media_changed = self
+            .plan
+            .media_matches_differ(self.viewport.width, viewport.width);
         let previous = std::mem::replace(&mut self.viewport_geometry, geometry);
         let result = self.replace_fact(
             |r| &mut r.viewport,
             viewport,
             SOURCE,
             |r, _, mut readers| {
+                if media_changed {
+                    r.ids.media_changed = true;
+                }
                 if changed && readers.is_empty() {
                     readers = r
                         .resource_rows()
@@ -143,10 +157,16 @@ impl<D: DataSource> Runner<D> {
                         .filter_map(|(i, row)| (r.plan.str(row.source) == SOURCE).then_some(i))
                         .collect();
                 }
-                r.recommit(readers, why)
+                let receipt = r.recommit(readers, why)?;
+                if media_changed && receipt.is_none() {
+                    r.commit_again(Vec::new(), why).map(Some)
+                } else {
+                    Ok(receipt)
+                }
             },
         );
         if result.is_err() {
+            self.ids.media_changed = false;
             previous.restore(&mut self.kernel);
             self.viewport_geometry = previous;
         }

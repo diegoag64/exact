@@ -5,6 +5,17 @@
 #[macro_export]
 macro_rules! canvas_jni_start {
     () => {
+        /// Bind the APK's `AssetManager` so entry-zero assets read directly
+        /// from the APK without extracting `assets/app/` at launch.
+        #[no_mangle]
+        pub unsafe extern "system" fn Java_dev_exact_canvas_Native_assets(
+            env: *mut JNIEnv,
+            _class: jclass,
+            manager: jobject,
+        ) {
+            $crate::android::bind_assets(env, manager);
+        }
+
         /// The running generation's asset directory, or null for the APK's
         /// own (`delivery::reader_root`, LLP 1030.006 D1).
         #[no_mangle]
@@ -160,7 +171,12 @@ macro_rules! canvas_jni_start {
                     let booted = $crate::android::trace(c"exact boot", || {
                         boot((width as u32, height as u32), scale, &store).map(|mut h| {
                             h.set_borrowed(true);
-                            let first = $crate::canvas::agent::after_turn(h.frame(false));
+                            let frame = h.frame(false);
+                            let first = if ADMIT_AGENT {
+                                $crate::canvas::agent::after_turn(frame)
+                            } else {
+                                frame
+                            };
                             h.roles_here(false);
                             Booted(h, first)
                         })

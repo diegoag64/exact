@@ -514,6 +514,7 @@ fn quiet_node(node: &NodeRef<'_>) -> bool {
     quiet_type(node.node_type)
         && (node.node_type != NodeType::Control || node.props.str(PropId::Type) == Some("progress"))
         && !super::layout::closed::top_layer(node)
+        && node.layout_position() != exact_kernel::PositionType::Fixed
         && node.looks().is_empty()
         && !matches!(
             node.props.str(PropId::AccessibilityRole),
@@ -524,7 +525,7 @@ fn quiet_node(node: &NodeRef<'_>) -> bool {
             .mask
             .union(node.style.written)
             .iter()
-            .any(|row| moving_row(row) || fragmenting_row(row))
+            .any(|row| moving_row(row) || fragmenting_row(row) || row == StyleId::SafeAreaExtend)
         && ![overflow.0, overflow.1]
             .iter()
             .any(|o| matches!(o, Overflow::Scroll | Overflow::Auto))

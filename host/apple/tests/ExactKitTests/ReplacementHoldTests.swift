@@ -625,6 +625,10 @@ final class ReplacementHoldTests: XCTestCase {
         var held = true
         override var isTracking: Bool { held }
     }
+    private final class Decelerating: UIScrollView {
+        var held = true
+        override var isDecelerating: Bool { held }
+    }
     #endif
 
     func testARecognizedGestureInTheWindowHoldsAReplacement() throws {
@@ -655,6 +659,19 @@ final class ReplacementHoldTests: XCTestCase {
         XCTAssertEqual(label(), "before")
         scroll.held = false
         waitFor("the replacement after the scroll view lets go") { label() == "after" }
+    }
+
+    /// #2392: a scroll view gliding after a fling holds an immediate replacement
+    /// until deceleration stops so the list does not jump mid-scroll.
+    func testAScrollViewDeceleratingHoldsAReplacementUntilItStops() throws {
+        let scroll = Decelerating(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
+        try XCTUnwrap(window).addSubview(scroll)
+        defer { scroll.removeFromSuperview() }
+        XCTAssertEqual(app.apply(try after()), .held("gesture"))
+        waitForMainQueue()
+        XCTAssertEqual(label(), "before")
+        scroll.held = false
+        waitFor("the replacement after deceleration stops") { label() == "after" }
     }
 
     private final class Press: UIPress {
@@ -766,6 +783,36 @@ final class ReplacementHoldTests: XCTestCase {
         session.destroy()
         XCTAssertEqual(life.ended, [.dropped])
         XCTAssertNil(app.replacements.reason)
+    }
+
+    func testDeliveryHoldBatchHoldsReplacementAndNowBypasses() throws {
+        let say = { (json: String) in Batch.decode(Data(json.utf8)) }
+        XCTAssertEqual(say(#"{"ops":[],"deliveryHold":true}"#).deliveryHold, true)
+        XCTAssertFalse(session.changesNothing(say(#"{"ops":[],"deliveryHold":true}"#)))
+        session.apply(say(#"{"ops":[],"deliveryHold":true}"#))
+        XCTAssertEqual(app.replacements.interactionHold, "app")
+        XCTAssertEqual(app.apply(try after()), .held("app"))
+        waitForMainQueue()
+        XCTAssertEqual(label(), "before")
+        // A manual `now: true` reload bypasses `"app"` holds.
+        XCTAssertEqual(app.applyTogether(try after(), label: "reload", resolver: app.resolver, token: 0, now: true) { true }, .applied)
+        XCTAssertEqual(label(), "after")
+        // Re-hold and verify clearing `deliveryHold` resumes a held warm replacement.
+        session.apply(say(#"{"ops":[],"deliveryHold":true}"#))
+        XCTAssertEqual(app.apply(try fixturePlan("REPLACEMENT_HOLD")), .held("app"))
+        session.apply(say(#"{"ops":[],"deliveryHold":false}"#))
+        waitFor("the replacement after deliveryHold clears") { label() == "before" }
+    }
+
+    func testPackageNotificationHoldHoldsReplacementUntilReleased() throws {
+        let note = Notification.Name("exact.replacement.hold")
+        NotificationCenter.default.post(name: note, object: ["session": session.label, "key": "calls", "held": true])
+        XCTAssertEqual(app.replacements.interactionHold, "app")
+        XCTAssertEqual(app.apply(try after()), .held("app"))
+        waitForMainQueue()
+        XCTAssertEqual(label(), "before")
+        NotificationCenter.default.post(name: note, object: ["session": session.label, "key": "calls", "held": false])
+        waitFor("the replacement after package hold releases") { label() == "after" }
     }
 }
 #endif

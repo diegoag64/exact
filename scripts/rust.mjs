@@ -11,9 +11,10 @@ import { homedir, tmpdir } from 'node:os';
 import nodePath, { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HOST_DEV, cargoReproducibilityFlags, developmentBuildEnv, readBuilds, resolveApp, rustPolicy, rustRemapFlags } from './app.mjs';
+import { retainBinarySources } from './source-compat.mjs';
 import { channelOrigin } from './origin.mjs';
 import { within } from './paths.mjs';
-import { refreshCargoRustBindings } from './cargo-dep-info.mjs';
+import { refreshCargoRustBindings, usesWasmGetrandom } from './cargo-dep-info.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -250,11 +251,14 @@ function compile(app, targets, env, profile) {
   }
   const messages = targets.flatMap(target => {
     const {flags, configuration} = moduleFlags(app, target, env);
-    const targetEnv = {...moduleEnv, CARGO_ENCODED_RUSTFLAGS:[...flags, ...rustRemapFlags(app, null, env), `--remap-path-prefix=${modules}=/rust-modules`,
+    const baseEnv = {...moduleEnv, EXACT_RUST_BINDINGS: '1'};
+    const metadata = cargoMetadata(app, baseEnv);
+    const rootPkg = metadata.packages.find(p => p.name === packageName);
+    const customGetrandom = target === 'wasm32-unknown-unknown' && usesWasmGetrandom(metadata, rootPkg?.id);
+    const targetEnv = {...baseEnv, CARGO_ENCODED_RUSTFLAGS:[...flags, ...rustRemapFlags(app, null, env), `--remap-path-prefix=${modules}=/rust-modules`,
+      ...(customGetrandom ? ['--cfg', 'getrandom_backend="custom"'] : []),
       ...(target.includes('apple') ? ['-Clink-arg=-Wl,-install_name,@rpath/app.module.dylib'] : []),
     ].join('\x1f')};
-    targetEnv.EXACT_RUST_BINDINGS = '1';
-    const metadata = cargoMetadata(app, targetEnv);
     refreshCargoRustBindings(modules, target, profile, metadata.packages, targetEnv, metadata.build_directory);
     return run(app, 'cargo', ['build', ...cargoReproducibilityFlags(app), ...configuration, '--lib', '-p', packageName,
       '--target', target, '--profile', profile, '--message-format=json'], targetEnv)
@@ -376,6 +380,13 @@ const compiledModules = new Map();
 function compileModules(app, env, profile, nativeTarget) {
   const [wasmPath, nativePath] = compile(app, ['wasm32-unknown-unknown', ...(nativeTarget ? [nativeTarget] : [])], env, profile);
   const wasm = readFileSync(wasmPath);
+  const bad = WebAssembly.Module.imports(new WebAssembly.Module(wasm))
+    .filter(i => i.kind !== 'function' || !({ exact_data: ['random', 'agent_seed'], exact_clock: ['now', 'epoch'] })[i.module]?.includes(i.name));
+  if (bad.length) {
+    const hasBindgen = bad.some(i => i.module === 'wbg' || i.name.startsWith('__wbindgen_') || i.module.startsWith('./'));
+    const hint = hasBindgen ? '; drop wasm-bindgen features such as getrandom/wasm_js, uuid/js, web-time, or chrono/wasmbind — Exact links getrandom 0.3/0.4 via its custom backend and provides exact_data::time::{monotonic_ms, unix_ms}' : '';
+    throw new Error(`${rustPackage(app)}: unsupported Wasm imports: ${bad.map(i => `${i.module}.${i.name}`).join(', ')} (only exact_data.{random, agent_seed} and exact_clock.{now, epoch} are permitted; LLP 1069.005 D5)${hint}`);
+  }
   let native = null;
   if (nativeTarget) {
     if (nativeTarget.includes('apple')) {
@@ -502,8 +513,9 @@ export function rustBundle(app, bundle, build, built) {
   const requires = {rustMode:mode,rustAbi:receipt.abi,rustTarget:receipt.target,grantCeiling:build.compat.inputs.grantCeiling,rustGrants:rustGrants(build.compat)};
   const artifacts = build.graph.artifacts.map(a => {
     if (a.name !== 'app.plan') return a;
-    const {sources, ...rest} = a.requires;
-    return {...a,requires:{...rest,...requires}};
+    const retained = retainBinarySources(a.requires.sources, build.graph.replaceableSources);
+    const {sources: _, ...rest} = a.requires;
+    return {...a,requires:{...rest,...(retained?{sources:retained}:{}),...requires}};
   });
   artifacts.push(...assets.map(a=>({name:a.name,sha256:a.sha256,bytes:a.bytes.length,kind:'bundle',requires})));
   return {bundle:{...base,assets:[...bundle.assets,...assets]},build:{...build,graph:{...build.graph,artifacts}}};

@@ -39,8 +39,17 @@ use crate::style::{calc_has_percent, resolve_calc};
 use taffy::style::{BoxSizing, CompactLength, LengthPercentageAuto as Lpa, Position};
 use taffy::util::{MaybeResolve, ResolveOrZero};
 
+#[path = "block_measure.rs"]
+mod measure;
+#[path = "block_placement.rs"]
+mod placement;
+#[path = "block_space.rs"]
+mod space;
+pub use space::BlockSpace;
 #[path = "reservation.rs"]
 pub(crate) mod reservation;
+pub use measure::BlockMeasure;
+pub(crate) use placement::{own_offset, root_offset};
 
 /// One axis of a host's containing block.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,6 +58,8 @@ pub enum BlockAxis {
     Is(f32),
     /// The host sizes the root's border box to this allocation, as a resizable pane does.
     Fill(f32),
+    /// Size an automatic root to the allocation, respecting its margins.
+    Stretch(f32),
     /// The block is at most this long, and as long as its content: a sheet's.
     AtMost(f32),
     /// An automatic size fits its content under this limit. An authored
@@ -76,10 +87,19 @@ impl BlockAxis {
         match self {
             Self::Is(v)
             | Self::Fill(v)
+            | Self::Stretch(v)
             | Self::AtMost(v)
             | Self::Fit(v)
             | Self::Region(v)
             | Self::Content(v) => v,
+        }
+    }
+
+    /// A definite host allocation, also used by container units.
+    pub fn fixed_length(self) -> Option<f32> {
+        match self {
+            Self::Is(v) | Self::Fill(v) | Self::Stretch(v) => Some(v),
+            _ => None,
         }
     }
 
@@ -89,6 +109,7 @@ impl BlockAxis {
         match self {
             BlockAxis::Is(_) => BlockAxis::Is(v),
             BlockAxis::Fill(_) => BlockAxis::Fill(v),
+            BlockAxis::Stretch(_) => BlockAxis::Stretch(v),
             BlockAxis::AtMost(_) => BlockAxis::AtMost(v),
             BlockAxis::Fit(_) => BlockAxis::Fit(v),
             BlockAxis::Region(_) => BlockAxis::Region(v),
@@ -120,6 +141,10 @@ pub enum BlockShown {
     /// Under a pane shown over it, not live though shown: a split's detail
     /// under the list that overlays it, and a split's columns under a sheet.
     Under,
+    /// Not shown though its stack selects it: a split's detail the router
+    /// keeps while the folded split shows its list (LLP 1127 D5, D12). Not
+    /// live, and holds no lock.
+    Hidden,
 }
 
 impl HostBlock {
@@ -186,13 +211,16 @@ fn region_slots(arena: &NodeArena, held: &Held, clear: [f32; 4]) -> [Option<[f32
         return [None; 4];
     };
     let cover = super::keyboard::cover(arena, held.slot);
+    // Each distance from the root's own edge, which its placement may set past what is cleared
+    let offset = own_offset(arena, held);
+    let edge: [f32; 4] = std::array::from_fn(|e| clear[e] + offset[e]);
     std::array::from_fn(|e| {
         regions[e].map(|r| {
             let (a, b) = if e % 2 == 0 { (3, 1) } else { (0, 2) };
             [
-                r.distance.max(cover[e]) - clear[e],
-                r.sides[0] - clear[a],
-                r.sides[1] - clear[b],
+                r.distance.max(cover[e]) - edge[e],
+                r.sides[0] - edge[a],
+                r.sides[1] - edge[b],
             ]
         })
     })
@@ -211,17 +239,23 @@ fn cleared_taking(arena: &NodeArena, held: &Held, taking: bool) -> [f32; 4] {
     };
     let band = std::array::from_fn(|e| if taken[e] { 0.0 } else { band[e] });
     let cover = super::keyboard::cover(arena, held.slot);
-    match reservation::reserved(arena, held.slot) {
-        // Its additional insets as UIKit applied them where its host wrote and measured them, which a
-        // child controller's floor can hold short of a negative one, as the incoming band does (D11)
-        Some(mut r) => {
-            if let Some(effect) = arena.observations.root_effects.get(&held.slot) {
-                r.added = *effect;
-            }
-            r.inside_covered(band, cover)
-        }
-        None => std::array::from_fn(|e| band[e].max(cover[e])),
+    // A root its own insets place in from an edge clears only what its box does not of the band and the
+    // keyboard there, as UIKit gives a view the safe area its own frame overlaps; its padding stacks after
+    let offset = own_offset(arena, held);
+    let reserved = reservation::reserved(arena, held.slot);
+    let mut r = reserved.unwrap_or_default();
+    // Its additional insets as UIKit applied them where its host wrote and measured them, which a
+    // child controller's floor can hold short of a negative one, as the incoming band does (D11)
+    if let Some(effect) = arena
+        .observations
+        .root_effects
+        .get(&held.slot)
+        .filter(|_| reserved.is_some())
+    {
+        r.added = *effect;
     }
+    let covered = r.inside_covered(band, cover);
+    std::array::from_fn(|e| (covered[e] - r.padding[e] - offset[e]).max(0.0) + r.padding[e])
 }
 
 /// `held`'s content root's width and height where its host fixes them, the
@@ -231,7 +265,9 @@ fn cleared_taking(arena: &NodeArena, held: &Held, taking: bool) -> [f32; 4] {
 fn fixed_lengths(arena: &NodeArena, held: &Held, clear: [f32; 4]) -> [Option<f32>; 2] {
     let given = held.given.filter(|_| is_owner(arena, held));
     let fixed = |axis: Option<BlockAxis>, by: f32| match axis {
-        Some(BlockAxis::Is(length) | BlockAxis::Fill(length)) => Some((length - by).max(0.0)),
+        Some(BlockAxis::Is(length) | BlockAxis::Fill(length) | BlockAxis::Stretch(length)) => {
+            Some((length - by).max(0.0))
+        }
         _ => None,
     };
     [
@@ -268,17 +304,24 @@ fn is_owner(arena: &NodeArena, held: &Held) -> bool {
 /// host may give a route with no block of its own: its local insets (LLP
 /// 1123 D2, D9; `owner.rs`).
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Blocks(
-    Vec<Held>,
-    Vec<(u32, [f32; 4])>,
-    /// The owners in `.1`, for a lookup that finds no owner at once.
-    crate::sorted::SlotSet,
+pub(crate) struct Blocks {
+    list: Vec<Held>,
+    locals: Vec<(u32, [f32; 4])>,
+    /// The owners in `locals`, for a lookup that finds no owner at once.
+    local_slots: crate::sorted::SlotSet,
     /// The window's aspect-fit guide a host fits the first root to (LLP 1123 D16, `root_fit.rs`).
-    super::root_fit::RootFits,
+    root_fits: super::root_fit::RootFits,
+    /// How each slot's host shows it against its stack's top, where not in its stack; a slot with no block too, as a
+    /// native search's results cover an in-flow subtree.
+    shown: Vec<(u32, BlockShown)>,
     /// The routes their host will present with a block of its own and has not yet placed (LLP 1123, "a presented
     /// owner waits for its block"), laid out nowhere until it gives one (`set_pending`).
-    crate::sorted::SlotSet,
-);
+    pending: crate::sorted::SlotSet,
+    /// The root routes of the stacks that show the route above the root in place, and the routes of theirs that
+    /// wait in `pending` for their first block (`in_place.rs`).
+    pub(super) in_place: crate::sorted::SlotSet,
+    pub(super) arriving: crate::sorted::SlotSet,
+}
 
 /// One node's block: the one in force, the host's or else the one the
 /// kernel implies (a top-layer box's, the viewport: HTML's top layer), its
@@ -297,8 +340,6 @@ pub(crate) struct Held {
     /// Whether its host shows it as a navigation bar's item, a readout that
     /// takes the bar's type (`Kernel::set_bar_item`; LLP 1141.004 D3).
     pub(crate) bar_item: bool,
-    /// How its host shows it against its stack's top.
-    shown: BlockShown,
     /// What the host cleared of it for its content root when it was last
     /// laid out (`clearance`).
     cleared: [f32; 4],
@@ -312,6 +353,12 @@ pub(crate) struct Held {
     /// they were when it was last laid out: what container units below read
     /// (`owner::container_at`, LLP 1123 D16).
     content: [Option<f32>; 2],
+    /// Where its host shows it ([`BlockSpace`]).
+    space: BlockSpace,
+    /// Where its block lay in its parent's space when its root was last
+    /// published: its parent's border box's origin in the document's
+    /// surface, else (0, 0).
+    origin: (f32, f32),
     /// Whether a length was derived since its last layout against a content
     /// root other than `content`, which its next layout derives again.
     read_off: std::cell::Cell<bool>,
@@ -319,10 +366,10 @@ pub(crate) struct Held {
 
 impl Blocks {
     pub(crate) fn root_fits(&self) -> &super::root_fit::RootFits {
-        &self.3
+        &self.root_fits
     }
     pub(crate) fn root_fits_mut(&mut self) -> &mut super::root_fit::RootFits {
-        &mut self.3
+        &mut self.root_fits
     }
 
     /// The block `slot` has, its host's or the kernel's.
@@ -356,22 +403,22 @@ impl Blocks {
 
     /// Whether `slot` is the root of a layout of its own.
     pub(crate) fn holds(&self, slot: u32) -> bool {
-        !self.0.is_empty() && self.held(slot).is_some()
+        !self.list.is_empty() && self.held(slot).is_some()
     }
 
     /// The roots of the blocks.
     pub(crate) fn roots(&self) -> impl Iterator<Item = u32> + '_ {
-        self.0.iter().map(|b| b.slot)
+        self.list.iter().map(|b| b.slot)
     }
 
     /// Whether any node has one.
     pub(crate) fn any(&self) -> bool {
-        !self.0.is_empty()
+        !self.list.is_empty()
     }
 
     /// Whether a host gave any block.
     pub(crate) fn any_given(&self) -> bool {
-        self.0.iter().any(|b| b.given.is_some())
+        self.list.iter().any(|b| b.given.is_some())
     }
 
     /// The block a host gives `slot` (`None`: takes it back, leaving the
@@ -394,76 +441,96 @@ impl Blocks {
 
     /// Every implied block: the slots that hold one.
     pub(crate) fn implied_slots(&self) -> Vec<u32> {
-        let implied = self.0.iter().filter(|b| b.implied.is_some());
+        let implied = self.list.iter().filter(|b| b.implied.is_some());
         implied.map(|b| b.slot).collect()
     }
 
-    /// How `slot`'s host shows it against its stack's top (`Held::shown`).
+    /// How the host shows `slot` against its stack's top.
     pub(crate) fn shown(&self, slot: u32) -> BlockShown {
-        self.held(slot).map_or(BlockShown::InStack, |b| b.shown)
+        self.shown
+            .iter()
+            .find(|(s, _)| *s == slot)
+            .map_or(BlockShown::InStack, |(_, shown)| *shown)
     }
 
-    /// Say how `slot`'s block is shown against its stack's top; whether that
-    /// changed. A slot with no block is shown in the page, and keeps none.
+    /// Records how the host shows `slot`; whether that changed. A slot needs no block to take it.
     pub(crate) fn set_shown(&mut self, slot: u32, shown: BlockShown) -> bool {
-        match self.held_mut(slot) {
-            Some(held) if held.shown != shown => {
-                held.shown = shown;
-                true
-            }
-            _ => false,
+        if self.shown(slot) == shown {
+            return false;
         }
+        self.shown.retain(|(s, _)| *s != slot);
+        if shown != BlockShown::InStack {
+            self.shown.push((slot, shown));
+        }
+        true
     }
 
     /// `slot` gone: neither block stands, nor its local insets, nor its wait for one.
     pub(crate) fn remove(&mut self, slot: u32) {
-        self.0.retain(|b| b.slot != slot);
+        self.list.retain(|b| b.slot != slot);
         self.set_local(slot, None);
-        self.4.remove(slot);
+        self.shown.retain(|(s, _)| *s != slot);
+        self.pending.remove(slot);
+        self.in_place.remove(slot);
+        self.arriving.remove(slot);
     }
 
     /// Whether `slot` waits for the block its host will present it in (`Kernel::set_pending`).
     pub(crate) fn pending(&self, slot: u32) -> bool {
-        self.4.contains(slot)
+        self.pending.contains(slot)
     }
 
     /// The local insets a host gave the owner whose root is `slot`.
     pub(crate) fn local(&self, slot: u32) -> Option<[f32; 4]> {
-        if !self.2.contains(slot) {
+        if !self.local_slots.contains(slot) {
             return None;
         }
-        self.1.iter().find(|(s, _)| *s == slot).map(|(_, l)| *l)
+        self.locals
+            .iter()
+            .find(|(s, _)| *s == slot)
+            .map(|(_, l)| *l)
     }
 
     pub(crate) fn set_local(&mut self, slot: u32, local: Option<[f32; 4]>) {
-        self.1.retain(|(s, _)| *s != slot);
-        self.1.extend(local.map(|l| (slot, l)));
+        self.locals.retain(|(s, _)| *s != slot);
+        self.locals.extend(local.map(|l| (slot, l)));
         match local {
-            Some(_) => self.2.insert(slot),
-            None => self.2.remove(slot),
+            Some(_) => self.local_slots.insert(slot),
+            None => self.local_slots.remove(slot),
         };
     }
 
     /// The owners whose hosts set local insets.
     pub(crate) fn local_slots(&self) -> &crate::sorted::SlotSet {
-        &self.2
+        &self.local_slots
     }
 
     pub(crate) fn held(&self, slot: u32) -> Option<&Held> {
-        self.0.iter().find(|b| b.slot == slot)
+        self.list.iter().find(|b| b.slot == slot)
+    }
+
+    /// Where `slot`'s block lay in its parent's space when its root was last published, which
+    /// places the block's frames there in the document's surface ([`BlockSpace::Document`]); (0,
+    /// 0) for any other box.
+    pub(crate) fn origin(&self, slot: u32) -> (f32, f32) {
+        self.held(slot).map_or((0.0, 0.0), |h| h.origin)
     }
 
     fn held_mut(&mut self, slot: u32) -> Option<&mut Held> {
-        self.0.iter_mut().find(|b| b.slot == slot)
+        self.list.iter_mut().find(|b| b.slot == slot)
     }
 
     fn put(&mut self, slot: u32, given: Option<HostBlock>, implied: Option<HostBlock>) {
         match (self.held_mut(slot), given.or(implied)) {
             (Some(held), Some(block)) => {
+                // A block given anew, or taken back, is its own until its host says where it shows
+                if held.given != given {
+                    held.space = BlockSpace::Own;
+                }
                 (held.block, held.given, held.implied) = (block, given, implied)
             }
-            (Some(_), None) => self.0.retain(|b| b.slot != slot),
-            (None, Some(block)) => self.0.push(Held {
+            (Some(_), None) => self.list.retain(|b| b.slot != slot),
+            (None, Some(block)) => self.list.push(Held {
                 slot,
                 block,
                 used: (0.0, 0.0),
@@ -472,12 +539,13 @@ impl Blocks {
                 implied,
                 buried: false,
                 bar_item: false,
-                shown: BlockShown::InStack,
                 cleared: [0.0; 4],
                 slots: [0.0; 4],
                 regions: [None; 4],
                 content: [None; 2],
                 read_off: Default::default(),
+                space: BlockSpace::Own,
+                origin: (0.0, 0.0),
             }),
             (None, None) => {}
         }
@@ -540,13 +608,20 @@ fn replaced_above(arena: &NodeArena, slot: u32) -> bool {
 
 /// What publication starts a block's root with: whether an ancestor hides
 /// it, whether its whole subtree is published (it took or lost a block, or
-/// what hides it or its content root's place changed), and where its
-/// content root is in the block's space. None of them for a root without a
-/// block.
+/// what hides it, its content root's place or, in the document's surface,
+/// the block's place changed), and where its content root starts: in the
+/// block's space, or for a block in the document's surface
+/// ([`BlockSpace::Document`]) in its parent's, which is published before
+/// it. None of them for a root without a block.
 pub(crate) fn publication_start(arena: &mut NodeArena, root: u32) -> (bool, bool, (f32, f32)) {
     let hidden =
         hidden_above(arena, root) || arena.cover(root).is_some_and(super::HostCover::replaces);
     let whole = arena.flags(root).has(NodeFlags::ATTACHED);
+    // A block in the document's surface lies at its parent's border box, published before it
+    let parent = arena.parent(root).map_or((0.0, 0.0), |p| {
+        let f = arena.frame(p);
+        (f.x, f.y)
+    });
     let Some(held) = arena.blocks.held_mut(root) else {
         // A root the window's aspect-fit guide places starts at the guide's origin (LLP 1123 D16)
         let key = arena.key(root);
@@ -554,8 +629,17 @@ pub(crate) fn publication_start(arena: &mut NodeArena, root: u32) -> (bool, bool
         return (false, moved, origin);
     };
     let was = std::mem::replace(&mut held.hidden, hidden);
+    let origin = match held.space {
+        BlockSpace::Own => (0.0, 0.0),
+        BlockSpace::Document => parent,
+    };
+    let moved = std::mem::replace(&mut held.origin, origin) != origin;
     let [top, _, _, left] = held.cleared;
-    (hidden, whole || was != hidden, (left, top))
+    (
+        hidden,
+        whole || was != hidden || moved,
+        (left + origin.0, top + origin.1),
+    )
 }
 
 /// A block's part of its root's engine style. A root holds the absolutely
@@ -596,7 +680,7 @@ pub(crate) fn apply(
     block.tactic.apply(s);
     let _env = crate::style::LayoutEnv::set(arena.env());
     cyclic(block, s);
-    let in_flow = s.position != Position::Absolute;
+    let in_flow = !s.position.is_out_of_flow();
     if s.position == Position::Static {
         s.position = Position::Relative;
     }
@@ -634,9 +718,11 @@ pub(crate) fn apply(
     let capped = |axis: BlockAxis, auto: bool| match axis {
         BlockAxis::AtMost(_) => true,
         BlockAxis::Fit(_) => auto,
-        BlockAxis::Is(_) | BlockAxis::Fill(_) | BlockAxis::Region(_) | BlockAxis::Content(_) => {
-            false
-        }
+        BlockAxis::Is(_)
+        | BlockAxis::Fill(_)
+        | BlockAxis::Stretch(_)
+        | BlockAxis::Region(_)
+        | BlockAxis::Content(_) => false,
     };
     if let BlockAxis::AtMost(most)
     | BlockAxis::Fit(most)
@@ -663,6 +749,28 @@ pub(crate) fn apply(
         if capped(block.height, s.size.height.is_auto()) {
             s.max_size.height = ceiling(most, edges.vertical_axis_sum(), s.max_size.height, most);
         }
+    }
+    if matches!(block.width, BlockAxis::Stretch(_)) || matches!(block.height, BlockAxis::Stretch(_))
+    {
+        let margins = s.margin.resolve_or_zero(basis, resolve_calc);
+        let stretch = |axis: BlockAxis, size: &mut taffy::Dimension, edges: f32, margins: f32| {
+            if let (BlockAxis::Stretch(length), true) = (axis, size.is_auto()) {
+                let edges = if content_box { edges } else { 0.0 };
+                *size = taffy::Dimension::length((length - edges - margins).max(0.0));
+            }
+        };
+        stretch(
+            block.width,
+            &mut s.size.width,
+            edges.horizontal_axis_sum(),
+            margins.horizontal_axis_sum(),
+        );
+        stretch(
+            block.height,
+            &mut s.size.height,
+            edges.vertical_axis_sum(),
+            margins.vertical_axis_sum(),
+        );
     }
 }
 
@@ -719,8 +827,8 @@ impl Kernel {
             .slot_of(view)
             .ok_or(LayoutError::UnknownView(view))?;
         let changed = match pending && self.arena.blocks.given(slot).is_none() {
-            true => self.arena.blocks.4.insert(slot),
-            false => self.arena.blocks.4.remove(slot),
+            true => self.arena.blocks.pending.insert(slot),
+            false => self.arena.blocks.pending.remove(slot),
         };
         if changed {
             if let (Some(node), Some(layout)) = (self.arena.taffy(slot), self.layout.as_deref_mut())
@@ -772,7 +880,7 @@ impl Kernel {
         let hosted = self.arena.hosted_readout(slot);
         // The block its host presents it in ends a route's wait (`set_pending`)
         if block.is_some() {
-            self.arena.blocks.4.remove(slot);
+            self.arena.blocks.pending.remove(slot);
         }
         // Measure the readers under a box that gains or gives back a block again, which
         // changes the band they observe; a reader elsewhere that this moves has a frame
@@ -790,6 +898,18 @@ impl Kernel {
             }
         }
         self.block_changed(slot, before);
+        // A box its host gave a block is skipped in the walk for the scroller at a covered box's
+        // bottom (`cover.rs`), being out of its parent's layout, so the covered box above lays its
+        // bottom out again when this box gains such a block or gives it back
+        if was_owner != owns(&self.arena, slot) {
+            if let Some(layout) = self.layout.as_deref_mut() {
+                super::cover::chain_changed(&self.arena, layout, slot);
+            }
+            // And a content region measures again, as a cover's change makes it (`set_host_cover`)
+            if let Some(region) = &mut self.region {
+                region.intrinsic(slot);
+            }
+        }
         if hosted && !self.arena.hosted_readout(slot) {
             self.bar_text_changed(slot);
         }
@@ -888,7 +1008,7 @@ impl Kernel {
             })
             .filter(|&(slot, want)| arena.blocks.implied(slot) != want)
             .collect();
-        let moved: Vec<u32> = (arena.blocks.0.iter())
+        let moved: Vec<u32> = (arena.blocks.list.iter())
             .filter(|b| b.buried != replaced_above(arena, b.slot))
             .map(|b| b.slot)
             .collect();
@@ -919,8 +1039,7 @@ impl Kernel {
         if queued {
             let mut unmirrored = crate::layout::Unmirrored;
             let layout = self.layout.as_deref_mut().unwrap_or(&mut unmirrored);
-            let mut receipt = crate::CommitReceipt::default();
-            crate::txn::relative::resolve(&mut self.arena, layout, &mut Vec::new(), &mut receipt);
+            crate::txn::relative::resolve_queued(&mut self.arena, layout);
         }
     }
 
@@ -962,8 +1081,7 @@ impl Kernel {
         let mut unmirrored = crate::layout::Unmirrored;
         let layout = self.layout.as_deref_mut().unwrap_or(&mut unmirrored);
         crate::arena::bar_text::bar_type_changed(&mut self.arena, layout, slot);
-        let mut receipt = crate::CommitReceipt::default();
-        crate::txn::relative::resolve(&mut self.arena, layout, &mut Vec::new(), &mut receipt);
+        crate::txn::relative::resolve_queued(&mut self.arena, layout);
     }
 
     /// `slot`'s block root styled again, as its block or what is above it
@@ -994,6 +1112,9 @@ impl Kernel {
         }
         if before.is_some() == block.is_some() {
             return;
+        }
+        if self.arena.observations.bars.styled.contains(slot) {
+            self.bar_block_changed(slot);
         }
         self.targets_moved(slot);
         if let Some(region) = &mut self.region {
@@ -1174,6 +1295,17 @@ impl Kernel {
         self.arena.blocks.held(slot).map(|b| b.used)
     }
 
+    /// Each content owner's root with how far in from each edge of its block its own placement puts it
+    /// with nothing cleared, top right bottom left (D3, [`own_offset`]): where a host measures the root
+    /// without the clearance, which a change of that clearance cannot move.
+    pub fn root_offsets(&self) -> Vec<(ViewId, [f32; 4])> {
+        let arena = &self.arena;
+        let owners = arena.blocks.list.iter().filter(|b| is_owner(arena, b));
+        owners
+            .map(|b| (arena.local_id(b.slot), own_offset(arena, b)))
+            .collect()
+    }
+
     /// The blocks under `root`, each with its offer: the lengths the host
     /// gave less what it clears for a content root, which a maximum's root
     /// is sized inside (`apply`). A block whose clearance or bars' slots
@@ -1183,11 +1315,14 @@ impl Kernel {
     fn blocks_under(&mut self, root: u32) -> Vec<(u32, Offer)> {
         let arena = &self.arena;
         let under = |b: &&Held| b.slot != root && arena.is_ancestor(root, b.slot);
-        let clears: Vec<_> = (arena.blocks.0.iter().enumerate())
+        // Outer blocks first: a block in the document's surface lies where its parent was published
+        let depth = |slot: u32| std::iter::successors(Some(slot), |&s| arena.parent(s)).count();
+        let mut clears: Vec<_> = (arena.blocks.list.iter().enumerate())
             .filter(|(_, b)| under(b))
-            .map(|(i, b)| (i, cleared(arena, b)))
+            .map(|(i, b)| (depth(b.slot), i, cleared(arena, b)))
             .collect();
-        let clears = clears.into_iter();
+        clears.sort_by_key(|&(depth, i, _)| (depth, i));
+        let clears = clears.into_iter().map(|(_, i, clear)| (i, clear));
         clears
             .map(|(i, clear)| self.clear_block(i, clear))
             .collect()
@@ -1198,10 +1333,10 @@ impl Kernel {
     /// changed restyle the block, and a clearance that moved the content
     /// root's corner publishes it whole.
     fn clear_block(&mut self, i: usize, clear: [f32; 4]) -> (u32, Offer) {
-        let content = fixed_lengths(&self.arena, &self.arena.blocks.0[i], clear);
-        let slots = bar_slots(&self.arena, &self.arena.blocks.0[i], clear);
-        let regions = region_slots(&self.arena, &self.arena.blocks.0[i], clear);
-        let held = &mut self.arena.blocks.0[i];
+        let content = fixed_lengths(&self.arena, &self.arena.blocks.list[i], clear);
+        let slots = bar_slots(&self.arena, &self.arena.blocks.list[i], clear);
+        let regions = region_slots(&self.arena, &self.arena.blocks.list[i], clear);
+        let held = &mut self.arena.blocks.list[i];
         let (slot, inner) = (held.slot, held.block.less(clear));
         let was = std::mem::replace(&mut held.cleared, clear);
         let slotted = std::mem::replace(&mut held.slots, slots) != slots;
@@ -1311,146 +1446,6 @@ impl Kernel {
         };
         used_in(held.block, held.cleared, &tree.layout(node))
     }
-
-    /// The used size `view`'s subtree would have in `block`, had its host
-    /// given that block instead of the one it holds: what `host_block_size`
-    /// would read after `set_host_block` and a layout, with the margins that
-    /// layout resolved (a percentage is of the content root). A host weighing
-    /// several blocks for one box (a popover's position-area options, each
-    /// its own region) measures each, then gives the one it chose.
-    ///
-    /// The subtree is laid out as its block's root is, by the same path
-    /// (`layout::compute`: the engine, flow and fragment settling, fitting,
-    /// publication, then the solve of the observations read under it), in a
-    /// copy of the arena and engine tree that is dropped after: no block,
-    /// frame, observation or engine record the kernel holds changes,
-    /// and the next layout does what it would have done. Only the text
-    /// measurer, whose answers are a pure function of their inputs, may
-    /// remember what it was asked. `view` must hold a block (its host's, or
-    /// a top-layer box's viewport); zero where that layout would hide it,
-    /// as `host_block_size` reads then.
-    pub fn measure_block(
-        &mut self,
-        view: ViewId,
-        block: HostBlock,
-    ) -> Result<BlockMeasure, KernelError> {
-        let slot = self
-            .arena
-            .slot_of(view)
-            .ok_or(LayoutError::UnknownView(view))?;
-        let lengths = [block.width.length(), block.height.length()];
-        if !lengths.iter().all(|l| l.is_finite() && *l >= 0.0) {
-            return Err(LayoutError::InvalidOffer.into());
-        }
-        if !self.arena.blocks.holds(slot) {
-            return Err(
-                LayoutError::HostBlock("only a block's root is measured in a block").into(),
-            );
-        }
-        let tree = self.layout.as_deref().and_then(LayoutMirror::tree_ref);
-        let (Some(node), Some(tree)) = (self.arena.taffy(slot), tree) else {
-            return Err(LayoutError::HostBlock("not laid out yet").into());
-        };
-        // What only the kernel's next layout prepares, before it lays out,
-        // is not a trial's to do: a block to imply or restyle (one whose
-        // band moved its content root), a reader to measure (one whose band
-        // changed), a symbol to size; nor is a change under the root since
-        // the last layout (a text edit), which a measurer holding what that
-        // layout showed would take as the text it shows. Until that layout
-        // the host places by the last one.
-        let (wants, moved) = self.implied_changes();
-        let clear = clearance(&self.arena, slot);
-        let restyle = (self.arena.blocks.held(slot)).is_some_and(|b| b.cleared != clear)
-            || Blocks::slots_moved(&self.arena, slot);
-        if restyle
-            || !self.readers_measured(slot)
-            || !wants.is_empty()
-            || !moved.is_empty()
-            || self.symbols_pending()
-            || tree.is_dirty(node)
-        {
-            return Err(LayoutError::HostBlock("a layout is due first").into());
-        }
-        let placing = self.arena.blocks.given(slot).is_none();
-        let (mut arena, mut trial) = (self.arena.trial_copy(), tree.clone());
-        arena.blocks.set(slot, Some(block));
-        trial.restyle(&arena, slot, node);
-        trial.mark_dirty(node);
-        // Lay the copies out in place of the kernel's own, so that the
-        // readers under the root solve as a layout solves them (LLP 1123
-        // D9), and with no content region, whose accepted content a
-        // reader's restyle would invalidate
-        let kept = (
-            std::mem::replace(&mut self.arena, arena),
-            self.layout.replace(Box::new(trial)),
-            self.region.take(),
-        );
-        // Derive in the copies the owner segments' readers below a box the trial starts
-        // placing, as giving it the block does
-        if placing {
-            self.segments_moved(slot);
-        }
-        let measured = self.measure_trial(slot, node, block);
-        let trial = std::mem::replace(&mut self.arena, kept.0);
-        (self.layout, self.region) = (kept.1, kept.2);
-        // A measurer may hold what the trial measured under the text
-        // revisions it gave, so no later revision may give one again
-        self.arena.spend_text_revisions(&trial);
-        measured
-    }
-
-    /// `measure_block`'s trial, on the copies in place of the kernel's own:
-    /// the root `slot` laid out in `block` as a layout lays out each block,
-    /// with its readers solved.
-    fn measure_trial(
-        &mut self,
-        slot: u32,
-        node: taffy::NodeId,
-        block: HostBlock,
-    ) -> Result<BlockMeasure, KernelError> {
-        let key = self.arena.key(slot);
-        // Each pass clears what the root's reservations then say, which can
-        // read the observations the solve moves
-        let relayout = &mut |k: &mut Kernel| -> Result<LayoutReceipt, KernelError> {
-            let i = (k.arena.blocks.0.iter()).position(|b| b.slot == slot);
-            let i = i.expect("the measured root holds its block");
-            let clear = cleared(&k.arena, &k.arena.blocks.0[i]);
-            let (_, offer) = k.clear_block(i, clear);
-            let tree = engine(&mut k.layout);
-            let mut receipt =
-                layout::compute(&mut k.arena, tree, k.measurer.as_mut(), slot, offer)?;
-            // Measure the readers again where the block's used size moved
-            // while its root's frame is unchanged
-            if !receipt.updated.contains(&key) {
-                receipt.updated.push(key);
-            }
-            Ok(receipt)
-        };
-        let mut receipt = relayout(self)?;
-        self.solve_observations(slot, relayout, &[], &mut receipt)?;
-        if self.arena.flags(slot).has(NodeFlags::HIDDEN) {
-            return Ok(BlockMeasure::default());
-        }
-        let l = engine(&mut self.layout).layout(node);
-        let clear = self.arena.blocks.held(slot).map_or([0.0; 4], |b| b.cleared);
-        Ok(BlockMeasure {
-            used: used_in(block, clear, &l),
-            border: (l.size.width, l.size.height),
-            margin: [l.margin.top, l.margin.right, l.margin.bottom, l.margin.left],
-        })
-    }
-}
-
-/// What `Kernel::measure_block` answers: the used size, the border box, and
-/// the margins, top, right, bottom and left, as the layout resolved them.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct BlockMeasure {
-    /// The used size, as `host_block_size` reads it.
-    pub used: (f32, f32),
-    /// The border box's width and height.
-    pub border: (f32, f32),
-    /// The margins, top, right, bottom and left.
-    pub margin: [f32; 4],
 }
 
 /// A block root's used size from its engine layout: the given length where
@@ -1460,7 +1455,7 @@ pub struct BlockMeasure {
 fn used_in(block: HostBlock, clear: [f32; 4], l: &taffy::tree::Layout) -> (f32, f32) {
     let [top, right, bottom, left] = clear;
     let axis = |axis: BlockAxis, end: f32| match axis {
-        BlockAxis::Is(length) | BlockAxis::Fill(length) => length,
+        BlockAxis::Is(length) | BlockAxis::Fill(length) | BlockAxis::Stretch(length) => length,
         BlockAxis::AtMost(most) => end.clamp(0.0, most),
         BlockAxis::Fit(_) | BlockAxis::Region(_) | BlockAxis::Content(_) => end.max(0.0),
     };

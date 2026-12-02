@@ -2,8 +2,9 @@
 //! the hosts' shared wire form.
 use super::*;
 use crate::kernel::{
-    BarRegion, Contribution, Keyboard, KeyboardReport, Operation, OwnerChrome, OwnerMargins,
-    OwnerUpdate, RegionKind, ReservedRegion, VerticalBarEdge, WindowMap,
+    BarRegion, Contribution, Keyboard, KeyboardReport, Operation, Overscan, OwnerChrome,
+    OwnerMargins, OwnerUpdate, PairedSearch, RegionKind, ReservedRegion, VerticalBarEdge,
+    WindowMap,
 };
 use crate::style::env::{Rect, SegmentGrid};
 
@@ -18,8 +19,9 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
 
 /// An update with every field: a 47-point top band holding a 10-point contribution, a
 /// navigation controller (20) above the owner's own (10) and its window (44, with its frame), margins, a
-/// docked keyboard, two columns, a bottom bar region, chrome with a trailing vertical bar and no
-/// sidebar, and a window map scaled and sheared 62 points down its window, its terms each another.
+/// docked keyboard, two columns, a bottom bar region, chrome with a trailing vertical bar, no
+/// sidebar and the screen's bounds inset for overscan, and a window map scaled and sheared 62
+/// points down its window, its terms each another.
 fn full() -> OwnerUpdate {
     let mut targets = controller(1, 10.0);
     targets.chain.push(entry(2, 20.0, Some(Kind::Navigation)));
@@ -65,6 +67,7 @@ fn full() -> OwnerUpdate {
             sidebar_available: Some(false),
             auxiliary_top_left: Some([0.0, 0.0, 120.0, 32.0]),
             auxiliary_top_right: None,
+            overscan: Some(Overscan::InsetBounds),
         }),
         window_map: Some(WindowMap([0.9, 0.1, 0.2, 0.8, 5.0, 62.0])),
         configuration: Some(7),
@@ -75,6 +78,10 @@ fn full() -> OwnerUpdate {
             margins: [0.0, 10.0, 0.0, 10.0],
             active: true,
         }]),
+        paired: Some(PairedSearch {
+            field: Some([16.0, 448.0, 358.0, 50.0]),
+        }),
+        holds_editor: true,
     }
 }
 
@@ -101,18 +108,33 @@ fn an_owner_update_round_trips_and_a_malformed_one_is_refused() {
     assert!(OwnerUpdate::decode(&presence).is_err());
     // An operation past the six, at the contribution's byte 25, a relation past the seven, at the
     // first relation's byte 120, a vertical bar edge past the three, before the sidebar's two
-    // bytes, the auxiliary areas' 18, the window map's 25, the configuration's 9 and the regions'
-    // 47, and a region's kind past the two, 34 bytes from the end
+    // bytes, the auxiliary areas' 18, the overscan's 2, the window map's 25, the configuration's 9,
+    // the regions' 47, the paired search's 18 and the editor's 1, a region's kind past the two, 53
+    // bytes from the end, and an editor byte past 1
+    assert_eq!(
+        bytes[bytes.len() - 123],
+        2,
+        "the trailing vertical bar edge"
+    );
     for (at, unknown) in [
         (25, 6),
         (120, 7),
-        (bytes.len() - 102, 3),
-        (bytes.len() - 34, 2),
+        (bytes.len() - 123, 3),
+        (bytes.len() - 53, 2),
+        (bytes.len() - 1, 2),
     ] {
         let mut bad = bytes.clone();
         bad[at] = unknown;
         assert!(OwnerUpdate::decode(&bad).is_err(), "byte {at}");
     }
+    // An overscan mode past UIKit's three, before the window map's 25 bytes and those after it,
+    // is one this kernel does not know: none, the rest of the update standing
+    let overscan = |b: &[u8]| OwnerUpdate::decode(b).map(|u| u.chrome.and_then(|c| c.overscan));
+    let at = bytes.len() - 101;
+    assert_eq!(overscan(&bytes), Ok(Some(Overscan::InsetBounds)));
+    let mut later = bytes.clone();
+    later[at] = 3;
+    assert_eq!(overscan(&later), Ok(None));
     // The keyboard's state, at an empty update's byte 14: unreported, dismissed, and none past
     // shown
     let mut empty = OwnerUpdate::default().encode();
@@ -200,10 +222,12 @@ fn an_owner_updates_wire_form_is_the_one_hosts_write() {
     f(&mut w, &[24.0, 16.0, 8.67]);
     w.push(0);
     // The chrome: a trailing vertical bar, its raw value 2, a sidebar that is not available, an
-    // auxiliary area at the top left and none reported at the top right; then the window map
+    // auxiliary area at the top left, none reported at the top right, and the screen's bounds
+    // inset for overscan, its raw value 1; then the window map
     w.extend([1, 1, 2, 1, 0, 1]);
     f(&mut w, &[0.0, 0.0, 120.0, 32.0]);
     w.push(0);
+    w.extend([1, 1]);
     w.push(1);
     f(&mut w, &[0.9, 0.1, 0.2, 0.8, 5.0, 62.0]);
     // and the configuration's identity, then the one region
@@ -214,6 +238,11 @@ fn an_owner_updates_wire_form_is_the_one_hosts_write() {
     w.extend(11u64.to_le_bytes());
     w.push(0);
     f(&mut w, &[175.0, 0.0, 40.0, 844.0, 0.0, 10.0, 0.0, 10.0]);
+    w.push(1);
+    // The paired search, its field after a presence byte of its own
+    w.extend([1, 1]);
+    f(&mut w, &[16.0, 448.0, 358.0, 50.0]);
+    // and whether the owner holds the keyboard's editor
     w.push(1);
     assert_eq!(full().encode(), w);
 }
@@ -399,7 +428,8 @@ fn a_negative_raw_band_with_no_contribution_is_an_incoming_band_of_0() {
 }
 
 /// A session update with every field: a 47-point top band, a navigation controller (20) holding
-/// the session view, a docked keyboard in the document's space, and `resizes-visual`.
+/// the session view, a docked keyboard in the document's space, `resizes-visual`, and an 84-point
+/// right margin past the page's area.
 fn session() -> crate::kernel::SessionUpdate {
     let mut targets = controller(1, 10.0);
     targets.chain.push(entry(2, 20.0, Some(Kind::Navigation)));
@@ -414,6 +444,7 @@ fn session() -> crate::kernel::SessionUpdate {
         window_map: Some(WindowMap([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])),
         configuration: Some(3),
         regions: Some(Vec::new()),
+        margins: [0.0, 84.0, 0.0, 0.0],
     }
 }
 
@@ -422,18 +453,25 @@ fn a_session_update_round_trips_and_a_malformed_one_is_refused() {
     use crate::kernel::SessionUpdate;
     let update = session();
     let bytes = update.encode();
-    assert_eq!(SessionUpdate::decode(&bytes), Ok(update));
+    assert_eq!(SessionUpdate::decode(&bytes), Ok(update.clone()));
     assert_eq!(
         SessionUpdate::decode(&SessionUpdate::default().encode()),
         Ok(SessionUpdate::default())
     );
-    for n in 0..bytes.len() {
+    // An update that ends before its margins, 16 bytes, carries none; every other cut is refused
+    let margins = bytes.len() - 16;
+    let unmargined = SessionUpdate {
+        margins: [0.0; 4],
+        ..update.clone()
+    };
+    assert_eq!(SessionUpdate::decode(&bytes[..margins]), Ok(unmargined));
+    for n in (0..bytes.len()).filter(|&n| n != margins) {
         assert!(SessionUpdate::decode(&bytes[..n]).is_err(), "{n} bytes");
     }
     assert!(SessionUpdate::decode(&[bytes.clone(), vec![0]].concat()).is_err());
-    // The policy, before the window map's 25 bytes, the configuration's 9 and the regions' 5: 2 is
-    // `resizes-visual`, and none past the three
-    let policy = bytes.len() - 40;
+    // The policy, before the window map's 25 bytes, the configuration's 9, the regions' 5 and the
+    // margins' 16: 2 is `resizes-visual`, and none past the three
+    let policy = bytes.len() - 56;
     assert_eq!(bytes[policy], 2);
     let mut bad = bytes.clone();
     bad[policy] = 4;
@@ -455,6 +493,12 @@ fn a_session_update_reaches_the_boxes_outside_every_owner_whole_or_not_at_all() 
         keyboard.frame[0] = f32::NAN;
     }
     assert!(k.update_session(bad).is_err());
+    // On each edge the document covers the band or is fitted inside it: never both
+    let both = crate::kernel::SessionUpdate {
+        margins: [0.0, 0.0, 34.0, 0.0],
+        ..session()
+    };
+    assert!(k.update_session(both).is_err());
     lay_out(&mut k);
     assert_eq!(top(&k, 3), 7.0);
     assert_eq!(k.keyboard_facts(3), None);
@@ -462,6 +506,7 @@ fn a_session_update_reaches_the_boxes_outside_every_owner_whole_or_not_at_all() 
     lay_out(&mut k);
     assert_eq!(top(&k, 3), 20.0);
     assert_eq!(k.arena.observations.session(), [47.0, 0.0, 34.0, 0.0]);
+    assert_eq!(k.arena.observations.session_margins, [0.0, 84.0, 0.0, 0.0]);
     assert!(k.keyboard_facts(3).is_some_and(|f| f.docked));
     // A later one that says nothing of the keyboard leaves it unreported
     let quiet = crate::kernel::SessionUpdate {

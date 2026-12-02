@@ -78,6 +78,14 @@ test('the sidebar can be shown after a full reload with it hidden', () => withPa
   expect(new URL(page.url()).pathname).toBe('/recipes/website');
 }));
 
+test("a sidebar group's chevron sits at the right end of its row, after a one-line title too", () => withPage({}, async page => {
+  await visit(page, '/reference/contract-grammar');
+  const rows = await page.locator('[data-testid^="nav-toggle-"]').evaluateAll(toggles => toggles.map(toggle =>
+    [toggle.previousElementSibling.textContent, Math.round(toggle.parentElement.getBoundingClientRect().right - toggle.getBoundingClientRect().right)]));
+  expect(rows.map(([title]) => title)).toContain('Exact developer reference');
+  expect(rows).toEqual(rows.map(([title]) => [title, 0]));
+}));
+
 for (const interactive of [false, true]) {
   for (const width of [959, 960, 961, 1279, 1280, 1281]) {
     test(`navigation and page actions are visible at ${width}px ${interactive ? 'after activation' : 'before JavaScript'}`, () =>
@@ -131,6 +139,85 @@ test('copying delivers the onboarding prompt and the current article after navig
   expect(markdown).toStartWith('# Recipe: a website');
   expect(markdown).toContain('## A deep link');
   expect(markdown).not.toContain('# Start here: building an app with Exact');
+}));
+
+test('the canonical link and og:url name the page a link opens, and the page Back returns to', () => withPage({}, async page => {
+  const head = () => page.evaluate(() => [
+    [...document.querySelectorAll('link[rel="canonical"]')].map(link => link.getAttribute('href')),
+    [...document.querySelectorAll('meta[property="og:url"]')].map(meta => meta.getAttribute('content')),
+  ]);
+  await visit(page, '/');
+  expect(await head()).toEqual([[`${site.origin}/`], [`${site.origin}/`]]);
+  await page.getByTestId('nav-recipeWebsite').click();
+  await page.waitForFunction(() => document.title.startsWith('Recipe: a website'));
+  expect(await head()).toEqual([[`${site.origin}/recipes/website`], [`${site.origin}/recipes/website`]]);
+  await page.goBack();
+  await page.waitForFunction(title => document.title === title, site.homeTitle);
+  expect(await head()).toEqual([[`${site.origin}/`], [`${site.origin}/`]]);
+}));
+
+test('small labels have at least 4.5:1 contrast in light and dark (WCAG 1.4.3)', async () => {
+  for (const colorScheme of ['light', 'dark']) await withPage({ colorScheme }, async page => {
+    await visit(page, '/recipes/website');
+    const ratios = await page.evaluate(() => {
+      const channel = value => (value /= 255) <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      const luminance = css => { const [r, g, b] = css.match(/[\d.]+/g).map(Number); return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b); };
+      const backdrop = node => {
+        for (let element = node; element; element = element.parentElement) {
+          const color = getComputedStyle(element).backgroundColor;
+          if (color !== 'transparent' && !/^rgba\(.*,\s*0\)$/.test(color)) return color;
+        }
+        return 'rgb(255, 255, 255)';
+      };
+      const contrast = node => {
+        const [high, low] = [luminance(getComputedStyle(node).color), luminance(backdrop(node))].sort((a, b) => b - a);
+        return Math.round(((high + 0.05) / (low + 0.05)) * 100) / 100;
+      };
+      const leaf = (scope, text) => [...document.querySelectorAll(`${scope} *`)].find(node => !node.childElementCount && node.textContent.trim() === text);
+      return [['body', 'Previous'], ['body', 'Next'], ['body', 'Is this helpful'], ['body', 'On this page'], ['[data-testid="search-open"]', '⌘K'], ['[data-testid="sidebar-shown"]', 'Get started']]
+        .map(([scope, text]) => [text, leaf(scope, text) ? contrast(leaf(scope, text)) : 'missing']);
+    });
+    expect([colorScheme, ratios.filter(([, ratio]) => !(ratio >= 4.5))]).toEqual([colorScheme, []]);
+  });
+});
+
+test('a late Copy markdown answer copies nothing after a later copy or a page change', () => withPage({}, async page => {
+  await page.addInitScript(() => {
+    window.clipboardWrites = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: text => { window.clipboardWrites.push(text); return Promise.resolve(); } },
+    });
+  });
+  let held = Promise.withResolvers();
+  await page.route('**/assets/markdown/*.md', route => held.resolve(route));
+  const askMarkdown = async () => {
+    held = Promise.withResolvers();
+    await page.getByTestId('actions').click();
+    await page.getByTestId('copy-markdown').click();
+    return held.promise;
+  };
+  const release = async route => {
+    const answered = page.waitForResponse(response => response.request() === route.request());
+    await route.continue();
+    await (await answered).finished();
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  };
+  await visit(page, '/start');
+
+  const beforeCopy = await askMarkdown();
+  await page.getByTestId('agent-prompt-copy').click();
+  await page.waitForFunction(() => window.clipboardWrites.length === 1);
+  await release(beforeCopy);
+  expect(await page.evaluate(() => window.clipboardWrites.length)).toBe(1);
+  expect(await page.getByTestId('copy-markdown').textContent()).toBe('Copy markdown');
+
+  const beforeNavigation = await askMarkdown();
+  await page.getByTestId('nav-recipeWebsite').click();
+  await page.getByTestId('h-a-deep-link').waitFor();
+  await release(beforeNavigation);
+  expect(await page.evaluate(() => window.clipboardWrites.length)).toBe(1);
+  expect(await page.getByTestId('copy-markdown').textContent()).toBe('Copy markdown');
 }));
 
 for (const kind of ['table of contents', 'permalink']) {
@@ -255,6 +342,33 @@ const searchHit = { objectID: '1', url: 'https://exact.expo.dev/recipes/website#
 const searchHeaders = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
 const searchAnswer = JSON.stringify([{ title: 'Recipes > Recipe: a website > A deep link', path: '/recipes/website#a-deep-link' }]);
 
+test('search puts the reader\'s section first, then the others by name, each page with its description or matching text', () => withPage({}, async page => {
+  const hit = (objectID, path, hierarchy, more) => ({ objectID, url: `https://exact.expo.dev${path}`, hierarchy, ...more });
+  const game = { lvl0: 'Recipes', lvl1: 'Recipe: a game' };
+  const requests = [];
+  await page.route('https://*.algolia.net/**', route => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({ headers: searchHeaders, json: { hits: [
+      hit('1', '/recipes/game#the-loop', { ...game, lvl2: 'The loop' }, { description: 'A starter game that plays.' }),
+      hit('2', '/learn/contract-for-humans', { lvl0: 'Learn', lvl1: 'Contract: a guide for humans' }, {
+        description: 'The language of an Exact app.', _snippetResult: { content: { value: 'a \u0001game\u0002 loop' } } }),
+      hit('3', '/reference/game-pitfalls', { lvl0: 'Reference', lvl1: 'Pitfalls when writing Exact games' }, { _snippetResult: { content: { value: 'run new &lt;path&gt; --game' } } }),
+      hit('4', '/recipes/game', game, { description: 'A starter game that plays.' }),
+    ] } });
+  });
+  await visit(page, '/reference/game-pitfalls');
+  await page.keyboard.press('ControlOrMeta+k');
+  await page.getByTestId('search-input').fill('game');
+  await page.getByTestId('search-hit-3-page').waitFor();
+  expect(requests.at(-1)).toMatchObject({ optionalFilters: ['section:"Reference"', 'mainSection:"Reference"'], sumOrFiltersScores: true });
+  expect(await page.locator('[role="group"][data-testid^="search-section-"]').evaluateAll(groups => groups.map(group => group.getAttribute('aria-label')))).toEqual(['Reference', 'Home › Recipes', 'Learn']);
+  expect(await page.getByTestId('search-hit-1-page').getAttribute('href')).toBe('/recipes/game');
+  expect(await page.getByTestId('search-hit-1-page').innerText()).toContain('A starter game that plays.');
+  expect(await page.getByTestId('search-hit-1').getAttribute('href')).toBe('/recipes/game#the-loop');
+  expect(await page.getByTestId('search-hit-2-page').innerText()).toContain('a game loop');
+  expect(await page.getByTestId('search-hit-3-page').innerText()).toContain('run new <path> --game');
+}));
+
 test('a page offers its tools to a browser\'s agent, and each tool answers a call', () => withPage({}, async page => {
   await page.route('https://*.algolia.net/**', route => route.fulfill({ json: { hits: [searchHit] }, headers: searchHeaders }));
   const call = await visitWithTools(page);
@@ -295,6 +409,18 @@ test('a WebMCP search retries the same request after a transient failure', () =>
   expect(await call('search_docs', input)).toMatchObject({ outcome: 'failed', value: 'Search answered 503.' });
   expect(await call('search_docs', input)).toMatchObject({ outcome: 'ok', value: searchAnswer });
   expect(requests).toEqual(Array(2).fill({ query: 'deep link', hitsPerPage: 3 }));
+}));
+
+test('a table-of-contents link scrolls to its heading while a WebMCP search waits for its answer', () => withPage({}, async page => {
+  let asked;
+  const searching = new Promise(resolve => { asked = resolve; });
+  await page.route('https://*.algolia.net/**', () => asked());
+  const call = await visitWithTools(page, '/recipes/website');
+  call('search_docs', { query: 'deep link', limit: 3 }).catch(() => {});
+  await searching;
+  await page.locator('[data-testid="toc"] a[href="/recipes/website#a-deep-link"]').click();
+  await headingInView(page);
+  expect(new URL(page.url()).hash).toBe('#a-deep-link');
 }));
 
 test('WebMCP search and section tools explain invalid inputs', () => withPage({}, async page => {
@@ -580,3 +706,91 @@ for (const path of ['/', '/recipes/website', '/learn/website-recipe', '/_compone
     expect(textLinks).toEqual([]);
   }));
 }
+
+const PRODUCTION = 'https://exact.expo.dev';
+const FETCH_ATTEMPTS = 5;
+
+// Answers https://exact.expo.dev from the local build, so the script's host check runs as in production, and
+// records each event the page posts and each request that leaves the two hosts.
+async function withProduction(page) {
+  const seen = { events: [], elsewhere: [] };
+  page.on('request', request => {
+    const { origin: from } = new URL(request.url());
+    if (from !== PRODUCTION && from !== origin && !request.url().startsWith('data:')) seen.elsewhere.push(request.url());
+  });
+  await page.route(`${PRODUCTION}/**`, async route => {
+    const { pathname, search } = new URL(route.request().url());
+    for (let attempt = 1; attempt <= FETCH_ATTEMPTS; attempt++) {
+      try {
+        return await route.fulfill({ response: await route.fetch({ url: origin + pathname + search }) });
+      } catch {
+        await new Promise(resolve => setTimeout(resolve, 20 * attempt));
+      }
+    }
+    await route.abort().catch(() => {});
+  });
+  // Registered last, so it answers the event path before the route above.
+  await page.route(`${PRODUCTION}/_event`, route => {
+    seen.events.push(JSON.parse(route.request().postData()));
+    return route.fulfill({ status: 204 });
+  });
+  return seen;
+}
+
+async function visitProduction(page, path) {
+  await page.goto(PRODUCTION + path);
+  await page.waitForSelector('#exact-root[data-boot-ms]');
+}
+
+const named = (seen, name) => seen.events.filter(e => e.name === name).map(e => e.params);
+
+// The events arrive in this process as the page posts them.
+async function until(check) {
+  for (const end = Date.now() + 10000; !check();) {
+    if (Date.now() > end) throw new Error(`timed out: ${check}`);
+    await new Promise(done => setTimeout(done, 25));
+  }
+}
+
+test('analytics posts page views, home page clicks and section views, and page votes to exact.expo.dev itself', () => withPage({}, async page => {
+  const seen = await withProduction(page);
+  await visitProduction(page, '/');
+  await until(() => named(seen, 'page_view').length === 1);
+  await page.getByTestId('for-agents').scrollIntoViewIfNeeded();
+  await until(() => named(seen, 'home_section_view').some(p => p.section === 'for-ai-agents'));
+  await page.getByTestId('card-startHere').click();
+  await page.waitForURL(/\/start$/);
+  await until(() => named(seen, 'page_view').length === 2);
+  await page.getByTestId('helpful-yes').click();
+  await until(() => named(seen, 'page_vote_up').length === 1);
+
+  const [home, start] = named(seen, 'page_view');
+  expect(home).toMatchObject({ page_location: `${PRODUCTION}/`, page_referrer: '' });
+  expect(start).toEqual({ page_location: `${PRODUCTION}/start`, page_title: expect.stringMatching(/^Start here/) });
+  expect(named(seen, 'home_click')[0]).toEqual({ page_location: `${PRODUCTION}/`, page_title: expect.any(String), section: 'explore-the-docs', link_text: expect.stringContaining('Start here'), link_url: `${PRODUCTION}/start` });
+  expect(named(seen, 'page_vote_up')).toEqual([{ page_location: `${PRODUCTION}/start`, page_title: start.page_title, event_category: 'Page vote', value: '/start' }]);
+  // One session for the page's life, no cookie, and no request to another host.
+  expect(new Set(seen.events.map(e => e.session)).size).toBe(1);
+  expect(seen.elsewhere).toEqual([]);
+  expect(await page.context().cookies()).toEqual([]);
+}));
+
+test('analytics posts nothing away from exact.expo.dev, or under Global Privacy Control', async () => {
+  for (const [label, open] of [
+    ['a local build', page => visit(page, '/start')],
+    ['Global Privacy Control', async page => {
+      await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', { get: () => true }));
+      await visitProduction(page, '/start');
+    }],
+  ]) {
+    await withPage({}, async page => {
+      const seen = await withProduction(page);
+      const posts = [];
+      page.on('request', request => { if (request.method() === 'POST') posts.push(request.url()); });
+      await open(page);
+      await page.getByTestId('helpful-no').click();
+      await page.waitForFunction(() => document.querySelector('script[src="/assets/analytics.js"]'));
+      expect({ label, events: seen.events, posts }).toEqual({ label, events: [], posts: [] });
+    });
+  }
+});

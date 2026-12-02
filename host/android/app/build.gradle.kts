@@ -75,6 +75,7 @@ android {
     compileSdk { version = release(37) { minorApiLevel = 2 } }
     buildToolsVersion = "37.0.0"
     defaultConfig {
+        if (backgroundPlayback) testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         applicationId = packageId
         minSdk = minimumApi
         targetSdk = 36
@@ -84,6 +85,7 @@ android {
         }
         versionName = providers.environmentVariable("EXACT_VERSION").orElse("0.1.0").get()
         ndk { abiFilters += providers.gradleProperty("abis").orElse("arm64-v8a").get().split(',') }
+        manifestPlaceholders["defaultMediaArtwork"] = (manifest["media_session"] as? Map<*, *>)?.get("default_artwork") as? String ?: ""
         manifestPlaceholders["audioSession"] = manifest["audio_session"] as String? ?: "ambient"
         manifestPlaceholders["appName"] = providers.gradleProperty("appName").get()
         manifestPlaceholders["videoPictureInPicture"] = providers.gradleProperty("videoPictureInPicture").orNull == "1"
@@ -107,9 +109,13 @@ android {
         }
     }
     lint { checkReleaseBuilds = !developmentApk }
+    providers.gradleProperty("localeFilters").orNull?.split(',')?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() }?.let {
+        androidResources { localeFilters += it }
+    }
     buildTypes {
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
             if (developmentApk) proguardFiles("proguard-development.pro")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (minimumApi < 31) proguardFiles("proguard-legacy.pro")
@@ -126,6 +132,7 @@ android {
     // (agent-android.mjs `androidNotificationResources`, LLP 1133.004.000 D1, D3).
     sourceSets["main"].res.directories.add(out.resolve("notify/res").path)
     sourceSets["main"].kotlin.directories.add(if (compose) "src/compose/java" else "src/nocompose/java")
+    if (backgroundPlayback) sourceSets["androidTest"].kotlin.directories.add("src/playbackAndroidTest/java")
     sourceSets["main"].kotlin.directories.add(when {
         backgroundPlayback -> "src/playback/java"
         video -> "src/video/java"
@@ -137,7 +144,8 @@ android {
     modulesDir.takeIf { it.isDirectory }?.let { sourceSets["main"].kotlin.directories.add(it.path) }
     // The modules' implementations the app binds (LLP 1133.001 D5): their Kotlin, and the roster naming them that
     // `agent-android.mjs` writes (`-PextensionDirs`).
-    providers.gradleProperty("extensionDirs").orNull?.split(',')?.filter { it.isNotEmpty() }?.forEach { sourceSets["main"].kotlin.directories.add(it) }
+    val extensionDirs = providers.gradleProperty("extensionDirs").orNull?.split(',')?.filter { it.isNotEmpty() }.orEmpty()
+    extensionDirs.forEach { sourceSets["main"].kotlin.directories.add(it) }
     // The runtime permissions the app's grant lines derive (`-Ppermissions`, LLP 1133.002 D6), and the queries and
     // components its packages' manifest fragments declare (`-PmanifestFragment`, checked and written by
     // scripts/android-manifest.mjs, LLP 1133.030 D9, LLP 1133.026 D19 item 3; with the share target's filters on the
@@ -417,8 +425,17 @@ android {
         res.resolve("xml/exact_shortcut_symbols.xml").writeText("<symbols>\n" + symbolNames.entries.joinToString("") {
             "    <symbol name=\"${attr(it.key)}\" drawable=\"@drawable/${iconName(it.value)}\" />\n"
         } + "</symbols>\n")
+        if (extensionDirs.any { file(it).resolve("QuickActions.kt").isFile }) {
+            res.resolve("raw").mkdirs()
+            res.resolve("raw/exact_shortcut_keep.xml").writeText(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+                    "<resources xmlns:tools=\"http://schemas.android.com/tools\" tools:keep=\"@xml/exact_shortcut_symbols\" />\n"
+            )
+        }
         sourceSets["main"].res.directories.add(res.path)
     }
+    // Generated backup rules (LLP 1133.010 D6, #2401): overrides :canvas's exact_backup.xml / exact_data_extraction.xml when exclusions are declared.
+    providers.gradleProperty("backupResDir").orNull?.let { file(it) }?.takeIf { it.isDirectory }?.let { sourceSets["main"].res.directories.add(it.path) }
     // The token names `bun exact.mjs forma gen kotlin` wrote (LLP 1121 D12; never committed).
     appDir.resolve(".exact/forma/FormaTokens.kt").takeIf { it.isFile }?.let { sourceSets["main"].kotlin.directories.add(it.parent) }
     if (app == "shelf") sourceSets["test"].kotlin.directories.addAll(listOf(
@@ -533,6 +550,8 @@ dependencies {
     implementation(project(":canvas"))
     if (video) implementation(project(":video"))
     if (backgroundPlayback) {
+        androidTestImplementation("androidx.test:runner:1.5.0")
+        androidTestImplementation(libs.junit)
         implementation(libs.media3.session)
         implementation(libs.media3.ui)
     }
@@ -698,36 +717,50 @@ abstract class CheckCarManifest : DefaultTask() {
         }
         fun org.w3c.dom.Element.children() = (0 until childNodes.length).mapNotNull { childNodes.item(it) as? org.w3c.dom.Element }
         if (approvedFragment.isPresent) {
-            // Compare every tools:node="replace" entry (carAppService, package-private activities)
-            // with the shape the package allow-list emitted so no AAR widens it during manifest merge.
+            // Compare every tools:node="replace" entry (carAppService, package-private activities,
+            // explicit-component SDK callbacks) with the shape the allow-list emitted so no AAR widens it during manifest merge.
             val tools = "http://schemas.android.com/tools"
             val fragment = "<manifest xmlns:android=\"$ns\" xmlns:tools=\"$tools\">" + approvedFragment.get().asFile.readText() + "</manifest>"
             val approved = factory.newDocumentBuilder().parse(fragment.byteInputStream())
+            fun resolvePlaceholders(value: String): String = value.replace("\${applicationId}", appId)
             fun shape(node: org.w3c.dom.Element): List<Any> {
                 val attributes = (0 until node.attributes.length).map { node.attributes.item(it) }.filter { it.namespaceURI == ns }
-                return listOf(node.tagName, attributes.associate { it.localName to if (it.localName == "name") canonicalName(it.nodeValue) else it.nodeValue }, node.children().map(::shape))
+                return listOf(node.tagName, attributes.associate {
+                    val resolved = resolvePlaceholders(it.nodeValue)
+                    it.localName to if (it.localName == "name" || it.localName == "targetActivity") canonicalName(resolved) else resolved
+                }, node.children().map(::shape))
             }
+            val callbackNames = setOf("$appId.wxapi.WXEntryActivity", "$appId.wxapi.WXPayEntryActivity")
             val privateActivities = mutableSetOf<String>()
+            val approvedCallbackAliases = mutableSetOf<Pair<String, String>>()
             val reservedThemes = mutableSetOf<String>()
             for (entry in approved.getElementsByTagName("*").elements()) {
                 when (entry.getAttributeNS(tools, "node")) {
                     "replace" -> {
-                        val expectedName = canonicalName(entry.name())
+                        val expectedName = canonicalName(resolvePlaceholders(entry.name()))
                         val installed = app.children().singleOrNull { it.tagName == entry.tagName && canonicalName(it.name()) == expectedName }
                         require(installed != null && shape(installed) == shape(entry)) { "Merged ${entry.name()} differs from the approved manifest entry" }
-                        if (entry.tagName == "activity" && entry.getAttributeNS(ns, "exported") == "false") {
-                            privateActivities.add(expectedName)
+                        if (entry.tagName == "activity") {
+                            if (entry.getAttributeNS(ns, "exported") == "false") privateActivities.add(expectedName)
                             val theme = entry.getAttributeNS(ns, "theme")
                             if (theme.startsWith("@style/")) reservedThemes.add(theme.removePrefix("@style/"))
+                        } else if (entry.tagName == "activity-alias" && expectedName in callbackNames) {
+                            val target = canonicalName(resolvePlaceholders(entry.getAttributeNS(ns, "targetActivity")))
+                            approvedCallbackAliases.add(expectedName to target)
                         }
                     }
-                    "remove" -> if (expected.isNotEmpty() && entry.name().startsWith("androidx.car.app.")) {
+                    "remove" -> if (entry.tagName == "provider" || (expected.isNotEmpty() && entry.name().startsWith("androidx.car.app."))) {
                         val authority = entry.getAttributeNS(ns, "authorities")
+                        val removedName = canonicalName(resolvePlaceholders(entry.name()))
                         require(doc.getElementsByTagName(entry.tagName).elements().none {
-                            it.name() == entry.name() || authority.isNotEmpty() && it.getAttributeNS(ns, "authorities") == authority
-                        }) { "Merged carAppService retained ${entry.name()}" }
+                            canonicalName(it.name()) == removedName || authority.isNotEmpty() && it.getAttributeNS(ns, "authorities") == authority
+                        }) { "Merged manifest retained removed ${entry.tagName} ${entry.name()}" }
                     }
                 }
+            }
+            for (cb in callbackNames) {
+                val matches = app.children().filter { (it.tagName == "activity" || it.tagName == "activity-alias") && canonicalName(it.name()) == cb }
+                require(matches.size <= 1) { "Merged manifest contains multiple declarations for callback $cb" }
             }
             if (privateActivities.isNotEmpty()) {
                 for (alias in app.children().filter { it.tagName == "activity-alias" }) {
@@ -736,7 +769,8 @@ abstract class CheckCarManifest : DefaultTask() {
                         "Merged activity-alias ${alias.name()} must use a literal android:targetActivity when package-private activities are present"
                     }
                     val target = canonicalName(rawTarget)
-                    require(target !in privateActivities) {
+                    val aliasName = canonicalName(alias.name())
+                    require(target !in privateActivities || (aliasName to target) in approvedCallbackAliases) {
                         "Merged activity-alias ${alias.name()} cannot target package-private activity $target"
                     }
                 }
@@ -753,6 +787,10 @@ abstract class CheckCarManifest : DefaultTask() {
                     }
                 }
             }
+        }
+        require(app.getAttributeNS(ns, "fullBackupContent") == "@xml/exact_backup" &&
+            app.getAttributeNS(ns, "dataExtractionRules") == "@xml/exact_data_extraction") {
+            "Merged application must retain @xml/exact_backup and @xml/exact_data_extraction"
         }
         if (expected.isEmpty()) {
             val reserved = setOf("com.google.android.gms.car.application", "androidx.car.app.minCarApiLevel")

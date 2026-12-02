@@ -9,6 +9,7 @@ import { hostFixtureFile as readFileSync } from './glue-fixture.mjs';
 // which neutral-look.test.mjs holds; LLP 1116 D1's reads neither, and its menu stays where the user agent
 // puts a popover). The page's stylesheet is a default build's (look.mjs).
 import { expect } from 'bun:test';
+import { createServer } from 'node:http';
 import { suiteBrowser } from '../../../scripts/agent-launch.mjs';
 import { withLook } from '../look.mjs';
 import { engineTests } from '../../../scripts/coverage.mjs';
@@ -54,6 +55,8 @@ const page = `<style>${withLook(read('../index.html')).match(/<style>([\s\S]*?)<
   document.getElementById('row').addEventListener('contextmenu', (event) => { event.preventDefault(); contextAt(event, () => [menu, event.target]); });
   // What the runtimes answer when the node left, was disabled or names no popover by then: nothing to open.
   document.getElementById('gone').addEventListener('contextmenu', (event) => { event.preventDefault(); contextAt(event, () => undefined); });
+  // The wasm host's \`style\` op: the node's whole inline style, replaced.
+  window.restyle = (text) => { menu.style.cssText = carry(menu, text); };
   window.ready = true;
 </script>`;
 
@@ -71,13 +74,16 @@ for (const engine of ['chromium', 'firefox', 'webkit']) engineTest[engine](`${en
     if (await tab.evaluate(() => navigator.platform.startsWith('Mac'))) expect([engine, await open()]).toEqual([engine, false]);
     await tab.mouse.up({ button: 'right' });
     await tab.waitForFunction(() => document.getElementById('menu').matches(':popover-open'));
-    // Open once, after the release, which therefore dismissed nothing. The press's point is on the popover.
-    expect([engine, await open(), await tab.evaluate(() => [toggles.splice(0), document.getElementById('menu').style.getPropertyValue('--exact-context-x'), document.getElementById('menu').style.getPropertyValue('--exact-context-y')])])
-      .toEqual([engine, true, [['open'], '120px', '30px']]);
-    // Closed, the point is gone, so a button that opens the same popover finds none.
+    // Open once, after the release, which therefore dismissed nothing. The press's point is on the popover, with its mark.
+    expect([engine, await open(), await tab.evaluate(() => [toggles.splice(0), document.getElementById('menu').style.getPropertyValue('--exact-context-x'), document.getElementById('menu').style.getPropertyValue('--exact-context-y'), document.getElementById('menu').hasAttribute('data-exact-context-point')])])
+      .toEqual([engine, true, [['open'], '120px', '30px', true]]);
+    // A style commit on the open menu replaces its inline style and keeps the point.
+    expect([engine, await tab.evaluate(() => { restyle('min-width: 90px'); const menu = document.getElementById('menu'); return [menu.style.minWidth, menu.style.getPropertyValue('--exact-context-x'), menu.style.getPropertyValue('--exact-context-y')]; })])
+      .toEqual([engine, ['90px', '120px', '30px']]);
+    // Closed, the point and its mark are gone, so a button that opens the same popover finds none.
     await tab.keyboard.press('Escape');
     await tab.waitForFunction(() => toggles.includes('closed'));
-    expect([engine, await tab.evaluate(() => document.getElementById('menu').getAttribute('style') ?? '')]).toEqual([engine, '']);
+    expect([engine, await tab.evaluate(() => [document.getElementById('menu').style.cssText, document.getElementById('menu').hasAttribute('data-exact-context-point')])]).toEqual([engine, ['min-width: 90px;', false]]);
     // Nothing to open: nothing opens, and nothing is left listening for a release.
     await tab.mouse.click(120, 90, { button: 'right' });
     await tab.evaluate(() => new Promise((done) => setTimeout(done))); // a task after the one the release queued
@@ -186,4 +192,113 @@ engineTest.chromium('an authored laid-out dialog with runtime role="alertdialog"
     expect(live.afterRemove.marked).toBe(false);
     expect(live.afterRemove.before).toContain('Sure?');
   } finally { await browser.close(); }
+}, 30000);
+
+engineTest.chromium('a role="menu" popover flips up in a narrow viewport and scrolls when taller than the viewport (#2573)', async () => {
+  const browser = await suiteBrowser('chromium');
+  try {
+    const css = withLook(read('../index.html')).match(/<style>([\s\S]*?)<\/style>/)[1];
+    const nav = read('../navigation.js');
+    const makeHtml = (count, widthPx, how, invTop = 620) => `<style>${css}</style>
+      <div id="exact-root" style="height:852px">
+        ${how === 'ctx' ? '<div id="target" style="position:fixed;inset:0"></div>' : `<button id="inv" popovertarget="menu" style="position:fixed;left:180px;top:${invTop}px;width:40px;height:36px">...</button>`}
+        <div id="menu" popover="auto" role="menu" style="display:flex;flex-direction:column;${widthPx ? `width:${widthPx}px` : ''}">
+          ${Array.from({ length: count }, (_, i) => `<button data-button-style="plain" type="button" id="item-${i}">Item ${i}</button>`).join('')}
+        </div>
+      </div>
+      <script type="module">${nav}
+        {
+          const target = document.getElementById('target'), menu = document.getElementById('menu');
+          target?.addEventListener('contextmenu', (event) => { event.preventDefault(); contextAt(event, () => [menu, target]); });
+          window.ready = true;
+        }
+      </script>`;
+
+    const measure = async (count, widthPx, how, x, y) => {
+      const tab = await browser.newPage({ viewport: { width: 393, height: 852 } });
+      try {
+        await tab.setContent(makeHtml(count, widthPx, how, y));
+        await tab.waitForFunction('window.ready === true');
+        if (how === 'ctx') await tab.mouse.click(x, y, { button: 'right' });
+        else await tab.click('#inv');
+        await tab.waitForFunction(() => document.getElementById('menu').matches(':popover-open'));
+        return await tab.evaluate((n) => {
+          const m = document.getElementById('menu');
+          const r = m.getBoundingClientRect();
+          const scrollable = m.scrollHeight > m.clientHeight;
+          if (scrollable) m.scrollTop = m.scrollHeight;
+          const last = document.getElementById(`item-${n - 1}`).getBoundingClientRect();
+          return {
+            left: Math.round(r.left), top: Math.round(r.top), right: Math.round(r.right), bottom: Math.round(r.bottom),
+            inViewport: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight,
+            scrollable,
+            lastVisible: last.top >= r.top && last.bottom <= r.bottom + 1 && last.bottom <= innerHeight,
+            insetX: m.style.getPropertyValue('--exact-inset-x'),
+          };
+        }, count);
+      } finally { await tab.close(); }
+    };
+
+    const wideLower = await measure(8, 240, 'ctx', 196, 633);
+    expect(wideLower).toMatchObject({ inViewport: true, bottom: 633, lastVisible: true, insetX: '' });
+
+    const wideUpper = await measure(8, 240, 'ctx', 196, 100);
+    expect(wideUpper).toMatchObject({ inViewport: true, top: 100, lastVisible: true, insetX: '' });
+
+    const tallContext = await measure(30, 240, 'ctx', 196, 633);
+    expect(tallContext).toMatchObject({ inViewport: true, scrollable: true, lastVisible: true });
+
+    const wideInvokerLower = await measure(8, 240, 'inv', 0, 620);
+    expect(wideInvokerLower.inViewport).toBe(true);
+    expect(wideInvokerLower.bottom).toBeLessThanOrEqual(620);
+
+    const tallInvoker = await measure(30, 240, 'inv', 0, 620);
+    expect(tallInvoker).toMatchObject({ inViewport: true, scrollable: true, lastVisible: true });
+  } finally { await browser.close(); }
+}, 30000);
+
+// WebKit holds a document's first paint until `load` while an element it does not render has
+// `position-try-fallbacks`, so the look gives a closed popover none (neutral.css). The page is served, since a paint
+// entry needs a navigation, and its image is held until the paint has been looked for.
+const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+engineTest.webkit('webkit: a page with a closed popover paints before its last image arrives, and the popover flips once open', async () => {
+  let release;
+  const held = new Promise((done) => { release = done; });
+  const html = `<!doctype html><style>${withLook(read('../index.html')).match(/<style>([\s\S]*?)<\/style>/)[1]}</style>
+    <div id="exact-root"><button id="invoker" popovertarget="menu" style="position:fixed;left:20px;bottom:20px">Menu</button>
+      <div popover="auto" role="menu" id="menu" style="position-try-fallbacks:flip-block"><button type="button">Rename</button></div>
+      <div data-exact-text>Home</div><img src="/photo.png" width="200" height="100"></div>`;
+  const server = createServer(async (request, response) => {
+    if (request.url !== '/photo.png') return void response.writeHead(200, { 'content-type': 'text/html' }).end(html);
+    await held;
+    response.writeHead(200, { 'content-type': 'image/png' }).end(PIXEL);
+  });
+  const browser = await suiteBrowser('webkit');
+  try {
+    await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+    const tab = await browser.newPage({ viewport: { width: 600, height: 400 } });
+    await tab.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: 'commit' });
+    // Polled on a timer, which needs no frame.
+    const painted = await tab.waitForFunction(() => performance.getEntriesByName('first-contentful-paint').length > 0, null, { polling: 50, timeout: 20000 }).then(() => true, () => false);
+    const loaded = await tab.evaluate(() => document.readyState === 'complete');
+    release();
+    expect([painted, loaded]).toEqual([true, false]);
+    // Closed, the menu has no fallback, its author's included; open, it has them and opens above an invoker at the foot.
+    const fallbacks = () => tab.evaluate(() => getComputedStyle(document.getElementById('menu')).positionTryFallbacks);
+    expect(await fallbacks()).toBe('none');
+    await tab.click('#invoker');
+    await tab.waitForFunction(() => document.getElementById('menu').matches(':popover-open'));
+    expect(await fallbacks()).toBe('flip-block');
+    const [menu, invoker] = await tab.evaluate(() => ['menu', 'invoker'].map((id) => document.getElementById(id).getBoundingClientRect().toJSON()));
+    expect(menu.bottom).toBeLessThanOrEqual(invoker.top);
+    // A sheet that shows a closed popover keeps fallbacks on it with its own `!important`.
+    await tab.addStyleTag({ content: '#menu:not(:popover-open) { position-try-fallbacks: flip-inline !important; }' });
+    await tab.keyboard.press('Escape');
+    await tab.waitForFunction(() => !document.getElementById('menu').matches(':popover-open'));
+    expect(await fallbacks()).toBe('flip-inline');
+  } finally {
+    release();
+    await browser.close();
+    server.close();
+  }
 }, 30000);

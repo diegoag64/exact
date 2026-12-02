@@ -12,9 +12,13 @@ use exact_runner::DataSource;
 use std::ffi::c_void;
 
 impl<D: DataSource> Bridge<D> {
-    /// Omit layout-only boxes inside quiet collection rows of subsequent boots (LLP 1171 D4).
-    pub fn set_flat_nodes(&mut self, on: bool) {
-        self.launch_layout.flat_nodes = on;
+    /// The modes of subsequent boots (`exact_launch_modes`): bit 0 omits layout-only boxes inside quiet collection
+    /// rows (LLP 1171 D4), bit 1 turns on stage 5's owner layout (`Kernel::set_owner_layout`), bit 2 says the host
+    /// marks the person's acts, so the session keeps the budget of geometry corrections (LLP 1123 D6).
+    pub fn set_launch_modes(&mut self, bits: u32) {
+        self.launch_layout.flat_nodes = bits & 1 != 0;
+        self.launch_layout.owner_layout = bits & 2 != 0;
+        self.launch_layout.mark_inputs = bits & 4 != 0;
     }
 
     /// Frame tasks at their presentation target after timer admission.
@@ -275,10 +279,22 @@ impl<D: DataSource> Bridge<D> {
         }
     }
 
-    /// A boot's first viewport: the size, and the preferences last told.
+    /// A boot's first viewport: the size, and the preferences last told. Its
+    /// width is the window's where the host primed one, as a view change
+    /// reads it (`Host::read_size`): a plan that replaces one running in a
+    /// column of its window settles at the width it will keep.
     pub(super) fn boot_viewport(&self, width: f32, height: f32) -> exact_runner::Viewport {
+        let primed = self.launch_layout.geometry.screen;
+        let width = primed.map_or(width, |(w, _)| if w > 0.0 { w } else { width });
         exact_runner::Viewport {
             preferences: self.preferences,
+            fold: self
+                .launch_layout
+                .geometry
+                .fold
+                .as_ref()
+                .map(|(fold, _)| *fold)
+                .unwrap_or_default(),
             ..exact_runner::Viewport::sized(width as f64, height as f64)
         }
     }

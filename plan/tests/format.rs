@@ -6,7 +6,7 @@ use exact_plan::builder::{Face, PlanBuilder};
 use exact_plan::bytes::Reader;
 use exact_plan::{
     BindingKind, BindingsRow, Code, CodeError, EventKind, Opcode, Plan, PlanError, RegionKind,
-    StackMemberKind, Stdlib, TypeKind, Value, FORMAT_DIGEST,
+    StackMemberKind, Stdlib, TypeKind, Value, FORMAT_DIGEST, HOST_FONT_STACK,
 };
 
 /// A small but complete plan: a counter slot, a derive, a resource, an
@@ -75,6 +75,17 @@ fn a_plan_round_trips_and_its_bytes_are_canonical() {
     assert_eq!(decoded, plan);
     assert_eq!(decoded.encode(), bytes, "re-encoding is byte-identical");
     assert_eq!(sample().encode(), bytes, "building twice is byte-identical");
+}
+
+#[test]
+fn plan_stacks_stop_before_the_host_font_stack() {
+    let mut plan = sample();
+    let stack = plan.stacks[0].clone();
+    let limit = usize::from(HOST_FONT_STACK);
+    plan.stacks.resize(limit, stack.clone());
+    plan.validate().unwrap();
+    plan.stacks.push(stack);
+    assert_eq!(plan.validate(), Err(PlanError::TooManyStacks(limit + 1)));
 }
 
 #[test]
@@ -330,12 +341,14 @@ fn font_tables_round_trip_and_validate_their_identity_graph() {
         })
     );
 
-    let mut not_a_family = plan;
-    not_a_family.stack_members[8].kind = StackMemberKind::Serif;
-    assert_eq!(
-        not_a_family.validate(),
-        Err(PlanError::StackMember { member: 8 })
-    );
+    for generic in [StackMemberKind::Serif, StackMemberKind::AppleSystem] {
+        let mut not_a_family = plan.clone();
+        not_a_family.stack_members[8].kind = generic;
+        assert_eq!(
+            not_a_family.validate(),
+            Err(PlanError::StackMember { member: 8 })
+        );
+    }
 }
 
 #[test]
@@ -938,6 +951,7 @@ fn router_format_round_trips_and_checks_semantic_links() {
         ("params", vec!["Router", "string"], "list<string>"),
         ("searchParam", vec!["Entry", "string"], "string"),
         ("sharedFiles", vec!["Entry", "string"], "SharedFiles"),
+        ("shareId", vec!["Entry"], "string"),
         ("fragment", vec!["Entry"], "string"),
         ("encodeURIComponent", vec!["string"], "string"),
         ("includes", vec!["any", "any"], "bool"),
@@ -987,6 +1001,35 @@ fn sites_nest_at_most_max_site_depth_and_types_never_contain_themselves() {
     let mut plan = b.finish().unwrap();
     plan.types[list.0 as usize].elem = Some(row);
     assert!(matches!(plan.validate(), Err(PlanError::TypeCycle { .. })));
+}
+
+/// A site with a parent sits in its parent's arm, so the arms around a site
+/// (`frame_cut`'s walk outward) end: a region inside its own arm is refused
+/// at load, not looped on by the first reader of its frames.
+#[test]
+fn a_site_is_in_its_parents_arm() {
+    let arm = exact_plan::ArmsId(0);
+    assert_eq!(sample().frame_cut(Some(arm), None), Some(1));
+    let mut own = sample();
+    own.regions[0].arm = Some(arm);
+    assert_eq!(
+        Plan::decode(&own.encode()).err(),
+        Some(PlanError::BadReference {
+            table: "regions",
+            row: 0,
+            field: "arm"
+        })
+    );
+    let mut stray = sample();
+    stray.nodes.to_mut()[1].arm = Some(arm);
+    assert_eq!(
+        stray.validate().err(),
+        Some(PlanError::BadReference {
+            table: "nodes",
+            row: 1,
+            field: "arm"
+        })
+    );
 }
 
 /// LLP 1017.003 D5: a `Map`/`Filter` callback body is a region no jump
@@ -1083,6 +1126,60 @@ fn a_plan_without_compiled_values_keeps_every_other_data_range() {
     assert_eq!(same, plan);
 }
 
+#[test]
+fn for_data_bind_keeps_source_signatures_without_ui_tables_or_strings() {
+    let mut b = PlanBuilder::new(0x1111, 0x2222);
+    let num = b.primitive(TypeKind::Number);
+    let str_ty = b.primitive(TypeKind::String);
+    // UI-only enum and record that no data source references.
+    let ui_enum_pad = "u".repeat(256 * 1024);
+    let ui_enum = b.string_enum(&["Ready".into(), ui_enum_pad.clone()]);
+    let _ui_record = b.record("UiOnly", &[("state", ui_enum)]);
+    // Data-source record and list types, including a nested record.
+    let item = b.record("Item", &[("id", num), ("title", str_ty)]);
+    let items = b.list(item);
+    let _src = b.source("items", &[str_ty], items);
+    let mut plan = b.finish().unwrap();
+    plan.app_id = "example.bind".into();
+    let pad = "x".repeat(256 * 1024);
+    plan.strings.push(pad.clone());
+
+    let bound = plan.for_data_bind();
+    let encoded = bound.encode();
+    let decoded = Plan::decode(&encoded).unwrap();
+    assert_eq!(decoded, bound);
+    assert_eq!(decoded.app_id, "example.bind");
+    assert_eq!(decoded.sources.len(), 1);
+    assert_eq!(decoded.str(decoded.sources[0].name), "items");
+    assert_eq!(decoded.sources[0].params.len, 1);
+    let param_ty =
+        decoded.type_(decoded.source_params[decoded.sources[0].params.start as usize].ty);
+    assert_eq!(param_ty.kind, TypeKind::String);
+    let list_ty = decoded.type_(decoded.sources[0].ty);
+    assert_eq!(list_ty.kind, TypeKind::List);
+    let item_ty = decoded.type_(list_ty.elem.unwrap());
+    assert_eq!(decoded.str(item_ty.name), "Item");
+    let field_names: Vec<_> = item_ty
+        .fields
+        .iter()
+        .map(|f| decoded.str(decoded.field(f).name))
+        .collect();
+    assert_eq!(field_names, vec!["id", "title"]);
+    assert!(decoded.nodes.is_empty());
+    assert!(decoded.resources.is_empty());
+    assert!(decoded.data.is_empty());
+    assert!(decoded.code.is_empty());
+    assert!(!decoded
+        .strings
+        .iter()
+        .any(|s| s == &pad || s == &ui_enum_pad || s == "UiOnly"));
+    assert!(
+        encoded.len() < 4096,
+        "unexpected bind size: {}",
+        encoded.len()
+    );
+}
+
 /// Version 6 adds the header's `surface` (LLP 1101.003 D9), which every host
 /// checks before it boots a plan; declared sources add the `fetches` and
 /// `fetch_parts` tables (LLP 1162.001); the format slot, each strings table's
@@ -1116,13 +1213,47 @@ fn a_plan_without_compiled_values_keeps_every_other_data_range() {
 /// pinch alongside scrolling (LLP 1057.001 §4.1): every plan-reading host rebuilds for them.
 /// `EventKind::Dragstart` and `EventKind::Dragend` are a drag's start and end at its
 /// source (LLP 1094.000 D16): every plan-reading host rebuilds for them.
+/// `Stdlib::ShareId` reads an acknowledged inbox share's identifier (LLP 1133.024 D3):
+/// every plan-reading host rebuilds for it.
+/// The `escapeHtml` and `cssValue` roster entries write data into a drag's
+/// `html=` (LLP 1094.000 D19): every plan-reading host rebuilds for them.
+/// `formatTime` takes `"iso"` (expo/exact#2289), printing locale-free 24-hour
+/// ASCII `HH:MM:SS`: every plan-reading host rebuilds for it.
+/// Route external-entry policy (`ExternalPolicy`, `routes.external`,
+/// `routes.external_fallback`, header `routes_external` and
+/// `routes_external_fallback`; LLP 1038 D2/D8, expo/exact#2250): every
+/// plan-reading host rebuilds for it.
+/// Width media rules (`media` table; LLP 1048.003 D3, expo/exact#2256):
+/// every plan-reading host rebuilds for it.
+/// The `-apple-system` stack member kind (`StackMemberKind`, last;
+/// expo/exact#2626): every plan-reading host rebuilds for it.
 /// The digest covers all of `tables/format.json`, including comments.
 #[test]
 fn the_format_digest_is_pinned() {
     assert_eq!(
-        FORMAT_DIGEST, 0x57d5_86d1_9f11_1f5a,
+        FORMAT_DIGEST, 0x1601_e11f_5408_83a6,
         "the plan format digest moved: if intended, name the break and the hosts that move"
     );
+}
+
+/// Only `-apple-system` is drawn as another kind. It follows the kinds an
+/// encoded plan already numbers.
+#[test]
+fn a_native_host_draws_apple_system_as_system_ui() {
+    let apple = StackMemberKind::AppleSystem;
+    assert_eq!(apple.native(), StackMemberKind::SystemUi);
+    for kind in StackMemberKind::ALL {
+        assert_eq!(kind.native() == kind, kind != apple, "{kind:?}");
+    }
+    assert_eq!(
+        StackMemberKind::from_wire(8),
+        Some(StackMemberKind::UiRounded)
+    );
+    assert_eq!(StackMemberKind::from_wire(9), Some(apple));
+    assert_eq!(apple.name(), "-apple-system");
+    assert_eq!(StackMemberKind::generic("-Apple-System"), Some(apple));
+    assert_eq!(StackMemberKind::generic("family"), None);
+    assert_eq!(exact_plan::css_family_name("Fira \t Sans"), "Fira Sans");
 }
 
 #[test]

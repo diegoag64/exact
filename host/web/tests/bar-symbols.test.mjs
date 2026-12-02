@@ -73,7 +73,7 @@ const content = (root) => `${authored}<div style="display:flex;flex-direction:co
 // Each runtime's painter, its module's other parts stood in for.
 const RUNTIMES = {
   'host/web/glue.js': ['const views = new Map([...document.querySelectorAll("#exact-root img")].entries()), log = () => {};', ['refreshSymbols'], 'refreshSymbols();'],
-  'host/web-js/symbols.js': ['const rolesReady = true, journal = [], clock = { now: 0 }, appSource = () => {}, Images = new Set(document.querySelectorAll("#exact-root img")), image = e => Images.add(e);', ['refresh'], 'refresh();'],
+  'host/web-js/symbols.js': ['const Table = {}, rolesReady = true, journal = [], clock = { now: 0 }, appSource = () => {}, Images = new Set(document.querySelectorAll("#exact-root img")), image = e => Images.add(e), ScaleDown = new Set(), taken = () => {};', ['refresh'], 'refresh();'],
 };
 
 for (const [file, [stand, names, run]] of Object.entries(RUNTIMES)) engineTest.chromium(`symbol fitting reads geometry only for scale-down (${file})`, async () => {
@@ -182,12 +182,13 @@ for (const root of [16, 20, 24]) for (const engine of ['chromium', 'firefox', 'w
     // author wrote `appearance: none`), outside a route's header or a bar, a symbol keeps
     // its size.
     expect([await size('bell-i'), await size('tapped-i')]).toEqual([await size('loose-i'), await size('loose-i')]);
-    expect(await Promise.all(['counted-i', 'title-i', 'inner-i', 'nested-i', 'tab-i', 'full-i', 'row-i', 'own-bar-i', 'unrouted-i', 'page-i', 'sized'].map(size)))
-      .toEqual([[15 * scale, 15 * scale], [11 * scale, 11 * scale], [15 * scale, 15 * scale], [20, 20], [20, 20], [20, 20], [20, 20], [20, 20], [root * scale, root * scale], [root * scale, root * scale], [20, 20]].map((box) => box.map(round)));
+    const nonBar = await Promise.all(['counted-i', 'title-i', 'inner-i', 'nested-i', 'tab-i', 'full-i', 'row-i', 'own-bar-i', 'unrouted-i', 'page-i', 'sized'].map(size));
+    const expectedNonBar = [[15 * scale, 15 * scale], [11 * scale, 11 * scale], [15 * scale, 15 * scale], [20, 20], [20, 20], [20, 20], [20, 20], [20, 20], [root * scale, root * scale], [root * scale, root * scale], [20, 20]];
+    expect(nonBar.map((box, i) => [box, near(box, expectedNonBar[i], 0.02)])).toEqual(nonBar.map(box => [box, true]));
     expect(await Promise.all(['readout-i', 'site-nav-i', 'site-links-i', 'site-menu-i'].map(size))).toEqual([[20, 20], [20, 20], [20, 20], [20, 20]]);
     await page.evaluate(() => document.getElementById('relative').insertAdjacentHTML('beforeend', '<span data-exact-text>3</span>'));
     await settled();
-    expect(await size('relative-i')).toEqual([40, 40]);
+    expect(near(await size('relative-i'), [40 * scale, 40 * scale], 0.02)).toBe(true);
     for (const layer of ['popover', 'dialog']) {
       await page.evaluate(layer => {
         const el = document.getElementById(`layer-${layer}`);

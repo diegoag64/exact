@@ -107,7 +107,10 @@ fn named_and_computed_layout_values_write_what_the_kernel_writes() {
         })
         .to_vec();
     let map = crate::presence::layout_transition_map(
-        &crate::paint::transitions(&crate::paint::motion_words()),
+        &crate::paint::transitions(
+            &crate::paint::motion_words(),
+            &crate::style::transition_spring(),
+        ),
         "7",
         "say",
     );
@@ -161,7 +164,10 @@ fn computed_layout_transitions_match_the_kernel_grammar_and_css() {
         ]
         .map(str::to_owned),
     );
-    let parser = crate::paint::transitions(&crate::paint::motion_words());
+    let parser = crate::paint::transitions(
+        &crate::paint::motion_words(),
+        &crate::style::transition_spring(),
+    );
     let actual = bun(&format!(
         "const parse={parser};console.log(JSON.stringify({}.map(v=>{{const t=parse(v);return [t?.held??false,t?.css??null]}})))",
         serde_json::json!(values)
@@ -193,7 +199,11 @@ fn the_paint_flag_is_set_where_the_kernel_holds_the_row() {
     let plan = plan();
     let (kind, b) = node_row(&plan, StyleId::LayoutTransition);
     let (_, test) = crate::paint::binding(&plan, kind, &b, |p| {
-        p.source(&plan, &crate::paint::motion_words())
+        p.source(
+            &plan,
+            &crate::paint::motion_words(),
+            &crate::style::transition_spring(),
+        )
     })
     .expect("a paint flag");
     let mut expected: Vec<u32> = VALUES
@@ -300,7 +310,11 @@ fn an_exit_paint_flag_follows_the_kernel_mask() {
     let plan = exit_plan();
     let (kind, binding) = node_row(&plan, StyleId::ExitAnimation);
     let (_, flag) = crate::paint::binding(&plan, kind, &binding, |p| {
-        p.source(&plan, &crate::paint::motion_words())
+        p.source(
+            &plan,
+            &crate::paint::motion_words(),
+            &crate::style::transition_spring(),
+        )
     })
     .unwrap();
     let got = bun(&format!(
@@ -372,4 +386,71 @@ fn a_symbol_effect_is_inline_and_links_its_player() {
     assert!(bound.contains("symbolEffects()"), "{bound}");
     let none = js("-exact-symbol-effect=\"wiggle\"");
     assert!(!none.contains("symbolEffects"), "{none}");
+}
+
+#[test]
+fn shared_element_regions_emit_arrival_metadata_only_when_used() {
+    let emit = |source: &str, dev_reload: bool| {
+        crate::emit::emit(&contract::compile(source).unwrap(), false, dev_reload)
+            .unwrap()
+            .js
+    };
+    let plain = emit(
+        "component App\n  state on = true\n  state rows = [\"a\"]\n  view\n    column\n      if on\n        text \"A\"\n      for r in rows key=r\n        text r\n",
+        false,
+    );
+    assert!(!plain.contains("sharedRegions"), "{plain}");
+
+    let static_src = "component App\n  state on = true\n  state rows = [\"a\"]\n  view\n    column\n      if on\n        text \"Title\" sharedElement=\"title\" -exact-layout-transition=\"200ms linear\"\n      else\n        text \"Plain\"\n      if on\n        text \"Unrelated\"\n      for r in rows key=r\n        text r sharedElement=\"row-title\" -exact-layout-transition=\"200ms linear\"\n";
+    let js = emit(static_src, false);
+    let install = js.find("sharedRegions();");
+    assert!(install.is_some() && install < js.find("mount($R=>"), "{js}");
+    assert!(js.contains(r#"[["title"]]"#), "{js}");
+    assert!(js.contains(r#"void 0,["row-title"]"#), "{js}");
+
+    let dev_js = emit(static_src, true);
+    assert!(!dev_js.contains("void 0,[\"row-title\"]"), "{dev_js}");
+    assert!(dev_js.contains(r#",["row-title"]"#), "{dev_js}");
+
+    let dyn_js = emit(
+        "component App\n  state id = \"1\"\n  state on = true\n  view\n    column\n      if on\n        text \"Card\" sharedElement=`card-${id}` -exact-layout-transition=\"200ms linear\"\n",
+        false,
+    );
+    assert!(dyn_js.contains("sharedRegions();"), "{dyn_js}");
+    assert!(dyn_js.contains(",[1])"), "{dyn_js}");
+
+    let uncurved_js = emit(
+        "component App\n  state on = true\n  view\n    column\n      if on\n        text \"Badge\" sharedElement=\"badge\"\n",
+        false,
+    );
+    assert!(uncurved_js.contains("sharedRegions();"), "{uncurved_js}");
+    assert!(uncurved_js.contains(r#"[["badge",0]]"#), "{uncurved_js}");
+}
+
+/// shared.js runs commits in a view transition (LLP 1013.000 D7): a plan links it where a node names a
+/// `sharedElement`, a route declares its own entrance or exit, or an action calls `startViewTransition()`. A layout
+/// transition alone loads the presence piece without it.
+#[test]
+fn only_a_plan_with_a_view_transition_links_shared_js() {
+    exact_web::link(exact_web_capabilities::ALL);
+    let js = |head: &str, action: &str, root: &str, row: &str| {
+        let plan = contract::compile(&format!(
+            "{head}component App\n  state on = false\n  action toggle\n    on = not on\n{action}  view\n    column{root}\n      button \"Toggle\" press=toggle testId=\"toggle\"\n      view width=50 height=50 margin-left=(on ? 100 : 0) -exact-layout-transition=\"500ms linear\"{row}\n"
+        ))
+        .unwrap();
+        crate::emit::emit(&plan, false, false).unwrap().js
+    };
+    let plain = js("", "", "", "");
+    assert!(plain.contains("pr("), "{plain}");
+    assert!(!plain.contains("useShared"), "{plain}");
+    let enters = "keyframes enter\n  from opacity=0\n\nstyle Enters\n  ::view-transition-new\n    animation=\"enter 2s linear both\"\n\n";
+    let stack = " navigationKey=\"home\" navigationBack=\"toggle\"";
+    for (head, action, root, row) in [
+        ("", "    startViewTransition()\n", "", ""),
+        ("", "", "", " sharedElement=\"box\""),
+        (enters, "", stack, " class=Enters navigationKey=\"home\""),
+    ] {
+        let js = js(head, action, root, row);
+        assert!(js.contains("useShared();"), "{action}{row}: {js}");
+    }
 }

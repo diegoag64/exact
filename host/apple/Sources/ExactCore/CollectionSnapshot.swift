@@ -23,9 +23,20 @@ package struct CollectionSnapshot {
         package func owesReveal(offset: Double, port: Double, extent: Double) -> Bool {
             max(0, offset) < reveal[0] || min(extent, max(0, offset) + port) > reveal[1]
         }
-        package func owesRetirement(offset: Double, port: Double, moving: Bool) -> Bool {
+        /// `reach`: the ports past what shows within which the runner keeps
+        /// every row at rest, that bound included (a deep window's,
+        /// `CollectionFacts.reach`), so none there owes retirement: owed, a
+        /// still list would take a main-thread pass over every row at each
+        /// unrelated update.
+        package func owesRetirement(offset: Double, port: Double, moving: Bool, reach: Double? = nil) -> Bool {
+            let top = max(0, offset)
             let bound = port + (moving ? maxLead : 0)
-            return retire[0] <= max(0, offset) - bound || retire[1] >= max(0, offset) + port + bound
+            if let reach {
+                // As the runner's `far_viewports`: a row exactly that far stays.
+                let far = max(port * reach, bound)
+                return retire[0] < top - far || retire[1] > top + port + far
+            }
+            return retire[0] <= top - bound || retire[1] >= top + port + bound
         }
     }
     package struct Row {
@@ -57,8 +68,10 @@ package struct CollectionSnapshot {
         /// Animate there (LLP 1070.000 §6.2): a smooth `scrollIntoView`, or
         /// a `scroll-behavior: smooth` list following its end.
         package var smooth = false
-        package init(sequence: UInt64, offset: Double, from: Double? = nil, smooth: Bool = false) {
-            self.sequence = sequence; self.offset = offset; self.from = from; self.smooth = smooth
+        /// Anchor directly to the host's live scroll end for an end-following list.
+        package var toEnd = false
+        package init(sequence: UInt64, offset: Double, from: Double? = nil, smooth: Bool = false, toEnd: Bool = false) {
+            self.sequence = sequence; self.offset = offset; self.from = from; self.smooth = smooth; self.toEnd = toEnd
         }
     }
     package let view: UInt32
@@ -90,6 +103,10 @@ package struct CollectionSnapshot {
     package let lastRequest: UInt64
     package var underWay: Bool { seeking || waiting }
     package var window: Window? = nil
+    /// It has shown its settled first rows: a change to it may move them (LLP 1010 §6.12).
+    package var live = false
+    /// Still opening at its end (`scroll-start="end"`, LLP 1010 §6.5).
+    package var atEnd = false
     package init(view: UInt32, horizontal: Bool, parent: UInt32?, revision: UInt64, sequence: UInt64, extent: Double,
                  rows: [Row], fixed: [Fixed], correction: Correction?, count: Int, pending: Bool, seeking: Bool,
                  waiting: Bool, request: UInt64, lastRequest: UInt64, window: Window? = nil) {

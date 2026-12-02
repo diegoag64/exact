@@ -377,6 +377,21 @@ package final class ShortcutHost: NSObject, NSMenuItemValidation {
     /// The command that is Settings… (LLP 1030.004 D5).
     private var settingsItem: UInt32?
     init(presenter: Presenter) { self.presenter = presenter }
+    /// The document is replaced: remove its menu items and restore host chords and standard items.
+    func reset() {
+        for item in Array(items.values) + [fileSeparator, settingsSeparator, editSeparator, viewSeparator] { item.menu?.removeItem(item) }
+        items.removeAll()
+        itemSymbols.removeAll()
+        appWide.removeAll()
+        settingsItem = nil
+        rekey([])
+        release(keeping: [])
+        for item in replaced { item.isHidden = item.identifier == DevMenu.zoomAlternate }
+        replaced.removeAll()
+        for menu in [fileMenu, applicationMenu, navigationMenu, editMenu, viewMenu, windowMenu, helpMenu] {
+            (menu as? ShortcutMenu)?.removeStandardItems([])
+        }
+    }
     func attach(_ file: ShortcutMenu, application: ShortcutMenu? = nil, navigation: ShortcutMenu? = nil,
                 edit: ShortcutMenu? = nil, view: ShortcutMenu? = nil, window: ShortcutMenu? = nil, help: ShortcutMenu? = nil) {
         for item in Array(items.values) + [fileSeparator, settingsSeparator, editSeparator, viewSeparator] { item.menu?.removeItem(item) }
@@ -421,6 +436,7 @@ package final class ShortcutHost: NSObject, NSMenuItemValidation {
         }
     }
     func perform(_ event: NSEvent) -> Bool {
+        guard presenter?.session?.acceptsRouting != false else { return false }
         // Escape belongs to the input method while composition is active.
         if event.keyCode == 53, let editor = event.window?.firstResponder as? NSTextView, editor.hasMarkedText() { return false }
         let focus = presenter?.keyTarget(event.window?.firstResponder)
@@ -445,6 +461,7 @@ package final class ShortcutHost: NSObject, NSMenuItemValidation {
         return shortcut.keyEquivalent
     }
     package func sync() {
+        if presenter?.session?.acceptsRouting == false { return }
         if let selected = DevMenu.session, selected.presenter !== presenter,
            let menu = viewMenu, menu.supermenu === NSApp.mainMenu { return }
         guard let fileMenu else { return }
@@ -811,7 +828,8 @@ package final class ShortcutHost: NSObject, NSMenuItemValidation {
         return !view.inert && (!key || view.window === NSApp.keyWindow) && view.window?.attachedSheet == nil
     }
     package func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        guard let id = (item.representedObject as? NSNumber)?.uint32Value,
+        guard presenter?.session?.acceptsRouting != false,
+              let id = (item.representedObject as? NSNumber)?.uint32Value,
               let view = nodes().first(where: { $0.id == id }) else { return false }
         return enabled(view, key: true)
     }

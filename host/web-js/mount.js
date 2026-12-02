@@ -1,5 +1,6 @@
 // Mounting the view: its regions (`when`, `match`, `each`), the adoption of a rendered page, in slices once its budget
 // runs out, the boot, and the page's checkpoint.
+import { rt as Link } from './rt-link.js';
 import { inOrder, rowKey } from './rows.js';
 import { reloadOnGone } from './generation-reload.js';
 import { viewChildren, listRow, listOwner, unwrapListItem, sheetLeaves } from './navigation.js';
@@ -9,6 +10,7 @@ import {
   Owner,
   onEnd,
   scope,
+  mounted,
   end,
   endAll,
   untracked,
@@ -29,6 +31,7 @@ import {
   presentRows,
   Why,
   startLate,
+  Origin,
 } from './rt.js';
 import { clock, agentMode } from './clock.js';
 import { at, mark, Mismatch } from './tree.js';
@@ -163,10 +166,14 @@ function finishTaskScopes() {
 function preparedView(view, own, parent) {
   const frag = document.createDocumentFragment();
   frag.$listOwner = listOwner(parent);
-  const s = view ? scope(() => view(frag), own) : null;
+  const s = view ? scope(() => view(frag), own, true) : null;
   return { frag, s, used: false };
 }
-function armRegion(p, subject, a0, a1, matched) {
+// Set by compiled plans that declare `sharedElement` (motion.rs): an omitted `sh`
+// argument then means the arm or row holds no `sharedElement` node. Without it
+// (direct runtime tests), omitted `sh` stays conservative (`1`, any name).
+export function sharedRegions() { Link.sharedRegions = true; }
+function armRegion(p, subject, a0, a1, matched, sh) {
   let [a, b] = range(p), own = Owner, arm = -1, s = null;
   const bound = matched ? sig(null) : null;
   const choose = () => {
@@ -212,6 +219,7 @@ function armRegion(p, subject, a0, a1, matched) {
         s = next.made.s;
         pending.delete(want);
         b.before(next.made.frag);
+        mounted(s);
         Paint?.list(b.parentNode);
       } else {
         const view = viewFor(want);
@@ -219,12 +227,12 @@ function armRegion(p, subject, a0, a1, matched) {
       }
       currentScope();
     });
-  }).$r = () => [a, b];
+  }).$r = () => ({ a, b, arm, s, matched, bound, a0, a1, subject, ready, sh });
 }
 /** `when`: arm 0 while the subject holds, else arm 1 (or nothing). */
-export function when(p, subject, a0, a1) { armRegion(p, subject, a0, a1, false); }
+export function when(p, subject, a0, a1, sh) { armRegion(p, subject, a0, a1, false, sh); }
 /** `match`: arm 0 with the bound value while the subject is `some`, else arm 1. */
-export function match(p, subject, a0, a1) { armRegion(p, subject, a0, a1, true); }
+export function match(p, subject, a0, a1, sh) { armRegion(p, subject, a0, a1, true, sh); }
 function markRow(r) {
   r.start.$rowKey = r.k;
   if (r.start !== r.end) r.start.$rowEnd = r.end;
@@ -245,13 +253,15 @@ export function replaceRowNode(from, to) {
 }
 /** `each`: rows by key in item order; a kept row keeps its elements, its
  * item and position are signals its bindings read. */
-export function each(p, list, key, row, pure) {
+export function each(p, list, key, row, pure, _region, sh) {
   row = presentRows(row, list, key);
   let [a, b] = range(p),
     own = Owner;
   let rows = new Map(),
     single = false,
-    order = null;
+    order = null,
+    // This list's rows that wait for a slice, until it next changes.
+    waiting = null;
   const pending = new Map();
   const prepare = () => {
     const items = list(),
@@ -279,7 +289,9 @@ export function each(p, list, key, row, pure) {
       if (b) p = a.parentNode;
       // Rows moving or leaving are adopted rows (a row waiting for its slice
       // shows its rendered values until then, and adopts at the current ones).
-      if (b && LazyAt < Lazy.length) adoptAll();
+      // Another list's waiting rows keep their slices: no row's adoption reads
+      // outside its own element.
+      if (b && waiting?.size) for (const x of [...waiting]) adoptLazy(x);
       // Keys that didn't move: new items to their rows, nothing else (LLP 1071.000 D2).
       if (pure && order && items.length === order.length) {
         let i = 0;
@@ -313,21 +325,24 @@ export function each(p, list, key, row, pure) {
           AdoptedLists.add(p);
           if (single && i && performance.now() > AdoptBy) {
             // Past the adoption's budget, a row of one element waits for a
-            // slice (`lazy`); a press on it or any commit adopts it first.
+            // slice (`lazy`); a press on it or a change to its list adopts it first.
             let e = at(p);
             while (e && e.nodeType !== 1) e = e.nextSibling;
             if (!e) throw new Mismatch(`adoption: expected a row, found nothing`);
             p.$n = e.nextSibling;
             r.start = r.end = e;
-            lazy([p, r, row, own]);
+            lazy([p, r, row, own, (waiting ??= new Set())]);
           } else {
             const next = at(p),
               last = next ? next.previousSibling : p.lastChild;
+            // A served row of anything but one element begins at its own anchor.
+            const served = next?.nodeType === 8 ? mark(p) : null;
             r.s = scope(() => row(p, r.item, r.index, r.k), own);
             // A row of one element is that element, as a fresh build keeps it
             // (a region at its top would have put its own anchors beside it).
             const first = last ? last.nextSibling : p.firstChild;
-            if (first && first.nodeType === 1 && first.nextSibling === at(p)) r.start = r.end = first;
+            if (served) [r.start, r.end] = [served, mark(p)];
+            else if (first && first.nodeType === 1 && first.nextSibling === at(p)) r.start = r.end = first;
             else {
               r.start = document.createComment('');
               p.insertBefore(r.start, first ?? at(p));
@@ -339,7 +354,7 @@ export function each(p, list, key, row, pure) {
           r = { k, item: sig(item), index: sig(i) };
           const frag = document.createDocumentFragment();
           frag.$listOwner = listOwner(parent);
-          r.s = scope(() => row(frag, r.item, r.index, r.k), own);
+          r.s = scope(() => row(frag, r.item, r.index, r.k), own, !!PrepareTasks);
           if (PrepareTasks) {
             pending.set(k, r);
             const made = r;
@@ -370,7 +385,11 @@ export function each(p, list, key, row, pure) {
     const result = prepared();
     if (!result) return;
     untracked(() => {
-      const { next, gone, parent } = result;
+      const { next, gone } = result;
+      // Resolve the live parent from the anchor at apply time: a nested `each`
+      // prepared inside a `when` arm moves from the arm's fragment into the DOM
+      // before its own row update runs.
+      const parent = b?.parentNode ?? result.parent;
       const list = (order = [...next.values()]);
       for (let i = 0; i < list.length; i++) list[i].at = i;
       // Every row goes and the region is all its parent holds: emptied at once, but not where the parent holds a modal
@@ -407,12 +426,15 @@ export function each(p, list, key, row, pure) {
         const stay = inOrder(list);
         let anchor = b,
           batch = null,
-          first = null;
+          first = null,
+          batchScopes = null;
         const flush = () => {
           if (batch) {
             parent.insertBefore(batch, anchor);
+            if (batchScopes) for (let j = batchScopes.length - 1; j >= 0; j--) mounted(batchScopes[j]);
             anchor = first;
             batch = null;
+            batchScopes = null;
           }
         };
         for (let i = list.length - 1; i >= 0; i--) {
@@ -420,6 +442,7 @@ export function each(p, list, key, row, pure) {
           if (r.frag) {
             if (batch) batch.prepend(r.frag);
             else batch = r.frag;
+            if (r.s?.deferMount) (batchScopes ??= []).push(r.s);
             first = r.start;
             r.frag = null;
             pending.delete(r.k);
@@ -446,15 +469,16 @@ export function each(p, list, key, row, pure) {
       Paint?.list(parent);
       b ??= mark(p);
     });
-  }).$r = () => [a, b]; // the region's range, for shared.js
+  }).$r = () => ({ a, b, rows, order, pure, list, key, prepared: prepared !== prepare ? prepared : null, sh, lazy: !!waiting?.size }); // for shared.js
 }
 // Adoption in slices (LLP 1048.001): a keyed list's rows adopt in the
 // adoption's own task until its budget runs out, then in tasks of a few
-// milliseconds after it, so no one task holds the page. A press, key or
-// edit on a row still waiting adopts that row before the event reaches it;
-// a list that changes adopts every row still waiting first. A waiting row
-// shows its rendered values, and its bindings take the current ones when it
-// adopts (a structure that no longer matches builds that row afresh).
+// milliseconds after it, so no one task holds the page. A row still waiting
+// adopts as the reader's pointer or focus reaches it, before a press, key or
+// edit can (page-checkpoint.js `hear`); a list that changes adopts its own
+// rows still waiting first. A waiting row shows its rendered values, and its
+// bindings take the current ones when it adopts (a structure that no longer
+// matches builds that row afresh).
 const ADOPT_MS = 16,
   SLICE_MS = 8;
 let AdoptBy = Infinity;
@@ -462,32 +486,30 @@ const Lazy = [],
   LazyRows = new Map();
 let LazyAt = 0,
   LazyTask = null;
-const LAZY_EVENTS = [
-  'pointerdown',
-  'mousedown',
-  'touchstart',
-  'click',
-  'keydown',
-  'beforeinput',
-  'input',
-  'change',
-  'focusin',
-];
-// Passive: a waiting row must never make the page's touches wait for script.
-const LAZY_OPTS = { capture: true, passive: true };
+// `x`: a waiting row's parent, row, builder, owner and its list's waiting rows.
 function lazy(x) {
   Paint?.wait(x[1].start);
   Lazy.push(x);
   LazyRows.set(x[1].start, x);
+  x[4].add(x);
 }
-function adoptLazy(x) {
-  const [p, r, row, own] = x;
-  LazyRows.delete(r.start);
+/** Adopt a waiting row in place, or build it afresh where it is not the plan's projection. The focus the row holds
+ * and `nodes`, elements of it that an act is on, are found again in a row built afresh (page-checkpoint.js `keep`):
+ * the answer is then each one's element there, or null. */
+function adoptLazy(x, nodes = []) {
+  const [p, r, row, own, waiting] = x,
+    old = r.start;
+  LazyRows.delete(old);
+  waiting.delete(x);
   // A row whose list left (its region's arm ended) has nothing to adopt.
-  if (r.s || own?.gone || !r.start.isConnected) return;
-  const save = p.$n,
+  if (r.s || own?.gone || !old.isConnected) return;
+  const active = document.activeElement;
+  if (old.contains(active)) nodes = [active, ...nodes];
+  // Before adoption writes the plan's attributes over the rendered ones.
+  const kept = nodes.length ? Documents?.keep(old, nodes) : null,
+    save = p.$n,
     a = Adopt;
-  p.$n = r.start;
+  p.$n = old;
   Adopt = true;
   try {
     r.s = scope(() => row(p, r.item, r.index, r.k), own);
@@ -495,8 +517,7 @@ function adoptLazy(x) {
     if (!(e instanceof Mismatch)) throw e;
     say(`each: a row built afresh: ${e.message}`);
     Adopt = false;
-    const frag = document.createDocumentFragment(),
-      old = r.start;
+    const frag = document.createDocumentFragment();
     frag.$listOwner = listOwner(p);
     r.s = scope(() => row(frag, r.item, r.index, r.k), own);
     if (frag.childNodes.length === 1 && frag.firstChild.nodeType === 1) r.start = r.end = frag.firstChild;
@@ -507,12 +528,15 @@ function adoptLazy(x) {
       frag.append(r.end);
     }
     old.replaceWith(frag);
+    return kept?.(r.start === r.end ? r.start : null) ?? new Map();
   } finally {
     markRow(r);
     Adopt = a;
     p.$n = save;
   }
 }
+// A language change adopts every waiting row, whose text is the render's (language-assets.js; a build with languages
+// exports this).
 function adoptAll() {
   while (LazyAt < Lazy.length) adoptLazy(Lazy[LazyAt++]);
   lazyDone();
@@ -522,20 +546,24 @@ function lazyDone() {
   Lazy.length = LazyAt = 0;
   LazyRows.clear();
   inflight.n--;
-  const root = document.getElementById('exact-root');
-  for (const t of LAZY_EVENTS) root?.removeEventListener(t, onLazy, LAZY_OPTS);
+  Documents?.hear(document.getElementById('exact-root'));
 }
-function adoptAt(target) {
-  for (let n = target; n && n.nodeType === 1; n = n.parentNode) {
-    const x = LazyRows.get(n);
-    if (x) {
-      adoptLazy(x);
-      Paint?.flush();
-      break;
+// What page-checkpoint.js adopts waiting rows with as the reader reaches them: the row a node is in, its adoption
+// outside a commit, and the check that none waits any more.
+const Waiting = {
+  at(target) {
+    for (let n = target; n && n.nodeType === 1; n = n.parentNode) {
+      const x = LazyRows.get(n);
+      if (x) return x;
     }
-  }
-}
-const onLazy = ev => adoptAt(ev.target);
+  },
+  adopt(x, nodes) {
+    const now = adoptLazy(x, nodes);
+    Paint?.flush();
+    return now;
+  },
+  done: lazyDone,
+};
 function slice() {
   LazyTask = null;
   const end = performance.now() + SLICE_MS;
@@ -547,6 +575,23 @@ function slice() {
 const post = f =>
   globalThis.scheduler?.postTask ? scheduler.postTask(f, { priority: 'user-visible' }) : setTimeout(f);
 // ---------------------------------------------------------------- boot
+/** What a page does once whatever its state (`work`, which the entry names: build.mjs), in a task of its own after
+ * `waits`; the promise settles in the next task, where the entry starts the first render. A reader's press made
+ * meanwhile waits for one of the two tasks, not for both as one. A piece that throws is said and the rest still run.
+ * Null under the agent's clock and in a render, whose first render starts in the entry's own task. */
+export const ahead = (work, waits) =>
+  typeof document !== 'object' || agentMode()
+    ? null
+    : Promise.all(waits).then(() => new Promise(next => {
+        for (const f of work) {
+          try {
+            f();
+          } catch (e) {
+            say(`ahead of the first render: ${e?.message ?? e}`);
+          }
+        }
+        post(next);
+      }));
 /** Build the view into `#exact-root` and start the clock. */
 export function mount(f) {
   const root = document.getElementById('exact-root');
@@ -560,7 +605,6 @@ export function mount(f) {
   });
   // Under the agent, and in a render, the clock is the driver's: no timer runs by itself.
   clock.agent = agentMode();
-  if (clock.agent) clock.clipboard = { item: null };
   // (a build kept no more: the page again, once)
   if (!clock.agent && typeof window !== 'undefined') reloadOnGone(window);
   Store.load();
@@ -583,21 +627,24 @@ export function mount(f) {
   // Elapsed time continues from where a render's clock stopped.
   start = clock.start = performance.now() - clock.now;
   const adopting = Adopt;
-  const replay = Documents?.early(adoptAt);
+  const replay = Documents?.early(Waiting);
   AdoptBy = performance.now() + ADOPT_MS;
   Booting = true;
-  let booted = commit(
-    () => {
-      startLate();
-      scope(() => f(root));
-      for (const p of AdoptedLists) {
-        let n = at(p);
-        while (n && n.nodeType !== 1) n = n.nextSibling;
-        if (n) throw new Mismatch("adoption: a list's document holds more rows than its items");
-      }
-      built = true;
-    },
-    adopting ? 'adopt' : 'boot',
+  const bootCause = Origin.current ?? Origin.cause();
+  let booted = Origin.as(bootCause, () =>
+    commit(
+      () => {
+        startLate();
+        scope(() => f(root));
+        for (const p of AdoptedLists) {
+          let n = at(p);
+          while (n && n.nodeType !== 1) n = n.nextSibling;
+          if (n) throw new Mismatch("adoption: a list's document holds more rows than its items");
+        }
+        built = true;
+      },
+      adopting ? 'adopt' : 'boot',
+    ),
   );
   AdoptedLists.clear();
   Adopt = false;
@@ -611,11 +658,13 @@ export function mount(f) {
     // The document isn't this plan's projection: build afresh (and say so).
     say(`adoption abandoned ${Why}`);
     root.textContent = '';
-    booted = commit(() => {
-      startLate();
-      scope(() => f(root));
-      built = true;
-    }, 'boot');
+    booted = Origin.as(bootCause, () =>
+      commit(() => {
+        startLate();
+        scope(() => f(root));
+        built = true;
+      }, 'boot'),
+    );
   }
   // A boot whose settlement refused (a derive outside its type) is refused whole, as `Runner::boot` fails: nothing
   // shows.
@@ -631,7 +680,7 @@ export function mount(f) {
   // Rows waiting are in flight, for the agent's `clock settle`.
   if (Lazy.length) {
     inflight.n++;
-    for (const t of LAZY_EVENTS) root.addEventListener(t, onLazy, LAZY_OPTS);
+    Documents?.hear(root, Waiting);
     LazyTask = post(slice);
   }
   root.dataset.bootMs = String(Math.round(performance.now()));

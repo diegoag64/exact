@@ -7,9 +7,11 @@ import XCTest
 /// Exact's tab container built from `UITab`s (TabsIOS.swift) over
 /// `scripts/fixtures/search-tabs.contract`: the search tab a `UISearchTab`
 /// (LLP 1141.002 D1–D3) and, on an iPad, the unsaid root tab bar UIKit's
-/// sidebar-adaptable one (LLP 1116.004 D1.1). And over
+/// sidebar-adaptable one (LLP 1116.004 D1.1). Over
 /// `scripts/fixtures/beside-routes.contract`, a box beside the routes the
-/// native container does not cover (LLP 1083.000 D4).
+/// native container does not cover (LLP 1083.000 D4). And over
+/// `host/apple/tests/fixtures/sidebar-footer-scroll.contract`, the
+/// sidebar's footer under a root that scrolls.
 final class TabsIOSTests: XCTestCase {
     private var window: UIWindow?
     private var sessions: [ExactSession] = []
@@ -25,7 +27,7 @@ final class TabsIOSTests: XCTestCase {
     override func tearDown() {
         for session in sessions { session.destroy() }
         sessions = []
-        if turned { turn(.portrait) }
+        if turned { XCTAssertNoThrow(try turn(landscape: false)) }
         window?.isHidden = true
         window = nil
         UIView.setAnimationsEnabled(animationsWereEnabled)
@@ -77,10 +79,24 @@ final class TabsIOSTests: XCTestCase {
         return (stack?.stackRoutes.last as? RouteController)?.node.props["testId"]
     }
 
-    private func turn(_ orientation: UIInterfaceOrientationMask) {
-        guard let scene = window?.windowScene ?? UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation))
-        spin(1)
+    /// Turns the device through the XCTest touch runner, as a person turns it, and waits for the scene to follow.
+    /// The scene cannot ask for the turn itself: an iPad's windows resize, and there UIKit refuses
+    /// `requestGeometryUpdate` ("The current windowing mode does not allow for programmatic changes to interface
+    /// orientation"). The touch run's tests share the simulator, so `tearDown` turns it upright again, also after
+    /// a turn that failed part of the way.
+    private func turn(landscape: Bool) throws {
+        let touch = try TouchRunner(self)
+        defer { touch.connection.cancel() }
+        // The device's landscapeLeft is the interface's landscapeRight
+        let (device, interface): (String, UIInterfaceOrientation) = landscape ? ("landscapeLeft", .landscapeRight) : ("portrait", .portrait)
+        turned = true
+        let reply = try touch.ask(["op": "orientation", "to": device])
+        XCTAssertEqual(reply["device"] as? String, device, "the device's orientation")
+        let scene = try XCTUnwrap(hostedWindowScene(), "no scene to turn")
+        let now = { scene.effectiveGeometry.interfaceOrientation }
+        waitFor("the scene turns with the device", facts: { "its orientation \(now().rawValue), asked \(interface.rawValue)" }) { now() == interface }
+        guard now() == interface else { throw XCTestError(.timeoutWhileWaiting) }
+        turned = landscape
     }
 
     /// LLP 1141.002 D1, D2: the tab that says `rel="search"` is a
@@ -187,11 +203,10 @@ final class TabsIOSTests: XCTestCase {
     func testAnIPadShowsTheUnsaidTabBarAsASidebar() throws {
         guard #available(iOS 18.0, *) else { throw XCTSkip("UITab is iOS 18") }
         guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("the sidebar is an iPad's") }
-        guard UIApplication.shared.connectedScenes.contains(where: { $0 is UIWindowScene }) else {
-            throw missing("scene", "the iPad sidebar needs a window with the scene's regular width")
+        guard ProcessInfo.processInfo.environment["EXACT_TOUCH_PORT"] != nil else {
+            throw missing("touch", "the iPad turned to landscape, where the sidebar lies beside the route")
         }
-        turned = true
-        turn(.landscapeRight)
+        try turn(landscape: true)
         let session = try fixture("EXACT_SEARCH_TABS_PLAN")
         let tabs = try XCTUnwrap(session.presenter.navigationHost.tabController)
         XCTAssertEqual(tabs.mode, .tabSidebar)
@@ -237,10 +252,50 @@ final class TabsIOSTests: XCTestCase {
         until("Account selects Saved from the page") { self.topRoute(session) == "route-saved" }
     }
 
+    /// A navigation root that scrolls moves the tab container with its content, the sidebar and its footer with it:
+    /// the runner's `frame` and `elementFromPoint` find the footer's button where UIKit shows it (LLP 1123 D2),
+    /// and a tap there presses it.
+    func testTheRunnerFindsTheSidebarFooterAfterItsRootScrolls() throws {
+        guard #available(iOS 18.0, *) else { throw XCTSkip("UITab is iOS 18") }
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("the sidebar is an iPad's") }
+        guard UIApplication.shared.connectedScenes.contains(where: { $0 is UIWindowScene }) else {
+            throw missing("scene", "the iPad sidebar needs a window with the scene's regular width")
+        }
+        let session = try fixture("EXACT_SIDEBAR_FOOTER_SCROLL_PLAN"), p = session.presenter
+        let tabs = try XCTUnwrap(p.navigationHost.tabController)
+        XCTAssertEqual(tabs.mode, .tabSidebar)
+        tabs.sidebar.isHidden = false
+        let root = try node(session, "app"), footer = try node(session, "sidebar-footer"), account = try node(session, "account")
+        let placed = { p.owners.told[footer.id]?.placement?.rect }
+        waitFor("the runner is told where the sidebar shows the footer") { account.bounds.height > 0 && placed()?.isEmpty == false }
+        let scroll = try XCTUnwrap(root.scroll, "the root scrolls")
+        let shown = { p.viewportPoints(account.convert(account.bounds, to: p.viewport)) }
+        let rested = shown(), restedPlace = try XCTUnwrap(placed())
+        scroll.setContentOffset(CGPoint(x: 0, y: 120), animated: false)
+        XCTAssertEqual(shown().minY, rested.minY - 120, accuracy: 0.5, "the sidebar moves with the root's content")
+        waitFor("the footer's placement in the root follows the scroll", facts: { "rested \(restedPlace), now \(String(describing: placed()))" }) {
+            placed().map { abs($0.minY - (restedPlace.minY - 120)) < 0.5 } == true
+        }
+        // A pointer at the button's middle on screen, which the fixture's root reads
+        let at = shown(), sample = PointerSample(x: 0, y: 0, buttons: 0, pressure: 0, type: "mouse", id: 1, clientX: Double(at.midX), clientY: Double(at.midY))
+        session.apply(session.runtime.pointer(root.id, .move, sample, now: session.now()))
+        let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(session.runtime.agent(#"{"op":"state"}"#).utf8)) as? [String: Any])
+        let slots = try XCTUnwrap(reply["slots"] as? [String: Any])
+        let frame = (slots["rect"] as? String ?? "").split(separator: ",").compactMap { Double($0) }
+        XCTAssertEqual(scroll.contentOffset.y, 120, "the root is still scrolled")
+        XCTAssertEqual(frame.count, 4, "\(slots)")
+        for (read, seen) in zip(frame, [at.minX, at.minY, at.width, at.height]) { XCTAssertEqual(read, Double(seen), accuracy: 0.5, "frame \(frame), shown \(at)") }
+        XCTAssertEqual(slots["hit"] as? String, "account", "elementFromPoint finds the button at its middle")
+        try tapNode(session, "account")
+        waitFor("Account selects Saved from the scrolled sidebar") { self.topRoute(session) == "route-saved" }
+    }
+
     func testAnIndependentSafeAreaCanBeWiderThanTheIPadSidebar() throws {
         guard #available(iOS 18.0, *), UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("the iPad tab sidebar needs iOS 18") }
-        turned = true
-        turn(.landscapeRight)
+        guard ProcessInfo.processInfo.environment["EXACT_TOUCH_PORT"] != nil else {
+            throw missing("touch", "the iPad turned to landscape, where the sidebar lies beside the route")
+        }
+        try turn(landscape: true)
         let session = try fixture("EXACT_SEARCH_TABS_PLAN")
         let tabs = try XCTUnwrap(session.presenter.navigationHost.tabController)
         tabs.sidebar.isHidden = false
@@ -331,6 +386,37 @@ final class TabsIOSTests: XCTestCase {
                     && abs(end.bounds.width - (right && index == visible.count - 1 ? rail.width : 0)) < 1
             }
         }
+    }
+
+    /// The system Back of a pushed route is named wherever UIKit draws it:
+    /// on an iPhone by the route beneath's title, and in the iPhone Duo's
+    /// vertical bar (iOS 27.1), whose Back had no label at all, the same.
+    /// Its accessibility elements exist only with UIKit's accessibility
+    /// runtime, so this runs hosted.
+    func testAPushedRoutesSystemBackIsNamedWhereverTheBarIs() throws {
+        // Vertical bar fills `backButtonTitle` from the route's heading when unauthored;
+        // horizontal bars leave it nil so UIKit uses its own default.
+        XCTAssertEqual(BackHistory(authored: nil, heading: "Home", head: nil, fillFromHeading: true).title, "Home")
+        XCTAssertNil(BackHistory(authored: nil, heading: "Home", head: nil, fillFromHeading: false).title)
+        XCTAssertNil(BackHistory(authored: "", heading: "Home", head: nil, fillFromHeading: true).title)
+        guard Presenter.axRuntimeLoaded else { throw missing("accessibility", "UIKit's bar items are elements only with its accessibility runtime") }
+        let session = try fixture("EXACT_SEARCH_TABS_PLAN")
+        try tapNode(session, "open-plain-detail")
+        until("the detail route is visible") { self.topRoute(session) == "route-detail" }
+        spin(1)
+        var backs: [NSObject] = []
+        func collect(_ object: NSObject) {
+            if let view = object as? UIView, view.isHidden || view.alpha < 0.01 || view.accessibilityElementsHidden { return }
+            // UIKit's back-button trait (not public), which its Back carries in either bar.
+            if object.isAccessibilityElement { if object.accessibilityTraits.rawValue & (1 << 27) != 0 { backs.append(object) }; return }
+            if let elements = object.accessibilityElements as? [NSObject] { elements.forEach(collect); return }
+            let count = object.accessibilityElementCount()
+            if count != NSNotFound, count > 0 { for i in 0..<count { if let e = object.accessibilityElement(at: i) as? NSObject { collect(e) } }; return }
+            (object as? UIView)?.subviews.forEach(collect)
+        }
+        collect(try XCTUnwrap(window))
+        let vertical = try XCTUnwrap(session.presenter.navigationHost.tabController).tabBar.traitCollection.placesVerticalBar
+        XCTAssertEqual(backs.map { $0.accessibilityLabel ?? "" }, ["Home"], "one Back, named by the route beneath (vertical bar: \(vertical))")
     }
 
     func testThePhonesTabBarHidesTheSidebarFooterAndReturnsItsControls() throws {

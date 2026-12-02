@@ -60,9 +60,12 @@ mod real {
         fn exact_js_call(
             h: *mut c_void,
             name: *const c_char,
-            a: *const c_char,
-            b: *const c_char,
-            c: *const c_char,
+            a: *const u8,
+            a_len: usize,
+            b: *const u8,
+            b_len: usize,
+            c: *const u8,
+            c_len: usize,
             out: *mut *mut c_char,
         ) -> i32;
         fn exact_js_capture_count(h: *mut c_void) -> usize;
@@ -324,18 +327,20 @@ mod real {
         pub fn call(&mut self, name: &str, args: [&str; 3]) -> Result<String, String> {
             self.clear_reply();
             let name = c(name)?;
-            let a = c(args[0])?;
-            let b = c(args[1])?;
-            let cc = c(args[2])?;
+            let [a, b, c] = args;
             let mut out: *mut c_char = std::ptr::null_mut();
-            // SAFETY: every CString outlives the call; `out` receives an owned string.
+            // SAFETY: the name and all three UTF-8 ranges outlive the call.
+            // `out` receives an owned string.
             let status = unsafe {
                 exact_js_call(
                     self.0,
                     name.as_ptr(),
                     a.as_ptr(),
+                    a.len(),
                     b.as_ptr(),
-                    cc.as_ptr(),
+                    b.len(),
+                    c.as_ptr(),
+                    c.len(),
                     &mut out,
                 )
             };
@@ -592,6 +597,23 @@ mod real {
 }
 
 pub(crate) use real::{BytesFn, Engine, HostFn, Raw};
+
+/// Make `en_US` ICU's default locale for this process, which renders the web's pages (`render_web`). Linux's ICU
+/// otherwise reads the environment's (`LC_ALL`, `LC_MESSAGES`, `LANG`), and Hermes there collates every
+/// `localeCompare` in the process with one collator, made in the default locale at its first use: the one read of
+/// a locale the prelude cannot answer. Every other engine reads the operating system's. The default is the
+/// process's, so a module there that renders nothing formats as en_US too from then on; a render host holds none.
+pub(crate) fn pin_locale() {
+    #[cfg(all(exact_js_engine, target_os = "linux"))]
+    {
+        extern "C" {
+            fn exact_js_pin_locale();
+        }
+        static PINNED: std::sync::Once = std::sync::Once::new();
+        // SAFETY: ICU sets its default under its own lock and keeps the locale it replaces.
+        PINNED.call_once(|| unsafe { exact_js_pin_locale() });
+    }
+}
 
 /// Whether this binary links an engine at all.
 pub const ENGINE_LINKED: bool = cfg!(exact_js_engine);

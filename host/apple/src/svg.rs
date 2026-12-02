@@ -188,6 +188,31 @@ impl SvgState {
         self.dirty.extend(self.sent.keys().copied());
     }
 
+    /// Mark only the sent SVG scenes affected by `view`: `view` itself (if it
+    /// is an `svg` or an SVG element) and any sent `svg` that has `view` as an
+    /// ancestor. Unrelated SVGs keep their cached scenes (#1375).
+    pub(crate) fn dirty_in_subtree(&mut self, kernel: &Kernel, view: ViewId) {
+        if self.touch(kernel, view) || self.sent.is_empty() {
+            return;
+        }
+        let affected: Vec<ViewId> = self
+            .sent
+            .keys()
+            .copied()
+            .filter(|&svg| {
+                let mut at = kernel.node(svg).and_then(|n| n.parent);
+                while let Some(id) = at {
+                    if id == view {
+                        return true;
+                    }
+                    at = kernel.node(id).and_then(|n| n.parent);
+                }
+                false
+            })
+            .collect();
+        self.dirty.extend(affected);
+    }
+
     /// Whether an SVG element handles presses; its scene says so.
     pub(crate) fn handlers(&mut self, id: ViewId, press: bool) {
         if press {
@@ -409,7 +434,9 @@ impl SvgState {
             );
             let played = transition_specs(engine, key, size, &mut self.played_specs);
             if played.is_empty() {
-                self.played.remove(&id);
+                if !engine.picture_held() {
+                    self.played.remove(&id);
+                }
             } else {
                 specs.pop();
                 if specs.len() > 1 {

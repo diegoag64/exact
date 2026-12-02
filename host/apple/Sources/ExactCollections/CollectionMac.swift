@@ -48,13 +48,13 @@ final class KnobDrag {
     /// start to its end: a gesture with its momentum, or a knob's tracking
     /// (`CollectionHost.readerScrolling`). `liveChanged` is told of a change.
     private(set) var live = false
-    var liveChanged: (() -> Void)?
+    var liveChanged: ((Bool) -> Void)?
 
     /// A live scroll that starts with a press is the knob's; a gesture's
     /// starts with a wheel event and keeps every offset. A press where the
     /// document ends already shows the end.
     func began() {
-        live = true; liveChanged?()
+        live = true; liveChanged?(true)
         tracking = currentEventType() == .leftMouseDown
         shown = nil
         shownAtEnd = tracking && (scroll.map { atEnd($0.contentView) } ?? false)
@@ -88,17 +88,20 @@ final class KnobDrag {
         return true
     }
     func ended() {
-        live = false; liveChanged?()
-        guard tracking else { return }
-        tracking = false
-        guard let seen = shown, let scroll else { return }
-        shown = nil
-        let clip = scroll.contentView
-        let maximum = travel(clip).maximum
-        let target = point(clip, shownAtEnd ? maximum : min(maximum, max(0, horizontal ? seen.x : seen.y)))
-        guard clip.bounds.origin != target else { return }
-        clip.scroll(to: target)
-        scroll.reflectScrolledClipView(clip)
+        if tracking {
+            tracking = false
+            if let seen = shown, let scroll {
+                shown = nil
+                let clip = scroll.contentView
+                let maximum = travel(clip).maximum
+                let target = point(clip, shownAtEnd ? maximum : min(maximum, max(0, horizontal ? seen.x : seen.y)))
+                if clip.bounds.origin != target {
+                    clip.scroll(to: target)
+                    scroll.reflectScrolledClipView(clip)
+                }
+            }
+        }
+        live = false; liveChanged?(false)
     }
     /// Rows measured while the knob is held at the end lengthen the document.
     /// The knob under the pointer still means the end, so the reader sees the
@@ -122,6 +125,7 @@ extension CollectionHost {
     /// AppKit insets no list's port by a bar it runs under (iOS's
     /// `portInsets`): nothing moves it.
     func portInsets(_ id: UInt32) -> [Double]? { nil }
+    func batchPortInsets(_ id: UInt32) -> [Double]? { nil }
     /// Where a batch finds the port (`batchStart`): `geometry`'s offset.
     func batchOffset(_ id: UInt32) -> Double? { geometry(id)?.offset }
     func keepStart(_ id: UInt32, at top: Double) {}
@@ -164,13 +168,65 @@ extension CollectionHost {
         return nil
     }
     /// Whether the mounted rows cover the scrollport: no spacer shows.
-    func covers(_ id: UInt32) -> Bool {
+    func covers(_ id: UInt32) -> Bool { covers(id, ahead: 0) }
+    /// Whether mounted rows cover the scrollport plus `ahead` points along travel.
+    func covers(_ id: UInt32, ahead: CGFloat) -> Bool {
         guard let cover = preparedCover(id), let scroll = presenter?.views[id]?.scroll else { return false }
         let port = scroll.contentView.bounds, whole = scroll.documentView?.bounds ?? port
         if entries[id]?.snapshot.horizontal == true {
-            return cover.maxX >= min(port.maxX, whole.maxX) - 0.5
+            let lo = max(whole.minX, port.minX + min(0, ahead))
+            let hi = min(whole.maxX, port.maxX + max(0, ahead))
+            return cover.minX <= lo + 0.5 && cover.maxX >= hi - 0.5
         }
-        return cover.maxY >= min(port.maxY, whole.maxY) - 0.5
+        let lo = max(whole.minY, port.minY + min(0, ahead))
+        let hi = min(whole.maxY, port.maxY + max(0, ahead))
+        return cover.minY <= lo + 0.5 && cover.maxY >= hi - 0.5
+    }
+    /// Mark macOS collections whose rows or port a batch touched so quiet travel
+    /// does not skip reporting updated row measurements.
+    func invalidateMacRows(_ batch: Batch) {
+        guard !entries.isEmpty else { return }
+        for op in batch.ops {
+            switch op.op {
+            case .roots:
+                for entry in entries.values { entry.rowsChanged = true }
+            case .frame, .create, .style, .props, .present, .renew, .destroy, .children:
+                for (id, entry) in entries where !entry.rowsChanged {
+                    if id == op.id || entry.snapshot.rows.contains(where: { $0.view == op.id }) {
+                        entry.rowsChanged = true
+                    }
+                }
+            case .content, .fieldContent:
+                entries[op.id]?.rowsChanged = true
+            default: break
+            }
+        }
+    }
+    /// Whether list `id` is mounted in a live window, or in a headless test
+    /// presenter whose viewport has never been attached to a window.
+    func isAttached(_ id: UInt32) -> Bool {
+        guard let presenter, let node = presenter.views[id] else { return false }
+        if presenter.viewport.window != nil { hadWindow = true }
+        return node.window != nil || (!hadWindow && node.isDescendant(of: presenter.viewport))
+    }
+    /// Check whether every mounted row's layout size matches what the runner's
+    /// snapshot acknowledges, caching the result until a batch touches this list.
+    func refreshMacRows(_ id: UInt32) {
+        guard let entry = entries[id], entry.rowsChanged else { return }
+        guard isAttached(id) else {
+            entry.rowsUnacknowledged = true
+            return
+        }
+        let horizontal = entry.snapshot.horizontal
+        var unacked = false, incomplete = false
+        for row in entry.snapshot.rows {
+            guard presenter?.views[row.view] != nil else { incomplete = true; continue }
+            guard let s = size(row.view, horizontal: horizontal), s.isFinite, s >= 0 else { continue }
+            let m = CollectionMeasurement(view: row.view, epoch: row.epoch, size: s)
+            if !Self.acknowledges(row, m) { unacked = true; break }
+        }
+        entry.rowsUnacknowledged = unacked
+        entry.rowsChanged = incomplete
     }
     /// Rows past the cover the port will need once it has travelled `ahead`
     /// points (negative: toward the start), at the mounted rows' mean size.
@@ -211,7 +267,11 @@ extension CollectionHost {
             guard let scroll = presenter?.views[id]?.scroll else { continue }
             let drag = KnobDrag.of(scroll) ?? {
                 let made = KnobDrag(scroll)
-                made.liveChanged = { [weak self] in self?.changed(id) }
+                made.liveChanged = { [weak self] live in
+                    guard let self else { return }
+                    if !live, self.entries[id]?.quietDue != true { self.rested(id) }
+                    self.changed(id)
+                }
                 return made
             }()
             drag.horizontal = entries[id]?.snapshot.horizontal == true
@@ -364,7 +424,7 @@ extension CollectionHost {
         guard animating.contains(id), let clip = presenter?.views[id]?.scroll?.contentView else { return }
         NSAnimationContext.runAnimationGroup({ c in c.duration = 0; clip.animator().setBoundsOrigin(clip.bounds.origin) })
     }
-    func correct(_ id: UInt32, top: Double, extent: Double, smooth: Bool = false, authored: Bool = false) {
+    func correct(_ id: UInt32, top: Double, extent: Double, smooth: Bool = false, authored: Bool = false, toEnd: Bool = false) {
         guard let node = presenter?.views[id], let scroll = node.scroll,
               let document = scroll.documentView else { return }
         let content = node.contentBox()
@@ -380,7 +440,7 @@ extension CollectionHost {
         let maximum = max(0, horizontal ? document.frame.width - clip.bounds.width : document.frame.height - clip.bounds.height)
         // A running animation takes the correction as its own target or is stopped by it, below.
         if !authored && !holdsEnd && !animating.contains(id) && Self.leavesRubberBand(at: at, wanted: wanted, maximum: maximum) { return }
-        let along = holdsEnd ? maximum : min(maximum, max(0, wanted))
+        let along = (holdsEnd || toEnd) ? maximum : min(maximum, max(0, wanted))
         let target = horizontal ? NSPoint(x: along, y: clip.bounds.minY) : NSPoint(x: clip.bounds.minX, y: along)
         // A smooth correction is AppKit's scroll animation (LLP 1070.000
         // §6.2), as UIKit's is on iOS; one already running goes on and

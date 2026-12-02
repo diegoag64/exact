@@ -111,6 +111,55 @@ final class RowReuseMacTests: XCTestCase {
         f.settle()
     }
 
+    /// A row's text is a kept row's (`inKeptRow`, which rasterizes smaller
+    /// labels) once its list has rebound the row. Rows the runner builds
+    /// anew are not: one holding a text input, which it never rebinds, and
+    /// every row with reuse off. Nor is text outside the rows: the status
+    /// line, and an eager list in the windowed list's fixed content.
+    func testRowTextIsKeptOnlyInRowsTheListRebound() throws {
+        let rows = "        for r in rows key=`k${r}`\n"
+        let source = TableFixture.source(count: 2_000).replacingOccurrences(of: rows, with: """
+                    list testId="header"
+                      text "Fixed" testId="header-label"
+
+            """ + rows).replacingOccurrences(of: "list virtualized=true", with: #"list appearance="none" virtualized=true"#)
+        XCTAssertTrue(source.contains("header-label"))
+        let reused = try TableFixture(count: 2_000, table: false, source: source, reuse: true)
+        let fresh = try TableFixture(count: 2_000, table: false, source: source, reuse: false)
+        fixtures += [reused, fresh]
+        for y in stride(from: CGFloat(300), through: 3_000, by: 337) { reused.scroll(to: y); fresh.scroll(to: y) }
+        var rebound = 0, built = 0
+        for (item, row) in reused.mounted {
+            let kept = try reused.node("title-\(item)").inKeptRow
+            if row.renewals > 0 {
+                rebound += 1
+                XCTAssertTrue(kept, "item \(item)'s row was rebound")
+            } else if item % 10 == 3 {
+                built += 1
+                XCTAssertFalse(kept, "item \(item)'s row holds a text input and was built")
+            }
+        }
+        XCTAssertGreaterThan(rebound, 10)
+        XCTAssertGreaterThan(built, 0)
+        XCTAssertFalse(try reused.node("status").inKeptRow, "text outside the list")
+        XCTAssertFalse(try reused.node("header-label").inKeptRow, "an eager list in the fixed content")
+        for item in fresh.mounted.keys { XCTAssertFalse(try fresh.node("title-\(item)").inKeptRow, "item \(item)'s row was built") }
+    }
+
+    /// Mount parents that name each other end the walk rather than the
+    /// stack, and a node taken out of its container names none.
+    func testAKeptRowWalkEndsAtACycleAndAtARemoval() throws {
+        let f = try TableFixture(count: 200, table: false, source: Self.source(count: 200))
+        fixtures.append(f)
+        let title = try f.node("title-1"), body = try f.node("body-1")
+        XCTAssertTrue(title.mountParent === body)
+        body.mountParent = title
+        NodeView.mountEpoch &+= 1
+        XCTAssertFalse(title.inKeptRow)
+        body.removeFromSuperview()
+        XCTAssertNil(body.mountParent)
+    }
+
     func testAReboundRowShowsItsItemAsAFreshRowDoes() throws {
         for table in [true, false] {
             let reused = try TableFixture(count: 2_000, table: table, source: Self.source(count: 2_000), reuse: true)
@@ -127,8 +176,12 @@ final class RowReuseMacTests: XCTestCase {
             // Which item each view showed: a view seen with two items was rebound.
             var shown: [ObjectIdentifier: Int] = [:], rebound = Set<ObjectIdentifier>(), freshViews: [ObjectIdentifier: Int] = [:]
             var compared = 0
+            // Every view seen is held: a retired view's identifier is free
+            // for the next view allocated at its address.
+            var seen: [NodeView] = []
             func compare(_ note: String) throws {
                 let a = reused.mounted, b = fresh.mounted
+                seen += a.values; seen += b.values
                 for (item, row) in a {
                     if let was = shown.updateValue(item, forKey: ObjectIdentifier(row)), was != item { rebound.insert(ObjectIdentifier(row)) }
                 }
@@ -148,11 +201,13 @@ final class RowReuseMacTests: XCTestCase {
                 }
             }
             try compare("at the top")
-            for y in stride(from: CGFloat(300), through: 4_000, by: 337) {
+            // Far enough that the rows the state sits in leave the Mac's deep
+            // window (two viewports kept each side, the runner's `deep`).
+            for y in stride(from: CGFloat(300), through: 8_000, by: 337) {
                 reused.scroll(to: y); fresh.scroll(to: y)
                 try compare("at \(y)")
             }
-            for y in stride(from: CGFloat(4_000), through: 0, by: -411) {
+            for y in stride(from: CGFloat(8_000), through: 0, by: -411) {
                 reused.scroll(to: y); fresh.scroll(to: y)
                 try compare("back at \(y)")
             }
@@ -261,7 +316,7 @@ final class RowReuseMacTests: XCTestCase {
         spin("item 4's picture loads") { picture.raster != nil }
         PictureInPictureHost.request(picture, .init(["", "panel"]))
         spin("it floats") { PictureInPictureHost.floating.contains { $0.node === picture } }
-        for y in stride(from: CGFloat(300), through: 4_000, by: 337) { f.scroll(to: y) }
+        for y in stride(from: CGFloat(300), through: 8_000, by: 337) { f.scroll(to: y) } // past the Mac's deep window
         XCTAssertTrue(f.presenter.views[row.id] === row && f.item(row) != 4, "item 4's row was rebound to item \(f.item(row))")
         XCTAssertFalse(PictureInPictureHost.floating.contains { $0.node === picture }, "the old item's window closed with its image")
         let item = f.item(row), wanted = item % 2 == 0 ? "assets/even.png" : "assets/odd.png"

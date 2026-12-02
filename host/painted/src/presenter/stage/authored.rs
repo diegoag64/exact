@@ -14,6 +14,50 @@
 use super::*;
 use exact_motion::Animations;
 
+/// A route's motion in its box, or in the page for a fade through.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Pose {
+    pub(super) dx: f32,
+    pub(super) dy: f32,
+    pub(super) scale: f32,
+    pub(super) scale_axes: (f32, f32),
+    /// Degrees clockwise, about `origin`.
+    pub(super) rotate: f32,
+    /// The point it scales and turns about, in that drawing space.
+    pub(super) origin: (f32, f32),
+    pub(super) opacity: f32,
+    /// Its corners' radius while Back shrinks it or a container grows.
+    pub(super) radius: f32,
+    /// A width-fitted container clips the route to this local height.
+    pub(super) height: Option<f32>,
+}
+
+impl Pose {
+    pub(super) const REST: Pose = Pose {
+        dx: 0.0,
+        dy: 0.0,
+        scale: 1.0,
+        scale_axes: (1.0, 1.0),
+        rotate: 0.0,
+        origin: (0.0, 0.0),
+        opacity: 1.0,
+        radius: 0.0,
+        height: None,
+    };
+
+    /// The pose about its origin, translated to `at`.
+    pub(super) fn transform(&self, at: (f32, f32)) -> Transform {
+        Transform::from_translate(at.0 + self.dx, at.1 + self.dy)
+            .pre_translate(self.origin.0, self.origin.1)
+            .pre_rotate(self.rotate)
+            .pre_scale(
+                self.scale * self.scale_axes.0,
+                self.scale * self.scale_axes.1,
+            )
+            .pre_translate(-self.origin.0, -self.origin.1)
+    }
+}
+
 /// A part a crossing plays: the owner's keyframes over its box.
 #[derive(Debug, Clone)]
 pub(super) struct Authored {
@@ -29,9 +73,10 @@ impl Authored {
         self.animations.end_time() * 1000.0
     }
 
-    /// The owner's pose `ms` into the part, its picture about its centre.
-    pub(super) fn pose(&self, ms: f64) -> Pose {
-        let (w, h) = self.size;
+    /// The owner's pose `ms` into the part, its picture about the centre of the border box `size`, else of the one the
+    /// part was read with.
+    pub(super) fn pose_at(&self, ms: f64, size: Option<(f32, f32)>) -> Pose {
+        let (w, h) = size.unwrap_or(self.size);
         let picture = (self.animations).picture(ms.max(0.0) / 1000.0, (f64::from(w), f64::from(h)));
         Pose {
             dx: picture.translate.0 as f32,
@@ -125,14 +170,16 @@ impl<D: DataSource> Presenter<D> {
             && beneath.is_some_and(|i| sheet_of(kinds, i).is_some());
         let seek = (self.stage.preview.take()).and_then(|p| p.progress_for(old));
         let ms = part.ms();
+        // A part that cuts flies nothing (LLP 1013.004 D1).
         if self.motion_off() || ms <= 0.0 {
             self.stage.shift = None;
             return;
         }
-        let start = now - f64::from(seek.unwrap_or(0.0)) * ms;
-        let bar = (self.stage.bar.as_ref())
-            .filter(|(route, ..)| *route == old && sheet.is_none())
-            .map(|(_, tape, frame)| (tape.clone(), *frame));
+        // The names the routes pair fly beside the part on the platform's
+        // spring, as Compose's fly beside NavHost's own (LLP 1013.004 D2).
+        self.fly_routes(forward, (old, new), &flights::bounds_spring());
+        let start = now - seek.map_or(0.0, |p| self.play_ms(p, ms).min(ms));
+        let bar = self.leaving_bar(old, sheet);
         self.stage.shift = Some(Shift {
             forward,
             // Authored crossings read `authored` directly in `shift_poses` before shared-X `rtl`.
@@ -146,6 +193,7 @@ impl<D: DataSource> Presenter<D> {
             authored: Some(part),
             alone,
             container: None,
+            names: None,
             through: false,
             left: Vec::new(),
         });
@@ -157,6 +205,54 @@ impl<D: DataSource> Presenter<D> {
         let top = self.stage.top.as_ref()?;
         preview.progress_for(top.key)?;
         top.exit.as_ref()
+    }
+
+    /// An exiting route drawn above the sheet(s) it reveals (`Shift::alone`):
+    /// appended after `stage.sheets` so the sheet's scrim still dims the page
+    /// and its bars while the leaving route animates out over the sheet.
+    pub(super) fn stage_over_sheets(
+        &self,
+        stage: &mut Stage,
+        key: NodeKey,
+        live: Option<(ViewId, f32, f32)>,
+        pose: Pose,
+        bar: Option<(Rc<Tape>, Rect4)>,
+    ) {
+        let origin = match live {
+            Some((_, x, y)) => Transform::from_translate(x - self.page.0, y - self.page.1),
+            None => self
+                .brush
+                .kept_placement(key)
+                .unwrap_or_else(Transform::identity),
+        };
+        let ts = origin.pre_concat(pose.transform((0.0, 0.0)));
+        let fades = pose.opacity < 1.0;
+        if fades {
+            stage.sheets.push(Item::Opacity(pose.opacity));
+        }
+        match live {
+            Some((id, _, _)) => {
+                stage.skip.push(id);
+                let tape = !self.motion_off();
+                stage.sheets.push(Item::Route {
+                    id,
+                    place: Place::Border(ts),
+                    tape,
+                });
+            }
+            None => stage.sheets.push(Item::Taped(key, Place::Border(ts))),
+        }
+        if let Some((tape, frame)) = bar {
+            let bar_page = self.window_to_page(frame);
+            let bar_ts = match origin.invert() {
+                Some(inverse) => ts.pre_concat(inverse).pre_concat(bar_page),
+                None => bar_page,
+            };
+            stage.sheets.push(Item::Picture(tape, bar_ts));
+        }
+        if fades {
+            stage.sheets.push(Item::PopOpacity);
+        }
     }
 
     /// An authored or container entrance takes no input until it ends,
@@ -171,6 +267,17 @@ impl<D: DataSource> Presenter<D> {
             self.host.navigation.arriving = arriving;
         }
     }
+}
+
+/// The keys of `id`'s ancestors, nearest first.
+pub(super) fn keys_above(kernel: &Kernel, id: ViewId) -> Vec<NodeKey> {
+    let mut keys = Vec::new();
+    let mut at = kernel.node(id).and_then(|n| n.parent);
+    while let Some(node) = at.and_then(|id| kernel.node(id)) {
+        keys.push(node.key);
+        at = node.parent;
+    }
+    keys
 }
 
 /// The computed direction of the container a route crossing moves inside:
@@ -209,10 +316,10 @@ mod tests {
             animations,
             size: (100., 80.),
         };
-        let pose = route.pose(500.);
+        let pose = route.pose_at(500., None);
         let bounds = crate::paint::bbox(pose.transform((0., 0.)), (0., 0., 100., 80.));
         assert_eq!(bounds, (50., 20., 0., 40.));
         assert!(crate::paint::space::inverse_affine(pose.transform((0., 0.))).is_none());
-        assert_eq!(route.pose(1000.).scale_axes, (-1., 0.));
+        assert_eq!(route.pose_at(1000., None).scale_axes, (-1., 0.));
     }
 }

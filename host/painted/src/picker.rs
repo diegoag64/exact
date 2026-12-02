@@ -5,12 +5,15 @@
 //! and a picked image's pixel size read from its header (D3).
 
 use exact_runner::DataError;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use ibex2::stdlib::app_fs::AppDirectories;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+#[cfg(unix)]
+#[path = "picker_unix.rs"]
+mod unix;
 #[cfg(windows)]
 #[path = "picker_windows.rs"]
 mod windows;
@@ -18,28 +21,9 @@ mod windows;
 pub(crate) use windows::local_app_data;
 
 fn identity(name: &str) -> bool {
-    !matches!(name, "" | "." | "..")
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
-        && leaf(name)
-}
-
-fn leaf(name: &str) -> bool {
-    !(name.is_empty() || matches!(name, "." | "..") || name.contains('\0')) && platform_leaf(name)
-}
-
-#[cfg(windows)]
-fn platform_leaf(name: &str) -> bool {
-    let mut parts = Path::new(name).components();
-    exact_grants::WindowsPath::validate_component(name).is_ok()
-        && matches!(parts.next(), Some(std::path::Component::Normal(_)))
-        && parts.next().is_none()
-}
-
-#[cfg(not(windows))]
-fn platform_leaf(_: &str) -> bool {
-    true
+    name.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+        && exact_runner::storage::validate_component(name).is_ok()
 }
 
 /// Whether a `showPicker` is held for the agent: `EXACT_AGENT=1`, which a
@@ -72,8 +56,8 @@ fn base_from(value: Option<OsString>, home: Option<OsString>, fallback: &str) ->
 static ROOTS: Mutex<Option<[PathBuf; 3]>> = Mutex::new(None);
 
 /// Record the app's directories, and empty `app:/tmp/picked/` and
-/// `app:/tmp/shared/` ([`empty_landings`]). On Linux their handles are
-/// pinned here for a drag's reads ([`AppFiles`]). Each root that exists
+/// `app:/tmp/shared/` ([`empty_landings`]). On Linux and Windows their handles
+/// are pinned here for a drag's reads ([`AppFiles`]). Each root that exists
 /// gets this launch's staging directory, and loses those of launches that
 /// ended with a download or an atomic write unfinished (ibex2's
 /// `claim_staging`).
@@ -81,7 +65,7 @@ pub fn set_roots(data: PathBuf, cache: PathBuf, temporary: PathBuf) {
     empty_landings(&temporary);
     ibex2::stdlib::app_fs::claim_staging(&[&data, &cache, &temporary]);
     let roots = [data, cache, temporary];
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pin(&roots);
     *ROOTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(roots);
 }
@@ -315,6 +299,7 @@ fn agent_scratch() -> Result<Option<String>, DataError> {
 /// storage is configured ([`set_roots`]).
 pub fn know_roots(app_id: &str) {
     if let Ok(Some((roots, _))) = app_dirs(app_id) {
+        crate::image::keep_on_disk(&roots[1]);
         *ROOTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(roots);
     }
 }
@@ -367,12 +352,12 @@ pub fn open(path: &str) -> Option<std::fs::File> {
 /// (LLP 1125 D12): a drag reads through its own session's and never reopens
 /// a root by name, so a root or an ancestor of it renamed or replaced later
 /// changes nothing a drag reads (LLP 1094.000 D3).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 static PINNED: Mutex<std::collections::BTreeMap<[PathBuf; 3], Result<AppDirectories, String>>> =
     Mutex::new(std::collections::BTreeMap::new());
 
 /// Pin `roots`' handles for a drag's reads ([`PINNED`]).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn pin(roots: &[PathBuf; 3]) {
     let opened = open_pinned(roots);
     PINNED
@@ -383,7 +368,7 @@ fn pin(roots: &[PathBuf; 3]) {
 
 /// The roots' handles, opened as the request executor opens them: made if
 /// missing, a root that is itself a link refused.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn open_pinned(roots: &[PathBuf; 3]) -> Result<AppDirectories, String> {
     if roots
         .iter()
@@ -399,14 +384,14 @@ fn open_pinned(roots: &[PathBuf; 3]) -> Result<AppDirectories, String> {
 
 /// A session's own files as a drag reads them (LLP 1094.000 D3): its app's
 /// roots' handles as its storage pinned them, and its `fs.read` grants.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[derive(Clone)]
 pub struct AppFiles {
     directories: Result<AppDirectories, String>,
     grants: Result<ibex2::grant::GrantSet, String>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl AppFiles {
     /// The files of the session whose app has `roots` and `grants`: none
     /// before its storage opened them.
@@ -430,6 +415,7 @@ impl AppFiles {
     /// app's own `readFile` opens it. Closing it drops none of the
     /// process's POSIX locks on the file, so another process reopens and
     /// reads it (LLP 1094.000 D13).
+    #[cfg(target_os = "linux")]
     pub fn open_path(&self, path: &str) -> Result<std::fs::File, String> {
         let directories = self
             .directories
@@ -438,6 +424,21 @@ impl AppFiles {
         let grants = self.grants.as_ref()?;
         directories
             .open_path(grants, path)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The regular file the `app:/` path `path` names, admitted by the app's
+    /// `fs.read` grants and opened relative to the pinned roots, following no
+    /// reparse point at any part (LLP 1094.000 D3, D20).
+    #[cfg(windows)]
+    pub fn open_file(&self, path: &str) -> Result<std::fs::File, String> {
+        let directories = self
+            .directories
+            .as_ref()
+            .map_err(|e| format!("the app's files would not open: {e}"))?;
+        let grants = self.grants.as_ref()?;
+        directories
+            .open_file(grants, path)
             .map_err(|e| e.to_string())
     }
 }
@@ -473,9 +474,13 @@ pub(crate) fn publish_from(path: &str, source: &std::path::Path, roots: [PathBuf
         ibex2::grant::GrantSet::parse("fs.write app:/data\nfs.write app:/cache\nfs.write app:/tmp")
             .expect("the app roots' write grants parse")
     });
-    let (Some((index, _)), Some((parent, _))) = (parse(path), path.rsplit_once('/')) else {
+    let (Ok(parsed), Some((parent, _))) = (
+        exact_runner::storage::parse_app_path(path),
+        path.rsplit_once('/'),
+    ) else {
         return false;
     };
+    let index = parsed.root().index();
     // Published is the staged file itself at `path`, whatever the rename's
     // own answer: it renames before syncing the directories, and it takes a
     // file already at `path` with no source for its own earlier rename.
@@ -498,12 +503,69 @@ pub(crate) fn publish_from(path: &str, source: &std::path::Path, roots: [PathBuf
         .is_some_and(|meta| (meta.dev(), meta.ino()) == staged)
 }
 
+/// Open an `app:/` directory descriptor relative to its app root, refusing
+/// symbolic links at the root or any descendant. With `create`, missing
+/// directories are created via `mkdirat`. With `replace`, the final directory
+/// (never an app root itself) is emptied without following links, removed,
+/// recreated, and returned open.
+#[cfg(unix)]
+pub fn open_dir(path: &str, create: bool, replace: bool) -> Option<std::fs::File> {
+    let roots = ROOTS.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    unix::open_dir_from(path, create, replace, roots)
+}
+
+/// Open an `app:/` regular file for writing (`mode`: 1 truncate, 2 append,
+/// 3 read-write truncate, 4 read-write create-new, 5 write create-new),
+/// creating missing parent directories via `mkdirat` and refusing symbolic
+/// links at any component.
+#[cfg(unix)]
+pub fn open_write(path: &str, mode: i32) -> Option<std::fs::File> {
+    let roots = ROOTS.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    unix::open_write_from(path, mode, roots)
+}
+
+/// Open a regular file named `name` directly beneath the open directory
+/// descriptor `dir_fd`, never following symbolic links or blocking on a FIFO.
+#[cfg(unix)]
+pub fn open_at(dir_fd: libc::c_int, name: &str, mode: i32) -> Option<std::fs::File> {
+    unix::open_at_fd(dir_fd, name, mode)
+}
+
+/// Atomically rename `from` to `to` within the open directory descriptor
+/// `dir_fd`, refusing to replace an existing symbolic link or directory.
+#[cfg(unix)]
+pub fn rename_at(dir_fd: libc::c_int, from: &str, to: &str) -> bool {
+    unix::rename_at_fd(dir_fd, from, to)
+}
+
+/// Remove a non-directory entry (file or symbolic link) named `name` inside
+/// `dir_fd`, never following symbolic links.
+#[cfg(unix)]
+pub fn unlink_at(dir_fd: libc::c_int, name: &str) -> bool {
+    unix::unlink_at_fd(dir_fd, name)
+}
+
+/// Remove a file, symbolic link, or directory tree beneath an `app:/` root
+/// without following any symbolic link along the way or inside the tree.
+#[cfg(unix)]
+pub fn remove_tree(path: &str) -> bool {
+    let roots = ROOTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    roots.is_some_and(|roots| unix::remove_tree_from(path, roots))
+}
+
 /// The place of the file [`open`] finds, for a reader that needs a path (a
 /// player's animation): `None` where `open` refuses.
 pub fn file(path: &str) -> Option<PathBuf> {
     let roots = roots();
-    open_from(path, || roots.clone())?;
-    resolve_from(path, || roots)
+    #[cfg(unix)]
+    {
+        unix::file_from(path, roots)
+    }
+    #[cfg(not(unix))]
+    {
+        open_from(path, || roots.clone())?;
+        resolve_from(path, || roots)
+    }
 }
 
 /// The place an `app:/` path names for an extension, which may write it
@@ -512,37 +574,26 @@ pub fn file(path: &str) -> Option<PathBuf> {
 /// that exists is a directory reached through no symbolic link. A writer
 /// makes what is missing; nothing below a missing part can be a link.
 /// That holds when this answers; it checks only the path's own parts, so a
-/// caller that walks a directory it answers must not follow links in it.
+/// caller that writes or walks must use the descriptor-relative helpers.
 pub fn place(path: &str) -> Option<PathBuf> {
     place_from(path, roots())
 }
 
 pub(crate) fn place_from(path: &str, roots: [PathBuf; 3]) -> Option<PathBuf> {
-    if open_from(path, || roots.clone()).is_some() {
-        return resolve_from(path, || roots);
+    #[cfg(unix)]
+    {
+        unix::place_from(path, roots)
     }
-    let (index, parts) = parse(path)?;
-    let mut at = roots.into_iter().nth(index)?;
-    // The root is the host's, opened as `open_from` opens it: its own
-    // links followed.
-    match std::fs::metadata(&at) {
-        Ok(meta) if meta.is_dir() => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Some(parts.iter().fold(at, |p, part| p.join(part)))
+    #[cfg(not(unix))]
+    {
+        if open_from(path, || roots.clone()).is_some() {
+            return resolve_from(path, || roots);
         }
-        _ => return None,
+        let [data, cache, tmp] = roots;
+        exact_runner::storage::StorageRoots::new(data, cache, tmp)
+            .resolve(path)
+            .ok()
     }
-    for (i, part) in parts.iter().enumerate() {
-        at.push(part);
-        match std::fs::symlink_metadata(&at) {
-            Ok(meta) if meta.is_dir() => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Some(parts[i + 1..].iter().fold(at, |p, part| p.join(part)))
-            }
-            _ => return None,
-        }
-    }
-    Some(at)
 }
 
 /// The app roots' read grants, which [`open`] reads under.
@@ -552,32 +603,18 @@ static APP_READ: std::sync::LazyLock<ibex2::grant::GrantSet> = std::sync::LazyLo
 });
 
 fn open_from(path: &str, roots: impl FnOnce() -> [PathBuf; 3]) -> Option<std::fs::File> {
-    let (index, _) = parse(path)?;
-    let root = roots().into_iter().nth(index)?;
+    let parsed = exact_runner::storage::parse_app_path(path).ok()?;
+    let root = roots().into_iter().nth(parsed.root().index())?;
     // The named root stands for all three: another may not exist yet (a
     // picked photo's `app:/tmp` before any storage request made `app:/data`).
     let directories = ibex2::stdlib::app_fs::AppDirectories::new(&root, &root, &root).ok()?;
     directories.open_file(&APP_READ, path).ok()
 }
 
-/// The root an `app:/` path is under, by index, and its names below it.
-fn parse(path: &str) -> Option<(usize, Vec<&str>)> {
-    let rest = path.strip_prefix("app:/")?;
-    let (dir, rest) = rest.split_once('/')?;
-    let index = match dir {
-        "data" => 0,
-        "cache" => 1,
-        "tmp" => 2,
-        _ => return None,
-    };
-    let parts: Vec<&str> = rest.split('/').collect();
-    parts.iter().all(|p| leaf(p)).then_some((index, parts))
-}
-
 fn resolve_from(path: &str, roots: impl FnOnce() -> [PathBuf; 3]) -> Option<PathBuf> {
-    let (index, parts) = parse(path)?;
-    let root = roots().into_iter().nth(index)?;
-    Some(parts.iter().fold(root, |p, part| p.join(part)))
+    let parsed = exact_runner::storage::parse_app_path(path).ok()?;
+    let [data, cache, tmp] = roots();
+    Some(parsed.join_under(&exact_runner::storage::StorageRoots::new(data, cache, tmp)))
 }
 
 /// A picked image's pixel size from its header, without decoding: PNG,
@@ -1028,6 +1065,18 @@ mod tests {
         );
         assert_eq!(place("app:/data/photos/a.png/x"), None, "below a file");
         assert_eq!(place("app:/data/../private/new.png"), None);
+        // A root directory that is itself a symbolic link must be refused.
+        let linked_root = [
+            base.join("linked-root"),
+            base.join("cache"),
+            base.join("temporary"),
+        ];
+        std::os::unix::fs::symlink(base.join("private"), &linked_root[0]).unwrap();
+        assert_eq!(
+            place_from("app:/data/new.png", linked_root),
+            None,
+            "a root that is itself a link"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1236,6 +1285,41 @@ mod tests {
         );
         let unpinned = ["data", "cache", "tmp"].map(|r| base.join("other").join(r));
         assert!(AppFiles::of(&unpinned, "fs.read app:/data").is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_drags_app_files_open_through_the_pinned_roots_under_the_apps_grants() {
+        use std::io::Read;
+        let base = std::env::temp_dir().join(format!("exact-app-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let roots = ["data", "cache", "tmp"].map(|r| base.join(r));
+        for root in &roots {
+            std::fs::create_dir_all(root).unwrap();
+        }
+        std::fs::write(roots[0].join("notes.txt"), "Fuji").unwrap();
+        std::fs::write(roots[1].join("secret.txt"), "secret").unwrap();
+        pin(&roots);
+        let files = AppFiles::of(&roots, "fs.read app:/data").unwrap();
+        let read = |path: &str| -> Result<String, String> {
+            let mut file = files.open_file(path)?;
+            let mut out = String::new();
+            file.read_to_string(&mut out).map_err(|e| e.to_string())?;
+            Ok(out)
+        };
+        assert_eq!(read("app:/data/notes.txt"), Ok("Fuji".to_owned()));
+        assert!(
+            read("app:/cache/secret.txt").is_err(),
+            "outside the app's grants"
+        );
+        let unpinned = ["data", "cache", "tmp"].map(|r| base.join("other").join(r));
+        assert!(AppFiles::of(&unpinned, "fs.read app:/data").is_none());
+        drop(files);
+        PINNED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&roots);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

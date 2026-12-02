@@ -296,8 +296,7 @@ const FIRST_PATH: &str = "host/painted/tests/fonts/RobotoFlex-subset.ttf";
 const SECOND_PATH: &str = "host/painted/tests/fonts/Inter-Regular.ttf";
 const BOLD_PATH: &str = "scripts/fixtures/fonts/assets/DejaVuSans-Bold.ttf";
 
-#[test]
-fn bundled_stacks_keep_each_familys_descriptors_and_raster() {
+fn bundled_stacks() -> (Plan, u16, u16) {
     use exact_plan::builder::{Face, PlanBuilder};
     let plan = contract::compile("component App\n  view\n    text \"fixture\"\n").unwrap();
     let mut builder = PlanBuilder::from_plan(plan);
@@ -342,7 +341,71 @@ fn bundled_stacks_keep_each_familys_descriptors_and_raster() {
     let reference = builder
         .font_stack(&[(StackMemberKind::Family, Some(second))])
         .0 as u16;
-    let plan = builder.finish().unwrap();
+    (builder.finish().unwrap(), family, reference)
+}
+
+fn canvas_context(plan: &Plan, assets: Assets) -> exact_canvas::Context2d {
+    let ctx = exact_canvas::Context2d::new();
+    ctx.set_env(exact_canvas::Env {
+        text: Some(Arc::new(crate::canvas2d::text::CanvasText::new(
+            plan.clone(),
+            assets,
+        ))),
+        ..Default::default()
+    });
+    ctx.set_font("32px Primary, Fallback");
+    ctx
+}
+
+#[test]
+fn canvas_and_paragraph_apply_the_same_optical_size() {
+    let (plan, family, _) = bundled_stacks();
+    let assets = Assets::embedded(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    let mut engine = TextEngine::with_catalog(fixture().with_assets(&plan, &assets));
+    let text = "Hamburgefonts";
+    let paragraph = engine.paragraph(&spec(family, text), None);
+    let advance: f32 = paragraph
+        .layout_runs()
+        .flat_map(|r| r.glyphs)
+        .map(|g| g.w)
+        .sum();
+    let ctx = canvas_context(&plan, assets);
+    assert_eq!(ctx.measure_text(text).unwrap().width, f64::from(advance));
+}
+
+#[test]
+fn canvas_font_bounds_stay_with_the_primary_face_when_a_glyph_falls_back() {
+    let (plan, _, _) = bundled_stacks();
+    let assets = Assets::embedded(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    let ctx = canvas_context(&plan, assets);
+    let expected = swash::FontRef::from_index(FIRST, 0)
+        .unwrap()
+        .metrics(&[])
+        .scale(32.);
+    for text in ["", "A", "é"] {
+        let m = ctx.measure_text(text).unwrap();
+        assert_eq!(
+            (m.font_bounding_box_ascent, m.font_bounding_box_descent),
+            (f64::from(expected.ascent), f64::from(expected.descent)),
+            "font bounds for {text:?}"
+        );
+    }
+    let fallback = ctx.measure_text("é").unwrap();
+    ctx.set_font("32px Fallback");
+    let direct = ctx.measure_text("é").unwrap();
+    assert_eq!(
+        fallback.actual_bounding_box_ascent,
+        direct.actual_bounding_box_ascent
+    );
+    assert_eq!(
+        fallback.actual_bounding_box_descent,
+        direct.actual_bounding_box_descent
+    );
+}
+
+#[test]
+fn bundled_stacks_keep_each_familys_descriptors_and_raster() {
+    let (plan, family, reference) = bundled_stacks();
     let memory = Assets::selected(
         Path::new("").into(),
         Arc::new(|name| {
@@ -511,18 +574,122 @@ fn android_resolves_text_default_symbols_by_file_and_explicit_presentation() {
                     .unwrap();
             Arc::new(order).configure(&mut c.fonts.collection, locale);
         }
+        // Both fixture faces that cover bare `↔` draw it in colour, so with no
+        // order the first of them in the host's fallback list takes it: the
+        // emoji face on Linux, whose list names Noto Color Emoji.
+        let both = if locale.is_empty() {
+            let common =
+                fontique::FallbackKey::new(fontique::Script::from_str_unchecked("Zyyy"), None);
+            let listed: Vec<_> = c.fonts.collection.fallback_families(common).collect();
+            listed
+                .into_iter()
+                .find_map(|id| match c.fonts.collection.family_name(id)? {
+                    "Mixed Presentation" => Some(EARLY),
+                    "Noto Color Emoji" => Some(EMOJI),
+                    _ => None,
+                })
+                .unwrap()
+        } else {
+            arrow
+        };
         let mut engine = TextEngine::with_catalog(c);
         if locale == "en" {
             assert_face(&engine.paragraph(&spec(4, "✌"), None), 0, LATE);
         }
         for (text, face) in [
             ("↗", arrow),
-            ("↔", arrow),
+            ("↔", both),
             ("✌", hand),
             ("✌︎", LATE),
             ("✌️", EMOJI),
         ] {
             assert_face(&engine.paragraph(&spec(0, text), None), 0, face);
         }
+    }
+}
+
+/// A font file's path that is not UTF-8 names no file to the Canvas host,
+/// so it never stands for a file whose name is its lossy spelling.
+#[cfg(unix)]
+#[test]
+fn a_font_path_that_is_not_utf8_names_no_file() {
+    use std::os::unix::ffi::OsStrExt;
+    let raw = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/fonts/\xff.ttf"));
+    let lossy = std::path::Path::new("/fonts/\u{fffd}.ttf");
+    let mut registry = fonts::Registry::default();
+    let mut file = |path: &std::path::Path| {
+        let fontique::SourceKind::Memory(blob) = registry.source(&Arc::from(path)).kind().clone()
+        else {
+            unreachable!("a file's source is its mapped blob");
+        };
+        registry.files.get(&blob.id()).cloned()
+    };
+    assert_eq!(file(raw), None);
+    assert_eq!(file(lossy).as_deref(), Some("/fonts/\u{fffd}.ttf"));
+}
+
+/// `-apple-system` is the host's sans-serif where it was written, compiled or
+/// set at run time, so a family after it is only its fallback. Quoted, it is
+/// a family's name, here one not installed.
+#[test]
+fn apple_system_is_the_sans_serif_in_its_place() {
+    let plan = contract::compile(
+        "component App\n  view\n    text \"A\" font-family=\"-apple-system, Inter\"\n",
+    )
+    .unwrap();
+    let compiled = exact_runner::bridge::plan_stack(&plan, "-apple-system, Inter").unwrap();
+    let runtime = plan.stacks.len() as u16;
+    let assets = Assets::embedded(Path::new("").into());
+    let mut engine = TextEngine::with_catalog(fixture().with_assets(&plan, &assets));
+    engine.install_runtime(
+        runtime.into(),
+        &[
+            "-Apple-System, Inter".into(),
+            "'-apple-system', Inter".into(),
+        ],
+    );
+    for family in [compiled, runtime] {
+        assert_face(&engine.paragraph(&spec(family, "A"), None), 0, PLATFORM);
+    }
+    assert_face(&engine.paragraph(&spec(runtime + 1, "A"), None), 0, SECOND);
+}
+
+/// A text field in `-apple-system` alone is set in the device's default
+/// family, as one in `system-ui` is: the shell is given no file and no axes.
+/// Either name alone in a run-time list is that family too.
+#[test]
+fn a_field_in_apple_system_alone_takes_the_default_family() {
+    let plan = contract::compile(
+        "component App\n  view\n    column\n      text \"a\" font-family=\"-apple-system\"\n      text \"b\" font-family=\"-apple-system, Inter\"\n",
+    )
+    .unwrap();
+    let [alone, list] = ["-apple-system", "-apple-system, Inter"]
+        .map(|family| exact_runner::bridge::plan_stack(&plan, family).unwrap());
+    let assets = Assets::embedded(Path::new("").into());
+    let mut engine = TextEngine::with_catalog(fixture().with_assets(&plan, &assets));
+    let runtime = plan.stacks.len() as u16;
+    engine.install_runtime(
+        runtime.into(),
+        &[
+            "-Apple-System".into(),
+            "system-ui".into(),
+            "'-apple-system'".into(),
+        ],
+    );
+    let mut face = |family: u16| {
+        let rows = StyleProps::default().with_rows(|rows| rows.font_family = family);
+        let style = exact_kernel::TextStyle::from_style(&rows);
+        crate::fields::face(&mut engine, &style, false, 1.0)
+    };
+    assert_ne!(alone, 0);
+    for family in [alone, runtime, runtime + 1] {
+        assert_eq!(face(family), face(0), "{family}");
+    }
+    assert!(face(alone).axes.is_empty());
+    for family in [list, runtime + 2] {
+        assert!(
+            !face(family).axes.is_empty(),
+            "{family} is drawn from a file"
+        );
     }
 }

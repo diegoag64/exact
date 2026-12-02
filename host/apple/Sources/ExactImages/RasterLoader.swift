@@ -45,7 +45,11 @@ final class RasterLoader: ImageLoader {
         weak var view: NodeView?
         let generation: Int
         let source: RasterSource
+        /// Pending or worker-submitted header → decode handoff (LLP 1178 D3).
+        var want: RasterWant? = nil
+        var order: RasterOrder = .unplaced
         var request: UInt64 = 0
+        var demand: ExactRasterDemand?
         var variant = RasterVariant.own8
         var requestedPixel = 0
         /// The decode its request asked for.
@@ -115,6 +119,8 @@ final class RasterLoader: ImageLoader {
     private var deferredCursor: UInt32 = 0
     /// The views parked off screen (`park`), for the scroll check.
     private var parked = Set<UInt32>()
+    /// Scroll travel tracker for viewport-order ranking.
+    private let scrollTracker = RasterScrollTracker()
     #if os(macOS)
     private var scrollObserver: NSObjectProtocol?
     #else
@@ -129,16 +135,23 @@ final class RasterLoader: ImageLoader {
     private var destroyed = false
     private var pressure: DispatchSourceMemoryPressure?
     #if DEBUG
+    var testBackend: RasterBackend { backend }
     private(set) var testReconciliations = 0
     /// Each `load` (nil) or `error` (its reason) a pass announced, by view.
     private(set) var testAnnounced: [(view: UInt32, failure: String?)] = []
     /// Stands in for the core's request: a request id, or 0 and its refusal.
-    var testRequest: ((ExactRasterDemand) -> (request: UInt64, refusal: UInt64?))?
+    var testRequest: ((ExactRasterDemand) -> (request: UInt64, refusal: UInt64?))? {
+        didSet { backend.setHasTestRequest(testRequest != nil) }
+    }
+    /// Decode requests submitted directly on a worker from `inspectOne`.
+    var testWorkerRequests: Int { backend.lock.lock(); defer { backend.lock.unlock() }; return backend.testWorkerRequests }
     /// The next `count` decodes fail as ImageIO's do on a busy system.
     func testDecline(next count: Int) { backend.lock.lock(); backend.testDeclines = count; backend.lock.unlock() }
     /// Whether the core holds the picture a view asked for ready, not yet taken.
     func testReady(_ view: UInt32) -> Bool {
-        guard let request = interests[view]?.request, request != 0 else { return false }
+        let active = interests[view]?.request ?? 0
+        let request = active != 0 ? active : (interests[view]?.want?.peekSubmitted()?.request ?? 0)
+        guard request != 0 else { return false }
         return exact_raster_status(id, request) == 4
     }
     #endif
@@ -146,7 +159,7 @@ final class RasterLoader: ImageLoader {
          sourceLimit: Int = 1152, metadataLimit: Int = 64) {
         self.budget = max(Self.minimumBudget, budget)
         id = exact_raster_session_create(self.budget)
-        backend = RasterBackend(id: id, sourceLimit: sourceLimit, metadataLimit: metadataLimit); backend.loader = self
+        backend = RasterBackend(id: id, budget: self.budget, sourceLimit: sourceLimit, metadataLimit: metadataLimit); backend.loader = self
         RasterWorkers.shared.add(backend)
         let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global(qos: .utility))
         pressure.setEventHandler { [weak backend] in backend?.trim() }
@@ -157,6 +170,7 @@ final class RasterLoader: ImageLoader {
         let next = Self.viewportBudget(size: size, scale: scale)
         guard !destroyed, next != budget else { return }
         budget = next
+        backend.setBudget(next)
         exact_raster_session_budget(id, next)
     }
     /// Reconsider decode resolution even when the boxes kept their point
@@ -169,9 +183,79 @@ final class RasterLoader: ImageLoader {
     /// Re-plan an HDR picture whose decode no longer matches its node's
     /// limit or display (LLP 1100 D8, D9).
     func rangeChanged(_ view: NodeView) {
-        guard let interest = interests[view.id], interest.request != 0 || interest.delivered,
-              let metadata = backend.metadata(interest.source).0, metadata.hdr else { return }
+        guard var interest = interests[view.id] else { return }
+        adoptWant(view.id, &interest, view: view)
+        if interest.request == 0 && !interest.delivered {
+            let order = viewOrder(view)
+            interest.order = order
+            interests[view.id] = interest
+            interest.want?.update(Self.snapshot(view, generation: interest.generation, order: order))
+            return
+        }
+        guard let metadata = backend.metadata(interest.source).0, metadata.hdr else { return }
         if Self.wantsHDR(view, metadata) != (interest.variant == RasterVariant.hdr) { retry(view.id) }
+    }
+    private static func snapshot(_ view: NodeView, generation: Int, order: RasterOrder = .unplaced) -> RasterWantSnapshot {
+        #if os(iOS) || os(tvOS)
+        let isButtonRaster = view.buttonRasterView != nil
+        #else
+        let isButtonRaster = false
+        #endif
+        return RasterWantSnapshot(
+            viewID: view.id,
+            generation: generation,
+            boundsSize: view.bounds.size,
+            displayScale: displayScale(view),
+            objectFit: view.style["object_fit"]?.string ?? "fill",
+            imageRendering: view.style["image_rendering"]?.string,
+            isButtonRaster: isButtonRaster,
+            mayShow: order.onScreen,
+            rank: order.rank,
+            allowsHDR: DisplayRange.showsHDR(view, limit: view.style["dynamic_range_limit"]?.string)
+        )
+    }
+    private func makeWant(_ view: NodeView, generation: Int, order: RasterOrder) -> RasterWant? {
+        guard !paused else { return nil }
+        #if DEBUG
+        if testRequest != nil { return nil }
+        #endif
+        return RasterWant(Self.snapshot(view, generation: generation, order: order))
+    }
+    private func adoptWant(_ viewID: UInt32, _ item: inout Interest, view: NodeView?) {
+        guard let want = item.want else { return }
+        switch want.poll() {
+        case .pending:
+            return
+        case .deferred:
+            item.want = nil
+            interests[viewID] = item
+        case .completed(let outcome):
+            item.want = nil
+            if item.request == 0 {
+                item.request = outcome.request
+                item.demand = outcome.demand
+                item.requestedPixel = outcome.requestedPixel
+                item.offeredPixel = outcome.offeredPixel
+                item.variant = outcome.variant
+                item.decode = outcome.decode
+                item.aspect = outcome.aspect
+                item.admissionDeferred = false
+                if item.watching { unwatch(viewID, &item) }
+                timings.requested(viewID, at: outcome.requestedAt)
+                if outcome.requestedPixel < outcome.offeredPixel {
+                    view?.presenter?.session?.log("image resolution reduced for budget: \(outcome.offeredPixel) to \(outcome.requestedPixel) pixels on the longest side")
+                }
+            } else if outcome.request != item.request {
+                exact_raster_cancel(id, outcome.request)
+            }
+            interests[viewID] = item
+        }
+    }
+    private func killWant(_ item: inout Interest) {
+        guard let want = item.want else { return }
+        item.want = nil
+        let request = want.kill()
+        if request != 0 && request != item.request { exact_raster_cancel(id, request) }
     }
     @discardableResult func load(_ view: NodeView, source: String, resolver: AssetResolver) -> Bool {
         func refuse(_ reason: String) {
@@ -192,16 +276,28 @@ final class RasterLoader: ImageLoader {
             view.presenter?.session?.log("image deferred: raster subscriber limit")
             refuse("raster subscriber limit"); return false
         }
-        switch backend.acquire(source, resolver: resolver) {
-        case .source(let record):
+        let inBatch = view.presenter?.applying == true
+        let order = viewOrder(view)
+        let want = inBatch ? nil : makeWant(view, generation: view.loadGeneration, order: order)
+        var wantRegistered = false
+        switch backend.acquire(source, resolver: resolver, order: order, want: want) {
+        case .source(let record, let registered):
             cancel(view.id)
-            interests[view.id] = Interest(view: view, generation: view.loadGeneration, source: record)
+            var interest = Interest(view: view, generation: view.loadGeneration, source: record, order: order)
+            if registered { interest.want = want; wantRegistered = true }
+            if registered, !order.urgent, !order.onScreen, Self.fillsScreen(view, anywhere: true), RasterInput.remote(source) != nil {
+                interest.watching = true; watch(view.id, view)
+            }
+            interests[view.id] = interest
+            ensureScrollWatch(for: view)
             timings.asked(view.id); timings.admitted(view.id)
         case .busy:
             // The caps free as inspections land and views go; each wakes a
             // pass that admits it (`admitDeferred`), with no prop change.
             cancel(view.id)
             deferred[view.id] = DeferredInterest(view: view, resolver: resolver, source: source)
+            backend.setHasDeferred(true)
+            ensureScrollWatch(for: view)
             timings.asked(view.id)
             view.presenter?.session?.log("image queued: raster metadata/source admission")
         case .refused:
@@ -213,8 +309,10 @@ final class RasterLoader: ImageLoader {
         // after the batch, when identity checks can distinguish it from removal:
         // at its end, before the transaction commits, so a picture the core
         // already holds shows with its row (`mountPass`); and on the next turn,
-        // as before, for one that must still be read or decoded.
-        if !paused {
+        // as before, for one that must still be read or decoded. When a `Want`
+        // was registered outside a batch, the worker hands off straight to
+        // decode and wakes main once the pixels land (LLP 1178 D3).
+        if !paused && !wantRegistered {
             if let presenter = view.presenter, presenter.applying {
                 if mounting.isEmpty { presenter.afterBatch { [weak self] in self?.mountPass() } }
                 mounting.insert(view.id)
@@ -246,12 +344,16 @@ final class RasterLoader: ImageLoader {
     func cancel(_ view: UInt32) {
         timings.retired(view)
         deferred.removeValue(forKey: view)
+        backend.setHasDeferred(!deferred.isEmpty)
         refusedPictures.removeValue(forKey: view)
         refused.removeValue(forKey: view)
         unpark(view)
-        guard let interest = interests.removeValue(forKey: view) else { return }
+        guard var interest = interests.removeValue(forKey: view) else { syncScrollWatch(); return }
+        killWant(&interest)
         if interest.request != 0 { exact_raster_cancel(id, interest.request) }
         backend.release(interest.source.id)
+        syncSourceOrder(interest.source)
+        syncScrollWatch()
     }
     func invalidate(_ source: String) { backend.invalidate(source) }
     var hasRefusedPictures: Bool { !refusedPictures.isEmpty }
@@ -303,15 +405,23 @@ final class RasterLoader: ImageLoader {
     }
     /// When each image arrived, and which arrived late (LLP 1145 D2).
     let timings = RasterTimings()
-    /// A presented frame (the frame sampler's): each loading image whose box
-    /// shows starts its blank time.
+    /// A presented frame (the frame sampler's, or a passive recording's update):
+    /// each loading image whose box shows starts its blank time.
     func sampleBlank() {
         guard HatchDiagnosticsLink.available else { return }
+        timings.sampled()
         let loading = interests.filter { !$0.value.delivered && ($0.value.failure == nil || $0.value.held) }
         guard !loading.isEmpty || !deferred.isEmpty else { return }
         // A decode that finished waits here for the main thread to deliver it:
         // its `decoded` is the first frame that saw it ready.
-        for (key, i) in loading where i.request != 0 && exact_raster_status(id, i.request) == 4 { timings.decoded(key) }
+        for (key, i) in loading {
+            var request = i.request
+            if request == 0, let submitted = i.want?.peekSubmitted() {
+                request = submitted.request
+                timings.requested(key, at: submitted.requestedAt)
+            }
+            if request != 0 && exact_raster_status(id, request) == 4 { timings.decoded(key) }
+        }
         timings.showing(loading.compactMap { key, i in i.view.map(Self.mayShow) == true ? key : nil }
             + deferred.compactMap { key, d in d.view.map(Self.mayShow) == true ? key : nil })
     }
@@ -362,11 +472,70 @@ final class RasterLoader: ImageLoader {
         }
         return !clipped.isEmpty
     }
+    /// Viewport-order rank and priority for `view`, incorporating ancestor clips
+    /// and enclosing scroll travel direction (LLP 1145 D1).
+    func viewOrder(_ view: NodeView) -> RasterOrder {
+        guard view.window != nil else { return .unplaced }
+        #if !os(macOS)
+        if view.drawnByBar { return RasterOrder(priority: 0, rank: 1, urgent: false) }
+        #endif
+        var root: MediaPlatformView = view
+        while let parent = root.superview {
+            if root.isHidden { return .unplaced }
+            root = parent
+        }
+        if root.isHidden { return .unplaced }
+        let probe = CGRect(origin: view.bounds.origin, size: CGSize(width: max(1, view.bounds.width), height: max(1, view.bounds.height)))
+        let box = view.convert(probe, to: root)
+        var port = root.bounds
+        var travel = CGVector.zero
+        var ancestor = view.superview
+        while let current = ancestor {
+            #if os(macOS)
+            let clips = current is NSClipView || current.clipsToBounds || current.layer?.masksToBounds == true
+            if let clipView = current as? NSClipView {
+                let sample = scrollTracker.travel(for: clipView, in: root)
+                if travel == .zero, sample != .zero { travel = sample }
+            }
+            #else
+            let clips = current.clipsToBounds
+            if let scroller = current as? UIScrollView {
+                let sample = scrollTracker.travel(for: scroller, in: root)
+                if travel == .zero, sample != .zero { travel = sample }
+            }
+            #endif
+            if clips, !port.isEmpty { port = port.intersection(current.convert(current.bounds, to: root)) }
+            ancestor = current.superview
+        }
+        let fills: Bool
+        #if os(macOS)
+        if let content = view.window?.contentView {
+            fills = RasterRetry.fills(view.convert(view.bounds, to: content), window: content.bounds)
+        } else { fills = false }
+        #else
+        if let win = view.window {
+            fills = RasterRetry.fills(view.convert(view.bounds, to: win), window: win.bounds)
+        } else { fills = false }
+        #endif
+        return RasterOrder.score(box: box, port: port, windowBounds: root.bounds, travel: travel, fillsScreen: fills)
+    }
     /// Rest keeps cold pictures within three eighths of the eight-viewport
     /// budget and drops cold mutable-file decodes. Memory pressure drops all cold metadata.
     func trimCold(keeping bytes: UInt64? = nil) { backend.trim(keeping: bytes ?? budget * 3 / 8) }
     func resized(_ view: NodeView) {
-        guard let interest = interests[view.id] else { return }
+        guard var interest = interests[view.id] else { return }
+        adoptWant(view.id, &interest, view: view)
+        if !interest.delivered && interest.failure == nil {
+            let order = viewOrder(view)
+            interest.order = order
+            interests[view.id] = interest
+            if interest.request == 0 {
+                interest.want?.update(Self.snapshot(view, generation: interest.generation, order: order))
+            } else {
+                reprioritizeQueued(view.id, &interest, order: order)
+            }
+            syncSourceOrder(interest.source)
+        }
         // Laid out to fill the screen while it loads (a viewer's picture): its download goes first.
         if !interest.delivered, Self.fillsScreen(view) { backend.urge(interest.source) }
         // A held picture laid out on or off screen: a pass sees it (`hold`).
@@ -396,61 +565,21 @@ final class RasterLoader: ImageLoader {
         return view.traitCollection.displayScale
         #endif
     }
-    /// For an SVG under `object-fit: fill` (CSS's initial value), the box's
-    /// pixel size, which is the concrete object size the picture is drawn at
-    /// (LLP 1011.001 D1); nil for a bitmap or another fit.
     private static func svgAspect(_ view: NodeView, _ metadata: RasterMetadata) -> (Int, Int)? {
-        #if os(iOS) || os(tvOS)
-        let box = view.buttonRasterView == nil ? view.bounds.size : metadata.naturalSize
-        #else
-        let box = view.bounds.size
-        #endif
-        guard metadata.svg, (view.style["object_fit"]?.string ?? "fill") == "fill", box.width > 0, box.height > 0 else { return nil }
-        let scale = displayScale(view)
-        return (max(1, Int((box.width * scale).rounded())), max(1, Int((box.height * scale).rounded())))
+        snapshot(view, generation: 0).svgAspect(metadata: metadata)
     }
-    /// The decoded image's longest side: enough device pixels for the box
-    /// at its object-fit (`cover` and `fill` scale the image until both axes
-    /// fill the box, so the longer one overflows it), as a browser decodes
-    /// for the size it paints. Before the metadata, the box's longest side.
     private func requestedPixel(_ view: NodeView, _ metadata: RasterMetadata?) -> Int {
-        if let rendering = view.style["image_rendering"]?.string, rendering != "auto", let metadata, !metadata.svg {
-            return max(metadata.sourceWidth, metadata.sourceHeight)
-        }
-        #if os(macOS)
-        let scale = view.pixelScale ?? 1
-        #else
-        let scale = view.traitCollection.displayScale
-        #endif
-        #if os(iOS) || os(tvOS)
-        // A native face displays the image at its natural dimensions, even
-        // before metadata has enlarged the button's image-free layout box.
-        if view.buttonRasterView != nil, let natural = metadata?.naturalSize {
-            return max(64, min(4096, Int(ceil(max(natural.width, natural.height) * scale))))
-        }
-        #endif
-        let box = view.bounds.size
-        var longest = max(box.width, box.height)
-        if let natural = metadata?.naturalSize, natural.width > 0, natural.height > 0, box.width > 0, box.height > 0 {
-            let x = box.width / natural.width, y = box.height / natural.height
-            let factor: CGFloat
-            switch view.style["object_fit"]?.string ?? "fill" {
-            case "contain": factor = min(x, y)
-            case "scale-down": factor = min(1, min(x, y))
-            case "none": factor = 1
-            default: factor = max(x, y)
-            }
-            longest = max(natural.width, natural.height) * factor
-        }
-        return max(64, min(4096, Int(ceil(longest * scale))))
+        Self.snapshot(view, generation: 0).requestedPixel(metadata: metadata)
     }
     private func retry(_ view: UInt32) {
         guard var item = interests[view] else { return }
+        killWant(&item)
         if item.request != 0 { exact_raster_cancel(id, item.request) }
-        item.request = 0; item.requestedPixel = 0; item.failure = nil; item.delivered = false
+        item.request = 0; item.demand = nil; item.requestedPixel = 0; item.failure = nil; item.delivered = false
         item.admissionDeferred = false; item.waiting = nil
         if item.held || item.retrying || item.watching { unwatch(view, &item) }
         interests[view] = item
+        if let node = item.view { ensureScrollWatch(for: node) }
         reconcile()
     }
     /// Ask again for a decode ImageIO declined, unless the wait was retired
@@ -517,11 +646,7 @@ final class RasterLoader: ImageLoader {
         if !item.parked { unpark(viewID) }
     }
     private func watch(_ viewID: UInt32, _ view: NodeView) {
-        #if os(macOS)
-        if parked.isEmpty { watchScrolls() }
-        #else
-        watchScrolls(above: view)
-        #endif
+        ensureScrollWatch(for: view)
         parked.insert(viewID)
     }
     /// A box on screen that fills it (`RasterRetry.fills`); `anywhere`, one
@@ -577,6 +702,7 @@ final class RasterLoader: ImageLoader {
             // A decode landing wakes one, but the last may already have
             // landed, so a pass that made room wakes one itself.
             if progress && interests.values.contains(where: \.admissionDeferred) { backend.wake() }
+            syncScrollWatch()
         }
         // Each source's first outcome, its `load` or its `error`.
         func settle(_ item: inout Interest, _ view: NodeView) {
@@ -596,18 +722,64 @@ final class RasterLoader: ImageLoader {
             interests[viewID] = item
             return true
         }
-        let ids = pass == .mount ? batch.filter { interests[$0] != nil } : Array(interests.keys)
+        let rawIds = pass == .mount ? batch.filter { interests[$0] != nil } : Array(interests.keys)
+        var orderByView: [UInt32: RasterOrder] = [:]
+        let ids: [UInt32]
+        if pass == .boot {
+            ids = rawIds
+        } else {
+            var bySource: [UInt64: (RasterSource, RasterOrder)] = [:]
+            var ranked: [(id: UInt32, order: RasterOrder)] = []
+            ranked.reserveCapacity(rawIds.count)
+            for viewID in rawIds {
+                guard let item = interests[viewID], let view = item.view,
+                      view.loadGeneration == item.generation, view.presenter?.views[viewID] === view else {
+                    ranked.append((viewID, .unplaced))
+                    continue
+                }
+                let order = item.delivered ? item.order : viewOrder(view)
+                orderByView[viewID] = order
+                ranked.append((viewID, order))
+                if !item.delivered && item.failure == nil {
+                    ensureScrollWatch(for: view)
+                    if let existing = bySource[item.source.id] {
+                        if order < existing.1 { bySource[item.source.id] = (item.source, order) }
+                    } else {
+                        bySource[item.source.id] = (item.source, order)
+                    }
+                }
+            }
+            if pass == .mount && !bySource.isEmpty {
+                for (viewID, item) in interests where orderByView[viewID] == nil && !item.delivered && item.failure == nil {
+                    if let existing = bySource[item.source.id], item.order < existing.1 {
+                        bySource[item.source.id] = (item.source, item.order)
+                    }
+                }
+            }
+            if !bySource.isEmpty { backend.updateOrders(Array(bySource.values)) }
+            ranked.sort { lhs, rhs in
+                if lhs.order != rhs.order { return lhs.order < rhs.order }
+                return lhs.id < rhs.id
+            }
+            ids = ranked.map(\.id)
+        }
         for viewID in ids {
             guard var item = interests[viewID], let view = item.view,
                   view.loadGeneration == item.generation, view.presenter?.views[viewID] === view else { cancel(viewID); continue }
+            adoptWant(viewID, &item, view: view)
             // A boot pass takes a ready picture and leaves everything else as it is.
             if pass == .boot {
                 if !item.delivered, item.failure == nil, item.request != 0,
                    exact_raster_status(id, item.request) == 4, take(viewID, &item, view) { progress = true }
                 continue
             }
+            let order = orderByView[viewID] ?? viewOrder(view)
+            if item.order != order {
+                item.order = order
+                interests[viewID] = item
+            }
             if item.parked {
-                guard Self.mayShow(view) else { continue }
+                guard order.onScreen else { continue }
                 item.parked = false; interests[viewID] = item; unpark(viewID)
             }
             if item.held {
@@ -616,11 +788,11 @@ final class RasterLoader: ImageLoader {
                 view.presenter?.session?.log("image deferred: \(item.failure ?? "")"); continue
             }
             // A retry under way whose picture left the screen: the count starts over.
-            if item.retrying, !Self.mayShow(view) { item.retries = 0; interests[viewID] = item }
+            if item.retrying, !order.onScreen { item.retries = 0; interests[viewID] = item }
             if item.failure != nil || item.delivered || item.waiting != nil { continue }
-            if Self.fillsScreen(view) { backend.urge(item.source) }
+            if order.urgent { backend.urge(item.source) }
             // A first download that could fill the screen, off screen: a scroll may bring it on.
-            else if !item.watching, item.request == 0, !Self.mayShow(view), Self.fillsScreen(view, anywhere: true),
+            else if !item.watching, item.request == 0, !order.onScreen, Self.fillsScreen(view, anywhere: true),
                     RasterInput.remote(item.source.name) != nil, backend.metadata(item.source).0 == nil,
                     backend.metadata(item.source).1 == nil {
                 item.watching = true; watch(viewID, view); interests[viewID] = item
@@ -634,7 +806,7 @@ final class RasterLoader: ImageLoader {
                     // Cancelled now, so the core forgets the failed decode once
                     // every view of it has let go, and the next request decodes.
                     let delay = Self.declineDelays[item.declines]
-                    exact_raster_cancel(id, item.request); item.request = 0; item.requestedPixel = 0; progress = true
+                    exact_raster_cancel(id, item.request); item.request = 0; item.demand = nil; item.requestedPixel = 0; progress = true
                     nextWait += 1
                     item.declines += 1; item.waiting = nextWait; interests[viewID] = item
                     view.presenter?.session?.log("image queued: ImageIO declined a decode; again in \(Int(delay * 1000)) ms")
@@ -647,11 +819,14 @@ final class RasterLoader: ImageLoader {
                     item.failure = Self.refusal(UInt64(state - 100)); settle(&item, view)
                     // A failed decode is let go of, its error kept: held, it
                     // is the core's answer to the next view that asks for it.
-                    if state == 115 { exact_raster_cancel(id, item.request); item.request = 0; progress = true }
+                    if state == 115 { exact_raster_cancel(id, item.request); item.request = 0; item.demand = nil; progress = true }
                     interests[viewID] = item
                     view.presenter?.session?.log("image deferred: \(item.failure!)")
+                } else if state == 1 {
+                    reprioritizeQueued(viewID, &item, order: order)
                 }
                 if state != 2 { continue }
+                reprioritizeQueued(viewID, &item, order: order)
                 // Waiting on the budget. The decodes in flight hold
                 // reservations `available` does not count: once they land
                 // it may fit, at the size it asked for.
@@ -663,16 +838,31 @@ final class RasterLoader: ImageLoader {
                 // holds no place in the queue and takes no lower resolution:
                 // it asks again on screen. On screen, the pictures held off
                 // screen make room, and the core retries it as they go.
-                if !Self.mayShow(view) { park(viewID, &item, view); progress = true; continue }
+                if !order.onScreen { park(viewID, &item, view); progress = true; continue }
                 if let plan, release(plan.peakBytes - available()) > 0 { progress = true; continue }
                 if item.requestedPixel <= 1 { continue }
                 // Nothing off screen to let go of: re-plan against the room
                 // left. A worker's changed-budget notice, never a layout
                 // callback, brought it here.
-                exact_raster_cancel(id, item.request); item.request = 0; progress = true
+                exact_raster_cancel(id, item.request); item.request = 0; item.demand = nil; progress = true
                 interests[viewID] = item
             }
-            let (metadata, failure) = backend.metadata(item.source)
+            // Worker still owns this view's header → decode handoff (either
+            // inspecting or inside `askWants`); do not submit a duplicate request.
+            if let existing = item.want {
+                existing.update(Self.snapshot(view, generation: item.generation, order: order))
+                continue
+            }
+            var (metadata, failure) = backend.metadata(item.source)
+            if metadata == nil, failure == nil {
+                if let want = makeWant(view, generation: item.generation, order: order) {
+                    if backend.want(item.source, want) {
+                        item.want = want; interests[viewID] = item
+                        continue
+                    }
+                    (metadata, failure) = backend.metadata(item.source)
+                }
+            }
             if let failure {
                 item.failure = failure
                 // Asking again may mend it: its `error` waits (`hold`).
@@ -693,59 +883,52 @@ final class RasterLoader: ImageLoader {
             var available = available()
             let hdr = Self.wantsHDR(view, metadata)
             let aspect = Self.svgAspect(view, metadata)
-            var plan = Self.fit(metadata, pixel: pixel, available: available, hdr: hdr, aspect: aspect)
+            var plan = RasterDecodePlan.fit(metadata, pixel: pixel, available: available, hdr: hdr, aspect: aspect)
             if let need = plan?.peakBytes, need > available {
                 // The pictures views hold leave it no room at its size: off
                 // screen it waits for its turn on screen; on screen the
                 // pictures held off screen make room, and it is planned again.
-                guard Self.mayShow(view) else { park(viewID, &item, view); continue }
+                guard order.onScreen else { park(viewID, &item, view); continue }
                 if release(need - available) > 0 {
-                    available = self.available(); plan = Self.fit(metadata, pixel: pixel, available: available, hdr: hdr, aspect: aspect)
+                    available = self.available(); plan = RasterDecodePlan.fit(metadata, pixel: pixel, available: available, hdr: hdr, aspect: aspect)
                 }
             }
             if plan == nil || plan!.peakBytes > available {
-                // Aligned rows make cost a staircase: find the last side that
-                // fits, preserving the colour ladder at each candidate size.
-                var low = 1, high = pixel
-                while low < high {
-                    let middle = low + (high - low + 1) / 2
-                    if let candidate = Self.fit(metadata, pixel: middle, available: available, hdr: hdr, aspect: aspect),
-                       candidate.peakBytes <= available { low = middle } else { high = middle - 1 }
+                if let fitted = RasterDecodePlan.fitWithinBudget(metadata, upTo: pixel, available: available, hdr: hdr, aspect: aspect) {
+                    pixel = fitted.pixel; plan = fitted.plan
+                } else {
+                    plan = nil
                 }
-                pixel = low; plan = Self.fit(metadata, pixel: pixel, available: available, hdr: hdr, aspect: aspect)
             }
             guard var plan else { item.failure = "decode plan too large"; settle(&item, view); interests[viewID] = item; continue }
             if pixel < offered, item.offeredPixel != offered || item.requestedPixel != pixel {
                 view.presenter?.session?.log("image resolution reduced for budget: \(offered) to \(pixel) pixels on the longest side")
             }
-            if metadata.svg { plan.scale = Double(Self.displayScale(view)) }
+            let decodeKey = RasterDecodeKey(width: plan.width, height: plan.height, variant: plan.variant)
+            if metadata.svg {
+                plan.scale = Double(Self.displayScale(view))
+                backend.noteScale(item.source, decodeKey, plan.scale)
+            }
             item.aspect = aspect.map { [$0.0, $0.1] } ?? []
             var demand = ExactRasterDemand()
             demand.view = UInt64(viewID); demand.view_generation = UInt64(item.generation)
             demand.source = item.source.id; demand.generation = item.source.id
             demand.width = UInt32(plan.width); demand.height = UInt32(plan.height)
-            demand.priority = Self.mayShow(view) ? 0 : 1
+            demand.priority = order.priority
+            demand.rank = order.rank
             demand.natural_width = UInt32(metadata.naturalSize.width); demand.natural_height = UInt32(metadata.naturalSize.height)
             demand.encoded_bytes = UInt64(metadata.encodedBytes); demand.header_bytes = UInt64(metadata.headerBytes)
             demand.stride = UInt64(plan.stride); demand.scratch_bytes = UInt64(plan.scratchBytes)
             demand.variant = plan.variant
-            #if DEBUG
-            let submitted = testRequest?(demand)
-            item.request = submitted?.request ?? exact_raster_request(id, demand)
-            #else
-            item.request = exact_raster_request(id, demand)
-            #endif
+            let submitted = submitDemand(demand)
+            item.request = submitted.request
+            item.demand = item.request != 0 ? demand : nil
             if item.request != 0 { timings.requested(viewID) }
             item.requestedPixel = pixel; item.offeredPixel = offered
             item.variant = plan.variant
-            item.decode = RasterDecodeKey(width: plan.width, height: plan.height, variant: plan.variant)
-            if metadata.svg, let key = item.decode { backend.noteScale(item.source, key, plan.scale) }
+            item.decode = decodeKey
             if item.request == 0 {
-                #if DEBUG
-                let refusal = submitted?.refusal ?? exact_raster_stats(id).last_refusal
-                #else
-                let refusal = exact_raster_stats(id).last_refusal
-                #endif
+                let refusal = submitted.refusal ?? exact_raster_stats(id).last_refusal
                 if Self.transientRequestRefusal(refusal) {
                     if !item.admissionDeferred { view.presenter?.session?.log("image queued: raster request admission") }
                     item.admissionDeferred = true
@@ -773,8 +956,9 @@ final class RasterLoader: ImageLoader {
     /// the bytes the picture held.
     @discardableResult private func park(_ viewID: UInt32, _ item: inout Interest, _ view: NodeView) -> Int {
         let bytes = (view.raster as? NativeRasterLease)?.decoded.residentBytes ?? 0
+        killWant(&item)
         if item.request != 0 { exact_raster_cancel(id, item.request) }
-        item.request = 0; item.requestedPixel = 0; item.delivered = false
+        item.request = 0; item.demand = nil; item.requestedPixel = 0; item.delivered = false
         item.admissionDeferred = false; item.waiting = nil; item.parked = true
         interests[viewID] = item
         if view.raster != nil {
@@ -786,30 +970,28 @@ final class RasterLoader: ImageLoader {
             view.setNeedsDisplay()
             #endif
         }
-        #if os(macOS)
-        if parked.isEmpty { watchScrolls() }
-        #else
-        watchScrolls(above: view)
-        #endif
+        ensureScrollWatch(for: view)
         parked.insert(viewID)
         return bytes
     }
     private func unpark(_ viewID: UInt32) {
-        guard parked.remove(viewID) != nil, parked.isEmpty else { return }
-        stopWatchingScrolls()
+        guard parked.remove(viewID) != nil else { return }
+        syncScrollWatch()
     }
     /// Pictures held by views off screen, let go of until `bytes` are
-    /// covered, the view farthest from the window first: a view on screen
-    /// waits on the budget they fill. Returns the bytes let go of.
+    /// covered, rows behind travel and farthest from the window first
+    /// (LLP 1145 D1). Returns the bytes let go of.
     private func release(_ bytes: Int) -> Int {
         guard bytes > 0 else { return 0 }
-        var held: [(distance: CGFloat, id: UInt32)] = []
+        var held: [(rank: UInt32, id: UInt32)] = []
         for (viewID, item) in interests where item.delivered {
             // A flying picture is a flight's stand-in until it lands.
-            guard let view = item.view, view.raster != nil, view.flightLook == nil, !Self.mayShow(view) else { continue }
-            held.append((Self.distance(view), viewID))
+            guard let view = item.view, view.raster != nil, view.flightLook == nil else { continue }
+            let order = viewOrder(view)
+            guard !order.onScreen else { continue }
+            held.append((order.rank, viewID))
         }
-        held.sort { $0.distance > $1.distance }
+        held.sort { $0.rank > $1.rank }
         var freed = 0
         for (_, viewID) in held where freed < bytes {
             guard var item = interests[viewID], let view = item.view else { continue }
@@ -817,77 +999,166 @@ final class RasterLoader: ImageLoader {
         }
         return freed
     }
-    /// How far a view's box is from the window, in points: 0 inside it.
-    private static func distance(_ view: NodeView) -> CGFloat {
-        #if os(macOS)
-        guard let root = view.window?.contentView else { return .greatestFiniteMagnitude }
-        #else
-        guard let root = view.window else { return .greatestFiniteMagnitude }
+    private var hasActiveLoads: Bool {
+        !deferred.isEmpty || interests.values.contains { !$0.delivered && $0.failure == nil }
+    }
+    private func submitDemand(_ demand: ExactRasterDemand) -> (request: UInt64, refusal: UInt64?) {
+        #if DEBUG
+        if let submitted = testRequest?(demand) { return submitted }
         #endif
-        let box = view.convert(view.bounds, to: root), port = root.bounds
-        return max(0, box.minX - port.maxX, port.minX - box.maxX) + max(0, box.minY - port.maxY, port.minY - box.maxY)
+        return (exact_raster_request(id, demand), nil)
+    }
+    /// Update a queued or budget-waiting `exact-raster` request in place when
+    /// its priority or rank changes meaningfully.
+    private func reprioritizeQueued(_ viewID: UInt32, _ item: inout Interest, order: RasterOrder) {
+        guard item.request != 0, var demand = item.demand else { return }
+        let state = exact_raster_status(id, item.request)
+        guard state == 1 || state == 2 else { return }
+        guard demand.priority != order.priority || RasterOrder.rankChanged(demand.rank, order.rank) else { return }
+        demand.priority = order.priority
+        demand.rank = order.rank
+        let submitted = submitDemand(demand)
+        if submitted.request != 0 {
+            item.request = submitted.request
+            item.demand = demand
+            interests[viewID] = item
+        }
+    }
+    /// Recompute the best viewport order for `source` across remaining active views.
+    private func syncSourceOrder(_ source: RasterSource) {
+        var best: RasterOrder?
+        for item in interests.values where item.source === source && !item.delivered && item.failure == nil {
+            guard let view = item.view else { continue }
+            let order = viewOrder(view)
+            best = best.map { min($0, order) } ?? order
+        }
+        if let best { backend.updateOrders([(source, best)]) }
+    }
+    /// Re-rank pending sources, active downloads, and queued decodes after a scroll.
+    private func reprioritizePending() {
+        var bySource: [UInt64: (RasterSource, RasterOrder)] = [:]
+        for viewID in Array(interests.keys) {
+            guard var item = interests[viewID], let view = item.view,
+                  view.loadGeneration == item.generation, view.presenter?.views[viewID] === view else { continue }
+            guard !item.delivered && item.failure == nil else { continue }
+            adoptWant(viewID, &item, view: view)
+            let order = viewOrder(view)
+            if item.order != order {
+                item.order = order
+                interests[viewID] = item
+            }
+            if let existing = bySource[item.source.id] {
+                if order < existing.1 { bySource[item.source.id] = (item.source, order) }
+            } else {
+                bySource[item.source.id] = (item.source, order)
+            }
+            if let want = item.want {
+                want.updateOrder(order)
+            } else {
+                reprioritizeQueued(viewID, &item, order: order)
+            }
+        }
+        if !bySource.isEmpty { backend.updateOrders(Array(bySource.values)) }
+    }
+    private func scrollMoved(_ scroller: RasterScrollTracker.Scroller?) {
+        if let scroller, scroller.window != nil {
+            var root: RasterScrollTracker.PlatformView = scroller
+            while let parent = root.superview { root = parent }
+            _ = scrollTracker.travel(for: scroller, in: root)
+        }
+        visibilityChanged()
     }
     /// A scroll container moved, or the bar marked a picture it draws
-    /// (`NodeView.drawnByBar`): a parked view may show now, and a pass asks
-    /// for its picture. Only the parked views are looked at.
+    /// (`NodeView.drawnByBar`): re-rank pending loads/downloads/decodes, and
+    /// wake if a parked or watched view may show now.
     func visibilityChanged() {
+        if !destroyed && !paused && hasActiveLoads { reprioritizePending() }
         guard !parked.isEmpty else { return }
         // A held picture may have left the screen or come back (`hold`).
         if parked.contains(where: { interests[$0].map { $0.held || $0.retrying || $0.watching } == true }) { backend.wake(); return }
         for viewID in parked where interests[viewID]?.view.map(Self.mayShow) == true { backend.wake(); return }
     }
+    private func ensureScrollWatch(for view: NodeView) {
+        #if os(macOS)
+        if scrollObserver == nil { watchScrolls() }
+        #else
+        watchScrolls(above: view)
+        #endif
+    }
+    private func syncScrollWatch() {
+        if parked.isEmpty && !hasActiveLoads { stopWatchingScrolls() }
+    }
     #if os(macOS)
     /// Every clip view that posts its bounds (the viewport's, a node's
-    /// scroller's), while a view is parked; none otherwise.
+    /// scroller's), while a view is parked or loading; none otherwise.
     private func watchScrolls() {
-        scrollObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.visibilityChanged() }
+        scrollObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: nil, queue: .main) { [weak self] note in
+            self?.scrollMoved(note.object as? NSClipView)
+        }
     }
     private func stopWatchingScrolls() {
         if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
         scrollObserver = nil
+        scrollTracker.prune()
     }
     #else
-    /// Each scroll view above a parked view (the viewport, a node's, a
-    /// grouped list's), while one is parked; none otherwise.
+    /// Each scroll view above a parked or loading view (the viewport, a node's,
+    /// a grouped list's), while one is parked or loading; none otherwise.
     private func watchScrolls(above view: NodeView) {
-        scrollWatches = scrollWatches.filter { $0.value.scroller != nil }
+        if scrollWatches.values.contains(where: { $0.scroller == nil }) {
+            scrollWatches = scrollWatches.filter { $0.value.scroller != nil }
+        }
         var ancestor = view.superview
         while let current = ancestor {
             if let scroller = current as? UIScrollView, scrollWatches[ObjectIdentifier(scroller)] == nil {
-                scrollWatches[ObjectIdentifier(scroller)] = ScrollWatch(scroller, scroller.observe(\.contentOffset) { [weak self] _, _ in self?.visibilityChanged() })
+                scrollWatches[ObjectIdentifier(scroller)] = ScrollWatch(scroller, scroller.observe(\.contentOffset) { [weak self, weak scroller] _, _ in
+                    self?.scrollMoved(scroller)
+                })
             }
             ancestor = current.superview
         }
     }
-    private func stopWatchingScrolls() { scrollWatches.removeAll() }
-    #endif
-    /// The plan for a picture at `pixel` (LLP 1100 D7): HDR if wanted and it
-    /// fits, else its own variant, else for a deep picture 8 bits before any
-    /// resolution is given up.
-    private static func fit(_ metadata: RasterMetadata, pixel: Int, available: Int, hdr: Bool, aspect: (Int, Int)? = nil) -> RasterDecodePlan? {
-        if hdr, let shown = try? RasterDecodePlan(metadata: metadata, maxPixel: pixel, variant: RasterVariant.hdr, aspect: aspect),
-           shown.peakBytes <= available { return shown }
-        let full = try? RasterDecodePlan(metadata: metadata, maxPixel: pixel, aspect: aspect)
-        if let full, full.peakBytes <= available || !full.deep { return full }
-        return (try? RasterDecodePlan(metadata: metadata, maxPixel: pixel, variant: RasterVariant.reduced8, aspect: aspect)) ?? full
+    private func stopWatchingScrolls() {
+        scrollWatches.removeAll()
+        scrollTracker.prune()
     }
+    #endif
     private static func wantsHDR(_ view: NodeView, _ metadata: RasterMetadata) -> Bool {
         metadata.hdr && DisplayRange.showsHDR(view, limit: view.style["dynamic_range_limit"]?.string)
     }
     /// The metadata and source caps are an admission queue, not a refusal.
-    /// Taken in turn from after the last admitted view, so one source that
-    /// stays busy does not hold back the rest.
+    /// Admitted in viewport order, with equal-rank ties broken round-robin
+    /// from after the last admitted view.
     private func admitDeferred() {
-        let keys = deferred.keys.sorted()
-        for viewID in keys.filter({ $0 > deferredCursor }) + keys.filter({ $0 <= deferredCursor }) {
+        guard !deferred.isEmpty else { return }
+        var candidates: [(viewID: UInt32, order: RasterOrder)] = []
+        candidates.reserveCapacity(deferred.count)
+        for viewID in deferred.keys {
+            guard let item = deferred[viewID], let view = item.view,
+                  view.loadGeneration == item.generation, item.resolver != nil else {
+                deferred.removeValue(forKey: viewID); continue
+            }
+            candidates.append((viewID, viewOrder(view)))
+        }
+        candidates.sort { lhs, rhs in
+            if lhs.order != rhs.order { return lhs.order < rhs.order }
+            let lhsWrapped = lhs.viewID <= deferredCursor
+            let rhsWrapped = rhs.viewID <= deferredCursor
+            if lhsWrapped != rhsWrapped { return !lhsWrapped }
+            return lhs.viewID < rhs.viewID
+        }
+        for (viewID, order) in candidates {
             guard let item = deferred[viewID], let view = item.view,
                   view.loadGeneration == item.generation, let resolver = item.resolver else {
                 deferred.removeValue(forKey: viewID); continue
             }
-            switch backend.acquire(item.source, resolver: resolver) {
-            case .source(let source):
+            let want = makeWant(view, generation: item.generation, order: order)
+            switch backend.acquire(item.source, resolver: resolver, order: order, want: want) {
+            case .source(let source, let registered):
                 deferred.removeValue(forKey: viewID)
-                interests[viewID] = Interest(view: view, generation: item.generation, source: source)
+                var interest = Interest(view: view, generation: item.generation, source: source, order: order)
+                if registered { interest.want = want }
+                interests[viewID] = interest
                 timings.admitted(viewID)
                 deferredCursor = viewID
             case .busy:
@@ -898,6 +1169,7 @@ final class RasterLoader: ImageLoader {
                 Self.announce([(view, item.generation, "invalid raster source")])
             }
         }
+        backend.setHasDeferred(!deferred.isEmpty)
     }
     /// What a decode can have without lowering its resolution: the budget
     /// less the pixels views hold (pinned, retiring). Cold pixels are
@@ -950,22 +1222,24 @@ final class RasterLoader: ImageLoader {
     func setPaused(_ paused: Bool) {
         guard self.paused != paused, !destroyed else { return }
         self.paused = paused
-        backend.setPaused(paused)
-        exact_raster_session_control(id, paused ? 1 : 2)
         for key in interests.keys {
-            interests[key]?.request = 0; interests[key]?.failure = nil; interests[key]?.delivered = false
-            interests[key]?.admissionDeferred = false; interests[key]?.waiting = nil
-            // Paused, a picture is off screen: its count starts over.
             if var item = interests[key] {
+                killWant(&item)
+                item.request = 0; item.demand = nil; item.failure = nil; item.delivered = false
+                item.admissionDeferred = false; item.waiting = nil
+                // Paused, a picture is off screen: its count starts over.
                 if item.held || item.retrying || item.watching { unwatch(key, &item) }
                 item.retries = 0; interests[key] = item
             }
         }
+        backend.setPaused(paused)
+        exact_raster_session_control(id, paused ? 1 : 2)
         if !paused { reconcile() }
     }
     func reset() {
+        for key in interests.keys { if var item = interests[key] { killWant(&item) } }
         interests.removeAll(); deferred.removeAll(); refused.removeAll(); refusedPictures.removeAll(); deferredCursor = 0
-        parked.removeAll(); mounting.removeAll(); stopWatchingScrolls(); timings.reset()
+        parked.removeAll(); mounting.removeAll(); stopWatchingScrolls(); scrollTracker.reset(); timings.reset()
         #if DEBUG
         testAnnounced.removeAll()
         #endif
@@ -974,13 +1248,17 @@ final class RasterLoader: ImageLoader {
     func shutdown() {
         guard !destroyed else { return }; destroyed = true
         pressure?.cancel(); pressure = nil
-        interests.removeAll(); deferred.removeAll(); parked.removeAll(); stopWatchingScrolls(); timings.reset()
+        for key in interests.keys { if var item = interests[key] { killWant(&item) } }
+        interests.removeAll(); deferred.removeAll(); parked.removeAll(); stopWatchingScrolls(); scrollTracker.reset(); timings.reset()
         backend.reset(stop: true); exact_raster_session_control(id, 3)
     }
     var encodedHTTPCache: Any { RasterInput.httpCacheUsage }
     var diagnostics: [String: Any] {
         let s = exact_raster_stats(id)
         backend.lock.lock(); defer { backend.lock.unlock() }
+        let activeRequest = { (interest: Interest) -> UInt64 in
+            interest.request != 0 ? interest.request : (interest.want?.peekSubmitted()?.request ?? 0)
+        }
         return ["residentBytes": s.resident_bytes, "reservedBytes": s.reserved_bytes, "peakBytes": s.peak_bytes,
             "pinnedBytes": s.pinned_bytes, "coldBytes": s.cold_bytes, "retiringBytes": s.retiring_bytes,
             "running": s.process_running, "sessionRunning": s.running, "ready": s.ready, "deliveryCells": s.delivery_cells,
@@ -990,14 +1268,14 @@ final class RasterLoader: ImageLoader {
             "refusals": backend.refusals, "viewInterests": interests.count, "lastRefusal": Self.refusal(s.last_refusal),
             "images": interests.map { view, interest -> [String: Any] in
                 ["view": view, "source": String(interest.source.id), "offeredPixel": interest.offeredPixel,
-                 "admittedPixel": interest.requestedPixel, "status": exact_raster_status(id, interest.request),
+                 "admittedPixel": interest.requestedPixel, "status": exact_raster_status(id, activeRequest(interest)),
                  "resolutionFallback": interest.requestedPixel > 0 && interest.requestedPixel < interest.offeredPixel ? "budget" : NSNull(),
                  "failure": interest.failure ?? "", "declines": interest.declines, "parked": interest.parked,
                  "held": interest.held, "retries": interest.retries, "retrying": interest.retrying, "pixels": [interest.view?.raster?.image.image.width ?? 0, interest.view?.raster?.image.image.height ?? 0],
                  "color": Self.colorFacts(interest), "timing": timings.stamps(view) ?? NSNull()]
             },
             "lateImages": timings.summary,
-            "deferred": interests.values.filter { $0.admissionDeferred || $0.failure != nil || ($0.request != 0 && exact_raster_status(id, $0.request) == 2) }.count,
+            "deferred": interests.values.filter { let req = activeRequest($0); return $0.admissionDeferred || $0.failure != nil || (req != 0 && exact_raster_status(id, req) == 2) }.count,
             "deferredAdmission": deferred.count, "parked": interests.values.filter(\.parked).count,
             "watched": parked.count,
             "scope": "Exact-owned RGBA storage plus conservative thumbnail/conversion reservation; ImageIO internals excluded"]

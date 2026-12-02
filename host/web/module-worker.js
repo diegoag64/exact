@@ -7,6 +7,9 @@ import { bindAnswerStorage, createStorage, finishLetGo } from './storage.js';
 import { agentStream, keyStore, refuseCodeFromStrings } from './storage-environment.js';
 import { sameGrantDeclaration } from './grant-admission.js';
 
+// Taken before `init` evaluates the prelude, which wraps `Promise.prototype.then` for app code.
+const rawThen = Promise.prototype.then;
+const then = (p, ok, no) => rawThen.call(p, ok, no);
 const checkpoint = () => new Promise(resolve => {
   const channel = new MessageChannel();
   channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(); };
@@ -14,7 +17,7 @@ const checkpoint = () => new Promise(resolve => {
 });
 let pageBase;
 const hostDateNow = Date.now.bind(Date);
-let context = null, storage = null, admitted = null, tail = Promise.resolve(), stream = null, randomStream = null, randomInitStream = null, hasSeed = false, moduleClock = false, moduleEntropy = false;
+let context = null, storage = null, admitted = null, tail = Promise.resolve(), stream = null, randomStream = null, randomInitStream = null, hasSeed = false, processId = '', moduleClock = false, moduleEntropy = false;
 const pending = new Map();
 // Each request's owning call's map, so a withdrawal (door 16) reaches it from any turn (module-glue.js does the same).
 const requestMaps = new Map();
@@ -91,6 +94,7 @@ self.__exact_host = (op, name, value) => {
     if (name === 'bake') return undefined;
     context.externalRead = true;
     if (name === 'host') return 'web';
+    if (name === 'process') return processId;
     return `${location.origin}/.exact/auth/callback`;
   }
   if (op >= 18 && op <= 20) { context.externalRead = true; return presenceRead(context.store, op, name); }
@@ -121,6 +125,7 @@ const evaluate = (indirect => source => indirect(source))(eval);
 function init(message) {
   admitted = message.admitted;
   pageBase = message.base;
+  processId = message.processId || '';
   // Remove browser-only I/O constructors across the prototype chain so
   // `typeof WebSocket === "undefined"` matches Hermes (LLP 1195.000 D1.4).
   for (const name of ['XMLHttpRequest', 'WebSocket', 'EventSource']) {
@@ -313,18 +318,18 @@ self.onmessage = ({ data }) => {
   // Drop any entry already waiting in an active `resettle()` before it starts, then finish after queued turns.
   if (data.op === 'forget') {
     if (resettling.length) resettling = dropParked(resettling, new Set(data.inFlight.map(key)));
-    tail = tail.then(() => forget(data.inFlight)).then(() => { if (parked.length || owed.size) return resettle(); }).catch(() => {});
+    tail = then(then(then(tail, () => forget(data.inFlight)), () => { if (parked.length || owed.size) return resettle(); }), undefined, () => {});
     return;
   }
   if (data.op !== 'turn') return;
   const done = deferred();
-  const run = tail.then(async () => {
+  const run = then(tail, async () => {
     pageBase = data.base;
     const before = deliveries;
     try { await turn(data.request, done); }
     catch (error) { storage?.retire(context?.owner); context = null; done.reject(error); }
-    if (deliveries !== before && (parked.length || owed.size)) { const again = tail.then(resettle); tail = again.catch(() => {}); }
+    if (deliveries !== before && (parked.length || owed.size)) { const again = then(tail, resettle); tail = then(again, undefined, () => {}); }
   });
-  tail = run.catch(() => {});
-  done.promise.then(result => postMessage({ token: data.token, result }), error => postMessage({ token: data.token, error: String(error?.message ?? error) }));
+  tail = then(run, undefined, () => {});
+  then(done.promise, result => postMessage({ token: data.token, result }), error => postMessage({ token: data.token, error: String(error?.message ?? error) }));
 };

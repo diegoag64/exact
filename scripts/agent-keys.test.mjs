@@ -36,6 +36,12 @@ test('a drag in carries its paths, quoted text and link whole, and refuses an em
   expect(() => tapArguments({ drop: [], url: 'file:///tmp/a' })).toThrow('names a file: drop it by its path instead');
   expect(() => tapArguments({ drop: [], text: '' })).toThrow('drop: a drag carries a path, text or a link');
   expect(() => tapArguments({ dragenter: [], url: 'https://example.com/' })).not.toThrow();
+  // LLP 1094.000 D18: a drag in's dragenter and drop take the point in the target's box; its dragleave has none
+  expect(tapWords(['list', 'dragenter', ...dragInWords('--text Fuji at 10 60')])).toEqual(['list', { dragenter: [], text: 'Fuji', at: [10, 60] }]);
+  expect(() => tapArguments({ drop: [], text: 'Fuji', at: [10, 60] })).not.toThrow();
+  expect(() => tapArguments({ dragleave: true, at: [10, 60] })).toThrow('at is a point on');
+  expect(() => tapWords(['list', 'drop', ...dragInWords('--text Fuji at 10 typo')])).toThrow('at takes a number, not "typo"');
+  expect(() => tapWords(['list', 'drop', ...dragInWords('--text Fuji at 10 60 at 1 2')])).toThrow('at twice');
 });
 
 test('tap <target> swipe names one of four directions and may start at a point (LLP 1057.001 §8.3)', () => {
@@ -161,6 +167,13 @@ test('a wheel takes one of gesture, fling, hold and release, and release is 0 0 
   expect(tapWords(['list', 'wheel', '0', '0', 'release'])).toEqual(['list', { wheel: [0, 0], release: true }]);
   for (const words of [['fling', 'hold'], ['gesture', 'fling'], ['fling', 'modifiers', 'Control']]) expect(() => tapWords(['list', 'wheel', '0', '10', ...words])).toThrow(MalformedOperation);
   expect(() => tapWords(['list', 'wheel', '0', '10', 'release'])).toThrow(MalformedOperation);
+});
+
+test('a paced wheel takes a plan of flings, each with the time until the next', () => {
+  expect(tapWords(['list', 'wheel', '0', '600', 'paced'])).toEqual(['list', { wheel: [0, 600], paced: true }]);
+  expect(tapWords(['list', 'wheel', '0', '0', 'paced', 'plan', '0,300,1300;0,-250,700'])).toEqual(['list', { wheel: [0, 0], paced: true, plan: [[0, 300, 1300], [0, -250, 700]] }]);
+  for (const words of [['plan', '0,300,1300'], ['paced', 'plan', '0,300'], ['paced', 'plan', '0,x,10'], ['paced', 'fling'], ['paced', 'modifiers', 'Control']])
+    expect(() => tapWords(['list', 'wheel', '0', '10', ...words])).toThrow(MalformedOperation);
 });
 
 test('ContextMenu is a named physical key with no typed text', () => {

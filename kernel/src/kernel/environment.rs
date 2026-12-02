@@ -86,15 +86,7 @@ impl Kernel {
             .map(|slot| self.arena.measure_owner(slot))
             .collect();
         for &owner in &owners {
-            self.arena.revise_text(owner, true);
-            self.arena
-                .flags_mut(owner)
-                .insert(crate::NodeFlags::TEXT_DIRTY);
-            if let (Some(node), Some(layout)) =
-                (self.arena.taffy(owner), self.layout.as_deref_mut())
-            {
-                layout.mark_dirty(node);
-            }
+            self.remeasure_paragraph(owner);
         }
         !owners.is_empty()
     }
@@ -306,6 +298,10 @@ impl Kernel {
             }
             self.arena.flags_mut(*slot).insert(NodeFlags::STYLE_DIRTY);
             self.inline_image_resized(*slot);
+            // A run's padding, border and margin are its paragraph's measurement.
+            if self.arena.is_inline_run(*slot) {
+                self.remeasure_paragraph(*slot);
+            }
         }
         // A replayed row checks its styles, which a handle leaves as they
         // were, not what the handle now resolves to
@@ -332,18 +328,11 @@ impl Kernel {
                 controls_dirty = true;
             }
         }
-        let mut relative_receipt = CommitReceipt::default();
         for &slot in &viewport_users {
             self.arena.relative.invalidate(slot);
         }
-        if control_changed || !viewport_users.is_empty() {
-            txn::relative::resolve(
-                &mut self.arena,
-                layout,
-                &mut Vec::new(),
-                &mut relative_receipt,
-            );
-        }
-        Ok(!users.is_empty() || controls_dirty || relative_receipt.layout_invalidated)
+        let resolved = (control_changed || !viewport_users.is_empty())
+            && txn::relative::resolve_queued(&mut self.arena, layout);
+        Ok(!users.is_empty() || controls_dirty || resolved)
     }
 }

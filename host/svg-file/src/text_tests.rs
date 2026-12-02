@@ -151,7 +151,8 @@ fn svg_family_stacks_inherit_and_keep_quoted_names() {
     let loaded = load(
         r#"<svg><style>text {font-family: Arial, Helvetica, sans-serif}</style>
       <text><tspan>A</tspan><tspan font-family="'A, B', 'serif', monospace">B</tspan>
-      <tspan style="font-family:Arial,Helvetica,sans-serif">C</tspan></text></svg>"#,
+      <tspan style="font-family:Arial,Helvetica,sans-serif">C</tspan>
+      <tspan font-family="-Apple-System, '-apple-system'">D</tspan></text></svg>"#,
     )
     .unwrap();
     assert!(
@@ -172,6 +173,8 @@ fn svg_family_stacks_inherit_and_keep_quoted_names() {
                 (true, "serif".into()),
                 (false, "monospace".into())
             ],
+            // Unquoted, `-apple-system` is the system face.
+            vec![(false, "system-ui".into()), (true, "-apple-system".into())],
         ]
     );
     let scene = loaded.scene(200.0, 40.0);
@@ -184,7 +187,7 @@ fn svg_family_stacks_inherit_and_keep_quoted_names() {
         .filter(|r| !r.text.trim().is_empty())
         .map(|r| r.style.font_family)
         .collect();
-    assert_eq!(families, [8, 9, 8]);
+    assert_eq!(families, [8, 9, 8, 10]);
 }
 
 #[test]
@@ -205,6 +208,24 @@ fn svg_relative_font_sizes_keep_their_inherited_basis() {
             r#"<text font-size="{parent}"><tspan font-size="2em">x</tspan></text>"#
         ));
         assert_eq!(runs[0].style.font_size, expected);
+    }
+}
+
+/// CSS Fonts 4 §2.5: a percentage `font-size` is of the parent's font size.
+#[test]
+fn svg_percentage_font_sizes_scale_the_inherited_size() {
+    for (body, expected) in [
+        (
+            r#"<text font-size="10"><tspan font-size="150%">x</tspan></text>"#,
+            15.0,
+        ),
+        (
+            r#"<g font-size="24"><text style="font-size: 50%">x</text></g>"#,
+            12.0,
+        ),
+        (r#"<text font-size="50%">x</text>"#, 8.0),
+    ] {
+        assert_eq!(runs(body)[0].style.font_size, expected, "{body}");
     }
 }
 

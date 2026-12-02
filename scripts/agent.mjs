@@ -8,7 +8,7 @@
 //     from camera [over <ms> every <ms>] (a world's look frame, LLP 1127.000) | state <canvas> draws | look · state
 //     <canvas>:<entity> visible
 //   tap <target> [at <x> <y> (a press at a point; plain, it presses what it names) | wheel <dx> <dy> [gesture | fling |
-//     hold] [at <x> <y>] [modifiers <Control…>] | wheel 0 0 release | drop [<path…>] [--text "…"] [--url "…"] |
+//     paced [plan <dx>,<dy>,<ms>;…] | hold] [at <x> <y>] [modifiers <Control…>] | wheel 0 0 release | drop [<path…>] [--text "…"] [--url "…"] |
 //     dragenter [<path…>] [--text "…"] [--url "…"] | dragleave |
 //     into <key> [block <v>] [inline <v>] | hover | hold-state active|hover|focus-visible|none | history <n> |
 //     {"history":n} | mouse | dblclick [touch] | contextmenu | auxclick | clicks <1-3> (each [at <x> <y>] [modifiers
@@ -30,7 +30,8 @@
 //   clock <ms|+ms|+ms real [until <path>]|settle|data|held [<target>…] [<n>s]|until state <path> == <literal> within
 //     <ms>> (+ms real until: a test harness's signal file, ending the real wait early; until state: the wall clock, the
 //     clock frozen, until state reads the JSON literal) | fold <degrees> | rotate <orientation> | resize <w>x<h> | resize <w> <h> | post [<surface>] <text>
-//     (type <surface> message <text>: a world's Input::messages) | close | sample <x> <y> […] (extended linear sRGB on Apple, screenshot sRGB elsewhere
+//     (type <surface> message <text>: a world's Input::messages) | close | session <label> (the later ops go to the
+//     window that label names: main, a link's target, window-<n>; a sample host's pane) | sample <x> <y> […] (extended linear sRGB on Apple, screenshot sRGB elsewhere
 //     under view points, LLP 1100 D12) | prefer <media feature or page fact> <value> […] | perf [<target>] [during
 //     "<op>" …] | perf frames [late <n>] | perf hatches [during "<op>" …] | perf streams [start]
 //   bun scripts/agent.mjs trace <file> | trace --phone <name|udid> | trace --device | trace --pid <pid> [--plan
@@ -41,7 +42,8 @@
 // `tap … wheel <dx> <dy> gesture` sends the wheel as a trackpad's gesture — began, changed, and the zero-delta lift
 // that ends it (LLP 1033 D4a, macOS only); `fling` and `hold` are a trackpad's through the window server, which AppKit
 // runs with its momentum and rubber band, and `wheel 0 0 release` lifts a hold (LLP 1142 D3, macOS only, the terminal's
-// Accessibility grant). Linux scrollers with a `scrollend` handler instead receive a reader sample with a 100 ms quiet
+// Accessibility grant). `paced` plays a fling's deltas inside the app, one phaseless event a frame, answering at once;
+// `plan` plays several from one request (macOS only, no grant). Linux scrollers with a `scrollend` handler instead receive a reader sample with a 100 ms quiet
 // deadline. `tap … hover` moves the pointer onto the target (LLP 1005 §3). --device: build/install first with build.mjs
 // --device; no Mac-local plan/assets paths.
 import {
@@ -87,7 +89,7 @@ import { fileURLToPath } from 'node:url';
 import { checkOp } from './agent-check.mjs';
 import { compareScreenshot, referenceNote, samplePoints } from './agent-compare.mjs';
 import { dragInWords, parseDrag, heldRead } from './agent-drag.mjs';
-import { driveNotes, runTests, reloadWeb, fetchOrigins, loopbackOrigins, faultRequest } from './agent-test.mjs';
+import { driveNotes, runTests, reloadWeb, fetchOrigins, loopbackOrigins, faultRequest, testScope } from './agent-test.mjs';
 import { phone } from '../host/apple/devices.mjs';
 import { resolveApp, webDist as defaultWebDist } from './app.mjs';
 import { open } from './agent-session.mjs';
@@ -182,7 +184,7 @@ export async function main(argv, injected = {}) {
   // launch the driver owns takes is refused, and so is a host or a device with no attach, before any platform tool runs.
   if (attached) {
     if (host === 'ios' && (flags.device || flags.phone)) throw new Error(attachUnsupported(host, { device: true }));
-    const launchOnly = [...Object.keys(flags).filter((k) => !['json', 'app', 'session', 'attach', ...(host === 'ios' ? ['sim'] : [])].includes(k) && flags[k] !== undefined)
+    const launchOnly = [...Object.keys(flags).filter((k) => !['json', 'stdin', 'app', 'session', 'attach', ...(host === 'ios' ? ['sim'] : [])].includes(k) && flags[k] !== undefined)
       .map((k) => (k === 'launchEntries' ? '--notification, --wake, --call and --login' : k === 'reader' ? (flags.reader ? '--reader' : '--headless') : `--${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`)),
       ...['EXACT_AGENT_PROCESS', 'EXACT_AGENT_LOGIN_ENV', 'EXACT_AGENT_HOME'].filter((k) => process.env[k]).map((k) => ({ EXACT_AGENT_PROCESS: '--process', EXACT_AGENT_LOGIN_ENV: '--login-env', EXACT_AGENT_HOME: '--home' })[k]),
       ...(argv.includes('--backend') ? ['--backend'] : [])];
@@ -217,7 +219,8 @@ export async function main(argv, injected = {}) {
     const said = new Set(),
       report = (t) => {
         said.add(t);
-        console.log(`test "${t.name}": ${t.skipped ? `skipped on ${host} (${t.skipped})` : t.failures.length ? 'FAIL' : 'ok'}`);
+        const as = t.platform && t.platform !== testScope(host) ? ` (as ${t.platform} on ${host})` : '';
+        console.log(`test "${t.name}": ${t.skipped ? `skipped on ${host} (${t.skipped})` : t.failures.length ? 'FAIL' : 'ok'}${as}`);
         for (const f of t.failures) console.error('  ' + f);
         for (const n of t.notes ?? []) console.error(`  note: ${n}`);
       };
@@ -299,7 +302,9 @@ export async function main(argv, injected = {}) {
     await writeLine(flags.json ? JSON.stringify(t) : renderTrace(t));
     return 0;
   }
-  if (!host || !ops.length) {
+  if (flags.stdin && host === 'trace') throw new MalformedOperation('--stdin drives a live host; trace reads a saved trace');
+  if (flags.stdin && ops.length) throw new MalformedOperation('--stdin reads operations from standard input, one per line; pass no positional operations with it');
+  if (!host || (!ops.length && !flags.stdin)) {
     console.error(
       [
         'usage: bun scripts/agent.mjs <web|macos|ios|linux|android|windows|host|host-ios> [--browser chrome|firefox|webkit] [--app <name>] [--plan <file> | --url <url>] [--world <file>] [--device] [--phone <name|udid>] [--session <label>] [--open <document>] [--storage <name>] [--seed <n>] [--locale <tag>] [--format-locale <tag>] [--time-zone <zone>] [--epoch <ISO|ms>] [--live] [--display <name|index>] [--timing platform] [--touch platform] [--chrome platform] [--size <w>x<h>] [--scale <n>] [--port <n>] [--json] <op> [<op> …]',
@@ -326,6 +331,7 @@ export async function main(argv, injected = {}) {
             'tap <target> [at <x> <y> (a press at a point; plain, it presses what it names)',
             'wheel <dx> <dy> [gesture',
             'fling',
+            'paced [plan <dx>,<dy>,<ms>;…]',
             'hold] [at <x> <y>] [modifiers <Control…>]',
             'wheel 0 0 release',
             'drop [<path…>] [--text "…"] [--url "…"] (files, folders, text and a link, at least one)',
@@ -371,6 +377,7 @@ export async function main(argv, injected = {}) {
             'resize <w>x<h>',
             'resize <w> <h> (the window: web, macOS, Linux)',
             "close (the window's close button, asking its beforeunload: web, macOS)",
+            "session <label> (the later ops go to the window that label names: main, a link's target, window-<n>; a sample host's pane; macOS, iOS and the sample hosts)",
             "back (the platform's Back: an open dialog's cancel, else the top sheet dismissed, else the pushed route popped)",
             'prefer <media feature, page fact, posture folded|continuous, segments <cols>x<rows> [gap <points>]> […] (visibility-state and frozen substitute facts; neither suspends the driven process)',
             'prefer extension <extension>.<source>=<JSON>|clear (the source of a native module, LLP 1124 D7)',
@@ -499,7 +506,7 @@ export async function main(argv, injected = {}) {
     if (/^(?:type|post)(\s|$)/.test(trimmed))
       return [trimmed.slice(0, 4), await s.type(...(trimmed.startsWith('post') ? postCommand : typeCommand)(trimmed))];
     // A target of several words is quoted inside the op: `tap "Sky off"`.
-    const named = trimmed.match(/^(tap|tree|state|layout|perf)\s+"((?:[^"\\]|\\.)*)"(?:\s+([\s\S]*))?$/);
+    const named = trimmed.match(/^(tap|tree|state|layout|perf|session)\s+"((?:[^"\\]|\\.)*)"(?:\s+([\s\S]*))?$/);
     // A picture's path with spaces is quoted, in either quote, and read as written: `C:\Users\…` keeps its backslashes.
     const pathed = trimmed.match(/^(screenshot)\s+(["'])([^"']+)\2(?:\s+([\s\S]*))?$/);
     const [op, ...args] = named
@@ -624,6 +631,11 @@ export async function main(argv, injected = {}) {
           throw new MalformedOperation("back takes nothing: it is the platform's Back from what is on top");
         r = await s.back();
         break;
+      case 'session':
+        if (args.length !== 1)
+          throw new MalformedOperation("session <label>: one label, a window's name (main, settings) or window-<n>; quote one of several words");
+        r = await s.use(args[0]);
+        break;
       // A module's value is the line's whole tail, so a JSON string keeps its spaces (`…heard="pick up milk"`).
       case 'prefer':
         r = await s.prefer(parsePreferArgs(trimmed));
@@ -644,11 +656,15 @@ export async function main(argv, injected = {}) {
       case 'fail':
       case 'pass':
         r = await s.op(
-          faultRequest(op, args, fetchOrigins(resolve(flags.webDist ?? defaultWebDist(resolveApp(flags.app))))),
+          faultRequest(op, args, fetchOrigins(resolve(flags.webDist ?? defaultWebDist(resolveApp(flags.app)))), console.warn, { host }),
         );
         break;
       case 'perf':
-        r = await perfOp(s, args, line, step);
+        // `during` measures one session's work.
+        r = await perfOp(s, args, line, l => {
+          if (/^\s*session(\s|$)/.test(l)) throw new MalformedOperation('perf … during measures one session: put `session <label>` before the perf op');
+          return step(l);
+        });
         break;
       case 'check':
         r = await checkOp(s, args);
@@ -666,7 +682,7 @@ export async function main(argv, injected = {}) {
         );
       default:
         throw new MalformedOperation(
-          `unknown op: ${op} (tree, layout, state, logs, check, screenshot, sample, tap, type, post, pick, reload, clock, background, fold, rotate, resize, close, back, prefer, call, perf, fail fetch, pass fetch)`,
+          `unknown op: ${op} (tree, layout, state, logs, check, screenshot, sample, tap, type, post, pick, reload, clock, background, fold, rotate, resize, close, back, session, prefer, call, perf, fail fetch, pass fetch)`,
         );
     }
     return [op, r, how];
@@ -675,7 +691,7 @@ export async function main(argv, injected = {}) {
   const recordDrive = async result =>
     !attached && (await import('./evidence.mjs')).recordRun(flags.app, {
       host,
-      what: `drive ${ops.join(' · ').slice(0, 300)}`,
+      what: flags.stdin ? 'drive --stdin' : `drive ${ops.join(' · ').slice(0, 300)}`,
       result,
       timing: flags.timing ?? 'agent',
       touch: flags.touch,
@@ -692,12 +708,33 @@ export async function main(argv, injected = {}) {
   try {
     if (flags.permission) await s.prefer(flags.permission); // `--permission name=state` (agent-launch.mjs)
     await launchEntries(s, flags); // `--notification '<entry>'`
-    for (const [k, line] of ops.entries()) {
-      at = k + 1;
+    const runLine = async line => {
       const done = await step(line);
       for (const [op, r, how] of [...(s.heldReads?.splice(0) ?? []), ...(done ? [done] : [])]) {
         await writeLine(flags.json ? JSON.stringify(r) : render(op, r, how));
         await notes(op, r);
+      }
+    };
+    if (flags.stdin) {
+      const { createInterface } = await import('node:readline');
+      const rl = createInterface({ input: injected.stdin ?? process.stdin, crlfDelay: Infinity });
+      for await (const raw of rl) {
+        const line = raw.trim();
+        if (!line) continue;
+        at++;
+        try {
+          await runLine(line);
+        } catch (e) {
+          if (s.carrier?.closed) throw e;
+          const msg = refusalMessage(e.reply) ?? e.message;
+          if (flags.json) await writeLine(JSON.stringify({ error: msg }));
+          else console.error(`op ${at} \`${line}\`: ${msg}`);
+        }
+      }
+    } else {
+      for (const [k, line] of ops.entries()) {
+        at = k + 1;
+        await runLine(line);
       }
     }
     if (s.contact?.whole?.queue.some(q => q.line))
@@ -712,7 +749,7 @@ export async function main(argv, injected = {}) {
     // first.
     await notes('end');
     await recordDrive({ ok: false, error: `op ${at}: ${String(e.message).split('\n')[0].slice(0, 200)}` });
-    e.message = `op ${at}/${ops.length} \`${ops[at - 1]?.trim()}\`: ${e.message}`;
+    e.message = flags.stdin ? `op ${at}: ${e.message}` : `op ${at}/${ops.length} \`${ops[at - 1]?.trim()}\`: ${e.message}`;
     throw e;
   } finally {
     await s.close();

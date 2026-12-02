@@ -40,7 +40,7 @@ import { sealEnvelope } from '../../scripts/deploy-signing.mjs';
 import { compilerWarnings, oneScheme, webInputDigests, webInputPresent } from '../../scripts/agent-launch.mjs';
 import { webBuildFailure } from '../../scripts/app-cli.mjs';
 import { webPackageBinding, webPackageEntries } from '../../js/bake/src/package-config.mjs';
-import { builtSettings, productionManifestImports, recordSourceInputs, resolutionCandidates } from '../../js/bake/src/__exact_env.mjs';
+import { builtSettings, productionManifestImports, recordSourceInputs, redactSetting, resolutionCandidates } from '../../js/bake/src/__exact_env.mjs';
 import { authoredWebBake, webRendererHost, packageGpuDir, packageGpuInputs, packageGpuManifest, rustDataOf } from '../../scripts/app-shells.mjs';
 import { authClientMetadata, checkModuleRoster, gpuModules, markWorlds, rustPolicy, webGpuArtifacts, webHostFiles, worldSurfaces } from '../../scripts/app.mjs';
 import { webAudioSession, webCspFile, webHead } from '../../scripts/web-head.mjs';
@@ -51,7 +51,7 @@ import { RustMissing, WEB_CRATES, fromSets, rustMissing, setMetadata } from '../
 import { closeFilesystemReader, offlineMiss } from '../../scripts/filesystem.mjs';
 import { guardFlags, reportBuilt } from '../../scripts/help.mjs';
 import { BINARYEN_DOWNLOAD, optimizeWasm, placeholderImports, splitStages, stripWasm, Unsplittable, unsplitReason } from './stages.mjs';
-import { interfaceStyle, launchBackground, schemeHead, withInterfaceStyle, withLook } from './look.mjs';
+import { interfaceStyle, launchBackground, launchSplash, schemeHead, withInterfaceStyle, withLook } from './look.mjs';
 import { webIconLinks, webThemeColors } from '../../scripts/app-icons.mjs';
 import { appManifestDigest, appSources, buildFileCards, copyStaticTreeIfPresent, listAssets, hostingNotes, planRouteTable, planViewTable, publicFileCards, replaceBuild, webEnvelope, moduleCards, MODULE_FILES } from './serve.mjs';
 import { foreignBeside } from './generations.mjs';
@@ -255,7 +255,7 @@ function completeWebInputs(app, js, render, inputRoots, inputs, inputsAt, settin
   for (const path of Object.keys(inputs)) if (!Object.hasOwn(current, path)) {
     if (path.startsWith('import.meta.env.') || webInputPresent(app, path)) delete inputs[path];
   }
-  for (const [name,value] of Object.entries(settings.env ?? {})) current[`import.meta.env.${name}`] = JSON.stringify(value);
+  for (const [name,value] of Object.entries(settings.env ?? {})) current[`import.meta.env.${name}`] = JSON.stringify(redactSetting(value));
   for (const [path, value] of Object.entries(current)) {
     if (Object.hasOwn(inputs, path) && !path.startsWith('import.meta.env.')) continue;
     // An include first discovered by Cargo cannot certify bytes edited during compilation.
@@ -292,7 +292,7 @@ globalThis.exact.wasmViewHost = (session, options) => packageHost(${JSON.stringi
 `);
     const { rolldown } = await import('rolldown');
     const { bundleOptions } = await import('../../js/bake/src/typescript.mjs');
-    const bundle = await rolldown({ ...bundleOptions, input: entry, plugins: [{
+    const bundle = await rolldown({ ...bundleOptions, input: entry, tsconfig: false, plugins: [{
       name: 'wasm-package-host',
       load: production ? productionManifestImports(appDir) : undefined,
       async resolveId(source, importer, options) {
@@ -432,12 +432,15 @@ if (target !== '--wasm' && !game && !bakeOnly) {
       linkedSources: recordLinkedSources(app.dir, dist, resolve(stage, '.gen'), inputsAt),
       ...builtSettings(stage), ...(outDir ? { release: true } : {}) }) + '\n');
     // A site to host holds the site, not the build's intermediates (`.gen`, the app's captured sources among them;
-    // the receipt's file cards name no dot path), but for what `serve` renders a `render=request` or `cached` route's
-    // page with, when it has such a route: the server bundle (LLP 1153 D3.4) and the analyzed sheet a page selects
-    // its rules from (LLP 1048.007 D4); and, for a render server, the app's part of its CSP (LLP 1048.000 D11).
+    // the receipt's file cards name no dot path), but for what a server renders a page with: the server bundle
+    // (LLP 1153 D3.4), with which `serve` renders a `render=request` or `cached` route's page; the analyzed sheet a
+    // page selects its rules from (LLP 1048.007 D4) and the node tables, without which a render server
+    // (`<app>-render --serve`) does not start when it renders a route (every one but a `client` route, and the
+    // not-found document); and, for a render server, the app's part of its CSP (LLP 1048.000 D11).
     if (outDir) {
       const routes = JSON.parse(readFileSync(resolve(stage, 'routes.json'), 'utf8')).routes;
-      const kept = [...routes.some((r) => r.render === 'request' || r.render === 'cached') ? ['server.js', 'page-style.json'] : [], 'csp.json']
+      const kept = [...routes.some((r) => r.render === 'request' || r.render === 'cached') ? ['server.js'] : [],
+        ...routes.some((r) => r.notfound || r.render !== 'client') ? ['page-style.json', 'nodes.json'] : [], 'csp.json']
         .filter((name) => existsSync(resolve(stage, '.gen', name))).map((name) => [name, readFileSync(resolve(stage, '.gen', name))]);
       rmSync(resolve(stage, '.gen'), { recursive: true, force: true });
       if (kept.length) mkdirSync(resolve(stage, '.gen'));
@@ -584,6 +587,8 @@ function copyHostFiles(group, only) {
     let code = name === 'module-prelude.js' ? modulePrelude(root)
       : readFileSync(source.startsWith('target/web-host/') ? resolve(hostDir, name) : resolve(root, source), 'utf8');
     if (name === 'native-glue.js' && !packageViews) code = writeFalse(code, name, ['PACKAGE_LIFETIME']);
+    // The manifest's origin, against which the document glue makes a head's URLs absolute as a render does.
+    if (name === 'document-glue.js' && app.origin) code = code.replace('const ORIGIN = null;', () => `const ORIGIN = ${JSON.stringify(app.origin)};`);
     // Production ships executable code, without source comments and long
     // local names. Keep exports and property names intact across modules.
     const module = !['module-prelude.js', 'module-binary.js', 'audio-session.js'].includes(name);
@@ -606,7 +611,7 @@ else {
 wasm = readFileSync(out);
 const unbooted = () => { throw new Error('app logic ran while extracting baked bytes'); };
 const compiled = new WebAssembly.Module(wasm);
-const instance = await WebAssembly.instantiate(compiled, { ...placeholderImports(compiled, unbooted), exact_grants: grantOrigins(() => instance.exports.memory), exact_js: { call: unbooted }, exact_rust: { load: unbooted, call: unbooted, read: unbooted, drop: unbooted }, exact_data: { random: unbooted, agent_seed: unbooted }, exact_clock: { now: unbooted }, exact_geometry: { scroll_metrics: unbooted, range: unbooted, read: unbooted, fact: unbooted, point: unbooted, points: unbooted, shown: unbooted } });
+const instance = await WebAssembly.instantiate(compiled, { ...placeholderImports(compiled, unbooted), exact_grants: grantOrigins(() => instance.exports.memory), exact_js: { call: unbooted }, exact_rust: { load: unbooted, call: unbooted, read: unbooted, drop: unbooted }, exact_data: { random: unbooted, agent_seed: unbooted }, exact_clock: { now: unbooted, epoch: unbooted }, exact_geometry: { scroll_metrics: unbooted, range: unbooted, read: unbooted, fact: unbooted, point: unbooted, points: unbooted, shown: unbooted } });
 exports = instance.exports;
 if (typeof exports.exact_plan !== 'function' || typeof exports.exact_out !== 'function' || !(exports.memory instanceof WebAssembly.Memory)) {
   throw new Error('the web wasm does not export exact_plan, exact_out, and memory');
@@ -621,7 +626,6 @@ const packageViews = !bakeOnly && Object.keys(buildReceipt.graph.extensions).len
 if (!bakeOnly) {
   await buildHostGlue(root, { production, packageViews: packageViews?.owners, out: hostDir });
   copyHostFiles('base');
-  rmSync(hostDir, { recursive: true });
 }
 if (!bakeOnly && !production) copyHostFiles('development');
 // These app-independent modules use the same input-checked products as the JS
@@ -733,9 +737,9 @@ function minifyCss(css) {
 }
 // The app's module artifact answers `native.later` on the page too (LLP
 // 1067 D5): the glue finds it by the meta tag below.
-const pageNative = webModules.web;
+const pageNative = webModules.web, splash = launchSplash(app.manifest, app.dir, stage);
 writeFileSync(resolve(stage, 'index.html'), readFileSync(resolve(stage, 'index.html'), 'utf8')
-  .replace(/<style>([\s\S]*?)<\/style>/, (_, css) => `<style>${minifyCss(css)}${launchBackground(app.manifest)}</style>`)
+  .replace(/<style>([\s\S]*?)<\/style>/, (_, css) => `${splash.preloads}<style>${minifyCss(css)}${launchBackground(app.manifest)}${splash.css}</style>`)
   .replace('<html lang="en">', `<html lang="${escapeHtml(webManifest.lang)}">`)
   .replace('<title>Exact</title>', `${schemeHead(!bakeOnly && exports.exact_chooses_scheme() ? "exact.state.#scheme" : null, { development: !production, wasm: true })}<title>${escapeHtml(webManifest.name)}</title>`)
   // The manifest's favicons and Apple touch icon, else the shell's default favicon (LLP 1163 D7).
@@ -854,6 +858,7 @@ if (gpu.built) {
   // WebGPU shows the refusal page over these and no other canvas (gpu-refusal.js, LLP 1139.003 D1).
   if (game) writeFileSync(resolve(stage, 'index.html'), markWorlds(readFileSync(resolve(stage, 'index.html'), 'utf8'), worldSurfaces(app.dir)));
 }
+if (!bakeOnly) rmSync(hostDir, { recursive: true, force: true });
 // @ref LLP 1024 D3/D5 — the app's module table, beside the page only when the
 // app has modules (the GPU gate): its web executor under `modules/`, fetched
 // after first paint by the host's adapter.

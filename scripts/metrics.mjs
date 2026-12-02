@@ -52,6 +52,7 @@ import { childFailure as failure, failureSummary } from './agent-build.mjs';
 import { fileURLToPath } from 'node:url';
 import { gateMetric } from './gate.mjs';
 import { builtFile } from '../host/web-js/content-names.mjs';
+import { stopBuildTree } from '../host/web/dev-startup.mjs';
 
 const t0 = Date.now();
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -107,13 +108,26 @@ if (process.argv.includes('--stress-url')) {
 // LLP 1172.011 E1: production brotli-11 bytes, with the shared core (hello's one text node) gated independently.
 // `target` is the size to reach; `entry` and `eager` are ceilings that fail the run. Eager includes app.js and every
 // preloaded chunk, so moving code out of the entry cannot evade the ratchet. Lower ceilings when a cut lands.
-// Ceilings after the link-by-use cuts from 7f4abbc2b, 2026-11-14. Growth requires an explicit budget change.
+// Each ceiling is what main measured on 2026-12-02 (LLP 1047.002 D5.1): a tripwire, not a size accepted, with no slack,
+// since a row left over its ceiling or far under it attributes its growth to nobody. Three were raised that day for
+// what a plan with routes had linked in the week before, which D5.1 lists: the starter's entry by 11.6 KB, Caltrain's
+// by 15.8 KB and Caltrain's eager closure by 12.9 KB. Growth requires an explicit budget change, with its reason here.
+// The video player's two were raised by 47 B the same day: a root that says `resizes-content` links the fit to the
+// visual viewport, which scrolls the focused field into view above Safari's keys (`fitVisualViewport`).
+// All ten were raised by 42 to 178 B the same day, the shared core by 129 B: the commit that follows a store write
+// outside one, and a reader in flight, take the writer's cause (rt.js `Store.set`, resources.js `lateReaders`). Every
+// entry links that path, and only a plan with a data module reaches it.
+// symbols.js and image-pass.js read the runtime off the link that symbols-link.js and image-link.js fill, so that
+// symbols.js is a chunk that imports no rt.js (dynamic-chunks.test.js): the starter's two were raised by 115 and 112 B
+// and Caltrain's by 208 and 227 B. While that chunk imported rt.js, Rolldown split navigation.js and rt-link.js out of
+// RealWorld's entry. They are the entry's again: 8,046 B more in it, and 1,353 B and two files fewer in its closure.
+// These six moved by that change's own difference. Main was over all ten when it landed, which they do not take in.
 const JS_TARGET_BYTES = {
-  hello: { target: 14 * 1024, entry: 10754, eager: 11269 },
-  starter: { target: 45 * 1024, entry: 44842, eager: 77875 },
-  realworld: { target: 45 * 1024, entry: 69958, eager: 105243 },
-  'video-player': { target: 17 * 1024, entry: 35240, eager: 63852 },
-  caltrain: { target: 25 * 1024, entry: 56570, eager: 97030 },
+  hello: { target: 14 * 1024, entry: 10750, eager: 10750 },
+  starter: { target: 45 * 1024, entry: 56744, eager: 70590 },
+  realworld: { target: 45 * 1024, entry: 77049, eager: 100051 },
+  'video-player': { target: 17 * 1024, entry: 34653, eager: 43472 },
+  caltrain: { target: 25 * 1024, entry: 72636, eager: 110281 },
 };
 
 const brotli = (b) => brotliCompressSync(b, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: b.length } }).length;
@@ -501,7 +515,7 @@ await step('boot', () => {
     fresh = mkdtempSync(resolve(tmpdir(), 'exact-metrics-'));
     child = spawn(chrome, ['--headless=new', '--remote-debugging-pipe', `--user-data-dir=${fresh}`,
       '--no-sandbox', '--disable-extensions', '--disable-background-networking', '--no-first-run',
-      '--no-default-browser-check', 'about:blank'], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+      '--no-default-browser-check', 'about:blank'], { detached: process.platform !== 'win32', windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
     exited = new Promise(resolve => {
       child.once('exit', () => { cdp?.fail('metrics Chrome exited'); resolve(); });
       child.on('error', error => { if (!child.pid) { cdp?.fail(error.message); resolve(); } });
@@ -621,7 +635,7 @@ await step('boot', () => {
   const port = 20000 + Math.floor(Math.random() * 20000);
   const dev = spawn(process.execPath, [resolve(ROOT, 'host/web/dev.mjs'), '--app', app.name, '--port', String(port)], {
     cwd: ROOT, env: appEnv,
-    stdio: ['ignore', 'pipe', 'pipe'], detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true,
   });
   let compilerPid = null, diagnostic = '', devExited = false;
   dev.stderr.on('data', chunk => { diagnostic = (diagnostic + chunk).slice(-8000); });
@@ -648,7 +662,7 @@ await step('boot', () => {
     if (ready && !unavailable) {
       page = spawn(chrome, ['--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`,
         '--no-sandbox', '--disable-extensions', '--disable-background-networking', '--no-first-run',
-        '--no-default-browser-check', 'about:blank'], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+        '--no-default-browser-check', 'about:blank'], { detached: process.platform !== 'win32', windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
       exited = new Promise(resolve => {
         page.once('exit', () => { cdp?.fail('dev metrics Chrome exited'); resolve(); });
         page.on('error', error => { if (!page.pid) { cdp?.fail(error.message); resolve(); } });
@@ -739,11 +753,14 @@ await step('boot', () => {
     await sleep(300);
     try { if (page) await quitBrowser(page, cdp, exited); }
     finally {
-      // Both groups, explicitly: the driver's and its resident compiler's.
-      try { process.kill(-dev.pid, 'SIGTERM'); } catch {}
-      await sleep(200);
-      try { process.kill(-dev.pid, 'SIGKILL'); } catch {}
-      if (compilerPid) { try { process.kill(-Number(compilerPid), 'SIGKILL'); } catch {} }
+      if (process.platform === 'win32') await stopBuildTree(dev);
+      else {
+        // Both groups, explicitly: the driver's and its resident compiler's.
+        try { process.kill(-dev.pid, 'SIGTERM'); } catch {}
+        await sleep(200);
+        try { process.kill(-dev.pid, 'SIGKILL'); } catch {}
+        if (compilerPid) { try { process.kill(-Number(compilerPid), 'SIGKILL'); } catch {} }
+      }
     }
   }
   out._reload_s = (Date.now() - t) / 1000;

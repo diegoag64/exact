@@ -22,6 +22,7 @@ use super::rows::RowPin;
 use super::space::mul3;
 use super::svg::Ink;
 use super::*;
+use exact_kernel::NodeKey;
 use std::cell::RefCell;
 
 enum OwnedInk {
@@ -113,6 +114,9 @@ enum Op {
         Vec<Shape>,
         Transform,
     ),
+    /// A GPU canvas surface (`NativeKind::Surface`), kept so a leaving route
+    /// or window fade can snapshot and composite its last frame.
+    Surface(ViewId, Shape, Transform),
     Text(Rc<Paragraph>, Vec<RunPaint>, (f32, f32), Transform),
     Svg(Box<Svg>, Transform),
     SvgClip(exact_kernel::svg::scene::Clip, Transform),
@@ -128,8 +132,9 @@ enum Op {
     Row(Rc<RowPin>, (f32, f32), Rect4, (f32, f32), Rc<Tape>),
     Sticky(Sticky, Rc<Tape>, Transform),
     Filter(Box<box_filter::Filter>, Rc<Tape>, Transform),
-    /// Another tape, through a transform.
-    Tape(Rc<Tape>, Transform),
+    /// Another tape, through a transform; a named subtree's, by its node
+    /// (LLP 1013.004 D4: a flight's source is not drawn).
+    Tape(Rc<Tape>, Transform, Option<NodeKey>),
 }
 
 /// A drawing, in the space it was recorded in.
@@ -146,6 +151,7 @@ pub(super) struct Live<'a, 'scene> {
     pub(super) scroll_grids: &'a [(ViewId, Option<f32>)],
     pub(super) viewport: (f32, f32),
     pub(super) scale: f32,
+    pub(super) flights: &'a [crate::host::flights::FlightFrame],
 }
 
 /// Removed sticky geometry, evaluated against its surviving scroller.
@@ -254,7 +260,13 @@ impl Recorder {
 
     /// Another tape, drawn through `ts`.
     pub(super) fn nest(&self, tape: Rc<Tape>, ts: Transform) {
-        self.push(Op::Tape(tape, ts));
+        self.push(Op::Tape(tape, ts, None));
+    }
+
+    /// A shared element's subtree, which a replay leaves out while it
+    /// is a flight's source.
+    pub(super) fn named(&self, key: NodeKey, tape: Rc<Tape>) {
+        self.push(Op::Tape(tape, Transform::identity(), Some(key)));
     }
 
     /// What was recorded, as a tape; the recorder starts again empty.
@@ -262,12 +274,12 @@ impl Recorder {
         let ops = std::mem::take(&mut *self.ops.borrow_mut());
         let rows = ops.iter().any(|op| match op {
             Op::Row(..) => true,
-            Op::Tape(tape, _) | Op::Sticky(_, tape, _) | Op::Filter(_, tape, _) => tape.rows,
+            Op::Tape(tape, ..) | Op::Sticky(_, tape, _) | Op::Filter(_, tape, _) => tape.rows,
             _ => false,
         });
         let dynamic = ops.iter().any(|op| match op {
             Op::Sticky(..) => true,
-            Op::Tape(tape, _) | Op::Row(_, _, _, _, tape) | Op::Filter(_, tape, _) => tape.dynamic,
+            Op::Tape(tape, ..) | Op::Row(_, _, _, _, tape) | Op::Filter(_, tape, _) => tape.dynamic,
             _ => false,
         });
         Tape { ops, rows, dynamic }
@@ -383,6 +395,19 @@ impl Backend for Recorder {
     ) {
         self.push(Op::Canvas(pixels.clone(), update, dst, clips.to_vec(), ts));
     }
+    fn native(
+        &mut self,
+        id: ViewId,
+        kind: NativeKind,
+        shape: &Shape,
+        ts: Transform,
+        _props: &str,
+        _direct: bool,
+    ) {
+        if kind == NativeKind::Surface {
+            self.push(Op::Surface(id, *shape, ts));
+        }
+    }
     fn text(
         &mut self,
         _: &mut TextEngine,
@@ -458,9 +483,10 @@ impl Tape {
             let space = *planes.last().unwrap();
             let mapped = |ts, rect| space::mapped_bounds(&mul3(&space, &mul(ts, &IDENTITY)), rect);
             let bound = match op {
-                Op::Fill(s, _, ts) | Op::Gradient(s, _, ts) | Op::Backdrop(s, _, ts) => {
-                    mapped(*ts, s.rect)
-                }
+                Op::Fill(s, _, ts)
+                | Op::Gradient(s, _, ts)
+                | Op::Backdrop(s, _, ts)
+                | Op::Surface(_, s, ts) => mapped(*ts, s.rect),
                 Op::Shadow(s, _, sigma, _, ts) => mapped(*ts, grow(s.rect, 3.0 * sigma + 2.0)),
                 Op::BoxShadow(blurred, _, bands, ts) => {
                     let mut b = blurred
@@ -504,7 +530,7 @@ impl Tape {
                     )
                 }
                 Op::Filter(filter, drawing, ts) => mapped(*ts, filter.region(drawing, live)),
-                Op::Tape(drawing, ts) => {
+                Op::Tape(drawing, ts, _) => {
                     drawing.bounds_in(live, mul3(&space, &mul(*ts, &IDENTITY)))
                 }
                 Op::PlaneBegin(h) => {
@@ -538,6 +564,27 @@ impl Tape {
     /// Whether it holds kept rows.
     pub(crate) fn draws_rows(&self) -> bool {
         self.rows
+    }
+
+    /// The deepest nesting of opacity layers it draws.
+    #[cfg(test)]
+    pub(crate) fn opacity_depth(&self) -> usize {
+        let (mut depth, mut deepest) = (0, 0);
+        for op in &self.ops {
+            match op {
+                Op::Opacity(_) => {
+                    depth += 1;
+                    deepest = deepest.max(depth);
+                }
+                Op::PopOpacity => depth -= 1,
+                Op::Row(.., tape)
+                | Op::Sticky(_, tape, _)
+                | Op::Filter(_, tape, _)
+                | Op::Tape(tape, ..) => deepest = deepest.max(depth + tape.opacity_depth()),
+                _ => {}
+            }
+        }
+        deepest
     }
 
     /// Draw the tape through `g` into `b`. Inside a plane, ops are in the
@@ -590,6 +637,14 @@ impl Tape {
                 Op::Canvas(pixels, update, dst, clips, ts) => {
                     b.canvas_frame(pixels, *update, *dst, clips, t(*ts))
                 }
+                Op::Surface(id, shape, ts) => b.native(
+                    *id,
+                    NativeKind::Surface,
+                    shape,
+                    t(*ts),
+                    "{\"taped\":true}",
+                    false,
+                ),
                 Op::Text(p, palette, origin, ts) => b.text(text, p, palette, *origin, t(*ts)),
                 Op::Svg(s, ts) => {
                     let paint = SvgPaint {
@@ -648,7 +703,12 @@ impl Tape {
                     tape.replay_live(b, text, t(*ts).pre_translate(d.0, d.1), live);
                 }
                 Op::Filter(filter, drawing, ts) => filter.replay(b, text, drawing, t(*ts), live),
-                Op::Tape(tape, ts) => tape.replay_live(b, text, t(*ts), live),
+                Op::Tape(tape, ts, name) => {
+                    let flies = |l: Live<'_, '_>| l.flights.iter().any(|f| Some(f.from) == *name);
+                    if !live.is_some_and(flies) {
+                        tape.replay_live(b, text, t(*ts), live);
+                    }
+                }
             }
         }
     }
@@ -750,7 +810,9 @@ mod tests {
     /// than the viewport turned 90° shows its far end.
     #[test]
     fn ink_draws_a_scaled_or_turned_drawing_whole_and_blended() {
-        let mut ink = crate::ink::Ink::new().unwrap();
+        let Some(mut ink) = crate::test_device(crate::ink::Ink::new()) else {
+            return;
+        };
         assert!(!ink.rows_through());
         let mut red = Pixmap::new(100, 100).unwrap();
         red.fill(tiny_skia::Color::from_rgba8(255, 0, 0, 255));
@@ -814,5 +876,66 @@ mod tests {
         assert!(for_cpu.tape().ops.is_empty());
         let mut for_canvas = Recorder::for_target(&crate::canvas::Recorder::new());
         assert!(for_canvas.plane_begin(h));
+    }
+
+    /// A GPU canvas surface stays in a leaving route's tape so the reader
+    /// captures and composites its last frame instead of dropping it on exit.
+    #[test]
+    fn a_tape_keeps_a_gpu_surface_as_taped_and_non_direct() {
+        let shape = Shape::rect((0.0, 0.0, 400.0, 800.0));
+        let tape = record(|b| {
+            b.native(
+                42,
+                NativeKind::Surface,
+                &shape,
+                Transform::identity(),
+                "{}",
+                true,
+            );
+            b.native(
+                43,
+                NativeKind::Module,
+                &shape,
+                Transform::identity(),
+                "{}",
+                false,
+            );
+        });
+        let mut out = crate::canvas::Recorder::new();
+        out.begin(400.0, 800.0, 1.0);
+        tape.replay(
+            &mut out,
+            &mut TextEngine::new(),
+            Transform::from_translate(20.0, 0.0),
+        );
+        out.finish().unwrap();
+        let ops = crate::canvas::FINISHED
+            .with(|f| f.borrow_mut().take())
+            .unwrap();
+        // Find op 28 (NATIVE) and confirm id=42, kind=Surface (3), direct bit (256) clear, props={"taped":true}.
+        let mut found = Vec::new();
+        let mut i = 0;
+        while i < ops.len() {
+            match ops[i] {
+                28 => {
+                    let id = ops[i + 1];
+                    let flags = ops[i + 2];
+                    let len = ops[i + 15] as usize;
+                    let mut bytes = Vec::with_capacity(len);
+                    for k in 0..len {
+                        bytes.push(((ops[i + 16 + k / 4] >> (8 * (k % 4))) & 0xff) as u8);
+                    }
+                    found.push((id, flags, String::from_utf8(bytes).unwrap()));
+                    i += 16 + len.div_ceil(4);
+                }
+                1 => i += 7,
+                _ => i += 1,
+            }
+        }
+        assert_eq!(
+            found,
+            vec![(42, 3, "{\"taped\":true}".to_string())],
+            "only the GPU surface is replayed, non-direct, tagged taped"
+        );
     }
 }

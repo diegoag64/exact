@@ -90,6 +90,9 @@ pub(super) fn changed(
     touched: &mut Vec<NodeKey>,
     receipt: &mut CommitReceipt,
 ) {
+    if arena.parent(slot).is_none() && !arena.is_root(slot) {
+        crate::segmented::detached_keyed(arena, layout, slot);
+    }
     let after = arena.default_context(slot);
     // Whether a symbol image draws in its colour (LLP 1121 stage 9 B) can
     // change with the colour equal: its images are sent again.
@@ -119,7 +122,7 @@ pub(super) fn changed(
         rows = rows.union(NodeArena::alert_rows());
     }
     if before.header != after.header {
-        arena.refresh_sticky(slot);
+        arena.refresh_style_sets(slot);
         rows = rows.union(NodeArena::header_rows());
     }
     if before.tab_bar != after.tab_bar {

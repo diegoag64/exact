@@ -1,18 +1,21 @@
 import { leaving, live, liveChildren, viewChildren, viewParent } from "./lists.js";
 import { placeTabBar, inFlow } from "./tab-bar.js";
 import { fold, foldColumns, launched, onFold, launchLocation, launchVisits } from "./environment.js";
-import { agentParameters } from "./agent-parameters.js";
+import { contentScroller, offerPage, ownPosition, projected } from "./page-scroll.js";
+import { agentParameters, editQuery } from "./agent-parameters.js";
 import { inertAncestor } from "./layers.js";
 import { popoverObservation } from "./popover.js";
-import { sheetsLeft, slideAway, slidesEnd, stackSheets } from "./sheet-stack.js";
+import { inspectorColumn, sheetsLeft, slideAway, slidesEnd, stackSheets } from "./sheet-stack.js";
+import { placeEdge } from "./split-motion.js";
 import { routePopover } from "./route-popovers.js";
 import { misplaced, placeOf, replaces } from "./history-replace.js";
 // @ref LLP 1038 D6/D7/D11 — host projection and the last committed URL.
 const AGENT_ADMITTED = true; // false in a release, as the release gate writes it (agent-gate.mjs, LLP 1069.007 D2)
 // @ref LLP 1047.002 D2.1 — the behaviours that act only on what a plan makes: a tablist's panels and the sidebar, a
 // split's list, a presented route (its frame, its slide down and Escape), a route's app bar, a clear bar. The JS
-// target's build writes false each one its plan cannot make (navigation.flag), and the bundler drops its code. The
-// hourly conformance check fails a page holding what a left-out behaviour acts on (conform-cut.mjs `LEFT_OUT`).
+// target's build writes false each one its plan cannot make (navigation.flag), and the bundler drops its code: what an
+// `if` or `&&` on the constant guards, not the body of a loop over `FLAG ? items : []`, which it keeps. The hourly
+// conformance check fails a page holding what a left-out behaviour acts on (conform-cut.mjs `LEFT_OUT`).
 const TABS = true, SPLITS = true, SHEETS = true, BARS = true, CLEAR_BARS = true;
 let last = null, refused = new WeakMap();
 // The tabpanels each root last hid or showed (one it stops naming shows again); the keys of the stack it last showed.
@@ -66,19 +69,16 @@ export const liveById = (id, root = document) => {
 const shownRoutes = new WeakMap();
 // @ref LLP 1013.001 D2, D6 — while a route transition plays (shared.js), the route beneath a pushed route stays shown
 // and the pushed route inert; the projection keeps both so until the transition ends.
-const heldRoutes = new Set(), arrivingRoutes = new Set();
+const heldRoutes = new Map(), arrivingRoutes = new Map();
+const bump = (m, k, d) => { const n = (m.get(k) ?? 0) + d; n > 0 ? m.set(k, n) : m.delete(k); };
 /** Each navigation root under `root` with the routes it last showed in its selected stack, bottom first. */
 export const shownStacks = (root) => new Map([...root.querySelectorAll("[navigationBack]")].map((nav) => [nav, shownRoutes.get(nav) ?? []]));
 /** Hold `beneath` shown and `arriving` inert, projected now; what it returns lets them go and projects again. */
 export function holdRoutes(beneath, arriving) {
-  heldRoutes.add(beneath);
-  arrivingRoutes.add(arriving);
-  navigation.project(root, log);
-  return () => {
-    heldRoutes.delete(beneath);
-    arrivingRoutes.delete(arriving);
-    navigation.project(root, log);
-  };
+  bump(heldRoutes, beneath, 1); bump(arrivingRoutes, arriving, 1);
+  try { navigation.project(root, log); } catch (e) { bump(heldRoutes, beneath, -1); bump(arrivingRoutes, arriving, -1); throw e; }
+  let done = false;
+  return () => { if (done) return; done = true; bump(heldRoutes, beneath, -1); bump(arrivingRoutes, arriving, -1); navigation.project(root, log); };
 }
 export const sheetLeaves = (el) => SHEETS && slideAway(el);
 // @ref LLP 1115.000 D4.8 — a sheet the look draws (fixed to the window) slides back down as it closes, as it slid up (neutral.css), unless the person asks for less motion. A runtime asks this before it removes a modal route (glue.js's `destroy`; rt.js's `clear`, `each` and presence's `Leave`); a sheet that leaves stays whole until it is off the window, from where it stands, out of input, accessibility and the routes as presence-glue.js's leaving views are (LLP 1063), the focus leaving it as a removed one's would (input-glue.js's `arrive` takes one a blur does not reach). One holding media or a field whose decorations the browser paints closes at once, as its runtime empties those with the commit, and so does one holding an open dialog or popover, which the top layer would leave frozen on the window; a native view slides, showing what its module left in it. It keeps its ids for what it draws, though a command by id passes over it (`liveById`), and its stack's projection ends it on showing a sheet that was not beneath it, which may share them (compared as elements: a replace keeps its key).
@@ -114,7 +114,7 @@ const stacksOf = (nav) => {
   return panels.length ? panels.map(routesIn) : [nav ? routesIn(nav) : []];
 };
 // @ref LLP 1115.002 D4, LLP 1116.004 D1.2 — WIDE changes presentation; the list/outer-press rule stays shared.
-const WIDE_WIDTH = 900, WIDE = `(min-width: ${WIDE_WIDTH}px)`, wide = () => {
+const WIDE_WIDTH = 840, WIDE = `(min-width: ${WIDE_WIDTH}px)`, wide = () => {
   if (!globalThis.matchMedia?.(WIDE).matches) {
     return false;
   }
@@ -350,7 +350,7 @@ export function splitOf([route]) {
   const said = route?.getAttribute("navigationSplit"), explicit = splitWidth(said), named = explicit > 0;
   const asked = named || said === "split" || !!ownPlaceholder(route);
   const found = route && said !== "none" && !sheet(route) ? pushingList(route) : null;
-  const placed = asked && route && said !== "none" && !sheet(route) && /^(absolute|fixed)$/.test(getComputedStyle(route).position);
+  const placed = asked && route && said !== "none" && !sheet(route) && /^(absolute|fixed)$/.test(ownPosition(route));
   const atFold = placed ? foldColumns(route) : null;
   const width = atFold ? atFold.list : placed && wide() ? named ? explicit : 320 : 0;
   if (route && found && (width || splitLists.has(route))) {
@@ -429,8 +429,10 @@ function detailRows(routes, found) {
 function unselectedWithin(nav, keepList) {
   const key = nav.getAttribute("navigationKey"), panels = panelsOf(nav), stacks = panels.length ? panels.map(routesIn) : [routesIn(nav)];
   const at = stacks.findIndex((routes) => routes.some((r) => r.getAttribute("navigationKey") === key)), routes = stacks[at] ?? [], top = routes.find((r) => r.getAttribute("navigationKey") === key);
-  const beside = keepList && routes[0]?.getAttribute("data-exact-split") === "list" && !sheet(top) ? routes[0] : top;
-  return at < 0 ? [] : [...panels.filter((_, i) => i !== at), ...routes.filter((r) => r !== top && r !== beside)];
+  const inspecting = keepList && top?.getAttribute("data-exact-split") === "inspector";
+  const beside = keepList && routes[0]?.getAttribute("data-exact-split") === "list" && (!sheet(top) || inspecting) ? routes[0] : top;
+  const detail = inspecting ? routes.findLast((r, i) => i > 0 && i < routes.indexOf(top) && r.getAttribute("data-exact-split") === "detail") : top;
+  return at < 0 ? [] : [...panels.filter((_, i) => i !== at), ...routes.filter((r) => r !== top && r !== beside && r !== detail)];
 }
 export function unselected(nav) {
   return unselectedWithin(nav, true);
@@ -476,13 +478,7 @@ export function historyURL(path) {
   // Carry exactly the drive's launch parameters: a listed name the launch lacks is the app's, which the launch route
   // leaves out (`launchLocation`) and a reload would read as the drive's
   if (AGENT_ADMITTED && ["", "1"].includes(facts?.get("agent"))) {
-    for (const key of agentParameters) {
-      if (facts.has(key)) {
-        url.searchParams.set(key, facts.get(key));
-      } else {
-        url.searchParams.delete(key);
-      }
-    }
+    url.search = editQuery(route.search, agentParameters, agentParameters.filter((key) => facts.has(key)).map((key) => [key, facts.get(key)]));
   }
   return url.href;
 }
@@ -491,7 +487,7 @@ export function historyURL(path) {
 const byPerson = (e, el = e.target) => e.type === "keydown" ? /^(Arrow(Up|Down|Left|Right)|Page(Up|Down)|Home|End| )$/.test(e.key) && !el.closest?.("input, textarea, select, [contenteditable]") : e.type !== "pointerdown" || el instanceof Element && ((b) => e.clientX - b.left >= el.clientLeft + el.clientWidth || e.clientY - b.top >= el.clientTop + el.clientHeight)(el.getBoundingClientRect());
 const stamp = (index, op) => ({ exact: index, id: op.top, url: op.url, ...placeOf(op) });
 /** A route's Back control, the selected route's unless named (1035.001 D1: the `id` the root's `navigationBack` names), pressable or not: the route's own, else one in no route at all (a header the routes share), as iOS resolves it (NavigationBack.control); another route's is that route's. */
-const backControl = (nav, route = selectedRoute(nav), name = nav.getAttribute("navigationBack")) => route && name !== null ? route.querySelector(`[id="${CSS.escape(name)}"]`) ?? [...nav.ownerDocument.querySelectorAll(`[id="${CSS.escape(name)}"]`)].find((control) => [null, nav].includes(control.closest("[navigationKey]"))) ?? null : undefined;
+const backControl = (nav, route = selectedRoute(nav), name = nav?.getAttribute("navigationBack") ?? null) => route && name !== null ? route.querySelector(`[id="${CSS.escape(name)}"]`) ?? [...nav.ownerDocument.querySelectorAll(`[id="${CSS.escape(name)}"]`)].find((control) => [null, nav].includes(control.closest("[navigationKey]"))) ?? null : undefined;
 // LLP 1116.000 D4: Back belongs to the header shadow root; bar items proxy the authored controls.
 const BACK = `<style>button{all:unset;display:inline-flex;align-items:center;gap:6px;flex:none;vertical-align:middle;margin-inline:-6px 6px;padding:4px 8px 4px 4px;border-radius:8px;cursor:pointer;white-space:nowrap;-webkit-user-select:none;user-select:none}button[hidden],span[hidden]{display:none}button:focus-visible{outline:2px solid var(--exact-accent,AccentColor);outline-offset:1px}button:active>*{opacity:var(--exact-back-press,.5)}svg{width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}button[data-rtl] svg{scale:-1 1}</style><button part="back" type="button"><svg viewBox="4 4 16 16" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6"/></svg><span></span></button><slot></slot>`;
 const headerOf = (route) => liveChildren(route).find((child) => child.localName === "header");
@@ -592,38 +588,25 @@ const titleOf = (route) => {
   }
   return "";
 };
-let saidTitle = null, appName = null;
+let saidTitle = null, appName = null, title = null;
+// The first navigation root is found by a selector, which the server renderer's DOM answers too (web-js/dom.js): the
+// page's title is settled after every commit, and a walk in script is a millisecond for each 2,500 elements on a phone.
 export function routeTitle(root) {
-  for (const nav of root?.getElementsByTagName("*") ?? []) {
-    if (nav.hasAttribute("navigationBack")) return titleOf(selectedRoute(nav)) || null;
-  }
-  return null;
+  const nav = root?.querySelector("[navigationBack]");
+  return nav ? titleOf(selectedRoute(nav)) || null : null;
 }
 export function pageTitle(said = saidTitle) {
   saidTitle = said;
   appName ??= document.querySelector("meta[property=\"og:site_name\"]")?.content ?? document.title;
-  const title = said ?? routeTitle(root) ?? appName;
+  title = said ?? routeTitle(root) ?? appName;
   if (document.title !== title) {
     document.title = title;
   }
 }
-// The scroller whose top a route's bar sits at (presenter/bars.rs `content_scroller`): the one `navigationScroll` names,
-// else the shallowest under the route that scrolls up and down, eight levels at most.
-function contentScroller(route) {
-  const scrolls = (el) => /^(auto|scroll)$/.test(getComputedStyle(el).overflowY), named = route.getAttribute("data-navigationscroll");
-  if (named) {
-    return [...route.querySelectorAll(`[id="${CSS.escape(named)}"]`)].find(scrolls) ?? null;
-  }
-  let level = [route];
-  for (let depth = 0; depth < 8 && level.length && level.length <= 256; depth++) {
-    const hit = level.find(scrolls);
-    if (hit) {
-      return hit;
-    }
-    level = level.flatMap((el) => getComputedStyle(el).display === "none" ? [] : [...el.children]);
-  }
-  return null;
-}
+// What a view's head tags say beside its head's fields (head-tags.js): the page's title as `pageTitle` last set it
+// (`document.title` collapses its spaces), the app's name, and the page's address: the top visit's, which the
+// browser's own lags while it makes a traversal, and with no router the document's.
+export const pageSaid = () => (title ?? pageTitle(), [title, appName, (last?.url ?? location.pathname + location.search).split("#")[0]]);
 const clearInset = new WeakMap(), clearBars = new WeakMap(), pendingBars = new Set();
 let barResized, barFrame = 0;
 function restoreBarInset(route) {
@@ -739,13 +722,13 @@ function readProjections(root, log) {
   // any other (a portal moved the control, a header took its place, the route became the root) goes before any read
   const declares = ({ stacks }, k) => stacks.some((routes) => routes.some((route) => route.getAttribute("navigationKey") === k));
   const roots = new Set(projections.filter((p) => declares(p, p.nav.getAttribute("navigationKey")) || (shown.get(p.nav) ?? []).some((k) => declares(p, k))).flatMap(({ stacks }) => stacks.map((routes) => routes[0])));
-  for (const el of BARS ? root.querySelectorAll("[data-exact-bar-back]") : []) {
+  if (BARS) for (const el of root.querySelectorAll("[data-exact-bar-back]")) {
     const header = barOwners.get(el), route = header?.parentElement?.closest("[navigationKey]");
     if (!(header?.contains(el) && route && headerOf(route) === header && !roots.has(route)) && live(el)) {
       el.removeAttribute("data-exact-bar-back");
     }
   }
-  for (const { nav, list } of TABS ? projections : []) placeTabBar(nav, list, wide());
+  if (TABS) for (const { nav, list } of projections) placeTabBar(nav, list, wide());
   // Placing a root's bar restyles the page, so every root is placed before any computed style is read.
   for (const projection of projections) {
     const { nav, panels, stacks } = projection, named = (k) => (route) => route.getAttribute("navigationKey") === k;
@@ -770,14 +753,18 @@ function readProjections(root, log) {
       // The selected stack shows the route the root names; another keeps its top laid out.
       const selected = stack === at ? routes.findIndex(named(key)) : routes.length - 1;
       // A route pushed inside a sheet is presented as that sheet is: what the sheet covers shows beneath it.
-      const host = sheetAt(routes, selected), presented = host >= 0 ? host : selected;
-      const found = splitOf(routes), live = found.width && !sheet(routes[presented]);
+      const host = sheetAt(routes, selected), presented = host >= 0 ? host : selected, over = routes.map(overPage);
+      const found = splitOf(routes), inspector = SPLITS && SHEETS && found.width ? inspectorColumn(routes, selected, presented, over, found.detail) : -1;
+      const live = found.width && (!sheet(routes[presented]) || inspector >= 0);
+      const detailLive = inspector >= 0 ? routes.findLastIndex((r, i) => i > 0 && i < inspector && !sheet(r) && sheetAt(routes, i) < 0) : -1;
       return {
         selected,
         presented,
         found,
+        inspector,
+        detailLive,
         live,
-        over: routes.map(overPage),
+        over,
         headers: BARS ? routes.map((route) => {
           const header = headerOf(route), style = header && getComputedStyle(header);
           return style && style.display !== "none" ? { rtl: style.direction === "rtl" } : null;
@@ -786,14 +773,14 @@ function readProjections(root, log) {
     });
     const leaving = [
       ...panels.filter((_, index) => index !== at),
-      ...stacks.flatMap((routes, stack) => routes.filter((_, index) => index !== facts[stack].selected && !(facts[stack].live && index === 0)))
+      ...stacks.flatMap((routes, stack) => routes.filter((_, index) => index !== facts[stack].selected && !(facts[stack].live && index === 0) && index !== facts[stack].detailLive))
     ];
     Object.assign(projection, { key, at, facts, leaving });
   }
   return projections;
 }
 function appBarBack(nav, routes, index, shown, headerFact, bar) {
-  if (!bar) return;
+  if (!BARS || !bar) return;
   const headerShown = !!headerFact, route = routes[index], { header, pushed, control, inShownHeader } = bar;
   // A header iOS makes no bar of draws Back where its Back control does not show, as the settled marks leave it (iOS draws it either way)
   const items = bar.items !== undefined ? bar.items : headerShown && shown ? barItems(route, header) : null;
@@ -819,12 +806,13 @@ function appBarBack(nav, routes, index, shown, headerFact, bar) {
     button.hidden = !drawn || control?.matches(":disabled") && !nav.closest("[aria-busy=\"true\"]") || route.contains(inertAncestor(control)?.parentElement ?? null);
   }
   if (!button || button.hidden) {
-    return;
+    return void header.removeAttribute("data-exact-back-word");
   }
   button.toggleAttribute("data-rtl", headerFact ? headerFact.rtl : getComputedStyle(header).direction === "rtl");
   const words = control ? control.textContent.trim() : titleOf(routes[index - 1]), english = /^en\b/i.test(document.documentElement.lang || "en");
   const label = control ? words.length <= 14 ? words : english ? "Back" : "" : english ? "Back" : "", name = control ? control.getAttribute("aria-label") || words || "Back" : !english ? words || "Back" : words ? `Back to ${words}` : "Back";
   button.lastChild.hidden = !label;
+  header.toggleAttribute("data-exact-back-word", !!label); // a word beside the title, which neutral.css's `:has()` cannot see here
   if (button.lastChild.textContent !== label) {
     button.lastChild.textContent = label;
   }
@@ -1005,8 +993,8 @@ function popped({ j, state, url, ua }) {
   const routes = routesOf(nav), selected = routes.indexOf(selectedRoute(nav));
   // A completed pop presses the selected route's Back control; a route with none still goes back by the root's `navigate`
   // with the entry's URL. Unheard, a Back one entry down is the platform's own, as iOS's (NavigationBack.way): the route's
-  // control pressed (disabled, or closedby="none", refuses), else the runner's `back` from the visit the entry left (LLP 1115 D5), however routes are keyed. Any other entry unheard (Forward, or more than one away) is the runner's own `go` there (LLP 1115.000 D4.3). An entry given to `navigate` at the URL already shown, which this page did not write or which holds the visit shown, is accepted though nothing changed: a `replace` can give the only entry a reload wrote the URL of the one beneath it, and refusing would hold Back there. An earlier visit at that URL is still refused: accepting it would leave the visits after it on the stack.
-  const step = owned && j === cursor - 1 && entry.id !== written[cursor]?.id, beneath = step && selected > 0 && routes[selected - 1].getAttribute("navigationKey") === String(entry.id);
+  // control pressed (disabled, or closedby="none", refuses), else the runner's `back` from the visit the entry left (LLP 1115 D5), however routes are keyed. That `back` lands on the visit beneath the one shown in its stack, which is the entry's (`under`) until the app's own `go` drops the entry's visit: then the entry is an address. Any other entry unheard (that one, Forward, or more than one away) is the runner's own `go` there (LLP 1115.000 D4.3). An entry given to `navigate` at the URL already shown, which this page did not write or which holds the visit shown or one the router no longer holds, is accepted though nothing changed: a `replace` can give the only entry a reload wrote the URL of the one beneath it, and refusing would hold Back there. An earlier visit at that URL is still refused: accepting it would leave the visits after it on the stack.
+  const step = owned && j === cursor - 1 && entry.id !== written[cursor]?.id, beneath = step && selected > 0 && routes[selected - 1].getAttribute("navigationKey") === String(entry.id), under = step && placeOf(last ?? {}).beneath?.split(",").at(-1) === String(entry.id);
   let back = beneath && !!backControl(nav), own = false, why = null;
   pop = { ua, entry: owned ? entry : stamped ? state : null };
   try {
@@ -1017,13 +1005,13 @@ function popped({ j, state, url, ua }) {
       back = step && (!!backControl(nav) || closedNone(selectedRoute(nav)));
       if (back) {
         why = pressBack(nav);
-      } else if (step) {
+      } else if (under) {
         hostBack?.(written[cursor].id);
       } else {
         hostGo?.(target);
       }
     }
-    const accepted = back ? last?.top === entry.id : (pop.op ?? (!owned || entry.id === last?.top ? last : null))?.url === target;
+    const accepted = back ? last?.top === entry.id : (pop.op ?? (!owned || entry.id === last?.top || !last?.visits?.some(([id]) => id === entry.id) ? last : null))?.url === target;
     if (accepted) {
       cursor = j ?? cursor;
       first = Math.min(first, cursor);
@@ -1043,7 +1031,7 @@ function popped({ j, state, url, ua }) {
       if (back) {
         log(`history: Back refused: ${why ?? `pressing the Back control did not select entry ${entry.id}`}; restoring the entry`);
       } else {
-        log(`history: ${own ? `${step ? "Back to" : "navigate"} ${JSON.stringify(target)} refused: the navigation root has no navigate handler (navigate=…), and the runner's own ${step ? `back from visit ${written[cursor].id}` : "go there"} committed no router change` : `${beneath ? `Back to ${JSON.stringify(target)} refused: route ${nav.getAttribute("navigationKey")} has no id="${nav.getAttribute("navigationBack")}" control, and` : `navigate ${JSON.stringify(target)} refused:`} the navigation root's navigate handler (navigate=…) committed no router change, or the root has none`}; restoring the entry`);
+        log(`history: ${own ? `${step ? "Back to" : "navigate"} ${JSON.stringify(target)} refused: the navigation root has no navigate handler (navigate=…), and the runner's own ${under ? `back from visit ${written[cursor].id}` : "go there"} committed no router change` : `${beneath ? `Back to ${JSON.stringify(target)} refused: route ${nav.getAttribute("navigationKey")} has no id="${nav.getAttribute("navigationBack")}" control, and` : `navigate ${JSON.stringify(target)} refused:`} the navigation root's navigate handler (navigate=…) committed no router change, or the root has none`}; restoring the entry`);
       }
       if (j !== null && j !== cursor) {
         go(cursor, j);
@@ -1148,6 +1136,7 @@ export const navigation = {
     // @ref LLP 1115.000 D4.14 — symbols and images inside pressables do not start picture drags.
     if (TABS || SPLITS) {
       globalThis.matchMedia?.(WIDE).addEventListener?.("change", () => navigation.project(root, log));
+      if (SPLITS && SHEETS) addEventListener("resize", () => { if (root?.querySelector('[data-navigationinspector="true"],[navigationInspector="true"]')) navigation.project(root, log); });
       onFold(() => navigation.project(root, log));
     }
     addEventListener("popstate", (event) => {
@@ -1195,7 +1184,7 @@ export const navigation = {
         // A route pushed inside a sheet goes Back to the route before it in the sheet, as Android's Back does there.
         for (const nav of [...root.querySelectorAll("[navigationBack]")].reverse()) {
           const route = selectedRoute(nav), routes = routesOf(nav), inSheet = route && sheetAt(routes, routes.indexOf(route)) >= 0;
-          if (!(inSheet || sheet(route)) || inertAncestor(route) || route.checkVisibility?.({ visibilityProperty: true }) === false) {
+          if (!(inSheet || sheet(route)) || (route?.getAttribute("data-exact-split") === "inspector" && !route.contains(document.activeElement)) || inertAncestor(route) || route.checkVisibility?.({ visibilityProperty: true }) === false) {
             continue;
           }
           event.preventDefault();
@@ -1292,7 +1281,7 @@ export const navigation = {
       for (const [stack, routes] of stacks.entries()) {
         const { found, headers } = facts[stack];
         detailRows(routes, found);
-        for (const index of BARS ? routes.keys() : []) {
+        if (BARS) for (const index of routes.keys()) {
           bars.set(routes[index], settleBar(nav, routes, index, found.width > 0, !!headers[index]));
         }
       }
@@ -1317,6 +1306,7 @@ export const navigation = {
       }
       if (key === undefined) {
         shownRoutes.delete(nav);
+        offerPage(nav, null);
         // No route is framed, so no stack of sheets is reached: one whose routes have left this root goes here.
         if (SHEETS) {
           for (const [stack, routes] of stacks.entries()) {
@@ -1337,50 +1327,56 @@ export const navigation = {
         }
       }
       for (const [stack, routes] of stacks.entries()) {
-        const { selected, presented, found, live, over, headers } = facts[stack], split = found.width;
+        const { selected, presented, found, live, over, headers, inspector, detailLive } = facts[stack], split = found.width;
         if (stack === at) {
           const before = shownRoutes.get(nav) ?? [], showing = routes.slice(0, selected + 1);
           shownRoutes.set(nav, showing);
           shown.set(nav, showing.map((route) => route.getAttribute("navigationKey")));
-          if (SHEETS && sheet(routes[selected]) && !before.includes(routes[selected])) {
+          if (SHEETS && sheet(routes[selected]) && inspector < 0 && !before.includes(routes[selected])) {
             slidesEnd(viewParent(routes[selected]));
           }
         }
-        const modal = over[presented], beneath = routes.findLastIndex((r, i) => i < presented && !over[i]);
+        const modal = over[presented] && inspector < 0, beneath = routes.findLastIndex((r, i) => i < presented && !over[i]);
         // a popover route the browser presents is nonmodal: the page under it stays live, with no scrim
-        const popover = SHEETS && stack === at && routePopover(nav, routes, presented, selected, { back: (route) => sheetBack(nav, route), project: () => navigation.project(root, log), find: liveById });
+        const popover = SHEETS && stack === at && inspector < 0 && routePopover(nav, routes, presented, selected, { back: (route) => sheetBack(nav, route), project: () => navigation.project(root, log), find: liveById });
         if (SHEETS) {
-          setScrim(panels[stack] ?? nav, shownAs(routes[presented]) === "modal" && !popover);
+          setScrim(panels[stack] ?? nav, shownAs(routes[presented]) === "modal" && !popover && inspector < 0);
         }
         if (stack === at && list) {
-          setInert(list, sheet(routes[presented]) && !popover || !!list.authoredInert);
+          setInert(list, sheet(routes[presented]) && !popover && inspector < 0 || !!list.authoredInert);
         }
         // a sheet is modal: the root's tab bar is inert beneath it, as the route it covers is (LLP 1115.000 D4.5)
         // The sheet each route shows in, and the sheets something shown is in.
-        const shownIn = routes.map((r, i) => sheetAt(routes, i));
+        const shownIn = routes.map((r, i) => i === inspector ? -1 : sheetAt(routes, i));
         const inUse = SHEETS && new Set(shownIn.filter((s, i) => s >= 0 && (i === selected || live && i === 0 || modal && (i >= beneath && i < presented || split > 0 && i === 0))));
         for (const [index, route] of routes.entries()) {
-          const active = index === selected || live && index === 0;
+          const active = index === selected || live && index === 0 || inspector >= 0 && index === detailLive;
           const covered = modal && (index >= beneath && index < presented || split > 0 && index === 0);
           // a sheet shows what it sits over: the page (in the strip above a narrow sheet) and any sheets between, which only the top one dims
           route.style.visibility = active || covered || heldRoutes.has(route) ? "" : "hidden";
           route.toggleAttribute("data-exact-covered", covered && !popover);
           setInert(route, !active && !(popover && covered) || arrivingRoutes.has(route) || !!route.authoredInert);
-          const column = !split ? null : index === 0 ? "list" : sheet(route) || shownIn[index] >= 0 ? null : "detail";
+          const column = !split ? null : index === 0 ? "list" : index === inspector ? "inspector" : sheet(route) || shownIn[index] >= 0 ? null : "detail";
           if (route.getAttribute("data-exact-split") !== column) {
             column ? route.setAttribute("data-exact-split", column) : route.removeAttribute("data-exact-split");
           }
+          route.toggleAttribute("data-exact-split-inspector", column === "detail" && inspector >= 0);
           route.style.setProperty("--exact-split", column ? `${split}px` : "");
           route.style.setProperty("--exact-split-detail", column ? `${found.detail}px` : "");
+          SPLITS && placeEdge(route, column === "list" ? split : column === "detail" ? found.detail : null, routes[0]);
+          route.style.setProperty("--exact-split-inspector", inspector >= 0 && (column === "detail" || column === "inspector") ? "320px" : "");
           sheetFrame(routes, index, shownIn, inUse, selected);
           appBarBack(nav, routes, index, active || covered, headers[index], bars.get(route));
           clearBar(route);
         }
+        // The route the window shows alone, the top or the one a sheet covers, or a split's detail beside its list
+        const alone = routes.findLast((r, i) => i <= selected && !sheet(r) && sheetAt(routes, i) < 0) ?? null;
+        stack === at && offerPage(nav, split && alone === routes[0] ? null : alone, split ? found.detail : 0);
         if (!SPLITS) {
           continue;
         }
         // A split's detail shown is the top, or the route a sheet covers; its row is the one whose press pushed it, or pushed a route beneath it in its column, else (a detail the app opened itself, at launch or after Back) the row the app says is current.
-        const detail = split ? routes.findLastIndex((r, i) => i > 0 && i <= selected && !sheet(r) && sheetAt(routes, i) < 0) : -1;
+        const detail = split ? routes.findLastIndex((r, i) => i > 0 && i <= selected && !sheet(r) && shownIn[i] < 0) : -1;
         let row = null;
         for (let i = detail; i > 0 && !row; i--) {
           row = rowOf.get(routes[i])?.isConnected ? rowOf.get(routes[i]) : null;
@@ -1402,13 +1398,15 @@ export const navigation = {
         const empty = split > 0 && detail < 0, own = ownPlaceholder(routes[0]), box = viewParent(routes[0]);
         const was = routes[0] && shownPlaceholders.get(routes[0]);
         if (routes[0]) { if (was && was !== own && ownPlaceholder(marked.get(was)) !== was) { was.removeAttribute("data-exact-split-placeholder"); } shownPlaceholders.set(routes[0], own); }
-        if (own) { own.toggleAttribute("data-exact-split-placeholder", empty); marked.set(own, routes[0]); }
+        if (own) { own.toggleAttribute("data-exact-split-placeholder", empty); marked.set(own, routes[0]); placeEdge(own, empty ? found.detail : null, routes[0]); }
         box?.toggleAttribute("data-exact-split-empty", empty && !own);
+        box && placeEdge(box, empty && !own ? found.detail : null, routes[0]);
+        box?.toggleAttribute("data-exact-split-inspector", empty && inspector >= 0);
         if (empty) {
           box.style.setProperty("--exact-split", `${split}px`);
           box.style.setProperty("--exact-split-detail", `${found.detail}px`);
-          own && routes[0].style.setProperty("--exact-split-gap", `${found.detail - split}px`);
-          own && routes[0].style.setProperty("--exact-split-pane", `${(routes[0].offsetParent ?? box).clientWidth - found.detail}px`);
+          box.style.setProperty("--exact-split-inspector", inspector >= 0 ? "320px" : "");
+          own && routes[0].style.setProperty("--exact-split-pane", `${(routes[0].offsetParent ?? box).clientWidth - found.detail - (inspector >= 0 ? 320 : 0)}px`);
         }
       }
     }
@@ -1418,6 +1416,7 @@ export const navigation = {
     globalThis.exact?.onProject?.(root);
     globalThis.exact?.wakeLockGlue?.projected(root);
     globalThis.exact?.orientationLockGlue?.projected(root);
+    projected();
     pageTitle();
   },
   // The agent's methods, which a production bake leaves out with the agent (LLP 1069.007 D2, LLP 1047.002 D4.1).

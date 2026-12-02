@@ -64,7 +64,7 @@ fn colors(node: &exact_kernel::NodeRef<'_>, out: &mut String) {
 /// `decoratingAncestors` reads them: a box out of flow or an atomic one (a
 /// button, a control) takes none from the boxes above it.
 fn propagated(kernel: &Kernel, leaf: &exact_kernel::NodeRef<'_>, owner: ViewId, out: &mut String) {
-    use exact_kernel::PositionType;
+    use exact_kernel::NodeType;
     let (mut underline, mut strike) = (None, None);
     // Inline runs up to the paragraph, then the boxes it stands in.
     let mut inside = leaf.id != owner;
@@ -97,7 +97,7 @@ fn propagated(kernel: &Kernel, leaf: &exact_kernel::NodeRef<'_>, owner: ViewId, 
     fn beyond(kernel: &Kernel, id: ViewId) -> Option<ViewId> {
         let node = kernel.node(id)?;
         // A popover is out of flow too (the kernel's top layer), unless sticky.
-        let out_of_flow = node.layout_position() == PositionType::Absolute;
+        let out_of_flow = node.layout_position().is_out_of_flow();
         let atomic = matches!(node.node_type, NodeType::Pressable | NodeType::Control);
         (!out_of_flow && !atomic).then_some(node.parent).flatten()
     }
@@ -141,7 +141,7 @@ pub(super) fn request(
             stack.extend(n.children().into_iter().rev().filter(|id| {
                 kernel
                     .node(*id)
-                    .is_some_and(|n| n.node_type == NodeType::Text)
+                    .is_some_and(|n| n.node_type == NodeType::Text && n.is_shown_run())
             }));
         }
     }

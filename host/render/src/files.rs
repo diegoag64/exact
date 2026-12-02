@@ -1,6 +1,7 @@
 //! The dist's files as the server names them (LLP 1048.000 D10): which
 //! paths are files, their types, and the build a URL names.
 
+use exact_web::document::NodeTables;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -21,14 +22,70 @@ pub(crate) fn content_files(dist: &Path) -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
+/// What a JavaScript shell's rendered pages are composed from besides the
+/// shell, read from the build's `.gen` beside it: the analyzed sheet
+/// (`page-style.json`, LLP 1048.007 D4) and the node tables. A build writes
+/// both, so a site that lacks one, or holds one that does not parse, is
+/// incomplete: its pages would carry the shell's whole sheet and no media
+/// ids. The error names the file.
+pub(crate) fn js_site(dist: &Path, shell: &str) -> Result<(crate::page::Js, NodeTables), String> {
+    let at = dist.join(".gen/page-style.json");
+    let named = |e: &dyn std::fmt::Display| format!("{}: {e}", at.display());
+    let rules = std::fs::read_to_string(&at).map_err(|e| named(&e))?;
+    let js = crate::page::Js::of(shell)?
+        .with_rules(&rules)
+        .map_err(|e| named(&e))?;
+    Ok((js, node_tables(dist)?))
+}
+
+/// Build-time tables for JavaScript-runtime pages: the node table
+/// (`.gen/nodes.json`; an error naming the file when it is absent or is not
+/// that table) and static media asset hashes (`routes.json` `mediaAssets`,
+/// #2541; none for a build without them).
+pub(crate) fn node_tables(dist: &Path) -> Result<NodeTables, String> {
+    let at = dist.join(".gen/nodes.json");
+    let named = |e: &dyn std::fmt::Display| format!("{}: {e}", at.display());
+    let bytes = std::fs::read(&at).map_err(|e| named(&e))?;
+    let mut tables = NodeTables::parse(&bytes)
+        .ok_or_else(|| named(&"it is not this build's node table; build the site again"))?;
+    tables.media_assets = std::fs::read(dist.join("routes.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|table| table.get("mediaAssets")?.as_object().cloned())
+        .map(|entries| {
+            entries
+                .into_iter()
+                .filter_map(|(from, hash)| Some((from, hash.as_str()?.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(tables)
+}
+
+/// Refuses a node table built from another plan than the one rendered: its
+/// classes and marks are that plan's, and would land on this one's elements.
+pub(crate) fn same_plan(tables: &NodeTables, plan: &exact_plan::Plan) -> Result<(), String> {
+    match tables.of(plan) {
+        true => Ok(()),
+        false => Err(
+            ".gen/nodes.json: it was built from another plan than the one rendered; \
+                      build the site again"
+                .into(),
+        ),
+    }
+}
+
 /// Whether a path names a file (its last segment has an extension the
-/// server knows as a type) rather than a page.
+/// server knows as a type) rather than a page. A Markdown address is a
+/// page's, as Bun's server has it (`FILE_EXTENSIONS`, scripts/origin.mjs).
 pub(crate) fn asset_shaped(path: &str) -> bool {
     let last = path.rsplit('/').next().unwrap_or("");
     last.rsplit_once('.').is_some_and(|(stem, extension)| {
         !stem.is_empty()
-            && extension != "html"
-            && content_type(&extension.to_ascii_lowercase()) != "application/octet-stream"
+            && !["html", "md"]
+                .iter()
+                .any(|page| extension.eq_ignore_ascii_case(page))
+            && content_type(extension) != "application/octet-stream"
     })
 }
 
@@ -96,7 +153,7 @@ pub(crate) fn static_file(dist: &Path, path: &str) -> Option<(PathBuf, &'static 
         return None;
     }
     let extension = file.extension().and_then(|e| e.to_str()).unwrap_or("");
-    if extension == "html" && !exact {
+    if extension.eq_ignore_ascii_case("html") && !exact {
         return None;
     }
     // The auth callback page (LLP 1069.006 D4): one page at exactly this path.
@@ -138,8 +195,11 @@ pub(crate) fn percent_decode(path: &str, allow_slash: bool) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// The media type of a file with this extension, in any letter case. Bun's
+/// server names the same for each extension it knows (`WEB_CONTENT_TYPES`,
+/// host/web/serve.mjs).
 pub(crate) fn content_type(extension: &str) -> &'static str {
-    match extension {
+    match extension.to_ascii_lowercase().as_str() {
         "html" => "text/html; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "wasm" => "application/wasm",
@@ -156,8 +216,22 @@ pub(crate) fn content_type(extension: &str) -> &'static str {
         "otf" => "font/otf",
         "woff" => "font/woff",
         "woff2" => "font/woff2",
-        "txt" | "wgsl" => "text/plain; charset=utf-8",
+        "txt" => "text/plain; charset=utf-8",
+        "md" => "text/markdown; charset=utf-8",
+        "wgsl" => "text/wgsl",
         "xml" => "application/xml",
+        "pdf" => "application/pdf",
+        "plan" => "application/vnd.exact.plan",
+        "model" => "application/vnd.exact.model",
+        "tex" => "application/vnd.exact.texture",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "vtt" => "text/vtt",
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "ogg" | "oga" => "audio/ogg",
         _ => "application/octet-stream",
     }
 }
@@ -165,6 +239,31 @@ pub(crate) fn content_type(extension: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_miss_is_a_file_where_its_extension_has_a_type_and_a_page_otherwise() {
+        for (path, file) in [
+            ("/favicon.ico", true),
+            ("/clips/intro.MP4", true),
+            ("/assets/ship.model", true),
+            ("/notes.md", false),
+            ("/notes.MD", false),
+            ("/old.html", false),
+            ("/old.Html", false),
+            ("/post/8", false),
+            ("/v1.2", false),
+            ("/.md", false),
+        ] {
+            assert_eq!(asset_shaped(path), file, "{path}");
+        }
+    }
+
+    #[test]
+    fn an_extension_names_its_type_in_any_letter_case() {
+        assert_eq!(content_type("MP4"), content_type("mp4"));
+        assert_eq!(content_type("Svg"), content_type("svg"));
+        assert_ne!(content_type("MP4"), "application/octet-stream");
+    }
 
     #[test]
     fn build_intermediates_are_neither_served_nor_compressed() {

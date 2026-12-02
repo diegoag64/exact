@@ -70,6 +70,7 @@ extension ExactSession {
     /// evaluation's end and the data's first requests, since the first apply
     /// posts the load before the draw does (LLP 1027.008 Q2).
     func loadCanvases() {
+        guard !drainingForQuit else { return }
         if runtime.evaluatesFromDraw, dataPreparing, preparedGeneration == generation { canvasesHeld = true; return }
         canvases.loadIfNeeded()
     }
@@ -79,6 +80,7 @@ extension ExactSession {
     private func releaseCanvases() {
         guard canvasesHeld else { return }
         canvasesHeld = false
+        guard !drainingForQuit else { return }
         canvases.loadIfNeeded()
         drainSurfaceWorkNow()
         frames.run(frames.hasWork)
@@ -195,9 +197,11 @@ extension ExactSession {
 
     /// The scene became active (iOS): the canvases follow, and a background
     /// task the system took back is begun again while there is work to finish.
+    /// It is the person's act, with no sample to wait for (LLP 1123 D6).
     public func becameActive() {
         frames.run(frames.hasWork)
         finishHold.becameActive()
+        personAct {}
     }
 
     /// How many module events the session holds before its runner can (the

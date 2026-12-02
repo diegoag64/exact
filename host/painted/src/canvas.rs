@@ -225,6 +225,9 @@ mod timers;
 #[cfg(target_os = "android")]
 pub use device::{configure, window, Told};
 #[cfg(target_os = "android")]
+#[path = "canvas/http_engine.rs"]
+pub(crate) mod http_engine;
+#[cfg(target_os = "android")]
 #[path = "canvas/jni.rs"]
 pub mod jni;
 #[cfg(target_os = "android")]
@@ -330,8 +333,8 @@ pub struct Recorder {
     planes: Vec<[f32; 9]>,
     /// Faces announced to the reader, by (file, index, weight, axes).
     fonts: HashMap<FontKey, u32>,
-    /// Files standing in for faces loaded from bytes, by blob id.
-    face_files: HashMap<u64, Option<Arc<str>>>,
+    /// The face last looked up, which the next run mostly shares.
+    last_font: Option<(FontKey, u32)>,
     /// Whether a face has an `opsz` axis, by blob id and index.
     optical: HashMap<(u64, u32), bool>,
     /// Pictures announced to the reader, by allocation, with a weak handle
@@ -427,7 +430,7 @@ impl Recorder {
             matrix: None,
             planes: Vec::new(),
             fonts: HashMap::new(),
-            face_files: HashMap::new(),
+            last_font: None,
             optical: HashMap::new(),
             images: HashMap::new(),
             next_image: 1,
@@ -531,28 +534,6 @@ impl Recorder {
         }
     }
 
-    /// A face loaded from bytes (a declared `font`) has no file for Android's
-    /// `Font`: its bytes are written once to `$HOME/.exact-fonts/`, named by
-    /// their hash, and that file stands in.
-    fn face_file(&mut self, font: &parley::FontData) -> Option<(Arc<str>, u32)> {
-        let blob = font.data.id();
-        if let Some(path) = self.face_files.get(&blob) {
-            return path.clone().map(|p| (p, font.index));
-        }
-        let bytes = font.data.data();
-        let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
-        });
-        let dir = std::path::Path::new(&std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
-            .join(".exact-fonts");
-        let path = dir.join(format!("{hash:016x}.ttf"));
-        let ok = path.exists()
-            || (std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&path, bytes).is_ok());
-        let path: Option<Arc<str>> = ok.then(|| Arc::from(path.to_string_lossy().as_ref()));
-        self.face_files.insert(blob, path.clone());
-        path.map(|p| (p, font.index))
-    }
-
     /// Length, then UTF-8 bytes padded to whole words.
     fn string(&mut self, s: &str) {
         let bytes = s.as_bytes();
@@ -568,6 +549,10 @@ impl Recorder {
 impl Backend for Recorder {
     fn name(&self) -> &'static str {
         "canvas"
+    }
+
+    fn hosts_native_elements(&self) -> bool {
+        true
     }
 
     fn begin(&mut self, width: f32, height: f32, scale: f32) {
@@ -600,7 +585,12 @@ impl Backend for Recorder {
             .images
             .iter()
             .filter(|(_, (_, weak, used))| {
-                !weak.alive() || (frames - used > self.idle && !weak.shared())
+                let limit = if weak.shared() {
+                    self.idle.saturating_mul(6)
+                } else {
+                    self.idle
+                };
+                !weak.alive() || frames - used > limit
             })
             .map(|(k, (id, _, _))| (*k, *id))
             .collect();
@@ -1013,11 +1003,20 @@ impl Backend for Recorder {
     fn shared_begin(&mut self, e: &crate::paint::SharedElement<'_>) -> bool {
         self.shared_open(e)
     }
+    fn shared_text(&mut self, content: Rect4, transform: Transform) {
+        self.shared_content(content, transform);
+    }
     fn shared_end(&mut self) {
         self.shared_close();
     }
     fn row_reusable(&self, id: u32, _: (f32, f32)) -> bool {
         self.shared_row_reusable(id)
+    }
+
+    fn row_names_native(&self, row: u32, id: ViewId) -> bool {
+        self.kept
+            .get(&row)
+            .is_some_and(|(ops, _)| self.layers.names_native(&ops[3..], id))
     }
 
     fn row_culled(&self, bounds: Rect4) -> bool {
@@ -1313,14 +1312,13 @@ impl<D: DataSource + Default> CanvasHost<D> {
             p.display_frame()
         }?;
         p.display_complete(&frame);
-        let wanted = p.present_wanted() || !self.launch.done();
-        if !self.launch.done() {
-            self.launch.recorded();
-        }
+        let launching = !self.launch.done();
         self.presents.painted(
             frame.carried(),
-            wanted,
-            !self.launch.done()
+            p.present_wanted(),
+            p.host().engine().held_latest(),
+            launching,
+            launching
                 && !p.module_pending()
                 && crate::launch_marks::items(&p.host().runner().outstanding()).is_empty(),
         );
@@ -1369,7 +1367,10 @@ impl<D: DataSource + Default> CanvasHost<D> {
     pub fn animating(&self, vsync_only: bool) -> bool {
         if vsync_only {
             return agent::clock(&self.p).is_none()
-                && (self.surfaces || self.p.wants_frames() || crate::surfaces::sensors::waiting());
+                && (self.surfaces
+                    || self.p.wants_frames()
+                    || self.p.host().canvas_wants_frame()
+                    || crate::surfaces::sensors::waiting());
         }
         self.p.dirty()
             || self.p.scroll_end_due().is_some_and(|due| due <= self.now())

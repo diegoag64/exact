@@ -1,6 +1,7 @@
 // Resources and mutations (LLP 1016): a resource's value, the arguments it settled with and its one ticket in flight;
 // a mutation's slot and its newest-winning, queued or parallel tickets; each request's reply lands in its own commit.
 import { sendRequest } from './request-send.js';
+import { takeSourceFault, takeSourceAnswer } from '../web/faults.js';
 import {
   conforms,
   eq,
@@ -37,6 +38,8 @@ import {
   Writes,
   Refused,
   Restoring,
+  unasked,
+  stood,
   Sched,
   Origin,
   Invocation,
@@ -69,20 +72,21 @@ const again = t => {
     if (why?.context) {
       // The parser can change this instance's props, close its gate or retire it.
       // Hold its value until the reply's commit has applied those changes.
-      const landing = r.landing = { out: Out, refresh: !!why.refresh, origin: why.origin };
+      const landing = r.landing = { out: Out, refresh: !!why.refresh, cause: why.cause ?? t.cause };
       const follow = () => {
         if (r.landing !== landing) return;
         r.landing = null;
         if (r.gone) return;
         say(`${r.name}: asked again, a with value changed while ticket ${t.id} was in flight`);
         const refresh = landing.refresh;
-        Origin.run(landing.origin, () => Invocation.run(refresh ? 0 : t.invocation, () => recommit(() => {
+        const followCause = refresh ? Origin.unowned(landing.cause) : Origin.ownedBy(landing.cause, t.cause.owner);
+        Origin.as(followCause, () => recommit(() => {
           if (refresh) R(r);
           else {
             r.failed = r.code = r.reason = r.error = undefined;
             r.revise();
           }
-        }, `follow-up ${r.name}`, r)), t.input);
+        }, `follow-up ${r.name}`, r));
       };
       (Out.followUps ??= []).push(Object.assign(() => { if (!deferForReplacement(follow)) follow(); }, {
         refused: () => { if (r.landing === landing) r.landing = null; },
@@ -98,15 +102,31 @@ const again = t => {
   // A store write outside a commit asks every store reader again (one whose answer has read the store so far, landed
   // or not), a failed one too, as the runner's commit after a module turn does (LLP 1146 D2): one in flight once its
   // reply lands, marked before that commit's checkpoint so a refusal keeps the mark, and one whose request may never
-  // land (a stream, a long poll, a held fetch) now.
-  lateReaders = () => {
+  // land (a stream, a long poll, a held fetch) now. A reader in flight is kept under `wrote` too, the cause of the
+  // app's own write (null for one with no cause, as another tab's), since its next ask reads what was written (the
+  // runner's `note_kept`).
+  lateReaders = (wrote = null) => {
     for (const r of Resources) {
-      if (reads(r) && r.ticket && !openEnded(r.ticket)) r.ticket.again = { ...r.ticket.again, refresh: true };
-      if (reads(r) && r.landing) r.landing.refresh = true;
+      if (!reads(r)) continue;
+      const t = r.ticket;
+      if (t && !openEnded(t)) {
+        t.again = { ...t.again, refresh: true };
+        if (wrote) {
+          t.cause = Origin.ownedBy(Origin.join(t.cause, wrote), t.cause?.owner ?? 0);
+          if (Origin.has(t.cause, 'tool') || t.cause.backgroundAction) r.askCause = Origin.unowned(t.cause);
+          if (t.again.cause) t.again.cause = Origin.join(t.again.cause, wrote);
+        }
+      }
+      if (r.landing) {
+        r.landing.refresh = true;
+        if (wrote) r.landing.cause = Origin.join(r.landing.cause, wrote);
+      }
     }
   },
+  // An idle reader is asked under the commit's cause; a commit with none (another tab's write) asks it under its last
+  // ask's.
   lateIdle = () => {
-    for (const r of Resources) if (reads(r) && (!r.ticket || openEnded(r.ticket))) R(r, true);
+    for (const r of Resources) if (reads(r) && (!r.ticket || openEnded(r.ticket))) R(r);
   };
 export { lateReaders, lateIdle };
 function sameBytes(a, b) {
@@ -138,9 +158,21 @@ const send = (t, land) => {
 
 function ask(source, args, name, mutation, forced, owner = mutation) {
   checkArguments(name, args);
-  if (mutation) mutation.requests++;
+  if (mutation) {
+    mutation.requests++;
+    if (!globalThis.__exactProduction) {
+      const sent = (Mutations.sent ??= Object.create(null));
+      sent[source] = { times: (sent[source]?.times ?? 0) + 1, last: args.slice() };
+    }
+  }
   if (['startActivity', 'updateActivity', 'endActivity'].includes(source))
     throw new Refusal(`${source} is not linked into this artifact`);
+  const answered = takeSourceAnswer(source);
+  if (answered !== null) return { v: answered.value };
+  if (!data.reserved?.[source]) {
+    const fault = takeSourceFault(source);
+    if (fault !== null) throw Object.assign(new Error(fault), { code: 'error', reason: '', sourceFault: true });
+  }
   let a;
   try {
     a = data.reserved?.[source]
@@ -151,10 +183,33 @@ function ask(source, args, name, mutation, forced, owner = mutation) {
     Out.push(...(data.thrown?.() ?? []));
     throw e;
   }
+  // A ticket hears its answer only once its commit stands (request-send.js `send`); the rejection of one a refused
+  // commit let go is no page error.
+  a?.promise?.then(undefined, () => {});
   // (a reaped build's lazy chunk fails here: the page loads again, generation-reload.js)
   return a && a.then
     ? (a.then(undefined, e => globalThis.exact?.generationGone?.(e)), { promise: a, call: a.call, madeBy: a.call })
     : a;
+}
+/** An answer in flight whose commit is refused is kept until the turn ends: its source has run, and a TypeScript
+ * source has sent what it fetches (ts-fetch.js `fetchOf`). The resource, or an element of the same list, that asks at
+ * the same arguments in that turn hears it (`heard`) in place of calling the source again, as the boot does after a
+ * refused adoption (mount.js). A refresh calls the source, and so does an ask in a later turn: by then the answer has
+ * run on with its ticket let go (ts-fetch.js `letGo`). A stream, an upload and an answer that sent on a socket, which
+ * the refusal took back, are not kept. A TypeScript answer's own effect (`flight`, ts-data.js) sends nothing: it tells
+ * the call whether the commit that asked it stood, and is told again by the commit that hears the answer. */
+function unheard(r, a, ans) {
+  if (!ans.promise || ans.stream || ans.upload || ans.effects?.some(effect => !effect.flight)) return;
+  const of = r.family ?? r, kept = [a, ans];
+  const refused = () => {
+    (of.unheard ??= []).push(kept);
+    queueMicrotask(() => (of.unheard = of.unheard.filter(k => k !== kept)));
+  };
+  stood(Object.assign(() => {}, { refused }));
+}
+function heard(r, a) {
+  const of = r.family ?? r, k = of.unheard?.findIndex(([b]) => equal(a, b)) ?? -1;
+  return k < 0 ? null : of.unheard.splice(k, 1)[0][1];
 }
 /** The reply to ticket `t` while its target `held()` it: a commit in which `f` takes the source's answer (a TypeScript
  * promise's value, or the parse of the outcome). Any refusal spends the reply: the ticket goes in a commit of its own,
@@ -164,7 +219,7 @@ function reply(t, name, source, held, f, next, gone) {
   // what the answer's module calls read (ts-data.js `__exact_module`); not `call.held`, held.js's count of its held
   // fetches
   if (t.call) t.call.wanted = held;
-  const land = o => Origin.run(t.askOrigin, () => Invocation.run(t.invocation, () => {
+  const land = o => Origin.as(t.cause, () => {
     if (
       commit(
         () => {
@@ -196,7 +251,7 @@ function reply(t, name, source, held, f, next, gone) {
     recommit(() => {
       if (t.r) again(t);
     }, 'a failed request');
-  }), t.input);
+  });
   return o => {
     if (!deferForReplacement(() => land(o))) return land(o);
   };
@@ -308,6 +363,7 @@ export function res(
         r.stand = null;
       }
       r.landing = null;
+      r.deferred = null;
       r.asleep = r.slept = true;
       r.forced = r.rev = r.reconciling = r.launch = false;
       if (!r.ticket?.upload) release();
@@ -374,8 +430,8 @@ export function res(
                 id: ++Ticket,
                 name,
                 owner: r,
-                invocation: t.invocation,
-                askOrigin: t.askOrigin,
+                cause: t.cause,
+                get invocation() { return this.cause.owner; },
                 args: t.args,
                 forced: t.forced,
                 req,
@@ -435,6 +491,9 @@ export function res(
         // `asked`: the overlay's arguments while a placeholder stands; a refused commit put `failed` back, and `fail`
         // follows it there too
         const a = (r.asked = args());
+        // A refused commit's settle asks nothing, and the next commit reads this again; one waiting for its source is
+        // asked as the source becomes ready (`data.ready`).
+        if (Restoring && !r.waiting) unasked(m.n);
         // Hold the landed value during its own reply commit and outside commits
         // (while the tree flushes); a later commit must still evaluate new arguments
         // so refusals roll back immediately.
@@ -494,23 +553,29 @@ export function res(
           if (r.ticket && equal(a, r.ticket.args)) return r.value;
         }
         // A later commit that asks the resource again supersedes any deferred
-        // follow-up while preserving an owed forced refresh policy and origin.
+        // follow-up while preserving an owed forced refresh policy and cause.
         const pendingRefresh = !!r.landing?.refresh;
-        const pendingOrigin = r.landing?.origin;
+        const pendingCause = r.landing?.cause;
         r.landing = null;
         let ans;
         Inspections.begin(r);
         // the launch's own ask is sent as an ordinary one (LLP 1162.000 D1; `Runner::launch` in the runner)
         const refresh = (forced && waited !== true) || pendingRefresh || r.forcedIn === Out;
         if (refresh) r.forcedIn = Out;
-        // Device re-asks keep the reader's last ask origin, but belong to no invocation (LLP 1133.023 D7): a call's ask
-        // they let go, however they answer, supersedes the call.
+        // Device re-asks keep the reader's last/waiting ask cause, owned by no invocation (LLP 1133.023 D7, D7a): a
+        // call's ask they let go, however they answer, supersedes the call.
         if (globalThis.__exactRender && !globalThis.__exactProduction) r.renderUrls = new Set();
-        const invocation = reasking ? 0 : Invocation.id;
-        const baseOrigin = reasking ? r.askOrigin ?? 'app' : Origin.now();
-        const origin = pendingOrigin ? Origin.least(pendingOrigin, baseOrigin) : baseOrigin;
+        const ownCurrent = Origin.current && !Origin.current.none ? Origin.current : null;
+        let baseCause;
+        if (reasking || !ownCurrent) {
+          const prior = [r.askCause, r.deferred?.[0], ownCurrent].filter(Boolean);
+          baseCause = prior.length ? Origin.unowned(prior.reduce(Origin.join)) : Origin.none();
+        } else {
+          baseCause = ownCurrent;
+        }
+        const cause = Origin.noInput(pendingCause ? Origin.join(pendingCause, baseCause) : baseCause);
         try {
-          ans = Origin.run(origin, () => Invocation.run(invocation, () => ask(source, a, name, false, refresh, r)));
+          ans = Origin.as(cause, () => (!forced && !rev && heard(r, a)) || ask(source, a, name, false, refresh, r));
           // what its source sent on a socket goes once this commit stands (LLP 1016.000 D7, amended 2026-10-18)
           Out.push(...(ans?.effects ?? []));
         } catch (e) {
@@ -520,9 +585,9 @@ export function res(
           for (const t of data.threwWatches?.() ?? []) (r.watches ??= new Set()).add(t);
           if (e instanceof Refusal && !(reconciling && e instanceof Failed)) throw e;
           if (e.refuse && !reconciling) throw new Failed(`resource ${name}: ${e.message}`);
-          if (globalThis.__exactRender) hold();
+          if (globalThis.__exactRender || e?.sourceFault) hold();
           // its newest ask failed: an older one in flight is let go
-          return Invocation.run(invocation, () => fails(a, String(e?.message ?? e), failureCode(e), failureReason(e)));
+          return Origin.as(cause, () => fails(a, String(e?.message ?? e), failureCode(e), failureReason(e)));
         }
         // a fresh answer's topics replace the last's (LLP 1016.002 D2), a later turn's joining them
         if (ans && ans.store) r.store = true;
@@ -542,11 +607,13 @@ export function res(
             } catch {
               throw e;
             }
-            return Invocation.run(invocation, () => fails(a, String(e?.message ?? e), 'shape'));
+            return Origin.as(cause, () => fails(a, String(e?.message ?? e), 'shape'));
           }
+          r.askCause = Origin.unowned(cause);
+          r.deferred = null;
           if (stood) revalidated(name, ...stood);
           if (r.ticket) {
-            Invocation.run(invocation, () => Invocation.letGo(r.ticket));
+            Origin.as(cause, () => Invocation.letGo(r.ticket));
             say(`forget ticket ${r.ticket.id} (${name})`);
             r.ticket = null;
           }
@@ -566,11 +633,13 @@ export function res(
         ) {
           say(`keep request ${r.ticket.id} (${name}): the same request for newer arguments`);
           const t = r.ticket;
+          t.cause = Origin.ownedBy(Origin.join(t.cause, cause), t.cause.owner);
+          if (t.cause.call || t.cause.backgroundAction) r.askCause = Origin.unowned(t.cause);
           if (r.context && t.waiting !== undefined && !t.refused && !t.upload && !t.stream && plainRead(t.req) && plainRead(ans.req)) {
             t.again = {
               refresh: t.again?.refresh,
               context: t.again?.context || !equal(a.slice(-r.context), t.args.slice(-r.context)),
-              origin: Origin.least(t.again?.origin ?? t.askOrigin, origin),
+              cause: Origin.join(t.again?.cause ?? t.cause, cause),
             };
           }
           r.ticket.args = a;
@@ -583,12 +652,12 @@ export function res(
             id: ++Ticket,
             name,
             owner: r,
-            invocation,
-            askOrigin: origin,
+            cause,
+            get invocation() { return this.cause.owner; },
             args: a,
             forced: refresh,
             // The origin of the commit that asked it (LLP 1133.036 D6), which the host sends it as.
-            req: ans.req && { ...ans.req, forced: refresh, origin },
+            req: ans.req && { ...ans.req, forced: refresh, origin: cause.origin },
             promise: ans.promise,
             call: ans.call,
             madeBy: ans.madeBy,
@@ -599,15 +668,17 @@ export function res(
             generation: r.inspection?.request,
           };
           if (t.call) t.call.ticket = t;
-          r.askOrigin = origin;
+          r.askCause = Origin.unowned(cause);
+          r.deferred = null;
           stands();
           if (r.ticket) {
-            Invocation.run(invocation, () => Invocation.letGo(r.ticket));
+            Origin.as(cause, () => Invocation.letGo(r.ticket));
             say(`forget ticket ${r.ticket.id} (${name})`);
           }
           r.ticket = t;
           flag(pend, true);
           send(t, land(t));
+          unheard(r, a, ans);
           return r.value;
         }
         // Not ready (Rust loads after first paint): the bake's answer stands, not pending, asked at `ready` as at
@@ -628,17 +699,20 @@ export function res(
         // a build-time answer stands in for any arguments until the source answers, as the runner's `stale`
         if (r.stand === 'build') r.stale = true;
         stands();
+        // Keep the waiting ask's cause for `data.ready` (runner `note_deferred`, provenance.rs).
+        r.deferred = r.deferred && equal(a, r.deferred[1]) ? [Origin.join(cause, r.deferred[0]), a] : [cause, a];
         if (!r.waiting) {
           r.waiting = true;
           data.ready(() => {
             r.waiting = false;
+            const readyCause = r.deferred?.[0] ?? r.askCause ?? Origin.person();
             r.forced = r.reconciling = true;
             r.baked ||= shown;
-            recommit(() => {
+            Origin.as(readyCause, () => recommit(() => {
               r.ov = null;
               W(ver, ver.n.v + 1);
               W(pend, false);
-            }, `data ready ${name}`);
+            }, `data ready ${name}`));
           });
         }
         return r.value;
@@ -683,12 +757,14 @@ export function res(
       r.slept,
       r.watches,
       r.launch,
-      r.askOrigin,
+      r.askCause,
       r.renderCall,
       r.stand,
       r.stale,
       r.asked,
       r.landing,
+      r.deferred,
+      r.ticket?.cause,
     ],
     restore: x => {
       [r.value, r.settled, r.ticket] = x;
@@ -696,6 +772,7 @@ export function res(
         r.ticket.args = x[3];
         r.ticket.again = x[8];
         r.ticket.generation = x[16];
+        if (x[31]) r.ticket.cause = x[31];
       }
       r.store = x[4];
       r.failed = x[5];
@@ -714,12 +791,13 @@ export function res(
       r.slept = x[21];
       r.watches = x[22];
       r.launch = x[23];
-      r.askOrigin = x[24];
+      r.askCause = x[24];
       r.renderCall = x[25];
       r.stand = x[26];
       r.stale = x[27];
       r.asked = x[28];
       r.landing = x[29];
+      r.deferred = x[30];
       write(pend.n, x[19]);
       // and what it shows is read again, from what was put back
       write(ver.n, ver.n.v + 1);
@@ -761,6 +839,7 @@ export function res(
     return f ? [f[3] || f[1], f[2], f[3]] : null;
   };
   m.n.resource = r;
+  r.node = m.n;
   m.r = r;
   return m;
 }
@@ -785,6 +864,8 @@ export function mut(name, slot, refreshes, type, mode) {
     queue: mode === 1,
     parallel: mode === 2,
     tickets: [],
+    unsent: [],
+    waiting: false,
     sends: 0,
     concluded: 0,
     pend,
@@ -793,9 +874,10 @@ export function mut(name, slot, refreshes, type, mode) {
   // an assignment or a newer send forgets nothing (LLP 1092 D4, LLP 1161.000 D4); `out`: `t` is no longer in flight,
   // whether `m` is still pending
   const keeps = () => !!(m.wait || m.parallel),
+    pendingNow = () => !!(m.ticket || m.tickets.length || m.unsent.length || m.wait?.length),
     out = t => {
       m.tickets = m.tickets.filter(x => x !== t);
-      return m.tickets.length > 0 || !!m.wait?.length;
+      return m.tickets.length > 0 || m.unsent.length > 0 || !!m.wait?.length;
     };
   // a send's reply landed or it failed without one: whether its outcome reaches the slot and the failure, as no later
   // send has concluded (D4)
@@ -836,7 +918,7 @@ export function mut(name, slot, refreshes, type, mode) {
         if (p.req) {
           const req = { ...p.req, origin: t.req?.origin };
           if (o.more) {
-            const n = { id: ++Ticket, name, owner: m, invocation: t.invocation, askOrigin: t.askOrigin, input: t.input, source: t.source, args: t.args, req, write: t.write, send: t.send };
+            const n = { id: ++Ticket, name, owner: m, cause: t.cause, get invocation() { return this.cause.owner; }, source: t.source, args: t.args, req, write: t.write, send: t.send };
             if (m.parallel) m.tickets = [...m.tickets.filter(x => x !== t), n];
             else m.ticket = n;
             send(n, land(n));
@@ -853,7 +935,7 @@ export function mut(name, slot, refreshes, type, mode) {
           if (!o.more) W(pend, out(t));
         } else {
           if (!o.more) m.ticket = null;
-          W(pend, !!m.wait?.length);
+          W(pend, !!(m.unsent.length || m.wait?.length));
         }
         Ov.land(m, p.v, t.write);
         // a reply concluding after a later send's leaves the slot (LLP 1161.000 D4)
@@ -874,21 +956,58 @@ export function mut(name, slot, refreshes, type, mode) {
         if (m.parallel) write(pend.n, out(t));
         else {
           m.ticket = null;
-          write(pend.n, !!m.wait?.length);
+          write(pend.n, !!(m.unsent.length || m.wait?.length));
         }
         m.ended(t.write);
       },
     );
+  const armReady = () => {
+    Out.push(() => {
+      if (m.waiting || !m.unsent.length || m.gone) return;
+      m.waiting = true;
+      data.ready(() => {
+        m.waiting = false;
+        drainUnsent();
+      });
+    });
+  };
+  const drainUnsent = () => {
+    while (!m.gone && m.unsent.length) {
+      const entry = m.unsent[0];
+      entry.stillWaiting = false;
+      const ok = Origin.as(entry.cause, () =>
+        commit(() => {
+          if (m.gone || m.unsent[0] !== entry) return;
+          m.unsent = m.unsent.slice(1);
+          M(m, entry.source, entry.args, entry);
+        }, `data ready ${name}`),
+      );
+      if (entry.stillWaiting) break;
+      if (ok === false) {
+        const e = Refused;
+        m.unsent = m.unsent.filter(x => x !== entry);
+        if (concludes(entry))
+          write(fail.n, [e?.reason || failureCode(e), String(e?.message ?? e), e?.reason || '']);
+        write(pend.n, pendingNow());
+        m.ended(entry.write);
+        say(`send ${name} failed: ${e?.message ?? e}; it ends unsent`);
+        Origin.as(entry.cause, () => recommit(() => {}, `a failed queued send`));
+      }
+    }
+  };
   Object.assign(m, {
     // A queue's or a parallel mutation's assignment forgets nothing (LLP 1092 D4, LLP 1161.000 D4).
     forget(undo) {
       undo?.push([fail.n, fail.n.v]);
       write(fail.n, null);
-      if (m.ticket && !keeps()) {
-        Invocation.letGo(m.ticket, true);
-        say(`forget ticket ${m.ticket.id} (${name})`);
-        m.ticket = null;
-        undo.push([pend.n, pend.n.v]);
+      if (!keeps() && (m.ticket || m.unsent.length)) {
+        if (m.ticket) {
+          Invocation.letGo(m.ticket, true);
+          say(`forget ticket ${m.ticket.id} (${name})`);
+          m.ticket = null;
+        }
+        m.unsent = [];
+        undo?.push([pend.n, pend.n.v]);
         write(pend.n, false);
       }
       if (!keeps()) shown(Ov.endPending(m), undo);
@@ -900,31 +1019,36 @@ export function mut(name, slot, refreshes, type, mode) {
       return !!re;
     },
     send(source, args, undo, own) {
+      const retrying = own && typeof own === 'object' ? own : null;
       // the 65th in flight refuses (LLP 1161.000 D2); `at`, its place in send order
-      if (m.parallel && m.tickets.length >= BOUND) throw new Refusal(`QueueFull { mutation: ${JSON.stringify(name)} }`);
-      const at = m.parallel ? ++m.sends : 0;
+      if (!retrying && m.parallel && m.tickets.length + m.unsent.length >= BOUND)
+        throw new Refusal(`QueueFull { mutation: ${JSON.stringify(name)} }`);
+      const at = retrying ? retrying.send : m.parallel ? ++m.sends : 0;
       // its write shows from here (a queue's next was accepted as it began to wait)
       if (!own) shown(Ov.accept(m, source, args), undo);
       // A queue's send waits unless the mutation is free; `own` is a `next`'s, whose ask refusing drops it
       // (LLP 1092 D3).
       if (m.wait && !own && Sched.hold(m, source, args, undo)) return;
+      const writeId = retrying ? retrying.write : Ov.asked(m);
       undo.push([fail.n, fail.n.v]);
       write(fail.n, null);
+      const prevSent = !globalThis.__exactProduction ? Mutations.sent?.[source] : undefined;
       let a;
       try {
         a = ask(source, args, name, m);
-        if (!a || !('v' in a || a.req || a.promise || a.stream)) throw new Refusal(`${name}: its source is not ready`);
-        if ('v' in a && type && !conforms(a.v, type, [0], m.checked))
+        if (a && !('v' in a || a.req || a.promise || a.stream))
+          throw new Refusal(`${name}: its source is not ready`);
+        if (a && 'v' in a && type && !conforms(a.v, type, [0], m.checked))
           throw new Refusal(`${name}: the answer does not conform to its shape`);
       } catch (e) {
         if (e instanceof Refusal || e?.refuse || e?.kind === 'UnknownSource') {
-          if (own) Sched.own = e;
+          if (own === true) Sched.own = e;
           throw e;
         }
-        m.forget(undo);
-        m.ended(Ov.asked(m));
+        if (!retrying) m.forget(undo);
+        m.ended(writeId);
         undo.push([pend.n, pend.n.v]);
-        write(pend.n, m.tickets.length > 0 || !!m.wait?.length);
+        write(pend.n, pendingNow());
         concludes({ send: at });
         const reason = failureReason(e);
         undo.push([fail.n, fail.n.v]);
@@ -932,34 +1056,76 @@ export function mut(name, slot, refreshes, type, mode) {
         say(`send ${name} failed: ${e?.message ?? e}; it ends unsent`);
         return;
       }
+      // A send made before its data module has loaded waits for `data.ready`, pending, as the runner's `unsent`
+      // does (commit.rs), instead of refusing the whole action.
+      if (!a) {
+        m.requests--;
+        if (!globalThis.__exactProduction && Mutations.sent) {
+          if (prevSent) Mutations.sent[source] = prevSent;
+          else delete Mutations.sent[source];
+        }
+        if (retrying) {
+          retrying.stillWaiting = true;
+          m.unsent = [retrying, ...m.unsent];
+        } else {
+          const cause = Origin.cause();
+          const entry = {
+            source,
+            args,
+            write: writeId,
+            send: at,
+            cause,
+            get invocation() { return this.cause.owner; },
+          };
+          if (!keeps()) {
+            if (m.ticket) {
+              Invocation.letGo(m.ticket, true);
+              say(`forget ticket ${m.ticket.id} (${name})`);
+              m.ticket = null;
+            }
+            m.unsent = [entry];
+          } else {
+            m.unsent = [...m.unsent, entry];
+          }
+        }
+        undo.push([pend.n, pend.n.v]);
+        write(pend.n, true);
+        armReady();
+        return;
+      }
       Out.push(...(a.effects ?? []));
       if ('v' in a) {
         m.checked = a.v;
-        Ov.land(m, a.v);
+        Ov.land(m, a.v, writeId);
         // answered at once, it replaces one still in flight (newest wins): the older reply is not wanted
-        m.forget(undo);
-        concludes({ send: at });
-        landWrite(a.v, undo);
-        // a queue: pending while one waits
-        if (m.wait && pend.n.v !== !!m.wait.length) {
+        if (!retrying) m.forget(undo);
+        else if (!keeps() && m.ticket) {
+          Invocation.letGo(m.ticket, true);
+          say(`forget ticket ${m.ticket.id} (${name})`);
+          m.ticket = null;
+        }
+        if (concludes({ send: at })) landWrite(a.v, undo);
+        // update pending (e.g. a queue or parallel send with more still waiting/in flight)
+        const still = pendingNow();
+        if (pend.n.v !== still) {
           undo.push([pend.n, pend.n.v]);
-          write(pend.n, !!m.wait.length);
+          write(pend.n, still);
         }
       } else {
+        const cause = Origin.cause();
         const t = {
           id: ++Ticket,
           name: m.name,
           owner: m,
-          invocation: Invocation.id,
-          askOrigin: Origin.now(),
-          input: Origin.input,
+          cause,
+          get invocation() { return this.cause.owner; },
           source,
           args,
-          req: a.req && { ...a.req, origin: Origin.now() },
+          req: a.req && { ...a.req, origin: cause.origin },
           promise: a.promise,
           call: a.call,
           stream: a.stream,
-          write: Ov.asked(m),
+          write: writeId,
           send: at,
         };
         if (t.call) t.call.ticket = t;
@@ -967,6 +1133,7 @@ export function mut(name, slot, refreshes, type, mode) {
         else {
           Invocation.letGo(m.ticket, true);
           m.ticket = t;
+          if (!keeps()) m.unsent = [];
         }
         undo.push([pend.n, pend.n.v]);
         write(pend.n, true);

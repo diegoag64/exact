@@ -267,7 +267,7 @@ impl Collection {
         if let Some(g) = self.geometry.as_ref().filter(|_| !self.port_unknown) {
             if self.already_satisfied(u, position, align, within, g.offset) {
                 self.end_into_view(IntoViewStatus::Done);
-                advance(&mut self.revision)?;
+                self.bump_revision()?;
                 return Ok(());
             }
         }
@@ -278,14 +278,14 @@ impl Collection {
             if self.correction.is_some_and(|c| c.from.is_none()) {
                 self.correction = None;
             }
-            advance(&mut self.revision)?;
+            self.bump_revision()?;
             return Ok(());
         }
         self.admit(u, frames, position, align, smooth, within)?;
         if let Some(t) = &mut self.target {
             t.moved = true;
         }
-        advance(&mut self.revision)?;
+        self.bump_revision()?;
         Ok(())
     }
     /// Align row `position` by `align` from where the port now is, build
@@ -312,6 +312,7 @@ impl Collection {
                     offset,
                     from: None,
                     smooth,
+                    to_end: false,
                 });
             }
             None => {
@@ -321,17 +322,12 @@ impl Collection {
                     offset,
                     from: None,
                     smooth: false,
+                    to_end: false,
                 });
             }
         }
-        self.realize_window_with_row(
-            u,
-            frames,
-            false,
-            CollectionFill::default(),
-            Some(position),
-            false,
-        )
+        let fill = self.own_fill();
+        self.realize_window_with_row(u, frames, false, fill, Some(position), Leaving::Own)
     }
     /// Whether the request under way waits for the reader's scroll or for a
     /// report of where the port is (§2.6).
@@ -643,6 +639,7 @@ impl Collection {
             offset: desired,
             from: None,
             smooth: target.smooth,
+            to_end: false,
         });
         // Landing after a wait is the request's first move, uncounted, as
         // `begin_into_view`'s is
@@ -810,7 +807,7 @@ impl Tree {
         let cancelled = list.end_into_view(IntoViewStatus::Cancelled);
         if cancelled || list.correction.is_some() {
             list.correction = None;
-            advance(&mut list.revision)?;
+            list.bump_revision()?;
         }
         if list.mounted.iter().any(|row| row.position == index) {
             return Ok(true);
@@ -821,7 +818,7 @@ impl Tree {
         list.at_end = false;
         list.admit(u, &frames, index, Align::Nearest, false, None)?;
         list.correction = None;
-        advance(&mut list.revision)?;
+        list.bump_revision()?;
         Ok(true)
     }
 

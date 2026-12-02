@@ -229,7 +229,11 @@ export async function waitForInflight(deadline, includeRequests = false) {
 async function settleGpu(wakes = false) {
   loadGpuIfNeeded();
   await host.gpuLoading;
-  return await globalThis.exact.gpu?.settled(wakes) ?? [];
+  if (globalThis.exact.gpu) return await globalThis.exact.gpu.settled(wakes);
+  if (host.gpuFailedPermanent) return [];
+  return (globalThis.exact.pendingSurfaces ?? [])
+    .filter((s) => s.generation === globalThis.exact.generation)
+    .map((s) => ({ name: `GPU module ${s.name}`, canvas: s.id }));
 }
 function gpuPendingReply(request, pending) {
   const names = pending.map((item) => item.name ?? "GPU work");
@@ -248,7 +252,7 @@ export function agentInputReady() {
     return Promise.resolve();
   }
   return loadOnce(host, "agentInputLoading", () => loadAfterPaint("./agent-input.js", "agentInput").then((helpers) => {
-    ({guestOutline: host.guestOutline, guestTap: host.guestTap, guestType: host.guestType, reveal: host.reveal, backButton: host.backButton, viewBox: host.viewBox, textBaseline: host.textBaseline, layoutBoxes: host.layoutBoxes, scrollRange: host.scrollRange, selectAll: host.selectAll, typeControl: host.typeControl, glidesSettled: host.glidesSettled, scrollsSeen: host.scrollsSeen} = helpers);
+    ({guestOutline: host.guestOutline, guestTap: host.guestTap, guestType: host.guestType, reveal: host.reveal, backButton: host.backButton, viewBox: host.viewBox, textBaseline: host.textBaseline, layoutBoxes: host.layoutBoxes, scrollRange: host.scrollRange, selectAll: host.selectAll, typeControl: host.typeControl, typeRefusal: host.typeRefusal, glidesSettled: host.glidesSettled, scrollsSeen: host.scrollsSeen} = helpers);
     helpers.watchGlides?.();
     // a scroller gliding on its own holds `clock settle` (agent-input.js)
   }));
@@ -349,9 +353,9 @@ function agentReply(request) {
             stream.retrying = { attempt, inMs: Math.max(0, Math.round(at - performance.now())), error };
           }
         }
-        /* a long poll's backoff (LLP 1016.000 D8), which only the page sees */ const faults = globalThis.__exactFaults?.entries;
+        /* a long poll's backoff (LLP 1016.000 D8), which only the page sees */ const faults = globalThis.__exactFaults?.entries?.filter((f) => f.family !== "source");
         if (faults?.length) {
-          st.faults = faults;
+          st.faults = [...(st.faults ?? []), ...faults];
         }
         // LLP 1103 D3 (faults.js keeps the table there)
         const r2 = (x) => Math.round(x * 100) / 100;
@@ -487,6 +491,7 @@ function agentReply(request) {
           return batch.error == null ? tagged({ dropped: true }) : { error: batch.error };
         }
         if (request.faults) {
+          if ("failSource" in request.faults || "passSource" in request.faults || "answerSource" in request.faults) return tagged(ask(request));
           return loadAfterPaint("./faults.js", "faults").then((m) => tagged(m.faultOp(request.faults)));
         }
         /* LLP 1103 D3: a fetch fault, a form of `prefer` */
@@ -618,7 +623,7 @@ function agentReply(request) {
       case "type": {
         const frame = views.get(request.id);
         if (frame?.hasAttribute("navigationBack") && request.key == null) {
-          const batch = globalThis.exact.navigate(request.text ?? "");
+          const batch = globalThis.exact.navigate(request.text ?? "", true);
           return {
             typed: request.id,
             delivery: "recognized",
@@ -626,7 +631,7 @@ function agentReply(request) {
             ...batch.error ? { error: batch.error } : {}
           };
         }
-        return typedControl(frame) && request.key == null ? host.typeControl(frame, request, inertAncestor, settleValue) : frame instanceof HTMLIFrameElement ? host.guestType(frame, request) : { guest: false };
+        return typedControl(frame) && request.key == null ? host.typeControl(frame, request, inertAncestor, settleValue) : host.typeRefusal(frame, request, inertAncestor) ?? (frame instanceof HTMLIFrameElement ? host.guestType(frame, request) : { guest: false });
       }
       case "clock": // then the offset at the new virtual date, in case it crossed a DST change (LLP 1069.007 D2)
       return clock(request).then((r) => {
@@ -641,9 +646,9 @@ function agentReply(request) {
       case "reveal": return tagged(host.reveal(views.get(request.id), request.id, inertAncestor));
       // before a tap or a type (agent-input.js)
       case "axStamp":
-        // @ref LLP 1080.002 D4 — each live view's id where CDP's DOM snapshot reads it, and the document's nonce
+        // @ref LLP 1080.002 D4 — each live element view's id where CDP's DOM snapshot reads it, and the document's nonce
         for (const [id, el] of views) {
-          if (el.isConnected && el.getAttribute("data-agent-view") !== String(id)) {
+          if (el.nodeType === 1 && el.isConnected && el.getAttribute("data-agent-view") !== String(id)) {
             el.setAttribute("data-agent-view", id);
           }
         }

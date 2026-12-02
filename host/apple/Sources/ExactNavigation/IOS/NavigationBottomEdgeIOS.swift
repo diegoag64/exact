@@ -7,6 +7,14 @@ extension NavigationHost {
     /// (LLP 1116 D2). Its bottom inset takes the route's cover so in-flow content clears
     /// the bar once. The cover still places an absolute footer above the bar.
     func reachBottom(_ c: RouteController, in stack: UIViewController, presented: Bool) {
+        #if os(iOS)
+        // Under the owner layout the bottom edge follows the scroller the route registers there (`registerEdges`), and
+        // the writer holds its insets and policy
+        if presenter.session?.ownerLayout == true {
+            if c.contentScrollView(for: .bottom) !== c.automaticBottomScroll { c.projectContentScrollView(c.automaticBottomScroll, for: .bottom) }
+            return
+        }
+        #endif
         let target = bottomEdgeScroller(of: c, in: stack, presented: presented)
         let projects = !c.nativeContentScrollEdges.contains(.bottom)
         // Collapse has already chosen the adjustment for a shared scroll view. A bottom-only scroller takes UIKit's
@@ -16,11 +24,13 @@ extension NavigationHost {
         let shown = shownScroll(target)
         let arranged = shown.map { arrangementInsets($0, in: c) } ?? false
         let wanted: UIScrollView.ContentInsetAdjustmentBehavior = RouteGeometry.insetsNoTop(c.node) && !arranged ? .never : .automatic
-        let needsAdjustment = shown != nil && target !== c.collapseScroll && shown?.contentInsetAdjustmentBehavior != wanted
+        let needsAdjustment = shown.map { !$0.writerHolds && $0.contentInsetAdjustmentBehavior != wanted } == true && target !== c.collapseScroll
         guard needsAdjustment || c.edgeScroll !== target || (projects && c.contentScrollView(for: .bottom) !== c.automaticBottomScroll) else { return }
-        if let old = c.edgeScroll, old !== target, let sv = old.scrollView, old !== c.collapseScroll, !arrangementInsets(sv, in: c) { sv.contentInsetAdjustmentBehavior = .never }
+        if let old = c.edgeScroll, old !== target, let sv = old.scrollView, old !== c.collapseScroll, !sv.writerHolds, !arrangementInsets(sv, in: c) {
+            sv.contentInsetAdjustmentBehavior = .never
+        }
         if projects, let previous = c.contentScrollView(for: .bottom), previous !== target?.scrollView,
-           previous !== c.collapseScrollView, !arrangementInsets(previous, in: c) { previous.contentInsetAdjustmentBehavior = .never }
+           previous !== c.collapseScrollView, !previous.writerHolds, !arrangementInsets(previous, in: c) { previous.contentInsetAdjustmentBehavior = .never }
         c.edgeScroll = target
         // A scroller at its start stays there as its adjustment changes, either
         // way; one scrolled keeps its offset, its content where it was. One
@@ -32,7 +42,7 @@ extension NavigationHost {
             let atStart = abs(sv.contentOffset.y + sv.adjustedContentInset.top) <= 0.5
             sv.contentInsetAdjustmentBehavior = wanted
             if atStart, sv.contentOffset.y != -sv.adjustedContentInset.top {
-                sv.contentOffset = PixelGrid.offset(CGPoint(x: sv.contentOffset.x, y: -sv.adjustedContentInset.top), in: sv)
+                ScrollView.writingOffset { sv.contentOffset = PixelGrid.offset(CGPoint(x: sv.contentOffset.x, y: -sv.adjustedContentInset.top), in: sv) }
             }
         }
         // tvOS has no bottom bar whose edge follows a scroller.

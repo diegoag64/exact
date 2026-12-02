@@ -18,6 +18,36 @@ final class ScrollInsetsIOSTests: XCTestCase {
         super.tearDown()
     }
 
+    /// The inline bar's height, measured before a large title collapses, is the height UIKit's own bar collapses to once
+    /// its scroll view scrolls the title away (LLP 1123 D14, the title's part; `InlineBar`): 54 points on the iPhone 18
+    /// Pro, from 106; the closed iPhone Duo shows the title inline at 58 throughout.
+    func testTheInlineBarIsTheHeightALargeTitleCollapsesTo() throws {
+        guard let scene = hostedWindowScene() else { throw missing("scene", "a navigation bar lays out in a scene window") }
+        let page = UIViewController(), scroll = UIScrollView()
+        page.view = scroll
+        page.title = "Title"
+        page.navigationItem.largeTitleDisplayMode = .always
+        scroll.contentSize = CGSize(width: 1, height: 4000)
+        let navigation = UINavigationController(rootViewController: page)
+        navigation.navigationBar.prefersLargeTitles = true
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        self.window = window
+        let bar = navigation.navigationBar
+        func until(_ what: String, _ done: () -> Bool) {
+            let deadline = Date().addingTimeInterval(5)
+            while !done(), Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+            XCTAssertTrue(done(), what)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        scroll.contentOffset.y = -scroll.adjustedContentInset.top
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        let inline = InlineBar.height(beside: bar)
+        scroll.setContentOffset(CGPoint(x: 0, y: 600), animated: false)
+        until("the title collapses to the inline bar") { abs(bar.bounds.height - inline) < 0.5 }
+    }
+
     func testTheOccupiedDepthIsTheLargerTermAndThePlatformsAdjustmentIsLeftOut() {
         let band: [CGFloat] = [62, 0, 34, 0]
         let automatic = band, never: [CGFloat] = [0, 0, 0, 0]
@@ -56,14 +86,14 @@ final class ScrollInsetsIOSTests: XCTestCase {
         XCTAssertEqual(sides.content, UIEdgeInsets(top: 62, left: 44, bottom: 34, right: 21))
         // A native list's layout clears what it consumes: an 84-point side band it consumes whole is none of the
         // writer's, 20 reserved past it is, UIKit's adjustment over the consumed depth is cancelled, and the horizontal
-        // indicator, which the layout does not move, still takes the occupied depth; the vertical one takes no side
-        // band, lying at the scroll view's side as UIKit's own does (`SafeIndicatorTerm`)
+        // indicator, which the layout does not move, still takes the occupied depth, and so does the vertical one, the
+        // band being none of the device's own (D14's indicator rule)
         let side: [CGFloat] = [0, 84, 0, 0], consumed: [CGFloat] = [0, 84, 0, 0]
         XCTAssertEqual(ScrollInsetsIOS.insets(terms: .init(), rows: rows, band: side, platform: never, consumed: consumed).content.right, 0)
         let reserved = ScrollInsetsIOS.Terms(reserved: [nil, 104, nil, nil])
         XCTAssertEqual(ScrollInsetsIOS.insets(terms: reserved, rows: rows, band: side, platform: never, consumed: consumed).content.right, 20)
         let adjusted = ScrollInsetsIOS.insets(terms: .init(), rows: rows, band: side, platform: side, consumed: consumed)
-        XCTAssertEqual([adjusted.content.right, adjusted.verticalIndicator.right, adjusted.horizontalIndicator.right], [-84, 0, 84])
+        XCTAssertEqual([adjusted.content.right, adjusted.verticalIndicator.right, adjusted.horizontalIndicator.right], [-84, 84, 84])
         // On an edge whose region it ignores, the consumed depth is none of the writer's either way
         let ignored = ScrollInsetsIOS.Terms(container: [true, false, true, true])
         XCTAssertEqual(ScrollInsetsIOS.insets(terms: ignored, rows: rows, band: side, platform: never, consumed: consumed).content.right, 0)
@@ -78,6 +108,96 @@ final class ScrollInsetsIOSTests: XCTestCase {
         rows.indicatorsFollow = false
         let none = ScrollInsetsIOS.insets(terms: bar, rows: rows, band: [62, 0, 34, 0], platform: [62, 0, 34, 0])
         XCTAssertEqual([none.verticalIndicator.top, none.verticalIndicator.bottom], [2, 0])
+    }
+
+    /// D14's indicator rule (LLP 1123): with UIKit's adjustment off, each indicator inset is a baseline plus the authored
+    /// term, the baseline the whole occupied depth where anything beyond the device's own band covers the content, and
+    /// over that band alone none, or the band under a positive authored term, as UIKit's adjustment gives a write; a
+    /// large title's part is its inline bar's; a padding mask is a floor; under `none`, the authored terms alone.
+    func testTheIndicatorsClearWhatCoversTheContentAndLieOverTheDevicesOwnBand() {
+        let rows = ScrollInsetsIOS.Rows(), none: [CGFloat] = [0, 0, 0, 0]
+        let strip: [CGFloat] = [0, 84, 34, 0]
+        // The Duo's side strip and home indicator alone: the indicators lie over them, as UIKit's own do
+        let bare = ScrollInsetsIOS.insets(terms: .init(), rows: rows, band: strip, platform: none, device: strip)
+        XCTAssertEqual([bare.verticalIndicator, bare.horizontalIndicator], [.zero, .zero])
+        // 84 more beside the strip, as a controller's additional inset gives: the whole depth, on either indicator
+        let added = ScrollInsetsIOS.insets(terms: .init(), rows: rows, band: [0, 168, 34, 0], platform: none, device: strip)
+        XCTAssertEqual([added.verticalIndicator.right, added.horizontalIndicator.right, added.verticalIndicator.bottom], [168, 168, 0])
+        // A navigation bar over the 18 Pro's top band clears the bar
+        let bar = ScrollInsetsIOS.insets(terms: .init(), rows: rows, band: [116, 0, 34, 0], platform: [116, 0, 34, 0], device: [62, 0, 34, 0])
+        XCTAssertEqual([bar.verticalIndicator.top, bar.verticalIndicator.bottom], [116, 0])
+        // A positive authored term over the device's band alone brings the band; a negative one is written as it is
+        var authored = rows
+        authored.verticalIndicator = [0, 20, -6, 0]
+        let terms = ScrollInsetsIOS.insets(terms: .init(), rows: authored, band: strip, platform: none, device: strip)
+        XCTAssertEqual([terms.verticalIndicator.right, terms.verticalIndicator.bottom], [104, -6])
+        // A large title's part is its inline bar's, 116 under a title expanded to 168; a deeper reservation keeps its depth
+        let top: [CGFloat] = [168, 0, 34, 0], island: [CGFloat] = [62, 0, 34, 0]
+        let title = ScrollInsetsIOS.insets(terms: .init(), rows: rows, band: top, platform: top, device: island, title: 116)
+        XCTAssertEqual(title.verticalIndicator.top, 116)
+        let deeper = ScrollInsetsIOS.insets(terms: .init(reserved: [200, nil, nil, nil]), rows: rows, band: top, platform: top,
+                                            device: island, title: 116)
+        XCTAssertEqual(deeper.verticalIndicator.top, 200)
+        // A padding mask is a floor under `auto`; under `none` the authored terms alone are written and the mask clips
+        let mask: [CGFloat] = [8, 8, 8, 8]
+        let masked = ScrollInsetsIOS.insets(terms: .init(), rows: rows, band: strip, platform: none, device: strip, mask: mask)
+        XCTAssertEqual(masked.verticalIndicator, UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8))
+        let reserved = ScrollInsetsIOS.Terms(reserved: [112, nil, nil, nil])
+        let deep = ScrollInsetsIOS.insets(terms: reserved, rows: rows, band: island, platform: island, device: island, mask: mask)
+        XCTAssertEqual([deep.verticalIndicator.top, deep.verticalIndicator.bottom], [112, 8])
+        var unfollowed = rows
+        unfollowed.indicatorsFollow = false
+        unfollowed.verticalIndicator = [3, 0, 0, 0]
+        let off = ScrollInsetsIOS.insets(terms: reserved, rows: unfollowed, band: island, platform: island, device: island, mask: mask)
+        XCTAssertEqual(off.verticalIndicator, UIEdgeInsets(top: 3, left: 0, bottom: 0, right: 0))
+    }
+
+    /// The writer draws the indicators where UIKit's own scroll view does, in a window a scene holds, so with the
+    /// device's own band: an Exact scroll view it writes and a UIKit one under UIKit's adjustment, the same term written
+    /// to each, with the device's band alone and with 84 points added beside it. A term on one edge moves only that
+    /// edge's indicator under the writer, where UIKit's adjustment can move the other one too (D14's deliberate
+    /// difference), so a write is compared on its own edge's indicator.
+    func testTheWriterDrawsTheIndicatorsWhereUIKitDoes() throws {
+        guard let scene = hostedWindowScene() else { throw missing("scene", "the device's own band is a scene window's") }
+        let right = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 20), bottom = UIEdgeInsets(top: 0, left: 0, bottom: 20, right: 0)
+        for added in [UIEdgeInsets.zero, UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 84)] {
+            for (name, written) in [("nothing", UIEdgeInsets.zero), ("20 on the right", right), ("20 at the bottom", bottom)] {
+                let root = UIViewController()
+                root.additionalSafeAreaInsets = added
+                let window = UIWindow(windowScene: scene)
+                window.frame = scene.coordinateSpace.bounds
+                window.rootViewController = root
+                window.makeKeyAndVisible()
+                defer { window.isHidden = true }
+                let exact = ScrollView(frame: root.view.bounds), uikit = UIScrollView(frame: root.view.bounds)
+                for s in [exact, uikit] {
+                    s.contentInsetAdjustmentBehavior = .never
+                    s.contentSize = CGSize(width: root.view.bounds.width * 3, height: root.view.bounds.height * 4)
+                    root.view.addSubview(s)
+                }
+                window.layoutIfNeeded()
+                uikit.verticalScrollIndicatorInsets = written
+                uikit.horizontalScrollIndicatorInsets = written
+                var rows = ScrollInsetsIOS.Rows()
+                rows.adjustment = .never
+                rows.verticalIndicator = ScrollInsetsIOS.edges(written)
+                rows.horizontalIndicator = ScrollInsetsIOS.edges(written)
+                ScrollInsetsIOS.write(exact, in: root.view, terms: .init(), rows: rows)
+                window.layoutIfNeeded()
+                func bars(_ s: UIScrollView) throws -> (vertical: CGRect, horizontal: CGRect) {
+                    s.flashScrollIndicators()
+                    window.layoutIfNeeded()
+                    let found = s.subviews.filter { String(describing: type(of: $0)) == "_UIScrollViewScrollIndicator" }
+                    for bar in found { bar.layer.removeAllAnimations(); bar.alpha = 1 }
+                    let rects = found.map { window.convert($0.bounds, from: $0) }
+                    return (try XCTUnwrap(rects.first { $0.height > $0.width }), try XCTUnwrap(rects.first { $0.width > $0.height }))
+                }
+                let mine = try bars(exact), own = try bars(uikit), at = "\(name), \(added.right) added"
+                if written != bottom { XCTAssertEqual(mine.vertical.minX, own.vertical.minX, accuracy: 0.5, "the vertical indicator, \(at)") }
+                if written != right { XCTAssertEqual(mine.horizontal.maxY, own.horizontal.maxY, accuracy: 0.5, "the horizontal indicator, \(at)") }
+                exact.removeFromSuperview(); uikit.removeFromSuperview()
+            }
+        }
     }
 
     func testTheTermsAndRowsAreReadAsTheKernelAndTheHostGiveThem() throws {
@@ -138,6 +258,36 @@ final class ScrollInsetsIOSTests: XCTestCase {
         // The keyboard's 328 covers the bottom band
         ScrollInsetsIOS.write(scroll, in: owner, terms: .init(keyboard: [0, 0, 328, 0]), rows: .init())
         XCTAssertEqual(scroll.adjustedContentInset.bottom, max(328, band.bottom))
+    }
+
+    /// The writer gives a scroll view back as its first write found it: insets, policies and the indicators' own safe area
+    /// term, CSS `scrollTop` kept; and it claims the scroll view again with its next write.
+    func testAReleaseGivesBackWhatTheFirstWriteFoundAndKeepsTheScrollTop() throws {
+        guard let scene = hostedWindowScene() else { throw missing("scene", "the band is a scene window's safe area") }
+        let (scroll, owner) = try scrollView(in: scene, content: 5000, ScrollView())
+        let exact = try XCTUnwrap(scroll as? ScrollView)
+        exact.contentInsetAdjustmentBehavior = .never
+        exact.contentInset.top = 12
+        exact.verticalScrollIndicatorInsets.right = 3
+        exact.automaticallyAdjustsScrollIndicatorInsets = false
+        exact.layoutIfNeeded()
+        let found = ScrollInsetsIOS.Baseline(of: exact)
+        exact.contentOffset.y = 500 - exact.adjustedContentInset.top
+        let bar = ScrollInsetsIOS.Terms(reserved: [owner.safeAreaInsets.top + 50, nil, nil, nil])
+        ScrollInsetsIOS.write(exact, in: owner, terms: bar, rows: .init())
+        XCTAssertTrue(exact.writtenWhole)
+        XCTAssertEqual(exact.adjustedContentInset.top, owner.safeAreaInsets.top + 50)
+        ScrollInsetsIOS.release(exact)
+        exact.layoutIfNeeded()
+        XCTAssertFalse(exact.writtenWhole)
+        XCTAssertNil(exact.rewrite)
+        XCTAssertEqual(ScrollInsetsIOS.Baseline(of: exact), found, "what the first write found, the safe area's indicator term too")
+        XCTAssertEqual(exact.contentOffset.y + exact.adjustedContentInset.top, 500, accuracy: 0.5, "CSS scrollTop is kept")
+        ScrollInsetsIOS.release(exact)
+        XCTAssertEqual(ScrollInsetsIOS.Baseline(of: exact), found, "a scroll view the writer does not hold is left alone")
+        ScrollInsetsIOS.write(exact, in: owner, terms: bar, rows: .init())
+        XCTAssertTrue(exact.writtenWhole, "the next write claims it again")
+        XCTAssertEqual(exact.contentOffset.y + exact.adjustedContentInset.top, 500, accuracy: 0.5)
     }
 
     func testAScrollViewExactMadeNeverKeepsItsScrollTopAsUIKitBeginsToAdjust() throws {

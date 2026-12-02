@@ -37,6 +37,9 @@ final class RasterTimings {
     private var blankMs: [Double] = [], leadMs: [Double] = []
     private var byStage: [String: Int] = [:]
     private(set) var late = 0
+    /// Frames that looked for blank images: none means `late` measured nothing, as where no sampler or recording runs
+    private(set) var framesSampled = 0
+    func sampled() { framesSampled += 1 }
     static let kept = 512
     var clock: () -> Double = CACurrentMediaTime
 
@@ -45,7 +48,7 @@ final class RasterTimings {
         live[view] = Stamps(asked: clock())
     }
     func admitted(_ view: UInt32) { stamp(view) { if $0.admitted == nil { $0.admitted = self.clock() } } }
-    func requested(_ view: UInt32) { stamp(view) { if $0.requested == nil { $0.requested = self.clock() } } }
+    func requested(_ view: UInt32, at time: Double? = nil) { stamp(view) { if $0.requested == nil { $0.requested = time ?? self.clock() } } }
     func decoded(_ view: UInt32) { stamp(view) { if $0.decoded == nil { $0.decoded = self.clock() } } }
     /// Its pixels are on its layer: counted if it showed blank, and let go of.
     func delivered(_ view: UInt32) {
@@ -93,7 +96,7 @@ final class RasterTimings {
             let s = xs.sorted()
             return s.isEmpty ? NSNull() : (s[min(s.count - 1, Int(f * Double(s.count)))] * 10).rounded() / 10
         }
-        return ["late": late, "blankMs": ["p50": q(blankMs, 0.5), "p95": q(blankMs, 0.95), "max": blankMs.max() ?? NSNull()] as [String: Any],
+        return ["late": late, "framesSampled": framesSampled, "blankMs": ["p50": q(blankMs, 0.5), "p95": q(blankMs, 0.95), "max": blankMs.max() ?? NSNull()] as [String: Any],
                 "leadMs": ["p50": q(leadMs, 0.5), "p5": q(leadMs, 0.05)] as [String: Any], "waitingOn": byStage]
     }
     func stamps(_ view: UInt32) -> [String: Any]? {

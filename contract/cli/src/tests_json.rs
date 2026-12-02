@@ -244,6 +244,10 @@ fn step_json(step: &Step, s: &mut String) {
                 s.push_str(",\"clear\":true");
             }
         }
+        Step::PreferPlatform { platform, .. } => {
+            s.push_str("{\"op\":\"prefer-platform\",\"platform\":");
+            q(platform, s);
+        }
         Step::Prefer { name, value, .. } => {
             s.push_str("{\"op\":\"prefer\",\"name\":");
             q(name, s);
@@ -301,10 +305,31 @@ fn step_json(step: &Step, s: &mut String) {
         Step::Reload { .. } => s.push_str("{\"op\":\"reload\""),
         Step::Close { .. } => s.push_str("{\"op\":\"close\""),
         Step::Back { .. } => s.push_str("{\"op\":\"back\""),
+        Step::Session { label, .. } => {
+            s.push_str("{\"op\":\"session\",\"label\":");
+            q(label, s);
+        }
         Step::BeforeData { .. } => s.push_str("{\"op\":\"before-data\""),
         Step::FailFetch { prefix, times, .. } => {
             s.push_str("{\"op\":\"fail-fetch\",\"prefix\":");
             q(prefix, s);
+            match times {
+                Some(n) => s.push_str(&format!(",\"times\":{n}")),
+                None => s.push_str(",\"times\":null"),
+            }
+        }
+        Step::FailSource {
+            source,
+            message,
+            times,
+            ..
+        } => {
+            s.push_str("{\"op\":\"fail-source\",\"source\":");
+            q(source, s);
+            if let Some(message) = message {
+                s.push_str(",\"message\":");
+                q(message, s);
+            }
             match times {
                 Some(n) => s.push_str(&format!(",\"times\":{n}")),
                 None => s.push_str(",\"times\":null"),
@@ -349,6 +374,10 @@ fn step_json(step: &Step, s: &mut String) {
         Step::PassFetch { prefix, .. } => {
             s.push_str("{\"op\":\"pass-fetch\",\"prefix\":");
             q(prefix, s);
+        }
+        Step::PassSource { source, .. } => {
+            s.push_str("{\"op\":\"pass-source\",\"source\":");
+            q(source, s);
         }
         Step::PassStream { prefix, .. } => {
             s.push_str("{\"op\":\"pass-stream\",\"prefix\":");
@@ -438,6 +467,31 @@ fn step_json(step: &Step, s: &mut String) {
                     s.push_str(",\"text\":");
                     q(text, s);
                 }
+            }
+        }
+        Step::TapListed {
+            state,
+            key,
+            kind,
+            choice,
+            key_field,
+            ..
+        } => {
+            s.push_str("{\"op\":\"tap-listed\",\"state\":");
+            q(state, s);
+            s.push_str(",\"key\":");
+            q(key, s);
+            if let Some(kind) = kind {
+                s.push_str(",\"kind\":");
+                q(kind, s);
+            }
+            if let Some(choice) = choice {
+                s.push_str(",\"choice\":");
+                q(choice, s);
+            }
+            if let Some(key_field) = key_field {
+                s.push_str(",\"keyField\":");
+                q(key_field, s);
             }
         }
         Step::Clipboard {
@@ -624,6 +678,38 @@ fn step_json(step: &Step, s: &mut String) {
         } => {
             s.push_str("{\"op\":\"expect-state\",\"name\":");
             q(name, s);
+            s.push_str(&format!(
+                ",\"comparison\":\"{}\"",
+                comparison_name(*comparison)
+            ));
+            match value {
+                contract_syntax::StateOperand::Literal(value) => {
+                    s.push_str(",\"value\":");
+                    state_literal(value, s);
+                }
+                contract_syntax::StateOperand::State(path) => {
+                    s.push_str(",\"state\":");
+                    q(path, s);
+                }
+            }
+        }
+        Step::ExpectSent {
+            source,
+            path,
+            times,
+            comparison,
+            value,
+            ..
+        } => {
+            s.push_str("{\"op\":\"expect-sent\",\"source\":");
+            q(source, s);
+            if !path.is_empty() {
+                s.push_str(",\"path\":");
+                q(path, s);
+            }
+            if *times {
+                s.push_str(",\"times\":true");
+            }
             s.push_str(&format!(
                 ",\"comparison\":\"{}\"",
                 comparison_name(*comparison)
@@ -927,6 +1013,40 @@ fn rotate_names_the_interface_orientation() {
         assert!(
             crate::tests(&format!("test \"turn\"\n  rotate {invalid}\n")).is_err(),
             "{invalid}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_session_step_names_the_label_the_driver_switches_to() {
+    // expo/exact#2342: a link's `target` window is read in the same test.
+    let parsed = crate::tests(
+        "test \"settings\" on macos\n  session settings\n  session \"window-2\"\n  session main\n",
+    )
+    .unwrap();
+    let json: serde_json::Value = serde_json::from_str(&crate::tests_json(&parsed)).unwrap();
+    assert_eq!(
+        json[0]["steps"],
+        serde_json::json!([
+            {"op":"session", "label":"settings", "line":2},
+            {"op":"session", "label":"window-2", "line":3},
+            {"op":"session", "label":"main", "line":4},
+        ])
+    );
+    let e = crate::tests("test \"t\"\n  session\n").unwrap_err();
+    assert!(
+        e.message.starts_with("`session` takes a session's label"),
+        "{e}"
+    );
+    for bad in [
+        "  session \"\"",
+        "  session main extra",
+        "  perf\n    session settings",
+    ] {
+        assert!(
+            crate::tests(&format!("test \"t\"\n{bad}\n")).is_err(),
+            "{bad}"
         );
     }
 }

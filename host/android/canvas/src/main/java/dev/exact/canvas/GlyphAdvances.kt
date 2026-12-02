@@ -21,12 +21,24 @@ internal object GlyphAdvances {
 
     private fun face(key: Face, path: String, bytes: ByteBuffer?): Resolved {
         faces.get(key)?.let { return it }
+        if (key.axes.isNotEmpty()) {
+            // A variation derives from the face without one. Building each from the font costs about a millisecond,
+            // and 'opsz' makes one per font size.
+            val plain = face(key.copy(axes = ""), path, bytes)
+            val paint = Paint().apply { typeface = plain.typeface }
+            val derived = when {
+                !paint.setFontVariationSettings(key.axes) -> plain
+                paint.typeface !== plain.typeface -> plain.copy(typeface = paint.typeface)
+                else -> null // A paint that keeps the variation itself: it is built below.
+            }
+            if (derived != null) { faces.put(key, derived); return derived }
+        }
         val disk = if (path.isEmpty()) null else try {
             Typeface.Builder(File(path)).setTtcIndex(key.index).setFontVariationSettings(key.axes).build()
         } catch (_: java.io.IOException) { null }
         val typeface = if (disk != null) Resolved(disk) else {
             requireNotNull(bytes)
-            val owned = ByteBuffer.allocateDirect(bytes.remaining()).apply { put(bytes); flip() }
+            val owned = ByteBuffer.allocateDirect(bytes.remaining()).apply { put(bytes.duplicate()); flip() }
             val font = Font.Builder(owned).setTtcIndex(key.index).setFontVariationSettings(key.axes).build()
             Resolved(Typeface.CustomFallbackBuilder(FontFamily.Builder(font).build()).setStyle(font.style).build(), font)
         }
@@ -36,6 +48,21 @@ internal object GlyphAdvances {
     private val paints = ThreadLocal.withInitial { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
 
     @JvmStatic fun hasOrigins() = Build.VERSION.SDK_INT >= 31
+
+    /** Line-break UTF-16 offsets from Android's ICU dictionary segmenter (API 24+, 0 APK bytes; expo/exact#2339). */
+    @JvmStatic fun lineBreaks(text: String, locale: String): IntArray {
+        val loc = if (locale.isEmpty()) Locale.getDefault() else Locale.forLanguageTag(locale)
+        val it = android.icu.text.BreakIterator.getLineInstance(loc)
+        it.setText(text)
+        val out = IntArray(text.length.coerceAtLeast(1))
+        var n = 0
+        var pos = it.first()
+        while (pos != android.icu.text.BreakIterator.DONE) {
+            if (pos > 0 && pos < text.length) out[n++] = pos
+            pos = it.next()
+        }
+        return out.copyOf(n)
+    }
 
     @JvmStatic fun measure(id: Long, path: String, bytes: ByteBuffer?, index: Int, axes: String, features: String, locale: String,
                            size: Float, text: CharArray, rtl: Boolean, extra: Int, glyphs: IntArray?, spans: IntArray?): FloatArray {

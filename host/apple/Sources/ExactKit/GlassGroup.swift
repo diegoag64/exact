@@ -36,6 +36,16 @@ final class GlassGroups {
     private var active = false
     private static var noted = Set<String>()
 
+    func reset() {
+        groups.removeAllObjects()
+        glass.removeAllObjects()
+        #if os(iOS) || os(tvOS)
+        joining.removeAllObjects()
+        departed.removeAll()
+        #endif
+        active = false
+    }
+
     /// Each glass, joined to its group or isolated by its path. A glass
     /// inside another glass answers to that one's isolation, so the pass
     /// repeats while anything changed (a few rounds at most). Nothing to do
@@ -293,7 +303,7 @@ final class GlassSlot: UIVisualEffectView {
 extension NodeView {
     /// A one-axis clip holds children outside the material's rounded mask.
     var baseContainer: UIView {
-        scroll ?? overlay ?? (clipsOneAxis ? clipBox : nil)
+        scroll?.content ?? scroll ?? overlay ?? (clipsOneAxis ? clipBox : nil)
             ?? (Materials.glass(materialKind) || blurHostsChildren ? materialView?.contentView : nil) ?? clipBox ?? self
     }
 

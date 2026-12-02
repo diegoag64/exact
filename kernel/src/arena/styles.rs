@@ -2,6 +2,52 @@
 //! sets the arena keeps of what styles hold.
 use super::*;
 
+use crate::StyleId;
+
+/// Paint, transform, inset and size rows with plain values: they change no
+/// inheritance, reader or wide colour, so writing one changes none of the
+/// sets `set_shared_style` keeps but `scaled`. The caller lays out again.
+fn in_place_rows() -> crate::StyleMask {
+    [
+        StyleId::Left,
+        StyleId::Top,
+        StyleId::Right,
+        StyleId::Bottom,
+        StyleId::Width,
+        StyleId::Height,
+        StyleId::Translate,
+        StyleId::TranslatePercent,
+        StyleId::TranslateZ,
+        StyleId::Opacity,
+        StyleId::Rotate,
+        StyleId::RotateAxis,
+        StyleId::Scale,
+    ]
+    .into_iter()
+    .fold(crate::StyleMask::EMPTY, |m, id| {
+        m.union(crate::StyleMask::of(id))
+    })
+}
+
+/// Whether every inset or size row `patch` writes stays a plain point or
+/// percentage value; any other form interns because some read the environment,
+/// which `readers` indexes.
+fn plain_dimensions(held: &StyleProps, patch: &StyleProps) -> bool {
+    use crate::style::Dimension::{Percent, Points};
+    [
+        (StyleId::Left, &held.left, &patch.left),
+        (StyleId::Top, &held.top, &patch.top),
+        (StyleId::Right, &held.right, &patch.right),
+        (StyleId::Bottom, &held.bottom, &patch.bottom),
+        (StyleId::Width, &held.width, &patch.width),
+        (StyleId::Height, &held.height, &patch.height),
+    ]
+    .into_iter()
+    .all(|(id, a, b)| {
+        !patch.mask.has(id) || matches!((a, b), (Points(_) | Percent(_), Points(_) | Percent(_)))
+    })
+}
+
 impl NodeArena {
     /// A test's write in place, copied first when shared. Production writes
     /// go through [`set_style`](Self::set_style), which keeps an unset row
@@ -13,18 +59,46 @@ impl NodeArena {
 
     /// Replace the slot's style, sharing an equal one's allocation.
     pub(crate) fn set_style(&mut self, slot: u32, style: StyleProps) {
+        self.shared.unshared.remove(slot);
         let style = self.shared.intern(style);
         self.set_shared_style(slot, style);
     }
 
     /// Patch a slot without copying a style another node already holds.
     pub(crate) fn patch_style(&mut self, slot: u32, patch: &StyleProps) {
+        // A patch that only changes the values of rows the style already sets
+        // writes the style in place, copied once when another node holds it,
+        // instead of interning a new one on every animation frame.
+        let held = &self.styles[slot as usize];
+        if !patch.mask.is_empty()
+            && patch.mask.minus(in_place_rows()).is_empty()
+            && patch.mask.minus(held.mask).is_empty()
+            && patch.written.minus(patch.mask).is_empty()
+            && patch.relative.is_empty()
+            && held.relative.is_empty()
+            && plain_dimensions(held, patch)
+            // A box that ignores a region is measured again on any restyle
+            // (`restyled_taker`), which only the general path does.
+            && !self.ignoring.contains(slot)
+        {
+            let style = Rc::make_mut(&mut self.styles[slot as usize]);
+            style.apply_patch(patch);
+            if style.scale.x != 1. || style.scale.y != 1. {
+                self.scaled.insert(slot);
+            } else {
+                self.scaled.remove(slot);
+            }
+            self.shared.unshared.insert(slot);
+            return;
+        }
+        self.shared.unshared.remove(slot);
         let style = self.shared.patch(&self.styles[slot as usize], patch);
         self.set_shared_style(slot, style);
     }
 
     /// Clear rows without copying a style another node already holds.
     pub(crate) fn clear_style(&mut self, slot: u32, mask: crate::StyleMask, written: bool) {
+        self.shared.unshared.remove(slot);
         let style = self
             .shared
             .clear(&self.styles[slot as usize], mask, written);
@@ -88,7 +162,7 @@ impl NodeArena {
         if restyled || scrolled != crate::kernel::area::scroll_axes(self, slot) {
             self.observations.moved(slot);
         }
-        self.refresh_sticky(slot);
+        self.refresh_style_sets(slot);
     }
 
     /// Distinct styles the arena holds for its nodes, beyond the initial one.
@@ -98,11 +172,14 @@ impl NodeArena {
 }
 
 impl NodeArena {
-    /// Mark the colours its styles hold: the shared table's, which every
-    /// node's style is one of, and the control, document and state look styles.
+    /// Mark the colours its styles hold: the shared table's, the ones written
+    /// in place, and the control, document and state look styles.
     pub(crate) fn wide_colors(&mut self, m: &mut crate::style::wide::WideMark) {
         use crate::style::wide::Colors;
         self.shared.wide_colors(m);
+        for slot in self.shared.unshared.iter() {
+            self.styles[slot as usize].colors(m);
+        }
         if let Some(control) = &self.control_styles {
             control.colors(m);
         }
@@ -118,6 +195,9 @@ impl NodeArena {
     pub(super) fn wide_colors_shared(&self, m: &mut crate::style::wide::WideMark) {
         use crate::style::wide::Colors;
         self.shared.visit(m);
+        for slot in self.shared.unshared.iter() {
+            self.styles[slot as usize].colors(m);
+        }
         if let Some(control) = &self.control_styles {
             control.colors(m);
         }
@@ -127,5 +207,163 @@ impl NodeArena {
                 patch.colors(m);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generated::{StyleId, StyleProps};
+    use crate::style::Vec2;
+
+    fn patch(f: impl FnOnce(&mut StyleProps), rows: &[StyleId]) -> StyleProps {
+        let mut p = StyleProps::default();
+        f(&mut p);
+        for &id in rows {
+            p.mask.set(id);
+        }
+        p
+    }
+
+    #[test]
+    fn a_value_patch_writes_in_place_and_a_row_change_interns() {
+        let mut arena = NodeArena::default();
+        let a = arena.alloc(1, NodeType::View).unwrap();
+        let b = arena.alloc(2, NodeType::View).unwrap();
+        let moved = |x| patch(|p| p.translate = Vec2 { x, y: 0. }, &[StyleId::Translate]);
+        arena.set_style(a, moved(1.));
+        arena.set_style(b, moved(1.));
+        assert!(Rc::ptr_eq(
+            &arena.styles[a as usize],
+            &arena.styles[b as usize]
+        ));
+
+        // The first write copies the style `b` shares; the next reuses the copy.
+        arena.patch_style(a, &moved(10.));
+        assert_eq!(arena.style(b).translate.x, 1.);
+        let copy = Rc::as_ptr(&arena.styles[a as usize]);
+        arena.patch_style(a, &moved(30.));
+        assert_eq!(Rc::as_ptr(&arena.styles[a as usize]), copy);
+        assert_eq!(arena.style(a).translate.x, 30.);
+        assert!(arena.shared.unshared.contains(a));
+
+        // A row the style does not set yet interns, and `scaled` follows either way.
+        let scaled = |x| patch(|p| p.scale = Vec2 { x, y: x }, &[StyleId::Scale]);
+        arena.patch_style(a, &scaled(2.));
+        assert!(!arena.shared.unshared.contains(a));
+        assert!(arena.scaled.contains(a));
+        arena.patch_style(a, &scaled(1.));
+        assert!(arena.shared.unshared.contains(a));
+        assert!(!arena.scaled.contains(a));
+
+        // An authored clear unsets the row, so it interns and the sets follow.
+        let mut clear = StyleProps::default();
+        clear.written.set(StyleId::Translate);
+        arena.patch_style(a, &clear);
+        assert!(!arena.shared.unshared.contains(a));
+        assert!(!arena.style(a).mask.has(StyleId::Translate));
+
+        arena.patch_style(a, &scaled(3.));
+        assert!(arena.shared.unshared.contains(a));
+
+        // A trim shares equal styles written in place again.
+        let c = arena.alloc(3, NodeType::View).unwrap();
+        let d = arena.alloc(4, NodeType::View).unwrap();
+        for slot in [c, d] {
+            arena.set_style(slot, moved(1.));
+            arena.patch_style(slot, &moved(5.));
+        }
+        assert!(!Rc::ptr_eq(
+            &arena.styles[c as usize],
+            &arena.styles[d as usize]
+        ));
+        arena.trim();
+        assert!(Rc::ptr_eq(
+            &arena.styles[c as usize],
+            &arena.styles[d as usize]
+        ));
+        assert_eq!(arena.style(c).translate.x, 5.);
+        assert!(!arena.shared.unshared.contains(c) && !arena.shared.unshared.contains(d));
+        arena.reset();
+        assert!(!arena.shared.unshared.contains(a));
+    }
+
+    #[test]
+    fn plain_inset_and_size_patches_write_in_place_and_non_plain_ones_intern() {
+        use crate::style::Dimension;
+        let mut arena = NodeArena::default();
+        let a = arena.alloc(1, NodeType::View).unwrap();
+        let b = arena.alloc(2, NodeType::View).unwrap();
+        let box_style = |l, w| {
+            patch(
+                |p| {
+                    p.left = l;
+                    p.width = w;
+                },
+                &[StyleId::Left, StyleId::Width],
+            )
+        };
+        let initial = box_style(Dimension::Points(1.), Dimension::Percent(25.));
+        arena.set_style(a, initial.clone());
+        arena.set_style(b, initial);
+        assert!(Rc::ptr_eq(
+            &arena.styles[a as usize],
+            &arena.styles[b as usize]
+        ));
+
+        // Plain point and percentage updates write in place after one copy.
+        arena.patch_style(
+            a,
+            &box_style(Dimension::Points(12.), Dimension::Percent(50.)),
+        );
+        assert!(arena.shared.unshared.contains(a));
+        assert_eq!(arena.style(a).left, Dimension::Points(12.));
+        assert_eq!(arena.style(a).width, Dimension::Percent(50.));
+        assert_eq!(arena.style(b).left, Dimension::Points(1.));
+        let own = Rc::as_ptr(&arena.styles[a as usize]);
+        arena.patch_style(
+            a,
+            &box_style(Dimension::Points(24.), Dimension::Points(120.)),
+        );
+        assert_eq!(Rc::as_ptr(&arena.styles[a as usize]), own);
+        assert_eq!(arena.style(a).left, Dimension::Points(24.));
+        assert_eq!(arena.style(a).width, Dimension::Points(120.));
+
+        // Non-plain dimensions intern on either side so `readers` stays current.
+        arena.patch_style(a, &patch(|p| p.left = Dimension::Auto, &[StyleId::Left]));
+        assert!(!arena.shared.unshared.contains(a));
+        assert_eq!(arena.style(a).left, Dimension::Auto);
+
+        let mut local_left = StyleProps::default();
+        local_left
+            .set_dynamic(
+                StyleId::Left,
+                &crate::StyleValue::Text("var(--exact-safe-area-inset-left)".into()),
+            )
+            .unwrap();
+        arena.patch_style(a, &local_left);
+        assert!(!arena.shared.unshared.contains(a));
+        assert!(arena.readers.local.contains(a));
+        arena.patch_style(
+            a,
+            &patch(|p| p.left = Dimension::Points(8.), &[StyleId::Left]),
+        );
+        assert!(!arena.shared.unshared.contains(a));
+        assert!(!arena.readers.local.contains(a));
+        assert_eq!(arena.style(a).left, Dimension::Points(8.));
+
+        // A box that ignores a region takes the general path, which measures it again.
+        let mut ignores = box_style(Dimension::Points(1.), Dimension::Points(0.));
+        ignores
+            .set_dynamic(
+                StyleId::SafeAreaIgnore,
+                &crate::StyleValue::Text("container".into()),
+            )
+            .unwrap();
+        arena.set_style(b, ignores);
+        assert!(arena.ignoring.contains(b));
+        arena.patch_style(b, &box_style(Dimension::Points(1.), Dimension::Percent(0.)));
+        assert!(!arena.shared.unshared.contains(b));
+        assert_eq!(arena.style(b).width, Dimension::Percent(0.));
     }
 }

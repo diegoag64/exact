@@ -9,6 +9,10 @@ extension InlineText {
     var namesTint: Bool {
         colorRef?.namesTint == true || backgroundRef?.namesTint == true || paint.namesTint || borderColors.contains { $0?.namesTint == true }
     }
+    /// Whether resolved colour channels (`[r,g,b,a]` or wide 9-element) have non-zero alpha.
+    private static func hasVisibleAlpha(_ c: [Double]) -> Bool {
+        (c.count == 9 ? c[8] : c.count >= 4 ? c[3] : 0) > 0
+    }
     /// The run in its paragraph owner's traits: `contrast` and `elevated`
     /// as `BatchValue.channels` takes them (LLP 1095 D5).
     func run(dark: Bool, contrast: Bool? = nil, elevated: Bool = false, tint: PlatformColor? = nil) -> Run {
@@ -18,6 +22,7 @@ extension InlineText {
         if let colorRef { value.color = colorRef.channels(dark: dark, contrast: contrast, elevated: elevated, tint: tint) }
         value.fixedInk = fixedInk
         if let backgroundRef { value.background = backgroundRef.channels(dark: dark, contrast: contrast, elevated: elevated, tint: tint) }
+        if let bg = value.background, !Self.hasVisibleAlpha(bg) { value.background = nil }
         if value.border != nil {
             let current = value.color ?? SystemColor.canvasTextChannels(dark: dark, contrast: contrast)
             value.border?.colors = borderColors.map { $0?.channels(dark: dark, contrast: contrast, elevated: elevated, tint: tint) ?? current }
@@ -76,10 +81,11 @@ extension Presenter {
               node.inlineText.indices.contains(location.index) else { return nil }
         return node.inlineText[location.index]
     }
-    func inlineHiddenFromAccessibility(_ run: InlineText) -> Bool {
+    /// Whether `aria-hidden` takes the run out, on it or on a run around it. A run `excluding` names is out the same way.
+    func inlineHiddenFromAccessibility(_ run: InlineText, excluding: Set<UInt32> = []) -> Bool {
         var ancestor: InlineText? = run
         while let current = ancestor {
-            if current.props["accessibilityElementsHidden"] == "true" { return true }
+            if current.props["accessibilityElementsHidden"] == "true" || excluding.contains(current.id) { return true }
             ancestor = inlineText(current.parent)
         }
         return false
@@ -247,17 +253,18 @@ extension NodeView {
         guard let presenter, presenter.inlineEnabled(id), let run = presenter.inlineText(id) else { return false }
         return run.handlers.contains("press") || (presenter.session != nil && !(run.props["href"] ?? "").isEmpty)
     }
-    func activateInline(_ id: UInt32) -> Bool {
+    /// `at`: the pointer's location in the window, or `nil` for keyboard / assistive activation (0, 0).
+    func activateInline(_ id: UInt32, at: CGPoint? = nil) -> Bool {
         guard canActivateInline(id), let presenter, let run = presenter.inlineText(id) else { return false }
         if run.handlers.contains("press") {
             #if os(iOS)
             if presenter.activationButton(from: self, inline: id) != nil {
-                presenter.menus.activating(from: self, pressing: nil) { presenter.press(id) }
-            } else { presenter.press(id) }
+                presenter.menus.activating(from: self, pressing: nil) { presenter.press(id, at: at) }
+            } else { presenter.press(id, at: at) }
             #elseif os(macOS)
-            presenter.menus.activating(from: self, pressing: nil, inline: id) { presenter.press(id) }
+            presenter.menus.activating(from: self, pressing: nil, inline: id) { presenter.press(id, at: at) }
             #else
-            presenter.press(id)
+            presenter.press(id, at: at)
             #endif
             return true
         }

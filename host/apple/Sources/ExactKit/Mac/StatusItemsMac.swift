@@ -164,7 +164,9 @@ final class StatusItemHost: NSObject {
         items.removeAll()
         images.removeAll()
         agentMenu = nil
-        guard presenter.session?.state == .destroyed, !ended else { return }
+        saidUnplaced = false
+        wasStatusSession = false
+        guard presenter.session?.acceptsRouting != true, !ended else { return }
         ended = true
         for case let host? in Self.hosts.map(\.host) where host !== self && !host.ended && host.isStatusSession { host.sync() }
     }

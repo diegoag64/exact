@@ -25,10 +25,10 @@ final class TabEdgeIOSTests: XCTestCase {
 
     private func spin(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
-    private func fixture(wholeScreen: Bool = false) throws -> ExactSession {
+    func fixture(wholeScreen: Bool = false, ownerLayout: Bool = false) throws -> ExactSession {
         let path = try XCTUnwrap(ProcessInfo.processInfo.environment["EXACT_TAB_EDGE_PLAN"], "build.mjs --test --ios compiles the tab-edge fixture")
         ExactGroupedLists.install()
-        let session = ExactApp.shared.makeSession(label: "tab-edge")
+        let session = ExactApp.shared.makeSession(label: "tab-edge", ownerLayout: ownerLayout)
         self.session = session
         let view = ExactView(session: session)
         let host = UIViewController()
@@ -46,7 +46,7 @@ final class TabEdgeIOSTests: XCTestCase {
         return session
     }
 
-    private func node(_ testId: String) throws -> NodeView {
+    func node(_ testId: String) throws -> NodeView {
         try XCTUnwrap(session?.presenter.views.values.first { $0.props["testId"] == testId && $0.window != nil }
             ?? session?.presenter.views.values.first { $0.props["testId"] == testId }, "no \(testId)")
     }
@@ -64,7 +64,7 @@ final class TabEdgeIOSTests: XCTestCase {
         XCTAssertTrue(ready(), "route \(name) is shown and settled")
     }
 
-    private func tap(_ testId: String, route: String) throws {
+    func tap(_ testId: String, route: String) throws {
         let reply = Agent(session: try XCTUnwrap(session)).tap(["id": Int(try node(testId).id)])
         XCTAssertNil(reply["error"], "\(reply)")
         try waitForRoute(route)
@@ -72,12 +72,12 @@ final class TabEdgeIOSTests: XCTestCase {
 
     /// A grid header button, pressed with `Presenter.press`, where UIKit's bar item action ends: the bar has fewer places
     /// than the header has buttons, and UIKit keeps the rest in its overflow menu, where the agent does not tap.
-    private func press(_ testId: String, route: String) throws {
+    func press(_ testId: String, route: String) throws {
         try XCTUnwrap(session).presenter.press(try node(testId).id)
         try waitForRoute(route)
     }
 
-    private func box(_ v: UIView) -> CGRect { v.convert(v.bounds, to: nil) }
+    func box(_ v: UIView) -> CGRect { v.convert(v.bounds, to: nil) }
 
     /// The node a view is under in the authored tree, wherever UIKit holds it.
     private func nodeParent(_ v: UIView) -> NodeView? {
@@ -1363,6 +1363,37 @@ final class TabEdgeIOSTests: XCTestCase {
         waitFor("the search's part goes, the app's staying") { abs(route.additionalSafeAreaInsets.bottom - 7) < 0.5 }
         route.additionalSafeAreaInsets.bottom -= 7
         waitFor("dismissing the keyboard restores the row's inset") { abs(scroll.adjustedContentInset.bottom - obstruction) < 0.5 }
+    }
+
+    /// A route that ignores the keyboard (`-exact-safe-area-ignore="keyboard"`) takes none of it as safe area under a
+    /// search in its bar, open or closing: UIKit's insets for its scroller stay as they were (LLP 1123 D7). Taken as the
+    /// route's safe area, the keys moved its list as the search closed while UIKit moved the bar.
+    func testARouteThatIgnoresTheKeyboardTakesNoneOfItUnderItsSearch() throws {
+        guard #available(iOS 18.0, *) else { throw XCTSkip("setTabBarHidden is iOS 18") }
+        guard hostedWindowScene() != nil else { throw missing("scene", "native search editing needs the hosted app responder lifecycle") }
+        let session = try fixture(wholeScreen: true), p = session.presenter
+        try tap("tab-grid", route: "grid")
+        try press("select-grid", route: "grid")
+        let route = try XCTUnwrap(p.navigationHost.activeRoute)
+        let scroll = try XCTUnwrap(try node("content-grid").scrollView)
+        route.node.style["safe_area_ignore"] = .number(2)
+        let inset = route.additionalSafeAreaInsets.bottom, adjusted = scroll.adjustedContentInset.bottom
+        let search = try XCTUnwrap(route.navigationItem.searchController)
+        search.isActive = true
+        let field = search.searchBar.searchTextField
+        XCTAssertTrue(field.becomeFirstResponder())
+        waitFor("the search field is presented") { search.isActive && !search.isBeingPresented && field.window != nil }
+        setKeyboard(p, top: try XCTUnwrap(window).bounds.maxY - 300, responder: field)
+        defer { setKeyboard(p, top: nil); field.resignFirstResponder(); search.isActive = false }
+        route.view.setNeedsLayout(); route.view.layoutIfNeeded()
+        waitForMainQueue("the route's fit after the keyboard")
+        XCTAssertEqual(route.additionalSafeAreaInsets.bottom, inset, accuracy: 0.5, "the keys are not the route's safe area")
+        XCTAssertEqual(scroll.adjustedContentInset.bottom, adjusted, accuracy: 0.5, "nor its scroller's inset")
+        // Closing, the search is no longer active while the keys are still up
+        search.isActive = false
+        route.view.setNeedsLayout(); route.view.layoutIfNeeded()
+        waitForMainQueue("the route's fit as the search closes")
+        XCTAssertEqual(route.additionalSafeAreaInsets.bottom, inset, accuracy: 0.5, "nor as the search closes")
     }
 
     /// A route's reactions to its safe area's change and to its layout are held apart through a change in steps: one laid

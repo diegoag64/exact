@@ -33,29 +33,12 @@ extension MenuHost {
             UIImage(cgImage: bitmap).draw(in: CGRect(origin: .zero, size: size))
         }.withRenderingMode(.alwaysOriginal)
     }
-    private static func firstImage(in view: UIView) -> NodeView? {
-        for case let node as NodeView in (view as? NodeView)?.container.subviews ?? view.subviews {
-            if node.kind == "image" { return node }
-            if let found = firstImage(in: node) { return found }
-        }
-        return nil
-    }
 
     package func title(of v: NodeView) -> String {
         if v.kind == "text" { return v.paragraphSpec().runs.map(\.text).joined() }
-        // A native button's children are its face, not views: its title, else its label.
-        if v.isNativeButton { return v.face?.shown ?? "" }
-        // A custom button whose face fits shows it too: a symbol-only row its
-        // label (LLP 1069.011.000 D5); other content keeps its text.
-        if v.isButton, let face = v.face, face.fits, let shown = face.shown { return shown }
-        // Its accessible name: an `aria-hidden` child (a submenu row's `›`,
-        // which the platform menu draws itself) is not part of it.
-        return v.container.subviews
-            .compactMap { $0 as? NodeView }
-            .filter { $0.props["accessibilityElementsHidden"] != "true" }
-            .map(title(of:))
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
+        // A native button's children are its face, not views.
+        if v.isNativeButton { return faceTitle(v.face, of: v) ?? "" }
+        return contentTitle(of: v)
     }
 }
 #endif

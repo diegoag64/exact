@@ -63,6 +63,9 @@ pub(crate) fn page_at(
     {
         html = html.replace(&format!("{meta}\n"), "");
     }
+    for line in shell.lines().filter(|line| line.contains(LAUNCH)) {
+        html = html.replace(&format!("{line}\n"), "");
+    }
     // From `start` through the first `end` after it.
     let cut = |html: &mut String, start: &str, end: &str, with: &str| -> Result<(), String> {
         let lacks = || format!("the shell has no `{start}`…`{end}`");
@@ -154,7 +157,49 @@ pub(crate) fn page_at(
     if viewports != 1 || preloads != expected || !html.contains(&rendered.head) {
         return Err("the shell no longer has the places a document goes".into());
     }
+    if rendered.head.contains("data-exact-theme=\"head\"") {
+        html = disable_manifest_theme_colors(&html);
+    }
     Ok(html)
+}
+
+/// Temporarily disable shell manifest `<meta name="theme-color">` tags while an
+/// active `head themeColor=` override is emitted in prerendered HTML, preserving
+/// each tag's original `media` in `data-exact-media` for runtime restoration.
+fn disable_manifest_theme_colors(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut at = 0;
+    while let Some(rel) = html[at..].find("<meta name=\"theme-color\"") {
+        let start = at + rel;
+        let Some(end_rel) = html[start..].find('>') else {
+            break;
+        };
+        let end = start + end_rel + 1;
+        out.push_str(&html[at..start]);
+        let tag = &html[start..end];
+        if tag.contains("data-exact-theme=") {
+            out.push_str(tag);
+        } else if let Some(m_start) = tag.find(" media=\"") {
+            let val_start = m_start + " media=\"".len();
+            if let Some(m_end_rel) = tag[val_start..].find('"') {
+                let media = &tag[val_start..val_start + m_end_rel];
+                let after = val_start + m_end_rel + 1;
+                out.push_str(&tag[..m_start]);
+                out.push_str(&tag[after..tag.len() - 1]);
+                out.push_str(" data-exact-media=\"");
+                out.push_str(media);
+                out.push_str("\" media=\"not all\">");
+            } else {
+                out.push_str(tag);
+            }
+        } else {
+            out.push_str(&tag[..tag.len() - 1]);
+            out.push_str(" data-exact-media=\"\" media=\"not all\">");
+        }
+        at = end;
+    }
+    out.push_str(&html[at..]);
+    out
 }
 
 /// The JavaScript runtime's capture script (LLP 1048.001 D5, as
@@ -167,7 +212,9 @@ pub(crate) fn page_at(
 /// press that comes first; and, in a development build, whose head says it
 /// admits agent mode (`<meta name="exact-agent">`, LLP 1069.007 D2), every
 /// page's once the document is parsed where the query asks for agent mode
-/// (`agent` alone or `agent=1`).
+/// (`agent` alone or `agent=1`). Once the browser is idle after first paint
+/// it also loads the page module the head names (`<meta name="exact-native">`,
+/// LLP 1067 D5) and calls its `connect`, on every page not under the agent.
 pub fn capture_js() -> &'static str {
     concat!(
         include_str!("../../web/scheme.js"),
@@ -212,7 +259,9 @@ pub(crate) fn activate_js(activate: exact_plan::ActivatePolicy) -> &'static str 
 pub(crate) fn preloads_early(plan: &exact_plan::Plan, location: &str) -> bool {
     match exact_web::document::route_at(plan, location).map(|route| route.activate) {
         Some(exact_plan::ActivatePolicy::Interaction) => false,
-        None | Some(exact_plan::ActivatePolicy::Inferred) => crate::inference(plan).never_waits(),
+        None | Some(exact_plan::ActivatePolicy::Inferred) => {
+            crate::inference(plan, true).never_waits()
+        }
         Some(_) => true,
     }
 }
@@ -228,8 +277,13 @@ pub(crate) fn page_with(
     let preload = activate_js(rendered.activate) != "interaction";
     let document = &rendered.document;
     let scroll = document.scroll_document;
-    head_js(shell, js, &document.lang, &document.dir, preload, scroll)
-        + &body_js(shell, js, rendered, false, scroll, checkpoints)
+    let head = head_js(shell, js, &document.lang, &document.dir, preload, scroll);
+    let head = if rendered.head.contains("data-exact-theme=\"head\"") {
+        disable_manifest_theme_colors(&head)
+    } else {
+        head
+    };
+    head + &body_js(shell, js, rendered, false, scroll, checkpoints)
 }
 
 /// [`page`] with the build's analyzed sheet (`.gen/page-style.json`), so
@@ -239,12 +293,10 @@ pub fn page_with_rules(shell: &str, rules: &str, rendered: &Rendered) -> Result<
     if !is_js(shell) {
         return page(shell, rendered);
     }
-    Ok(page_with(
-        shell,
-        &Js::of(shell)?.with_rules(rules),
-        rendered,
-        None,
-    ))
+    let js = Js::of(shell)?
+        .with_rules(rules)
+        .map_err(|e| format!("the analyzed sheet: {e}"))?;
+    Ok(page_with(shell, &js, rendered, None))
 }
 
 /// What a JavaScript shell's pages are composed from, read once: a server
@@ -282,11 +334,12 @@ impl Js {
         })
     }
 
-    /// With the build's analyzed sheet (`.gen/page-style.json`); unchanged
-    /// when it does not parse or the shell has no sheet.
-    pub(crate) fn with_rules(mut self, json: &str) -> Js {
-        self.rules = self.sheet.and(crate::page_style::parse(json));
-        self
+    /// With the build's analyzed sheet (`.gen/page-style.json`), or why it
+    /// does not parse; unchanged when the shell has no sheet.
+    pub(crate) fn with_rules(mut self, json: &str) -> Result<Js, serde_json::Error> {
+        let rules = crate::page_style::parse(json)?;
+        self.rules = self.sheet.and(Some(rules));
+        Ok(self)
     }
 }
 
@@ -378,18 +431,25 @@ fn places(shell: &str) -> Result<Places, String> {
 fn preloads(shell: &str, places: &Places) -> Vec<(usize, usize)> {
     let shell = &blanked(shell);
     let mut found = Vec::new();
-    let mut from = places.title.1;
-    let end = shell[from..places.root]
+    let start_at = places.title.1;
+    let end = shell[start_at..places.root]
         .find("<style>")
-        .map_or(places.root, |at| at + from);
-    while let Some(at) = shell[from..end].find(MODULE_PRELOAD) {
-        let at = at + from;
-        let Some(stop) = shell[at..end].find(">\n") else {
-            break;
-        };
-        found.push((at, at + stop + 2));
-        from = at + stop + 2;
+        .map_or(places.root, |at| at + start_at);
+    for needle in [MODULE_PRELOAD, LAUNCH_PRELOAD] {
+        let mut from = start_at;
+        while let Some(at) = shell[from..end].find(needle) {
+            let at = at + from;
+            let Some(stop) = shell[at..end].find(">\n") else {
+                break;
+            };
+            let span = (at, at + stop + 2);
+            if needle == MODULE_PRELOAD || shell[span.0..span.1].contains(LAUNCH) {
+                found.push(span);
+            }
+            from = span.1;
+        }
     }
+    found.sort_unstable_by_key(|&(start, _)| start);
     found
 }
 
@@ -423,7 +483,7 @@ fn push_low(out: &mut String, line: &str) {
     // The TypeScript seam's line, which only the shell keeps: a page starts
     // from its checkpoint and loads the seam at its first ask (LLP 1047.003
     // D6).
-    if line.contains(ASKS) {
+    if line.contains(ASKS) || line.contains(LAUNCH) {
         return;
     }
     let tag = line.trim_end_matches('\n').trim_end_matches('>');
@@ -675,8 +735,10 @@ pub(crate) fn body_close_js(
 
 /// A JavaScript document's inline style as the runtime has it, for the
 /// kernel-free writer ([`runtime_style`] over the shell's classes).
-pub(crate) fn runtime_style_of(js: &Js) -> impl Fn(&str, &mut String) -> bool + '_ {
-    move |css: &str, out: &mut String| runtime_style(&js.classes, css, out)
+pub(crate) fn runtime_style_of(js: &Js) -> impl Fn(Option<&str>, &str, &mut String) -> bool + '_ {
+    move |class: Option<&str>, css: &str, out: &mut String| {
+        runtime_style(&js.classes, class, css, out)
+    }
 }
 
 /// The head's fields without the plan's fonts, for a shell that declares
@@ -821,21 +883,16 @@ pub(crate) fn root_open(shell: &str) -> &str {
 }
 
 /// The shell stylesheet's static classes (`host/web-js/build.mjs`: `.c<n>{…}`
-/// inside `#exact-root#exact-root{…}`): by their CSS text, and, for a class
-/// no other rule of the shell names (no `:hover`, no media variant), its
-/// declarations, which an element's inline style may contain with more.
-pub(crate) struct Classes {
-    exact: std::collections::HashMap<String, String>,
-    plain: Vec<(String, Vec<String>)>,
-}
+/// inside `#exact-root#exact-root{…}`), each by its name with its
+/// declarations. Which class an element has is the build's to say (the node
+/// table, `exact_web::document::NodeTables::mark`); these say what that
+/// class already carries of the element's style.
+pub(crate) struct Classes(std::collections::HashMap<String, Vec<String>>);
 
 fn classes(shell: &str) -> Classes {
-    let mut found = Classes {
-        exact: std::collections::HashMap::new(),
-        plain: Vec::new(),
-    };
+    let mut found = std::collections::HashMap::new();
     let Some(start) = shell.find("#exact-root#exact-root{") else {
-        return found;
+        return Classes(found);
     };
     let mut rest = &shell[start + "#exact-root#exact-root{".len()..];
     while let Some(tail) = rest.strip_prefix(".c") {
@@ -848,30 +905,13 @@ fn classes(shell: &str) -> Classes {
             break;
         }
         // `c<n>`, from the `.c<n>{` at the head of `rest`.
-        let class = &rest[1..2 + open];
-        found
-            .exact
-            .entry(css.to_string())
-            .or_insert_with(|| class.to_string());
-        let named = shell
-            .match_indices(&rest[..2 + open])
-            .filter(|(at, dot)| {
-                !shell.as_bytes()[at + dot.len()..]
-                    .first()
-                    .is_some_and(u8::is_ascii_digit)
-            })
-            .count();
-        if named == 1 {
-            found.plain.push((
-                class.to_string(),
-                declarations(css).map(str::to_string).collect(),
-            ));
-        }
+        found.insert(
+            rest[1..2 + open].to_string(),
+            declarations(css).map(str::to_string).collect(),
+        );
         rest = &tail[open + close + 1..];
     }
-    // The class with the most declarations first: the fewest left inline.
-    found.plain.sort_by_key(|(_, d)| std::cmp::Reverse(d.len()));
-    found
+    Classes(found)
 }
 
 /// A style's declarations, as the document and the stylesheet write them
@@ -880,33 +920,15 @@ fn declarations(css: &str) -> impl Iterator<Item = &str> {
     css.split(';').filter(|d| !d.is_empty())
 }
 
-/// An inline style as the class that carries most of it and the rest
-/// (a dynamic style row's element: its static class and its live rows), or
-/// `None` when no plain class's declarations are all in it.
-fn split_style<'a>(classes: &'a Classes, css: &str) -> Option<(&'a str, String)> {
-    let inline: Vec<&str> = declarations(css).collect();
-    let (class, of) = classes.plain.iter().find(|(_, d)| {
-        !d.is_empty() && d.len() < inline.len() && d.iter().all(|x| inline.contains(&x.as_str()))
-    })?;
-    let mut rest = String::new();
-    for d in inline.iter().filter(|x| !of.iter().any(|o| o == *x)) {
-        rest.push_str(d);
-        rest.push(';');
-    }
-    Some((class, rest))
-}
-
 /// The render host's document as the JavaScript runtime adopts it: an
-/// element whose inline style is one of the stylesheet's static classes
-/// carries that class instead (the runtime gives it that class at
-/// adoption, and drops the inline style), and no element carries the view
-/// ids only the wasm runtime reads — a link keeps an empty `data-view`, as
-/// the runtime's own links have, which the shell's link rules select. Adoption walks tags, so neither changes
-/// what it claims; the page paints the same before and after (the class's
-/// CSS is the style's, at a specificity above every rule of the shell's
-/// but `!important` ones, as an inline style's is). On RealWorld's `/` the
-/// two took about 1.4 KB off the page (brotli, as sent); it paints
-/// pixel-for-pixel as before, with and without JavaScript.
+/// element with one of the stylesheet's static classes keeps inline only
+/// the rows that class does not carry (the runtime's bound rows), and no
+/// element carries the view ids only the wasm runtime reads — a link keeps
+/// an empty `data-view`, as the runtime's own links have, which the shell's
+/// link rules select. Adoption walks tags, so neither changes what it
+/// claims; the page paints the same before and after (the class's CSS is
+/// the style's, at a specificity above every rule of the shell's but
+/// `!important` ones, as an inline style's is).
 fn for_runtime(out: &mut String, root: &str, classes: &Classes) {
     out.reserve(root.len());
     let mut rest = root;
@@ -973,7 +995,8 @@ fn start_tag<'t>(
             attrs.push((name, None));
         }
     }
-    let has_class = attrs.iter().any(|(name, _)| *name == "class");
+    let class = attrs.iter().find(|(name, _)| *name == "class");
+    let class = class.and_then(|(_, value)| *value);
     out.push('<');
     out.push_str(&body[..name_end]);
     for &(name, value) in attrs.iter() {
@@ -985,7 +1008,7 @@ fn start_tag<'t>(
                 continue;
             }
             ("data-view", _) => continue,
-            ("style", Some(css)) if !has_class && runtime_style(classes, &unescape(css), out) => {
+            ("style", Some(css)) if runtime_style(classes, class, &unescape(css), out) => {
                 continue;
             }
             _ => {}
@@ -1003,29 +1026,30 @@ fn start_tag<'t>(
 }
 
 /// An element's inline style (`css`, its text) as the runtime has it
-/// (`for_runtime`): its static class when the style is one, else the
-/// class carrying most of it and only the live rows inline (a dynamic style
-/// row's element, as the runtime writes it after adoption), written to
-/// `out` as the attributes; `false`, writing nothing, when no class
-/// carries it. The kernel-free writer shares it (LLP 1048.004).
-pub(crate) fn runtime_style(classes: &Classes, css: &str, out: &mut String) -> bool {
-    if let Some(class) = classes.exact.get(css) {
-        out.push_str(" class=\"");
-        out.push_str(class);
+/// (`for_runtime`) beside its `class`: the rows that class does not carry,
+/// written to `out` as the `style` attribute, or nothing when it carries
+/// them all; `false`, writing nothing, when `class` is no class of the
+/// stylesheet's. The kernel-free writer shares it (LLP 1048.004).
+pub(crate) fn runtime_style(
+    classes: &Classes,
+    class: Option<&str>,
+    css: &str,
+    out: &mut String,
+) -> bool {
+    let Some(carried) = class.and_then(|class| classes.0.get(class)) else {
+        return false;
+    };
+    let mut rest = String::new();
+    for d in declarations(css).filter(|d| !carried.iter().any(|c| c == d)) {
+        rest.push_str(d);
+        rest.push(';');
+    }
+    if !rest.is_empty() {
+        out.push_str(" style=\"");
+        out.push_str(&escape_attr(&rest));
         out.push('"');
-        return true;
     }
-    match split_style(classes, css) {
-        Some((class, rest)) => {
-            out.push_str(" class=\"");
-            out.push_str(class);
-            out.push_str("\" style=\"");
-            out.push_str(&escape_attr(&rest));
-            out.push('"');
-            true
-        }
-        None => false,
-    }
+    true
 }
 
 /// An attribute value as the document writes it (`unescape`'s inverse).
@@ -1134,8 +1158,14 @@ fn tag_end(tag: &str) -> Option<usize> {
 
 /// A `modulepreload` in the JavaScript shell's head (`host/web-js/build.mjs`).
 const MODULE_PRELOAD: &str = "<link rel=\"modulepreload\" href=\"";
-/// The mark on the shell's preload of the TypeScript seam (LLP 1047.003 D6).
+/// The mark on a preload that is the shell's alone: the TypeScript seam's
+/// (LLP 1047.003 D6), and symbols.js's where a plan binds an image's source
+/// (`host/web-js/image-source.js`).
 pub(crate) const ASKS: &str = " data-exact-asks>";
+/// A launch splash image preload (`host.web.launchImage`, `host/web/look.mjs`):
+/// kept only on the client shell, stripped on pre-rendered pages.
+const LAUNCH_PRELOAD: &str = "<link rel=\"preload\" as=\"image\" ";
+pub(crate) const LAUNCH: &str = " data-exact-launch>";
 
 #[cfg(test)]
 mod tests {
@@ -1143,6 +1173,32 @@ mod tests {
 
     /// A streamed page's head went before its render found the page's
     /// scroller: the rest marks `<html>` with the one script the CSP admits.
+    #[test]
+    fn launch_image_preloads_are_stripped_from_rendered_js_pages() {
+        let shell = "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<base href=\"/\">\n<title>App</title>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<link rel=\"preload\" as=\"image\" href=\"./launch-abc123.png\" media=\"(prefers-color-scheme: light)\" data-exact-launch>\n<link rel=\"preload\" as=\"image\" href=\"./launch-def456.png\" media=\"(prefers-color-scheme: dark)\" data-exact-launch>\n<link rel=\"modulepreload\" href=\"./app.js\">\n<style>p{margin:0}html:has(#exact-root:empty)::before{content:\"\"}</style>\n<div id=\"exact-root\"></div>\n<script type=\"module\" data-entry src=\"./app.js\"></script>\n";
+        let js = Js::of(shell).unwrap();
+        for preload in [true, false] {
+            let head = head_js(shell, &js, "en", "ltr", preload, false);
+            assert!(
+                !head.contains("data-exact-launch"),
+                "preload={preload}: {head}"
+            );
+            assert!(
+                !head.contains("launch-abc123.png"),
+                "preload={preload}: {head}"
+            );
+            assert!(
+                !head.contains("launch-def456.png"),
+                "preload={preload}: {head}"
+            );
+            assert_eq!(
+                head.contains("modulepreload"),
+                preload,
+                "preload={preload}: {head}"
+            );
+        }
+    }
+
     #[test]
     fn a_streamed_page_marks_its_scroller_after_the_head() {
         let shell = "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<base href=\"/\">\n<title>Blog</title>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<link rel=\"modulepreload\" href=\"./app.js\">\n<style>p{margin:0}</style>\n<div id=\"exact-root\"></div>\n<script type=\"module\" data-entry src=\"./app.js\"></script>\n";
@@ -1197,7 +1253,7 @@ mod tests {
         for rules in [None, Some("[]")] {
             let js = Js::of(&shell).unwrap();
             let js = match rules {
-                Some(rules) => js.with_rules(rules),
+                Some(rules) => js.with_rules(rules).unwrap(),
                 None => js,
             };
             for preload in [true, false] {
@@ -1293,6 +1349,30 @@ mod tests {
             );
             assert_eq!(preloads(&shell, &js.at).len(), 1, "{shell}");
         }
+    }
+
+    /// An element keeps inline only what its class does not carry: nothing for a static node, its bound rows
+    /// otherwise. A style with no class, or with a class the sheet lacks, stays whole: no class is guessed from it.
+    #[test]
+    fn a_classed_elements_style_is_what_its_class_lacks() {
+        let shell = "<style>#exact-root#exact-root{.c1{overflow:hidden;}.c4{color:red;padding:8px;}}</style>";
+        let root = concat!(
+            "<div class=\"c1\" style=\"overflow:hidden;\"></div>",
+            "<div style=\"color:blue;padding:8px;\" class=\"c4\"></div>",
+            "<div style=\"overflow:hidden;\"></div>",
+            "<div class=\"mine\" style=\"overflow:hidden;\"></div>",
+        );
+        let mut out = String::new();
+        for_runtime(&mut out, root, &classes(shell));
+        assert_eq!(
+            out,
+            concat!(
+                "<div class=\"c1\"></div>",
+                "<div style=\"color:blue;\" class=\"c4\"></div>",
+                "<div style=\"overflow:hidden;\"></div>",
+                "<div class=\"mine\" style=\"overflow:hidden;\"></div>",
+            )
+        );
     }
 
     /// LLP 1047.003 D6: the shell's preload of the TypeScript seam is the

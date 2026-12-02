@@ -161,7 +161,7 @@ impl<D: DataSource> Runner<D> {
         source: &str,
         args: &[Value],
     ) -> Result<(), RunnerError> {
-        let cause = self.cause();
+        let mut cause = self.cause();
         // Only the application data source can opt in, and an unasked
         // tail must belong to the same foreground cause. A queue with
         // `then` owes one action per reply (LLP 1092 D4).
@@ -210,10 +210,16 @@ impl<D: DataSource> Runner<D> {
                 mutation: self.mutation_name(m).to_string(),
             });
         }
+        // The merged send, and the write it shows in, keep lineage only where
+        // both sends had it (LLP 1123 D6).
+        if let Some(tail) = replacement.as_ref().and(self.queues.waiting[m].back()) {
+            cause = cause.lineage_with(tail.cause);
+        }
         let write = self.accept_write(
             Target::Mutation(m),
             source,
             replacement.as_deref().unwrap_or(args),
+            cause,
         );
         if replacement.is_some() {
             let tail = self.queues.waiting[m]
@@ -247,7 +253,7 @@ impl<D: DataSource> Runner<D> {
             }
             // A head made before the source could answer waits for it, as
             // an unqueued send does (`unsent`); `data_ready` scans again.
-            let ready = self.data.ready()
+            let ready = self.data_source_ready()
                 || self.queues.waiting[m].front().is_some_and(|w| {
                     exact_plan::runner_owned_source(&w.source) || self.source_ready(&w.source)
                 });
@@ -299,9 +305,14 @@ impl<D: DataSource> Runner<D> {
 
     /// A `next` commit (D3): `m`'s head, popped and asked as an action's
     /// send is. Its own ask's refusal drops the head (it can never be
-    /// asked) and the successor is due; any other refusal keeps the head
-    /// and stalls `m` until a standing commit changes the state.
-    pub(super) fn run_next(&mut self, m: usize) -> Result<CommitReceipt, RunnerError> {
+    /// asked), the successor is due, and the refusal comes back beside the
+    /// receipt of the commit that ended the send, when one was made; a
+    /// refusal of that commit comes back instead. Any other refusal keeps
+    /// the head and stalls `m` until a standing commit changes the state.
+    pub(super) fn run_next(
+        &mut self,
+        m: usize,
+    ) -> (Option<CommitReceipt>, Result<(), RunnerError>) {
         self.queues.next_due[m] = f64::INFINITY;
         let name = self.mutation_name(m).to_string();
         let was_poisoned = self.poisoned;
@@ -316,10 +327,7 @@ impl<D: DataSource> Runner<D> {
         // Its `then`, and the commit a refused ask makes, are the queued
         // send's: armed and made under its cause.
         self.as_cause(cause, |r| r.arm_then(result.is_ok()));
-        // The commit that tells the view `pending` ended is the host's to
-        // apply, its refusal the host's to hear, as a failed reply's is (b6
-        // review A4).
-        let mut ended = None;
+        let mut ended = Ok(None);
         if let Err(e) = &result {
             if self.poisoned {
                 self.log_outcome(&format!("{name} next"), &result, was_poisoned);
@@ -329,13 +337,16 @@ impl<D: DataSource> Runner<D> {
                 let shown = self.end_waiting(m, head);
                 self.sync_pending_flags();
                 self.log(format!("{name} queued send refused: {e:?}"));
-                // Nothing waits behind it and nothing is in flight: the
-                // view hears `pending` end, as after a failed reply; and
-                // the resources its write showed in drop it.
+                // As after a failed reply, the view hears `pending` end
+                // when no send waits or is in flight, and the resources
+                // showing the write drop it. The host applies the commit,
+                // and the advance still stops with the ask's refusal.
                 if (was && !self.pending_mut[m]) || shown {
-                    ended = Some(self.as_cause(cause, |r| {
-                        r.commit_again(Vec::new(), "a refused queued send")
-                    }));
+                    ended = self
+                        .as_cause(cause, |r| {
+                            r.commit_again(Vec::new(), "a refused queued send")
+                        })
+                        .map(Some);
                 }
             } else {
                 self.queues.waiting[m]
@@ -351,7 +362,13 @@ impl<D: DataSource> Runner<D> {
             }
         }
         self.arm_next(result.is_ok());
-        ended.unwrap_or(result)
+        let (receipt, outcome) = match (result, ended) {
+            (Ok(receipt), _) => (Some(receipt), Ok(())),
+            (_, Err(e)) => (None, Err(e)),
+            (Err(e), Ok(receipt)) => (receipt, Err(e)),
+        };
+        self.record_ran("queue", self.mutation_row(m).name, was_poisoned, &outcome);
+        (receipt, outcome)
     }
 
     fn next_inner(
@@ -505,6 +522,32 @@ impl<D: DataSource> Runner<D> {
             .map(|(m, w)| (self.mutation_name(m).to_string(), w.len()))
             .collect()
     }
+
+    /// Whether any `queue` mutation has unfinished work: waiting sends, a due
+    /// `next`, an unsent send made before its source was ready, or an admitted
+    /// in-flight request regardless of HTTP method or continuation kind.
+    /// Stalled queues count too so hosts cap them with a bounded hold instead
+    /// of inferring executor liveness.
+    pub(super) fn has_unfinished_queues(&self) -> bool {
+        if self.poisoned {
+            return false;
+        }
+        self.queues.waiting.iter().enumerate().any(|(m, w)| {
+            self.mutation_row(m).mode == MutationMode::Queue
+                && (!w.is_empty() || self.queues.next_due[m].is_finite())
+        }) || self.unsent.iter().any(|u| {
+            u.0.mutation()
+                .is_some_and(|m| self.mutation_row(m).mode == MutationMode::Queue)
+        }) || self.pending.iter().any(|p| {
+            p.in_flight()
+                && p.refusal.is_none()
+                && !p.refused
+                && p.reask_at.is_none()
+                && p.target
+                    .mutation()
+                    .is_some_and(|m| self.mutation_row(m).mode == MutationMode::Queue)
+        })
+    }
 }
 
 /// What asking a send gave: an answer now for the mutation's slot, or a
@@ -518,6 +561,18 @@ pub(super) enum Asked {
 }
 
 impl<D: DataSource> Runner<D> {
+    pub(crate) fn failed_mutations(&self) -> Vec<(&str, &str, &str)> {
+        self.plan
+            .mutations
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| {
+                let f = self.failed_mut.get(i)?.as_ref()?;
+                Some((self.plan.str(row.name), f.code.name(), f.message.as_str()))
+            })
+            .collect()
+    }
+
     /// What answers one send, by what owns `source`. A send asked at once
     /// and one kept until the data source was ready (`send_one`) both come
     /// here, so a kept send reaches the same owner.
@@ -536,6 +591,31 @@ impl<D: DataSource> Runner<D> {
         }
         if Self::activity_send(source) {
             self.activity_request(source, args)
+        } else if let Some(outcome) = self.faults.take_source(source, false) {
+            self.take_fault_logs();
+            match outcome {
+                super::faults::SourceFault::Fail(message) => Err(DataError::Failed(
+                    crate::failure::FailureCode::Error,
+                    message,
+                    String::new(),
+                )),
+                super::faults::SourceFault::Answer(json) => {
+                    let ty = target
+                        .mutation()
+                        .map(|m| self.mutation_row(m).ty)
+                        .or_else(|| {
+                            self.plan
+                                .sources
+                                .iter()
+                                .find(|s| self.plan.str(s.name) == source)
+                                .map(|s| s.ty)
+                        })
+                        .ok_or_else(|| DataError::UnknownSource(source.into()))?;
+                    crate::entry::decode_source_answer(&self.plan, ty, &json)
+                        .map(super::Answer::Now)
+                        .map_err(|e| DataError::Interface(format!("answer source {source}: {e}")))
+                }
+            }
         } else if self.plan.module_named(source).is_some() {
             // A native module's send (LLP 1133.002 D13): the runner's substitute.
             self.module_send(target, source, args)
@@ -568,7 +648,7 @@ impl<D: DataSource> Runner<D> {
         self.check_send_arguments(m, args)?;
         self.snapshot_sockets();
         self.sync_store_clock();
-        self.mutation_requests += 1;
+        self.sent_log.record(source, args);
         let answer = self.route_send(target, source, args);
         // What its source staged on sockets goes out only with an answer
         // now that conforms (LLP 1016.000 D7); what the turns after its
@@ -627,10 +707,33 @@ impl<D: DataSource> Runner<D> {
     }
 }
 
+#[derive(Default)]
+pub(super) struct SentLog {
+    requests: u64,
+    sources: std::collections::BTreeMap<String, (u64, Vec<Value>)>,
+}
+
+impl SentLog {
+    fn record(&mut self, source: &str, args: &[Value]) {
+        self.requests += 1;
+        let entry = self
+            .sources
+            .entry(source.to_string())
+            .or_insert_with(|| (0, Vec::new()));
+        entry.0 += 1;
+        entry.1 = args.to_vec();
+    }
+}
+
 impl<D: DataSource> Runner<D> {
     /// Mutation source requests issued this incarnation, excluding continuations and reads.
     /// Monotonic across a refused commit: the source was actually asked.
     pub fn mutation_requests(&self) -> u64 {
-        self.mutation_requests
+        self.sent_log.requests
+    }
+
+    /// Count and last arguments sent to each mutation source this incarnation (#2458).
+    pub(crate) fn sent_sources(&self) -> &std::collections::BTreeMap<String, (u64, Vec<Value>)> {
+        &self.sent_log.sources
     }
 }

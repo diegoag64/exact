@@ -128,6 +128,23 @@ impl Platform {
         }
     }
 
+    /// Parse a platform name as `exactPage().platform` reports it.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "android" => Some(Self::Android),
+            "ios" => Some(Self::Ios),
+            "linux" => Some(Self::Linux),
+            "macos" => Some(Self::Macos),
+            "terminal" => Some(Self::Terminal),
+            "tvos" => Some(Self::Tvos),
+            "web" => Some(Self::Web),
+            "windows" => Some(Self::Windows),
+            "watchos" => Some(Self::Watchos),
+            "headless" => Some(Self::Headless),
+            _ => None,
+        }
+    }
+
     /// Supply the executor before the runner evaluates its first resource.
     pub fn boot<T>(self, boot: impl FnOnce() -> T) -> T {
         struct Restore(Platform);
@@ -145,9 +162,91 @@ impl Platform {
     }
 }
 
+/// The real host executor and the platform reported to Contract code (`exactPage().platform` and `formatShortcut`).
+/// Under `prefer platform` they differ while host-side behavior (`drag_files`, native tab navigation) stays on `host`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct BootPlatform {
+    pub(crate) host: Platform,
+    pub(crate) page: Platform,
+}
+
+impl BootPlatform {
+    pub(crate) fn resolve() -> Result<Self, crate::RunnerError> {
+        let host = Platform::at_boot();
+        let preferred = match crate::time::launch_platform() {
+            Some(platform) => Some(platform),
+            None => agent_platform().map_err(crate::RunnerError::InvalidPlatform)?,
+        };
+        Ok(Self {
+            host,
+            page: preferred.unwrap_or(host),
+        })
+    }
+
+    pub(crate) fn effective_keyboard() -> Keyboard {
+        let platform = crate::time::launch_platform()
+            .or_else(|| agent_platform().ok().flatten())
+            .unwrap_or_else(Platform::at_boot);
+        platform.keyboard()
+    }
+}
+
+pub(crate) fn agent_platform() -> Result<Option<Platform>, String> {
+    if !crate::agent::carried() {
+        return Ok(None);
+    }
+    let Ok(value) = std::env::var("EXACT_AGENT_PLATFORM") else {
+        return Ok(None);
+    };
+    if value.is_empty() {
+        return Ok(None);
+    }
+    Platform::from_name(&value).map(Some).ok_or_else(|| {
+        format!(
+            "EXACT_AGENT_PLATFORM: unknown platform {value:?}; choose from android, ios, linux, macos, terminal, tvos, web, windows, watchos, headless"
+        )
+    })
+}
+
 std::thread_local! {
     static BOOT_PLATFORM: std::cell::Cell<Platform> = const { std::cell::Cell::new(Platform::Headless) };
     static AWAITS_PRESENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DEFER_COVERED_ROUTES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DEFER_MEDIA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Defer covered route subtrees on boots run inside `boot` (LLP 1038: `render=build`
+/// builds only routes visible at the launch location and marks covered routes unbuilt).
+pub fn defer_covered_routes<R>(on: bool, boot: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DEFER_COVERED_ROUTES.set(self.0);
+        }
+    }
+    let _restore = Restore(DEFER_COVERED_ROUTES.replace(on));
+    boot()
+}
+
+pub(crate) fn defer_covered_routes_at_boot() -> bool {
+    DEFER_COVERED_ROUTES.get()
+}
+
+/// Skip `Plan.media` style evaluation on boots run inside `boot` when the page's
+/// stylesheet carries `@media` rules selected by `data-exact-media`.
+pub fn defer_media<R>(on: bool, boot: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DEFER_MEDIA.set(self.0);
+        }
+    }
+    let _restore = Restore(DEFER_MEDIA.replace(on));
+    boot()
+}
+
+pub(crate) fn defer_media_at_boot() -> bool {
+    DEFER_MEDIA.get()
 }
 
 /// Whether the runners this thread makes from now on are a host's that

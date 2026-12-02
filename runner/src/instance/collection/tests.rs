@@ -2,10 +2,14 @@ use super::*;
 use exact_kernel::{Kernel, PropValue};
 use exact_plan::{asm::Asm, builder::PlanBuilder, BindingsRow, Opcode, TypeKind};
 
+#[path = "deep_tests.rs"]
+mod deep;
 #[path = "fill_tests.rs"]
 mod fill;
 #[path = "key_reads_tests.rs"]
 mod key_reads;
+#[path = "laid_out_tests.rs"]
+mod laid_out;
 #[path = "ownership_tests.rs"]
 mod ownership;
 #[path = "position_tests.rs"]

@@ -146,12 +146,9 @@ pub fn apply_optional(
     }
     // Draws of randomness cross as draws (LLP 1069.005 D2), each a read too
     let draws = json["draws"].as_u64().unwrap_or(0);
-    for _ in 0..draws {
-        store.observe_entropy();
-    }
-    for _ in 0..json["clocks"].as_u64().unwrap_or(0) {
-        store.observe_clock();
-    }
+    store.observe_entropy_draws(usize::try_from(draws).unwrap_or(usize::MAX));
+    let clocks = json["clocks"].as_u64().unwrap_or(0);
+    store.observe_clock_reads(usize::try_from(clocks).unwrap_or(usize::MAX));
     for _ in topics.len() as u64 + draws..json["reads"].as_u64().unwrap_or(0) {
         store.observe_external_read();
     }
@@ -235,6 +232,7 @@ fn error_from(error: &Json) -> DataError {
 fn request_json(request: &Request) -> Json {
     json!({
         "continuation": request.continuation,
+        "independent_continuation": request.independent_continuation,
         "local": request.local.then_some(true),
         "max_response_bytes": match request.http {
             HttpScheduling::Ordered => None,
@@ -297,6 +295,17 @@ fn request_from(json: &Json) -> Result<Request, DataError> {
         reach: Default::default(),
         listen: None,
         continuation: json["continuation"].as_u64(),
+        independent_continuation: match &json["independent_continuation"] {
+            Json::Null => None,
+            value => Some(
+                value
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| {
+                        unavailable("turn reply: invalid continuation response limit")
+                    })?,
+            ),
+        },
         local: json["local"].as_bool().unwrap_or(false),
         http: match &json["max_response_bytes"] {
             Json::Null => HttpScheduling::Ordered,

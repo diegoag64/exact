@@ -592,8 +592,8 @@ fn value(e: &mut Expr, tokens: &Tokens, mode: Mode, out: &mut Rewritten, refused
             value(body, tokens, mode, out, refused);
         }
         Expr::Binary(contract_syntax::BinOp::Add, left, right, _) => {
-            value(left, tokens, mode, out, refused);
-            value(right, tokens, mode, out, refused);
+            value(std::sync::Arc::make_mut(left), tokens, mode, out, refused);
+            value(std::sync::Arc::make_mut(right), tokens, mode, out, refused);
         }
         _ => {}
     }
@@ -1041,7 +1041,7 @@ fn refusal(a: &Attr, why: Why, literal: &str, span: Span, tokens: &Tokens) -> Lo
 fn kinds(a: &Attr) -> Vec<forma::Kind> {
     use exact_kernel::style::theme::{admits, Kind as K};
     use forma::Kind as T;
-    let name = contract_syntax::state::state_of(&a.name).map_or(a.name.as_str(), |(_, row)| row);
+    let name = contract_syntax::media::base_attr(&a.name);
     if crate::motion::is_row(name) {
         return vec![T::Duration, T::Easing];
     }

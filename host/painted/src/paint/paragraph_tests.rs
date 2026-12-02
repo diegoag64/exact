@@ -391,18 +391,8 @@ fn identical_fonts_keep_distinct_run_colors_and_source_nodes() {
 
 #[test]
 fn styled_paragraph_pixels_on_real_gpu_when_available() {
-    let gpu = match crate::gpu::Gpu::new() {
-        Ok(gpu) => gpu,
-        Err(error) => {
-            // A missing GPU fails under EXACT_REQUIRED=1, which the async lane sets (scripts/coverage.mjs).
-            assert_ne!(
-                std::env::var("EXACT_REQUIRED").as_deref(),
-                Ok("1"),
-                "missing gpu: {error}"
-            );
-            eprintln!("GPU paragraph pixels NOT checked: {error}; common batch test still runs");
-            return;
-        }
+    let Some(gpu) = crate::test_device(crate::gpu::Gpu::new()) else {
+        return;
     };
     eprintln!("GPU paragraph pixels: {} / {}", gpu.adapter, gpu.api);
     let p = fixture(COLORS);
@@ -1247,6 +1237,28 @@ fn an_inline_background_reaches_over_its_padding_and_not_its_margin() {
             end: 4.0
         }
     );
+}
+
+/// A `display: none` run makes no run, so the one after it keeps its own
+/// colour and background.
+#[test]
+fn a_hidden_run_takes_no_colour_or_background_from_the_next() {
+    let p = fixture(
+        "      text testId=\"paragraph\"\n        text \"ab\"\n        text \"cd\" display=\"none\" background-color=\"#ff0000\"\n        text \"ef\" color=\"#0000ff\" background-color=\"#00ff00\"\n",
+    );
+    let kernel = p.host().kernel();
+    let node = kernel.node_by_key(kernel.find_by_test_id("paragraph")[0]);
+    let node = node.unwrap();
+    let mut palette = Vec::new();
+    text_palette(kernel, &node, false, None, &mut palette);
+    let colors: Vec<_> = palette.iter().skip(1).map(|run| run.color).collect();
+    assert_eq!(colors, [[0, 0, 255, 255]]);
+    let backgrounds = text_backgrounds(kernel, &node, false, None);
+    let fills: Vec<_> = backgrounds
+        .iter()
+        .map(|b| b.as_ref().map(|b| b.color))
+        .collect();
+    assert_eq!(fills, [None, Some([0, 255, 0, 255])]);
 }
 
 #[test]

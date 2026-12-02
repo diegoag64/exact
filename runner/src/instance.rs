@@ -12,6 +12,7 @@
 //! preserves its views across reorders.
 
 /// Variable-height viewport collections and their portable host feedback seam.
+mod anchors;
 mod bound;
 mod children;
 pub mod collection;
@@ -22,6 +23,7 @@ mod foresee;
 mod keys;
 mod list_places;
 pub mod looks;
+mod media;
 mod owners;
 pub(crate) mod place;
 mod portal;
@@ -40,6 +42,7 @@ use trapped::Evaluated;
 
 use crate::bridge;
 use crate::vm::{self, Env, Frame, RowSlots, Trap};
+pub use anchors::Anchors;
 use children::{update_all, Children};
 use deps::{Bits, Reads, Seen};
 pub(crate) use deps::{Deps, Reads as DepReads};
@@ -257,6 +260,10 @@ pub struct Ids {
     /// Every row that read a theme token (LLP 1121 D7).
     pub theme: theme::ThemeIndex,
     pub(crate) tabs: tabs::Tabs, // tab panels waiting for their first selection (tabs.rs)
+    /// Viewport width crossed a `Plan.media` breakpoint since the last commit (LLP 1048.003 D3).
+    pub(crate) media_changed: bool,
+    /// `Plan.media` rules are evaluated by the page's stylesheet (`data-exact-media`), not overlaid inline.
+    pub(crate) defer_media: bool,
 }
 
 /// A refused render restores ownership; view IDs and work counters keep advancing.
@@ -265,6 +272,7 @@ pub(crate) struct IdsCheckpoint {
     sites: exact_kernel::id::IdMap<ViewId, NodesId>,
     theme: theme::ThemeIndex,
     tabs: tabs::Tabs,
+    media_changed: bool,
 }
 
 impl Ids {
@@ -273,6 +281,7 @@ impl Ids {
             sites: self.sites.clone(),
             theme: self.theme.clone(),
             tabs: self.tabs.clone(),
+            media_changed: self.media_changed,
         }
     }
 
@@ -280,11 +289,14 @@ impl Ids {
         self.sites = saved.sites;
         self.theme = saved.theme;
         self.tabs = saved.tabs;
+        self.media_changed = saved.media_changed;
     }
 
     pub(crate) fn from_last(last: ViewId) -> Self {
         Self {
             next: last,
+            tabs: tabs::Tabs::for_boot(),
+            defer_media: crate::page::defer_media_at_boot(),
             ..Self::default()
         }
     }
@@ -506,6 +518,10 @@ pub struct Update<'a> {
     pub cell_margins: Option<&'a dyn Fn(ViewId) -> [f64; 4]>,
     /// The app modes around the nodes being visited (LLP 1121 D5).
     pub theme: theme::Around,
+    /// Layout viewport width in CSS px for `Plan.media` evaluation (LLP 1048.003 D3).
+    pub viewport_width: f64,
+    /// True when the viewport width crossed a `Plan.media` breakpoint on this commit.
+    pub media_changed: bool,
 }
 impl<'a> Update<'a> {
     /// A context over `env` with no ops yet.
@@ -516,6 +532,7 @@ impl<'a> Update<'a> {
             retheme: std::mem::take(&mut ids.theme.moved),
             ..Default::default()
         };
+        let media_changed = std::mem::take(&mut ids.media_changed);
         Update {
             env,
             fonts: None,
@@ -549,6 +566,8 @@ impl<'a> Update<'a> {
             scroll_margin: None,
             cell_margins: None,
             theme,
+            viewport_width: 0.0,
+            media_changed,
         }
     }
 
@@ -608,8 +627,9 @@ impl<'a> Update<'a> {
     /// [`Update::stale`] for reads made `shift` scopes further in (a key or
     /// a row body seen from its region), counting only enclosing frames.
     fn stale_outside(&self, reads: &Reads, shift: u32) -> bool {
-        // A changed tuple sets every themed row again (LLP 1121 D7).
-        self.full || self.theme.retheme || self.changed_outside(reads, shift)
+        // A changed tuple sets every themed row again (LLP 1121 D7); a crossed
+        // width breakpoint re-evaluates media-styled nodes (LLP 1048.003 D3).
+        self.full || self.theme.retheme || self.media_changed || self.changed_outside(reads, shift)
     }
 
     /// Whether an input `reads` names actually changed, whatever
@@ -1058,6 +1078,13 @@ impl NodeInst {
                 fresh || u.theme.retheme || self.tuple != before,
             );
         }
+        self.emit_media(
+            u,
+            frames,
+            &mut patch,
+            fresh,
+            u.theme.retheme || self.tuple != before,
+        )?;
         if let Some(p) = patch {
             u.ops.push(Op::SetStyle {
                 id: self.view,

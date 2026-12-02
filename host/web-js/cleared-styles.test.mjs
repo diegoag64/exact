@@ -584,6 +584,20 @@ component Fam
     text "Prop" class=Family font-family=f testId="prop"
 `), 120000);
 
+  check(`${runtime}: a family list reaches the page in its written order, compiled or set at run time`, () => fixture(runtime, async evaluate => {
+    const read = `(() => Object.fromEntries(['compiled', 'apple', 'runtime'].map(id =>
+      [id, getComputedStyle(document.querySelector('[data-testid="' + id + '"]')).fontFamily])))()`;
+    expect(await evaluate(read)).toEqual({ compiled: 'ui-sans-serif, Inter, ui-rounded, system-ui, sans-serif',
+      apple: '-apple-system, "Segoe UI", Arial, sans-serif', runtime: '-apple-system, Arial, sans-serif' });
+  }, `component App
+  state family = "-apple-system, Arial, sans-serif"
+  view
+    column
+      text "Compiled" font-family="ui-sans-serif, Inter, ui-rounded" testId="compiled"
+      text "Apple" font-family=\`-apple-system, "Segoe UI", Arial, sans-serif\` testId="apple"
+      text "Runtime" font-family=family testId="runtime"
+`), 120000);
+
   check(`${runtime}: an empty bound background clears routes over authored classes and the neutral sheet`, async () => {
     const modes = ['empty', 'color', 'empty', 'spaces', 'color', 'empty'], snapshots = modes.map(() => ({}));
     for (const p of PRESENTATIONS) for (const name of Object.keys(CASES)) await fixture(runtime, async evaluate => {
@@ -676,7 +690,9 @@ component Fam
     if (runtime === 'JS') expect(cleared.timeline).toEqual(['', 'running', ['running'], 'auto']);
     for (const name of ['animation', 'pressed']) {
       expect(cleared[name][2]).toEqual([]);
-      if (runtime === 'JS') expect(cleared[name][0]).toBe('');
+      // Without a synthetic `animation-play-state` companion on CSS timelines,
+      // clearing `animation` to `unset` leaves standard shorthand `unset` (not `paused`).
+      if (runtime === 'JS') expect(cleared[name][0]).toBe('unset');
     }
   }, MAPPED_SOURCE), 120000);
 

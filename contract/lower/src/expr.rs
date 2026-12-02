@@ -110,6 +110,10 @@ pub fn command_args<'e>(name: &str, args: &'e [Expr]) -> Vec<Option<&'e Expr>> {
     // suggestedName, startIn)`. The optional `apple.message` follows
     // `startIn`, which gets a `none` slot when only the message is supplied.
     let start_in = named("startIn");
+    if name == "showFile" {
+        let path = args.iter().find(|a| !matches!(a, Expr::NamedArg(..)));
+        return vec![path, named("title")];
+    }
     if name == "saveFile" {
         let mut positional = args.iter().filter(|a| !matches!(a, Expr::NamedArg(..)));
         let id = positional.next();
@@ -150,6 +154,12 @@ pub fn command_args<'e>(name: &str, args: &'e [Expr]) -> Vec<Option<&'e Expr>> {
         return std::iter::once(src)
             .chain(["at", "gain", "group", "playbackRate", "pan"].map(named))
             .collect();
+    }
+    // @ref LLP 1133.000 §2 — `openURL(url[, id], target=)`: `(url, id, target)`
+    // (`none` for an absent `id`) when `target` is given; plain calls stay unchanged.
+    if name == "openURL" && args.iter().any(|a| matches!(a, Expr::NamedArg(..))) {
+        let mut positional = args.iter().filter(|a| !matches!(a, Expr::NamedArg(..)));
+        return vec![positional.next(), positional.next(), named("target")];
     }
     // @ref LLP 1125 D7 — the output and the data, then `at` (`none` for now).
     if name == "sendMIDI" {
@@ -563,7 +573,15 @@ pub(crate) fn compile(
                 }
             }
             if f.localized() {
-                l.push_format_locale(asm)?;
+                if matches!(
+                    (f, args.get(2)),
+                    (Stdlib::FormatTime, Some(Expr::Str(s, _))) if s == "iso"
+                ) {
+                    let empty = l.b.str("");
+                    asm.str(empty);
+                } else {
+                    l.push_format_locale(asm)?;
+                }
             }
             asm.call(f);
             match (f, given.first(), given.get(1)) {
@@ -906,4 +924,40 @@ fn callback_body(
     let result = result?;
     asm.place(end);
     Ok(result)
+}
+
+#[cfg(test)]
+mod open_url_tests {
+    use super::command_args;
+    use contract_syntax::{Expr, Span};
+
+    fn s(v: &str) -> Expr {
+        Expr::Str(v.into(), Span::default())
+    }
+
+    #[test]
+    fn open_url_lowers_named_target_in_slot_three() {
+        let plain = [s("https://example.com")];
+        assert_eq!(command_args("openURL", &plain).len(), 1);
+        let with_id = [s("https://example.com"), s("opened")];
+        assert_eq!(command_args("openURL", &with_id).len(), 2);
+        let self_only = [
+            s("https://example.com"),
+            Expr::NamedArg("target".into(), Box::new(s("_self")), Span::default()),
+        ];
+        let lowered = command_args("openURL", &self_only);
+        assert_eq!(lowered.len(), 3);
+        assert!(lowered[0].is_some());
+        assert!(lowered[1].is_none());
+        assert!(matches!(lowered[2], Some(Expr::Str(v, _)) if v == "_self"));
+        let both = [
+            s("https://example.com"),
+            s("opened"),
+            Expr::NamedArg("target".into(), Box::new(s("_self")), Span::default()),
+        ];
+        let lowered_both = command_args("openURL", &both);
+        assert_eq!(lowered_both.len(), 3);
+        assert!(matches!(lowered_both[1], Some(Expr::Str(v, _)) if v == "opened"));
+        assert!(matches!(lowered_both[2], Some(Expr::Str(v, _)) if v == "_self"));
+    }
 }

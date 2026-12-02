@@ -85,7 +85,7 @@ final class SwipeActionsHost: SwipeActionsHosting {
     func refusal(of owner: NodeView) -> String? { refusals[owner.id] }
     func reset() {
         for row in rows.values { row.discard() }
-        rows.removeAll(); refusals.removeAll()
+        rows.removeAll(); refusals.removeAll(); kept.removeAll()
         #if os(iOS)
         painted.reset(); openRows.removeAll()
         dismissal.view?.removeGestureRecognizer(dismissal)
@@ -610,7 +610,7 @@ final class SwipeActionsHost: SwipeActionsHosting {
         func restore() {
             // Home is where the owner keeps its content now: a scroll view
             // released while the row was projected left its children to the owner.
-            if let carrier, let parent = logicalParent ?? (carrier.superview === cell?.contentView ? owner.scroll ?? owner : nil) {
+            if let carrier, let parent = logicalParent ?? (carrier.superview === cell?.contentView ? owner.scroll?.content ?? owner : nil) {
                 parent.addSubview(carrier); owner.moveOrPlace(new: true) { carrier.frame = logicalFrame }
                 if let node = carrier as? NodeView { owner.presenter?.regrid(node) } // placed from the cell while projected
             }
@@ -681,7 +681,7 @@ final class SwipeActionsHost: SwipeActionsHosting {
             // body in the cell would find the table, and the cell would take
             // its own table (CALayerInvalid, a layer tree cycle: r28's tasks).
             if carrier != nil, carrier?.superview === cell?.contentView { restore() }
-            let scroll: UIView = owner.scroll ?? owner
+            let scroll: UIView = owner.scroll?.content ?? owner
             var content: UIView = body
             while let parent = content.superview, parent !== scroll { content = parent }
             guard content.superview === scroll, !(table?.isDescendant(of: content) ?? false) else { return }
@@ -788,13 +788,14 @@ final class SwipeActionsHost: SwipeActionsHosting {
         }
         /// A visible title beside an action's image: UIKit draws it under the
         /// glyph, as the authored button shows it. An image alone stays alone,
-        /// and so does one whose text is authored hidden (the face reads text
-        /// whatever its style; a native button draws its title itself).
+        /// and so does one whose title is authored transparent or hidden (the
+        /// face reads the first text that is not `display: none`, whatever
+        /// else its style; a native button draws its title itself).
         private func shownTitle(_ target: NodeView) -> String? {
             guard let title = target.face?.title, !title.isEmpty else { return nil }
             if target.isNativeButton { return title }
-            guard let text = target.container.subviews.compactMap({ $0 as? NodeView }).first(where: \.isParagraph),
-                  text.style["display"]?.string != "none", !text.isHidden, text.alpha > 0 else { return nil }
+            guard let text = target.container.subviews.compactMap({ $0 as? NodeView }).first(where: { $0.isParagraph && $0.style["display"]?.string != "none" }),
+                  !text.isHidden, text.alpha > 0 else { return nil }
             return title
         }
         #if !os(tvOS)

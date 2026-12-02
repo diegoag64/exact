@@ -6,7 +6,12 @@ use std::time::Duration;
 const INTERFACE: &str = "org.freedesktop.portal.Settings";
 const APPEARANCE: &str = "org.freedesktop.appearance";
 const GNOME: &str = "org.gnome.desktop.interface";
-const CURSOR: [&str; 3] = ["cursor-blink", "cursor-blink-time", "cursor-blink-timeout"];
+const INTERFACE_KEYS: [&str; 4] = [
+    "cursor-blink",
+    "cursor-blink-time",
+    "cursor-blink-timeout",
+    "enable-animations",
+];
 
 fn setting(settings: &mut WindowSettings, ns: &str, key: &str, value: &Value) {
     // Read and SettingChanged can wrap a variant around the setting.
@@ -42,6 +47,11 @@ fn setting(settings: &mut WindowSettings, ns: &str, key: &str, value: &Value) {
                     settings.cursor.timeout = Duration::from_secs(s);
                 }
             }
+            "enable-animations" => {
+                if let Value::Bool(on) = value {
+                    settings.reduced_motion = !*on;
+                }
+            }
             _ => {}
         }
     }
@@ -52,7 +62,10 @@ fn read(bus: &mut Bus) -> WindowSettings {
     let groups = Value::Array("s".into(), vec![Value::str(APPEARANCE), Value::str(GNOME)]);
     if let Ok(reply) = bus.call(PORTAL, PORTAL_PATH, INTERFACE, "ReadAll", &[groups]) {
         if let [values @ Value::Array(_, _)] = reply.as_slice() {
-            for (ns, keys) in [(APPEARANCE, &["color-scheme"][..]), (GNOME, &CURSOR[..])] {
+            for (ns, keys) in [
+                (APPEARANCE, &["color-scheme"][..]),
+                (GNOME, &INTERFACE_KEYS[..]),
+            ] {
                 for key in keys {
                     if let Some(value) = values.get(ns).and_then(|group| group.get(key)) {
                         setting(&mut settings, ns, key, value);
@@ -85,11 +98,11 @@ fn read(bus: &mut Bus) -> WindowSettings {
 
 pub(crate) fn watch_settings<T: Copy + Default + PartialEq + Send + 'static>(
     address: &str,
+    startup: Duration,
     select: fn(WindowSettings) -> T,
     changed: impl Fn(T) + Send + 'static,
 ) -> Option<SettingsWatch<T>> {
-    const STARTUP: Duration = Duration::from_millis(30);
-    let mut bus = Bus::connect(address, STARTUP).ok()?;
+    let mut bus = Bus::connect(address, startup).ok()?;
     let socket = bus.stream.try_clone().ok()?;
     let (send, receive) = std::sync::mpsc::channel();
     let monitor = move || {
@@ -124,6 +137,6 @@ pub(crate) fn watch_settings<T: Copy + Default + PartialEq + Send + 'static>(
         .name("exact-desktop-settings".into())
         .spawn(monitor)
         .ok()?;
-    let initial = receive.recv_timeout(STARTUP).unwrap_or_default();
+    let initial = receive.recv_timeout(startup).unwrap_or_default();
     Some(SettingsWatch { initial, socket })
 }

@@ -31,6 +31,48 @@ extension NavigationTabsIOSTests {
         XCTAssertTrue(showsLargeTitle(saved), "reselection keeps the resting title open")
     }
 
+    /// The system lays a scene out again for its snapshots while it is in the background, where UIKit left a resting
+    /// field short on a folded iPhone Duo (iOS 27.3): the whole field does not hide while its scene is away with the
+    /// content at rest at its top, and hides again when that scene is active.
+    func testASearchFieldHoldsOpenWhileItsSceneIsInTheBackground() throws {
+        guard hostedWindowScene() != nil else { throw missing("scene", "a route's scene moves to the background") }
+        let session = try fixture("lazy-tab-title", wholeScreen: true, plan: "EXACT_LAZY_TAB_TITLE_PLAN")
+        let tabs = try XCTUnwrap(session.presenter.navigationHost.tabController)
+        let route = try XCTUnwrap((tabs.selectedViewController as? UINavigationController)?.topViewController as? RouteController)
+        let scroll = try XCTUnwrap(try node(session, "content-places").scroll)
+        waitFor("the launch tab has appeared at rest") {
+            route.viewIfLoaded?.window != nil && NavigationHost.restsAtTop(scroll) && !Agent(session: session).nativeInFlight()
+        }
+        let item = route.navigationItem, scene = try XCTUnwrap(route.view.window?.windowScene)
+        XCTAssertTrue(item.hidesSearchBarWhenScrolling)
+        route.sceneMoved(scene, toBackground: true)
+        XCTAssertFalse(item.hidesSearchBarWhenScrolling, "held open while the scene is away")
+        route.sceneMoved(scene, toBackground: false)
+        XCTAssertTrue(item.hidesSearchBarWhenScrolling, "hides again once the scene is active")
+        let search = try XCTUnwrap(route.search), bar = try XCTUnwrap(item.searchController?.searchBar)
+        let open = scroll.adjustedContentInset.top
+        // A field a scroll left partly hidden takes no hold, the content still at rest at its top: held, it would open
+        // whole. Only a stacked field hides as the content scrolls: at regular width, as on an open iPhone Duo, UIKit sets
+        // the field in the bar's row and ignores `hidesSearchBarWhenScrolling` (UINavigationItem.h)
+        if item.searchBarPlacement == .stacked {
+            let partly = stride(from: 4.0, to: bar.frame.height, by: 4).contains { scrolled in
+                scroll.contentOffset.y = scrolled - open
+                route.navigationController?.view.layoutIfNeeded()
+                return NavigationHost.restsAtTop(scroll) && bar.frame.height > 0.5 && !search.showsWholeField
+            }
+            XCTAssertTrue(partly, "a scroll leaves the field partly hidden, the content at rest at its top")
+            route.sceneMoved(scene, toBackground: true)
+            XCTAssertTrue(item.hidesSearchBarWhenScrolling, "a field partly hidden is left to UIKit")
+            route.sceneMoved(scene, toBackground: false)
+        }
+        // A scrolled list takes no hold
+        scroll.contentOffset.y = 120 - open
+        route.sceneMoved(scene, toBackground: true)
+        XCTAssertTrue(item.hidesSearchBarWhenScrolling, "a scrolled list is left to UIKit")
+        route.sceneMoved(scene, toBackground: false)
+        scroll.contentOffset.y = -open
+    }
+
     func testARootTabsSymbolIsFilledInBothStates() throws {
         let session = try fixture("lazy-tab-title", wholeScreen: true, plan: "EXACT_LAZY_TAB_TITLE_PLAN")
         let tabs = try XCTUnwrap(session.presenter.navigationHost.tabController)

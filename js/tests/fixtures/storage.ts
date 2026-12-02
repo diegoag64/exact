@@ -325,6 +325,21 @@ async function work(_source:string, args:unknown[], store:Store, storage:Storage
     }
     return {text: out.join(" ")};
   }
+  // `fs.compressImage` from a chosen document (LLP 1069.002 A1.13): the
+  // record's path, type, width and height, then each refusal's name and code.
+  if (op === "doc-compress") {
+    const out: string[] = [], folder = value.slice(0, value.lastIndexOf("/"));
+    const steps: (() => Promise<unknown>)[] = [
+      () => storage.fs.compressImage(value, "app:/data/from-doc.jpg", { maxDimension: 32, maxBytes: 2_000_000 })
+        .then((r) => [r.path, r.type, r.width, r.height].join(" ")),
+      () => storage.fs.compressImage(value, "app:/cache/ungranted.jpg", { maxDimension: 32, maxBytes: 2_000_000 }),
+      () => storage.fs.compressImage("app:/data/from-doc.jpg", folder + "/copy.jpg", { maxDimension: 32, maxBytes: 2_000_000 }),
+    ];
+    for (const step of steps) {
+      try { const r = await step(); out.push(typeof r === "string" ? r : "ok"); } catch (e: any) { out.push(e.name + " " + e.code); }
+    }
+    return {text: out.join("\n")};
+  }
   // Ledger's shape (ledger F12): every answer queued on one chain, a listing
   // that reads, and a save that refuses bad input before touching storage.
   if (op === "count" || op === "invalid") {
@@ -457,13 +472,16 @@ async function work(_source:string, args:unknown[], store:Store, storage:Storage
   }
   // An explicit `quality` (LLP 1069.002 A1.12): each record's type, size,
   // width and height, then each refusal's name and message, in one answer.
+  // The third step's ceiling is the size the second encoded, or with no
+  // codec a valid one, so that call is made and refused like the rest.
   if (op === "compress-quality") {
     const data = storage.fs.directories.data, out: string[] = [];
+    let ceiling = 2_000_000;
     const steps: (() => Promise<any>)[] = [
       () => storage.fs.compressImage(data + "/in.jpg", data + "/low.jpg", { maxDimension: 32, quality: 0.1 }),
-      () => storage.fs.compressImage(data + "/in.jpg", data + "/high.jpg", { maxDimension: 32, quality: 1 }),
-      () => storage.fs.stat(data + "/high.jpg").then(high =>
-        storage.fs.compressImage(data + "/in.jpg", data + "/capped.jpg", { maxDimension: 32, maxBytes: high.size, quality: 1 })),
+      () => storage.fs.compressImage(data + "/in.jpg", data + "/high.jpg", { maxDimension: 32, quality: 1 })
+        .then(high => { ceiling = high.size; return high; }),
+      () => storage.fs.compressImage(data + "/in.jpg", data + "/capped.jpg", { maxDimension: 32, maxBytes: ceiling, quality: 1 }),
       () => storage.fs.compressImage(data + "/in.jpg", data + "/plain.png", { maxDimension: 32, maxBytes: 2_000_000, type: "image/png" }),
       () => storage.fs.compressImage(data + "/in.jpg", data + "/quality.png", { maxDimension: 32, maxBytes: 2_000_000, quality: 0.1, type: "image/png" }),
       () => storage.fs.compressImage(data + "/in.jpg", data + "/x.jpg", { maxDimension: 32, quality: 1.5 }),

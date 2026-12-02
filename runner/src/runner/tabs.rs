@@ -12,6 +12,11 @@ impl<D: DataSource> Runner<D> {
         self.ids.tabs.waiting()
     }
 
+    /// Covered routes whose contents were deferred during `render=build` (LLP 1038).
+    pub fn waiting_routes(&self) -> &[ViewId] {
+        self.ids.tabs.waiting_routes()
+    }
+
     /// Build every tab panel now and from now on, none waiting for its first
     /// selection (LLP 1075.003 §9.14): a page rendered ahead of its runtime
     /// holds every panel, which the JS target adopts at boot.
@@ -52,8 +57,11 @@ impl<D: DataSource> Runner<D> {
         // Read from the plan once: a runner's plan is fixed, and a host asks at every batch's end
         let (sites, navigation) = self.panel_navigation.get_or_init(|| {
             let sites = crate::instance::tabs::panel_sites(&self.plan);
-            let navigation =
-                crate::instance::tabs::sites_need_navigation(&self.plan, &sites, self.platform);
+            let navigation = crate::instance::tabs::sites_need_navigation(
+                &self.plan,
+                &sites,
+                self.platform.host,
+            );
             (sites, navigation)
         });
         panels

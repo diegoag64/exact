@@ -1,6 +1,5 @@
-// What a view says about its page's document (LLP 1048.003), for rt.js: its
-// head (D1) and the element that scrolls it (D4); and which routes of its
-// navigation roots it shows (LLP 1038 D6).
+// What a view says about its page's head (LLP 1048.003 D1) and which routes
+// of its navigation roots it shows (LLP 1038 D6).
 //
 // The head is the runner's (runner/src/head.rs): the innermost active `head`
 // wins field by field, a deeper head over a shallower one and, at one depth,
@@ -9,14 +8,21 @@
 // `navigationKey`; its selected route is in its direct stack or one of its
 // tabpanels (`unselectedForHead`, navigation.js). Selection comes from those
 // attributes, never from what the projection hides (`projectRoots`).
-// After each commit's tree update, once the page has had a head, the active
-// head is found again, so one that changes, leaves or is covered gives its
-// fields to the next; the page's title and description follow it as the web
-// host's `documentHead` writes them (document-glue.js). Where no head sets a
-// title it is the selected route's header's heading, else the app's name
-// (navigation.js `pageTitle`, both web targets': LLP 1115.000 D4.1).
-import { unselected, unselectedForHead, pageTitle, panelsOf, viewChildren, overPage, fitVisualViewport, onVisualViewport } from "./navigation.js";
-import { scope, owner, onEnd, adopting, end, stood, PrepareTasks } from "./rt.js";
+// After each commit's tree update, once the page has had a head or has a
+// navigation root, the active head is found again, so one that changes, leaves
+// or is covered gives its fields to the next. The page's title follows it, and
+// the document's head tags are those a render of the view at the page's
+// address writes (head-tags.js), as the web host's `documentHead` keeps them
+// (document-glue.js). Where no head sets a title it is the selected route's
+// header's heading, else the app's name (navigation.js `pageTitle`, both web
+// targets': LLP 1115.000 D4.1).
+import { unselected, unselectedForHead, pageTitle, pageSaid, panelsOf, viewChildren, overPage, fitVisualViewport, onVisualViewport } from "./navigation.js";
+import { Hooks } from "./tree.js";
+import { rt as Link } from "./rt-link.js";
+import { syncThemeColor } from "./theme-color.js";
+import { headTags } from "./head-tags.js";
+import { canonical } from "./route-pattern.js";
+import { scope, mounted, owner, onEnd, adopting, unadopted, end, stood, PrepareTasks, routeAt, launchLocation, say, After, useTraversal, pressFeedback } from "./rt.js";
 
 /** The active head's fields by prop name (`headTitle` …): what a renderer
  * reads (render.mjs), and the agent's `state.head`. */
@@ -83,7 +89,7 @@ function place(t, root, selections) {
 export function head(t, fields, effect, after) {
   const h = { t, f: {} };
   for (const k in fields) { const v = fields[k]; if (typeof v === "function") effect(() => { h.f[k] = v(); }); else h.f[k] = v; }
-  if (!after.includes(publish)) after.push(publish);
+  if (!after.includes(publish)) before(after, publish);
   Heads.add(h);
   return () => Heads.delete(h);
 }
@@ -109,22 +115,78 @@ function publish() {
   if (JSON.stringify(next) === JSON.stringify(Head)) return;
   for (const k in Head) delete Head[k];
   Object.assign(Head, next);
+  Title = undefined;
   pageTitle(Head.headTitle ?? null);
-  let m = document.querySelector('meta[name="description"]');
-  if (Head.headDescription == null) m?.remove();
-  else { if (!m) { m = document.createElement("meta"); m.setAttribute("name", "description"); document.head.append(m); } m.content = Head.headDescription; }
+  syncThemeColor(Head.headThemeColor ?? null);
+}
+// The manifest's origin, which the build writes (build.mjs), and a mounted build's `siteHref` (site.js).
+const ORIGIN = null;
+const MOUNTED = null;
+// The title and address the document's tags last followed; `publish` forgets the title as the head changes.
+let Title, Address;
+/** The document's head tags are the view's (head-tags.js), found again as the head, the page's title or its
+ * address changes: after each commit, once `publish` and the projection have set those. */
+function keepTags() {
+  if (globalThis.__exactRender) return;
+  const [title, name, address] = pageSaid();
+  if (title === Title && address === Address) return;
+  Title = title; Address = address;
+  writeTags(headTags({ description: Head.headDescription, robots: Head.headRobots, canonical: Head.headCanonical, image: Head.headImage }, title, name, address, ORIGIN, MOUNTED), Object.keys(Head).length);
+}
+/** `fs` among what a commit runs after its tree, before `keepTags`, which reads what they set. */
+function before(after, ...fs) {
+  const at = after.indexOf(keepTags);
+  if (at < 0) after.push(...fs, keepTags); else after.splice(at, 0, ...fs);
+}
+/** The view's tags in the document's head (head-tags.js), on a page that has them or whose view has a head (`said`).
+ * The document's are those a renderer or this wrote, each `data-exact-head`: any other tag is a server's or the
+ * app's (`host.web.head`), and stays. A tag whose value alone differs is rewritten in place, so a head that still
+ * says what the page was served with is not written at all. */
+function writeTags(tags, said) {
+  const head = document.head, own = [...head.querySelectorAll("[data-exact-head]")], value = key => key === "rel" ? "href" : "content";
+  if (!own.length && !said) return;
+  if (own.length === tags.length && tags.every(([key, name], i) => own[i].getAttribute(key) === name)) {
+    tags.forEach(([key, , v], i) => { if (own[i].getAttribute(value(key)) !== v) own[i].setAttribute(value(key), v); });
+    return;
+  }
+  const next = own.length ? own.at(-1).nextSibling : head.querySelector('meta[name="viewport"]')?.nextSibling ?? null;
+  for (const e of own) e.remove();
+  for (const [key, name, v] of tags) {
+    const e = document.createElement(key === "rel" ? "link" : "meta");
+    e.setAttribute(key, name); e.setAttribute(value(key), v); e.setAttribute("data-exact-head", "");
+    head.insertBefore(e, next);
+  }
 }
 
-/** The page's navigation roots, with a router or without (`history` is
- * navigation.js's, the web host's own): each root's routes are projected,
- * the covered hidden and inert, now and after every commit's tree (`after`,
- * rt.js `After`), as the web host projects after every batch; Escape on a
- * modal route presses its back, and `navigate` takes a popstate's location
- * (unheard, `hostBack` and `hostGo` are the router's own). */
-export function projectRoots(history, navigate, say, after, hostBack, hostGo, routeMatches, canonical) {
-  const root = document.getElementById("exact-root"), project = () => history.project(root, say);
-  history.connect(root, navigate, say, hostBack, hostGo, routeMatches, true, canonical);
-  after.push(project, markDocument); history.activate(root, say);
+export let History = null, Navigate = null;
+let External;
+/** The page's navigation.js, which the agent observes: its own copy's state is never written. */
+export const pageHistory = () => History;
+export const navigateTo = f => { Navigate = f; };
+export const dispatchNavigation = location => Navigate ? (Navigate(location), true) : false;
+/** A route table's policy for an external navigation (router.js `routes`; LLP 1038 D8). */
+export const useExternalNavigation = f => { External = f; };
+export const navigateRoot = location => (External ?? dispatchNavigation)(location);
+
+/** The plan's navigation roots, with a router or without. A router hands over its traversal, its Back and Go and its
+ * route table's match (router.js `router`); without one a traversal is the history's own. A page with a root loads
+ * the input piece after first paint: the focus follows its routes (input-glue.js `arrive`; LLP 1115.000 D4.2). */
+export function navigationRoots(history, traversal = () => history.traversing?.ua, hostBack, hostGo, routeMatches) {
+  History = history;
+  useTraversal(traversal, history);
+  projectRoots(history, dispatchNavigation, say, After, hostBack, hostGo, routeMatches, canonical);
+  pressFeedback();
+}
+
+/** Each root's routes are projected (`history` is navigation.js's, the web host's own), the covered hidden and inert,
+ * now and after every commit's tree (`after`, rt.js `After`), as the web host projects after every batch; Escape on a
+ * modal route presses its back, and `navigate` takes a popstate's location (unheard, `hostBack` and `hostGo` are the
+ * router's own). The page's marks follow each projection, which may offer another scroller. */
+export function projectRoots(history, navigate, log, after, hostBack, hostGo, routeMatches, canonical) {
+  const root = document.getElementById("exact-root"), project = () => history.project(root, log);
+  history.connect(root, navigate, log, hostBack, hostGo, routeMatches, true, canonical);
+  before(after, project, Hooks.documentScroll.mark);
+  history.activate(root, log);
 }
 
 /** Project route visibility before startup. A modal, or a full-screen route
@@ -149,48 +211,13 @@ export function markRoutes(root) {
 
 /** `interactive-widget=resizes-content` on the root, which Safari ignores: the root follows the visual viewport
  * (`fitVisualViewport`) from before the first layout, again when the page starts or stops scrolling itself. */
-let Fit = null;
+export let Fit = null;
 export function fitViewport() {
   const root = document.getElementById("exact-root");
   if (!root) return;
   Fit = () => fitVisualViewport(root, true);
   onVisualViewport(Fit);
   Fit();
-}
-
-/** The elements that may be the page's scroller: `<html data-scrolldocument>`
- * while one is (D4), which the shell's rule reads, as the web host's glue.
- * One in a route or panel the projection hid is `data-exact-offpage`, an inner
- * scroller again, so a covered route's content leaves the page's height. When
- * the page's one scroller changes, it is given the page's scroll it last had:
- * a route opened anew starts at its top, one shown again where the reader left
- * it. Each one's place is kept as the page scrolls, since by the time a commit
- * switches them, moving the focus into the route shown may have scrolled the
- * page. The page's scroller's ancestors in the root are `data-exact-frame`,
- * which the shell's rule lays out in flow and as tall as their content (a
- * `:has()` would cost a style recalculation at every change). */
-export const Docs = new Set();
-let Marked = false, Page = null, Listening = false, Path = [];
-const Scrolled = new WeakMap();
-const hidden = e => { for (let a = e; a; a = a.parentElement) if (a.style?.getPropertyValue("visibility") === "hidden") return true; return false; };
-export function markDocument() {
-  if (!Docs.size && !Marked) return;
-  const live = [];
-  for (const e of Docs) if (!e.isConnected) Docs.delete(e); else if (e.getAttribute("data-scrolldocument") === "true") (hidden(e) ? e.setAttribute("data-exact-offpage", "") : live.push(e));
-  const page = live.length === 1 ? live[0] : null, scrolls = typeof globalThis.scrollTo === "function" && typeof globalThis.scrollY === "number";
-  if (scrolls && !Listening) { Listening = true; addEventListener("scroll", () => { if (Page?.isConnected) Scrolled.set(Page, [scrollX, scrollY]); }, { passive: true }); }
-  for (const e of live) e.removeAttribute("data-exact-offpage");
-  const was = Marked;
-  Marked = live.length > 0;
-  document.documentElement?.toggleAttribute?.("data-scrolldocument", Marked);
-  if (Marked !== was) Fit?.();
-  const path = [];
-  for (let a = page?.parentElement; a && a.id !== "exact-root"; a = a.parentElement) path.push(a);
-  for (const a of Path) if (!path.includes(a)) a.removeAttribute("data-exact-frame");
-  for (const a of path) if (!a.hasAttribute("data-exact-frame")) a.setAttribute("data-exact-frame", "");
-  Path = path;
-  // One that left the page (a popped route, or the rendered page's, adopted) hands nothing on.
-  if (page && Page !== page) { if (scrolls && (Page?.isConnected || Scrolled.has(page))) scrollTo(...(Scrolled.get(page) ?? [0, 0])); Page = page; }
 }
 
 // @ref LLP 1075.003 §3.7 — a navigation tab is built the first time it is
@@ -204,46 +231,152 @@ export function markDocument() {
 // (`Runner::build_every_tab`; a render here likewise): the boot that adopts
 // it builds every one, and none waits for the page's life.
 const Waiting = new Map();
+const WaitingRoutes = new Map();
 let Every = false;
-/** What a commit runs for the panels: set by the first `tp`, so a plan with no tab panel links none of it. */
-export const Tabs = { open: null, prepare: null };
+/** What a commit runs for deferred panels and routes: installed by the first `tp` or `rc`. */
+export const Tabs = { open: null, prepare: null, waitingShared: null };
+const installDeferred = () => {
+  Tabs.open = openDeferred;
+  Tabs.prepare = prepareDeferred;
+  Tabs.waitingShared = waitingDeferred;
+};
 /** Panel `e` waits; `build` makes its contents, in the scope in force here, when it is first selected. */
-export function tp(e, build) {
-  Tabs.open = openTabs;
-  Tabs.prepare = prepareTabs;
+export function tp(e, build, sh) {
+  installDeferred();
   if ((Every ||= !!globalThis.__exactRender || adopting())) return scope(() => build(e), owner());
-  Waiting.set(e, { build, up: owner(), prepared: null });
+  Waiting.set(e, { build, up: owner(), prepared: null, sh });
   onEnd(() => Waiting.delete(e));
+}
+/** Route `e` waits while covered on `render=build` (LLP 1038), and stays deferred through adoption until revealed. */
+export function rc(e, build, sh) {
+  if (globalThis.__exactRender) {
+    const pages = globalThis.__exactPages;
+    const route = pages ? routeAt(launchLocation()) : -1;
+    if (!pages || (pages[route]?.[0] ?? 'build') !== 'build') return scope(() => build(e), owner());
+    installDeferred();
+    e.setAttribute('data-exact-unbuilt', '');
+    WaitingRoutes.set(e, { build, up: owner(), prepared: null, sh });
+    onEnd(() => WaitingRoutes.delete(e));
+    return;
+  }
+  if (adopting()) {
+    if (!e.hasAttribute('data-exact-unbuilt')) return scope(() => build(e), owner());
+    installDeferred();
+    WaitingRoutes.set(e, { build, up: owner(), prepared: null, sh });
+    onEnd(() => WaitingRoutes.delete(e));
+    return;
+  }
+  return scope(() => build(e), owner());
+}
+function waitingDeferred(overrides, leaving) {
+  if (!Waiting.size && !WaitingRoutes.size) return null;
+  const out = [];
+  for (const [map, list] of [[Waiting, toOpen(false, overrides, leaving)], [WaitingRoutes, toOpenRoutes(false, overrides, leaving)]]) {
+    for (const e of list) {
+      const w = map.get(e);
+      if (!w || dead(w.up)) continue;
+      const sh = Link.sharedRegions ? (w.sh ?? 0) : 1;
+      if (sh) out.push(sh);
+    }
+  }
+  return out;
 }
 /** Whether `e` is a panel whose tab has never been selected: the agent's `unopened`. */
 export const unopened = e => Waiting.has(e);
-/** Build each waiting panel its root now selects, and any no root's tablist names. */
-function openTabs() {
-  for (let open = toOpen(); open.length; open = toOpen()) for (const e of open) {
-    const waiting = Waiting.get(e); Waiting.delete(e);
-    if (waiting.prepared) e.append(...waiting.prepared.shell.childNodes);
-    else scope(() => waiting.build(e), waiting.up);
+const dead = s => { for (; s; s = s.up) if (s.gone) return true; return false; };
+/** Build each waiting panel its root now selects, and each deferred route now visible. */
+function openDeferred() {
+  // Re-evaluate after each open so a reentrant switch inside mount/build hooks does not open a stale selection.
+  for (;;) {
+    const open = toOpen();
+    if (open.length) {
+      const e = open[0], waiting = Waiting.get(e);
+      if (!waiting) continue;
+      Waiting.delete(e);
+      if (dead(waiting.up)) continue;
+      if (waiting.prepared && !dead(waiting.prepared.s)) {
+        e.append(...waiting.prepared.shell.childNodes);
+        mounted(waiting.prepared.s);
+      } else scope(() => waiting.build(e), waiting.up);
+      continue;
+    }
+    const routes = toOpenRoutes();
+    if (!routes.length) break;
+    const e = routes[0], waiting = WaitingRoutes.get(e);
+    if (!waiting) continue;
+    WaitingRoutes.delete(e);
+    e.removeAttribute('data-exact-unbuilt');
+    if (dead(waiting.up)) continue;
+    if (waiting.prepared && !dead(waiting.prepared.s)) {
+      e.append(...waiting.prepared.shell.childNodes);
+      mounted(waiting.prepared.s);
+    } else unadopted(() => scope(() => waiting.build(e), waiting.up));
   }
 }
-/** Validate a newly selected panel's tasks before publishing the selection. */
-function prepareTabs() {
+/** Validate a newly selected panel's or route's tasks before publishing the selection. */
+function prepareDeferred() {
   if (!PrepareTasks) return;
-  for (let open = toOpen(true); open.length; open = toOpen(true)) for (const e of open) {
-    const waiting = Waiting.get(e), shell = e.cloneNode(false);
-    const s = scope(() => waiting.build(shell), waiting.up);
-    waiting.prepared = { shell, s };
-    const keep = () => {};
-    keep.refused = () => {
-      if (Waiting.get(e) === waiting && waiting.prepared?.s === s) {
-        waiting.prepared = null;
-        if (!s.gone) end(s);
-      }
-    };
-    stood(keep);
+  for (const [map, pick, unadopt] of [[Waiting, () => toOpen(true), false], [WaitingRoutes, () => toOpenRoutes(true), true]]) {
+    for (let open = pick(); open.length; open = pick()) {
+      const e = open[0], waiting = map.get(e);
+      if (!waiting) continue;
+      if (dead(waiting.up)) { map.delete(e); continue; }
+      const shell = e.cloneNode(false);
+      const run = () => scope(() => waiting.build(shell), waiting.up, true);
+      const s = unadopt ? unadopted(run) : run();
+      waiting.prepared = { shell, s };
+      const keep = () => {};
+      keep.refused = () => {
+        if (map.get(e) === waiting && waiting.prepared?.s === s) {
+          waiting.prepared = null;
+          if (!s.gone) end(s);
+        }
+      };
+      stood(keep);
+    }
   }
 }
-function toOpen(preparing = false) {
+function toOpenRoutes(preparing = false, overrides = null, leaving = null) {
+  if (!WaitingRoutes.size) return [];
   const read = (e, name) => {
+    const map = overrides?.get(e);
+    if (map?.has(name)) return map.get(name);
+    const f = preparing && e.$taskProps?.[name];
+    if (!f) return e.getAttribute(name);
+    const v = f();
+    return v == null ? null : String(v);
+  };
+  const open = [];
+  for (const [e, w] of WaitingRoutes) {
+    if (preparing && w.prepared) continue;
+    let root = e.parentElement;
+    while (root && !root.hasAttribute("navigationKey")) root = root.parentElement;
+    if (!root?.hasAttribute("navigationBack")) { open.push(e); continue; }
+    const panels = panelsOf(root);
+    const stacks = (panels.length ? panels : [root]).map(p => viewChildren(p).filter(r => !leaving?.(r) && r.hasAttribute("navigationKey")));
+    let sIdx = -1, rIdx = -1;
+    for (let i = 0; i < stacks.length; i++) {
+      const j = stacks[i].indexOf(e);
+      if (j >= 0) { sIdx = i; rIdx = j; break; }
+    }
+    if (sIdx < 0) { open.push(e); continue; }
+    const key = read(root, "navigationKey");
+    const at = stacks.findIndex(routes => routes.some(r => read(r, "navigationKey") === key));
+    if (at < 0) { open.push(e); continue; }
+    if (sIdx !== at) continue;
+    const routes = stacks[at];
+    const shown = routes.findIndex(r => read(r, "navigationKey") === key);
+    const sheet = overPage(routes[shown]);
+    const beneath = routes.findLastIndex((r, j) => j < shown && !overPage(r));
+    const split = read(e, "navigationSplit") === "split";
+    if (rIdx === shown || (sheet && rIdx >= beneath && rIdx < shown) || (split && rIdx < shown)) open.push(e);
+  }
+  return open;
+}
+function toOpen(preparing = false, overrides = null, leaving = null) {
+  const read = (e, name) => {
+    const map = overrides?.get(e);
+    if (map?.has(name)) return map.get(name);
     const f = preparing && e.$taskProps?.[name];
     if (!f) return e.getAttribute(name);
     const v = f();
@@ -264,7 +397,7 @@ function toOpen(preparing = false) {
     const key = read(root, "navigationKey");
     // A panel holds the key once this runtime built it: an adopted page's
     // waiting panel already shows its rendered routes, which only `build` wires.
-    if (panels.some(p => made(p) && viewChildren(contents(p)).some(r => read(r, "navigationKey") === key))) continue;
+    if (panels.some(p => made(p) && viewChildren(contents(p)).some(r => !leaving?.(r) && read(r, "navigationKey") === key))) continue;
     const named = [...root.getElementsByTagName("*")].filter(t => read(t, "aria-selected") === "true").map(t => read(t, "aria-controls"));
     const waiting = panels.filter(p => !made(p)), chosen = waiting.find(p => named.includes(read(p, "id"))) ?? waiting[0];
     if (chosen) open.push(chosen);

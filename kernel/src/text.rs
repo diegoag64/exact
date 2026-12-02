@@ -629,8 +629,10 @@ pub trait TextMeasurer {
     }
 
     /// Native button border-box size, including its platform chrome and
-    /// authored content insets (LLP 1069.011.001 D11). None preserves the
-    /// default size / set_intrinsic_size path for existing hosts.
+    /// authored content insets (LLP 1069.011.001 D11). `None` preserves the
+    /// default size / `set_intrinsic_size` path for hosts that decline native
+    /// measurement; both `Some` (when non-provisional) and `None` answers are
+    /// cached as stable for an equal `(request, measure_revision)` (LLP 1208.000 D1.3).
     fn button_measure(
         &mut self,
         _request: &crate::ButtonMeasureRequest,
@@ -688,6 +690,15 @@ pub trait TextMeasurer {
         _width: AxisOffer,
         _height: AxisOffer,
     ) -> Option<TextMetrics> {
+        None
+    }
+
+    /// The max-content metrics of the paragraph `stamp` identifies, when this
+    /// measurer already holds them without measuring (a min-content layout
+    /// that broke no line is the max-content one): what a max-content
+    /// measure would answer, to the bit. The kernel asks after a min-content
+    /// measure. Measurers that hold none answer `None`.
+    fn max_content_held(&mut self, _stamp: &ParagraphStamp) -> Option<TextMetrics> {
         None
     }
 

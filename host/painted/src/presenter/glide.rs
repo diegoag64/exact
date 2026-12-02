@@ -118,8 +118,11 @@ impl<D: DataSource> Presenter<D> {
     /// GtkScrolledWindow uses exponential deceleration with friction 4/s.
     pub(super) fn coast_list(&mut self, id: ViewId, velocity: f64) {
         let from = self.scroll_of(id);
-        let max = self.scroll_range(id, &self.collection_scroll_limits()).1;
-        let to = (from.0, (from.1 + (velocity / 4.) as f32).clamp(0., max));
+        let limits = self.collection_scroll_limits();
+        let (min, max) = self
+            .scroll_bounds_of(id, &limits)
+            .map_or((0., 0.), |b| (b.min.1.min(0.), b.max.1.max(0.)));
+        let to = (from.0, (from.1 + (velocity / 4.) as f32).clamp(min, max));
         if let Some(snap) = self.snap(id, true) {
             if let Some(y) = super::snap::rest(&snap.areas, to.1, from.1, snap.mandatory, snap.port)
             {
@@ -161,6 +164,7 @@ impl<D: DataSource> Presenter<D> {
         }
         let glides: Vec<_> = self.glides.running.iter().map(|(k, g)| (*k, *g)).collect();
         let mut landed_list = false;
+        let mut moved = false;
         for (id, g) in glides {
             let at = if id == PAGE {
                 self.page
@@ -214,6 +218,7 @@ impl<D: DataSource> Presenter<D> {
                 continue;
             }
             self.dirty = true;
+            moved = true;
             if id == PAGE {
                 self.page = next;
             } else if list {
@@ -232,6 +237,9 @@ impl<D: DataSource> Presenter<D> {
         // A list that landed reports where it is, no longer animating.
         if landed_list {
             self.queue_collections();
+        }
+        if moved {
+            self.scroll_timelines();
         }
         if let Some(error) = self.refresh_transform_geometry() {
             self.host.log(error);
