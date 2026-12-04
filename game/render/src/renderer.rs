@@ -133,6 +133,8 @@ pub struct RendererWithAssets<const ASSETS: bool> {
     pub(crate) allow_direct: bool,
     // Frames drawn direct since construction (`Stats::direct_frames`).
     pub(crate) direct_frames: u64,
+    // The last frame was drawn over the real room (`saw_through`).
+    pub(crate) saw_through: bool,
     // Stereo frames drawn in one pass since construction (`Stats::stereo_frames`).
     pub(crate) stereo_frames: u64,
     counts: Stats,
@@ -234,6 +236,15 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
     /// a present-time choice that leaves the saved resource as it is.
     pub fn set_water_effects(&mut self, effects: crate::WaterEffects) {
         self.water_effects = effects;
+    }
+
+    /// Whether the last frame was drawn to stand over the real room
+    /// (`FrameInput::passthrough`, on a direct frame): its target holds
+    /// premultiplied colour and, in alpha, how much of the room each pixel
+    /// hides. False for a frame that asked and drew through an HDR image,
+    /// which is opaque with its sky.
+    pub fn saw_through(&self) -> bool {
+        self.saw_through
     }
 
     /// Draw frames under the immersive profile (`crate::profile`): direct
@@ -480,6 +491,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             direct_retained: false,
             allow_direct: samples == 1 || cfg!(any(target_os = "android", target_os = "ios")),
             direct_frames: 0,
+            saw_through: false,
             stereo_frames: 0,
             shadows: None,
             bloom: None,

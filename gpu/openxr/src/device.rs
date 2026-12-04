@@ -80,6 +80,8 @@ pub(crate) fn open() -> Result<&'static VulkanProvider, String> {
     wanted.fb_foveation_configuration = available.fb_foveation_configuration;
     wanted.fb_swapchain_update_state = available.fb_swapchain_update_state;
     wanted.ext_performance_settings = available.ext_performance_settings;
+    // The real room behind the frame, for a game that asks (`passthrough.rs`).
+    wanted.fb_passthrough = available.fb_passthrough;
     let instance = entry
         .create_instance(
             &xr::ApplicationInfo {
@@ -187,6 +189,8 @@ pub(crate) fn open() -> Result<&'static VulkanProvider, String> {
     wanted.fb_display_refresh_rate = available.fb_display_refresh_rate;
     wanted.meta_touch_controller_plus = available.meta_touch_controller_plus;
     wanted.ext_performance_settings = available.ext_performance_settings;
+    // The real room behind the frame, for a game that asks (`passthrough.rs`).
+    wanted.fb_passthrough = available.fb_passthrough;
     // OpenXR 1.1 where the runtime has it (Touch Plus is core there), else 1.0.
     let make = |api| {
         entry.create_instance(
@@ -479,6 +483,7 @@ unsafe extern "C" fn device_made(
             None
         }
     };
+    let passthrough = crate::passthrough::Passthrough::find(&rt.instance, rt.system);
     let headset = Headset::new(
         rt.instance.clone(),
         rt.system,
@@ -488,6 +493,7 @@ unsafe extern "C" fn device_made(
         exts.fb_display_refresh_rate,
         foveation,
         controls,
+        passthrough,
     );
     #[cfg(windows)]
     let headset = {

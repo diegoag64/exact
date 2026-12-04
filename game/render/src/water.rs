@@ -294,14 +294,11 @@ fn surface_pipeline(
         }),
     });
     // Premultiplied: opaque from below, the sky's reflection over the floor from above.
+    // Alpha composes over too: one stays one, and where a frame stands over
+    // the real room (`FrameInput::passthrough`) the surface hides its share of it.
     let over = wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::One,
         dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-        operation: wgpu::BlendOperation::Add,
-    };
-    let keep = wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::Zero,
-        dst_factor: wgpu::BlendFactor::One,
         operation: wgpu::BlendOperation::Add,
     };
     let constants = if direct {
@@ -326,7 +323,7 @@ fn surface_pipeline(
             },
             blend: Some(wgpu::BlendState {
                 color: over,
-                alpha: keep,
+                alpha: over,
             }),
             write_mask: wgpu::ColorWrites::ALL,
         })];
@@ -389,7 +386,7 @@ fn surface_pipeline(
         },
         Some(wgpu::BlendState {
             color: over,
-            alpha: keep,
+            alpha: over,
         }),
         &constants,
         false,

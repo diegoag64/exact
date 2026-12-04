@@ -155,7 +155,8 @@ android {
     // app's activity, scripts/share-target.mjs, LLP 1133.024 D5), merged into the shell's manifest from the release source set's: an app that grants no device asks
     // for none, and one that uses no such package runs nothing beyond the shell's activity.
     val packagesFragment = providers.gradleProperty("manifestFragment").orNull?.let { file(it).readText() }?.takeIf { it.isNotBlank() }
-    // A Quest app (`host.android.xr`, docs/quest.md): head tracking required, the OpenXR loader's permissions and
+    // A Quest app (`host.android.xr`, docs/quest.md): head tracking required, passthrough allowed (Horizon OS refuses
+    // `XR_FB_passthrough` to an app that does not declare the feature), the OpenXR loader's permissions and
     // runtime queries (Khronos's loader finds Meta's runtime through its broker), the devices it runs on, and the
     // immersive categories on the launcher activity, so Horizon OS starts it in the headset.
     val questApplication = """
@@ -173,6 +174,7 @@ android {
     """.trimMargin()
     val questFragment = if (!questXr) null else """
         |    <uses-feature android:name="android.hardware.vr.headtracking" android:required="true" android:version="1" />
+        |    <uses-feature android:name="com.oculus.feature.PASSTHROUGH" android:required="false" />
         |    <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
         |    <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />
         |    <queries>

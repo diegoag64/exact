@@ -36,6 +36,8 @@ pub(crate) struct StereoTarget {
     pub usage: u32,
     pub views: [[f32; 16]; 2],
     pub projections: [[f32; 16]; 2],
+    /// 1 when the session can show the real room behind the frame.
+    pub passthrough: u32,
 }
 
 /// `exact_gpu::vulkan::usage`: sampled, a copy's source and destination.
@@ -79,6 +81,7 @@ exports! {
     vulkan_format: "gpu_vulkan_format" => unsafe extern "C" fn(u32) -> u32,
     xr_focus: "gpu_xr_focus" => unsafe extern "C" fn(u32, *mut f32) -> u32,
     xr_stereo_mode: "gpu_xr_stereo_mode" => unsafe extern "C" fn(u32) -> u32,
+    xr_passthrough: "gpu_xr_passthrough" => unsafe extern "C" fn(u32) -> u32,
     xr_haptics: "gpu_xr_haptics" => unsafe extern "C" fn(u32) -> u32,
     error: "gpu_error" => unsafe extern "C" fn() -> u32,
     out_ptr: "gpu_out_ptr" => unsafe extern "C" fn() -> *const u8,
@@ -205,6 +208,13 @@ impl Module {
         let mut out = [0f32; 3];
         // SAFETY: three writable numbers.
         (unsafe { (self.xr_focus)(id, out.as_mut_ptr()) } == 1).then_some(out)
+    }
+
+    /// Whether canvas `id` drew its last stereo frame to stand over the
+    /// real room: its alpha is its coverage, over premultiplied colour.
+    pub(crate) fn xr_passthrough(&self, id: u32) -> bool {
+        // SAFETY: the module's own export.
+        unsafe { (self.xr_passthrough)(id) == 1 }
     }
 
     pub(crate) fn xr_stereo_mode(&self, id: u32) -> String {

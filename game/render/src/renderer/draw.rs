@@ -21,6 +21,10 @@ pub(super) struct Resolved {
     /// The frame needs no HDR image (`direct_frame`): it draws tonemapped into
     /// the target (resolving into it at 4x), and no tone pass follows.
     pub direct: bool,
+    /// The frame stands over the real room at this share of its brightness
+    /// (`FrameInput::passthrough`, a direct frame's only): no sky, and a clear
+    /// that stores no colour and an alpha of one minus the share.
+    pub see_through: Option<f32>,
     pub bilinear: bool,
     pub measure: bool,
     /// CPU stage times: prepare, compute, opaque, background, surface, post.
@@ -245,6 +249,16 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         let particles = self.probe.is_some() && self.quads.particles_drawn();
         let counting = particles && !needs.contains(crate::Needs::SCENE_COPY);
         let direct = self.direct_frame::<H>(frame, soft);
+        // Only a direct frame's target holds the world's coverage: an HDR
+        // frame's tone pass writes every pixel opaque, so it keeps its sky.
+        let see_through = frame.passthrough.filter(|_| direct).map(|k| {
+            if k.is_finite() {
+                k.clamp(0., 1.)
+            } else {
+                1.
+            }
+        });
+        self.saw_through = see_through.is_some();
         let shafts = crate::water::shafts(frame, self.water_effects);
         // Keep depth retained after an effect reads it: toggling the effect or
         // crossing water must not replace the attachments, bloom and SSAO.
@@ -422,6 +436,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                     0
                 },
             direct,
+            see_through,
             times,
             draws: 0,
             shadow_draws: 0,

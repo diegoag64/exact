@@ -383,6 +383,10 @@ pub trait Surface {
     fn xr_stereo_mode(&self) -> &'static str {
         "per-eye"
     }
+    /// Whether the last stereo frame stands over the real room ([`XrStereo::passthrough`]).
+    fn xr_passthrough(&self) -> bool {
+        false
+    }
     /// Where an immersive frame's subject stands in the session's reference
     /// space (metres): what a host's debug capture looks at when nobody wears
     /// the headset (`docs/quest.md`). None when the surface does not say.

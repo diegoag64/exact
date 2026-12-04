@@ -13,7 +13,7 @@
 //!   layer of the last one back.
 //! - `gpu_input_xr`, `gpu_headset` and `gpu_debug_switches`, and what a
 //!   headset host asks of a canvas (`gpu_vulkan_format`, `gpu_xr_focus`,
-//!   `gpu_xr_stereo_mode`).
+//!   `gpu_xr_stereo_mode`, `gpu_xr_passthrough`).
 #![allow(unsafe_code)]
 
 mod msaa;
@@ -405,6 +405,10 @@ pub struct StereoTarget {
     pub views: [[f32; 16]; 2],
     /// Eye → clip, column-major, 0–1 depth (not reversed), per layer.
     pub projections: [[f32; 16]; 2],
+    /// 1 when the provider can show the real room behind this frame
+    /// (passthrough), else 0 ([`crate::XrStereo::passthrough`]). After the
+    /// frame, `gpu_xr_passthrough` says whether the canvas drew it so.
+    pub passthrough: u32,
 }
 
 /// [`StereoTarget::usage`]'s bits.
@@ -448,6 +452,12 @@ pub fn xr_focus(id: u32) -> Option<[f32; 3]> {
 /// How canvas `id` drew its last stereo frame ([`crate::Module::xr_stereo_mode`]).
 pub fn xr_stereo_mode(id: u32) -> &'static str {
     native::with(|m| m.xr_stereo_mode(id)).unwrap_or("none")
+}
+
+/// Whether canvas `id` drew its last stereo frame over the real room
+/// ([`crate::Module::xr_passthrough`]).
+pub fn xr_passthrough(id: u32) -> bool {
+    native::with(|m| m.xr_passthrough(id)).unwrap_or(false)
 }
 
 /// The `VkFormat` canvas `id` draws its page frames in (0 when it has none
@@ -589,6 +599,7 @@ pub fn render_stereo(id: u32, target: &StereoTarget, now_ms: f64) -> u32 {
         size: (target.width, target.height),
         views: target.views,
         projections: target.projections,
+        passthrough: target.passthrough == 1,
     };
     let drawn = native::with(|m| {
         let drawn = m.render_xr_stereo(id, now_ms, format, &stereo);
@@ -780,6 +791,13 @@ macro_rules! __vulkan_exports {
             let len = bytes.len() as u32;
             EXACT_GPU_OUT.with(|out| *out.borrow_mut() = bytes);
             len
+        }
+        /// Whether canvas `id` drew its last stereo frame to stand over the
+        /// real room (`StereoTarget::passthrough`): 1 when its alpha is its
+        /// coverage over premultiplied colour, 0 when the frame is opaque.
+        #[no_mangle]
+        pub extern "C" fn gpu_xr_passthrough(id: u32) -> u32 {
+            u32::from($crate::vulkan::xr_passthrough(id))
         }
         /// How canvas `id` drew its last stereo frame, in gpu_out_ptr; its length.
         #[no_mangle]

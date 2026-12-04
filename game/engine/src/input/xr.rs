@@ -160,6 +160,10 @@ pub struct XrInput {
     /// button held). Poses after one are in the new space, so what a game
     /// placed about the person at the start is placed again when this grows.
     pub recenters: u32,
+    /// The headset can show the real room behind the world (passthrough):
+    /// [`Game::xr_passthrough`](crate::Game::xr_passthrough) takes effect.
+    /// False on a runtime without it, where a game hides the choice.
+    pub passthrough: bool,
 }
 impl XrInput {
     /// One hand's controller.

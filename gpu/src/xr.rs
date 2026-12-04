@@ -52,6 +52,13 @@ pub struct XrStereo {
     pub views: [[f32; 16]; 2],
     /// Eye → clip, column-major, 0–1 depth (not reversed), per layer.
     pub projections: [[f32; 16]; 2],
+    /// The host can show the real room behind this frame (a headset's
+    /// passthrough). A surface that wants it stores premultiplied colour and
+    /// its coverage in alpha, zero where the room shows, and says so after
+    /// the frame ([`crate::Surface::xr_passthrough`]); the host then composes
+    /// the frame over the room, and shows any other frame opaque. False:
+    /// alpha is ignored and the surface must not say so.
+    pub passthrough: bool,
 }
 
 impl XrStereo {
@@ -130,6 +137,14 @@ impl Module {
         self.instances
             .get(&id)
             .map_or("none", |inst| inst.surface.xr_stereo_mode())
+    }
+
+    /// Whether canvas `id` drew its last stereo frame over the real room
+    /// ([`crate::Surface::xr_passthrough`]); false for no such canvas.
+    pub fn xr_passthrough(&self, id: u32) -> bool {
+        self.instances
+            .get(&id)
+            .is_some_and(|inst| inst.surface.xr_passthrough())
     }
 
     /// Where canvas `id`'s immersive subject stands in the reference space

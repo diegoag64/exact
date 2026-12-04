@@ -3,7 +3,8 @@
 //! the canvas the host renders first draws a stereo frame into it (the GPU
 //! module's `gpu_render_stereo`, which falls back to one pass per eye)
 //! instead of into its window, and the frame is handed to the compositor as
-//! one projection layer.
+//! one projection layer: over the real room where the canvas drew it so
+//! (`passthrough.rs`), else opaque.
 //!
 //! The frame loop rides the host's own: the host calls [`render`] (`xr_render`)
 //! where it would render the canvas, and that call waits for the headset's
@@ -12,6 +13,7 @@
 
 use crate::capture::{Capture, Perf};
 use crate::module::{Module, StereoTarget, USAGE_ALL};
+use crate::passthrough::{self, Passthrough, Room};
 use crate::platform::{self, log};
 use crate::pose::{fov_projection, pose_view};
 use openxr as xr;
@@ -77,6 +79,9 @@ pub(crate) fn made() {
 
 /// The session and what it draws into, made with the device.
 pub(crate) struct Headset {
+    /// The real room behind the frame, where the runtime can show it. First,
+    /// so that its handles go before the session they belong to.
+    passthrough: Option<Passthrough>,
     instance: xr::Instance,
     system: xr::SystemId,
     session: xr::Session<xr::Vulkan>,
@@ -153,8 +158,10 @@ impl Headset {
         refresh: Option<xr::raw::DisplayRefreshRateFB>,
         foveation: Option<Foveation>,
         controls: Option<crate::controls::Controls>,
+        passthrough: Option<Passthrough>,
     ) -> Self {
         Self {
+            passthrough,
             instance,
             system,
             session,
@@ -266,6 +273,13 @@ impl Headset {
                     );
                     if let Some(controls) = &mut self.controls {
                         controls.recentered();
+                    }
+                }
+                Event::PassthroughStateChangedFB(change) => {
+                    let kept = (self.passthrough.as_mut())
+                        .is_none_or(|room| room.state_changed(change.flags()));
+                    if !kept {
+                        self.passthrough = None;
                     }
                 }
                 Event::DisplayRefreshRateChangedFB(change) => {
@@ -795,6 +809,7 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
             projection(views[0].fov, NEAR, FAR),
             projection(views[1].fov, NEAR, FAR),
         ],
+        passthrough: u32::from(headset.passthrough.is_some()),
     };
     // The world's clock: the frame's predicted display time on the host's.
     let xr_ms = time.as_nanos() as f64 / 1e6;
@@ -821,6 +836,7 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
     // whose window holds this frame's display time.
     let now_ms = xr_ms + offset;
     if let Some(controls) = headset.controls.as_mut() {
+        controls.passthrough(headset.passthrough.is_some());
         let at_ms = headset.last_frame_ms.unwrap_or(now_ms).min(now_ms);
         let (input, messages) = controls.frame(&headset.session, space, time, platform::files_dir);
         let mut delivered =
@@ -881,13 +897,49 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
                     .image_rect(rect),
             )
     });
-    let layer = xr::CompositionLayerProjection::new()
+    // The room behind the frame, when the canvas drew this one to stand over
+    // it: its alpha is its coverage, over premultiplied colour, so the layer
+    // blends by it (and is not marked unpremultiplied).
+    let wanted = headset.passthrough.is_some() && module.xr_passthrough(id);
+    let framed = (headset.passthrough.as_mut()).map(|room| room.frame(&headset.session, wanted));
+    let room = match framed {
+        Some(Ok(room)) => room,
+        Some(Err(e)) => {
+            log(
+                true,
+                &format!("passthrough: {e}; frames are opaque from here"),
+            );
+            headset.passthrough = None;
+            Room::None
+        }
+        None => Room::None,
+    };
+    let mut layer = xr::CompositionLayerProjection::new()
         .space(space)
         .views(&projection_views);
-    headset
-        .stream
-        .end(time, xr::EnvironmentBlendMode::OPAQUE, &[&layer])
-        .map_err(|e| format!("end: {e}"))?;
+    if !matches!(room, Room::None) {
+        layer = layer.layer_flags(xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA);
+    }
+    let ended = match &room {
+        Room::Under(under) => {
+            // SAFETY: a passthrough layer's structure, alive until the call returns.
+            let under = unsafe { passthrough::as_layer::<xr::Vulkan>(under) };
+            (headset.stream).end(time, xr::EnvironmentBlendMode::OPAQUE, &[under, &layer])
+        }
+        Room::Blend => (headset.stream).end(time, xr::EnvironmentBlendMode::ALPHA_BLEND, &[&layer]),
+        Room::None => (headset.stream).end(time, xr::EnvironmentBlendMode::OPAQUE, &[&layer]),
+    };
+    if let Err(e) = ended {
+        if !matches!(room, Room::None) {
+            // A runtime that offers the room and refuses a frame over it.
+            log(
+                true,
+                "passthrough: the runtime refused a frame over the room; frames are opaque from here",
+            );
+            headset.passthrough = None;
+        }
+        return Err(format!("end: {e}"));
+    }
     headset.frames += 1;
     let cpu_ms = started.elapsed().as_secs_f64() * 1e3;
     let mode = module.xr_stereo_mode(id);

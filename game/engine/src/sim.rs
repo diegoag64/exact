@@ -161,6 +161,17 @@ pub trait Game: 'static {
     /// can start straight into play. Never called otherwise; the default
     /// keeps the arguments the app binds.
     fn xr_args(_args: &mut Self::Args) {}
+    /// Whether a headset shows the real room behind the world (passthrough),
+    /// read each stereo frame where the runtime can show it
+    /// ([`XrInput::passthrough`](crate::XrInput)): `None`, the default, keeps
+    /// the world's own sky. `Some(k)` draws no sky and no background, and the
+    /// room shows wherever the world drew nothing, at `k` of its brightness
+    /// (1 as the cameras see it, 0 black: dusk, or a fade from black, is a
+    /// `k` between). What the world draws is as opaque as it is anywhere
+    /// else. A change takes effect on the next frame. Never saved or hashed.
+    fn xr_passthrough(_world: &World, _args: &Self::Args) -> Option<f32> {
+        None
+    }
     /// One fixed step, called after inputs and before transform propagation.
     fn tick(world: &mut World, input: &Input, args: &Self::Args);
     /// Rebuild presentation-only state (`#[derive(Presentation)]` components) from

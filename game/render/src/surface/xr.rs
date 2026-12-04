@@ -127,12 +127,13 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, 
             .join(" | ");
         format!(
             "xr state: args [{args}] tick={} entities={} {} resident_models={resident}; \
-             last frame mode={} model_outlines={outlines} draws={} instances={} triangles={} shadow_draws={} cascades={} samples={} gpu_cull_kept={culled}; \
+             last frame mode={} passthrough={} model_outlines={outlines} draws={} instances={} triangles={} shadow_draws={} cascades={} samples={} gpu_cull_kept={culled}; \
              stage center={} scale={} position={} extent={}; journal: {tail}",
             world.tick(),
             world.len(),
             sim.asset_summary(),
             self.xr_mode,
+            self.xr_see_through,
             stats.draws,
             stats.instances,
             stats.triangles,
