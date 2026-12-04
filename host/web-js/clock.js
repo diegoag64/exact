@@ -20,6 +20,8 @@ export function time() {
 const AGENT_ADMITTED = true;
 const AGENT_EPOCH = 1767225600000;
 function agentLaunchURL() {
+  // Asked first, so a release build's seed and epoch read no launch URL.
+  if (!AGENT_ADMITTED) return null;
   try {
     const href = globalThis.performance?.getEntriesByType?.('navigation')[0]?.name ?? globalThis.location?.href;
     if (!href) return null;
@@ -29,8 +31,9 @@ function agentLaunchURL() {
     return null;
   }
 }
-/** Whether the agent drives this page (or a render does): the clock is then the driver's. */
-export const agentMode = () => !!globalThis.__exactRender || !!agentLaunchURL();
+/** Whether the agent drives this page (or a render does): the clock is then the driver's. The admission is asked
+ * here too, so a release build's is a constant and its entry keeps no `agentLaunchURL`. */
+export const agentMode = () => !!globalThis.__exactRender || (AGENT_ADMITTED && !!agentLaunchURL());
 /** The launch seed under a loopback agent drive, or -1 (LLP 1069.005 D2b). */
 export function agentSeed() {
   if (globalThis.__exactRender) return -1;
@@ -92,7 +95,7 @@ export function advance(to, wall, stop, timers = true) {
       then = null,
       head = null;
     const execution = t => (t.change || t.presentation ? Math.max(t.due, clock.now) : (Link.timerWait?.execution(t, wall) ?? t.due)),
-      priority = t => (t.presentation ? 3 : t.hatch || t.data || t.streamFixture ? 2 : t.wait === 4 ? 1 : 0);
+      priority = t => (t.presentation ? 3 : t.hatch || t.data || t.streamFixture || t.fetchHold ? 2 : t.wait === 4 ? 1 : 0);
     // Run authored tasks before hatch and data callbacks due at the same time
     for (const t of clock.timers)
       if (
@@ -144,7 +147,7 @@ export function advance(to, wall, stop, timers = true) {
             ? beatAfter(at, next.ms, Math.max(clock.now, wall ? to : clock.now))
             : next.due + next.ms;
     }
-    if (!head && !then && !next.hatch && !next.data && !next.streamFixture && !next.presentation) {
+    if (!head && !then && !next.hatch && !next.data && !next.streamFixture && !next.fetchHold && !next.presentation) {
       const counts = (clock.timerFirings ??= Array(7).fill(0));
       counts[next.frame ? 6 : wall && next.wait ? 5 : (next.wait ?? 0)]++;
     }
@@ -171,8 +174,8 @@ export function advance(to, wall, stop, timers = true) {
           ? beatAfter(at, next.ms, Math.max(clock.now, wall ? to : clock.now))
           : clock.now + next.ms;
     if (ok !== true) return journal.at(-1);
-    // Hatch, data, and stream fixture callbacks have their own limits
-    if (head || then || (!next.hatch && !next.data && !next.streamFixture)) {
+    // Hatch, data, stream fixture, and fetch hold callbacks have their own limits
+    if (head || then || (!next.hatch && !next.data && !next.streamFixture && !next.fetchHold)) {
       fired++;
     }
     if (!head && !then && next.change) return true;

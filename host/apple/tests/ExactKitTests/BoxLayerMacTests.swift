@@ -481,7 +481,7 @@ final class BoxLayerMacTests: XCTestCase {
         /// What a capture of the scroller painted at a point: "none", the red child, the blue ground under it, or the
         /// half green border over that ground. The child covers the whole box, so it shows wherever nothing clips it.
         func ink(_ x: Int, _ y: Int) throws -> String {
-            let c = try XCTUnwrap(try XCTUnwrap(Capture.picture(of: node, scale: 1)).colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+            let c = try XCTUnwrap(try XCTUnwrap(Capture.picture(of: node, scale: 1)).sRGBColorAt(x: x, y: y))
             guard c.alphaComponent > 0.5 else { return "none" }
             return c.redComponent > 0.3 ? "child" : c.greenComponent > 0.45 ? "border" : "ground"
         }
@@ -769,6 +769,50 @@ final class BoxLayerMacTests: XCTestCase {
         XCTAssertTrue(rounded.taken, "a wheel takes the scroller from a smooth scroll")
         XCTAssertEqual(rounded.wheels, 8, "and each wheel event counts as the person's")
         XCTAssertEqual(rounded, square, "as a scroller with no clip of its own does")
+    }
+
+    func testFractionalBordersSnappingToSamePixelsStayOnLayer() throws {
+        // At 2x, 0.4 pt and 0.5 pt both snap to one device pixel (0.5 pt), so
+        // the box has one uniform border and stays off the drawn backing-store path.
+        let n = node([
+            "background_color": [255, 255, 255, 255],
+            "border_width_top": 0.4,
+            "border_width_right": 0.5,
+            "border_width_bottom": 0.4,
+            "border_width_left": 0.5,
+            "border_color_top": [0, 0, 0, 255],
+            "border_color_right": [0, 0, 0, 255],
+            "border_color_bottom": [0, 0, 0, 255],
+            "border_color_left": [0, 0, 0, 255],
+        ], size: CGSize(width: 80, height: 40))
+        n.layer?.contentsScale = 2
+        n.applyBoxLayer()
+        XCTAssertTrue(n.wantsUpdateLayer, "snapped equal borders keep the layer path without a backing store")
+        XCTAssertEqual(n.boxBorder?.borderWidth, 0.5)
+    }
+
+    func testBackingScaleChangeInvalidatesLayerPaintCache() throws {
+        // At 1x, 0.4 pt and 1.2 pt both snap to 1 pt (layer path); at 2x they
+        // snap to 0.5 pt and 1.0 pt (drawn path). Changing backing properties
+        // must drop the cached answer so wantsUpdateLayer updates immediately.
+        let n = node([
+            "background_color": [255, 255, 255, 255],
+            "border_radius": 8,
+            "border_width_top": 0.4,
+            "border_width_right": 1.2,
+            "border_width_bottom": 0.4,
+            "border_width_left": 1.2,
+            "border_color_top": [0, 0, 0, 255],
+            "border_color_right": [0, 0, 0, 255],
+            "border_color_bottom": [0, 0, 0, 255],
+            "border_color_left": [0, 0, 0, 255],
+        ], size: CGSize(width: 80, height: 40))
+        n.layer?.contentsScale = 1
+        n.applyBoxLayer()
+        XCTAssertTrue(n.wantsUpdateLayer, "at 1x both widths snap to 1 pt")
+        n.layer?.contentsScale = 2
+        n.viewDidChangeBackingProperties()
+        XCTAssertFalse(n.wantsUpdateLayer, "at 2x the widths diverge and require drawing")
     }
 }
 #endif

@@ -434,6 +434,8 @@ final class StageFrames: NSObject {
 extension ExactSession {
     /// Whether a batch the runtime made still waits to apply: a stage being prepared or one behind it.
     package var batchesWaiting: Bool { stage != nil || !pending.isEmpty }
+    /// Under the agent's clock and `EXACT_FILL_SYNC` a staged batch leaves nothing to a later turn (T9, T12).
+    private var stagesAtOnce: Bool { clock != nil || !ExactEnv.postsLiveWork }
 
     /// Begins preparing a large batch (LLP 1072 T13): true when `batch` is
     /// staged, or was prepared and published here. Under the agent's clock
@@ -448,7 +450,7 @@ extension ExactSession {
         stage = plan
         // Its timers and frames are the runtime's latest: a deadline before the reveal is asked on time.
         followRunner(batch, shown: false)
-        if clock != nil || !ExactEnv.postsLiveWork { finishStage(); return true }
+        if stagesAtOnce { finishStage(); return true }
         // Motion its commits began on its nodes starts at the reveal; what already runs runs on (LLP 1003.001).
         runtime.unshown(Array(plan.structural.union(plan.written.keys)))
         let frames = StageFrames(self)
@@ -493,6 +495,7 @@ extension ExactSession {
         plan.onLanded = nil; plan.onDropped = nil
         applyNow(plan.reveal(), landed: landed, dropped: dropped)
         presenter.revealing = nil
+        if stagesAtOnce { presenter.finishTeardown() } // the views it took down leave with it
         if plan.frames != nil { runtime.unshown([]) }
         landing = outer
         landFill()
@@ -567,11 +570,12 @@ extension ExactSession {
             entry.presentation = .full
         }
         if !landing, !insideApply, publicationsClear {
-            let mine = footprint(entry.batch)
+            if stage == nil && pending.isEmpty { return land(entry) }
+            let mine = pending.isEmpty ? nil : footprint(entry.batch)
             let mayPass = !entry.barrier
-                ? (passes(entry.batch) && pending.allSatisfy { $0.batch.sequence > made || $0.footprint.admits(mine) })
+                ? (passes(entry.batch) && (mine == nil || pending.allSatisfy { $0.batch.sequence > made || $0.footprint.admits(mine!) }))
                 : (stage == nil && pending.allSatisfy { $0.batch.sequence > made })
-            if mayPass { supersede(mine, before: made); return land(entry) }
+            if mayPass { if let mine { supersede(mine, before: made) }; return land(entry) }
         }
         wait(entry)
         if !landing, !insideApply { landFill() }

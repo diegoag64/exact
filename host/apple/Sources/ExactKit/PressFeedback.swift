@@ -301,10 +301,15 @@ extension NodeView {
         defer { overflowClipGeometryChanged() }
         let before = layer.transform
         defer { if !CATransform3DEqualToTransform(before, layer.transform) { ImageLink.pixelated?.refresh(under: self) } }
-        // Flying scaled whole in its clip (LLP 1013.000 D4.4): the
-        // flight's scale only.
+        // Flying scaled whole in its clip (LLP 1013.000 D4.4): the flight's
+        // scale only, so its layer's transform animations come off until it
+        // lands. UIKit's anchor is CSS's centre already, so the answer moves
+        // nothing here. A view flying on after its exit released it holds no
+        // animations, and marks nothing for its id.
+        let flight = flightLook?.scale
+        _ = presenter?.boxAnimations.playsTransform(id, flying: flight != nil && presenter?.views[id] === self, clock: presenter?.session?.clock)
         if flightLook != nil { stopPressEase() }
-        if let s = flightLook?.scale {
+        if let s = flight {
             transform = CGAffineTransform(scaleX: s, y: s)
             return
         }
@@ -313,10 +318,19 @@ extension NodeView {
         // a press folds into the scale.
         // Outermost, a layout transition's offset; its size is the surface's
         // alone (`Surface.swift`, LLP 1063).
-        let o = transformOriginPoint, d = CGPoint(x: o.x - bounds.midX, y: o.y - bounds.midY), s = CGPoint(x: scale.x * pressModelFactor, y: scale.y * pressModelFactor)
+        let s = CGPoint(x: scale.x * pressModelFactor, y: scale.y * pressModelFactor)
+        let hasOwnAffine = translate != .zero || rotate != 0 || s.x != 1 || s.y != 1
+        let inSpace = standsInSpace
+        let d: CGPoint
+        if hasOwnAffine || inSpace || press.easedAbout != nil {
+            let o = transformOriginPoint
+            d = CGPoint(x: o.x - bounds.midX, y: o.y - bounds.midY)
+        } else {
+            d = .zero
+        }
         followPressEase(about: d)
         let outer = hostPlacement
-        if let space = spaceTransform(origin: d, scale: s) {
+        if inSpace, let space = spaceTransform(origin: d, scale: s) {
             // A 3D rotation or a z translation (LLP 1077 D8): the layer's own
             // transform, the view's affine one left at identity.
             if transform != .identity { transform = .identity }
@@ -324,14 +338,25 @@ extension NodeView {
             layer.transform = CATransform3DConcat(space, CATransform3DMakeAffineTransform(outer))
             return
         }
-        let own = CGAffineTransform(translationX: translate.x + d.x, y: translate.y + d.y).rotated(by: rotate * .pi / 180).scaledBy(x: s.x, y: s.y).translatedBy(x: -d.x, y: -d.y)
-        transform = own.concatenating(outer)
+        let next: CGAffineTransform
+        if hasOwnAffine {
+            let own = CGAffineTransform(translationX: translate.x + d.x, y: translate.y + d.y).rotated(by: rotate * .pi / 180).scaledBy(x: s.x, y: s.y).translatedBy(x: -d.x, y: -d.y)
+            next = outer.isIdentity ? own : own.concatenating(outer)
+        } else {
+            next = outer
+        }
+        if !CATransform3DIsIdentity(layer.transform) || transform != next {
+            transform = next
+        }
     }
     /// Where the host moves the box beyond its layout and its own CSS
     /// transform: a layout transition's offset, a sticky box's scroll offset
     /// (LLP 1083), a keyboard toolbar's lift and a context preview's projection.
     var hostPlacement: CGAffineTransform {
-        let placed = CGAffineTransform(translationX: layoutOffset.x + stickyOffset.x, y: layoutOffset.y - keyboardLift + stickyOffset.y + controlRide).concatenating(contextTransform)
+        let tx = layoutOffset.x + stickyOffset.x
+        let ty = layoutOffset.y - keyboardLift + stickyOffset.y + controlRide
+        let placed = (tx == 0 && ty == 0) ? contextTransform
+            : (contextTransform.isIdentity ? CGAffineTransform(translationX: tx, y: ty) : CGAffineTransform(translationX: tx, y: ty).concatenating(contextTransform))
         // A zoomable scroller's child, scaled about its box's top left and
         // moved to where its zoom centres it (`ScrollZoomIOS.swift`); UIKit
         // scales about the centre.
@@ -384,9 +409,10 @@ extension NodeView {
 
     /// Every write of the layer's transform comes here, which also decides
     /// its anchor and whether its transform animations play: a flight's
-    /// scale takes them off until it lands.
+    /// scale takes them off until it lands. A view flying on after its exit
+    /// released it holds no animations, and marks nothing for its id.
     package func applyTransform() {
-        let flying = flightLook?.scale != nil
+        let flying = flightLook?.scale != nil && presenter?.views[id] === self
         routeGlassTransform()
         let ownsTransform = presenter?.boxAnimations.playsTransform(id, flying: flying, clock: presenter?.session?.clock) == true
         layerOwnsTransform = ownsTransform
@@ -449,8 +475,7 @@ extension NodeView {
     /// once. An untransformed box has no press in it to undo.
     func pressInside(_ windowPoint: NSPoint) -> Bool {
         let p = local(windowPoint), f = plane == nil ? 1 : pressFactor, o = transformOriginPoint
-        let area = drawsRowBezel ? rowBezelRect ?? hitBounds : hitBounds
-        return area.contains(CGPoint(x: o.x + (p.x - o.x) * f, y: o.y + (p.y - o.y) * f))
+        return (rowBezelHitRect ?? hitBounds).contains(CGPoint(x: o.x + (p.x - o.x) * f, y: o.y + (p.y - o.y) * f))
     }
     #endif
 }

@@ -401,6 +401,11 @@ impl Scrolled {
         GeometryAnswer::of(frame, false, (0., 0.))
     }
 
+    /// The top-layer boxes the host last reported open.
+    pub(crate) fn top_layer_keys(&self) -> impl Iterator<Item = NodeKey> + '_ {
+        self.top_layer.iter().map(|open| open.key)
+    }
+
     pub(crate) fn is_open(&self, key: NodeKey) -> bool {
         self.top_layer.iter().any(|open| open.key == key)
     }
@@ -1248,7 +1253,7 @@ impl Point<'_> {
             || ((props.str(PropId::NavigationKey).is_some()
                 || props.str(PropId::AccessibilityRole) == Some("tabpanel"))
                 && crate::head::inactive(self.kernel, arena.local_id(slot)))
-            // A box a native bar keeps the room of shows the bar, which the host hit-tests (LLP 1083.000 D4)
+            // A box a native bar keeps the room of shows the bar or its accessory, which the host hit-tests (LLP 1083.000 D4)
             || matches!(arena.cover(slot), Some(exact_kernel::HostCover::Room(_)))
         {
             return;

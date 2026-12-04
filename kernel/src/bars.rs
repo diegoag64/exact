@@ -9,10 +9,17 @@
 //! `header` holding exactly one heading. The heading is the bar's title, at
 //! its level; the header's buttons are the bar's items, those before the
 //! heading leading and those after it trailing; its `input type="search"`
-//! is the bar's search field and its `tablist` the title's segments. A
+//! is the bar's search field and its `tablist` the title's segments, each
+//! the first its author does not keep in the page: one written
+//! `appearance: none`, or inside a box written so, stays there and takes
+//! no place (LLP 1141.004 D1). A
 //! pressable around the heading is the title itself, tapped. The stack's
 //! Back control is the platform's own Back where the platform has one for
 //! that route, and an item like the others where it has not.
+//! A button or link that CSS `visibility` hides whole is no item and takes
+//! no room in the bar, though it keeps its box in the page. A descendant
+//! that computes `visible` still shows (CSS 2.2 §11.2). The platform's own
+//! Back is unaffected.
 //!
 //! **A readout** (an element whose role is `status`, a "● Clock", LLP
 //! 1075.003 §9.15) is an item too, placed as a button is, which nothing
@@ -26,6 +33,8 @@
 //! **A header with no heading** is the bar too, with no title, when the bar
 //! places everything it shows: buttons, readouts, a search field, a
 //! tablist, and plain boxes around them or empty between them (issue #364).
+//! A search field or a tablist its author keeps in the page is counted
+//! with them, as a button written `appearance: none` is.
 //! Any other element keeps such a header in the page as written rather
 //! than give its place to a bar with no title. With no heading to
 //! stand between them, its items trail, as SwiftUI's
@@ -59,14 +68,19 @@ pub fn blank_history_label(text: &str) -> bool {
 include!(concat!(env!("OUT_DIR"), "/blank_history.rs"));
 
 use crate::generated::{
-    Appearance, Display, FlexDirection, NodeType, PositionType, PropId, StyleId,
+    Appearance, Display, FlexDirection, NodeType, PositionType, PropId, StyleId, Visibility,
 };
 use crate::id::ViewId;
 use crate::kernel::{Kernel, NodeRef};
-use crate::props::PropValue;
+use crate::props::{PropList, PropValue};
 
 mod subtitle;
 mod symbols;
+
+/// A `popover` or a `dialog`: its content is the top layer's ([`fact::LAYER`]).
+fn is_layer(props: &PropList) -> bool {
+    props.str(PropId::Popover).is_some() || props.str(PropId::SemanticTag) == Some("dialog")
+}
 
 // Paint predicates are broader than the projection rules below.
 impl NodeRef<'_> {
@@ -118,8 +132,10 @@ pub mod fact {
     /// A route that says it has no bar (`navigationBar="none"`).
     pub const NO_BAR: u32 = 1 << 8;
     /// The author wrote `appearance: none` on it (LLP 1075.003 §9.10): a
-    /// header that says so keeps its authored bar. Only a written one: a
-    /// row the compiler implied is no opt-out.
+    /// header that says so keeps its authored bar, and a search field or a
+    /// tablist that says so, or lies in a box that does, takes no place of
+    /// the bar's. Only a written one: a row the compiler implied is no
+    /// opt-out.
     pub const AUTHORED: u32 = 1 << 9;
     /// Its role is `status`: a readout, one hosted item whatever it holds
     /// (LLP 1075.003 §9.15, LLP 1141.004 D1).
@@ -141,6 +157,9 @@ pub mod fact {
     /// `role="link"` alone, or an `href` cleared to nothing, follows nothing
     /// (LLP 1115 §3).
     pub const HREF: u32 = 1 << 20;
+    /// The host mirror's bit for a button `visibility` hides whole
+    /// (CSS 2.2 §11.2). The bar shows no item for it.
+    pub const UNSEEN: u32 = 1 << 21;
     /// A site's `nav`, including one inside a menu.
     pub const NAV: u32 = 1 << 13;
     /// An `href` or `role="link"`.
@@ -180,11 +199,7 @@ pub mod fact {
                 LINK,
             ),
             (props.link().is_some(), HREF),
-            (
-                props.str(PropId::Popover).is_some()
-                    || props.str(PropId::SemanticTag) == Some("dialog"),
-                LAYER,
-            ),
+            (super::is_layer(props), LAYER),
             (press, PRESS),
             (commands, COMMANDS),
             (back.is_some() && props.str(PropId::Id) == back, BACK),
@@ -226,6 +241,13 @@ pub trait Tree {
     type Node: Copy + PartialEq;
     /// The node's facts ([`fact`]).
     fn facts(&self, node: Self::Node) -> u32;
+    /// Whether CSS `visibility` hides this button and all it holds
+    /// ([`fact::UNSEEN`]), asked only of a button due an item. Which header
+    /// is the bar's does not turn on it, so a tree read only for that keeps
+    /// the default.
+    fn unseen(&self, _node: Self::Node) -> bool {
+        false
+    }
     /// Its children, in order.
     fn children(&self, node: Self::Node) -> Vec<Self::Node>;
 }
@@ -262,14 +284,21 @@ pub struct HeaderShape<N> {
     pub leading: Vec<N>,
     /// The items after it, in order.
     pub trailing: Vec<N>,
-    /// Every button of the header, the stack's Back control among them
-    /// (which is in neither list where the platform's own Back stands for
-    /// it). A readout is not one: nothing presses it as a whole.
+    /// The header's buttons, except those in `unseen`. The stack's Back
+    /// control is included, but is in neither list where the platform's
+    /// own Back stands for it. A readout is not a button.
     pub items: Vec<N>,
-    /// Its `input type="search"`, the first.
+    /// The header's buttons that `visibility` hides whole, in tree order.
+    pub unseen: Vec<N>,
+    /// Its `input type="search"`, the first that is not in `kept`.
     pub search: Option<N>,
-    /// Its `tablist`, the first: the title's segments.
+    /// Its `tablist`, the first that is not in `kept`: the title's segments.
     pub segments: Option<N>,
+    /// Its search fields and tablists the author keeps in the page
+    /// (`appearance: none` written on one or on a box around it), in tree
+    /// order: no part of the bar, which a host that covers the header
+    /// leaves showing.
+    pub kept: Vec<N>,
     /// The pressable around the heading, which a tap on the title presses.
     pub tap: Option<N>,
 }
@@ -313,7 +342,8 @@ impl Bar {
 
 /// What the walk leaves out with all it holds: a `popover` or `dialog`
 /// written in the header, whose content is the top layer's, and a node
-/// that is `display: none`, which the web does not show.
+/// that is `display: none`, which the web does not show. `UNSEEN` only
+/// removes a button's own item, not any other bar part.
 const UNSHOWN: u32 = fact::LAYER | fact::HIDDEN;
 
 /// Whether any node under `node` has one of `facts`, leaving out what
@@ -357,14 +387,16 @@ struct Walk<N> {
     headings: Vec<N>,
     /// A shown node no button, readout, search field or tablist stands for:
     /// an element the bar has no object for, a second search field or
-    /// tablist, a button that presses nothing. With no heading, the header
-    /// is not the bar.
+    /// tablist that is not in `kept`, a button that presses nothing. With no
+    /// heading, the header is not the bar.
     unplaced: bool,
     leading: Vec<N>,
     trailing: Vec<N>,
     items: Vec<N>,
+    unseen: Vec<N>,
     search: Option<N>,
     segments: Option<N>,
+    kept: Vec<N>,
     tap: Option<N>,
 }
 
@@ -378,25 +410,40 @@ impl<N: Copy + PartialEq> Walk<N> {
     }
 
     /// `title`: `node` holds the heading, so what it holds besides the bar's
-    /// parts is the title's (iOS's subtitle and avatar).
-    fn walk<T: Tree<Node = N>>(&mut self, tree: &T, node: N, back_is_platforms: bool, title: bool) {
+    /// parts is the title's (iOS's subtitle and avatar). `kept`: `node` or
+    /// a node around it inside the header was written `appearance: none`.
+    fn walk<T: Tree<Node = N>>(
+        &mut self,
+        tree: &T,
+        node: N,
+        back_is_platforms: bool,
+        title: bool,
+        kept: bool,
+    ) {
         for child in tree.children(node) {
             let facts = tree.facts(child);
             if facts & UNSHOWN != 0 {
                 continue;
             }
+            let kept = kept || facts & fact::AUTHORED != 0;
             if facts & fact::HEADING != 0 {
                 self.headings.push(child);
-            } else if facts & fact::SEARCH != 0 {
-                // The bar has one place for a search field: a second is
-                // unplaced, so a header with no title keeps it in the page.
-                self.unplaced |= self.search.is_some();
-                self.search.get_or_insert(child);
-            } else if facts & fact::TABLIST != 0 {
-                // Its tabs press, but they are the title's segments, never
-                // bar items. One tablist, as one search field.
-                self.unplaced |= self.segments.is_some();
-                self.segments.get_or_insert(child);
+            } else if facts & (fact::SEARCH | fact::TABLIST) != 0 {
+                // A tablist's tabs press, but they are the title's segments,
+                // never bar items.
+                if kept {
+                    self.kept.push(child);
+                } else {
+                    // The bar has one place for each: a second is unplaced,
+                    // so a header with no title keeps it in the page.
+                    let slot = if facts & fact::SEARCH != 0 {
+                        &mut self.search
+                    } else {
+                        &mut self.segments
+                    };
+                    self.unplaced |= slot.is_some();
+                    slot.get_or_insert(child);
+                }
             } else if facts & (fact::PRESS | fact::COMMANDS) != 0
                 // A link with nothing pressing it follows its `href` (LLP 1141.004 D1).
                 || (facts & fact::HREF != 0 && facts & fact::BUTTON != 0 && !holds_heading(tree, child))
@@ -406,21 +453,24 @@ impl<N: Copy + PartialEq> Walk<N> {
                 // A pressable heading's group is the title, tapped.
                 if self.tap.is_none() && facts & fact::PRESS != 0 && holds_heading(tree, child) {
                     self.tap = Some(child);
-                    self.walk(tree, child, back_is_platforms, true);
+                    self.walk(tree, child, back_is_platforms, true, kept);
                     continue;
                 }
-                self.items.push(child);
                 if back_is_platforms && facts & fact::BACK != 0 {
-                    continue;
+                    self.items.push(child);
+                } else if tree.unseen(child) {
+                    self.unseen.push(child);
+                } else {
+                    self.items.push(child);
+                    self.place(child);
                 }
-                self.place(child);
             } else if facts & fact::STATUS != 0 && !holds_heading(tree, child) {
                 // A readout: an item, placed as a button is, whatever it holds.
                 self.place(child);
             } else if holds(tree, child, PARTS) {
                 self.unplaced |= facts & fact::BOX == 0;
                 let title = title || holds_heading(tree, child);
-                self.walk(tree, child, back_is_platforms, title);
+                self.walk(tree, child, back_is_platforms, title, kept);
             } else if !title && facts & fact::BUTTON == 0 && !empty(tree, child, facts) {
                 // An element the bar has no object for (a spinner, a
                 // picture, a second text) is no item: out of the bar.
@@ -452,11 +502,13 @@ pub fn header_shape<T: Tree>(
         leading: Vec::new(),
         trailing: Vec::new(),
         items: Vec::new(),
+        unseen: Vec::new(),
         search: None,
         segments: None,
+        kept: Vec::new(),
         tap: None,
     };
-    walk.walk(tree, header, back_is_platforms, false);
+    walk.walk(tree, header, back_is_platforms, false, false);
     let (heading, level) = match walk.headings[..] {
         [heading] => match (tree.facts(heading) >> fact::LEVEL) & 0b111 {
             level @ 1..=6 => (Some(heading), level),
@@ -464,7 +516,9 @@ pub fn header_shape<T: Tree>(
         },
         [] if !walk.unplaced
             && (!walk.items.is_empty()
+                || !walk.unseen.is_empty()
                 || !walk.leading.is_empty()
+                || !walk.kept.is_empty()
                 || walk.search.is_some()
                 || walk.segments.is_some()) =>
         {
@@ -486,8 +540,10 @@ pub fn header_shape<T: Tree>(
         leading: walk.leading,
         trailing: walk.trailing,
         items: walk.items,
+        unseen: walk.unseen,
         search: walk.search,
         segments: walk.segments,
+        kept: walk.kept,
         tap: walk.tap,
     })
 }
@@ -560,6 +616,9 @@ impl Tree for Words {
     fn facts(&self, node: u32) -> u32 {
         self.facts[node as usize]
     }
+    fn unseen(&self, node: u32) -> bool {
+        self.facts(node) & fact::UNSEEN != 0
+    }
     fn children(&self, node: u32) -> Vec<u32> {
         self.children[node as usize].clone()
     }
@@ -578,10 +637,11 @@ pub const PROJECTED: u32 = 2;
 /// count). The answer names nodes by their place in that order: the
 /// header, then one more than the heading (0: none), its level, one more
 /// than the pressable around the heading, the search field and the
-/// tablist (0: none), the
-/// counts of leading items, trailing items (readouts among them) and
-/// buttons, and those three lists. `None` for a route that is not header-shaped, or words that are
-/// not one tree.
+/// tablist (0: none), then the counts of leading items, trailing items,
+/// buttons and unseen buttons. The four lists follow these ten words in
+/// that order. `kept` is not in the answer: a host with a mirror reads
+/// the opt-outs in it. `None` for a route that is not header-shaped or
+/// words that are not one tree.
 pub fn header_shape_words(words: &[u32], flags: u32) -> Option<Vec<u32>> {
     let tree = Words::read(words)?;
     let back_is_platforms = flags & BACK_IS_PLATFORMS != 0;
@@ -600,10 +660,12 @@ pub fn header_shape_words(words: &[u32], flags: u32) -> Option<Vec<u32>> {
         shape.leading.len() as u32,
         shape.trailing.len() as u32,
         shape.items.len() as u32,
+        shape.unseen.len() as u32,
     ];
     out.extend(shape.leading);
     out.extend(shape.trailing);
     out.extend(shape.items);
+    out.extend(shape.unseen);
     Some(out)
 }
 
@@ -615,6 +677,59 @@ struct Live<'a> {
     pressed: &'a dyn Fn(ViewId) -> bool,
 }
 
+impl Live<'_> {
+    /// Whether `node` can be part of a button's face: displayed, and no top layer.
+    fn in_face(node: &NodeRef<'_>) -> bool {
+        node.style.display != Display::None && !is_layer(node.props)
+    }
+
+    /// `node`'s computed `visibility` under a parent that computes `inherited`: its own row where it sets one.
+    fn visible(node: &NodeRef<'_>, inherited: bool) -> bool {
+        if node.style.mask.has(StyleId::Visibility) {
+            node.style.visibility == Visibility::Visible
+        } else {
+            inherited
+        }
+    }
+
+    /// Whether a run of a hidden paragraph computes `visible`: one of the
+    /// leaves the paragraph makes runs of (`NodeArena::text_leaves`), which
+    /// leaves out `display: none` alone. A run that says `popover` stays in
+    /// its paragraph's text.
+    fn inline_shows(node: &NodeRef<'_>, inherited: bool) -> bool {
+        if node.style.display == Display::None {
+            return false;
+        }
+        let visible = Self::visible(node, inherited);
+        match node.node_type {
+            NodeType::Text if node.props.str(PropId::Text).is_some() => visible,
+            NodeType::Text => node
+                .child_nodes()
+                .any(|run| Self::inline_shows(&run, visible)),
+            NodeType::Image => node.is_inline_image() && visible,
+            _ => false,
+        }
+    }
+
+    /// Whether anything inside `node`, which computes hidden, computes `visible`.
+    fn contents_show(node: &NodeRef<'_>) -> bool {
+        match node.node_type {
+            // A visible shape in a hidden SVG does not count because the Apple hosts have no view for it.
+            NodeType::Svg | NodeType::Control => false,
+            NodeType::Text => {
+                node.props.str(PropId::Text).is_none()
+                    && node
+                        .child_nodes()
+                        .any(|run| Self::inline_shows(&run, false))
+            }
+            _ => node.child_nodes().any(|child| {
+                Self::in_face(&child)
+                    && (Self::visible(&child, false) || Self::contents_show(&child))
+            }),
+        }
+    }
+}
+
 impl Tree for Live<'_> {
     type Node = ViewId;
     fn facts(&self, id: ViewId) -> u32 {
@@ -624,6 +739,12 @@ impl Tree for Live<'_> {
         let commands = crate::Invocation::of(self.kernel, &node)
             .is_some_and(|i| i.opens() || i.action == crate::invocation::Action::Close);
         fact::of(&node.facts(), (self.pressed)(id), commands, self.back)
+    }
+    fn unseen(&self, id: ViewId) -> bool {
+        self.kernel.node(id).is_some_and(|node| {
+            node.computed_row(StyleId::Visibility, |s| s.visibility) != Visibility::Visible
+                && !Self::contents_show(&node)
+        })
     }
     fn children(&self, id: ViewId) -> Vec<ViewId> {
         self.kernel
@@ -662,7 +783,8 @@ pub struct RootTabs {
     /// carries: none is mounted, or the name is wrong.
     pub accessory_missing: bool,
     /// The rows the author wrote between the panels and the tablist that a
-    /// native tab bar's room moves above the bar (LLP 1083.000 D4).
+    /// room in the tablist moves above what a native tab bar keeps at the
+    /// page's bottom, the bar or its accessory (LLP 1083.000 D4).
     pub rows_above: Vec<ViewId>,
 }
 
@@ -784,15 +906,17 @@ impl crate::arena::NodeArena {
 
 impl crate::arena::NodeArena {
     /// The rows the author wrote between the root's `panels` and its tablist
-    /// `list` that a native tab bar's room moves above the bar (LLP 1083.000
-    /// D4): `list`, holding no panel, is in flow in a flex column whose child
-    /// holding the panels is in flow and grows, so a room in the list moves
-    /// the rows up by its height, and each row is a displayed node in flow, not the
-    /// bar's `accessory`, after that child and before the list in the order
-    /// the column lays them out, or after the panels inside that child, where
-    /// each level down to the panels is a flex column whose child holding
-    /// them grows, so its rows end where it does. The rule reads the authored
-    /// tree, not a layout the room changes.
+    /// `list` that a room in the list moves above what a native tab bar keeps
+    /// at the page's bottom (LLP 1083.000 D4): `list`, holding no panel, is in
+    /// flow, or out of the layout only by its own `display: none` (a host
+    /// lays its room out all the same, `HostCover::Room`), in a flex column
+    /// whose child holding the panels is in flow and grows, so a room in the
+    /// list moves the rows up by its height, and each row is a displayed node
+    /// in flow, not the bar's `accessory`, after that child and before the
+    /// list in the order the column lays them out, or after the panels inside
+    /// that child, where each level down to the panels is a flex column whose
+    /// child holding them grows, so its rows end where it does. The rule reads
+    /// the authored tree, not a layout the room changes.
     pub(crate) fn rows_above_tablist(
         &self,
         list: u32,
@@ -803,13 +927,13 @@ impl crate::arena::NodeArena {
             let style = self.style(slot);
             style.display == Display::Flex && style.flex_direction == FlexDirection::Column
         };
-        let in_flow = |slot| {
-            self.style(slot).display != Display::None
-                && matches!(
-                    crate::style::top_layer::layout_position(self, slot),
-                    PositionType::Static | PositionType::Relative
-                )
+        let in_flow_position = |slot| {
+            matches!(
+                crate::style::top_layer::layout_position(self, slot),
+                PositionType::Static | PositionType::Relative
+            )
         };
+        let in_flow = |slot| self.style(slot).display != Display::None && in_flow_position(slot);
         let holds = |slot: u32| {
             panels
                 .iter()
@@ -825,7 +949,7 @@ impl crate::arena::NodeArena {
         let mut rows = Vec::new();
         let Some(parent) = self
             .parent(list)
-            .filter(|&p| column(p) && in_flow(list) && !holds(list))
+            .filter(|&p| column(p) && in_flow_position(list) && !holds(list))
         else {
             return rows;
         };

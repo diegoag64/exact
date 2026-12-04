@@ -16,7 +16,7 @@ import { cargoCheckout, cargoEnvironment, checkoutPathRefusal, lockedMetadata, p
 import { dependencyTables, pathWithin } from './paths.mjs';
 import { baseManifest } from './variants.mjs';
 import { directDependencies, nativePackages } from './package-libraries.mjs';
-import { MEMBER_OF, appCrates, authoredWorkspace, gpuShellsDir, notAMember, shellsDir } from './cargo-check.mjs';
+import { MEMBER_OF, appCrates, authoredWorkspace, gpuShellsDir, notAMember, readToml, shellsDir } from './cargo-check.mjs';
 import { OFFLINE_MISSING } from './filesystem.mjs';
 import { APPLE_BUILD_SCRIPT, appleBuildScript } from './linked-plan.mjs';
 
@@ -175,6 +175,12 @@ export function undeclaredDataCrate(found, consequence, crates, manifest) {
     + `built from anything else is a module of its own, named in rust.module.package (LLP 1153.003 D2).`;
 }
 
+const cargoLints = kind => ({
+  web: '\n[lints.cargo]\n# The entry the bake generates names exact-logic only with Rust updates on or a preload.\nunused_dependencies = "allow"\n',
+  apple: '\n[lints.cargo]\n# The generated entry links exact-apple-update when the app has an update store.\nunused_dependencies = "allow"\n',
+  linux: '\n[lints.cargo]\n# The generated entry links exact-linux-update when the app has an update store.\nunused_dependencies = "allow"\n',
+}[kind] ?? '');
+
 /** A Rust-data app's host crate (LLP 1153.003 D2): the data crate the manifest names, linked, and the shared bake
  * (`exact_bake::host::app`) as its build script's one line; no exact-js, so no Hermes. `data.dependency` is the data
  * crate's dependency from the crate's directory; `updates` links the Android library's update store, as for app.ts. */
@@ -209,7 +215,7 @@ exact-linux-update = ${dep('host/linux-update')}
 [build-dependencies]
 exact-bake = ${dep('bake')}
 ${data.krate} = ${data.dependency}
-`,
+${cargoLints(kind)}`,
     'build.rs': `fn main() {\n    let source: ${data.ty} = ${data.source};\n    let host_work = exact_bake::hands_out_work!(source);\n    exact_bake::host::app(${JSON.stringify(kind)}, ${JSON.stringify(app)}, exact_bake::named!(${data.ty}, source), host_work);\n}\n`,
     [['linux', 'windows'].includes(kind) ? 'src/main.rs' : 'src/lib.rs']: `//! ${commentTitle(title)} on ${on}: the host over the Rust data crate (\`${data.ty}\`) and the baked plan.
 ${kind === 'windows' ? '#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]\n' : ''}
@@ -284,12 +290,12 @@ ${platform === 'apple' ? `    let platform = match std::env::var("CARGO_CFG_TARG
         &rust,
         exact_js_bake::hands_out_work!(rust),
         ${data.lib}::RUST_SOURCES,
-        |javascript, typescript| {
+        |javascript, typescript, base| {
             let app = exact_runner::DataSource::app_id(&javascript).to_owned();
             Box::new(
                 exact_data::Mixed::new(
                     javascript,
-                    exact_data::Placed::new(source(), exact_runner::Placement::Main).named(&app),
+                    exact_data::Placed::new(source(), exact_runner::Placement::Main).named(&app, base),
                     typescript,
                     ${data.lib}::RUST_SOURCES,
                 )
@@ -305,7 +311,8 @@ ${platform === 'apple' ? `    let platform = match std::env::var("CARGO_CFG_TARG
 }
 `;
   // The TypeScript module and the data crate's source as one, in host storage: the composition the bake made. A
-  // data crate that names no app takes the module's identity, which is app.json's.
+  // data crate that names no app, or under a variant the base app (the bake's APP_BASE), takes the module's identity,
+  // which is app.json's (LLP 1030.008 D2).
   const mixed = (web, javascript) => `type ExactEmbeddedData = exact_data_host::Storage<
     exact_data::Mixed<${web ? 'exact_js_web::Module' : 'exact_js::Placed<exact_js::Module>'}, exact_data::Placed<${data.ty}>>,
 >;
@@ -316,14 +323,14 @@ ${javascript.replace(/^/gm, '    ').trimEnd()};
     exact_data_host::Storage::new(
         exact_data::Mixed::new(
             javascript,
-            exact_data::Placed::new(${data.source}, RUST_PLACEMENT).named(&app),
+            exact_data::Placed::new(${data.source}, RUST_PLACEMENT).named(&app, APP_BASE),
             TYPESCRIPT_SOURCES,
             ${data.lib}::RUST_SOURCES,
         )
         .expect("app.ts and the data crate answer different sources, for one app")
         .with_embedded_rust(|placed| {
             let app = exact_runner::DataSource::app_id(placed);
-            Ok(exact_data::Placed::new(${data.source}, placed.given_placement()).named(app))
+            Ok(exact_data::Placed::new(${data.source}, placed.given_placement()).named(app, APP_BASE))
         }),
     )
 }
@@ -366,7 +373,7 @@ exact-web = ${dep('host/web')}
 exact-web-capabilities = ${dep('host/web-capabilities')}
 exact-js-web = ${dep('js/web')}
 ${linked}
-${build}`,
+${build}${cargoLints(kind)}`,
     'build.rs': bake('web'),
     'src/lib.rs': `//! ${commentTitle(title)} on the web: the Contract UI and the TypeScript data module.
 
@@ -391,7 +398,7 @@ exact-apple = ${dep('host/apple')}
 exact-apple-update = ${dep('host/apple-update')}
 exact-js = ${dep('js')}
 ${linked}
-${build}`,
+${build}${cargoLints(kind)}`,
     'build.rs': data ? beside('apple') : appleBuildScript(app),
     // Names no app: a change to only its identity leaves the compiled archive fresh (linked-plan.mjs compiledBakeDir).
     'src/lib.rs': `//! The app on Apple: the Contract UI and the TypeScript data module.
@@ -413,7 +420,7 @@ ${linked}
 [target.'cfg(unix)'.dependencies]
 exact-linux-update = ${dep('host/linux-update')}
 
-${build}`,
+${build}${cargoLints(kind)}`,
     'build.rs': bake('linux'),
     'src/main.rs': `//! ${commentTitle(title)} on Linux (and Android): the Contract UI and the TypeScript data module.
 
@@ -555,6 +562,11 @@ export function appMembers(dir, name) {
  * searching up from the working directory, so `cargo test` in `data/` uses exact2's compiler and the app's `target/`.
  * Each is rewritten only while it is still the generated one (its first line), and listed in the app's .gitignore. */
 export const BESIDE_APP_MARKER = '# Generated by exact2 for the app\'s own crates (LLP 1153.003 D1.5); rewritten with .exact/shells/, never edited.\n';
+/** The toolchain pin `besideApp` wrote beside app.json, in a list, or none: a build that wrote it did so after its own start. */
+export const generatedPin = dir => {
+  const path = resolve(dir, 'rust-toolchain.toml');
+  try { return readFileSync(path, 'utf8').startsWith(BESIDE_APP_MARKER) ? [path] : []; } catch { return []; }
+};
 function besideApp(dir, wanted) {
   const files = { 'rust-toolchain.toml': () => BESIDE_APP_MARKER + readFileSync(resolve(ROOT, 'rust-toolchain.toml'), 'utf8'),
     '.cargo/config.toml': () => `${BESIDE_APP_MARKER}${readFileSync(resolve(ROOT, '.cargo/config.toml'), 'utf8').trimEnd()}\n\n[build]\ntarget-dir = "target"\n` };
@@ -622,7 +634,8 @@ export function ensureShells(dir, manifest = readBaseManifest(dir), name = null)
   const shells = shellsDir(dir), crates = shellCrates(manifest), members = appMembers(dir, name);
   const config = hostConfiguration(dir, manifest, name, members.host, true);
   const { title, native, data, dataCrate, typescript, preload, updates } = config;
-  const taken = takenFromExact2(members.host.map(member => member.manifest), ['exact-runner', 'contract']), checkout = cargoCheckout(dir, true);
+  const workspaceTitle = crates.includes('android') ? titleOf(name) : title;
+  const taken = takenFromExact2(members.host.map(member => member.manifest), []), checkout = cargoCheckout(dir, true);
   // The paths written are relative (`pathWithin`), which reads real directories.
   for (const kind of crates) mkdirSync(resolve(shells, kind), { recursive: true });
   const copied = ['rust-toolchain.toml', '.cargo/config.toml'].map(file => [file, readFileSync(resolve(ROOT, file), 'utf8')]);
@@ -654,8 +667,7 @@ export function ensureShells(dir, manifest = readBaseManifest(dir), name = null)
     if (existsSync(captured)) writeChanged(resolve(shells, 'Cargo.lock'), readFileSync(captured, 'utf8'));
     return { workspace: shells, wrote: false, crates };
   }
-  const dependency = path => `{ path = ${JSON.stringify(pathWithin(shells, resolve(checkout, path)))} }`;
-  let wrote = writeChanged(resolve(shells, 'Cargo.toml'), `# ${commentTitle(title)}'s native workspace, generated by exact2 from app.json and the app's own crates (LLP 1153 D1,
+  let wrote = writeChanged(resolve(shells, 'Cargo.toml'), `# ${commentTitle(workspaceTitle)}'s native workspace, generated by exact2 from app.json and the app's own crates (LLP 1153 D1,
 # LLP 1153.003 D1): never edited, rewritten when the manifest's platforms, the app's crates or the checkout change. A
 # crate beside app.json joins it with package.workspace = "${MEMBER_OF.host}".
 [workspace]
@@ -667,17 +679,15 @@ edition = "2021"
 version = "0.1.0"
 license = "MIT"
 
-# What the app's own crates may take from exact2 (\`exact-runner.workspace = true\`).
 [workspace.dependencies]
-exact-runner = ${dependency('runner')}
-contract = ${dependency('contract/cli')}
 ${taken.entries().map(entry => takenLine(shells, entry) + '\n').join('')}
 [patch.crates-io]
 ${patches.join('\n')}
 `);
   for (const [file, text] of copied) wrote = writeChanged(resolve(shells, file), text) || wrote;
   for (const kind of crates) {
-    const files = hostCrateFiles(kind, config, '../../..', path => `{ path = ${JSON.stringify(pathWithin(resolve(shells, kind), resolve(checkout, path)))} }`);
+    const host = kind === 'android' ? { ...config, title: workspaceTitle } : config;
+    const files = hostCrateFiles(kind, host, '../../..', path => `{ path = ${JSON.stringify(pathWithin(resolve(shells, kind), resolve(checkout, path)))} }`);
     for (const [file, text] of Object.entries(files)) wrote = writeChanged(resolve(shells, kind, file), text) || wrote;
     // A file an earlier shape wrote (app.ts added or removed, the dev driver) goes.
     const keep = new Set(Object.keys(files));
@@ -741,9 +751,14 @@ export function ensureGpuShells(dir, name = null) {
     if (existsSync(gpu)) rmSync(gpu, { recursive: true, force: true });
     return null;
   }
-  const taken = takenFromExact2(members.map(member => member.manifest), ['exact-gpu', 'wasm-bindgen', 'wasm-bindgen-futures', 'web-sys']);
+  const manifests = members.map(member => member.manifest);
+  const names = ['exact-gpu', 'wasm-bindgen', 'wasm-bindgen-futures', 'web-sys'];
+  const taken = takenFromExact2(manifests, names);
+  const inherited = new Set(manifests.flatMap(manifest => dependencyTables(readToml(manifest))
+    .flatMap(([, table]) => Object.keys(table).filter(name => table[name]?.workspace === true))));
   mkdirSync(resolve(gpu, '.cargo'), { recursive: true });
-  const pinned = Bun.TOML.parse(readFileSync(resolve(ROOT, 'game/Cargo.toml'), 'utf8')).workspace.dependencies;
+  const pinned = readToml(resolve(ROOT, 'game/Cargo.toml')).workspace.metadata['sdk-dependencies'];
+  const sdk = { ...pinned, 'exact-gpu': { path: pathWithin(gpu, resolve(cargoCheckout(dir, true), 'gpu')) } };
   const toml = value => typeof value === 'string' ? JSON.stringify(value)
     : `{ ${Object.entries(value).map(([key, v]) => `${key} = ${Array.isArray(v) ? `[${v.map(x => JSON.stringify(x)).join(', ')}]` : JSON.stringify(v)}`).join(', ')} }`;
   writeChanged(resolve(gpu, 'Cargo.toml'), `# The app's GPU modules' workspace, generated by exact2 from the crates beside app.json that name it (LLP 1153.003
@@ -757,10 +772,8 @@ edition = "2021"
 version = "0.1.0"
 license = "MIT"
 
-# What a GPU crate takes from exact2 (\`exact-gpu.workspace = true\`), and the web dependencies at exact2's pins.
 [workspace.dependencies]
-exact-gpu = { path = ${JSON.stringify(pathWithin(gpu, resolve(cargoCheckout(dir, true), 'gpu')))} }
-${['wasm-bindgen', 'wasm-bindgen-futures', 'web-sys'].map(dep => `${dep} = ${toml(pinned[dep])}`).join('\n')}
+${names.filter(name => inherited.has(name)).map(name => `${name} = ${toml(sdk[name])}`).join('\n')}
 ${taken.entries().map(entry => takenLine(gpu, entry) + '\n').join('')}
 [patch.crates-io]
 ${patchLines(gpu, pathWithin).join('\n')}
@@ -775,8 +788,8 @@ ${patchLines(gpu, pathWithin).join('\n')}
 /** Each package a lock holds from a registry or git that `sdk` (exact2's lock) does not hold at that version and
  * checksum: what an app's own crates added (LLP 1153.003 D1.4). Path packages are exact2's or the app's own. */
 export function outsideExact2(lock, sdk) {
-  const paths = new Set((Bun.TOML.parse(lock).package ?? []).filter(pkg => !pkg.source).map(pkg => pkg.name));
-  return outsideSdkLock(lock, sdk, paths);
+  // A path package's identity is its name and version alone; one from a registry or git names its source too.
+  return outsideSdkLock(lock, sdk, new Set()).filter(id => id.split(' ').length > 2);
 }
 const listed = (items, most = 6) => items.length > most ? `${items.slice(0, most).join(', ')}, … (${items.length} in all)` : items.join(', ');
 
@@ -789,11 +802,17 @@ export function settleShells(dir, manifest, name) {
   return gpu;
 }
 
+/** Refusal text for a `gpu/Cargo.toml` whose `[package] name` does not match `expected`. */
+export function gpuCrateNameRefusal(manifest, found, expected) {
+  const actual = found != null ? JSON.stringify(found) : 'missing';
+  return `${manifest}: [package] name is ${actual}; it must be "<prefix>-gpu" (here ${JSON.stringify(expected)}), the app's resolved crate prefix followed by "-gpu", because the module's library is found by that name`;
+}
+
 /** Whether `gpu/` beside app.json joins the generated GPU workspace; one there not named `crate` is refused. */
 export function joinsGpu(dir, crate) {
   const member = appCrates(dir).find(c => c.dir === resolve(dir, 'gpu'));
   if (member?.joins !== 'gpu') return false;
-  if (member.name !== crate) throw new Error(`${member.manifest} names the package ${member.name ?? 'nothing'}; the app's GPU module must be named ${crate}`);
+  if (member.name !== crate) throw new Error(gpuCrateNameRefusal(member.manifest, member.name, crate));
   return true;
 }
 
@@ -841,6 +860,29 @@ export function authoredWebBake(dir) {
 
 export const webRendererHost = (dir, binary) => ['linux', 'web'].find(host => existsSync(resolve(dir, host, 'src/bin', binary + '.rs')));
 
+/** The binary that is the app's Linux host, by its Cargo target name, or null when its Linux crate has none: what
+ * the crate at `linux/` builds from `src/main.rs`, which a `[[bin]]` names and Cargo otherwise names after the package
+ * (https://doc.rust-lang.org/cargo/reference/cargo-targets.html#target-auto-discovery). The crate's other binaries,
+ * like the web build's render entry (`webRendererHost`), are not hosts. When `linux/` does not hold that package
+ * (Exact generates it, or a workspace keeps it elsewhere) the binary has the package's name, as the generators name theirs. */
+export function findLinuxBin(app) {
+  const dir = resolve(app.dir, 'linux'), manifest = readToml(resolve(dir, 'Cargo.toml')), pkg = app.crate('linux'), main = resolve(dir, 'src/main.rs');
+  if (manifest?.package?.name !== pkg) return pkg;
+  if (!existsSync(main)) return null;
+  const bins = manifest.bin ?? [], bin = bins.find(bin => bin.path === undefined ? bin.name === pkg : resolve(dir, bin.path) === main);
+  // A `[[bin]]` that gives the package's name to another source leaves `src/main.rs` no target.
+  return bin?.name ?? (manifest.package.autobins === false || bins.some(bin => bin.name === pkg) ? null : pkg);
+}
+
+/** `findLinuxBin`, refusing an app with no Linux host by what its Linux crate builds instead. The refusal is a
+ * `missingBuild` (scripts/agent-stdio.mjs): a test run stops at its first test. */
+export function linuxBin(app) {
+  const bin = findLinuxBin(app);
+  if (bin !== null) return bin;
+  const names = readToml(resolve(app.dir, 'linux/Cargo.toml'))?.bin?.map(bin => bin.name) ?? [];
+  throw Object.assign(new Error(`${app.name} has no Linux host: ${app.crate('linux')} builds no binary from src/main.rs${names.length ? ` (it builds ${names.join(', ')})` : ''}`), { missingBuild: true });
+}
+
 /** Whether a normal web build compiles anything belonging to the app as well as the SDK tools. */
 export function webCompilesRust(app) {
   return !!(app.manifest.game || rustDataOf(app.manifest) || app.manifest.rust?.module?.package ||
@@ -848,8 +890,10 @@ export function webCompilesRust(app) {
     authoredWebBake(resolve(app.dir, 'web')) || webRendererHost(app.dir, app.name + '-render'));
 }
 
+/** Where `ensurePackageGpu` generates the workspaces of the package modules of the app at `dir`, one directory each. */
+export const packageGpuRoot = dir => resolve(dir, '.exact/package-gpu');
 /** Where `ensurePackageGpu` generates a package module's workspace. */
-export const packageGpuDir = (app, module) => resolve(app.dir, '.exact/package-gpu', module.name);
+export const packageGpuDir = (app, module) => resolve(packageGpuRoot(app.dir), module.name);
 
 /** As package_views.rs does, read only direct dependencies whose main export is an exact.json. */
 export function packageGpuManifest(manifest, dir) {
@@ -1047,9 +1091,13 @@ export function ensurePackageGpu(app, module) {
   const alias = crateName.replaceAll('-', '_');
   for (const spec of Object.values(module.declarations)) if (!spec.factory.startsWith(`${alias}::`)) throw new Error(`${module.package}: factory ${spec.factory} must start with ${alias}::`);
   mkdirSync(resolve(dir, 'src'), { recursive: true });
-  const pins = Bun.TOML.parse(readFileSync(resolve(ROOT, 'game/Cargo.toml'), 'utf8')).workspace.dependencies;
+  // Relative to the workspace's real directory, as `ensureShells` writes them: a deploy's capture keeps the app's place
+  // relative to the checkout, so it writes the same bytes at its own path. The crate is the path the package declares
+  // under its real root, where Cargo starts the crate's own path dependencies.
+  const exactGpu = JSON.stringify(pathWithin(dir, resolve(ROOT, 'gpu'))), packageCrate = JSON.stringify(`${pathWithin(dir, module.root)}/${module.crate}`);
+  const pins = Bun.TOML.parse(readFileSync(resolve(ROOT, 'game/Cargo.toml'), 'utf8')).workspace.metadata['sdk-dependencies'];
   const toml = v => typeof v === 'string' ? JSON.stringify(v) : `{ ${Object.entries(v).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(', ')} }`;
-  writeChanged(resolve(dir, 'Cargo.toml'), `[workspace]\nresolver = "2"\n\n[package]\nname = "${app.crate(`gpu-${module.name}`)}"\nversion = "0.1.0"\nedition = "2021"\npublish = false\n\n[lib]\ncrate-type = ["cdylib"]\n\n[dependencies]\nexact-gpu = { path = ${JSON.stringify(resolve(ROOT, 'gpu'))} }\n${alias} = { package = ${JSON.stringify(crateName)}, path = ${JSON.stringify(source)} }\n\n[target.'cfg(target_arch = "wasm32")'.dependencies]\n${['wasm-bindgen', 'wasm-bindgen-futures', 'web-sys'].map(d => `${d} = ${toml(pins[d])}`).join('\n')}\n\n[patch.crates-io]\nexact-gpu = { path = ${JSON.stringify(resolve(ROOT, 'gpu'))} }\n${patchLines(dir, pathWithin).join('\n')}\n`);
+  writeChanged(resolve(dir, 'Cargo.toml'), `[workspace]\nresolver = "2"\n\n[package]\nname = "${app.crate(`gpu-${module.name}`)}"\nversion = "0.1.0"\nedition = "2021"\npublish = false\n\n[lib]\ncrate-type = ["cdylib"]\n\n[dependencies]\nexact-gpu = { path = ${exactGpu} }\n${alias} = { package = ${JSON.stringify(crateName)}, path = ${packageCrate} }\n\n[target.'cfg(target_arch = "wasm32")'.dependencies]\n${['wasm-bindgen', 'wasm-bindgen-futures', 'web-sys'].map(d => `${d} = ${toml(pins[d])}`).join('\n')}\n\n[patch.crates-io]\nexact-gpu = { path = ${exactGpu} }\n${patchLines(dir, pathWithin).join('\n')}\n`);
   writeChanged(resolve(dir, 'src/lib.rs'), `use exact_gpu::Registry;\npub static REGISTRY: Registry = Registry {\n    surfaces: &[${module.surfaces.map(s => `(${JSON.stringify(s)}, ${module.declarations[s].arity}, ${module.declarations[s].factory})`).join(', ')}],\n    shaders: &[],\n};\nexact_gpu::module!(REGISTRY, ${gpuRequirementsSource([module])});\n`);
   for (const file of ['rust-toolchain.toml', '.cargo/config.toml']) writeChanged(resolve(dir, file), readFileSync(resolve(ROOT, file), 'utf8'));
   const sdk = readFileSync(resolve(ROOT, 'Cargo.lock'), 'utf8'), own = readFileSync(lockPath, 'utf8');
@@ -1067,6 +1115,15 @@ export function ensurePackageGpu(app, module) {
   writeChanged(stamp, fingerprint);
   return dir;
 }
+
+/** Writes the workspace of every package GPU module the app at `dir` declares, whichever hosts each names, and returns
+ * them. `name` is the app's crate prefix (`resolveApp`'s `name`). A deploy's capture has none until this runs
+ * (scripts/deploy.mjs `materializeSnapshot`). */
+export function settlePackageGpu(dir, name) {
+  const app = { dir: realpathSync(dir), crate: kind => `${name}-${kind}` };
+  return gpuModules(packageGpuManifest({}, app.dir)).map(module => ensurePackageGpu(app, module));
+}
+
 /** Two workspaces' metadata as one graph: the host's, and its GPU crates' resolved apart from it. A package both
  * hold is one node, with the dependencies either resolved for it. */
 export function joinMetadata(host, gpu) {
@@ -1115,13 +1172,15 @@ export function settleLock(dir, workspace, captured = resolve(dir, 'Cargo.lock')
   return JSON.parse(result.stdout);
 }
 
-/** `bun exact.mjs lock` for a generated workspace (LLP 1153.003 D1.4): resolve from the captured lock when present,
- * otherwise from exact2's, fetching what the graph lacks. Capture the result when it leaves exact2's lock or a
- * lock was captured before. What it did, as a line. */
+/** `bun exact.mjs lock` for a generated workspace (LLP 1153.003 D1.4, D5.1): Cargo starts from the captured lock
+ * seeded with exact2's (`seedLock`), so a package new to it resolves at exact2's version, or from exact2's lock when
+ * the app has captured none, and fetches what the graph lacks. The result is captured when it leaves exact2's lock
+ * or a lock was captured before. What it did, as a line. */
 export function lockShells(dir, workspace, captured = resolve(dir, 'Cargo.lock')) {
   const shell = resolve(workspace, 'Cargo.lock'), sdk = readFileSync(resolve(ROOT, 'Cargo.lock'), 'utf8');
   const before = existsSync(captured) ? readFileSync(captured, 'utf8') : null;
-  writeFileSync(shell, before ?? sdk);
+  const current = before?.replaceAll('\r\n', '\n'), start = before === null ? sdk : seedLock(before, sdk);
+  writeFileSync(shell, start);
   const options = { cwd: workspace, env: cargoEnvironment(), stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' };
   let result = spawnSync('cargo', ['metadata', '--offline', '--format-version', '1'], options);
   if (result.status !== 0) {
@@ -1130,11 +1189,21 @@ export function lockShells(dir, workspace, captured = resolve(dir, 'Cargo.lock')
   }
   if (result.status !== 0) {
     if (before !== null) writeFileSync(shell, before);
-    throw new Error(`could not resolve ${captured}: ${result.stderr || result.error?.message}`);
+    // Cargo holds a seeded version as it does a captured one, and refuses a manifest that asks of it what it lacks.
+    const whose = before === null ? "exact2's" : `${basename(captured)}'s or, for a package new to it, exact2's`;
+    const locked = /\(locked to /.test(result.stderr ?? '') ? `\nThe version Cargo says a package is locked to is ${whose}. Where that version lacks what a manifest asks of it (a feature, say), require a version that has it.` : '';
+    throw new Error(`could not resolve ${captured}: ${result.stderr || result.error?.message}${locked}`);
   }
   const after = readFileSync(shell, 'utf8');
+  // Cargo prunes the lock it started from to the workspace's graph. One left as written, with packages the capture
+  // lacks, was not the lock Cargo resolved.
+  if (after === start && start !== current) {
+    if (before !== null) writeFileSync(shell, before);
+    throw new Error(`could not resolve ${captured}: Cargo resolved ${workspace} and left its Cargo.lock as it was, so Cargo's configuration keeps the lock elsewhere (\`resolver.lockfile-path\`, CARGO_RESOLVER_LOCKFILE_PATH). The app's lock is the workspace's: run this without that setting.`);
+  }
   if (before === null && !outsideExact2(after, sdk).length) return `${workspace} resolves against exact2's lock; the app's crates there add nothing, so it commits no ${basename(captured)} of its own`;
-  writeChanged(captured, after);
+  // Cargo rewrites the seeded lock with LF: a capture that differs only by a checkout's CRLF stays as it is.
+  if (current !== after) writeChanged(captured, after);
   const changes = lockChanges(before, after);
   return before === null ? `${captured}: captured (${(Bun.TOML.parse(after).package ?? []).length} packages); commit it`
     : `${captured}: ${changes.length ? `resolved\n${changes.join('\n')}` : 'current; no changes'}`;
@@ -1176,8 +1245,73 @@ export async function bringPlatform(dir, platform, { report = null, os = process
 
 // Cargo's compatible semver series: 1.x, 0.37.x, 0.0.3.
 export const series = version => { const [major, minor, patch] = String(version).split('.'); return major !== '0' ? major : minor !== '0' ? `0.${minor}` : `0.0.${patch}`; };
-export const seriesId = block => `${/^name = "([^"]+)"/m.exec(block)?.[1]} ${series(/^version = "([^"]+)"/m.exec(block)?.[1])}`;
-export const lockBlocks = text => text.split(/\n(?=\[\[package\]\]\n)/).slice(1).map(block => block.trimEnd());
+const seriesId = block => `${/^name = "([^"]+)"/m.exec(block)?.[1]} ${series(/^version = "([^"]+)"/m.exec(block)?.[1])}`;
+/** A lock's `[[package]]` tables in the file's order, without what precedes or follows them (the header, `[[patch.unused]]`). */
+export const lockBlocks = text => (text.match(/^\[\[package\]\]\n(?:(?!\[).*\n?)*/gm) ?? []).map(block => block.trimEnd());
+
+// A git source without its revision: one repository and reference, as a dependency entry writes it.
+const lockSource = pkg => (pkg.source ?? '').split('#', 1)[0];
+
+// A lock's dependency entry, read and written as Cargo does (`lookup_id` and `encodable_package_id` in
+// cargo/src/cargo/core/resolver/encode.rs): the bare name while the lock holds one package of that name, with
+// the version while it holds one of that name and version, and otherwise with the source, which a path package lacks.
+function lockDependency(dep, byName) {
+  const [, name, version, source] = /^(\S+)(?: ([^\s(]+))?(?: \((.*)\))?$/.exec(dep) ?? [];
+  const packages = byName.get(name);
+  if (!packages) return;
+  let matches = packages.filter(pkg => pkg.version === (version ?? packages[0].version));
+  if (!version && matches.length !== packages.length) return;
+  if (source) matches = matches.filter(pkg => lockSource(pkg) === source.split('#', 1)[0]);
+  if (matches.length === 1) return matches[0];
+  const paths = source ? [] : matches.filter(pkg => !pkg.source);
+  if (paths.length === 1) return paths[0];
+}
+
+function encodeLockDependency(pkg, byName) {
+  const packages = byName.get(pkg.name);
+  if (packages.length === 1) return pkg.name;
+  const versioned = `${pkg.name} ${pkg.version}`;
+  if (!pkg.source || packages.filter(other => other.version === pkg.version).length === 1) return versioned;
+  return `${versioned} (${lockSource(pkg)})`;
+}
+
+/** `lock` with the packages of the lock `from` whose name, semver series and source it does not hold. Cargo holds
+ * a dependency new to a lock to a version the lock has, whether or not anything depended on it before, so a
+ * package new to `lock` resolves at `from`'s version and `lock` keeps its own. A new major of a package `lock`
+ * holds is seeded too, and so is a registry package `lock` holds only from a path or git source; a compatible
+ * version from the same source is not. Cargo resolves afresh a dependency entry that is ambiguous or names a
+ * package the lock lacks, so each is written for the merged lock: `lock`'s entries keep their packages, and an
+ * added package's name the package `lock` holds at that version, else in that series and source, else the
+ * added one. An edge `lock` did not have, a held crate's new dependency, is Cargo's to resolve among the
+ * versions the merged lock holds: a requirement that admits two of their series may take either. */
+export function seedLock(lock, from) {
+  // Cargo writes a lock with LF; a checkout may have converted one.
+  lock = lock.replaceAll('\r\n', '\n');
+  from = from.replaceAll('\r\n', '\n');
+  const own = Bun.TOML.parse(lock).package ?? [], incoming = Bun.TOML.parse(from).package ?? [];
+  const key = pkg => `${pkg.name} ${series(pkg.version)} ${lockSource(pkg)}`;
+  const id = pkg => `${pkg.name} ${pkg.version} ${lockSource(pkg)}`;
+  const held = new Map(own.map(pkg => [key(pkg), pkg])), same = new Map(own.map(pkg => [id(pkg), pkg]));
+  const added = new Set(incoming.filter(pkg => !held.has(key(pkg))));
+  if (!added.size) return lock;
+
+  const ownByName = Map.groupBy(own, pkg => pkg.name);
+  const incomingByName = Map.groupBy(incoming, pkg => pkg.name);
+  const mergedByName = Map.groupBy([...own, ...added], pkg => pkg.name);
+  const rewrite = (text, byName, remap) => text.replace(/^dependencies[ \t]*=[ \t]*\[(?:[^"\]]|"[^"\n]*")*\]/gm, list =>
+    list.replace(/"([^"\n]+)"/g, (edge, dep) => {
+      const target = lockDependency(dep, byName);
+      const pkg = target && remap(target);
+      return pkg ? `"${encodeLockDependency(pkg, mergedByName)}"` : edge;
+    }));
+  const pins = lockBlocks(from).flatMap((block, index) => added.has(incoming[index])
+    ? [rewrite(block, incomingByName, pkg => added.has(pkg) ? pkg : same.get(id(pkg)) ?? held.get(key(pkg)))]
+    : []);
+  // The added packages go where Cargo writes packages, ahead of `[[patch.unused]]`, so a seeded lock can seed another.
+  const seeded = rewrite(lock, ownByName, pkg => pkg), tables = seeded.search(/\n\[(?!\[package\]\]\n)/);
+  const end = tables < 0 ? seeded.length : tables;
+  return `${seeded.slice(0, end).trimEnd()}\n\n${pins.join('\n\n')}\n${seeded.slice(end)}`;
+}
 
 // Git revisions belong to one source, as Cargo's update of a locked git dependency does.
 const lockSeriesSource = block => `${seriesId(block)} ${/^source = "([^"#]*)/m.exec(block)?.[1] ?? ''}`;

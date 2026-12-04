@@ -106,6 +106,7 @@ function apply(batch) {
       const el = views.get(op.id);
       if (el) {
         retiredViews.add(el);
+        if (el.exactDrags || el.exactDrop) globalThis.exact.documents?.retireDrags(el);
         el.exactUnload?.abort();
         el.exactSelection?.();
         el.exactAppFrame?.dispose();
@@ -159,8 +160,9 @@ function apply(batch) {
           root.style.setProperty("--exact-large-title-size", `${op.size}px`);
           break;
         // LLP 1055 D7: the page's @keyframes; LLP 1121 D8: a view's state looks (src/host/looks.rs); LLP 1095 D4: the theme's :root rule
-        // A plan with no strings table names no language: the page keeps the manifest's (LLP 1115.000 D4.6). A rendered
-        // page already carries both attributes (host/render/src/page.rs), and assigning an equal value is still a DOM write.
+        // A plan with no strings table emits its manifest's `lang` (default `"en"`) and `"ltr"` (LLP 1069.000 D2,
+        // LLP 1115.000 D4.6). A rendered page already carries both attributes (host/render/src/page.rs), and assigning
+        // an equal value is still a DOM write.
         case "language": {
           const html = document.documentElement;
           if (op.lang && html.lang !== op.lang) html.lang = op.lang;
@@ -194,7 +196,7 @@ function apply(batch) {
           }
           applyProps(el, op.props, [], !!adopted);
           const css = op.css + (el.hasAttribute("data-action") ? ";touch-action:none" : "");
-          // An adopted element may hold the executor's declarations already, which the write carries (inputs.js)
+          // An adopted element may hold the glue's owned declarations already, which the write carries (inputs.js)
           if ((el.getAttribute("style") ?? "") !== css) {
             el.style.cssText = adopted ? carry(el, css) : css;
           }

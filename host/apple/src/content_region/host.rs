@@ -59,12 +59,7 @@ impl<D: DataSource> Host<D> {
     pub(crate) fn region_request_json_known(&self, id: u64, known: u64) -> Result<String, String> {
         slot_region(&self.content_region)
             .ok_or("no content region")?
-            .request_json(
-                self.runner.kernel(),
-                id,
-                known,
-                self.runner.resolved_locale(),
-            )
+            .request_json(self.runner.kernel(), id, known, self.runner.page_lang())
     }
     /// Selected immutable publication identity, including retained old content.
     pub fn region_publication_id(&self) -> Option<u64> {
@@ -155,10 +150,11 @@ impl<D: DataSource> Host<D> {
                     })
                 })
                 .collect();
-            let handlers = self.runner.handlers();
+            let mut handlers = Vec::new();
             for id in &order {
                 if self.mirror.get(id).is_none_or(|m| m.style.is_empty()) {
-                    self.create(*id, handlers.get(id).map_or(&[], Vec::as_slice), batch);
+                    self.handlers_into(*id, &mut handlers);
+                    self.create(*id, &handlers, batch);
                 } else {
                     self.update(*id, batch);
                 }
@@ -171,6 +167,7 @@ impl<D: DataSource> Host<D> {
             }
             self.emit_paragraphs(batch);
             self.collections_json.clear();
+            self.collections_last = None;
             self.collection_heads = None;
         }
         Ok(())
@@ -982,6 +979,7 @@ impl<D: DataSource> Host<D> {
         }
         self.mirror.entry(owner_id).or_default().children = owner_children.into_boxed_slice();
         self.collections_json = collections_json;
+        self.collections_last = None;
         self.collection_heads = None;
         native.selected = Some(SelectedNative {
             identity: candidate.identity,

@@ -6,13 +6,15 @@
 
 mod backdrop;
 mod border;
+pub(crate) use border::tiny_path;
+use border::{multiply, solid, solid_source_over};
 mod canvas;
 mod geometry;
 mod image;
 mod image_area;
 #[cfg(test)]
 mod image_area_tests;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod image_sample;
 pub use geometry::rounded_rect;
 #[cfg(test)]
@@ -22,7 +24,7 @@ use mask::intersect_mask;
 mod opacity;
 mod reach;
 mod shadow;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod solid_rect;
 mod target;
 use target::Target;
@@ -70,14 +72,19 @@ pub struct Raster {
     width: u32,
     height: u32,
     clips: Vec<Option<Rc<Mask>>>,
+    lazy_rect_clips: Vec<Option<mask::LazyClip>>,
+    clip_cores: Vec<Option<mask::ClipCore>>,
     text_clips: Vec<Rect4>,
     // Only this depth has proven binary rectangular coverage; other depths use the mask.
     rectangular_clip: Option<(usize, Rect)>,
+    rectangular_clips: Vec<Option<Rect>>,
     layers: Vec<(Pixmap, f32)>,
     first_clip_used: bool,
     cached_clip: Option<(ClipKey, Rc<Mask>)>,
     spare_clip: std::cell::RefCell<Option<Mask>>,
-    #[cfg(target_arch = "x86_64")]
+    frame_clips: std::cell::RefCell<Vec<mask::PooledMask>>,
+    clip_strip_scratch: Vec<u8>,
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     image_samples: Vec<image_sample::Sample>,
     image_area: image_area::Scratch,
     #[cfg(test)]
@@ -110,7 +117,17 @@ impl Raster {
     }
 
     fn active_clip(&self) -> Option<&Rc<Mask>> {
-        self.clips.last().and_then(Option::as_ref)
+        let idx = self.clips.len().checked_sub(1)?;
+        if let Some(mask) = self.clips[idx].as_ref() {
+            return Some(mask);
+        }
+        if let Some(Some(lazy)) = self.lazy_rect_clips.get(idx) {
+            return Some(
+                lazy.mask
+                    .get_or_init(|| Rc::new(self.build_lazy_mask(lazy))),
+            );
+        }
+        None
     }
 
     fn device(&self, ts: Transform) -> Transform {
@@ -135,8 +152,12 @@ impl Raster {
             *self.spare_clip.get_mut() = None;
         }
         self.clips.clear();
+        self.lazy_rect_clips.clear();
+        self.clip_cores.clear();
+        self.frame_clips.get_mut().clear();
         self.text_clips.clear();
         self.rectangular_clip = None;
+        self.rectangular_clips.clear();
         self.layers.clear();
         self.first_clip_used = false;
         if self.cached_clip.as_ref().is_some_and(|(key, _)| {
@@ -249,6 +270,14 @@ impl Raster {
             mask.data_mut().fill(0);
             return Some(mask);
         }
+        if let Some(mut pooled) = self.frame_clips.borrow_mut().pop() {
+            if pooled.mask.width() == self.width && pooled.mask.height() == self.height {
+                let width = self.width as usize;
+                pooled.mask.data_mut()[pooled.dirty.start * width..pooled.dirty.end * width]
+                    .fill(0);
+                return Some(pooled.mask);
+            }
+        }
         // Count this backend's actual Mask::new calls, not tiny-skia's
         // internal intersection scratch or parent-mask clones.
         #[cfg(test)]
@@ -307,34 +336,6 @@ impl Raster {
         );
         (x, y, (right - x).max(0.0), (bottom - y).max(0.0))
     }
-}
-
-/// `mask` times `other`, coverage by coverage: an intersection.
-fn multiply(mask: &mut Mask, other: &Mask) {
-    for (a, b) in mask.data_mut().iter_mut().zip(other.data()) {
-        *a = ((*a as u16 * *b as u16 + 127) / 255) as u8;
-    }
-}
-
-fn solid(c: [u8; 4]) -> Paint<'static> {
-    let mut p = Paint::default();
-    p.set_color(Color::from_rgba8(c[0], c[1], c[2], c[3]));
-    p.anti_alias = true;
-    p
-}
-
-/// A border part's path for tiny-skia.
-pub(crate) fn tiny_path(ops: &[PathOp]) -> Option<Path> {
-    let mut b = PathBuilder::new();
-    for op in ops {
-        match *op {
-            PathOp::Move(x, y) => b.move_to(x, y),
-            PathOp::Line(x, y) => b.line_to(x, y),
-            PathOp::Cubic(a, c, d, e, f, g) => b.cubic_to(a, c, d, e, f, g),
-            PathOp::Close => b.close(),
-        }
-    }
-    b.finish()
 }
 
 /// The largest frame side, in device pixels, either painter draws.
@@ -447,26 +448,39 @@ impl Backend for Raster {
         // directly, without changing antialiasing or alpha rounding at an edge.
         self.rectangular_clip = None;
         let edges = [bounds.0, bounds.1, bounds.2, bounds.3].map(|v| v * self.scale);
-        if direct_clear
+        let damage_rect = if direct_clear
             && edges.iter().all(|v| v.fract() == 0.0)
             && rects.iter().any(|&(x, y, w, h)| {
                 x == bounds.0 && y == bounds.1 && x + w == bounds.2 && y + h == bounds.3
-            })
-        {
-            self.rectangular_clip = Rect::from_ltrb(
+            }) {
+            Rect::from_ltrb(
                 edges[0].max(0.0),
                 edges[1].max(0.0),
                 edges[2].min(self.width as f32),
                 edges[3].min(self.height as f32),
             )
-            .map(|rect| (self.clips.len(), rect));
+        } else {
+            None
+        };
+        self.remember_integer_clip(damage_rect);
+        if let Some(rect) = damage_rect {
+            self.set_clip_core(Some(mask::ClipCore::single(rect)));
         }
-        self.text_clips.push((
-            bounds.0 * self.scale,
-            bounds.1 * self.scale,
-            (bounds.2 - bounds.0) * self.scale,
-            (bounds.3 - bounds.1) * self.scale,
-        ));
+        let text_clip = if bounds.0.is_finite()
+            && bounds.1.is_finite()
+            && bounds.2.is_finite()
+            && bounds.3.is_finite()
+        {
+            (
+                bounds.0 * self.scale,
+                bounds.1 * self.scale,
+                (bounds.2 - bounds.0).max(0.0) * self.scale,
+                (bounds.3 - bounds.1).max(0.0) * self.scale,
+            )
+        } else {
+            (0.0, 0.0, 0.0, 0.0)
+        };
+        self.text_clips.push(text_clip);
         if !direct_clear {
             self.fill(
                 &Shape::rect((
@@ -483,36 +497,98 @@ impl Backend for Raster {
     }
 
     fn fill(&mut self, shape: &Shape, color: [u8; 4], ts: Transform) {
-        if color[3] == 255 && self.active_clip().is_none() && self.viewport_clip(shape, ts) {
+        if self.is_empty_clip() {
+            return;
+        }
+        if color[3] == 255 && !self.has_active_clip() && self.viewport_clip(shape, ts) {
             self.target
                 .clear(Color::from_rgba8(color[0], color[1], color[2], color[3]));
             return;
         }
-        let Some(mut path) = rounded_rect(shape) else {
-            return;
-        };
+        let shape_owned;
+        let mut shape = shape;
         let mut dev = self.device(ts);
-        #[cfg(target_arch = "x86_64")]
-        if self.fill_solid_middle(shape, color, &path, dev) {
-            return;
-        }
+        let mut path = match rounded_rect(shape) {
+            Some(path) => path,
+            None => return,
+        };
+        let inside_rect_clip = if let Some(clip_rect) = self.pure_rect_clip() {
+            match self.test_rect_clip(path.bounds(), dev, clip_rect) {
+                mask::RectClipTest::Outside => return,
+                mask::RectClipTest::Inside => true,
+                mask::RectClipTest::Crosses => {
+                    if let Some(trimmed) = self.trim_shape_to_pure_rect_clip(shape, dev, clip_rect)
+                    {
+                        if let Some(trimmed_path) = rounded_rect(&trimmed) {
+                            shape_owned = trimmed;
+                            shape = &shape_owned;
+                            path = trimmed_path;
+                        }
+                    }
+                    match self.test_rect_clip(path.bounds(), dev, clip_rect) {
+                        mask::RectClipTest::Outside => return,
+                        mask::RectClipTest::Inside => true,
+                        mask::RectClipTest::Crosses => false,
+                    }
+                }
+            }
+        } else if let Some(core) = self.active_clip_core() {
+            matches!(
+                self.test_rect_clip(path.bounds(), dev, core.primary),
+                mask::RectClipTest::Inside
+            )
+        } else {
+            false
+        };
         if shape.rounded() && color[3] == 255 {
             if let Some(rect) = self.covered_clip(shape, dev) {
-                let path = PathBuilder::from_rect(rect);
-                if let Some(target) = self
-                    .target
-                    .bounded_pixels(path.bounds(), Transform::identity())
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                 {
-                    target.fill_path(
-                        &path,
-                        &solid(color),
-                        FillRule::Winding,
-                        Transform::identity(),
-                        None,
+                    self.fill_solid_block(
+                        rect.left() as usize,
+                        rect.top() as usize,
+                        rect.right() as usize,
+                        rect.bottom() as usize,
+                        color,
                     );
+                    return;
                 }
-                return;
+                #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+                {
+                    let path = PathBuilder::from_rect(rect);
+                    if let Some(target) = self
+                        .target
+                        .bounded_pixels(path.bounds(), Transform::identity())
+                    {
+                        target.fill_path(
+                            &path,
+                            &solid(color),
+                            FillRule::Winding,
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                    return;
+                }
             }
+        }
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if self.fill_solid_interior(shape, color, &path, dev, inside_rect_clip) {
+            return;
+        }
+        if inside_rect_clip {
+            let paint = if self.has_active_clip() && color[3] == 255 {
+                solid_source_over(color)
+            } else {
+                solid(color)
+            };
+            if let Some(t) = self.target.bounded_pixels(path.bounds(), dev) {
+                t.fill_path(&path, &paint, FillRule::Winding, dev, None);
+            }
+            return;
+        }
+        if self.fill_path_under_pure_rect_clip(&path, dev, color) {
+            return;
         }
         // Avoid shading a large background outside the active mask. Keep the
         // original fractional edges; only introduce integer edges beyond the
@@ -547,35 +623,10 @@ impl Backend for Raster {
                     y + h,
                 ];
                 if dev.is_finite() && edges.iter().all(|v| v.is_finite() && v.abs() <= 8191.0) {
-                    if color[3] == 255 && original.iter().all(|v| v.fract() == 0.0) {
-                        if let Some((depth, damage)) = self.rectangular_clip {
-                            if depth == self.clips.len() {
-                                if let Some(rect) = Rect::from_ltrb(
-                                    original[0].max(damage.left()),
-                                    original[1].max(damage.top()),
-                                    original[2].min(damage.right()),
-                                    original[3].min(damage.bottom()),
-                                ) {
-                                    let pixel =
-                                        Color::from_rgba8(color[0], color[1], color[2], 255)
-                                            .premultiply()
-                                            .to_color_u8();
-                                    self.target.draw_rows(|target| {
-                                        let width = target.width() as usize;
-                                        let top = rect.top() as usize;
-                                        let bottom = rect.bottom() as usize;
-                                        for row in target.pixels_mut()[top * width..bottom * width]
-                                            .chunks_exact_mut(width)
-                                        {
-                                            row[rect.left() as usize..rect.right() as usize]
-                                                .fill(pixel);
-                                        }
-                                        top as u32..bottom as u32
-                                    });
-                                }
-                                return;
-                            }
-                        }
+                    if original.iter().all(|v| v.fract() == 0.0)
+                        && self.fill_rect_under_clip(original, color)
+                    {
+                        return;
                     }
                     let left = original[0].max(x.floor() - 2.0);
                     let top = original[1].max(y.floor() - 2.0);
@@ -823,13 +874,16 @@ impl Backend for Raster {
     }
 
     fn fill_border(&mut self, part: &BorderFill, ts: Transform) {
+        if self.is_empty_clip() {
+            return;
+        }
         let dev = self.device(ts);
+        if self.fill_square_border(part, dev) {
+            return;
+        }
         let Some(region) = tiny_path(&part.region) else {
             return;
         };
-        if self.fill_square_border(part, &region, dev) {
-            return;
-        }
         let parent = self.active_clip().cloned();
         // A clipped part: its quadrilaterals as a mask, under whatever clip
         // is already in force. Only rounded multicolour borders have one.
@@ -983,27 +1037,7 @@ impl Backend for Raster {
         origin: (f32, f32),
         ts: Transform,
     ) {
-        let dev = self.device(ts);
-        let scale = self.scale;
-        let mask = self.active_clip().cloned();
-        let clip = self.text_clips.last().copied().unwrap_or((
-            0.0,
-            0.0,
-            self.width as f32,
-            self.height as f32,
-        ));
-        self.target.draw_rows(|t| {
-            text.paint_clipped(
-                t,
-                paragraph,
-                palette,
-                origin,
-                scale,
-                dev,
-                mask.as_deref(),
-                clip,
-            )
-        });
+        self.paint_text(text, paragraph, palette, origin, ts);
     }
 
     fn backdrop_filter(
@@ -1017,14 +1051,30 @@ impl Backend for Raster {
     }
 
     fn push_clip(&mut self, shape: &Shape, ts: Transform) {
+        if self.is_empty_clip() {
+            self.push_empty_clip();
+            return;
+        }
         let bounds = self.text_clip(shape, ts);
         let rectangular = self.integer_clip(shape, ts);
         if self.viewport_clip(shape, ts) {
-            self.clips.push(self.active_clip().cloned());
+            let inherited_rect = self.active_rect_clip();
+            self.push_duplicate_clip();
             self.text_clips.push(bounds);
-            self.remember_integer_clip(rectangular);
+            self.remember_integer_clip(rectangular.or(inherited_rect));
             return;
         }
+        if let Some(rect) = rectangular {
+            if self.clips.is_empty() && !self.first_clip_used {
+                self.first_clip_used = true;
+                self.cached_clip = None;
+            }
+            self.push_lazy_rect_clip(rect);
+            self.text_clips.push(bounds);
+            self.remember_integer_clip(Some(rect));
+            return;
+        }
+        let core = self.shape_clip_core(shape, ts);
         let first = self.clips.is_empty() && !self.first_clip_used;
         let key = if first {
             // Even an uncacheable first request consumes this frame's slot.
@@ -1033,6 +1083,7 @@ impl Backend for Raster {
             if let Some((old, mask)) = self.cached_clip.as_ref() {
                 if Some(*old) == key {
                     self.clips.push(Some(mask.clone()));
+                    self.set_clip_core(core);
                     self.text_clips.push(bounds);
                     self.remember_integer_clip(rectangular);
                     return;
@@ -1045,6 +1096,9 @@ impl Backend for Raster {
         } else {
             None
         };
+        if key.is_none() && self.try_push_lazy_clip(shape, ts, bounds, core) {
+            return;
+        }
         match self.mask_with(&[*shape], ts) {
             Some(m) => {
                 let mask = Rc::new(m);
@@ -1052,6 +1106,7 @@ impl Backend for Raster {
                     self.cached_clip = Some((key, mask.clone()));
                 }
                 self.clips.push(Some(mask));
+                self.set_clip_core(core);
                 self.text_clips.push(bounds);
                 self.remember_integer_clip(rectangular);
             }
@@ -1059,7 +1114,10 @@ impl Backend for Raster {
                 // Nothing can show inside an empty box; an empty mask says so.
                 if let Some(m) = self.new_clip_mask() {
                     self.clips.push(Some(Rc::new(m)));
+                    self.remember_integer_clip(None);
                     self.text_clips.push((0.0, 0.0, 0.0, 0.0));
+                } else {
+                    self.push_empty_clip();
                 }
             }
         }
@@ -1092,6 +1150,7 @@ impl Backend for Raster {
             intersect_mask(&mut mask, parent, &path, self.device(ts));
         }
         self.clips.push(Some(Rc::new(mask)));
+        self.remember_integer_clip(None);
         self.text_clips
             .push(self.text_clips.last().copied().unwrap_or((
                 0.,
@@ -1146,6 +1205,7 @@ impl Backend for Raster {
             multiply(&mut mask, parent);
         }
         self.clips.push(Some(Rc::new(mask)));
+        self.remember_integer_clip(None);
         self.text_clips
             .push(self.text_clips.last().copied().unwrap_or((
                 0.,
@@ -1157,15 +1217,7 @@ impl Backend for Raster {
     }
 
     fn pop_clip(&mut self) {
-        if self
-            .rectangular_clip
-            .is_some_and(|(depth, _)| depth == self.clips.len())
-        {
-            self.rectangular_clip = None;
-        }
-        let mask = self.clips.pop().flatten();
-        self.recycle_clip_mask(mask);
-        self.text_clips.pop();
+        self.pop_clip_entry();
     }
 
     fn push_opacity(&mut self, alpha: f32) {
@@ -1229,6 +1281,7 @@ impl Backend for Raster {
         while !self.layers.is_empty() {
             self.pop_opacity();
         }
+        self.frame_clips.get_mut().clear();
         let (width, height) = (self.width, self.height);
         self.target.take().ok_or_else(|| {
             if width > MAX_FRAME_SIDE || height > MAX_FRAME_SIDE {

@@ -61,10 +61,8 @@ package struct Run: Hashable {
     package var backgroundOpacity: [InlineOpacity] = []
     package var color: [Double]? = nil
     package var decoration: String = ""
-    /// The lines its decorating ancestors draw through it, each in that
-    /// box's colour; nil where none does (`propagate`). Paint.
-    package var underlineColor: [Double]? = nil
-    package var strikeColor: [Double]? = nil
+    /// Own and propagated decoration style, colour, thickness and underline offset (TextDecoration.swift). Paint.
+    package var decorationSpec = RunDecoration()
     package var href: String = ""
     /// The inline box's `background-color`: paint, never metrics.
     package var background: [Double]? = nil
@@ -106,6 +104,8 @@ package struct Run: Hashable {
     /// Its inline boxes' room before its first glyph and after its last, in the paragraph's direction
     /// (`TextRun::edges`): a metric, kerned in (`TextEngine.kernInlineEdges`).
     package var inlineStart: CGFloat = 0, inlineEnd: CGFloat = 0
+    /// Cloned break insets (metric) and per-fragment clone paint flags/reaches (`LLP 1093 §5`).
+    package var cloneEdges = InlineCloneEdges(), boxDecorationBreakClone = false, cloneReaches: [InlineCloneReach] = []
 
     package static func == (lhs: Run, rhs: Run) -> Bool {
         guard lhs.size == rhs.size, lhs.weight == rhs.weight, lhs.family == rhs.family,
@@ -113,14 +113,14 @@ package struct Run: Hashable {
               lhs.letterSpacing == rhs.letterSpacing, lhs.numeric == rhs.numeric, lhs.ligatures == rhs.ligatures, lhs.stretch == rhs.stretch,
               lhs.variations == rhs.variations, lhs.features == rhs.features, lhs.color == rhs.color,
               lhs.opacity == rhs.opacity, lhs.backgroundOpacity == rhs.backgroundOpacity,
-              lhs.decoration == rhs.decoration, lhs.underlineColor == rhs.underlineColor,
-              lhs.strikeColor == rhs.strikeColor, lhs.href == rhs.href,
+              lhs.decoration == rhs.decoration, lhs.decorationSpec == rhs.decorationSpec, lhs.href == rhs.href,
               lhs.hidden == rhs.hidden, lhs.fixedInk == rhs.fixedInk, lhs.background == rhs.background, lhs.backgroundBox == rhs.backgroundBox,
               lhs.backgroundRadii == rhs.backgroundRadii, lhs.shadow == rhs.shadow, lhs.stroke == rhs.stroke,
               lhs.backgroundBefore == rhs.backgroundBefore, lhs.backgroundAfter == rhs.backgroundAfter,
               lhs.backgroundAbove == rhs.backgroundAbove, lhs.backgroundBelow == rhs.backgroundBelow, lhs.border == rhs.border, lhs.outerBackgrounds == rhs.outerBackgrounds,
               lhs.indent == rhs.indent, lhs.hang == rhs.hang, lhs.box == rhs.box, lhs.atomIcon == rhs.atomIcon,
-              lhs.inlineStart == rhs.inlineStart, lhs.inlineEnd == rhs.inlineEnd else { return false }
+              lhs.inlineStart == rhs.inlineStart, lhs.inlineEnd == rhs.inlineEnd, lhs.cloneEdges == rhs.cloneEdges,
+              lhs.boxDecorationBreakClone == rhs.boxDecorationBreakClone, lhs.cloneReaches == rhs.cloneReaches else { return false }
         // CoreText's ranges address the original UTF16 source. Swift String's
         // canonical equality would alias NFC/NFD paragraphs with different
         // source lengths, so both equality and hashing use the exact UTF8.
@@ -149,8 +149,7 @@ package struct Run: Hashable {
         hasher.combine(opacity)
         hasher.combine(backgroundOpacity)
         hasher.combine(decoration)
-        hasher.combine(underlineColor)
-        hasher.combine(strikeColor)
+        hasher.combine(decorationSpec)
         hasher.combine(href)
         hasher.combine(background)
         hasher.combine(backgroundBox)
@@ -169,8 +168,8 @@ package struct Run: Hashable {
         hasher.combine(hang)
         hasher.combine(box)
         hasher.combine(atomIcon)
-        hasher.combine(inlineStart)
-        hasher.combine(inlineEnd)
+        hasher.combine(inlineStart); hasher.combine(inlineEnd)
+        hasher.combine(cloneEdges); hasher.combine(boxDecorationBreakClone); hasher.combine(cloneReaches)
     }
     package init(text: String, size: CGFloat, weight: Int, family: Int, italic: Bool, lineHeight: CGFloat?, letterSpacing: CGFloat, numeric: Int = 0, ligatures: Int = 0, stretch: CGFloat = 100, variations: [FontAxis] = [], features: [FontFeature] = [], color: [Double]? = nil, decoration: String = "", href: String = "", background: [Double]? = nil, hidden: Bool = false, fixedInk: Bool = false, shadow: [Double]? = nil, stroke: [Double]? = nil, indent: CGFloat = 0, hang: Bool = false) {
         self.text = text
@@ -195,16 +194,6 @@ package struct Run: Hashable {
         self.stroke = stroke
         self.indent = indent
         self.hang = hang
-    }
-
-    /// Adds the lines a decorating ancestor box draws through this run
-    /// (CSS Text Decoration 3 §2.1: propagated, not inherited), in that
-    /// box's `color`. Called from the nearest box outward: where boxes draw
-    /// the same line, Chrome shows the nearest box's, and a run's own line
-    /// over any box's.
-    package mutating func propagate(_ lines: String, color: [Double]) {
-        if lines.contains("underline"), underlineColor == nil { underlineColor = color }
-        if lines.contains("line-through"), strikeColor == nil { strikeColor = color }
     }
 }
 
@@ -557,7 +546,7 @@ package final class TextEngine {
     /// Whether this engine is a measurer whose answers are published: its
     /// residency then keeps shaped text only, the table the answers.
     private var publishes: Bool { painter != nil && (answers?.limit ?? 0) > 0 }
-    private(set) package var fonts: [String: PlatformFont] = [:]
+    private(set) package var fonts: [FontKey: PlatformFont] = [:]
     private var residency: TextResidency
     package var residencyStats: TextResidencyStats { residency.stats }
     /// The NodeView's existing cachedTextLayout is the accepted lease. The
@@ -637,7 +626,7 @@ package final class TextEngine {
     /// candidate `removeAll` calls detach through copy-on-write.
     package final class Checkpoint {
         private let pendingFonts: [URL]
-        private let fonts: [String: PlatformFont]
+        private let fonts: [FontKey: PlatformFont]
         private let residency: TextResidency
         private let catalog: [Int: [RegisteredFace]]
         private let familyStacks: [String: Int]
@@ -702,33 +691,30 @@ package final class TextEngine {
     /// Replace this session's plan-scoped catalog before layout. A fresh
     /// residency namespace prevents old accepted font identities from aliasing
     /// the candidate; checkpoints retain and restore their original namespace.
-    package func install(_ pointer: UnsafePointer<ExactFontCatalog>?) {
+    /// `keepingAnswers`: the painter takes the catalog its measurer already
+    /// installed, so the shared table holds only answers made under it.
+    package func install(_ fonts: FontCatalog?, keepingAnswers: Bool = false) {
         presentation?.reset()
         clearFonts()
         residency = TextResidency(softTargetBytes: residency.softTargetBytes)
         residency.keepsAnswers = !publishes
-        dropMeasuredBreaks()
+        dropMeasuredBreaks(keepingAnswers: keepingAnswers)
         catalog.removeAll(keepingCapacity: true)
         familyStacks.removeAll()
         canvasTextCache = nil
-        guard let value = pointer?.pointee else { return }
-        let rows = UnsafeBufferPointer(start: value.faces, count: value.count)
+        guard let fonts else { return }
         var staged: [Int: [RegisteredFace]] = [:]
         var failed = Set<Int>()
-        for row in rows {
-            let stack = Int(row.stack)
-            if let name = row.family, row.family_len > 0 {
-                let name = String(decoding: UnsafeBufferPointer(start: name, count: row.family_len), as: UTF8.self)
-                if familyStacks[name] == nil { familyStacks[name] = stack }
-            }
-            let name = row.family.map { String(decoding: UnsafeBufferPointer(start: $0, count: row.family_len), as: UTF8.self) } ?? ""
-            if row.source_len == 0 {
+        for row in fonts.faces {
+            let stack = row.stack
+            if let name = row.family, !name.isEmpty, familyStacks[name] == nil { familyStacks[name] = stack }
+            let name = row.family ?? ""
+            if row.sourceLength == 0 {
                 if stack < 8 { continue }
                 staged[stack, default: []] += installedMember(name, generic: row.weight == 1)
                 continue
             }
-            guard let sourceBytes = row.source else { failed.insert(stack); continue }
-            let source = String(decoding: UnsafeBufferPointer(start: sourceBytes, count: row.source_len), as: UTF8.self)
+            guard let source = row.source else { failed.insert(stack); continue }
             guard URL(string: source)?.scheme == nil, !source.hasPrefix("/"),
                   let descriptors = descriptors(source), let descriptor = descriptors.first else {
                 failed.insert(stack)
@@ -737,11 +723,11 @@ package final class TextEngine {
             if let url = fontURL(source) { pendingFonts.append(url) }
             // One declared weight is pinned on the axis now; a range is set
             // per request (`RegisteredFace.drawn`).
-            let weights = Int(row.weight)...max(Int(row.weight), Int(row.weight_max))
-            let stretches = CGFloat(row.stretch_min) / 10...CGFloat(max(row.stretch_min, row.stretch_max)) / 10
+            let weights = row.weight...max(row.weight, row.weightMax)
+            let stretches = CGFloat(row.stretchMin) / 10...CGFloat(max(row.stretchMin, row.stretchMax)) / 10
             staged[stack, default: []].append(RegisteredFace(
-                family: name, generic: nil, weights: weights, stretches: stretches, italic: row.italic != 0,
-                descriptor: weights.count == 1 ? Self.declaredFace(descriptor, weight: Int(row.weight)) : descriptor))
+                family: name, generic: nil, weights: weights, stretches: stretches, italic: row.italic,
+                descriptor: weights.count == 1 ? Self.declaredFace(descriptor, weight: row.weight) : descriptor))
         }
         for stack in failed {
             staged.removeValue(forKey: stack)
@@ -786,6 +772,7 @@ package final class TextEngine {
     package func font(size: CGFloat, weight: Int, family: Int, italic: Bool, numeric: Int, ligatures: Int = 0,
                       stretch: CGFloat = 100, variations: [FontAxis] = [], features settings: [FontFeature] = []) -> PlatformFont {
         let base = font(size: size, weight: weight, family: family, italic: italic, stretch: stretch, variations: variations)
+        if (numeric & 1) == 0 && ligatures == 0 && settings.isEmpty { return base }
         var features = (numeric & 1 != 0 ? [("tnum", 1)] : []) + TextEngine.ligatureFeatures(ligatures)
         for f in settings {
             features.removeAll { $0.0 == f.tag }
@@ -793,7 +780,8 @@ package final class TextEngine {
         }
         guard !features.isEmpty else { return base }
         let named = features.map { "\($0.0)=\($0.1)" }.joined(separator: ",")
-        let key = "\(family)/\(size)/\(weight)/\(italic)/\(stretch)/\(FontAxis.key(variations))/\(named)"
+        let extra = variations.isEmpty ? "f:\(named)" : "f:\(FontAxis.key(variations))/\(named)"
+        let key = FontKey(family: family, size: size, weight: weight, italic: italic, stretch: stretch, extra: extra)
         if let f = fonts[key] { return f }
         let settings = features.map { [kCTFontOpenTypeFeatureTag: $0.0, kCTFontOpenTypeFeatureValue: $0.1] } as CFArray
         let descriptor = CTFontDescriptorCreateWithAttributes([kCTFontFeatureSettingsAttribute: settings] as CFDictionary)
@@ -802,15 +790,17 @@ package final class TextEngine {
     }
 
     /// `stretch` is CSS `font-stretch`: it chooses among a declared family's
-    /// faces and sets a variable face's `wdth`, a platform family's too
-    /// (San Francisco's widths). `variations` is CSS
+    /// faces and sets a variable face's `wdth`, a platform family's and the
+    /// control font's too (San Francisco's widths). `variations` is CSS
     /// `font-variation-settings`, set after both.
     package func font(size: CGFloat, weight: Int, family: Int, italic: Bool, stretch: CGFloat = 100,
                       variations: [FontAxis] = []) -> PlatformFont {
-        if let f = presentation?.controlFont(self, size: size, weight: weight, family: family, italic: italic) { return f }
-        let key = stretch == 100 && variations.isEmpty ? "\(family)/\(size)/\(weight)/\(italic)"
-            : "\(family)/\(size)/\(weight)/\(italic)/\(stretch)/\(FontAxis.key(variations))"
+        let control = presentation?.controlFont(self, size: size, weight: weight, family: family, italic: italic)
+        if let control, stretch == 100, variations.isEmpty { return control }
+        let key = FontKey(family: family, size: size, weight: weight, italic: italic, stretch: stretch,
+                          extra: variations.isEmpty ? nil : "v:\(FontAxis.key(variations))")
         if let f = fonts[key] { return f }
+        if let control { return cacheFont(TextEngine.cssAxes(control, stretch: stretch, variations: variations, size: size), for: key) }
         if let faces = catalog[family], !faces.isEmpty {
             let face = TextEngine.matched(faces, weight: weight, italic: italic, stretch: stretch)
             func candidate(_ face: RegisteredFace) -> PlatformFont {
@@ -844,7 +834,7 @@ package final class TextEngine {
 
     /// Sizes and axes can change every frame. Bound every insertion, including
     /// the named weights and generic fallbacks a request resolves recursively.
-    package func cacheFont(_ font: PlatformFont, for key: String) -> PlatformFont {
+    package func cacheFont(_ font: PlatformFont, for key: FontKey) -> PlatformFont {
         if fonts.count >= 256 { clearFonts() }
         fonts[key] = font
         return font
@@ -966,8 +956,8 @@ package final class TextEngine {
     private(set) package var namespace = 0
 
     /// A new identity namespace (a font catalog, a restored checkpoint) keys nothing here.
-    private func dropMeasuredBreaks() {
-        answers?.clear()
+    private func dropMeasuredBreaks(keepingAnswers: Bool = false) {
+        if !keepingAnswers { answers?.clear() }
         namespace += 1
         measuredBreakCache.removeAll(keepingCapacity: true)
         measuredBreakOrder.removeAll(keepingCapacity: true)
@@ -1106,7 +1096,7 @@ package final class TextEngine {
         }
         func next(_ plan: inout LineBreakPlan, _ start: Int, _ room: Double) -> Int {
             plan.next(typesetter, source: shape.attributed, text: text, start: start, room: room, offerWidth: width,
-                      breakWord: spec.overflowWrap != 0, length: length)
+                      breakWord: spec.overflowWrap != 0, length: length, insets: insets)
         }
         // What a line's trailing spaces add to its width that the box's measure leaves out, in its `room`
         func removed(_ line: CTLine, _ room: CGFloat) -> CGFloat {
@@ -1319,11 +1309,13 @@ package final class TextEngine {
         }
         if spec.overflowWrap == 2 {
             let source = attributed(spec), value = source.string as NSString
+            let cloneInsets = LineInsets(spec) { _ in 0 }
             var start = 0
             while start < value.length {
                 let range = value.rangeOfComposedCharacterSequence(at: start)
                 let line = CTLineCreateWithAttributedString(source.attributedSubstring(from: range))
-                widest = max(widest, CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
+                let extra = cloneInsets.cloneStart(at: range.location) + cloneInsets.cloneEnd(endingAt: NSMaxRange(range), text: value, length: value.length)
+                widest = max(widest, CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)) + extra)
                 start = NSMaxRange(range)
             }
             residency.putMinimum(identity, width: CSSLineBox.layoutWidth(widest))
@@ -1339,7 +1331,7 @@ package final class TextEngine {
         let source = resident?.attributed ?? attributed(spec)
         let typesetter = resident?.typesetter ?? CTTypesetterCreateWithAttributedString(source)
         var indent = spec.firstLineIndent
-        let edgeStarts = LineInsets.edgeStarts(spec.runs)
+        let edgeStarts = LineInsets.edgeStarts(spec.runs), cloneInsets = LineInsets(spec) { _ in 0 }
         let text = source.string as NSString
         let emergencyEnds = Set(spec.emergencyBreaks.map { $0 + 1 })
         let boundaries = (resident?.lineBreakBoundaries ?? lineBoundaries(text, length: text.length)).filter { !emergencyEnds.contains($0) }
@@ -1348,7 +1340,8 @@ package final class TextEngine {
             var line = CTTypesetterCreateLine(typesetter, range)
             if piece.hyphenated { line = Self.inkedSoftHyphen(line, source: source, range: range) }
             let leaves = TextEngine.breakRoom(endingAt: NSMaxRange(piece.range), in: source) // the next piece's
-            widest = max(widest, CSSLineBox.layoutWidth(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)) - leaves) + indent + piece.indent + (edgeStarts[piece.range.location] ?? 0))
+            let cloned = cloneInsets.cloneStart(at: piece.range.location) + cloneInsets.cloneEnd(endingAt: NSMaxRange(piece.range), text: text, length: text.length)
+            widest = max(widest, CSSLineBox.layoutWidth(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)) - leaves + cloned) + indent + piece.indent + (edgeStarts[piece.range.location] ?? 0))
             indent = 0
         }
         residency.putMinimum(identity, width: widest)
@@ -1454,6 +1447,7 @@ package final class TextEngine {
             // An image's box draws no ink of its own (LLP 1011.002).
             if let box = InlineBox(r) { made.box = box; made.hidden = true }
             made.inlineStart = CGFloat(r.inline_start); made.inlineEnd = CGFloat(r.inline_end)
+            made.cloneEdges = InlineCloneEdges(r)
             return made
         }
         // Markdown source arrives as one run; the archive expands it the
@@ -1480,14 +1474,16 @@ package final class TextEngine {
     }
 
     /// The C ABI's synchronous font seam, invoked before the kernel asks its
-    /// first text measurement; `ctx` is the session's engine.
-    /// `ctx` is the measurer: its painter installs the same catalog on
-    /// main while the owner waits (the catalog lives for this call).
+    /// first text measurement; `ctx` is the session's engine, the measurer.
+    /// Its painter takes a copy of the same catalog on main without the owner
+    /// waiting (`Owner.postMain`): main installs it before it reads what this
+    /// call's job made, and the owner measures with its own.
     package static let installFonts: ExactFontsFn = { ctx, catalog in
         guard let ctx else { return }
         let engine = Unmanaged<TextEngine>.fromOpaque(ctx).takeUnretainedValue()
-        engine.install(catalog)
-        if let painter = engine.painter { Owner.shared.callMain { painter.install(catalog) } }
+        let fonts = catalog.map { FontCatalog($0.pointee) }
+        engine.install(fonts)
+        if let painter = engine.painter { Owner.shared.postMain { painter.install(fonts, keepingAnswers: true) } }
     }
 
     /// The kernel's text measurer; `ctx` is the session's engine.

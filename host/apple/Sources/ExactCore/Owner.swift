@@ -27,8 +27,11 @@ package final class Owner: @unchecked Sendable {
         var body: (() -> Void)?
         /// 0 posted, 1 claimed, 2 done: each call runs once.
         var state = 0
-        let done = DispatchSemaphore(value: 0)
-        init(_ body: @escaping () -> Void) { self.body = body }
+        var done: DispatchSemaphore?
+        init(_ body: @escaping () -> Void, done: DispatchSemaphore? = nil) {
+            self.body = body
+            self.done = done
+        }
     }
 
     // One lock guards the queues and states; semaphores carry the wakes, so
@@ -44,11 +47,12 @@ package final class Owner: @unchecked Sendable {
     private var later: [Job] = []
     private var mailbox: [MainCall] = []
     private var scrolls = ScrollMailbox()
-    /// Wakes `sync` waited on, kept for the next: a semaphore makes its
-    /// kernel object at its first wait, a Mach call that a frame task's
-    /// sixty syncs a second each paid. A wake is signalled only under the
-    /// lock, and drained under it before it goes back, so none comes back
-    /// holding a count.
+    /// Wakes `sync` and `callMain` waited on, kept for the next: a semaphore
+    /// makes its kernel object at its first wait, a Mach call that a frame
+    /// task's sixty syncs a second each paid. A `sync` wake is signalled only
+    /// under `lock` and drained under it before return; a `callMain` call is
+    /// claimed once under `lock` and `wake.wait()` consumes that single signal
+    /// before return, so no wake goes back holding a count.
     private var spareWakes: [DispatchSemaphore] = []
     /// Counted jobs the owner has begun, and uncounted ones waiting.
     private var started: UInt64 = 0, uncounted = 0
@@ -76,6 +80,8 @@ package final class Owner: @unchecked Sendable {
         }
         worker.name = "exact.owner"
         worker.qualityOfService = .userInteractive
+        // Owner-thread stack size (8 MiB), matching Android (`host/android/canvas/src/main/java/dev/exact/canvas/Owner.kt`)
+        // and Windows (`host/windows/src/lib.rs`, `exact_runner::OWNER_STACK_BYTES`) so view nesting depth does not depend on the host.
         worker.stackSize = 8 << 20
         worker.start()
         started.wait()
@@ -152,7 +158,11 @@ package final class Owner: @unchecked Sendable {
                     if main { mainWaits = nil }
                     while job.wake.wait(timeout: .now()) == .success {}
                     spareWakes.append(job.wake)
+                    // What the job posted for main (`postMain`) is done before main reads its result
+                    let posted = main ? mailbox : []
+                    for call in posted { claim(call) }
                     lock.unlock()
+                    for call in posted { serve(call) }
                     break
                 }
                 // A call posted before this job was registered is served too.
@@ -250,8 +260,9 @@ package final class Owner: @unchecked Sendable {
         guard isOwner else { return DispatchQueue.main.sync(execute: body) }
         return withoutActuallyEscaping(body) { body in
             var result: T?
-            let call = MainCall { result = body() }
             lock.lock()
+            let wake = spareWakes.popLast() ?? DispatchSemaphore(value: 0)
+            let call = MainCall({ result = body() }, done: wake)
             mailbox.append(call)
             mainWaits?.wake.signal()
             lock.unlock()
@@ -264,8 +275,32 @@ package final class Owner: @unchecked Sendable {
                 lock.unlock()
                 if mine { serve(call) }
             }
-            call.done.wait()
+            wake.wait()
+            lock.lock()
+            call.done = nil
+            spareWakes.append(wake)
+            lock.unlock()
             return result!
+        }
+    }
+
+    /// Run `body` on main without waiting for it: from main, now; from the owner, in order with its other calls for
+    /// main, before main returns from a `sync` it waits in (so before it reads that job's result) or at main's next
+    /// turn; from any other thread, at main's next turn.
+    package func postMain(_ body: @escaping () -> Void) {
+        if Thread.isMainThread { return body() }
+        guard isOwner else { return DispatchQueue.main.async(execute: body) }
+        let call = MainCall(body)
+        lock.lock()
+        mailbox.append(call)
+        mainWaits?.wake.signal()
+        lock.unlock()
+        DispatchQueue.main.async { [self] in
+            lock.lock()
+            let mine = call.state == 0
+            if mine { claim(call) }
+            lock.unlock()
+            if mine { serve(call) }
         }
     }
 
@@ -283,8 +318,9 @@ package final class Owner: @unchecked Sendable {
         lock.lock()
         call.body = nil
         call.state = 2
+        let done = call.done
         lock.unlock()
-        call.done.signal()
+        done?.signal()
     }
 }
 

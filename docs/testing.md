@@ -108,13 +108,12 @@ test or drive to investigate; it does not add another blocking check.
   - A drive or an authored test: `clock settle` or `clock data` for what the
     app has in flight. A stream counts as landed when its first mapped value
     commits (LLP 1016.000 D5), so for state a protocol reaches later (a socket's
-    READY after its HELLO) write `clock until state <path> == <literal> within <ms>`, not
-    `clock +N real`: the clock stays frozen while it polls `state` on real
-    time, and a miss fails naming the last value. A task due a commit later
-    (`after(1, …)`) is reached for certain by `clock +1`: `clock data` fires no
-    timer, and `clock settle` fires one only if an input or an answer armed it or
-    it lies on the way to a motion's end. After a `reload` or a navigation, step
-    `clock +1`.
+    READY after its HELLO) use `clock until state <path> == <literal> within <ms>`.
+    The clock stays frozen while it polls `state` on real time, and a miss
+    names the last value. `clock data` lands replies at the current virtual
+    time and leaves timers pending. `clock settle` can advance to an
+    `after(1, …)` task even when it was armed at mount and no motion is running.
+    Use `clock +N` to advance to a timer's due time directly.
 - **Poll only when nothing notifies, and poll cheaply.** Every 50–100 ms, with a
   limit of tens of seconds that only stops hanging tests. A shorter interval can
   be considered for state that is cheap to read in the test's own process, when
@@ -124,6 +123,13 @@ test or drive to investigate; it does not add another blocking check.
   hidden page. A check that something did *not* happen should wait until the
   work it watches has ended (a count of operations in flight, a join) and then
   check.
+- **A stream that stays quiet for minutes needs `timeout: false`.** Bun's `fetch`
+  times out a response that is quiet for 5 minutes, its default. On Bun 1.4.2
+  the body's reader rejected with `TimeoutError` after 6 quiet minutes, and a
+  `readline` iterator over `Readable.fromWeb(response.body)` only stopped, with
+  no line and no end. A test that reads an event stream through a longer quiet
+  passes `timeout: false` and bounds the wait itself, as
+  `host/web/deep-link.test.mjs` does for a dev loop's stream.
 - **An iOS XCTest that hangs fails at its time allowance.** `build.mjs --test --ios`
   sets the default per-test execution time allowance to 600 s: a test still
   running at its allowance fails with "Test exceeded execution time allowance",
@@ -131,6 +137,29 @@ test or drive to investigate; it does not add another blocking check.
 - **Keep waits simple.** A wait reads as one condition and one bound. If
   observing an event needs a new hook, the hook is small and read-only (for
   example `Module::storage_in_flight`).
+
+`clock settle` can advance virtual time for the host's motion. The amount
+can differ across hosts. For an exact time after settling in a host-driven
+test, seek forward to a time in milliseconds since launch.
+
+```text
+  clock settle
+  clock 30000
+```
+
+Choose a seek that issues no mutation requests if the next step needs to read
+the exact time. The test driver adds 1 ms per mutation request after each step,
+including requests issued by timers during a seek. The headless semantics
+verifier checks the test prefix before an absolute `clock` step.
+
+The host measurements below use a 200 ms opacity transition, two sheet
+entrances and immediate source replies.
+
+| Host | `clock settle` for opacity | `clock settle` per sheet | `clock data` |
+| --- | --- | --- | --- |
+| Web JS | 200 ms | 400 ms | 0 ms |
+| Web wasm | 200 ms | 400 ms | 0 ms |
+| Headless Linux | 200 ms | 0 ms | 0 ms |
 
 On iOS, `background 1000` in a drive or an authored test opens Settings,
 waits one second after the app reports leaving the foreground, and brings
@@ -201,6 +230,13 @@ virtual clock retains its virtual time.
 - **Platform availability belongs in Swift.** The iOS run includes every test
   compiled for its destination, including shared classes without an `IOSTests`
   suffix. Guard platform-specific assertions with `#if os(...)`.
+- **`exact-apple`'s Rust tests read the metric column of their target.** The
+  host says the Mac's column where the target is macOS and iOS's for every
+  other (`host/apple/src/scale.rs`), so `cargo test -p exact-apple` reads the
+  Mac's on a Mac and iOS's on Linux. State a number the platform sets, such as
+  the line pitch of text that says no size, for each column
+  (`cfg!(target_os = "macos")`), and after a change to iOS's column run these
+  tests on Linux.
 - **Mac-wide state is serial.** A class whose file uses the general pasteboard,
   app activation, the mouse location or a screen capture shares one process with
   the other such classes. A window's key status and first responder belong to
@@ -326,9 +362,10 @@ active stack's Back control for 0.8 seconds. They require an exposed menu before
 selecting a destination, then check controller and visit identity with repeated
 URLs, with and without authored navigation. A missing menu keeps its accessibility
 snapshot and reports an unqualified interaction as a skip.
-On iPhone 18 Pro with iOS 27.0, the long press performs an adjacent Back in both
-fixtures and exposes no menu. Nonadjacent selection, repeated-URL identity and
-authored navigation through the menu remain unqualified there.
+On iPhone 18 Pro and iPhone 17 with iOS 27.0, and on a closed iPhone Duo with iOS 27.1,
+the long press performs an adjacent Back in both fixtures and exposes no menu.
+Nonadjacent selection, repeated-URL identity and authored navigation through the
+menu remain unqualified there.
 
 Tests that declare `missing("hinge", …)` need an open iPhone Duo's scene. A Duo
 simulator boots closed, and a clone is a boot. So on a simulator with a hinge the
@@ -339,6 +376,8 @@ In every other run it skips, under `EXACT_REQUIRED=1` too.
 
 Tests that declare `missing("touch", …)` run on the selected simulator without
 clones, so their fixture and the touch runner share one screen.
+A touch test calls `TouchRunner.waitForWindow` on a window it has just shown before
+its first gesture: a gesture sent as the window is shown often misses it.
 A test that needs the device turned asks the touch runner (`{"op":"orientation"}`,
 `TabsIOSTests.turn`) and turns it upright again in its `tearDown`: the next test
 gets the same simulator, and UIKit refuses a scene's own request to turn on an iPad.
@@ -423,6 +462,26 @@ change the native state inside that pair, then wait for the runner to apply it
   exit outside Bun's test runner. A test about the browser process (it kills
   the browser, or needs a kept profile, a headed window or flags of its own)
   launches its own.
+- **A persistent WebKit context takes `webkitHome(directory)` in its launch
+  options** (`scripts/agent-launch.mjs`), with a directory the test removes:
+  its profile is one. On macOS, Playwright's WebKit keeps part of a persistent
+  context outside the profile it is given: origin-private files go to
+  `~/Library/WebKit/org.webkit.Playwright`, which every such context of the
+  user shares and nothing empties. The first time an origin is granted quota
+  (a Cache Storage write is enough), WebKit adds up every file in that store
+  on the one queue its storage runs on. Until that ends, `localStorage` blocks
+  and a new page does not navigate: about 41 s on a Mac where tests had left
+  53 GB there in 618,610 files and directories (2026-12-04). The options name
+  the directory as WebKit's home (`CFFIXED_USER_HOME`), so its whole store is
+  under it.
+- **A test's Chromium lays out no scrollbar.** `cdpBrowser()` and the agent's
+  web host pass `--hide-scrollbars` (`NO_SCROLLBARS`), as Playwright's headless
+  launch does. A Mac draws its scrollbars over the content or, with a mouse
+  attached, beside it, where each takes 15 px of its scroller's box; hidden,
+  a page measures the same on both. A test that launches its own Chromium to
+  measure a page passes the flag too. A test about scrollbars that take room
+  gets them from `suiteBrowser('chromium', { args:
+  ['--disable-features=OverlayScrollbar'], ignoreDefaultArgs: [NO_SCROLLBARS] })`.
 - **Register a test per engine through `engineTests()`.** With `const
   engineTest = await engineTests()` (`scripts/coverage.mjs`),
   `engineTest[engine](name, fn)` (or `.each`) runs the test or, when that
@@ -524,14 +583,12 @@ still breaks the gate's budget.
   at background QoS, where the kernel coalesces timers: a 10 ms sleep takes
   60–90 ms and every wait inflates. Measure from a terminal or an interactive
   launchd job.
-- **Measure with a pruned `target/`.** Cargo never deletes old object files
-  from `target/debug/deps`, and on macOS a test that touches the main bundle
-  lists that directory, so hundreds of thousands of files there cost seconds
-  of system time per test process. For URLSession startup stalls in
-  `CFBundleCopyBundleLocalizations`, changing the working directory is
-  insufficient: Foundation inspects the executable's directory. Copy the
-  test executable into an empty temporary directory and run that copy with
-  the same filters and deadlines to isolate directory accumulation.
+- **A test that touches the main bundle lists its executable's directory.**
+  On macOS Foundation scans it (`CFBundleCopyBundleLocalizations`, in a
+  URLSession startup stall), whatever the working directory. Cargo puts a test
+  binary in its unit's `target/<profile>/build/<package>/<hash>/out/`. To rule
+  the scan out, copy the test executable into an empty temporary directory and
+  run that copy with the same filters and deadlines.
 - **Gatekeeper scans each newly built binary when it first runs.** After a
   kernel edit, the scans added about 95–130% to the wall time of rebuilding
   and running ten packages' Rust tests. Adding the program that starts the

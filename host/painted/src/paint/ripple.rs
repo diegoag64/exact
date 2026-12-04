@@ -285,7 +285,7 @@ impl Ripples {
 
     /// The ripple on `node`: the one pressed on that node, not on another
     /// that had its view id.
-    fn on(&self, node: &NodeRef<'_>) -> Option<&Ripple> {
+    pub(super) fn on(&self, node: &NodeRef<'_>) -> Option<&Ripple> {
         (self.live.get(&node.id))
             .filter(|(key, _)| *key == node.key)
             .map(|(_, r)| r)
@@ -408,7 +408,8 @@ impl Painter {
             .or(held)
             .unwrap_or(false);
         let ink = match on {
-            true => super::look::accents(super::control::accent(node, self.dark), self.dark).0,
+            true => super::control::accent(node, self.dark)
+                .unwrap_or_else(|| super::look::role("AccentColor", self.dark)),
             false => super::look::role("CanvasText", self.dark),
         };
         let (cx, cy) = if node.props.str(exact_kernel::PropId::AccessibilityRole) == Some("switch")

@@ -1,6 +1,5 @@
-// A module realm's environment, captured before a module Worker hardens its
-// globals: storage's synchronous namespace and host clock, and under the
-// agent its repeatable random stream. The I/O adapters load on first use.
+// A module realm's storage namespace and host primitives, captured before a
+// module Worker hardens its globals. The I/O adapters load on first use.
 const AGENT_ADMITTED = true; // false in a release, as the release gate writes it (agent-gate.mjs, LLP 1069.007 D2)
 export const directories = Object.freeze({ data: 'app:/data', cache: 'app:/cache', temporary: 'app:/tmp' });
 // Code from a string runs on no host a data module runs on: Hermes compiles none, and throws `SyntaxError: Parsing
@@ -71,67 +70,59 @@ export function agentSeed(href = launchHref()) {
   return Number.isSafeInteger(seed) && seed >= 0 && seed < 2 ** 32 ? seed : 1;
 }
 
-// The agent's repeatable random stream: ChaCha20 (RFC 8439 §2.3) keyed by
-// the seed's eight little-endian bytes and 24 zeros, the executor's label as
-// the zero-padded nonce, the block counter from 0; each draw takes the next
-// bytes. `exact_data::crypto::AgentStream` is the same stream in Rust.
-export function agentStream(seed, label) {
-  const state = new Uint32Array(16), block = new Uint8Array(64), nonce = new Uint8Array(12);
-  state.set([0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]);
-  state[4] = seed % 0x100000000; state[5] = Math.floor(seed / 0x100000000);
-  nonce.set(new TextEncoder().encode(label).subarray(0, 12));
-  const view = new DataView(nonce.buffer);
-  for (let i = 0; i < 3; i++) state[13 + i] = view.getUint32(i * 4, true);
-  let used = 64;
-  const x = new Uint32Array(16), out = new DataView(block.buffer);
-  const quarter = (a, b, c, d) => {
-    x[a] += x[b]; x[d] ^= x[a]; x[d] = x[d] << 16 | x[d] >>> 16;
-    x[c] += x[d]; x[b] ^= x[c]; x[b] = x[b] << 12 | x[b] >>> 20;
-    x[a] += x[b]; x[d] ^= x[a]; x[d] = x[d] << 8 | x[d] >>> 24;
-    x[c] += x[d]; x[b] ^= x[c]; x[b] = x[b] << 7 | x[b] >>> 25;
-  };
-  const next = () => {
-    x.set(state);
-    for (let i = 0; i < 10; i++) {
-      quarter(0, 4, 8, 12); quarter(1, 5, 9, 13); quarter(2, 6, 10, 14); quarter(3, 7, 11, 15);
-      quarter(0, 5, 10, 15); quarter(1, 6, 11, 12); quarter(2, 7, 8, 13); quarter(3, 4, 9, 14);
-    }
-    for (let i = 0; i < 16; i++) out.setUint32(i * 4, (x[i] + state[i]) >>> 0, true);
-    state[12]++;
-    used = 0;
-  };
-  return (n) => {
-    const bytes = new Uint8Array(n);
-    for (let i = 0; i < n; i++) { if (used === 64) next(); bytes[i] = block[used++]; }
-    return bytes;
-  };
-}
-
 // @ref LLP 1069.005 D1b — "keep this key" on the web: the CryptoKeyPair
 // itself (its private key non-extractable, so its bytes never reach script)
 // in the realm's IndexedDB, under a handle `secret.keep` holds. `name` is
 // storageKey's: the app's, a drive's scratch store, or null for a drive
-// with none, which keeps its keys in this page's memory only.
-const memoryKeys = new Map();
-export function keyStore(name, indexedDB) {
+// with none, which keeps its keys in the store's memory only. So does a
+// browser that clones no CryptoKey (Playwright's WebKit; Safari clones
+// one), and `say` journals that once. A store's memory ends with its
+// realm: a key of a replaced iframe realm is no CryptoKey to the next.
+const snapshotPair = ({ privateKey, publicKey }) => ({ privateKey, publicKey });
+// By the platform's own check, which a key of an iframe realm passes and a proxy of a key does not.
+const keyType = Object.getOwnPropertyDescriptor(globalThis.CryptoKey?.prototype ?? {}, 'type')?.get;
+const isCryptoKey = key => { try { keyType.call(key); return true; } catch { return false; } };
+export function keyStore(name, indexedDB, say) {
+  const memory = new Map();
+  const putMemory = (handle, pair) => { memory.set(handle, snapshotPair(pair)); };
+  const getMemory = handle => {
+    const pair = memory.get(handle);
+    return pair ? snapshotPair(pair) : null;
+  };
   if (name === null || !indexedDB) {
-    return { put: async (handle, pair) => { memoryKeys.set(handle, pair); }, get: async handle => memoryKeys.get(handle) ?? null };
+    return { put: async (handle, pair) => putMemory(handle, pair), get: async handle => getMemory(handle) };
   }
-  let opened = null;
+  let opened = null, told = false;
   const open = () => opened ??= new Promise((resolve, reject) => {
     const request = indexedDB.open(`exact.keys:${name}`, 1);
     request.onupgradeneeded = () => request.result.createObjectStore('keys');
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => { opened = null; reject(request.error); };
   });
-  const run = (mode, act) => open().then(db => new Promise((resolve, reject) => {
+  const run = (db, mode, act) => new Promise((resolve, reject) => {
     const tx = db.transaction('keys', mode), request = act(tx.objectStore('keys'));
     tx.oncomplete = () => resolve(request.result);
     tx.onerror = tx.onabort = () => reject(tx.error ?? request.error);
-  }));
+  });
   return {
-    put: (handle, pair) => run('readwrite', keys => keys.put({ privateKey: pair.privateKey, publicKey: pair.publicKey }, handle)).then(() => {}),
-    get: handle => run('readonly', keys => keys.get(handle)).then(pair => pair ?? null),
+    async put(handle, pair) {
+      const keys = snapshotPair(pair);
+      const db = await open();
+      try {
+        await run(db, 'readwrite', store => store.put(keys, handle));
+      } catch (error) {
+        // Any value that cannot be cloned throws this; only a pair of keys is the browser's refusal.
+        if (error?.name !== 'DataCloneError' || !isCryptoKey(keys.privateKey) || !isCryptoKey(keys.publicKey)) throw error;
+        putMemory(handle, keys);
+        if (!told) {
+          told = true;
+          say(`store.keepKey: not kept: this browser stores no CryptoKey (${error.name}), so the key is held in memory and does not outlast the page`);
+        }
+      }
+    },
+    async get(handle) {
+      return getMemory(handle) ?? (await run(await open(), 'readonly', store => store.get(handle))) ?? null;
+    },
   };
 }
 

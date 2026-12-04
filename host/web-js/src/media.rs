@@ -1,10 +1,10 @@
 //! Static `@media` CSS rule projection and deduplication for the web JS target
 //! (LLP 1048.003 D3, reopened 2026-11-30, expo/exact#2256).
 
-use exact_kernel::{StyleId, StyleProps};
+use exact_kernel::{NodeRef, StyleId, StyleMask, StyleProps};
 use exact_plan::{NodesId, Plan};
 use exact_runner::bridge;
-use exact_web::host::template::Parts;
+use exact_web::host::template::{button_size_words, is_native_button, Parts};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
@@ -47,6 +47,16 @@ impl Table {
         let id = at + 1;
         self.node_ids.insert(node, id);
         Some(id)
+    }
+
+    /// The `data-exact-media` ids with a rule that `declares`.
+    pub(crate) fn ids<'a>(
+        &'a self,
+        declares: impl Fn(&str) -> bool + 'a,
+    ) -> impl Iterator<Item = usize> + 'a {
+        let sets = self.sets.iter().enumerate();
+        sets.filter(move |(_, (entries, _))| entries.iter().any(|(_, decls)| declares(decls)))
+            .map(|(at, _)| at + 1)
     }
 
     /// Each node's `data-exact-media` id, for the node table (`node_table.rs`).
@@ -101,33 +111,66 @@ pub(crate) fn has_dynamic_or_media(plan: &Plan, i: usize, only_text: bool) -> bo
 /// Populate `parts.media` for plan node `node_idx` from `plan.media`, lowering each rule's
 /// literal style rows through `exact_web::css::css_text_relative` (preserving theme sentinels
 /// for `modes.rs` substitution and explicit CSS-wide keywords like `unset`).
-pub(crate) fn populate(plan: &Plan, node_idx: usize, parts: &mut Parts) -> Result<(), String> {
+///
+/// A native button's rule also says each size or padding word its rows write, a clear included,
+/// as `--exact-said-<word>: ;`. neutral.css reads that token as it reads the marks `element.rs`
+/// writes for a literal row: an attribute cannot follow the window's width.
+pub(crate) fn populate(
+    plan: &Plan,
+    node_idx: usize,
+    node: NodeRef<'_>,
+    parts: &mut Parts,
+) -> Result<(), String> {
     let rows = plan.media_for(NodesId(node_idx as u32));
     if rows.is_empty() {
         return Ok(());
     }
+    let native_button = is_native_button(node.node_type, node.props);
     let fonts = exact_web::host::template::font_names(plan);
     let keyframes = bridge::keyframes(plan);
     for m in rows {
         let mut patch = StyleProps::default();
         let mut clears = String::new();
+        let mut written = StyleMask::default();
         for row in m.bindings.iter().map(|b| plan.binding(b)) {
             let v = crate::style::literal(plan, plan.code(row.expr))
                 .ok_or_else(|| format!("node {node_idx}: `@media` row must be literal"))?;
-            if bridge::unsets(row.id, &v) {
-                if let Some(style) = StyleId::from_bit(row.id as u32) {
+            let style = if bridge::unsets(row.id, &v) {
+                // A form the browser has no counterpart for clears nothing, nor does the route clearance opt-out
+                // the web has no use for (LLP 1123 D17)
+                let style = StyleId::from_bit(row.id as u32);
+                if let Some(style) = style.filter(|s| {
+                    exact_web::css::browserless_form(*s).is_none() && *s != StyleId::SafeArea
+                }) {
                     let kw = v.as_str().unwrap_or("unset");
                     let _ = write!(clears, "{}:{kw};", crate::style::css_property(style));
                 }
-                continue;
+                style
+            } else {
+                Some(
+                    bridge::set_binding_style(&mut patch, &row, &v, plan)
+                        .map_err(|e| format!("node {node_idx}: `@media` style error: {e:?}"))?,
+                )
+            };
+            if let Some(style) = style.filter(|_| native_button && row.written) {
+                written.set(style);
             }
-            bridge::set_binding_style(&mut patch, &row, &v, plan)
-                .map_err(|e| format!("node {node_idx}: `@media` style error: {e:?}"))?;
         }
         let _ = keyframes.resolve(&mut patch.animation);
         let _ = keyframes.resolve(&mut patch.rare.exit_animation);
-        let mut css = exact_web::css::css_text_relative(&patch, &fonts).0;
+        let (mut css, skipped) = exact_web::css::css_text_relative(&patch, &fonts);
+        // A rule's forms with no browser counterpart are warned for with the node's own (LLP 1123 D17)
+        (parts.skipped).extend(
+            (skipped.into_iter())
+                .filter(|s| s.reason == exact_web::css::NO_BROWSER_FORM)
+                .map(|s| (s.row.name().to_string(), s.reason)),
+        );
         css.push_str(&clears);
+        if native_button {
+            for word in button_size_words(written) {
+                let _ = write!(css, "--exact-said-{word}: ;");
+            }
+        }
         parts.media.push((m.to_css(), css));
     }
     Ok(())
@@ -239,6 +282,72 @@ component App
             out.css.contains("light-dark(") || out.css.contains("var(--"),
             "theme token resolution missing: {}",
             out.css
+        );
+    }
+
+    #[test]
+    fn marks_written_button_sizes_and_padding_once_per_rule() {
+        let plan = contract::compile(
+            r#"component App
+  view
+    column
+      button "Native"
+        @media (min-width: 900px)
+          height="unset"
+          max-height=56
+          width=80
+          padding=4
+        @media (min-width: 1200px)
+          width=100
+      box
+        @media (min-width: 900px)
+          height="unset"
+          max-height=56
+          width=80
+          padding=4
+"#,
+        )
+        .unwrap();
+        let out = crate::emit::emit(&plan, false, false).unwrap();
+        let declarations: Vec<_> = out
+            .css
+            .split("@media ")
+            .skip(1)
+            .map(|rule| {
+                rule.splitn(3, '{')
+                    .nth(2)
+                    .unwrap()
+                    .split('}')
+                    .next()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(declarations.len(), 3, "{}", out.css);
+        assert!(declarations[0].contains("height:unset;"), "{}", out.css);
+        assert!(declarations[1].contains("width:100px;"), "{}", out.css);
+        assert!(declarations[2].contains("height:unset;"), "{}", out.css);
+        assert_eq!(
+            declarations
+                .iter()
+                .map(|rule| {
+                    rule.split(';')
+                        .filter(|part| part.starts_with("--exact-said-"))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>(),
+            [
+                vec![
+                    "--exact-said-width: ",
+                    "--exact-said-height: ",
+                    "--exact-said-max-height: ",
+                    "--exact-said-padding-inline: ",
+                    "--exact-said-padding-block: ",
+                ],
+                vec!["--exact-said-width: "],
+                vec![],
+            ],
+            "{}",
+            out.css,
         );
     }
 }

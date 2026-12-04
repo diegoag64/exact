@@ -225,6 +225,9 @@ pub struct Projection {
     /// under a sheet's foot, in points. `None`: no
     /// shell has bars, and nothing is projected.
     pub(crate) room: Option<(f32, f32, f32)>,
+    /// Whether the shell's stage presents sheets, as one that serves bars does (`Presenter::serve_bars`): a route
+    /// the commits present then waits for the block the stage gives it.
+    pub(crate) presents: bool,
     /// Top bar room for a route whose header carries a supporting subtitle
     /// (equals `room.0` at normal font scales, grows at large text scales).
     pub(crate) subtitled_above: f32,
@@ -244,6 +247,13 @@ pub struct Projection {
     pub stacks: Vec<Vec<ViewId>>,
     /// What the bars cover of the tree, as the kernel was last told.
     pub(crate) covers: BTreeMap<ViewId, exact_kernel::HostCover>,
+    /// Safe-area insets overlapping the document frame when a window is attached
+    /// (top, right, bottom, left; bottom zeroed while a keyboard resizes content).
+    /// `None` when no window was set, so callers fall back to `kernel.env()`.
+    pub(crate) window_safe: Option<[f32; 4]>,
+    /// True under `viewport-fit="auto"` when a navigation root causes the document
+    /// to cover the whole window while `env()` stays 0 (LLP 1123 D1 rule 3).
+    pub(crate) whole_auto: bool,
     /// Each barred or sheeted route's local insets (LLP 1123 D9), top right
     /// bottom left, as the kernel was last told.
     pub(crate) locals: BTreeMap<ViewId, [f32; 4]>,
@@ -251,6 +261,23 @@ pub struct Projection {
     /// top right bottom left, barred or not: the room its local insets
     /// carry, or the window's insets where it has no bar.
     pub(crate) bands: BTreeMap<ViewId, [f32; 4]>,
+    /// Each stacked route's room its own bars take, top right bottom left, without the window's insets.
+    pub(crate) chrome: BTreeMap<ViewId, [f32; 4]>,
+    /// Each sheeted route's modal route key and flags (`full_size`, `fitted`).
+    pub(crate) sheet_modals: BTreeMap<ViewId, SheetModal>,
+    /// True while `project_navigation` runs `project_bars` before a commit's layout.
+    pub(crate) from_commit: bool,
+    /// Authored custom tablist (`appearance="none"` under `whole_auto`) and the frame its edge
+    /// cover was last projected from, so a post-layout frame change re-projects it.
+    pub(crate) authored_tablist: Option<(ViewId, exact_kernel::Frame)>,
+}
+
+/// Modal route metadata captured during bar projection for a route presented in a sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SheetModal {
+    pub(crate) modal: exact_kernel::NodeKey,
+    pub(crate) full_size: bool,
+    pub(crate) fitted: bool,
 }
 
 impl Navigation {
@@ -396,6 +423,11 @@ impl Navigation {
                 })
             })
             .collect()
+    }
+
+    /// Hidden and inert for the route `id` as the stacks' projection last left it, before a split speaks for its list.
+    pub(crate) fn projected(&self, id: ViewId) -> (bool, bool) {
+        self.routes.get(&id).copied().unwrap_or_default()
     }
 
     pub fn visibility(&self, kernel: &Kernel, id: ViewId) -> (bool, bool) {

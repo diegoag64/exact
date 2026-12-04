@@ -117,6 +117,8 @@ package struct OwnerUpdateIOS: Equatable {
     package var paired: CGRect??
     /// Whether the owner holds the keyboard's editor, as `Presenter.ownsKeyboard(in:)` finds it (D7).
     package var holdsEditor = false
+    /// The owner view's bounds that `keyboard` was converted into (D2, D7).
+    package var bounds: CGSize?
 
     /// What the owner's chrome is: its view's vertical bar edge, as the kernel's
     /// `VerticalBarEdge` takes it, `nil` before iOS 27.1; and whether the sidebar of the tab
@@ -152,6 +154,8 @@ package struct OwnerUpdateIOS: Equatable {
         return update
     }
 
+    private static let plainLayoutMargins: UIEdgeInsets = UIView().layoutMargins
+
     private static func read(controller: UIViewController, view: UIView, session: UIView?) -> OwnerUpdateIOS {
         var update = OwnerUpdateIOS()
         if let ledger = ContributionsIOS.existing(on: controller) {
@@ -177,12 +181,13 @@ package struct OwnerUpdateIOS: Equatable {
         let root = UIEdgeInsets(top: max(0, given.top - effect.top), left: max(0, given.left - effect.left),
                                 bottom: max(0, given.bottom - effect.bottom), right: max(0, given.right - effect.right))
         update.margins = Margins(
-            root: root, plain: UIView().layoutMargins,
+            root: root, plain: Self.plainLayoutMargins,
             minimum: UIEdgeInsets(top: minimum.top, left: rtl ? minimum.trailing : minimum.leading,
                                   bottom: minimum.bottom, right: rtl ? minimum.leading : minimum.trailing),
             readableWidth: ReadableWidthIOS.of(in: session.flatMap { $0.window === view.window ? $0 : nil } ?? view))
         // The regions are in the view's bounds; the segments and the keyboard are reported from its origin
         let origin = view.bounds.origin
+        update.bounds = view.bounds.size
         #if os(iOS)
         if let window = view.window, let sampler = KeyboardSampleIOS.existing(in: window) {
             update.keyboard = .dismissed
@@ -336,6 +341,7 @@ package struct OwnerUpdateIOS: Equatable {
         w.regions = regions?.map { .init(id: $0.id, kind: $0.kind, frame: $0.frame, margins: Self.edges($0.margins), active: $0.active) }
         w.paired = paired
         w.holdsEditor = holdsEditor
+        w.bounds = bounds
         return w
     }
 

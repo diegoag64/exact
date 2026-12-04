@@ -4,16 +4,85 @@
 mod ascii;
 
 use super::*;
-use jni::objects::{JCharArray, JClass, JFloatArray, JIntArray, JObject};
+use jni::objects::{JCharArray, JClass, JFloatArray, JIntArray, JObject, JStaticMethodID, JString};
 use jni::refs::Global;
-use jni::{jni_sig, jni_str, EnvUnowned, JValue, JavaVM};
+use jni::signature::ReturnType;
+use jni::{jni_sig, jni_str, Env, EnvUnowned, JValue, JavaVM};
 use parley::{AdvanceRequest, GlyphAdvance, RunAdvances};
-use std::sync::OnceLock;
+use std::fmt::Write as _;
+use std::sync::{Mutex, OnceLock};
+
+const MAX_INTERNED_FACES: usize = 256;
+const MAX_CACHED_STRINGS: usize = 64;
+
+struct FaceTable {
+    map: HashMap<(u64, u32), Vec<(Box<str>, Box<str>, i32)>>,
+    total: usize,
+    next_id: i32,
+}
+
+impl FaceTable {
+    fn new() -> Self {
+        Self {
+            map: HashMap::new(),
+            total: 0,
+            next_id: 1,
+        }
+    }
+
+    /// Return `(face_key, already_registered)`.
+    fn intern(&mut self, blob_id: u64, index: u32, axes: &str, path: &str) -> (i32, bool) {
+        if let Some(entries) = self.map.get(&(blob_id, index)) {
+            if let Some(&(_, _, key)) = entries
+                .iter()
+                .find(|(a, p, _)| &**a == axes && &**p == path)
+            {
+                return (key, true);
+            }
+        }
+        if self.total >= MAX_INTERNED_FACES {
+            self.map.clear();
+            self.total = 0;
+        }
+        let key = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        if self.next_id == 0 {
+            self.next_id = 1;
+        }
+        self.map
+            .entry((blob_id, index))
+            .or_default()
+            .push((axes.into(), path.into(), key));
+        self.total += 1;
+        (key, false)
+    }
+}
+
+enum StrArg<'local> {
+    Global(Arc<Global<JString<'static>>>),
+    Local(JString<'local>),
+}
+
+impl<'local> StrArg<'local> {
+    fn as_obj(&self) -> &JObject<'_> {
+        match self {
+            Self::Global(g) => (&**g).as_ref(),
+            Self::Local(l) => l.as_ref(),
+        }
+    }
+}
 
 struct Reader {
     vm: JavaVM,
     origins: bool,
     class: Global<JClass<'static>>,
+    empty: Arc<Global<JString<'static>>>,
+    measure_id: JStaticMethodID,
+    measure_fast_id: JStaticMethodID,
+    line_breaks_id: JStaticMethodID,
+    faces: Mutex<FaceTable>,
+    locales: Mutex<HashMap<Box<str>, Arc<Global<JString<'static>>>>>,
+    features: Mutex<HashMap<Box<str>, Arc<Global<JString<'static>>>>>,
 }
 static READER: OnceLock<Reader> = OnceLock::new();
 
@@ -27,12 +96,35 @@ pub(crate) unsafe fn attach(raw: *mut jni_sys::JNIEnv) {
     EnvUnowned::from_raw(raw.cast())
         .with_env(|env| -> jni::errors::Result<()> {
             let class = env.find_class(jni_str!("dev/exact/canvas/GlyphAdvances"))?;
+            let measure_id = env.get_static_method_id(
+                &class,
+                jni_str!("measure"),
+                jni_sig!("(IJLjava/lang/String;Ljava/nio/ByteBuffer;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;F[CZI[I[I)[F"),
+            )?;
+            let measure_fast_id = env.get_static_method_id(
+                &class,
+                jni_str!("measureFast"),
+                jni_sig!("(ILjava/lang/String;Ljava/lang/String;F[CZI[I[I)[F"),
+            )?;
+            let line_breaks_id = env.get_static_method_id(
+                &class,
+                jni_str!("lineBreaks"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)[I"),
+            )?;
+            let empty = env.new_string("")?;
             let _ = READER.set(Reader {
                 origins: env
                     .call_static_method(&class, jni_str!("hasOrigins"), jni_sig!("()Z"), &[])?
                     .z()?,
                 vm: env.get_java_vm()?,
                 class: env.new_global_ref(class)?,
+                empty: Arc::new(env.new_global_ref(empty)?),
+                measure_id,
+                measure_fast_id,
+                line_breaks_id,
+                faces: Mutex::new(FaceTable::new()),
+                locales: Mutex::new(HashMap::new()),
+                features: Mutex::new(HashMap::new()),
             });
             Ok(())
         })
@@ -87,16 +179,27 @@ pub(super) fn line_breaks(text: &str, locale: &str) -> Vec<usize> {
     let units = reader
         .vm
         .attach_current_thread(|env| -> jni::errors::Result<Vec<usize>> {
-            let jtext = env.new_string(text)?;
-            let jlocale = env.new_string(locale)?;
-            let raw = env
-                .call_static_method(
-                    &reader.class,
-                    jni_str!("lineBreaks"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;)[I"),
-                    &[JValue::Object(&jtext), JValue::Object(&jlocale)],
+            let jtext = if text.is_empty() {
+                None
+            } else {
+                Some(env.new_string(text)?)
+            };
+            let jlocale = reader.cached_string(&reader.locales, env, locale)?;
+            let jtext_ref = jtext.as_deref().unwrap_or(&**reader.empty);
+            // SAFETY: `line_breaks_id` was resolved on `reader.class` with exact signature.
+            #[allow(unsafe_code)]
+            let raw = unsafe {
+                env.call_static_method_unchecked(
+                    &*reader.class,
+                    reader.line_breaks_id,
+                    ReturnType::Array,
+                    &[
+                        JValue::Object(jtext_ref.as_ref()).as_jni(),
+                        JValue::Object(jlocale.as_obj()).as_jni(),
+                    ],
                 )?
-                .l()?;
+            }
+            .l()?;
             let array = JIntArray::cast_local(env, raw)?;
             let len = array.len(env)?;
             let mut out = vec![0i32; len];
@@ -110,21 +213,113 @@ pub(super) fn line_breaks(text: &str, locale: &str) -> Vec<usize> {
     exact_textflow::utf16_words(text, units)
 }
 
+enum Offsets {
+    Ascii(usize),
+    General(Vec<usize>),
+}
+
+impl Offsets {
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Ascii(n) => *n + 1,
+            Self::General(v) => v.len(),
+        }
+    }
+
+    #[inline]
+    fn get(&self, index: usize) -> usize {
+        match self {
+            Self::Ascii(_) => index,
+            Self::General(v) => v[index],
+        }
+    }
+}
+
+enum SmallBuf<T, const N: usize> {
+    Stack([T; N], usize),
+    Heap(Vec<T>),
+}
+
+impl<T: Copy + Default, const N: usize> SmallBuf<T, N> {
+    #[inline]
+    fn as_slice(&self) -> &[T] {
+        match self {
+            Self::Stack(arr, len) => &arr[..*len],
+            Self::Heap(v) => v,
+        }
+    }
+}
+
 impl Reader {
+    fn cached_string<'local>(
+        &self,
+        cache: &Mutex<HashMap<Box<str>, Arc<Global<JString<'static>>>>>,
+        env: &mut Env<'local>,
+        s: &str,
+    ) -> jni::errors::Result<StrArg<'local>> {
+        if s.is_empty() {
+            return Ok(StrArg::Global(self.empty.clone()));
+        }
+        {
+            let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(hit) = guard.get(s) {
+                return Ok(StrArg::Global(hit.clone()));
+            }
+        }
+        let local = env.new_string(s)?;
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = guard.get(s) {
+            return Ok(StrArg::Global(hit.clone()));
+        }
+        if guard.len() < MAX_CACHED_STRINGS {
+            let global = Arc::new(env.new_global_ref(local)?);
+            guard.insert(s.into(), global.clone());
+            return Ok(StrArg::Global(global));
+        }
+        Ok(StrArg::Local(local))
+    }
+
     fn measure(
         &self,
         run: &AdvanceRequest<'_>,
         path: Option<&str>,
         density: f32,
     ) -> Option<RunAdvances> {
-        let utf16: Vec<_> = run.text.encode_utf16().collect();
-        let mut offsets = Vec::with_capacity(utf16.len() + 1);
-        let mut offset = 0;
-        for c in run.text.chars() {
-            offsets.push(offset);
-            offset += c.len_utf16();
-        }
-        offsets.push(offset);
+        let is_ascii = run.text.is_ascii();
+        let utf16_buf: SmallBuf<u16, 128> = if run.text.len() <= 128 {
+            let mut arr = [0u16; 128];
+            let mut len = 0;
+            if is_ascii {
+                for &b in run.text.as_bytes() {
+                    arr[len] = u16::from(b);
+                    len += 1;
+                }
+            } else {
+                for u in run.text.encode_utf16() {
+                    arr[len] = u;
+                    len += 1;
+                }
+            }
+            SmallBuf::Stack(arr, len)
+        } else if is_ascii {
+            SmallBuf::Heap(run.text.as_bytes().iter().map(|&b| u16::from(b)).collect())
+        } else {
+            SmallBuf::Heap(run.text.encode_utf16().collect())
+        };
+        let utf16 = utf16_buf.as_slice();
+        let offsets = if is_ascii {
+            Offsets::Ascii(run.text.len())
+        } else {
+            let mut v = Vec::with_capacity(utf16.len() + 1);
+            let mut offset = 0;
+            for c in run.text.chars() {
+                v.push(offset);
+                offset += c.len_utf16();
+            }
+            v.push(offset);
+            Offsets::General(v)
+        };
         // Null spans encode one unoffset glyph per UTF-16 unit in visual order.
         let mut spans = Vec::new();
         let origins = self.origins && !ascii::on_pens(run);
@@ -151,74 +346,174 @@ impl Reader {
                 }
             }
         }
-        let mut axes: Vec<_> = run
-            .font
-            .synthesis
-            .variation_settings()
-            .iter()
-            .map(|(tag, value)| (tag.to_be_bytes(), *value))
-            .collect();
-        for v in run.variations {
-            let tag = v.tag.to_bytes();
-            if let Some(old) = axes.iter_mut().find(|(t, _)| t == &tag) {
-                old.1 = v.value;
-            } else {
-                axes.push((tag, v.value));
+        let synth = run.font.synthesis.variation_settings();
+        let axes = if synth.is_empty() && run.variations.is_empty() {
+            String::new()
+        } else {
+            let mut axes: Vec<([u8; 4], f32)> =
+                Vec::with_capacity(synth.len() + run.variations.len());
+            for (tag, value) in synth {
+                axes.push((tag.to_be_bytes(), *value));
             }
-        }
-        let axes = axes
-            .iter()
-            .map(|(tag, v)| format!("'{}' {v}", String::from_utf8_lossy(tag)))
-            .collect::<Vec<_>>()
-            .join(",");
-        let features = run
-            .features
-            .iter()
-            .map(|f| format!("'{}' {}", f.tag, f.value))
-            .collect::<Vec<_>>()
-            .join(",");
+            for v in run.variations {
+                let tag = v.tag.to_bytes();
+                if let Some(old) = axes.iter_mut().find(|(t, _)| t == &tag) {
+                    old.1 = v.value;
+                } else {
+                    axes.push((tag, v.value));
+                }
+            }
+            let mut s = String::with_capacity(axes.len() * 14);
+            for (i, (tag, v)) in axes.iter().enumerate() {
+                if i > 0 {
+                    s.push(',');
+                }
+                let _ = write!(s, "'{}' {v}", String::from_utf8_lossy(tag));
+            }
+            s
+        };
+        let features = if run.features.is_empty() {
+            String::new()
+        } else {
+            let mut s = String::with_capacity(run.features.len() * 10);
+            for (i, f) in run.features.iter().enumerate() {
+                if i > 0 {
+                    s.push(',');
+                }
+                let _ = write!(s, "'{}' {}", f.tag, f.value);
+            }
+            s
+        };
         let extras =
             i32::from(run.text.contains('\t')) | (i32::from(run.text.contains('\u{ad}')) << 1);
-        let measured = self.vm.attach_current_thread(|env| -> jni::errors::Result<Vec<f32>> {
-            let chars = JCharArray::new(env, utf16.len())?;
-            chars.set_region(env, 0, &utf16)?;
-            let (ids, spans): (JObject, JObject) = if !origins {
-                (JObject::null(), JObject::null())
-            } else {
-                let ids: Vec<_> = run.infos.iter().map(|g| g.glyph_id as i32).collect();
-                let id_array = JIntArray::new(env, ids.len())?;
-                id_array.set_region(env, 0, &ids)?;
-                let span_array = if spans.is_empty() { JObject::null() } else {
-                    let array = JIntArray::new(env, spans.len())?;
-                    array.set_region(env, 0, &spans)?;
-                    array.into()
+        let path_str = path.unwrap_or("");
+        let (face_key, warm_face) = self.faces.lock().unwrap_or_else(|e| e.into_inner()).intern(
+            run.font.blob.id(),
+            run.font.index,
+            &axes,
+            path_str,
+        );
+        let measured = self
+            .vm
+            .attach_current_thread(|env| -> jni::errors::Result<SmallBuf<f32, 130>> {
+                let chars = JCharArray::new(env, utf16.len())?;
+                chars.set_region(env, 0, utf16)?;
+                let (ids, spans): (JObject, JObject) = if !origins {
+                    (JObject::null(), JObject::null())
+                } else {
+                    let id_array = JIntArray::new(env, run.infos.len())?;
+                    if run.infos.len() <= 128 {
+                        let mut buf = [0i32; 128];
+                        for (dst, g) in buf.iter_mut().zip(run.infos) {
+                            *dst = g.glyph_id as i32;
+                        }
+                        id_array.set_region(env, 0, &buf[..run.infos.len()])?;
+                    } else {
+                        let ids: Vec<_> = run.infos.iter().map(|g| g.glyph_id as i32).collect();
+                        id_array.set_region(env, 0, &ids)?;
+                    }
+                    let span_array = if spans.is_empty() {
+                        JObject::null()
+                    } else {
+                        let array = JIntArray::new(env, spans.len())?;
+                        array.set_region(env, 0, &spans)?;
+                        array.into()
+                    };
+                    (id_array.into(), span_array)
                 };
-                (id_array.into(), span_array)
-            };
-            // Kotlin copies the bytes into a Java-owned buffer on a typeface
-            // cache miss. The borrowed buffer never escapes this call.
-            let bytes = run.font.blob.data();
-            #[allow(unsafe_code)]
-            let buffer: JObject = unsafe {
-                env.new_direct_byte_buffer(bytes.as_ptr().cast_mut(), bytes.len())?
-            }.into();
-            let path = env.new_string(path.unwrap_or(""))?;
-            let axes = env.new_string(&axes)?;
-            let features = env.new_string(&features)?;
-            let locale = env.new_string(run.locale.unwrap_or(""))?;
-            let result = env.call_static_method(
-                &*self.class, jni_str!("measure"),
-                jni_sig!("(JLjava/lang/String;Ljava/nio/ByteBuffer;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;F[CZI[I[I)[F"),
-                &[JValue::Long(run.font.blob.id() as i64), JValue::Object(&path), JValue::Object(&buffer), JValue::Int(run.font.index as i32), JValue::Object(&axes),
-                  JValue::Object(&features), JValue::Object(&locale), JValue::Float(run.size * density),
-                  JValue::Object(&chars), JValue::Bool(run.rtl), JValue::Int(extras), JValue::Object(&ids), JValue::Object(&spans)],
-            )?.l()?;
-            let array = JFloatArray::cast_local(env, result)?;
-            let mut values = vec![0.; array.len(env)?];
-            array.get_region(env, 0, &mut values)?;
-            Ok(values)
-        }).inspect_err(|e| eprintln!("exact: Android text measurement: {e}")).ok()?;
-        let (extra, widths) = measured.split_at_checked(2)?;
+                let features_ref = self.cached_string(&self.features, env, &features)?;
+                let locale_ref =
+                    self.cached_string(&self.locales, env, run.locale.unwrap_or(""))?;
+                let mut result = if warm_face {
+                    // SAFETY: `measure_fast_id` was resolved on `self.class` with exact signature.
+                    #[allow(unsafe_code)]
+                    unsafe {
+                        env.call_static_method_unchecked(
+                            &*self.class,
+                            self.measure_fast_id,
+                            ReturnType::Array,
+                            &[
+                                JValue::Int(face_key).as_jni(),
+                                JValue::Object(features_ref.as_obj()).as_jni(),
+                                JValue::Object(locale_ref.as_obj()).as_jni(),
+                                JValue::Float(run.size * density).as_jni(),
+                                JValue::Object(&chars).as_jni(),
+                                JValue::Bool(run.rtl).as_jni(),
+                                JValue::Int(extras).as_jni(),
+                                JValue::Object(&ids).as_jni(),
+                                JValue::Object(&spans).as_jni(),
+                            ],
+                        )?
+                    }
+                    .l()?
+                } else {
+                    JObject::null()
+                };
+                if result.is_null() {
+                    // Kotlin copies the bytes into a Java-owned buffer on a typeface
+                    // cache miss. The borrowed buffer never escapes this call.
+                    let bytes = run.font.blob.data();
+                    #[allow(unsafe_code)]
+                    let buffer: JObject = unsafe {
+                        env.new_direct_byte_buffer(bytes.as_ptr().cast_mut(), bytes.len())?
+                    }
+                    .into();
+                    let path_j = if path_str.is_empty() {
+                        None
+                    } else {
+                        Some(env.new_string(path_str)?)
+                    };
+                    let axes_j = if axes.is_empty() {
+                        None
+                    } else {
+                        Some(env.new_string(&axes)?)
+                    };
+                    let path_ref = path_j.as_deref().unwrap_or(&**self.empty);
+                    let axes_ref = axes_j.as_deref().unwrap_or(&**self.empty);
+                    // SAFETY: `measure_id` was resolved on `self.class` with exact signature.
+                    #[allow(unsafe_code)]
+                    {
+                        result = unsafe {
+                            env.call_static_method_unchecked(
+                                &*self.class,
+                                self.measure_id,
+                                ReturnType::Array,
+                                &[
+                                    JValue::Int(face_key).as_jni(),
+                                    JValue::Long(run.font.blob.id() as i64).as_jni(),
+                                    JValue::Object(path_ref.as_ref()).as_jni(),
+                                    JValue::Object(&buffer).as_jni(),
+                                    JValue::Int(run.font.index as i32).as_jni(),
+                                    JValue::Object(axes_ref.as_ref()).as_jni(),
+                                    JValue::Object(features_ref.as_obj()).as_jni(),
+                                    JValue::Object(locale_ref.as_obj()).as_jni(),
+                                    JValue::Float(run.size * density).as_jni(),
+                                    JValue::Object(&chars).as_jni(),
+                                    JValue::Bool(run.rtl).as_jni(),
+                                    JValue::Int(extras).as_jni(),
+                                    JValue::Object(&ids).as_jni(),
+                                    JValue::Object(&spans).as_jni(),
+                                ],
+                            )?
+                        }
+                        .l()?;
+                    }
+                }
+                let array = JFloatArray::cast_local(env, result)?;
+                let len = array.len(env)?;
+                if len <= 130 {
+                    let mut values = [0.0f32; 130];
+                    array.get_region(env, 0, &mut values[..len])?;
+                    Ok(SmallBuf::Stack(values, len))
+                } else {
+                    let mut values = vec![0.; len];
+                    array.get_region(env, 0, &mut values)?;
+                    Ok(SmallBuf::Heap(values))
+                }
+            })
+            .inspect_err(|e| eprintln!("exact: Android text measurement: {e}"))
+            .ok()?;
+        let (extra, widths) = measured.as_slice().split_at_checked(2)?;
         let (widths, xs) = widths.split_at_checked(utf16.len())?;
         let factor = run.size / run.units_per_em;
         let mut glyphs: Vec<_> = run
@@ -259,7 +554,7 @@ impl Reader {
 /// indices increase in LTR and decrease in RTL.
 fn clusters<'a>(
     run: &'a AdvanceRequest<'a>,
-    offsets: &'a [usize],
+    offsets: &'a Offsets,
 ) -> impl Iterator<Item = (std::ops::Range<usize>, std::ops::Range<usize>)> + 'a {
     let mut end = 0;
     run.infos
@@ -275,7 +570,7 @@ fn clusters<'a>(
             let char_end = next.map_or(offsets.len() - 1, |g| g.cluster as usize);
             (
                 start..end,
-                offsets[group[0].cluster as usize]..offsets[char_end],
+                offsets.get(group[0].cluster as usize)..offsets.get(char_end),
             )
         })
 }

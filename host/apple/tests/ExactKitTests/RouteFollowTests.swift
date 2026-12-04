@@ -55,4 +55,39 @@ final class RouteFollowTests: XCTestCase {
         XCTAssertEqual(delegate.opened, ["/assets/readme.md"], "a non-route is the containing app's to open")
         XCTAssertFalse(session.navigate("/missing"))
     }
+
+    /// A fragment names the visit shown (LLP 1153 D5). An app without routes shows none, so a
+    /// fragment goes to the containing app as written, pressed (`activateLink`) or followed.
+    func testAFragmentLinkWithoutAVisitIsTheContainingApps() throws {
+        let delegate = Delegate()
+        let session = ExactApp.shared.makeSession(delegate: delegate, label: "fragment-without-visit")
+        defer { session.destroy() }
+        XCTAssertNil(session.boot(plan: try fixturePlan("HELD_STATE"), size: CGSize(width: 390, height: 844)).error)
+        XCTAssertNil(session.location)
+        let view = try XCTUnwrap(session.presenter.views.values.first { $0.props["testId"] == "root" })
+        XCTAssertTrue(view.activateLink("#keys"))
+        XCTAssertTrue(session.follow("#keys"))
+        XCTAssertEqual(delegate.opened, ["#keys", "#keys"])
+    }
+
+    /// A link takes its press whether or not its `href` is followed, so a `press` above it hears none
+    /// (docs/contract-grammar.md, "`press` is DOM's `click` stopped at its handler"). This session has no
+    /// plan, so nothing follows the link.
+    func testALinkThatFollowsNothingStillTakesItsPress() {
+        let session = ExactApp.shared.makeSession(label: "link-takes-press")
+        defer { session.destroy() }
+        let p = session.presenter
+        p.apply(wireBatch([
+            ["op": "create", "id": 1, "kind": "view", "handlers": ["press"]],
+            ["op": "create", "id": 2, "kind": "button", "props": ["href": "/history"]],
+            ["op": "create", "id": 3, "kind": "button"],
+            ["op": "children", "id": 1, "ids": [2, 3]], ["op": "roots", "ids": [1]],
+        ]))
+        var pressed: [UInt32] = []
+        p.onPress = { pressed.append($0) }
+        p.press(2)
+        XCTAssertEqual(pressed, [], "the link")
+        p.press(3)
+        XCTAssertEqual(pressed, [1], "a button with no press of its own presses the box")
+    }
 }

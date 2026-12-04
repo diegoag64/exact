@@ -3,7 +3,7 @@
 // teardown sets off (a cover cleared, a sheet giving focus back, an edit ended, a key window moving, a due timer, a
 // list's report) once reached the new runtime first, and the stale committed batch then undid what it answered: feed
 // rows the runtime kept mounted with no view (the Apple pass's blank rows, every dev-joined iOS launch that reloaded).
-// So every batch-answering runtime call is held over the teardown at its one entry (ExactCore `Runtime.on`, `held`):
+// So every batch-answering call main makes is held over the teardown at its one entry (ExactCore `Runtime.on`, `held`):
 // it reaches nothing and is named. Here, per call, what becomes of it once the committed batch is in: DROPPED, being
 // about the old tree, or REPLAYED, being work the new runtime must still see, recomputed from the live presenter (the
 // held call's own arguments name the old tree's views) and run once each, in this order. Not held: answers that
@@ -113,6 +113,7 @@ enum ResetGate {
         "refresh(_:now:)": "a pull to refresh on the old tree's list",
         "intoView(_:key:block:inline:)": "the agent's scroll into an old list",
         "dropStream(_:)": "the test reports that the runtime is held",
+        "releaseFetch(_:)": "the test reports that the runtime is held",
         "setPictureHold(_:)": "a picture's transition hold belongs to the old tree",
         "heightDragUpdate(_:height:now:at:)": "a height drag moving on the old tree",
         "heightDragRelease(_:height:now:at:)": "a height drag released as its view goes",

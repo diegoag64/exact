@@ -2,22 +2,30 @@
 pub use crate::colours::{ColorProfileDecl, DesignSource, ThemeDecl};
 pub use crate::tap::TapForm;
 pub use crate::test_steps::{
-    DragLeg, LayoutOperand, StateComparison, StateOperand, Step, TestDecl, TicketAnswer,
+    DragLeg, DuringOp, LayoutOperand, StateComparison, StateOperand, Step, TestDecl, TicketAnswer,
 };
 use crate::Span;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-/// Identifier ranges that are distinct from their AST construct's diagnostic span.
-/// Compiler tooling consumes these; they never enter an executable plan.
+/// Identifier ranges that are distinct from their AST construct's diagnostic
+/// span, and the names scoping replaced. Compiler tooling and diagnostics
+/// consume these; they never enter an executable plan.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct NameSpans {
     /// Declaration, local binding, or target name, keyed by its construct.
     pub names: BTreeMap<Span, Span>,
     /// Data source name in a resource or send, keyed by its construct.
     pub sources: BTreeMap<Span, Span>,
+    /// The module name a resource or send wrote, where scoping gave it the
+    /// module's program-unique name, keyed by its construct.
+    pub written: BTreeMap<Span, String>,
     /// Authored view ranges for focused symbol lookups, keyed by control
     /// keyword, attribute name or positional expression span.
     pub view_ranges: BTreeMap<Span, (Span, Span)>,
+    /// Authored margin values for diagnostics on windowed flow roots.
+    pub margin_values: BTreeMap<Span, (Span, Box<str>)>,
+    /// Style-row attribute spans whose literal text was rewritten from `var(...)`.
+    pub var_rewritten: BTreeSet<Span>,
 }
 impl NameSpans {
     /// The exact identifier range, or the construct when it already names a token.
@@ -44,7 +52,7 @@ pub struct Hidden {
 /// One source file.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct File {
-    /// Parser-owned identifier ranges for navigation.
+    /// Identifier ranges for navigation, and the names scoping replaced.
     pub names: NameSpans,
     /// The app's router declaration. @ref LLP 1038 D2/D3.
     pub routes: Option<RoutesDecl>,
@@ -81,6 +89,9 @@ pub struct File {
     pub theme: Option<ThemeDecl>,
     /// The app's design, `app.forma` (LLP 1121 D2), set by the driver.
     pub design: Option<DesignSource>,
+    /// Whether default design discovery searched for `app.forma` beside the
+    /// entry (`app.contract`), set by the driver.
+    pub design_searched: bool,
     /// The designs of the packages the app's sources link (LLP 1121 D11),
     /// each `<name>.forma` beside its package's entry, set by the driver.
     pub package_designs: Vec<DesignSource>,

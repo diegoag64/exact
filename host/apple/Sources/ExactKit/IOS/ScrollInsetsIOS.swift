@@ -43,13 +43,16 @@ package struct ScrollInsetsIOS: Equatable {
     /// navigation bar collapses its large title with, which its top indicator takes for the title's part (D14). A
     /// scroll view the writer has written keeps its inputs, so a padding mask's change writes it again
     /// (`ScrollView.paddingInset`).
+    @discardableResult
     package static func write(_ scroll: UIScrollView, in owner: UIView, terms: Terms, rows: Rows,
-                              held: [CGFloat] = [0, 0, 0, 0], consumed lent: [CGFloat]? = nil, title: CGFloat? = nil) {
-        guard let window = scroll.window, scroll.isDescendant(of: owner) else { return }
-        (scroll as? any SafeIndicators)?.rewrite = { [weak scroll, weak owner] in
-            guard let scroll, let owner else { return }
-            write(scroll, in: owner, terms: terms, rows: rows, held: held, consumed: lent, title: title)
+                              held: [CGFloat] = [0, 0, 0, 0], consumed lent: [CGFloat]? = nil, title: CGFloat? = nil) -> Bool {
+        guard let window = scroll.window, scroll.isDescendant(of: owner) else { return false }
+        let apply: () -> Bool = { [weak scroll, weak owner] in
+            guard let scroll, let owner else { return false }
+            return write(scroll, in: owner, terms: terms, rows: rows, held: held, consumed: lent, title: title)
         }
+        (scroll as? any SafeIndicators)?.rewrite = { _ = apply() }
+        (scroll as? ScrollView)?.rewriteApplied = apply
         writing += 1
         defer { writing -= 1 }
         SafeAreaSteps.stepping {
@@ -78,6 +81,10 @@ package struct ScrollInsetsIOS: Equatable {
             // the keys or the search field, the writer takes D14's signed branch, so what UIKit supplies counts once
             let raw = band(of: scroll, in: owner)
             let given = owner.ordinaryBand.map { band(of: scroll, in: owner, insets: $0) } ?? raw
+            var held = held
+            if let view = scroll as? ScrollView, view is Viewport || view.scrollingNode == nil, view.implicitRevealRoom != 0 {
+                held[2] += view.implicitRevealRoom
+            }
             let next = insets(terms: terms, rows: rows, held: held, band: given, platform: platform, consumed: consumed,
                               device: band(of: scroll, in: window), title: title, mask: mask,
                               signed: (0..<4).map { given[$0] < raw[$0] - half })
@@ -94,6 +101,7 @@ package struct ScrollInsetsIOS: Equatable {
             (scroll as? ScrollView)?.kept(under: now)
             (scroll as? any SafeIndicators)?.written = Baseline(of: scroll)
         }
+        return true
     }
 
     /// Gives a scroll view the writer holds back as its first write found it, once the kernel withdraws its terms (LLP
@@ -106,6 +114,10 @@ package struct ScrollInsetsIOS: Equatable {
         own.rewrite = nil
         own.baseline = nil
         own.written = nil
+        if let view = scroll as? ScrollView {
+            view.rewriteApplied = nil
+            view.implicitRevealRoom = 0
+        }
         writing += 1
         defer { writing -= 1 }
         SafeAreaSteps.stepping {
@@ -254,6 +266,62 @@ package struct ScrollInsetsIOS: Equatable {
         }
     }
 
+    /// Drives an implicit host viewport (`Presenter.viewport`, `RouteController.contentViewport`)
+    /// through D14's writer for its visual-viewport keyboard inset (`amount`). Unclaimed at rest
+    /// while `amount == 0` and no reveal room is held (releasing any prior claim so UIKit restores
+    /// its default `automaticallyAdjustsScrollIndicatorInsets` at rest). While claimed, top and
+    /// side indicators keep clearance beyond the device band without adding container clearance to
+    /// `contentInset`.
+    @discardableResult
+    package static func writeImplicitKeyboard(_ scroll: UIScrollView, in owner: UIView, amount: CGFloat) -> Bool {
+        let clamped = max(0, amount)
+        let reveal = (scroll as? ScrollView)?.implicitRevealRoom ?? 0
+        guard clamped > 0 || reveal > 0 else {
+            if (scroll as? any SafeIndicators)?.writtenWhole == true { release(scroll) }
+            return false
+        }
+        guard let window = scroll.window, scroll.isDescendant(of: owner) else { return false }
+        let safe = band(of: scroll, in: owner)
+        let device = band(of: scroll, in: window)
+        var rows = Rows()
+        rows.adjustment = .never
+        for e in [0, 1, 3] where safe[e] > device[e] + within {
+            let extra = safe[e] - device[e]
+            rows.verticalIndicator[e] = extra
+            rows.horizontalIndicator[e] = extra
+        }
+        let terms = Terms(reach: [0, 0, 0, 0], reserved: [nil, nil, nil, nil],
+                          keyboard: [0, 0, clamped, 0], bandReaches: [false, false, false, false],
+                          container: [false, false, false, false])
+        let wrote = write(scroll, in: owner, terms: terms, rows: rows)
+        if wrote {
+            let apply: () -> Bool = { [weak scroll, weak owner] in
+                guard let scroll, let owner else { return false }
+                return writeImplicitKeyboard(scroll, in: owner, amount: clamped)
+            }
+            (scroll as? any SafeIndicators)?.rewrite = { _ = apply() }
+            (scroll as? ScrollView)?.rewriteApplied = apply
+        }
+        return wrote
+    }
+
+    /// The depth of the inline bar of `navigation`'s bar, projected into `scroll`'s frame, when
+    /// `item` shows an always-large title in a visible bar whose `prefersLargeTitles` is on. `nil`
+    /// otherwise and on tvOS, which has no large titles.
+    package static func inlineTitleDepth(for scroll: UIScrollView, in navigation: UINavigationController?,
+                                         item: UINavigationItem) -> CGFloat? {
+        #if os(iOS)
+        guard let window = scroll.window, item.largeTitleDisplayMode == .always,
+              let navigation, !navigation.isNavigationBarHidden,
+              navigation.navigationBar.prefersLargeTitles else { return nil }
+        let bar = navigation.navigationBar
+        guard bar.window === window else { return nil }
+        let bottom = bar.convert(bar.bounds, to: window).minY + InlineBar.height(beside: bar)
+        return max(0, bottom - scroll.convert(scroll.bounds, to: window).minY)
+        #else
+        return nil
+        #endif
+    }
     /// How far an occupied depth may pass the device's band and still be the band alone: under half a pixel at 2x.
     private static let within: CGFloat = 0.25
 
@@ -288,6 +356,14 @@ extension UIScrollView {
         let node = self is Viewport ? nil : (self as? ScrollView)?.scrollingNode ?? (self as? any GroupedScroller)?.scrollingNode
         return node?.presenter?.session?.ownerLayout == true
     }
+
+    /// Adjusted content insets excluding content-only reveal room on a host-owned scroll view
+    /// (`ScrollView.implicitRevealRoom`), matching `NodeView.scrollPortInsets` for alignment ports.
+    package var implicitPortInsets: UIEdgeInsets {
+        var inset = adjustedContentInset
+        if let room = (self as? ScrollView)?.implicitRevealRoom, room != 0 { inset.bottom -= room }
+        return inset
+    }
 }
 
 #if os(iOS) || os(tvOS)
@@ -299,16 +375,18 @@ extension NodeView {
     /// padding and footer space (`mountNativeScrollView`), held (LLP 1123 D13, D14). A scroll view that enters a window
     /// later writes its insets then (`didMoveToWindow`). With its terms withdrawn, it reaches nothing and the writer
     /// gives it back as it found it (`ScrollInsetsIOS.release`).
-    package func writeTerms() {
-        guard let sv = scrollView else { return }
+    @discardableResult
+    package func writeTerms() -> Bool {
+        guard let sv = scrollView else { return false }
         guard let terms = extras?.scrollTerms else {
+            presenter?.pinnedRoom.forget(sv, node: self)
             if reach != .zero { setReach(.zero) } else { placeScroll(sv) }
             ScrollInsetsIOS.release(sv)
-            return
+            return false
         }
         let reach = ScrollInsetsIOS.edgeInsets(terms.reach)
         if !reachGiven || self.reach != reach { setReach(reach) } else { placeScroll(sv) }
-        guard let owner = ViewPresentation.controller(for: self, layout: true)?.view else { return }
+        guard let owner = ViewPresentation.controller(for: self, layout: true)?.view else { return false }
         let room = extras?.nativeScrollContentInsets ?? .zero
         // A keyboard toolbar's term stays out of the content's least height (`scrollFloor`), so short content rises only
         // by what the toolbar covers of it (LLP 1123 D7, `overlays-content`)
@@ -317,9 +395,9 @@ extension NodeView {
             more.keyboardInset = keyboard
             fitScroll()
         }
-        ScrollInsetsIOS.write(sv, in: owner, terms: terms, rows: ScrollInsetsIOS.Rows(style: style),
-                              held: ScrollInsetsIOS.edges(room.adding(UIEdgeInsets(top: 0, left: 0, bottom: extras?.pinnedRoom ?? 0, right: 0))),
-                              title: inlineTitleDepth)
+        return ScrollInsetsIOS.write(sv, in: owner, terms: terms, rows: ScrollInsetsIOS.Rows(style: style),
+                                     held: ScrollInsetsIOS.edges(room.adding(UIEdgeInsets(top: 0, left: 0, bottom: extras?.pinnedRoom ?? 0, right: 0))),
+                                     title: inlineTitleDepth)
     }
 
     /// Writes the terms its node kept to the scroll view it now has, with the batch's other scrollers: a new backend
@@ -346,13 +424,10 @@ extension NodeView {
     /// tvOS, which has no large titles.
     var inlineTitleDepth: CGFloat? {
         #if os(iOS)
-        guard let sv = scrollView, let window = sv.window,
-              let route = presenter?.navigation.routeSurfaces.values.first(where: { $0.collapseScroll === self }),
-              route.navigationItem.largeTitleDisplayMode == .always, let navigation = route.navigationController,
-              !navigation.isNavigationBarHidden, navigation.navigationBar.prefersLargeTitles else { return nil }
-        let bar = navigation.navigationBar
-        let bottom = bar.convert(bar.bounds, to: window).minY + InlineBar.height(beside: bar)
-        return max(0, bottom - sv.convert(sv.bounds, to: window).minY)
+        guard let sv = scrollView,
+              let route = presenter?.navigation.routeSurfaces.values.first(where: { $0.collapseScroll === self })
+        else { return nil }
+        return ScrollInsetsIOS.inlineTitleDepth(for: sv, in: route.navigationController, item: route.navigationItem)
         #else
         return nil
         #endif

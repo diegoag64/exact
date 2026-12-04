@@ -7,7 +7,13 @@ import UIKit
 /// hit-test refuses below 0.01 — and transparent to a hit on nothing, so
 /// the touch reaches what holds it (the canvas, the viewport).
 package final class PlainView: UIView {
-    package override func didAddSubview(_ subview: UIView) { super.didAddSubview(subview); FocusSearch.joined(subview) }
+    package override func didAddSubview(_ subview: UIView) { super.didAddSubview(subview); settleAlone(); FocusSearch.joined(subview) }
+    // Give a child left alone at depth 0 its depth back once a sublayer joins (`PaintOrder`): Core Animation lays a
+    // layer out whenever its sublayers change, before the next update (CALayer.h `setNeedsLayout`)
+    package override func layoutSubviews() {
+        super.layoutSubviews()
+        settleAlone()
+    }
     package override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         // The document takes the page's bands too, where its edge scrollers reach (LLP 1130 D3).
         let m = (superview as? Viewport)?.pageMargins ?? .zero
@@ -205,7 +211,7 @@ package class ScrollView: UIScrollView, SafeIndicators {
     package internal(set) var snapPages = false
     package override func layoutSubviews() {
         super.layoutSubviews()
-        if rewriteOwed { rewriteOwed = false; rewrite?() }
+        if rewriteOwed, window != nil { rewriteOwed = false; rewrite?() }
         fitContent() // the port's size may have changed
         settlePort()
         syncIndicators()
@@ -272,8 +278,15 @@ package class ScrollView: UIScrollView, SafeIndicators {
     package var writtenWhole = false { didSet { safeIndicators.sync(self) } }
     /// D14's writer with the inputs it last wrote this scroll view with (`ScrollInsetsIOS.write`).
     package var rewrite: (() -> Void)?
+    /// Same rewrite closure returning whether the write ran (`false` if detached or owner gone).
+    package var rewriteApplied: (() -> Bool)?
     package var baseline: ScrollInsetsIOS.Baseline?
     package var written: ScrollInsetsIOS.Baseline?
+    /// Extra bottom reveal room held by `PinnedRoom` for a host-owned scroll view not mounted as a
+    /// node's scroller (`self is Viewport || scrollingNode == nil`, such as `Presenter.viewport`,
+    /// `RouteController.contentViewport`, or `DialogSheetController.scroller`), kept out of its
+    /// alignment port (`implicitPortInsets`).
+    package var implicitRevealRoom: CGFloat = 0
     package override var automaticallyAdjustsScrollIndicatorInsets: Bool {
         didSet {
             safeIndicators.sync(self)
@@ -297,14 +310,22 @@ package class ScrollView: UIScrollView, SafeIndicators {
         safeIndicators.sync(self)
         // UIKit moved the band over it: the writer measures it anew with the same terms in its layout, once UIKit has
         // settled the adjustment that follows the band, not while UIKit is still handing the band down
-        if writtenWhole, rewrite != nil, !rewriteOwed { rewriteOwed = true; setNeedsLayout() }
+        scheduleRewrite()
+    }
+    /// Marks a claimed scroll view to rewrite on its next layout pass (safe-area change or window re-entry).
+    package func scheduleRewrite() {
+        guard writtenWhole, rewrite != nil else { return }
+        rewriteOwed = true
+        if window != nil { setNeedsLayout() }
     }
     private var rewriteOwed = false
     #if os(iOS)
     package override func didMoveToWindow() {
         super.didMoveToWindow()
         // The writer skips a scroller out of a window: it writes one that enters a window now, or with the batch's others
-        if window != nil, let node = scrollingNode, node.scroll === self { node.writeKeptTerms() }
+        guard window != nil else { return }
+        if let node = scrollingNode, node.scroll === self { node.writeKeptTerms() }
+        else { scheduleRewrite() }
     }
     #endif
     /// UIKit exposes an indicator and its thumb to accessibility even when
@@ -374,7 +395,6 @@ package class ScrollView: UIScrollView, SafeIndicators {
                 if !scrollsY, inside(old.origin.y, -i.top, contentSize.height + i.bottom - newValue.height) { newValue.origin.y = old.origin.y }
             }
             guard old != newValue else { return }
-            if old.origin != newValue.origin { Presenter.scrollOriginEpoch &+= 1 }
             if old.origin.x != newValue.origin.x { noteClamp(from: old.origin.x, to: newValue.origin.x) }
             guard Presenter.animationMayBeOpen, let node = scrollingNode, let presenter = node.presenter else { return super.bounds = newValue }
             presenter.moveOrPlace(node) { super.bounds = newValue }
@@ -815,7 +835,7 @@ extension Presenter {
     /// that came later would write a position over the reader's scroll made meanwhile by any means, VoiceOver's or
     /// the keyboard's among them.
     package func writeCarriedScrolls() {
-        let carried = pendingScrolls.filter { views[$0].map { $0.extras?.pendingScrollTransfer == true && $0.hasScrollLayoutBox } ?? false }
+        let carried = pendingScrolls.filter { views[$0].map { $0.extras?.pendingScrollTransfer == true && $0.hasLayoutBox } ?? false }
         guard !carried.isEmpty else { return }
         for id in carried where views[id]?.groupedOwner == true { views[id]?.scrollView?.layoutIfNeeded() }
         writePendingScrolls(carried, laidOut: true)
@@ -848,6 +868,7 @@ extension NodeView {
             more.nativeScrollContentInsets = view == nil ? .zero : contentInsets
         }
         guard extras?.nativeScrollView !== view else { return }
+        presenter?.pinnedRoom.forget(scrollView, node: self)
         resetScrollSnap()
         if pageBand != .zero { setPageBand(.zero) } // the scroll view leaving gives its band back (LLP 1130 D3)
         setSideReach(.zero)
@@ -1193,7 +1214,7 @@ extension NodeView {
         // Hold a saved position, and a position written meanwhile, until the port has a size. A pane UIKit shows again,
         // or one UIKit hid when its arrangement ends, stays covered whole, laid out as `display: none`, until the covers
         // that follow are delivered, and a write before then would clamp to the top.
-        if hiddenScroll != nil, let sv = scrollView, sv.bounds.isEmpty, hasScrollLayoutBox { return }
+        if hiddenScroll != nil, let sv = scrollView, sv.bounds.isEmpty, hasLayoutBox { return }
         defer { pendingScrollTop = nil; pendingScrollLeft = nil }
         guard let sv = scrollView else { return }
         // A position Exact carries (`retainScrollPosition`) gives way to a scroll under way, before anything here stops it
@@ -1205,7 +1226,7 @@ extension NodeView {
         // It replaces an element reveal, as on the Mac (LLP 1070.000 §14).
         if pendingScrollTop != nil || pendingScrollLeft != nil { presenter?.elementScrolls.cutReveal(sv) }
         if pendingScrollTop != nil { retainedScrollTop = nil }
-        guard hasScrollLayoutBox else {
+        guard hasLayoutBox else {
             if hiddenScroll == nil {
                 hiddenScroll = beforeLayoutScroll.map { CGPoint(x: $0.offset.x + $0.leftInset, y: $0.offset.y + $0.topInset) } ?? .zero
             }

@@ -24,6 +24,9 @@ pub struct Call {
     pub answer: (TypesId, Value),
 }
 
+/// One step's commands: each one's name and its arguments' types as JSON.
+type StepCommandTypes = Vec<(String, Vec<String>)>;
+
 /// The data source.
 pub struct Oracle {
     seed: u64,
@@ -54,7 +57,7 @@ pub struct Oracle {
     pub(crate) commands: Vec<exact_runner::Command>,
     /// Per-step `(command_name, arg_type_json)` skeletons observed by the runner,
     /// so `js/drive.mjs` formats erased JS records/options/units as `observe.rs` does.
-    pub(crate) command_types: Rc<RefCell<Vec<Vec<(String, Vec<String>)>>>>,
+    pub(crate) command_types: Rc<RefCell<Vec<StepCommandTypes>>>,
     /// What a test's `answer source` lines set, by source: the answer to
     /// every call of it, a record's unnamed fields the seed's.
     answers: Rc<RefCell<Vec<SourceAnswer>>>,
@@ -203,6 +206,11 @@ impl Oracle {
     /// answered by the runner or an imported module.
     pub fn scripted(&self, source: &str) -> bool {
         self.answers.borrow().iter().any(|a| a.source == source)
+    }
+
+    /// Whether a test installed an answer or ran without any oracle calls.
+    pub(crate) fn test_owns_data(&self) -> bool {
+        !self.answers.borrow().is_empty() || self.transcript.borrow().is_empty()
     }
 
     /// Keep ordinary data calls on the app's data seam. A scripted platform source

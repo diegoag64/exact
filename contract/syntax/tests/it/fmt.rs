@@ -454,6 +454,9 @@ fn a_negative_literal_and_an_exponent_keep_their_spelling() {
     let after = preserved(src);
     assert!(after.contains("min=-1e300 max=2.5E-3 step=4e+2"), "{after}");
     assert!(after.contains("margin-top=-8"), "{after}");
+    // A value `match`'s negative case (LLP 1035.005.005).
+    let src = "fn f(n: number): string = match n { case -1 => \"a\", else => \"b\" }\n";
+    assert!(preserved(src).contains("case -1 =>"));
 }
 
 #[test]
@@ -490,5 +493,34 @@ fn numeric_path_indices_stay_tight() {
 #[test]
 fn a_package_substitute_keeps_its_json_value() {
     let src = "test \"t\" on linux\n  prefer extension device.powerState={\"lowPowerMode\":true} // on\n  clock settle\n  prefer extension serial.ports=[1, 2]\n  clock settle\n  prefer extension device.powerState=clear\n";
+    assert_eq!(preserved(src), src);
+}
+
+#[test]
+fn statement_value_match_empty_case_arms_round_trip() {
+    let src = "\
+enum Drag
+  \"idle\"
+  \"moving\"
+  \"done\"
+
+component A
+  state drag: Drag = \"idle\"
+  state n = 0
+  action go
+    match drag
+      case \"idle\"
+        // nothing to do
+      case \"moving\"
+        n = 1
+      case \"done\"
+  action only
+    match drag
+      case \"idle\"
+      else
+        n = 2
+  view
+    text \"\"
+";
     assert_eq!(preserved(src), src);
 }

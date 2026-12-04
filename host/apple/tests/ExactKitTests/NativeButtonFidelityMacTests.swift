@@ -85,6 +85,20 @@ final class NativeButtonFidelityMacTests: XCTestCase {
         f.rows.title["white_space"] = .string("nowrap")
         XCTAssertEqual(cache.measure(f, widthKind: 1, width: 0, appearance: appearance, scale: 2).width, maximum.width)
     }
+    func testMenuRowMeasurementRoundsFractionalWidthsUpToTheDevicePixel() {
+        let cache = ButtonMeasureCache(), appearance = NSAppearance(named: .aqua)!
+        var face = ButtonFace()
+        face.macMenuRow = true
+        face.title = "Title"
+        face.symbol = "lock.fill"
+        let fitting = configured(face).fittingSize.width
+        // Choose fractional padding that places the natural width a quarter point past a whole point.
+        face.rows.button["padding_left"] = .number(Double(ceil(fitting) - fitting + 0.25))
+        let natural = cache.measure(face, widthKind: 2, width: 0, appearance: appearance, scale: 2)
+        let offered = cache.measure(face, widthKind: 0, width: 101.25, appearance: appearance, scale: 2)
+        XCTAssertEqual(CGFloat(natural.width), ceil(fitting) + 0.5)
+        XCTAssertEqual(offered.width, 101.5)
+    }
     func testAbsentControlSizeDoesNotOverwriteThePlatformControl() {
         var f = ButtonFace(); f.title = "Title"
         let b = NSButton(title: "Title", target: nil, action: nil); b.controlSize = .small
@@ -288,12 +302,20 @@ final class NativeButtonFidelityMacTests: XCTestCase {
             for point in [NSPoint(x: 1, y: 1), NSPoint(x: expected.width - 1, y: expected.height - 1)] {
                 XCTAssertTrue(native.hitTest(node.convert(point, to: native.superview)) === native, name)
             }
-            let cell = try XCTUnwrap(native.cell as? NSButtonCell)
-            let inset = name == "padded" ? NSRect(x: 3, y: 2, width: native.bounds.width - 14, height: native.bounds.height - 7)
-                : name == "wide" ? NSRect(x: 3, y: 0, width: 26, height: native.bounds.height) : native.bounds
-            let reference = try XCTUnwrap(hand.cell as? NSButtonCell)
+            // The reference is a hand-built button in the same view whose alignment rectangle is the node's box
+            // inside the authored padding; the native button's is the whole box, its cell keeping the padding. A
+            // button's bounds exceed its alignment rectangle by its symbol's insets (half a point on one side at
+            // 2×), so the image rectangles are compared in the view's space.
+            let padding = ["padded": NSEdgeInsets(top: 2, left: 3, bottom: 5, right: 11), "wide": NSEdgeInsets(top: 0, left: 3, bottom: 0, right: 11)][name] ?? NSEdgeInsetsZero
+            let content = NSRect(x: padding.left, y: padding.top, width: expected.width - padding.left - padding.right, height: expected.height - padding.top - padding.bottom)
+            let mount = try XCTUnwrap(native.superview)
             hand.isBordered = false
-            XCTAssertEqual(cell.imageRect(forBounds: native.bounds), reference.imageRect(forBounds: inset), name)
+            mount.addSubview(hand)
+            defer { hand.removeFromSuperview() }
+            hand.frame = hand.frame(forAlignmentRect: node.convert(content, to: mount))
+            let cell = try XCTUnwrap(native.cell as? NSButtonCell), reference = try XCTUnwrap(hand.cell as? NSButtonCell)
+            XCTAssertEqual(native.convert(cell.imageRect(forBounds: native.bounds), to: mount),
+                hand.convert(reference.imageRect(forBounds: hand.bounds), to: mount), name)
         }
     }
     func testCacheKeysIncludeFaceRowsStyleSizeWidthAppearanceAndScale() throws {

@@ -165,19 +165,23 @@ impl Painter {
             let pane = self.split.as_ref().and_then(|s| {
                 std::iter::successors(Some(n.id), |id| kernel.node(*id)?.parent)
                     .find(|id| s.block(*id) || *id == s.root)
-                    .map(|root| (s, s.block(root)))
+                    .map(|root| (s, root))
             });
-            let clip = pane.map(|(s, detail)| {
-                if detail {
-                    let pane = s.pane();
-                    f.x += pane.0;
-                    f.y += pane.1;
-                    pane
-                } else {
-                    (s.rect.0, s.rect.1, s.list_width, s.rect.3)
+            // A split route in a block of its own lies at its frame in its column; the list without one, in the page
+            let clip = pane.map(|(s, root)| match s.column(root) {
+                Some(column) => {
+                    f.x += column.0;
+                    f.y += column.1;
+                    column
                 }
+                None => s.list(),
             });
             let mut rects = vec![(f.x, f.y, f.width, f.height)];
+            if let Some(block) = kernel.owner_block(n.id) {
+                // Include the owner's full block so D3 canvas edits repaint its bands too.
+                let (dx, dy) = clip.map_or((0.0, 0.0), |_| (f.x - n.frame.x, f.y - n.frame.y));
+                rects.push((block.x + dx, block.y + dy, block.width, block.height));
+            }
             // A paragraph may overflow its box or resize a scrollbar outside
             // it. Include the pane so old text and scrollbar thumbs are erased.
             if let Some(pane) = clip.filter(|_| n.node_type == NodeType::Text) {
@@ -195,7 +199,23 @@ impl Painter {
             }
             for (x, y, w, h) in rects {
                 let pad = if n.node_type == NodeType::Text {
-                    n.computed_row(exact_kernel::StyleId::FontSize, |s| s.font_size)
+                    let fs = n.computed_row(exact_kernel::StyleId::FontSize, |s| s.font_size);
+                    let uo = n.computed_row(exact_kernel::StyleId::TextUnderlineOffset, |s| {
+                        s.text_underline_offset.clone()
+                    });
+                    let offset_pad = if matches!(uo, exact_kernel::Dimension::Auto) {
+                        0.0
+                    } else {
+                        uo.at_basis(&kernel.env_of(n.id), fs).abs()
+                    };
+                    let thickness_pad = match n.style.rare.text_decoration_thickness {
+                        exact_kernel::style::TextDecorationThickness::Length(px) => px * 4.0,
+                        exact_kernel::style::TextDecorationThickness::Percent(p) => {
+                            fs * p / 100.0 * 4.0
+                        }
+                        _ => 0.0,
+                    };
+                    fs.max(offset_pad + thickness_pad + fs * 0.5)
                 } else {
                     2.0
                 };

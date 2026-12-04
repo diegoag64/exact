@@ -403,7 +403,7 @@ impl<D: DataSource> Bridge<D> {
         // pattern takes its location: the render entry refuses it beside the build's other refusals.
         let found = exact_plan::Plan::decode(plan)
             .map_err(|e| format!("{e:?}"))
-            .and_then(|plan| {
+            .map(|plan| {
                 let (mut found, refused) = crate::document::build_locations(&plan);
                 found.extend(refused.map(|(location, _)| (location, true)));
                 for row in plan.routes.iter().filter(|r| {
@@ -411,7 +411,7 @@ impl<D: DataSource> Bridge<D> {
                 }) {
                     found.push((plan.str(row.pattern).to_string(), false));
                 }
-                Ok(found)
+                found
             });
         let out = match found {
             Ok(found) => {
@@ -585,8 +585,8 @@ impl<D: DataSource> Bridge<D> {
             // their targets, toggle (50), scrollend (51), a file drag's enter
             // and leave (55, 56), a paste with files (57), an iframe's record (58), an atom's press (59),
             // a left swipe (61), a scroll drag's start (62) and release (63), a drag source's start (69) and end
-            // (70), and a drag's `dragover` (71) (`Event::of_host_kind`).
-            6 | 10 | 13 | 19 | 20 | 21 | 28..=48 | 50..=59 | 61..=63 | 65 | 69..=71 => {
+            // (70), `dragover` (71) and `keyboardgeometrychange` (73) (`Event::of_host_kind`).
+            6 | 10 | 13 | 19 | 20 | 21 | 28..=48 | 50..=59 | 61..=63 | 65 | 69..=71 | 73 => {
                 match Event::of_host_kind(kind, &payload) {
                     Ok(event) => event,
                     Err(error) => return self.refuse(error),
@@ -1209,11 +1209,7 @@ macro_rules! host {
             EXACT_BRIDGE.with(|b| b.borrow_mut().fonts())
         }
 
-        /// Whether the booted plan needs the presence module (`presence::needed`): 1 or 0.
-        #[no_mangle]
-        pub extern "C" fn exact_presence() -> u32 {
-            EXACT_BRIDGE.with(|b| b.borrow().presence())
-        }
+        $crate::presence_exports!();
 
         /// Dispatch an event; returns the batch's length.
         #[no_mangle]
@@ -1256,7 +1252,7 @@ macro_rules! host {
         /// body (or the message). Returns the batch's length.
         #[no_mangle]
         pub extern "C" fn exact_fulfill(ticket: f64, kind: u32, status: u32, hlen: u32, blen: u32, now_ms: f64, asked_at: f64, after_ms: u32, timeout_ms: u32) -> u32 {
-            EXACT_BRIDGE.with(|b| b.borrow_mut().fulfill(ticket, kind, status, hlen as usize, blen as usize, now_ms, (asked_at, after_ms, timeout_ms)))
+            EXACT_BRIDGE.with(|b| b.borrow_mut().fulfill(ticket, kind, status, (hlen as usize, blen as usize), now_ms, (asked_at, after_ms, timeout_ms)))
         }
 
         /// Whether the runner still holds request `ticket`: the page asks

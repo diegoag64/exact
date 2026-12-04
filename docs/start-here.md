@@ -53,7 +53,7 @@ For an SDK-named folder such as `exact`, `--name Everbloom` supplies the crate p
 a prefix that still collides gains `-app`. The prefix stays in `package.json`'s `name` across
 updates and directory renames. Authored host crates keep their own names.
 `bun <exact2>/scripts/exact.mjs setup` takes a few minutes, a first macOS or iOS build ten to fifteen on a laptop, later builds a minute or two.
-A machine without Rust can check a Contract and TypeScript app and build it for the web with matching prebuilt tools. From the app directory, `bun <exact2>/scripts/exact.mjs setup --check --platform web` reports the tools available for this checkout. Native builds and apps containing Rust need the Rust toolchain.
+A machine without Rust can check a Contract and TypeScript app and build it for the web with matching prebuilt tools. From the app directory, `bun <exact2>/scripts/exact.mjs setup --platform web` installs what the web needs, and with `--check` reports it. Native builds and apps containing Rust need the Rust toolchain.
 Before a platform's first build, `bun <exact2>/scripts/exact.mjs setup --check --platform ios` (or `macos`, `android`, …) names what it lacks, the Xcode it needs among them: `exact new`'s table shows the web's rows alone. On a booted iOS simulator, the check also reports accessibility settings that slow [app launches](recipes/porting-and-release.md). A build for a phone (`share`, `ios --device`) needs more than a simulator's: add `--device`.
 Run each once and let it finish, in the background with a completion notification if your tool has one, rather than polling its log.
 
@@ -125,6 +125,11 @@ that link from authored Cargo workspaces. Run
 refreshes installed `file:` packages before checkout code consumes them. An older Android
 scaffold moves `canvas_jni!` to `exact-painted`; an authored dependency form gets the manual
 edit in the report. `update` also reports lock drift; `bun exact.mjs lock` refreshes it.
+When `update` or `new <path> --update` changes the Exact pin for an Android app with
+`gradle.lockfile`, it suggests `bun exact.mjs android --write-locks` if Exact's Android
+build, package-manifest, or packager files differ (including comment edits) or cannot be
+compared. Gradle remains the authority during packaging and catches third-party or
+plan-selected dependency changes the notice can miss.
 
 Keep scratch files in `.exact/` and helper scripts you commit (a screenshot comparer) in
 `tools/`: neither makes the build stale. Other files you add may (a Python helper under
@@ -183,7 +188,8 @@ or `app.ts` edit updates the running app without rebuilding the APK.
 
 A bare `bun exact.mjs verify`, `test` or `agent` runs on a target `app.json` names:
 the web when it names the web or nothing, else the first that runs on this machine (iOS,
-Windows or Android; for `test` and `agent`, macOS and Linux too). There is no `verify macos` or `verify linux`. Inspect the launched native app for
+Windows or Android; for `test` and `agent`, also macOS on a Mac and Linux on a Mac or
+Linux). There is no `verify macos` or `verify linux`. Inspect the launched native app for
 features that headless checks cannot exercise, such as hardware capture or native
 panels, and say what remains untested. Read the whole verification report:
 counted findings can accompany exit zero. Fix app findings for at most three
@@ -201,7 +207,7 @@ bun exact.mjs contract vocab for match persist grouped-form choice   # keywords,
 bun exact.mjs contract vocab timers dates-and-days task        # a timer, a day's log
 ```
 
-For EAS Build, use [iOS](recipes/eas-ios.md) or [Android](recipes/eas-android.md).
+For Expo Build, use [iOS](recipes/expo-build-ios.md) or [Android](recipes/expo-build-android.md).
 
 |Pattern|Already has|
 |---|---|

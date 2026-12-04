@@ -7,48 +7,90 @@ import { cargoBakeInputs } from './cargo-dep-info.mjs';
 import { cargoDiagnosticFilter, cargoDiagnosticsCommand } from './cargo-check.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, relative, resolve } from 'node:path';
 import { classifyArtifacts, buildBake, bakeOutput, bakeTarget, pendingBuildInputs } from './app.mjs';
 import { pinned } from './test-workspace.mjs';
 import { fileURLToPath } from 'node:url';
-import { copyStaticTreeIfPresent, syncStaticTree } from '../host/web/serve.mjs';
+import { packageStaticTrees } from '../host/web/serve.mjs';
 
-test.each([
-  ['host/web-js/build.mjs', "for (const tree of ['assets', 'deck']) copyStaticTreeIfPresent", '\nif (devReload)', '', ['assets', 'deck'], false],
-  ['host/windows/build.mjs', "  for (const name of ['assets','deck'])", '\n  copyShaders', '', ['assets', 'deck'], true],
-  ['host/apple/watch.mjs', '    for (const entry of entries) copyFileSync', '\n    const appInfo', '', ['assets', 'deck'], false],
-  ['host/apple-painted/build.mjs', "  writeFileSync(resolve(bundle, 'Contents/Info.plist')", "\n  run('codesign'", 'Contents/Resources', ['assets'], true],
-  ['scripts/agent-android.mjs', "  copyStaticTreeIfPresent(resolve(app.dir, 'assets')", "\n  // The modules' shader text", 'assets/app', ['assets'], false],
-])('%s packages static files without Finder metadata', async (file, start, end, prefix, folders, reused) => {
-  const root = mkdtempSync(resolve(import.meta.dir, '../target/static-package-'));
+test('a package takes the app\'s named static trees whole, without Finder metadata', () => {
+  const root = realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-static-package-')));
   const appDir = resolve(root, 'app'), output = resolve(root, 'output');
   try {
-    mkdirSync(resolve(output, 'Contents/Resources'), { recursive: true });
-    for (const folder of folders) {
+    for (const folder of ['assets', 'deck']) {
       const tree = resolve(appDir, folder);
       mkdirSync(resolve(tree, 'nested'), { recursive: true });
-      for (const name of ['.DS_Store', 'nested/.DS_Store', 'nested/.config', 'image.png']) writeFileSync(resolve(tree, name), name);
-      if (reused) {
-        mkdirSync(resolve(output, prefix, folder, 'nested'), { recursive: true });
-        for (const name of ['.DS_Store', 'nested/.DS_Store']) writeFileSync(resolve(output, prefix, folder, name), 'old metadata');
-      }
+      for (const name of ['.DS_Store', 'nested/.DS_Store', 'nested/.config', 'image.png']) writeFileSync(resolve(tree, name), `${folder}:${name}`);
     }
-    // Run the packaging step itself; the native toolchains are outside this test.
-    const source = readFileSync(resolve(import.meta.dir, '..', file), 'utf8');
-    const from = source.indexOf(start), to = source.indexOf(end, from);
-    assert.ok(from >= 0 && to > from, `${file}: packaging step`);
-    const bindings = { cpSync, copyFileSync, existsSync, mkdirSync, writeFileSync, resolve, dirname, copyStaticTreeIfPresent, syncStaticTree,
-      app: { dir: appDir }, appDir, output, out: output, bundle: output, staged: output,
-      launchWeb: [], entries: [], live: false, gpu: null, ts: false, macInfoPlist: () => '' };
-    await new (async function () {}).constructor(...Object.keys(bindings), source.slice(from, to))(...Object.values(bindings));
-    for (const folder of folders) {
-      const tree = resolve(output, prefix, folder);
+    mkdirSync(resolve(appDir, 'unnamed'), { recursive: true });
+    writeFileSync(resolve(appDir, 'unnamed/ignored.txt'), 'skip');
+
+    // Fresh output: named trees copy without Finder metadata; unnamed and absent trees do not appear.
+    packageStaticTrees(appDir, output, ['assets', 'deck', 'absent']);
+    for (const folder of ['assets', 'deck']) {
+      const tree = resolve(output, folder);
       assert.equal(existsSync(resolve(tree, '.DS_Store')), false);
       assert.equal(existsSync(resolve(tree, 'nested/.DS_Store')), false);
-      for (const name of ['nested/.config', 'image.png']) assert.equal(readFileSync(resolve(tree, name), 'utf8'), name);
+      for (const name of ['nested/.config', 'image.png']) assert.equal(readFileSync(resolve(tree, name), 'utf8'), `${folder}:${name}`);
     }
+    assert.equal(existsSync(resolve(output, 'unnamed')), false);
+    assert.equal(existsSync(resolve(output, 'absent')), false);
+
+    // Reused output: stale metadata, dropped files and a tree the app removed all leave the output.
+    for (const name of ['.DS_Store', 'nested/.DS_Store', 'dropped.txt']) writeFileSync(resolve(output, 'assets', name), 'stale');
+    writeFileSync(resolve(appDir, 'assets/image.png'), 'assets:updated.png');
+    rmSync(resolve(appDir, 'deck'), { recursive: true });
+    packageStaticTrees(appDir, output, ['assets', 'deck']);
+    for (const name of ['.DS_Store', 'nested/.DS_Store', 'dropped.txt']) assert.equal(existsSync(resolve(output, 'assets', name)), false);
+    assert.equal(readFileSync(resolve(output, 'assets/nested/.config'), 'utf8'), 'assets:nested/.config');
+    assert.equal(readFileSync(resolve(output, 'assets/image.png'), 'utf8'), 'assets:updated.png');
+    assert.equal(existsSync(resolve(output, 'deck')), false);
+    assert.equal(existsSync(resolve(output, 'unnamed')), false);
+
+    // Preconditions check every name first; refused calls and links leave the last-good output untouched.
+    const outputSnapshot = () => readdirSync(output, { recursive: true }).sort().map((file) => {
+      const path = resolve(output, file);
+      return [file, statSync(path).isFile() ? readFileSync(path, 'utf8') : null];
+    });
+    const kept = outputSnapshot();
+    const refuses = (call, expected) => {
+      assert.throws(call, (error) => error instanceof TypeError && error.message.includes(expected));
+      assert.deepEqual(outputSnapshot(), kept);
+    };
+    refuses(() => packageStaticTrees(appDir, output), 'undefined');
+    for (const bad of ['assets', ['../escape'], ['nested/tree'], ['C:/photos']]) {
+      refuses(() => packageStaticTrees(appDir, output, bad), JSON.stringify(bad));
+    }
+    writeFileSync(resolve(appDir, 'assets/image.png'), 'assets:Updated.png');
+    refuses(() => packageStaticTrees(appDir, output, ['assets', 'C:/photos']), '["assets","C:/photos"]');
+    assert.equal(readFileSync(resolve(output, 'assets/image.png'), 'utf8'), 'assets:updated.png');
+    writeFileSync(resolve(appDir, 'assets/image.png'), 'assets:updated.png');
+    if (process.platform !== 'win32') {
+      const outside = resolve(root, 'outside.txt');
+      writeFileSync(outside, 'private');
+      symlinkSync(outside, resolve(appDir, 'assets/link.txt'));
+      assert.throws(() => packageStaticTrees(appDir, output, ['assets']), /cannot be symlinks/);
+      assert.equal(readFileSync(resolve(output, 'assets/image.png'), 'utf8'), 'assets:updated.png');
+      assert.deepEqual(outputSnapshot(), kept);
+      rmSync(resolve(appDir, 'assets/link.txt'));
+    }
+
+    // Each entry is read once: the name checked is the name packaged, or the name the refusal quotes.
+    writeFileSync(resolve(appDir, 'assets/image.png'), 'assets:Updated.png');
+    let reads = 0;
+    const changing = ['assets'];
+    Object.defineProperty(changing, 0, { enumerable: true, get: () => (++reads === 1 ? 'assets' : 'nested/tree') });
+    packageStaticTrees(appDir, output, changing);
+    assert.equal(reads, 1);
+    assert.equal(readFileSync(resolve(output, 'assets/image.png'), 'utf8'), 'assets:Updated.png');
+    assert.equal(existsSync(resolve(output, 'nested')), false);
+    let refusedReads = 0;
+    const refused = ['nested/tree'];
+    Object.defineProperty(refused, 0, { enumerable: true, get: () => (++refusedReads === 1 ? 'nested/tree' : 'assets') });
+    assert.throws(() => packageStaticTrees(appDir, output, refused), (error) => error instanceof TypeError && error.message.includes('["nested/tree"]'));
+    assert.equal(refusedReads, 1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -305,10 +347,11 @@ test.skipIf(!process.env.EXACT_ASSET_BAKE_TEST)('creating optional asset roots r
     const receiptPath = resolve(output, `web-${target}.json`);
     bake();
     // Packaging recopies receipts even for a cache hit; measure Cargo's actual OUT_DIR.
-    const builds = resolve(app.target, target, 'debug/build');
-    const unit = readdirSync(builds).find(name => name.startsWith('asset-roots-web-') && (() => {
-      try { return readFileSync(resolve(builds, name, 'output'), 'utf8').includes(dir); } catch { return false; }
-    })());
+    const builds = resolve(app.target, target, 'debug/build/asset-roots-web');
+    const unit = readdirSync(builds).find(hash => {
+      const stdout = resolve(builds, hash, 'run/stdout');
+      return existsSync(stdout) && readFileSync(stdout, 'utf8').includes(dir);
+    });
     assert.ok(unit);
     const bakedPath = resolve(builds, unit, 'out/compat.json');
     let before = statSync(bakedPath, { bigint: true }).mtimeNs;
@@ -332,10 +375,10 @@ function watchFixture(use) {
   const dir=mkdtempSync(resolve(tmpdir(),'watch-'));
   try {
     const out=resolve(dir,'out'), watched=resolve(dir,'watched'), target=resolve(dir,'target');
-    for(const path of [out,watched,target])mkdirSync(path);
+    for(const path of [out,watched,target,resolve(out,'../run')])mkdirSync(path);
     const pkg={id:'watch',manifest_path:resolve(dir,'Cargo.toml'),targets:[{kind:['custom-build']}]};
     const env={CARGO_TARGET_DIR:target,EXACT_BAKE_OUTPUT:resolve(dir,'bake')};
-    writeFileSync(resolve(out,'../output'),`cargo:rerun-if-changed=${watched}\n`);
+    writeFileSync(resolve(out,'../run/stdout'),`cargo:rerun-if-changed=${watched}\n`);
     const messages=[{reason:'build-script-executed',package_id:pkg.id,out_dir:out}];
     const prepare=()=>cargoBakeInputs(pkg,'target','dev',env);
     use({dir,out,watched,env,messages,prepare,pkg});
@@ -362,7 +405,7 @@ test.skipIf(process.platform === 'win32')('a watched directory follows inner dir
 test('disappearance after metadata records a missing input and a stable revision',()=>watchFixture(({out,watched,env,messages,prepare,pkg})=>{
   const path=resolve(watched,'vanish');
   // A directly watched missing path must contribute a row, even without a parent watch.
-  writeFileSync(resolve(out,'../output'),`cargo:rerun-if-changed=${path}\n`);
+  writeFileSync(resolve(out,'../run/stdout'),`cargo:rerun-if-changed=${path}\n`);
   writeFileSync(path,'content');prepare()(messages);
   const script=`import {mock} from 'bun:test'; import * as fs from 'node:fs';
     const read=fs.readFileSync, remove=fs.rmSync;
@@ -451,96 +494,58 @@ test.skipIf(!process.env.EXACT_BAKE_CACHE_TEST)('native bakes stay fresh and ret
   } finally { rmSync(dir, {recursive:true, force:true}); }
 }, 180000);
 
-test.each(['rlib', 'staticlib', 'executable', 'windows-executable', 'build-script', 'windows-build-script'].flatMap(kind => [null, 'intermediate', 'output/intermediate', '.'].map(split => [kind, split])))('copied %s roots with build directory %s require unique compiler dep-info', async (kind, split) => {
-  const { unitDepInfo } = await import('./app.mjs');
-  const root = mkdtempSync(resolve(tmpdir(), 'exact-unit-dep-'));
-  try {
-    const metadata = {target_directory:resolve(root, 'output'), build_directory:resolve(root, split ?? 'output')};
-    const custom = kind.endsWith('build-script'), folder = custom ? 'release/build/script-a11ce' : 'release';
-    const dir = resolve(custom ? metadata.build_directory : metadata.target_directory, folder);
-    const deps = custom ? dir : resolve(metadata.build_directory, folder, 'deps'), src = resolve(root, custom ? 'build.rs' : 'src/main.rs');
-    mkdirSync(dir, {recursive:true});
-    mkdirSync(deps, {recursive:true});
-    const executable = custom || kind.endsWith('executable'), target = custom ? 'build-script-build' : executable ? 'game-native' : 'game_apple';
-    const suffix = kind.startsWith('windows-') ? '.exe' : '';
-    const extension = kind === 'staticlib' ? '.a' : '.rlib';
-    const artifact = resolve(dir, executable ? target + suffix : `lib${target}${extension}`);
-    writeFileSync(artifact, 'selected unit');
-    const message = {filenames:[artifact],
-      executable:executable && !custom ? artifact : null, target:{name:target, src_path:src,kind:custom ? ['custom-build'] : []}};
-    writeFileSync(resolve(dir, `${target}.d`), `${artifact}: ${src}\n`);
-    const unit = (hash, bytes, source = src) => {
-      const name = `${target.replaceAll('-', '_')}-${hash}`, dep = resolve(deps, `${name}.d`);
-      writeFileSync(resolve(deps, executable ? name + suffix : `lib${name}${extension}`), bytes);
-      writeFileSync(dep, `${dep}: ${source}\n\n# env-dep:EXACT_UPDATE_TRUST=development\n`);
-      return dep;
-    };
-    unit('deadbeef', 'another unit');
-    assert.throws(() => unitDepInfo(message, root, metadata), /no matching rustc unit/);
-    const expected = unit('a11ce', 'selected unit', resolve(root, 'old/main.rs'));
-    assert.throws(() => unitDepInfo(message, root, metadata), /no matching rustc unit/);
-    writeFileSync(expected, `${resolve(root, 'copied.d')}: ${src}\n`);
-    assert.throws(() => unitDepInfo(message, root, metadata), /no matching rustc unit/);
-    unit('a11ce', 'selected unit');
-    assert.equal(unitDepInfo(message, root, metadata), expected);
-    assert.match(readFileSync(unitDepInfo(message, root, metadata), 'utf8'), /env-dep:EXACT_UPDATE_TRUST=development/);
-    unit('aabbcc', 'selected unit');
-    assert.throws(() => unitDepInfo(message, root, metadata), /ambiguous rustc unit/);
-  } finally { rmSync(root, {recursive:true, force:true}); }
-});
-
-test.each(['wasm', 'cdylib', 'dylib', 'windows-cdylib', 'executable', 'windows-executable'].flatMap(kind => [null, 'intermediate', 'output/intermediate'].map(split => [kind, split])))('copied %s with build directory %s requires unique compiler evidence', async (kind, split) => {
+test.each(['rlib', 'staticlib', 'wasm', 'cdylib', 'dylib', 'windows-cdylib', 'executable', 'windows-executable'].flatMap(kind => [null, 'intermediate', 'output/intermediate', '.'].map(split => [kind, split])))('copied %s with build directory %s requires unique compiler evidence', async (kind, split) => {
   const { compilerPaths, unitDepInfo } = await import('./app.mjs');
   const root = mkdtempSync(resolve(tmpdir(), 'exact-copied-dep-'));
   try {
     const metadata = {target_directory:resolve(root, 'output'), build_directory:resolve(root, split ?? 'output'),
       packages:[{id:'game-id', name:'game-gpu'}]};
-    const executable = kind.endsWith('executable'), extension = {wasm:'.wasm', cdylib:'.so', dylib:'.dylib', 'windows-cdylib':'.dll', 'windows-executable':'.exe'}[kind] ?? '';
-    const folder = {wasm:'wasm32-unknown-unknown/web', cdylib:'aarch64-linux-android/release', dylib:'aarch64-apple-darwin/release', 'windows-cdylib':'x86_64-pc-windows-msvc/release'}[kind] ?? 'release', name = (kind === 'cdylib' || kind === 'dylib' ? 'libgame_gpu' : 'game_gpu') + extension;
+    const executable = kind.endsWith('executable'), extension = {rlib:'.rlib', staticlib:'.a', wasm:'.wasm', cdylib:'.so', dylib:'.dylib', 'windows-cdylib':'.dll', 'windows-executable':'.exe'}[kind] ?? '';
+    const folder = {wasm:'wasm32-unknown-unknown/web', cdylib:'aarch64-linux-android/release', dylib:'aarch64-apple-darwin/release', 'windows-cdylib':'x86_64-pc-windows-msvc/release'}[kind] ?? 'release', name = (['rlib', 'staticlib', 'cdylib', 'dylib'].includes(kind) ? 'libgame_gpu' : 'game_gpu') + extension;
     const dir = resolve(metadata.target_directory, folder), src = resolve(root, executable ? 'gpu/src/main.rs' : 'gpu/src/lib.rs');
     mkdirSync(dir, {recursive:true});
     const artifact = resolve(dir, executable ? 'game-gpu' + extension : name);
+    const selectedTime = 1_700_000_000;
     writeFileSync(artifact, 'selected product');
+    utimesSync(artifact, selectedTime, selectedTime);
     const message = {package_id:'game-id', filenames:[artifact], executable:executable ? artifact : null, target:{name:executable ? 'game-gpu' : 'game_gpu', src_path:src}};
-    const unit = (hash, bytes, source = src) => {
+    const unit = (hash, bytes, source = src, mtime = selectedTime) => {
       const out = resolve(metadata.build_directory, folder, 'build/game-gpu', hash, 'out');
       mkdirSync(out, {recursive:true});
-      writeFileSync(resolve(out, name), bytes);
+      const product = resolve(out, name);
+      writeFileSync(product, bytes);
+      utimesSync(product, mtime, mtime);
       const dep = resolve(out, 'game_gpu.d');
       writeFileSync(dep, `${dep}: ${source} ${root}/gpu/src/nested.rs\n# env-dep:EXACT_GAME_PARANOID=0\n`);
       return dep;
     };
-    unit('deadbeef', 'another product');
+    unit('deadbeef00000000', 'another product');
     assert.throws(() => unitDepInfo(message, root, metadata), /no matching rustc unit/);
-    const expected = unit('a11ce', 'selected product', resolve(root, 'old/lib.rs'));
+    const expected = unit('a11ce00000000000', 'selected product', resolve(root, 'old/lib.rs'));
     assert.throws(() => unitDepInfo(message, root, metadata), /no matching rustc unit/);
-    unit('a11ce', 'selected product');
+    unit('a11ce00000000000', 'selected product');
     writeFileSync(expected, `${artifact}: ${src}\n`);
     assert.throws(() => unitDepInfo(message, root, metadata), /no matching rustc unit/);
-    unit('a11ce', 'selected product');
-    const deps = resolve(metadata.build_directory, folder, 'deps'), stale = resolve(deps, 'game_gpu.d');
-    mkdirSync(deps, {recursive:true}); writeFileSync(resolve(deps, name), 'another toolchain'); writeFileSync(stale, `${stale}: ${src}\n`);
+    unit('a11ce00000000000', 'selected product');
     assert.equal(unitDepInfo(message, root, metadata), expected);
     assert.deepEqual(compilerPaths(readFileSync(expected, 'utf8'), root), [src, resolve(root, 'gpu/src/nested.rs')]);
     assert.match(readFileSync(expected, 'utf8'), /env-dep:EXACT_GAME_PARANOID=0/);
-    unit('aabbcc', 'selected product');
+    unit('aabbcc0000000000', 'selected product', src, selectedTime + 1);
+    assert.equal(unitDepInfo(message, root, metadata), expected);
+    unit('aabbcc0000000000', 'selected product');
     assert.throws(() => unitDepInfo(message, root, metadata), /ambiguous rustc unit/);
-    if (!executable) {
-      writeFileSync(resolve(deps, name), 'selected product');
-      assert.equal(unitDepInfo(message, root, metadata), stale, 'the unit Cargo copied out of deps/');
-    }
   } finally { rmSync(root, {recursive:true, force:true}); }
 });
 
-test('watch archives from nightly require matching bytes and the exact compiler unit', async () => {
+test('a copied Watch archive resolves a hashed unit with matching bytes', async () => {
   const { unitDepInfo } = await import('./app.mjs');
   const root = mkdtempSync(resolve(tmpdir(), 'exact-watch-dep-'));
   try {
     const directory = resolve(root, 'aarch64-apple-watchos-sim/host-dev');
-    const out = resolve(directory, 'build/caltrain-apple/a11ce/out');
+    const out = resolve(directory, 'build/caltrain-apple/a11ce00000000000/out');
     mkdirSync(out, { recursive: true });
-    const file = resolve(directory, 'libcaltrain_apple.a'), unit = resolve(out, 'libcaltrain_apple-a11ce.a');
-    const dep = resolve(out, 'caltrain_apple-a11ce.d'), src = resolve(root, 'lib.rs');
+    const file = resolve(directory, 'libcaltrain_apple.a'), unit = resolve(out, 'libcaltrain_apple-a11ce00000000000.a');
+    const dep = resolve(out, 'caltrain_apple-a11ce00000000000.d'), src = resolve(root, 'lib.rs');
     const metadata = { target_directory: root, build_directory: root, packages: [{ id: 'caltrain', name: 'caltrain-apple' }] };
     const message = { package_id: 'caltrain', filenames: [file], target: { name: 'caltrain_apple', src_path: src } };
     writeFileSync(file, 'selected archive'); writeFileSync(unit, 'different bytes');
@@ -553,42 +558,20 @@ test('watch archives from nightly require matching bytes and the exact compiler 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('a cdylib copied out of deps finds its unit dep-info by its bytes', async () => {
-  const { unitDepInfo } = await import('./app.mjs');
-  const root = realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-cdylib-dep-')));
-  try {
-    // A game's GPU crate: Cargo reports target/<profile>/libgame_gpu.dylib, a copy of deps/libgame_gpu-<hash>.dylib,
-    // whose unit dep-info is deps/game_gpu-<hash>.d (and the summary beside the copy is libgame_gpu.d, not game_gpu.d).
-    const out = resolve(root, 'target/aarch64-apple-ios/host-dev'), deps = resolve(out, 'deps'), src = resolve(root, 'gpu/src/lib.rs');
-    mkdirSync(deps, { recursive: true });
-    const artifact = resolve(out, 'libgame_gpu.dylib');
-    writeFileSync(artifact, 'dylib'); writeFileSync(resolve(deps, 'libgame_gpu-68d7406e.dylib'), 'dylib');
-    const dep = resolve(deps, 'game_gpu-68d7406e.d');
-    writeFileSync(dep, `${dep}: ${src}\n${resolve(deps, 'libgame_gpu-68d7406e.dylib')}: ${src}\n`);
-    writeFileSync(resolve(out, 'libgame_gpu.d'), `${artifact}: ${src}\n`);
-    const metadata = { target_directory: resolve(root, 'target'), build_directory: resolve(root, 'target') };
-    const message = { filenames: [artifact], executable: null, target: { name: 'game-gpu', src_path: src } };
-    assert.equal(unitDepInfo(message, root, metadata), dep);
-    // A unit with other bytes is another build's, never this product's.
-    writeFileSync(resolve(deps, 'libgame_gpu-68d7406e.dylib'), 'other');
-    assert.throws(() => unitDepInfo(message, root, metadata), /no matching rustc unit dep-info for game-gpu/);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
 test('rustc unit dep-info written under another spelling of the same directory still matches', async () => {
   const { unitDepInfo } = await import('./app.mjs');
   const root = mkdtempSync(resolve(tmpdir(), 'exact-spelled-dep-')), alias = root + '-alias';
   try {
     // Cargo wrote the unit through one spelling (macOS's /private/tmp); the build asks through another (/tmp).
     symlinkSync(root, alias);
-    const out = resolve(root, 'out/release'), deps = resolve(out, 'deps');
-    mkdirSync(deps, { recursive: true });
+    const out = resolve(root, 'out/release'), unit = resolve(out, 'build/leaf/a11ce00000000000/out');
+    mkdirSync(unit, { recursive: true });
     const src = resolve(root, 'src/lib.rs'), artifact = resolve(out, 'libleaf.rlib');
-    writeFileSync(artifact, 'unit'); writeFileSync(resolve(deps, 'libleaf-a11ce.rlib'), 'unit');
-    const dep = resolve(deps, 'leaf-a11ce.d');
+    writeFileSync(artifact, 'unit'); writeFileSync(resolve(unit, 'libleaf-a11ce00000000000.rlib'), 'unit');
+    const dep = resolve(unit, 'leaf-a11ce00000000000.d');
     writeFileSync(dep, `${dep}: ${src}\n`);
-    const metadata = { target_directory: resolve(alias, 'out'), build_directory: resolve(alias, 'out') };
-    const message = { filenames: [resolve(alias, 'out/release/libleaf.rlib')], executable: null, target: { name: 'leaf', src_path: resolve(alias, 'src/lib.rs') } };
+    const metadata = { target_directory: resolve(alias, 'out'), build_directory: resolve(alias, 'out'), packages: [{ id: 'leaf', name: 'leaf' }] };
+    const message = { package_id: 'leaf', filenames: [resolve(alias, 'out/release/libleaf.rlib')], executable: null, target: { name: 'leaf', src_path: resolve(alias, 'src/lib.rs') } };
     assert.equal(realpathSync(unitDepInfo(message, alias, metadata)), realpathSync(dep));
     writeFileSync(dep, `${dep}: ${resolve(root, 'src/other.rs')}\n`);
     assert.throws(() => unitDepInfo(message, alias, metadata), /no matching rustc unit dep-info for leaf; searched target directory /);
@@ -600,14 +583,14 @@ test('a target directory copied from another checkout names where it was built',
   const root = realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-moved-dep-')));
   try {
     const first = resolve(root, 'first/target'), second = resolve(root, 'second/target'), src = resolve(root, 'registry/leaf/src/lib.rs');
-    const deps = resolve(second, 'debug/deps'), artifact = resolve(deps, 'libleaf-a11ce.rlib'), dep = resolve(deps, 'leaf-a11ce.d');
-    mkdirSync(deps, { recursive: true });
+    const unit = resolve(second, 'debug/build/leaf/a11ce00000000000/out'), artifact = resolve(unit, 'libleaf-a11ce00000000000.rlib'), dep = resolve(unit, 'leaf-a11ce00000000000.d');
+    mkdirSync(unit, { recursive: true });
     writeFileSync(artifact, 'unit');
     const metadata = { target_directory: second, build_directory: second };
     const message = { filenames: [artifact], executable: null, target: { name: 'leaf', src_path: src } };
     writeFileSync(dep, `${resolve(root, 'other.d')}: ${src}\n`);
     assert.throws(() => unitDepInfo(message, resolve(root, 'second'), metadata), /rebuild the stale Cargo unit/);
-    writeFileSync(dep, `${resolve(first, 'debug/deps/leaf-a11ce.d')}: ${src}\n`);
+    writeFileSync(dep, `${resolve(first, 'debug/build/leaf/a11ce00000000000/out/leaf-a11ce00000000000.d')}: ${src}\n`);
     assert.throws(() => unitDepInfo(message, resolve(root, 'second'), metadata),
       { message: `no matching rustc unit dep-info for leaf; searched target directory ${second}; ${second} was built at ${first}: delete it and build again` });
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -619,14 +602,15 @@ test.each([null, 'intermediate', 'output/intermediate'])('rustc unit dep-info ac
   const root = mkdtempSync(resolve(tmpdir(), 'exact unit dep '));
   try {
     const metadata = {target_directory:resolve(root, 'output'), build_directory:resolve(root, split ?? 'output')};
-    mkdirSync(metadata.build_directory, {recursive:true});
-    const source = resolve(root, 'lib.rs'), artifact = resolve(metadata.build_directory, 'libspace_unit.rlib');
+    const unit = resolve(metadata.build_directory, 'release/build/space-unit/a11ce00000000000/out');
+    mkdirSync(unit, {recursive:true});
+    const source = resolve(root, 'lib.rs'), artifact = resolve(unit, 'libspace_unit.rlib');
     writeFileSync(source, 'pub fn value() -> u32 { 1 }');
     const result = spawnSync('rustc', ['--crate-name', 'space_unit', '--crate-type', 'lib',
-      '--emit=dep-info,link', source, '--out-dir', metadata.build_directory], {encoding:'utf8'});
+      '--emit=dep-info,link', source, '--out-dir', unit], {encoding:'utf8'});
     assert.equal(result.status, 0, result.stderr);
     const message = {filenames:[artifact], target:{name:'space_unit', src_path:source}};
-    assert.equal(unitDepInfo(message, root, metadata), resolve(metadata.build_directory, 'space_unit.d'));
+    assert.equal(unitDepInfo(message, root, metadata), resolve(unit, 'space_unit.d'));
   } finally { rmSync(root, {recursive:true, force:true}); }
 }, 60_000);
 
@@ -1342,8 +1326,6 @@ test('game web, release and unwired gpu-dev bakes never open registry generation
       import {readFileSync} from 'node:fs';
       let calls=0, lints=0, receipts=0;
       const builds=[];
-      mock.module(${JSON.stringify(resolve(import.meta.dir,'../game/app/crates.mjs'))},()=>({keptGameCrates(){calls++;return {take(){calls++;},keep(){calls++;}};}}));
-      mock.module(${JSON.stringify(resolve(import.meta.dir,'../game/app/shells.mjs'))},()=>({gameCargoEnv(e){return e;},gameDefaults(){},prepareGame(){},lintGame(){lints++;}}));
       const appPath=${JSON.stringify(resolve(import.meta.dir,'app.mjs'))}, checkPath=${JSON.stringify(resolve(import.meta.dir,'cargo-check.mjs'))};
       // Each stub is written into the module that defines its function, and the check refuses a run without both.
       const stubbed=new Set();
@@ -1366,6 +1348,10 @@ test('game web, release and unwired gpu-dev bakes never open registry generation
           return {contents:source,loader:'js'};
         });
       }});
+      const cratesPath=${JSON.stringify(resolve(import.meta.dir,'../game/app/crates.mjs'))}, shellsPath=${JSON.stringify(resolve(import.meta.dir,'../game/app/shells.mjs'))};
+      const crates={...await import(cratesPath)}, shells={...await import(shellsPath)};
+      mock.module(cratesPath,()=>({...crates,keptGameCrates(){calls++;return {take(){calls++;},keep(){calls++;}};}}));
+      mock.module(shellsPath,()=>({...shells,gameCargoEnv(e){return e;},gameDefaults(){},prepareGame(){},lintGame(){lints++;}}));
       const {buildBake}=await import(appPath);
       assert.deepEqual([...stubbed].sort(),['buildCommand','completeBuild']);
       const dir=${JSON.stringify(dir)};

@@ -552,7 +552,7 @@ final class BatchDecodeTests: XCTestCase {
     }
 
     func testGeneratedInlineStyleDispatchAndDeferredHeight() throws {
-        let style = #"{"line_height":1.5,"font_size":20,"font_weight":650,"font_family":2,"font_stretch":1.25,"font_style":"italic","letter_spacing":0.5,"font_variant_numeric":3,"font_variant_ligatures":2,"font_optical_sizing":"none","font_variation_settings":[],"font_feature_settings":[],"visibility":"hidden","user_select":"all","outline_style":"none","text_decoration_line":"underline","text_color":[1,2,3,4],"background_color":[[5,6,7,8],[9,10,11,12]],"border_color_left":[1,2,3,4],"border_style_right":"dashed","border_radius_bottom_right":5,"text_shadow":{"o":[1,2],"b":3},"text_stroke_width":2,"text_stroke_color":[3,4,5,6],"future":{"ignored":true}}"#
+        let style = #"{"line_height":1.5,"font_size":20,"font_weight":650,"font_family":2,"font_stretch":1.25,"font_style":"italic","letter_spacing":0.5,"font_variant_numeric":3,"font_variant_ligatures":2,"font_optical_sizing":"none","font_variation_settings":[],"font_feature_settings":[],"visibility":"hidden","user_select":"all","outline_style":"none","text_decoration_line":"underline","text_decoration_style":"dotted","text_decoration_color":[47,107,255,255],"text_decoration_thickness":2,"text_underline_offset":6,"text_color":[1,2,3,4],"background_color":[[5,6,7,8],[9,10,11,12]],"border_color_left":[1,2,3,4],"border_style_right":"dashed","border_radius_bottom_right":5,"text_shadow":{"o":[1,2],"b":3},"text_stroke_width":2,"text_stroke_color":[3,4,5,6],"future":{"ignored":true}}"#
         for op in ["{\"op\":\"paragraph\",\"runs\":[{\"id\":2,\"parent\":1,\"opacity\":0.4,\"style\":\(style)}]}",
                    "{\"runs\":[{\"style\":\(style),\"opacity\":0.4,\"parent\":1,\"id\":2}],\"op\":\"paragraph\"}"] {
             let batch = Batch.decode(Data("{\"ops\":[\(op)]}".utf8))
@@ -567,6 +567,10 @@ final class BatchDecodeTests: XCTestCase {
             XCTAssertTrue(row.selectsAll); XCTAssertTrue(row.outlineNone)
             XCTAssertEqual(row.opacity, 0.4)
             XCTAssertEqual(run.decoration, "underline"); XCTAssertTrue(row.fixedInk)
+            XCTAssertEqual(row.paint.decorationStyle, .dotted)
+            XCTAssertEqual(row.paint.decorationColor, [47,107,255,255])
+            XCTAssertEqual(row.paint.decorationThickness, .points(2))
+            XCTAssertEqual(row.paint.underlineOffset, .fixed(px: 6, pct: 0))
             XCTAssertEqual(row.darkBackground, [9,10,11,12])
             XCTAssertEqual(row.borderColors[3], [1,2,3,4])
             XCTAssertEqual(row.paint.shadow, [1,2,3]); XCTAssertEqual(row.paint.strokeWidth, 2)
@@ -634,6 +638,210 @@ final class BatchDecodeTests: XCTestCase {
         XCTAssertEqual(reply.translate, 3); XCTAssertEqual(reply.scale, 4)
         XCTAssertEqual(reply.value?.values, [1,2,3]); XCTAssertEqual(reply.batch.timerDueMs, 123.25)
         XCTAssertNil(TransformDragReply(Data(#"{"batch":{"ops":[{}]}}"#.utf8)))
+    }
+
+    func testSimdStringAndIdBoundaries() throws {
+        // Exercise 16-byte SIMD string() and skip() across lengths 0..35 with
+        // ASCII, escapes, colons, "icc:" markers, UTF-8, and invalid controls.
+        for len in 0...35 {
+            let plain = String(repeating: "a", count: len)
+            let json = Data("\"\(plain)\"".utf8)
+            try json.withUnsafeBytes { raw in
+                var r = BatchReader(bytes: raw.bindMemory(to: UInt8.self))
+                XCTAssertEqual(try r.string(), plain)
+                try r.end()
+            }
+            try json.withUnsafeBytes { raw in
+                var r = BatchReader(bytes: raw.bindMemory(to: UInt8.self))
+                try r.skip()
+                try r.end()
+            }
+            // Escaped character at every offset 0...len
+            let escInput = Data("\"\(plain)\\n\(plain)\"".utf8)
+            try escInput.withUnsafeBytes { raw in
+                var r = BatchReader(bytes: raw.bindMemory(to: UInt8.self))
+                XCTAssertEqual(try r.string(), "\(plain)\n\(plain)")
+                try r.end()
+            }
+            try escInput.withUnsafeBytes { raw in
+                var r = BatchReader(bytes: raw.bindMemory(to: UInt8.self))
+                try r.skip()
+                try r.end()
+            }
+            // Multi-byte UTF-8 (2-, 3-, and 4-byte scalars) at every prefix offset
+            let utf8 = "\(plain)é—😀\(plain)"
+            let utf8Json = Data("\"\(utf8)\"".utf8)
+            try utf8Json.withUnsafeBytes { raw in
+                var r = BatchReader(bytes: raw.bindMemory(to: UInt8.self))
+                XCTAssertEqual(try r.string(), utf8)
+                try r.end()
+            }
+            try utf8Json.withUnsafeBytes { raw in
+                var r = BatchReader(bytes: raw.bindMemory(to: UInt8.self))
+                try r.skip()
+                try r.end()
+            }
+            // Unescaped control byte must be rejected at every offset
+            var bad = Array("\"\(plain)".utf8)
+            bad.append(0x07)
+            bad.append(contentsOf: "\(plain)\"".utf8)
+            try bad.withUnsafeBufferPointer { buf in
+                var r1 = BatchReader(bytes: buf)
+                XCTAssertThrowsError(try r1.string())
+                var r2 = BatchReader(bytes: buf)
+                XCTAssertThrowsError(try r2.skip())
+            }
+            // Invalid UTF-8 continuation byte must be rejected at every offset
+            var badUtf8 = Array("\"\(plain)".utf8)
+            badUtf8.append(0xC3)
+            badUtf8.append(0x28)
+            badUtf8.append(contentsOf: "\(plain)\"".utf8)
+            try badUtf8.withUnsafeBufferPointer { buf in
+                var r1 = BatchReader(bytes: buf)
+                XCTAssertThrowsError(try r1.string())
+                var r2 = BatchReader(bytes: buf)
+                XCTAssertThrowsError(try r2.skip())
+            }
+        }
+        // Raw "icc:" at every SIMD lane offset must bypass StyleCache
+        for pad in 0...20 {
+            let key = String(repeating: "k", count: max(1, pad))
+            let wire = Data("{\"\(key)\":\"icc:profile-\(pad).icc\"}".utf8)
+            try wire.withUnsafeBytes { raw in
+                var r = BatchReader(bytes: raw.bindMemory(to: UInt8.self))
+                let s = try r.style()
+                XCTAssertEqual(s[key]?.string, "icc:profile-\(pad).icc")
+                try r.end()
+            }
+        }
+        // Integer id() fast path and exact fallback boundaries
+        let validIds: [(String, UInt32)] = [
+            ("0", 0), ("1", 1), ("42", 42), ("999999999", 999_999_999),
+            ("1000000000", 1_000_000_000), ("4294967295", UInt32.max),
+            ("0.0", 0), ("1e3", 1000), ("-0", 0), (" 7 ", 7),
+        ]
+        for (rawId, expected) in validIds {
+            let data = Data(rawId.utf8)
+            try data.withUnsafeBytes { raw in
+                var r = BatchReader(bytes: raw.bindMemory(to: UInt8.self))
+                XCTAssertEqual(try r.id(), expected, rawId)
+                try r.end()
+            }
+        }
+        for badId in ["00", "01", "-1", "4294967296", "12.5", "", "abc"] {
+            let data = Data(badId.utf8)
+            try data.withUnsafeBytes { raw in
+                var r = BatchReader(bytes: raw.bindMemory(to: UInt8.self))
+                XCTAssertThrowsError(try { _ = try r.id(); try r.end() }(), badId)
+            }
+        }
+    }
+
+    func testBinaryWireRejectsMalformedFrames() {
+        // Truncated headers and malformed binary payloads must return "unreadable batch" cleanly.
+        let malformed: [[UInt8]] = [
+            [0xEB, 0x01],
+            [0xEB, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], // 13 bytes
+            [0xEB, 0x01, 99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], // wrong opsOffset
+            [0xEB, 0x01, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0x99], // unknown opcode
+            [0xEB, 0x01, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0x05, 1, 0, 0, 0, 0, 0, 0, 0], // styleIdx out of bounds
+            [0xEB, 0x01, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0x01, 1, 0, 0, 0, 0, 0, 0xC0, 0x7F, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], // NaN f32 in frame
+            [0xEB, 0x01, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xAA], // trailing byte
+            [0xEB, 0x01, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x00, 0, 0, 0, 0], // non-canonical overlong varint
+            [0xEB, 0x01, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0x7F], // huge op_count OOM guard
+            [0xEB, 0x01, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0x0A, 0x80, 0x80, 0x80, 0x80, 0x04], // u32Array 0x4000_0000 wraparound guard
+        ]
+        for bytes in malformed {
+            let batch = Batch.decode(Data(bytes))
+            XCTAssertEqual(batch.error, "unreadable batch", "bytes=\(bytes)")
+            XCTAssertTrue(batch.ops.isEmpty)
+        }
+        // Length-framed OP_COLLECTIONS_BIN (0x15) skips unlinked payloads without failing.
+        let unlinkedBin = Data([
+            0xEB, 0x01, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            1, 0, 0, 0, // 1 op
+            0x15, 3, 0, 0, 0, 0xFF, 0xFF, 0xFF, // OP_COLLECTIONS_BIN len=3 garbage
+        ])
+        let saved = CoreExports.collectionSnapshots
+        CoreExports.collectionSnapshots = nil
+        defer { CoreExports.collectionSnapshots = saved }
+        let skipped = Batch.decode(unlinkedBin)
+        XCTAssertNil(skipped.error)
+        XCTAssertEqual(skipped.ops.count, 1)
+        XCTAssertEqual(skipped.ops[0].op, .collections)
+        XCTAssertNil(skipped.ops[0].collections)
+    }
+
+    func testBinaryWireMatchesJsonAcrossRealSession() throws {
+        func runSequence(binary: Bool) throws -> [(Data, Batch)] {
+            let session = ExactApp.shared.makeSession(label: binary ? "bin-parity" : "json-parity")
+            var captured: [(Data, Batch)] = []
+            session.clock = 0
+            session.runtime.observeBatch = { data, batch in captured.append((data, batch)) }
+            session.runtime.setBinaryWireForTesting(binary)
+            defer { session.runtime.observeBatch = nil; session.destroy() }
+            let boot = session.boot(size: CGSize(width: 390, height: 844))
+            XCTAssertNil(boot.error)
+            if let change = session.presenter.views.values.first(where: { $0.props["testId"] == "change-station" }) {
+                session.apply(session.runtime.press(change.id, now: 0))
+            }
+            if let search = session.presenter.views.values.first(where: { $0.props["testId"] == "station-search" }) {
+                session.apply(session.runtime.input(search.id, "Palo", now: 0))
+            }
+            session.apply(session.runtime.advance(now: 60_000))
+            session.resize(CGSize(width: 768, height: 1024))
+            return captured
+        }
+        let jsonBatches = try runSequence(binary: false)
+        let binBatches = try runSequence(binary: true)
+        XCTAssertEqual(binBatches.count, jsonBatches.count)
+        XCTAssertGreaterThan(binBatches.count, 2)
+        var jsonBytes = 0, binBytes = 0
+        for (jPair, bPair) in zip(jsonBatches, binBatches) {
+            let (jData, j) = jPair
+            let (bData, b) = bPair
+            jsonBytes += jData.count
+            binBytes += bData.count
+            XCTAssertEqual(jData.first, UInt8(ascii: "{"))
+            if bData.count >= 2 && bData[0] == 0xEB {
+                XCTAssertEqual(bData[1], 0x01)
+                // Every truncated prefix of a real binary frame must fail cleanly.
+                if bData.count > 4 {
+                    XCTAssertEqual(Batch.decode(bData.prefix(bData.count - 1)).error, "unreadable batch")
+                }
+            }
+            XCTAssertEqual(b.error, j.error)
+            XCTAssertEqual(b.timers, j.timers)
+            XCTAssertEqual(b.motion, j.motion)
+            XCTAssertEqual(b.clock?.bitPattern, j.clock?.bitPattern)
+            XCTAssertEqual(b.timerDueMs?.bitPattern, j.timerDueMs?.bitPattern)
+            XCTAssertEqual(b.ops.count, j.ops.count)
+            for (bo, jo) in zip(b.ops, j.ops) {
+                XCTAssertEqual(bo.op, jo.op)
+                XCTAssertEqual(bo.nodeID, jo.nodeID)
+                XCTAssertEqual(bo.kind, jo.kind)
+                XCTAssertEqual(bo.props, jo.props)
+                XCTAssertEqual(bo.clear, jo.clear)
+                XCTAssertEqual(bo.handlers, jo.handlers)
+                XCTAssertEqual(bo.ids, jo.ids)
+                XCTAssertEqual(bo.property, jo.property)
+                XCTAssertEqual(bo.style, jo.style)
+                XCTAssertEqual(bo.rank, jo.rank)
+                XCTAssertEqual(bo.title, jo.title)
+                XCTAssertEqual(bo.edited, jo.edited)
+                XCTAssertEqual(bo.layoutParent, jo.layoutParent)
+                XCTAssertEqual(bo.layoutKeep, jo.layoutKeep)
+                XCTAssertEqual(bo.withdrawnIDs, jo.withdrawnIDs)
+                XCTAssertEqual(Float(bo.x), Float(jo.x))
+                XCTAssertEqual(Float(bo.y), Float(jo.y))
+                XCTAssertEqual(Float(bo.w), Float(jo.w))
+                XCTAssertEqual(Float(bo.h), Float(jo.h))
+                XCTAssertEqual(bo.fitHeight.map(Float.init), jo.fitHeight.map(Float.init))
+                XCTAssertEqual(bo.runs.count, jo.runs.count)
+            }
+        }
+        XCTAssertLessThan(binBytes, jsonBytes, "binary wire should be smaller than JSON (\(binBytes) vs \(jsonBytes))")
+        print("BINARY WIRE PARITY: batches=\(binBatches.count) json=\(jsonBytes)B binary=\(binBytes)B ratio=\(String(format: "%.2fx", Double(jsonBytes) / Double(max(1, binBytes))))")
     }
 }
 

@@ -7,7 +7,7 @@
 // use); `openAuthSession` is auth.js.
 // The runtime's bindings load before the app's module and what it imports, so ts-fetch.js takes the page's own
 // functions before any app code runs.
-import { activeCall, answering, dropTimers, files as bodyFiles, Promise as AnswerPromise, SOCKET_AND_FETCH, useFetch } from './ts-fetch.js';
+import { activeCall, answering, dropTimers, files as bodyFiles, letGo, Promise as AnswerPromise, SOCKET_AND_FETCH, useFetch } from './ts-fetch.js';
 // The sources' `fetch`: ts-fetch.js's, or ts-fetch-refused.js's where no source holds a network grant (the build names it).
 import { fetch as sourceFetch } from '__FETCH_MODULE__';
 import * as source from '__APP_TS__';
@@ -264,18 +264,50 @@ const FILE_WRITES = /^(writeFile|atomicWriteFile|appendFile|mkdir|rm|rename|copy
 // Its source's readers are the answers' that read it last: each answer's own
 // reads replace the last's, as the runner's `watching` does.
 const moduleWatched = new Map(); // module key -> sources
+// An answer's package calls go one at a time, in the order made: each starts when the one before it has replied or
+// failed (LLP 1162 D2). Only a call's start waits: its arguments, its cause and whether input started its answer are
+// read as it is made. One whose turn comes after its answer was let go or given up (`call.abandoned`) is never made,
+// as the native prelude withdraws a request it has not handed over (js/src/prelude.js `__exact_forget`).
+const moduleQueues = new WeakMap(); // an answer's call with a package call out -> the turns of its calls that wait
+// A waiting call's arguments: copied whole, or their own fields alone where a value in them cannot be copied.
+const argumentsNow = args => { try { return structuredClone(args); } catch { return { ...args }; } };
+function nextModuleCall(owner) {
+  const waiting = moduleQueues.get(owner);
+  if (owner.abandoned || (!owner.settled && letGo(owner))) for (const turn of waiting.splice(0)) turn(false);
+  if (waiting.length) waiting.shift()(true); else moduleQueues.delete(owner);
+}
 // Whether the answer that made the call still wants its reply is its call's `wanted`, its ticket's `held` (rt.js
 // `reply`), which a registration's reply reads (LLP 1133.011 D11).
 globalThis.__exact_module = body => {
   const key = `${body.extension}.${body.source}${body.owner ? `#${body.owner}` : ''}`, call = activeCall(), before = answering.call;
   if (body.source && watching) (moduleWatched.get(key) ?? moduleWatched.set(key, new Set()).get(key)).add(watching);
-  const owner = answering.call ?? answering.promiseCall;
+  // Background work's context has no name and is no answer (ts-fetch.js `backgroundCall`).
+  const context = answering.call ?? answering.promiseCall, owner = context?.name === undefined ? null : context;
   const live = c => !!c && !c.settled && (c.turn || (c.wanted ? c.wanted() : true));
-  const startedByInput = owner?.input === true && live(owner);
+  const startedByInput = context?.input === true && live(context);
   const sent = !rt.Origin.dataCause && live(call) ? { ...body, origin: call.origin } : body;
+  const start = sent => {
+    const before = answering.call;
+    answering.call = call;
+    try {
+      const reply = rt.Origin.callData?.(sent, () => call?.wanted?.() ?? true, startedByInput, tsGrantSet) ?? Promise.resolve({ error: 'NotSupportedError' });
+      if (owner) { const next = () => nextModuleCall(owner); Promise.resolve(reply).then(next, next); }
+      return reply;
+    } catch (e) { if (owner) nextModuleCall(owner); throw e; }
+    finally { answering.call = before; }
+  };
   answering.call = call;
-  try { return ordinary(() => rt.Origin.callData?.(sent, () => call?.wanted?.() ?? true, startedByInput, tsGrantSet) ?? Promise.resolve({ error: 'NotSupportedError' })); }
-  finally { answering.call = before; }
+  try {
+    // Counted from when it is made, its wait included.
+    return ordinary(() => {
+      const waiting = owner && moduleQueues.get(owner);
+      if (!waiting) { if (owner) moduleQueues.set(owner, []); return start(sent); }
+      // What `callData` reads as a call starts, read now: its arguments, and its cause, since the answer or handler
+      // that made it may have ended by then. The start folds that cause with the ones in flight.
+      const later = { ...sent, args: argumentsNow(sent.args), cause: rt.Origin.dataCause?.(sent.cause ?? sent.origin) };
+      return new Promise(resolve => waiting.push(mine => resolve(mine ? new Promise(started => started(start(later))) : { error: 'AbortError', message: 'the call was let go' })));
+    });
+  } finally { answering.call = before; }
 };
 (globalThis.exact ??= {}).announceModule = topic => announce(topic, 'module');
 // The readers whose data code read module source `key`, of `among`: the release scan passes only the awake ones.
@@ -567,9 +599,9 @@ function storageOf(grants) {
 }
 // A stream (LLP 1016.000; ts-fetch.js), opened by ts-stream.js, loaded on
 // first use. A page whose modules never spell `exactStream` has no ts-stream.js (LLP 1047.003 D5).
-const opener = (stream, conv, name) => (deliver, controller) => {
+const opener = (stream, conv, name) => (deliver, controller, currentAsk) => {
   controller.streamName = name;
-  return import('./ts-stream.js').then(m => m.open(stream, conv, tsGrantSet, deliver, controller))
+  return import('./ts-stream.js').then(m => m.open(stream, conv, tsGrantSet, deliver, controller, currentAsk))
     .catch(e => ({ error: String(e?.message ?? e), code: failureCode(e), reason: failureReason(e) }));
 };
 export function install(data, rustSources = null, modules = null) {
@@ -635,7 +667,8 @@ export function install(data, rustSources = null, modules = null) {
     },
   });
   const kept = () => loadOnce(keyLoads, "keys", () => import('./storage-environment.js').then(({ keyStore, storageKey }) =>
-    keyStore(typeof location === 'object' && appId ? storageKey(appId) : null, globalThis.indexedDB)));
+    keyStore(typeof location === 'object' && appId ? storageKey(appId) : null, globalThis.indexedDB,
+      line => rt.journal.push(`t=${rt.clock.now} ${line}`))));
   const SHARE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   globalThis.acknowledgeShare = id => {
     if (typeof id !== 'string' || !SHARE_UUID.test(id)) {
@@ -690,17 +723,20 @@ export function install(data, rustSources = null, modules = null) {
     // answers with a promise) whatever it then answers, a refused commit saying so (LLP 1016.000 D7, amended 2026-10-18).
     const effectsOf = answer => {
       const said = why => rt.journal.push(`t=${rt.clock.now} ${answer ? 'answer' : 'send'} ${target_} failed: ${why}; socket frames were refused`);
-      return call.effects?.map(effect => Object.assign(() => { try { effect(); } catch (e) { said(e?.message ?? e); } }, answer ? { refused: said } : {}));
+      return call.effects?.map(effect => Object.assign(() => effect(said), {
+        refused: why => { said(why); answering.discardSocketOps?.(call.socketOps, why); },
+      }));
     };
     let r;
     thrown = null;
-    try { r = source.answer(name, args.map((a, i) => named(a, params[i])), seen, globalThis.__exactRender ? renderStorage(call) : storage, modules ? native : null); } catch (e) { call.settled = true; threwClock = !!call.clockRead || answering.moduleClock; threwWatches = call.watches; if (!mutation) thrown = effectsOf(true); throw e; } finally { call.turn = false; asking = ''; watching = null; answering.call = null; }
+    try { r = source.answer(name, args.map((a, i) => named(a, params[i])), seen, globalThis.__exactRender ? renderStorage(call) : storage, modules ? native : null); } catch (e) { call.settled = true; threwClock = !!call.clockRead || answering.moduleClock; threwWatches = call.watches; if (!mutation) thrown = effectsOf(true); else answering.discardSocketOps?.(call.socketOps, e?.message ?? e); throw e; } finally { call.turn = false; asking = ''; watching = null; answering.call = null; }
     const shaped = types ? v => checked(name, v, result) : v => v;
     // A stream's answer has replied once it returns (LLP 1016.000): what runs on is background work.
     // Socket operations go out only with a value given now: not with a
     // promise, a stream answer or any other fetch (LLP 1016.000 D7).
     if (call.socketConflict || call.effects?.length && call.fetched) {
       call.socketConflict = true; Promise.resolve(r).catch(() => {}); call.settled = true;
+      answering.discardSocketOps?.(call.socketOps, SOCKET_AND_FETCH);
       throw new Error(SOCKET_AND_FETCH);
     }
     const effects = effectsOf(!mutation || !!(r && typeof r.then === 'function'));
@@ -711,8 +747,9 @@ export function install(data, rustSources = null, modules = null) {
       pendingAnswers++;
       call.seen = seen; // a read after an `await` makes a store reader too: rt.js looks when the answer lands (LLP 1146 §2.3)
       // Once: an answer let go while its timers were armed never settles, and ends here (ts-fetch.js `dropTimers`).
-      const settle = () => { if (call.settled) return; call.settled = true; dropTimers(call); answering.untraced.delete(call); pendingAnswers--; if (!pendingAnswers && owed) { owed = false; leftOpen(); } };
-      call.abandon = settle;
+      // `abandoned`: it ended without answering, let go or given up, so a package call it left waiting is not made.
+      const settle = abandoned => { if (call.settled) return; call.abandoned = abandoned === true || letGo(call); call.settled = true; dropTimers(call); answering.untraced.delete(call); pendingAnswers--; if (!pendingAnswers && owed) { owed = false; leftOpen(); } };
+      call.abandon = () => settle(true);
       // A stream opened in a later turn (ts-fetch.js `stream`) is the answer, as one opened by its source is: its ticket
       // opens it (request-send.js `late`), and what the async function goes on to return is not the answer. An upload's
       // identity is read first: what it refuses (a `ReadableStream` body) rejects the `fetch` and leaves the answer as it
@@ -733,7 +770,9 @@ export function install(data, rustSources = null, modules = null) {
       return { promise: r.then(v => (settle(), conv(shaped(v), result, target_)), e => { settle(); leftOpen(); throw e; }), store: seen.read, clock: clocked, effects: [...(effects ?? []), stood], call, watches: call.watches, madeBy: call };
     }
     call.settled = true; dropTimers(call); answering.untraced.delete(call);
-    return { v: conv(shaped(r), result, target_), store: seen.read, clock: clocked, effects, watches: call.watches, madeBy: call };
+    let value;
+    try { value = conv(shaped(r), result, target_); } catch (e) { answering.discardSocketOps?.(call.socketOps, e?.message ?? e); throw e; }
+    return { v: value, store: seen.read, clock: clocked, effects, watches: call.watches, madeBy: call };
   };
   // Beside a Rust source (LLP 1027.002, LLP 1153.003 D2): a source the crate's RUST_SOURCES lists is the Rust
   // module's, not ready until it loads (rust-data.js), and this module answers every other, as `exact_data::Mixed`

@@ -128,7 +128,7 @@ export function keptProducts({ root, cache: name, env, tools = [], skip = [], la
     }
     return [...files].sort();
   };
-  /** Each variable a build script of the product asked to be rerun for, across stable and nightly Cargo layouts. */
+  /** Each variable a build script of the product asks to be rerun for. */
   const asked = (spec) => {
     const names = new Set();
     for (const builds of spec.buildDirs ?? []) {
@@ -136,16 +136,9 @@ export function keptProducts({ root, cache: name, env, tools = [], skip = [], la
       for (const entry of readdirSync(builds, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
         const dir = resolve(builds, entry.name);
-        const outputs = [];
-        const direct = buildScriptOutput(dir);
-        if (direct) outputs.push(direct);
-        else for (const sub of readdirSync(dir, { withFileTypes: true })) {
-          if (!sub.isDirectory()) continue;
-          const nested = buildScriptOutput(resolve(dir, sub.name));
-          if (nested) outputs.push(nested);
-        }
-        for (const file of outputs) {
-          for (const m of (text(file) ?? '').matchAll(/^cargo::?rerun-if-env-changed=(.+)$/gm)) names.add(m[1]);
+        for (const unit of readdirSync(dir, { withFileTypes: true })) {
+          if (!unit.isDirectory() || !/^[0-9a-f]{16}$/.test(unit.name)) continue;
+          for (const m of (text(buildScriptOutput(resolve(dir, unit.name))) ?? '').matchAll(/^cargo::?rerun-if-env-changed=(.+)$/gm)) names.add(m[1]);
         }
       }
     }
@@ -155,7 +148,7 @@ export function keptProducts({ root, cache: name, env, tools = [], skip = [], la
     const file = spec.file ?? spec.product, stored = basename(file);
     const entryOf = (entry) => existsSync(resolve(entry, stored)) ? JSON.parse(text(resolve(entry, 'inputs.json')) ?? 'null') : null;
     return {
-      find() {
+      find(say = console.log) {
         try {
           if (existsSync(spec.product)) return null;
           const last = JSON.parse(text(spec.stamp) ?? 'null'), again = last && entryOf(last.entry);
@@ -173,7 +166,7 @@ export function keptProducts({ root, cache: name, env, tools = [], skip = [], la
             utimesSync(entry, now, now); utimesSync(dir, now, now);
             mkdirSync(dirname(spec.stamp), { recursive: true });
             writeFileSync(spec.stamp, JSON.stringify({ entry, glance: glance(kept, spec) }));
-            console.log(`${label}: ${spec.name ?? spec.crate} as this machine already compiled it from these sources (${entry.replace(homedir(), '~')})`);
+            say(`${label}: ${spec.name ?? spec.crate} as this machine already compiled it from these sources (${entry.replace(homedir(), '~')})`);
             return resolve(entry, stored);
           }
         } catch (error) { console.warn(`${label}: no kept ${spec.name ?? spec.crate} (${error.message}); compiling it`); }

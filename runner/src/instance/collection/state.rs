@@ -27,9 +27,9 @@ impl ListState for Collection {
     fn reading(&self) -> Option<ListReading> {
         self.capture_reading()
     }
-    fn visit_rows(&self, visit: &mut dyn FnMut(RegionsId, &Row)) {
-        for (_, row) in self.mounted_rows() {
-            visit(self.region, row);
+    fn visit_rows(&self, visit: &mut dyn FnMut(RegionsId, ViewId, &Row)) {
+        for mounted in &self.mounted {
+            visit(self.region, mounted.wrapper, &mounted.row);
         }
     }
     fn fixed_split(&self) -> Option<usize> {
@@ -40,14 +40,39 @@ impl ListState for Collection {
             .fixed
             .as_ref()
             .map_or([0, 0], |f| [f.roots[0].len(), f.roots[1].len()]);
+        let lead = lead + usize::from(self.slack_spacer.is_some());
         let window = self.children.len().saturating_sub(trail);
         self.children[..window].get(lead).copied()
     }
     fn document_children<'a>(&'a self, plan: &Plan) -> Result<Vec<ListChild<'a>>, InstanceError> {
-        Collection::document_children(self, plan)
+        self.finish(Collection::document_children(self, plan))
     }
     fn retire(&self, u: &mut Update<'_>) {
         self.retire_rows(u)
+    }
+}
+
+fn at_list<T>(
+    view: ViewId,
+    node: NodesId,
+    result: Result<T, InstanceError>,
+) -> Result<T, InstanceError> {
+    result.map_err(|error| error.at_view(view, node))
+}
+
+impl Collection {
+    /// Attribute a list operation's failure to its owner. An inner list may
+    /// already have identified itself while doing part of the operation.
+    pub(super) fn operate<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> Result<T, InstanceError>,
+    ) -> Result<T, InstanceError> {
+        let result = run(self);
+        self.finish(result)
+    }
+
+    pub(super) fn finish<T>(&self, result: Result<T, InstanceError>) -> Result<T, InstanceError> {
+        at_list(self.view, self.node, result)
     }
 }
 
@@ -59,7 +84,12 @@ pub(in crate::instance) fn create_state(
     frames: &[Frame],
     children: &mut Children,
 ) -> Result<Option<Box<dyn ListState>>, InstanceError> {
-    Ok(Collection::create(u, node, view, frames, children)?.map(|c| c as Box<dyn ListState>))
+    at_list(
+        view,
+        node,
+        Collection::create(u, node, view, frames, children),
+    )
+    .map(|list| list.map(|c| c as Box<dyn ListState>))
 }
 
 /// [`update_collection`] on a node's list, in the modes around it now.
@@ -71,14 +101,12 @@ pub(in crate::instance) fn update_state(
     let c = list
         .as_any_mut()
         .downcast_mut::<Collection>()
-        .ok_or_else(|| {
-            InstanceError::Collection("a list's state is not the list engine's".into())
-        })?;
+        .ok_or_else(|| InstanceError::collection("a list's state is not the list engine's"))?;
     c.around = theme::Around {
         retheme: false,
         ..u.theme.clone()
     };
-    update_collection(c, u, data)
+    c.operate(|c| update_collection(c, u, data))
 }
 
 impl NodeInst {

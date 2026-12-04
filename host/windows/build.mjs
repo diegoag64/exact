@@ -17,7 +17,7 @@ import { guardFlags, reportBuilt } from '../../scripts/help.mjs';
 import { unclaimedNote } from '../../scripts/links.mjs';
 import { pickWindowsIcons, windowsIconRes } from '../../scripts/app-icons.mjs';
 import { decodePng } from '../../scripts/png.mjs';
-import { syncStaticTree } from '../web/serve.mjs';
+import { packageStaticTrees } from '../web/serve.mjs';
 import { stageOpenxrArtifactWindows, stageOpenxrLoaderWindows, wantsPcVr, writePcVrLauncher } from '../../scripts/windows-openxr.mjs';
 
 const quote = (s) => `'${String(s).replaceAll("'", "''")}'`;
@@ -397,9 +397,7 @@ if (import.meta.main) {
     const exe = build.products.find((product) => product.path.endsWith(`${app.crate('windows')}.exe`));
     if (!exe) throw new Error('Windows bake produced no executable');
     executable = resolve(output, windowsFile(app, exe.path));
-    for (const name of ['assets','deck']) {
-      syncStaticTree(resolve(app.dir, name), resolve(output, name));
-    }
+    packageStaticTrees(app.dir, output, ['assets', 'deck']);
     copyShaders(app, resolve(output, 'shaders'), {replace:true});
     // PC VR (docs/quest.md, "PC VR on Windows"): the OpenXR artifact, the Khronos loader and the VR launcher, only
     // where app.json asks; the game still opens flat unless launched with --vr.

@@ -224,6 +224,44 @@ fn a_read_ticket_offers_limited_and_the_status_answers_both() {
     assert_eq!(told["preferred"]["photoLibraryStatus"]["access"], "limited");
 }
 
+#[test]
+fn web_photo_library_status_keeps_both_permission_fields_unknown() {
+    let app = App::new("web-status", false);
+    let (plan, _) = contract::compile_path_all(&app.0.join("app.contract"), false).unwrap();
+    let mut r = Runner::boot(
+        plan,
+        boxed(Grants(BOTH)),
+        exact_kernel::Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let status = |r: &Runner<Source>| {
+        let state: Json =
+            serde_json::from_str(&exact_runner::agent::handle(r, r#"{"op":"state"}"#)).unwrap();
+        state["resources"]["status"].clone()
+    };
+    let expected = json!({
+        "available": false,
+        "state": "unknown",
+        "access": "none",
+        "addState": "unknown",
+        "apple": null,
+        "android": null
+    });
+    r.set_module_target("web");
+    assert!(r.apply_announced().1.is_none());
+    assert_eq!(status(&r), expected);
+
+    r.extension_agent(r#"{"op":"prefer","permission":{"photos":"granted"}}"#)
+        .unwrap()
+        .1
+        .unwrap();
+    assert!(r.apply_announced().1.is_none());
+    assert_eq!(state(&r)["photos"]["permissions"]["photos"], "granted");
+    assert_eq!(status(&r), expected);
+}
+
 /// The selection sheet is a ticket under limited access, whose typed ids
 /// become the agent's `selection` and reach the implementation, which then
 /// answers the call (§10, D11 item 3).
@@ -451,4 +489,30 @@ fn photo_changes_is_declared_as_the_list_is() {
         "{sub}"
     );
     assert_eq!(sub["unsupported"], json!(["web"]), "{sub}");
+}
+
+/// `PhotoAsset` declares `contentVersion` (Tier 1) and the platform-honest
+/// modification fields under `apple` and `android` (LLP 1133.019 D1, D8; #3030).
+#[test]
+fn photo_asset_declares_content_version_and_platform_modification_fields() {
+    let app = App::new("content-version", true);
+    let source = r#"use photoAssets, PhotoAsset, PhotoAssetList from "@exact/photos"
+
+component App
+  resource recent = photoAssets(limit=6) as shape PhotoAssetList else empty()
+  derive summary = recent.assets.map(a =>
+    `${a.id}:${match a.contentVersion { case some(v) => v, case none => "none" }}:` +
+    `${match a.apple { case some(ap) => `${ap.hasAdjustments}/${match ap.modificationDate { case some(d) => `${d}`, case none => "none" }}/${match ap.adjustmentTimestamp { case some(d) => `${d}`, case none => "none" }}`, case none => "none" }}:` +
+    `${match a.android { case some(an) => `${match an.dateModified { case some(d) => `${d}`, case none => "none" }}/${match an.generationModified { case some(g) => `${g}`, case none => "none" }}`, case none => "none" }}`
+  ).join("|")
+  view
+    text summary
+"#;
+    std::fs::write(app.0.join("app.contract"), source).unwrap();
+    let (plan, _) = contract::compile_path_all(&app.0.join("app.contract"), false)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(plan
+        .modules
+        .iter()
+        .any(|m| plan.str(m.declared) == "photoAssets"));
 }

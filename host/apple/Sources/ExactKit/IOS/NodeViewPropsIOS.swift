@@ -4,9 +4,9 @@ import UIKit
 extension NodeView {
     func applyProps(set: [String: String], clear: [String]) {
         if set.isEmpty && clear.isEmpty && storedProps.isEmpty {
-            if materialView != nil { updateMaterial() }
-            if textArea != nil { applyTextArea() }
-            if let f = field { applyField(f, set: set, clear: clear) }
+            syncMaterial()
+            if textArea != nil { applyTextArea(value: nil) }
+            if let f = field { applyField(f, value: nil) }
             if a11yTouched {
                 if super.accessibilityElementsHidden != hidesAccessibility { super.accessibilityElementsHidden = hidesAccessibility }
                 if accessibilityTraits.contains(.notEnabled) != ariaUnavailable { accessibilityTraits.formSymmetricDifference(.notEnabled) }
@@ -87,6 +87,7 @@ extension NodeView {
         for k in clear { next.removeValue(forKey: k) }
         for (k, v) in set { next[k] = v }
         props = next
+        let value = fieldValueWrite(set: set, clear: clear)
         if popoverTouched { popoverFlowChanged(wasOutOfFlow: wasOutOfFlow) }
         if fixedHiddenTouched { isHidden = hostHidden }
         if fixedHostTouched { presenter?.fixedOverlay.noteHost(id) }
@@ -122,11 +123,13 @@ extension NodeView {
             if super.accessibilityElementsHidden != hidesAccessibility { a11yTouched = true; super.accessibilityElementsHidden = hidesAccessibility }
         }
         if kbDismissTouched { presenter?.keyboardDismissalCommitted(self) }
-        if materialTouched || materialView != nil { updateMaterial() }
-        if kind == "textarea" || textArea != nil { applyTextArea() }
-        if let f = field { applyField(f, set: set, clear: clear) }
+        syncMaterial(always: materialTouched)
+        if kind == "textarea" || textArea != nil { applyTextArea(value: value) }
+        if let f = field {
+            applyField(f, value: value, emojiPickerChanged: set["emojiPicker"] != nil || clear.contains("emojiPicker"))
+        }
         #if os(iOS)
-        if set["value"] != nil || clear.contains("value") { headerSearch?.valueWritten() }
+        if value != nil { headerSearch?.valueWritten() }
         #endif
         let notEnabled = disabled || ariaUnavailable
         if a11yTouched || notEnabled {

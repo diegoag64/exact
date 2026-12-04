@@ -32,6 +32,11 @@ component App
   state keysOverSidebar = false
   state longDetail = false
   state longResults = false
+  state draft = false
+  state heard = ""
+  state refocus = false
+  state cancelWrites = false
+  state ownBack = true
   derive target = mode == "ordinary" ? "" : (mode == "alternate" ? "alternate" : "found")
   derive resultsShown = mode == "suggestions" or (query.trim() != "" and mode != "hidden")
   action follow(url: string)
@@ -47,6 +52,14 @@ component App
       nav = push(push(nav, "/sheet"), "/tip")
     else if url == "/new-query"
       query = "newer"
+    else if url == "/draft"
+      draft = true
+    else if url == "/refocus"
+      refocus = true
+    else if url == "/cancel-writes"
+      cancelWrites = true
+    else if url == "/no-back"
+      ownBack = false
     else if url == "/take-query"
       keep = false
     else if url == "/detail-search"
@@ -95,11 +108,17 @@ component App
   action search(v: string)
     if v == ""
       emptyEdits = emptyEdits + 1
-    query = v
+    heard = v
+    if !draft
+      query = v
   action cancel
     cancelCount = cancelCount + 1
     if keep
       preventDefault()
+    if cancelWrites
+      query = "newer"
+    if refocus
+      focus("levels-search")
   action choose(url: string)
     if repeatResult
       nav = go(nav, url)
@@ -172,8 +191,9 @@ component App
             column navigationKey=`${e.id}` position="absolute" inset=0 display="flex" flex-direction="column" testId=`${name}-${e.params.id}`
               header
                 text `${name} ${e.params.id}` role="heading" aria-level=2
-                button id="back" press=back aria-label="Back"
-                  image "symbol:back"
+                if ownBack
+                  button id="back" press=back aria-label="Back"
+                    image "symbol:back"
               scroll flex=1 min-height=0 testId="detail-scroll"
                 text "Reading"
                 if detailSearch and e.name == "book"

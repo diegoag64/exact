@@ -489,8 +489,11 @@ final class AttachConnection {
             // Checked here, on the main thread, as the effect is made: a revocation or a hangup before now leaves none.
             guard input else { return AttachRequest.raw(id, ["error": "input-not-granted: \(AttachRequest.ungranted)", "refused": "input-not-granted"]) }
             // The dispatch log and a call's record are reads: the runner's own touch may still be down in the log.
+            // A declared tool call runs through the runner's agent door without native event/text delivery, so it
+            // does not require the app to be foreground-active (LLP 1012.000 D3).
             switch form {
             case .log, .called: break
+            case .call: if let refusal = surface.callRefusal() { return AttachRequest.raw(id, refusal) }
             default: if let refusal = surface.inputRefusal() { return AttachRequest.raw(id, refusal) }
             }
             if case let .call(tool, args) = form {
@@ -520,7 +523,7 @@ final class AttachConnection {
     // Replies. Any thread.
 
     func send(_ object: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
+        guard let data = Agent.encodeReply(object) else { return }
         enqueue(data)
     }
 
@@ -561,7 +564,7 @@ final class AttachConnection {
     /// One refusal, then the end of the connection: the refusal is written
     /// before the close, and nothing queued before it is.
     func refuseAndClose(_ object: [String: Any]) {
-        if let data = try? JSONSerialization.data(withJSONObject: object) { enqueue(data, final: true) }
+        if let data = Agent.encodeReply(object) { enqueue(data, final: true) }
         retire(object["error"] as? String ?? "refused", flush: true)
     }
 
@@ -792,7 +795,7 @@ enum AttachRequest {
     static func raw(_ id: Int, _ object: [String: Any]) -> String {
         var with = object
         with["request"] = id
-        return (try? JSONSerialization.data(withJSONObject: with)).map { String(decoding: $0, as: UTF8.self) } ?? "{\"request\":\(id),\"error\":\"unwritable reply\"}"
+        return Agent.encodeReply(with).map { String(decoding: $0, as: UTF8.self) } ?? "{\"request\":\(id),\"error\":\"unwritable reply\"}"
     }
 
     /// The runner's own reply with the request's number first.
@@ -824,9 +827,10 @@ enum AttachRead {
             // The runner masks every value a live password field holds (`reveal` is never sent).
             var reply = ask(object)
             let observation = session.executionObservation().merging(["attached": true, "wall": ExactEnv.wall()]) { _, mine in mine }
-            if reply.hasSuffix("}"), !reply.hasPrefix("{\"error\""), let tail = try? JSONSerialization.data(withJSONObject: ["observation": observation]) {
+            if reply.hasSuffix("}"), !reply.hasPrefix("{\"error\"") {
+                guard let tail = Agent.encodeReply(["observation": observation]) else { return AttachRequest.raw(id, ["error": "unwritable reply"]) }
                 reply.removeLast()
-                reply += "," + String(decoding: tail, as: UTF8.self).dropFirst()
+                reply += (reply == "{" ? "" : ",") + String(decoding: tail, as: UTF8.self).dropFirst()
             }
             return AttachRequest.splice(id, reply)
         case let .layout(node, plan):

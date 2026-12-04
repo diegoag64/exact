@@ -5,8 +5,9 @@ use super::{
     rows,
     scan::{Read, Said},
 };
-use contract_syntax::{Component, File};
+use contract_syntax::{Attr, Component, File};
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// A validated expansion's token uses and grouped row map. Only the
@@ -16,6 +17,7 @@ use std::sync::Arc;
 pub struct DesignScan {
     declared: Arc<rows::Declared>,
     views: std::collections::BTreeMap<String, crate::DeclaredView>,
+    carried_rows: Vec<Attr>,
     read: Read,
     rows: Vec<rows::Row>,
 }
@@ -69,25 +71,30 @@ pub(super) fn scan(
     design: &exact_forma::Design,
     declared: &Arc<rows::Declared>,
     typing: &rows::Typing,
+    declaration_arms: &HashSet<(u32, u8)>,
+    carried_rows: &[Attr],
 ) -> Said {
     let keep = SCANNING.with(|s| s.borrow().keep);
     if !keep {
-        let mut read = Read::of(file, root, declared, typing);
+        let mut read = Read::of(file, root, declared, typing, declaration_arms);
         rows::note(std::mem::take(&mut read.rows));
         rows::note_left(read.left.clone());
         return read.bind(design);
     }
-    // The expansion is scanned independently of the design. Fonts are read anew:
+    // The expansion is scanned independently of the design, but for the rows
+    // `var_tokens::carry` wrote by its token names. Fonts are read anew:
     // a changed font file can change a row's font checks without moving
     // the program whose types the driver validated.
     let views = crate::native_typed::declarations();
-    let offered = take_design_scan().filter(|s| s.declared == *declared && s.views == views);
+    let offered = take_design_scan()
+        .filter(|s| s.declared == *declared && s.views == views && s.carried_rows == carried_rows);
     let scan = offered.unwrap_or_else(|| {
-        let mut read = Read::of(file, root, declared, typing);
+        let mut read = Read::of(file, root, declared, typing, declaration_arms);
         let rows = rows::grouped(std::mem::take(&mut read.rows));
         DesignScan {
             declared: declared.clone(),
             views,
+            carried_rows: carried_rows.to_vec(),
             read,
             rows,
         }

@@ -1,4 +1,4 @@
-import { host, root, views, authoredDisabled, motion, focusAutofocus, messageFrames, retiredViews, writeIn, now, moduleReady, messageViews, focus, compositionFlush, composing, heldValues, markupPending, iframeLoading, frameNav, loadAfterPaint, log, documentsGlue, agentMode, picker, inflight, encoder, keyChord } from "../glue.js";
+import { host, root, views, authoredDisabled, motion, focusAutofocus, messageFrames, retiredViews, writeIn, now, moduleReady, messageViews, focus, compositionFlush, composing, heldValues, markupPending, iframeLoading, frameNav, loadAfterPaint, log, documentsGlue, agentMode, picker, inflight, encoder, keyChord, notifyKeyboardGeometry } from "../glue.js";
 import { guestMessageAuthorized, scrollDrag, pageScroller, scrollPort, sourceField, controlEvent, onSelection, inertAncestor } from "../navigation.js";
 import { send } from "./commit.js";
 import { writeValue, syncMarkup, imageEvents } from "./views.js";
@@ -18,6 +18,7 @@ export function setInputReady(ready) {
   if (ready) {
     motion.commit();
     focusAutofocus();
+    notifyKeyboardGeometry();
   }
 }
 function ensureMessageListener() {
@@ -441,10 +442,7 @@ export function attach(el, id, handlers) {
       "dragleave"
     ].includes(kind)) {
       // with their records (input-glue `mouse`; studio diary R22, R3, R19, R17); a running wheel or beforeunload is the event its `preventDefault()` prevents
-      const go = (k, e) => host.inputHandlers?.mouse(el, k, e, (n, line) => {
-        if (views.get(id) !== el || retiredViews.has(el)) {
-          return;
-        }
+      const fire = (n, line, e) => {
         const outer = host.keyEvent;
         host.keyEvent = e;
         try {
@@ -452,13 +450,26 @@ export function attach(el, id, handlers) {
         } finally {
           host.keyEvent = outer;
         }
+      };
+      const live = () => views.get(id) === el && !retiredViews.has(el);
+      const go = (k, e) => host.inputHandlers?.mouse(el, k, e, (n, line) => {
+        if (live()) fire(n, line, e);
       });
       if (kind === "beforeunload") {
         el.exactUnload = new AbortController();
         addEventListener(kind, (e) => go(kind, e), { signal: el.exactUnload.signal });
       } else if (kind === "dragenter" || kind === "dragleave" || kind === "dragover") {
-        // LLP 1094.000 D18: the hover's `dragover` is the tracker's, at a display frame, not the browser's own event
-        documentsGlue().then(() => globalThis.exact.documents.hearDrags(el, kind, () => !el.matches(":disabled") && !inertAncestor(el), (e) => go(kind === "dragover" ? "dragover-heard" : kind, e), (e) => host.inputHandlers?.dragLine(el, e)));
+        const generation = host.incarnation;
+        const current = () => generation === host.incarnation;
+        const line = (e) => host.inputHandlers?.dragLine(el, e);
+        const allowed = () => live() && host.inputReady && !el.matches(":disabled") && !inertAncestor(el);
+        // An exit animation keeps the element after the runner has removed its view.
+        const retain = (entering) => { if (current()) host.wasm.exact_drag_visit(id, Number(entering)); };
+        const leave = (e) => { if (current()) fire(56, e.exactLine ?? line(e), e); };
+        // LLP 1094.000 D18: dragover comes from the tracker at a display frame.
+        const hover = (e) => go(kind === "dragover" ? "dragover-heard" : kind, e);
+        const ending = kind === "dragleave";
+        documentsGlue().then(() => globalThis.exact.documents.hearDrags(el, kind, allowed, ending ? leave : hover, line, ending ? retain : undefined));
       } else {
         on(kind, (e) => go(kind, e));
       }

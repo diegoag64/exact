@@ -21,11 +21,15 @@ use exact_kernel::{Frame, Kernel, NodeRef, PropValue, RowValue, StyleId};
 use exact_plan::BindingKind;
 use std::fmt::Write as _;
 
+mod faults;
+pub use faults::{drop_stream, release_fetch};
 mod lineage;
 mod looks;
 mod owned;
 pub(crate) use owned::declared_name;
+mod password;
 mod pending;
+pub use password::{password_fields, shown_value, MASKED};
 mod place;
 mod row;
 /// A row's value as `node` prints it: the JS target's inspect table (LLP 1122 T2b) writes the same words.
@@ -67,7 +71,7 @@ pub fn handle<D: DataSource>(runner: &Runner<D>, request: &str) -> String {
         Some("holds") => holds(runner),
         // @ref LLP 1103 D3 — the driver's fetch faults, a form of `prefer`:
         // the network is the environment, as `online` is (LLP 1012 §1).
-        Some("prefer") if after_key(request, "faults").is_some() => faults(runner, request),
+        Some("prefer") if after_key(request, "faults").is_some() => faults::faults(runner, request),
         // Whether the app must finish work an answer started (`must_finish`):
         // what a host's quit waits for, cheaper than `state`.
         Some("background") => format!("{{\"mustFinish\":{}}}", runner.must_finish()),
@@ -519,60 +523,6 @@ pub fn tree<D: DataSource>(runner: &Runner<D>) -> String {
     tree::all(runner, false)
 }
 
-/// What agent output shows for a non-empty password field's value:
-/// a fixed mark, whatever its length, as no reply, log or transcript should
-/// carry a secret. The app's own state still holds the value.
-pub const MASKED: &str = "•••";
-
-/// A field's value as agent output shows it: an `input type="password"`'s,
-/// when not empty, is [`MASKED`]; any other is itself (a `textarea` has no
-/// password type in HTML, and shows its text). Every host's tree and `type`
-/// reply passes its value through this.
-pub fn shown_value<'a>(props: &exact_kernel::PropList, value: &'a str) -> &'a str {
-    use exact_kernel::PropId;
-    if !value.is_empty()
-        && props.str(PropId::Type) == Some("password")
-        && props.str(PropId::SemanticTag) != Some("textarea")
-    {
-        MASKED
-    } else {
-        value
-    }
-}
-
-/// `state`'s reply with every string a live password field holds shown as
-/// [`MASKED`], as the tree shows the field: the slot it writes, and a derive
-/// or answer that copies it, are the same secret (LLP 1156.001 D6). So is the
-/// value the field shows, its bound value without line breaks. A value
-/// is matched whole, as a JSON string, so a longer string that contains it
-/// is left as it is. `expect state` asks `"reveal":true` to compare, and prints
-/// nothing it read.
-fn masked<D: DataSource>(runner: &Runner<D>, mut s: String) -> String {
-    let kernel = runner.kernel();
-    for row in kernel.rows(None).unwrap_or_default() {
-        let Some(node) = kernel.node(row.id) else {
-            continue;
-        };
-        let Some(value) = node.props.str(exact_kernel::PropId::Value) else {
-            continue;
-        };
-        if shown_value(node.props, value) == MASKED {
-            let mut mask = |held: &str| {
-                let mut secret = String::new();
-                quote(held, &mut secret);
-                s = s.replace(&secret, "\"•••\"");
-            };
-            mask(value);
-            // A value of line breaks alone shows nothing, and `""` is no secret.
-            match exact_kernel::control::bound_field_value(node.props) {
-                std::borrow::Cow::Owned(shown) if !shown.is_empty() => mask(&shown),
-                _ => {}
-            }
-        }
-    }
-    s
-}
-
 /// A row's token, when it read one (LLP 1121 D7's index): `"token":{"names":
 /// […],"text":…,"modes":"axis=value,…","implied":bool}`, `implied` for a
 /// boundary's row its author did not write.
@@ -861,7 +811,23 @@ pub fn state_with<D: DataSource>(runner: &Runner<D>, request: &str) -> String {
 }
 
 /// Read committed state, evaluating the sound journal at the observation time.
+/// The request's `passwords` is the text its host's password editors hold.
 pub fn state_at<D: DataSource>(runner: &Runner<D>, request: &str, observed_ms: f64) -> String {
+    match password::editor_passwords(request) {
+        Some(passwords) => state_masking(runner, request, observed_ms, passwords),
+        None => error("state: passwords must be an array of strings"),
+    }
+}
+
+/// [`state_at`] for a host in this process, which hands over the text its
+/// password editors hold instead of writing it into the request: the
+/// request's own `passwords` is not read.
+pub fn state_masking<D: DataSource>(
+    runner: &Runner<D>,
+    request: &str,
+    observed_ms: f64,
+    passwords: Vec<String>,
+) -> String {
     let plan = runner.plan();
     let mut s = String::new();
     let _ = write!(
@@ -892,7 +858,7 @@ pub fn state_at<D: DataSource>(runner: &Runner<D>, request: &str, observed_ms: f
     s.push_str("},\"replacement\":");
     runner.replacement_state_json(&mut s);
     s.push_str(",\"language\":{\"lang\":");
-    quote(runner.resolved_locale(), &mut s);
+    quote(runner.page_lang(), &mut s);
     s.push_str(",\"dir\":");
     quote(runner.direction(), &mut s);
     // The host's date and place facts (LLP 1027.000.000 D3), so two agent
@@ -960,7 +926,7 @@ pub fn state_at<D: DataSource>(runner: &Runner<D>, request: &str, observed_ms: f
     // The driver's fetch faults (LLP 1103 D3), when any are armed or spent.
     if !runner.faults().is_empty() {
         s.push_str(",\"faults\":");
-        s.push_str(&runner.faults().json());
+        s.push_str(&runner.faults_json());
     }
     s.push_str(",\"derives\":{");
     for (i, row) in plan
@@ -1194,7 +1160,7 @@ pub fn state_at<D: DataSource>(runner: &Runner<D>, request: &str, observed_ms: f
     if field_bool(request, "reveal") {
         s
     } else {
-        masked(runner, s)
+        password::mask(runner, passwords, s)
     }
 }
 
@@ -1359,138 +1325,6 @@ fn ids(ids: &[u32], out: &mut String) {
         let _ = write!(out, "{id}");
     }
     out.push(']');
-}
-
-/// `prefer` with `faults` (LLP 1103 D3): `{"fail": prefix, "times"?: n}`
-/// arms a prefix, `{"pass": prefix}` stops it failing; either way, and with
-/// neither, the reply is the session's table as `state.faults` shows it.
-fn faults<D: DataSource>(runner: &Runner<D>, request: &str) -> String {
-    let table = runner.faults();
-    let full_request = request;
-    let request = after_key(request, "faults").unwrap_or("{}");
-    if after_key(request, "dropStream").is_some() {
-        return error("drop stream is unavailable on this host");
-    }
-    if let Some(source) = field_str(request, "answerSource") {
-        let value: serde_json::Value = match serde_json::from_str(full_request) {
-            Ok(v) => v,
-            Err(e) => return error(&e.to_string()),
-        };
-        let Some(answer) = value["faults"].get("value") else {
-            return error("answer source needs a JSON value");
-        };
-        let Some(row) = runner
-            .plan()
-            .sources
-            .iter()
-            .find(|s| runner.plan().str(s.name) == source)
-        else {
-            return error(&format!(
-                "answer source {source}: the app has no source `{source}`"
-            ));
-        };
-        if let Err(e) = crate::entry::decode_source_answer(runner.plan(), row.ty, answer) {
-            return error(&format!("answer source {source}: {e}"));
-        }
-        if let Err(e) = table.answer_source(&source, answer.clone()) {
-            return error(&e);
-        }
-        runner.announce_source(&source);
-    } else if let Some(source) = field_str(request, "failSource") {
-        let value: serde_json::Value = match serde_json::from_str(full_request) {
-            Ok(v) => v,
-            Err(e) => return error(&e.to_string()),
-        };
-        let message = match value["faults"].get("message") {
-            None | Some(serde_json::Value::Null) => None,
-            Some(serde_json::Value::String(s)) => Some(s.as_str()),
-            Some(_) => return error("fail source: message must be a string"),
-        };
-        let times = match value["faults"].get("times") {
-            None | Some(serde_json::Value::Null) => None,
-            Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
-                Some(n) if n >= 1 => Some(n),
-                _ => return error("fail source: `times` is a positive integer"),
-            },
-        };
-        if let Err(e) = table.arm_source(&source, message, times) {
-            return error(&e);
-        }
-    } else if let Some(source) = field_str(request, "passSource") {
-        if !table.pass_source(&source) {
-            return error(&format!(
-                "pass source \"{source}\": no source fault was armed for it"
-            ));
-        }
-    } else if let Some(prefix) = field_str(request, "answerStream") {
-        let value: serde_json::Value = match serde_json::from_str(full_request) {
-            Ok(v) => v,
-            Err(e) => return error(&e.to_string()),
-        };
-        let method = match value["faults"].get("method") {
-            Some(serde_json::Value::String(s)) => Some(s.as_str()),
-            Some(_) => return error("answer stream needs a method name"),
-            None => None,
-        };
-        if let Err(e) = table.answer_stream_method(&prefix, method, &value["faults"]["stream"]) {
-            return error(&e);
-        }
-    } else if let Some(prefix) = field_str(request, "passStream") {
-        if !table.pass_stream(&prefix) {
-            return error(&format!(
-                "pass stream \"{prefix}\": no stream fixture was armed for it"
-            ));
-        }
-    } else if let Some(prefix) = field_str(request, "answer") {
-        let value: serde_json::Value = match serde_json::from_str(full_request) {
-            Ok(v) => v,
-            Err(e) => return error(&e.to_string()),
-        };
-        let method = match value["faults"].get("method") {
-            Some(serde_json::Value::String(s)) => Some(s.as_str()),
-            Some(_) => return error("answer fetch needs a method name"),
-            None => None,
-        };
-        if let Err(e) = table.answer_method(&prefix, method, &value["faults"]["response"]) {
-            return error(&e);
-        }
-    } else if let Some(prefix) = field_str(request, "fail") {
-        let times = match after_key(request, "times") {
-            None => None,
-            Some(_) => match field_num(request, "times") {
-                Some(n) if n >= 1.0 && n == n.trunc() && n <= u32::MAX as f64 => Some(n as u32),
-                _ => return error("fail fetch: `times` is a positive integer"),
-            },
-        };
-        if let Err(e) = table.arm(&prefix, times) {
-            return error(&e);
-        }
-    } else if let Some(prefix) = field_str(request, "pass") {
-        if !table.pass(&prefix) {
-            return error(&format!(
-                "pass fetch \"{prefix}\": no fault was armed for it"
-            ));
-        }
-    }
-    format!("{{\"faults\":{}}}", table.json())
-}
-
-/// Handle an immediate stream fault before the host's read-only agent operations.
-/// The host publishes the returned commits and cancels the retired transports.
-pub fn drop_stream<D: DataSource>(
-    runner: &mut Runner<D>,
-    request: &str,
-) -> Option<Result<crate::Advanced, String>> {
-    if field_str(request, "op").as_deref() != Some("prefer") {
-        return None;
-    }
-    let faults = after_key(request, "faults")?;
-    after_key(faults, "dropStream")?;
-    let prefix = field_str(faults, "dropStream").filter(|s| !s.is_empty());
-    Some(match prefix {
-        Some(prefix) => runner.drop_streams(&prefix),
-        None => Err("drop stream needs a URL prefix".into()),
-    })
 }
 
 #[cfg(test)]

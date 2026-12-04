@@ -1,5 +1,5 @@
 import { beneathApp } from "./type.js";
-import { agentParameters, editQuery } from "./agent-parameters.js";
+import { agentParameters, editQuery } from "../agent-parameters.js";
 const AGENT_ADMITTED = true; // false in a release, as the release gate writes it (agent-gate.mjs, LLP 1069.007 D2)
 // Read safe-area insets from probe padding and keyboard height from the visual viewport
 let probe;
@@ -58,8 +58,9 @@ function resolveChord(chords, keyboard) {
 export function resolveShortcuts(chords, nav = globalThis.navigator) {
   return resolveChord(chords, shortcutKeyboard(nav));
 }
-/** `env(keyboard-inset-height)` (LLP 1039 D9), as the browser reports it: the VirtualKeyboard API's rect where the page overlays the keyboard, else how far the visual viewport falls short of the layout viewport's bottom while something takes the screen below it. The layout viewport is the root's client box (`innerHeight` grows with a page wider than the device), and a pinch zoom shrinks the visual viewport by its scale with nothing below it, so only what the scaled visual viewport leaves of the layout viewport's height counts as keys, at most how far the visual viewport's bottom lies above the layout viewport's. Under `interactive-widget=resizes-content` without the VirtualKeyboard API Chromium's keys shrink the layout viewport too, which then has nothing over it: 0. Safari ignores that policy and shrinks only the visual viewport, so there it reads that shortfall. */
-export function keyboardInset(platform = globalThis) {
+let keyboardHeightOverride = null;
+/** What the browser's software keyboard itself covers of the layout viewport, ignoring any drive override. */
+function readHostKeyboardInset(platform = globalThis) {
   const rect = platform.navigator?.virtualKeyboard?.boundingRect;
   if (rect?.height > 0) {
     return r2(rect.height);
@@ -69,6 +70,22 @@ export function keyboardInset(platform = globalThis) {
   const keys = (height - vv.height * vv.scale) / vv.scale;
   return keys > 0 ? r2(Math.min(keys, Math.max(0, height - vv.height - vv.offsetTop))) : 0;
 }
+/** What the software keyboard covers of the layout viewport (LLP 1039 D9's `keyboardHeight`), or the drive's synthetic overlap while set (D11). */
+export function keyboardInset(platform = globalThis) {
+  return keyboardHeightOverride !== null ? keyboardHeightOverride : readHostKeyboardInset(platform);
+}
+/** Set or clear the drive's synthetic keyboard overlap in logical points (LLP 1039 D11). */
+export function preferKeyboardHeight(points) {
+  if (points === null || points === undefined) {
+    keyboardHeightOverride = null;
+    return keyboardInset();
+  }
+  if (typeof points !== "number" || !Number.isFinite(points) || points < 0) {
+    throw Object.assign(new Error("keyboard height: expected a finite number of logical points from 0 up, or clear"), { malformed: true });
+  }
+  keyboardHeightOverride = r2(points);
+  return keyboardHeightOverride;
+}
 /** The page's keyboard policy (D7): the `interactive-widget` its viewport meta names, which the host writes from its first root and the browser obeys (`resizes-visual`, `resizes-content` or `overlays-content`), and `overlays-content` while the VirtualKeyboard API overlays the keys; `resizes-visual` unsaid, as browsers take it. */
 export function keyboardPolicy(platform = globalThis) {
   if (platform.navigator?.virtualKeyboard?.overlaysContent) return "overlays-content";
@@ -77,17 +94,34 @@ export function keyboardPolicy(platform = globalThis) {
   const said = /(?:^|,)\s*interactive-widget\s*=\s*([^,\s]*)\s*(?:,|$)/.exec(meta)?.[1];
   return said === "resizes-content" || said === "overlays-content" ? said : "resizes-visual";
 }
-/** `changed` when the keyboard moves without a resize: the VirtualKeyboard API's `geometrychange`. */
-export function onKeyboard(changed, platform = globalThis) {
-  platform.navigator?.virtualKeyboard?.addEventListener?.("geometrychange", changed);
+/** `changed` when the keyboard moves without a resize: the VirtualKeyboard API's `geometrychange`, and a pan of the visual viewport that changes what `keyboardInset` reads (from 300 to 200 as an 800-point layout viewport's 500-point visual viewport pans down 100). Each of those and a resize record what they read, so a pan is compared with the geometry the last of them left; a resize's own listeners tell of it. While a synthetic height is active (D11), real keyboard geometry is still tracked underneath without publishing it. */
+export function onKeyboard(changed, platform = globalThis, read = readHostKeyboardInset(platform)) {
+  const record = () => {
+    read = readHostKeyboardInset(platform);
+  };
+  platform.navigator?.virtualKeyboard?.addEventListener?.("geometrychange", () => {
+    record();
+    if (keyboardHeightOverride === null) changed();
+  });
+  platform.visualViewport?.addEventListener?.("resize", record);
+  platform.addEventListener?.("resize", record);
+  platform.visualViewport?.addEventListener?.("scroll", () => {
+    const next = readHostKeyboardInset(platform);
+    if (read !== next) {
+      read = next;
+      if (keyboardHeightOverride === null) changed();
+    }
+  });
 }
-/** The root's height under `interactive-widget=resizes-content` (`resizes`), which Safari ignores: its keys shrink only the visual viewport. The root then takes the visual viewport's height while the page is at its own scale, does not scroll itself and has no VirtualKeyboard overlaying it (the page's policy is then `overlays-content`, `keyboardPolicy`), so what ends at the root's bottom stays above the keys. While the visual viewport is so a pixel or more shorter than the layout viewport's client box, keys cover what the root gave up and the root is marked `data-exact-above-keys`: its tab bar along the bottom is hidden, as the keys cover UIKit's (tab-bar.js). A pan of the visual viewport returns none of that height, so the mark stays through one. Chromium's keys resize the layout viewport as well and leave nothing below the root, so no mark. A marked root that this call made shorter can have left the editor that has the focus below its bottom, where Safari does not bring it back. In the next frame's callbacks, so after the commit that answers the keys has laid the page out and before that frame is painted, what has the focus inside the root and can be typed in (`:read-write`: a text field, a textarea or an editable region), unless it is whole in view, is scrolled to the middle of its scroller, where WebKit's `scrollIntoViewIfNeeded` puts one: flush against the keys, a field's focus ring is cut off. A root that grows, or whose height changes with nothing over the page, as a window's does and as Chromium's keys make it, moves no scroller: the reader may have scrolled the field away. Each target calls it as the visual viewport resizes (`onVisualViewport`). */
+/** The root's height under `interactive-widget=resizes-content` (`resizes`), which Safari before iOS 27.3 ignores: its keys shrink only the visual viewport. The root then takes the visual viewport's height while the page is at its own scale, does not scroll itself and has no VirtualKeyboard overlaying it (the page's policy is then `overlays-content`, `keyboardPolicy`), so what ends at the root's bottom stays above the keys. While the visual viewport is so a pixel or more shorter than the layout viewport's client box, keys cover what the root gave up and the root is marked `data-exact-above-keys`: its tab bar along the bottom is hidden, as the keys cover UIKit's (tab-bar.js). A pan of the visual viewport returns none of that height, so the mark stays through one. Chromium's keys resize the layout viewport as well and leave nothing below the root, so no mark. A marked root that this call made shorter can have left the editor that has the focus below its bottom, where Safari does not bring it back. In the next frame's callbacks, so after the commit that answers the keys has laid the page out and before that frame is painted, what has the focus inside the root and can be typed in (`:read-write`: a text field, a textarea or an editable region), unless it is whole in view, is scrolled to the middle of its scroller, where WebKit's `scrollIntoViewIfNeeded` puts one: flush against the keys, a field's focus ring is cut off. A root that grows, or whose height changes with nothing over the page, as a window's does and as Chromium's keys make it, moves no scroller: the reader may have scrolled the field away. Each target calls it as the visual viewport resizes (`onVisualViewport`). */
 export function fitVisualViewport(root, resizes) {
   const vv = globalThis.visualViewport;
   const fit = !!resizes && vv?.scale === 1 && !document.documentElement.hasAttribute("data-scrolldocument") && globalThis.navigator?.virtualKeyboard?.overlaysContent !== true;
   const above = fit && document.documentElement.clientHeight - vv.height >= 1, was = parseFloat(root.style.height);
+  // Read before the mark is written: a read after it would lay the page out for the mark alone
+  const height = fit ? `${Math.min(innerHeight, vv.height)}px` : "";
   root.toggleAttribute("data-exact-above-keys", above);
-  root.style.height = fit ? `${Math.min(innerHeight, vv.height)}px` : "";
+  root.style.height = height;
   // A root that was not fitted has no height to compare (`NaN`), and is taken as made shorter
   if (above && !(parseFloat(root.style.height) >= was)) {
     requestAnimationFrame(() => {
@@ -111,8 +145,9 @@ export function onVisualViewport(fit) {
 // `env(viewport-segment-*)` places none, until the frame's media queries are evaluated. Both read together would be two
 // segments with no rectangles, which ends a split for that moment.
 const r2 = (x) => Math.round(x * 100) / 100;
+const readPosture = () => globalThis.navigator?.devicePosture?.type ?? (foldMedia("(device-posture: folded)") ? "folded" : "continuous");
 function readFold() {
-  const posture = globalThis.navigator?.devicePosture?.type ?? (foldMedia("(device-posture: folded)") ? "folded" : "continuous");
+  const posture = readPosture();
   const segments = globalThis.viewport?.segments;
   if (Array.isArray(segments) && segments.length < 2) {
     return { posture, cols: 1, rows: 1, rects: [] };
@@ -235,8 +270,9 @@ export function onFold(changed) {
   // answers the read: a fold or an unfold that keeps the window's size fires no resize, and the posture's change can
   // come before the segments change, so these queries' `change` reports a change in the segments' count. No event
   // reports a fold that moves while the count, the window's size and the posture stay, or a containing block that moves
-  // without a resize: the columns follow either at the next projection
-  readFold();
+  // without a resize: the columns follow either at the next projection. The segments are not read here: where
+  // only CSS tells of them a read writes a probe (`foldRects`), and a caller that boots has already written
+  readPosture();
   foldCount("horizontal");
   foldCount("vertical");
   foldListeners.add(changed);
@@ -537,6 +573,8 @@ export function pageReporter(agent, platform = globalThis) {
   return {
     bits,
     screenReaderCode: () => ["unknown", "off", "on"].indexOf(read()["screen-reader"]),
+    // `read` without the root's font size, a read of computed style, which brings style up to date with the writes before it.
+    fields: read,
     read: () => ({
       ...read(),
       "root-font-size": rootFontSize(),

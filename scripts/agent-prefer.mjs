@@ -74,7 +74,7 @@ export function preferGroups(facts) {
     if ((Object.hasOwn(PREFERENCES, name) ? PREFERENCES[name] : []).includes(value)) media[name] = value;
     else if (name === 'safe-area') {
       const edges = String(value).trim().split(/\s+/);
-      if (edges.length !== 4 || edges.some(v => !/^\d+$/.test(v) || Number(v) > 2147483647)) throw new MalformedOperation(`prefer safe-area: expected four nonnegative integers (top right bottom left in CSS px), got ${value}`);
+      if (edges.length !== 4 || edges.some(v => !/^\d+$/.test(v) || Number(v) > 10_000)) throw new MalformedOperation(`prefer safe-area: expected four integers from 0 to 10000 (top right bottom left in CSS px), got ${value}`);
       page[name] = edges.map(Number).join(' ');
     }
     else if ((Object.hasOwn(PAGE_FACTS, name) ? PAGE_FACTS[name] : []).includes(String(value))) page[name] = PAGE_FACTS[name][0] === 'true' ? String(value) === 'true' : String(value);
@@ -244,6 +244,16 @@ export async function preferWeb({ media, page, fold = {}, mode = {}, emulated, c
 }
 
 export function faultRequest(op, args) {
+  if (op === 'hold' || op === 'release') {
+    if (args[0] !== 'fetch' || !args[1] || /[\t\r\n]/.test(args[1])) {
+      throw new MalformedOperation(`${op} fetch <url-prefix> [method <METHOD>]`);
+    }
+    if (args.length === 2) return { op: 'prefer', faults: { [op]: args[1] } };
+    if (args.length === 4 && args[2] === 'method' && /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(args[3])) {
+      return { op: 'prefer', faults: { [op]: args[1], method: args[3].toUpperCase() } };
+    }
+    throw new MalformedOperation(`${op} fetch <url-prefix> [method <METHOD>]`);
+  }
   if (args[0] === 'source' && args[1]) {
     if (op === 'pass') {
       if (args.length > 2) throw new MalformedOperation('pass source <name> takes nothing after the source name');

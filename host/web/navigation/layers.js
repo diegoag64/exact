@@ -1,3 +1,4 @@
+import { withOpenPopovers } from "./facts.js";
 const opening = [];
 // an open dialog's or popover's `exactOpened` is when it opened, so the greatest is on top (input-glue.js's menu)
 let order = 0, stamping = false;
@@ -20,19 +21,29 @@ export function stampOpenings() {
     e.target.exactOpened = ++order;
     for (let i = opening.length - 1; i >= 0; i--) {
       const target = opening[i].target;
-      if (!target.matches("dialog:modal,:popover-open")) {
+      if (!target.matches(withOpenPopovers("dialog:modal"))) {
         target.exactOpened = ++order;
       }
     }
     opening.push(e);
   }, true);
 }
-// Structural reads retain the front modal and presentations opened after it.
-export function modalLayers() {
-  const top = [...document.querySelectorAll("dialog:modal,:popover-open")];
-  const modals = top.filter((el) => el.matches("dialog:modal"));
+// Open top-layer elements in one scan: the frontmost modal dialog (if any),
+// modal-scoped layers (excluding non-descendant popovers outside a modal), and
+// open popovers inside that modal boundary.
+export function openLayers() {
+  const top = [...document.querySelectorAll(withOpenPopovers("dialog:modal"))];
+  const modals = top.filter((el) => el.matches?.("dialog:modal"));
+  if (!modals.length) return { modal: null, layers: null, popovers: top };
   const front = Math.max(0, ...modals.map((el) => el.exactOpened ?? 0));
-  return modals.length ? top.filter((el) => (el.exactOpened ?? 0) >= front) : null;
+  const modal = modals.findLast((el) => (el.exactOpened ?? 0) === front);
+  const layers = top.filter((el) => el === modal || (modal.contains(el) && (el.exactOpened ?? 0) >= front));
+  const popovers = layers.filter((el) => el !== modal && !el.matches?.("dialog:modal"));
+  return { modal, layers, popovers };
+}
+// Structural reads retain the front modal and descendant popovers opened after it.
+export function modalLayers() {
+  return openLayers().layers;
 }
 // The nearest inert ancestor (a modal dialog ends the search: its subtree is live).
 export function inertAncestor(el) {

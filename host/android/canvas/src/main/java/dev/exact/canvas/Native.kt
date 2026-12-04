@@ -1,7 +1,6 @@
 package dev.exact.canvas
 
 import android.graphics.Bitmap
-import java.nio.ByteBuffer
 
 /** exact2 on the main thread: layout, shaping and the paint walk, recorded as Canvas ops. */
 object Native {
@@ -54,12 +53,18 @@ object Native {
     /** The software keyboard's bottom inset in pixels as its inset animation shows it, each frame while one runs, and
      * -1 once it ends (LLP 1123 D7): what an owner's update reports of the keyboard as it moves. */
     @JvmStatic external fun keyboardProgress(depth: Int)
+    /** LLP 1039 D11: IME motion started or a late callback installed on API 31+. */
+    @JvmStatic external fun keyboardMotion(windowToken: Long, generation: Long, lateInstallUnknown: Boolean)
+    /** LLP 1039 D11: dedicated resting IME sample queued FIFO behind [window]. */
+    @JvmStatic external fun keyboardResting(windowToken: Long, generation: Long, imeBottomPx: Int, seedSilent: Boolean)
+    /** LLP 1039 D11: resting status snapshot `[restingKnown, acceptedBits, lastRestingBits, hasLastResting, unknown]`. */
+    @JvmStatic external fun keyboardWaitStatus(): IntArray
     /** What the reader draws around the page, when that is not what this last returned (else null): where the page is
      * in the window (x, y, width, height, in pixels), the colour behind it and in the edges it keeps out of (ARGB),
      * and 1 when its scheme is dark (the bars' icons are then light). */
     @JvmStatic external fun chrome(): IntArray?
     /** Publish pending work. A Choreographer turn also delivers frame tasks. */
-    @JvmStatic external fun frame(vsync: Boolean): ByteBuffer?
+    @JvmStatic external fun frame(vsync: Boolean): IntArray?
     @JvmStatic external fun poll(): Boolean
     /** Advance tasks without recording a frame; milliseconds until the next task, or -1 while idle. */
     @JvmStatic external fun background(applying: Boolean): Double
@@ -499,8 +504,8 @@ object Native {
     @JvmStatic external fun imageBuffer(id: Int): android.hardware.HardwareBuffer?
     /** Decode pictures straight into GPU buffers ([imageBuffer]) from now on. */
     @JvmStatic external fun hardwarePictures(on: Boolean)
-    /** Pictures announced and not fetched yet: id, width, height triples. */
-    @JvmStatic external fun pendingPictures(): IntArray
+    /** Pictures announced and not fetched yet: id, width, height triples, or null when none. */
+    @JvmStatic external fun pendingPictures(): IntArray?
     /** The feed: the scroller a finger last moved up or down, or a driver's [scroll] found (its group's id in the
      * stream); 0 before either. */
     @JvmStatic external fun feed(): Int

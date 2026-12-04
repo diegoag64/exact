@@ -249,6 +249,8 @@ pub enum Drawn {
     Now(DrawReply),
     /// It will reply through [`Runner::canvas_reply`].
     Later,
+    /// The source's recorder for the requested generation is gone.
+    Lost,
 }
 
 /// A draw's result.
@@ -312,6 +314,7 @@ struct Record {
     next_seq: u64,
     applied_seq: u64,
     rejected_seq: u64,
+    last_reply_rejected: bool,
     capture_requested: bool,
     geometry: Option<Geometry>,
     backing: Option<Backing>,
@@ -390,11 +393,14 @@ pub trait CanvasEngine {
     /// Drop the canvases `alive` denies, and take the generations retired
     /// since the last take, for the source.
     fn take_retired(&mut self, alive: &dyn Fn(ViewId) -> bool) -> Vec<(u64, u32)>;
-    /// [`Runner::draw_canvases`]: every due draw, through `draw`.
+    /// [`Runner::draw_canvases`]: every due draw, through `draw`; with
+    /// `mounted_only`, only the first draws of canvases mounted since the
+    /// last draw ([`Runner::draw_mounted_canvases`]).
     #[allow(clippy::too_many_arguments)]
     fn draw(
         &mut self,
         ready: bool,
+        mounted_only: bool,
         now: f64,
         on_screen: &dyn Fn(ViewId) -> bool,
         style: NodeStyle<'_>,
@@ -542,6 +548,7 @@ impl CanvasEngine for Canvases {
                             next_seq: 1,
                             applied_seq: 0,
                             rejected_seq: 0,
+                            last_reply_rejected: false,
                             capture_requested: false,
                             geometry: None,
                             backing: None,
@@ -699,6 +706,7 @@ impl CanvasEngine for Canvases {
     fn draw(
         &mut self,
         ready: bool,
+        mounted_only: bool,
         now: f64,
         on_screen: &dyn Fn(ViewId) -> bool,
         style: NodeStyle<'_>,
@@ -707,13 +715,24 @@ impl CanvasEngine for Canvases {
         log: &mut dyn FnMut(String),
     ) {
         let views: Vec<ViewId> = self.records.keys().copied().collect();
-        for view in views {
+        let mut views = views.into_iter();
+        let mut retry = None;
+        loop {
+            let retrying = retry.is_some();
+            let Some(view) = retry.take().or_else(|| views.next()) else {
+                break;
+            };
             let queued: usize = self
                 .out
                 .iter()
                 .flat_map(|c| c.lists.iter().map(Vec::len))
                 .sum();
             let r = self.records.get_mut(&view).expect("listed");
+            // A redraw's fresh bitmap waits for its draw: announced alone it would clear what shows.
+            // A retry belongs to the draw that lost its recorder.
+            if mounted_only && !retrying && !r.causes.has(Causes::MOUNT) {
+                continue;
+            }
             if r.fresh {
                 // The host learns the new generation even before a draw, so
                 // an empty or refused store clears the old bitmap.
@@ -809,6 +828,14 @@ impl CanvasEngine for Canvases {
                     let _ = self.reply(lifetime, generation, seq, reply, now, log);
                 }
                 Drawn::Later => {}
+                Drawn::Lost => {
+                    if r.reject_lost(view, seq, &mut self.retired, log) {
+                        retry = Some(view);
+                    }
+                    if let Some(table) = self.table() {
+                        table.drew(lifetime);
+                    }
+                }
             }
         }
     }
@@ -841,7 +868,6 @@ impl CanvasEngine for Canvases {
                 "canvas {lifetime}: reply for generation {generation} seq {seq} is stale"
             ));
         }
-        r.in_flight = None;
         if let Some(t) = self
             .images
             .lock()
@@ -856,30 +882,13 @@ impl CanvasEngine for Canvases {
             match list::check(l, &mut gradients) {
                 Ok(n) => ops += n,
                 Err(e) => {
-                    let line = format!(
-                        "canvas {} ({}): {e}; a new generation starts",
-                        view, r.surface
-                    );
-                    // Drawn once more, unless the last reply failed too:
-                    // a source that keeps failing waits for another cause.
-                    if r.error.is_none() {
-                        r.causes = r.causes.with(Causes::SIZE);
-                    }
-                    r.error = Some(e.to_string());
-                    r.wants_frame = false;
-                    self.retired.push((r.lifetime, r.generation));
-                    r.generation += 1;
-                    r.completion = None;
-                    r.applied_seq = 0;
-                    r.rejected_seq = seq;
-                    r.fresh = true;
-                    r.ctx = Context2d::new();
-                    r.gradients.clear();
-                    log(line);
+                    r.reject(view, seq, e.to_string(), &mut self.retired, log);
                     return Err("malformed list".into());
                 }
             }
         }
+        r.in_flight = None;
+        r.last_reply_rejected = false;
         r.gradients = gradients;
         r.text = reply.lists.iter().any(|l| list::draws_text(l));
         r.applied_seq = seq;
@@ -1346,6 +1355,19 @@ impl<D: DataSource> Runner<D> {
     /// geometry. `on_screen` is the host's judgement; a frame request waits
     /// for it, every other cause draws regardless (D4).
     pub fn draw_canvases(&mut self, on_screen: &dyn Fn(ViewId) -> bool) {
+        self.draw_canvases_where(on_screen, false);
+    }
+
+    /// Run the first draw of each canvas mounted since the last draw, as
+    /// [`Runner::draw_canvases`] would: a host that runs its other draws in a
+    /// turn of their own (LLP 1072 §8.5) shows a new canvas drawn in the
+    /// frame that first shows it, as a browser's first paint of a canvas
+    /// holds what its script drew before it.
+    pub fn draw_mounted_canvases(&mut self, on_screen: &dyn Fn(ViewId) -> bool) {
+        self.draw_canvases_where(on_screen, true);
+    }
+
+    fn draw_canvases_where(&mut self, on_screen: &dyn Fn(ViewId) -> bool, mounted_only: bool) {
         self.retire_canvas_generations();
         let (kernel, dark) = (&self.kernel, self.page_dark());
         let ready = self.data_source_ready();
@@ -1362,6 +1384,7 @@ impl<D: DataSource> Runner<D> {
         let style = |view: ViewId| canvas_node_style(kernel, view, dark);
         c.draw(
             ready,
+            mounted_only,
             now,
             on_screen,
             &style,
@@ -1381,6 +1404,7 @@ impl<D: DataSource> Runner<D> {
         for line in lines {
             self.log(line);
         }
+        self.retire_canvas_generations();
         self.complete_canvas_captures();
     }
 
@@ -1465,35 +1489,8 @@ impl<D: DataSource> Runner<D> {
     }
 }
 
-/// A canvas's node `color` and `direction` (LLP 1056 D3, D8):
-/// `currentColor` and `direction = "inherit"` resolve to them. The colour is
-/// its scheme's: the nearest `color-scheme`, else the page's (`dark`).
-fn canvas_node_style(
-    kernel: &exact_kernel::Kernel,
-    view: ViewId,
-    dark: bool,
-) -> (Option<Rgba>, bool) {
-    let Some(node) = kernel.node(view) else {
-        return (None, false);
-    };
-    let c = node
-        .text_color()
-        .resolve(node.color_scheme_dark().unwrap_or(dark))
-        .0;
-    let [r, g, b, a] = c.to_be_bytes();
-    let rtl = node
-        .computed_style(exact_kernel::StyleMask::INHERITED)
-        .direction
-        == exact_kernel::Direction::Rtl;
-    (
-        Some(Rgba {
-            r,
-            g,
-            b,
-            a: a as f64 / 255.0,
-        }),
-        rtl,
-    )
-}
-
 mod completion;
+mod rejection;
+mod style;
+
+use style::canvas_node_style;

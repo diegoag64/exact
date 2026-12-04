@@ -36,8 +36,14 @@ package protocol ImageLoader: AnyObject {
     @discardableResult func load(_ view: NodeView, source: String, resolver: AssetResolver) -> Bool
     /// `view` no longer wants its source.
     func cancel(_ view: UInt32)
+    /// `view`'s accepted raster was cleared (withdrawn, symbol, reuse, or removal).
+    func rasterCleared(_ view: UInt32)
     /// `view`'s size or rendering changed: its decode may need another size.
     func resized(_ view: NodeView)
+    /// A style's `display` changed, which hides or shows a subtree without
+    /// laying out the views it hides: a picture there may have gained or lost
+    /// its box. `root`, when given, bounds the moved subtree.
+    func destinationsChanged(under root: NodeView?)
     /// `view`'s dynamic range limit changed.
     func rangeChanged(_ view: NodeView)
     /// The display's scale or colour space changed.
@@ -73,6 +79,30 @@ package protocol ImageLoader: AnyObject {
     /// A native view's picture source changed, or was revoked.
     func pictureChanged(_ source: String)
     func revokePicture(_ source: String)
+    /// Mark a shown, reparented, window-entering, or projected subtree as
+    /// affected by the current batch (LLP 1145 D6).
+    func affected(under root: NodeView)
+    /// Outermost post-`Presenter.apply` ready-pixel placement and optional
+    /// bounded `decoding="sync"` reveal wait (LLP 1145 D6).
+    func finishBatchReveal(in session: ExactSession, cause: RevealSource?)
+    /// Expanded split search projection laid out on its own turn, before the
+    /// commit that first shows it (LLP 1145 D6).
+    func presentProjection(_ root: NodeView, in session: ExactSession)
+    /// Put ready pixels on laid-out views under `root` without forcing layout
+    /// (for projections and transition destination snapshots, LLP 1145 D6).
+    func takeReadyPixels(under root: NodeView?)
+    /// End any unpresented reveal wait (scroll start, pause, teardown).
+    func cancelReveal(reason: String)
+}
+
+package extension ImageLoader {
+    func destinationsChanged() { destinationsChanged(under: nil) }
+    func rasterCleared(_ view: UInt32) {}
+    func affected(under root: NodeView) {}
+    func finishBatchReveal(in session: ExactSession, cause: RevealSource?) {}
+    func presentProjection(_ root: NodeView, in session: ExactSession) {}
+    func takeReadyPixels(under root: NodeView?) {}
+    func cancelReveal(reason: String) {}
 }
 
 /// What the core asks of animated images' players.

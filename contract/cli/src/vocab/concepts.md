@@ -290,12 +290,13 @@ component App
   with `navigationSplit="split"`: 840 px and up or across a hinge on the web, and on iOS UIKit's
   split view where UIKit shows both columns: an iPad, in a tab too, and the iPhone Duo open, outside
   a tab (LLP 1127); the Mac, the painted hosts and an iPad outside a tab split such a list unasked,
-  and `"none"` pushes everywhere. The first route's rows push (a `link`, or a `press` that writes
-  the router) and draw the `forward-chevron`; a chevron on a row that only selects is decoration. On
-  iOS and the web a narrow window pushes, unless a hinge divides it on the web; the Mac splits at any
-  width. A row pressed while a detail shows pushes another; to swap the detail instead, `open`
-  replaces when one shows: `nav = top(nav).name == "recipe" ? replace(nav, path("recipe", name)) :
-  push(nav, path("recipe", name))`.
+  an iPad unless the list is written as a grid of columns (`contract vocab navigationSplit` says
+  what one is), and `"none"` pushes everywhere. The first route's rows push (a `link`, or a `press`
+  that writes the router) and draw the `forward-chevron`; a chevron on a row that only selects is
+  decoration. On iOS and the web a narrow window pushes, unless a hinge divides it on the web; the
+  Mac splits at any width. A row pressed while a detail shows pushes another; to swap the detail
+  instead, `open` replaces when one shows: `nav = top(nav).name == "recipe" ? replace(nav,
+  path("recipe", name)) : push(nav, path("recipe", name))`.
 - The chevron is the row's last child with no colour or size of yours: UIKit's grey
   disclosure. A row that wraps (`flex-wrap`) at large text sizes wraps its parts in a `row
   flex=1 min-width=0 flex-wrap="wrap"` and leaves the chevron after it, at the trailing edge.
@@ -778,6 +779,35 @@ component App
 ```
 
 - `if x` needs a bool, never an option: take it apart with `match`, or compare it.
+- `match` also chooses by a value, `case "a"` per arm: `vocab switch`.
+
+## switch: choose by a value with match (case, else)
+names: case-value, enum-match, exhaustive, default
+
+`match` chooses by a `string`, `number`, `bool` or `enum<…>`: one literal per `case`, the first
+equal one chosen, `else` last. Over an enum or a bool, leave out `else` and every member needs a
+case, so a new member is refused where it is not handled. Over a string or number an expression
+needs `else`; a view or action does not. A view and an action take each `case "x"` over its block.
+
+```contract
+fn label(status: string): string = match status {
+  case "triage" => "Triage",
+  case "in_progress" => "In Progress",
+  else => "Done"
+}
+
+component App
+  state status = "triage"
+  view
+    column
+      text label(status) testId="label"
+      match status
+        case "triage"
+          text "New" testId="badge"
+```
+
+- `case _` and `default` are `else`; one `match` takes an option or a value, never both.
+- In an action, a `case` arm may be empty (doing nothing while counting toward exhaustiveness); `else` needs a body.
 
 ## for: one node per item
 names: each, forEach, v-for, list-render, index
@@ -803,7 +833,8 @@ names: when, else, conditional, v-if, ternary
 
 `if cond` over indented nodes shows them while `cond` is true; `else if cond` and `else` follow
 at its indent. The condition is a bool, with no truthiness (`xs.length > 0`, not `xs`).
-A view and an action choose with `if`, an expression with `cond ? a : b`; `when` is a task's gate.
+A view and an action choose with `if`, an expression with `cond ? a : b`, and any of them by one
+value's cases with `match` (`vocab match`); `when` is a task's gate.
 
 ```contract
 component App
@@ -1122,9 +1153,10 @@ component App
                   text n
 ```
 
-- On iOS the field scrolls away with the content while it is empty, as UIKit's does;
-  `position="sticky" top=0` on the `input` keeps it shown (`hidesSearchBarWhenScrolling =
-  false`, React Navigation's `hideWhenScrolling={false}`).
+- Where iOS sets the field under the title, it scrolls away with the content while it is
+  empty, as UIKit's does; `position="sticky" top=0` on the `input` keeps it shown
+  (`hidesSearchBarWhenScrolling = false`, React Navigation's `hideWhenScrolling={false}`).
+  In a bar (a single stack's bottom bar on an iPhone from iOS 26) it stays.
 - `flex-wrap` and `width="100%"` give the field its own line on the web; iOS places it
   itself. A field in the content with a Search button beside it is a web form's, a tell.
 - While the person searches, iOS hides the bar and its buttons
@@ -1571,15 +1603,16 @@ component App
 ```
 
 - iOS, tvOS and macOS post the platform's announcement, the web leaves it to the browser,
-  Android and Windows mark a live region; the Linux host and watchOS say nothing yet
-  (docs/contract-for-agents.md#announcing-a-change; `vocab announce` for the recipe).
+  Android and Windows mark a live region, and on a Wayland desktop Orca reads the announced
+  text; watchOS says nothing yet (docs/contract-for-agents.md#announcing-a-change; `vocab
+  announce` for the recipe).
 
 ## toast: a message that shows for a moment
 names: Toast, snackbar, Snackbar, react-native-toast-message, burnt
 
 No host has a toast control, iOS included. A brief message is an overlay: a root child after
-the page (after the `tablist` in a tab app) shown while state holds the message, and a
-`task … when` that clears it with `after(ms, action)`.
+the page (after the `tablist` in a tab app) that stays mounted and shows while state holds
+the message, and a `task … when` that clears it with `after(ms, action)`.
 
 ```contract
 component App
@@ -1594,14 +1627,19 @@ component App
     column height="100%"
       button press=save testId="save"
         text "Save"
-      if toast != ""
-        text toast position="absolute" bottom=32 left=16 right=16 padding=12 border-radius=12 text-align="center"
-          backgroundMaterial="thin" box-shadow="0 4px 16px rgba(0, 0, 0, 0.2)" pointer-events="none"
-          aria-live="polite" testId="toast"
+      text toast position="absolute" bottom=32 left=16 right=16 border-radius=12 text-align="center"
+        backgroundMaterial="thin" box-shadow="0 4px 16px rgba(0, 0, 0, 0.2)" pointer-events="none"
+        padding=(toast == "" ? 0 : 12) opacity=(toast == "" ? 0 : 1) aria-live="polite" testId="toast"
 ```
 
+- The text is a live region, which a screen reader reads when its words change, so it is
+  mounted before it has any: under an `if` it would arrive holding its words, which not
+  every host reads (`vocab live`). Empty, it draws nothing (`opacity`) and takes no room
+  over the page (`padding`).
 - A material takes the colour of what is behind it, so over a page of its own colour (a thin
   material on a white page) only its shadow sets it apart; the shadow reads in both schemes.
+  On the Mac a `text`'s material covers its words: a `background-color` in its place shows
+  them.
 
 - In a tab app it stands above the tab bar: `bottom="calc(6rem + env(safe-area-inset-bottom))"`
   clears the bar on every host at every text size (the web's bar is 3.5rem tall and grows
@@ -1649,10 +1687,12 @@ component App
 ```
 
 - The operating system sets the caption controls' position and the title bar's height.
-- With `viewport-fit="cover"` and no toolbar, AppKit excludes a standard native button from
-  the title bar's drag region. A painted pressable can fall inside it, even with
-  `app-region="no-drag"`. The Mac agent's `tap` can run the action and report `windowDrag=true`
-  at the same point. Use the tall row for custom pressables. Its empty ground drags the window.
+- Under the Mac title bar, AppKit excludes a standard native button from the region that
+  moves the window. A painted pressable lies in that region. On macOS 27 a click presses
+  it (in an `app-region="drag"` row, once it says `no-drag`), and a drag from it moves the
+  window and presses nothing, `no-drag` or not. A report on macOS 26.6 has the click lost
+  without the tall row, so use the row for custom pressables, and put what takes its own
+  drag below the title bar. The row's empty ground drags the window.
 - More: docs/contract-grammar.md (lengths).
 
 ## share: the share sheet, with a link, words, a file or a picture of an element
@@ -2071,11 +2111,13 @@ More: docs/recipes/rest-backend.md
 ## rtl: an app in Arabic, Hebrew, Persian or Urdu (right to left)
 names: right-to-left, RTL, dir, bidi, I18nManager, isRTL, forceRTL, writing-direction, layout-direction
 
-An app's direction comes from the strings table it shows (LLP 1060): with `strings/ur.json`
-shown, the web's document is `lang="ur" dir="rtl"`, and a native host lays out and reads aloud
-right to left, so rows and alignment mirror with no `direction` written. The table shown is the
-one for the person's language, else the base. The base is `en` unless app.json names another,
-so an app only in Urdu says:
+An app's direction comes from the strings table it shows (LLP 1060), except on hosts that fix
+their process layout direction at launch (such as macOS, where a left-to-right Mac process keeps
+rows and alignment left to right): with `strings/ur.json` shown, the web's document is
+`lang="ur" dir="rtl"`, and native hosts without a fixed launch direction lay out right to left so
+rows and alignment mirror with no `direction` written, while reading aloud uses the table's
+language. The table shown is the one for the person's language, else the base. The base is `en`
+unless app.json names another, so an app only in Urdu says:
 
 ```json
 { "strings": { "base": "ur" } }
@@ -2083,7 +2125,11 @@ so an app only in Urdu says:
 
 `strings/ur.json` then holds every key a `t("key")` reads, as `{"title": "سلام"}`. Without
 that line, a build with no `strings/en.json` is refused (`strings-base-missing`). On the web the
-agent's `state` shows the page's as `language {"lang":"ur","dir":"rtl"}`.
+agent's `state` shows the page's as `language {"lang":"ur","dir":"rtl"}`. To read the page's
+writing direction or language in a component, declare `dir` (`"ltr"` | `"rtl"`) and `lang` on an
+`exactPage()` resource (`exactPage().dir`, `exactPage().lang`); on hosts that fix their process
+direction at launch (such as macOS), `exactPage().dir` reflects the process direction over the
+table's.
 
 `direction="rtl"` is CSS's, for one box: it mirrors that box's content and leaves the page's
 `lang` and `dir` alone. Use it for a run that reads against the page, as `direction="ltr"` on a

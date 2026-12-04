@@ -129,6 +129,30 @@ final class ModalStackIOSTests: XCTestCase {
         XCTAssertEqual(p.navigationHost.observation()["nativeBack"] as? String, backgroundBack)
     }
 
+    /// A sheet's bar puts the recognizer for the touch that restores the focus its menus set aside on the sheet, not
+    /// on the page behind it (`MenuFocus.watch`)
+    func testASheetsBarWatchesForTheNextTouchOnTheSheet() throws {
+        guard UIApplication.shared.connectedScenes.contains(where: { $0 is UIWindowScene }) else {
+            throw missing("scene", "the secondary navigation stack uses UIKit's presented sheet")
+        }
+        let session = try fixture("sheet-bar-touch", plan: "EXACT_PUSHED_TITLE_PLAN", fullScreen: true)
+        let p = session.presenter, agent = Agent(session: session)
+        try press(session, "home-open-inline")
+        until("the background stack settles") { !agent.nativeInFlight() }
+        try press(session, "inline-open-sheet")
+        func watched(_ moment: String) throws {
+            let bar = try XCTUnwrap(p.navigationHost.modalNavigation).navigationBar
+            let page = p.port(of: bar)
+            XCTAssertFalse(page === p.viewport, "the sheet's bar is over the sheet \(moment)")
+            XCTAssertTrue((page.gestureRecognizers ?? []).contains { $0 is BarTouch }, "the sheet holds the recognizer \(moment)")
+        }
+        // As soon as the sheet holds its navigation, before a later route pass could place the recognizer
+        until("the sheet holds its navigation") { p.navigationHost.modalNavigation?.view.superview != nil }
+        try watched("from its first frame")
+        until("the sheet's own navigation settles") { !agent.nativeInFlight() }
+        try watched("once it settles")
+    }
+
     /// A sheet dismissed while a route is pushed inside it goes whole, back to
     /// the route beneath it, as its swipe down and a tap behind it do.
     func testDismissingASheetFromARoutePushedInsideItLeavesTheWholeSheet() throws {
@@ -239,7 +263,7 @@ final class ModalStackIOSTests: XCTestCase {
         let depth = try XCTUnwrap(before[owner]["depth"] as? Int)
         let buttons = before.dropFirst(owner + 1).prefix { ($0["depth"] as? Int ?? 0) > depth }
             .filter { $0["identifier"] as? String == "BackButton" && $0["type"] as? String == "Button" }
-        let back = try XCTUnwrap(buttons.count == 1 ? buttons.first : nil, "Back belongs to the active navigation container")
+        let back = try XCTUnwrap(buttons.count == 1 ? buttons.first : nil, "the active navigation container holds \(buttons.count) Back buttons")
         func at(_ element: [String: Any]) throws -> [String: Any] {
             let frame = try XCTUnwrap(element["frame"] as? [Double])
             return try TouchRunner.aim(CGPoint(x: frame[0] + frame[2] / 2, y: frame[1] + frame[3] / 2), in: XCTUnwrap(window))

@@ -52,6 +52,16 @@ extension XCTestCase {
     }
 }
 
+#if os(macOS)
+import CoreGraphics
+
+/// Whether Quartz reports the login session's screen locked. It sets this key
+/// in the session's dictionary and declares no constant for it (CGSession.h).
+func screenLocked() -> Bool {
+    (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+}
+#endif
+
 #if os(iOS)
 @testable import ExactKit
 import UIKit
@@ -86,6 +96,12 @@ extension XCTestCase {
             waitFor("the hosted test app's scene to connect", cap: 5, onFailure: { print($0) }) { connected() != nil }
             return connected()
         }
+    }
+
+    /// Whether `p.hasFold` is the simulator's answer: at once, except on a simulator `iosTestRuns` says has a
+    /// hinge (EXACT_HAS_HINGE=1), where it is once UIKit has reported the hinge.
+    func foldKnown(_ p: Presenter) -> Bool {
+        ProcessInfo.processInfo.environment["EXACT_HAS_HINGE"] != "1" || p.hingeReported && p.hasFold
     }
 }
 #endif

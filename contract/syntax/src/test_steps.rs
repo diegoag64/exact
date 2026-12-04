@@ -1,6 +1,27 @@
 //! Authored tests: a `test` block and its steps (LLP 1017 P7).
 use crate::{Expr, Span, TapForm};
 
+/// One entry in a drag leg's `during` clause: a plain read or clock op, or a
+/// single-reply expectation checked against its waypoint's recorded reply after
+/// the gesture lifts (LLP 1080.000 §11 AR6).
+#[derive(Debug, Clone, PartialEq)]
+pub enum DuringOp {
+    /// A quoted read or clock op (`tree`, `layout`, `state`, `logs`, `screenshot`, `clock`).
+    Read(String),
+    /// A single-reply expectation (`ExpectState`, `ExpectTree`, or `ExpectText`).
+    Expect(Box<Step>),
+}
+
+impl DuringOp {
+    /// The span of a checkpoint expectation, or `None` for a plain read or clock op.
+    pub fn expect_span(&self) -> Option<Span> {
+        match self {
+            Self::Read(_) => None,
+            Self::Expect(step) => Some(step.span()),
+        }
+    }
+}
+
 /// A drag's `then dx dy [over ms] [hold ms] [during "op" …]`: a further leg
 /// of the same contact, from where the one before ended.
 #[derive(Debug, Clone, PartialEq)]
@@ -13,8 +34,8 @@ pub struct DragLeg {
     pub over: Option<f64>,
     /// Milliseconds held after the move.
     pub hold: Option<f64>,
-    /// Quoted reads or `clock`, after the move and before the hold.
-    pub during: Vec<String>,
+    /// Quoted reads, `clock`, or checkpoint expectations, after the move and before the hold.
+    pub during: Vec<DuringOp>,
 }
 
 /// The comparison in an authored `expect state` step.
@@ -111,6 +132,8 @@ pub enum Step {
         target: String,
         /// Which input: a press, unless the step names another.
         form: TapForm,
+        /// An explicit point in CSS pixels from the target's top-left corner.
+        at: Option<(f64, f64)>,
         /// `modifiers "Shift+Meta"`: the keys held through a press (empty
         /// for none; gallery F20).
         modifiers: String,
@@ -149,7 +172,7 @@ pub enum Step {
         hold: Option<f64>,
         /// Quoted ops run while the finger is down, after the move, before
         /// the hold. Empty when the step names none.
-        during: Vec<String>,
+        during: Vec<DuringOp>,
         /// `modifiers "Shift+Meta"`: the keys held from the press to the lift
         /// (empty for none).
         modifiers: String,
@@ -295,6 +318,27 @@ pub enum Step {
     PassFetch {
         /// The prefix a `fail fetch` armed.
         prefix: String,
+        /// Where.
+        span: Span,
+    },
+    /// `hold fetch "<prefix>" [method <M>]` (LLP 1158.000): park admitted
+    /// matching fetches before transport until `release fetch` or deadline.
+    HoldFetch {
+        /// What a matching fetch's URL starts with.
+        prefix: String,
+        /// An explicit HTTP method restricts the hold to that method.
+        method: Option<String>,
+        /// Where.
+        span: Span,
+    },
+    /// `release fetch "<prefix>" [method <M>]` (LLP 1158.000): disarm matching
+    /// hold rule(s) and dispatch matching parked fetches against the current
+    /// fault table.
+    ReleaseFetch {
+        /// The prefix to disarm and release.
+        prefix: String,
+        /// An explicit HTTP method restricts the release to that method.
+        method: Option<String>,
         /// Where.
         span: Span,
     },
@@ -632,6 +676,24 @@ pub enum Step {
     Session {
         /// The session's label.
         label: String,
+        /// Where.
+        span: Span,
+    },
+    /// `keyboard height <points|clear>` (LLP 1039 D11): set a synthetic resting
+    /// keyboard overlap in logical points (0 or more), or clear it back to the
+    /// host's own keyboard geometry.
+    KeyboardHeight {
+        /// Synthetic overlap in logical points, or `None` to clear.
+        points: Option<f64>,
+        /// Where.
+        span: Span,
+    },
+    /// `await keyboard overlap` / `await keyboard no overlap` (LLP 1039 D11):
+    /// wait on iOS simulator or Android API 31+ for the current generation's
+    /// accepted resting overlap to be > 0 or == 0.
+    AwaitKeyboard {
+        /// `true` for `overlap` (> 0), `false` for `no overlap` (== 0).
+        overlap: bool,
         /// Where.
         span: Span,
     },

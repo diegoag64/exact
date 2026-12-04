@@ -44,8 +44,8 @@ final class TextSpecs {
     var headroom: Float?
     var raster: TextInk?
     var rasterLayer: CALayer?
-    /// The layer at the paragraph's place (`NodeView.placeTextRaster`), whose
-    /// lines hold `rasterLayer` (`NodeView.makeTextBox`).
+    /// The paragraph's box follows its layout. Its inner layer clips the
+    /// raster and cast during a UIKit resize (`TextBoxLayer`).
     var rasterBox: TextBoxLayer?
     var rasterView: TextBoxView?
     /// Where the pixels lie in the paragraph's box (`TextRasterImage.frame`),
@@ -56,6 +56,17 @@ final class TextSpecs {
     /// are a band of it, the ink they were painted from (`TextRasterImage.ink`)
     /// and the room they serve (`TextRasterKey.room`).
     var rasterCovered = CGRect.null, rasterBand = false, rasterInk = (ink: CGRect.null, shadows: CGRect.null), rasterRoom = CGRect.null
+    /// The size the displayed pixels were painted for, while `rasterKey` can name a pending paint.
+    var paintedSize = CGSize.zero
+    /// The kept bitmap encloses the rasterizer's ink and baked shadows, rounded
+    /// out to whole pixels. A Core Animation shadow can extend past that bitmap.
+    var rasterReach: CGRect {
+        guard !rasterInk.ink.union(rasterInk.shadows).isNull else { return .null }
+        guard let spec = rasterSpec, let shadow = spec.shadow, TextEngine.isShadow(shadow), spec.hdrShadow == nil,
+              TextEngine.shadowColor(shadow).alpha > 0 else { return inkFrame }
+        let spread = shadow[2] * 1.5 + 1
+        return inkFrame.union(inkFrame.offsetBy(dx: shadow[0], dy: shadow[1]).insetBy(dx: -spread, dy: -spread))
+    }
     var rasterFrame = CGRect.zero
     var rasterScale: CGFloat = 1
     var flowShapes: [TextFlowShape] = []
@@ -77,6 +88,7 @@ final class NodeAside {
     package var fitContentHeight: CGFloat?
     var image: UIImage?
     var raster: (any ImageLease)?
+    package var displayedSource: String?
     package var imageLayer: CALayer?
     package var imageSource: String?
     package var loadGeneration = 0
@@ -101,6 +113,8 @@ final class NodePaintExtras {
     var shadowCaster: ShadowCaster?
     /// Inset `box-shadow`s (LLP 1077 D4).
     var insetCaster: InsetShadowCaster?
+    /// Whether this node owns an attached SVG scene root (`SvgLink.rootName`).
+    var hasSvgScene = false
 }
 
 final class NodeExtras {
@@ -149,6 +163,7 @@ final class NodeExtras {
     var contextTransform = CGAffineTransform.identity
     package var flightLook: FlightLook?
     var columnRecord: ColumnRecord?
+    var columnRulesLayer: CALayer?
     var liveText: String?
     var reorderPan: UIPanGestureRecognizer?
     var reorderPress: UILongPressGestureRecognizer?
@@ -199,6 +214,8 @@ final class NodeExtras {
     var listSymbol = false
     var listRow = false
     var focusRing: CAShapeLayer?
+    /// The keyboard, or tvOS's remote, moved the focus here and it stays: its ring shows wherever the style lets it (`showFocusRing`).
+    var focusVisible = false
     var scrollEventQueued: Bool = false
     /// The last `scroll` event's values (`sendScrollEvent`).
     var lastScrollEvent: [Double] = []
@@ -279,7 +296,7 @@ final class NodeExtras {
     var navigationPaint = NavigationPaintRole.sibling
     var edgeInteraction: AnyObject?
     var scrollportHolder: ScrollportHolder?
-    var scrollWritten: String?
+    var scrollWritten: UInt8?
     /// A hatched node whose hatch undoes its own additions: its row may be
     /// reused (LLP 1075.003.000.000 §8).
     var hatchReusable = false
@@ -347,6 +364,7 @@ extension NodeView {
         get { aside?.raster }
         set {
             if newValue != nil || aside != nil { asideMade.raster = newValue }
+            if newValue == nil { aside?.displayedSource = nil; presenter?.session?.rasters?.rasterCleared(id) }
             if newValue == nil, let l = imageLayer { l.removeFromSuperlayer(); imageLayer = nil }
             // An extension's mirror shows the picture as well (`placeMirror`)
             if newValue == nil { (boxExtension?.view as? ExtensionView)?.dropPicture() }
@@ -358,6 +376,7 @@ extension NodeView {
     /// An image's pixels as a sublayer's contents (`applyImageLayer`).
     package var imageLayer: CALayer? { get { aside?.imageLayer } set { if newValue != nil || aside != nil { asideMade.imageLayer = newValue } } }
     package var imageSource: String? { get { aside?.imageSource } set { if newValue != nil || aside != nil { asideMade.imageSource = newValue } } }
+    package var displayedSource: String? { get { aside?.displayedSource } set { if newValue != nil || aside != nil { asideMade.displayedSource = newValue } } }
     package var loadGeneration: Int { get { aside?.loadGeneration ?? 0 } set { if newValue != 0 || aside != nil { asideMade.loadGeneration = newValue } } }
     var paintGhosts: Int { get { aside?.paintGhosts ?? 0 } set { if newValue != 0 || aside != nil { asideMade.paintGhosts = newValue } } }
     var ghostParent: NodeView? { get { aside?.ghostParent } set { if newValue != nil || aside != nil { asideMade.ghostParent = newValue } } }
@@ -392,6 +411,7 @@ extension NodeView {
     var aimedGradient: AimedGradient? { get { paintExtras?.aimedGradient } set { if newValue != nil || paintExtras != nil { paintMore.aimedGradient = newValue } } }
     var shadowCaster: ShadowCaster? { get { paintExtras?.shadowCaster } set { if newValue != nil || paintExtras != nil { paintMore.shadowCaster = newValue } } }
     var insetCaster: InsetShadowCaster? { get { paintExtras?.insetCaster } set { if newValue != nil || paintExtras != nil { paintMore.insetCaster = newValue } } }
+    package var hasSvgScene: Bool { get { paintExtras?.hasSvgScene ?? false } set { if newValue || paintExtras != nil { paintMore.hasSvgScene = newValue } } }
     package var clipBox: PlainView? { get { extras?.clipBox } set { if newValue != nil || extras != nil { more.clipBox = newValue } } }
     var layoutOffset: CGPoint { get { extras?.layoutOffset ?? .zero } set { if newValue != .zero || extras != nil { more.layoutOffset = newValue } } }
     package var stickyOffset: CGPoint { get { extras?.stickyOffset ?? .zero } set { if newValue != .zero || extras != nil { more.stickyOffset = newValue } } }
@@ -431,6 +451,7 @@ extension NodeView {
     package var flightLook: FlightLook? { get { extras?.flightLook } set { if newValue != nil || extras != nil { more.flightLook = newValue } } }
     /// LLP 1093 D7: fragments or columns.
     package var columnRecord: ColumnRecord? { get { extras?.columnRecord } set { if newValue != nil || extras != nil { more.columnRecord = newValue } } }
+    var columnRulesLayer: CALayer? { get { extras?.columnRulesLayer } set { if newValue != nil || extras != nil { more.columnRulesLayer = newValue } } }
     var liveText: String? { get { extras?.liveText } set { if newValue != nil || extras != nil { more.liveText = newValue } } }
     var swipeOrigin: Double { get { extras?.swipeOrigin ?? 0 } set { if newValue != 0 || extras != nil { more.swipeOrigin = newValue } } }
     var contextRecognizer: UILongPressGestureRecognizer? { get { extras?.contextRecognizer } set { if newValue != nil || extras != nil { more.contextRecognizer = newValue } } }
@@ -535,6 +556,7 @@ extension NodeView {
         }
     }
     var focusRing: CAShapeLayer? { get { extras?.focusRing } set { if newValue != nil || extras != nil { more.focusRing = newValue } } }
+    var focusVisible: Bool { get { extras?.focusVisible ?? false } set { if newValue || extras != nil { more.focusVisible = newValue } } }
     var scrollEventQueued: Bool { get { extras?.scrollEventQueued ?? false } set { if newValue || extras != nil { more.scrollEventQueued = newValue } } }
     var lastScrollEvent: [Double] { get { extras?.lastScrollEvent ?? [] } set { if !newValue.isEmpty || extras != nil { more.lastScrollEvent = newValue } } }
     var dispatchingScrollEvent: Bool { get { extras?.dispatchingScrollEvent ?? false } set { if newValue || extras != nil { more.dispatchingScrollEvent = newValue } } }
@@ -589,7 +611,7 @@ extension NodeView {
         presenter.scrollAskCount &+= 1
         more.lastScrollAsk = presenter.scrollAskCount
     }
-    var scrollWritten: String? { get { extras?.scrollWritten } set { if newValue != nil || extras != nil { more.scrollWritten = newValue } } }
+    var scrollWritten: UInt8? { get { extras?.scrollWritten } set { if newValue != nil || extras != nil { more.scrollWritten = newValue } } }
     package var hatchReusable: Bool { get { extras?.hatchReusable ?? false } set { if newValue || extras != nil { more.hatchReusable = newValue } } }
     package var navigationPaint: NavigationPaintRole { get { extras?.navigationPaint ?? .sibling } set { if newValue != .sibling || extras != nil { more.navigationPaint = newValue } } }
     /// Where CSS's `scrollTop` 0 is in UIKit's offsets: past the scroller's
@@ -692,11 +714,13 @@ extension NodeView {
         let o = scrollOutset, sides = reachGiven ? .zero : (sv as? GroupedScroller)?.ownSides ?? .zero
         return bounds.inset(by: UIEdgeInsets(top: -o.top, left: -o.left - sides.left, bottom: -o.bottom, right: -o.right - sides.right))
     }
-    /// Native padding and footer space are content, unlike a bar or keyboard.
+    /// Native padding, footer space, and D14's temporary reveal room (`pinnedRoom`) are content-only,
+    /// moving the scroll range without shrinking the scrollport (LLP 1123, "The writer").
     package func scrollPortInsets(_ sv: UIScrollView) -> UIEdgeInsets {
         let inset = sv.adjustedContentInset, content = extras?.nativeScrollContentInsets ?? .zero
+        let room = extras?.pinnedRoom ?? 0
         return UIEdgeInsets(top: inset.top - content.top, left: inset.left - content.left,
-                            bottom: inset.bottom - content.bottom, right: inset.right - content.right)
+                            bottom: inset.bottom - content.bottom - room, right: inset.right - content.right)
     }
     /// Its scrollport in `sv`'s bounds: `sv` less those insets, empty where they overlap (CSS's `clientWidth` and
     /// `clientHeight` never go below zero).

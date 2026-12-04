@@ -110,6 +110,59 @@ impl Recorder {
         }
     }
 
+    pub(super) fn record_fill(&mut self, s: &Shape, color: [u8; 4], ts: Transform) {
+        if s.rect.2 <= 0.0 || s.rect.3 <= 0.0 || color[3] == 0 {
+            return;
+        }
+        let bounds = self.on_page(s.rect, ts);
+        if self.culled(bounds) {
+            return;
+        }
+        self.need(bounds);
+        self.transform(ts);
+        let r = s.rect;
+        let d = s.radii;
+        self.ops.extend_from_slice(&[
+            RRECT,
+            Self::color(color),
+            r.0.to_bits(),
+            r.1.to_bits(),
+            r.2.to_bits(),
+            r.3.to_bits(),
+            d[0].0.to_bits(),
+            d[0].1.to_bits(),
+            d[1].0.to_bits(),
+            d[1].1.to_bits(),
+            d[2].0.to_bits(),
+            d[2].1.to_bits(),
+            d[3].0.to_bits(),
+            d[3].1.to_bits(),
+        ]);
+    }
+
+    pub(super) fn record_ring(
+        &mut self,
+        color: [u8; 4],
+        ring: &crate::paint::border::Ring,
+        ts: Transform,
+    ) {
+        let ((o, or), (i, ir)) = ring;
+        let bounds = self.on_page(*o, ts);
+        if self.culled(bounds) {
+            return;
+        }
+        self.need(bounds);
+        self.transform(ts);
+        self.ops.extend([RING, Self::color(color)]);
+        for (rect, radii) in [(*o, *or), (*i, *ir)] {
+            self.rect_radii(&Shape {
+                rect,
+                radii,
+                corners: None,
+            });
+        }
+    }
+
     pub(super) fn native_element(
         &mut self,
         id: ViewId,
@@ -118,15 +171,16 @@ impl Recorder {
         ts: Transform,
         props: &str,
         direct: bool,
-    ) {
+    ) -> bool {
         let bounds = self.on_page(shape.rect, ts);
         if self.culled(bounds) {
-            // A module view clipped out (an empty box is always) lives on,
-            // held, as iOS keeps a view outside its clip.
-            if kind == crate::paint::NativeKind::Module {
+            // A module view clipped out lives on, held, as iOS keeps a view
+            // outside its clip.
+            let module = kind == crate::paint::NativeKind::Module;
+            if module {
                 self.record_held(id, kind, props);
             }
-            return;
+            return !module;
         }
         self.need(bounds);
         self.transform(ts);
@@ -155,6 +209,7 @@ impl Recorder {
             }
         }
         self.record_native(id, kind, shape, props);
+        false
     }
 
     /// An element alive and shown nowhere: op 28 at an empty box, flagged

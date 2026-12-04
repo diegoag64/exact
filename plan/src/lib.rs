@@ -87,6 +87,9 @@ pub mod generated {
 
 pub use generated::*;
 
+#[cfg(test)]
+mod format_pin;
+
 /// The stack id a host binds to its own font (the control font on Apple).
 /// No plan or runtime font stack has this id.
 pub const HOST_FONT_STACK: u16 = u16::MAX;
@@ -219,12 +222,18 @@ impl IconPathId {
 }
 
 /// A bytecode range in the code pool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// Ordered by offset, then length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Code {
-    /// Byte offset.
-    pub offset: u32,
-    /// Byte length.
-    pub len: u32,
+    offset: u32,
+    len: u32,
+}
+
+impl Code {
+    /// The encoded length in bytes.
+    pub const fn wire_len(self) -> usize {
+        self.len as usize
+    }
 }
 
 /// A byte range in the data pool.

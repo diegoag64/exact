@@ -107,8 +107,8 @@ The build:
    slot refuses (smaller than the slot, or a glyph with no transparent pixels) fails the build here, before anything
    compiles; and the launch theme in its `background_color` and with its `host.android.launchImage`, where it names
    either, under `app/build/<app>/launch/res/` ([the launch window](#the-devices-colours-llp-1115001-d4));
-2. builds the app's `android/` crate for each selected ABI (arm64 by default) at `host-dev` (`--release`: at `release` with fat
-   LTO, as a production build links, for measuring). The crate is a cdylib whose source is `exact_painted::canvas_jni!(<the data source>, hatches =
+2. builds the app's `android/` crate for each selected ABI (arm64 by default). Development builds use `host-dev`.
+   Release builds use the selected production profile. The crate is a cdylib whose source is `exact_painted::canvas_jni!(<the data source>, hatches =
    crate::exact_hatches())`, with a build script that bakes the plan and calls `contract::native::android_entry`,
    which writes the app's hatches' install (`hatches.rs`), launch list (`launch.rs`) and the plan's uses (`uses.txt`) beside it. Each `app.json` `launch` module must provide `android/launch.rs`; the list runs once before the host boots, with the app's cache directory available. `apps/caltrain/android` is the one to copy for an app whose data is Rust and
    `apps/shelf/android` for one whose data is TypeScript (three files each, and a line in the root `Cargo.toml`'s
@@ -165,19 +165,25 @@ update` once its `app.json` names Android. That verb is `build <app> --apk --ins
 runs the tests, the first screen and the relaunch with screenshots light and dark, without `check`, which this host
 does not observe for yet.
 
-Standard development APKs carry the plan, compatibility document, and any Hermes
-bytecode and module receipt in a separate read-only native image. The host reads
-TypeScript grants and the Canvas 2D roster from that receipt. The bake runs before the host build.
-Cargo watches the generated Rust, and a change confined to the baked data replaces
-only the data image. Android's linker maps it at launch. Each Cargo build unit
-has its own bake. Release builds embed the bake in the Canvas library. An
-authored workspace splits automatically when its build script and library entry
-match the generated shell. A custom build script can opt in with
+Release builds link the bake into the Canvas library by default. To reuse a
+compiled host, pass `--split-bake` to one signed production build, for example
+`bun exact.mjs android --bundle --split-bake`. A signed APK takes
+`--release --split-bake` and `EXACT_UPDATE_TRUST=production`. Use the same
+app directory and Cargo target. When the native inputs match, Cargo reuses the
+host and each signed package carries its own identity and compatibility receipt.
+Changing a variant’s base app ID can still cause a relink.
+
+Standard development APKs and releases built with this flag use a separate
+read-only native image on supported hosts. It contains the plan, compatibility
+document, widget plans and any Hermes bytecode and module receipt. Android maps
+the image at launch. The split can carry bytecode a linked release would discard.
+A generated shell supports this layout, as does an authored workspace with the
+matching build script and library entry. A custom build script can opt in with
 `exact_js_bake::take_android_linked` or `exact_bake::host::take_android_linked` at
-entry and return when it answers true. The `exact_bake` helper takes the names of
-the additional generated Rust files the entry includes. Cargo applies the compiler
-and linker directives from the separate bake and relinks when the native objects
-or archives they name change.
+entry and return when it answers true. The latter helper takes the names of the
+additional generated Rust files the entry includes. Unsupported hosts and builds
+with a supplemental Rust bundle keep the linked layout. Cargo tracks the generated
+Rust and linker inputs and rebuilds the host when they change.
 
 **In a dev loop** (LLP 1122 D4): `bun exact.mjs android --run --url http://127.0.0.1:<port>/`, with the loop
 (`bun exact.mjs web`) running, launches the app following it. By hand: give the launch the loop's page URL as
@@ -640,8 +646,8 @@ transparent. The starting window still goes when the first frame is drawn (`Exac
 
 Every other call here goes from the reader into exact2. What an app asks of the platform goes the other way, and all
 of it takes one channel: exact2's presenter **queues a request and wakes the reader**, the reader **takes the queue
-and acts on the main thread**, and a request that has an answer is **answered or cancelled later by its id**. No
-capability has a call of its own.
+and acts on the main thread**, and a request that has an answer is **answered or cancelled later**: by its id, or
+by the call the table names for its kind. No capability has a call of its own to ask through.
 
 - **The wake** is the one the reader already waits on: the first descriptor of `Native.fds()` (the executor's, which
   a data source's replies also wake). A request does not wait for a paint: a haptic changes no pixel, and a frame may
@@ -654,37 +660,53 @@ capability has a call of its own.
   at 1 and are never reused.
 - **An answer** is `Native.answer(id, String?)` on exact2's thread (`Exact.answer`): the answer's text, or null when
   the request was cancelled. An id that waits for no answer changes nothing. When a reader is made again, exact2
-  cancels what the last one was asked and never answered, and tells the new one the state again.
+  cancels what the last one was asked and never answered, and tells the new one the state again. A few kinds are
+  answered through another call, which the table names: a package's picture (`Native.picture`), a presence check
+  (`Native.presence`), a drag (`Native.liftBegan`, `Native.liftEnded`), a live activity (`Native.activities`) and a
+  video's picture in picture (`Native.media`).
 
 | Kind | Request | Words after the count | What the reader does | Answer |
 |---|---|---|---|---|
-| 1 | open a link that leaves the app | a string: an absolute `http`, `https`, `mailto` or `tel` URL (exact2 lets no other scheme through) | `ACTION_VIEW` for the web, `ACTION_SENDTO` for `mailto:`, `ACTION_DIAL` for `tel:`. No Custom Tab, which is a library's | none |
+| 1 | open a link that leaves the app | a string: an absolute `http`, `https`, `mailto` or `tel` URL, a URL of a scheme the app declares (LLP 1133.024) or `app-settings:` (exact2 lets no other through) | `ACTION_VIEW` for the web and a declared scheme, `ACTION_SENDTO` for `mailto:` and `sms:`, `ACTION_DIAL` for `tel:`, the app's page in Settings for `app-settings:`. No Custom Tab, which is a library's | `opened`, or `failed` when the platform starts no activity for it, which exact2 journals |
 | 2 | a haptic (`haptic()`, a pressable's `-exact-press-haptic`) | one word: 1 `selection`, 2 `impact-light`, 3 `impact-medium` (and `impact`), 4 `impact-heavy`, 5 `impact-soft`, 6 `impact-rigid`, 7 `success`, 8 `warning`, 9 `error` | `View.performHapticFeedback` | none |
 | 3 | `copyText` | a string | the clipboard (`ClipboardManager`) | none |
-| 4 | `share` | one word saying which of the three the app gave (bit 0 the title, 1 the text, 2 the URL), then three strings: title, text, URL; then each file's `app:/` path, a string each, to the end (LLP 1094.000 D7) | the Sharesheet (`ACTION_SEND` in a chooser) | `shared`, `dismissed`, or why it could not be shown; exact2 journals `share: shared`, `share: dismissed` or `share: refused: …` |
+| 4 | `share` | one word saying which of the three the app gave (bit 0 the title, 1 the text, 2 the URL), then three strings: title, text, URL; then each file's `app:/` path, a string each, to the end (LLP 1094.000 D7) | the Sharesheet (`ACTION_SEND`, or `ACTION_SEND_MULTIPLE` for more than one file, in a chooser) | `shared`, `dismissed`, or why it could not be shown; exact2 journals `share: shared`, `share: dismissed` or `share: refused: …` |
 | 5 | whether Back has somewhere to go in the app (D6) | 1 or 0 | enables the activity’s Back callback until a hosted view installs its dispatcher | none |
 | 6 | the software keyboard | two words: 0 hidden, 1 shown for an `input`, 3 for a `textarea`; then the hosted field it is for (D8), or 0 for a field exact2 paints | for a hosted field, that `EditText` takes the focus and shows its own keyboard (`Fields.focus`); else `Keys.show` | none |
 | 7 | the top layer's surface (D10, below) | its serial; what it is (0 it closed, 1 an alert, 2 a menu); flags (bit 0 Back and Escape dismiss it, bit 1 a tap outside does, bits 2 and 3 the corner a menu grows from: its right side, its bottom); where its window goes in the activity's window and its size (x, y, width, height, pixels; an alert's place is the platform's); its container's corner radius and elevation in pixels, as float bits; a count, then that many words: its picture, an op stream of its own | makes, repaints, moves or dismisses that surface's window (`Surfaces.told`) | none by id: what happens in the window is told by `Native.surface` |
 | 8 | whether a displayed element says `wakelock="screen"` (LLP 1125 D11) | one word: 1 or 0; a reader's view starts at 0, so a reader made again is told only a 1 | `View.setKeepScreenOn` on the reader's view, so the screen stays on while its window is shown | none |
-| 9 | a date or time control's picker (LLP 1115.001.000 D1) | the control's node; then five strings: its kind (`date`, `time`, `datetime-local`), what it shows now, its `min`, `max` and `step`, each as HTML writes it; then its `accent-color`, opaque ARGB, or 0 for none | asks the node's Kotlin hatch (D3), then shows the activity's `pickers`: Compose Material 3's where the app links it, else the framework's dialogs ("Pickers and hatches", below) | the value chosen in HTML's form, which exact2 sets as a person's choice (`input`, then `change`), or null when dismissed; exact2 journals `picker: dismissed for <node>` |
-| 10 | the moments the app's Kotlin hatches hear, and what their clock and input call back (LLP 1115.001.000 D4) | for each, led by its scope: 1 the app or 3 a node, then its moment (0 built, 1 changed, 2 ended), the node, its box (four floats as bits, the document's points), its word and `id` as strings, the count of its `data-*` words and each name and value; 5 a tick, its ticket, the clock (an `f64`'s bits, high word first) and the commit; 6 an `after`, its ticket; 7 input, its ticket, the node, then 1 and a pointer's phase, points and whether it was handled, or 2 and a key's `key`, `code`, down, repeat and handled (`hatches/reader.rs`) | calls the app's `exact.app.Hatches` (`HatchReader.told`) | none: what a hatch asks goes by `Native.hatchAct` |
+| 9 | a date or time control's picker (LLP 1115.001.000 D1) | the control's node; then five strings: its kind (`date`, `time`, `datetime-local`), what it shows now, its `min`, `max` and `step`, each as HTML writes it; then its `accent-color`, opaque ARGB, or 0 for none; then its scheme, 0 for the device's, 1 light, 2 dark (LLP 1034 §8) | asks the node's Kotlin hatch (D3), then shows the activity's `pickers`: Compose Material 3's where the app links it, else the framework's dialogs ("Pickers and hatches", below) | the value chosen in HTML's form, which exact2 sets as a person's choice (`input`, then `change`), or null when dismissed; exact2 journals `picker: dismissed for <node>` |
+| 10 | the moments the app's Kotlin hatches hear, and what their clock and input call back (LLP 1115.001.000 D4) | for each, led by its scope: 1 the app or 3 a node, then its moment (0 built, 1 changed, 2 ended), the node, its box (four floats as bits, the document's points), its word and `id` as strings, the count of its `data-*` words and each name and value; 5 a tick, its ticket, the clock (an `f64`'s bits, high word first) and the commit; 6 an `after`, its ticket; 7 input, its ticket, the node, then 1 and a pointer's phase, points and whether it was handled, or 2 and a key's `key`, `code`, down, repeat and handled; 8 a ticket that ended with no call (an observer whose node ended, or every ticket at a reload), its ticket (`hatches/reader.rs`) | calls the app's `exact.app.Hatches` (`HatchReader.told`); for 8, drops what it would have called | none: what a hatch asks goes by `Native.hatchAct` |
 | 11 | an app module's asynchronous call (LLP 1067.000) or a package request (LLP 1133.001 D5) | one string containing the request JSON | `Extensions.call` starts the app’s `later` or routes a named request to its package (see “Module implementations”) | the reply’s JSON or a rejection with its error name and message. `Native.picture` answers an admitted picture with a bitmap or an error code |
+| 12 | a presence check (LLP 1133.010 D8) | a string: the check's JSON, as `PresenceAsk::json` writes it | the bound authenticator's prompt, then the read of a stored item (`Presence.check`) | `Native.presence` with the check's `call` and its status, never by the request's id |
 | 13 | the session's orientation lock (LLP 1133.029 D6) | 0 for none; or 1, the orientations its types allow as bits (portrait-primary 1, portrait-secondary 2, landscape-primary 4, landscape-secondary 8), whether a holder says `natural`, whether one says `current`, a count, and for each holder its node and its word as a string | sets the activity's `requestedOrientation` (`Orientation.told`): the manifest's mapping for the set, `locked` for `current`, the manifest's value for none; on a display 600 dp wide or wider only `current` | none by id: `Native.orientationApplied` reports what was asked, for `state.orientationlock.applied` |
 | 14 | whether a canvas receives pad input (LLP 1133.022 D4) | one word: 1 or 0 | observes controller buttons and joystick motion, consuming them only while 1; Android's fallback keys always pass through for navigation | none |
 | 15 | a GPU surface's haptic message (LLP 1009 D10) | the canvas's view id (a surface id is its module's, and two modules count from 1), then a string: the message's JSON as `exact_gpu::haptics` writes it (a texture's `intensity` and `sharpness`, its stop, or a pattern); exact2 sends a stop when the surface goes | `SurfaceHaptics`, on the vibrator ("Haptics", below); nothing while the activity is paused | none |
 | 16 | Contract sound operations | a JSON string: asset `files`, `reset`, monotonic `submitted` seconds and `ops` (play 1, end 2, change 4), each with a voice id and `at` in monotonic seconds; play has a sound index, gain, rate and pan, change has optional gain, rate and pan and a ramp in seconds | `SoundOutput` opens `libexact_sound.so` at the first play; AAudio runs the shared mixer against its speaker timestamp; the existing focus owner applies `audio_session` | no answer; `state.sounds.output` reports AAudio in live drives and `"agent"` in seekable drives |
-| 17 | open an auth session | three strings: the granted authorization URL, callback endpoint and state | opens Auth Tab for HTTPS when the default browser supports it, otherwise a plain browser returning through a verified App Link; custom-scheme callbacks use a Custom Tab when supported; keeps a ten-minute wait across activity recreation | `opened` acknowledges the wait without settling; `unavailable` (501), `failed` (502), or `cancelled` (499 on an Auth Tab cancellation result, a return from another browser after a stop without a callback, the bound, or no attached activity); a callback with a matching state arrives through `Native.open` and the runner checks it; a stale callback consumes the return without ending the wait |
+| 17 | open an auth session | three strings: the granted authorization URL, callback endpoint and state; then 1 for a logout, else 0 | opens Auth Tab for HTTPS when the default browser supports it, otherwise a plain browser returning through a verified App Link; custom-scheme callbacks use a Custom Tab when supported; keeps a ten-minute wait, and whether it is a logout's, across activity recreation | `opened` acknowledges the wait without settling; `unavailable` (501), `failed` (502), or `cancelled` (499 on an Auth Tab cancellation result, a return from another browser after a stop without a callback, the bound, or no attached activity); a callback with a matching state arrives through `Native.open` and the runner checks it, and so does one with none of `state`, `code`, `error`, `id_token` and `access_token` while a logout waits at its endpoint, which the runner gives the oldest logout there (LLP 1069.006 D5a); a stale callback consumes the return without ending the wait |
 | 18 | a file input's `showPicker` (LLP 1069.002) | the input node, `multiple` (1 or 0), the count of `accept` types, then each type as a string | the system photo picker when its filters fit and it is available, otherwise `ACTION_OPEN_DOCUMENT`; offers HEIC/HEIF for conversion as below and copies the selected URIs into the app's cache off the UI thread (`FilePicker`) | a JSON array of `{path, name, type, extension, extensions, converted, name_type}` records: staging path, display name, nullable MIME type and storage extension, the chooser's mapping of extension tokens to MIME types, whether conversion occurred, and Android's MIME for the display-name suffix. Null or an empty array cancels; other text is a refusal reason. The presenter copies into `app:/tmp/picked/`, removes the reader's copies, and fires `change` or journals the refusal and fires `cancel` |
 | 19 | end an auth wait | one word: the request id from kind 17 | removes the wait; the browser owns its tab | none |
 | 20 | a signed update activated with its own assets (LLP 1030.006 D1, D5) | the generation's asset directory as a string, empty for the APK's | opens every video and page again, and the next sound batch its files, under `Native.assetRoot()` (`AssetRoot`); calls `Native.drew()` after its next drawing, which makes the new generation's boot good | none |
 | 22 | the active `head` title (LLP 1048.003 D1) | a string, including an empty string, or no words when no active `head` sets a title | sets the activity's window title, restoring the activity's original label when no title is set | none |
-| 23 | a node's drag out of the app (LLP 1094.000 D7) | the node; its box (x, y, width, height) and the finger (x, y) in the view's pixels; 1 when an assistive service started it, else 0; two strings, text and URL; the files' count, then each file as the node names it (a shipped `assets/` name or an `app:/` path) | `DragOut`: each file as a content URI of `Files`, then the URL and the text as `text/plain` items, in `View.startDragAndDrop` with `DRAG_FLAG_GLOBAL`, `DRAG_FLAG_GLOBAL_URI_READ` and, for a service's drag, `DRAG_FLAG_ACCESSIBILITY_ACTION`; the shadow is the window's picture of the box | none; a file it cannot read and a drag the platform refuses are journaled |
+| 23 | a node's drag out of the app (LLP 1094.000 D7) | the node; its box (x, y, width, height) and the finger (x, y) in the view's pixels; 1 when an assistive service started it, else 0; two strings, text and URL; the files' count, then each file as the node names it (a shipped `assets/` name or an `app:/` path) and the name it is offered under; its formatted text, a string; its pictures' count and each, a string; then the lift's number (LLP 1094.000 D16) | `DragOut`: each file as a content URI of `Files`, then the URL and the text as `text/plain` items, in `View.startDragAndDrop` with `DRAG_FLAG_GLOBAL`, `DRAG_FLAG_GLOBAL_URI_READ` and, for a service's drag, `DRAG_FLAG_ACCESSIBILITY_ACTION`; the shadow is the window's picture of the box, or one blank pixel for a service's drag | none by id: `Native.liftBegan` once the platform began the drag, and `Native.liftEnded` when it ended or was refused, each by the lift's number; a file it cannot read and a drag the platform refuses are journaled |
 | 24 | a live activity's send or the source's first read (LLP 1126 D13) | a string: `{"ticket", "command", "args"}` as the runner wrote its `exact-activity:` body, or `{"enumerate": true}` | `Activities`: posts, replaces or cancels the activity's ongoing notification (its tag the activity id), which asks to be promoted to a Live Update | `Native.activities` with `{"ticket", "status", "body": {"id"}}` or `{"ticket", "status": 400, "error"}`, then the list `{"activities", "frequentPushesEnabled"}`, never by the request's id |
+| 25 | a video's picture in picture (LLP 1042 §9.3) | to enter it, five words: the video's node, its allocation's slot and generation, and its session's low and high words; to leave it, none | pins the activity with that video's player above its page, or expands it (`VideoPictureInPicture`) | none by id: a failure is the video's `pictureinpictureerror`, told by `Native.media` |
+| 26 | `showFile` (LLP 1069.012) | two strings: the file's `app:/` path and its title | `ACTION_VIEW` on the file's content URI of `Files`, with a read grant | `opened`, or why it could not be shown; exact2 journals `showFile: opened` or `showFile: refused: …` |
+| 27 | cancel a retired package picture request (LLP 1145 D5) | one word: the request id from kind 11 | marks the request retired on the owner thread and cancels its in-flight `CancellationSignal`, then clears the marker on the main thread | none |
 
 Kinds 5, 6, 7, 8, 13, 14 and 22 are statements of the app's state, told when it changes and anew to a reader made
 again. `Presenter::tell_shell` reads them as the queue is taken. Back, the wake lock, the orientation lock and the
 window title are read after a commit. Opening or closing a surface also updates Back. None of these statements are
 read during a scroll's own frames.
+
+**With no activity** (the last one is destroyed and the process runs on, so `Owner.asked` is null) the queue goes to
+`Requests.detached`. No UI can open, so a request that needs an activity is settled at once: a link is `failed`, a
+sign-in `cancelled`, a share and a `showFile` are refused as `activity unavailable` (`share: refused: activity
+unavailable`) and a file input as `file picker: activity unavailable`, a picker is dismissed, a drag is refused and
+journaled, and a video's picture in picture is its `pictureinpictureerror`. Module calls, presence checks and live
+activities' sends go on to code that outlives the activity and answers in its own time: one that needs an activity
+says so in its answer. What exact2 only tells is dropped. `DetachedRequestsTest` has a row for every kind: what
+exact2 hears of it, or that exact2 waits on nothing for it.
 
 **Live activities** (LLP 1126 D13). A `live_activities` row with an `android` mapping is an ongoing notification
 (`Activities.kt`; the mapping is docs/reference.md's "Live Activities"). The build writes the bake's
@@ -730,9 +752,10 @@ nothing for half a second, the answer is `dismissed`.
 
 **Adding a kind.** In exact2: a variant of `presenter::Request` with the next number, its words in `encode`, and
 where it is asked (`Presenter::request`, which wakes the reader); with an answer, a `Waiting` variant and its arm in
-`answer_request`. Here: its number and its arm in `Requests.perform`, and `Exact.answer` when it has one. Write the
-row above. What layout needs while it runs (a field's metrics, D8) is not a request: a queue taken after the frame is
-too late for it.
+`answer_request`. Here: its number and its arm in `Requests.perform`, and `Exact.answer` when it has one, which
+`Requests.detached` gives where no activity is there to. `DetachedRequestsTest` fails for a kind without a row saying
+what exact2 hears of it then. Write the row above. What layout needs while it runs (a field's metrics, D8) is not a
+request: a queue taken after the frame is too late for it.
 
 **File inputs.** The photo picker is available from Android 13 or Android 11 with R extension 2. Older devices use
 `ACTION_OPEN_DOCUMENT`. Extensions in `accept` map through `MimeTypeMap`; any unknown extension requires an
@@ -1125,9 +1148,9 @@ tabs by the rule and tells the kernel what the bars cover (`HostCover`, the Appl
 
 - the header a top bar replaces takes no room and is neither painted nor hit;
 - the tablist the navigation bar replaces, likewise;
-- each route is inset by the room its bars take: the top app bar's height (`max(64, 28 * font_scale)` dp, or `max(64, 44 * font_scale)` dp with a subtitle) at its top where it has a top bar, and the navigation bar's height at its bottom.
+- under default `viewport-fit="auto"` with a primary navigation root, the document covers the whole window while `env(safe-area-inset-*)` stays `0` and the window safe area is exposed via `var(--exact-safe-area-inset-*)` (LLP 1123 D1). Each route clears the top bar (`status + max(64, 28 * font_scale)` dp, or `status + max(64, 44 * font_scale)` dp with a subtitle), the navigation bar (`gesture + 80` dp), and any system bars or cutouts it reaches, so `-exact-safe-area` can opt individual edges out to run behind them as on iOS.
 
-So the page's content starts under the top bar and ends at the navigation bar, and neither bar is in the page's stream. Both are over it: the top bar at the window's top, reaching under the status bar, whose area is the bar's own colour; the navigation bar at the window's bottom, reaching under the gesture bar. **A keyboard does not move the navigation bar.** It ends the page above itself and covers the bar, as it covers a Material app's, and the room the bar took of the routes goes to nothing while it is covered (`Presenter::fit_bars`).
+So a barred route's content starts under the top bar and ends at the navigation bar, and neither bar is in the page's stream. Both are over it: the top bar at the window's top, reaching under the status bar, whose area is the bar's own colour; the navigation bar at the window's bottom, reaching under the gesture bar. **A keyboard does not move the navigation bar.** It ends the page above itself and covers the bar, as it covers a Material app's, and the room the bar took of the routes goes to nothing while it is covered (`Presenter::fit_bars`).
 
 The title, subtitle, Up arrow, action icons and unselected destinations use the bar element’s own `color`, or black or white on its authored background. An enabled button’s own `color` still wins. On an authored bar background, accent ink below [4.5:1 for text](https://www.w3.org/TR/WCAG22/#contrast-minimum) or [3:1 for symbols](https://www.w3.org/TR/WCAG22/#non-text-contrast) takes the other scheme’s role, then another readable tone of the same hue if needed. On translucent fills, automatic ink uses the window colour behind the band. Set `color` when page content shows through. The ink roles below are defaults.
 
@@ -1453,9 +1476,12 @@ The cut was the smallest one. Left in the reader:
     bold text cross too and change nothing yet: exact2 has no door for them.
   - *Back, in order* (D6, `Native.back`): the keyboard closes first. A hosted handler and Exact’s dismissible
     layers take Back in their dispatcher’s registration order (see “Compose module views”). The selected route
-    presses its named Back control, calls the root’s `navigate`, or uses the runner’s `back`. With nowhere to go,
-    the system leaves the app with its animation. Android 14 and later preview a route or sheet as the gesture goes
-    ([Sheets and route motion](#sheets-and-route-motion-llp-1115001-d10-d12)).
+    presses its named Back control, calls the root’s `navigate`, or uses the runner’s `back`. On Android TV, a
+    visible `aria-keyshortcuts="Escape"` control takes unclaimed Back next. If nothing takes it at the root of
+    another `routes` tab, Back returns to the first declared tab with its retained stack through the root’s
+    `navigate` or the runner’s `select`. With nowhere to go, the system leaves the app with its animation.
+    Android 14 and later preview a popped route or closing sheet as the gesture goes; cross-tab returns switch on
+    release ([Sheets and route motion](#sheets-and-route-motion-llp-1115001-d10-d12)).
   - *A finger is a finger* (D7.4, D7.6). Each touch says what touched (`Native.touch`'s tool type), so a finger is a
     `touch` pointer to the app, hovers nothing, and shows no focus on what it presses. A key shows the focus again, but typing at a text field on the soft keyboard does not. The focus looks as Compose's, never as a ring:
     what presses shows its state layer (its content's colour at 10% over its shape, a checkbox's circle round its

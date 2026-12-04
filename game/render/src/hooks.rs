@@ -12,7 +12,9 @@ pub(crate) mod metrics;
 mod pipelines;
 mod targets;
 pub(crate) use materials::MaterialBindings;
-pub use materials::{CustomMaterial, MaterialGpu, MATERIAL_SHADOWS_WGSL, MATERIAL_WGSL};
+pub use materials::{
+    CustomMaterial, MaterialGpu, TextureGpu, MATERIAL_SHADOWS_WGSL, MATERIAL_WGSL,
+};
 pub use pipelines::Pipelines;
 pub(crate) use targets::{FrameBinding, HookTargets};
 
@@ -255,6 +257,9 @@ pub struct FrameView<'a> {
     pub depth_format: wgpu::TextureFormat,
     /// Geometry pipeline sample count. Fullscreen post uses one sample.
     pub sample_count: u32,
+    /// The quality rung this frame draws at (`quality::Rung::level`): `Game::quality`
+    /// resolved against the device's tier, `High` until a binding resolves it.
+    pub rung: exact_gpu::GpuTier,
     pub(crate) poses: &'a Poses,
 }
 impl FrameView<'_> {
@@ -285,6 +290,13 @@ impl FrameView<'_> {
 ///     }
 /// }
 /// ```
+///
+/// ```compile_fail,E0616
+/// use exact_game_render::{exact_gpu::wgpu, HookGpu};
+/// fn raw_cache<'a>(gpu: &HookGpu<'a>) -> Option<&'a wgpu::PipelineCache> {
+///     gpu.pipeline_cache
+/// }
+/// ```
 pub struct HookGpu<'a> {
     /// Optional model material support, present for an assets-enabled game.
     pub materials: Option<MaterialGpu<'a>>,
@@ -296,6 +308,7 @@ pub struct HookGpu<'a> {
     pub frame_binding: &'a wgpu::BindGroup,
     /// Reflected layout of frame_binding.
     pub frame_layout: &'a wgpu::BindGroupLayout,
+    pipeline_cache: Option<&'a wgpu::PipelineCache>,
     _prepare: PrepareGpu,
 }
 
@@ -308,6 +321,7 @@ impl<'a> HookGpu<'a> {
         queue: &'a wgpu::Queue,
         frame_binding: &'a wgpu::BindGroup,
         frame_layout: &'a wgpu::BindGroupLayout,
+        pipeline_cache: Option<&'a wgpu::PipelineCache>,
     ) -> Self {
         Self {
             materials,
@@ -315,8 +329,18 @@ impl<'a> HookGpu<'a> {
             queue,
             frame_binding,
             frame_layout,
+            pipeline_cache,
             _prepare: PrepareGpu,
         }
+    }
+
+    /// Engine's shared pipeline cache when the device grants `PIPELINE_CACHE`
+    /// (Vulkan: persisted to disk on Android and in-memory elsewhere; Apple hosts
+    /// persist a device-wide Metal binary archive automatically). Pass to
+    /// `create_render_pipeline` or `create_compute_pipeline`, and report created
+    /// pipelines in [`Hooks::work`] so disk snapshots save additions.
+    pub fn pipeline_cache(&self) -> Option<&'a wgpu::PipelineCache> {
+        self.pipeline_cache
     }
 }
 
@@ -388,6 +412,10 @@ pub trait Hooks: Default {
     /// Job types this GPU module can dispatch in a worker.
     /// Duplicate names are logged once on the web and leave the module's queues inline.
     const REMOTE: &'static [crate::RemoteJob] = &[];
+    /// Declared `.tex` asset names this hook samples directly through
+    /// [`MaterialGpu::texture`]. The surface keeps them presented on the first
+    /// live frame and across picture replacements without needing a dummy `Sprite`.
+    const TEXTURES: &'static [&'static str] = &[];
     /// Allocate/resize resources, extract immutable world data, and upload uniforms.
     fn prepare(
         &mut self,
@@ -493,6 +521,14 @@ pub trait Hooks: Default {
     /// `Game::max_fps` stands, either 0 for none.
     fn max_fps(&self) -> u32 {
         0
+    }
+    /// Presented raster size relative to device pixels, finite in `(0, 1]`.
+    /// Read before each frame; `Some` overrides `Game::render_scale` and the
+    /// quality rung, while `None` (the default) or invalid values are ignored.
+    /// Changing the effective scale during a hook stage applies on the next
+    /// frame and wakes a resting canvas.
+    fn render_scale(&self) -> Option<f32> {
+        None
     }
     /// Drop device-owned state immediately; the next prepare receives reset=true.
     fn device_lost(&mut self) {

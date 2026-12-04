@@ -437,11 +437,11 @@ async function suite({ open: openSession, check: record }, reset) {
       return false;
     };
     const control = (n) => ['Pressable', 'Control', 'TextInput'].includes(n.type) || n.props.heightDragFor != null || (n.handlers ?? []).some((h) => ['press', 'input', 'change'].includes(h));
-    const drawn = s.chrome === 'agent' && near(a[1], b[1]) && await tabBarFrame(s) !== undefined;
+    const drawn = s.chrome === 'agent' && near(a[1], b[1]) && await tabBarFrame(s) !== undefined, tol = 0.5 / (l.screen?.scale || 1) + 0.02; // half-pixel snap at .5 segment edges
     const standIn = (n) => drawn && n.props.accessibilityRole === 'tab' && nodes.get(n.parent)?.props.testId === 'tab-bar';
     const on = l.nodes.filter((m) => {
       const n = nodes.get(m.id);
-      return n && !n.inactive && control(n) && !exempt(n) && !standIn(n) && m.w > 0 && m.h > 0 && m.x < band[0] + band[2] && m.x + m.w > band[0] && m.y < band[1] + band[3] && m.y + m.h > band[1];
+      return n && !n.inactive && control(n) && !exempt(n) && !standIn(n) && m.w > 0 && m.h > 0 && m.x < band[0] + band[2] - tol && m.x + m.w > band[0] + tol && m.y < band[1] + band[3] - tol && m.y + m.h > band[1] + tol;
     });
     check(on.length === 0, `${tag}: no control on the band ${JSON.stringify(band)}: ${JSON.stringify(on.map((m) => ({ id: m.testId ?? m.id, x: m.x, y: m.y, w: m.w, h: m.h })))}`);
   };
@@ -775,10 +775,10 @@ async function suite({ open: openSession, check: record }, reset) {
   if (leg('reading')) {
     const gutter = (l, contentId, scrollId, tag) => {
       const content = box(l, contentId), scroll = box(l, scrollId);
-      const left = Math.max(scroll?.x ?? 0, l.env['-exact-safe-area-corners-inset-left']);
-      const right = Math.min((scroll?.x ?? 0) + (scroll?.w ?? 0), l.viewport.w - l.env['-exact-safe-area-corners-inset-right']);
-      check(content && content.w > 0 && content.x >= left + 16 - 0.5
-        && content.x + content.w <= right - 16 + 0.5, `${tag}: ${contentId} keeps a gutter inside the safe region: ${JSON.stringify(content)} in ${left}…${right}`);
+      const wantLeft = Math.max(l.env['-exact-safe-area-corners-inset-left'] + 16, l.env['-exact-layout-margins-corners-inset-left']);
+      const wantRight = l.viewport.w - Math.max(l.env['-exact-safe-area-corners-inset-right'] + 16, l.env['-exact-layout-margins-corners-inset-right']);
+      check(scroll && Math.abs(scroll.x) <= 0.5 && Math.abs(scroll.w - l.viewport.w) <= 0.5, `${tag}: ${scrollId} spans the viewport width ${l.viewport.w}: ${JSON.stringify(scroll)}`);
+      check(content && content.w > 0 && Math.abs(content.x - wantLeft) <= 1 && Math.abs(content.x + content.w - wantRight) <= 1, `${tag}: ${contentId} keeps the layout-margins gutter (${wantLeft}…${wantRight}): ${JSON.stringify(content)}`);
       check(scroll?.rx === 0, `${tag}: ${scrollId} has no sideways range`);
     };
     for (const [tag, deg] of POSES) {

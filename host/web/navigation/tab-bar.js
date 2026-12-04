@@ -1,5 +1,7 @@
 // The root's tab bar (LLP 1115.002 item 5): wide, a sidebar; along the window's bottom, a bar whose tabs keep clear of
 // the home indicator while the box that ends at its top has no bottom inset (LLP 1123 D9; the rules are neutral.css's).
+// A page painted before the runtime places its bar has no marks, so the sheet finds the bar there by the page's
+// structure, for each root not yet marked placed (`data-exact-tab-bar-placed`).
 // While a software keyboard covers the layout viewport below the fitted root (`fitVisualViewport`, environment.js), the
 // bar along that root's bottom is hidden, as the keys cover UIKit's tab bar, and the box above it ends at the keys.
 import { live, liveChildren, viewParent } from "./lists.js";
@@ -22,6 +24,10 @@ export const barUnderKeys = root => !!placed.get(root)?.underKeys;
 // Only the nav containing the root tabs and their footer belongs to the sidebar. Another nav, or a footer inside a
 // route, keeps its place in the document.
 export function placeTabBar(root, list, wide, moved = false) {
+  const last = placed.get(root);
+  // From here the marks say where this root's bar is, so the sheet's rule for a root not yet placed lets go before any
+  // edge is read
+  if (!last) root.setAttribute("data-exact-tab-bar-placed", "");
   const parent = viewParent(list);
   const children = parent?.localName === "nav" && viewParent(parent) === root ? liveChildren(parent) : [];
   const footer = children.length === 2 ? children.find(el => el !== list && el.localName === "footer") : null;
@@ -31,13 +37,14 @@ export function placeTabBar(root, list, wide, moved = false) {
   const siblings = liveChildren(root), placement = [wide, parent === root, orientation, ...[root, wrapper, list, footer, ...siblings].map(el => el && [
     el.className, el.style.display, el.style.flexDirection, el.style.position, el.style.appearance, el.style.order, el.style.paddingBottom
   ].join("|")), ...(fitted ? ["keys", ...[wrapper, list, footer].map(el => el?.style.cssText)] : [])].join("/");
-  const last = placed.get(root);
   if (!moved && last?.placement === placement && last.list === list && last.wrapper === wrapper && last.siblings.length === siblings.length && last.siblings.every((el, i) => el === siblings[i])) return;
 
   // Read authored placement without our own CSS. An unrelated commit must not restyle the page. A leaving view keeps
   // its marks, and its layout, until it is removed.
   for (const [el, mark] of [[root, "data-exact-sidebar"], [last?.list, "data-exact-sidebar-tabs"], [last?.list, "data-exact-tab-bar"], [last?.above, "data-exact-above-tab-bar"], [last?.wrapper, "data-exact-tab-navigation"], [last?.wrapper ?? last?.list, "data-exact-under-keys"]]) if (el && live(el)) el.removeAttribute(mark);
-  const entry = { placement, list, wrapper, siblings, wide, watch: last?.watch, edges: last?.edges };
+  // A commit's placement keeps no edges: read after its marks they would lay the page out again, so the next delivery
+  // places once more
+  const entry = { placement, list, wrapper, siblings, wide, watch: last?.watch };
   placed.set(root, entry);
   if (list) follow(root, entry, last);
   else entry.watch?.disconnect();
@@ -78,30 +85,36 @@ function edges(root, { wrapper, list, siblings }) {
 /** Places the bar again where the root or one of its children changes size and the edges its marks read move, as a box
  * after the bar that grows lifts it off the window's bottom with no commit. Read after layout, the edges cost none.
  * The host's root is watched too: its fit to the keys (`fitVisualViewport`) moves the bottom a bar is along, whether or
- * not `root` follows its height. In a fitted host root a placement hides or shows the bar, which resizes `root`'s
- * children and can resize `root`. Where the host's root was delivered, as when the keys come or go, they are deeper and
- * the observer hears them in the same frame, so no bar is painted above the keys. Where it was not, their new sizes can
- * be at the depth just delivered, which the browser leaves for the next frame and reports as an error (Resize Observer,
- * "deliver resize loop error notification"), so that placement waits for the frame itself. */
+ * not `root` follows its height. A placement that changes the marks resizes `root`'s children and can resize `root`.
+ * Where a box around `root` was delivered, as the host's root is when it follows the window's size or the keys come or
+ * go, they are deeper and the observer hears them in the same frame, so no bar is painted a frame behind its edges or
+ * above the keys. Where none was, their new sizes can be at the depth just delivered or above it, which the browser
+ * leaves for the next frame and reports as an error (Resize Observer, "deliver resize loop error notification"), so
+ * that placement waits for the frame itself. A host's root as tall as its content, as a scrolling document's is, can be
+ * resized by a placement in its own delivery, which is that error still. */
 function follow(root, entry, last) {
   if (!globalThis.ResizeObserver) return;
   entry.watch ??= new ResizeObserver((entries, watch) => {
     const now = placed.get(root);
     if (!root.isConnected) {
-      // The host's root outlives a navigation root that has left the document, and would keep this observer with it
+      // The host's root outlives a navigation root that has left the document, and would keep this observer with it.
+      // A root that returns is placed and watched again by its next projection, which finds no placement to match
       watch.disconnect();
-      if (now) now.watched = null;
+      if (now) now.watched = now.placement = null;
       return;
     }
     if (!now?.list || edges(root, now) === now.edges) return;
     const replace = () => {
-      if (root.isConnected && placed.get(root) === now) placeTabBar(root, now.list, now.wide, true);
+      if (placed.get(root) !== now) return;
+      if (root.isConnected) placeTabBar(root, now.list, now.wide, true);
+      // A root the frame finds out of the document is owed this placement by its next projection
+      else now.placement = null;
     };
-    if (fittedRoot(root) && !entries.some(({ target }) => target !== root && target.contains(root))) requestAnimationFrame(replace);
-    else replace();
+    if (entries.some(({ target }) => target !== root && target.contains(root))) replace();
+    else requestAnimationFrame(replace);
   });
-  // An element already watched keeps its observation. Observed anew it would report its size again, and `root`, placed
-  // from a delivery to its children, would do so at a depth that delivery has passed: a loop error and another delivery
+  // An element already watched keeps its observation. Observed anew it would report its size again, and the host's root,
+  // whose delivery places the bar, would do so at the depth just delivered: a loop error and another delivery
   const watched = [root.closest?.("#exact-root"), root, ...entry.siblings].filter(Boolean), before = last?.watched ?? [];
   for (const el of before) if (!watched.includes(el)) entry.watch.unobserve(el);
   for (const el of watched) if (!before.includes(el)) entry.watch.observe(el);

@@ -201,7 +201,7 @@ impl<D: DataSource> Runner<D> {
     fn report_cause(&mut self, by: Reporter) -> Cause {
         match by {
             Reporter::Answer(target) => (self.pending.iter())
-                .filter(|p| p.target == target && p.reask_at.is_none())
+                .filter(|p| p.target == target && !p.unsent())
                 .map(|p| self.ticket_cause(p.ticket))
                 .fold(self.cause_for(target), |a, b| self.join_causes(a, b)),
             Reporter::Tool => {
@@ -297,16 +297,7 @@ impl<D: DataSource> Runner<D> {
         if self.poisoned {
             letting.clear();
         }
-        let in_flight: Vec<InFlight<'_>> = letting
-            .iter()
-            .map(|(p, _)| InFlight {
-                target: p.target,
-                source: &p.source,
-                args: &p.args,
-                fetch: p.fetch,
-                continuation: p.continuation,
-            })
-            .collect();
+        let in_flight: Vec<InFlight<'_>> = letting.iter().map(|(p, _)| p.source_flight()).collect();
         let kept = self.data.keep_sent(&self.store, &in_flight, refused);
         for ((p, authority), token) in letting.iter().zip(kept) {
             if let Some(token) = token {

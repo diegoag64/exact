@@ -646,10 +646,10 @@ extension NodeView {
             f.atomsChanged()
         }
     }
-    func applyTextArea() {
+    func applyTextArea(value: String?) {
         guard let f = textArea else { return }
         configureMarkup()
-        writeValue(props["value"] ?? "", into: f)
+        if let value { writeValue(value, into: f) }
         restyleMarkupProps()
         restyleDecorations()
         #if !os(tvOS)
@@ -838,6 +838,11 @@ extension NodeView {
         if presenter?.editing === self { presenter?.editing = nil }
         presenter?.commitEdit(id, textView.text ?? "", change: handlers.contains("change"), endingEditing: true)
         presenter?.blur(id)
+        if let p = presenter {
+            DispatchQueue.main.async { [weak p] in
+                p?.reconcileWriterHeldPinnedRoom()
+            }
+        }
     }
 }
 #endif

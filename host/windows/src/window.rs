@@ -57,7 +57,11 @@ struct App<D: DataSource> {
     direct: bool,
     presenter: Option<Presenter<D>>,
     timers: crate::timers::Timers,
+    wheel: crate::wheel::Pending,
+    wheel_sync_pending: bool,
     started: Instant,
+    #[cfg(test)]
+    test_now_ms: Option<f64>,
     pointer: (f32, f32),
     pointer_inside: bool,
     focused: bool,
@@ -72,6 +76,7 @@ struct App<D: DataSource> {
     refit_after_scale: bool,
     next_frame: Instant,
     redraw_pending: bool,
+    service_wake: Option<Instant>,
     failed: bool,
     minimized: bool,
     occluded: bool,
@@ -91,6 +96,7 @@ struct App<D: DataSource> {
     tooltip: crate::tooltip::Tooltip,
     edit_menu: Option<exact_painted::presenter::edit_menu::EditMenu>,
     ime: crate::ime::InputMethod,
+    field_input: Rc<std::cell::Cell<bool>>,
     appearance: crate::appearance::Changes,
     modal: crate::modal::Schedule,
     dialogs: crate::file_dialog::Dialogs,
@@ -270,11 +276,13 @@ pub(super) fn run<D: DataSource + Default + 'static, const DEVELOPMENT: bool>(
     let mut builder = EventLoop::<crate::accessibility::Event>::with_user_event();
     // `crate::on_desktop_stack`'s thread, not the process's first.
     builder.with_any_thread(true);
-    let ime = crate::ime::InputMethod::default();
     let desktop = crate::desktop::Desktop::install(name);
-    let ime_message = ime.message_hook();
     let desktop_message = desktop.clone();
-    let field_message = exact_ink::device::d3d11::fields::message_hook();
+    let field_input = Rc::new(std::cell::Cell::new(false));
+    let owner = Rc::new(std::cell::OnceCell::new());
+    let field_message = service::editor_input(owner.clone(), field_input.clone());
+    let ime = crate::ime::InputMethod::new(field_message.clone());
+    let ime_message = ime.message_hook();
     // Winit keeps one hook; replacing it would lose composition completion on clicks.
     builder.with_msg_hook(move |message| {
         if field_message(message) {
@@ -329,7 +337,11 @@ pub(super) fn run<D: DataSource + Default + 'static, const DEVELOPMENT: bool>(
         direct: painter.direct_d3d11().is_some(),
         presenter: None,
         timers,
+        wheel: Default::default(),
+        wheel_sync_pending: false,
         started,
+        #[cfg(test)]
+        test_now_ms: None,
         pointer: (0., 0.),
         pointer_inside: false,
         focused: true,
@@ -341,6 +353,7 @@ pub(super) fn run<D: DataSource + Default + 'static, const DEVELOPMENT: bool>(
         scale: 1.,
         next_frame: started,
         redraw_pending: false,
+        service_wake: None,
         failed: false,
         minimized: false,
         occluded: false,
@@ -360,6 +373,7 @@ pub(super) fn run<D: DataSource + Default + 'static, const DEVELOPMENT: bool>(
         tooltip: Default::default(),
         edit_menu: None,
         ime,
+        field_input,
         appearance: Default::default(),
         modal: Default::default(),
         dialogs: Default::default(),
@@ -379,6 +393,7 @@ pub(super) fn run<D: DataSource + Default + 'static, const DEVELOPMENT: bool>(
     };
     let state = Rc::new(std::cell::RefCell::new(state));
     state.borrow_mut().own_app = Rc::downgrade(&state);
+    assert!(owner.set(Rc::downgrade(&state)).is_ok());
     let result = event_loop.run_app(&mut file_drop::Window::new(state.clone()));
     let mut state = state.borrow_mut();
     if let Err(e) = result {
@@ -427,33 +442,15 @@ impl<D: DataSource + Default + 'static> App<D> {
         events.exit();
     }
     fn now(&self) -> f64 {
+        #[cfg(test)]
+        if let Some(now) = self.test_now_ms {
+            return now;
+        }
         self.started.elapsed().as_secs_f64() * 1000.
     }
-    fn deliver_timer(&mut self, fired: Arc<crate::timers::Fired>, now: f64) {
-        if let Some(p) = &mut self.presenter {
-            if fired.live(p.native_timer_generation()) {
-                let due = p
-                    .host()
-                    .runner()
-                    .native_timers()
-                    .into_iter()
-                    .find(|row| {
-                        row.index == fired.row.index && row.generation == fired.row.generation
-                    })
-                    .map(|row| row.due_ms);
-                if let Some(due) = due.filter(|due| *due > now) {
-                    self.timers.defer(due, fired);
-                    return;
-                }
-                if let Some(e) = p.fire_native_timer(fired.epoch, &fired.row, now) {
-                    eprintln!("exact-windows: {e}");
-                }
-            }
-        }
-        fired.complete();
-    }
-    fn draw(&mut self, events: &ActiveEventLoop) -> Result<(), String> {
+    fn draw(&mut self, events: &ActiveEventLoop) -> Result<bool, String> {
         if std::mem::take(&mut self.refit_after_scale) {
+            self.flush_wheel_and_sync();
             if let Some(window) = &self.window {
                 // Winit has applied its DPI size by the next redraw. It preserves
                 // logical size even when that puts content below the desktop.
@@ -462,45 +459,17 @@ impl<D: DataSource + Default + 'static> App<D> {
                 }
             }
         }
-        let frame_started = Instant::now();
+        let Some(frame_started) = self.admit_frame(events) else {
+            return Ok(false);
+        };
         if self.frames == 0 {
             boot_phase("first-draw-entered");
-        }
-        if self.pause_desktop_in_vr() {
-            self.redraw_pending = true;
-            return Ok(());
-        }
-        // A hidden window takes no present (`lifecycle::unshown_first_pixel`).
-        if self.unseen() {
-            return Ok(());
-        }
-        // A frame task can wake the loop from its own commit. Those wakes
-        // must not advance the animation again before the next display tick.
-        let continuous = self.frame_limit.is_some()
-            || self
-                .presenter
-                .as_ref()
-                .is_some_and(|p| p.wants_display_frames() || p.needs_animation_frame());
-        let unpaced =
-            self.frame_limit.is_some() && std::env::var_os("EXACT_AGENT_WINDOW_UNPACED").is_some();
-        let schedule = FrameSchedule {
-            cadence: (continuous && !unpaced).then_some(self.next_frame),
-            retry: None,
-            present: self
-                .presenter
-                .as_ref()
-                .and_then(|p| p.painter_present_deadline()),
-        };
-        // A refused present defers the next paint. Ordinary D3D11 redraws acquire
-        // the latency waitable before painting; they need no second timer delay.
-        if schedule.defer(frame_started, &mut self.redraw_pending) {
-            return Ok(());
         }
         let now = self.now();
         let (Some(window), surface, Some(p)) =
             (&self.window, &mut self.surface, &mut self.presenter)
         else {
-            return Ok(());
+            return Ok(false);
         };
         if self.measure_first_composition {
             // Read before submitting another frame; the compositor has had the
@@ -519,7 +488,7 @@ impl<D: DataSource + Default + 'static> App<D> {
         let (Some(width), Some(height)) =
             (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
         else {
-            return Ok(());
+            return Ok(false);
         };
         // A restore or DPI transition can expose the new client extent before
         // its resize event reaches this callback. Never present the old extent.
@@ -534,7 +503,7 @@ impl<D: DataSource + Default + 'static> App<D> {
         };
         if titlebar_changed && window.inner_size() != size {
             window.request_redraw();
-            return Ok(());
+            return Ok(false);
         }
         if titlebar_changed || self.scale != scale || p.viewport() != viewport {
             self.caret.clear();
@@ -559,7 +528,7 @@ impl<D: DataSource + Default + 'static> App<D> {
         // overlay published here is in the frame painted below.
         p.hatch_turn();
         if titlebar::refit_replacement(&self.titlebar, window, p, generation)? {
-            return Ok(());
+            return Ok(false);
         }
         let prepared_at = frame_started.elapsed().as_secs_f64() * 1000.;
         p.poll_images();
@@ -679,7 +648,7 @@ impl<D: DataSource + Default + 'static> App<D> {
             p.recycle_frame(frame);
         }
         if !p.last_frame_succeeded() {
-            return Ok(());
+            return Ok(false);
         }
         if let Some(pending) = self.pending_show.take() {
             #[cfg(test)]
@@ -872,10 +841,12 @@ impl<D: DataSource + Default + 'static> App<D> {
             next_frame_deadline(self.next_frame, frame_started, period)
         };
         events.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
-        if self.modal.active() {
+        let modal_served = self.modal.active();
+        if modal_served {
+            debug_assert!(!self.wheel.waiting());
             self.about_to_wait(events);
         }
-        Ok(())
+        Ok(modal_served)
     }
 
     fn blink(&mut self, now: Instant) -> Result<(), String> {
@@ -925,9 +896,12 @@ impl<D: DataSource + Default + 'static> App<D> {
 }
 
 impl<D: DataSource + Default + 'static> ApplicationHandler<crate::accessibility::Event> for App<D> {
-    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
-        if matches!(cause, StartCause::ResumeTimeReached { .. }) && counters::enabled() {
-            self.service_causes |= counters::TIMER;
+    fn new_events(&mut self, events: &ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            if counters::enabled() {
+                self.service_causes |= counters::TIMER;
+            }
+            self.wake_wheel(events);
         }
         let _span = crate::probe::Span::new("run loop wake", self.service_causes);
     }
@@ -1104,6 +1078,9 @@ impl<D: DataSource + Default + 'static> ApplicationHandler<crate::accessibility:
         if self.ended {
             return;
         }
+        if !matches!(event, crate::accessibility::Event::ModalWake) {
+            self.flush_wheel_and_sync();
+        }
         if matches!(event, crate::accessibility::Event::Close) {
             self.closing = true;
             if let Some(window) = &self.window {
@@ -1136,12 +1113,18 @@ impl<D: DataSource + Default + 'static> ApplicationHandler<crate::accessibility:
                 self.service_causes |= counters::TIMER;
             }
             self.deliver_timer(fired, self.now());
-            self.about_to_wait(events);
+            self.serve_if_ready(events, self.modal.active());
             return;
         }
         if matches!(event, crate::accessibility::Event::ModalWake) {
             if counters::enabled() {
                 self.service_causes |= counters::TIMER;
+            }
+            if self.wheel.waiting() && self.reconcile_wheel_wait(events, None) {
+                self.serve(events, false);
+                if self.ended {
+                    return;
+                }
             }
             // Requesting another WM_PAINT is insufficient inside a native
             // modal loop. Consume its deadline in this dispatched callback.
@@ -1150,16 +1133,17 @@ impl<D: DataSource + Default + 'static> ApplicationHandler<crate::accessibility:
                 self.service_causes &= !counters::TIMER;
                 self.service_causes |= counters::DRAW;
             }
-            if let Err(error) = result {
-                self.fail(events, error);
-                return;
-            }
-            self.about_to_wait(events);
+            let modal_served = match result {
+                Ok(served) => served,
+                Err(error) => {
+                    self.fail(events, error);
+                    return;
+                }
+            };
+            self.serve_if_ready(events, self.modal.active() && !modal_served);
             return;
         }
-        // Executor, image, tray, appearance and hatch wakes are serviced in
-        // `about_to_wait`, which requests a redraw only when the presenter
-        // becomes dirty or needs continuous frames.
+        // Service executor, image, tray, appearance and hatch wakes before the next input.
         if matches!(event, crate::accessibility::Event::Wake) && counters::enabled() {
             self.service_causes |= counters::WORKER;
         }
@@ -1179,7 +1163,7 @@ impl<D: DataSource + Default + 'static> ApplicationHandler<crate::accessibility:
                 );
             }
         }
-        self.about_to_wait(events);
+        self.serve_if_ready(events, self.modal.active());
     }
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let _span = crate::probe::Span::new("window event", 0);
@@ -1193,6 +1177,20 @@ impl<D: DataSource + Default + 'static> ApplicationHandler<crate::accessibility:
                 _ => counters::WINDOW,
             };
         }
+        if let WindowEvent::MouseWheel { delta, phase, .. } = event {
+            self.queue_wheel(delta, phase);
+            return;
+        }
+        if matches!(event, WindowEvent::RedrawRequested) {
+            if let Err(e) = self.draw(events) {
+                self.fail(events, e);
+            }
+            if !self.redraw_pending && !self.unseen() {
+                self.show_edit_menu();
+            }
+            return;
+        }
+        self.flush_wheel_and_sync();
         if let (Some(access), Some(window)) = (&mut self.accessibility, &self.window) {
             access.process_event(window, &event);
         }
@@ -1230,19 +1228,13 @@ impl<D: DataSource + Default + 'static> ApplicationHandler<crate::accessibility:
             self.resized();
             return;
         }
-        if matches!(event, WindowEvent::RedrawRequested) {
-            if let Err(e) = self.draw(events) {
-                self.fail(events, e);
-            }
-            self.show_edit_menu();
-            return;
-        }
         let button_position = match &event {
             WindowEvent::MouseInput { state, button, .. } => self.clicks.position(*state, *button),
             _ => None,
         };
+        let elapsed = self.now();
         let Some(p) = &mut self.presenter else { return };
-        p.advance(self.started.elapsed().as_secs_f64() * 1000.);
+        p.advance(elapsed);
         // The input's time: where the advance left the clock, a live runner's
         // sample past the time it was asked for
         let now = p.host().now();
@@ -1419,13 +1411,6 @@ impl<D: DataSource + Default + 'static> ApplicationHandler<crate::accessibility:
                     self.caret.activity(Instant::now());
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                self.tooltip.clear();
-                self.clicks.clear();
-                // A wheel is the person's act
-                let scale = self.scale;
-                p.person(now, |p| crate::wheel::dispatch(p, (x, y), delta, scale));
-            }
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic,
@@ -1482,17 +1467,13 @@ impl<D: DataSource + Default + 'static> ApplicationHandler<crate::accessibility:
             }
             _ => return,
         }
+        self.sync_input();
         if let Some(window) = &self.window {
-            self.ime.sync(window, p);
-            if (!self.pointer_inside || !self.focused) && self.cursor != CursorIcon::Default {
-                window.set_cursor(CursorIcon::Default);
-                self.cursor = CursorIcon::Default;
-            }
             window.request_redraw();
         }
     }
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
-        self.serve(events);
+        self.serve_if_ready(events, true);
     }
 }
 

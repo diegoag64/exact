@@ -241,41 +241,29 @@ final class RouteController: UIViewController, UIScrollViewDelegate {
     }
     // The bar's height changed (a push to an inline title, a rotation, a
     // hatch): the route's content area follows (LLP 1075.003 §3.5), once
-    // Exact's own writes settle (LLP 1123 D11).
+    // Exact's own writes settle (LLP 1123 D11). Like a native view controller,
+    // this only invalidates layout and lets UIKit deliver the settled safe area
+    // in its own layout pass (`viewDidLayoutSubviews`), skipping transient safe
+    // areas during presentations, split adaptations, and search dismissals.
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
-        // While UIKit presents the route it changes the safe area from inside the presentation's setup, as it adds the
-        // sheet to the window, having armed the transition's alongside animations to run at the end of the next
-        // animation block. Laid out there, a control of the route's animates (a segmented control's indicator), which
-        // runs UIKit's layout of the sheet early, inside that animation: it holds the route's scroller at the size it
-        // had then until the animation ends, over Exact's layout from the sheet's own size and safe area. A native view
-        // only invalidates its layout here; the route takes its safe area in UIKit's next layout pass.
-        // So too while UIKit moves the route's split between its columns: laid out inside D23's call at the expansion's
-        // question, the route runs UIKit's scheduled expansion early, which traps (LLP 1127 D23)
-        if inPresentation || navigationController.flatMap({ host?.adaptingSplit(holding: $0) }) != nil {
-            safeAreaOwed = true
-            viewIfLoaded?.setNeedsLayout()
-            return
-        }
-        takeSafeArea()
-    }
-    /// A safe-area change that came while UIKit presented the route, taken in its next layout (`viewDidLayoutSubviews`).
-    private(set) var safeAreaOwed = false
-    /// Whether UIKit is presenting the route's controller or a container holding it.
-    var inPresentation: Bool {
-        sequence(first: self as UIViewController, next: \.parent).contains { $0.isBeingPresented }
-    }
-    private func takeSafeArea() {
+        let stepped = SafeAreaSteps.isStepping
         SafeAreaSteps.react(self) { [weak self] in
             guard let self else { return }
-            // Laid out now, so the covers go out as the change ends (LLP 1123 D11), with the safe area UIKit gives the
-            // route's views in that layout (`viewDidLayoutSubviews`); while UIKit presents the route, in UIKit's own
-            // next layout pass, as it takes the safe area (`viewSafeAreaInsetsDidChange`)
             safeAreaNeedsLayout = true
             rideBars()
             view.setNeedsLayout()
-            if !inPresentation { view.layoutIfNeeded() }
+            // Synchronous layout only for Exact's own `SafeAreaSteps.stepping` writes so covers go out
+            // as stepping ends (LLP 1123 D11); UIKit's own transitions (presentations, split moves,
+            // search dismissals) deliver their settled safe area in `viewDidLayoutSubviews`.
+            if stepped, !inPresentation, navigationController.flatMap({ self.host?.adaptingSplit(holding: $0) }) == nil {
+                view.layoutIfNeeded()
+            }
         }
+    }
+    /// Whether UIKit is presenting the route's controller or a container holding it.
+    var inPresentation: Bool {
+        sequence(first: self as UIViewController, next: \.parent).contains { $0.isBeingPresented }
     }
     // Back on a screen whose list pushed the one leaving: the row that was
     // tapped fades with the transition (LLP 1115.000 D11.3).
@@ -313,10 +301,6 @@ final class RouteController: UIViewController, UIScrollViewDelegate {
     // Its route is laid out in this view's bounds (LLP 1123 D2).
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if safeAreaOwed {
-            safeAreaOwed = false
-            takeSafeArea()
-        }
         fitContentViewport()
         if safeAreaNeedsLayout {
             safeAreaNeedsLayout = false
@@ -447,7 +431,13 @@ final class RouteController: UIViewController, UIScrollViewDelegate {
         } else if !usesPageViewport, let scroll = contentViewport {
             contentViewport = nil
             KeyboardDrag.bind(scroll, to: nil) // retired: no longer the route's
-            keyboardInset.apply(0, to: scroll)
+            host?.presenter.pinnedRoom.clearImplicit(scroll)
+            if scroll.writtenWhole {
+                ScrollInsetsIOS.release(scroll)
+                keyboardInset.reset()
+            } else {
+                keyboardInset.apply(0, to: scroll)
+            }
             node.movingRoute(into: view) { view.addSubview(node) }
             scroll.removeFromSuperview()
         }
@@ -481,26 +471,45 @@ final class RouteController: UIViewController, UIScrollViewDelegate {
     func fitContentViewport(in block: CGRect? = nil, editor: UIView?? = nil) {
         let view = surface
         var fitsPairedSearch = false
+        var pairedFallbackOverlap: CGFloat = 0
         #if os(iOS)
         // The keys as the route's safe area under a search in the bar, read once the ledger's writes
         // settle, since a write's layout would read a prefix of them
         if let host {
             let presenter = host.presenter
-            let field = editor ?? presenter.keyboardEditor
             let occupancy = host.searchOccupancy(in: view)
             let paired = occupancy != nil && navigationController.map { host.split?.holds($0) == true } == true
             fitsPairedSearch = paired
-            SafeAreaSteps.react(self) { [weak self, weak field] in self?.fitSearchKeys(editor: field, paired: paired) }
-            if paired, let occupancy, let split = host.split {
-                let allocation = (block ?? presenter.owners.block(in: view)).intersection(view.bounds.inset(by: view.safeAreaInsets))
-                let live = navigationController === split.list
-                    ? host.splitPrimaryExposed && split.pairedSearch?.results?.coversList != true
-                    : !host.isInactiveRoute(containing: node)
-                searchBottomClearance = searchClearance.fit(node, in: view, allocation: allocation, occupancy: occupancy,
-                                                            policy: presenter.keyboardPolicy, enabled: live, fallback: contentViewport)
-            } else {
+            if presenter.session?.ownerLayout == true {
                 searchClearance.clear()
                 searchBottomClearance = 0
+                if paired, let occupancy, let split = host.split, view.window != nil,
+                   presenter.keyboardPolicy != "overlays-content", !SearchClearance.ignoresKeyboard(node),
+                   !presenter.hasKeyboardScroller(in: node) {
+                    let live = navigationController === split.list
+                        ? host.splitPrimaryExposed && split.pairedSearch?.results?.coversList != true
+                        : !host.isInactiveRoute(containing: node)
+                    if live {
+                        let safeAllocation = (block ?? presenter.owners.block(in: view)).intersection(view.bounds.inset(by: view.ordinaryBand ?? view.safeAreaInsets))
+                        var residual = occupancy
+                        if node.props["keyboardAvoidance"] == "none" { residual.bar = .null; residual.band = .null }
+                        pairedFallbackOverlap = min(safeAllocation.height, max(0, residual.bottomDepth(in: safeAllocation)))
+                    }
+                }
+            } else {
+                let field = editor ?? presenter.keyboardEditor
+                SafeAreaSteps.react(self) { [weak self, weak field] in self?.fitSearchKeys(editor: field, paired: paired) }
+                if paired, let occupancy, let split = host.split {
+                    let allocation = (block ?? presenter.owners.block(in: view)).intersection(view.bounds.inset(by: view.safeAreaInsets))
+                    let live = navigationController === split.list
+                        ? host.splitPrimaryExposed && split.pairedSearch?.results?.coversList != true
+                        : !host.isInactiveRoute(containing: node)
+                    searchBottomClearance = searchClearance.fit(node, in: view, allocation: allocation, occupancy: occupancy,
+                                                                policy: presenter.keyboardPolicy, enabled: live, fallback: contentViewport)
+                } else {
+                    searchClearance.clear()
+                    searchBottomClearance = 0
+                }
             }
         }
         #endif
@@ -525,7 +534,17 @@ final class RouteController: UIViewController, UIScrollViewDelegate {
             let keys = view.convert(CGPoint(x: 0, y: top), from: window).y
             overlap = min(allocation.height, max(0, allocation.maxY - keys))
         }
-        keyboardInset.apply(overlap, to: scroll)
+        if presenter.session?.ownerLayout == true {
+            overlap = max(overlap, pairedFallbackOverlap)
+            if overlap > 0 {
+                presenter.pinnedRoom.adoptImplicit(scroll, in: view)
+            } else if scroll.writtenWhole || presenter.keyboardTop == nil || !presenter.ownsKeyboard(in: view) {
+                presenter.pinnedRoom.clearImplicit(scroll)
+            }
+            ScrollInsetsIOS.writeImplicitKeyboard(scroll, in: view, amount: overlap)
+        } else {
+            keyboardInset.apply(overlap, to: scroll)
+        }
         if oldSize != scroll.bounds.size || oldContent != size || oldInset != scroll.contentInset {
             let offset = PixelGrid.offset(scroll.contentOffset, in: scroll)
             if offset != scroll.contentOffset { ScrollView.writingOffset { scroll.contentOffset = offset } }
@@ -604,7 +623,14 @@ final class RouteController: UIViewController, UIScrollViewDelegate {
 
     /// Gives back its page's scroller as the route ends: it no longer scrolls for the node (`KeyboardDrag.bind`).
     func releasePage() {
-        if let scroll = contentViewport { KeyboardDrag.bind(scroll, to: nil) }
+        if let scroll = contentViewport {
+            KeyboardDrag.bind(scroll, to: nil)
+            host?.presenter.pinnedRoom.clearImplicit(scroll)
+            if scroll.writtenWhole {
+                ScrollInsetsIOS.release(scroll)
+                keyboardInset.reset()
+            }
+        }
     }
     private func finishRetirement() {
         guard let retiringRoot else { return }

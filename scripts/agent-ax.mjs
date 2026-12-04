@@ -15,13 +15,22 @@ export function axLimit(limit) {
   return limit;
 }
 
-/** Cut a string field at 200 characters, counting the cut. */
+/** Cut a string field at 200 characters, counting the cut. A whitespace-only
+ * string cuts to empty so an unnamed control cannot masquerade as `"…"`. */
 function cut(value, truncated) {
   if (value == null) return undefined;
   const s = String(value);
   if (s.length <= FIELD) return s;
   truncated.fields++;
+  if (!s.trim()) return '';
   return s.slice(0, FIELD - 1) + '…';
+}
+
+/** Whether truncation dropped elements or coverage metadata rather than only
+ * shortening long string fields (LLP 1080.002 D8). */
+export function axCoverageTruncated(ax) {
+  const t = ax?.truncated;
+  return Boolean(t && (t.elements || t.excluded || t.ancestors));
 }
 
 /** The views' own intent, from the plain `tree` the host already answers:
@@ -73,6 +82,9 @@ export async function webAx(carrier, opts = {}, readPlain = async () => null) {
   return { reply: { generation: before.generation, epoch: before.epoch, incarnation: before.incarnation, clock: before.clock, ...(spanned ? { spanned: true } : {}), ...reply }, plain };
 }
 
+/** CDP boolean and tristate AX values arrive as booleans, strings, or numeric flags (`busy: 1`). */
+const axBool = v => v === true || v === 'true' || (typeof v === 'number' && Number.isFinite(v) && v !== 0);
+
 function collectWeb(nodes, snapshot, limit) {
   const truncated = { fields: 0 };
   const doc = snapshot.documents[0], str = i => (i < 0 ? null : snapshot.strings[i]);
@@ -112,12 +124,14 @@ function collectWeb(nodes, snapshot, limit) {
         }
       }
       const states = {};
-      for (const name of ['disabled', 'selected', 'expanded', 'focused', 'busy', 'modal', 'required']) { const v = prop(n, name); if (v != null) states[name] = v === true || v === 'true'; }
+      for (const name of ['disabled', 'selected', 'expanded', 'focused', 'busy', 'modal', 'required']) { const v = prop(n, name); if (v != null) states[name] = axBool(v); }
       // ARIA's word-valued states, kept as their words; `false` is their absence.
       for (const [name, as] of [['invalid', 'invalid'], ['hasPopup', 'haspopup']]) { const v = prop(n, name); if (v != null && v !== 'false' && v !== false) states[as] = String(v); }
-      const checked = prop(n, 'checked'); if (checked != null) states.checked = checked === 'mixed' ? 'mixed' : checked === true || checked === 'true';
+      const orientation = prop(n, 'orientation');
+      if (orientation === 'horizontal' || orientation === 'vertical') states.orientation = orientation;
+      const checked = prop(n, 'checked'); if (checked != null) states.checked = checked === 'mixed' ? 'mixed' : axBool(checked);
       // An aria-pressed toggle's state (Chrome's `pressed`), as `checked` is kept.
-      const pressed = prop(n, 'pressed'); if (pressed != null) states.pressed = pressed === 'mixed' ? 'mixed' : pressed === true || pressed === 'true';
+      const pressed = prop(n, 'pressed'); if (pressed != null) states.pressed = pressed === 'mixed' ? 'mixed' : axBool(pressed);
       const level = prop(n, 'level'); if (level != null) states.level = Number(level);
       // The option a focused field names as active (LLP 1166.001 D2), as the view Chrome resolved it to.
       const active = n.properties?.find(p => p.name === 'activedescendant')?.value?.relatedNodes?.[0]?.backendDOMNodeId;
@@ -401,11 +415,13 @@ export function axParity(web, other, testIds) {
   return { findings, unjoined };
 }
 
-/** Whether a read with no findings means anything (D8): complete, untruncated,
- * unspanned, and every expected testId present and joined self or owner. */
+/** Whether a read with no findings means anything (D8): complete, unspanned,
+ * no elements or coverage metadata dropped, and every expected testId present
+ * and joined self or owner. Shortening a long field at 200 characters does not
+ * make single-host coverage incomplete (`axParity` still refuses it). */
 export function axClean(reply, expected = []) {
   const ax = reply.ax;
-  if (!ax || ax.unavailable || reply.spanned || ax.truncated || !ax.coverage?.complete) return false;
+  if (!ax || ax.unavailable || reply.spanned || axCoverageTruncated(ax) || !ax.coverage?.complete) return false;
   return expected.every(t => ax.elements.some(e => e.testId === t && (e.via === 'self' || e.via === 'owner')));
 }
 

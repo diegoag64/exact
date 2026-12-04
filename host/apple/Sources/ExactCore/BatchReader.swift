@@ -20,13 +20,61 @@ package struct BatchReader {
         self.bytes = bytes; self.colorChannels = colorChannels; self.profileResolver = profileResolver
     }
 
-    @inline(__always) package var byte: UInt8 { offset < bytes.count ? bytes[offset] : 0 }
-    @inline(__always) package mutating func whitespace() {
-        while offset < bytes.count {
-            let b = bytes[offset]
-            if b != 32 && b != 10 && b != 13 && b != 9 { break }
-            offset += 1
+    // Scan forward in 16-byte SIMD chunks while every byte is plain printable ASCII
+    // (32...127) and neither '"' (34), '\\' (92), nor (when checking for "icc:") ':' (58).
+    // Signed Int8 comparison `< 32` rejects both control bytes (0...31) and non-ASCII
+    // bytes (128...255, negative in Int8) in one vector compare.
+    @inline(__always)
+    private static func scanPlainAscii(
+        _ base: UnsafePointer<UInt8>,
+        from start: Int,
+        count: Int,
+        stopOnColon: Bool
+    ) -> Int {
+        var i = start
+        let quote = SIMD16<UInt8>(repeating: 34)
+        let backslash = SIMD16<UInt8>(repeating: 92)
+        let colon = SIMD16<UInt8>(repeating: 58)
+        let low = SIMD16<Int8>(repeating: 32)
+        let ones = SIMD16<UInt8>(repeating: 0xFF)
+        let zeros = SIMD16<UInt8>(repeating: 0)
+        while i &+ 16 <= count {
+            let v = UnsafeRawPointer(base.advanced(by: i)).loadUnaligned(as: SIMD16<UInt8>.self)
+            let s = SIMD16<Int8>(truncatingIfNeeded: v)
+            var hit = (s .< low) .| (v .== quote) .| (v .== backslash)
+            if stopOnColon { hit = hit .| (v .== colon) }
+            let maskBytes = zeros.replacing(with: ones, where: hit)
+            #if _endian(little)
+            let lanes = unsafeBitCast(maskBytes, to: SIMD2<UInt64>.self)
+            let lo = lanes[0]
+            if lo != 0 {
+                return i &+ (lo.trailingZeroBitCount >> 3)
+            }
+            let hi = lanes[1]
+            if hi != 0 {
+                return i &+ 8 &+ (hi.trailingZeroBitCount >> 3)
+            }
+            #else
+            if maskBytes != zeros { return i }
+            #endif
+            i &+= 16
         }
+        return i
+    }
+
+    @inline(__always) package var byte: UInt8 { offset < bytes.count ? bytes.baseAddress![offset] : 0 }
+    @inline(__always) package mutating func whitespace() {
+        let count = bytes.count
+        guard let base = bytes.baseAddress else { return }
+        var i = offset
+        // Skip the loop when the next byte is not JSON whitespace (wire JSON emits none)
+        if i < count && base[i] > 32 { return }
+        while i < count {
+            let b = base[i]
+            if b != 32 && b != 10 && b != 13 && b != 9 { break }
+            i &+= 1
+        }
+        offset = i
     }
     @inline(__always) package mutating func take(_ b: UInt8) -> Bool {
         whitespace()
@@ -63,11 +111,18 @@ package struct BatchReader {
     package mutating func string() throws -> String {
         try expect(34)
         let start = offset
+        let count = bytes.count
+        guard let base = bytes.baseAddress else { throw Invalid.wire }
+        var i = start
         var ascii = true
-        while offset < bytes.count {
-            let b = bytes[offset]
+        while i < count {
+            if ascii {
+                i = Self.scanPlainAscii(base, from: i, count: count, stopOnColon: false)
+                if i >= count { break }
+            }
+            let b = base[i]
             if b == 34 {
-                let span = UnsafeBufferPointer(rebasing: bytes[start..<offset])
+                let span = UnsafeBufferPointer(start: base.advanced(by: start), count: i &- start)
                 // ASCII is valid UTF-8 as it stands: the standard library's
                 // decoding copies it; only other text goes through
                 // Foundation's validating conversion (most of a key's cost).
@@ -76,13 +131,16 @@ package struct BatchReader {
                     guard let text = String(bytes: span, encoding: .utf8) else { throw Invalid.wire }
                     result = text
                 }
-                offset += 1
+                offset = i &+ 1
                 return result
             }
-            if b == 92 { return try escapedString(start: start) }
+            if b == 92 {
+                offset = i
+                return try escapedString(start: start)
+            }
             guard b >= 32 else { throw Invalid.wire }
             if b >= 128 { ascii = false }
-            offset += 1
+            i &+= 1
         }
         throw Invalid.wire
     }
@@ -170,14 +228,35 @@ package struct BatchReader {
         var integer: UInt64 = 0
         let negative = bytes[span.lowerBound] == 45
         let first = span.lowerBound + (negative ? 1 : 0)
-        if span.upperBound - first <= 15 {
-            var integral = true
+        let len = span.upperBound - first
+        // Use Clinger's fast path for <= 15-digit decimals without exponent, where both mantissa (< 2^53) and 10^frac are exact in binary64
+        if len <= 16 {
+            var digits = 0
+            var frac = -1
+            var fast = true
             for i in first..<span.upperBound {
                 let b = bytes[i]
-                if b < 48 || b > 57 { integral = false; break }
-                integer = integer * 10 + UInt64(b - 48)
+                if b >= 48 && b <= 57 {
+                    digits += 1
+                    if digits > 15 { fast = false; break }
+                    integer = integer &* 10 &+ UInt64(b &- 48)
+                    if frac >= 0 { frac += 1 }
+                } else if b == 46 && frac < 0 {
+                    frac = 0
+                } else {
+                    fast = false
+                    break
+                }
             }
-            if integral { return negative ? -Double(integer) : Double(integer) }
+            if fast {
+                let mag: Double
+                if frac <= 0 {
+                    mag = Double(integer)
+                } else {
+                    mag = Double(integer) / Self.pow10[frac]
+                }
+                return negative ? -mag : mag
+            }
         }
         guard let value = Double(String(decoding: bytes[span], as: UTF8.self)), value.isFinite else { throw Invalid.wire }
         // Foundation refuses a nonzero literal that rounds to zero, as it does one past the largest.
@@ -186,8 +265,39 @@ package struct BatchReader {
         }
         return value
     }
+    private static let pow10: [Double] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7,
+        1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    ]
     package mutating func number() throws -> Double { try number(numberSpan()) }
     package mutating func id() throws -> UInt32 {
+        whitespace()
+        let start = offset
+        let count = bytes.count
+        if let base = bytes.baseAddress, start < count {
+            let first = base[start]
+            if first == 48 {
+                let next = start &+ 1
+                if next == count || (base[next] != 46 && base[next] != 101 && base[next] != 69 && (base[next] < 48 || base[next] > 57)) {
+                    offset = next
+                    return 0
+                }
+            } else if first >= 49 && first <= 57 {
+                var n = UInt32(first &- 48)
+                var i = start &+ 1
+                let limit = min(count, start &+ 9)
+                while i < limit {
+                    let b = base[i]
+                    if b < 48 || b > 57 { break }
+                    n = n &* 10 &+ UInt32(b &- 48)
+                    i &+= 1
+                }
+                if i == count || (base[i] != 46 && base[i] != 101 && base[i] != 69 && (base[i] < 48 || base[i] > 57)) {
+                    offset = i
+                    return n
+                }
+            }
+        }
         let span = try numberSpan()
         // Foundation also accepts integral decimal/exponent spellings.
         guard let n = UInt32(exactly: try number(span)) else { throw Invalid.wire }
@@ -235,23 +345,22 @@ package struct BatchReader {
     package mutating func style() throws -> NodeStyle {
         whitespace()
         let start = offset
-        try skip()
+        var flags: UInt8 = 0
+        try skipChecking(&flags)
         let span = UnsafeRawBufferPointer(rebasing: UnsafeRawBufferPointer(bytes)[start..<offset])
         // Raw ICC paths are generation-relative; resolve them on every
         // decode. An escape can spell one out (`\u0069cc:`) that the raw
         // bytes do not show, so a style with an escape is not cached either.
-        let hasICC = span.count >= 4 && (0..<(span.count - 3)).contains {
-            span[$0] == 105 && span[$0 + 1] == 99 && span[$0 + 2] == 99 && span[$0 + 3] == 58
-        }
-        let cached = !hasICC && !span.contains(92)
-        if cached, let hit = StyleCache.styles.get(span) { return hit }
+        let cached = flags == 0
+        let cacheKey = cached ? SpanCache<NodeStyle>.key(span) : nil
+        if let cacheKey, let hit = StyleCache.styles.get(cacheKey) { return hit }
         let end = offset
         offset = start
         sharing = cached ? depth + 1 : nil
         defer { sharing = nil }
         let style = try CalculatedLength.decode(values())
         guard offset == end else { throw Invalid.wire }
-        if cached { StyleCache.styles.put(span, style) }
+        if let cacheKey { StyleCache.styles.put(cacheKey, style) }
         return style
     }
     package mutating func value() throws -> BatchValue {
@@ -267,12 +376,13 @@ package struct BatchReader {
         let start = offset
         try skip()
         let span = UnsafeRawBufferPointer(rebasing: UnsafeRawBufferPointer(bytes)[start..<offset])
-        if let hit = StyleCache.values.get(span) { return hit }
+        let cacheKey = SpanCache<BatchValue>.key(span)
+        if let hit = StyleCache.values.get(cacheKey) { return hit }
         let end = offset
         offset = start
         let value = try plainValue()
         guard offset == end else { throw Invalid.wire }
-        StyleCache.values.put(span, value)
+        StyleCache.values.put(cacheKey, value)
         return value
     }
     private mutating func plainValue() throws -> BatchValue {
@@ -293,27 +403,121 @@ package struct BatchReader {
         default: return .number(try number())
         }
     }
-    // Unknown fields are validated without materializing arrays/dictionaries or
-    // converting their numbers (Foundation likewise ignores out-of-range values).
-    package mutating func skip() throws {
+    // Validate and advance past a JSON string without allocating any Swift String.
+    // Sets bit 0 of `flags` on an escape (`\`) and bit 1 when raw `"icc:"` appears.
+    private mutating func skipString(_ flags: inout UInt8) throws {
+        try expect(34)
+        let start = offset
+        let count = bytes.count
+        guard let base = bytes.baseAddress else { throw Invalid.wire }
+        var i = start
+        while i < count {
+            i = Self.scanPlainAscii(base, from: i, count: count, stopOnColon: true)
+            if i >= count { break }
+            let b = base[i]
+            if b == 34 {
+                offset = i &+ 1
+                return
+            }
+            if b == 58 {
+                if i >= start &+ 3 && base[i &- 3] == 105 && base[i &- 2] == 99 && base[i &- 1] == 99 {
+                    flags |= 2
+                }
+                i &+= 1
+                continue
+            }
+            if b == 92 {
+                flags |= 1
+                i &+= 1
+                guard i < count else { throw Invalid.wire }
+                let esc = base[i]
+                i &+= 1
+                switch esc {
+                case 34, 47, 92, 98, 102, 110, 114, 116:
+                    continue
+                case 117:
+                    offset = i
+                    var scalar = try hex4()
+                    if (0xD800...0xDBFF).contains(scalar) {
+                        guard offset + 2 <= count, base[offset] == 92, base[offset + 1] == 117 else { throw Invalid.wire }
+                        offset += 2
+                        let low = try hex4()
+                        guard (0xDC00...0xDFFF).contains(low) else { throw Invalid.wire }
+                        scalar = 0x10000 + ((scalar - 0xD800) << 10) + low - 0xDC00
+                    }
+                    guard Unicode.Scalar(scalar) != nil else { throw Invalid.wire }
+                    i = offset
+                default:
+                    throw Invalid.wire
+                }
+                continue
+            }
+            if b < 128 {
+                if b < 32 { throw Invalid.wire }
+                i &+= 1
+                continue
+            }
+            // Validate multi-byte UTF-8 scalar in place per RFC 3629
+            if b >= 0xC2 && b <= 0xDF {
+                guard i &+ 1 < count, (base[i &+ 1] & 0xC0) == 0x80 else { throw Invalid.wire }
+                i &+= 2
+            } else if b >= 0xE0 && b <= 0xEF {
+                guard i &+ 2 < count else { throw Invalid.wire }
+                let b1 = base[i &+ 1], b2 = base[i &+ 2]
+                guard (b1 & 0xC0) == 0x80, (b2 & 0xC0) == 0x80 else { throw Invalid.wire }
+                if b == 0xE0 && b1 < 0xA0 { throw Invalid.wire }
+                if b == 0xED && b1 >= 0xA0 { throw Invalid.wire }
+                i &+= 3
+            } else if b >= 0xF0 && b <= 0xF4 {
+                guard i &+ 3 < count else { throw Invalid.wire }
+                let b1 = base[i &+ 1], b2 = base[i &+ 2], b3 = base[i &+ 3]
+                guard (b1 & 0xC0) == 0x80, (b2 & 0xC0) == 0x80, (b3 & 0xC0) == 0x80 else { throw Invalid.wire }
+                if b == 0xF0 && b1 < 0x90 { throw Invalid.wire }
+                if b == 0xF4 && b1 >= 0x90 { throw Invalid.wire }
+                i &+= 4
+            } else {
+                throw Invalid.wire
+            }
+        }
+        throw Invalid.wire
+    }
+
+    private mutating func skipChecking(_ flags: inout UInt8) throws {
         whitespace()
         switch byte {
-        case 123: try object { r, _ in try r.skip() }
+        case 123:
+            try enter(123)
+            if !take(125) {
+                repeat {
+                    try skipString(&flags)
+                    try expect(58)
+                    try skipChecking(&flags)
+                    if take(125) { break }
+                    try expect(44)
+                } while true
+            }
+            depth -= 1
         case 91:
             try enter(91)
             if !take(93) {
                 repeat {
-                    try skip()
+                    try skipChecking(&flags)
                     if take(93) { break }
                     try expect(44)
                 } while true
             }
             depth -= 1
-        case 34: _ = try string()
+        case 34: try skipString(&flags)
         case 116, 102: _ = try bool()
         case 110: try literal("null")
         default: _ = try numberSpan()
         }
+    }
+
+    // Validate unknown fields without materializing strings, arrays, dictionaries, or converting their numbers (Foundation likewise ignores out-of-range values)
+    package mutating func skip() throws {
+        var flags: UInt8 = 0
+        try skipChecking(&flags)
     }
 }
 
@@ -326,46 +530,138 @@ package enum StyleCache {
     package static let strings = SharedStrings()
 }
 
-/// Decoded values by their exact bytes. An entry keeps the bytes' length and two independent hashes of them, not
-/// the bytes: FNV-1a 64 finds it and the process-seeded SipHash of `Hasher`
-/// confirms it. Equality is therefore probabilistic: on 64-bit targets two
-/// different styles of one length pass both by a chance too small to matter
-/// for the host's own style text (it is no defence against crafted input). A
-/// copy of every style's bytes (the host's mirrors keep the same texts) was
-/// as large as the dictionaries. Bounded: when full it starts over. Batches
-/// decode on more than one thread (a session's executor, the main thread),
-/// so a lock guards it.
+/// Decoded values by their exact bytes. An entry keeps the bytes' length and
+/// two independent 64-bit hashes computed in one 8-byte-chunked pass, stored in
+/// a flat open-addressed power-of-2 table guarded by `os_unfair_lock`; equality
+/// is probabilistic (no defence against crafted input). Bounded: when full it
+/// starts over.
 package final class SpanCache<Value>: @unchecked Sendable {
-    private struct Entry { let count: Int; let check: Int; let value: Value }
-    private var entries: [UInt64: Entry] = [:]
-    private let lock = NSLock()
+    private struct Slot {
+        var h1: UInt64 = 0
+        var h2: UInt64 = 0
+        var count: Int = -1
+        var value: Value? = nil
+    }
+    private static var tableSize: Int { 2048 }
+    private static var tableMask: Int { 2047 }
+    private var slots: UnsafeMutablePointer<Slot>
+    private var used = 0
+    private let lock: UnsafeMutablePointer<os_unfair_lock>
     private let capacity = 1024
 
-    private static func hash(_ b: UnsafeRawBufferPointer) -> UInt64 {
-        var h: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in b { h = (h ^ UInt64(byte)) &* 0x0000_0100_0000_01b3 }
-        return h
+    package init() {
+        self.slots = UnsafeMutablePointer<Slot>.allocate(capacity: Self.tableSize)
+        self.slots.initialize(repeating: Slot(), count: Self.tableSize)
+        self.lock = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
+        self.lock.initialize(to: os_unfair_lock())
     }
-    private static func check(_ b: UnsafeRawBufferPointer) -> Int {
-        var h = Hasher()
-        h.combine(bytes: b)
-        return h.finalize()
+
+    deinit {
+        slots.deinitialize(count: Self.tableSize)
+        slots.deallocate()
+        lock.deinitialize(count: 1)
+        lock.deallocate()
     }
+
+    @inline(__always)
+    private static func hashPair(_ b: UnsafeRawBufferPointer) -> (UInt64, UInt64) {
+        let len = b.count
+        var h1: UInt64 = 0x9e37_79b9_7f4a_7c15 ^ UInt64(bitPattern: Int64(len))
+        var h2: UInt64 = 0xbf58_476d_1ce4_e5b9 ^ (UInt64(bitPattern: Int64(len)) &* 0x94d0_49bb_1331_11eb)
+        if let base = b.baseAddress {
+            var i = 0
+            let limit = len &- 7
+            while i < limit {
+                let w = base.loadUnaligned(fromByteOffset: i, as: UInt64.self)
+                h1 = (h1 ^ w) &* 0x9e37_79b9_7f4a_7c15
+                h1 ^= h1 >> 31
+                h2 = (h2 &+ w) &* 0xbf58_476d_1ce4_e5b9
+                h2 = (h2 << 27) | (h2 >> 37)
+                i &+= 8
+            }
+            if i < len {
+                var tail: UInt64 = 0
+                var shift: UInt64 = 0
+                while i < len {
+                    tail |= UInt64(base.load(fromByteOffset: i, as: UInt8.self)) << shift
+                    shift &+= 8
+                    i &+= 1
+                }
+                h1 = (h1 ^ tail) &* 0x9e37_79b9_7f4a_7c15
+                h2 = (h2 &+ tail) &* 0xbf58_476d_1ce4_e5b9
+            }
+        }
+        h1 ^= h1 >> 33; h1 &*= 0xff51_afd7_ed55_8ccd; h1 ^= h1 >> 33
+        h2 ^= h2 >> 30; h2 &*= 0xbf58_476d_1ce4_e5b9; h2 ^= h2 >> 27; h2 &*= 0x94d0_49bb_1331_11eb; h2 ^= h2 >> 31
+        return (h1, h2)
+    }
+
+    package struct Key {
+        let h1: UInt64
+        let h2: UInt64
+        let count: Int
+    }
+
+    @inline(__always)
+    package static func key(_ b: UnsafeRawBufferPointer) -> Key {
+        let (h1, h2) = hashPair(b)
+        return Key(h1: h1, h2: h2, count: b.count)
+    }
+
     package func get(_ b: UnsafeRawBufferPointer) -> Value? {
-        let h = Self.hash(b)
-        lock.lock()
-        let found = entries[h]
-        lock.unlock()
-        guard let e = found, e.count == b.count, e.check == Self.check(b) else { return nil }
-        return e.value
+        get(Self.key(b))
     }
+
+    package func get(_ k: Key) -> Value? {
+        let h1 = k.h1, h2 = k.h2, count = k.count
+        os_unfair_lock_lock(lock)
+        var idx = Int(truncatingIfNeeded: h1) & Self.tableMask
+        while true {
+            let p = slots.advanced(by: idx)
+            let c = p.pointee.count
+            if c < 0 {
+                os_unfair_lock_unlock(lock)
+                return nil
+            }
+            if c == count && p.pointee.h1 == h1 && p.pointee.h2 == h2 {
+                let val = p.pointee.value
+                os_unfair_lock_unlock(lock)
+                return val
+            }
+            idx = (idx &+ 1) & Self.tableMask
+        }
+    }
+
     package func put(_ b: UnsafeRawBufferPointer, _ value: Value) {
-        guard b.count > 2 else { return }
-        let entry = Entry(count: b.count, check: Self.check(b), value: value)
-        let h = Self.hash(b)
-        lock.lock(); defer { lock.unlock() }
-        if entries.count >= capacity { entries.removeAll(keepingCapacity: true) }
-        entries[h] = entry
+        put(Self.key(b), value)
+    }
+
+    package func put(_ k: Key, _ value: Value) {
+        guard k.count > 2 else { return }
+        let h1 = k.h1, h2 = k.h2, count = k.count
+        os_unfair_lock_lock(lock)
+        if used >= capacity {
+            for i in 0..<Self.tableSize {
+                slots[i] = Slot()
+            }
+            used = 0
+        }
+        var idx = Int(truncatingIfNeeded: h1) & Self.tableMask
+        while true {
+            let p = slots.advanced(by: idx)
+            let c = p.pointee.count
+            if c < 0 {
+                p.pointee = Slot(h1: h1, h2: h2, count: count, value: value)
+                used += 1
+                break
+            }
+            if c == count && p.pointee.h1 == h1 && p.pointee.h2 == h2 {
+                p.pointee.value = value
+                break
+            }
+            idx = (idx &+ 1) & Self.tableMask
+        }
+        os_unfair_lock_unlock(lock)
     }
 }
 
@@ -375,13 +671,24 @@ package final class SpanCache<Value>: @unchecked Sendable {
 /// as `SpanCache` is.
 package final class SharedStrings: @unchecked Sendable {
     private var strings: Set<String> = []
-    private let lock = NSLock()
+    private let lock: UnsafeMutablePointer<os_unfair_lock>
+
+    package init() {
+        self.lock = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
+        self.lock.initialize(to: os_unfair_lock())
+    }
+
+    deinit {
+        lock.deinitialize(count: 1)
+        lock.deallocate()
+    }
 
     /// `s`, or the earlier copy of it. Only ASCII: Swift's `==` also equates
     /// canonically equivalent Unicode spellings, which are different bytes.
     package func share(_ s: String) -> String {
         guard s.utf8.count > 15, s.utf8.allSatisfy({ $0 < 128 }) else { return s }
-        lock.lock(); defer { lock.unlock() }
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
         if strings.count >= 1024, !strings.contains(s) { strings.removeAll(keepingCapacity: true) }
         return strings.insert(s).memberAfterInsert
     }

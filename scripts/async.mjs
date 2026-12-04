@@ -139,7 +139,7 @@ export function laneSelection(changed, { root = WT, full = false, repo, graphs =
     cargo: cargo('Cargo.toml'),
     game: cargo('game/Cargo.toml').length > 0 || chosen.some(s => s.kind === 'bun' && s.file.startsWith('game/')),
     glue: glue.filter(file => ids.has(`bun:${file.slice(2)}`)),
-    webBuild: ids.has('bun:host/web/tests/document.test.mjs'),
+    webBuild: WEB_BUILD.some(file => ids.has(`bun:${file.slice(2)}`)),
     webAx: WEB_AX.some(file => ids.has(`bun:${file.slice(2)}`)),
     conform: WEB_APPS.filter(app => ids.has(`conform:${app}`)),
     parity: PARITY.filter(smoke => ids.has(`parity:${smoke}`)),
@@ -150,9 +150,10 @@ export function laneSelection(changed, { root = WT, full = false, repo, graphs =
   };
 }
 const WEB_AX = ['./host/web/tests/accessibility-tree.test.mjs', './host/web/tests/presence-preload.test.mjs', './host/web/tests/zero-viewport.test.mjs'];
+const WEB_BUILD = ['./host/web/tests/document.test.mjs', './host/web/file-pinning.test.mjs'];
 /** Suites outside the established steps still run: other Cargo workspaces, Bun files, macOS XCTests and app tests. */
 export function extraChecks(hits, glue, repo) {
-  const covered = new Set([...glue, ...WEB_AX, './host/web/tests/document.test.mjs', './game/vocab.test.mjs']);
+  const covered = new Set([...glue, ...WEB_AX, ...WEB_BUILD, './game/vocab.test.mjs']);
   const bun = hits.filter(({ suite: s }) => s.kind === 'bun' && !covered.has(`./${s.file}`));
   const out = [], fixture = bun.some(({ suite }) => LEFT_OUT.test(suite.file));
   const realworld = resolve(STATE_DIR, 'fixtures/realworld-production');
@@ -326,9 +327,9 @@ export function checks(sha, since, selection = {}) {
       ...glue.filter(file => EDITS_APPS.test(file)).map(file => `bun test ${file} || failed=1`),
       'exit $failed',
     ].join('\n')]]]),
-    // This document proof builds Weatherlight's wasm target. Keep it out of
-    // glue's seconds loop while retaining it in the asynchronous lane.
-    ...when(selection.webBuild, [['web-build-test', 'env', [...required, 'bun', 'test', './host/web/tests/document.test.mjs', '--test-name-pattern', "a TypeScript app's served document"]]]),
+    // These document and file-pinning checks build their own wasm fixtures.
+    ...when(selection.webBuild, [['web-build-test', 'env', [...required, 'bun', 'test', '--isolate', ...WEB_BUILD,
+      '--test-name-pattern', "a TypeScript app's served document|wasm target"]]]),
     // The web build's JS target against the wasm runner, step by step (LLP
     // 1071 §4; Charlie, 2026-09-28): minutes and a network, so never blocking.
     ...when(conform.length, [['conform', 'bun', ['host/web-js/conform.mjs', ...conform, '--synthetic', '--build', '--linux', '--strict', '--wasm-root', resolve(STATE_DIR, 'conform-wasm'), '--out', resolve(STATE_DIR, 'conform')]]]),
@@ -509,6 +510,8 @@ export function owners(name, log, found, args = []) {
   for (const line of log.split('\n')) {
     const header = /^(?:\.\/)?(\S+\.test\.\w+):$/.exec(line);
     if (header) { file = header[1]; continue; }
+    // Bun's closing list of failures repeats them under no file's name
+    if (/^\d+ tests? failed:$/.test(line)) { file = null; continue; }
     const fail = /^\(fail\) (.+?) \[[\d.]+m?s\]$/.exec(line);
     if (fail && file && found.includes(`${name}: ${fail[1]}`)) own(`${name}: ${fail[1]}`, `bun:${file}`);
   }
@@ -720,10 +723,11 @@ function file(result, fresh, since, lastFull) {
     '--slug', `async${TIER === 2 ? '2' : ''}-${short}`, '--author', 'async lane (scripts/async.mjs)', '--body', body, '--quiet'], ROOT);
 }
 
-/** The failing suites, found by affected.mjs on the complete hourly range, stay fixed across probes. */
+/** The failing suites, found by affected.mjs on the complete hourly range, stay fixed across probes. Each is named
+ * once: `bun test --parallel` runs a file as many times as its command names it. */
 export function failureSelection(selection, wanted, owners) {
   const named = name => wanted.filter(f => f.startsWith(`${name}: `));
-  const ids = name => named(name).flatMap(f => owners[f] ?? []);
+  const ids = name => [...new Set(named(name).flatMap(f => owners[f] ?? []))];
   const allOwned = name => named(name).length && named(name).every(f => owners[f]?.length);
   const out = { ...selection };
   if (allOwned('test') && !named('lane').length || allOwned('lane') && !named('test').length

@@ -41,7 +41,7 @@ import { compilerWarnings, oneScheme, webInputDigests, webInputPresent } from '.
 import { webBuildFailure } from '../../scripts/app-cli.mjs';
 import { webPackageBinding, webPackageEntries } from '../../js/bake/src/package-config.mjs';
 import { builtSettings, productionManifestImports, recordSourceInputs, redactSetting, resolutionCandidates } from '../../js/bake/src/__exact_env.mjs';
-import { authoredWebBake, webRendererHost, packageGpuDir, packageGpuInputs, packageGpuManifest, rustDataOf } from '../../scripts/app-shells.mjs';
+import { authoredWebBake, webRendererHost, packageGpuDir, packageGpuInputs, packageGpuManifest, packageGpuRoot, rustDataOf } from '../../scripts/app-shells.mjs';
 import { authClientMetadata, checkModuleRoster, gpuModules, markWorlds, rustPolicy, webGpuArtifacts, webHostFiles, worldSurfaces } from '../../scripts/app.mjs';
 import { webAudioSession, webCspFile, webHead } from '../../scripts/web-head.mjs';
 import { buildRust, rustFiles, rustCards, rustPackage } from '../../scripts/rust.mjs';
@@ -53,14 +53,65 @@ import { guardFlags, reportBuilt } from '../../scripts/help.mjs';
 import { BINARYEN_DOWNLOAD, optimizeWasm, placeholderImports, splitStages, stripWasm, Unsplittable, unsplitReason } from './stages.mjs';
 import { interfaceStyle, launchBackground, launchSplash, schemeHead, withInterfaceStyle, withLook } from './look.mjs';
 import { webIconLinks, webThemeColors } from '../../scripts/app-icons.mjs';
-import { appManifestDigest, appSources, buildFileCards, copyStaticTreeIfPresent, listAssets, hostingNotes, planRouteTable, planViewTable, publicFileCards, replaceBuild, webEnvelope, moduleCards, MODULE_FILES } from './serve.mjs';
+import { appManifestDigest, appSources, buildFileCards, copyStaticTreeIfPresent, listAssets, planRouteTable, planViewTable, publicFileCards, replaceBuild, webEnvelope, moduleCards, MODULE_FILES } from './serve.mjs';
+import { hostingNotes } from './hosting-rule.mjs';
 import { foreignBeside } from './generations.mjs';
 import { writeLinkFiles } from './association.mjs';
 import { cargoInputPaths, compilerPaths, rustBindingInputs } from '../../scripts/cargo-dep-info.mjs';
-import { captureWebProducts, contractReadReceipt, recordLinkedSources } from '../../scripts/web-build.mjs';
+import { captureWebProducts, contractReadReceipt, recordLinkedSources, requireWebOutput, resolveOutputParent, WEB_OUTPUT_MARK, webBuildPath, webOutputRefusal, webPathArgument } from '../../scripts/web-build.mjs';
 
 const SDK_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const metadataCache = new Map();
+// The dev loop asks for sources after each build. A directory's listing and a record's text are used again
+// while the object's stamp is the one read, taken on both sides of the read. They are kept only if mtime and
+// ctime were both over two seconds old at the read: a coarse clock gives a change in the same tick the same
+// time. A call's scans replace the state of the call before.
+const scanCache = new Map();
+const scanStat = path => { try { return statSync(path, { bigint: true, throwIfNoEntry: false }); } catch { /* inaccessible */ } };
+const scanStamp = ({ dev, ino, mtimeNs, ctimeNs, size }) => ({ dev, ino, mtimeNs, ctimeNs, size });
+const sameScanStamp = (a, b) => a && b && a.ino !== 0n && a.dev === b.dev && a.ino === b.ino
+  && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.size === b.size;
+const oldScanStamp = ({ mtimeNs, ctimeNs }, at) => BigInt(at) * 1_000_000n - (mtimeNs > ctimeNs ? mtimeNs : ctimeNs) > 2_000_000_000n;
+
+function scanKind(entry, kept) {
+  const { name } = entry;
+  if (entry.isDirectory()) return name.startsWith('.') ? null : 'directory';
+  if (entry.isFile() && /^\.cargo(-build|-artifact)?-lock$/.test(name)) return 'profile';
+  if (name.endsWith('.d')) return 'dep-info';
+  if (name === 'stdout') return 'stdout';
+  if (kept && name.endsWith('.json')) return 'kept';
+}
+
+function scanEntries(dir, previous, directories) {
+  const info = scanStat(dir);
+  if (!info) return [];
+  const cached = previous?.get(dir);
+  if (sameScanStamp(info, cached?.stamp)) {
+    directories.set(dir, cached);
+    return cached.entries;
+  }
+  const at = Date.now(), kept = basename(dir) === 'kept';
+  const entries = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const kind = scanKind(entry, kept);
+    if (kind) entries.push({ name: entry.name, kind });
+  }
+  if (oldScanStamp(info, at) && sameScanStamp(scanStat(dir), info)) directories.set(dir, { stamp: scanStamp(info), entries });
+  return entries;
+}
+
+function scanText(path, previous, records) {
+  const info = statSync(path, { bigint: true });
+  const cached = previous?.get(path);
+  if (sameScanStamp(info, cached?.stamp)) {
+    records.set(path, cached);
+    return cached.text;
+  }
+  const at = Date.now(), text = readFileSync(path, 'utf8');
+  if (info.isFile() && oldScanStamp(info, at) && sameScanStamp(scanStat(path), info)) records.set(path, { stamp: scanStamp(info), text });
+  return text;
+}
+
 const digest = path => { try { return createHash('sha256').update(readFileSync(path)).digest('hex'); } catch { return null; } };
 function webMetadata(workspace) {
   const cached = metadataCache.get(workspace);
@@ -149,7 +200,11 @@ export function webSourceRoots(app, js, render = 'rust') {
   const under = (dir, path) => path === dir || path.startsWith(dir + sep);
   const generated = path => targets.some(target => under(target, path) && !sourceBases.some(base => base.length > target.length && under(base, path)))
     || path.startsWith(resolve(app.dir, '.shells') + sep);
+  // A call reads each path once: without `watch`, with it, or with it alone, which covers both.
+  const added = [new Set(), new Set()];
   const add = (path, watch = false) => {
+    if (added[1].has(path) || (!watch && added[0].has(path))) return;
+    added[Number(watch)].add(path);
     if (generated(path)) return;
     const info = statSync(path, { throwIfNoEntry: false }), directory = info?.isDirectory();
     if (directory || (watch && !info)) roots.add(path);
@@ -188,15 +243,22 @@ export function webSourceRoots(app, js, render = 'rust') {
   // rustc names a target's dep-info after its crate (`<crate>-<hash>.d`, `lib<crate>.d`, `<crate>.d`), so the
   // rest of a large target directory is never read.
   const crates = new Set(targetsOf.map(target => target.name.replace(/-/g, '_')));
-  const ours = file => { const stem = file.slice(0, -2).replace(/-[0-9a-f]{16}$/, ''); return crates.has(stem) || (stem.startsWith('lib') && crates.has(stem.slice(3))); };
-  const scan = dir => {
-    for (const entry of existsSync(dir) ? readdirSync(dir, { withFileTypes: true }) : []) {
-      const path = resolve(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (!/^(\..*|incremental|node_modules|artifacts)$/.test(entry.name)) scan(path);
-      } else if (entry.name.endsWith('.d')) {
-        if (!ours(entry.name)) continue;
-        const text = readFileSync(path, 'utf8');
+  const ours = file => { const stem = file.slice(0, -2).replace(/-[0-9a-f]{16}$/, '').replaceAll('-', '_'); return crates.has(stem) || (stem.startsWith('lib') && crates.has(stem.slice(3))); };
+  const scan = (dir, previous, next, scope = 'target', packageName) => {
+    const entries = scanEntries(dir, previous?.directories, next.directories);
+    if (scope === 'target' && entries.some(entry => entry.kind === 'profile')) scope = 'profile';
+    const runUnit = scope === 'unit' && entries.some(entry => entry.kind === 'directory' && entry.name === 'run');
+    for (const { name, kind } of entries) {
+      const path = resolve(dir, name);
+      if (kind === 'directory') {
+        if (scope === 'target') { if (!/^(node_modules|artifacts)$/.test(name)) scan(path, previous, next); }
+        else if (scope === 'profile' && name === 'build') scan(path, previous, next, 'build');
+        else if (scope === 'build') scan(path, previous, next, 'package', name);
+        else if (scope === 'package' && /^[0-9a-f]{16}$/.test(name)) scan(path, previous, next, 'unit', packageName);
+        else if (scope === 'unit' && name === (runUnit ? 'run' : 'out')) scan(path, previous, next, name, packageName);
+      } else if (kind === 'dep-info' && (scope === 'out' || scope === 'profile')) {
+        if (!ours(name)) continue;
+        const text = scanText(path, previous?.records, next.records);
         if (!text.includes(': ')) continue;
         for (const { metadata } of workspaces) {
           const paths = compilerPaths(text, metadata.workspace_root);
@@ -205,18 +267,16 @@ export function webSourceRoots(app, js, render = 'rust') {
           for (const input of paths) if (!/[/\\](registry|git)[/\\](src|checkouts)[/\\]/.test(input)) add(input);
           break;
         }
-      } else if ((entry.name === 'output' && basename(dirname(dir)) === 'build')
-        || (entry.name === 'stdout' && basename(dir) === 'run' && basename(dirname(dirname(dirname(dir)))) === 'build')) {
-        const name = entry.name === 'output' ? basename(dir).replace(/-[a-f0-9]+$/, '') : basename(dirname(dirname(dir)));
+      } else if (kind === 'stdout' && scope === 'run') {
         for (const { packages } of workspaces) {
-          const pkg = packages.find(pkg => pkg.name === name);
+          const pkg = packages.find(pkg => pkg.name === packageName);
           if (pkg) {
-            const stdout = readFileSync(path, 'utf8');
+            const stdout = scanText(path, previous?.records, next.records);
             for (const input of [...cargoInputPaths(stdout, dirname(pkg.manifest_path)), ...rustBindingInputs(stdout)]) add(input, true);
           }
         }
-      } else if (entry.name.endsWith('.json') && basename(dir) === 'kept') {
-        const kept = JSON.parse(readFileSync(path, 'utf8'));
+      } else if (kind === 'kept') {
+        const kept = JSON.parse(scanText(path, previous?.records, next.records));
         if (kept.entry && existsSync(resolve(kept.entry, 'inputs.json'))) {
           const record = JSON.parse(readFileSync(resolve(kept.entry, 'inputs.json'), 'utf8'));
           for (const [input] of record.files) add(resolve(SDK_ROOT, input), true);
@@ -224,8 +284,13 @@ export function webSourceRoots(app, js, render = 'rust') {
       }
     }
   };
-  for (const target of targets) scan(target);
-  const packageGpu = resolve(app.dir, '.exact/package-gpu'), source = path => !under(packageGpu, path);
+  for (const target of scanCache.keys()) if (!targets.includes(target)) scanCache.delete(target);
+  for (const target of targets) {
+    const next = { directories: new Map(), records: new Map() };
+    try { scan(target, scanCache.get(target), next); }
+    finally { scanCache.set(target, next); }
+  }
+  const packageGpu = packageGpuRoot(app.dir), source = path => !under(packageGpu, path);
   return [...[...roots].filter(source), ...[...files].filter(source).map(file => ({ file })), ...[...excluded].filter(source).map(exclude => ({ exclude }))];
 }
 
@@ -327,35 +392,42 @@ const target = ['--js', '--wasm'].find((flag) => process.argv.includes(flag));
 const bakeOnly = process.argv.includes('--bake');
 const checkOnly = process.argv.includes('--check');
 const sizes = process.argv.includes('--sizes');
+const callerCwd = process.cwd(), args = process.argv.slice(2);
+const explicitOut = webPathArgument(args, callerCwd, '--out');
+if (explicitOut) process.argv.splice(2 + args.indexOf('--out'), 2);
 process.argv = process.argv.filter((a) => !['--js', '--wasm', '--bake', '--check', '--sizes'].includes(a));
 // `--render <rust|js|none>`: the JS target's pages at build (host/web-js/build.mjs).
 const renderFlag = process.argv.indexOf('--render');
 const render = renderFlag < 0 ? [] : process.argv.splice(renderFlag, 2);
 // `--out <dir>`: the JS target's build written there, a site to host (LLP 1153 D3), in place of target/web-dist.
-const outFlag = process.argv.indexOf('--out');
-const outDir = outFlag < 0 ? null : process.argv.splice(outFlag, 2)[1];
-if (outFlag >= 0 && (!outDir || outDir.startsWith('--'))) { console.error('web-build: --out names a directory'); process.exit(2); }
+const outDir = explicitOut?.arg;
+const envOut = process.env.EXACT_WEB_DIST;
+const outOption = explicitOut ?? (envOut ? webBuildPath(callerCwd, envOut) : null);
+if (!explicitOut && outOption && !checkOnly) requireWebOutput(outOption);
 const app = resolveApp(process.argv[2]);
 if ((app.manifest.host?.web?.base ?? '/') !== '/' && (target === '--wasm' || bakeOnly || app.manifest.game)) {
   throw new Error('host.web.base: the wasm target and native update store require /; build a standalone JS site');
 }
-const outRoot = outDir && outPath(outDir);
-/** `--out`'s directory, its links resolved, once it is one the build may replace whole: never the app, this checkout or
- * a directory holding either; inside the app, `dist` or a path under `dist/` or `target/`, which no source scan reads,
- * nor the builds kept beside it (`dist.gen`), and the scaffold's .gitignore lists; and, when it is there already, a
- * web build. */
-function outPath(given) {
-  let at = resolve(given);
-  const rest = [];
-  while (!existsSync(at)) { rest.unshift(basename(at)); at = dirname(at); }
-  const path = resolve(realpathSync(at), ...rest), within = (dir, p) => p === dir || p.startsWith(dir.endsWith(sep) ? dir : dir + sep);
-  const refuse = (why) => { console.error(`web-build: --out ${given}: ${why}`); process.exit(2); };
+const outRoot = explicitOut && outPath(explicitOut);
+const dist = outRoot ?? (outOption ? resolveOutputParent(outOption.path) : webDist(app));
+const output = { arg: outOption?.arg ?? dist, path: dist };
+if (!explicitOut && !checkOnly && (!outOption || dist !== outOption.path)) requireWebOutput(output);
+const checkOutput = () => {
+  const refusal = webOutputRefusal(output);
+  if (refusal) throw new Error(refusal);
+};
+const publish = stage => replaceBuild(stage, dist, checkOutput);
+/** Resolve ancestor links in an explicit site destination and return its physical path.
+ * Within the app, `dist` and `target` stay out of source scans. */
+function outPath({ arg, path: at }) {
+  const path = resolveOutputParent(at);
+  const target = existsSync(path) ? realpathSync.native(path) : path;
+  const refuse = (why) => { console.error(`web-build: --out ${arg}: ${why}`); process.exit(2); };
   const appDir = realpathSync(app.dir), checkout = realpathSync(fileURLToPath(new URL('../..', import.meta.url)));
-  for (const [dir, what] of [[appDir, 'the app'], [checkout, 'this exact2 checkout']]) if (within(path, dir)) refuse(`it is or holds ${what} (${dir}), which the build would replace`);
-  const first = within(appDir, path) ? relative(appDir, path).split(sep)[0] : null;
+  for (const [dir, what] of [[appDir, 'the app'], [checkout, 'this exact2 checkout']]) if (within(target, dir)) refuse(`it is or holds ${what} (${dir}), which the build would replace`);
+  const first = within(appDir, target) ? relative(appDir, target).split(sep)[0] : null;
   if (first !== null && !['dist', 'target'].includes(first)) refuse('inside the app, the build goes in dist (or under dist/ or target/), which no source scan of the app reads');
-  if (existsSync(path) && !statSync(path).isDirectory()) refuse('it is not a directory');
-  if (existsSync(path) && readdirSync(path).length && !existsSync(resolve(path, '.exact-build.json'))) refuse('it holds files that are not a web build, which the build would replace: name a new or empty directory');
+  requireWebOutput({ arg, path });
   // And what a build there keeps beside it, which it would replace or reap: absent, or a build's own (generations.mjs).
   const foreign = foreignBeside(path);
   if (foreign) refuse(foreign);
@@ -370,7 +442,7 @@ const game = app.manifest.game !== undefined;
 const jsTarget = target !== '--wasm' && !game && !bakeOnly;
 if (sizes && (!jsTarget || checkOnly)) { console.error('web-build: --sizes needs a JS target build'); process.exit(2); }
 let inputRoots;
-try { inputRoots = webSourceRoots(app, jsTarget, render[1] ?? 'rust'); } catch (error) { if (!error.rustMissing) throw error; console.error(error.message); process.exit(1); }
+try { inputRoots = webSourceRoots(app, jsTarget, render[1] ?? 'rust'); } catch (error) { if (!error.rustMissing) throw error; error.say(); process.exit(); }
 if (checkOnly) {
   if (!jsTarget) {
     webToolchainEnv(developmentBuildEnv());
@@ -394,17 +466,17 @@ if (target !== '--wasm' && !game && !bakeOnly) {
   // An app outside apps/ reaches it through EXACT_APP_DIR, as here. It builds in a stage of its own beside the
   // output, which replaces the output only when complete (`replaceBuild`), so builds run at once never mix, and the
   // build replaced is kept by its generation while a page `serve` sent may still ask for its files.
-  const dist = outRoot || webDist(app);
   mkdirSync(dirname(dist), { recursive: true });
-  let stage = mkdtempSync(`${dist}.stage-`);
+  let stage = realpathSync(mkdtempSync(`${dist}.stage-`));
   process.on('exit', () => { if (stage) rmSync(stage, { recursive: true, force: true }); });
   // What this build reads, and when, as it starts: the next check (webChanges) compares every input
   // changed since then, so a source changed or gone while it compiles, or a build published over it
   // meanwhile, is a change, never taken as built. A site to host is no drive's, and its marker names no source.
   const inputsAt = Date.now(), inputs = outDir ? null : webInputDigests(app, true, inputRoots), sources = appSources(app.dir, dist).digest;
-  // A site to host is a release, as delivery builds one (`--production`): agent mode refused, the app's storage its id
-  // alone, its install pages a release's.
-  const release = outDir ? { flags: ['--production'], env: { EXACT_UPDATE_TRUST: 'production' } } : { flags: [], env: {} };
+  // A hosted release's storage uses the ID in its receipt. The crate name can differ from the app selector.
+  const release = outDir
+    ? { flags: ['--production', '--resolved-app-id', app.id], env: { EXACT_UPDATE_TRUST: 'production' } }
+    : { flags: [], env: {} };
   const js = spawnSync(process.execPath, [fileURLToPath(new URL('../web-js/build.mjs', import.meta.url)), app.name, '--out', stage, ...render, ...release.flags, ...(sizes ? ['--sizes'] : [])], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 64 << 20, env: { ...process.env, EXACT_APP_DIR: app.dir, EXACT_WEB_DIST:dist, ...release.env } });
   // What it says names the output, not the stage.
   const said = (text) => (text ?? '').replaceAll(stage, dist);
@@ -446,7 +518,7 @@ if (target !== '--wasm' && !game && !bakeOnly) {
       if (kept.length) mkdirSync(resolve(stage, '.gen'));
       for (const [name, bytes] of kept) writeFileSync(resolve(stage, '.gen', name), bytes);
     }
-    replaceBuild(stage, dist);
+    publish(stage);
     stage = null;
     if (outDir) console.log(hostingNotes(dist, existsSync(resolve(app.dir, 'exact.mjs')) ? 'bun exact.mjs serve' : 'bun host/web/serve.mjs').join('\n'));
     // A release is `--out`'s alone: without it the JS target builds for development, whatever EXACT_UPDATE_TRUST says.
@@ -464,9 +536,6 @@ if (target !== '--wasm' && !game && !bakeOnly) {
 const crate = app.crate('web');
 const kib = (n) => `${(n / 1024).toFixed(0)} KiB`;
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
-// `EXACT_WEB_DIST` names another output directory: `exact deploy` bakes into a
-// run-specific one and never publishes from the dev server's shared dist/.
-const dist = webDist(app);
 const previous = `${dist}.previous`;
 // A hard stop can land after dist moved aside but before the completed stage
 // took its place. Restore the prior complete build before doing slow work;
@@ -521,6 +590,7 @@ mkdirSync(stages, { recursive: true });
 // retain its physical name before the strict filesystem reader inventories it.
 let stage = realpathSync(mkdtempSync(resolve(stages, `${app.name.replace(/[^a-zA-Z0-9_-]/g, '_')}-`)));
 process.on('exit', () => { if (stage) rmSync(stage, { recursive: true, force: true }); });
+writeFileSync(resolve(stage, WEB_OUTPUT_MARK), '', { flag: 'wx' });
 const out = resolve(stage, 'app.wasm');
 
 // Keep small single-caller functions inline, but bound large expansions: -Oz's
@@ -891,7 +961,7 @@ writeFileSync(resolve(stage, '.exact-build.json'), JSON.stringify({
   ...builtSettings(stage),
 }) + '\n');
 // In place in one step where the system has one (serve.mjs `replaceBuild`).
-publishWarmGame(app, stage, dist, warmInputs, buildReceipt, {...buildEnv, EXACT_GAME_PROOF_PROFILE:proofProfile});
+publishWarmGame(app, stage, dist, warmInputs, buildReceipt, {...buildEnv, EXACT_GAME_PROOF_PROFILE:proofProfile}, publish);
 stage = null;
 if (bakeOnly && process.argv.includes('--json')) reportBuilt({ path: dist, target: 'web', trust: buildEnv.EXACT_UPDATE_TRUST });
 if (bakeOnly) { console.log(`${relative(process.cwd(), dist) || "."}: the bake (no wasm): app.plan ${kib(planBytes.length)}, ${sealed.report}, index.html; documents: ${documentNote}${authNote}; modules: ${moduleNote}`); process.exit(0); }

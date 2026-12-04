@@ -71,6 +71,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             frame.environment.bloom,
             frame.ambient_occlusion,
             frame.viewport_css_height,
+            frame.viewmodel_proj,
         );
         frame.view = view;
         frame.proj = proj;
@@ -79,6 +80,8 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         frame.ambient_occlusion = None;
         // Outline pixel floors follow the eyes' own raster.
         frame.viewport_css_height = None;
+        // Held items take the eyes' own projections.
+        frame.viewmodel_proj = None;
         let effects = self.water_effects;
         self.water_effects.shafts = false;
         self.swap_stereo(true);
@@ -105,6 +108,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             frame.environment.bloom,
             frame.ambient_occlusion,
             frame.viewport_css_height,
+            frame.viewmodel_proj,
         ) = saved;
         result.map(Some)
     }

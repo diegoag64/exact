@@ -115,7 +115,20 @@ impl Game for Diorama {
                 Material::rgb(0.2, 0.5, 0.9).alpha(0.5),
             ));
         }
-        w.spawn((Transform::at(0., 2., 6.), Camera::default()));
+        // A held item with its own field of view, which a headset leaves out.
+        w.spawn((
+            Transform::at(-0.2, 1.4, 2.4),
+            Mesh::cube(0.3),
+            Material::rgb(0.2, 0.8, 0.5),
+            ViewModel,
+        ));
+        w.spawn((
+            Transform::at(0., 2., 6.),
+            Camera {
+                viewmodel_fov_y_degrees: Some(40.),
+                ..Default::default()
+            },
+        ));
     }
     fn xr_stage(_: &World, a: &Settings) -> XrStage {
         // World metres where they are (the eyes below are in world units),

@@ -6,7 +6,8 @@
 //! Parley's re-breaking is cheap and a layout's breaking state is its own —
 //! and copies out what painting needs ([`super::lines`]). The line box is
 //! the host's: the strut plus each face's ascent, descent and gap.
-use super::lines::{self, LayoutGlyph, LayoutLine, Lines, Room, RoomKind};
+use super::clone_edges::{run_edges, Edges, HardCloneSpan};
+use super::lines::{self, LayoutGlyph, LayoutLine, Lines, Room};
 use super::*;
 use parley::{
     Alignment, AlignmentOptions, BaseDirection, IndentOptions, LineBreakContext, RangedBuilder,
@@ -54,6 +55,9 @@ pub(super) struct RawFontMetrics {
     /// The cap height and x-height, for `text-box-edge` (font units).
     pub(super) cap_height: f32,
     pub(super) x_height: f32,
+    pub(super) underline_offset: f32,
+    pub(super) strikeout_offset: f32,
+    pub(super) stroke_size: f32,
 }
 
 /// Chrome's line-break choices for ordinary paragraphs (LLP 1085.000 G6):
@@ -65,6 +69,8 @@ fn chrome(cx: LineBreakContext) -> Option<bool> {
 static CHROME: &parley::LineBreakOverrideFn = &(chrome as fn(LineBreakContext) -> Option<bool>);
 
 /// One run's style over `range` of the text being built.
+/// Callers must not set non-empty `FontVariations` or `FontFeatures` via
+/// `push_default` on `builder`, as empty per-run values omit redundant pushes.
 pub(super) fn push_style(
     builder: &mut RangedBuilder<'_, u32>,
     run: &Run,
@@ -94,20 +100,36 @@ pub(super) fn push_style(
     // fontique's synthesis, and `font-variation-settings` after it, each axis
     // winning over the weight's, the width's and the size's (CSS Fonts 4
     // §7.2, LLP 1019 D9).
-    let mut axes = Vec::new();
-    if run.optical_sizing {
-        axes.push(parley::FontVariation::new(
-            parley::setting::Tag::new(b"opsz"),
-            run.size,
-        ));
+    let custom_axes = run.variations.axes();
+    if custom_axes.is_empty() {
+        if run.optical_sizing {
+            let opsz = [parley::FontVariation::new(
+                parley::setting::Tag::new(b"opsz"),
+                run.size,
+            )];
+            builder.push(
+                StyleProperty::FontVariations(parley::FontVariations::List(
+                    std::borrow::Cow::Borrowed(&opsz),
+                )),
+                range.clone(),
+            );
+        }
+    } else {
+        let mut axes = Vec::with_capacity(custom_axes.len() + usize::from(run.optical_sizing));
+        if run.optical_sizing {
+            axes.push(parley::FontVariation::new(
+                parley::setting::Tag::new(b"opsz"),
+                run.size,
+            ));
+        }
+        axes.extend(custom_axes.iter().map(|(tag, value)| {
+            parley::FontVariation::new(parley::setting::Tag::new(&tag.to_be_bytes()), *value)
+        }));
+        builder.push(
+            StyleProperty::FontVariations(parley::FontVariations::List(axes.into())),
+            range.clone(),
+        );
     }
-    axes.extend(run.variations.axes().iter().map(|(tag, value)| {
-        parley::FontVariation::new(parley::setting::Tag::new(&tag.to_be_bytes()), *value)
-    }));
-    builder.push(
-        StyleProperty::FontVariations(parley::FontVariations::List(axes.into())),
-        range.clone(),
-    );
     if run.stretch != 100.0 {
         builder.push(
             StyleProperty::FontWidth(parley::FontWidth::from_percentage(run.stretch)),
@@ -120,12 +142,17 @@ pub(super) fn push_style(
             range.clone(),
         );
     }
-    let features = run.features();
-    if !features.is_empty() {
-        builder.push(
-            StyleProperty::FontFeatures(parley::FontFeatures::List(features.into())),
-            range,
-        );
+    if run.font_variant_numeric & 1 != 0
+        || run.font_variant_ligatures != 0
+        || !run.font_features.features().is_empty()
+    {
+        let features = run.features();
+        if !features.is_empty() {
+            builder.push(
+                StyleProperty::FontFeatures(parley::FontFeatures::List(features.into())),
+                range,
+            );
+        }
     }
 }
 
@@ -221,9 +248,10 @@ pub(super) struct LineShape {
     /// The first visual line's indent as Parley applies it.
     indent: f32,
     /// The inline boxes' room beside its runs (`run_edges`), in logical
-    /// order, and before its images' boxes.
+    /// order, before its images' boxes, and per-run cloned break spans.
     rooms: Vec<Room>,
     box_leads: Vec<(u32, f32)>,
+    clone_spans: Vec<HardCloneSpan>,
 }
 
 /// A hard line's layout and the width, alignment and balancing it was last
@@ -267,113 +295,10 @@ pub(super) struct ShapeData {
 }
 
 mod hard_lines;
+pub(super) use hard_lines::SplitLine;
 #[cfg(test)]
 pub(super) use hard_lines::SPLIT_BYTES;
-use hard_lines::{hard_lines, LineEdit, SplitLine};
-
-/// A hard line's inline-box room (`Run::edges`), each room shaped as advance
-/// on one cluster, which line breaking keeps it with: a run's start on the
-/// cluster holding its first character, so that it goes to the next line
-/// with its text wherever the line breaks before it, as Chrome keeps a
-/// `<span>`'s padding with its text, and its end on the cluster holding its
-/// last; and for an image, its start before its box, by run. Where the room
-/// is drawn is the line's to decide once it is broken ([`lines::extract`]).
-#[derive(Default)]
-struct Edges {
-    rooms: Vec<Room>,
-    box_leads: Vec<(u32, f32)>,
-}
-
-fn run_edges(spec: &Spec, pieces: &[SplitLine<'_>]) -> Vec<Edges> {
-    let mut out: Vec<Edges> = (0..pieces.len()).map(|_| Edges::default()).collect();
-    if spec.runs.iter().all(|r| r.edges.is_empty()) {
-        return out;
-    }
-    // Each run's first and last place: its hard line and its byte range there.
-    let mut first: Vec<Option<(usize, usize)>> = vec![None; spec.runs.len()];
-    let mut last: Vec<Option<(usize, usize)>> = vec![None; spec.runs.len()];
-    for (h, (_, _, runs, _, empties)) in pieces.iter().enumerate() {
-        for (range, index) in runs {
-            first[*index].get_or_insert((h, range.start));
-            last[*index] = Some((h, range.end));
-        }
-        for &(at, index) in empties {
-            first[index] = Some((h, at));
-        }
-    }
-    // A run's bytes in hard line `h`: the characters its room is drawn beside.
-    let span = |h: usize, index: usize| {
-        let mut owned = pieces[h].2.iter().filter(|(_, i)| *i == index);
-        let lo = owned.next().map(|(r, _)| r.clone());
-        lo.map(|lo| {
-            let hi = owned.last().map_or(lo.end, |(r, _)| r.end);
-            lo.start..hi
-        })
-    };
-    for (index, run) in spec.runs.iter().enumerate() {
-        if run.inline.is_some() {
-            if run.edges.start != 0.0 {
-                if let Some(h) = pieces.iter().position(|p| p.3.iter().any(|b| b.1 == index)) {
-                    out[h].box_leads.push((index as u32, run.edges.start));
-                }
-            }
-            continue;
-        }
-        if run.text.is_empty() {
-            let room = run.edges.start + run.edges.end;
-            if let Some((h, at)) = first[index].filter(|_| room != 0.0) {
-                let text = &pieces[h].1;
-                let (at, kind) = if at < text.len() {
-                    (at, RoomKind::Before)
-                } else if let Some((before, _)) = text[..at].char_indices().last() {
-                    (before, RoomKind::After)
-                } else {
-                    continue;
-                };
-                out[h].rooms.push(Room {
-                    at,
-                    w: room,
-                    run: index as u32,
-                    kind,
-                    span: at..at,
-                });
-            }
-            continue;
-        }
-        if run.edges.start != 0.0 {
-            if let Some((h, start)) = first[index] {
-                if let Some(span) = span(h, index) {
-                    out[h].rooms.push(Room {
-                        at: start,
-                        w: run.edges.start,
-                        run: index as u32,
-                        kind: RoomKind::Start,
-                        span,
-                    });
-                }
-            }
-        }
-        if run.edges.end != 0.0 {
-            if let Some((h, end)) = last[index] {
-                let at = pieces[h].1[..end].char_indices().last().map(|(at, _)| at);
-                if let (Some(at), Some(span)) = (at, span(h, index)) {
-                    out[h].rooms.push(Room {
-                        at,
-                        w: run.edges.end,
-                        run: index as u32,
-                        kind: RoomKind::End,
-                        span,
-                    });
-                }
-            }
-        }
-    }
-    for edges in &mut out {
-        // In logical order: by place, then by run (a stable sort).
-        edges.rooms.sort_by_key(|r| r.at);
-    }
-    out
-}
+use hard_lines::{hard_lines, LineEdit};
 
 impl ShapedSource {
     pub(super) fn flow_box<'a>(
@@ -413,8 +338,6 @@ impl ShapedSource {
         let half = (minimum - ascent - descent - leading) / 2.0;
         let strut = (ascent + half, descent + leading + half);
         let run_metrics: Vec<_> = spec.runs.iter().map(|r| catalog.font_metrics(r)).collect();
-        let families: Vec<Vec<FamilyChoice>> =
-            spec.runs.iter().map(|r| catalog.choice(r.family)).collect();
         let wrap = if spec.white_space.model().wraps() {
             parley::TextWrapMode::Wrap
         } else {
@@ -453,7 +376,7 @@ impl ShapedSource {
         let count = edit.prefix.len() + pieces.len() + edit.suffix.len();
         let mut lines = Vec::with_capacity(count);
         lines.extend_from_slice(edit.prefix);
-        let mut repeated = HashMap::new();
+        let mut repeated = exact_ink::hash::FxMap::default();
         let edges = run_edges(&spec, &pieces);
         for ((start, text, runs, boxes, _), edges) in pieces.into_iter().zip(edges) {
             let h = lines.len();
@@ -507,6 +430,7 @@ impl ShapedSource {
             SHAPE_LINES.with(|n| n.set(n.get() + 1));
             text_bytes += text.len();
             let catalog = &mut *catalog;
+            let families = &catalog.families;
             let mut builder = catalog
                 .layout
                 .ranged_builder(&mut catalog.fonts, &text, 1.0, false);
@@ -522,13 +446,14 @@ impl ShapedSource {
                     &spec.runs[*index],
                     range.clone(),
                     *index as u32 - run_base,
-                    &families[*index],
+                    catalog::family_slice(families, spec.runs[*index].family),
                 );
             }
             // An inline box's room separates the characters either side of
             // it: no ligature or kerning joins them across it, as in Chrome.
             for (range, index) in &runs {
-                if !spec.runs[*index].edges.is_empty() {
+                if !spec.runs[*index].edges.is_empty() || !spec.runs[*index].clone_edges.is_empty()
+                {
                     builder.push_shaping_break(range.start);
                     builder.push_shaping_break(range.end);
                 }
@@ -556,9 +481,16 @@ impl ShapedSource {
             });
             builder.set_line_break_override(Some(CHROME));
             let mut layout = builder.build(&text);
-            let Edges { rooms, box_leads } = edges;
+            let Edges {
+                rooms,
+                box_leads,
+                clone_spans,
+            } = edges;
             for room in &rooms {
                 layout.add_lead(room.at, room.w);
+            }
+            if !clone_spans.is_empty() {
+                layout.set_clone_spans(clone_spans.iter().map(HardCloneSpan::to_parley).collect());
             }
             let inset = line_inset(&spec, &runs, &mut layout);
             // CSS `text-indent`: the paragraph's first line only.
@@ -589,6 +521,7 @@ impl ShapedSource {
                     indent,
                     rooms,
                     box_leads,
+                    clone_spans,
                 }),
             });
         }
@@ -795,6 +728,18 @@ impl ShapedSource {
             let shift = if rtl { 0.0 } else { rest };
             let n = layout.len();
             let styles = layout.styles();
+            let lines_to_extract = left.map_or(n, |l| l.min(n));
+            out.lines.reserve(lines_to_extract);
+            let clusters: usize = layout
+                .lines()
+                .take(lines_to_extract)
+                .flat_map(|l| l.items_nonpositioned())
+                .map(|it| match it {
+                    parley::LineItem::Run(r) => r.len(),
+                    parley::LineItem::InlineBox(_) => 0,
+                })
+                .sum();
+            out.glyphs.reserve(clusters);
             for (i, line) in layout.lines().enumerate() {
                 let start = out.glyphs.len() as u32;
                 let content = lines::extract(
@@ -804,6 +749,9 @@ impl ShapedSource {
                     lines::Rooms {
                         rooms: &hard.rooms,
                         boxes: &hard.box_leads,
+                        clone_spans: &hard.clone_spans,
+                        text: &hard.text,
+                        preserves,
                         rtl,
                     },
                     &mut out,
@@ -935,9 +883,10 @@ impl ShapedSource {
         // The lines to balance end at the hard line's first U+2028.
         let before = hard.text.split('\u{2028}').next().unwrap_or("");
         let tab = before.contains('\t');
+        let cloned = !hard.clone_spans.is_empty();
         let balanced = if overflows || !(2..=exact_textflow::BALANCE_MAX_LINES).contains(&count) {
             None
-        } else if let Some(ends) = (!tab).then(scored).flatten() {
+        } else if let Some(ends) = (!tab && !cloned).then(scored).flatten() {
             Some(Balanced::Breaks(ends))
         } else if !forced {
             exact_textflow::balanced_width(room, count, total, |w| {

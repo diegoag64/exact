@@ -43,35 +43,38 @@ impl<D: DataSource> Host<D> {
     /// `id` is one. Used so creating a new control's children in the same batch
     /// does not mark `batch.controls` and force a full control/navigation sync.
     pub(super) fn option_owner(&self, id: ViewId) -> Option<ViewId> {
-        let kernel = self.runner.kernel();
-        let mut at = kernel.node(id);
-        while let Some(node) = at {
-            if node.node_type == NodeType::Text && exact_kernel::control::is_option(&node) {
-                let mut up = node.parent;
-                while let Some(pid) = up {
-                    let Some(p) = kernel.node(pid) else { break };
-                    if p.node_type == NodeType::Control {
-                        return Some(pid);
+        let arena = self.runner.kernel().arena();
+        if !arena.has_type(NodeType::Control) && !arena.has_prop(PropId::SemanticTag) {
+            return None;
+        }
+        let mut slot = arena.slot_of(id)?;
+        loop {
+            let node_type = arena.node_type(slot);
+            if node_type == NodeType::Text
+                && exact_kernel::control::is_option_node(node_type, arena.props(slot))
+            {
+                let mut up = arena.parent(slot);
+                while let Some(pslot) = up {
+                    if arena.node_type(pslot) == NodeType::Control {
+                        return Some(arena.local_id(pslot));
                     }
-                    up = p.parent;
+                    up = arena.parent(pslot);
                 }
                 return Some(id);
             }
-            let parent_id = node.parent;
-            let parent = parent_id.and_then(|p| kernel.node(p));
-            if let (Some(pid), Some(p)) = (parent_id, parent.as_ref()) {
-                if exact_kernel::ControlKind::of(p.node_type, p.props)
+            let parent = arena.parent(slot);
+            if let Some(pslot) = parent {
+                if exact_kernel::ControlKind::of(arena.node_type(pslot), arena.props(pslot))
                     == Some(exact_kernel::ControlKind::Button)
                 {
-                    return Some(pid);
+                    return Some(arena.local_id(pslot));
                 }
             }
-            if node.node_type != NodeType::Text {
+            if node_type != NodeType::Text {
                 return None;
             }
-            at = parent;
+            slot = parent?;
         }
-        None
     }
 
     /// A drawn face's box (a title's avatar, LLP 1075.003 §9.10): a View
@@ -166,21 +169,31 @@ impl<D: DataSource> Host<D> {
     }
 
     pub(super) fn paragraph_owner(&self, id: ViewId) -> Option<ViewId> {
-        let kernel = self.runner.kernel();
-        let mut node = kernel.node(id)?;
-        if node.node_type != NodeType::Text {
+        let arena = self.runner.kernel().arena();
+        let mut slot = arena.slot_of(id)?;
+        if arena.node_type(slot) != NodeType::Text {
             return None;
         }
-        while node.is_inline_run() {
-            node = kernel.node(node.parent?)?;
+        while arena.is_inline_run(slot) {
+            slot = arena.parent(slot)?;
         }
-        Some(node.id)
+        Some(arena.local_id(slot))
     }
 
     // A SetChildren can move a retained identity across the paragraph boundary.
     // Reconcile only that changed subtree; ordinary run updates never walk siblings.
     fn reconcile_projection(&mut self, id: ViewId, batch: &mut Batch) -> bool {
-        let owner = self.paragraph_owner(id).filter(|owner| *owner != id);
+        let paragraph = self.paragraph_owner(id);
+        self.reconcile_projection_with(id, paragraph, batch)
+    }
+
+    fn reconcile_projection_with(
+        &mut self,
+        id: ViewId,
+        paragraph: Option<ViewId>,
+        batch: &mut Batch,
+    ) -> bool {
+        let owner = paragraph.filter(|owner| *owner != id);
         let previous = self.inline_runs.get(&id).map(|(owner, _)| *owner);
         if owner == previous {
             return false;
@@ -280,9 +293,13 @@ impl<D: DataSource> Host<D> {
                 continue;
             }
             let active = node.props.str(PropId::Text).is_none();
-            // Each painted run's inline edges, in the order the kernel's runs
-            // are, which is the order this walk paints them in.
-            let edges: Vec<_> = node.text_runs().iter().map(|r| r.edges).collect();
+            // Each painted run's inline edges and cloned break edges, in the
+            // order the kernel's runs are, which is the order this walk paints them in.
+            let run_edges: Vec<_> = node
+                .text_runs()
+                .iter()
+                .map(|r| (r.edges, r.clone_edges))
+                .collect();
             let mut painted = 0;
             let mut stack: Vec<_> = node
                 .children()
@@ -373,13 +390,54 @@ impl<D: DataSource> Host<D> {
                     .collect();
                 let paints = active && (inline.is_some() || run.props.str(PropId::Text).is_some());
                 if paints {
-                    let e = edges.get(painted).copied().unwrap_or_default();
+                    let (e, c) = run_edges.get(painted).copied().unwrap_or_default();
                     painted += 1;
                     if !e.is_empty() {
                         props.insert(
                             "inlineEdges",
                             format!("{} {}", style::num(e.start), style::num(e.end)),
                         );
+                    }
+                    if !c.is_empty() {
+                        props.insert(
+                            "inlineCloneEdges",
+                            format!(
+                                "{} {} {} {}",
+                                style::num(c.start),
+                                style::num(c.end),
+                                style::num(c.join_start),
+                                style::num(c.join_end)
+                            ),
+                        );
+                        // Exact per-ancestor cloned border-box reach at this leaf
+                        // (`NodeRef::inline_clone_reach_at`, LLP 1093 §5).
+                        let mut reaches = String::new();
+                        let mut cur = Some(id);
+                        while let Some(box_id) = cur {
+                            if box_id == owner {
+                                break;
+                            }
+                            let Some(box_node) = kernel.node(box_id) else {
+                                break;
+                            };
+                            let (cr, jr) = box_node.inline_clone_reach_at(id);
+                            if !cr.is_empty() || !jr.is_empty() {
+                                if !reaches.is_empty() {
+                                    reaches.push(';');
+                                }
+                                reaches.push_str(&format!(
+                                    "{box_id} {} {} {} {}",
+                                    style::num(cr.start),
+                                    style::num(cr.end),
+                                    style::num(jr.start),
+                                    style::num(jr.end)
+                                ));
+                            }
+                            cur = box_node.parent;
+                        }
+                        if !reaches.is_empty() {
+                            props.insert("inlineCloneReaches", reaches);
+                        }
                     }
                 }
                 let own = self.run_opacity(run.key);
@@ -526,8 +584,13 @@ impl<D: DataSource> Host<D> {
             }
             retained
         } else {
-            let pairs: Vec<_> = props.iter().map(|(k, v)| (*k, v.clone())).collect();
-            batch.create(id, kind, &pairs, &style, &handlers);
+            batch.create_iter(
+                id,
+                kind,
+                props.iter().map(|(k, v)| (*k, v.as_str())),
+                &style,
+                &handlers,
+            );
             Mirror {
                 kind: Some(kind),
                 props,
@@ -565,13 +628,14 @@ impl<D: DataSource> Host<D> {
         if self.flat.nodes.contains(&id) {
             return;
         }
-        if self.reconcile_projection(id, batch) {
+        let paragraph = self.paragraph_owner(id);
+        if self.reconcile_projection_with(id, paragraph, batch) {
             return;
         }
         if let Some(owner) = self.image_paragraph(id) {
             self.dirty_paragraphs.insert(owner);
         }
-        if let Some(owner) = self.paragraph_owner(id) {
+        if let Some(owner) = paragraph {
             if stamp.is_none()
                 || stamp.as_ref() != self.mirror.get(&owner).and_then(|m| m.paragraph.as_deref())
             {

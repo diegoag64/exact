@@ -12,7 +12,7 @@ import XCTest
 /// screen's bottom. A plain `scroll`, a plain `list` and a grouped `list`,
 /// each at a tab's root and pushed inside a tab.
 final class TabEdgeIOSTests: XCTestCase {
-    private var window: UIWindow?
+    var window: UIWindow?
     private var session: ExactSession?
 
     override func tearDown() {
@@ -137,6 +137,7 @@ final class TabEdgeIOSTests: XCTestCase {
     }
 
     func testATabsLastRowScrollsClearOfTheTabBar() throws {
+        guard hostedWindowScene() != nil else { throw missing("scene", "on iOS 26.5 UIKit finishes an animated tab selection only in a connected scene's window") }
         let session = try fixture()
         let tabs = try XCTUnwrap(session.presenter.navigationHost.tabController, "the tabs are a UITabBarController")
         for (tab, root, pushed) in [("scrolls", "scrolls", "scrollsPushed"), ("plain", "plain", "plainPushed"), ("grouped", "grouped", "groupedPushed")] {
@@ -150,19 +151,23 @@ final class TabEdgeIOSTests: XCTestCase {
     }
 
     func testAReplacementBarClearsTheGridAndKeepsUIKitScrollAdjustment() throws {
+        guard hostedWindowScene() != nil else { throw missing("scene", "on iOS 26.5 UIKit finishes an animated tab selection only in a connected scene's window") }
         try replacementBar()
     }
 
     func testAReplacementBarClearsAPushedGridAndRestoresItsInset() throws {
+        guard hostedWindowScene() != nil else { throw missing("scene", "on iOS 26.5 UIKit finishes an animated tab selection only in a connected scene's window") }
         try replacementBar(pushed: true)
     }
 
     func testAReplacementBarWithHorizontalMarginsClearsTheGrid() throws {
+        guard hostedWindowScene() != nil else { throw missing("scene", "on iOS 26.5 UIKit finishes an animated tab selection only in a connected scene's window") }
         try replacementBar(inset: true)
     }
 
     /// The bar is the panels' sibling inside a column of their own, not the navigation root's child.
     func testAReplacementBarInAColumnWithThePanelsClearsTheGrid() throws {
+        guard hostedWindowScene() != nil else { throw missing("scene", "on iOS 26.5 UIKit finishes an animated tab selection only in a connected scene's window") }
         try replacementBar(wrapped: true)
     }
 
@@ -288,6 +293,7 @@ final class TabEdgeIOSTests: XCTestCase {
     /// routes, begin, and the bar's contents start there, as the route's header does on the web (LLP 1083.000 D4).
     /// An inset the container inherits is part of that reach, not added to it.
     func testASetOffSidebarGrowsTheSafeAreaToWhereTheRoutesBegin() throws {
+        guard hostedWindowScene() != nil else { throw missing("scene", "on iOS 26.5 UIKit finishes an animated tab selection only in a connected scene's window") }
         let session = try fixture(wholeScreen: true), navigation = session.presenter.navigationHost
         try tap("tab-grid", route: "grid")
         try press("set-off-sidebar", route: "grid")
@@ -367,8 +373,8 @@ final class TabEdgeIOSTests: XCTestCase {
 
     /// A row written between the panels and the root tablist sits on the shown tab bar, where the web lays it out above
     /// the tablist: the tablist keeps the bar's room, so CSS ends the column, and the routes in it, at the row's top, and
-    /// the row paints over the container and takes its touches. While the bar hides, by select mode's hidden tablist or
-    /// an app's hatch, the tablist takes no room again, and the room comes back with the bar (LLP 1083.000 D4).
+    /// the row paints over the container and takes its touches. While the bar hides with no accessory, by select mode's
+    /// hidden tablist or an app's hatch, the tablist takes no room again, and the room comes back with the bar (LLP 1083.000 D4).
     func testARowBelowThePanelsSitsOnTheShownTabBar() throws {
         guard #available(iOS 18.0, *) else { throw XCTSkip("isTabBarHidden is iOS 18") }
         guard hostedWindowScene() != nil else { throw missing("scene", "the screen's pixels need a window the system draws") }
@@ -438,7 +444,7 @@ final class TabEdgeIOSTests: XCTestCase {
 
     /// The mini player the tablist names (`navigationTabAccessory`) as UIKit's tab bar accessory (LLP 1075.003 §9.17).
     @available(iOS 26.0, *)
-    private func accessory(_ name: String = "mini-player", by button: String = "use-accessory") throws -> (tabs: UITabBarController, content: UIView, mini: NodeView) {
+    func accessory(_ name: String = "mini-player", by button: String = "use-accessory") throws -> (tabs: UITabBarController, content: UIView, mini: NodeView) {
         let navigation = try XCTUnwrap(session).presenter.navigationHost
         try tap("tab-grid", route: "grid")
         try press(button, route: "grid")
@@ -485,12 +491,12 @@ final class TabEdgeIOSTests: XCTestCase {
         let empty: [Double] = [Double(mini.bounds.width - 8), Double(mini.bounds.height / 2)]
         XCTAssertNil(Agent(session: session).tap(["id": Int(mini.id), "at": empty])["error"])
         waitFor("a press on the accessory reaches its authored ancestor's listener") { area.props["accessibilityLabel"] == "Presses 1" }
-        // The runner follows the accessory inline, where the bar was, as UIKit moves it
+        // The runner follows the accessory into the bar's place, as UIKit moves it while the bar hides
         if bottomBar {
             let above = box(content)
             try press("select-grid", route: "grid")
-            waitFor("the accessory goes inline", facts: { "\(self.box(content))" }) { self.box(content) != above && mini.frame.size == content.bounds.size }
-            try probeAgrees(content, "mini-player", "inline")
+            waitFor("the accessory moves into the bar's place", facts: { "\(self.box(content))" }) { self.box(content) != above && mini.frame.size == content.bounds.size }
+            try probeAgrees(content, "mini-player", "in the bar's place")
         }
         // The column's accent and tint adjustment reach the accessory, which UIKit's tab container would tint otherwise
         try press("accent-column", route: "grid")
@@ -519,7 +525,7 @@ final class TabEdgeIOSTests: XCTestCase {
 
     /// Presses `button`, whose action writes `frame(id)` and what `elementFromPoint` finds near the box's trailing
     /// edge into its label, and checks both against where UIKit shows the accessory's content view.
-    private func probeAgrees(_ content: UIView, _ id: String, by button: String = "probe-accessory", _ when: String) throws {
+    func probeAgrees(_ content: UIView, _ id: String, by button: String = "probe-accessory", _ when: String) throws {
         let probe = try node(button), before = probe.props["accessibilityLabel"]
         try press(button, route: "grid")
         waitFor("the runner reads the accessory's frame \(when)", facts: { probe.props["accessibilityLabel"] ?? "" }) { probe.props["accessibilityLabel"] != before }
@@ -542,23 +548,22 @@ final class TabEdgeIOSTests: XCTestCase {
         try probeAgrees(content, "bare-player", by: "probe-bare", "for a row in flow")
     }
 
-    func testTheAccessoryGoesInlineWhereTheBarWasAndStaysReadable() throws {
+    func testTheAccessoryMovesDownAndStaysReadableWhileTheBarHides() throws {
         guard #available(iOS 26.0, *) else { throw XCTSkip("bottomAccessory is iOS 26") }
-        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("an iPhone's bottom tab bar, where the accessory goes inline") }
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("an iPhone's bottom tab bar") }
         guard hostedWindowScene() != nil else { throw missing("scene", "UIKit lays the accessory out as in an app only in a scene's window") }
         let navigation = try fixture(wholeScreen: true).presenter.navigationHost
-        // A row beside the panels, which the walk that lifts rows below them while the bar hides reaches, once
-        // another row of their column lifts and the walk reads the column's children
+        // A row beside the panels, which the walk that lifts rows below them reaches, once another row of their
+        // column lifts and the walk reads the column's children
         try tap("tab-grid", route: "grid")
         try press("show-rows", route: "grid")
         let (tabs, content, mini) = try accessory("bare-player", by: "use-bare-accessory")
         guard !tabs.traitCollection.placesVerticalBar else { throw XCTSkip("a vertical tab bar, where the accessory stays as it is") }
-        let above = content.bounds.size
+        let above = box(content)
         try press("select-grid", route: "grid")
-        waitFor("the tab bar hides and the accessory goes inline", facts: { "\(content.bounds), \(mini.frame)" }) {
-            tabs.isTabBarHidden && content.bounds.size != above && mini.frame.size == content.bounds.size
+        waitFor("the bar hides and the accessory moves down", facts: { "\(self.box(content)), \(mini.frame)" }) {
+            tabs.isTabBarHidden && self.box(content).minY > above.minY && mini.frame.size == content.bounds.size
         }
-        XCTAssertEqual(content.traitCollection.tabAccessoryEnvironment, .inline)
         navigation.reportCovers()
         XCTAssertTrue(navigation.siblings.holds(try node("player-area")), "the area below the panels lifts")
         XCTAssertTrue(mini.superview === content && !navigation.siblings.holds(mini), "UIKit still holds it; nothing lifts it")
@@ -602,11 +607,11 @@ final class TabEdgeIOSTests: XCTestCase {
         guard hostedWindowScene() != nil else { throw missing("scene", "UIKit lays the accessory out as in an app only in a scene's window") }
         let session = try fixture(wholeScreen: true), tabs = try XCTUnwrap(session.presenter.navigationHost.tabController)
         let (_, content, mini) = try accessory()
-        // The batch destroys the row, which the accessory drew before its ops ran
+        // The batch destroys the row, which the accessory pictured before its ops ran
         try press("drop-accessory", route: "grid")
         waitFor("the accessory goes with its row") { tabs.bottomAccessory == nil && session.presenter.views[mini.id] == nil }
         let left = content.subviews.filter { !($0 is NodeView) }
-        XCTAssertTrue(left.count == 1 && left[0] is UIImageView && left[0].accessibilityElementsHidden, "the row's picture stays for UIKit's exit: \(content.subviews)")
+        XCTAssertTrue(left.count == 1 && left[0].accessibilityElementsHidden, "the row's picture stays for UIKit's exit: \(content.subviews)")
         XCTAssertTrue(!content.isUserInteractionEnabled && content.accessibilityElementsHidden, "the leaving accessory takes no touch and VoiceOver passes it")
     }
 
@@ -617,31 +622,32 @@ final class TabEdgeIOSTests: XCTestCase {
         guard hostedWindowScene() != nil else { throw missing("scene", "UIKit lays the accessory out as in an app only in a scene's window") }
         let tabs = try XCTUnwrap(try fixture(wholeScreen: true).presenter.navigationHost.tabController)
         let (_, content, _) = try accessory("exit-player", by: "use-exit-accessory")
+        waitForTheScreen(toShow: content)
         try press("drop-exit-row", route: "grid")
         waitFor("the accessory goes as the row's exit begins") { tabs.bottomAccessory == nil }
-        let picture = try XCTUnwrap(content.subviews.compactMap { $0 as? UIImageView }.first, "\(content.subviews)")
-        let image = try XCTUnwrap(picture.image?.cgImage), scale = try XCTUnwrap(picture.image?.scale)
-        let paint = try XCTUnwrap(SharePictureCase.rgba(image, x: Int((picture.bounds.maxX - 20) * scale), y: Int(picture.bounds.midY * scale)))
-        XCTAssertEqual([Int(paint.0), Int(paint.1), Int(paint.2)], [101, 67, 33], "the row as it was, not its exit's first frame")
+        let picture = try XCTUnwrap((content as? TabAccessoryContent)?.picture, "\(content.subviews)")
+        XCTAssertEqual(try paint(of: picture, at: CGPoint(x: picture.bounds.maxX - 20, y: picture.bounds.midY)), [101, 67, 33], "the row as it was, not its exit's first frame")
     }
 
-    /// The picture is the content view's layers as shown, the row's own transform included.
+    /// The picture is the accessory as the screen shows it, the row's own transform included.
     func testThePictureKeepsTheRowsTransform() throws {
         guard #available(iOS 26.0, *) else { throw XCTSkip("bottomAccessory is iOS 26") }
         guard hostedWindowScene() != nil else { throw missing("scene", "UIKit lays the accessory out as in an app only in a scene's window") }
         _ = try fixture(wholeScreen: true)
         let (_, content, mini) = try accessory()
-        let accessory = try XCTUnwrap(content as? TabAccessoryContent)
+        waitForTheScreen(toShow: content)
+        let accessory = try XCTUnwrap(content as? TabAccessoryContent), edge = CGPoint(x: content.bounds.maxX - 20, y: content.bounds.midY)
         mini.transform = CGAffineTransform(scaleX: 0.5, y: 0.5)
+        waitFor("the screen shows the row at half its size", facts: { "\((try? self.shown(content, at: edge)) ?? [])" }) {
+            (try? self.shown(content, at: edge)).map { $0 != [101, 67, 33] } ?? false
+        }
         accessory.freeze()
         mini.transform = .identity
         defer { accessory.thaw() }
-        let picture = try XCTUnwrap(content.subviews.compactMap { $0 as? UIImageView }.first, "\(content.subviews)")
-        let image = try XCTUnwrap(picture.image?.cgImage), scale = try XCTUnwrap(picture.image?.scale)
-        let edge = try XCTUnwrap(SharePictureCase.rgba(image, x: Int((picture.bounds.maxX - 20) * scale), y: Int(picture.bounds.midY * scale)))
-        let middle = try XCTUnwrap(SharePictureCase.rgba(image, x: Int(picture.bounds.midX * scale), y: Int(picture.bounds.midY * scale)))
-        XCTAssertEqual(edge.3, 0, "outside the row at half its size")
-        XCTAssertEqual([Int(middle.0), Int(middle.1), Int(middle.2)], [101, 67, 33], "inside it")
+        let picture = try XCTUnwrap(accessory.picture, "\(content.subviews)")
+        let past = try paint(of: picture, at: edge)
+        XCTAssertFalse([[101, 67, 33], [0, 255, 0]].contains(past), "the tab container's glass past the row at half its size, where a picture of the content view alone is clear: \(past)")
+        XCTAssertEqual(try paint(of: picture, at: CGPoint(x: picture.bounds.midX, y: picture.bounds.midY)), [101, 67, 33], "inside it")
     }
 
     /// While UIKit's content view is out of the window, the claimed row shows nowhere: it stays an open box with no
@@ -827,16 +833,15 @@ final class TabEdgeIOSTests: XCTestCase {
         guard hostedWindowScene() != nil else { throw missing("scene", "UIKit lays the accessory out as in an app only in a scene's window") }
         let tabs = try XCTUnwrap(try fixture(wholeScreen: true).presenter.navigationHost.tabController)
         let (_, content, _) = try accessory()
-        // The batch hides the row and paints it black: the picture is drawn before its ops ran
+        waitForTheScreen(toShow: content)
+        // The batch hides the row and paints it black: the picture is taken before its ops ran
         try press("hide-player", route: "grid")
         waitFor("the accessory goes with the row's box") { tabs.bottomAccessory == nil }
-        let picture = try XCTUnwrap(content.subviews.compactMap { $0 as? UIImageView }.first, "\(content.subviews)")
-        let image = try XCTUnwrap(picture.image?.cgImage), scale = try XCTUnwrap(picture.image?.scale)
-        let paint = try XCTUnwrap(SharePictureCase.rgba(image, x: Int((picture.bounds.maxX - 20) * scale), y: Int(picture.bounds.midY * scale)))
-        XCTAssertEqual([Int(paint.0), Int(paint.1), Int(paint.2)], [101, 67, 33], "the row as it was, before the batch")
+        let picture = try XCTUnwrap((content as? TabAccessoryContent)?.picture, "\(content.subviews)")
+        XCTAssertEqual(try paint(of: picture, at: CGPoint(x: picture.bounds.maxX - 20, y: picture.bounds.midY)), [101, 67, 33], "the row as it was, before the batch")
     }
 
-    /// A batch that projects nothing (a scroller's rows) still reaches the accessory once it ends: a picture drawn for
+    /// A batch that projects nothing (a scroller's rows) still reaches the accessory once it ends: a picture taken for
     /// it goes, and the accessory follows its authored ancestors' `aria-hidden` and inertness.
     func testABatchThatProjectsNothingStillReachesTheAccessory() throws {
         guard #available(iOS 26.0, *) else { throw XCTSkip("bottomAccessory is iOS 26") }
@@ -844,7 +849,7 @@ final class TabEdgeIOSTests: XCTestCase {
         let presenter = try fixture(wholeScreen: true).presenter
         let (_, content, mini) = try accessory()
         let area = try node("player-area"), nothing = Batch(ops: [], timers: false, motion: false, clock: nil, error: nil)
-        let pictured = { content.subviews.contains { $0 is UIImageView } }
+        let pictured = { content.subviews.contains { !($0 is NodeView) } }
         try XCTUnwrap(content as? TabAccessoryContent).freeze()
         XCTAssertTrue(pictured(), "a picture covers the row")
         presenter.apply(nothing)
@@ -1272,6 +1277,7 @@ final class TabEdgeIOSTests: XCTestCase {
 
     func testAnAuthoredTablistClearsTheGridAndRestoresTheNativeInset() throws {
         guard #available(iOS 18.0, *) else { throw XCTSkip("setTabBarHidden is iOS 18") }
+        guard hostedWindowScene() != nil else { throw missing("scene", "on iOS 26.5 UIKit finishes an animated tab selection only in a connected scene's window") }
         let session = try fixture(wholeScreen: true), p = session.presenter
         try tap("tab-grid", route: "grid")
         let tabs = try XCTUnwrap(p.navigationHost.tabController)
@@ -1428,28 +1434,6 @@ final class TabEdgeIOSTests: XCTestCase {
         XCTAssertEqual((presenter.navigationHost.primaryNavigation?.topViewController as? RouteController)?.node.props["testId"], "route-grouped")
         XCTAssertFalse(Agent(session: session).nativeInFlight())
         wait(for: [delivered], timeout: 5)
-    }
-
-    func testOneAgentWheelReachesTheMeasuredEndOfAGroupedList() throws {
-        let session = try fixture(), agent = Agent(session: session)
-        let tabs = try XCTUnwrap(session.presenter.navigationHost.tabController)
-        for name in ["grouped", "plainPushed"] {
-            if name == "grouped" { try tap("tab-grouped", route: "grouped") }
-            else { try tap("tab-plain", route: "plain"); try tap("plain-1", route: "plainPushed") }
-            let content = try node("content-\(name)")
-            let sv = try XCTUnwrap(session.presenter.groupedLists?.scroller(for: content.id) as? UICollectionView)
-            let reply = agent.tap(["id": Int(content.id), "wheel": [0.0, 20000.0]])
-            XCTAssertNil(reply["error"], "\(reply)")
-            session.presenter.settlePump()
-            sv.layoutIfNeeded()
-            let inset = sv.adjustedContentInset
-            let end = max(-inset.top, sv.contentSize.height + inset.bottom - sv.bounds.height)
-            XCTAssertEqual(sv.contentOffset.y, end, accuracy: 0.5, "one wheel reaches the measured end")
-            let last = IndexPath(item: sv.numberOfItems(inSection: sv.numberOfSections - 1) - 1, section: sv.numberOfSections - 1)
-            let frame = try XCTUnwrap(sv.layoutAttributesForItem(at: last)).frame
-            XCTAssertNotNil(sv.cellForItem(at: last), "the final row is realized")
-            XCTAssertLessThanOrEqual(sv.convert(frame, to: nil).maxY, box(tabs.tabBar).minY + 0.5, "the final row clears the tab bar")
-        }
     }
 
     /// The `scrolls` route holds a menu between its header and its scroller

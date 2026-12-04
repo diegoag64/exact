@@ -78,6 +78,9 @@ impl std::fmt::Display for HostError {
     }
 }
 
+/// A runner hook that hands a scripted HTTP stream to the page.
+pub type StreamFixtureHook<D> = fn(&mut Runner<D>, u64, &[u8]) -> Result<Vec<Timed>, RunnerError>;
+
 /// What a host links that is generic over its data source (LLP 1047 D3):
 /// drags' hooks into every commit. An entry passes [`HostLinks::of`] its
 /// `EXACT_LINKED`, so an app without drags carries none of them; tests and
@@ -88,8 +91,7 @@ pub struct HostLinks<D: DataSource> {
     /// The agent API's reads (LLP 1012): `exact_runner::agent::handle`.
     pub inspect: Option<fn(&Runner<D>, &str) -> String>,
     /// Scripted HTTP stream fixture handoff (`answer stream`, LLP 1103), linked with inspection only.
-    pub stream_fixture:
-        Option<fn(&mut Runner<D>, u64, &[u8]) -> Result<Vec<Timed>, exact_runner::RunnerError>>,
+    pub stream_fixture: Option<StreamFixtureHook<D>>,
     /// The runner's device capabilities (LLP 1069, linked by use).
     pub device: exact_runner::DeviceLinks<D>,
     /// The page's word on an auth session (LLP 1069.006 D4): `auth.rs`.
@@ -255,8 +257,7 @@ pub struct Host<D: DataSource> {
     /// The agent API's reads, when the artifact links inspection.
     inspect: Option<fn(&Runner<D>, &str) -> String>,
     /// Scripted HTTP stream fixture handoff, when the artifact links inspection.
-    stream_fixture:
-        Option<fn(&mut Runner<D>, u64, &[u8]) -> Result<Vec<Timed>, exact_runner::RunnerError>>,
+    stream_fixture: Option<StreamFixtureHook<D>>,
     /// The page's word on an auth session, when the artifact links auth.
     auth_word: Option<fn(&mut Host<D>, &str) -> String>,
     /// The page's clock at the last call, milliseconds from script start.
@@ -1284,6 +1285,7 @@ impl<D: DataSource> Host<D> {
                 (props, self.paint_css(&node, css))
             }
         };
+        self.image_hints(id, node.node_type, &mut props);
         element::router_press(&mut props, self.runner.press_writes_router(id));
         let handlers: Vec<&str> = kinds
             .iter()
@@ -1337,6 +1339,7 @@ impl<D: DataSource> Host<D> {
             .zip(crate::link::linked().materials)
             .and_then(|(name, material)| (material.1)(name));
         let mut props = props_for(&node);
+        self.image_hints(id, node.node_type, &mut props);
         // A decoration's and an atom kind's paint rows as CSS text by name (LLP 1114.007, 1045.000 D3).
         for name in ["data-decoration-styles", "data-atom-styles"] {
             if let Some(raw) = props.get(name) {
@@ -1344,6 +1347,7 @@ impl<D: DataSource> Host<D> {
                 props.insert(name.into(), css);
             }
         }
+        self.image_hints(id, node.node_type, &mut props);
         element::router_press(&mut props, self.runner.press_writes_router(id));
         svg_props(self.runner.kernel(), &node, &mut props);
         let css = self.view_css(&node);
@@ -1371,6 +1375,28 @@ impl<D: DataSource> Host<D> {
         if let Some(note) = note {
             self.runner.log(note);
         }
+    }
+
+    fn image_hints(
+        &self,
+        id: ViewId,
+        node_type: NodeType,
+        props: &mut exact_kernel::SortedMap<String, String>,
+    ) {
+        if node_type != NodeType::Image {
+            return;
+        }
+        let decoding = element::image_decoding(props.get("decoding").map(String::as_str));
+        let repeated = self
+            .runner
+            .plan_site_of(id)
+            .is_some_and(|site| exact_runner::rows::repeated(self.runner.plan(), site));
+        if decoding != "sync" && repeated {
+            props.insert("loading".into(), "lazy".into());
+        } else {
+            props.remove("loading");
+        }
+        props.insert("decoding".into(), decoding.into());
     }
 
     fn emit_children(&mut self, id: ViewId, batch: &mut Batch) {

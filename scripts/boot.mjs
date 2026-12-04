@@ -25,9 +25,10 @@ const MODULES = {
     'host/web/engagement.js',
   ],
   'host/web/navigation.js': [
-    'host/web/navigation/agent-parameters.js',
+    'host/web/agent-parameters.js',
     'host/web/navigation/assets.js',
     'host/web/navigation/controls.js',
+    'host/web/navigation/dismissal.js',
     'host/web/navigation/environment.js',
     'host/web/navigation/facts.js',
     'host/web/navigation/focus.js',

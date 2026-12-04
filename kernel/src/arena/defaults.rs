@@ -134,6 +134,7 @@ fn inherited_structural_rows() -> StyleMask {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DefaultContext {
     pub alert: u8,
+    pub mac_menu: Option<super::alert::MacMenuPart>,
     pub header: bool,
     pub inside_header: bool,
     pub tab_bar: bool,
@@ -150,10 +151,16 @@ impl NodeArena {
     /// The sets a slot's style puts it in: sticky, a scroller, a box that can reach.
     pub(crate) fn refresh_style_sets(&mut self, slot: u32) {
         // Sticky for layout: a popover's platform start's sticky is not.
-        if crate::style::top_layer::layout_position(self, slot) == crate::PositionType::Sticky {
+        let pos = crate::style::top_layer::layout_position(self, slot);
+        if pos == crate::PositionType::Sticky {
             self.sticky_slots.insert(slot);
         } else {
             self.sticky_slots.remove(slot);
+        }
+        if pos.is_out_of_flow() {
+            self.pinned_slots.insert(slot);
+        } else {
+            self.pinned_slots.remove(slot);
         }
         self.refresh_reach_sets(slot);
         // What moves a box in or out of sticky moves it out of or into the
@@ -198,6 +205,8 @@ impl NodeArena {
 
     fn is_neutral_header_in(&self, slot: u32, column: Column) -> bool {
         column == Column::Neutral
+            && self.has_prop(PropId::SemanticTag)
+            && self.has_prop(PropId::NavigationKey)
             && self.props(slot).str(PropId::SemanticTag) == Some("header")
             && self
                 .parent(slot)
@@ -205,12 +214,15 @@ impl NodeArena {
     }
 
     pub(crate) fn inside_neutral_header(&self, slot: u32) -> bool {
-        if metrics::column() != Column::Neutral {
+        if metrics::column() != Column::Neutral
+            || !self.has_prop(PropId::SemanticTag)
+            || !self.has_prop(PropId::NavigationKey)
+        {
             return false;
         }
         let mut parent = self.parent(slot);
         while let Some(p) = parent {
-            if self.is_neutral_header(p) {
+            if self.is_neutral_header_in(p, Column::Neutral) {
                 return true;
             }
             parent = self.parent(p);
@@ -309,6 +321,7 @@ impl NodeArena {
 
     pub(crate) fn is_neutral_tab_bar(&self, slot: u32) -> bool {
         metrics::column() == Column::Neutral
+            && self.has_prop(PropId::AccessibilityRole)
             && self.props(slot).str(PropId::AccessibilityRole) == Some("tablist")
             && self.children(slot).iter().any(|child| {
                 self.is_live(*child)
@@ -322,6 +335,7 @@ impl NodeArena {
 
     pub(crate) fn is_neutral_tab(&self, slot: u32) -> bool {
         metrics::column() == Column::Neutral
+            && self.has_prop(PropId::AccessibilityRole)
             && self.props(slot).str(PropId::AccessibilityRole) == Some("tab")
             && self
                 .props(slot)
@@ -335,6 +349,7 @@ impl NodeArena {
     pub(crate) fn default_context(&self, slot: u32) -> DefaultContext {
         DefaultContext {
             alert: self.alert_context(slot),
+            mac_menu: self.mac_menu_part(slot),
             header: self.is_neutral_header(slot),
             inside_header: self.inside_neutral_header(slot),
             tab_bar: self.is_neutral_tab_bar(slot),
@@ -360,34 +375,54 @@ impl NodeArena {
 
     fn is_neutral_segmented(&self, slot: u32) -> bool {
         metrics::column() == Column::Neutral
+            && self.has_prop(PropId::AccessibilityRole)
             && self.segmented_members(slot).is_some()
             && !self.grouped_row(slot)
+    }
+
+    #[inline]
+    fn has_structural_candidates(&self) -> bool {
+        match metrics::column() {
+            Column::Neutral => {
+                self.has_prop(PropId::SemanticTag)
+                    || self.has_prop(PropId::Popover)
+                    || self.has_prop(PropId::AccessibilityRole)
+            }
+            Column::Mac => self.has_prop(PropId::Popover),
+            _ => false,
+        }
     }
 
     fn structural_starts(&self, slot: u32) -> impl Iterator<Item = &StyleProps> {
         // A route header can also be a tablist. The later header rule wins
         // shared rows while the tab bar's top edge still accompanies its bottom.
-        [
-            self.is_neutral_header(slot).then(|| &*HEADER),
-            self.is_neutral_tab_bar(slot).then(|| &*TAB_BAR),
-            self.is_neutral_segmented(slot).then(|| &*SEGMENTED),
-        ]
-        .into_iter()
-        .flatten()
-        .chain(self.alert_start(slot))
+        let (header, tab_bar, segmented, alert) = match metrics::column() {
+            Column::Neutral if self.has_structural_candidates() => (
+                self.is_neutral_header_in(slot, Column::Neutral)
+                    .then(|| &*HEADER),
+                self.is_neutral_tab_bar(slot).then(|| &*TAB_BAR),
+                self.is_neutral_segmented(slot).then(|| &*SEGMENTED),
+                self.alert_start(slot),
+            ),
+            Column::Mac if self.has_prop(PropId::Popover) => {
+                (None, None, None, self.alert_start(slot))
+            }
+            _ => (None, None, None, None),
+        };
+        [header, tab_bar, segmented, alert].into_iter().flatten()
     }
 
     pub(crate) fn style_starts(&self, slot: u32) -> impl Iterator<Item = &StyleProps> {
         self.style_starts_for(slot, [true; 4])
     }
 
-    fn style_starts_for(
+    pub(super) fn style_starts_for(
         &self,
         slot: u32,
         [structural, shorthand, control, bar]: [bool; 4],
     ) -> impl Iterator<Item = &StyleProps> {
         // A style the author names beats a control's own type, and a hosted readout's bar's.
-        structural
+        (structural && self.has_structural_candidates())
             .then(|| self.structural_starts(slot))
             .into_iter()
             .flatten()
@@ -475,21 +510,33 @@ impl NodeArena {
         }
         // Only inherited rows walk ancestors. Use row IDs to skip providers
         // without building their styles or consulting the session's theme.
+        static STARTS: std::sync::LazyLock<[StyleMask; 4]> = std::sync::LazyLock::new(|| {
+            [
+                inherited_structural_rows(),
+                super::text_style::start_rows(),
+                super::control_text::start_rows(),
+                super::bar_text::rows(),
+            ]
+        });
         let inherited = id.inherited();
-        let starts = if inherited {
-            static STARTS: std::sync::LazyLock<[StyleMask; 4]> = std::sync::LazyLock::new(|| {
-                [
-                    inherited_structural_rows(),
-                    super::text_style::start_rows(),
-                    super::control_text::start_rows(),
-                    super::bar_text::rows(),
-                ]
-            });
-            STARTS.map(|mask| mask.has(id))
-        } else {
-            [true; 4]
-        };
+        let mut starts = STARTS.map(|mask| mask.has(id));
+        if !inherited {
+            starts[0] = true;
+        }
+        starts[0] &= self.has_structural_candidates();
+        starts[3] &= self.bar_text.start.is_some();
         let check_starts = starts != [false; 4];
+        if !inherited {
+            if check_starts && !original.written.has(id) {
+                if let Some(start) = self
+                    .style_starts_for(slot, starts)
+                    .find(|start| start.mask.has(id))
+                {
+                    return start;
+                }
+            }
+            return original;
+        }
         let mut cur = Some(slot);
         while let Some(s) = cur {
             let own = &self.styles[s as usize];
@@ -503,9 +550,6 @@ impl NodeArena {
                 if let Some(start) = start {
                     return start;
                 }
-            }
-            if !inherited {
-                return own;
             }
             cur = self.parents[s as usize];
         }
@@ -631,6 +675,21 @@ impl NodeArena {
         let mut pending = rows
             .intersect(StyleMask::INHERITED)
             .minus(self.styles[slot as usize].mask);
+        if pending.is_empty() {
+            return;
+        }
+        static STARTS: std::sync::LazyLock<[StyleMask; 4]> = std::sync::LazyLock::new(|| {
+            [
+                inherited_structural_rows(),
+                super::text_style::start_rows(),
+                super::control_text::start_rows(),
+                super::bar_text::rows(),
+            ]
+        });
+        let has_structural = self.has_structural_candidates();
+        let has_bar = self.bar_text.start.is_some();
+        let is_ios = metrics::column() == Column::Ios;
+        let bare_mask = STARTS[1];
         let mut cur = Some(slot);
         // Per row, the nearest bare `font-size` style on the way up whose
         // node does not write the row (LLP 1115.000 D12.2): a style gives
@@ -641,12 +700,14 @@ impl NodeArena {
         while !pending.is_empty() {
             let Some(p) = cur else { break };
             let ancestor: &StyleProps = &self.styles[p as usize];
-            if let Some(rows) = self.bare_style_rows(p) {
-                let claim = rows.mask.minus(ancestor.written).minus(claimed);
-                if let Some(free) = bare.iter_mut().find(|b| b.is_none()) {
-                    if !claim.is_empty() {
-                        *free = Some((p, rows, claim));
-                        claimed = claimed.union(claim);
+            if pending.intersects(bare_mask) && !ancestor.relative.is_empty() {
+                if let Some(rows) = self.bare_style_rows(p) {
+                    let claim = rows.mask.minus(ancestor.written).minus(claimed);
+                    if let Some(free) = bare.iter_mut().find(|b| b.is_none()) {
+                        if !claim.is_empty() {
+                            *free = Some((p, rows, claim));
+                            claimed = claimed.union(claim);
+                        }
                     }
                 }
             }
@@ -654,15 +715,26 @@ impl NodeArena {
             if !found.is_empty() {
                 copy(ancestor, found, CascadeSource::Row(p));
                 pending = pending.minus(found);
-            }
-            for start in self.style_starts(p) {
-                let stopped = pending.intersect(start.mask).minus(ancestor.written);
-                if !stopped.is_empty() {
-                    copy(start, stopped, CascadeSource::Start(p));
-                    pending = pending.minus(stopped);
+                if pending.is_empty() {
+                    break;
                 }
             }
-            if pending.has(StyleId::LineHeight) && inherited_body.is_none() {
+            let starts = [
+                has_structural && pending.intersects(STARTS[0]),
+                !ancestor.relative.is_empty() && pending.intersects(STARTS[1]),
+                pending.intersects(STARTS[2]),
+                has_bar && pending.intersects(STARTS[3]),
+            ];
+            if starts != [false; 4] {
+                for start in self.style_starts_for(p, starts) {
+                    let stopped = pending.intersect(start.mask).minus(ancestor.written);
+                    if !stopped.is_empty() {
+                        copy(start, stopped, CascadeSource::Start(p));
+                        pending = pending.minus(stopped);
+                    }
+                }
+            }
+            if is_ios && pending.has(StyleId::LineHeight) && inherited_body.is_none() {
                 inherited_body = self.inherited_body_leading(p);
             }
             cur = self.parents[p as usize];
@@ -687,7 +759,7 @@ impl NodeArena {
             copy(&self.document_style, found, CascadeSource::Initial);
             pending = pending.minus(found);
         }
-        if pending.has(StyleId::LineHeight) {
+        if is_ios && pending.has(StyleId::LineHeight) {
             if let Some(body) = self.implicit_body_leading(slot) {
                 copy(
                     body,

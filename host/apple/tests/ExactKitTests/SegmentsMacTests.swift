@@ -29,6 +29,31 @@ final class SegmentsMacTests: XCTestCase {
         return (p, w, try XCTUnwrap(p.segments.control(of: 10)))
     }
 
+    func testASegmentDrawsTheRunAndOmitsItFromItsName() throws {
+        let (p, _, control) = try tablist()
+        p.apply(wireBatch([
+            ["op": "props", "id": 13, "clear": ["text"]],
+            paragraphWithHiddenRun(13, before: "One", hidden: " (new)", after: ""),
+        ]))
+        XCTAssertEqual(control.label(forSegment: 0), "One (new)")
+        let segment = try XCTUnwrap(control.accessibilityChildren()?.first as? NSAccessibilityElement)
+        XCTAssertEqual(segment.accessibilityLabel(), "One")
+    }
+
+    func testSegmentFallbackTitlesUseChildLabelsAndKeepAriaHiddenRuns() throws {
+        let (p, _, control) = try tablist()
+        p.apply(wireBatch([
+            ["op": "create", "id": 15, "kind": "view", "props": ["accessibilityLabel": "Inbox"]],
+            ["op": "create", "id": 16, "kind": "view"],
+            ["op": "children", "id": 11, "ids": [15]], ["op": "children", "id": 15, "ids": [13]],
+            ["op": "children", "id": 12, "ids": [16]], ["op": "children", "id": 16, "ids": [14]],
+            ["op": "props", "id": 14, "clear": ["text"]],
+            paragraphWithHiddenRun(14, before: "Sent", hidden: " (local)", after: ""),
+        ]))
+        XCTAssertEqual(control.label(forSegment: 0), "Inbox")
+        XCTAssertEqual(control.label(forSegment: 1), "Sent (local)")
+    }
+
     func testARIAUnavailableTabStaysOperableInNativeSegments() throws {
         let (p, _, control) = try tablist()
         XCTAssertTrue(control.isEnabled(forSegment: 0), "ARIA does not suppress the native action")
@@ -267,6 +292,29 @@ final class SegmentsMacTests: XCTestCase {
         let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(reply.utf8)) as? [String: Any], reply)
         let counts = (object["work"] as? [String: Any])?["counts"] as? [String: Any]
         return try XCTUnwrap(counts?["kernelLayouts"] as? Int, reply)
+    }
+
+    /// A request that misses the cache is measured on main; when the session's traits change while it waits, the
+    /// measurement taken at the new traits is kept for them, and answers the request the change asks again.
+    func testAMeasurementTakenAtNewTraitsWhileItsRequestWaitedIsKeptForThem() throws {
+        _ = NSApplication.shared
+        let cache = SegmentedMeasureCache()
+        let surface = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 100))
+        cache.configure(try XCTUnwrap(NSAppearance(named: .aqua)), scale: 2, in: surface)
+        let original = try XCTUnwrap(ControlLink.measureSegments)
+        defer { ControlLink.measureSegments = original }
+        var measured = 0
+        ControlLink.measureSegments = { request, view in
+            measured += 1
+            // The traits change as the request waits for main
+            if measured == 1 { cache.configure(NSAppearance(named: .darkAqua)!, scale: 2, in: surface) }
+            return original(request, view)
+        }
+        let request = SegmentedMeasureRequest(faces: [.title("One"), .title("Two")], controlSize: "medium")
+        XCTAssertNil(cache.answer(request), "asked at the old traits")
+        let size = try XCTUnwrap(cache.answer(request), "asked again at the new traits")
+        XCTAssertEqual(measured, 1, "the measurement at the new traits answers it")
+        XCTAssertEqual(size, original(request, surface))
     }
 
     /// The control of segments the kernel reads is the size its measurer gave for them and reports nothing; it fills

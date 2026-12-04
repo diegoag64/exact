@@ -423,7 +423,10 @@ impl PaintedBox {
             && self
                 .affine
                 .is_none_or(|(ts, rect)| area(rect) && space::inverse_affine(ts).is_some())
-            && self.projective.is_none_or(|(_, rect, ..)| area(rect))
+            && self
+                .projective
+                .as_deref()
+                .is_none_or(|&(_, rect, ..)| area(rect))
     }
 
     /// Drawn without a perspective (`space.rs`), a rotation or a skew, so
@@ -439,7 +442,8 @@ impl PaintedBox {
     /// affine transform is inverted by `PaintedField::hit` afterwards.
     pub(crate) fn field_point(&self, x: f32, y: f32) -> (f32, f32) {
         self.projective
-            .map_or((x, y), |(inv, ..)| crate::placement::map(&inv, x, y))
+            .as_deref()
+            .map_or((x, y), |&(inv, ..)| crate::placement::map(&inv, x, y))
     }
 }
 
@@ -524,7 +528,7 @@ impl Painter {
         let previous = self.field_text.get(&node.id).map(Rc::as_ref);
         let decorations =
             field_decorations(node, value, previous.and_then(|f| f.decorations.as_ref()));
-        let (spec, inks, backgrounds, shadows) = match &decorations {
+        let (spec, inks, backgrounds, shadows, field_decos) = match &decorations {
             Some(decorations) => {
                 let projected = decorations.project(spec, shown);
                 (
@@ -532,9 +536,10 @@ impl Painter {
                     Some(projected.inks),
                     Some(projected.backgrounds),
                     Some(projected.shadows),
+                    Some(projected.decorations),
                 )
             }
-            None => (spec, None, None, None),
+            None => (spec, None, None, None, None),
         };
         let paragraph = self.text.borrow_mut().paragraph_replacing(
             (node.id, 0),
@@ -747,6 +752,7 @@ impl Painter {
                 &paragraph,
                 &palette,
                 shadows,
+                field_decos.as_deref().unwrap_or(&[]),
                 walk.reveal,
             );
             self.paint_text_ink(

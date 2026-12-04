@@ -8,6 +8,13 @@
 
 use super::*;
 
+/// Where a `Text` node paints: its box, its text's origin and the transform it is drawn under.
+pub(super) struct TextPlacement {
+    pub rect: Rect4,
+    pub origin: (f32, f32),
+    pub transform: Transform,
+}
+
 impl Painter {
     /// A `Text` node: its runs' backgrounds, decorations and glyphs, once,
     /// or once in each of its fragments.
@@ -19,9 +26,12 @@ impl Painter {
         node: &NodeRef<'_>,
         box_paint: &BoxPaint,
         geometry: &BoxGeometry,
-        (rect, origin): (Rect4, (f32, f32)),
+        TextPlacement {
+            rect,
+            origin,
+            transform: ts,
+        }: TextPlacement,
         (own, ancestors): (Option<Rect4>, Option<Rect4>),
-        ts: Transform,
     ) -> Option<(f32, f32)> {
         // Two texts on one baseline keep it when their boxes snap.
         let mut content = geometry.content;
@@ -101,7 +111,11 @@ impl Painter {
             .unwrap_or_else(|| paragraph.clone());
         // An ellipsized line changes in place.
         let roll = roll.filter(|_| Rc::ptr_eq(&shown, &paragraph));
-        let backgrounds = text_backgrounds(kernel, node, self.dark, walk.reveal);
+        let backgrounds = if node.props.str(PropId::Text).is_some() {
+            Vec::new()
+        } else {
+            text_backgrounds(kernel, node, self.dark, walk.reveal)
+        };
         let groups = inline_opacity::Groups::capture(kernel, node.id, &palette, |id| {
             (walk.scene.presented)(id).opacity
         });

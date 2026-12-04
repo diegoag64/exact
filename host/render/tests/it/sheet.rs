@@ -133,10 +133,63 @@ fn a_site_that_renders_does_not_start_without_its_sheet_and_node_tables() {
     ] {
         std::fs::write(dir.join(".gen/nodes.json"), table).unwrap();
         let refused = bind(plan).unwrap_err();
+        let named = format!(
+            "{}: it was built from plan {}, and the plan served is plan {}; ",
+            dir.join(".gen/nodes.json").display(),
+            serde_json::from_str::<serde_json::Value>(table).unwrap()["plan"]
+                .as_str()
+                .unwrap(),
+            exact_web::document::plan_digest(plan),
+        );
+        assert!(refused.contains(&named), "{refused}");
+        assert!(!cli(plan));
+        // `--serve <dist> --plan <path>` names the plan by the path given.
+        let at = "--plan baked/app.plan";
+        let refused = Server::bind_named(serve(&dir), plan.clone(), "", at)
+            .map(drop)
+            .unwrap_err()
+            .to_string();
         assert!(
-            refused.contains(".gen/nodes.json: it was built from another plan"),
+            refused.contains(&format!(", and {at} is plan ")),
             "{refused}"
         );
-        assert!(!cli(plan));
+    }
+}
+
+#[test]
+fn streamed_and_buffered_pages_follow_the_plans_manifest_lang_over_the_shell() {
+    super::warm_transport();
+    let source = "shape Page\n  lang: string\n  dir: string\nroutes nav\n  home \"/\" render=request\n\ncomponent App\n  resource page = exactPage() as shape Page\n  view\n    main\n      text `${page.lang}|${page.dir}`\n";
+    let omitted = contract::compile(source).unwrap();
+    let dir = site("sheet-lang-omitted", &omitted);
+    let pt_shell = JS_SHELL
+        .replace("<html lang=\"en\">", "<html lang=\"pt-BR\">")
+        .replace("p{margin:0}", "main{margin:0}aside{color:red}");
+    std::fs::write(dir.join("shell.html"), pt_shell).unwrap();
+    let served = serving(Server::bind(serve(&dir), omitted, "").unwrap(), || Nothing);
+    let (streamed, _) = super::boot::navigate(served.addr, "/");
+    let (status, _, buffered) = get(served.addr, "/");
+    assert_eq!(status, 200);
+    for (kind, html) in [("streamed", &streamed), ("buffered", &buffered)] {
+        assert!(
+            html.starts_with("<!doctype html>\n<html lang=\"en\" dir=\"ltr\">"),
+            "{kind}: {html}"
+        );
+        assert!(html.contains(">en|ltr<"), "{kind}: {html}");
+    }
+
+    let mut declared = contract::compile(source).unwrap();
+    declared.set_lang("pt-BR");
+    let dir = site("sheet-lang-declared", &declared);
+    let served = serving(Server::bind(serve(&dir), declared, "").unwrap(), || Nothing);
+    let (streamed, _) = super::boot::navigate(served.addr, "/");
+    let (status, _, buffered) = get(served.addr, "/");
+    assert_eq!(status, 200);
+    for (kind, html) in [("streamed", &streamed), ("buffered", &buffered)] {
+        assert!(
+            html.starts_with("<!doctype html>\n<html lang=\"pt-BR\" dir=\"ltr\">"),
+            "{kind}: {html}"
+        );
+        assert!(html.contains(">pt-BR|ltr<"), "{kind}: {html}");
     }
 }

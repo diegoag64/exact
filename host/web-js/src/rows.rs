@@ -25,9 +25,10 @@ pub(super) fn source_after_tint(
         b.kind == kind && b.id == id
     };
     if node_type == NodeType::Image
-        && order
-            .iter()
-            .any(|&(_, b)| is(b, BindingKind::Style, StyleId::TintColor as u16))
+        && order.iter().any(|&(_, b)| {
+            is(b, BindingKind::Style, StyleId::TintColor as u16)
+                || is(b, BindingKind::Prop, PropId::Decoding as u16)
+        })
     {
         order.sort_by_key(|&(_, b)| is(b, BindingKind::Prop, PropId::ImageSource as u16));
     }
@@ -146,8 +147,18 @@ impl Em<'_> {
     }
 
     /// A bound paint fact for the CSS sibling-order rule. The expression is
-    /// pure; the same effect scope as its style owns this attribute.
-    pub(super) fn paint_binding(&mut self, kind: NodeType, b: &BindingsRow, e: &str, f: &str) {
+    /// pure; the same effect scope as its style owns it. Its bits are kept
+    /// on the element (tree.js `Pf`), under the binding's kind and row; a
+    /// bound `z-index` is the `data-exact-zi` attribute paint.js reads, which node `i`'s entry of the node table
+    /// names so that a served element carries it.
+    pub(super) fn paint_binding(
+        &mut self,
+        i: u32,
+        kind: NodeType,
+        b: &BindingsRow,
+        e: &str,
+        f: &str,
+    ) {
         if !self.paint || kind.is_svg_element() || kind.is_metadata() {
             return;
         }
@@ -169,7 +180,13 @@ impl Em<'_> {
             } else {
                 f.to_string()
             };
-            let p = self.uses.rt("P");
+            let (p, name) = match name.strip_prefix("data-exact-f-") {
+                Some(fact) => (self.uses.rt("Pf"), fact),
+                None => {
+                    self.nodes.bind(i, b.id, &name, false);
+                    (self.uses.rt("P"), &*name)
+                }
+            };
             let _ = write!(
                 self.out,
                 "{p}({e},\"{name}\",()=>{{const v=({f})();return {value}}});"
@@ -231,10 +248,15 @@ impl Em<'_> {
         let clock = |s: &str| s.trim_start().starts_with("-exact-clock(");
         let timeline = binding(StyleId::AnimationTimeline).is_some_and(|t| {
             style::literal(plan, plan.code(t.expr))
-                .map_or(true, |v| v.as_str().is_some_and(|s| !clock(s)))
+                .is_none_or(|v| v.as_str().is_some_and(|s| !clock(s)))
         });
         let id = StyleId::from_bit(b.id as u32).ok_or("unknown style row")?;
         let kind = NodeType::from_wire(row.node_type).ok_or("unknown node type")?;
+        // Safe end alignment on virtualized lists is owned by list.js underflow
+        // slack, never raw CSS `align-content`.
+        if kind == NodeType::List && id == StyleId::AlignContent && self.virtualized(i)? {
+            return Ok(());
+        }
         let leading = (id == StyleId::LineHeight).then(|| {
             let read = self.uses.rt("lineHeight");
             format!("()=>{read}({e},({f})())")
@@ -320,6 +342,27 @@ impl Em<'_> {
         // screen's tab keeps its padding even under an authored cap.
         let button = kind == NodeType::Control && parts.props.contains_key("data-button-style");
         let image = kind == NodeType::Image;
+        // The rows that size an image beside its width and height (host/web `element_symbol.rs`).
+        let sizes = |b: &BindingsRow| {
+            use StyleId::{
+                AlignSelf, AspectRatio, Bottom, BoxSizing, FlexBasis, FlexGrow, Left, Right, Top,
+            };
+            let sizing = matches!(
+                StyleId::from_bit(b.id as u32),
+                Some(
+                    AspectRatio
+                        | BoxSizing
+                        | Top
+                        | Right
+                        | Bottom
+                        | Left
+                        | FlexGrow
+                        | FlexBasis
+                        | AlignSelf
+                )
+            );
+            b.kind == BindingKind::Style && b.written && sizing
+        };
         let mark = match id {
             StyleId::BorderWidthTop if b.written => Some("data-exact-top-width"),
             StyleId::BorderStyleTop if b.written => Some("data-exact-top-style"),
@@ -335,36 +378,49 @@ impl Em<'_> {
             StyleId::Width if b.written && (button || image) => Some("data-exact-width"),
             StyleId::Height if b.written && (button || image) => Some("data-exact-height"),
             StyleId::MaxHeight if b.written && button => Some("data-exact-max-height"),
-            StyleId::AspectRatio
-            | StyleId::BoxSizing
-            | StyleId::Top
-            | StyleId::Right
-            | StyleId::Bottom
-            | StyleId::Left
-            | StyleId::FlexGrow
-            | StyleId::FlexBasis
-            | StyleId::AlignSelf
-                if b.written && image =>
-            {
-                Some("data-symbol-sized")
-            }
             StyleId::PaddingTop if b.written && button => Some("data-exact-padding-top"),
             StyleId::PaddingRight if b.written && button => Some("data-exact-padding-right"),
             StyleId::PaddingBottom if b.written && button => Some("data-exact-padding-bottom"),
             StyleId::PaddingLeft if b.written && button => Some("data-exact-padding-left"),
+            // A literal sizing row holds a value always, and its mark is the template's.
+            _ if sizes(b) && image && !parts.props.contains_key("data-symbol-sized") => {
+                Some("data-symbol-sized")
+            }
             _ => None,
         };
         if let Some(name) = mark {
+            self.nodes.bind(i, b.id, name, false);
             let p = self.uses.rt("P");
-            let when = if id == StyleId::Display {
-                "v===\"none\"?\"\":null"
+            if name == "data-symbol-sized" {
+                // An image's sizing rows share this mark, which is there while any of them holds a value: the
+                // first one's binding asks them all, and the others write nothing.
+                let rows: Vec<_> = (row.bindings.iter().map(|b| plan.binding(b)))
+                    .filter(|b| sizes(b) && style::literal(plan, plan.code(b.expr)).is_none())
+                    .collect();
+                if rows.first().is_some_and(|first| first.id == b.id) {
+                    let mut unheld = Vec::new();
+                    for other in &rows {
+                        let f = if other.id == b.id {
+                            f.to_string()
+                        } else {
+                            self.bound(i, e, other, scope)?
+                        };
+                        unheld.push(format!("({f})()==null"));
+                    }
+                    let unheld = unheld.join("&&");
+                    let _ = write!(self.out, "{p}({e},\"{name}\",()=>{unheld}?null:\"\");");
+                }
             } else {
-                "v==null?null:\"\""
-            };
-            let _ = write!(
-                self.out,
-                "{p}({e},\"{name}\",()=>{{const v=({f})();return {when}}});"
-            );
+                let when = if id == StyleId::Display {
+                    "v===\"none\"?\"\":null"
+                } else {
+                    "v==null?null:\"\""
+                };
+                let _ = write!(
+                    self.out,
+                    "{p}({e},\"{name}\",()=>{{const v=({f})();return {when}}});"
+                );
+            }
         }
         let refuse = |why: &str| Err(format!("node {i}: {why} is not in the JS target"));
         // @ref LLP 1077 D13 — a bound colour may name a system colour, which
@@ -397,14 +453,20 @@ impl Em<'_> {
                     ("user-select".into(), String::new(), unsaid()),
                 ]
             }
+            StyleId::BoxDecorationBreak => vec![
+                ("-webkit-box-decoration-break".into(), String::new(), None),
+                ("box-decoration-break".into(), String::new(), None),
+            ],
             StyleId::PressTranslate => {
                 let press = self.uses.rt("pressFeedback");
                 let _ = write!(self.out, "{press}();");
                 style::press_translation_writes()
             }
-            // @ref LLP 1077 D8 — rotation keeps its axis beside the angle;
-            // each translation's parts share the author's whole text.
-            StyleId::RotateAxis => one("--exact-rotate-axis", Some("v=>{const w=String(v??'').trim().split(/\\s+/);if(w.length===2)return w.find(x=>/^[xyz]$/i.test(x))||'z';return w.length===4?w.slice(0,3).join(' '):'z'}".into())),
+            // @ref LLP 1077 D8 — rotation keeps its axis beside the angle, each as css.rs writes it: `none` is the
+            // zero angle the kernel holds for it, and the z axis, CSS's own, is left unsaid. Each translation's
+            // parts share the author's whole text.
+            StyleId::Rotate => vec![("rotate".into(), "deg".into(), Some("v=>/^\\s*none\\s*$/i.test(v)?0:v".into()))],
+            StyleId::RotateAxis => one("--exact-rotate-axis", Some("v=>{const w=String(v??'').trim().split(/\\s+/),a=w.length===2?w.find(x=>/^[xy]$/i.test(x)):w.length===4&&w.slice(0,3).join(' ');return a&&a!=='0 0 1'?a:null}".into())),
             StyleId::TranslateZ | StyleId::TranslatePercent | StyleId::PressTranslatePercent => {
                 let pair = if id == StyleId::PressTranslatePercent { StyleId::PressTranslate } else { StyleId::Translate };
                 if binding(pair).is_some_and(|o| plan.code(o.expr) == plan.code(b.expr)) { return Ok(()); }
@@ -541,7 +603,12 @@ impl Em<'_> {
             }
             StyleId::FontSize if parts.tag != "img" => {
                 let styles = self.answers.styles();
-                text_style::font_size(plan, row, parts, styles, &mut |map| self.uses.share('m', map))
+                let writes = text_style::font_size(plan, row, parts, styles, &mut |map| self.uses.share('m', map));
+                for (name, _, _) in writes.iter().filter(|(name, _, _)| name.starts_with("--exact-style-")) {
+                    let shell = name.ends_with("-line-height") && text_style::shell_leading(parts);
+                    self.nodes.bind(i, b.id, name, shell);
+                }
+                writes
             }
             StyleId::FontSize | StyleId::FontWeight if parts.tag == "img" => {
                 let size = id == StyleId::FontSize;
@@ -631,6 +698,11 @@ impl Em<'_> {
                 let name = crate::presence::route_part_property(id);
                 one(name, Some(crate::presence::declaration_map(&values, &format!("{view}({e})"), &say, &name[2..])))
             }
+            // @ref LLP 1123 D17 — a form the browser has no counterpart for writes nothing, and the build says so
+            id if style::owner_rows::unwritten(id) => {
+                self.warnings.extend(style::owner_rows::warning(i as usize, id));
+                vec![]
+            }
             // A side is the author's when they wrote it or the other of its
             // pair (css.rs `unsaid_side`): only a side the sheet alone sets mirrors.
             _ => style::style_writes(b.id, timeline, b.written || style::other_side(id).and_then(binding).is_some_and(|o| o.written))
@@ -664,6 +736,20 @@ impl Em<'_> {
                 })
                 .collect(),
         };
+        // A native button's face reads these rows' copies from the button itself, where the sheet resets each
+        // (button_css.rs `face`, index.html): no other element writes them, a bare `<button>` included.
+        if !button
+            && matches!(
+                id,
+                StyleId::ColumnGap
+                    | StyleId::RowGap
+                    | StyleId::FlexDirection
+                    | StyleId::WhiteSpace
+                    | StyleId::TextAlign
+            )
+        {
+            writes.retain(|(name, _, _)| !name.starts_with("--exact-button-"));
+        }
         // A progress's or canvas's alignment, and its parent's (sized.rs).
         let sized = crate::sized::writes(id, parts);
         if !sized.is_empty() {
@@ -1027,11 +1113,47 @@ impl Em<'_> {
     /// constant values after mounting, as rt.js `drain` does for bindings.
     pub(crate) fn element_extras(
         &mut self,
+        i: u32,
+        node_type: NodeType,
         tag: &str,
         e: &str,
         attrs: &[(String, String)],
         props: &exact_kernel::SortedMap<String, String>,
     ) {
+        // Clear stale attributes for literal `""` values stripped by `omits_empty`
+        // when adoption reuses a served element from another branch.
+        let mut omitted: Vec<(PropId, Option<String>)> = Vec::new();
+        for b in self
+            .plan
+            .node(NodesId(i))
+            .bindings
+            .iter()
+            .map(|b| self.plan.binding(b))
+        {
+            if b.kind != BindingKind::Prop {
+                continue;
+            }
+            let Some(prop) =
+                PropId::from_wire(b.id).filter(|p| p.kind() == exact_kernel::PropKind::Str)
+            else {
+                continue;
+            };
+            let entry = style::literal(self.plan, self.plan.code(b.expr))
+                .filter(|v| v.as_str() == Some(""))
+                .and_then(|_| style::prop_name(node_type, prop).ok())
+                .filter(|name| exact_web::host::template::omits_empty(prop, name));
+            if let Some(slot) = omitted.iter_mut().find(|(p, _)| *p == prop) {
+                slot.1 = entry;
+            } else if entry.is_some() {
+                omitted.push((prop, entry));
+            }
+        }
+        let omitted: Vec<String> = omitted.into_iter().filter_map(|(_, name)| name).collect();
+        if !omitted.is_empty() {
+            let po = self.uses.rt("Po");
+            let names = serde_json::to_string(&omitted).unwrap();
+            let _ = write!(self.out, "{po}({e},{names});");
+        }
         for name in ["value", "scrollTop", "scrollLeft"] {
             if let Some(v) = props
                 .get(name)
@@ -1078,10 +1200,17 @@ pub(super) fn attributes(
     props: &exact_kernel::SortedMap<String, String>,
 ) -> (Vec<(String, String)>, Option<String>, String) {
     let mut attrs = Vec::new();
+    // Off the page's thread by default, and always before `src` (LLP 1145 D3, D6).
+    if element == "img" {
+        let decoding =
+            exact_web::host::template::image_decoding(props.get("decoding").map(String::as_str));
+        attrs.push(("decoding".into(), decoding.into()));
+    }
     let mut content = None;
     let mut css = String::new();
     for (name, value) in props {
         match name.as_str() {
+            "decoding" if element == "img" => {}
             "aria-keyshortcuts" if exact_plan::shortcut::portable(value) => {}
             "scrollFollowEnd" | "scrollTop" | "scrollLeft" => {}
             // An authored `autofocus=false` is kept for the agent's tree
@@ -1168,8 +1297,6 @@ pub(super) fn attributes(
             _ => attrs.push((name.clone(), value.clone())),
         }
     }
-    // Off the page's thread, so an arrival does not hold a frame (LLP 1145 D3).
-    attrs.extend((element == "img").then(|| ("decoding".into(), "async".into())));
     // A role the element has natively is not restated, as the live host leaves it off.
     let implicit = exact_web::host::implicit_role(element, |name| {
         attrs
@@ -1181,6 +1308,44 @@ pub(super) fn attributes(
         attrs.retain(|(k, v)| !(k == "role" && Some(v.as_str()) == implicit));
     }
     (attrs, content, css)
+}
+
+/// Places `loading="lazy"` before `src` on repeated images unless `decoding="sync"`,
+/// and defers a static `src` behind a dynamic `decoding` binding (LLP 1145 D6).
+pub(super) fn image_hints(
+    plan: &exact_plan::Plan,
+    element: &str,
+    id: NodesId,
+    attrs: &mut Vec<(String, String)>,
+) -> (bool, bool) {
+    if element != "img" {
+        return (false, false);
+    }
+    let repeated = exact_runner::rows::repeated(plan, id);
+    let dynamic_decoding = plan.node(id).bindings.iter().any(|b| {
+        let b = plan.binding(b);
+        b.kind == BindingKind::Prop
+            && b.id == PropId::Decoding as u16
+            && style::literal(plan, plan.code(b.expr)).is_none()
+    });
+    if dynamic_decoding {
+        let symbol = attrs.iter().any(|(k, _)| k == "data-symbol-source");
+        if !symbol {
+            let had_src = attrs.iter().any(|(k, _)| k == "src");
+            attrs.retain(|(k, _)| k != "src");
+            return (repeated, had_src);
+        }
+        return (repeated, false);
+    }
+    let sync = attrs.iter().any(|(k, v)| k == "decoding" && v == "sync");
+    if repeated && !sync {
+        let at = attrs
+            .iter()
+            .position(|(k, _)| k == "decoding")
+            .map_or(0, |i| i + 1);
+        attrs.insert(at, ("loading".into(), "lazy".into()));
+    }
+    (repeated, false)
 }
 
 /// Whether `src` begins with a scheme a package may serve: a lowercase word
@@ -1215,6 +1380,33 @@ fn sandboxed_source<'a>(
             && !navigable(v)
             && frame_navigable(v, Some(""))
     })
+}
+
+/// Props that belong to native hosts alone and carry no DOM representation on the web
+/// (system bars, LLP 1105 D7; UIKit glass/menus/tips, LLP 1035.006.000 D4; Apple webview
+/// gestures/magnification; warm OTA delivery hold).
+pub(crate) fn native_only_prop(id: u16) -> bool {
+    matches!(
+        PropId::from_wire(id),
+        Some(
+            PropId::AppleMagnification
+                | PropId::AppleAllowsMagnification
+                | PropId::AppleAllowsBackForwardNavigationGestures
+                | PropId::AppleInactiveSchedulingPolicy
+                | PropId::StatusBarStyle
+                | PropId::StatusBarAnimation
+                | PropId::SystemBarsHidden
+                | PropId::GlassInteractive
+                | PropId::MenuOrder
+                | PropId::KeepsMenuPresented
+                | PropId::Arrangement
+                | PropId::Tip
+                | PropId::TipMessage
+                | PropId::TipImage
+                | PropId::TipDone
+                | PropId::DeliveryHold
+        )
+    )
 }
 
 #[cfg(test)]

@@ -5,13 +5,13 @@ use super::{assets::ImageInput, png_decode, remote, svg_picture, Assets, Bitmap}
 use crate::wake::Stream as UnixStream;
 use exact_raster::{
     DecodePermit, Gate, RasterSession, Refusal, ResidentBytes, COLD_ENTRIES, PENDING_JOBS,
-    SUBSCRIPTIONS,
+    REVEAL_PENDING_JOBS, SUBSCRIPTIONS,
 };
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Seek, Write};
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, RawFd};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 #[cfg(test)]
 use std::time::Duration;
@@ -28,6 +28,9 @@ pub(super) struct SourceOwner {
     generation: u64,
     pub(super) canvas: std::sync::atomic::AtomicBool,
     name: String,
+    /// File stamp captured for `app:/` paths so overwrites or removals
+    /// invalidate live and cold decoded bitmaps (#2960).
+    app_stamp: Option<crate::picker::AppFileStamp>,
     assets: Weak<Assets>,
     prepared: Mutex<Prepared>,
     /// What its readers will ask for once its header is read: a worker that
@@ -42,6 +45,10 @@ pub(super) struct SourceOwner {
     message: Mutex<Option<String>>,
     /// Packed `(Priority, rank)` (`image::order::pack`), updated as views scroll.
     order: AtomicU64,
+    /// Live D6 reveal interests referencing this source (LLP 1145 D6).
+    reveal_count: AtomicUsize,
+    /// Whether this source's unread header occupies a reveal reserve slot.
+    reveal_admitted: AtomicBool,
 }
 impl SourceOwner {
     pub(super) fn order(&self) -> u64 {
@@ -118,15 +125,24 @@ impl SourceOwner {
         *self.message.lock().unwrap() = Some(message);
     }
 }
+type DemandForHeader =
+    dyn Fn(&Backend, png_decode::Header) -> Result<(exact_raster::Demand, bool), Refusal> + Send;
+
 /// A reader's ask, made by a worker once the header is read.
 pub(super) struct Want {
     /// The reader is still there; cleared as it goes.
     pub alive: Arc<AtomicBool>,
+    /// Whether this reader is awaited by a D6 reveal barrier.
+    pub reveal: bool,
     /// Its demand from the header, and whether it is a canvas's
     /// ([`Backend::request`]).
-    pub demand: Box<
-        dyn Fn(&Backend, png_decode::Header) -> Result<(exact_raster::Demand, bool), Refusal>
-            + Send,
+    pub demand: Box<DemandForHeader>,
+    /// Optional reveal barrier outcome callback (submitted request + demand, or miss reason).
+    pub on_outcome: Option<
+        Box<
+            dyn FnOnce(Result<(exact_raster::RequestId, exact_raster::Demand), &'static str>)
+                + Send,
+        >,
     >,
 }
 struct State {
@@ -148,9 +164,12 @@ pub(super) struct Backend {
     budget_notice: Mutex<Option<(u64, u64, u64)>>,
     wake_read: Mutex<UnixStream>,
     wake_write: Mutex<UnixStream>,
+    wake_pending: AtomicBool,
     /// SVG pictures with text, resolved on a worker and waiting for the
     /// paint thread ([`Backend::finish_pictures`]).
     pictures: Mutex<Vec<svg_picture::Pending>>,
+    pictures_pending: AtomicBool,
+    reveal_wait_active: AtomicBool,
     #[cfg(test)]
     pub hook: Mutex<Option<Arc<DecodeHook>>>,
 }
@@ -190,7 +209,10 @@ impl Backend {
             budget_notice: Mutex::new(None),
             wake_read: Mutex::new(wake_read),
             wake_write: Mutex::new(wake_write),
+            wake_pending: AtomicBool::new(false),
             pictures: Mutex::new(Vec::new()),
+            pictures_pending: AtomicBool::new(false),
+            reveal_wait_active: AtomicBool::new(false),
             #[cfg(test)]
             hook: Mutex::new(None),
         });
@@ -238,36 +260,81 @@ impl Backend {
         urgent: bool,
         order: u64,
     ) -> Result<Arc<SourceOwner>, Refusal> {
+        self.source_ranked_with_reveal(generation, name, assets, urgent, order, false)
+    }
+    pub(super) fn source_ranked_with_reveal(
+        self: &Arc<Self>,
+        generation: u64,
+        name: &str,
+        assets: &Arc<Assets>,
+        urgent: bool,
+        order: u64,
+        reveal: bool,
+    ) -> Result<Arc<SourceOwner>, Refusal> {
         Workers::process().start();
+        let is_app_file = name.starts_with("app:/");
+        let app_stamp = is_app_file.then(|| crate::picker::stamp(name)).flatten();
+        // An `app:/` file that is not there fails here, unread. An `app:/` source
+        // with no stamp therefore never holds a picture, and the file's readers
+        // share it until the file arrives with a stamp.
+        let missing_app_file = is_app_file && app_stamp.is_none();
         let mut state = self.state.lock().unwrap();
         let mut queued = false;
+        let mut failed = false;
+        let mut stale_id = None;
         state.sources.retain(|_, source| source.strong_count() > 0);
         // Keep upgraded owners until AFTER releasing the index lock: their
         // asset descriptor may have an arbitrary final destructor.
-        let owners: Vec<_> = state.sources.values().filter_map(Weak::upgrade).collect();
-        let result = if let Some(source) = owners
+        let mut owners: Vec<_> = state.sources.values().filter_map(Weak::upgrade).collect();
+        let existing = owners
             .iter()
-            .find(|s| s.generation == generation && s.name == name)
-        {
-            source.min_order(order);
-            // Now one that fills the screen: its download, still waiting, goes first.
-            if urgent {
-                self.promote(source);
-            }
-            Ok(source.clone())
-        } else if state.sources.len() >= SUBSCRIPTIONS + COLD_ENTRIES + 2
-            || owners
+            .position(|s| s.generation == generation && s.name == name)
+            .and_then(|idx| {
+                let source = &owners[idx];
+                if source.app_stamp != app_stamp {
+                    stale_id = Some(source.id);
+                    state.sources.remove(&source.id);
+                    owners.swap_remove(idx);
+                    None
+                } else {
+                    Some(source.clone())
+                }
+            });
+        let pending_in_class = |want_reveal: bool| {
+            owners
                 .iter()
                 .filter(|s| {
-                    // A download is bounded by the downloads' own admission.
-                    !s.remote.as_ref().is_some_and(|load| !load.settled())
+                    s.reveal_admitted.load(Ordering::Acquire) == want_reveal
+                        && !s.remote.as_ref().is_some_and(|load| !load.settled())
                         && matches!(
                             *s.prepared.lock().unwrap(),
                             Prepared::Queued | Prepared::Reading
                         )
                 })
                 .count()
-                >= PENDING_JOBS
+        };
+        let cap = if reveal {
+            REVEAL_PENDING_JOBS
+        } else {
+            PENDING_JOBS
+        };
+        let result = if let Some(source) = existing {
+            source.min_order(order);
+            if reveal {
+                source.reveal_count.fetch_add(1, Ordering::AcqRel);
+                queued = matches!(
+                    *source.prepared.lock().unwrap(),
+                    Prepared::Queued | Prepared::Reading
+                );
+            }
+            // Now one that fills the screen: its download, still waiting, goes first.
+            if urgent {
+                self.promote(&source);
+            }
+            Ok(source)
+        } else if state.sources.len() >= SUBSCRIPTIONS + COLD_ENTRIES + 2
+            // (A missing file's source waits on no worker.)
+            || (!missing_app_file && pending_in_class(reveal) >= cap)
         {
             Err(Refusal::QueueFull)
         } else if let Some(next) = state.next_source.checked_add(1) {
@@ -290,22 +357,30 @@ impl Backend {
                 Ok(None)
             };
             remote.map(|remote| {
+                let prepared = if missing_app_file {
+                    Prepared::Failed(Refusal::DecodeFailed)
+                } else {
+                    Prepared::Queued
+                };
                 let source = Arc::new(SourceOwner {
                     id: state.next_source,
                     generation,
                     name: name.to_owned(),
+                    app_stamp,
                     assets: Arc::downgrade(assets),
                     canvas: Default::default(),
-                    prepared: Mutex::new(Prepared::Queued),
+                    prepared: Mutex::new(prepared),
                     wants: Default::default(),
                     remote,
                     transient: Default::default(),
                     message: Default::default(),
                     order: AtomicU64::new(order),
+                    reveal_count: AtomicUsize::new(usize::from(reveal)),
+                    reveal_admitted: AtomicBool::new(reveal),
                 });
                 state.next_source = next;
                 state.sources.insert(source.id, Arc::downgrade(&source));
-                queued = true;
+                (queued, failed) = (!missing_app_file, missing_app_file);
                 source
             })
         } else {
@@ -313,9 +388,15 @@ impl Backend {
         };
         drop(state);
         drop(owners);
+        if let Some(id) = stale_id {
+            self.session.forget_source(id, generation);
+        }
         // Header work is outside the decode gate; announce it after insertion.
         if queued {
             self.session.wake();
+        } else if failed {
+            // No worker reads it: its readers get the wake a worker's failure sends.
+            self.notify();
         }
         result
     }
@@ -400,6 +481,14 @@ impl Backend {
         demand: exact_raster::Demand,
         canvas: bool,
     ) -> Result<exact_raster::RequestId, Refusal> {
+        self.request_with_reveal(demand, canvas, false)
+    }
+    pub(super) fn request_with_reveal(
+        &self,
+        demand: exact_raster::Demand,
+        canvas: bool,
+        reveal: bool,
+    ) -> Result<exact_raster::RequestId, Refusal> {
         Workers::process().start();
         let source =
             (self.state.lock().unwrap().sources.get(&demand.key.source)).and_then(Weak::upgrade);
@@ -422,15 +511,85 @@ impl Backend {
         let id = match cached {
             Some(request) => request,
             None if canvas => self.session.request_held(demand)?,
-            None => self.session.request(demand)?,
+            None => self.session.request_with_reveal(demand, reveal)?,
         };
         self.requests.lock().unwrap().insert(id);
         Ok(id)
     }
+    pub(super) fn promote_reveal(&self, source: &SourceOwner, want: Option<Want>) -> bool {
+        let prepared = source.prepared.lock().unwrap();
+        if !matches!(*prepared, Prepared::Queued | Prepared::Reading) {
+            return false;
+        }
+        source.reveal_count.fetch_add(1, Ordering::AcqRel);
+        if let Some(want) = want {
+            let mut wants = source.wants.lock().unwrap();
+            wants
+                .retain(|w| w.alive.load(Ordering::Acquire) && !Arc::ptr_eq(&w.alive, &want.alive));
+            wants.push(want);
+        }
+        drop(prepared);
+        self.session.wake();
+        true
+    }
+    pub(super) fn set_reveal_wait_active(&self, active: bool) {
+        self.reveal_wait_active.store(active, Ordering::Release);
+    }
+    pub(super) fn has_reveal_metadata(&self) -> bool {
+        self.owners().into_iter().any(|s| {
+            s.reveal_count.load(Ordering::Acquire) > 0
+                && !s.remote.as_ref().is_some_and(|l| !l.settled())
+                && matches!(*s.prepared.lock().unwrap(), Prepared::Queued)
+        })
+    }
+    pub(super) fn detach_all_reveals(&self) -> Vec<u64> {
+        self.reveal_wait_active.store(false, Ordering::Release);
+        let mut ejected = Vec::new();
+        let mut state = self.state.lock().unwrap();
+        state.sources.retain(|_, s| s.strong_count() > 0);
+        let owners: Vec<_> = state.sources.values().filter_map(Weak::upgrade).collect();
+        let mut ordinary_pending = owners
+            .iter()
+            .filter(|s| {
+                !s.reveal_admitted.load(Ordering::Acquire)
+                    && !s.remote.as_ref().is_some_and(|l| !l.settled())
+                    && matches!(
+                        *s.prepared.lock().unwrap(),
+                        Prepared::Queued | Prepared::Reading
+                    )
+            })
+            .count();
+        for source in &owners {
+            if source.reveal_count.swap(0, Ordering::AcqRel) == 0 {
+                continue;
+            }
+            if source.reveal_admitted.load(Ordering::Acquire)
+                && matches!(*source.prepared.lock().unwrap(), Prepared::Queued)
+            {
+                if ordinary_pending < PENDING_JOBS {
+                    source.reveal_admitted.store(false, Ordering::Release);
+                    ordinary_pending += 1;
+                } else {
+                    state.sources.remove(&source.id);
+                    ejected.push(source.id);
+                }
+            }
+        }
+        drop(state);
+        drop(owners);
+        ejected
+    }
     /// Paint the SVG pictures waiting for the paint thread with `text`,
     /// completing their permits as a worker completes a raster's.
     pub fn finish_pictures(&self, text: &crate::text::Shared) {
-        let waiting = std::mem::take(&mut *self.pictures.lock().unwrap());
+        if !self.pictures_pending.load(Ordering::Acquire) {
+            return;
+        }
+        let waiting = {
+            let mut pictures = self.pictures.lock().unwrap();
+            self.pictures_pending.store(false, Ordering::Release);
+            std::mem::take(&mut *pictures)
+        };
         if waiting.is_empty() {
             return;
         }
@@ -456,14 +615,20 @@ impl Backend {
         self.wake_read.lock().unwrap().as_raw_fd()
     }
     pub fn drain_wake(&self) {
+        if !self.wake_pending.load(Ordering::Acquire) {
+            return;
+        }
+        self.wake_pending.swap(false, Ordering::AcqRel);
         let mut bytes = [0; 128];
         let mut input = self.wake_read.lock().unwrap();
         while input.read(&mut bytes).is_ok_and(|n| n > 0) {}
     }
-    fn notify(&self) {
+    pub(super) fn notify(&self) {
         *self.revision.lock().unwrap() += 1;
         self.changed.notify_all();
-        let _ = self.wake_write.lock().unwrap().write(&[1]);
+        let mut out = self.wake_write.lock().unwrap();
+        let _ = out.write(&[1]);
+        self.wake_pending.store(true, Ordering::Release);
     }
     fn notify_budget_wait(&self) {
         let mut requests = self.requests.lock().unwrap();
@@ -481,10 +646,23 @@ impl Backend {
             }
         }
     }
+    #[cfg(test)]
     pub(super) fn prepare(&self) -> bool {
+        self.prepare_with_reveal(false)
+    }
+    pub(super) fn prepare_with_reveal(&self, reveal_only: bool) -> bool {
         let mut owners = self.owners();
-        owners.sort_by_cached_key(|source| (source.order(), source.id));
+        owners.sort_by_cached_key(|source| {
+            (
+                source.reveal_count.load(Ordering::Acquire) == 0,
+                source.order(),
+                source.id,
+            )
+        });
         let source = owners.iter().find(|source| {
+            if reveal_only && source.reveal_count.load(Ordering::Acquire) == 0 {
+                return false;
+            }
             if source.remote.as_ref().is_some_and(|load| !load.settled()) {
                 return false;
             }
@@ -526,8 +704,20 @@ impl Backend {
             };
             std::mem::take(&mut *source.wants.lock().unwrap())
         };
-        if let Ok(header) = result {
-            self.ask_wants(wants, header);
+        let had_reveal =
+            source.reveal_count.load(Ordering::Acquire) > 0 || wants.iter().any(|w| w.reveal);
+        match result {
+            Ok(header) => self.ask_wants(wants, header),
+            Err(_) => {
+                for want in wants {
+                    if let Some(cb) = want.on_outcome {
+                        cb(Err("header failed"));
+                    }
+                }
+            }
+        }
+        if had_reveal {
+            self.session.notify_session();
         }
         self.notify();
         true
@@ -539,15 +729,60 @@ impl Backend {
             if !want.alive.load(Ordering::Acquire) {
                 continue;
             }
-            let Ok((demand, canvas)) = (want.demand)(self, header) else {
-                continue;
+            if want.reveal {
+                let why = if header.is_svg() {
+                    Some("svg")
+                } else if header.animated {
+                    Some("animated")
+                } else if header.metadata.encoded_bytes > exact_raster::REVEAL_MAX_ENCODED_BYTES {
+                    Some("over 512 KiB")
+                } else if u64::from(header.metadata.natural.width)
+                    * u64::from(header.metadata.natural.height)
+                    > exact_raster::REVEAL_MAX_SOURCE_PIXELS
+                {
+                    Some("over 1 megapixel")
+                } else {
+                    None
+                };
+                if let Some(reason) = why {
+                    if let Some(cb) = want.on_outcome {
+                        cb(Err(reason));
+                    }
+                    continue;
+                }
+            }
+            let (demand, canvas) = match (want.demand)(self, header) {
+                Ok(v) => v,
+                Err(_) => {
+                    if let Some(cb) = want.on_outcome {
+                        cb(Err("budget"));
+                    }
+                    continue;
+                }
             };
-            let Ok(id) = self.request(demand, canvas) else {
+            if want.reveal
+                && u64::from(demand.key.pixels.width) * u64::from(demand.key.pixels.height)
+                    > exact_raster::REVEAL_MAX_OUTPUT_PIXELS
+            {
+                if let Some(cb) = want.on_outcome {
+                    cb(Err("over 2 megapixels"));
+                }
                 continue;
+            }
+            let id = match self.request_with_reveal(demand, canvas, want.reveal) {
+                Ok(id) => id,
+                Err(_) => {
+                    if let Some(cb) = want.on_outcome {
+                        cb(Err("core refused"));
+                    }
+                    continue;
+                }
             };
             // Gone after the check: its retirement may have preceded the ask.
             if !want.alive.load(Ordering::Acquire) {
                 self.cancel(id);
+            } else if let Some(cb) = want.on_outcome {
+                cb(Ok((id, demand)));
             }
         }
     }
@@ -666,15 +901,19 @@ impl Backend {
                 // A picture with text waits for the paint thread, its permit
                 // with it (LLP 1011.001 D3).
                 let (scene, fonts, scale, plan, source) = later.unwrap();
-                self.pictures.lock().unwrap().push(svg_picture::Pending {
-                    permit,
-                    scene,
-                    fonts,
-                    css: svg_picture::css_size(plan.pixels, scale),
-                    scale,
-                    natural: plan.natural(),
-                    source,
-                });
+                {
+                    let mut pictures = self.pictures.lock().unwrap();
+                    pictures.push(svg_picture::Pending {
+                        permit,
+                        scene,
+                        fonts,
+                        css: svg_picture::css_size(plan.pixels, scale),
+                        scale,
+                        natural: plan.natural(),
+                        source,
+                    });
+                    self.pictures_pending.store(true, Ordering::Release);
+                }
             }
             Err(e) => {
                 if e == Refusal::DecodeFailed {
@@ -816,6 +1055,40 @@ impl Workers {
     fn turn(&self, metadata_turn: &mut bool, before_wait: impl FnOnce()) {
         // Include work announced during either scan in the eventual wait.
         let observed = self.gate.wake_sequence();
+        // Reveal decodes and header reads go ahead of all ordinary queued work
+        // across every session in the process (LLP 1145 D6).
+        let backends = self.sessions();
+        let any_reveal = self.gate.has_reveal_work()
+            || backends
+                .iter()
+                .any(|b| b.reveal_wait_active.load(Ordering::Acquire) || b.has_reveal_metadata());
+        if any_reveal {
+            let start = {
+                let mut at = self.cursor.lock().unwrap();
+                *at = at.wrapping_add(1);
+                *at
+            };
+            if *metadata_turn {
+                *metadata_turn = false;
+                if !backends.is_empty()
+                    && (0..backends.len())
+                        .any(|i| backends[(start + i) % backends.len()].prepare_with_reveal(true))
+                {
+                    return;
+                }
+            }
+            if let Some(permit) = self.gate.next_decode() {
+                *metadata_turn = true;
+                self.complete(permit);
+                return;
+            }
+            if !backends.is_empty()
+                && (0..backends.len())
+                    .any(|i| backends[(start + i) % backends.len()].prepare_with_reveal(true))
+            {
+                return;
+            }
+        }
         // One metadata turn between decode turns, even under continuous
         // known-source pressure. A busy metadata queue also cannot starve decode.
         if !*metadata_turn {
@@ -826,7 +1099,6 @@ impl Workers {
             }
         }
         *metadata_turn = false;
-        let backends = self.sessions();
         for backend in &backends {
             backend.notify_budget_wait();
         }
@@ -836,7 +1108,8 @@ impl Workers {
             *at
         };
         if !backends.is_empty()
-            && (0..backends.len()).any(|i| backends[(start + i) % backends.len()].prepare())
+            && (0..backends.len())
+                .any(|i| backends[(start + i) % backends.len()].prepare_with_reveal(false))
         {
             return;
         }
@@ -890,6 +1163,68 @@ mod tests {
             .unwrap();
         assert_eq!(replacement.id, next);
         assert_eq!(backend.sources(), cap);
+    }
+
+    #[test]
+    fn app_file_overwrite_removal_and_recreation_invalidate_cached_source() {
+        // `set_roots` moves the process's `app:/` directories.
+        if !crate::own_process() {
+            return;
+        }
+        let base =
+            std::env::temp_dir().join(format!("exact-painted-app-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let data = base.join("data");
+        let cache = base.join("cache");
+        let tmp = base.join("tmp");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&tmp).unwrap();
+        crate::picker::set_roots(data, cache.clone(), tmp);
+
+        // No worker reads this backend's sources: one that has failed failed at its ask.
+        let workers = Workers::isolated(Gate::with_limits(1, exact_raster::DELIVERY_CELLS));
+        let backend = Backend::for_workers_local(&workers);
+        let assets = Arc::new(Assets::embedded(Default::default()));
+        let generation = backend.generation();
+        let path = "app:/cache/avatar.png";
+        let disk = cache.join("avatar.png");
+        let staging = cache.join("avatar.png.next");
+
+        // A missing file fails at its ask and wakes its readers, who share the
+        // failure until the file appears.
+        let revision = *backend.revision.lock().unwrap();
+        let missing = backend.source(generation, path, &assets, false).unwrap();
+        assert!(matches!(
+            backend.prepared(missing.id),
+            Some(Prepared::Failed(Refusal::DecodeFailed))
+        ));
+        assert_eq!(*backend.revision.lock().unwrap(), revision + 1);
+        let shared = backend.source(generation, path, &assets, false).unwrap();
+        assert_eq!(shared.id, missing.id);
+        std::fs::write(&disk, b"aaaa").unwrap();
+        let first = backend.source(generation, path, &assets, false).unwrap();
+        assert_ne!(first.id, missing.id);
+
+        // Unchanged file reuses the cached source id.
+        let same = backend.source(generation, path, &assets, false).unwrap();
+        assert_eq!(same.id, first.id);
+
+        // Same-size atomic replace (new inode) invalidates even within the same clock tick.
+        std::fs::write(&staging, b"bbbb").unwrap();
+        std::fs::rename(&staging, &disk).unwrap();
+        let replaced = backend.source(generation, path, &assets, false).unwrap();
+        assert_ne!(replaced.id, first.id);
+
+        // Removal invalidates so deleted files never serve stale cached pixels.
+        std::fs::remove_file(&disk).unwrap();
+        let removed = backend.source(generation, path, &assets, false).unwrap();
+        assert_ne!(removed.id, replaced.id);
+        let gone = backend.source(generation, path, &assets, false).unwrap();
+        assert_eq!(gone.id, removed.id);
+
+        drop((missing, shared, first, same, replaced, removed, gone));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

@@ -181,8 +181,7 @@ extension Presenter {
         // Bands only with both edges' effects shown: a hidden edge is neither banded nor open, at the area's edge too (LLP 1131 D2)
         guard let judge, !v.edgeEffectHidden(.top), !v.edgeEffectHidden(.bottom) else { return margins }
         guard let top = atTop ? [] : judge.lifts(of: v, in: page, top: true), let bottom = atFoot ? [] : judge.lifts(of: v, in: page, top: false),
-              !top.isEmpty || !bottom.isEmpty, page.frame.minY <= 0.5, page.frame.maxY >= area.height - 0.5, fits,
-              Self.over(top), Self.over(bottom) else { return margins }
+              !top.isEmpty || !bottom.isEmpty, page.frame.minY <= 0.5, page.frame.maxY >= area.height - 0.5, fits else { return margins }
         // Both edges reach the page's: an open one through the root's padding too (D2).
         let band = UIEdgeInsets(top: max(0, r.minY) + m.top, left: 0, bottom: max(0, area.height - r.maxY) + m.bottom, right: 0)
         guard Self.drawn(band, v, sv) else { return margins }
@@ -241,8 +240,7 @@ extension Presenter {
         let underBar = apart && top.isEmpty && r.minY > 0.5
         var overCover = false
         if apart, bottom?.isEmpty == true, case .edges(let e)? = navigation.covers[route.id] { overCover = e.bottom > 0.5 && route.bounds.height - r.maxY > 0.5 }
-        guard !top.isEmpty || bottom?.isEmpty == false || underBar || overCover,
-              Self.over(top), Self.over(bottom ?? []) else { return Bands() }
+        guard !top.isEmpty || bottom?.isEmpty == false || underBar || overCover else { return Bands() }
         let band = UIEdgeInsets(top: max(0, r.minY), left: 0, bottom: bottom == nil ? 0 : max(0, route.bounds.height - r.maxY), right: 0)
         return Self.drawn(band, v, sv) ? Bands(band: band, top: top, bottom: bottom ?? []) : Bands()
     }
@@ -257,20 +255,12 @@ extension Presenter {
         return Self.drawn(band, v, sv) ? Bands(band: band) : Bands()
     }
 
-    /// A bar ranked under the sibling it is lifted over by a nonzero `z-index`
-    /// written on either cannot be over it (D3). A scroller inside that sibling
-    /// is ranked only among its own siblings.
-    private static func over(_ lifts: [ControlBars.Lift]) -> Bool {
-        let orders = { (n: NodeView) in n.wrote("z_index") && (n.style["z_index"]?.number ?? 0) != 0 }
-        return lifts.allSatisfy { $0.bar.paintRank >= $0.over.paintRank || !orders($0.bar) && !orders($0.over) }
-    }
-
     /// A virtualized list draws rows a port past its own (D5): a longer band is not taken. Its port is its box, past it
     /// by its scroll view's outset once it has reach, less the part of its insets it does not draw through
     /// (`ListHosting.drawnThrough`).
     private static func drawn(_ band: UIEdgeInsets, _ v: NodeView, _ sv: UIScrollView) -> Bool {
         guard let lists = v.presenter?.collections, lists.owns(v.id) else { return true }
-        let i = sv.adjustedContentInset, o = v.reachesDown ? v.scrollOutset : .zero
+        let i = v.scrollPortInsets(sv), o = v.reachesDown ? v.scrollOutset : .zero
         let through = lists.drawnThrough(v.id) ?? v.scrollDrawnThrough(sv)
         let port = v.bounds.height + o.top + o.bottom - (i.top - through.top) - (i.bottom - through.bottom)
         return band.top <= port + 0.5 && band.bottom <= port + 0.5

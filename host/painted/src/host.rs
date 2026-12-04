@@ -101,6 +101,11 @@ impl PlanBytes<'_> {
     }
 }
 
+/// Set in [`Host::pan_state`] when a `Event::Pan` handler commits.
+pub(super) const PAN_COMMITTED: u8 = 1;
+/// Set in [`Host::pan_state`] when a `Event::PanRelease` finishes dispatch.
+pub(super) const PAN_RELEASE_DONE: u8 = 2;
+
 /// One runner, one painter.
 pub struct Host<D: DataSource> {
     runner: Runner<D>,
@@ -139,6 +144,19 @@ pub struct Host<D: DataSource> {
     /// Reader-owned [`lower::LOWERED`] animations and their change count.
     pub(crate) lowering: bool,
     lowered: std::collections::HashMap<u64, u8>,
+    /// Set by `dispatch_at_with_receipt` when `Event::Pan` commits or `Event::PanRelease` finishes.
+    pub(super) pan_state: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    /// Count of queued `Event::PanRelease` dispatches awaiting their `InputCommit` callback.
+    pub(super) pending_pan_releases: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// True while committing the receipts returned directly by a committed `dispatch_at(Event::Pan)`.
+    pub(super) pan_dispatch: bool,
+    /// Retained layers held for active `pan` / `transformDragFor` drags.
+    pub(super) drag_layers: std::collections::HashMap<u64, u8>,
+    /// Drag layers retained across a release until a waiting spring/transition starts playing.
+    pub(super) drag_retiring: std::collections::HashMap<u64, u8>,
+    /// Nodes handed off from a drag layer to a played transform spring/transition:
+    /// their enclosing row stays out of the kept-row cache until the spring settles.
+    pub(super) drag_springs: std::collections::HashSet<u64>,
     /// Whether colour transitions are lowered too (`lower.rs`).
     lower_colors: bool,
     lowered_epoch: u64,
@@ -175,6 +193,8 @@ pub struct Host<D: DataSource> {
     pub(crate) values: value_watch::ValueWatch,
     /// The plan marks nodes `hatch` (`presenter/hatches.rs` says what follows).
     pub(crate) hatched: bool,
+    /// Discrete person input eligible to arm a D6 reveal wait on the next visible paint.
+    pub(crate) reveal_cause: Option<crate::image::reveal::RevealCause>,
 }
 
 impl<D: DataSource> Host<D> {
@@ -381,6 +401,12 @@ impl<D: DataSource> Host<D> {
             sound: crate::sound::Pending::default(),
             lowering: false,
             lowered: Default::default(),
+            pan_state: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            pending_pan_releases: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            pan_dispatch: false,
+            drag_layers: Default::default(),
+            drag_retiring: Default::default(),
+            drag_springs: Default::default(),
             lower_colors: false,
             lowered_epoch: 0,
             carried: None,
@@ -401,6 +427,7 @@ impl<D: DataSource> Host<D> {
             media_mounts: Default::default(),
             values: Default::default(),
             hatched,
+            reveal_cause: None,
         };
         host.runner
             .set_canvas_limits(exact_runner::Limits::native(physical_memory(), false));
@@ -432,7 +459,7 @@ impl<D: DataSource> Host<D> {
         host.presence
             .layout
             .adopt(host.runner.kernel(), host.keys.keys().copied());
-        host.project_navigation();
+        host.project_navigation(false);
         host.reconcile_height_bindings();
         host.reconcile_transform_bindings();
         if let Some(registration) = region {
@@ -755,7 +782,7 @@ impl<D: DataSource> Host<D> {
             false => None,
         }
         .or_else(|| self.paint.view_dark(node.key));
-        shown.lowered = self.lowered_mask(node.key);
+        shown.lowered = self.layer_mask(node.key);
         (shown.reach, shown.scroll, shown.extension) = self.safe_area.of(node.key);
         // @ref LLP 1061 D7, LLP 1121 D8 — the press and the looks that hold;
         // the painter samples the background and ink independently.
@@ -1011,10 +1038,11 @@ impl<D: DataSource> Host<D> {
             .kernel_mut()
             .set_env(env)
             .map_err(|e| format!("safe area: {e:?}"))?;
-        if self.navigation.bars.room.is_some()
-            && [top, right, bottom, left] != [before.top, before.right, before.bottom, before.left]
-        {
-            restyled |= self.project_bars();
+        if [top, right, bottom, left] != [before.top, before.right, before.bottom, before.left] {
+            self.safe_area.owner_snapshot = None;
+            if self.navigation.bars.room.is_some() {
+                restyled |= self.project_bars();
+            }
         }
         match self
             .runner
@@ -1106,6 +1134,7 @@ impl<D: DataSource> Host<D> {
             Err(e) => return Some(format!("viewport: {e:?}")),
         };
         self.viewport = (width, height);
+        self.safe_area.owner_snapshot = None;
         self.presence.snap = true;
         if let Some(receipt) = receipt {
             return self.commit(
@@ -1184,7 +1213,7 @@ impl<D: DataSource> Host<D> {
             cols,
             rows,
         };
-        self.set_window_view(None, None, None, Some((fold, rects)))
+        self.set_window_view(None, None, None, None, None, Some((fold, rects)))
             .err()
     }
 
@@ -1262,7 +1291,7 @@ impl<D: DataSource> Host<D> {
                 if let Some(id) = self.keys.remove(key) {
                     self.presented.remove(&id);
                     self.scaled_presented.remove(&id);
-                    self.values.committed(id, None);
+                    self.values.committed(id, |_| false);
                 }
             }
             for node in r
@@ -1270,8 +1299,8 @@ impl<D: DataSource> Host<D> {
                 .iter()
                 .filter_map(|k| self.runner.kernel().node_by_key(*k))
             {
-                let value = node.props.str(exact_kernel::PropId::Value).unwrap_or("");
-                self.values.committed(node.id, Some(value));
+                self.values
+                    .committed(node.id, |at| crate::paint::control::bound_at(&node, at));
             }
             for key in &r.created {
                 if let Some(node) = self.runner.kernel().node_by_key(*key) {
@@ -1287,7 +1316,7 @@ impl<D: DataSource> Host<D> {
                     self.scaled_presented.remove(&id);
                     self.renewed.push(id);
                     self.scroll_anchors.renewed(id, *key);
-                    self.values.committed(id, None);
+                    self.values.committed(id, |_| false);
                 }
             }
             self.media_mounts.commit(self.runner.kernel(), r);
@@ -1317,7 +1346,20 @@ impl<D: DataSource> Host<D> {
         for line in store_writer::submit(&app_id, writes) {
             self.runner.log(line);
         }
-        paint |= self.project_navigation();
+        paint |= self.project_navigation(!receipts.is_empty());
+        // A route the commits present waits for the block the stage gives it, so it is laid out once, in that block; a
+        // fitted sheet too, which the stage measures in a trial (LLP 1123, "a presented owner waits for its block", D7).
+        // A shell with no bars lays out the author's sheet itself
+        if self.navigation.bars.presents {
+            let created: Vec<exact_kernel::NodeKey> = (receipts.iter())
+                .flat_map(|t| t.receipt.created.iter().copied())
+                .collect();
+            self.runner.kernel_mut().hold_presented(&created, true);
+            let touched: Vec<exact_kernel::NodeKey> = (receipts.iter())
+                .flat_map(|t| t.receipt.touched.iter().copied())
+                .collect();
+            self.runner.kernel_mut().hold_newly_presented(&touched);
+        }
         // A commit that removes, hides or disables a pressed node ends its
         // press at once (LLP 1061 D7 "Timing" item 5).
         if !self.presses.is_empty() {
@@ -1329,7 +1371,12 @@ impl<D: DataSource> Host<D> {
         // before the engine hears them, and a transition a timer started is
         // born at that timer's due time — one seek and sixty give the same
         // bits (LLP 1002 D3; LLP 1012 §2).
-        for t in receipts {
+        let pan_flags = self.pan_state.swap(0, std::sync::atomic::Ordering::Relaxed);
+        let pan_commit =
+            pan_flags & PAN_COMMITTED != 0 && (self.pan_dispatch || receipts.len() == 1);
+        let pan_release_done = pan_flags & PAN_RELEASE_DONE != 0;
+        let receipt_count = receipts.len();
+        for (idx, t) in receipts.iter().enumerate() {
             // A pointer sample may advance presentation past an overdue timer.
             // Keep runner due-time order, but never replay the engine backwards,
             // nor run it past the host's clock: a live runner observes an
@@ -1343,10 +1390,12 @@ impl<D: DataSource> Host<D> {
             self.looks_shown
                 .motion
                 .apply(self.runner.kernel(), &mut sync);
+            self.promote_drag_layers(&sync, pan_commit && idx + 1 == receipt_count);
             let applied = sync.apply(&mut self.engine);
             debug_assert!(applied.is_ok(), "kernel rows are always valid engine input");
             self.retire_svg_geometry(&sync.retired);
             self.lower_eligibility(&sync);
+            self.reconcile_drag_layers(&t.receipt);
             self.sync_paint(&t.receipt);
             self.start_flights(&t.receipt);
             if let Err(error) = self.sync_height_owner() {
@@ -1358,18 +1407,41 @@ impl<D: DataSource> Host<D> {
         self.retire_transform_binding();
         let seek = self.engine.advance(self.now_ms / 1000.0);
         debug_assert!(seek.is_ok(), "the clock never runs backwards here");
-        let layout = crate::traced(c"exact layout", || {
+        let mut layout = crate::traced(c"exact layout", || {
             if receipts.is_empty() {
                 self.layout_motion()
             } else {
                 self.layout()
             }
         });
+        if layout.is_ok()
+            && self
+                .navigation
+                .bars
+                .authored_tablist
+                .is_some_and(|(id, was)| {
+                    self.runner
+                        .kernel()
+                        .node(id)
+                        .is_some_and(|n| n.frame != was)
+                })
+            && self.project_bars()
+        {
+            layout = self.layout().map(|_| true);
+            if let Some((id, frame)) = &mut self.navigation.bars.authored_tablist {
+                if let Some(n) = self.runner.kernel().node(*id) {
+                    *frame = n.frame;
+                }
+            }
+        }
         self.observe_layout();
         paint |= self.reclaim_timeline_bound();
         paint |= layout.as_ref().copied().unwrap_or(true);
         // Consume the final sample even when the seek has made motion quiescent.
         paint |= self.present();
+        if pan_release_done && self.end_drag_layers() {
+            paint = true;
+        }
         (error.or(layout.err()), paint)
     }
 

@@ -16,7 +16,8 @@ extension NodeView {
     }
 
     /// One bounded, session-owned pipeline. Replacement keeps the old raster
-    /// and original intrinsic geometry until a matching new backing is accepted.
+    /// and natural size until a matching new backing is accepted, or the new
+    /// source fails for good (LLP 1145 D5).
     func loadImage(_ source: String) {
         let previousSource = imageSource, previousGeneration = loadGeneration
         imageSource = source
@@ -25,28 +26,11 @@ extension NodeView {
         clearSymbol(); image = nil
         if previousSource?.hasPrefix("symbol:") == true { presenter?.intrinsic(id, nil) }
         guard let session = presenter?.session else { return }
-        if session.rasters?.load(self, source: source, resolver: session.app.resolver) != true {
-            imageSource = previousSource; loadGeneration = previousGeneration
-        }
+        // A source the loader refuses is this view's now, and leaves no picture (LLP 1145 D5)
+        guard let rasters = session.rasters else { imageSource = previousSource; loadGeneration = previousGeneration; return }
+        rasters.load(self, source: source, resolver: session.app.resolver)
     }
 
-    /// Whether this image's CSS box size is already determined independently of
-    /// its natural pixel dimensions, so reporting its intrinsic size cannot
-    /// change layout.
-    var hasFixedImageBox: Bool {
-        kind == "image" && buttonRasterView == nil && symbolView == nil && style["fixed_box"] == .bool(true)
-    }
-}
-
-extension Presenter {
-    /// Filter out images whose CSS box size is already fixed so decoding
-    /// fixed-size avatars and banners triggers no redundant layout pass.
-    func neededIntrinsics(_ sizes: [(UInt32, CGSize?)]) -> [(UInt32, CGSize?)] {
-        sizes.filter { id, size in size == nil || views[id]?.hasFixedImageBox != true }
-    }
-}
-
-extension NodeView {
     /// The lease is this load's: shown, its natural size answered for the
     /// loader to report (`RasterLoader.reconcile`, one report per turn).
     package func acceptRaster(_ lease: any ImageLease, generation: Int) -> CGSize? {
@@ -60,6 +44,17 @@ extension NodeView {
         presenter.boxFilters?.changed(self)
         if drawnByBar { presenter.navigation.barPictureArrived(self) }
         return lease.image.naturalSize
+    }
+
+    /// The picture leaves the view and its box is drawn empty: a package's
+    /// picture revoked, or a source that failed for good (LLP 1145 D5). Its
+    /// player, filters, canvas capture and bar item follow, as they follow an
+    /// accepted one.
+    package func withdrawRaster() {
+        raster = nil; ImageLink.animated?.attach(self); applyImageLayer(); setNeedsDisplay()
+        if let c = canvasAbove { c.needsCapture = true; canvases?.scheduleCapture() }
+        presenter?.boxFilters?.changed(self)
+        if drawnByBar { presenter?.navigation.barPictureArrived(self) }
     }
 }
 #endif

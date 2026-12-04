@@ -130,14 +130,15 @@ extension Agent {
     /// for under frozen timing and that `clock settle` waits for. A scheduled
     /// sync can follow a UIKit move, continue a yielded projection or retry
     /// a stack write UIKit declined. A queued sync alone leaves the route
-    /// available for a confirmation to show (`resumeAfterRouteDismissal`).
+    /// available for a confirmation to show (`resumeAfterRouteDismissal`),
+    /// and so does a tab UIKit is still showing (`tabSelectionInFlight`).
     var hostsInTransition: Bool {
         #if os(iOS)
         if presenter.carriedFocus?.tabMove == true { return true }
         #endif
         let navigation = presenter.navigation
         // UIKit's move of a paired split's search ends by itself, unlike a swipe a finger holds
-        return navigation.inTransition || navigation.syncScheduled || (navigation.holdsAgentTargets && !navigation.hasInteractiveTransition) || presenter.modals.inTransition || presenter.menus.inTransition
+        return navigation.inTransition || navigation.syncScheduled || navigation.tabSelectionInFlight || (navigation.holdsAgentTargets && !navigation.hasInteractiveTransition) || presenter.modals.inTransition || presenter.menus.inTransition
     }
 
     /// Under platform timing UIKit animates an alert's dismissal, and a
@@ -193,13 +194,13 @@ extension Agent {
         }
         let keyboardContainer = presenter.keyboardContainer
         let keyboardTop = keyboardContainer.flatMap { presenter.keyboardGuideTop(in: $0) }
-        var keyboard: [String: Any] = ["visible": keyboardTop != nil, "overlap": Agent.r2(presenter.keyboardInset),
+        var keyboard: [String: Any] = ["visible": keyboardTop != nil, "overlap": Agent.r2(session.keyboardGeometry.effectiveOverlap(host: presenter.keyboardInset)),
                                        "policy": presenter.keyboardPolicy, "interactive": presenter.interactiveKeyboardDrag]
         if let top = keyboardTop, let container = keyboardContainer {
             keyboard["top"] = Agent.r2(vp.convert(CGPoint(x: 0, y: top), from: container).y - vp.pageOrigin.y)
         }
         #if !os(tvOS)
-        if let view = presenter.session?.view, view.hasKeyboardGuide { keyboard["guide"] = Agent.r2(view.keyboardLayoutGuide.layoutFrame.minY) }
+        if let view = presenter.session?.view, view.hasKeyboardGuide { keyboard["guide"] = Agent.r2(view.keyboardGuideFrame.minY) }
         if let window = vp.window, let sample = KeyboardSampleIOS.existing(in: window)?.sample {
             keyboard["frame"] = AgreementReport.rect(sample.frame)
             keyboard["visible"] = true
@@ -298,12 +299,13 @@ extension Agent {
         if let flat = flatLayout(node) { reply["node"] = flat; return reply }
         MainActor.assumeIsolated { if let held = HeldState.rows(for: UInt32(id), in: presenter) { node["held"] = held } } // what is held on it (LLP 1122 D8)
         if let leaf, let parent = presenter.flats.host(of: leaf.id), let frame = presenter.flats.frameInHost(leaf.id) {
-            let b = box(parent, region: frame)
+            let holder = parent.container, b = box(parent, region: parent.convert(frame, from: holder))
             node["radii"] = BorderPaint.reduced(BorderPaint.radii(leaf.style, in: CGRect(origin: .zero, size: leaf.frame.size)),
                                                   in: CGRect(origin: .zero, size: leaf.frame.size)).map { [Double($0.width), Double($0.height)] }
             node["space"] = ["viewport": ["x": Agent.r2(b.minX), "y": Agent.r2(b.minY), "w": Agent.r2(b.width), "h": Agent.r2(b.height)],
                              "local": ["w": Agent.r2(leaf.frame.width), "h": Agent.r2(leaf.frame.height)]]
-            node["visible"] = ["hidden": leaf.layer.isHidden || leaf.opacity == 0, "inert": false, "inViewport": b.intersects(presenter.reach(of: parent)), "clipped": b.isEmpty]
+            node.merge(visibility(of: holder, region: frame, box: b, inside: true, placed: holder === parent && parent.placement != nil,
+                                  hiddenBy: presenter.flats.hiddenBox(of: leaf.id).map { "#\($0)" }).facts) { _, new in new }
             node["native"] = ["view": "CALayer", "flatLeaf": true, "parent": "#\(parent.id)", "sheet": presenter.modals.active]
             node["observed"] = ["clock": session.now(), "wall": Date().timeIntervalSince1970 * 1000]
             reply["node"] = node
@@ -835,7 +837,7 @@ extension Agent {
         // before what the lift does (DOM's order), as `PointerRecognizer`
         // hears a real touch before the node does; a held contact's lift
         // sends its own (`fingerPhase`).
-        let fingers = Agent.fingerPath(from: hit)
+        var fingers = Agent.fingerPath(from: hit)
         // On a module's own view, what Contract hears of a finger (a press,
         // a pointer listener) is delivered; with nothing to hear it, refused.
         let unreached = plain && reach.action == nil ? moduleTouch(hit) : nil
@@ -843,6 +845,8 @@ extension Agent {
         // An iPad's hardware keys held through the tap (gallery F20).
         let held = Agent.heldPrefix(req)
         MainActor.assumeIsolated { HeldState.input(at: hit) } // the finger lands where its hit was checked: a held node there lets go (HeldState.swift)
+        // UIKit resolves the hit view's pointer path and its press after a handle's down (`touchesBegan`, after `shouldReceive`).
+        if passingDown(at: p), hit.window != nil { reach = fingerReach(hit, at: p); fingers = Agent.fingerPath(from: hit) }
         fingerPointer(.down, fingers, at: p, held: held)
         reach.rearm(presenter)
         fingerPointer(.up, fingers, at: p, held: held)
@@ -977,6 +981,10 @@ extension Agent {
         if presenter.flightHost.hasFlyingAncestor(v) {
             return "it is in an active sharedElement flight (flight views take no touches until they land; run `clock settle` first)"
         }
+        // A passing handle is never the hit view: a touch here still begins its pan and pinch
+        // (PassingHandleIOS.swift). Another session's node under it stays a cover: a tap addresses its hit by node id.
+        if Agent.enclosing(hit).first.map({ presenter.views[$0.id] === $0 }) ?? true,
+           presenter.passingHandles(at: p, in: hit.window).contains(where: { $0 === v }) { return nil }
         return Agent.covers(hit, at: location)
     }
 
@@ -1082,7 +1090,7 @@ extension Agent {
             return reply
         }
         #if os(iOS)
-        if let node = presenter.shortcut(key: device.key, held: held, focus: v) {
+        if let node = presenter.shortcut(key: device.key, code: device.code, held: held, focus: v) {
             // A repeat is not a press, as on every host.
             if req["repeat"] as? Bool != true { presenter.pressShortcut(node) }
             reply["shortcut"] = Int(node.id)
@@ -1217,7 +1225,7 @@ extension Agent {
             // The page's shortcuts first, as the web's capture listener and
             // macOS's `routeKey` hear them (gallery F18, ShortcutsIOS).
             #if os(iOS)
-            if phase != "up", let node = presenter.shortcut(key: name, held: held, focus: focus ?? presenter.focusedNode) {
+            if phase != "up", let node = presenter.shortcut(key: name, code: code, held: held, focus: focus ?? presenter.focusedNode) {
                 presenter.supersedePress() // a key, as `keyDown` and `performShortcut` take it
                 if req["repeat"] as? Bool != true { presenter.pressShortcut(node) }
                 return ["typed": Int(v.id), "key": key, "shortcut": Int(node.id), "delivery": "recognized"]

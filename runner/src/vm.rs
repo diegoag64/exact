@@ -15,7 +15,9 @@ mod column;
 pub use column::Column;
 mod constants;
 mod decoded;
+mod fast;
 pub(crate) use constants::Constants;
+pub(crate) use fast::{FastProg, MAX_FAST_OPS};
 mod list_call;
 mod prepared;
 use decoded::Decoded;
@@ -602,6 +604,7 @@ pub(crate) struct Scratch {
     machine: Machine<Value, Extent>,
     extents: Extents,
     decoded: Decoded,
+    fast: fast::FastScratch,
 }
 
 impl Default for Scratch {
@@ -612,6 +615,7 @@ impl Default for Scratch {
             machine,
             extents: Extents::default(),
             decoded: Decoded::default(),
+            fast: fast::FastScratch::default(),
         }
     }
 }
@@ -639,6 +643,36 @@ pub(crate) fn eval_value_reusing(
     env: &Env<'_>,
     scratch: &mut Scratch,
 ) -> Result<Value, Trap> {
+    if let Some(value) = prepare_projection(code, env, scratch)? {
+        return Ok(value);
+    }
+    if scratch.machine.pos == 0 {
+        if let Some(value) = fast::eval(code, env, &mut scratch.fast) {
+            return Ok(value);
+        }
+    }
+    Ok(eval_machine(code, env, &[], scratch)?.value)
+}
+
+/// A binding's value through its compiled program, or, when the program
+/// declines, through the general VM alone, which gives the value or the trap.
+#[inline]
+pub(crate) fn eval_compiled(
+    prog: &FastProg,
+    code: &[u8],
+    env: &Env<'_>,
+    scratch: &mut Scratch,
+) -> Result<Value, Trap> {
+    if let Some(value) = prog.eval(env, scratch) {
+        return Ok(value);
+    }
+    eval_value_general(code, env, scratch)
+}
+
+/// General-VM fallback for callers that already tried a pre-compiled `FastProg`,
+/// avoiding a second fast-path pass on miss.
+#[inline]
+fn eval_value_general(code: &[u8], env: &Env<'_>, scratch: &mut Scratch) -> Result<Value, Trap> {
     if let Some(value) = prepare_projection(code, env, scratch)? {
         return Ok(value);
     }
@@ -688,7 +722,8 @@ fn projected_string_default(code: &[u8], env: &Env<'_>, value: &Value) -> Option
 
 /// Observe the loads executed by one binding, including an at-read derive.
 pub(crate) fn observe_reads(code: &[u8], env: &Env<'_>, observer: ReadObserver<'_>) {
-    let _ = eval_machine_main::<true, _>(
+    let _ = eval_machine_main(
+        true,
         code,
         env,
         &[],
@@ -705,7 +740,7 @@ fn eval_machine(
     allowed_writes: &[u32],
     scratch: &mut Scratch,
 ) -> Result<Outcome, Trap> {
-    eval_machine_main::<false, _>(code, env, allowed_writes, scratch, None, |_| ()).0
+    eval_machine_main(false, code, env, allowed_writes, scratch, None, |_| ()).0
 }
 
 fn eval_machine_accounted(
@@ -714,10 +749,12 @@ fn eval_machine_accounted(
     allowed_writes: &[u32],
     scratch: &mut Scratch,
 ) -> (Result<Outcome, Trap>, Accounting) {
-    eval_machine_main::<false, _>(code, env, allowed_writes, scratch, None, |run| Accounting {
-        calls: run.calls,
-        list_steps: run.steps,
-        call_depth: run.depth,
+    eval_machine_main(false, code, env, allowed_writes, scratch, None, |run| {
+        Accounting {
+            calls: run.calls,
+            list_steps: run.steps,
+            call_depth: run.depth,
+        }
     })
 }
 
@@ -725,26 +762,22 @@ fn eval_machine_accounted(
 // neither constructs an Accounting nor reads the counters after evaluation.
 type ReadObserver<'a> = &'a dyn Fn(&Env<'_>, &Instruction);
 
-fn eval_machine_main<const CONSTANT: bool, R>(
+fn eval_machine_main<R>(
+    constant: bool,
     code: &[u8],
     env: &Env<'_>,
     allowed_writes: &[u32],
     scratch: &mut Scratch,
     observer: Option<ReadObserver<'_>>,
-    capture: impl FnOnce(&Run<'_, '_, CONSTANT>) -> R,
+    capture: impl FnOnce(&Run<'_, '_>) -> R,
 ) -> (Result<Outcome, Trap>, R) {
-    let mut run = Run::<CONSTANT> {
+    let mut run = Run {
         env,
         code,
         observer,
+        constant,
         allowed_writes,
-        constants: env.strings.constants.as_deref().and_then(|pool| {
-            let base = code
-                .as_ptr()
-                .addr()
-                .checked_sub(env.plan.code.as_ptr().addr())?;
-            (base.checked_add(code.len())? <= env.plan.code.len()).then_some((pool, base))
-        }),
+        constants: Constants::for_code(env, code),
         cursor: Reader::new(code),
         out: Outcome::default(),
         extents: std::mem::take(&mut scratch.extents),
@@ -906,8 +939,16 @@ impl Val for Value {
     #[inline]
     fn concat(a: &Value, b: &Value) -> Option<Value> {
         let (a, b) = (a.as_str()?, b.as_str()?);
-        if a.len() + b.len() > MAX_STRING {
+        let len = a.len() + b.len();
+        if len > MAX_STRING {
             return None;
+        }
+        if len <= exact_plan::InlineStr::CAP {
+            let mut buf = [0u8; exact_plan::InlineStr::CAP];
+            buf[..a.len()].copy_from_slice(a.as_bytes());
+            buf[a.len()..len].copy_from_slice(b.as_bytes());
+            // Both `a` and `b` are valid UTF-8, so their concatenation is valid UTF-8.
+            return std::str::from_utf8(&buf[..len]).ok().map(Value::str);
         }
         Some(stdlib::assembled(|s| {
             s.push_str(a);
@@ -917,9 +958,10 @@ impl Val for Value {
 }
 
 /// One evaluation's environment, effects and bounds: the machine's host.
-struct Run<'e, 'a, const CONSTANT: bool> {
+struct Run<'e, 'a> {
     env: &'e Env<'a>,
     observer: Option<ReadObserver<'e>>,
+    constant: bool,
     code: &'e [u8],
     allowed_writes: &'e [u32],
     /// Where the last instruction was read up to.
@@ -934,30 +976,37 @@ struct Run<'e, 'a, const CONSTANT: bool> {
     refused_read: Option<String>,
 }
 
-impl<const CONSTANT: bool> Run<'_, '_, CONSTANT> {
+impl Run<'_, '_> {
     #[inline]
     fn fetch_instruction(&mut self, pos: usize) -> Result<Option<(Instruction, usize)>, Trap> {
         let found = self.decode_instruction(pos)?;
-        if CONSTANT {
-            if let Some(observer) = self.observer {
-                if let Some((ins, _)) = &found {
-                    observer(self.env, ins);
-                }
-                return Ok(found);
-            }
+        if self.constant {
+            self.check_constant(pos, &found)?;
         }
-        let read = if CONSTANT {
-            found
-                .as_ref()
-                .and_then(|(ins, _)| constant::read(self.env.plan, ins))
-        } else {
-            None
-        };
-        if let Some(name) = read {
+        Ok(found)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_constant(
+        &mut self,
+        pos: usize,
+        found: &Option<(Instruction, usize)>,
+    ) -> Result<(), Trap> {
+        if let Some(observer) = self.observer {
+            if let Some((ins, _)) = found {
+                observer(self.env, ins);
+            }
+            return Ok(());
+        }
+        if let Some(name) = found
+            .as_ref()
+            .and_then(|(ins, _)| constant::read(self.env.plan, ins))
+        {
             self.refused_read = Some(name);
             return Err(Trap::Malformed { pc: pos });
         }
-        Ok(found)
+        Ok(())
     }
 
     #[inline]
@@ -988,7 +1037,7 @@ impl<const CONSTANT: bool> Run<'_, '_, CONSTANT> {
     }
 }
 
-impl<const CONSTANT: bool> Host<Value> for Run<'_, '_, CONSTANT> {
+impl Host<Value> for Run<'_, '_> {
     type Extent = Extent;
 
     #[inline]
@@ -1044,16 +1093,13 @@ impl<const CONSTANT: bool> Host<Value> for Run<'_, '_, CONSTANT> {
                 ..*env
             };
             let code = env.plan.code(row.body);
-            let mut nested = Run::<CONSTANT> {
+            let mut nested = Run {
                 env: &nested_env,
                 observer: self.observer,
+                constant: self.constant,
                 code,
                 allowed_writes: &[],
-                constants: env
-                    .strings
-                    .constants
-                    .as_deref()
-                    .map(|pool| (pool, row.body.offset as usize)),
+                constants: Constants::for_code(env, code),
                 cursor: Reader::new(code),
                 out: Outcome::default(),
                 extents: std::mem::take(&mut self.extents),
@@ -1262,10 +1308,44 @@ impl<const CONSTANT: bool> Host<Value> for Run<'_, '_, CONSTANT> {
         Ok(f.arity())
     }
 
+    #[inline]
     fn call(&mut self, f: u64, stack: &[Value], at: usize, pc: usize) -> Result<Value, Trap> {
         let f = Stdlib::from_wire(f as u8).ok_or(Trap::Malformed { pc })?;
         let op = Opcode::Call;
         let call_args = &stack[at..];
+        match f {
+            Stdlib::Floor => {
+                return match call_args {
+                    [Value::Number(n)] => Ok(Value::Number(n.floor())),
+                    _ => Err(Trap::TypeMismatch { pc, op }),
+                };
+            }
+            Stdlib::Max => {
+                return match call_args {
+                    [Value::Number(a), Value::Number(b)] => {
+                        Ok(Value::Number(stdlib::js_max(*a, *b)))
+                    }
+                    _ => Err(Trap::TypeMismatch { pc, op }),
+                };
+            }
+            Stdlib::Min => {
+                return match call_args {
+                    [Value::Number(a), Value::Number(b)] => {
+                        Ok(Value::Number(stdlib::js_min(*a, *b)))
+                    }
+                    _ => Err(Trap::TypeMismatch { pc, op }),
+                };
+            }
+            Stdlib::ToString => {
+                return match call_args {
+                    [Value::Number(n)] => Ok(fast::format_number_fast(*n)),
+                    [Value::Bool(b)] => Ok(Value::str(if *b { "true" } else { "false" })),
+                    [v] if v.is_str() => Ok(v.clone()),
+                    _ => Err(Trap::TypeMismatch { pc, op }),
+                };
+            }
+            _ => {}
+        }
         if f == Stdlib::Join {
             if let Some(Value::List(items)) = call_args.first() {
                 step(&mut self.steps, items.len(), pc)?;
@@ -1414,5 +1494,7 @@ impl Trap {
         }
     }
 }
+#[cfg(test)]
+mod fast_tests;
 #[cfg(test)]
 mod unsettled_tests;

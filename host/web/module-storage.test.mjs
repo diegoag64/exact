@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { modulePrelude } from '../web-js/glue.mjs';
-import { isolatedAbortSignal, moduleRealm, race, secretEnvironment, TASK_DELAYED_LOCKS } from './module-storage-harness.mjs';
+import { isolatedAbortSignal, moduleRealm, ORIGIN, race, secretEnvironment, TASK_DELAYED_LOCKS } from './module-storage-harness.mjs';
 
 const ROOT = resolve(import.meta.dir, '../..');
 // The runner's normalized set for `net.fetch https://api.castle.test` (as tests/it/request.rs's batch carries it).
@@ -268,10 +268,10 @@ test('a parked answer is asked again after another answer delivers its storage',
   const saved = Object.fromEntries(['fetch', 'document', 'location'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
   try {
     stageHostHelpers(dir);
-    for (const name of ['module-glue.js', 'storage.js', 'grant-admission.js', 'faults.js', 'navigation.js']) writeFileSync(resolve(dir, name), hostFixtureFile(resolve(ROOT, 'host/web', name)));
+    for (const name of ['module-glue.js', 'agent-stream.js', 'storage.js', 'grant-admission.js', 'faults.js', 'navigation.js']) writeFileSync(resolve(dir, name), hostFixtureFile(resolve(ROOT, 'host/web', name)));
     writeFileSync(resolve(dir, 'storage-environment.js'), `export const directories = Object.freeze({ data: 'app:/data', cache: 'app:/cache', temporary: 'app:/tmp' });
 export const storageKey = () => 'k'; export const agentStorageRefusal = 'no store'; export const agentReads = []; export const emptyRead = () => []; export const agentSeed = () => null;
-export const agentStream = () => null; export const keyStore = () => ({}); export const now = () => 0;
+export const keyStore = () => ({}); export const now = () => 0;
 export { refuseCodeFromStrings } from ${JSON.stringify(resolve(ROOT, 'host/web/storage-environment.js'))};`);
     // Each read lands when the test says, in the order issued.
     writeFileSync(resolve(dir, 'storage-fs.js'), `export const createFileSystem = () => ({
@@ -593,6 +593,21 @@ for (const placement of ['main', 'worker']) test(`${placement}: module read flag
       expect(result.externalRead).toBe(externalRead);
     }
   } finally { w.done(); environment.restore(); }
+}, 20000);
+
+// The prelude asks the door for a render's `locale` as it builds each fetched reply's headers (prelude.js
+// `responses`). A browser realm has none, and the question is no read of the device: a door that counted one
+// would make every source that fetches a reader of the store.
+for (const placement of ['main', 'worker']) test(`${placement}: the door counts a read for each of the device's facts and none for a fetched reply`, async () => {
+  const w = await moduleRealm(`if (source === 'feed') return fetch('https://api.castle.test/feed').then(r => r.text());
+    return source === 'host' ? exactHost() : source === 'process' ? typeof exactProcess().id : authCallback();`, { placement });
+  try {
+    expect((await w.ask('feed')).tag).toBe(1);
+    expect(await race(w.resume('feed'))).toMatchObject({ value: 'fresh', externalRead: false });
+    for (const [source, value] of [['host', 'web'], ['process', 'string'], ['callback', `${ORIGIN}/.exact/auth/callback`]]) {
+      expect(await race(w.ask(source))).toMatchObject({ value, externalRead: true });
+    }
+  } finally { w.done(); }
 }, 20000);
 
 // These are the real OAuth package, browser prelude, module turns and worker protocol. Only the

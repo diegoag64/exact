@@ -1,5 +1,5 @@
-import { views, ask, shownValue, host, INHERITED_CSS, now, root, iframeLoading, waiting, httpHelpers, loadGpuIfNeeded, heldNamed, loadAfterPaint, stageLoaded, loadStage, agentMode, gpuInPlay, register, seek, postSurface, deferFulfill, documentsGlue, picker, t0, log, readOut, presence, byTicket, writeIn, pageFacts, pageChanged, foldChanged, followOffset, pieces, moduleReady, SETTLE_DEADLINE_MS, mediaAttached, GLIDE_BOUND_MS, collections, settleCandidate } from "../glue.js";
-import { inertAncestor, routeFlags, navigation, environment, preferFold, FOLD_EVENT, preferDisplayMode, foldEnv, typedControl, settleValue } from "../navigation.js";
+import { views, ask, shownValue, host, INHERITED_CSS, now, root, iframeLoading, waiting, httpHelpers, loadGpuIfNeeded, heldNamed, loadAfterPaint, stageLoaded, loadStage, agentMode, gpuInPlay, register, seek, postSurface, deferFulfill, documentsGlue, picker, t0, log, readOut, presence, byTicket, writeIn, pageFacts, pageChanged, notifyKeyboardGeometry, foldChanged, followOffset, pieces, moduleReady, SETTLE_DEADLINE_MS, mediaAttached, GLIDE_BOUND_MS, collections, settleCandidate } from "../glue.js";
+import { inertAncestor, routeFlags, navigation, environment, keyboardInset, preferKeyboardHeight, preferFold, FOLD_EVENT, preferDisplayMode, foldEnv, typedControl, settleValue, faultOperationError } from "../navigation.js";
 import { applyBatch, sendBatch } from "./commit.js";
 import { replacements } from "./boot.js";
 import { loadOnce } from '../load-once.js';
@@ -337,7 +337,13 @@ function agentReply(request) {
     // the agent's clock presents no frame, but lends it to the wall for a live window (LLP 1079 D4)
     switch (request.op) {
       case "state": {
-        const st = ask(request);
+        // Each live password input's text, which the runner masks in its reply: typed text no binding holds is the DOM's.
+        const passwords = [];
+        for (const el of views.values()) {
+          // Match the TextEncoder conversion of the input event's text at the wasm boundary.
+          if (el instanceof HTMLInputElement && el.type === "password" && el.value) passwords.push(el.value.toWellFormed());
+        }
+        const st = ask({ ...request, passwords });
         if (st.error) {
           return st;
         }
@@ -403,7 +409,7 @@ function agentReply(request) {
           responder: active ? active.localName : null,
           pending: null
         };
-        const overlap = Math.max(0, innerHeight - (globalThis.visualViewport?.height ?? innerHeight));
+        const overlap = keyboardInset();
         const policy = document.querySelector("[interactiveWidget]")?.getAttribute("interactiveWidget") ?? "resizes-visual";
         st.keyboard = {
           visible: overlap > 0,
@@ -482,17 +488,42 @@ function agentReply(request) {
         // @ref LLP 1080.001 D1, D2
         return tagged(reply);
       }
+      case "keyboard": {
+        if (request.await != null) {
+          return tagged({ error: "await keyboard: web has no keyboard resting samples; use `keyboard height <points>` to drive keyboard geometry changes" });
+        }
+        if (request.clear !== true && typeof request.height !== "number") {
+          return tagged({ malformed: true, error: "keyboard: expected height <points>, clear, or await" });
+        }
+        try {
+          const height = preferKeyboardHeight(request.clear === true ? null : request.height);
+          pageChanged();
+          notifyKeyboardGeometry();
+          return tagged({ keyboard: { height, synthetic: request.clear !== true } });
+        } catch (e) {
+          return tagged({
+            error: e.message,
+            ...e.malformed === true ? { malformed: true } : {}
+          });
+        }
+      }
       case "midi":
       case "prefer": {
-        if (request.faults && "dropStream" in request.faults) {
-          const reply = ask(request);
-          if (!Array.isArray(reply.ops)) return { error: reply.error ?? "drop stream is unavailable on this wasm host" };
-          const { batch } = applyBatch(reply);
-          return batch.error == null ? tagged({ dropped: true }) : { error: batch.error };
-        }
         if (request.faults) {
-          if ("failSource" in request.faults || "passSource" in request.faults || "answerSource" in request.faults) return tagged(ask(request));
-          return loadAfterPaint("./faults.js", "faults").then((m) => tagged(m.faultOp(request.faults)));
+          const faults = request.faults;
+          const refused = faultOperationError(faults, true);
+          if (refused) return tagged(refused);
+          if ("dropStream" in faults) {
+            const reply = ask(request);
+            if (!Array.isArray(reply.ops)) return { error: reply.error ?? "drop stream is unavailable on this wasm host" };
+            const { batch } = applyBatch(reply);
+            return batch.error == null ? tagged({ dropped: true }) : { error: batch.error };
+          }
+          if ("hold" in faults || "release" in faults) {
+            return { error: "hold fetch / release fetch is not supported on the wasm web host; use the JS web host or a native host" };
+          }
+          if ("failSource" in faults || "passSource" in faults || "answerSource" in faults) return tagged(ask(request));
+          return loadAfterPaint("./faults.js", "faults").then((m) => tagged(m.faultOp(faults)));
         }
         /* LLP 1103 D3: a fetch fault, a form of `prefer` */
         if (request.op === "midi" || request.midi) {

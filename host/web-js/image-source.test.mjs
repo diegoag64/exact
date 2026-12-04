@@ -3,7 +3,7 @@
 // in a browser, under the agent, and as served pages.
 import { afterAll, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { open } from '../../scripts/agent.mjs';
@@ -452,8 +452,7 @@ engineTest.chromium('chromium: a served symbol is the markup a plan with symbols
   expect(served).toContain(' data-symbol-source="symbol:share"');
   expect(dists.map(dist => !!chunkOf(dist))).toEqual([true, false]);
 
-  // Every attribute of the picture that changes while the page starts, but its style, where the mask goes: the
-  // placeholder's `src`, in both. The chunk is asked for as the entry starts, and the page is adopted without it.
+  // The chunk is asked for as the entry starts. The page adopts the served mask and source while it waits.
   const writes = async (dist, chunk) => {
     const late = heldChunk(), requests = [], server = serve(dist, requests, late), browser = await suiteBrowser('chromium');
     try {
@@ -467,7 +466,7 @@ engineTest.chromium('chromium: a served symbol is the markup a plan with symbols
       await booted(page);
       if (chunk) expect([requests.includes(`/${chunkOf(dist)}`), ...await page.evaluate(() => [typeof exact.refreshSymbols, writes])]).toEqual([true, 'undefined', []]);
       late.release();
-      await page.waitForFunction(() => !!document.querySelector('[data-testid="pic"]').style.getPropertyValue('--exact-symbol-mask'));
+      await page.waitForFunction(() => !!document.querySelector('[data-testid="pic"]').style.getPropertyValue('--exact-symbol-fit'));
       await twoFrames(page);
       return await page.evaluate(() => writes);
     } finally { late.release(); await browser.close(); server.stop(true); }
@@ -491,4 +490,77 @@ for (const engine of ['chromium', 'webkit']) engineTest[engine](`${engine}: a se
     await twoFrames(page);
     expect([await shown(page), await marks()]).toEqual([{ ...file, loads: '1', symbols: 'function' }, ['data-symbol-sized']]);
   } finally { late.release(); await browser.close(); server.stop(true); }
+}, 90000);
+
+// GitHub #3281's app, as a development build: its plan binds a tinted picture's source and reads `exactTime()`, and
+// Rolldown gives image-pass.js a chunk of its own, which the browser runs before the entry has filled the runtime link.
+const OWN_CHUNK = `shape Now
+  epochAtZero: number
+
+component App
+  resource now = exactTime() as shape Now
+  view
+    image (now.epochAtZero > 0 ? "assets/a.svg" : "assets/b.svg") -exact-tint-color="currentcolor" width=16 height=16 testId="pic"
+`;
+let ownChunk;
+for (const engine of ['chromium', 'webkit']) engineTest[engine](`${engine}: a page boots where image-pass.js is a chunk that runs before the entry`, async () => {
+  const dist = (ownChunk ??= build('own-chunk', OWN_CHUNK, 'js')), server = serve(dist), browser = await suiteBrowser(engine);
+  try {
+    // Without that chunk the page boots whatever the module reads as it loads.
+    expect(readdirSync(dist).filter(name => /^image-pass-.*\.js$/.test(name)).length).toBe(1);
+    const page = await browser.newPage(), errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.goto(server.url.href);
+    await page.waitForFunction(() => globalThis.exact?.ready === true);
+    const template = await page.evaluate(() => {
+      const e = document.querySelector('[data-testid="pic"]');
+      return [e.hasAttribute('data-exact-tinted'), e.style.getPropertyValue('mask-image') === `url(${JSON.stringify(e.getAttribute('src'))})`];
+    });
+    expect([engine, template, errors]).toEqual([engine, [true, true], []]);
+  } finally { await browser.close(); server.stop(true); }
+}, 90000);
+
+// GitHub #2652: what the pictures cost a served page's start. The build tells the pass which classes tint and which
+// pictures a rule can fit by their box (symbols.rs `Sheet`), so the page reads no rule of its sheets; and the pass
+// that follows the adopting commit waits for the frame, so the start's task reads no picture's computed style. (The
+// `load` handler is what starts the page before a reader's input.)
+const SERVED_RASTERS = `${ROUTES}component App
+  state loads = 0
+  action loaded
+    loads = loads + 1
+  view
+    column
+      image "assets/a.svg" width=80 height=40 -exact-tint-color="#ff0000" load=loaded testId="plain"
+      image "assets/a.svg" width=80 height=40 object-fit="scale-down" -exact-tint-color="#ff0000" testId="boxed"
+`;
+let servedRasters;
+for (const engine of ['chromium', 'webkit']) engineTest[engine](`${engine}: a served page's tinted pictures are fitted in the frame after it is adopted, and no sheet's rules are read`, async () => {
+  const dist = (servedRasters ??= build('served-rasters', SERVED_RASTERS, 'js')), server = serve(dist), browser = await suiteBrowser(engine);
+  try {
+    const page = await browser.newPage(), errors = [];
+    page.on('pageerror', error => errors.push(String(error)));
+    await page.addInitScript(() => {
+      // Each read of a picture's computed style in order, by whether a frame's callback made it; and each read of a
+      // sheet's rules.
+      globalThis.reads = []; globalThis.rules = 0;
+      let inFrame = false;
+      const computed = window.getComputedStyle, frame = window.requestAnimationFrame;
+      window.getComputedStyle = function (el, ...rest) { if (el?.localName === 'img') reads.push(`${el.dataset.testid} ${inFrame ? 'frame' : 'task'}`); return computed.call(this, el, ...rest); };
+      window.requestAnimationFrame = f => frame.call(window, t => { inFrame = true; try { f(t); } finally { inFrame = false; } });
+      const sheet = Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, 'cssRules');
+      Object.defineProperty(CSSStyleSheet.prototype, 'cssRules', { ...sheet, get() { rules++; return sheet.get.call(this); } });
+    });
+    await page.goto(server.url.href);
+    await booted(page);
+    await twoFrames(page);
+    const seen = await page.evaluate(() => ({
+      first: [...new Set(reads.slice(0, reads.findIndex(read => !read.endsWith(' frame')) >>> 0))], rules,
+      fitted: !!document.querySelector('[data-testid="boxed"]').style.getPropertyValue('--exact-tint-fit'),
+      masks: [...document.images].map(i => i.style.getPropertyValue('mask-image')),
+    }));
+    // The reads that come before any task's are the first pass's, of both pictures: one whose mask is its class's
+    // and one a rule can fit by its box (image-pass.js `unfit`). A later task's read, such as the one a picture's
+    // `load` makes, is not the start's.
+    expect([engine, seen, errors]).toEqual([engine, { first: ['plain frame', 'boxed frame'], rules: 0, fitted: true, masks: ['', ''] }, []]);
+  } finally { await browser.close(); server.stop(true); }
 }, 90000);

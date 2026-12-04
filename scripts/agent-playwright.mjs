@@ -249,6 +249,19 @@ export function poolBrowsers() {
   };
 }
 
+/** Pass an agent request through Playwright's `page.evaluate`, preserving `__proto__` keys and non-JSON values on `req.faults`. */
+export async function evaluateAgentRequest(page, req) {
+  const faultEntries = req.faults && typeof req.faults === 'object' && !Array.isArray(req.faults)
+    ? Object.entries(req.faults)
+    : null;
+  return JSON.parse(await page.evaluate(
+    ([request, entries]) => globalThis.exact.agentSettled(
+      entries ? { ...request, faults: Object.fromEntries(entries) } : request,
+    ).then(JSON.stringify),
+    [faultEntries ? { ...req, faults: null } : req, faultEntries],
+  ));
+}
+
 /** Open Firefox or WebKit through Playwright. The page still owns Exact's
  * deterministic runner/motion clock; Playwright carries only browser IO. */
 export async function openPlaywrightWeb({ browser: name, plan, world, size, url: pageURL, app, webDist, onProcess, reuse, storage, facts: givenFacts, parity = '', port = null, env = process.env }) {
@@ -276,7 +289,9 @@ export async function openPlaywrightWeb({ browser: name, plan, world, size, url:
       onProcess?.(browserServer.process());
       browser = await playwright[name].connect(browserServer.wsEndpoint());
     }
-    context = await browser.newContext({ ...net.context, viewport: { width: size[0], height: size[1] }, screen: { width: size[0], height: size[1] }, deviceScaleFactor: 1, hasTouch: false /* fine pointer and hover, as Chrome's oracle; input is the mouse's */, colorScheme: 'light', reducedMotion: 'no-preference', contrast: 'no-preference' });
+    // Firefox's Browser.setTimezoneOverride refuses Etc/UTC; pass UTC there.
+    const timezoneId = name === 'firefox' && facts.timeZone === 'Etc/UTC' ? 'UTC' : facts.timeZone;
+    context = await browser.newContext({ ...net.context, timezoneId, viewport: { width: size[0], height: size[1] }, screen: { width: size[0], height: size[1] }, deviceScaleFactor: 1, hasTouch: false /* fine pointer and hover, as Chrome's oracle; input is the mouse's */, colorScheme: 'light', reducedMotion: 'no-preference', contrast: 'no-preference' });
     page = await context.newPage();
   } catch (error) {
     await context?.close().catch(() => {});
@@ -371,7 +386,7 @@ export async function openPlaywrightWeb({ browser: name, plan, world, size, url:
       }
       if (req.op === 'tap' && req.back !== undefined) { const r = await backLayer(req, { evaluate, escape: () => page.keyboard.press('Escape'), frame }); if (r) return r; } // an open dialog's Escape, else the page's Back (LLP 1116.006 D4)
       if (req.op === 'clock' && await page.evaluate(() => typeof ImageDecoder === 'undefined' && [...document.images].some(i => /\.(gif|webp)(?:[?#]|$)/i.test(i.currentSrc || i.src)))) throw new Error(`${name} clock refuses: this engine has no ImageDecoder, so an animated GIF/WebP would run on wall time`);
-      return JSON.parse(await page.evaluate(req => globalThis.exact.agentSettled(req).then(JSON.stringify), req));
+      return evaluateAgentRequest(page, req);
     };
     const ask = req => rawAsk(req).then(MalformedOperation.reply);
     const heldKeys = new Map();

@@ -209,7 +209,7 @@ pub(crate) fn mapped_bounds(h: &[f32; 9], r: Rect4) -> Option<Rect4> {
     Some((b.0, b.1, b.2 - b.0, b.3 - b.1))
 }
 
-fn spatial_matrix(
+pub(super) fn spatial_matrix(
     parent: Option<(NodeRef<'_>, exact_kernel::Frame)>,
     node: &exact_kernel::NodeRef<'_>,
     p: &Presented,
@@ -281,7 +281,7 @@ pub(super) fn mapping_at(
     }
 }
 
-fn plane(m: &M4) -> [f32; 9] {
+pub(super) fn plane(m: &M4) -> [f32; 9] {
     [
         m[0][0], m[0][1], m[0][3], m[1][0], m[1][1], m[1][3], m[3][0], m[3][1], m[3][3],
     ]
@@ -394,24 +394,7 @@ impl Painter {
                 self.backend
                     .push_clip(&Shape::rect(island), Transform::identity());
                 let flatten = self.flatten.replace(node.id);
-                let mut child_walk = Walk {
-                    scene: walk.scene,
-                    scrollbar_cover: walk.scrollbar_cover,
-                    scroll_grids: walk.scroll_grids.clone(),
-                    hit_space: None,
-                    boxes: Vec::new(),
-                    text: BTreeMap::new(),
-                    fields: HashMap::new(),
-                    inline: HashMap::new(),
-                    skip: None,
-                    replay: None,
-                    ranks: Rc::clone(&walk.ranks),
-                    reveal: walk.reveal,
-                    alerts: Rc::clone(&walk.alerts),
-                    dialog: walk.dialog,
-                    fixed: fixed::FixedWalk::default(),
-                    native_passes: std::mem::take(&mut walk.native_passes),
-                };
+                let mut child_walk = walk.apart();
                 self.without_grid(true, |painter| {
                     painter.node_at(
                         &mut child_walk,
@@ -448,6 +431,8 @@ impl Painter {
         painter.grid_suspended = true;
         painter.flatten = Some(node.id);
         painter.boxless_native = self.boxless_capture(walk.scene.kernel);
+        painter.lift.ghost = self.lift.ghost;
+        painter.apart_pass_roots.clone_from(&self.apart_pass_roots);
         // An offscreen subtree includes the same outgoing drawings as the
         // live walk, under this plane's current placement and compositing.
         painter.stage = std::mem::take(&mut self.stage);
@@ -462,24 +447,7 @@ impl Painter {
         painter
             .backend
             .begin(painter.viewport.0, painter.viewport.1, self.scale);
-        let mut child_walk = Walk {
-            scene: walk.scene,
-            scrollbar_cover: walk.scrollbar_cover,
-            scroll_grids: walk.scroll_grids.clone(),
-            hit_space: None,
-            boxes: Vec::new(),
-            text: BTreeMap::new(),
-            fields: HashMap::new(),
-            inline: HashMap::new(),
-            skip: None,
-            replay: None,
-            ranks: Rc::clone(&walk.ranks),
-            reveal: walk.reveal,
-            alerts: Rc::clone(&walk.alerts),
-            dialog: walk.dialog,
-            fixed: fixed::FixedWalk::default(),
-            native_passes: std::mem::take(&mut walk.native_passes),
-        };
+        let mut child_walk = walk.apart();
         painter.node_at(
             &mut child_walk,
             node.id,
@@ -515,14 +483,10 @@ fn project(
     hit_inv: [f32; 9],
     hit_clip: Option<Rect4>,
 ) {
-    walk.native_passes = child_walk.native_passes;
-    walk.text.extend(child_walk.text);
-    walk.fields.extend(child_walk.fields);
-    walk.inline.extend(child_walk.inline);
-    for b in child_walk.boxes {
+    for b in walk.gather(child_walk) {
         let hit = project_box(b.for_hit(), hit_inv, hit_clip);
         let mut b = project_box(b, inv, clip);
-        b.hit = Some(hit.geometry());
+        b.hit = Some(Box::new(hit.geometry()));
         walk.boxes.push(b);
     }
 }
@@ -531,7 +495,7 @@ fn project_box(mut b: PaintedBox, inv: [f32; 9], clip: Option<Rect4>) -> Painted
     b.map_clips(inv);
     let planes = [[0., 0., 1.]; 2];
     // Compose nested planes and keep clips in the plane that owns them.
-    let (local, local_clip, inv, planes) = match b.projective {
+    let (local, local_clip, inv, planes) = match b.projective.as_deref().copied() {
         Some((inner, r, c, p)) => {
             let mid = b.clip.and_then(|m| mapped_bounds(&inner, m));
             let c = match (c, mid) {
@@ -545,7 +509,7 @@ fn project_box(mut b: PaintedBox, inv: [f32; 9], clip: Option<Rect4>) -> Painted
     if let Some(map) = crate::placement::inverse(inv) {
         b.rect = crate::placement::clipped_bounds(&map, planes, local);
     }
-    b.projective = Some((inv, local, local_clip, planes));
+    b.projective = Some(Box::new((inv, local, local_clip, planes)));
     b.clip = clip;
     b
 }
@@ -556,7 +520,7 @@ impl PaintedBox {
     pub(crate) fn scroll_mapping(&self) -> Option<[f32; 9]> {
         let ts = self.affine.map_or(Transform::identity(), |(ts, _)| ts);
         let affine = [ts.sx, ts.kx, ts.tx, ts.ky, ts.sy, ts.ty, 0., 0., 1.];
-        match self.projective {
+        match self.projective.as_deref().copied() {
             Some((inv, ..)) => Some(space::mul3(&crate::placement::inverse(inv)?, &affine)),
             None => Some(affine),
         }
@@ -564,14 +528,18 @@ impl PaintedBox {
 
     pub(crate) fn scroll_rect(&self) -> Rect4 {
         self.affine.map_or_else(
-            || self.projective.map_or(self.rect, |(_, rect, ..)| rect),
+            || {
+                self.projective
+                    .as_deref()
+                    .map_or(self.rect, |&(_, rect, ..)| rect)
+            },
             |(_, rect)| rect,
         )
     }
 
     /// Bounds in a scroll container's plane, retaining the painter's depth clipping.
     pub(crate) fn scroll_bounds(&self, mapping: &[f32; 9]) -> Option<Rect4> {
-        let Some((_, _, _, planes)) = self.projective else {
+        let Some(&(_, _, _, planes)) = self.projective.as_deref() else {
             return space::mapped_bounds(mapping, self.scroll_rect());
         };
         // Depth planes are in the projective island, after the affine transform.
@@ -597,7 +565,9 @@ impl PaintedBox {
         let hit = self.hit.take().and_then(|hit| {
             let mut b = self.clone();
             b.hit = Some(hit);
-            b.for_hit().with_scroll_rect(rect).map(|b| b.geometry())
+            b.for_hit()
+                .with_scroll_rect(rect)
+                .map(|b| Box::new(b.geometry()))
         });
         let local = if let Some((ts, local)) = self.affine.as_mut() {
             *local = rect;
@@ -605,7 +575,7 @@ impl PaintedBox {
         } else {
             rect
         };
-        if let Some((_, bounds, _, _)) = self.projective.as_mut() {
+        if let Some((_, bounds, _, _)) = self.projective.as_deref_mut() {
             *bounds = local;
         }
         self.rect = rect;
@@ -916,6 +886,13 @@ pub(crate) fn content_extent_with(
 }
 
 impl PaintedBox {
+    pub(super) fn clip_within(&mut self, clip: Option<Rect4>) {
+        self.clip = super::rows::within(self.clip, clip);
+        if let Some(hit) = self.hit.as_mut() {
+            hit.clip = super::rows::within(hit.clip, clip);
+        }
+    }
+
     pub(super) fn place_row(&mut self, dx: f32, dy: f32) {
         let translate = |(x, y, w, h): Rect4| (x + dx, y + dy, w, h);
         let mapping = |(ts, rect): (Transform, Rect4)| (ts.post_translate(dx, dy), rect);
@@ -923,7 +900,7 @@ impl PaintedBox {
         self.translate_clips(dx, dy);
         self.rect = translate(self.rect);
         self.clip = self.clip.map(translate);
-        if let Some((inv, ..)) = &mut self.projective {
+        if let Some((inv, ..)) = self.projective.as_deref_mut() {
             *inv = mul3(inv, &unplace);
         } else {
             self.affine = self.affine.map(mapping);
@@ -934,7 +911,7 @@ impl PaintedBox {
             }
             hit.rect = translate(hit.rect);
             hit.clip = hit.clip.map(translate);
-            if let Some((inv, ..)) = &mut hit.projective {
+            if let Some((inv, ..)) = hit.projective.as_deref_mut() {
                 *inv = mul3(inv, &unplace);
             } else {
                 hit.affine = hit.affine.map(mapping);

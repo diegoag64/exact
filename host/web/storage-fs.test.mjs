@@ -1,17 +1,20 @@
-import { expect, test } from 'bun:test';
+import { expect } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { suiteBrowser } from '../../scripts/agent-launch.mjs';
+import { engineTests } from '../../scripts/coverage.mjs';
 
-// `fn(arg)` in a browser page that serves this directory's modules.
-async function inPage(fn, arg) {
+const { chromium: test, webkit } = await engineTests(['chromium', 'webkit']);
+
+// `fn(arg)` in a page of `engine`'s browser that serves this directory's modules.
+async function inPage(fn, arg, engine) {
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
     const path = new URL(request.url).pathname;
     if (path.endsWith('.js')) return new Response(readFileSync(resolve(import.meta.dirname, path.slice(1))),
       { headers: { 'content-type': 'text/javascript' } });
     return new Response('<!doctype html>');
   } });
-  const browser = await suiteBrowser();
+  const browser = await suiteBrowser(engine);
   try {
     const page = await browser.newPage();
     await page.goto(`http://127.0.0.1:${server.port}`);
@@ -124,3 +127,88 @@ test('known-folder paths refuse with NotSupportedError before browser app storag
   });
   expect(result).toEqual(Array(7).fill(['NotSupportedError', 'failed', 'NotSupportedError: well-known folders are unavailable on this host']));
 });
+
+test('putBlob falls back to ArrayBuffer when IndexedDB refuses Blob puts, keeping MIME types and refusal checks', async () => {
+  const result = await inPage(async () => {
+    const { createFileStore } = await import('/storage-fs.js');
+    const originalPut = IDBObjectStore.prototype.put;
+    let blobPutAttempts = 0;
+    let failMode = 'blob';
+    IDBObjectStore.prototype.put = function (value, ...rest) {
+      if (value?.contents instanceof Blob) {
+        blobPutAttempts++;
+        if (failMode === 'blob') throw new DOMException('Error preparing Blob/File data to be stored in object store', 'UnknownError');
+        if (failMode === 'quota') throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      }
+      return originalPut.call(this, value, ...rest);
+    };
+    const store = createFileStore('webkit-private-fallback');
+    try {
+      const payload = new Uint8Array([1, 2, 3, 4]);
+      await store.putBlob('app:/cache/typed.png', new File([payload], 'a.png', { type: 'image/png' }));
+      await store.putBlob('app:/cache/untyped.png', new Blob([payload]));
+      await store.copyFile('app:/cache/typed.png', 'app:/cache/copied.png');
+      await store.appendFile('app:/cache/typed.png', new Uint8Array([5]));
+      const typed = await store.blob('app:/cache/typed.png', 'application/octet-stream');
+      const untyped = await store.blob('app:/cache/untyped.png', 'image/webp');
+      const copied = await store.blob('app:/cache/copied.png', '');
+      const refused = await store.putBlob('app:/cache/refused.png', new Blob([payload]), () => new Error('stopped')).then(() => 'ok', e => e.message);
+      // QuotaExceededError must never trigger fallback on a fresh store.
+      failMode = 'quota';
+      const quotaStore = createFileStore('webkit-quota-check');
+      let quotaErr;
+      try {
+        await quotaStore.putBlob('app:/cache/q.png', new Blob([payload]));
+      } catch (e) { quotaErr = e.message; }
+      finally { quotaStore.close(); }
+      return {
+        blobPutAttempts,
+        typedBytes: Array.from(new Uint8Array(await typed.blob.arrayBuffer())),
+        typedType: typed.blob.type,
+        untypedType: untyped.blob.type,
+        copiedType: copied.blob.type,
+        refused,
+        quotaErr,
+      };
+    } finally {
+      IDBObjectStore.prototype.put = originalPut;
+      store.close();
+    }
+  });
+  expect(result).toEqual({
+    blobPutAttempts: 2,
+    typedBytes: [1, 2, 3, 4, 5],
+    typedType: 'image/png',
+    untypedType: 'image/webp',
+    copiedType: 'image/png',
+    refused: 'stopped',
+    quotaErr: 'Quota exceeded',
+  });
+}, 60_000);
+
+// WebKit's own refusal: `put` returns, then its request fails and the transaction
+// aborts. It refuses only in an ephemeral session, which a Playwright context is
+// and a private window in Safari is too.
+webkit('a picked File is stored in a WebKit session that refuses a Blob', async () => {
+  const result = await inPage(async () => {
+    const { createFileStore } = await import('/storage-fs.js');
+    const refusal = await new Promise((done, failed) => {
+      const open = indexedDB.open('blob-refusal');
+      open.onerror = () => failed(open.error);
+      open.onupgradeneeded = () => open.result.createObjectStore('files');
+      open.onsuccess = () => {
+        const transaction = open.result.transaction('files', 'readwrite');
+        transaction.objectStore('files').put(new Blob(['a']), 'a');
+        transaction.oncomplete = () => done('stored');
+        transaction.onabort = () => done(transaction.error.name);
+      };
+    });
+    const store = createFileStore('webkit-ephemeral');
+    try {
+      await store.putBlob('app:/cache/picked.png', new File([new Uint8Array([1, 2, 3, 4])], 'picked.png', { type: 'image/png' }));
+      const { blob } = await store.blob('app:/cache/picked.png', 'application/octet-stream');
+      return { refusal, bytes: Array.from(new Uint8Array(await store.readFile('app:/cache/picked.png'))), type: blob.type };
+    } finally { store.close(); }
+  }, undefined, 'webkit');
+  expect(result).toEqual({ refusal: 'UnknownError', bytes: [1, 2, 3, 4], type: 'image/png' });
+}, 60_000);

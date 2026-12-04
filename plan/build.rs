@@ -861,7 +861,14 @@ fn main() {
         } else {
             rust_type(&parse_codec(&f.codec))
         };
-        let _ = writeln!(w, "    pub {}: {ty},", f.name);
+        // `lang` stays crate-private so external readers go through `Plan::manifest_lang()`
+        // and never miss its `"en"` default (LLP 1069.000 D2).
+        let vis = if f.name == "lang" {
+            "pub(crate)"
+        } else {
+            "pub"
+        };
+        let _ = writeln!(w, "    {vis} {}: {ty},", f.name);
     }
     let _ = writeln!(w, "    /// Interned strings.");
     let _ = writeln!(w, "    pub strings: crate::pool::Strings,");
@@ -869,7 +876,7 @@ fn main() {
         w,
         "    /// Bytecode pool: borrowed from a static plan's bytes, else owned."
     );
-    let _ = writeln!(w, "    pub code: std::borrow::Cow<'static, [u8]>,");
+    let _ = writeln!(w, "    pub(crate) code: std::borrow::Cow<'static, [u8]>,");
     let _ = writeln!(
         w,
         "    /// Data pool (compiled values): borrowed from a static plan's bytes, else owned."
@@ -921,6 +928,14 @@ fn main() {
     );
     let _ = writeln!(w, "    /// The bytes of one code range.");
     let _ = writeln!(w, "    pub fn code(&self, c: Code) -> &[u8] {{ &self.code[c.offset as usize..(c.offset + c.len) as usize] }}");
+    let _ = writeln!(
+        w,
+        "    /// The encoded bytecode pool for wire-size accounting and the runner's decode cache."
+    );
+    let _ = writeln!(
+        w,
+        "    #[inline] pub fn wire_code_pool(&self) -> &[u8] {{ &self.code }}"
+    );
     let _ = writeln!(w, "    /// The bytes of one data range.");
     let _ = writeln!(w, "    pub fn bytes(&self, b: Bytes) -> &[u8] {{ &self.data[b.offset as usize..(b.offset + b.len) as usize] }}");
     // Every code range a row names: what a scan of the plan's calls walks,

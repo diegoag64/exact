@@ -1,16 +1,19 @@
 import { hostFixtureFile as readFileSync } from './glue-fixture.mjs';
 import { test, expect } from 'bun:test';
 import { suiteBrowser } from '../../../scripts/agent-launch.mjs';
-import { glueClosure, glueDeclarations, glueNode } from './glue-fixture.mjs';
+import { glueClosure, glueDeclarations, glueImports, glueNode, glueStandIns } from './glue-fixture.mjs';
 
 const glue = readFileSync(new URL('../glue.js', import.meta.url), 'utf8');
 const gpuListen = glueClosure(readFileSync(new URL('../gpu-glue.js', import.meta.url), 'utf8'), ['listen'],
   ['live', 'exact', 'gpu', 'messages', 'schedule', 'inertAncestor']);
 // Execute the wasm host's actual entry points with only the runner and unrelated
 // presenters stubbed. The browser owns dialog, popover, inert and scrolling behavior.
-const shown = glueNode(glue, node => node.type === 'Property' && node.key.name === 'shown' && node.value);
-const agent = glueDeclarations(glue, ['agentReply']);
-const props = glueDeclarations(glue, ['applyProps']);
+const names = ['agentReply', 'applyProps'];
+const entries = `${glueDeclarations(glue, names)}
+  const shown = ${glueNode(glue, node => node.type === 'Property' && node.key.name === 'shown' && node.value)};`;
+// The entry points read navigation.js through the glue's own imports of it. Any other glue binding they read is the
+// page's double, or inert.
+const imports = glueImports(glue, entries);
 const html = `<style>dialog { max-height: 240px; overflow: auto; }</style>
 <main id="exact-root">
   <button id="page" data-match>Page</button>
@@ -29,19 +32,16 @@ const html = `<style>dialog { max-height: 240px; overflow: auto; }</style>
   <div inert><dialog id="popover-dialog" popover="manual" data-match>Inert popover</dialog></div>
 </main>
 <script type="module">
-  import * as nav from '/navigation.js';
-  import { backButton } from '/input-glue.js';
-  import { reveal } from '/agent-input.js';
+  ${imports.code}
   import '/document-glue.js';
-  const { inertAncestor, modalLayers, contextAt, editMenu, liveById } = nav;
+  ${glueStandIns(glue, names, imports.names)}
+  {
+  const { backButton } = await import('/input-glue.js'), { reveal } = await import('/agent-input.js');
   const root = document.getElementById('exact-root');
   const views = new Map([...root.querySelectorAll('[id]')].map(el => [el.id, el]));
-  const wasm = {}, inputReady = true, agentMode = false, tagged = reply => reply, syncMedia = () => {}, syncMarkup = () => {};
-  const host = { wasm, inputReady, backButton, reveal };
-  ${agent}
-  ${props}
-  let structuralModalLayers;
-  const shown = ${shown};
+  const agentMode = false, tagged = reply => reply;
+  const host = { wasm: {}, inputReady: true, backButton, reveal };
+  ${entries}
   window.read = () => [...root.querySelectorAll('[data-match]')].filter((el, index) => shown(el.id, index === 0)).map(el => el.id);
   window.readCandidates = count => {
     const candidates = [...root.querySelectorAll('[data-candidate]')].slice(0, count);
@@ -55,16 +55,20 @@ const html = `<style>dialog { max-height: 240px; overflow: auto; }</style>
   };
   window.agent = agentReply;
   applyProps(views.get('inside'), { contextpopover: 'inner-pop' }, []);
-  window.listenGPU = (host, canvas) => {
-    const entry = { host, el: canvas, view: 1, id: 1 }, events = [];
-    const live = () => entry, exact = { now: () => 0 };
-    const gpu = { gpu_input: (_, json) => { events.push(JSON.parse(json)); return true; } };
-    const messages = () => {}, schedule = () => {};
-    ${gpuListen}
-    listen(entry);
-    return { events, stop: () => entry.unlisten() };
-  };
+  {
+    const { inertAncestor } = await import('/navigation.js'); // gpu-glue.js's listen reads it, whether or not the entry points do
+    window.listenGPU = (host, canvas) => {
+      const entry = { host, el: canvas, view: 1, id: 1 }, events = [];
+      const live = () => entry, exact = { now: () => 0 };
+      const gpu = { gpu_input: (_, json) => { events.push(JSON.parse(json)); return true; } };
+      const messages = () => {}, schedule = () => {};
+      ${gpuListen}
+      listen(entry);
+      return { events, stop: () => entry.unlisten() };
+    };
+  }
   window.ready = true;
+  }
 </script>`;
 
 async function inBrowser(run) {
@@ -197,12 +201,12 @@ test('wasm shown retains the front modal and later popovers in tree order', () =
     return snapshots;
   });
   expect(snapshots).toEqual({
-    page: ['page'], lower: ['lower', 'outer-pop'],
+    page: ['page'], lower: ['lower'],
     upper: ['upper', 'inside', 'inner-pop', 'below'],
     escape: ['upper', 'inside', 'inner-pop', 'below'],
     ownInert: ['upper', 'inside', 'below'], inertModal: [],
-    reopened: ['upper', 'inside', 'inner-pop', 'below', 'outer-pop'],
-    hiddenAncestor: ['outer-pop'], closedUpper: ['lower', 'outer-pop'],
+    reopened: ['upper', 'inside', 'inner-pop', 'below'],
+    hiddenAncestor: [], closedUpper: ['lower'],
     closedAll: ['page', 'outer-pop'], cancelled: ['page', 'outer-pop'], removed: ['page'],
   });
 }), 30000);
@@ -298,9 +302,13 @@ test('keyboard shortcuts respect open modal dialogs when focus is outside them a
     const insideBtn = document.getElementById('inside');
     const dialog = document.getElementById('upper');
     const outerPop = document.getElementById('outer-pop');
-    const popBtn = document.createElement('button');
-    popBtn.id = 'pop-btn'; popBtn.textContent = 'Pop'; popBtn.setAttribute('aria-keyshortcuts', 'Control+P');
-    outerPop.append(popBtn);
+    const innerPop = document.getElementById('inner-pop');
+    const outerBtn = document.createElement('button');
+    outerBtn.id = 'outer-btn'; outerBtn.textContent = 'Outer'; outerBtn.setAttribute('aria-keyshortcuts', 'Control+P');
+    outerPop.append(outerBtn);
+    const innerBtn = document.createElement('button');
+    innerBtn.id = 'inner-btn'; innerBtn.textContent = 'Inner'; innerBtn.setAttribute('aria-keyshortcuts', 'Control+S Control+P');
+    innerPop.append(innerBtn);
     const hiddenSheet = document.createElement('div');
     hiddenSheet.setAttribute('aria-modal', 'true');
     hiddenSheet.style.cssText = 'width:100px;height:100px;visibility:hidden';
@@ -308,7 +316,7 @@ test('keyboard shortcuts respect open modal dialogs when focus is outside them a
     pageBtn.setAttribute('aria-keyshortcuts', 'Control+D');
     insideBtn.setAttribute('aria-keyshortcuts', 'Control+S');
     const clicks = [];
-    for (const b of [pageBtn, insideBtn, popBtn]) b.addEventListener('click', () => clicks.push(b.id));
+    for (const b of [pageBtn, insideBtn, outerBtn, innerBtn]) b.addEventListener('click', () => clicks.push(b.id));
     createInputHandlers({ root, views: new Map(), retiredViews: new WeakSet(), ready: () => true, inertAncestor, dispatch() {} });
     const press = (key, code) => document.dispatchEvent(new KeyboardEvent('keydown', { key, code, ctrlKey: true, bubbles: true, cancelable: true }));
 
@@ -323,20 +331,27 @@ test('keyboard shortcuts respect open modal dialogs when focus is outside them a
     press('s', 'KeyS');
     const afterBlurredModal = clicks.splice(0);
 
-    // Popover opened above the modal dialog: background still blocked; popover shortcut fires.
+    // Sibling popover outside modal dialog stays inert per HTML showModal() (#2772).
     outerPop.showPopover();
-    popBtn.focus();
+    press('p', 'KeyP');
+    const afterSiblingPopover = clicks.splice(0);
+    outerPop.hidePopover();
+
+    // Descendant popover inside modal dialog fires and outranks the dialog's own Control+S (#2773).
+    innerPop.showPopover();
     press('d', 'KeyD');
     press('p', 'KeyP');
-    const afterPopover = clicks.splice(0);
+    press('s', 'KeyS');
+    const afterInnerPopover = clicks.splice(0);
 
-    outerPop.hidePopover();
+    innerPop.hidePopover();
     dialog.close();
-    return { afterHiddenSheet, afterBlurredModal, afterPopover };
+    return { afterHiddenSheet, afterBlurredModal, afterSiblingPopover, afterInnerPopover };
   });
   expect(result).toEqual({
     afterHiddenSheet: ['page'],
     afterBlurredModal: ['inside'],
-    afterPopover: ['pop-btn'],
+    afterSiblingPopover: [],
+    afterInnerPopover: ['inner-btn', 'inner-btn'],
   });
 }), 30000);

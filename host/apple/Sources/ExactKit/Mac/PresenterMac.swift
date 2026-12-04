@@ -69,7 +69,7 @@ package final class Presenter {
     func settleTips() {
         for id in pendingTips {
             guard let view = views[id] else { continue }
-            let tip = view.props["title"] ?? (view.accessibleText.isEmpty ? view.authoredLabel : nil)
+            let tip = view.props["title"] ?? (view.drawnContent.isEmpty ? view.authoredLabel : nil)
             view.setToolTip(tip)
         }
         pendingTips.removeAll()
@@ -192,6 +192,9 @@ package final class Presenter {
         viewport.personScrolled = { [weak self] in self?.personScrolls += 1 }
         viewport.pointerTracking = { [weak self] event in self?.trackPointer(event) }
         viewport.lostKey = { [weak self] in self?.windowLostKey() }
+        // The window server moves the window by a drag from a box the page paints under the title bar.
+        // The box stays under the pointer, so the release would land inside it and press it (LLP 1039 D8).
+        viewport.windowMoved = { [weak self] in self?.endPresses(in: self?.viewport.window) }
         viewport.modalAccessibilityChildren = { [weak self] in
             self?.macModalAccessibilityChildren
         }
@@ -411,14 +414,19 @@ package final class Presenter {
     struct ListTravel {
         var top: CGFloat, time: TimeInterval, velocity: Double = 0, step: Double = 0
     }
+    #if DEBUG
+    var listClock: () -> TimeInterval = CACurrentMediaTime
+    #else
+    @inline(__always) private func listClock() -> TimeInterval { CACurrentMediaTime() }
+    #endif
     var listTravel: [UInt32: ListTravel] = [:]
     package func listVelocity(_ id: UInt32) -> Double {
         guard !ExactEnv.agentFreezes, let travel = listTravel[id],
-              CACurrentMediaTime() - travel.time < 0.15 else { return 0 }
+              listClock() - travel.time < 0.15 else { return 0 }
         return travel.velocity
     }
     private func sampleListTravel(only: UInt32? = nil) {
-        let now = CACurrentMediaTime()
+        let now = listClock()
         for (id, list) in listViews where only == nil || only == id {
             guard let scroll = list.scroll else { continue }
             // Animating to a smooth correction: no travel, and none read
@@ -428,11 +436,23 @@ package final class Presenter {
             // Along the list's own axis (LLP 1070 H3): a row list travels on x.
             let horizontal = collections.snapshot(id)?.horizontal == true
             let at = horizontal ? port.minX : port.minY
+            let length = horizontal ? port.width : port.height
             var travel = listTravel[id] ?? ListTravel(top: at, time: now)
+            // Elastic overscroll past either end returns to the edge it left:
+            // neither the bounce nor the frame that lands back on the edge
+            // is travel for the fill to lead.
+            if let document = scroll.documentView {
+                let insets = scroll.contentInsets
+                let first = horizontal ? -insets.left : -insets.top
+                let last = max(first, (horizontal ? document.frame.width + insets.right : document.frame.height + insets.bottom) - length)
+                if at < first - 0.5 || at > last + 0.5 || travel.top < first - 0.5 || travel.top > last + 0.5 {
+                    listTravel[id] = ListTravel(top: at, time: now)
+                    continue
+                }
+            }
             let delta = at - travel.top, elapsed = now - travel.time
             // A step longer than the port that the travel so far doesn't
             // predict is a jump, not travel (as ScrollPumpIOS.sample).
-            let length = horizontal ? port.width : port.height
             let predicted = CGFloat((travel.velocity != 0 ? travel.velocity : travel.step) * max(elapsed, 0))
             if abs(delta) > length && abs(delta - predicted) > length {
                 listTravel[id] = ListTravel(top: at, time: now, step: elapsed > 0 ? Double(delta) / max(elapsed, refreshInterval / 2) : 0)
@@ -791,6 +811,7 @@ package final class Presenter {
         // A view made later may have this one's identifier: its `autofocus` is its own to offer.
         if let view = views[id] { autofocusProcessed.remove(ObjectIdentifier(view)) }
         let gone = views.removeValue(forKey: id)
+        ownerTerms.forget(id)
         if let retiring { retiring.pointee.insert(id) } else { chrome.forget(id) }
         // Only a scroller reports what covers it.
         if scrollers.remove(id) != nil || gone?.scroll != nil { covers.report("scroller-\(id)", [:]) }
@@ -857,7 +878,8 @@ package final class Presenter {
             popover?()
             return
         }
-        if node.isButton, !node.handlers.contains("press") { dispatchButtonAncestor(node, click: click ?? pressClick) }
+        // A link takes its press, whether it is followed, follows nothing or invokes: no `press` above it hears
+        if node.isButton, !node.handlers.contains("press") { if node.id != id || node.defaultLink == nil { dispatchButtonAncestor(node, click: click ?? pressClick) } }
         else if (command == nil && popover == nil) || node.handlers.contains("press") { pressClick = click ?? pressClick; onPress?(id); pressClick = nil }
         guard views[node.id] === node else { return }
         guard node !== menus.invocationOwner else { return }
@@ -1018,7 +1040,6 @@ package final class Presenter {
         }
     }
     package func intrinsic(_ id: UInt32, _ size: CGSize?) { onIntrinsic?([(id, size)]) }
-    func neededIntrinsics(_ sizes: [(UInt32, CGSize?)]) -> [(UInt32, CGSize?)] { sizes }
     /// Symbols report after the batch that creates them: all sizes from a turn
     /// reach the runner under one layout, as on iOS, not a layout each.
     struct QueuedIntrinsic { weak var view: NodeView?; let generation: Int; let size: CGSize? }
@@ -1112,6 +1133,8 @@ package final class Presenter {
                 ShadowStand.followAll()
                 leaves?.batchApplied(moved: moved)
                 flushFragment()
+                // A canvas that shows without pixels gets its first ones before the frame commits, as a paragraph does
+                canvas2d.landFirstPixels { views[$0].map(textIsVisible) == true }
             }
             // Only scheduled: the hit-test is the next display frame's, and so is a drag's look after a commit (LLP 1094.000 D18).
             if relaid { followPointer() }
@@ -1160,6 +1183,7 @@ package final class Presenter {
                 v.applyStyle(v.presented(op.style))
                 v.refreshPressInheritance()
                 anchorChanges.note(id, from: old, to: v.style, popover: v.props["popover"] != nil)
+                if views[id] === v { ownerTerms.styleChanged(id, from: old, to: v.style) }
                 if v.surface != nil { v.applySurface() }
                 // Paint motion re-sends a style per frame (LLP 1055.000 D6);
                 // a view that paints in an appearance of its own says so
@@ -1169,7 +1193,7 @@ package final class Presenter {
             case .surface:
                 if let v = views[id] { subsystemTracked.insert(id); session?.canvases.surface(view: v, name: op.payload["name"] as? String ?? "", values: op.payload["values"] as? Data ?? Data("[]".utf8)) }
             case .canvas2d: if session?.drainingForQuit != true, let v = views[id] { subsystemTracked.insert(id); canvas2d.apply(id, op.payload, layer: v.layer) }
-            case .svg: if let v = views[id] { subsystemTracked.insert(id); svg?.scene(id, op.payload, layer: v.layer, dark: v.drawsDark, clock: session?.clock, limit: v.style["dynamic_range_limit"]?.string, tint: v.viewTint) }
+            case .svg: if let v = views[id] { v.hasSvgScene = true; subsystemTracked.insert(id); svg?.scene(id, op.payload, layer: v.layer, dark: v.drawsDark, clock: session?.clock, limit: v.style["dynamic_range_limit"]?.string, tint: v.viewTint) }
             case .animations:
                 subsystemTracked.insert(id)
                 boxAnimations.animations(id, op.payload, layer: views[id]?.layer, clock: session?.clock)
@@ -1226,7 +1250,7 @@ package final class Presenter {
         if let stage { retirePlainDescendants(stage, retiring: &retired) }
         if languageChanged { invalidateHyphenatedParagraphsForLanguage() }
         // Ids a later op made again keep their index entries.
-        if !retired.isEmpty { let gone = retired.filter { views[$0] == nil }; chrome.forget(all: gone); inputGates.forget(all: gone) }
+        if !retired.isEmpty { let gone = retired.filter { views[$0] == nil }; chrome.forget(all: gone); inputGates.forget(all: gone); ownerTerms.forget(all: gone) }
         fixedOverlay.sync(in: self); regridMoved(); if !renewing.isEmpty { renewsApplied() }
         for top in stage.map({ Array($0.tops.keys) }) ?? [] { if let v = views[top] { v.releaseOffstage(); reparented.insert(top) } }
         NodeView.inkPlaced(reparented.compactMap { views[$0] })
@@ -1252,7 +1276,7 @@ package final class Presenter {
         // Unset, the platform's window background (LLP 1115 D2).
         paintCanvas(canvasColor())
         insetScrollersFromChrome()
-        ownerTerms.writeScrollers()
+        ownerTerms.writeScrollers(geometryChanged: structureChanged || stage != nil || batch.ops.contains { $0.op == .frame })
         let first = root.subviews.first as? NodeView
         let fit = first?.props["viewportFit"]
         if fit != viewportFit { viewportFit = fit; onViewportFit?() }

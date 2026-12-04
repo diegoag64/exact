@@ -39,7 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod admit;
 mod agent;
-pub use agent::check_source_substitute;
+pub use agent::{check_source_substitute, source_answer_readers};
 mod answered;
 mod arrival;
 pub use arrival::check_arrival_field;
@@ -81,7 +81,7 @@ pub(super) use disclosed::STATED;
 pub(super) use events::EMITTED;
 pub(super) use services::CLAIMED;
 use std::sync::{Arc, Mutex};
-use values::{fill, set_path};
+use values::{error_code, fill, set_path};
 
 /// The key of the answer `decide` gives a send that lists what it answers,
 /// which its caller turns into the entry (`region_list.rs`, `listed_or`).
@@ -775,12 +775,11 @@ impl<D: DataSource> Runner<D> {
         Decision::Now(json!({ "error": "NotSupportedError" }))
     }
 
-    /// A source's preferred value, completed by its `fill`; else its
-    /// default. An interface that is its own substitute takes a partial
-    /// preferred value (LLP 1133.009 D10 item 11), laid over the default
-    /// where the runner answers itself (a status), as does a `partial`
-    /// source's. A default has this target's restrictions laid over it
-    /// (`targets`). Its `facts` are the runner's own, over either.
+    /// A source's filled preference or its default with `targets` restrictions.
+    /// A `partial` source or a status that is its own substitute merges the
+    /// preference into the default (LLP 1133.009 D10 item 11). A preferred
+    /// error is answered as it is. Over any other answer, and where there is
+    /// none, go the `web` members on the web, then the runner's `facts`.
     pub(in crate::runner::modules) fn value_of(&self, row: &ModulesRow) -> Option<Json> {
         let sub = self.substitute(row);
         if let Some(listed) = self.listed_value(row, &sub) {
@@ -798,15 +797,19 @@ impl<D: DataSource> Runner<D> {
         });
         let partial = sub["partial"] == true
             || (sub["implementation"] == true && default.as_ref().is_some_and(Json::is_object));
-        let mut value = match self.preferred(row) {
+        let value = match self.preferred(row) {
             Some(p) if partial && error_code(&p).is_none() => {
                 let mut value = default.unwrap_or(json!({}));
                 admit::overlay(&mut value, &p);
-                value
+                Some(value)
             }
-            Some(p) => p,
-            None => default?,
+            Some(p) => Some(p),
+            None => default,
         };
+        if value.as_ref().is_some_and(|v| error_code(v).is_some()) {
+            return value;
+        }
+        let mut value = admit::web_value(self.host_target(), &sub, value)?;
         for (field, fact) in sub["facts"].as_object().into_iter().flatten() {
             let known = match fact.as_str() {
                 // The host keeps locked secrets (LLP 1133.010 D7).
@@ -881,7 +884,7 @@ impl<D: DataSource> Runner<D> {
             request: None,
             queued,
         });
-        self.arrival_claimed(&row);
+        self.arrival_claimed(&row, token);
         if waits == Waits::Ceremony && !queued {
             self.sheet_opened(token);
         }
@@ -1250,7 +1253,7 @@ impl<D: DataSource> Runner<D> {
                         queued,
                     });
                     this.note_data_hold(token, body);
-                    this.arrival_claimed(&row);
+                    this.arrival_claimed(&row, token);
                     if waits == Waits::Ceremony {
                         this.record_ceremony(
                             token,
@@ -1430,11 +1433,7 @@ impl<D: DataSource> Runner<D> {
     /// `key` changed: its readers are asked again, through the host's
     /// announcement path, which also wakes the host for released work.
     fn announce(&self, key: &str) {
-        let mut queue = self.announced.lock().unwrap_or_else(|e| e.into_inner());
-        if !queue.iter().any(|t| t == key) {
-            queue.push(key.to_owned());
-        }
-        drop(queue);
+        self.announced.push_native(key);
         self.publish_sync();
         self.native_slot().changed("");
     }
@@ -1467,17 +1466,6 @@ impl<D: DataSource> Runner<D> {
         }
         Ok(value)
     }
-}
-
-/// The code of an error answer, `{"error": "POSITION_UNAVAILABLE"}`, which
-/// may say more in a `message`.
-/// Each platform's own code may travel beside it (`apple`, `android`; LLP
-/// 1133.011 D1).
-fn error_code(json: &Json) -> Option<&str> {
-    let object = json.as_object()?;
-    let only =
-        (object.keys()).all(|k| matches!(k.as_str(), "error" | "message" | "apple" | "android"));
-    only.then(|| object.get("error")?.as_str())?
 }
 
 /// A forwarded body with the send's number `n`.

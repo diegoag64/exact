@@ -162,6 +162,9 @@ pub(super) fn encode_eyes<const ASSETS: bool>(
     let mut stats = crate::Stats::default();
     // Outline pixel floors follow the eye's own raster.
     input.viewport_css_height = None;
+    // A held item takes the eye's projection, never `Camera`'s own for it: the
+    // headset's lenses fix what each eye sees.
+    input.viewmodel_proj = None;
     for eye in views {
         let (view, proj, camera) = stage.eye(
             Mat4::from_cols_array(&eye.view),

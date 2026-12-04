@@ -82,6 +82,7 @@ fn full() -> OwnerUpdate {
             field: Some([16.0, 448.0, 358.0, 50.0]),
         }),
         holds_editor: true,
+        bounds: Some((390.0, 844.0)),
     }
 }
 
@@ -109,19 +110,20 @@ fn an_owner_update_round_trips_and_a_malformed_one_is_refused() {
     // An operation past the six, at the contribution's byte 25, a relation past the seven, at the
     // first relation's byte 120, a vertical bar edge past the three, before the sidebar's two
     // bytes, the auxiliary areas' 18, the overscan's 2, the window map's 25, the configuration's 9,
-    // the regions' 47, the paired search's 18 and the editor's 1, a region's kind past the two, 53
-    // bytes from the end, and an editor byte past 1
+    // the regions' 47, the paired search's 18, the editor's 1 and the bounds' 9, a region's kind
+    // past the two, 62 bytes from the end, an editor byte past 1, and a bounds presence byte past 1
     assert_eq!(
-        bytes[bytes.len() - 123],
+        bytes[bytes.len() - 132],
         2,
         "the trailing vertical bar edge"
     );
     for (at, unknown) in [
         (25, 6),
         (120, 7),
-        (bytes.len() - 123, 3),
-        (bytes.len() - 53, 2),
-        (bytes.len() - 1, 2),
+        (bytes.len() - 132, 3),
+        (bytes.len() - 62, 2),
+        (bytes.len() - 10, 2),
+        (bytes.len() - 9, 2),
     ] {
         let mut bad = bytes.clone();
         bad[at] = unknown;
@@ -130,7 +132,7 @@ fn an_owner_update_round_trips_and_a_malformed_one_is_refused() {
     // An overscan mode past UIKit's three, before the window map's 25 bytes and those after it,
     // is one this kernel does not know: none, the rest of the update standing
     let overscan = |b: &[u8]| OwnerUpdate::decode(b).map(|u| u.chrome.and_then(|c| c.overscan));
-    let at = bytes.len() - 101;
+    let at = bytes.len() - 110;
     assert_eq!(overscan(&bytes), Ok(Some(Overscan::InsetBounds)));
     let mut later = bytes.clone();
     later[at] = 3;
@@ -242,8 +244,10 @@ fn an_owner_updates_wire_form_is_the_one_hosts_write() {
     // The paired search, its field after a presence byte of its own
     w.extend([1, 1]);
     f(&mut w, &[16.0, 448.0, 358.0, 50.0]);
-    // and whether the owner holds the keyboard's editor
+    // and whether the owner holds the keyboard's editor, and its view's bounds
     w.push(1);
+    w.push(1);
+    f(&mut w, &[390.0, 844.0]);
     assert_eq!(full().encode(), w);
 }
 
@@ -292,7 +296,7 @@ fn an_owner_update_with_one_bad_field_changes_nothing() {
     // One bad value in each field refuses the update, so the target 3 reads and the segment 4
     // reads stay unavailable, and the owner holds no band, margins, keyboard or segments
     type Spoil = fn(&mut OwnerUpdate);
-    let bad: [(&str, Spoil); 6] = [
+    let bad: [(&str, Spoil); 7] = [
         ("band", |u| u.band = Some([f32::NAN, 0.0, 0.0, 0.0])),
         ("contributions", |u| {
             u.contributions.push(u.contributions[0]);
@@ -315,6 +319,7 @@ fn an_owner_update_with_one_bad_field_changes_nothing() {
                 rects: vec![rect(0.0, 0.0, 390.0, 844.0)],
             })
         }),
+        ("bounds", |u| u.bounds = Some((390.0, -1.0))),
     ];
     for (field, spoil) in bad {
         let mut ops = create(3..=4);
@@ -580,6 +585,95 @@ fn an_observed_max_reader_keeps_the_largest_band_of_its_configuration() {
         50.0,
         "with no configuration it reads the band live"
     );
+}
+
+#[test]
+fn an_owner_weighed_in_another_allocation_takes_its_update_there_and_keeps_its_own() {
+    // 3, 10 points tall, pads by its top observation under `observed-max` in 2, whose height
+    // follows it in a block of at most 844. Configuration 1 holds 100 while the band is 50; in a
+    // copy with configuration 2 and a 20-point band it pads by 20, and with configuration 1 by
+    // the 100 that configuration holds; the owner keeps its own, and nothing is reported. A cover in
+    // the copy and a box weighed from no block of its own change nothing either
+    let mut ops = create(3..=3);
+    let track = [
+        (StyleId::Height, "10"),
+        (StyleId::SafeAreaTrack, "observed-max"),
+    ];
+    ops.push(style(
+        3,
+        vec![(StyleId::PaddingTop, observed(Edge::Top, None))],
+        &track,
+    ));
+    ops.extend([children(1, &[2]), children(2, &[3])]);
+    let mut k = owner(390.0, 844.0, ops);
+    let band = |top: f32, configuration: u64| OwnerUpdate {
+        band: Some([top, 0.0, 0.0, 0.0]),
+        configuration: Some(configuration),
+        ..OwnerUpdate::default()
+    };
+    k.update_owner(2, band(100.0, 1)).unwrap();
+    k.update_owner(2, band(50.0, 1)).unwrap();
+    lay_out(&mut k);
+    assert_eq!(top(&k, 3), 100.0);
+    let revision = k.facts_revision();
+    let candidate = block(BlockAxis::Is(320.0), BlockAxis::AtMost(844.0));
+    let elsewhere = k.measure_owner(2, candidate, band(20.0, 2), &[]).unwrap();
+    assert_eq!(
+        elsewhere.border.1, 30.0,
+        "its configuration starts from its band"
+    );
+    let here = k.measure_owner(2, candidate, band(20.0, 1), &[]).unwrap();
+    assert_eq!(here.border.1, 110.0, "the owner's holds its largest");
+    // Its covers too, and a box that holds no block yet, which the copy gives one
+    let covered = k.measure_owner(
+        2,
+        candidate,
+        band(20.0, 2),
+        &[(3, Some(crate::HostCover::Whole))],
+    );
+    assert_eq!(
+        covered.unwrap().border.1,
+        0.0,
+        "a box the cover replaces takes no room"
+    );
+    let unblocked = k.measure_owner(
+        3,
+        block(BlockAxis::Is(200.0), BlockAxis::AtMost(844.0)),
+        band(20.0, 3),
+        &[],
+    );
+    assert_eq!(unblocked.unwrap().border.0, 200.0);
+    assert_eq!(k.host_block(3), None, "and keeps none");
+    assert_eq!(k.facts_revision(), revision, "nothing is reported");
+    lay_out(&mut k);
+    assert_eq!(top(&k, 3), 100.0, "the owner keeps its own");
+    assert_eq!(k.observation(3).map(|o| o[0]), Some(Some(50.0)));
+}
+
+#[test]
+fn an_owner_weighed_from_no_block_reads_its_own_band_not_its_holders() {
+    // 3, at 0 in 2, is 300 points wide plus its left observation, which 2's 40-point band gives
+    // it: 340. Weighed in a block of its own with a band of 0 it is 300, its reading of 2's band
+    // gone with 2 as its holder
+    let width = Node::Sum(vec![px(300.0), observed(Edge::Left, None)]);
+    let mut ops = create(3..=3);
+    ops.push(style(
+        3,
+        vec![(StyleId::Width, width)],
+        &[(StyleId::Height, "10")],
+    ));
+    ops.extend([children(1, &[2]), children(2, &[3])]);
+    let mut k = owner(390.0, 844.0, ops);
+    let band = |left: f32| OwnerUpdate {
+        band: Some([0.0, 0.0, 0.0, left]),
+        ..OwnerUpdate::default()
+    };
+    k.update_owner(2, band(40.0)).unwrap();
+    lay_out(&mut k);
+    assert_eq!(frame(&k, 3).2, 340.0);
+    let candidate = block(BlockAxis::Is(320.0), BlockAxis::AtMost(844.0));
+    let weighed = k.measure_owner(3, candidate, band(0.0), &[]).unwrap();
+    assert_eq!(weighed.border.0, 300.0);
 }
 
 #[test]

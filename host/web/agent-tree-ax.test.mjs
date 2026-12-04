@@ -75,6 +75,14 @@ test('tree --ax: no findings means clean only with complete coverage and the exp
   const partial = axReply([el(0, 'button', 'Play')], { truncated: { elements: 'unknown', fields: 0 } });
   expect(axClean(partial)).toBe(false);
   expect(renderAx(partial)).toContain('(no findings — coverage incomplete)');
+  // Cutting a long text field at 200 characters keeps single-host coverage clean,
+  // while cross-host parity still refuses truncated fields because names were shortened (#2970).
+  const longText = axFinish(axReply([el(0, 'StaticText', 'x'.repeat(199) + '…')], { truncated: { elements: 0, fields: 1 } }), axPlain, null);
+  expect(axClean(longText, ['play'])).toBe(true);
+  expect(renderAx(longText)).not.toContain('(no findings — coverage incomplete)');
+  expect(() => axParity(longText, axReply([el(0, 'StaticText', 'x'.repeat(199) + '…')], { source: 'uikit' }))).toThrow(/truncated/);
+  const droppedAncestors = axReply([el(0, 'button', 'Play')], { truncated: { elements: 0, fields: 0, ancestors: 2 } });
+  expect(axClean(droppedAncestors)).toBe(false);
 });
 
 test('tree --ax renders each element with its join and frame, then its findings', () => {
@@ -117,6 +125,24 @@ test('tree --ax (web): a depth cutoff is incomplete coverage with an unknown rem
   expect(reply.ax.coverage.complete).toBe(false);
   expect(reply.ax.truncated.elements).toBe('unknown');
   expect(axClean(reply)).toBe(false);
+});
+
+test('tree --ax (web): a >200-char paragraph stays clean and a >200-space button name still flags unnamed', async () => {
+  const paragraph = { nodeId: 'p', ignored: false, role: { value: 'StaticText' }, name: { value: 'a'.repeat(202) }, backendDOMNodeId: 100, childIds: [] };
+  const blankButton = { nodeId: 'b', ignored: false, role: { value: 'button' }, name: { value: ' '.repeat(205) }, backendDOMNodeId: 100, childIds: [] };
+  const stamp = () => ({ nonce: 1, epoch: 1, incarnation: 1, clock: 0 });
+  const plain = { epoch: 1, incarnation: 1, nodes: [{ id: 1, props: { testId: 'body' }, children: [] }] };
+  const f1 = fakeChrome({ nodes: [{ nodeId: 'r', role: { value: 'RootWebArea' }, childIds: ['p'] }, paragraph], stamps: [stamp(), stamp()], plain: [plain] });
+  const res1 = await webAx(f1.carrier, {}, f1.readPlain);
+  const done1 = axFinish(res1.reply, res1.plain, null);
+  expect(done1.ax.truncated).toEqual({ elements: 0, fields: 1 });
+  expect(axClean(done1, ['body'])).toBe(true);
+  expect(done1.ax.findings).toEqual([]);
+  const f2 = fakeChrome({ nodes: [{ nodeId: 'r', role: { value: 'RootWebArea' }, childIds: ['b'] }, blankButton], stamps: [stamp(), stamp()], plain: [plain] });
+  const res2 = await webAx(f2.carrier, {}, f2.readPlain);
+  const done2 = axFinish(res2.reply, res2.plain, null);
+  expect(done2.ax.elements[0].name).toBe('');
+  expect(done2.ax.findings.map(f => f.kind)).toEqual(['unnamed']);
 });
 
 test('tree --ax: a target inside a modal is judged against the whole modal, not reported outside it', () => {
@@ -215,4 +241,62 @@ test('tree --ax: parity skips a state the runtime cannot observe (UIKit expanded
   expect(axParity(web, ios17).findings).toEqual([]);
   const ios18 = axReply([el(0, 'button', 'Toggle', { testId: 'toggle', native: { role: ['button'] } })], { source: 'uikit', observes: ['checked', 'disabled', 'expanded'] });
   expect(axParity(web, ios18).findings.map(f => f.detail)).toEqual(['expanded missing on uikit (true vs —)']);
+});
+
+test('tree --ax (web): keeps orientation and numeric CDP boolean/tristate states', async () => {
+  const snapshot = {
+    strings: ['data-agent-view', '1', '2', '3', '4', 'DIV'],
+    documents: [{
+      nodes: {
+        backendNodeId: [100, 101, 102, 103],
+        attributes: [[0, 1], [0, 2], [0, 3], [0, 4]],
+        parentIndex: [-1, -1, -1, -1],
+        nodeType: [1, 1, 1, 1],
+        nodeName: [5, 5, 5, 5],
+      },
+      layout: { nodeIndex: [], bounds: [] },
+    }],
+  };
+  const nodes = [
+    { nodeId: 'r', role: { value: 'RootWebArea' }, childIds: ['s', 'f', 'c', 'b'] },
+    { nodeId: 's', ignored: false, role: { value: 'slider' }, name: { value: 'Volume' }, backendDOMNodeId: 100, childIds: [],
+      properties: [{ name: 'orientation', value: { type: 'token', value: 'vertical' } }] },
+    { nodeId: 'f', ignored: false, role: { value: 'feed' }, name: { value: 'Events' }, backendDOMNodeId: 101, childIds: [],
+      properties: [{ name: 'busy', value: { type: 'boolean', value: 1 } }] },
+    { nodeId: 'c', ignored: false, role: { value: 'checkbox' }, name: { value: 'Agree' }, backendDOMNodeId: 102, childIds: [],
+      properties: [
+        { name: 'checked', value: { type: 'tristate', value: 1 } },
+        { name: 'disabled', value: { type: 'boolean', value: 0 } },
+        { name: 'orientation', value: { type: 'token', value: 'undefined' } },
+      ] },
+    { nodeId: 'b', ignored: false, role: { value: 'button' }, name: { value: 'Mute' }, backendDOMNodeId: 103, childIds: [],
+      properties: [
+        { name: 'pressed', value: { type: 'tristate', value: 1 } },
+        { name: 'busy', value: { type: 'boolean', value: 0 } },
+      ] },
+  ];
+  const stamps = [{ nonce: 1, epoch: 1, incarnation: 1, clock: 0 }, { nonce: 1, epoch: 1, incarnation: 1, clock: 0 }];
+  const carrier = {
+    browser: 'chrome', axEnabled: 'Chrome 1',
+    async evaluate() { return 'Chrome/1'; },
+    async call(m) { return m === 'Accessibility.getFullAXTree' ? { nodes } : snapshot; },
+    async ask() { return stamps.shift(); },
+  };
+  const plain = { epoch: 1, incarnation: 1, nodes: [
+    { id: 1, props: { testId: 'vol' }, children: [] },
+    { id: 2, props: { testId: 'feed' }, children: [] },
+    { id: 3, props: { testId: 'agree' }, children: [] },
+    { id: 4, props: { testId: 'mute' }, children: [] },
+  ] };
+  const { reply } = await webAx(carrier, {}, async () => plain);
+  const done = axFinish(reply, plain, null);
+  expect(done.ax.elements.map(e => [e.testId, e.states])).toEqual([
+    ['vol', { orientation: 'vertical' }],
+    ['feed', { busy: true }],
+    ['agree', { disabled: false, checked: true }],
+    ['mute', { busy: false, pressed: true }],
+  ]);
+  const text = renderAx(done);
+  expect(text).toContain('slider "Volume" [orientation=vertical] #1 [vol]');
+  expect(text).toContain('feed "Events" [busy] #2 [feed]');
 });

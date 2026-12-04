@@ -1,6 +1,6 @@
 // A drive's session (scripts/agent.mjs `open`): one carrier opened on a host, and the operations a drive performs
 // on it — reads, the clock, screenshots; its input is agent-input.mjs's.
-import { webPort, launchFacts, bakedPlans, launchEnvironment } from './agent-launch.mjs';
+import { webPort, launchFacts, bakedPlans, launchEnvironment, linuxPlanBinary } from './agent-launch.mjs';
 import {
   sourceMapReaders,
   identifyResources,
@@ -38,7 +38,7 @@ import { appShareTarget, driverShare, webShareLocation } from './share-target.mj
 import { attachedClock, heldClock, inFlightNote, untilClock } from './agent-held.mjs';
 import { film } from './agent-film.mjs';
 import { developmentLaunchEnvironment } from '../host/apple/devices.mjs';
-import { bakeOutput, executableName, linuxBinary, resolveApp, webDist as defaultWebDist } from './app.mjs';
+import { bakeOutput, executableName, resolveApp, webDist as defaultWebDist } from './app.mjs';
 import { androidBinary } from './agent-android.mjs';
 import { VIEWPORT, openWeb } from './agent-web.mjs';
 import { openIOS, simulatorOrientation } from './agent-ios.mjs';
@@ -47,6 +47,23 @@ const CLOCK_STEP_MS = 1000,
   CLOCK_BUDGET_MS = 3000,
   CLOCK_SPAN_MS = 600_000,
   REAL_STEP_MS = 50;
+/** Scope `reply.nonFinite` after deleting top-level field `dropped`, omitting it when nothing kept was replaced. */
+function scopeNonFinite(reply, dropped) {
+  const nf = reply?.nonFinite;
+  if (!nf || !Array.isArray(nf.paths)) return;
+  const kept = nf.paths.filter(p => Array.isArray(p) && p[0] !== dropped);
+  let more = Number.isInteger(nf.more) && nf.more > 0 ? nf.more : 0;
+  let counts;
+  if (nf.counts && typeof nf.counts === 'object' && !Array.isArray(nf.counts)) {
+    counts = Object.fromEntries(
+      Object.entries(nf.counts).filter(([k, n]) => k !== dropped && Number.isInteger(n) && n > 0),
+    );
+    more = Math.max(0, Object.values(counts).reduce((a, b) => a + b, 0) - kept.length);
+  }
+  if (!kept.length && more === 0) delete reply.nonFinite;
+  else reply.nonFinite = { ...nf, paths: kept, more, ...(counts ? { counts } : {}) };
+}
+
 /** The next step of a split clock: aimed at CLOCK_BUDGET_MS of wall clock from the last step's cost, growing at most
  * 4x and never past CLOCK_SPAN_MS of world time. */
 export const clockSpan = (span, elapsedMs) =>
@@ -257,7 +274,7 @@ export async function open({
         ? (process.env.EXACT_WINDOWS_BIN ?? resolve(process.env.EXACT_WINDOWS_OUTPUT ?? resolve(a.dir, 'dist-windows'), `${executableName(a)}.exe`))
         : host === 'android'
           ? (process.env.EXACT_ANDROID_BIN ?? androidBinary(a, undefined, reader))
-          : (process.env.EXACT_LINUX_BIN ?? linuxBinary(a));
+          : linuxPlanBinary(a);
     return bakedPlans(bin, bakeOutput(a));
   };
   const sourceMaps = sourceMapReaders(mapLocator ? [mapLocator] : carrier.host !== 'web' ? baked() : []);
@@ -336,7 +353,11 @@ export async function open({
         throw new MalformedOperation(
           `op: the wire's ${req.op} addresses a view by \`id\`, not \`target\`; s.${req.op}(${JSON.stringify(req.target)}, …) finds a target and delivers the input as a person would`,
         );
-      const r = await operationReply(carrier, req);
+      const r = await operationReply(carrier, req).catch(e => {
+        // A refused advance stopped at the clock its reply names (LLP 1012 §2): a later `clock +N` counts from there.
+        if (req.op === 'clock' && Number.isFinite(e.reply?.clock)) s.now = Math.max(s.now, e.reply.clock);
+        throw e;
+      });
       if (req.op === 'tree') s.pendingRequests = r.pending ?? [];
       // A web page's own tap or type acts only for an iframe guest, history, a list's row or a control's value:
       // the carrier's browser input is the rest, which only the methods reach.
@@ -542,6 +563,7 @@ export async function open({
         if (reply.node) sourceMaps.attach(reply.node);
         withRegions(reply.env);
         delete reply.nodes;
+        scopeNonFinite(reply, 'nodes');
         // the answer is the target (its box: node.space.viewport); every view's box beside it let an assertion over
         // `nodes` pass whatever the target was (Depot)
         return reply;
@@ -911,9 +933,9 @@ export async function open({
       // The input closed the window (the app's `close()`, or `close`'s button): no session is left to land in.
       if (r.closed) return r;
       const l = await carrier.ask({ op: 'clock', land: true });
+      if (Number.isFinite(l.clock)) s.now = Math.max(s.now, l.clock);
       // delivered: not `error`, so neither an agent nor a test sends it again as if refused
       if (l.error) return { ...r, landError: l.error };
-      if (Number.isFinite(l.clock)) s.now = Math.max(s.now, l.clock);
       // A sheet the input (or its answer's `then`) opened or closed still moving past the iOS host's bound.
       if (l.settled === false) {
         r.settled = false;
@@ -964,6 +986,17 @@ export async function open({
       if (s.held) throw new Error(`a drag's finger is down (${s.held}): only reads and the clock until it lifts`);
       return carrier.fold(degrees, angle => s.landed({ degrees: angle, carrier: host }));
     },
+    async keyboardHeight(points) {
+      if (s.held) throw new Error(`a drag's finger is down (${s.held}): only reads and the clock until it lifts`);
+      if (points === null || points === 'clear') return s.landed(await s.op({ op: 'keyboard', clear: true }));
+      if (typeof points !== 'number' || !Number.isFinite(points) || points < 0)
+        throw new MalformedOperation('keyboard height takes a finite number of logical points from 0 up, or clear');
+      return s.landed(await s.op({ op: 'keyboard', height: points }));
+    },
+    async awaitKeyboard(overlap) {
+      if (s.held) throw new Error(`a drag's finger is down (${s.held}): only reads and the clock until it lifts`);
+      return s.landed(await s.op({ op: 'keyboard', await: overlap ? 'overlap' : 'no-overlap' }));
+    },
     background(ms) {
       if (!Number.isInteger(ms) || ms < 0 || ms > 2147483647) throw new MalformedOperation('background takes a whole number of milliseconds from 0 through 2147483647');
       if (!carrier.background) throw new Error('background needs the iOS simulator or a connected iPhone');
@@ -977,7 +1010,7 @@ export async function open({
   if (attach !== undefined) {
     const refuse = (op, why) => async () => { throw new Error(`${op}: ${why}`); };
     const withheld = (op) => refuse(op, carrier.host === 'web' ? 'unsupported: an attached tab is read, not driven' : 'unsupported: an attached session\'s input is a plain tap, a text entry and a declared tool\'s call, once the person allows it');
-    for (const [method, op] of [['pointer', 'tap'], ['prefer', 'prefer'], ['resize', 'resize'], ['closeWindow', 'close'], ['back', 'back'], ['background', 'background']]) s[method] = withheld(op);
+    for (const [method, op] of [['pointer', 'tap'], ['prefer', 'prefer'], ['resize', 'resize'], ['closeWindow', 'close'], ['back', 'back'], ['background', 'background'], ['keyboardHeight', 'keyboard'], ['awaitKeyboard', 'await']]) s[method] = withheld(op);
     Object.assign(s, carrier.input);
     s.clock = (spec = 'settle') => attachedClock(s, spec);
     s.film = refuse('screenshot', 'film of an attached app is not built yet: it would sample the wall clock (LLP 1012.000 D3)');

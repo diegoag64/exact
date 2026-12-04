@@ -245,6 +245,13 @@ pub trait Backend {
     /// Fill one colour's share of a border (LLP 1053 G2): region even-odd,
     /// clipped by its side (non-zero) and optional ring (even-odd).
     fn fill_border(&mut self, part: &border::BorderFill, ts: Transform);
+    /// Whether [`Self::fill_ring`] draws a single-colour round-cornered border
+    /// ring directly, letting the walk skip building path ops.
+    fn supports_ring(&self) -> bool {
+        false
+    }
+    /// Draw a single-colour round-cornered border ring directly.
+    fn fill_ring(&mut self, _color: [u8; 4], _ring: &border::Ring, _ts: Transform) {}
     /// Draw a picture scaled into `dst`, clipped to every shape in `clips`.
     /// An explicit tint replaces its RGB through the picture's alpha alone.
     fn image(
@@ -262,6 +269,12 @@ pub trait Backend {
     /// Whether an island can blend with previously painted pixels.
     fn supports_blend(&self) -> bool {
         true
+    }
+    /// The largest side, in device pixels, of an SVG island it is handed: a
+    /// blended element's ([`Self::island_image`]) or a mask's
+    /// ([`Self::surface_image`]). The painter scales a larger one down.
+    fn max_island_side(&self) -> u32 {
+        crate::raster::MAX_FRAME_SIDE
     }
     /// An SVG island's pixels over `dst` in `ts`'s space, blended by `mode`.
     fn island_image(&mut self, pixels: Arc<Pixmap>, dst: Rect4, ts: Transform, mode: u8);
@@ -335,6 +348,8 @@ pub trait Backend {
         false
     }
     /// A platform element (`paint/native.rs`) in `shape`; `props` is JSON.
+    /// True when the backend's clips cull the element and the frame does
+    /// not name it.
     fn native(
         &mut self,
         _id: ViewId,
@@ -343,7 +358,8 @@ pub trait Backend {
         _ts: Transform,
         _props: &str,
         _direct: bool,
-    ) {
+    ) -> bool {
+        false
     }
     /// Keep an unpainted module view or a hidden `portal` mover's video alive
     /// with an empty box (LLP 1013.002 D5 for the mover).
@@ -450,7 +466,8 @@ pub trait Backend {
     fn row_local(&self) -> bool {
         true
     }
-    /// Whether a retained recording remains usable at this viewport origin.
+    /// Whether a retained recording is usable at the origin `row_begin` would
+    /// receive, zero for a row walked in its own coordinates.
     fn row_reusable(&self, _id: u32, _origin: (f32, f32)) -> bool {
         true
     }

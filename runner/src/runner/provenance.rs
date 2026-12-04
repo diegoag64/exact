@@ -704,7 +704,7 @@ impl<D: DataSource> Runner<D> {
     }
 
     /// Whether invocation `id` owns work in flight: a request, an armed
-    /// `then`, a native statement, a held call or a queued send stamped with it.
+    /// `then`, a module statement, a held call or a queued send stamped with it.
     pub(in crate::runner) fn invocation_owns(&self, id: u64) -> bool {
         !self.invocation_tickets(id).is_empty()
             || (self.origins.thens.iter())
@@ -809,9 +809,9 @@ impl<D: DataSource> Runner<D> {
                 // the boot showed keeps the boot's; a peer's change to the
                 // store leaves none.
                 if let (true, Some(peer)) = (o.reasking, o.activating) {
-                    let own = (asked.iter().chain(waiting.iter())).map(|c| c.independent);
+                    let mut own = asked.iter().chain(waiting.iter());
                     let traced = match asked.is_some() || waiting.is_some() {
-                        true => own.fold(true, |a, b| a && b),
+                        true => own.all(|c| c.independent),
                         false => o.boot_asked.contains(&i),
                     };
                     cause.independent = traced && !peer;
@@ -867,13 +867,17 @@ impl<D: DataSource> Runner<D> {
     /// same arguments it keeps its own lineage; at new ones it takes the
     /// join's outside the data source's activation, and none within it,
     /// where the change is the activation's own work. Its authority joins as
-    /// any kept request's.
+    /// any kept request's. Its source was not asked, so it goes on answering
+    /// at the arguments of its ask (`asked_args`).
     pub(in crate::runner) fn keep_upload_context(&mut self, i: usize, ticket: u64, args: &[Value]) {
         let Some(request) = self.pending.iter_mut().find(|p| p.ticket == ticket) else {
             return;
         };
         let changed = !crate::compare::equivalent_all(&request.args, args);
-        request.args = args.to_vec();
+        if changed {
+            let previous = std::mem::replace(&mut request.args, args.to_vec());
+            request.asked_args.get_or_insert(previous);
+        }
         let target = Target::Resource(i);
         let mut cause = self.cause_for(target);
         cause.independent = match changed {
@@ -1125,9 +1129,8 @@ impl<D: DataSource> Runner<D> {
     /// every request in flight and every handler running, with all their
     /// causes; none when nothing is in flight. It holds no press record.
     pub(in crate::runner) fn data_cause(&self) -> Cause {
-        // (a re-ask's wait runs nothing, `overrun.rs`)
         let tickets = (self.pending.iter())
-            .filter(|p| p.reask_at.is_none())
+            .filter(|p| !p.unsent())
             .map(|p| self.ticket_cause(p.ticket));
         let folded = (self.origins.current.into_iter())
             .chain(tickets)
@@ -1321,5 +1324,55 @@ mod tests {
         let cause = r.ticket_cause(again[0].ticket);
         assert_eq!((cause.origin, cause.id), (CallOrigin::Tool, 7));
         assert!(!r.invocation_owns(7), "a re-ask is no invocation's work");
+    }
+
+    fn runner_holding_modules() -> Runner<()> {
+        let path = std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../apps/module-fixture/app.contract"
+        ));
+        let source = "use requestReview from \"@exact/store-review\"\ncomponent App\n  action ask\n    requestReview()\n  view\n    text \"Review\"\n";
+        let plan = contract::compile_path_source(path, source).unwrap();
+        let mut r =
+            Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
+        r.set_module_target("ios");
+        r.hold_modules();
+        r
+    }
+
+    #[test]
+    fn waiting_module_statements_are_dropped_on_poison() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let mut r = runner_holding_modules();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        r.native_slot().host(Some(Arc::new(move |_, _| {
+            seen.fetch_add(1, Ordering::Relaxed);
+        })));
+        r.act("ask", vec![]).unwrap();
+        assert!(r.holds_replacement());
+
+        r.poison();
+        assert!(!r.holds_replacement());
+        r.bind_extensions(&["store-review"], &[]);
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn waiting_module_statements_belong_to_their_invocation() {
+        let mut r = runner_holding_modules();
+        for id in [7, 8] {
+            r.as_cause(super::Cause::call(true, id), |r| r.act_named("ask", vec![]))
+                .unwrap();
+            assert!(r.invocation_owns(id));
+        }
+
+        r.drop_statements_of(7);
+        assert!(!r.invocation_owns(7));
+        assert!(r.invocation_owns(8));
+        r.drop_statements_of(8);
+        assert!(!r.holds_replacement());
     }
 }

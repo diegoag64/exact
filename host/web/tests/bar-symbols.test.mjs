@@ -1,4 +1,3 @@
-import { symbolSheet } from './glue-fixture.mjs';
 import { hostFixtureFile as readFileSync } from './glue-fixture.mjs';
 // LLP 1115.000 D4.15: a symbol alone on a bar item's face is the bar's symbol size, the neutral look's
 // `bar-symbol-size` (UIKit's 22 points over its 17-point body, times the web's body), over any size written on it or
@@ -39,6 +38,36 @@ const route = (id, items, { attributes = '', header = '', heading = '<h2 role="h
   <div navigationKey="1" id="${id}" ${attributes}><header ${header} style="display:flex;flex-wrap:wrap;align-items:center;gap:4px">${heading}${items}</header></div>
 </main>`;
 const back = (id) => item(`${id}-back`, role(`${id}-i`, 'back', 17, 'font-size:17px;width:20px;height:20px'));
+
+for (const engine of ['chromium', 'firefox', 'webkit']) engineTest[engine](`${engine}: a kept field or tablist takes no place of a bar with no title`, async () => {
+  const said = 'data-exact-said="appearance"';
+  const search = '<input type="search">';
+  const kept = `<input type="search" ${said}>`;
+  const boxed = `<div ${said}>${search}</div>`;
+  const cases = [
+    ['kept-then-search', kept + search, true],
+    ['kept-alone', kept, true],
+    ['boxed-alone', boxed, true],
+    ['boxed-then-search', boxed + search, true],
+    ['kept-then-tabs', `<div role="tablist" ${said}></div><div role="tablist"></div>`, true],
+    ['two-searches', search + search, false],
+  ];
+  const content = cases.map(([id, parts]) => `<div navigationKey="${id}" id="${id}"><header>${parts}</header></div>`).join('');
+  const source = readFileSync(resolve(ROOT, 'host/web/navigation.js'), 'utf8');
+  const suite = await suiteBrowser(engine);
+  try {
+    const page = await suite.newPage();
+    await page.setContent(`<div id="exact-root">${content}</div><script type="module">${source}
+      markBars(document.getElementById('exact-root')); window.ready = true;</script>`);
+    await page.waitForFunction(() => window.ready);
+    const marked = await page.evaluate(ids => ids.map(id => document.querySelector(`#${id} > header`).hasAttribute('data-exact-bar')),
+      cases.map(([id]) => id));
+    expect(marked).toEqual(cases.map(([, , bar]) => bar));
+  } finally {
+    await suite.close();
+  }
+});
+
 const content = (root) => `${authored}<div style="display:flex;flex-direction:column;align-items:flex-start;gap:16px">
   ${route('bar', `
     ${item('sf', icon('sf-i', 'wrench.and.screwdriver', 17, 'class="sized"'))}${item('sf-free', icon('sf-free-i', 'wrench.and.screwdriver', 16))}
@@ -107,9 +136,8 @@ for (const [file, [stand, names, run]] of Object.entries(RUNTIMES)) engineTest.c
 
 for (const root of [16, 20, 24]) for (const engine of ['chromium', 'firefox', 'webkit']) for (const [file, [stand, names, run]] of Object.entries(RUNTIMES)) engineTest[engine](`${engine}: a bar item's symbol is the bar's size at ${root}px (${file})`, async () => {
   const source = readFileSync(resolve(ROOT, file), 'utf8');
-  const style = symbolSheet(source);
   const html = withLook(readFileSync(resolve(ROOT, 'host/web/index.html'), 'utf8'))
-    .replace('<div id="exact-root"></div>', () => `<style>html { font-size: ${root}px; } ${style} #exact-root img { --exact-tint: rgb(255, 0, 0) !important; }</style><div id="exact-root">${content(root)}</div>`)
+    .replace('<div id="exact-root"></div>', () => `<style>html { font-size: ${root}px; } #exact-root img { --exact-tint: rgb(255, 0, 0) !important; }</style><div id="exact-root">${content(root)}</div>`)
     .replace('<script type="module" src="./glue.js"></script>', () => `<script>${stand} ${glueDeclarations(source, names)} globalThis.paint = () => { ${run} };</script>
       <script type="module">${readFileSync(resolve(ROOT, 'host/web/navigation.js'), 'utf8')}
         const shell = document.getElementById('exact-root'); navigation.connect(shell, () => false, () => {}); globalThis.project = () => navigation.project(shell, () => {});</script>`);

@@ -22,7 +22,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Instant;
 
-/// The development APK's baked bytes, mapped by Android's linker.
+/// The APK's baked bytes, mapped by Android's linker.
 ///
 /// # Safety
 /// The library must be the data image built for this APK and export only
@@ -32,8 +32,8 @@ pub unsafe fn baked(library: &'static str, symbol: &CStr) -> &'static [u8] {
     static IMAGE: std::sync::OnceLock<libloading::Library> = std::sync::OnceLock::new();
     let image = IMAGE.get_or_init(|| {
         // SAFETY: The APK build links this read-only image without code or constructors.
-        let image = unsafe { libloading::Library::new(library) }
-            .expect("the development APK carries its bake image");
+        let image =
+            unsafe { libloading::Library::new(library) }.expect("the APK carries its bake image");
         // SAFETY: The requested symbol names data inside the image, which stays loaded.
         let at = unsafe { image.get::<*const c_void>(symbol.to_bytes_with_nul()) }
             .expect("the baked image carries the requested blob");
@@ -50,13 +50,33 @@ pub unsafe fn baked(library: &'static str, symbol: &CStr) -> &'static [u8] {
     }
 }
 
-/// The TypeScript grants from the development APK's module receipt.
+/// The app id from the signed image's compatibility receipt.
+#[doc(hidden)]
+pub fn baked_app(compat: &[u8]) -> &'static str {
+    #[derive(serde::Deserialize)]
+    struct Receipt {
+        inputs: Inputs,
+    }
+    #[derive(serde::Deserialize)]
+    struct Inputs {
+        app: String,
+    }
+    static APP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    APP.get_or_init(|| {
+        serde_json::from_slice::<Receipt>(compat)
+            .expect("invalid baked compatibility receipt")
+            .inputs
+            .app
+    })
+}
+
+/// The TypeScript grants from the APK's module receipt.
 #[doc(hidden)]
 pub fn baked_grants(receipt: &'static [u8]) -> &'static str {
     &baked_module(receipt).grants
 }
 
-/// The TypeScript Canvas 2D roster from the development APK's module receipt.
+/// The TypeScript Canvas 2D roster from the APK's module receipt.
 #[doc(hidden)]
 pub fn baked_canvas_surfaces(receipt: &'static [u8]) -> &'static [(&'static str, usize)] {
     static SURFACES: std::sync::OnceLock<Vec<(&'static str, usize)>> = std::sync::OnceLock::new();
@@ -80,7 +100,7 @@ fn baked_module(receipt: &[u8]) -> &'static BakedModule {
     MODULE.get_or_init(|| serde_json::from_slice(receipt).expect("invalid baked module receipt"))
 }
 
-/// Read a blob from the development APK's data image.
+/// Read a blob from the APK's data image.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! android_baked {
@@ -120,6 +140,7 @@ extern "C" {
         callback: extern "C" fn(i64, *mut c_void),
         data: *mut c_void,
     );
+    fn ATrace_isEnabled() -> bool;
     fn ATrace_beginSection(name: *const c_char);
     fn ATrace_endSection();
     fn AAssetManager_fromJava(env: *mut c_void, asset_manager: *mut c_void) -> *mut c_void;
@@ -543,6 +564,7 @@ pub fn start<D: DataSource + Default + 'static>(launch: Launch) -> Handle {
     let insets = launch.insets;
     let thread = std::thread::Builder::new()
         .name("exact-render".into())
+        .stack_size(crate::OWNER_STACK_BYTES)
         .spawn(move || {
             let window = window;
             // A display thread (Android's THREAD_PRIORITY_DISPLAY and below):
@@ -673,11 +695,17 @@ pub fn section_end() {
 
 /// Run `f` inside an atrace section (Perfetto shows it on this thread).
 pub fn trace<T>(name: &core::ffi::CStr, f: impl FnOnce() -> T) -> T {
-    // SAFETY: a NUL-terminated name; begin and end pair on this thread.
-    unsafe { ATrace_beginSection(name.as_ptr()) };
+    // SAFETY: `ATrace_isEnabled` is thread-safe; begin and end pair on this thread.
+    let enabled = unsafe { ATrace_isEnabled() };
+    if enabled {
+        // SAFETY: a NUL-terminated name.
+        unsafe { ATrace_beginSection(name.as_ptr()) };
+    }
     let r = f();
-    // SAFETY: closes the section begun above.
-    unsafe { ATrace_endSection() };
+    if enabled {
+        // SAFETY: closes the section begun above.
+        unsafe { ATrace_endSection() };
+    }
     r
 }
 

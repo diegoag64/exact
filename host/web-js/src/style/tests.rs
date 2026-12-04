@@ -292,6 +292,18 @@ fn bound_font_smoothing_writes_the_prefixed_property() {
     assert!(writes[1].map.unwrap().contains("grayscale"));
 }
 
+/// LLP 1093 §5: bound `box-decoration-break` writes both the `-webkit-` and
+/// unprefixed CSS properties.
+#[test]
+fn bound_box_decoration_break_writes_both_spellings() {
+    let writes = style_writes(StyleId::BoxDecorationBreak as u16, false, true).unwrap();
+    assert_eq!(writes.len(), 2);
+    assert_eq!(writes[0].name, "-webkit-box-decoration-break");
+    assert_eq!(writes[0].map, None);
+    assert_eq!(writes[1].name, "box-decoration-break");
+    assert_eq!(writes[1].map, None);
+}
+
 /// The write of `property` on the node with test id `v` in `view`, a view
 /// line under `state s = ""`.
 fn bound_write(view: &str, property: &str) -> String {
@@ -806,7 +818,7 @@ fn svg_children_emit_basic_clip_css_on_both_web_targets() {
 
 #[test]
 fn llp_1123_rows_write_nothing_on_the_js_target() {
-    // @ref LLP 1123 D17 — not CSS, and not written until the web's owners, as on the web host
+    // @ref LLP 1123 D17 — the forms the browser has no counterpart for, as on the web host
     let prefixes = [
         "SafeAreaIgnore",
         "AdditionalSafeArea",

@@ -305,28 +305,31 @@ test.each([
   const root = resolve(import.meta.dir, '../..');
   mkdirSync(resolve(root, 'target'), { recursive: true });
   const dir = mkdtempSync(resolve(root, 'target/module-grants-')), path = resolve(dir, 'app.module.wasm');
-  writeFileSync(path, new Uint8Array());
+  // The smallest module, its magic and version: it imports nothing, so the import check passes it.
+  writeFileSync(path, new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
   const memory = new WebAssembly.Memory({ initial: 1 }), out = 1024, bytes = [];
   const u32 = n => bytes.push(n & 255, n >>> 8 & 255, n >>> 16 & 255, n >>> 24 & 255);
   const string = s => { const b = new TextEncoder().encode(s); u32(b.length); bytes.push(...b); };
-  u32(12); bytes.push(0); string('test.grants'); string(grants);
+  u32(13); bytes.push(0); string('test.grants'); string(grants);
   new Uint8Array(memory.buffer, out, bytes.length).set(bytes);
   const output = mock(() => out);
-  let abi = 12;
-  const instantiate = spyOn(WebAssembly, 'instantiate').mockResolvedValue({ instance: { exports: {
+  let abi = 13;
+  // Given a compiled module, `instantiate` answers the instance itself.
+  const instantiate = spyOn(WebAssembly, 'instantiate').mockResolvedValue({ exports: {
     memory, exact_logic_abi: () => abi, exact_logic_create: () => 1, exact_logic_alloc: () => 16,
     exact_logic_call(_session, pointer, length) {
       const request = new DataView(memory.buffer, pointer, length);
-      return length === 5 && request.getUint32(0, true) === 12 && request.getUint8(4) === 0 ? 0 : 1;
+      return length === 5 && request.getUint32(0, true) === 13 && request.getUint8(4) === 0 ? 0 : 1;
     },
     exact_logic_output: output, exact_logic_output_len: () => bytes.length,
-  } } });
+  } });
   try {
     const actual = await moduleGrants(path);
+    expect(instantiate.mock.calls[0][0]).toBeInstanceOf(WebAssembly.Module);
     expect(output).toHaveBeenCalledTimes(1);
     expect(actual).toBe(grants);
     abi = 9;
-    await expect(moduleGrants(path)).rejects.toThrow('Rust module ABI 9 is not 12');
+    await expect(moduleGrants(path)).rejects.toThrow('Rust module ABI 9 is not 13');
   } finally {
     instantiate.mockRestore();
     rmSync(dir, { recursive: true, force: true });
@@ -589,7 +592,7 @@ test('web-build --out refuses a directory it would destroy', () => {
     }
     for (const [out, why] of [[app, /it is or holds the app/], [dir, /it is or holds the app/], [resolve(dir, 'link'), /it is or holds the app/],
       [root, /it is or holds this exact2 checkout/], [resolve(root, '..'), /it is or holds this exact2 checkout/], [resolve(app, 'site'), /inside the app, the build goes in dist/], [resolve(app, '.site'), /inside the app/],
-      [resolve(dir, 'notes'), /holds files that are not a web build/], [resolve(dir, 'file'), /is not a directory/], [resolve(dir, 'export'), /export\.gen is there and is not builds kept by generation/]]) {
+      [resolve(dir, 'notes'), /holds files this build did not write/], [resolve(dir, 'file'), /is not a directory/], [resolve(dir, 'export'), /export\.gen is there and is not builds kept by generation/]]) {
       const r = spawnSync(process.execPath, ['host/web/build.mjs', app, '--out', out], { cwd: root, env: { ...process.env, EXACT_APP_DIR: app }, encoding: 'utf8' });
       expect([out, r.status, why.test(r.stderr)], r.stderr).toEqual([out, 2, true]);
     }

@@ -9,19 +9,41 @@ import { dirname, relative, resolve } from 'node:path';
 
 export const HOST_WEB_GLUE = [
   // Loaded after first paint: motion.js, a pan, `select`, text flow, rt.js `pr`, native.js, rt.js `geo`, media.js, sounds.js; wakelock.js imports wakelock-glue.js, orientationlock.js orientationlock-glue.js.
-  'load-once.js', 'frames.js', 'motion-glue.js', 'touch-action.js', 'group-glue.js', 'input-glue.js', 'agent-input.js', 'markup-editor.js', 'atoms.js', 'decorations.js', 'textflow-glue.js', 'timer-glue.js', 'timer-waits-glue.js', 'timer-observations.js',
+  'load-once.js', 'frames.js', 'motion-glue.js', 'touch-action.js', 'group-glue.js', 'input-glue.js', 'shortcut-keys.js', 'agent-input.js', 'markup-editor.js', 'atoms.js', 'decorations.js', 'textflow-glue.js', 'timer-glue.js', 'timer-waits-glue.js', 'timer-observations.js',
   'presence-glue.js', 'native-glue.js', 'geometry-glue.js', 'resize-glue.js', 'intersect-glue.js', 'media-glue.js',
   'sound-glue.js', 'midi-glue.js', 'prompt-glue.js', 'alert-message.js', 'wakelock-glue.js', 'orientationlock-glue.js', 'menu-rows.js',
   // Virtualized lists' browser half; animated images on the agent's clock (agent.js only); Canvas 2D's replayer.
   'collection-glue.js', 'list-selection.js', 'image-glue.js', 'canvas2d-glue.js',
   // An iframe's navigation records and commands (commands.js, rt.js `onFrameNavigation`; LLP 1020.002).
   'frame-navigation.js', 'frame-messages.js', 'symbol-geometry.js',
+  // The agent's seeded TypeScript streams (ts-seed.js).
+  'agent-stream.js', 'agent-parameters.js',
   // Sign-in, storage, request bodies, injected faults and the local network's spaces (ts-data.js, auth.js, admission.js, agent.js, modules.js).
   'auth-glue.js', 'storage-environment.js', 'http-body.js', 'faults.js', 'address-space.js',
   // The scroll to a location's fragment, at its first (router.js; LLP 1153 D5).
   'fragment.js',
   'drag-out.js', 'drag-input.js', 'drag-in.js', 'page-drag.js',
 ];
+
+export const releaseStatePrefix = appId => {
+  if (typeof appId !== 'string' || !appId) throw new Error('releaseStatePrefix requires a non-empty app ID');
+  return `exact.app/${encodeURIComponent(appId)}/state.`;
+};
+
+export const developmentStatePrefix = digest => {
+  if (typeof digest !== 'string' || !digest) throw new Error('developmentStatePrefix requires a non-empty digest');
+  return `exact.state.@${digest}/`;
+};
+
+export function bindRuntimeConstants(dir, bindings) {
+  for (const [file, name, value] of bindings) {
+    if (!value) continue;
+    const path = resolve(dir, file), source = readFileSync(path, 'utf8');
+    const declaration = `const ${name} = null;`;
+    if (!source.includes(declaration)) throw new Error(`${file}: missing runtime constant ${name}`);
+    writeFileSync(path, source.replace(declaration, () => `const ${name} = ${JSON.stringify(value)};`));
+  }
+}
 
 /** `code`, the source of `file`, with each constant in `names` that it declares true written false, so the bundler
  * drops what the constant gates; one it no longer declares fails the build by name. */
@@ -79,18 +101,19 @@ export function driverRuntime(root) {
 }
 
 /** A runtime module's imports from `../web/`, every one, pointed at the copies beside it. */
-export const localImports = text => text.replace(/(\b(?:from|import)\s*\(?\s*)(['"])\.\.\/web\/((?:[\w-]+\/)*[\w-]+\.js)\2/g, '$1$2./$3$2');
+export const localImports = text => text.replace(/(\b(?:from|import)\s*\(?\s*)(['"])\.\.\/web\/((?:[\w-]+\/)*[\w-]+\.js)\2/g,
+  (_, start, quote, file) => start + quote + './' + (file === 'navigation/urls.js' ? 'navigation.js' : file) + quote);
 
 // @ref LLP 1043.000 §3 D7/D8 — one inventory for host builds, serving and fixtures.
 // Groups preserve capability-based shipping; none of these imports enters boot.
 // A group's files import statically only from it or base (web-host-groups.test.mjs): base's documents-glue.js
 // reads storage-environment.js, so it ships in base, not only with storage.
 const WEB_HOST_GROUPS = {
-  base: ['load-once.js', 'glue.js', 'navigation.js', 'audio-session.js', 'frame-messages.js', 'frame-navigation.js', 'textflow-glue.js', 'timer-glue.js', 'timer-waits-glue.js', 'timer-observations.js', 'input-glue.js', 'agent-input.js',
+  base: ['load-once.js', 'glue.js', 'navigation.js', 'audio-session.js', 'frame-messages.js', 'frame-navigation.js', 'textflow-glue.js', 'timer-glue.js', 'timer-waits-glue.js', 'timer-observations.js', 'input-glue.js', 'shortcut-keys.js', 'agent-input.js',
     'http-body.js', 'grant-admission.js', 'faults.js', 'address-space.js', 'media-glue.js', 'drag-out.js', 'drag-in.js', 'page-drag.js', 'list-selection.js', 'markup-editor.js', 'atoms.js', 'decorations.js', 'live-time-glue.js', 'document-glue.js',
     'motion-glue.js', 'touch-action.js', 'group-glue.js', 'collection-glue.js', 'canvas2d-glue.js', 'presence-glue.js', 'picker-glue.js',
     'documents-glue.js', 'storage-environment.js', 'auth-glue.js', 'image-glue.js', 'geometry-glue.js', 'resize-glue.js', 'intersect-glue.js', 'sound-glue.js', 'midi-glue.js', 'prompt-glue.js', 'alert-message.js', 'wakelock-glue.js', 'orientationlock-glue.js', 'menu-rows.js', 'fragment.js'],
-  module: ['module-glue.js', 'module-worker.js', 'module-binary.js', 'module-prelude.js'],
+  module: ['module-glue.js', 'module-worker.js', 'module-binary.js', 'module-prelude.js', 'agent-stream.js'],
   storage: ['storage-request.js', 'storage.js', 'storage-fs.js', 'storage-image.js', 'storage-sqlite.js',
     'storage-worker.js', 'sqlite3.mjs', 'sqlite3.wasm'],
   rust: ['rust-glue.js'],
@@ -102,9 +125,9 @@ const WEB_HOST_GROUPS = {
   development: ['frames.js'],
 };
 
-// Each built as one module. drag-out.js, gpu-glue.js and gpu-modules.js carry the helpers they import, so a retry
-// from a fresh URL never reuses a browser-cached failed sub-import.
-const HOST_ENTRIES = ['glue.js', 'navigation.js', 'drag-out.js', 'gpu-glue.js', 'gpu-modules.js'];
+// Each built as one module. drag-out.js, faults.js, gpu-glue.js and gpu-modules.js carry the helpers they import, so
+// they make no sub-import request and a retry from a fresh URL never reuses a browser-cached failed sub-import.
+const HOST_ENTRIES = ['glue.js', 'navigation.js', 'drag-out.js', 'faults.js', 'gpu-glue.js', 'gpu-modules.js'];
 const BUILT_HOST_FILES = [...HOST_ENTRIES, 'grant-admission.js', 'module-prelude.js'];
 
 /** Public filename -> repo-relative source; omit groups to inventory every host file. */
@@ -154,14 +177,14 @@ export async function bundleModuleGlue(root, file, { production, minify = true }
 
 /** Bundle one host entry; the wasm glue keeps navigation as its other shipped module. `unused`: the navigation
  * behaviours the page leaves out (navigation.flag; LLP 1047.002 D2.1). */
-export async function bundleHostModule(root, name, { grants = false, production = false, unused = [], packageViews = false } = {}) {
+export async function bundleHostModule(root, name, { grants = false, production = false, unused = [], packageViews = false, hrefBase = '/' } = {}) {
   const web = resolve(root, 'host/web');
   const externals = name === 'glue.js' ? ['navigation.js'] : name === 'gpu-glue.js' ? ['gpu-jobs.js', 'picker-glue.js', 'xr-glue.js'] : grants ? ['grant-admission.js'] : [];
   const { rolldown } = await import('rolldown'), { gateAgent } = production ? await import('./agent-gate.mjs') : {};
   const bundle = await rolldown({
     input: resolve(web, name),
     tsconfig: false,
-    transform: { define: { HAS_PACKAGE_VIEWS: String(Boolean(packageViews)), PACKAGE_VIEW_OWNERS: JSON.stringify(packageViews || {}) } },
+    transform: { define: { HAS_PACKAGE_VIEWS: String(Boolean(packageViews)), PACKAGE_VIEW_OWNERS: JSON.stringify(packageViews || {}), EXACT_HREF_BASE: JSON.stringify(hrefBase) } },
     treeshake: name === 'gpu-glue.js' || name === 'gpu-modules.js',
     optimization: { inlineConst: false },
     plugins: [{

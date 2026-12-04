@@ -2,7 +2,8 @@
 // LLP 1027.000 D3. Trusted app code, NOT a security sandbox. No page or
 // guest builtin is patched. Loaded only after the page's first pixel.
 import { bindAnswerStorage, createStorage, finishLetGo } from './storage.js';
-import { agentSeed, agentStream, keyStore, refuseCodeFromStrings, storageKey } from './storage-environment.js';
+import { agentSeed, keyStore, refuseCodeFromStrings, storageKey } from './storage-environment.js';
+import { agentStream } from './agent-stream.js';
 import { admittingGrant, grantError, sameGrantDeclaration, scopedGrantSet } from './grant-admission.js';
 import { faultMatches } from './faults.js';
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -52,14 +53,17 @@ const hash = async bytes => {
   if (!crypto.subtle) throw new Error('module integrity requires HTTPS or the dev protocol');
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('');
 };
-async function read(url, limit) {
+// The bound on either of the realm's scripts, which stops a wrong reply being read without end. It sits well above
+// the scripts both as a build minifies them and as a fixture serves them, from the repository.
+const SCRIPT_LIMIT = 1024 * 1024;
+async function read(url) {
   const response = await fetch(url, { redirect: 'error' });
   if (!response.ok || new URL(response.url).origin !== location.origin) throw new Error('module fetch failed or left the app origin');
   const reader = response.body.getReader(), chunks = []; let size = 0;
   for (;;) {
     const { done, value } = await reader.read(); if (done) break;
     size += value.length;
-    if (size > limit) { await reader.cancel(); throw new Error('module payload too large'); }
+    if (size > SCRIPT_LIMIT) { await reader.cancel(); throw new Error(`module script ${url} is over ${SCRIPT_LIMIT} bytes`); }
     chunks.push(value);
   }
   const bytes = new Uint8Array(size); let at = 0;
@@ -122,8 +126,8 @@ export async function prepare(payload, admitted, id = nextId++) {
   if (grantError(childGrantSet)) throw new Error('module integrity, ABI, identity, or grants mismatch');
   admitted = {...admitted,grants:meta.grants,grantSet:childGrantSet};
   // The prelude and its byte helpers (js/src/binary.js), evaluated just before it: each a script of its own, whose hash the served page's CSP names.
-  prelude ??= read(new URL('./module-prelude.js', import.meta.url), 256 * 1024).then(bytes => decoder.decode(bytes)).catch(error => { prelude = null; throw error; });
-  binary ??= read(new URL('./module-binary.js', import.meta.url), 64 * 1024).then(bytes => decoder.decode(bytes)).catch(error => { binary = null; throw error; });
+  prelude ??= read(new URL('./module-prelude.js', import.meta.url)).then(bytes => decoder.decode(bytes)).catch(error => { prelude = null; throw error; });
+  binary ??= read(new URL('./module-binary.js', import.meta.url)).then(bytes => decoder.decode(bytes)).catch(error => { binary = null; throw error; });
   const [helpers, before] = await Promise.all([binary, prelude]);
   if (admitted.placement === 'worker') return prepareWorker(payload, admitted, id, before, meta, helpers);
   const frame = document.createElement('iframe'); frame.hidden = true;
@@ -199,15 +203,17 @@ export async function prepare(payload, admitted, id = nextId++) {
     if (op === 8) { context.entropy = true; return; }
     // Under the agent, the realm's repeatable random bytes (LLP 1069.005 D2b).
     if (op === 11) return stream ? hex(stream(Number(value))) : undefined;
-    // `authCallback()` and the browsing context reserved at the press
-    // (LLP 1069.006 D2, D4).
+    // What the prelude asks of this host by name, as the native door answers it (js/src/door.rs, op 12). The host's
+    // kind, the document's process, `authCallback()` and the browsing context reserved at the press (LLP 1069.006
+    // D2, D4) are the device's, so each is a read the runner counts. Any other name has no answer here and reads
+    // nothing: `placement`, and a render's `locale`, which the prelude asks as it builds each fetched reply.
     if (op === 12) {
-      context.externalRead = true;
-      if (name === 'host') return 'web';
-      if (name === 'process') return getDocumentProcessId(seed);
-      if (name === 'callback') return `${location.origin}/.exact/auth/callback`;
-      if (name === 'auth-prepare') return prepareAuthWindow();
-      if (name === 'auth-cancel') { cancelAuthWindow(value); return; }
+      const device = answer => { context.externalRead = true; return answer; };
+      if (name === 'host') return device('web');
+      if (name === 'process') return device(getDocumentProcessId(seed));
+      if (name === 'callback') return device(`${location.origin}/.exact/auth/callback`);
+      if (name === 'auth-prepare') return device(prepareAuthWindow());
+      if (name === 'auth-cancel') return device(cancelAuthWindow(value));
       return;
     }
     if (op >= 18 && op <= 20) { context.externalRead = true; return presenceRead(context.store, op, name); }
@@ -246,7 +252,7 @@ export async function prepare(payload, admitted, id = nextId++) {
     // the dev protocol's, as module integrity's is (LLP 1069.005 D1).
     if (!win.crypto.subtle && globalThis.exact.moduleDigest) win.__exact_digest = bytes => globalThis.exact.moduleDigest(bytes);
     // Kept keys (LLP 1069.005 D1b): the CryptoKeyPair in this realm's IndexedDB.
-    win.__exact_keys = keyStore(storageKey(admitted.appId), win.indexedDB);
+    win.__exact_keys = keyStore(storageKey(admitted.appId), win.indexedDB, line => journal.push(line));
     for (const source of [helpers, before, decoder.decode(payload.script)]) {
       const script = win.document.createElement('script'); script.textContent = source; win.document.head.append(script);
       if (initializationError) throw new Error(initializationError);
@@ -574,11 +580,13 @@ function getDocumentProcessId(seed) {
 // page's main thread (module-worker.js). Same interface as the iframe realm.
 async function prepareWorker(payload, admitted, id, before, meta, helpers) {
   const worker = new Worker(new URL('./module-worker.js', import.meta.url), { type: 'module' });
-  const waiting = new Map(), aborted = []; // `aborted`: the worker's door-23 tickets, as it posts them
+  // `aborted`: the worker's door-23 tickets, and `lines`: its key store's journal lines, as it posts them
+  const waiting = new Map(), aborted = [], lines = [];
   let disposed = false;
   const fail = message => { forgetSecretTurns(id); for (const w of waiting.values()) w.reject(new Error(message)); waiting.clear(); };
   worker.onmessage = ({ data }) => {
     if (data.op === 'aborted') { aborted.push(data.ticket); globalThis.exact?.abortWake?.(); return; }
+    if (data.op === 'journal') { lines.push(data.line); return; }
     // The worker's SHA-256 on a LAN dev page, which has no `crypto.subtle`
     // (LLP 1069.005 D1): the dev protocol's, here on the page.
     if (data.op === 'digest') {
@@ -599,6 +607,7 @@ async function prepareWorker(payload, admitted, id, before, meta, helpers) {
   try { overlayAtLoad = (await ready).hasOverlay; } catch (error) { worker.terminate(); throw error; }
   const realm = { frame: null, meta, grantSet: admitted.grantSet, id, placement: 'worker',
     hasOverlay: () => overlayAtLoad,
+    journal: () => lines.splice(0),
     aborted: () => aborted.splice(0),
     forget(inFlight) {
       forgetSecretTurns(id, new Set(inFlight.map(workerKey)));

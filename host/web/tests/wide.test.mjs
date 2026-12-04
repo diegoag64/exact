@@ -21,7 +21,8 @@ const { unavailable } = chromium();
 const check = need('chrome', unavailable);
 
 const style = withLook(readFileSync(resolve(WEB, 'index.html'), 'utf8')).match(/<style>[\s\S]*?<\/style>/)[0];
-const chevron = '<img data-symbol-source="symbol:forward-chevron" alt="" style="width:17px;height:17px">';
+const rawChevron = '<img data-symbol-source="symbol:forward-chevron" alt="" style="width:17px;height:17px">';
+const chevron = '<img data-symbol-source="symbol:forward-chevron" data-rowdisclosure="semantic" alt="" style="width:17px;height:17px">';
 const abs = 'position:absolute;inset:0;display:flex;flex-direction:column';
 // A route of rows (`rows` true: each row writes the router and draws the disclosure), as the hosts write a `list` of `button`s; `inner` after it.
 // It asks for the split (LLP 1127 D1) where its rows push, unless `extra` says its own `navigationSplit`.
@@ -42,6 +43,8 @@ const page = (body, routePaths = [], waitForActivation = false) => style + `<div
   import { navigation, unselected } from './navigation.js';
   const root = document.getElementById('exact-root');
   window.calls = [];
+  window.errors = [];
+  addEventListener('error', event => errors.push(event.message));
   navigation.connect(root, () => false, line => calls.push(line), id => calls.push('host back ' + id), null, href => ${JSON.stringify(routePaths)}.includes(href), ${waitForActivation});
   window.activate = () => navigation.activate(root, line => calls.push(line));
   window.select = key => { document.getElementById('nav').setAttribute('navigationKey', key); navigation.project(root, () => {}); };
@@ -146,19 +149,119 @@ check('the root bar along the bottom clears the home indicator for the box above
   }, 390);
 }, 60000);
 
-// LLP 1123 D9: the marks follow the edges they read, and a box in the top layer reads the window's inset
+// LLP 1123 D9: the marks follow the edges they read, and a box in the top layer reads the window's inset. A change of
+// size inside the root with no commit reaches the observer through the root's children alone, and the bar is placed in
+// the frame after: placed inside that delivery, it would be a resize loop error on the window. The page keeps the
+// window's errors from before its first projection
 check('the root bar along the bottom follows its edges and leaves the window its inset over the panel', () => {
   return inChrome(page(tabs(BAR + '<footer id="strip"><div id="grow" style="height:0"></div></footer>')), async (evaluate, size, click, call) => {
     await call('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, left: 0, right: 0, bottom: 34 } });
-    await evaluate(`window.bottoms = ids => ids.map(id => getComputedStyle(document.getElementById(id))).map((style, i) => i ? style.getPropertyValue('--exact-safe-area-inset-bottom').trim() : style.paddingTop + ' ' + style.paddingBottom); window.frames = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))); select(document.getElementById('nav').getAttribute('navigationKey'))`);
+    await evaluate(`window.bottoms = ids => ids.map(id => getComputedStyle(document.getElementById(id))).map((style, i) => i ? style.getPropertyValue('--exact-safe-area-inset-bottom').trim() : style.paddingTop + ' ' + style.paddingBottom); window.frames = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)))); select(document.getElementById('nav').getAttribute('navigationKey'))`);
     expect(await evaluate(`bottoms(['bar', 'panels'])`)).toEqual(['7px 27px', '0px']);
     // A box after the bar that grows with no commit lifts the bar off the bottom, and the panel has its inset back
     expect(await evaluate(`document.getElementById('grow').style.height = '64px'; frames().then(() => bottoms(['bar', 'panels']))`)).toEqual(['0px 0px', '34px']);
     expect(await evaluate(`document.getElementById('grow').style.height = '0px'; frames().then(() => bottoms(['bar', 'panels']))`)).toEqual(['7px 27px', '0px']);
+    // A commit places the bar by edges it does not keep, so the next delivery places again though the edges it reads are
+    // those of the placement before the commit: a bar of a fixed height is as tall marked or not
+    expect(await evaluate(`{ const bar = document.getElementById('bar'), grow = document.getElementById('grow'); bar.style.height = '85px'; bar.style.boxSizing = 'border-box';
+      frames().then(() => { grow.style.height = '64px'; document.getElementById('nav').className = 'committed'; select(2); const off = bottoms(['bar', 'panels']); grow.style.height = '0px'; return frames().then(() => [off, bottoms(['bar', 'panels'])]); })
+        .then(seen => { bar.style.height = bar.style.boxSizing = ''; return seen; }) }`)).toEqual([['0px 0px', '34px'], ['7px 27px', '0px']]);
+    // A window resize is delivered to the host's root, so the bar is placed in the frame that lays the new height out:
+    // the resize's own frame callback reads the bar unplaced, and the next frame's reads it before a placement that
+    // waited would run
+    await evaluate(`document.getElementById('grow').style.height = 'max(0px, 100vh - 800px)'; window.resized = new Promise(done => addEventListener('resize', () => requestAnimationFrame(() => { const before = bottoms(['bar', 'panels']); requestAnimationFrame(() => done([before, bottoms(['bar', 'panels'])])); }), { once: true })); 0`);
+    await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 864, deviceScaleFactor: 1, mobile: false });
+    expect(await evaluate(`resized`)).toEqual([['7px 27px', '0px'], ['0px 0px', '34px']]);
+    await size(390);
+    expect(await evaluate(`document.getElementById('grow').style.height = '0px'; bottoms(['bar', 'panels'])`)).toEqual(['7px 27px', '0px']);
     // A dialog in the top layer from within the panel reads the window's inset
     expect(await evaluate(`{ const d = Object.assign(document.createElement('dialog'), { id: 'dialog' }); document.getElementById('panels').append(d); d.showModal(); const seen = bottoms(['bar', 'dialog']); d.close(); d.remove(); seen }`)).toEqual(['7px 27px', '34px']);
     // A bar laid out wholly below the window takes nothing from the panel before it
     expect(await evaluate(`document.getElementById('panels').style.flex = '0 0 800px'; frames().then(() => bottoms(['bar', 'panels']))`)).toEqual(['0px 0px', '34px']);
+    // A root that left the document for a frame and returned follows its edges again from its next projection
+    expect(await evaluate(`{ const nav = document.getElementById('nav'), host = nav.parentNode; nav.remove(); frames().then(() => { host.append(nav); select(2); return frames(); }).then(() => { document.getElementById('panels').style.flex = '1 1 0%'; return frames(); }).then(() => bottoms(['bar', 'panels'])) }`)).toEqual(['7px 27px', '0px']);
+    // A placement whose frame finds the root out of the document is made by the root's next projection: here the root
+    // leaves before the waiting placement's callback and returns after it, in the one frame
+    expect(await evaluate(`{ const nav = document.getElementById('nav'), host = nav.parentNode, grow = document.getElementById('grow');
+      new ResizeObserver((entries, observer) => { observer.disconnect(); requestAnimationFrame(() => { host.append(nav); select(2); }); }).observe(document.getElementById('strip'));
+      grow.style.height = '64px'; requestAnimationFrame(() => requestAnimationFrame(() => nav.remove()));
+      frames().then(() => { const off = bottoms(['bar', 'panels']); grow.style.height = '0px'; return frames().then(() => [nav.isConnected, off, bottoms(['bar', 'panels'])]); }) }`)).toEqual([true, ['0px 0px', '34px'], ['7px 27px', '0px']]);
+    // Two deliveries in one frame, the second for what another observer changed in the first, wait for one placement:
+    // a box before the bar leaves it along the bottom, so a placement takes its mark and gives it again
+    expect(await evaluate(`{ const top = Object.assign(document.createElement('div'), { id: 'top' }), marks = []; document.getElementById('nav').prepend(top); select(2);
+      frames().then(() => {
+        new MutationObserver(records => marks.push(...records)).observe(document.getElementById('bar'), { attributeFilter: ['data-exact-tab-bar'] });
+        top.style.height = '5px';
+        new ResizeObserver(() => { top.style.height = '10px'; }).observe(document.body);
+        return frames();
+      }).then(() => [marks.length, box('top')[3], bottoms(['bar', 'panels'])]) }`)).toEqual([2, 10, ['7px 27px', '0px']]);
+    expect(await evaluate(`errors`)).toEqual([]);
+  }, 390);
+}, 60000);
+
+check('the unplaced root tab bar clears the bottom inset on narrow and folded windows and keeps its layout at activation', () => {
+  return inChrome(page(tabs(BAR), [], true), async (evaluate, size, click, call, reopen) => {
+    await call('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, left: 0, right: 0, bottom: 34 } });
+    const styles = await evaluate(`{
+      const flatten = rules => [...rules].flatMap(rule => [rule, ...(rule.cssRules ? flatten(rule.cssRules) : [])]);
+      const rules = flatten(document.styleSheets[0].cssRules);
+      const staticBar = rules.find(rule => rule.conditionText?.includes('horizontal-viewport-segments') && rule.conditionText.includes('1680px'));
+      const unplaced = flatten(staticBar.cssRules);
+      const marked = rules.filter(rule => !unplaced.includes(rule) && /\\[data-exact-(above-)?tab-bar\\]/.test(rule.selectorText));
+      const declarations = rules => rules.flatMap(rule => rule.style?.cssText ? [rule.style.cssText] : []).sort();
+      [declarations(marked), declarations(unplaced)];
+    }`);
+    expect(styles[0]).toHaveLength(6);
+    expect(styles[1]).toEqual(styles[0]);
+    const layout = `(() => {
+      const nav = document.getElementById('nav'), bar = document.getElementById('bar'), panels = document.getElementById('panels');
+      const { paddingTop, paddingBottom } = getComputedStyle(bar);
+      return {
+        placed: nav.hasAttribute('data-exact-tab-bar-placed'), bottomBar: bar.hasAttribute('data-exact-tab-bar'),
+        padding: paddingTop + ' ' + paddingBottom,
+        inset: getComputedStyle(panels).getPropertyValue('--exact-safe-area-inset-bottom').trim(),
+        boxes: [bar, panels].map(el => el.getBoundingClientRect().toJSON()),
+      };
+    })()`;
+    const excluded = await evaluate(`[
+      ['vertical', bar => bar.setAttribute('aria-orientation', 'vertical')],
+      ['authored appearance', bar => bar.setAttribute('data-exact-said', 'appearance')],
+      ['authored position', bar => bar.setAttribute('data-exact-said', 'position')],
+      ['a column of tabs', bar => bar.setAttribute('data-exact-said', 'flex-direction')],
+      ['hidden', bar => bar.setAttribute('style', 'display:none;flex-direction:row')],
+      ['hidden by a class', bar => bar.setAttribute('data-exact-hidden', '')],
+      ['after another tablist', bar => { const first = bar.cloneNode(true); first.removeAttribute('id'); bar.before(first); }],
+      ['followed by a footer', bar => bar.after(Object.assign(document.createElement('footer'), { textContent: 'After' }))],
+      ['no panel tab', bar => bar.querySelectorAll('[role="tab"]').forEach(tab => tab.removeAttribute('role'))],
+      ['nested', bar => { const wrapper = document.createElement('div'); bar.before(wrapper); wrapper.append(bar); }],
+    ].map(([name, edit]) => {
+      const nav = document.getElementById('nav'), fixture = nav.cloneNode(true);
+      edit(fixture.querySelector('#bar'));
+      nav.replaceWith(fixture);
+      const { placed, padding, inset } = ${layout};
+      fixture.replaceWith(nav);
+      return { name, placed, padding, inset };
+    })`);
+    for (const { name, ...layout } of excluded) expect(layout, name).toEqual({ placed: false, padding: '0px 0px', inset: '34px' });
+    // A root inside a tab panel ends above the bar of that panel's root
+    expect(await evaluate(`{ const root = document.getElementById('exact-root'); root.setAttribute('role', 'tabpanel'); const seen = ${layout}; root.removeAttribute('role'); [seen.padding, seen.inset] }`)).toEqual(['0px 0px', '34px']);
+
+    const activationKeepsLayout = async () => {
+      const before = await evaluate(layout);
+      expect(before).toMatchObject({ placed: false, bottomBar: false, padding: '7px 27px', inset: '0px' });
+      await evaluate('activate()');
+      expect(await evaluate(layout)).toEqual({ ...before, placed: true, bottomBar: true });
+    };
+    // What has no box in the root, before the bar or after it, leaves it the bar and the panels the box above it
+    await evaluate(`{ const bar = document.getElementById('bar'); bar.before(document.createElement('dialog')); bar.after(document.createElement('dialog'), Object.assign(document.createElement('div'), { popover: 'auto' })); }`);
+    await activationKeepsLayout();
+    await size(1280);
+    await reopen();
+    expect(await evaluate(layout)).toMatchObject({ placed: false, bottomBar: false, padding: '0px 0px', inset: '34px' });
+    await call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false,
+      displayFeature: { orientation: 'vertical', offset: 640, maskLength: 0 } });
+    await reopen();
+    await activationKeepsLayout();
   }, 390);
 }, 60000);
 
@@ -248,12 +351,12 @@ check('keys that shorten the fitted root cover the bar along its bottom, and eac
     await evaluate(`{ const bar = document.getElementById('bar'); bar.style.position = bar.style.bottom = ''; select(2) }`);
 
     // A navigation root that keeps its height hears the fitted root's, and one that ends below the fitted root, as a
-    // sheet's does, keeps the window's bottom
+    // sheet's does, keeps the window's bottom. A change to its own height with no commit is placed in the frame after
     await frame(0);
-    await evaluate(`document.getElementById('nav').style.height = '500px'`);
-    const shorter = await frame(0), shorterCovered = await frame(300), shorterBack = await frame(0);
-    await evaluate(`document.getElementById('nav').style.height = '100vh'`);
-    const taller = await frame(0), tallerUnderKeys = await frame(300);
+    const shorter = await evaluate(`document.getElementById('nav').style.height = '500px'; ${settled}`);
+    const shorterCovered = await frame(300), shorterBack = await frame(0);
+    const taller = await evaluate(`document.getElementById('nav').style.height = '100vh'; ${settled}`);
+    const tallerUnderKeys = await frame(300);
     await evaluate(`document.getElementById('nav').style.height = '100%'`);
 
     const wrap = async () => evaluate(`{ const bar = document.getElementById('bar'), wrapper = document.getElementById('rail');
@@ -643,7 +746,7 @@ check('a list and its detail split at the fold, whatever the window\'s width or 
     expect(await evaluate(`[${split}, box('r1'), placeholder('nav')?.[1]]`)).toEqual(['list', [0, 0, 456, 800], 496]);
     await evaluate(pick);
     expect(await evaluate(`[shown('r1'), shown('r2'), box('r2'), back('r2')]`)).toEqual([true, true, [496, 0, 455, 800], false]);
-    // Narrower than the wide rule's 900, a window across a fold still splits there
+    // Narrower than the wide rule's 840, a window across a fold still splits there
     await folded(call, 700, 330, 40);
     expect(await evaluate(`[box('r1'), box('r2')]`)).toEqual([[0, 0, 330, 800], [370, 0, 330, 800]]);
     // A horizontal fold keeps the wide rule, as UIKit's detail spans the Duo's tall inner display
@@ -803,7 +906,7 @@ check('the split\'s list is found from list and outer press facts, not roles or 
     ['link without a chevron', `<div data-exact-list role="presentation">${link}</div>`, true],
     ['link beside decoration', `<div data-exact-list>${link}<button data-exact-on="press" data-exact-router-press="false">Decorative${chevron}</button></div>`, true],
     ['decorative list', `<div data-exact-list><button data-exact-on="press" data-exact-router-press="false">Decorative${chevron}</button></div>`, false],
-    ['press outside a list', `<button data-exact-on="press" data-exact-router-press="true">Open${chevron}</button>`, false],
+    ['press outside a list', `<button data-exact-on="press" data-exact-router-press="true">Open${rawChevron}</button>`, false],
     ['handler beats href', `<div data-exact-list><a href="/item/a" data-exact-on="press" data-exact-router-press="false">Pick${chevron}</a></div>`, false],
     ['outer press beats inner press', '<div data-exact-list><div data-exact-on="press" data-exact-router-press="false"><button data-exact-on="press" data-exact-router-press="true">Open</button></div></div>', false],
     ['another route before a list', `<div navigationKey="nested"><div data-exact-list>${link}</div></div>`, false],
@@ -1235,7 +1338,7 @@ check('a popover anchored on a Back control opens by the marks of the projection
       await evaluate(`push(2, '/people/ada', [[1, '/'], [2, '/people/ada']])`);
       expect(await evaluate(markOf('r2'))).toBe(null);
       await evaluate(`document.querySelector('#r2 > header > span').remove(); push(3, '/people/ada/pick', ${JSON.stringify(popoverAt)})`);
-      expect(await evaluate(`[${markOf('r2')}, ${opened}, shown('r3'), document.getElementById('nav').getAttribute('data-exact-scrim')]`)).toEqual([width > 900 ? 'suppressed' : '', false, true, 'on']);
+      expect(await evaluate(`[${markOf('r2')}, ${opened}, shown('r3'), document.getElementById('nav').getAttribute('data-exact-scrim')]`)).toEqual([width >= 840 ? 'suppressed' : '', false, true, 'on']);
       await evaluate(`document.querySelector('#r2 > header').insertAdjacentHTML('afterbegin', '${heading('first')}')`);
     }
   }).then(() => inChrome(page(foreign), async (evaluate, size) => {

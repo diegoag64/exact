@@ -16,6 +16,7 @@ impl Machine {
         retiring: AbortRegistration,
         scoped: Option<ibex2::grant::GrantSet>,
         fixture: Option<super::super::ResponseWork>,
+        place: Option<super::super::body::Place>,
     ) {
         let refuse = |outcome| self.answer(lane, run, outcome);
         if abort.signal().aborted() {
@@ -27,17 +28,9 @@ impl Machine {
         let transport_lane = find(&mut self.shared.state.lock().unwrap().running, run)
             .expect("starting run")
             .transport_lane;
-        let Some((_, fetch)) = self.transports.lock().unwrap()[transport_lane].clone() else {
+        let Some((_, fetch, _)) = self.transports.lock().unwrap()[transport_lane].clone() else {
             return refuse(failed(FailureKind::Refused, self.unbound.clone()));
         };
-        if request.body_to.is_some()
-            && !self.shared.state.lock().unwrap().book.portable[transport_lane]
-        {
-            return refuse(failed(
-                FailureKind::Unsupported,
-                "exactBodyTo: not on the native DarwinLane (URLSession) yet",
-            ));
-        }
         // A source's narrower scope runs on the lane's transport too.
         let fetch = match scoped {
             Some(scope) => fetch.with_grants(scope),
@@ -58,7 +51,7 @@ impl Machine {
             return if file.request.body_from.is_some() {
                 self.file(lane, run, file, sized)
             } else {
-                self.file_reply(lane, run, file)
+                self.file_reply(lane, run, file, place.expect("file reply place"))
             };
         }
         let deadline = request.timeout_ms.map(|ms| (ms, abort.clone()));

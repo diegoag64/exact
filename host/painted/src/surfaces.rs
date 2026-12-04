@@ -27,6 +27,7 @@ pub(crate) use android_init::{attach as attach_application, bind as bind_applica
 mod fingers;
 #[cfg(any(target_os = "android", windows))]
 pub(crate) mod headset;
+mod lifecycle;
 mod performance;
 #[cfg(any(target_os = "android", test))]
 mod retry;
@@ -614,29 +615,6 @@ impl Surfaces {
             changed |= abi.reduced_motion(reduce);
         }
         changed
-    }
-
-    fn lifecycle(&mut self, hidden: bool, interrupted: bool) {
-        // The headset's session, not the window, pauses and resumes its canvas (`gpu/openxr/src/session.rs`).
-        for canvas in self.canvases.values().filter(|c| !Self::in_headset(c)) {
-            let abi = &self.abis[&canvas.artifact];
-            if self.hidden != hidden {
-                abi.lifecycle(canvas.id, u32::from(!hidden));
-            }
-            if self.interrupted != interrupted {
-                abi.lifecycle(canvas.id, if interrupted { 2 } else { 3 });
-            }
-        }
-        self.hidden = hidden;
-        self.interrupted = interrupted;
-    }
-    fn initial_lifecycle(&self, abi: &Abi, id: u32) {
-        if self.hidden {
-            abi.lifecycle(id, 0);
-        }
-        if self.interrupted {
-            abi.lifecycle(id, 2);
-        }
     }
 
     pub(crate) fn enqueue(&mut self, request: RequestOut, admitted: &str) {
@@ -1262,7 +1240,9 @@ impl<D: DataSource> Presenter<D> {
     /// The secondary, middle, back or forward button at a viewport point: the canvas
     /// holding the contact, else the one under the pointer, sees it as the
     /// web does — the first button held is a down, the last released an up.
-    pub fn pointer_aux(&mut self, bit: u32, down: bool, x: f32, y: f32, at: f64) {
+    /// True when it released a button the presenter still held: not for a
+    /// press it never took, or one Escape or a lost pointer let go.
+    pub fn pointer_aux(&mut self, bit: u32, down: bool, x: f32, y: f32, at: f64) -> bool {
         if down {
             self.pressed |= bit;
             self.touched();
@@ -1273,7 +1253,7 @@ impl<D: DataSource> Presenter<D> {
         self.surfaces.aux = if down { before | bit } else { before & !bit };
         let after = self.surfaces.aux;
         if before == after {
-            return;
+            return false;
         }
         let held = self.contact_canvas();
         let captured = self.surfaces.aux_canvas.filter(|_| before != 0);
@@ -1303,6 +1283,7 @@ impl<D: DataSource> Presenter<D> {
         if !prevented && released & 16 != 0 {
             self.system_forward(at);
         }
+        !down
     }
     /// A cancelled pointer (Escape, a lost device, a dropped report) holds no
     /// button: the canvas that heard the secondary or middle press hears a

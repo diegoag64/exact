@@ -13,16 +13,22 @@ mod sized;
 #[path = "element_svg.rs"]
 mod svg;
 #[path = "element_symbol.rs"]
-mod symbol;
+pub(super) mod symbol;
+pub use button_css::{button_size_words, is_native_button};
 use exact_kernel::svg::Paint;
 use exact_kernel::SortedMap;
 use exact_kernel::{Kernel, NodeFacts, NodeRef, NodeType, PropId, PropValue, StyleId};
-pub use semantic::{as_popover_position, attributes_by_data, tab_stop, tags_by_data};
+pub use semantic::{
+    as_popover_position, attr_value, attributes_by_data, image_decoding, omits_empty, tab_stop,
+    tags_by_data,
+};
 pub(super) use svg::svg_props;
 pub use svg::{attribute_rows, svg_props_of};
 
 /// How a projection finds the element an SVG reference names: the kernel's
-/// `resolve_id`, or a tree's own (LLP 1055.000 D3).
+/// `resolve_id`, or a tree's own (LLP 1055.000 D3). The answer is the view
+/// the page names that element's DOM id for, which a document for the
+/// JavaScript runtime takes from the element's plan node (`NodeTables::view`).
 pub type Resolve<'r> = &'r dyn Fn(exact_kernel::ViewId, &str) -> Option<exact_kernel::ViewId>;
 
 /// A canvas's element hosts its surface element under its children
@@ -728,8 +734,9 @@ pub fn css_style_of<'a>(
     std::borrow::Cow::Owned(style)
 }
 
-/// The DOM id of an SVG element: unique by construction, so forty
-/// instances of one component's `id="fade"` are forty ids (LLP 1055.000 D3).
+/// The DOM id of an SVG element named for `view`. Named for its own view it
+/// is unique by construction, so forty instances of one component's
+/// `id="fade"` are forty ids (LLP 1055.000 D3).
 fn dom_id(view: exact_kernel::ViewId) -> String {
     format!("x{view}")
 }
@@ -826,7 +833,7 @@ pub fn props_of(node: &NodeFacts<'_>) -> SortedMap<String, String> {
             continue;
         }
         if id == PropId::Datetime {
-            if let Some(text) = value.as_float().and_then(datetime_text) {
+            if let Some(text) = value.as_float().and_then(semantic::datetime_text) {
                 out.insert("datetime".into(), text);
             }
             continue;
@@ -964,6 +971,10 @@ pub fn props_of(node: &NodeFacts<'_>) -> SortedMap<String, String> {
             PropId::Inert => "inert",
             PropId::Lang => "lang",
             PropId::ImageSource => "src",
+            PropId::Decoding => {
+                out.insert("decoding".into(), image_decoding(value.as_str()).into());
+                continue;
+            }
             PropId::Src => "src",
             PropId::Poster => "poster",
             PropId::Autoplay => "autoplay",
@@ -1119,7 +1130,9 @@ pub fn props_of(node: &NodeFacts<'_>) -> SortedMap<String, String> {
                 continue;
             }
         };
-        out.insert(name.to_string(), text);
+        if attr_value(id, name, &text).is_some() {
+            out.insert(name.to_string(), text);
+        }
     }
     if node.node_type.scrolls_by_default() {
         out.insert("data-scroll".into(), "true".into());
@@ -1258,24 +1271,8 @@ pub fn props_of(node: &NodeFacts<'_>) -> SortedMap<String, String> {
             }
         }
     }
-    // Mark authored size and padding so neutral.css can remove the platform
-    // minimum on that axis; CSS minimums otherwise outrank the author's size. A
-    // written cap is marked so a touch screen's tab keeps its padding even
-    if node.node_type == NodeType::Control && node.props.str(PropId::Type) == Some("button") {
-        use StyleId::{
-            Height, MaxHeight, PaddingBottom, PaddingLeft, PaddingRight, PaddingTop, Width,
-        };
-        let written = |ids: &[StyleId]| ids.iter().any(|id| node.style.written.has(*id));
-        let said: Vec<&str> = [
-            (written(&[Width]), "width"),
-            (written(&[Height]), "height"),
-            (written(&[MaxHeight]), "max-height"),
-            (written(&[PaddingLeft, PaddingRight]), "padding-inline"),
-            (written(&[PaddingTop, PaddingBottom]), "padding-block"),
-        ]
-        .into_iter()
-        .filter_map(|(on, word)| on.then_some(word))
-        .collect();
+    if is_native_button(node.node_type, node.props) {
+        let said: Vec<&str> = button_size_words(node.style.written).collect();
         if !said.is_empty() {
             out.insert("data-exact-said".into(), said.join(" "));
         }
@@ -1291,6 +1288,27 @@ pub fn props_of(node: &NodeFacts<'_>) -> SortedMap<String, String> {
             _ => "height".to_string(),
         };
         out.insert("data-exact-said".into(), words);
+    }
+    // A tablist says what of its own style keeps it from being its root's tab bar: a
+    // position its author wrote that takes it out of the flow, or a direction that is
+    // no row (tab-bar.js `place`). Before the runtime places that bar, the sheet finds
+    // it by the page's structure (neutral.css), which says neither. A JS build sees
+    // only a literal value here.
+    if node.props.str(PropId::AccessibilityRole) == Some("tablist") {
+        use exact_kernel::FlexDirection::{Column, ColumnReverse};
+        let positioned = node.style.written.has(StyleId::PositionType)
+            && node.style.position_type.is_out_of_flow();
+        let turned = matches!(node.style.flex_direction, Column | ColumnReverse);
+        for (_, word) in [(positioned, "position"), (turned, "flex-direction")]
+            .into_iter()
+            .filter(|(on, _)| *on)
+        {
+            let words = match out.get("data-exact-said") {
+                Some(said) if !said.is_empty() => format!("{said} {word}"),
+                _ => word.to_string(),
+            };
+            out.insert("data-exact-said".into(), words);
+        }
     }
     // @ref LLP 1075.003 §9.10 — what else its author wrote `appearance: none`
     // on says so too: in a route's header it is no bar item (navigation.js),
@@ -1311,7 +1329,7 @@ pub fn props_of(node: &NodeFacts<'_>) -> SortedMap<String, String> {
         out.get_or_insert_with("type".into(), || "button".into());
     }
     // A native button's look, its default named too (LLP 1069.011 D8).
-    if node.node_type == NodeType::Control && node.props.str(PropId::Type) == Some("button") {
+    if is_native_button(node.node_type, node.props) {
         out.get_or_insert_with("data-button-style".into(), || "bordered".into());
         out.insert("data-native".into(), String::new());
     }
@@ -1460,19 +1478,3 @@ impl<D: exact_runner::DataSource> super::Host<D> {
 #[cfg(test)]
 #[path = "element_tests.rs"]
 mod dataset_tests;
-
-fn datetime_text(n: f64) -> Option<String> {
-    if !exact_kernel::time::instant(n) {
-        return None;
-    }
-    let n = n.trunc();
-    let (year, month, day) = exact_num::date::civil((n / 86_400_000.0).floor() as i64);
-    let ms = n.rem_euclid(86_400_000.0) as u64;
-    Some(format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        ms / 3_600_000,
-        ms / 60_000 % 60,
-        ms / 1000 % 60,
-        ms % 1000
-    ))
-}

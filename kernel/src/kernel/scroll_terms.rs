@@ -49,6 +49,11 @@ pub struct ScrollTerms {
     /// equation there; an owner's root observes its own reservations on an edge it takes, as D4
     /// applies them after its ignore.
     pub container: [bool; 4],
+    /// D14's pinned depth for a vertical scroller: how far up from its reached scrollport's
+    /// bottom edge qualifying pinned overlays cover the port across its laid-out width, or `None`
+    /// for a horizontal-only scroller or where geometry the kernel lacks could change which
+    /// strips remain (LLP 1123 D14, "The pinned depth").
+    pub pinned_depth: Option<f32>,
 }
 
 impl Kernel {
@@ -60,6 +65,31 @@ impl Kernel {
     /// unavailable, out of a window, no scroller reaches or has a `reserved` term, an owner's
     /// root that scrolls included.
     pub fn scroll_terms(&self, key: NodeKey) -> Option<ScrollTerms> {
+        let mut cache = super::pinned_depth::PinnedCache::default();
+        self.scroll_terms_cached(key, &mut cache)
+    }
+
+    /// [`Self::scroll_terms`] for every live laid-out scroller, sharing one pinned-depth cache
+    /// across all scrollers so paint-order ranks and enclosing-port strips are computed at most
+    /// once per pass.
+    pub fn all_scroll_terms(&self) -> Vec<(NodeKey, ScrollTerms)> {
+        let mut cache = super::pinned_depth::PinnedCache::default();
+        self.arena
+            .reach_slots
+            .0
+            .iter()
+            .filter_map(|slot| {
+                let key = self.arena.key(slot);
+                self.scroll_terms_cached(key, &mut cache).map(|t| (key, t))
+            })
+            .collect()
+    }
+
+    fn scroll_terms_cached(
+        &self,
+        key: NodeKey,
+        cache: &mut super::pinned_depth::PinnedCache,
+    ) -> Option<ScrollTerms> {
         let arena = &self.arena;
         let slot = arena.resolve(key)?;
         if !area::scroll_view(arena, slot) {
@@ -67,9 +97,22 @@ impl Kernel {
         }
         self.laid_out_frame(key)?;
         let space = area::band_at(self, slot);
-        let mut terms = space.placed().then(|| terms(arena, slot, &space))?;
+        let mut terms = self.scroll_terms_without_pinned(slot, &space)?;
+        terms.pinned_depth =
+            super::pinned_depth::pinned_depth_cached(self, slot, &space, &terms, cache);
+        Some(terms)
+    }
+
+    /// [`Self::scroll_terms`] without [`ScrollTerms::pinned_depth`], shared with the pinned-depth
+    /// solve when it inspects enclosing ports in the same space.
+    pub(super) fn scroll_terms_without_pinned(
+        &self,
+        slot: u32,
+        space: &Space,
+    ) -> Option<ScrollTerms> {
+        let mut terms = space.placed().then(|| terms(&self.arena, slot, space))?;
         // A keyboard toolbar it meets raises its bottom term (D7, `overlays-content`)
-        let under = keyboard::under_toolbars(self, slot, &space, terms.reach[2]);
+        let under = keyboard::under_toolbars(self, slot, space, terms.reach[2]);
         terms.keyboard[2] = terms.keyboard[2].max(under);
         Some(terms)
     }
@@ -79,15 +122,19 @@ impl Kernel {
     /// left; 0 where the band does not reach it past the scrollers above it (`ScrollTerms::band_reaches`) and while the
     /// band is unavailable. `None` where [`Self::scroll_terms`] is.
     pub fn scroll_band(&self, key: NodeKey) -> Option<[f32; 4]> {
-        let terms = self.scroll_terms(key)?;
         let slot = self.arena.resolve(key)?;
+        if !area::scroll_view(&self.arena, slot) {
+            return None;
+        }
+        self.laid_out_frame(key)?;
         let space = area::band_at(self, slot);
+        let terms = self.scroll_terms_without_pinned(slot, &space)?;
         let Some(band) = space.band else {
             return Some([0.0; 4]);
         };
         let edges = space.edges(&self.arena, slot);
         Some(std::array::from_fn(|e| match terms.band_reaches[e] {
-            true => (band[e] - (edges[e] - terms.reach[e])).max(0.0),
+            true => area::depth([0.0, band[e]], edges[e] - terms.reach[e]),
             false => 0.0,
         }))
     }
@@ -187,7 +234,7 @@ impl Kernel {
         if holder && arena.style(slot).rare.safe_area_reach == SafeAreaReach::Auto {
             named = std::array::from_fn(|e| named[e] && !reserving[e]);
         }
-        Some(reach_on(arena, slot, &space, &edges, named))
+        Some(reach_on(arena, slot, &space, &edges, named).0)
     }
 
     /// The edges, top right bottom left, the box `key` names to mirror its picture on (D13's
@@ -215,13 +262,16 @@ impl Kernel {
         self.laid_out_frame(key)?;
         let space = area::band_at(self, slot);
         let auto = match space.band.filter(|_| space.placed()) {
-            Some(band) => reach_on(
-                arena,
-                slot,
-                &space,
-                &sides(arena, slot, &space, band, None).0,
-                named,
-            ),
+            Some(band) => {
+                reach_on(
+                    arena,
+                    slot,
+                    &space,
+                    &sides(arena, slot, &space, band, None).0,
+                    named,
+                )
+                .0
+            }
             None => [0.0; 4],
         };
         let style = arena.style(slot);
@@ -272,7 +322,7 @@ pub(super) fn terms_holding(
     for e in (0..4).filter(|&e| roots[e]) {
         container[e] = true;
     }
-    let reach = reach_on(arena, slot, space, &sides, reached(arena, slot));
+    let (reach, past) = reach_on(arena, slot, space, &sides, reached(arena, slot));
     let edges = space.edges(arena, slot);
     // Its own bars, in slots on its scrollport, are its inset to the innermost slot's inner side,
     // past what is reserved outside it where that lies further out (D12); they move no reach
@@ -280,20 +330,28 @@ pub(super) fn terms_holding(
     for e in (0..4).filter(|&e| own[e].is_some()) {
         container[e] = true;
     }
+    let tolerance = area::tolerance(arena);
     let reserved = std::array::from_fn(|e| {
-        let inner = match (reserving[e], own[e]) {
-            (true, Some(o)) => Some(sides[e][1].max(o)),
-            (true, None) => Some(sides[e][1]),
-            (false, own) => own,
-        };
+        let at = edges[e] - reach[e];
         // A reach that goes on into the session's margin carries the margin as its depth, measured
         // at the page's offset zero, to the page's area's edge, unless it ignores the region there
-        let margin = space.margins[e] > 0.0 && reach[e] > edges[e] + area::tolerance(arena);
-        let inner = match margin && container[e] {
-            true => Some(inner.unwrap_or(0.0).max(0.0)),
-            false => inner,
+        let margin = past[e] > 0.0 && container[e];
+        let from_outer = match (reserving[e], margin) {
+            (true, true) if sides[e][0] <= tolerance && sides[e][1] >= -tolerance => {
+                Some(area::depth([-space.margins[e], sides[e][1].max(0.0)], at))
+            }
+            (true, true) => {
+                Some(area::depth(sides[e], at).max(area::depth([-space.margins[e], 0.0], at)))
+            }
+            (true, false) => Some(area::depth(sides[e], at)),
+            (false, true) => Some(area::depth([-space.margins[e], 0.0], at)),
+            (false, false) => None,
         };
-        inner.map(|i| (i - (edges[e] - reach[e])).max(0.0))
+        let from_own = own[e].map(|o| (o - at).max(0.0));
+        match (from_outer, from_own) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
     });
     let keyboard = [0.0, 0.0, keyboard::taken(arena, slot, space, reach[2]), 0.0];
     let terms = ScrollTerms {
@@ -302,6 +360,7 @@ pub(super) fn terms_holding(
         keyboard,
         band_reaches,
         container,
+        pinned_depth: None,
     };
     (terms, held)
 }
@@ -354,21 +413,22 @@ fn sides(
     (sides, reserving, roots, held)
 }
 
-/// How far `slot` reaches past its border box on each edge `named` names (D13): to the outer side
-/// of the area that reaches it, `sides`, where that area has depth and its border edge meets or
-/// lies inside it within half a device pixel, no further than the ancestors' stops; 0 elsewhere.
-/// Under `resizes-content` a vertical scroller reaches through the keyboard layer as through the
-/// band, touching it at the keyboard's top, as SwiftUI's `List` reaches under the keys, and any
-/// other box stops at the keyboard's top, where the content root ends, as SwiftUI's
-/// `background(_:ignoresSafeAreaEdges:)` does. Outside every owner, a reach that arrives at the
-/// page's area's edge goes on through the session's margin there ([`session_margins`]).
+/// How far `slot` reaches past its border box on each edge `named` names (D13): total reach and
+/// the portion extending past the page's area into the session's margins ([`session_margins`]).
+/// Reaches to the outer side of the area that reaches it, `sides`, where that area has depth and
+/// its border edge meets or lies inside it within half a device pixel, no further than the
+/// ancestors' stops; 0 elsewhere. Under `resizes-content` a vertical scroller reaches through the
+/// keyboard layer as through the band, touching it at the keyboard's top, as SwiftUI's `List`
+/// reaches under the keys, and any other box stops at the keyboard's top, where the content root
+/// ends, as SwiftUI's `background(_:ignoresSafeAreaEdges:)` does. Outside every owner, a reach
+/// that arrives at the page's area's edge goes on through the session's margin there.
 fn reach_on(
     arena: &NodeArena,
     slot: u32,
     space: &Space,
     sides: &[[f32; 2]; 4],
     named: [bool; 4],
-) -> [f32; 4] {
+) -> ([f32; 4], [f32; 4]) {
     let tolerance = area::tolerance(arena);
     let edges = space.edges(arena, slot);
     let keys = space
@@ -394,7 +454,7 @@ fn reach_on(
         false => 0.0,
     });
     let past = session_margins(arena, slot, space, &edges, &reach, named, stopped);
-    std::array::from_fn(|e| reach[e] + past[e])
+    (std::array::from_fn(|e| reach[e] + past[e]), past)
 }
 
 /// How far past the page's area the reach of `slot`, a box outside every owner, goes on into the

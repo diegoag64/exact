@@ -1,7 +1,33 @@
 //! Data-source boundary (LLP 1004 D4, LLP 1027 D4–D5).
+pub use super::time::Changed;
 use crate::request::{Answer, Dispatch, Outcome, Placement, Work};
 use crate::store::Store;
 use exact_plan::{Plan, Value};
+
+/// Whether a data source whose own id is `named` (a Rust `fn app_id`, app.ts's
+/// `appId`) is the app `app` (LLP 1030.008 D2): it names none, the app, or
+/// under a selected variant its `base`, the unsuffixed `app.id`. Such a
+/// source takes `app` as its id; any other id is another app's. The web
+/// build's rule is `namesApp` (scripts/variants.mjs), held to this one by the
+/// cases they share.
+pub fn names_app(named: &str, app: &str, base: Option<&str>) -> bool {
+    named.is_empty() || named == app || base == Some(named)
+}
+
+#[cfg(test)]
+#[test]
+fn rust_and_javascript_share_app_identity_cases() {
+    let cases: serde_json::Value =
+        serde_json::from_str(include_str!("../../../scripts/fixtures/app-identity.json")).unwrap();
+    for case in cases.as_array().unwrap() {
+        let id = |key: &str| case[key].as_str();
+        assert_eq!(
+            names_app(id("named").unwrap(), id("app").unwrap(), id("base")),
+            case["namesApp"].as_bool().unwrap(),
+            "{case}"
+        );
+    }
+}
 
 /// Selects the resources to refresh after a host announcement.
 #[derive(Clone, Copy)]
@@ -904,6 +930,13 @@ data_source! {
         let _ = wake;
     }
 
+    /// Receive a handle for announcing topic changes from any thread
+    /// (LLP 1016.002). Called once the host installs a wake on the runner.
+    /// A source that wraps another forwards this to its inner source(s).
+    fn changes(&mut self, changed: Changed) {
+        let _ = changed;
+    }
+
     /// Activate deferred logic after first pixel; binary-bound sources do nothing.
     fn activate(&mut self) -> Result<(), DataError> {
         Ok(())
@@ -1166,11 +1199,11 @@ data_source! {
     /// Run one draw request (LLP 1056 D4). The runner keeps one Rust
     /// recorder per canvas generation and passes it as `ctx`; the default
     /// draws with [`DataSource::draw_2d`] into it and answers now. A source
-    /// with its own recorders (TypeScript) records with its own, keyed by
-    /// the request's canvas and generation, and may answer
-    /// [`super::Drawn::Later`], delivering through
-    /// [`super::Runner::canvas_reply`]. A source that forwards forwards this
-    /// too.
+    /// with its own recorders keys them by canvas and generation. It may
+    /// answer [`super::Drawn::Later`] and deliver the reply through
+    /// [`super::Runner::canvas_reply`]. If the source lost the requested
+    /// recorder, [`super::Drawn::Lost`] tells the runner to retire that
+    /// generation and start a fresh one.
     fn draw(
         &mut self,
         request: &super::DrawRequest<'_>,

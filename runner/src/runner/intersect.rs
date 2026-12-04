@@ -1,7 +1,6 @@
 //! Native threshold-zero observations. @ref LLP 1005 §Intersection visibility.
-use super::{DataSource, Runner};
+use super::{observations::Observations, DataSource, Runner};
 use exact_kernel::{NodeKey, ViewId};
-use exact_plan::EventKind;
 
 /// One sampled entry; its generation and observer options travel with the sample.
 #[derive(Debug, Clone)]
@@ -17,100 +16,160 @@ pub struct Intersection {
     margin: String,
 }
 
-pub(super) type Intersections = Vec<Intersection>;
+/// Live observations keyed by node generation, keeping registration order.
+#[derive(Debug, Default)]
+pub(super) struct Intersections {
+    next_order: u64,
+    observed: Observations<Observed>,
+    #[cfg(test)]
+    last_sites_visited: usize,
+}
+
+#[derive(Debug, Clone)]
+struct Observed {
+    order: u64,
+    root: Option<NodeKey>,
+    margin: String,
+    is_intersecting: bool,
+}
+
+impl Intersections {
+    fn record(&mut self, entry: &Intersection) {
+        if let Some(old) = self.observed.get_mut(entry.key) {
+            if old.root == entry.root && old.margin == entry.margin {
+                old.is_intersecting = entry.is_intersecting;
+                return;
+            }
+            old.order = next_order(&mut self.next_order);
+            old.root = entry.root;
+            old.margin.clone_from(&entry.margin);
+            old.is_intersecting = entry.is_intersecting;
+            return;
+        }
+        let order = next_order(&mut self.next_order);
+        self.observed.insert(
+            entry.key,
+            Observed {
+                order,
+                root: entry.root,
+                margin: entry.margin.clone(),
+                is_intersecting: entry.is_intersecting,
+            },
+        );
+    }
+}
+
+fn next_order(next: &mut u64) -> u64 {
+    assert!(*next < u64::MAX, "intersection observation order exhausted");
+    let order = *next;
+    *next += 1;
+    order
+}
 
 impl<D: DataSource> Runner<D> {
     /// Sample mounted handlers after layout or a reported scroll. Ratio-only
     /// changes are silent. A new authored root or margin starts an observation.
     pub fn intersect_due(&mut self) -> Vec<Intersection> {
-        if !self
-            .plan
-            .handlers
-            .iter()
-            .any(|h| h.event == EventKind::Intersect)
+        #[cfg(test)]
         {
+            self.intersections.last_sites_visited = 0;
+        }
+        if self.kernel.is_detached() || self.ids.intersect_views().is_empty() {
+            #[cfg(debug_assertions)]
+            if !self.kernel.is_detached() {
+                let arena = self.kernel.arena();
+                debug_assert!(
+                    self.intersections
+                        .observed
+                        .iter()
+                        .all(|(key, _)| arena.resolve(key).is_none()),
+                    "live intersection observation without an indexed intersect view"
+                );
+            }
+            self.intersections.observed.clear();
             return Vec::new();
         }
-        let arena = self.kernel.arena();
-        self.intersections
-            .retain(|old| arena.resolve(old.key).is_some());
-        let mut due: Vec<_> = self
-            .ids
-            .sites()
-            .filter_map(|(view, node)| {
-                if !self
-                    .plan
-                    .node(node)
-                    .handlers
-                    .iter()
-                    .any(|h| self.plan.handler(h).event == EventKind::Intersect)
-                {
-                    return None;
+        let Self {
+            kernel,
+            scrolled,
+            ids,
+            intersections,
+            #[cfg(debug_assertions)]
+            sites,
+            ..
+        } = self;
+        #[cfg(debug_assertions)]
+        for &view in ids.intersect_views() {
+            debug_assert!(
+                ids.site(view).is_some_and(|node| sites.has_intersect(node)),
+                "intersect index holds non-intersect view {view}"
+            );
+        }
+        let arena = kernel.arena();
+        intersections
+            .observed
+            .retain(|key| arena.resolve(key).is_some());
+        let mut due: Vec<(u64, Intersection)> = Vec::new();
+        ids.retain_intersect(|view| {
+            #[cfg(test)]
+            {
+                intersections.last_sites_visited += 1;
+            }
+            let Some(key) = arena.key_of(view) else {
+                return false;
+            };
+            let (root, margin, is_intersecting, intersection_ratio) =
+                crate::geometry::intersection(kernel, scrolled, view);
+            // Native viewport publication refines the implicit root without repeating its initial entry
+            let root = match root {
+                Some(crate::geometry::IntersectionRoot::Element(key)) => Some(key),
+                _ => None,
+            };
+            let order = match intersections.observed.get(key) {
+                Some(old) if old.root == root && old.margin == margin => {
+                    if old.is_intersecting == is_intersecting {
+                        return true;
+                    }
+                    old.order
                 }
-                let key = arena.key_of(view)?;
-                let (root, margin, is_intersecting, intersection_ratio) =
-                    crate::geometry::intersection(&self.kernel, &self.scrolled, view);
-                // Native viewport publication refines the implicit root without repeating its initial entry
-                let root = match root {
-                    Some(crate::geometry::IntersectionRoot::Element(key)) => Some(key),
-                    _ => None,
-                };
-                let changed = !self.intersections.iter().any(|old| {
-                    old.key == key
-                        && old.root == root
-                        && old.margin == margin
-                        && old.is_intersecting == is_intersecting
-                });
-                changed.then_some(Intersection {
+                _ => u64::MAX,
+            };
+            due.push((
+                order,
+                Intersection {
                     view,
                     key,
                     root,
-                    margin,
+                    margin: margin.to_owned(),
                     is_intersecting,
                     intersection_ratio,
-                })
-            })
-            .collect();
+                },
+            ));
+            true
+        });
         // Existing observations keep registration order through keyed moves.
         // Fresh view ids are monotonic in mount order; changed options reobserve
         // at the end of their group, just like the browser adapter.
-        due.sort_by_key(|entry| {
-            (
-                self.intersections
-                    .iter()
-                    .position(|old| {
-                        old.key == entry.key && old.root == entry.root && old.margin == entry.margin
-                    })
-                    .unwrap_or(usize::MAX),
-                entry.view,
-            )
-        });
-        due
+        due.sort_unstable_by_key(|(order, entry)| (*order, entry.view));
+        debug_assert!(due
+            .windows(2)
+            .all(|w| (w[0].0, w[0].1.view) < (w[1].0, w[1].1.view)));
+        due.into_iter().map(|(_, entry)| entry).collect()
     }
 
     /// Mark before dispatch. False means an earlier handler removed/recycled
     /// the sampled view; its queued entry must not reach the replacement.
     pub fn intersect_delivered(&mut self, entry: &Intersection) -> bool {
-        let arena = self.kernel.arena();
-        self.intersections
-            .retain(|old| arena.resolve(old.key).is_some());
-        if arena.resolve(entry.key).is_none() {
+        if self.kernel.arena().resolve(entry.key).is_none() {
             return false;
         }
-        if let Some(index) = self
-            .intersections
-            .iter()
-            .position(|old| old.key == entry.key)
-        {
-            let old = &self.intersections[index];
-            if old.root == entry.root && old.margin == entry.margin {
-                self.intersections[index] = entry.clone();
-                return true;
-            }
-            self.intersections.remove(index);
-        }
-        self.intersections.push(entry.clone());
+        self.intersections.record(entry);
         true
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_intersect_sites_visited(&self) -> usize {
+        self.intersections.last_sites_visited
     }
 
     /// A scroll container the host presents now stands at `(left, top)` CSS
@@ -125,3 +184,7 @@ impl<D: DataSource> Runner<D> {
         self.scrolled.shown(&self.kernel, view)
     }
 }
+
+#[cfg(test)]
+#[path = "intersect_tests.rs"]
+mod tests;

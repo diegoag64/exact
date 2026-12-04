@@ -79,6 +79,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             }
             let viewmodel = self.batches[group.batch].viewmodel;
             if viewmodel != layer {
+                bound.flush(pass);
                 self.scene_viewport(pass, size, viewmodel);
                 layer = viewmodel;
             }
@@ -97,7 +98,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                         .camera_depth(&self.device, group.mirrored, fading, direct),
                 );
             }
-            self.draw_group(pass, &mut bound, 0, index);
+            self.draw_group(pass, &mut bound, 0, index, viewmodel);
             draws += 1;
         }
         draws

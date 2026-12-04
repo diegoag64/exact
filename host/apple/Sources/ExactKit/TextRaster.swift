@@ -16,10 +16,12 @@ struct TextRasterKey: Hashable {
     /// view's bounds.
     var room: CGRect? = nil
     func hash(into h: inout Hasher) {
-        h.combine(spec); h.combine(size.width); h.combine(size.height)
-        for v in [box.minX, box.minY, box.width, box.height, scale] { h.combine(v) }
-        if let clip { for v in [clip.minX, clip.minY, clip.width, clip.height] { h.combine(v) } }
-        if let room { for v in [room.minX, room.minY, room.width, room.height] { h.combine(v) } }
+        h.combine(spec)
+        h.combine(size.width); h.combine(size.height)
+        h.combine(box.minX); h.combine(box.minY); h.combine(box.width); h.combine(box.height)
+        h.combine(scale)
+        if let clip { h.combine(clip.minX); h.combine(clip.minY); h.combine(clip.width); h.combine(clip.height) }
+        if let room { h.combine(room.minX); h.combine(room.minY); h.combine(room.width); h.combine(room.height) }
     }
 
     /// This key whatever its room: the kept-pixel cache's (`TextRasterizer.keep`).
@@ -271,13 +273,20 @@ struct TextRasterJob {
                         || (space != Self.p3 && space != Self.srgb && space != CGColorSpaceCreateDeviceRGB() && space.model != .monochrome)
                 }
             }
+            var colorValues: [CGColor] = []
             for key in [NSAttributedString.Key.foregroundColor, .strokeColor, .underlineColor, .strikethroughColor, .exactBackground, .exactShadow] {
                 let value = attributes[key]
                 let cg = Self.paintColor(value)
                 // Grouped HDR shadows composite with their glyphs here;
                 // only ungrouped shadows have a separate cast.
                 if value is TextRunShadow, attributes[NSAttributedString.Key.exactOpacity] == nil, ColorRange.isHDR(cg) { continue }
-                guard let cg, judged.insert(cg).inserted else { continue }
+                if let cg { colorValues.append(cg) }
+            }
+            if let deco = attributes[NSAttributedString.Key.exactDecoration] as? TextRunDecoration {
+                colorValues.append(contentsOf: deco.colors)
+            }
+            for cg in colorValues {
+                guard judged.insert(cg).inserted else { continue }
                 headroom = max(headroom, ColorRange.headroom(cg))
                 // An sRGB colour within [0, 1] lies inside sRGB and P3 both.
                 if let name = cg.colorSpace?.name, name == CGColorSpace.sRGB || name == CGColorSpace.extendedSRGB,
@@ -388,6 +397,13 @@ struct TextRasterJob {
                 var ascent: CGFloat = 0, descent: CGFloat = 0
                 let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
                 if width > 0 { painted = painted.union(CGRect(x: position.x, y: position.y - ascent, width: width, height: ascent + descent)) }
+            }
+            let decoReach = TextDecorationPaint.reach(line, at: position)
+            if !decoReach.isNull {
+                let padded = decoReach.insetBy(dx: -1 / scale, dy: -1 / scale)
+                painted = painted.union(padded)
+                let most = room.insetBy(dx: -Self.maxShadowReach, dy: -Self.maxShadowReach)
+                limit = limit.union(padded.intersection(most))
             }
             for fill in TextLinePaint.backgrounds(line, at: position) { painted = painted.union(fill.rect) }
         }
@@ -525,7 +541,8 @@ struct TextRasterJob {
                   ((attributes[NSAttributedString.Key.strokeWidth] as? NSNumber)?.doubleValue ?? 0) == 0,
                   [NSAttributedString.Key.underlineColor, .strikethroughColor].allSatisfy({ key in
                       attributes[key].map { Self.paintColor($0) == ink } ?? true
-                  })
+                  }),
+                  ((attributes[NSAttributedString.Key.exactDecoration] as? TextRunDecoration)?.colors.allSatisfy { $0 == ink } ?? true)
             else { return nil }
             color = ink
             let value = attributes[kCTFontAttributeName] as CFTypeRef?
@@ -641,7 +658,7 @@ struct TextRasterJob {
     /// Glyph values alone omit decorations and inline opacity groups.
     private static func needsLinePaint(_ run: CTRun) -> Bool {
         let attributes = CTRunGetAttributes(run) as NSDictionary
-        if attributes[NSAttributedString.Key.exactOpacity] != nil { return true }
+        if attributes[NSAttributedString.Key.exactOpacity] != nil || attributes[NSAttributedString.Key.exactDecoration] != nil { return true }
         return [NSAttributedString.Key.underlineStyle, .strikethroughStyle].contains { ((attributes[$0] as? NSNumber)?.intValue ?? 0) != 0 }
     }
 

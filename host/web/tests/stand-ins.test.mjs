@@ -30,11 +30,12 @@ test('every web host import in the JS runtime has a real helper or a complete st
   for (const file of readdirSync(webJs).filter(file => file.endsWith('.js'))) {
     const source = readFileSync(resolve(webJs, file), 'utf8');
     const imports = parseSync(file, source).program.body.filter(entry => entry.type === 'ImportDeclaration'
-      && /^\.\.\/web\/[^/]+\.js$/.test(entry.source.value));
+      && /^\.\.\/web\/(?:[\w-]+\/)*[\w-]+\.js$/.test(entry.source.value));
     if (!imports.length) continue;
     const staged = fixtures.runtimeSource(file), standIns = fixtures.standIns([file]);
     for (const entry of imports) {
-      const name = entry.source.value.split('/').at(-1);
+      const rel = entry.source.value.slice('../web/'.length);
+      const name = rel === 'navigation/urls.js' ? 'navigation.js' : rel;
       expect(staged, `${file}: ${name}`).not.toContain(entry.source.raw);
       if (fixtures.ALWAYS_REAL.includes(name)) {
         expect(standIns.get(name), `${file}: ${name}`).toBe(fixtures.hostHelperSource(name));
@@ -43,8 +44,12 @@ test('every web host import in the JS runtime has a real helper or a complete st
       const stub = standIns.get(name);
       expect(stub, `${file}: ${name}`).toBeDefined();
       const exports = new Set(parseSync(name, stub).program.body.flatMap(entry => {
-        const declaration = entry.type === 'ExportNamedDeclaration' && entry.declaration;
-        return declaration?.id ? [declaration.id.name] : declaration?.declarations?.map(d => d.id.name) ?? [];
+        if (entry.type !== 'ExportNamedDeclaration') return [];
+        if (entry.declaration) {
+          const declaration = entry.declaration;
+          return declaration.id ? [declaration.id.name] : declaration.declarations?.map(d => d.id.name) ?? [];
+        }
+        return entry.specifiers?.map(s => s.exported.name) ?? [];
       }));
       for (const specifier of entry.specifiers) {
         expect(specifier.type, `${file}: ${name}`).toBe('ImportSpecifier');
@@ -52,6 +57,18 @@ test('every web host import in the JS runtime has a real helper or a complete st
       }
     }
   }
+});
+
+test('staged navigation stand-ins re-export the real URL helpers', async () => {
+  const staged = mkdtempSync(resolve(tmpdir(), 'exact-nav-urls-'));
+  try {
+    fixtures.stageRuntime(staged, ['route-pattern.js', 'links.js', 'shape.js']);
+    const { canonical, cleanURL, locationOf, mountedHref } = await import(resolve(staged, 'route-pattern.js'));
+    expect(canonical('about')).toBe('/about');
+    expect(cleanURL(' \t#help\n ')).toBe('#help');
+    expect(locationOf('https://example.invalid/guide/7#sec')).toBe('/guide/7#sec');
+    expect(mountedHref('about', '/app/')).toBe('/app/about');
+  } finally { rmSync(staged, { recursive: true, force: true }); }
 });
 
 test('extracted declarations and script VMs retain pure imports and supplied wrappers', async () => {
@@ -88,4 +105,34 @@ test('the declaration closure retains state and follows only free references', (
   const run = new Function('supplied', script + '\nreturn run;')(() => 10);
   expect([run({ member: 5 }), run({ member: 5 })]).toEqual([{ key: 18 }, { key: 19 }]);
   expect(() => glue.glueClosure(source, ['missing'])).toThrow('glue.js fixture: missing reads the import driver: supply it');
+});
+
+test('extracted text takes from its source only the imports it reads free, as the source writes them', () => {
+  const source = `
+    import fallback, { driver, spare as other, unread, shadowed } from './driver.js';
+    import * as tools from "./tools.js";
+    import './effect.js';
+    export function run(shadowed) { return driver(other, tools.pick, fallback, shadowed.unread); }
+  `;
+  expect(glue.glueImports(source, glue.glueDeclarations(source, ['run']))).toEqual({
+    names: ['fallback', 'driver', 'other', 'tools'],
+    code: "import fallback from './driver.js';\nimport { driver, spare as other } from './driver.js';\nimport * as tools from \"./tools.js\";",
+  });
+  expect(glue.glueImports(source, 'const local = 1;')).toEqual({ names: [], code: '' });
+  expect(() => glue.glueImports(source, 'function (')).toThrow('glue.js fixture: the text does not parse: ');
+});
+
+test('a page that serves only some modules takes only their imports, under a default export with no name', () => {
+  const source = `
+    import fallback, { driver } from './driver.js';
+    import * as tools from './tools.js';
+    export function run(request) {
+      switch (request.op) { case 'state': return driver(tools.pick, fallback, document.title); }
+    }
+  `;
+  const text = `const tools = {};\nexport default function (request) { switch (request.op) { ${glue.glueCase(source, 'state')} } }`;
+  expect(glue.glueImports(source, text, ['./tools.js'])).toEqual({ names: [], code: '' });
+  expect(glue.glueImports(source, text.replace('const tools = {};', ''), ['./tools.js'])).toEqual({ names: ['tools'], code: "import * as tools from './tools.js';" });
+  expect(glue.glueImports(source, text, ['./driver.js', './tools.js']).names).toEqual(['fallback', 'driver']);
+  expect(glue.glueImports(source, 'export default class { run() { return driver; } }').names).toEqual(['driver']);
 });

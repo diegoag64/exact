@@ -25,9 +25,10 @@ use seed::Seeded;
 
 use contract::DataSource;
 use exact_js::Module;
-use linked::{names_its_plan, take_baked, EMBEDDED, LINKED_BYTECODE, NAMED};
+use linked::{names_its_plan, take_baked, with_module_identity, EMBEDDED, LINKED_BYTECODE, NAMED};
 #[cfg(test)]
 use linked::{COMPILED, LINKED};
+use mixed::{Composer, MixedSource};
 use package_tool::package_tool;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -100,57 +101,11 @@ pub const APP_BYTECODE: &[u8] = {
 };
 "#;
 
-/// How a Cargo bake composes the TypeScript module with the app's Rust.
-struct Composer<'a> {
-    rust_sources: Vec<String>,
-    compose: Box<dyn Fn(Module) -> Box<dyn DataSource> + 'a>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AndroidImage {
+    Development,
+    Production,
 }
-
-fn mixed_grants<'a>(
-    javascript: &serde_json::Value,
-    rust: Option<&'a dyn DataSource>,
-    base: Option<&str>,
-) -> Result<Option<&'a str>, String> {
-    rust.map(|source| {
-        // An unnamed source takes the module's identity where it is composed
-        // (`exact_data::Placed::named`, LLP 1153.003 D2); under a variant one
-        // naming the base app takes the variant's (LLP 1030.008 D2).
-        let named = source.app_id();
-        if !named.is_empty() && Some(named) != base && javascript["appId"].as_str() != Some(named) {
-            return Err("mixed bake sources must declare the same app identity".into());
-        }
-        Ok(source.grants())
-    })
-    .transpose()
-}
-
-/// compat.json with the module's identity beside its id (`"module"`: the app, its grants and its
-/// Canvas 2D roster), outside the inputs the id digests: what a linked archive reads where it reads
-/// the plan (`exact_apple::baked::identity`), so its Rust need not name them. The link carries
-/// compat.json in the signed executable, as it does the plan.
-fn with_module_identity(compat: &str, meta: &serde_json::Value) -> Result<String, String> {
-    let surfaces: Vec<serde_json::Value> = meta["surfaces"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(name, arity)| serde_json::json!([name, arity.as_u64().unwrap_or(0)]))
-        .collect();
-    let identity = serde_json::json!({
-        "app": meta["appId"].as_str().ok_or("missing appId")?,
-        "grants": meta["grants"].as_str().ok_or("missing grants")?,
-        "canvasSurfaces": surfaces,
-    });
-    let text = compat.trim_end();
-    let body = text
-        .strip_suffix('}')
-        .ok_or("compat.json is not an object")?;
-    Ok(format!(
-        "{body},\"module\":{identity}}}{}",
-        &compat[text.len()..]
-    ))
-}
-
-/// `logic.rs`'s entry over `embedded_data()` (see [`linked::embedded_entry`]).
 
 /// The module's identity, revision and bytecode accessors. A linked bake
 /// reads the grants and bytecode from the mapped data. A package filling the
@@ -160,19 +115,26 @@ fn module_constants(
     rust_updates: bool,
     platform: &str,
     linked: bool,
-    android_payload: bool,
+    android_image: Option<AndroidImage>,
     native: Option<&contract::native::NativeSlot>,
     preloads: &serde_json::Value,
 ) -> Result<String, String> {
     let app = meta["appId"].as_str().ok_or("missing appId")?;
     let grants = meta["grants"].as_str().ok_or("missing grants")?;
+    let android_payload = android_image.is_some();
     // A linked bake's identity and grants are in the compat.json the link
     // carries (`module_identity`), read where the plan is, so the Rust this
     // writes is the same for apps that differ only there.
     let mut metadata = if linked {
         linked::LINKED_IDENTITY.to_string()
     } else if android_payload {
-        format!("pub const APP: &str = {app:?};\n{}", linked::ANDROID_GRANTS)
+        let mut source = if android_image == Some(AndroidImage::Production) {
+            linked::ANDROID_APP.to_string()
+        } else {
+            format!("pub const APP: &str = {app:?};\n")
+        };
+        source.push_str(linked::ANDROID_GRANTS);
+        source
     } else {
         format!("pub const APP: &str = {app:?};\npub const GRANTS: &str = {grants:?};\n")
     };
@@ -234,17 +196,24 @@ fn build_sources(
         &stage.0,
         &mut BTreeMap::new(),
         BakeMode::Production,
-        composer,
+        rust.map(|(rust, _)| MixedSource { rust, composer }),
         None,
     )?;
-    // Cargo says a build script's warnings (prefixed with the crate) as the
-    // script runs, which is when the plan's sources changed. The SF Symbols
-    // only the web draws blank are one line, as `contract build` says them.
-    let web: Vec<&String> = baked
-        .warnings
-        .iter()
-        .filter(|w| contract::web_only_said(w))
-        .collect();
+    // The linked Apple bake caches the individual sites before formatting them.
+    let linked = matches!(platform, "macos" | "ios")
+        && (outside || std::env::var_os("EXACT_RUST_BAKE").is_some());
+    if !linked {
+        println!("cargo:rerun-if-env-changed=EXACT_WARNINGS_WHOLE");
+    }
+    let web: Vec<&String> = if linked || std::env::var_os("EXACT_WARNINGS_WHOLE").is_some() {
+        Vec::new()
+    } else {
+        baked
+            .warnings
+            .iter()
+            .filter(|w| contract::web_only_said(w))
+            .collect()
+    };
     for warning in &baked.warnings {
         let said = match web.first() {
             Some(first) if std::ptr::eq(*first, warning) => {
@@ -282,7 +251,7 @@ fn build_sources(
         &target,
         &manifest,
         meta["grants"].as_str(),
-        mixed_grants(&meta, rust.map(|(rust, _)| rust), manifest.variant_base())?,
+        rust.map(|(rust, _)| rust.grants()),
         Some(&baked.entries),
         Some(&meta),
         &baked.env_values,
@@ -325,12 +294,19 @@ fn build_sources(
         && compat.inputs["rustModule"]
             .as_str()
             .is_some_and(|module| !module.is_empty());
+    let android_image = contract::native::android_payload().then(|| {
+        if compat.embedded["trust"] == "production" {
+            AndroidImage::Production
+        } else {
+            AndroidImage::Development
+        }
+    });
     let mut metadata = module_constants(
         &meta,
         rust_updates,
         platform,
         outside,
-        contract::native::android_payload(),
+        android_image,
         native.slot.as_ref(),
         &compat.inputs["preload"],
     )?;
@@ -341,7 +317,7 @@ fn build_sources(
     metadata.push_str(&linked::canvas_surfaces(
         &meta,
         outside && platform != "web",
-        contract::native::android_payload(),
+        android_image.is_some(),
     ));
     // Where each module runs (LLP 1027.002 §6), typed for the executor crate
     // this platform links; the compatibility id already carries the same.
@@ -369,6 +345,12 @@ fn build_sources(
         metadata.push_str(&format!(
             "#[allow(dead_code)]\npub const TYPESCRIPT_SOURCES: &[&str] = &{:?};\n",
             contract::typescript_sources(&plan, &rust_sources)
+        ));
+        // Under a selected variant, the base app's id, which the Rust source may name (LLP 1030.008 D2): the
+        // composition names the source with it (`exact_data::Placed::named`).
+        metadata.push_str(&format!(
+            "#[allow(dead_code)]\npub const APP_BASE: Option<&str> = {:?};\n",
+            manifest.variant_base()
         ));
     }
     replace_changed(&out.join("module.rs"), metadata.as_bytes())?;
@@ -405,7 +387,13 @@ fn build_sources(
         let mut entry = linked::embedded_entry(
             mode,
             &compat.inputs,
-            outside && platform != "web",
+            if android_image == Some(AndroidImage::Production) {
+                linked::EntryIdentity::AndroidImage
+            } else if outside && platform != "web" {
+                linked::EntryIdentity::AppleLink
+            } else {
+                linked::EntryIdentity::Embedded
+            },
             unreached,
         )?;
         // The web entry links what the plan uses (LLP 1047 D3).
@@ -496,8 +484,6 @@ fn build_sources(
             }
         }
     }
-    // And the Contract libraries the app uses, wherever they are installed.
-    contract::rerun_if_changed(&root.join("app.contract"));
     Ok(())
 }
 
@@ -1080,7 +1066,7 @@ fn bake_in(
     stage: &Path,
     previous: &mut BTreeMap<PathBuf, Vec<u8>>,
     mode: BakeMode<'_>,
-    composer: Option<Composer<'_>>,
+    mixed: Option<MixedSource<'_>>,
     seed: Option<&Seed>,
 ) -> Result<Baked, String> {
     if !exact_js::ENGINE_LINKED {
@@ -1167,8 +1153,8 @@ fn bake_in(
     let exported = contract::design_exports(&app.join("app.contract"));
     let entries = contract::snapshot::entries(&app)?;
     let source_plan = contract::snapshot::source_plan(&entries, &plan)?;
+    let composer = mixed.as_ref().and_then(|mixed| mixed.composer.as_ref());
     let rust_sources = composer
-        .as_ref()
         .map(|c| c.rust_sources.as_slice())
         .or_else(|| seed.map(|s| s.rust_sources.as_slice()))
         .unwrap_or_default();
@@ -1202,13 +1188,10 @@ fn bake_in(
     // the variant's (LLP 1030.008 D2).
     let manifest = contract::Manifest::read(&app).ok();
     let id = manifest.as_ref().map(|m| m.id.as_str()).unwrap_or_default();
-    let base = manifest
-        .as_ref()
-        .and_then(|m| m.variant_base())
-        .unwrap_or(id);
+    let variant_base = manifest.as_ref().and_then(|m| m.variant_base());
     let json = |s: &str| serde_json::to_string(s).unwrap_or_default();
-    let (id, base) = (json(id), json(base));
-    let mut entry = format!("import * as app from './app';\nimport type {{ TypeScriptAnswer }} from './app.contract.d.ts';\nconst named = (app as unknown as {{ appId?: string }}).appId;\nexport const appId: string = named === undefined || named === {base} ? {id} : named;\nexport const grants: string = {grants};\nexport const answer: TypeScriptAnswer = app.answer;\n");
+    let (id, base) = (json(id), json(variant_base.unwrap_or(id)));
+    let mut entry = format!("import * as app from './app';\nimport type {{ TypeScriptAnswer }} from './app.contract.d.ts';\nconst named = (app as unknown as {{ appId?: string }}).appId;\nexport const appId: string = named === undefined || named === '' || named === {base} ? {id} : named;\nexport const grants: string = {grants};\nexport const answer: TypeScriptAnswer = app.answer;\n");
     entry.push_str(OPTIONAL_ENTRY);
     entry.push_str("// __exact_canvas_entry\n");
     write_changed(&stage.join("__exact_entry.ts"), entry.as_bytes())?;
@@ -1254,6 +1237,15 @@ fn bake_in(
     let budgets = module.source_budgets().clone();
     let abi = module.abi()?;
     let app_id = module.app_id().to_owned();
+    if let Some(mixed) = &mixed {
+        // The gate the bake's boot runs (LLP 1023 D5), asked first: an app.ts that names another app is app.ts's
+        // to change, which a comparison of the Rust source with it would not say.
+        if !plan.is_app(&app_id) {
+            let gate = exact_runner::RunnerError::app_mismatch(&plan.app_id, &app_id);
+            return Err(contract::BakeError::from(gate).to_string());
+        }
+        mixed.check_identity(&app_id, variant_base)?;
+    }
     let grants = module.grants().to_owned();
     exact_runner::auth::session_grant_refusal(&grants)
         .map_or(Ok(()), |refusal| Err(format!("app.ts: {refusal}")))?;

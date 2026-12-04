@@ -178,6 +178,39 @@ named here pass.
     without bundling ICU4X's +4.7 MB `complex-scripts` dictionaries
     (expo/exact#2339).
 
+25. **Cloned inline-box break insets.** `Layout::set_clone_spans` registers
+    per-run `CloneSpan` entries (`start`, `end`, `join_start`, `join_end`) for
+    `box-decoration-break: clone` (CSS Fragmentation 3 §5.1, LLP 1093 §5).
+    `BreakLines` reserves cloned start room on continuation lines, accounts for
+    cloned end room when accepting break opportunities, adds both to
+    `LineMetrics::advance` (so alignment and layout widths stay exact), and
+    exposes them on `Line::clone_insets`; `calculate_content_widths` includes
+    them in `min` and across mandatory breaks in `max` (expo/exact#2904).
+
+26. **ASCII text analysis LUT and scratch reuse.** `analyze_text` populates a
+    128-entry ASCII `CharInfo` table once (`OnceLock` under `std`) instead of
+    querying `Properties::get` and `brackets().get` per ASCII character, and
+    reuses `LayoutContext::line_boundaries` across layouts instead of
+    allocating a `Vec<usize>` per paragraph. `build_layout` skips overwriting
+    zero-initialized `style_index` entries when a single style run with index 0
+    covers the entire text. No behaviour changes.
+
+27. **Single-style printable ASCII shaping fast path and shaper LRU.**
+    `ShapeContext` raises its shaper LRU capacity from 16 to 64 and caches a
+    95-bit printable ASCII coverage bitmask per `(blob_id, index)`. In
+    `shape_text`, `Script::Common` ASCII characters skip `Script_Extensions`
+    lookup. In `shape_item`, a uniform-style printable ASCII (`0x20..=0x7E`)
+    item whose first requested-family non-color face covers every byte in the
+    item shapes directly in one pass without per-character grapheme
+    segmentation, `CharCluster` rebuilding, `Charmap::map`, or `QueryFont`
+    cloning. No behaviour changes.
+
+28. **Cluster reservation in `push_run`.** `LayoutData::push_run` calls
+    `self.clusters.reserve(char_infos.len())` before populating clusters
+    (eliminating repeated growth reallocations on single-run paragraphs while
+    keeping amortized growth across multi-run paragraphs) and skips scanning
+    ASCII runs for `U+00AD`. No behaviour changes.
+
 `Cargo.toml` also carries the empty `[workspace]` boundary described below;
 retain it when updating. All remaining archive files are byte-for-byte upstream.
 The upstream test suite (not in the archive) passed with patches 1–4 applied; with 4–7, five tests

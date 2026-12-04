@@ -242,7 +242,9 @@ final class GesturePrecedenceIOSTests: XCTestCase {
     }
 
     /// A clip (1) holding the photo (2) and its handle (3), with `touchAction`
-    /// on the handle and the clip above it.
+    /// on the handle and the clip above it. The handle has no press, so its
+    /// pan and pinch are on the window and take only a touch that begins in
+    /// the handle (PassingHandleIOS.swift).
     private func photo(handle: String, clip: String = "auto") -> (Presenter, NodeView) {
         let p = host([
             ["op": "create", "id": 1, "kind": "view", "style": ["touch_action": clip]],
@@ -268,14 +270,14 @@ final class GesturePrecedenceIOSTests: XCTestCase {
         let first = LiftedTouch(), second = LiftedTouch(), next = LiftedTouch()
         XCTAssertNil(contact.panDown, "no touch received")
         first.at = CGPoint(x: 201, y: 100)
-        XCTAssertTrue(handle.gestureRecognizer(pan, shouldReceive: first))
+        XCTAssertTrue(handle.gestureRecognizer(pan, shouldReceive: first), "the pan takes a finger in the handle")
         XCTAssertEqual(contact.panDown, CGPoint(x: 201, y: 100), "one finger")
-        second.at = CGPoint(x: 201, y: 300)
-        XCTAssertTrue(handle.gestureRecognizer(pan, shouldReceive: second))
+        second.at = CGPoint(x: 201, y: 180)
+        XCTAssertTrue(handle.gestureRecognizer(pan, shouldReceive: second), "the pan takes a second finger in the handle")
         XCTAssertNil(contact.panDown, "a second finger while the first is down")
         (first.lifted, second.lifted) = (true, true)
         next.at = CGPoint(x: 180, y: 120)
-        XCTAssertTrue(handle.gestureRecognizer(pan, shouldReceive: next))
+        XCTAssertTrue(handle.gestureRecognizer(pan, shouldReceive: next), "the pan takes the next finger in the handle")
         XCTAssertEqual(contact.panDown, CGPoint(x: 180, y: 120), "the next contact")
         withExtendedLifetime(p) {}
     }
@@ -287,10 +289,11 @@ final class GesturePrecedenceIOSTests: XCTestCase {
         let pan = try XCTUnwrap(handle.transformRecognizer)
         let pinch = try XCTUnwrap(handle.contact?.pinch)
         XCTAssertEqual(pan.maximumNumberOfTouches, 2)
-        XCTAssertTrue(handle.gestureRecognizers?.contains(pinch) == true)
-        XCTAssertTrue(handle.gestureRecognizer(pan, shouldRecognizeSimultaneouslyWith: pinch))
-        XCTAssertTrue(handle.gestureRecognizer(pinch, shouldRecognizeSimultaneouslyWith: pan))
-        XCTAssertFalse(handle.gestureRecognizer(pinch, shouldRecognizeSimultaneouslyWith: UIPanGestureRecognizer()))
+        XCTAssertTrue(pan.view === window && pinch.view === window,
+                      "both are on the handle's window: the pan on \(String(describing: pan.view)), the pinch on \(String(describing: pinch.view))")
+        XCTAssertTrue(handle.gestureRecognizer(pan, shouldRecognizeSimultaneouslyWith: pinch), "the pan with the pinch")
+        XCTAssertTrue(handle.gestureRecognizer(pinch, shouldRecognizeSimultaneouslyWith: pan), "the pinch with the pan")
+        XCTAssertFalse(handle.gestureRecognizer(pinch, shouldRecognizeSimultaneouslyWith: UIPanGestureRecognizer()), "the pinch with another pan")
         XCTAssertEqual(handle.transformShouldBegin(pinch), true, "touch-action none: the app pinches")
         XCTAssertNil(handle.transformShouldBegin(UIPinchGestureRecognizer()), "not the binding's")
         withExtendedLifetime(p) {
@@ -299,7 +302,8 @@ final class GesturePrecedenceIOSTests: XCTestCase {
         }
         XCTAssertNil(handle.transformRecognizer)
         XCTAssertNil(handle.contact)
-        XCTAssertFalse(handle.gestureRecognizers?.contains(pinch) == true)
+        XCTAssertTrue(pan.view == nil && pinch.view == nil,
+                      "neither is on a view once unbound: the pan on \(String(describing: pan.view)), the pinch on \(String(describing: pinch.view))")
     }
 
     /// `pinch-zoom` is the platform's zoom (§2): where every node up allows it,
@@ -434,6 +438,38 @@ final class GesturePrecedenceIOSTests: XCTestCase {
         XCTAssertTrue(pager.hitTest(CGPoint(x: 150, y: 180), with: nil) === q.views[5], "the finger reaches the child")
         XCTAssertEqual(under.transformShouldBegin(pan2), false)
         withExtendedLifetime((p, q)) {}
+    }
+
+    /// UIKit recognizes a touch's pan about ten points past where the finger
+    /// landed, and the scroller under that point need not be one the touch
+    /// reached. One finger's drag is asked about where it landed: beside a
+    /// sideways strip in the handle and moving onto it, the photo keeps the
+    /// drag, which the strip never received.
+    func testThePhotoPanAsksWhichScrollerWhereItsFingerLanded() throws {
+        let (p, handle) = photo(handle: "pan-x")
+        // The photo 40 points into the window, and a strip (5) over the
+        // handle's right half, four times its width inside.
+        p.apply(wireBatch([
+            ["op": "create", "id": 5, "kind": "view", "style": ["overflow_x": "scroll", "overflow_y": "hidden"]],
+            ["op": "create", "id": 6, "kind": "view"],
+            ["op": "children", "id": 5, "ids": [6]],
+            ["op": "children", "id": 3, "ids": [5]],
+            ["op": "frame", "id": 1, "x": 40.0, "y": 0.0, "w": 300.0, "h": 200.0],
+            ["op": "frame", "id": 5, "x": 150.0, "y": 0.0, "w": 150.0, "h": 200.0],
+            ["op": "content", "id": 5, "w": 600.0, "h": 200.0],
+            ["op": "frame", "id": 6, "x": 0.0, "y": 0.0, "w": 600.0, "h": 200.0]
+        ]))
+        // A finger that landed at the handle's x 147 and moved right: UIKit
+        // recognizes the pan at 157 and first reports it at 159, two points on.
+        let pan = Pan()
+        (pan.at, pan.moved, pan.speed) = (CGPoint(x: 159, y: 100), CGPoint(x: 2, y: 0), CGPoint(x: 200, y: 0))
+        handle.transformRecognizer = pan
+        XCTAssertEqual(handle.transformShouldBegin(pan), false, "no landing kept: the strip's, where UIKit recognized it")
+        let finger = LiftedTouch()
+        finger.at = CGPoint(x: 187, y: 100)
+        XCTAssertTrue(handle.gestureRecognizer(pan, shouldReceive: finger), "the pan takes a finger beside the strip, at the window's x 187")
+        XCTAssertEqual(handle.transformShouldBegin(pan), true, "landed beside the strip: the photo's")
+        withExtendedLifetime(p) {}
     }
 
     /// Scroll chaining: a pager at its trailing edge hands a drag on to an

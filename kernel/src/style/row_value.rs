@@ -57,6 +57,8 @@ pub enum RowValue<'a> {
     BackdropFilter(&'a BackdropFilter),
     /// CSS `text-shadow` (LLP 1077 D3).
     TextShadow(&'a TextShadow),
+    /// CSS `text-decoration-thickness` (LLP 1001, #2903).
+    TextDecorationThickness(&'a TextDecorationThickness),
     /// CSS `font-variation-settings` (LLP 1019 D9).
     FontVariations(&'a FontVariations),
     /// CSS `font-feature-settings` (CSS Fonts 4 §6.12).
@@ -88,4 +90,12 @@ pub enum RowValue<'a> {
     Transitions(&'a Transitions),
     /// The `animation` row (LLP 1055 D5).
     Animations(&'a Animations),
+}
+
+impl RowValue<'_> {
+    /// Whether it is the same value as `other` wherever it is read: a zero viewport length is zero points.
+    pub fn same(&self, other: &RowValue<'_>) -> bool {
+        let zero = |v: &RowValue<'_>| matches!(v, RowValue::Dimension(Dimension::Points(n) | Dimension::Viewport(_, n)) if *n == 0.0);
+        self == other || zero(self) && zero(other)
+    }
 }

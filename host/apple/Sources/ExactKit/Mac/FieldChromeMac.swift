@@ -143,14 +143,15 @@ extension TextEngine {
     }
     func controlFont(size: CGFloat, weight: Int, family: Int, italic: Bool) -> NSFont? {
         guard family == platformControlID.map(Int.init), let base = platformControlFont else { return nil }
-        let key = "control/\(family)/\(size)/\(weight)/\(italic)"
+        let key = TextEngine.FontKey(family: family, size: size, weight: weight, italic: italic, control: true)
         if let font = fonts[key] { return font }
         if size == base.pointSize, weight == Self.controlWeight(base), italic == base.fontDescriptor.symbolicTraits.contains(.italic) {
             return cacheFont(base, for: key)
         }
         let font = TextEngine.cssWeight(weight, size: size) { stop in
-            var descriptor = base.fontDescriptor.addingAttributes([.traits: [NSFontDescriptor.TraitKey.weight: TextEngine.namedWeight(stop).rawValue]])
-            if italic { descriptor = descriptor.withSymbolicTraits(descriptor.symbolicTraits.union(.italic)) }
+            var traits: [NSFontDescriptor.TraitKey: Any] = [.weight: TextEngine.namedWeight(stop).rawValue]
+            if italic { traits[.symbolic] = base.fontDescriptor.symbolicTraits.subtracting(.bold).union(.italic).rawValue }
+            let descriptor = base.fontDescriptor.addingAttributes([.traits: traits])
             return NSFont(descriptor: descriptor, size: size) ?? self.font(size: size, weight: stop, family: 0, italic: italic)
         }
         return cacheFont(font, for: key)

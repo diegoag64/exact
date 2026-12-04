@@ -87,7 +87,12 @@ impl Painter {
                 ts,
                 ground: None,
             };
-            self.route_node(walk, id, ts, offset, clip, Some(list));
+            // A list in its column's block lies at its frame in the column, as a detail in its pane
+            let at = match s.list_block {
+                true => (-f64::from(list.rect.0), -f64::from(list.rect.1)),
+                false => offset,
+            };
+            self.route_node(walk, id, ts, at, clip, Some(list));
             self.backend.fill(
                 &Shape::rect((pane.0 - DIVIDER, pane.1, DIVIDER, pane.3)),
                 look::role("-exact-separator", self.dark),
@@ -145,18 +150,6 @@ impl Painter {
         );
     }
 
-    pub(super) fn split_row(&self, node: &NodeRef<'_>, paint: &mut BoxPaint) {
-        if self.split.as_ref().and_then(|s| s.row) == Some(node.id)
-            && !node
-                .style
-                .mask
-                .union(node.style.written)
-                .has(StyleId::BackgroundColor)
-        {
-            paint.background = look::role("-exact-tertiary-fill", self.dark);
-        }
-    }
-
     pub(super) fn split_hides_symbol(&self, node: &NodeRef<'_>) -> bool {
         self.split
             .as_ref()
@@ -168,14 +161,13 @@ impl Painter {
         kernel: &'a Kernel,
         node: &NodeRef<'_>,
     ) -> Option<(NodeRef<'a>, exact_kernel::Frame)> {
-        let split = self.split.as_ref().filter(|s| s.block(node.id));
-        let parent = kernel.node(split.map(|s| s.within).or(node.parent)?)?;
+        let split = (self.split.as_ref()).and_then(|s| Some((s, s.column(node.id)?)));
+        let parent = kernel.node(split.map(|(s, _)| s.within).or(node.parent)?)?;
         let mut frame = parent.frame;
-        if let Some(s) = split {
+        if let Some((_, column)) = split {
             // Perspective and its origin must use the child's block space.
-            let pane = s.pane();
-            frame.x -= pane.0;
-            frame.y -= pane.1;
+            frame.x -= column.0;
+            frame.y -= column.1;
         }
         Some((parent, frame))
     }
@@ -186,4 +178,18 @@ impl Painter {
         }
         rect
     }
+}
+
+pub(super) fn row_background(
+    split: Option<&crate::presenter::split::Split>,
+    node: &NodeRef<'_>,
+    dark: bool,
+) -> Option<[u8; 4]> {
+    (split.and_then(|s| s.row) == Some(node.id)
+        && !node
+            .style
+            .mask
+            .union(node.style.written)
+            .has(StyleId::BackgroundColor))
+    .then(|| look::role("-exact-tertiary-fill", dark))
 }
