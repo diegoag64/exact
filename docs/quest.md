@@ -85,8 +85,9 @@ draws its canvas as on any other host.
 3. Each frame the host renders, it asks the artifact first (`xr_render`): the
    first canvas it asks for draws into the headset instead of its window
    (`gpu_render` is not called for it), and any other draws nowhere. Events are polled
-   (`READY` begins the session and asks for 72 Hz through
-   `XR_FB_display_refresh_rate`; `STOPPING` ends it; losing focus tells the
+   (`READY` begins the session, asks for 72 Hz through
+   `XR_FB_display_refresh_rate` and for the sustained-high CPU level
+   through `XR_EXT_performance_settings`; `STOPPING` ends it; losing focus tells the
    canvas `Interrupted`, regaining it `Resumed`), then `xrWaitFrame` (the
    host's thread is paced by the headset), `xrBeginFrame`, `xrLocateViews`,
    the swapchain image is acquired and waited for, the canvas draws a stereo
@@ -359,6 +360,35 @@ The debug eye capture writes colour only, so a frame over the room is
 captured as the world on black, at any `k`. The `no-passthrough` debug
 switch makes the session answer as a runtime with no passthrough does.
 
+### Late frames and the CPU level
+
+A frame the game finishes late is shown as the frame before it, reprojected
+for the head's turn but not for its movement. Under a game's own sky that
+passes unseen. Over the real room the world hitches against furniture that
+stays smooth, whenever the head is moving.
+
+Left to itself a Quest 3 runs the app at CPU level 2, and in a busy scene
+about two frames a second are late. The session therefore asks for the
+sustained-high CPU level when it begins (`request_levels`,
+`gpu/openxr/src/session.rs`); the GPU's level is left to the runtime.
+Passthrough itself costs the app no frames.
+
+Hexguard on a Quest 3, level 3 mid-wave, the eyes held at the seat, 108
+seconds a run (VrApi's `Stale` and `App`; `tools/xr/bench.mjs wave` in the
+game, December 2026):
+
+| | stale frames | lowest fps | app GPU ms | levels CPU/GPU |
+|---|---|---|---|---|
+| the runtime's levels (`dynamic-cpu`), the room shown, two runs | 256, 232 | 66 | 7.2 | 2–3/2–3 |
+| the runtime's levels, no passthrough | 221 | 67 | 7.3 | 2–3/2–3 |
+| CPU sustained high (the default), two runs | 27, 68 | 70 | 6.1–6.8 | 4/3–4 |
+| GPU sustained high alone | 288 | 66 | 6.7 | 2–3/3 |
+| both sustained high (`fixed-levels`), two runs | 35, 44 | 71 | 6.4 | 4/3–4 |
+
+Naming the frame's thread to the runtime
+(`XR_KHR_android_thread_settings`, `RENDERER_MAIN`) moved none of these.
+What the higher CPU level costs in battery and heat is not measured.
+
 ## Build, install, run
 
 Toolchain (once): the Android SDK with platform 37.2, build-tools 37.0.0 and
@@ -540,12 +570,14 @@ surface as the flat path does, a full-screen triangle that writes its depth,
 rather than the plane's geometry (`game/render/src/water.rs`,
 `Passes::raster`).
 
-`fixed-levels` asks XR_EXT_performance_settings for sustained-high CPU and
-GPU levels when the session begins, so the runtime's dynamic levels do not
-lower a lighter frame's clocks in an A/B pair. On a Quest 3 that holds level
-3 to 4 while the clock still follows the load within it; the game's
+`fixed-levels` asks XR_EXT_performance_settings for the sustained-high GPU
+level as well as the CPU's, which a headset session asks for by itself
+("Late frames and the CPU level" below), so the runtime's dynamic levels do
+not lower a lighter frame's clocks in an A/B pair. On a Quest 3 that holds
+level 3 to 4 while the clock still follows the load within it; the game's
 `tools/xr/bench.mjs --levels` also sets Meta's debug properties
 (`debug.oculus.cpuLevel`/`gpuLevel`), which hold a level exactly.
+`dynamic-cpu` leaves the CPU's level to the runtime, as the GPU's is.
 
 `shadow-all-taps` turns off the sun filter's early-out: the immersive
 profile's one fixed layer normally stops after the centre and four corner taps
