@@ -145,6 +145,7 @@ fn xr_input(input: &exact_gpu::XrInput) -> exact_game::XrInput {
             buttons: h.buttons,
         }),
         recenters: input.recenters,
+        passthrough: input.passthrough,
     }
 }
 

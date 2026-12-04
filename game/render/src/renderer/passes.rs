@@ -363,9 +363,18 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 },
                 depth_slice: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(match direct {
-                        Some(d) => frame::tone(sky, frame, !d.format.is_srgb()),
-                        None => frame::clear_color(frame),
+                    load: wgpu::LoadOp::Clear(match (direct, state.see_through) {
+                        // Over the real room: no colour, and what of the
+                        // room the frame hides (premultiplied, as every
+                        // blend into it composes).
+                        (Some(_), Some(room)) => wgpu::Color {
+                            r: 0.,
+                            g: 0.,
+                            b: 0.,
+                            a: f64::from(1. - room),
+                        },
+                        (Some(d), None) => frame::tone(sky, frame, !d.format.is_srgb()),
+                        (None, _) => frame::clear_color(frame),
                     }),
                     store: if self.targets.samples == 1 || state.scene_copy || split {
                         wgpu::StoreOp::Store
@@ -502,7 +511,8 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         state.draws += hulls.draws;
         state.hull_instances += hulls.instances;
         state.hull_triangles += hulls.triangles;
-        if frame::has_sky(frame, self.sky_ready) && !skip.sky {
+        // A frame over the real room has no sky: the room is its sky.
+        if frame::has_sky(frame, self.sky_ready) && !skip.sky && state.see_through.is_none() {
             crate::counters::pipeline();
             pass.set_pipeline(if state.direct {
                 self.pipelines.sky_direct(&self.device)

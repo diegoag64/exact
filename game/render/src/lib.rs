@@ -393,6 +393,12 @@ pub struct FrameInput<'a> {
     pub headroom: f32,
     /// CSS viewport height for outline pixel floors; None uses the target pixel height.
     pub viewport_css_height: Option<f32>,
+    /// A headset shows the real room behind this frame, at this share of its
+    /// brightness in 0–1 (`Game::xr_passthrough`): a direct frame then draws
+    /// no sky, and clears to no colour and an alpha of one minus the share, so
+    /// the target holds premultiplied colour and the world's coverage
+    /// (`Renderer::saw_through`). None (the default) is an opaque frame.
+    pub passthrough: Option<f32>,
 }
 
 impl Default for FrameInput<'_> {
@@ -423,6 +429,7 @@ impl Default for FrameInput<'_> {
             timestamps: None,
             headroom: 1.0,
             viewport_css_height: None,
+            passthrough: None,
         }
     }
 }

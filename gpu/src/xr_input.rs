@@ -90,10 +90,13 @@ pub struct XrInput {
     /// person since the session began (a recenter: on a Quest, the Meta
     /// button held). Every pose after one is in the new space.
     pub recenters: u32,
+    /// The runtime can show the real room behind the frame (passthrough):
+    /// what a canvas asks for takes effect (`Surface::xr_passthrough`).
+    pub passthrough: bool,
 }
 
 /// Numbers in one [`XrInput`] on the C ABI ([`XrInput::from_floats`]).
-pub const XR_INPUT_FLOATS: usize = 8 + 2 * HAND_FLOATS + 1;
+pub const XR_INPUT_FLOATS: usize = 8 + 2 * HAND_FLOATS + 2;
 const HAND_FLOATS: usize = 2 + 7 + 7 + 2 + 2 + 1;
 
 impl XrInput {
@@ -114,8 +117,8 @@ impl XrInput {
     /// numbers, in this order (a flag is 0 or 1, a pose its position then
     /// its orientation): the head's tracked flag and pose; per hand (left,
     /// right) active, tracked, aim, grip, trigger, squeeze, the stick's x and
-    /// y, and the buttons' bits; then the recenter count. None for another
-    /// length, or a flag or count that is not one.
+    /// y, and the buttons' bits; then the recenter count and the passthrough
+    /// flag. None for another length, or a flag or count that is not one.
     pub fn from_floats(floats: &[f32]) -> Option<Self> {
         if floats.len() != XR_INPUT_FLOATS {
             return None;
@@ -151,7 +154,8 @@ impl XrInput {
             head_tracked: flag(floats[0])?,
             head: pose(&floats[1..8]),
             hands,
-            recenters: count(floats[XR_INPUT_FLOATS - 1])?,
+            recenters: count(floats[XR_INPUT_FLOATS - 2])?,
+            passthrough: flag(floats[XR_INPUT_FLOATS - 1])?,
         })
     }
 }
@@ -172,7 +176,8 @@ mod tests {
         floats[right + 16] = 0.75;
         floats[right + 19] = -1.0;
         floats[right + 20] = (button::TRIGGER | button::PRIMARY) as f32;
-        floats[XR_INPUT_FLOATS - 1] = 2.0;
+        floats[XR_INPUT_FLOATS - 2] = 2.0;
+        floats[XR_INPUT_FLOATS - 1] = 1.0;
         let input = XrInput::from_floats(&floats).unwrap();
         assert!(input.head_tracked && input.valid());
         assert_eq!(input.head.position, [0.0, 1.6, 0.0]);
@@ -183,6 +188,7 @@ mod tests {
         assert_eq!((r.trigger, r.stick), (0.75, [0.0, -1.0]));
         assert_eq!(r.buttons, button::TRIGGER | button::PRIMARY);
         assert_eq!(input.recenters, 2);
+        assert!(input.passthrough);
 
         floats[0] = 0.5;
         assert_eq!(XrInput::from_floats(&floats), None, "a flag is 0 or 1");

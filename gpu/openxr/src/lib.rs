@@ -49,6 +49,8 @@ mod java;
 #[cfg(any(target_os = "android", windows))]
 mod module;
 #[cfg(any(target_os = "android", windows))]
+mod passthrough;
+#[cfg(any(target_os = "android", windows))]
 mod session;
 
 /// Where the debug files are, the switches and the log: the app's Java

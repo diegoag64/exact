@@ -131,6 +131,8 @@ pub struct WorldSurface<G: Game, P: Executor = (), const ASSETS: bool = false, H
     xr_left: bool,
     /// How the last stereo frame drew (`Surface::xr_stereo_mode`).
     xr_mode: &'static str,
+    /// The last stereo frame stands over the real room (`Surface::xr_passthrough`).
+    xr_see_through: bool,
     /// Stereo frames drawn, for the one-time state line (`xr_state_line`).
     xr_frames: u64,
 }
@@ -691,6 +693,12 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> Surface
             after.direct_frames > before.1,
             after.samples,
         );
+        // What the host composes: over the room only when this frame was
+        // drawn for it (a frame that drew nothing, or through an HDR image,
+        // is opaque).
+        self.xr_see_through = stereo.passthrough
+            && after.direct_frames > before.1
+            && (self.render.as_ref()).is_some_and(|(renderer, _)| renderer.saw_through());
         self.still = !wants;
         self.perf.rendering = false;
         self.xr_frames += 1;
@@ -728,6 +736,9 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> Surface
     }
     fn xr_stereo_mode(&self) -> &'static str {
         self.xr_mode
+    }
+    fn xr_passthrough(&self) -> bool {
+        self.xr_see_through
     }
     fn xr_focus(&self) -> Option<[f32; 3]> {
         let sim = self.sim.as_ref()?;

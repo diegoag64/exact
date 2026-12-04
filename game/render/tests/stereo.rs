@@ -2,7 +2,9 @@
 //! each eye drawn on its own, layer for layer. Every immersive frame draws
 //! under the immersive profile (`profile.rs`): direct (tonemapped into the
 //! eye's layer, no HDR image) at the game's samples, and with a stage of
-//! known extent one cached sun shadow layer fit to it.
+//! known extent one cached sun shadow layer fit to it. A game that asks for
+//! the real room behind it (`Game::xr_passthrough`) gets, where the host can
+//! show the room, a frame with no sky whose alpha is the world's coverage.
 #![cfg(not(target_arch = "wasm32"))]
 use exact_game::*;
 use exact_game_render::WorldSurface;
@@ -14,6 +16,10 @@ struct Settings {
     one_sample: bool,
     /// A stage of known extent: the profile's fixed, cached shadow layer.
     staged: bool,
+    /// The real room behind the world, where the headset can show it.
+    room: bool,
+    /// At a quarter of its brightness.
+    dusk: bool,
 }
 struct Diorama;
 impl Game for Diorama {
@@ -101,6 +107,14 @@ impl Game for Diorama {
                 ..Default::default()
             },
         ));
+        if a.room {
+            // A pane of glass against the sky: a blend over the open room.
+            w.spawn((
+                Transform::at(0.2, 3.3, -3.0),
+                Mesh::cube(1.0),
+                Material::rgb(0.2, 0.5, 0.9).alpha(0.5),
+            ));
+        }
         w.spawn((Transform::at(0., 2., 6.), Camera::default()));
     }
     fn xr_stage(_: &World, a: &Settings) -> XrStage {
@@ -110,6 +124,9 @@ impl Game for Diorama {
             extent: if a.staged { 8.0 } else { 0.0 },
             ..Default::default()
         }
+    }
+    fn xr_passthrough(_: &World, a: &Settings) -> Option<f32> {
+        a.room.then_some(if a.dusk { 0.25 } else { 1.0 })
     }
     fn tick(_: &mut World, _: &Input, _: &Settings) {}
 }
@@ -177,6 +194,7 @@ fn stereo_target(gpu: &exact_gpu::Gpu, size: (u32, u32)) -> XrStereo {
         size,
         views,
         projections,
+        passthrough: false,
     }
 }
 
@@ -254,6 +272,8 @@ fn one_multiview_pass_draws_what_each_eye_draws_on_its_own() {
                     Value::Bool(water),
                     Value::Bool(one_sample),
                     Value::Bool(staged),
+                    Value::Bool(false),
+                    Value::Bool(false),
                 ],
                 None,
             )
@@ -344,6 +364,136 @@ fn one_multiview_pass_draws_what_each_eye_draws_on_its_own() {
     }
 }
 
+/// sRGB's transfer function, a stored byte to linear light.
+fn linear(byte: u8) -> f32 {
+    let c = f32::from(byte) / 255.;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// A game that asks for the real room: where the host can show it, the frame
+/// has no sky, and its target holds premultiplied colour with the world's
+/// coverage in alpha (zero where nothing drew, part at an MSAA edge and under
+/// what blends). Where the host cannot, the frame is the opaque one.
+#[test]
+fn a_frame_over_the_real_room_stores_the_worlds_coverage() {
+    let extra = wgpu::Features::MULTIVIEW | wgpu::Features::MULTISAMPLE_ARRAY;
+    let Some(gpu) = fixture::device_or_skip(fixture::device_with(extra)) else {
+        return;
+    };
+    let size = (320, 288);
+    for (water, one_sample, dusk) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (false, false, true),
+    ] {
+        let case = format!(
+            "{}{}{}",
+            if water { "water" } else { "land" },
+            if one_sample { "-1x" } else { "-4x" },
+            if dusk { "-dusk" } else { "" }
+        );
+        let mut surface = WorldSurface::<Diorama>::default();
+        surface
+            .bind(
+                &[
+                    Value::Bool(water),
+                    Value::Bool(one_sample),
+                    Value::Bool(false),
+                    Value::Bool(true),
+                    Value::Bool(dusk),
+                ],
+                None,
+            )
+            .unwrap();
+        let mut stereo = stereo_target(&gpu, size);
+        let draw = |surface: &mut WorldSurface<Diorama>, stereo: &XrStereo, now_ms: f64| {
+            let frame = Frame {
+                now_ms,
+                ..frame(size)
+            };
+            surface
+                .render_xr_stereo(&frame, &gpu.device, &gpu.queue, stereo, FORMAT)
+                .unwrap();
+            surface.submitted();
+            assert!(surface.error().is_none(), "{:?}", surface.error());
+            fixture::read_layer(&gpu, &stereo.target, 0).unwrap()
+        };
+        draw(&mut surface, &stereo, 0.);
+        // A host that cannot show the room: the game's sky, every pixel opaque.
+        let opaque = draw(&mut surface, &stereo, NOW_MS);
+        assert!(!surface.xr_passthrough(), "{case}: no room to show");
+        assert!(
+            opaque.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
+            "{case}: an opaque frame stores alpha one"
+        );
+        // One that can: the same frame over the room.
+        stereo.passthrough = true;
+        let room = draw(&mut surface, &stereo, NOW_MS);
+        assert!(surface.xr_passthrough(), "{case}: drawn over the room");
+        assert!(surface.xr_stereo_mode().contains("direct"), "{case}");
+        room.save(&format!("stereo-{case}-room"));
+        // Where nothing drew: no colour, and the share of the room hidden.
+        let open = if dusk { 191 } else { 0 };
+        let (mut clear, mut solid, mut part) = (0usize, 0usize, 0usize);
+        for (p, q) in (room.data.as_chunks::<4>().0.iter()).zip(opaque.data.as_chunks::<4>().0) {
+            if p[3] == open && p[..3] == [0; 3] {
+                clear += 1;
+            } else if p[3] == 255 {
+                solid += 1;
+                // What covers a pixel whole draws as it does in the opaque frame.
+                let d = (0..3).map(|c| p[c].abs_diff(q[c])).max().unwrap();
+                assert!(d <= 2, "{case}: a covered pixel moved by {d}: {p:?} {q:?}");
+            } else {
+                part += 1;
+                assert!(p[3] > open, "{case}: less than the clear's alpha: {p:?}");
+            }
+            // Premultiplied: no channel holds more light than its coverage
+            // lets through (the water's mirror of the sun is brighter).
+            if !water {
+                let a = f32::from(p[3]) / 255.;
+                assert!(
+                    p[..3].iter().all(|&c| linear(c) <= a + 0.02),
+                    "{case}: colour beyond its coverage: {p:?}"
+                );
+            }
+        }
+        let n = (size.0 * size.1) as usize;
+        eprintln!("{case}: {clear} clear, {solid} solid, {part} between, of {n}");
+        // The sky's part of the picture is clear, the ground's solid, and
+        // the pane of glass (and at 4x every edge) lies between.
+        assert!(clear > n / 20, "{case}: {clear} pixels show the room");
+        assert!(solid > n / 4, "{case}: {solid} pixels are covered");
+        assert!(
+            part > 200,
+            "{case}: {part} pixels between covered and clear"
+        );
+        // A game that stops asking draws its sky again on the next frame.
+        surface
+            .bind(
+                &[
+                    Value::Bool(water),
+                    Value::Bool(one_sample),
+                    Value::Bool(false),
+                    Value::Bool(false),
+                    Value::Bool(dusk),
+                ],
+                None,
+            )
+            .unwrap();
+        let back = draw(&mut surface, &stereo, NOW_MS);
+        assert!(!surface.xr_passthrough(), "{case}: the game stopped asking");
+        assert!(
+            back.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
+            "{case}: opaque again"
+        );
+    }
+}
+
 /// Rough cost of a stereo frame: CPU time to encode and submit, and draws,
 /// one multiview pass against two per-eye passes (`--ignored --nocapture`).
 #[test]
@@ -362,6 +512,8 @@ fn stereo_frame_cost() {
                     Value::Bool(water),
                     Value::Bool(one_sample),
                     Value::Bool(staged),
+                    Value::Bool(false),
+                    Value::Bool(false),
                 ],
                 None,
             )

@@ -341,6 +341,12 @@ impl Controls {
         self.tracked.recenters = self.tracked.recenters.wrapping_add(1);
     }
 
+    /// Whether the session can show the real room behind the frame
+    /// ([`XrInput::passthrough`]): the canvas hears it with its next input.
+    pub(crate) fn passthrough(&mut self, available: bool) {
+        self.tracked.passthrough = available;
+    }
+
     /// One frame: sync the actions, locate the poses in `base` at `time`,
     /// run the script, and return the frame's input when it differs from
     /// what was last delivered, with the messages the script posted.

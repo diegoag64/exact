@@ -22,6 +22,8 @@ in its world.
   runs in a headset (each bind, before the world sees it). Hexguard turns its
   menu's attract diorama into the level, played with the hands, since the
   menus are not drawn there. Without it the arguments are the app's.
+- `Game::xr_passthrough(world, args)` stands the world in the player's real
+  room instead of under the game's sky ("Passthrough" below).
 
 ## What the build does
 
@@ -37,7 +39,8 @@ in its world.
   activity's `com.oculus.intent.category.VR` and
   `org.khronos.openxr.intent.category.IMMERSIVE_HMD` categories,
   `com.oculus.supportedDevices` (`quest3|quest3s|questpro`), the required
-  `android.hardware.vr.headtracking` feature, the loader's
+  `android.hardware.vr.headtracking` feature, the optional
+  `com.oculus.feature.PASSTHROUGH` feature, the loader's
   `org.khronos.openxr.permission.OPENXR` / `OPENXR_SYSTEM` permissions and its
   runtime-broker `<queries>`, and a landscape activity.
 
@@ -89,7 +92,8 @@ draws its canvas as on any other host.
    the swapchain image is acquired and waited for, the canvas draws a stereo
    frame into it (`gpu_render_stereo`, which wraps the `VkImage` and calls
    `Module::render_xr_stereo`, below), the module hands the image back in
-   `COLOR_ATTACHMENT_OPTIMAL`, and `xrEndFrame` submits one projection layer.
+   `COLOR_ATTACHMENT_OPTIMAL`, and `xrEndFrame` submits one projection layer
+   (over the real room where the canvas drew the frame for it: "Passthrough").
    The world advances to the frame's predicted display time at its own tick
    rate (`Game::HZ`), and the frame draws between its last two ticks.
 4. The swapchain: one colour swapchain at the runtime's recommended size with
@@ -115,6 +119,7 @@ pub struct XrStereo {
     pub size: (u32, u32),               // each layer's pixels
     pub views: [[f32; 16]; 2],          // reference space → eye, column-major
     pub projections: [[f32; 16]; 2],    // eye → clip, 0–1 depth
+    pub passthrough: bool,              // the host can show the real room behind the frame
 }
 // gpu/src/lib.rs, trait Surface
 fn render_xr_stereo(&mut self, frame: &Frame, device: &wgpu::Device, queue: &wgpu::Queue,
@@ -188,9 +193,9 @@ there), `tracked`, `aim` and `grip` poses (position in metres and a unit
 quaternion, in the session's reference space; a pose points along its −Z),
 `trigger` and `squeeze` in 0–1, `stick` (+x right, +y forward) and `buttons`,
 bits of `xr_input::button` (`TRIGGER`, `SQUEEZE`, `PRIMARY` A or X,
-`SECONDARY` B or Y, `MENU`, `STICK`); and `recenters`, the runtime's
+`SECONDARY` B or Y, `MENU`, `STICK`); `recenters`, the runtime's
 `XrEventDataReferenceSpaceChangePending` events counted since the session
-began.
+began; and `passthrough`, whether the session can show the real room.
 
 **The world** (`game/engine/src/input/xr.rs`):
 
@@ -290,6 +295,69 @@ in the reference space (the floor where the app started, +Y up, −Z ahead).
 A wrong line refuses the whole file, by line. `gpu/openxr/src/script.rs`
 (`Injector`) holds the grammar and its tests; nothing runs until the file
 appears.
+
+## Passthrough
+
+A game can stand its world in the player's real room: a tabletop game on the
+real table.
+
+```rust
+fn xr_passthrough(world: &World, args: &Args) -> Option<f32> {
+    args.room.then_some(1.0)   // Some(k): the room at k of its brightness
+}
+```
+
+`Game::xr_passthrough` is read each stereo frame. `None`, the default, keeps
+the game's sky. `Some(k)` shows the room wherever the world drew nothing, at
+`k` of its brightness: 1 as the cameras see it, 0 black. The next frame
+follows a change, so a setting switches it while the game runs, and a `k`
+that eases is a fade or a dusk. `Input::xr().passthrough` says whether the
+headset can show the room. Where it cannot, the hook is not read and the
+game keeps its sky: a game hides its setting on that flag.
+
+**The frame** (`game/render`, `FrameInput::passthrough`). The forward pass
+clears to no colour and an alpha of `1 − k`, and draws no sky. Nothing else
+changes: opaque draws write alpha one, every blend composes alpha over what
+is there, and the MSAA resolve averages colour and alpha alike. The eye's
+layer therefore holds premultiplied colour and the world's coverage: one
+where the world is solid, part along its edges and under what blends, and
+`1 − k` where it left the room open. Only a direct frame holds it, which a
+multiview stereo frame always is. A frame drawn an eye at a time (no
+`MULTIVIEW`) with soft particles goes through an HDR image: it stays opaque
+with its sky, and the surface says which it drew (`Surface::xr_passthrough`,
+`Renderer::saw_through`).
+
+The room replaces the sky's picture, not its light: the scene is lit by the
+game's `Environment` as before, fog still fades to its own colour, and water
+mirrors the game's sky and hides the room by its own opacity. Whatever the
+game drew in place of a sky (clouds, a dome of stars) it removes itself.
+
+**The host** (`gpu/openxr/src/passthrough.rs`) shows the room by the first
+of two routes the runtime has, and says so in the log (`passthrough: …`):
+
+- `XR_FB_passthrough`, where the extension is offered and
+  `XrSystemPassthroughPropertiesFB::supportsPassthrough` is set (a Quest). A
+  frame drawn for the room is submitted as two layers: a full-view
+  passthrough layer (`XrCompositionLayerPassthroughFB`), then the projection
+  layer with `XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT` and without
+  `UNPREMULTIPLIED_ALPHA`. The feature and its layer are made and started at
+  the first such frame, paused once 144 frames in a row have not asked (the
+  cameras' processing stops), and started again at the next that does. After
+  `XrEventDataPassthroughStateChangedFB` with `REINIT_REQUIRED` they are made
+  again; with `NON_RECOVERABLE_ERROR` the session has no passthrough.
+- The `ALPHA_BLEND` environment blend mode, where the runtime lists it for
+  the stereo view configuration: the same projection layer and flag, and
+  `xrEndFrame` with that mode.
+
+With neither, or once the runtime refuses a call or a frame over the room,
+`StereoTarget::passthrough` and `XrInput::passthrough` are false and every
+frame is opaque. The module export `gpu_xr_passthrough` tells the host, after
+each frame, whether the canvas drew it for the room; any other frame is
+submitted opaque, alone.
+
+The debug eye capture writes colour only, so a frame over the room is
+captured as the world on black, at any `k`. The `no-passthrough` debug
+switch makes the session answer as a runtime with no passthrough does.
 
 ## Build, install, run
 
@@ -460,6 +528,7 @@ They exist to bisect a picture that is wrong on the headset only:
 | `cull-pass-all` | the GPU cull keeps everything in every view (its frustum test passes all) |
 | `vk13` | the runtime makes the Vulkan instance at 1.3 rather than 1.1 |
 | `swap-color-only` | the swapchain is made for colour attachment only (no sampled or copy usage; the eye capture then cannot read it) |
+| `no-passthrough` | the session has no passthrough: every frame is opaque and the canvas is told the room cannot be shown |
 
 Measuring switches, which leave a part of the game renderer's frame out so
 that what it costs shows as what its absence saves (never a fix: the picture

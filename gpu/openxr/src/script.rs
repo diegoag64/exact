@@ -179,6 +179,8 @@ pub struct XrInput {
     /// person since the session began (a recenter: on a Quest, the Meta
     /// button held). Every pose after one is in the new space.
     pub recenters: u32,
+    /// The runtime can show the real room behind the frame (`passthrough.rs`).
+    pub passthrough: bool,
 }
 
 impl XrInput {
@@ -199,7 +201,7 @@ impl XrInput {
     /// (`exact_gpu::XrInput::from_floats`): the head's tracked flag and pose
     /// (position, then orientation); per hand active, tracked, aim, grip,
     /// trigger, squeeze, the stick's x and y, and the buttons' bits; then the
-    /// recenter count.
+    /// recenter count and the passthrough flag.
     pub fn floats(&self) -> Vec<f32> {
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         let pose = |p: &XrPose| p.position.into_iter().chain(p.orientation);
@@ -217,6 +219,7 @@ impl XrInput {
             ]);
         }
         out.push(self.recenters as f32);
+        out.push(flag(self.passthrough));
         out
     }
 }
@@ -684,6 +687,7 @@ mod tests {
         let mut input = XrInput {
             head_tracked: true,
             recenters: 3,
+            passthrough: true,
             ..XrInput::default()
         };
         input.hands[1].active = true;
@@ -692,7 +696,7 @@ mod tests {
         input.hands[1].buttons = button::TRIGGER | button::PRIMARY;
         let floats = input.floats();
         // `exact_gpu::XR_INPUT_FLOATS`.
-        assert_eq!(floats.len(), 51);
+        assert_eq!(floats.len(), 52);
         assert_eq!(floats[0], 1.0);
         // The right hand from 29: active, tracked, then its aim.
         assert_eq!(floats[29], 1.0);
@@ -700,5 +704,6 @@ mod tests {
         assert_eq!(floats[45], 0.75);
         assert_eq!(floats[49], 5.0);
         assert_eq!(floats[50], 3.0);
+        assert_eq!(floats[51], 1.0);
     }
 }

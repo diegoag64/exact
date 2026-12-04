@@ -75,6 +75,7 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> Default
             xr_format: None,
             xr_left: false,
             xr_mode: "none",
+            xr_see_through: false,
             xr_frames: 0,
         }
     }
@@ -732,6 +733,14 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, 
         // alpha OVER, which keeps a destination alpha of one at one (tests
         // `every_output_pixel_stores_alpha_one`). Hooks can write any alpha.
         self.output_opaque = !H::ENABLED;
+        // A headset that can show the real room behind the frame, and a game
+        // that asks for it (`Game::xr_passthrough`): the frame draws no sky
+        // and stores its coverage. A page's frame stays opaque, as above.
+        if let Some(super::xr::Immersive::Stereo(stereo)) = xr {
+            if stereo.passthrough {
+                input.passthrough = G::xr_passthrough(sim.world(), sim.args());
+            }
+        }
         self.perf.lights(input.lights.len(), input.lights_dropped);
         input.headroom = frame.headroom;
         // Armed perf adds asynchronous pass timings and per-view culling counts.
