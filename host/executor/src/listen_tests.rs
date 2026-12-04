@@ -65,7 +65,7 @@ fn next(core: &Core, woke: &Receiver<()>) -> Outcome {
 
 fn event(outcome: Outcome) -> (String, String, String) {
     match outcome {
-        Outcome::Message(m) => (m.event, m.id, m.data),
+        Outcome::Message(m) => (m.event, m.id.into_string(), m.data),
         other => panic!("expected an event, got {other:?}"),
     }
 }
@@ -117,7 +117,7 @@ fn a_listener_queues_its_events_and_sends_by_connection() {
         origin: SocketOrigin::Mapper("control".into()),
         ops,
     };
-    let sent = core.socket(&batch).unwrap();
+    let sent = core.socket(&batch).into_result().unwrap();
     assert_eq!(sent[0].1, 1, "one line taken");
     let mut reply = String::new();
     BufReader::new(&client).read_line(&mut reply).unwrap();

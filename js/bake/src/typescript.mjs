@@ -1035,8 +1035,8 @@ export async function configure(stage, incremental=false, parse, web=false, buil
       throw Object.assign(new Error(`${selection.source}: ${error.message.replace(/^EXACT_BACKEND_ORIGIN: /,'')}`),{code:'backend-selection'});
     }
     checkPreloadBackend(app,settings.record,literalBackendOrigin(settings.code,parse),selection);
-    inspectMetadata=moduleMetadata(injected,parse,{load,source:authored},resolve(stage,'app.contract.d.ts'));
     const facts=staticFacts(injected,parse,{load,locations:true,source:authored});
+    inspectMetadata=moduleMetadata(injected,parse,{load,source:authored,appId:facts.appId,unread:syntaxError},resolve(stage,'app.contract.d.ts'));
     const declaration=grantsDeclaration(parse('app.ts',injected).program.body);
     const launched=Object.keys(settings.record).filter(name=>settings.record[name].launch);
     if (launched.length && !declaration) launchGrants(injected,parse,launched);
@@ -1285,10 +1285,9 @@ export function appleImplementations(app, target, extensions, contractSources = 
         prop?.binds === true && ['handle<track>', 'option<handle<track>>'].includes(prop.type)).map(([name]) => name)];
     }));
     const objc = (impl.json.sources?.objc ?? []).map(f => resolve(impl.dir, f));
-    const objcModule = impl.json.sources?.objcModule ? {
-      name: impl.json.sources.objcModule.name,
-      header: resolve(impl.dir, impl.json.sources.objcModule.header),
-    } : null;
+    // A header that is no path stays as written, for the build to refuse by name (host/apple/package-sources.mjs).
+    const bridge = impl.json.sources?.objcModule, header = bridge?.header;
+    const objcModule = bridge ? { name: bridge.name, header: typeof header === 'string' && header ? resolve(impl.dir, header) : header } : null;
     return [{
       swiftPackages: impl.json.swiftPackages, swiftPackagesSource: resolve(impl.dir, 'exact.json'), swiftPackageRoot: impl.root, swiftPackageInterface: i.name, swiftPackageTarget: target,
       privacyManifest: resolve(impl.dir, 'PrivacyInfo.xcprivacy'), extension,

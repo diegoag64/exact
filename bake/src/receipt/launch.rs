@@ -338,7 +338,7 @@ fn paints(
     let colour = style(node, StyleId::BackgroundColor);
     let same = colour == Some(ground)
         && !effect(plan, node)
-        && std::iter::once(node.clone())
+        && std::iter::once(*node)
             .chain(between.iter().map(|n| plan.node(*n)))
             .all(|n| style(&n, StyleId::ColorScheme).is_none());
     drawn
@@ -569,9 +569,7 @@ fn number(
 ) -> Option<f64> {
     node.bindings.iter().find_map(|b| {
         let b = plan.binding(b);
-        let code = plan
-            .code
-            .get(b.expr.offset as usize..(b.expr.offset + b.expr.len) as usize)?;
+        let code = plan.code(b.expr);
         // `Number` and its operand, then `Return`
         let constant = code.len() == 10
             && code[0] == exact_plan::Opcode::Number as u8

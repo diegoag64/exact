@@ -41,9 +41,9 @@
      running explicit `animation-timeline: none` is likewise cancelled while an authored `paused` one holds at time zero.
      Named timelines resolving to an inactive scope set `data-exact-timeline-inactive` without taking WAAPI play-state
      ownership. Leaving elements and closing dialogs are excluded so `-exact-exit-animation` still plays. */
-  [data-exact-timeline-inactive]:not([data-exiting], [data-exact-dialog-closing]) { animation-name: none !important; }
-  @supports not (animation-timeline: scroll()) { [style*="--exact-css-timeline"]:not([data-exiting], [data-exact-dialog-closing]) { animation-name: none !important; animation-play-state: paused !important; } }
-  @supports not (animation-timeline: none) { [style*="--exact-animation-timeline:none"]:not([style*="--exact-animation-play-state"], [data-exiting], [data-exact-dialog-closing]), [style*="--exact-animation-timeline: none"]:not([style*="--exact-animation-play-state"], [data-exiting], [data-exact-dialog-closing]) { animation-name: none !important; } [style*="--exact-animation-timeline:none"][style*="--exact-animation-play-state"][style*="running"]:not([data-exiting], [data-exact-dialog-closing]), [style*="--exact-animation-timeline: none"][style*="--exact-animation-play-state"][style*="running"]:not([data-exiting], [data-exact-dialog-closing]) { animation-play-state: paused !important; } }
+  [data-exact-timeline-inactive]:not([data-exiting], [data-exact-dismissing]) { animation-name: none !important; }
+  @supports not (animation-timeline: scroll()) { [style*="--exact-css-timeline"]:not([data-exiting], [data-exact-dismissing]) { animation-name: none !important; animation-play-state: paused !important; } }
+  @supports not (animation-timeline: none) { [style*="--exact-animation-timeline:none"]:not([style*="--exact-animation-play-state"], [data-exiting], [data-exact-dismissing]), [style*="--exact-animation-timeline: none"]:not([style*="--exact-animation-play-state"], [data-exiting], [data-exact-dismissing]) { animation-name: none !important; } [style*="--exact-animation-timeline:none"][style*="--exact-animation-play-state"][style*="running"]:not([data-exiting], [data-exact-dismissing]), [style*="--exact-animation-timeline: none"][style*="--exact-animation-play-state"][style*="running"]:not([data-exiting], [data-exact-dismissing]) { animation-play-state: paused !important; } }
   @media (min-resolution: 1.5dppx) { :root { --exact-hairline: calc(1px / 1.5); } }
   @media (min-resolution: 2dppx) { :root { --exact-hairline: .5px; } }
   @media (min-resolution: 2.5dppx) { :root { --exact-hairline: .4px; } }
@@ -299,10 +299,16 @@
   /* Explicit glass styles retain their material when disabled. */
   #exact-root button[data-button-style="prominent-glass"]:disabled { background-color: light-dark(#ffffffb3, #262629b3); }
   #exact-root button[data-button-style="prominent-clear-glass"]:disabled { background-color: light-dark(#ffffff26, #ffffff1a); }
-  /* A route's app bar keeps its document-scroll position and content inset. Its neutral paint is in neutral.css. A
-     header drawn as written is no app bar, here or there (LLP 1153 D8): a site's, which navigation.js marks
-     `data-exact-site` when it holds a `nav` or more than one link, and one whose author wrote `appearance: none`. */
-  :where(#exact-root :is([navigationkey], [navigationkey] > :where([data-exact-list-item])) > header:where(:not([data-exact-site], [data-exact-said~="appearance"]))) { position: sticky; top: 0; min-height: 32px; padding: 6px 16px; }
+  /* A route's app bar keeps its document-scroll position and content inset, and pads its top by the band its route
+     lies in (LLP 1123 D17): the window's, 0 in a sheet, and under an outer transparent bar that bar's height. It pads
+     by no band where its route says `navigationBar="none"`, whose author draws the header, or is one the browser
+     shows as a popover (route-popovers.js), which stands by its anchor. An author's padding on the header takes the
+     shell's place. The bar's neutral paint is in neutral.css. A header drawn as written is no app bar, here or there
+     (LLP 1153 D8): a site's, which navigation.js marks `data-exact-site` when it holds a `nav` or more than one link,
+     and one whose author wrote `appearance: none`. */
+  :where(#exact-root :is([navigationkey], [navigationkey] > :where([data-exact-list-item])) > header:where(:not([data-exact-site], [data-exact-said~="appearance"]))) { position: sticky; top: 0; min-height: 32px; padding: calc(6px + var(--exact-safe-area-inset-top)) 16px 6px; }
+  :where(#exact-root :is([data-navigationbar="none"], [data-navigationbar="none"] > :where([data-exact-list-item])) > header:where(:not([data-exact-site], [data-exact-said~="appearance"]))) { padding-top: 6px; }
+  :where(#exact-root :is([data-exact-route-popover]:popover-open, [data-exact-route-popover]:popover-open > :where([data-exact-list-item])) > header:where(:not([data-exact-site], [data-exact-said~="appearance"]))) { padding-top: 6px; }
   /* LLP 1116.000 D4: the Back control a pushed route's header holds is pressed through the Back its bar draws
      (navigation.js), which stands for it, so it is not shown. A tap the agent aims at it lands on that Back
      (agent-input.js `viewBox`), where the hit is the header holding it: the driver's check that no ancestor takes the
@@ -370,10 +376,18 @@
   /* LLP 1115.000 D4.11: under forced colours (a contrast theme) a fill, a shadow and a gradient are gone, and a control
      drawn with them shows no edge and no state. So each drawn control is the browser's own again: a button and a
      dialog take the user agent's border, a select, the switch and a determinate progress are its controls, the
-     selected segment or tab is the system's selection, and the spinner, which no browser draws, is a ring of borders. */
+     selected segment or tab is the system's selection, and the spinner, which no browser draws, is a ring of borders.
+     The selection's colours hold over the look and over what an author wrote, as forced colours do everywhere else;
+     its labels take its ink and no ground, since they inherit its `forced-color-adjust` and would paint their own. A
+     disabled selected one is `Canvas` text on a `GrayText` chip, as Chromium draws a disabled list box's selected
+     option, so a fill tells it from its disabled neighbours as it tells an enabled one. */
   @media (forced-colors: active) {
     #exact-root button[data-button-style], :where(#exact-root dialog) { border: revert; }
-    #exact-root :is(:is([role="tablist"], [role="tablist"] > :where([data-exact-list-item])) > button[role="tab"][aria-selected="true"], :is([role="radiogroup"], [role="radiogroup"] > :where([data-exact-list-item])) > button[role="radio"][aria-checked="true"])[data-button-style] { forced-color-adjust: none; background: SelectedItem; color: SelectedItemText; }
+    #exact-root :is(:is([role="tablist"], [role="tablist"] > :where([data-exact-list-item])) > button[role="tab"][aria-selected="true"], :is([role="radiogroup"], [role="radiogroup"] > :where([data-exact-list-item])) > button[role="radio"][aria-checked="true"])[data-button-style] {
+      forced-color-adjust: none; background: SelectedItem !important; color: SelectedItemText !important; box-shadow: none !important;
+      &:disabled { background: GrayText !important; color: Canvas !important; }
+      & :is([data-exact-text], [data-exact-text] :not(img)) { color: inherit !important; background: none !important; }
+    }
     #exact-root select:not([multiple]) { appearance: auto; padding: revert; background: revert; }
     #exact-root input[data-exact-switch] { appearance: auto; }
     #exact-root input[data-exact-switch]::before { content: none; }
@@ -389,9 +403,9 @@
   @property --exact-popover-position { syntax: "*"; inherits: false; }
   #exact-root [popover]:popover-open { --exact-popover-position: fixed; }
   dialog:not([open]) { display: none !important; }
-  #exact-root dialog[data-exact-dialog-closing]:not([data-exiting]) { animation: none !important; }
+  #exact-root dialog[data-exact-dismissing]:not([data-exiting]) { animation: none !important; }
   @media (prefers-reduced-motion: no-preference) {
-    #exact-root dialog[data-exact-dialog-closing="play"]:not([data-exiting]) { animation: var(--exact-exit-animation) !important; animation-timeline: auto !important; }
+    #exact-root dialog[data-exact-dismissing="play"]:not([data-exiting]) { animation: var(--exact-exit-animation) !important; animation-timeline: auto !important; }
   }
   /* Gesture feedback is decorative, including when its opacity is zero. */
   [swipeIndicator="true"] { pointer-events: none; }
@@ -404,21 +418,18 @@
      (element.rs `material_css`). It wins over an authored backdrop-filter on the same node, as the native hosts do. */
   [backgroundMaterial] { backdrop-filter: blur(var(--exact-material-blur)) saturate(var(--exact-material-saturate)) !important; background-color: light-dark(var(--exact-material-light), var(--exact-material-dark)); }
   [backgroundMaterial^="glass"] { box-shadow: 0 8px 24px #0000000d, inset 0 0 1px light-dark(#ffffffcc, #ffffff33); background-color: var(--exact-glass-tint, light-dark(var(--exact-material-light), var(--exact-material-dark))); }
-  /* LLP 1123 D9: a content owner's local insets, which a length reads as `var(--exact-safe-area-inset-*)`, each
-     registered so it computes to a length and inherits. The document's are the browser's `env()`; a sheet the
-     look draws says its own (neutral.css). */
+  /* LLP 1123 D17: an owner's band, which a length reads as `var(--exact-safe-area-inset-*)`, inherited by what the
+     owner holds. The document's are the browser's `env()`; the host's sheets, the top layer and the box above the tab
+     bar declare their own, and what follows a route's transparent bar reads the bar's height (neutral.css, routes.js). The keyboard's is the browser's report, which
+     only a browser that has `keyboard-inset-height` gives: elsewhere the name is invalid, so a reader's fallback
+     applies. Unregistered, as every observation name is (D10). */
   :root { --exact-bar-inset-start: 0px; --exact-bar-inset-end: 0px; }
-  @property --exact-safe-area-inset-top { syntax: "<length>"; inherits: true; initial-value: 0px; }
-  @property --exact-safe-area-inset-right { syntax: "<length>"; inherits: true; initial-value: 0px; }
-  @property --exact-safe-area-inset-bottom { syntax: "<length>"; inherits: true; initial-value: 0px; }
-  @property --exact-safe-area-inset-left { syntax: "<length>"; inherits: true; initial-value: 0px; }
-  :root { --exact-safe-area-inset-top: env(safe-area-inset-top, 0px); --exact-safe-area-inset-right: env(safe-area-inset-right, 0px); --exact-safe-area-inset-bottom: env(safe-area-inset-bottom, 0px); --exact-safe-area-inset-left: env(safe-area-inset-left, 0px); }
+  :root { --exact-safe-area-inset-top: env(safe-area-inset-top, 0px); --exact-safe-area-inset-right: env(safe-area-inset-right, 0px); --exact-safe-area-inset-bottom: env(safe-area-inset-bottom, 0px); --exact-safe-area-inset-left: env(safe-area-inset-left, 0px); --exact-keyboard-inset-bottom: env(keyboard-inset-height); }
   /* `-exact-glass-tint`: the glass's own, never a glass box's below it. */
   @property --exact-glass-tint { syntax: "*"; inherits: false; }
   /* These mirror non-inherited replaced-element properties, including on bound-source images. */
   @property --exact-object-position { syntax: "*"; inherits: false; initial-value: 50% 50%; }
-  /* A symbol's and a template's ink. Registered here, not in the sheet a runtime adds for its symbols (symbols.js
-     `STYLE`, glue.js): adding a sheet that holds an `@property` rule restyles the whole document. */
+  /* A symbol's and a template's ink. */
   @property --exact-tint { syntax: "<color>"; inherits: false; initial-value: #000; }
   @property --exact-tint-size { syntax: "*"; inherits: false; initial-value: 100% 100%; }
   @property --exact-tint-fit { syntax: "*"; inherits: false; }
@@ -430,13 +441,27 @@
      .cN`: a `background-color` or `object-position` of the picture's own applies again once it is no template. One id
      keeps the rule's other rows under a build's classes, as every default of this sheet is (sheet-ids.test.mjs). */
   #exact-root img[data-exact-tinted] { background-color: var(--exact-tint) !important; mask-size: var(--exact-tint-size, 100% 100%); mask-repeat: no-repeat !important; mask-position: var(--exact-object-position, 50% 50%); mask-origin: content-box !important; mask-clip: content-box !important; object-position: -100000px 0 !important; }
-  /* Forced colours take a background's colour, the ink here. It is the used colour of the text around the picture:
-     `preserve-parent-color` keeps the parent's forced `color` (https://www.w3.org/TR/css-color-adjust-1/#forced-color-adjust-prop),
-     as for a symbol (symbols.js `STYLE`). */
-  @media (forced-colors: active) { #exact-root img[data-exact-tinted] { color: inherit !important; forced-color-adjust: preserve-parent-color; background-color: currentColor !important; } }
   @property --exact-symbol-mask { syntax: "*"; inherits: false; }
   @property --exact-symbol-fit { syntax: "*"; inherits: false; }
   @property --exact-symbol-position { syntax: "*"; inherits: false; }
+  /* A symbol (LLP 1011): its path as a mask in its ink, which is its `color` unless a native face or a bar sets one
+     (LLP 1081 stage 2: a zero-specificity default), at `symbol-scale` ems unless its author sized it. The mask is in
+     the symbol's own style: a served document writes it (element_symbol.rs, dom.js), and the runtimes' pass keeps it to
+     the computed style (symbols.js, wasm/views.js). Until the pass has written how it fits, it fits as `object-fit` and
+     `object-position` say, by the properties a build writes beside them. A symbol with no mask draws nothing, where
+     `mask-image: none` would fill its box with the ink. */
+  :where(#exact-root img[data-symbol-path]) { --exact-tint: currentColor; }
+  :where(#exact-root img[data-symbol-path]:not([data-symbol-source^="symbol:icon||"], [data-symbol-sized], [data-exact-width], [data-exact-height])) { width: calc(1em * var(--exact-symbol-scale, 1)); height: calc(1em * var(--exact-symbol-scale, 1)); }
+  :where(#exact-root img[data-symbol-path]:not([data-symbol-source^="symbol:icon||"])) { aspect-ratio: 1; }
+  :where(#exact-root img[data-symbol-file]) { width: 1em; height: 1em; object-fit: contain; }
+  :where(#exact-root) img[data-symbol-path] { background-color: var(--exact-tint) !important; mask-image: var(--exact-symbol-mask, linear-gradient(#0000, #0000)); mask-repeat: no-repeat; mask-position: var(--exact-symbol-position, var(--exact-object-position)); mask-size: var(--exact-symbol-fit, var(--exact-tint-size)); mask-origin: content-box; mask-clip: content-box; }
+  /* Forced colours take a background's colour, the ink here, so the ink is the used colour of the text around the
+     picture: its `color` inherits, and `preserve-parent-color` then keeps the parent's forced one
+     (https://www.w3.org/TR/css-color-adjust-1/#forced-color-adjust-prop). Two ids keep it inheriting under a look on
+     the picture, whose rows are `!important` (looks.rs `rules`), and under a press, whose rule has an id and two
+     attributes (input-glue.js `hold`). A background image would paint over the ink through the mask, as the neutral
+     look's hover wash and a pressed ground's layer do, so the picture has none. */
+  @media (forced-colors: active) { #exact-root#exact-root img:is([data-exact-tinted], [data-symbol-path]) { color: inherit !important; forced-color-adjust: preserve-parent-color !important; background-color: currentColor !important; background-image: none !important; } }
   @property --exact-symbol-size-authored { syntax: "*"; inherits: false; }
   @property --exact-symbol-weight-authored { syntax: "*"; inherits: false; }
   /* LLP 1061: a press multiplies each scale factor, including

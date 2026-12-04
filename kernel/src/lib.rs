@@ -92,10 +92,11 @@ pub use id::{AxisOffer, Frame, NodeFlags, NodeKey, Offer, ViewId};
 pub use invocation::Invocation;
 pub use kernel::{
     credited_edges, decode_registration, encode_registration, BarEdgeEffect, BlockAxis,
-    BlockMeasure, BlockShown, BlockSpace, HostBlock, HostCover, Kernel, Keyboard, KeyboardFacts,
-    KeyboardPolicy, KeyboardReport, NodeRef, Overscan, OwnerChrome, OwnerMargins, OwnerUpdate,
-    PairedSearch, PresentedHeight, RegionKind, ReservedRegion, ScrollTerms, SessionUpdate,
-    StickyConstraint, TablePlace, VerticalBarEdge, WindowMap,
+    BlockMeasure, BlockShown, BlockSpace, FitCandidate, FitCarry, FitLimits, FitResult, HostBlock,
+    HostCover, Kernel, Keyboard, KeyboardFacts, KeyboardPolicy, KeyboardReport, NodeRef, Overscan,
+    OwnerChrome, OwnerMargins, OwnerUpdate, PairedSearch, PresentedHeight, RegionKind,
+    ReservedRegion, ScrollTerms, SessionUpdate, StickyConstraint, TablePlace, VerticalBarEdge,
+    WindowMap,
 };
 pub use layout::LayoutReceipt;
 pub use motion::{motion_node, MotionSync};
@@ -115,13 +116,16 @@ pub use text::case::link as link_text_transform;
 pub use text::case::{
     linked_lowercase, linked_uppercase, lowercase_bounded, uppercase_bounded, CaseMapping,
 };
-pub use text::inline_box::{FontEdges, InlineBox, INLINE_BOX_TEXT};
+pub use text::inline_box::{FontEdges, InlineBox, InlineCloneEdges, INLINE_BOX_TEXT};
 pub use text::{
     InlineEdges, Markup, MarkupAtoms, MonospaceMeasurer, OverEdge, ParagraphStamp, SegmentFace,
     SegmentedRequest, SymbolRequest, TextEdges, TextMeasureRequest, TextMeasurer, TextMetrics,
     TextRun, TextStyle, UnderEdge,
 };
-pub use transform::{TransformClamp, TransformDragAxis, TransformDragBinding, TransformDragBounds};
+pub use transform::{
+    InvalidTransformDragBounds, TransformClamp, TransformDragAxis, TransformDragBinding,
+    TransformDragBounds,
+};
 pub use txn::{CommitReceipt, Exit, MAX_DEPTH};
 pub use wire::{look_rows, FrameBuilder, Op, LOOK_FOCUS_VISIBLE, LOOK_HOVER};
 

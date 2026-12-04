@@ -41,7 +41,7 @@ const DRIVE = [
   ['--locale <tag> · --format-locale <tag> · --time-zone <zone> · --seed <n>', 'default en-US, the locale (the Region\'s format, exactTime().formatLocale), UTC, 1'],
   ['--fail-fetch <prefix> · --permission <name>=<state> · --notification <entry> · --wake <entry> · --call \'<tool> <json>\'', 'each fetch whose URL starts with it fails, from the first data load · a module\'s permission at the start (geolocation=granted) · a relaunch handed a listed entry, as state.notifications printed it · a cold wake for a registration, as state.backgroundSync printed it · a cold call of a tool, as a system\'s call that started the app'],
   ['--process <target>=<file>|script:<file.json>|real · --login-env NAME=value · --home <dir>', 'macOS, Linux: what a child process is (none runs unnamed; `all=real` runs every one), the login shell\'s variables, home:/ for the data code (LLP 1133.007 §7)'],
-  ['--url <url> · --browser chrome|firefox|webkit', 'web: drive a page already served (the dev loop\'s) instead of building · web (default chrome; bunx playwright@1.65.1 install firefox webkit)'],
+  ['--url <url|path> · --browser chrome|firefox|webkit', 'an http(s) URL: web drives that page, already served (the dev loop\'s), instead of building; a native host follows that dev loop. A path or app scheme (/item/7): the app launches there, and each reload reopens there · web (default chrome; bunx playwright@1.65.1 install firefox webkit)'],
   ['--sim <udid|name> · --variant <name>', 'iOS: which simulator (default: booted) · which app variant'],
   ['--device · --phone <udid|name> · --reader · --headless', 'a connected iPhone (built with ios --device), and which · Android: the APK (an `exact new` app\'s default) · the Linux host under adb shell'],
   ['--plan <file>', 'a compiled plan (contract build -o) in place of the app\'s'],
@@ -185,7 +185,7 @@ Server   restarts empty per test (DB=.exact/test/p<port>/db.sqlite; database:fal
 Runs     to completion; nothing is left running; a test past 30 s says its line every 30 s.
 Backend  start snapback4 dev on app.ts’s selected origin’s port first; checked before launch.
          A server this run did not start stays shared. EXACT_PORT is the page’s.
-Lines    tap, type, expect text|tree|state|disabled|refusal, clock data|settle|+<ms>|until state …, reload, back, fail|pass
+Lines    tap, type, expect text|tree|state|disabled|refusal, clock data|settle|+<ms>|until state …, reload, back, fail|pass|hold|release
          fetch, answer fetch "<prefix>" with <status> [json], request: docs/recipes/tests.md;
          all: docs/contract-grammar.md "Authored tests".`,
     bodyAll: `test rust runs fmt --check, clippy (-D warnings) and cargo test on own Rust crates. A phone's build is ios --device's; on macOS with multiple Apple teams, set EXACT_IDENTITY=- or DEVELOPMENT_TEAM=<team-id>. macOS and iOS simulator tests reuse the startup build check on reload. The next run checks edits.
@@ -211,7 +211,7 @@ Ports    --port <n> or EXACT_PORT chooses the page’s port; otherwise web: head
   check [dark|both] · screenshot <png> [over <ms> every <ms>] [window]  window: bars · --device captures display
   Android reader drives refuse film and play layers only under --live. Record a live or normal run with adb shell screenrecord.
   screenshot <png> compare <ref> · prefer <feature> <value> · fail|pass fetch <prefix>`,
-    bodyAll: `session <label> sends the later ops to the window that label names: main, a link's target or window-<n> (macOS; iOS and the sample hosts route by label too). On an iOS simulator, rotate takes portrait, portraitUpsideDown, landscapeLeft or landscapeRight. Unnamed, the host is one app.json ships, as test's. Builds if stale, launches, runs each quoted op and closes. A game's world: post [<surface>] <text> is a message its next tick reads (type <surface> message <text>). No --storage, no storage; --reset-storage empties a native store, --keep-storage keeps a web or compare's. A deep link is typed on the navigate= root: "type <root> euxy://p/1" (macOS, iOS: through protocol_handlers, no alert). Held contact: "tap <t> down [at <x> <y>]" "tap hold <ms>" "tap move [by] <x> <y> [over <ms>]" "tap up"; a drag from a point is "tap <t> drag <dx> <dy> from <x> <y>". A drag takes [hold ms during "read"] [then dx dy …], one finger throughout, as a test's does; under the agent's clock it moves the clock by its press, over and hold. Dragging into the keyboard needs --touch platform and the keyboard open. clock held [<target>…] [<n>s] waits for a held reply with the clock frozen, then runs clock data (default bound: 20 s). clock until state <path> == <JSON literal> within <ms> waits, the clock frozen, until state reads it (a stream's state after its first message); a miss names the last value. state media (Apple): each video's player (renderer, paused, currentTime, muted, volume); under the agent a video takes no audio session, and on iOS AVKit's own controls answer only --touch platform.
+    bodyAll: `session <label> sends the later ops to the window that label names: main, a link's target or window-<n> (macOS; iOS and the sample hosts route by label too). On an iOS simulator, rotate takes portrait, portraitUpsideDown, landscapeLeft or landscapeRight. Unnamed, the host is one app.json ships, as test's. Builds if stale, launches, runs each quoted op and closes. A game's world: post [<surface>] <text> is a message its next tick reads (type <surface> message <text>). No --storage, no storage; --reset-storage empties a native store, --keep-storage keeps a web or compare's. A deep link is typed on the navigate= root: "type <root> euxy://p/1" (macOS, iOS: through protocol_handlers, no alert). Held contact: "tap <t> down [at <x> <y>]" "tap hold <ms>" "tap move [by] <x> <y> [over <ms>]" "tap up"; a drag from a point is "tap <t> drag <dx> <dy> from <x> <y>". A drag takes [hold ms during "read"] [then dx dy …], one finger throughout, as a test's does; under the agent's clock it moves the clock by its press, over and hold. Dragging into the keyboard needs --touch platform and the keyboard open. clock held [<target>…] [<n>s] waits for a held reply with the clock frozen, then runs clock data (default bound: 20 s). clock until state <path> == <JSON literal> within <ms> waits, the clock frozen, until state reads it (a stream's state after its first message); a miss names the last value. hold fetch <prefix> [method <M>] parks matching fetches off clock settle until release fetch <prefix> [method <M>] or virtual timeout. state media (Apple): each video's player (renderer, paused, currentTime, muted, volume); under the agent a video takes no audio session, and on iOS AVKit's own controls answer only --touch platform. keyboard height <points|clear> sets or clears a synthetic keyboard overlap; await keyboard [no] overlap waits for the resting overlap on iOS simulator and Android API 31+ (5 s bound).
 Ports    web: --port/EXACT_PORT, else a named store’s port (20000-47999), else free. ${NATIVE_PORTS}`,
     example: 'bun exact.mjs agent web --storage s1 tree "tap add" "screenshot .exact/a.png"',
   },
@@ -386,7 +386,7 @@ Ports    none. Runs to completion.`,
   },
   android: {
     line: 'build the APK and install it (test, agent and verify android drive it)',
-    usage: 'bun exact.mjs android [--run [--url <url>] | --no-install | --bundle] [--release] [--optimize speed|size|balanced] [--headless] [--json]',
+    usage: 'bun exact.mjs android [--run [--url <url>] | --no-install | --bundle] [--release] [--split-bake] [--optimize speed|size|balanced] [--headless] [--json]',
     flags: [
       ['--run', 'launch it once installed'],
       ['--url <url>', 'with --run: the app follows that dev server (web\'s URL) for live reload; a loopback port is reversed onto the device'],
@@ -394,6 +394,7 @@ Ports    none. Runs to completion.`,
       ['--release', 'production Rust profile (balanced by default; speed for games) and full R8; set EXACT_UPDATE_TRUST=production for distribution'],
       ['--optimize speed|size|balanced', 'production Rust profile for --release or --bundle; default balanced (speed for games); app.json host.android.optimize overrides the default'],
       ['--bundle', 'build a production .aab with an upload key; implies --release and no install'],
+      ['--split-bake', 'package baked data separately on supported hosts for this signed production release; lets Cargo reuse the native host'],
       ['--headless', 'build the Linux host for Android instead (agent android --headless runs it under adb shell)'],
       ['--abis <abis>', 'APK or bundle ABIs: arm64-v8a (default), x86_64, or both comma-separated; each needs its Rust target and Hermes bundle when used'],
       ['--write-locks', 'regenerate gradle.lockfile and gradle-verification.xml after graph changes; review and commit both'],
@@ -441,6 +442,7 @@ artifacts under game/target only. Ports none. Runs to completion.`,
                                           --surface terminal: a plan the terminal host runs, to measure a GUI
                                           source there; what a terminal entry refuses is a warning
                                           app.contract: app.ts type-checked too, as every host's build does
+                                          a saved file: what the web's JS target refuses fails it too (web-target)
   types <file.contract> [-o <app.d.ts>]   the types app.ts imports (build app.contract, test, web refresh them)
   vocab [--json] [--all] [<name> …]       no name: the card, what an app writes, in one read (--all: every
                                           tag, attribute, CSS property and function); each name's entry in

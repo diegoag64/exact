@@ -260,6 +260,7 @@ pub(super) struct Rows {
     chosen: std::collections::BTreeMap<ViewId, (String, String)>,
     active: bool,
     recording: Option<Capture>,
+    pub(super) uncached_drag: IdSet<ViewId>,
     freed: Vec<u32>,
     /// The rows drawings kept apart hold, by id.
     pins: HashMap<u32, std::rc::Weak<RowPin>>,
@@ -386,7 +387,7 @@ pub(super) fn union(a: Option<Rect4>, b: Rect4) -> Rect4 {
     }
 }
 
-fn within(a: Option<Rect4>, outer: Option<Rect4>) -> Option<Rect4> {
+pub(super) fn within(a: Option<Rect4>, outer: Option<Rect4>) -> Option<Rect4> {
     match (a, outer) {
         (Some(a), Some(b)) => Some(intersect(a, b)),
         (a, None) => a,
@@ -425,7 +426,7 @@ impl Painter {
         self.invalidate_rows(kernel, dirty);
     }
 
-    fn invalidate_rows(&mut self, kernel: &Kernel, mut dirty: Dirty) {
+    pub(super) fn invalidate_rows(&mut self, kernel: &Kernel, mut dirty: Dirty) {
         if self.rows.kept.is_empty() {
             return;
         }
@@ -1081,6 +1082,7 @@ impl Painter {
         offset: PaintOffset,
         clip_rect: Option<Rect4>,
     ) {
+        use PositionType::{Fixed, Sticky};
         if self.rows.refer.is_some() {
             return self.row_referred(walk, id, ts, offset, clip_rect);
         }
@@ -1094,8 +1096,8 @@ impl Painter {
             || ts.kx != 0.0
             || ts.ky != 0.0
             || (walk.scene.hidden)(id)
-            || node.layout_position() == PositionType::Fixed
-            || (split_sections && node.layout_position() == PositionType::Sticky)
+            || matches!(node.layout_position(), Fixed | Sticky)
+            || self.rows.uncached_drag.contains(&id)
             || (!split_sections
                 && self.backend.rows()
                 && self.backend.can_group()
@@ -1133,9 +1135,9 @@ impl Painter {
             !split_sections || row.can_translate_geometry_to(walk.scene.kernel, origin, shown)
         });
         let suspect = self.rows.suspect.contains(&node.key);
+        let at = kept.map_or(origin, |row| if row.local { (0., 0.) } else { origin });
         let can_draw = !geometry
-            && kept
-                .is_some_and(|row| !row.paint_stale && self.backend.row_reusable(row.id, origin));
+            && kept.is_some_and(|row| !row.paint_stale && self.backend.row_reusable(row.id, at));
         let metadata_only = !can_draw
             && !suspect
             && kept.is_some_and(|row| {
@@ -1165,7 +1167,7 @@ impl Painter {
             for b in &row.boxes {
                 let mut b = b.clone();
                 b.place_row(dx, dy);
-                b.clip = within(b.clip, clip_rect);
+                b.clip_within(clip_rect);
                 walk.boxes.push(b);
             }
             for (k, p) in &row.text {
@@ -1292,14 +1294,8 @@ impl Painter {
         let row_unsupported = std::mem::replace(&mut self.damage.unsupported, unsupported);
         self.damage.unsupported |= row_unsupported;
         for b in &mut walk.boxes[start..] {
-            b.clip = within(b.clip, clip_rect);
-            if let Some(hit) = b.hit.as_mut() {
-                hit.clip = within(hit.clip, clip_rect);
-            }
+            b.clip_within(clip_rect);
         }
-        // What the row can draw: each box within its clip (a scroller's
-        // content box is its whole extent, a horizontal list's thousands of
-        // px wide; only its port shows), one clipped away entirely nothing.
         let covered = boxes
             .iter()
             .filter_map(|b| match b.clip {

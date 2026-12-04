@@ -24,7 +24,7 @@ mod aspect_fit;
 mod atoms;
 mod box_transform;
 mod bundled;
-pub use bundled::image_svg_paths;
+pub use bundled::{image_svg_paths, image_svg_paths_from_view};
 mod buttons;
 mod cells;
 mod class;
@@ -115,8 +115,8 @@ mod warnings;
 mod zoom;
 
 pub use dataset::{data_words, hatch_words};
-pub use error::LowerError;
 pub(crate) use error::{err, err_one};
+pub use error::{DistinctSet, LowerError};
 pub use fields::Profile;
 pub use identity::compiler_identity;
 pub use lint::{lint, lint_unused};
@@ -150,7 +150,7 @@ use exact_plan::{
     ArmsId, BindingKind, BindingsRow, Code, EventKind, NodesId, Plan, RegionKind, StacksId,
     TypeKind, TypesId, Value,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 /// A test's file or directory, removed when dropped (on a panic too).
@@ -196,15 +196,20 @@ pub(crate) fn prop_row(id: exact_kernel::PropId, expr: Code, written: bool) -> B
 
 pub(crate) struct Lowerer<'a> {
     pub b: PlanBuilder,
+    window_margin_themes: std::cell::OnceCell<Vec<exact_kernel::style::theme::Table>>,
+    margin_values:
+        &'a std::collections::BTreeMap<contract_syntax::Span, (contract_syntax::Span, Box<str>)>,
     source_places: Option<&'a contract_syntax::Expanded>,
     /// The app's theme, resolved (LLP 1095 D4).
     pub theme: Vec<theme::ThemeEntry>,
-    var_tokens: var_tokens::FileTokens<'a>,
+    var_tokens: &'a var_tokens::FileTokens<'a>,
     sites: Option<Sites>,
     text_styles: Option<&'a mut warnings::TextStyles>,
     pub types: &'a Types,
     sharing: sharing::Sharing,
     pub root: &'a contract_syntax::Component,
+    file: &'a File,
+    whole_literals: std::cell::OnceCell<theme::WholeLiterals<'a>>,
     picture_ids: std::cell::OnceCell<stmts::PictureIds<'a>>,
     pub canvas_targets: std::collections::BTreeSet<String>,
     pub ty_ids: BTreeMap<String, TypesId>,
@@ -238,6 +243,8 @@ pub(crate) struct Lowerer<'a> {
     /// index, with the scope in force inside it: what a lifted child state
     /// owned by that arm is initialized in (LLP 1017 P4c).
     pub arm_scopes: BTreeMap<(u32, u8), (exact_plan::ArmsId, Scope)>,
+    /// The arms that own a lifted declaration (`prune::declaration_arms`).
+    declaration_arms: HashSet<(u32, u8)>,
     /// Every generic and declared family name to its stack id.
     pub font_stacks: BTreeMap<String, StacksId>,
     /// Declared families, for the literal weight/style synthesis diagnostic.
@@ -324,7 +331,7 @@ struct FontUse {
     italic: Option<bool>,
 }
 
-/// At most this many refusals from one lowering.
+/// At most this many distinct refusals from one lowering.
 pub const MAX_REFUSALS: usize = 20;
 
 /// Lower a checked file to a plan.
@@ -343,7 +350,7 @@ pub fn lower(
 /// appearance decisions. Every row's grammar is linked (LLP 1053.000 §2).
 pub fn lower_all(
     checked: &Checked<'_>,
-    analysis: &Analysis,
+    _analysis: &Analysis,
     asset_root: Option<&Path>,
     output: impl Into<SourceOutput>,
     profile: Profile,
@@ -358,6 +365,9 @@ pub fn lower_all(
             span: checked.expanded.root.span,
         }]);
     }
+    let mut var_tokens = var_tokens::FileTokens::new(checked.file);
+    let (carried, fallbacks) = var_tokens::carry(checked, &mut var_tokens);
+    let checked = carried.as_ref().unwrap_or(checked);
     let pruned = prune::prune_checked(checked);
     let lifted = panels::lift_checked(checked, pruned);
     let checked = lifted.as_ref().unwrap_or(checked);
@@ -372,7 +382,7 @@ pub fn lower_all(
     let mut text_styles = warnings::TextStyles::new();
     let result = lower_with_sites(
         checked,
-        analysis,
+        &var_tokens,
         asset_root,
         output,
         profile,
@@ -380,9 +390,11 @@ pub fn lower_all(
     );
     asset_errors.extend(routes::placed(checked, &mut notes));
     if let Some((selection, out)) = warned {
+        notes.extend(var_tokens::fallback_warning(&fallbacks));
         // Lowering's refusals hold the placement warning (`warnings::with_text_styles`)
         out.extend(warnings::with_text_styles(
             checked,
+            &var_tokens,
             &text_styles,
             result.is_err(),
             notes,
@@ -392,22 +404,22 @@ pub fn lower_all(
     asset_errors.extend(warnings::header_bar::refused(checked, profile));
     let result = match result {
         Ok(built) if asset_errors.is_empty() => Ok(built),
-        Ok(_) => {
-            asset_errors.truncate(MAX_REFUSALS);
-            Err(asset_errors)
-        }
+        Ok(_) => Err(asset_errors),
         Err(errors) => {
             asset_errors.extend(errors);
-            asset_errors.truncate(MAX_REFUSALS);
             Err(asset_errors)
         }
     };
-    result.map_err(theme::shown_errors)
+    result.map_err(|all| {
+        let mut errors = theme::shown_distinct(all, MAX_REFUSALS);
+        values::name_template_holes(checked, &mut errors);
+        errors
+    })
 }
 
 fn lower_with_sites(
     checked: &Checked<'_>,
-    _analysis: &Analysis,
+    var_tokens: &var_tokens::FileTokens<'_>,
     asset_root: Option<&Path>,
     output: SourceOutput,
     profile: Profile,
@@ -430,14 +442,18 @@ fn lower_with_sites(
     let source_places = (output != SourceOutput::Comparison).then_some(ex);
     let mut l = Lowerer {
         b: nodes::builder(source_places),
+        window_margin_themes: std::cell::OnceCell::new(),
+        margin_values: &checked.file.names.margin_values,
         source_places,
         theme: Vec::new(),
-        var_tokens: var_tokens::FileTokens::new(file),
+        var_tokens,
         sites: (output == SourceOutput::Mapped).then(|| Sites::declared(ex)),
         text_styles,
         types,
         sharing: sharing::Sharing::new(ex),
         root,
+        file,
+        whole_literals: Default::default(),
         picture_ids: Default::default(),
         canvas_targets: file
             .components
@@ -485,6 +501,7 @@ fn lower_with_sites(
         bar_context: false,
         host_transforms: Default::default(),
         arm_scopes: BTreeMap::new(),
+        declaration_arms: prune::declaration_arms(ex),
         font_stacks: BTreeMap::new(),
         declared_fonts: BTreeMap::new(),
         font_files: Vec::new(),
@@ -512,21 +529,16 @@ fn lower_with_sites(
             // LLP 1101.003 D9: the plan says which medium it was written for.
             plan.surface = match profile {
                 Profile::Terminal => "terminal",
-                Profile::Web => "gui",
+                // The watch runs the GUI's runner and kernel.
+                Profile::Web | Profile::Watch => "gui",
             }
             .into();
             Ok((plan, l.sites))
         }
         Err(fatal) => {
-            let mut all = std::mem::take(&mut l.errors);
-            for e in fatal {
-                if !all.contains(&e) {
-                    all.push(e);
-                }
-            }
+            let mut all = l.errors;
+            all.extend(fatal);
             handlers::swipe::supersede(&mut all);
-            all.truncate(MAX_REFUSALS);
-            values::name_template_holes(checked, &mut all);
             Err(all)
         }
     }
@@ -547,6 +559,8 @@ fn lower_body(
     } = checked;
     let root = &ex.root;
     let root_types = &types.components[0];
+    let params = params::tokens(file);
+    theme::set_shown(params.clone());
     l.declare_fonts(file, asset_root)?;
     l.declare_sounds(file, asset_root)?;
     // Bound before any style is parsed, the profiles first: an entry may be
@@ -557,6 +571,7 @@ fn lower_body(
         root,
         names_tokens_outside_views(file, root_types),
         asset_root,
+        params,
     );
     // The design server's build: what it reads is known (`retention_only`).
     if theme::retained::stops_at_retention() {
@@ -640,8 +655,12 @@ fn lower_body(
             });
         }
     }
-    lint::action_targets(checked, &mut l.errors);
-    transform_drag::check_view(checked, &mut l.errors);
+    {
+        let mut refusals = error::Refusals::new();
+        lint::action_targets(checked, &mut refusals);
+        transform_drag::check_view(checked, &mut refusals);
+        l.errors.extend(refusals.into_vec());
+    }
     l.check_anatomy(file);
     l.errors.extend(provenance::check(checked));
     let refused = l.declare_keyframes(file);
@@ -1118,6 +1137,7 @@ impl<'a> Lowerer<'a> {
         handlers: &mut Vec<(EventKind, exact_plan::ActionsId, Vec<Code>)>,
         surface: &mut Option<exact_plan::SurfacesId>,
         font: &[FontUse],
+        whole: bool,
     ) -> Result<(), LowerError> {
         match a.name.as_str() {
             "decorations" => return self.bind_decorations(tag, a, scope, locals, bindings),
@@ -1133,7 +1153,7 @@ impl<'a> Lowerer<'a> {
         if matches!(target, tags::AttrTarget::Styles([])) {
             return Ok(());
         }
-        crate::var_tokens::carried(a, &self.var_tokens)?;
+        crate::var_tokens::carried(a, self.var_tokens)?;
         // @ref LLP 1021 §5.3, LLP 1133.025 D11 item 4 — stable menu ids,
         // never localized titles.
         if a.name == "-exact-menu" {
@@ -1199,6 +1219,13 @@ impl<'a> Lowerer<'a> {
             return err(
                 "lower-attr-tag",
                 format!("`alt` belongs to `image`, not `{tag}`; another element's accessible name is `aria-label`"),
+                a.span,
+            );
+        }
+        if a.name == "decoding" && tag != "image" {
+            return err(
+                "lower-attr-tag",
+                format!("`decoding` belongs to `image`, not `{tag}`"),
                 a.span,
             );
         }
@@ -1294,7 +1321,9 @@ impl<'a> Lowerer<'a> {
                 }
             }
             tags::AttrTarget::Styles(rows) => {
-                let a = &*values::fallback_tokens(a, rows)?;
+                let fallback = values::fallback_tokens(a, rows)?;
+                let unchanged_fallback = matches!(fallback, std::borrow::Cow::Borrowed(_));
+                let a = &*fallback;
                 if rows == [StyleId::FontFamily] {
                     if self.family_token(a, scope, locals, bindings)? {
                         return Ok(());
@@ -1354,7 +1383,21 @@ impl<'a> Lowerer<'a> {
                 let pressed = rows
                     .contains(&StyleId::PressTranslate)
                     .then(|| crate::lint::press_translation_arms(a, self.root, scope));
-                self.check_style(pressed.as_ref().unwrap_or(a), rows, &ty, font, scope)?;
+                values::check_whole_style_value(
+                    pressed.as_ref().unwrap_or(a),
+                    rows,
+                    &ty,
+                    font,
+                    scope,
+                    &self.types.shapes,
+                    || {
+                        whole
+                            && unchanged_fallback
+                            && written.is_none()
+                            && pressed.is_none()
+                            && self.is_authored_whole(a)
+                    },
+                )?;
                 for &row in rows {
                     bindings.push(style_row(row, code, a.written));
                 }

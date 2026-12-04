@@ -1,6 +1,7 @@
 // @ref LLP 1127 D2, D5, D6 — a list and its detail on iOS are UIKit's
-// split view. Where a stack's root route holds a list whose rows push (the
-// runner's rule, `StackSplit`), the stack is the two columns of a
+// split view. Where a stack's root route asks, or holds a list whose rows
+// push that the device admits unasked (the runner's rule, `StackSplit`;
+// `NavigationHost.admitted`), the stack is the two columns of a
 // `.doubleColumn` `UISplitViewController`: the root route in the list's
 // navigation controller (N0), the routes above it in the detail's (N1). It
 // is installed at every size, and how many columns show, their widths and
@@ -107,6 +108,10 @@ final class SplitIOS: NSObject, UISplitViewControllerDelegate {
         if arriving && !departing {
             guard results.leaveSearchContainer(search), releaseResults(results, in: search) else { return nil }
             results.prepareDetailBar()
+        }
+        // A transition that snapshots its destination takes ready pixels first (LLP 1145 D6).
+        if let root = arriving ? results.root : (next.last as? RouteController)?.node {
+            results.host?.presenter.session?.rasters?.takeReadyPixels(under: root)
         }
         // A close under a chosen result keeps it on top: nothing shows a change to fade
         let cover = detail.topViewController === next.last ? nil : view.snapshotView(afterScreenUpdates: false)
@@ -595,6 +600,14 @@ final class SplitIOS: NSObject, UISplitViewControllerDelegate {
     var inTransition: Bool {
         adapting || controller.transitionCoordinator != nil
             || [list, detail].contains { $0.transitionCoordinator?.presentationStyle == UIModalPresentationStyle.none }
+    }
+
+    /// Whether UIKit is running an interactive navigation transition on the on-window split or its columns.
+    var interactiveTransition: Bool {
+        controller.viewIfLoaded?.window != nil && [controller, list, detail].contains {
+            guard $0.viewIfLoaded?.window != nil, let coordinator = $0.transitionCoordinator else { return false }
+            return coordinator.isInteractive && coordinator.presentationStyle == .none
+        }
     }
 
     /// How deep the stack is that `nav`'s pop recognizer pops, for the gate

@@ -473,23 +473,46 @@ impl<D: DataSource> Presenter<D> {
             model_scroll: self.painted_collection_scroll(&self.boxes),
         };
         if self.last_frame_succeeded {
+            let split_active = self.host.navigation.split.active.as_ref();
+            let content_region = self.host.content_region();
+            let scaled_presented = self.host.scaled_presented();
             witness.nodes.reserve(self.boxes.len());
             for b in &self.boxes {
                 if let Some(n) = kernel.node(b.id) {
-                    let scroll = Some(self.brush.scroll_bounds(
-                        kernel,
-                        self.host.content_region(),
-                        &n,
-                        limits.get(&b.id).copied(),
-                        &|id| self.host.presented(id),
-                        self.host.scaled_presented(),
-                    ));
+                    let scroll = Some(
+                        if content_region.is_none()
+                            && limits.is_empty()
+                            && n.node_type == NodeType::View
+                            && n.props.is_empty()
+                            && n.style.overflow_x == Overflow::Visible
+                            && n.style.overflow_y == Overflow::Visible
+                        {
+                            ScrollBounds {
+                                axes: (Overflow::Visible, Overflow::Visible),
+                                min: (0., 0.),
+                                max: (0., 0.),
+                            }
+                        } else {
+                            self.brush.scroll_bounds(
+                                kernel,
+                                content_region,
+                                &n,
+                                limits.get(&b.id).copied(),
+                                &|id| self.host.presented(id),
+                                scaled_presented,
+                            )
+                        },
+                    );
+                    let scroll_parent = match split_active {
+                        Some(s) if s.block(n.id) => Some(s.within),
+                        _ => n.parent,
+                    };
                     witness.nodes.insert(
                         b.id,
                         Seen {
                             key: n.key,
                             parent: n.parent,
-                            scroll_parent: self.geometry_parent(n.id),
+                            scroll_parent,
                             scroll,
                         },
                     );
@@ -745,20 +768,25 @@ impl<D: DataSource> Presenter<D> {
         self.open_android_module();
         self.painted = true;
         let activating = self.host.data_pending();
-        match self.host.activate_data() {
+        let refusal = match self.host.activate_data() {
             Ok(true) => {
                 self.reader_drew_after_paint = false;
-                if let Some(error) = self.after_commit() {
-                    self.activation_refused(error);
-                    return;
-                }
+                self.after_commit()
             }
-            Err(error) => {
-                self.activation_refused(error);
-                return;
-            }
+            Err(error) => Some(error),
             Ok(false) if self.host.data_pending() => return,
-            Ok(false) => {}
+            Ok(false) => None,
+        };
+        let refused = refusal.is_some();
+        if let Some(error) = refusal {
+            self.activation_refused(error);
+        }
+        // A replacement held for a waiting send has no reply to wake it.
+        if (activating || refused) && self.waiting.is_some() {
+            self.executor.notify();
+        }
+        if refused {
+            return;
         }
         if activating && !self.host.data_pending() {
             self.collection.data_ready();

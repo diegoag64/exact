@@ -425,6 +425,7 @@ fn a_worst_case_write_is_checked_within_the_budget() {
                 fonts: None,
                 computed: None,
                 within: None,
+                whole: true,
             }
         })
         .collect();
@@ -902,6 +903,35 @@ fn a_folded_labels_arms_are_the_builds() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A chain of texts lowering does not fold holds each where it is written,
+/// its rows judged there: a grouped list's label with an arm that owns a
+/// child's state, and a `header` of a `section` outside a grouped list.
+#[test]
+fn a_labels_arms_lowering_keeps_are_judged() {
+    let design = "forma t\n\ntheme\n  ink = #111111\n  mute = #777777\n";
+    let app = |view: &str| {
+        format!("use Card from \"@acme/reading\"\ncomponent App\n  state on = false\n  view\n    column\n{view}      Card()\ncomponent Count\n  state c = 0\n  view\n    text `${{c}}` color=\"mute\"\n")
+    };
+    for (name, view) in [
+        (
+            "rows-kept-label",
+            "      list appearance=\"auto\"\n        section\n          header\n            if on\n              Count()\n            else\n              text \"B\" color=\"mute\"\n          row\n            text \"row\"\n",
+        ),
+        (
+            "rows-plain-section",
+            "      section\n        header\n          if on\n            text \"A\" color=\"mute\"\n          else\n            text \"B\" color=\"mute\"\n",
+        ),
+    ] {
+        same_words(
+            &reading(name),
+            design,
+            &app(view),
+            json!({"op": "remove-token", "name": "mute"}),
+            &design.replace("  mute = #777777\n", ""),
+        );
+    }
+}
+
 /// An svg element lowering refuses before its rows (`padding` on a `rect`)
 /// is the build's, its rows with it: a write breaking its `x` is not
 /// refused here in other words than the build's (Astra's D3 round 1).
@@ -1277,4 +1307,42 @@ fn a_nested_swipe_components_content_yields_its_look() {
     drop(s);
     contract::compile_path(&dir.join("app.contract")).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Removing a dotted length token matches `contract build` before and after
+/// the server's cached build: an ordinary whole-value row reports
+/// `forma-unknown-token`, while a conditional arm stays `lower-attr-value`.
+#[test]
+fn removing_a_dotted_length_token_matches_build_for_whole_rows_and_arms() {
+    let design = "forma t\n\ntheme\n  ink = #111111\n  space.row = 12px\n";
+    let removed = "forma t\n\ntheme\n  ink = #111111\n";
+    let op = json!({"op": "remove-token", "name": "space.row"});
+    same_words(
+        &reading("rows-whole-length"),
+        design,
+        "use Card from \"@acme/reading\"\ncomponent App\n  view\n    column width=\"space.row\"\n      Card()\n",
+        op.clone(),
+        removed,
+    );
+    same_words(
+        &reading("rows-arm-length"),
+        design,
+        "use Card from \"@acme/reading\"\ncomponent App\n  state on = true\n  view\n    column width=(on ? \"space.row\" : \"4px\")\n      Card()\n",
+        op.clone(),
+        removed,
+    );
+    same_words(
+        &reading("rows-transform-length"),
+        design,
+        "use Card from \"@acme/reading\"\ncomponent App\n  view\n    column transform=\"translate(space.row)\"\n      Card()\n",
+        op.clone(),
+        removed,
+    );
+    same_words(
+        &reading("rows-prop-length"),
+        design,
+        "use Card from \"@acme/reading\"\ncomponent App\n  view\n    Holder(size=\"space.row\")\n      Card()\ncomponent Holder\n  props\n    size: string\n  slot\n  view\n    column width=size\n      children\n",
+        op,
+        removed,
+    );
 }

@@ -76,6 +76,7 @@ pub(crate) mod table;
 pub mod theme;
 mod variations;
 pub mod wide;
+pub use decoration::TextDecorationThickness;
 pub use features::FontFeatures;
 pub use shadow::{BoxShadow, BoxShadows, GlyphShadow, TextShadow};
 pub use variations::FontVariations;
@@ -89,7 +90,7 @@ pub const MAX_GRID_TRACKS: usize = 10_000;
 /// viewport plus points — `env(safe-area-inset-<edge>)` and
 /// `calc(env(safe-area-inset-<edge>) + <n>px)`, resolved against the
 /// kernel's [`Env`] at layout.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, PartialEq, Default)]
 pub enum Dimension {
     /// Let the engine decide.
     #[default]
@@ -395,12 +396,15 @@ impl StyleValue<'_> {
         let value = match self {
             Self::Number(n) if *n >= 0.0 => Some(LineHeight::Number(f64::from(*n as f32))),
             Self::Text(t) if t.trim().eq_ignore_ascii_case("normal") => Some(LineHeight::Normal),
-            Self::Text(t) => t
-                .trim()
-                .strip_suffix("px")
-                .and_then(|n| exact_num::parse_f64(n).ok())
+            // The CSS number grammar and case-insensitive unit every px row reads
+            Self::Text(t) => Some(t.trim())
+                .filter(|t| {
+                    let unit = t.get(t.len().saturating_sub(2)..);
+                    t.len() > 2 && unit.is_some_and(|u| u.eq_ignore_ascii_case("px"))
+                })
+                .and_then(parse_pixel_length)
                 .filter(|n| *n >= 0.0)
-                .map(|n| LineHeight::Length(n as f32)),
+                .map(LineHeight::Length),
             _ => None,
         };
         value
@@ -578,6 +582,13 @@ impl StyleValue<'_> {
                 expected: "number, percent, auto, env(safe-area-inset-*), env(viewport-segment-* x y), a calc() of these (+ and - between lengths, * and / by a number), or min()/max()/clamp()",
             }),
         }?;
+        let value = match style {
+            StyleId::MarginTop
+            | StyleId::MarginRight
+            | StyleId::MarginBottom
+            | StyleId::MarginLeft => calc::point_margin(value),
+            _ => value,
+        };
         // A row CSS gives no percentage refuses one inside a math function
         // too: there is no basis to resolve it against (CSS Values 4 §10.9)
         if style.refuses_percent() && value.has_percent() {
@@ -702,6 +713,48 @@ fn absolute_length(token: &str) -> Option<Dimension> {
         _ => return None,
     };
     number(n).map(|v| Dimension::Points(v * scale))
+}
+
+/// A fixed margin, in layout points or device pixels.
+#[derive(Clone, Copy, PartialEq)]
+pub enum WindowMargin {
+    /// An absolute length in layout points.
+    Points(f32),
+    /// The display's one-device-pixel hairline.
+    Hairline,
+}
+
+/// A fixed nonnegative margin that can be measured in every windowed row's
+/// wrapper. A device pixel has one size across the display.
+pub fn window_margin(value: &StyleValue) -> Result<WindowMargin, &'static str> {
+    let nonnegative = |points: f64| {
+        if points < 0.0 {
+            Err("is negative")
+        } else if !(points as f32).is_finite() {
+            Err("is outside the range of layout lengths")
+        } else {
+            Ok(WindowMargin::Points(points as f32))
+        }
+    };
+    if let StyleValue::Number(n) = value {
+        return nonnegative(*n);
+    }
+    let row = StyleId::MarginTop;
+    let mut style = StyleProps::default();
+    let (set, _) = theme::recorded(|| style.set_dynamic(row, value));
+    set.map_err(|_| "does not resolve to a length")?;
+    match (&style.margin_top, style.relative.get_spec(row)) {
+        (_, Some(relative::LengthSpec::Scaled(relative::Unit::Hairline, n))) => {
+            debug_assert!(*n == 1.0);
+            if *n < 0.0 {
+                Err("is negative")
+            } else {
+                Ok(WindowMargin::Hairline)
+            }
+        }
+        (Dimension::Points(n), None) => nonnegative(f64::from(*n)),
+        _ => Err("depends on layout"),
+    }
 }
 
 pub(crate) fn parse_pixel_length(token: &str) -> Option<f32> {
@@ -1284,6 +1337,14 @@ pub(crate) fn style_in_block(
     let mut s = style.to_taffy(arena.node_type(slot), &env);
     arena.alert_layout(slot, &mut s);
     arena.bar_symbol_layout(slot, &mut s);
+    // Safe bottom alignment on a vertical virtualized list is realized by the
+    // collection engine's underflow slack spacer, never raw Taffy align-content
+    // (which is unsafe and shifts overflowing children into negative y).
+    if arena.node_type(slot) == crate::NodeType::List
+        && arena.props(slot).bool(crate::PropId::Virtualized) == Some(true)
+    {
+        s.align_content = taffy::style::AlignContent::NORMAL;
+    }
     // HTML buttons shrink to fit. A block button safely centres its anonymous
     // flow-root on the block axis regardless of align-content (LLP 1001 §1).
     if arena.is_button(slot) {
@@ -1370,6 +1431,7 @@ pub(crate) fn style_in_block(
     // A grouped list's cell margins, as the platform's list has them.
     crate::grouped::apply_margins(arena, slot, &mut s);
     crate::rows::apply_margins(arena, slot, &mut s);
+    arena.mac_menu_layout(slot, &style, &env, &mut s);
     crate::segmented::apply(arena, slot, &mut s);
     crate::replaced::apply_zoom(arena, slot, &mut s);
     if direction == Direction::Rtl {

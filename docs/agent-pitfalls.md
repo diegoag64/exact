@@ -326,26 +326,45 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   glyph positions on both (a screenshot's rows of ink) and add the difference under the
   title, as the React Native entry below does with `-exact-hairline`.
 - **A line drawn as a filled box `-exact-hairline` thick can vanish.** In Duo Lab a box
-  `-exact-hairline` wide with a `background-color`, placed at 475.5 points on the iPhone Duo
-  (3x), drew nothing. Cause: a box is drawn between its two edges, each taken to 1/64 of a
-  point and rounded to a device pixel on its own (`PixelGridIOS.swift`, as WebKit does), and
-  475.5 and 475.83 both round to pixel 1427. Safari draws the same box at the same place as
-  nothing; Chromium draws any box that is not empty at least a pixel wide. Elsewhere such a
-  box can be two pixels thick. A border is drawn in whole device pixels, at least one, but
-  Safari draws no pixel for a left or top border thinner than about two thirds of a point on
-  a box that starts half a point in (iOS 27.1 at 3x: Duo Lab's Fold detail at 475.5), and
-  drew a right or bottom one at each offset tested (whole, quarter, half and three-quarter
-  points). Fix: draw a line as a right or bottom border (`border-right="-exact-hairline solid
-  -exact-separator"` or `border-bottom`; a line standing alone is a box `width="1px"` with
-  `border-right` or `height="1px"` with `border-bottom`, the other dimension spanning the
-  seam, with `box-sizing="border-box"`, placed just before the edge it marks). An `hr` is a
-  top border on the web, so it may vanish there the same way where it starts half a point
-  down.
+  `-exact-hairline` wide with a `background-color`, placed at 475.5 points on the iPhone
+  Duo (3x), drew nothing. Cause: `PixelGrid.place` (`PixelGridIOS.swift`) places the box
+  the iOS host draws between its two edges, each taken to 1/64 of a point and rounded to a
+  device pixel on its own, and 475.5 and 475.83 both round to pixel 1427, so its drawn
+  rectangle had no width; at other offsets the same box can span two device pixels. Safari
+  on the iPhone Duo (iOS 27.1 at 3x) drew the same box at the same place as nothing, as
+  the iOS host does (the header of `PixelGridIOS.swift` says why it keeps the zero). Where
+  a positive length's snapped size is zero, Chromium's `SnapSizeToPixel` keeps it one
+  layout pixel long when, quantized to units of 1/64 layout pixel, it is more than four of
+  them. The Apple hosts round a positive border width down to whole device pixels, at
+  least one. In Safari on the iPhone Duo simulator (iOS 27.1 at 3x), Duo Lab's Fold detail
+  at 475.5 showed no left border, and on test pages a left or top border thinner than
+  about two thirds of a point drew no pixel on a box starting half a point in and one at
+  whole, quarter and three-quarter points, while a right or bottom one drew at all four
+  offsets tested: whole, quarter, half and three-quarter points. Fix: draw a line as a
+  right or bottom border (`border-right="-exact-hairline solid -exact-separator"` or
+  `border-bottom`; a line standing alone is a box `width="1px"` with `border-right` or
+  `height="1px"` with `border-bottom`, the other dimension spanning the seam, with
+  `box-sizing="border-box"`, placed just before the edge it marks, and given
+  `role="separator"` where it replaces an `hr`). An `hr` is a top border on the web, so it
+  may vanish there the same way where it starts half a point down.
+- **A row that reads a layout region or a segment through `var()` loses its value.**
+  `padding-left="max(calc(var(--exact-safe-area-corners-inset-left) + 16px), 20px)"` compiles,
+  and the box has no left padding at all; `width="var(--exact-viewport-segment-width-0-0, 123px)"`
+  is 123 points on a folded Duo. Cause: `var(--exact-<region>-inset-*)` and
+  `var(--exact-viewport-segment-*)` are a box's own observations (LLP 1123 D10, D16), which a
+  native host does not give yet and the web leaves unavailable (D17). An unavailable value
+  takes its fallback, and with none the whole declaration is invalid. Fix: read the window's
+  `env()`: `env(-exact-safe-area-corners-inset-left)` here, and a segment where
+  `exactViewport()` reports two, as the [foldables recipe](recipes/foldables.md) does. Of the
+  owner's names for what `env()` reads, only `var(--exact-safe-area-inset-*)` is defined on
+  every host. **Candidate diagnostic.** (Duo Lab's `ReadingBody` and a probe on an iPhone Duo
+  simulator, iOS 27.1, and its `Head` in Chromium, 2026-12-02.)
 
 ## Lists and scrolling
 
 - **On the web, a route scrolls the page only when it is its bar, its scroller and nothing else.** A route the
-  window shows alone scrolls the document with the scroller its bar follows, so the browser draws its scroll bar at
+  window shows alone, or a split's detail beside its list, scrolls the document with the scroller its bar follows
+  (the list stays pinned to the window and keeps its own scrolling), so the browser draws its scroll bar at
   the window's edge (on an iPhone Duo, outside the buttons Safari puts beside the page when closed or in Split
   View's right pane), Safari collapses its toolbars as the reader scrolls, and it shows HDR pictures, which it
   shows in standard range inside an inner scroller (LLP 1048.003 D4). That needs a route that fills the window
@@ -372,7 +391,8 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   `var(--exact-safe-area-inset-top)` grows by that much at once, partway through the toolbar's animation, and its
   content jumps. Leave the top inset out of such a bar and of what is placed below it (the content's top padding, a
   menu's top, `scroll-padding-top`): the collapsed field lies over the bar's middle, clear of its controls at either
-  end. The sides and the bottom keep their insets. (The docs site on the iPhone Duo simulator, iOS 27.1, 2026-12-01.)
+  end. A route's own bar pads by its route's top inset unless its `header` says `padding` or `padding-top`. The
+  sides and the bottom keep their insets. (The docs site on the iPhone Duo simulator, iOS 27.1, 2026-12-01.)
 
 - Bind both `pinchrelease` and `wheel` on a grid that changes columns, and keep
   column buttons for hosts where `pinchrelease` is silent (Android, Web, desktop).
@@ -711,14 +731,17 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   `scripts/agent.mjs` the navigation bar, tab bar, `UIMenu`s and header search are
   not presented; the authored header, tablist and popover paint instead, by default.
   To see the bars, the tab bar and sheets as a person does, drive with `--chrome
-  platform` and take `screenshot out.png window`; menus stay the agent's popovers
-  there (on the Mac, a `role="menu"` popover is painted with its rows 5 points
-  inside its box, as an `NSMenu`'s items are, on each side its author wrote no
-  padding for, and on AppKit's menu panel where its author wrote no surface in
-  any state; a person gets the `NSMenu`, which draws none of the rows' own
-  colours). On the Mac the same switch shows a `dialog` and a modal route as
-  sheets and a popover
-  that is no menu as AppKit's popover; each is a window of its own, so a plain
+  platform` and take `screenshot out.png window`. Menus stay the agent's popovers.
+  On the Mac a painted `role="menu"` popover uses AppKit's menu panel where its
+  author wrote no surface in any state. It has no minimum width and defaults to
+  5 points of padding on each side. Native buttons without a `buttonStyle` are
+  borderless, at least 24 points tall, with the title inset 11 points at either
+  end unless authored sizing or padding says otherwise. An `hr` reserves
+  11 points including its margins by default and has the same inline inset.
+  A person gets an `NSMenu` for a menu of that shape, which draws none of the
+  rows' own colours. On the Mac the same switch shows a `dialog` and a modal
+  route as sheets and a popover that is no menu as AppKit's popover. Each is
+  a window of its own, so a plain
   `screenshot` (the viewport's own drawing) leaves it out and says so
   (`notShown`). An iOS launch no driver reaches (`simctl launch` with
   `EXACT_AGENT=1` and `EXACT_AGENT_FAIL_FETCH`, no socket) shows the native bars
@@ -772,6 +795,11 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   any view into it. The server's empty picture cannot distinguish a locked
   screen from a sleeping display.
   (T3 Code backdrop case B; LLP 1053.000 §3.)
+- **On the Mac a `text` with a material shows no words.** AppKit's effect view is drawn
+  over the words of the `text` that asks for it: `text "Saved" backgroundMaterial="thin"`
+  is an empty pill there, while iOS and the web show the word. Give the `text` a
+  `background-color` instead, or put the material on a box around it.
+  (`vocab toast`'s pill; macOS 27.0, 2026-12-03.)
 - **A link in the app's own scheme never matches.** `signalclone://connect?x=1`
   reaches the root's `navigate` handler as the location `/connect?x=1`: the scheme
   is dropped and the host becomes the first path segment (`location_of`, LLP 1038
@@ -810,8 +838,21 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   `env()` or `var(--exact-safe-area-inset-*)` (credited, so it counts once), drop the
   inner padding, or opt those edges out with `-exact-safe-area` on the route and keep
   padding them yourself, as the web needs (`-exact-safe-area="left right"` for a page
-  whose boxes pad the sensor housing). (Signal Clone, build 5; LLP 1123 D3,
+  whose boxes pad the sensor housing). On the web a route's bar pads by the top inset
+  itself, so a route with a bar that also pads its own top clears the status bar twice
+  there: leave that route's top to its bar. (Signal Clone, build 5; LLP 1123 D3,
   2026-11-12.)
+- **A route placed by its own side inset does not settle on iOS.** Where a side
+  inset is not zero (a landscape iPhone), a route with
+  `left="var(--exact-safe-area-inset-left)"` is laid out again and again: past the
+  sensor housing with its content cleared of the housing a second time, then at the
+  screen's edge with nothing cleared. Cause: inside a route the inset is the route's
+  own, what of the housing reaches its box (LLP 1123 D9), so moving the route past
+  the housing takes away the inset that moved it, and moving back restores it. Fix:
+  leave the route at the edge (`left=0`, or `inset=0`), where the host clears its
+  sides; to write that clearance yourself, pad the route there with the inset
+  (`padding-left="var(--exact-safe-area-inset-left)"`, credited, so it counts once).
+  (An iPhone 17 Pro simulator, iOS 26.5, 2026-12-03.)
 - **A full-bleed picture stops at an iPhone Duo's side bar.** A hero under
   `navigationBar="transparent"` filled the width on an upright phone; on an unfolded
   Duo it stopped 84 points short of the right edge, with a strip of the page's colour
@@ -920,6 +961,7 @@ What a port writes from habit, what the compiler says, and what to write (the eu
 | `color="rgba(0,0,0,0.5)"`, `"#00000080"` | `lower-colour-one-scheme` (warning) | a role (`-exact-secondary-label`, `-exact-fill`), `light-dark(<light>, <dark>)`, or nothing |
 | `` text `${n} cards` `` | `lower-count-plural` (warning) | `` `${n} ${n == 1 ? "card" : "cards"}` `` |
 | `0% rotate=-2deg` in `keyframes` | `syntax-unquoted-length` | `0% rotate="-2deg"`, each keyframe on one line |
+| `width=50%`, `height=100%` | `syntax-unquoted-length`, at the number and the `%` | `width="50%"`: a value with a unit is a string. `width=a % b` stays a remainder |
 | `tags.find(t => …)` | `syntax-method-call` | `first(tags.filter(t => …))`; in each row of a list, `lower-row-lookup` (warning): join it in the data module |
 | a helper action reading state its caller just set | `analyze-read-after-assign` (warning) | `let next = …` in the caller, `n = next`, pass `next` |
 | `width=120` on a box of text | `lower-text-px-width` (warning) | let the content size it, or, where the width should grow with the text, `` width=`${120 / 17}rem` ``: 120 pt at iOS's default text size, where `7.5rem` is 127.5 pt |
@@ -1443,6 +1485,19 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   `"Space"`. Put `retainFocus=true` on the button or on an ancestor container
   (such as a toolbar row): it applies to the element and everything under it,
   while text inputs inside still take focus. (expo/exact#2592.)
+- **Enter in a dialog's field closes the dialog, and it opens again.** On the web
+  a closed dialog returns the focus to the element that had it when the dialog
+  opened, usually the button that opened it. When a `key` handler's `close(id)`
+  does that, the browser finishes the same key press there: Enter presses the
+  button. Chromium, Firefox and WebKit all do it; WebKit on macOS focuses no
+  button on a click, so there it shows only when the keyboard opened the dialog.
+  A handler's `focus(id)` does the same: the character is typed into the newly
+  focused field. Call `preventDefault()` in the branch whose action replaces the
+  key's default, as the [combobox recipe](recipes/combobox.md) does before it
+  chooses on Enter. A test on Linux does not show it: there Enter presses nothing
+  and the character goes to the field that heard the key. (The docs site's
+  search, 2026-12-03.) **Candidate diagnostic:** a `key` action that reaches
+  `close`, `showModal` or `focus` on a path with no `preventDefault()`.
 - **A `Meta` shortcut does nothing on Windows.** Every host matches a chord as
   written, and on Windows `Meta` is the Windows key, whose chords the shell takes
   (Win+N is Notification Center), so `"Meta+N"` alone never fires there. List the
@@ -1855,7 +1910,11 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   `src="app:/data/doc.pdf"` (also `app:/cache` and `app:/tmp`). The host
   reads it as its file type and keeps the authored sandbox; a missing or
   refused app file fires `error`, without a successful `load`. This does
-  not provide a portable fit-to-width PDF viewer or toolbar controls.
+  not provide a portable fit-to-width PDF viewer or toolbar controls. On Android an
+  `iframe` loads `http`, `https`, `data`, `about` and `blob` URLs as given, and a
+  `//` source as `https:`. A source with no scheme is a file the app ships (leading
+  slashes dropped). Any other source, `app:/` included, and a path that names no
+  shipped file or leads outside them, shows an error page, and the host logs why.
 
 - **`EXACT_MAC_BIN` overrides the bundled macOS launch and skips the freshness
   check.** A bare executable named by this override has no bundled App Transport
@@ -1900,7 +1959,9 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   record's fields, not the ones `navigatesuccess` had. The commands (`navigate`,
   `traverseHistory`, `reload(id)`, `stopLoading`) move only a frame with
   `partition=` on Apple; without one they fire `navigateerror` with
-  `NotSupportedError`. `clearSiteData` from Rust data code answers
+  `NotSupportedError`. On Android they move a frame in a `persist:` partition where
+  `exactPage().iframePartition` is true; `reload(id, ignoreCache=true)` answers
+  `NotSupportedError` there. `clearSiteData` from Rust data code answers
   `NotSupportedError` unless `@exact/browser` is in the plan (via `app.json`'s
   `rust.data.packages`, a Contract `use`, or an `app.ts` import): a module call
   is admitted only by a row of the plan (LLP 1133.002 D14).
@@ -2159,6 +2220,14 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   `app.ts` exports.
   (LLP 1116.004 D8, bake-off round 6 contacts.)
 
+- **A key kept with `store.keepKey` is gone after a reload on the WebKit carrier.**
+  Cause: Playwright's WebKit stores no `CryptoKey` (IndexedDB's `put` throws
+  `DataCloneError`; Safari and Chrome store one), so the web host holds the pair
+  in memory and `logs` says `store.keepKey: not kept: …` once. After a reload
+  `store.key(name)` answers `null`. Fix: drive a kept key across a reload on
+  Chrome, and have the app treat a `null` key as signed out.
+  (LLP 1069.005 D1b.)
+
 - **A save that fails in the background is lost to the person.** An answer that
   saves unawaited has replied before the write fails, so no answer reports it;
   `logs` has `storage failed: …`, but the person sees nothing. Fix: keep the
@@ -2307,8 +2376,9 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
 
 - **A route that says `activate=interaction` offers a browser's agent no tools at load.** Its page
   registers its faced tools with `document.modelContext` only when its script starts: at the
-  person's first use of a control, on a page with an `intersect` handler at a scroll or when that
-  element shows, or when the viewport differs from one the page's comparisons were rendered for.
+  person's first use of a control or of a key chord that a rendered `button` names in
+  `aria-keyshortcuts` (the page then presses that button once), on a page with an `intersect`
+  handler at a scroll or when that element shows, or when the viewport differs from one the page's comparisons were rendered for.
   Until then `getTools()` is empty. Leave `activate` unsaid on such a route: in an app with a faced
   tool on the web door, an undeclared route whose page would wait for the reader activates `idle`
   instead, and registers its tools once the page has loaded and is idle. (Exact Bistro, a WebMCP
@@ -2534,8 +2604,9 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
 ## Games
 
 - **`exact new --game` refuses `--name` and `--bundle-id`.** Those flags name an app.
-  Create the game with `exact new <path> --game`, then set `app.name` and `app.id`
-  in its generated `app.json` before the first build. (Camera fixture, 2026-11-12.)
+  Create the game with `exact new <path> --game`. Its id is `com.exact.<name>` until
+  `app.json` says otherwise. Before the first build, set `app.name` and `app.id` in its
+  `app.json` (create the file if it is absent). (Camera fixture, 2026-11-12.)
 
 - **Game wrappers under `.shells/` are regenerated.** Edit the root `app.json`,
   `app.contract` and `logic/`, or an authored `render/` crate. Put added logic

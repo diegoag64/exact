@@ -23,6 +23,7 @@ pub(crate) mod backgrounds;
 pub(crate) mod cache;
 mod catalog;
 mod catalog_recipe;
+mod clone_edges;
 pub(crate) mod decorations;
 #[cfg(test)]
 mod edges_tests;
@@ -74,7 +75,9 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tiny_skia::{IntSize, Mask, Pixmap, PixmapPaint, Transform};
+#[cfg(test)]
+use tiny_skia::PixmapPaint;
+use tiny_skia::{IntSize, Mask, Pixmap, Transform};
 
 pub(crate) const PARAGRAPH_BREAKS: [char; 7] = [
     '\n', '\r', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}',
@@ -133,6 +136,8 @@ pub struct Run {
     /// Its inline boxes' padding, border and margin before its first glyph
     /// and after its last (`TextRun::edges`), shaped as advance beside them.
     pub edges: exact_kernel::InlineEdges,
+    /// Cloned inline-box break insets (`TextRun::clone_edges`, LLP 1093 §5).
+    pub clone_edges: exact_kernel::InlineCloneEdges,
 }
 
 #[cfg(test)]
@@ -160,6 +165,7 @@ impl Clone for Run {
             bold_text: self.bold_text,
             inline: self.inline,
             edges: self.edges,
+            clone_edges: self.clone_edges,
         }
     }
 }
@@ -190,6 +196,7 @@ impl Run {
             bold_text: style.bold_text,
             inline: None,
             edges: exact_kernel::InlineEdges::default(),
+            clone_edges: exact_kernel::InlineCloneEdges::default(),
         }
     }
 
@@ -198,6 +205,7 @@ impl Run {
         Self {
             inline: run.inline,
             edges: run.edges,
+            clone_edges: run.clone_edges,
             ..Self::from_style(&run.text, run.style)
         }
     }
@@ -428,6 +436,18 @@ impl Paragraph {
                     .edge_metrics(&self.source.spec.strut)[1]
             })
             .filter(|cap| *cap > 0.0)
+    }
+
+    /// Font decoration metrics in points for `run`:
+    /// `(underline_below, stroke_size, strikeout_above)`, zero when absent.
+    pub(crate) fn decoration_metrics(&self, run: usize) -> (f32, f32, f32) {
+        let r = self
+            .source
+            .spec
+            .runs
+            .get(run)
+            .unwrap_or(&self.source.spec.strut);
+        self.source.catalog.borrow_mut().decoration_metrics(r)
     }
 
     /// CSS baselines in original wrapped-line order.
@@ -1161,84 +1181,9 @@ impl TextEngine {
         mask: Option<&Mask>,
         clip: (f32, f32, f32, f32),
     ) -> std::ops::Range<u32> {
-        // Glyph positions already carry device scale.
-        let glyph_ts = transform.pre_scale(1.0 / scale, 1.0 / scale);
-        let height = target.height();
-        let mut rows = if glyph_ts.is_identity() {
-            0..0
-        } else {
-            0..height
-        };
-        paragraph.layouts();
-        let mut catalog = paragraph.source.catalog.borrow_mut();
-        let mut cache = paragraph.ink.borrow_mut();
-        let _rebuilt = cache.prepare(&mut catalog, paragraph, scale);
-        #[cfg(test)]
-        if _rebuilt {
-            self.ink_builds += 1;
-        }
-        let paint = PixmapPaint::default();
-        let slots = ink::slots(&mut catalog, paragraph.layouts());
-        let mut draw = |g: &LayoutGlyph, baseline: f32, ink: RunPaint| {
-            #[cfg(test)]
-            {
-                self.ink_visits += 1;
-            }
-            if ink.color[3] == 0 {
-                return;
-            }
-            let (key, x, y) = ink::physical(
-                g,
-                slots[g.face as usize],
-                (origin.0 * scale, (origin.1 + baseline) * scale),
-                scale,
-            );
-            let Some(glyph) = catalog.glyph(key, ink.color) else {
-                return;
-            };
-            let gy = y - glyph.top;
-            if glyph_ts.is_identity() {
-                let start = (i64::from(gy) - 1).clamp(0, i64::from(height)) as u32;
-                let end = (i64::from(gy) + i64::from(glyph.pixmap.height()) + 1)
-                    .clamp(0, i64::from(height)) as u32;
-                if start < end {
-                    rows = if rows.is_empty() {
-                        start..end
-                    } else {
-                        rows.start.min(start)..rows.end.max(end)
-                    };
-                }
-            }
-            target.draw_pixmap(
-                x + glyph.left,
-                gy,
-                glyph.pixmap.as_ref(),
-                &paint,
-                glyph_ts,
-                mask,
-            );
-        };
-        if let Some((index, query)) = cache.index.as_ref().and_then(|index| {
-            index
-                .viewport(origin, scale, glyph_ts, clip)
-                .map(|query| (index, query))
-        }) {
-            let _nodes = index.visit(query, |chunk| {
-                let (glyphs, baseline, base) = index.glyphs(paragraph, chunk);
-                for g in glyphs {
-                    draw(g, baseline, palette[g.run(base)]);
-                }
-            });
-            #[cfg(test)]
-            {
-                self.ink_nodes += _nodes;
-            }
-        } else {
-            for (g, baseline, ink) in paragraph.paint_glyphs(palette) {
-                draw(g, baseline, ink);
-            }
-        }
-        rows
+        self.paint_clipped_rect(
+            target, paragraph, palette, origin, scale, transform, mask, None, None, clip,
+        )
     }
 }
 
@@ -1258,16 +1203,37 @@ impl TextEngine {
         visible: Option<(&ink::Index, ink::Bounds)>,
         position: impl Fn(&LayoutGlyph, f32) -> (f32, f32),
     ) -> Vec<GlyphRun> {
-        type Key = (u16, u32, usize);
-        type Runs = Vec<(Key, Vec<(u32, f32, f32)>)>;
-        let mut runs: Runs = Vec::new();
-        let mut add = |g: &LayoutGlyph, baseline, run| {
-            let key = (g.face, g.font_size.to_bits(), run);
+        let catalog = paragraph.source.catalog.borrow();
+        let faces = &paragraph.layouts().faces;
+        let spec_runs = &paragraph.source.spec.runs;
+        let mut runs: Vec<GlyphRun> = Vec::new();
+        let mut last_key: Option<(u16, u32, usize)> = None;
+        let mut add = |g: &LayoutGlyph, baseline, run_index| {
+            let key = (g.face, g.font_size.to_bits(), run_index);
             let (x, y) = position(g, baseline);
-            match runs.last_mut() {
-                Some((k, glyphs)) if *k == key => glyphs.push((g.glyph_id, x, y)),
-                _ => runs.push((key, vec![(g.glyph_id, x, y)])),
+            if last_key == Some(key) {
+                runs.last_mut().unwrap().glyphs.push((g.glyph_id, x, y));
+                return;
             }
+            let Some(face) = faces.get(g.face as usize) else {
+                return;
+            };
+            let spec_run = spec_runs.get(run_index);
+            runs.push(GlyphRun {
+                font: face.font.clone(),
+                coords: face.coords.clone(),
+                file: catalog.file(&face.font),
+                weight: face.weight,
+                size: g.font_size,
+                run_index,
+                paint: palette[run_index],
+                synthetic_italic: face.skew,
+                synthesis: face.synthesis,
+                variations: spec_run.map_or_else(Default::default, |r| r.variations),
+                optical_sizing: spec_run.is_none_or(|r| r.optical_sizing),
+                glyphs: vec![(g.glyph_id, x, y)],
+            });
+            last_key = Some(key);
         };
         if let Some((index, query)) = visible {
             index.visit(query, |chunk| {
@@ -1281,37 +1247,7 @@ impl TextEngine {
                 add(glyph, baseline, run);
             }
         }
-        let catalog = paragraph.source.catalog.borrow();
-        let faces = &paragraph.layouts().faces;
-        runs.into_iter()
-            .filter_map(|((face, size, run_index), glyphs)| {
-                let face = faces.get(face as usize)?;
-                Some(GlyphRun {
-                    font: face.font.clone(),
-                    coords: face.coords.clone(),
-                    file: catalog.file(&face.font),
-                    weight: face.weight,
-                    size: f32::from_bits(size),
-                    run_index,
-                    paint: palette[run_index],
-                    synthetic_italic: face.skew,
-                    synthesis: face.synthesis,
-                    variations: paragraph
-                        .source
-                        .spec
-                        .runs
-                        .get(run_index)
-                        .map_or_else(Default::default, |r| r.variations),
-                    optical_sizing: paragraph
-                        .source
-                        .spec
-                        .runs
-                        .get(run_index)
-                        .is_none_or(|r| r.optical_sizing),
-                    glyphs,
-                })
-            })
-            .collect()
+        runs
     }
 }
 

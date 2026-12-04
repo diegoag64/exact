@@ -4,7 +4,9 @@ import CoreText
 
 extension InlineText {
     /// What it reads as: its text, or an image's `aria-label` (LLP 1011.002 D4).
-    var spoken: String { lightRun.box == nil ? text : boxShown ? props["accessibilityLabel"] ?? "" : "" }
+    var readingText: String { lightRun.box == nil ? text : props["accessibilityLabel"] ?? "" }
+    /// Whether it is shown: an image by its box, since an image's run is always `hidden`.
+    var isVisibleForReading: Bool { lightRun.box == nil ? !hidden : boxShown }
     /// Whether a colour here is the view's tint (LLP 1095 D8).
     var namesTint: Bool {
         colorRef?.namesTint == true || backgroundRef?.namesTint == true || paint.namesTint || borderColors.contains { $0?.namesTint == true }
@@ -29,18 +31,29 @@ extension InlineText {
         }
         (value.shadow, value.stroke) = paint.resolve(dark: dark, contrast: contrast, elevated: elevated, tint: tint,
                                                      color: value.color ?? SystemColor.canvasTextChannels(dark: dark, contrast: contrast))
+        if value.box == nil {
+            let deco = paint.resolveDecoration(dark: dark, contrast: contrast, elevated: elevated, tint: tint,
+                                               fontSize: value.size, boxId: id)
+            value.decorationSpec.own = deco.own
+            value.decorationSpec.underlineOffset = deco.underlineOffset
+        }
         value.opacity = opacity < 1 ? [InlineOpacity(box: id, alpha: opacity)] : []
         value.backgroundOpacity = value.opacity
         return value
     }
     static func run(_ text: String, style: NodeStyle, href: String = "", dark: Bool, contrast: Bool? = nil, elevated: Bool = false,
-                    tint: PlatformColor? = nil) -> Run {
+                    tint: PlatformColor? = nil, boxId: UInt32 = 0) -> Run {
         var run = TextStyle.run(text, style: style)
         run.color = style["text_color"]?.textChannels(dark: dark, contrast: contrast, elevated: elevated, tint: tint)
         run.decoration = style["text_decoration_line"]?.string ?? ""
         run.href = href
-        (run.shadow, run.stroke) = RunPaintRows(style).resolve(dark: dark, contrast: contrast, elevated: elevated, tint: tint,
-                                                               color: run.color ?? SystemColor.canvasTextChannels(dark: dark, contrast: contrast))
+        let paint = RunPaintRows(style)
+        (run.shadow, run.stroke) = paint.resolve(dark: dark, contrast: contrast, elevated: elevated, tint: tint,
+                                                 color: run.color ?? SystemColor.canvasTextChannels(dark: dark, contrast: contrast))
+        let deco = paint.resolveDecoration(dark: dark, contrast: contrast, elevated: elevated, tint: tint,
+                                           fontSize: run.size, boxId: boxId)
+        run.decorationSpec.own = deco.own
+        run.decorationSpec.underlineOffset = deco.underlineOffset
         run.hidden = (style["visibility"]?.string ?? "visible") != "visible"
         run.fixedInk = style["text_color"]?.fixesInk == true
         return run
@@ -198,17 +211,26 @@ extension NodeView {
         }
         return nil
     }
-    func inlineLink(at point: CGPoint) -> String? {
-        var run = inlineTarget(at: point)
-        while let current = run {
-            if let href = current.props["href"], !href.isEmpty { return href }
+    func inlineLink(at point: CGPoint) -> String? { inlineLinkTarget(at: point)?.href }
+    /// The link at `point`: its `href`, the `target` written with that `href` (a run's, or the
+    /// text's own; a Markdown link has none), and whether a press may follow it, which it may
+    /// not where the run pressed or the run that has the link is inert or disabled.
+    func inlineLinkTarget(at point: CGPoint) -> (href: String, target: String?, enabled: Bool)? {
+        let pressed = inlineTarget(at: point)
+        var run = pressed
+        while let pressed, let current = run {
+            if let href = current.props["href"], !href.isEmpty {
+                return (href, current.props["target"], [pressed, current].allSatisfy { presenter?.inlineEnabled($0.id) == true })
+            }
             run = presenter?.inlineText(current.parent)
         }
         guard let offset = textOffset(at: point) else { return nil }
         var start = 0
         for run in paragraphSpec().runs {
             let end = start + run.text.utf16.count
-            if offset >= start && offset < end { return run.href.isEmpty || run.hidden ? nil : run.href }
+            if offset >= start && offset < end {
+                return run.href.isEmpty || run.hidden ? nil : (run.href, run.href == props["href"] ? props["target"] : nil, !disabled)
+            }
             start = end
         }
         return nil
@@ -232,6 +254,8 @@ extension NodeView {
     func activateLink(_ url: String, bubbled: Bool = false) -> Bool {
         if pressReaderAtom(url) { return true }
         guard let session = presenter?.session, !disabled, !(bubbled ? authoredInert : inert) else { return false }
+        // A fragment names the visit shown and is followed as a link in a paragraph's text is (LLP 1153 D5).
+        if url.hasPrefix("#") { return session.follow(url, target: props["target"]) }
         if url.hasPrefix("/") && !url.hasPrefix("//") { return session.navigate(url, target: props["target"]) }
         session.delegate?.exactSession(session, command: "openURL", args: [url]); return true
     }

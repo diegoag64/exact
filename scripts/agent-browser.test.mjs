@@ -5,7 +5,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { hostname, tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { engineTests, need, notApplicable } from './coverage.mjs';
-import { chromium, driveStore, exclusiveWebStore, launchFacts, removeDriveStore, webNeeds, quitBrowser, pollUntil } from './agent-launch.mjs';
+import { cdpBrowser, chromium, driveStore, exclusiveWebStore, launchFacts, removeDriveStore, suiteBrowser, webkitHome, webNeeds, quitBrowser, pollUntil } from './agent-launch.mjs';
+import { evaluateAgentRequest } from './agent-playwright.mjs';
 import { resolveApp } from './app.mjs';
 import { open, webFrame } from './agent.mjs';
 import { crop, decodePng } from './png.mjs';
@@ -13,6 +14,70 @@ import { glueDeclarations } from '../host/web/tests/glue-fixture.mjs';
 import { bundleHostModule } from '../host/web-js/glue.mjs';
 
 const engineTest = await engineTests();
+let faultModule;
+for (const browser of ['chrome', 'firefox', 'webkit']) {
+  engineTest[browser](`the ${browser} carrier preserves unknown fault keys`, async () => {
+    faultModule ??= bundleHostModule(resolve(import.meta.dir, '..'), 'faults.js');
+    const source = await faultModule;
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
+      if (new URL(request.url).pathname === '/faults.js') {
+        return new Response(source, { headers: { 'content-type': 'text/javascript' } });
+      }
+      return new Response(`<!doctype html><div id="exact-root" data-boot-ms="1"></div><script>
+        const ready = import('/faults.js');
+        globalThis.exact = { ready, async agentSettled(req) { return (await ready).faultOp(req.faults); } };
+      </script>`, { headers: { 'content-type': 'text/html' } });
+    } });
+    let session;
+    try {
+      session = await open({ host: 'web', app: 'shelf', browser, url: server.url.href });
+      const { ask } = session.carrier;
+      const before = await ask({ op: 'prefer', faults: { fail: '/feed' } });
+      for (const [faults, key] of [
+        [JSON.parse('{"pass":"/feed","__proto__":null}'), '__proto__'],
+        [{ pass: '/feed', holdSource: undefined }, 'holdSource'],
+      ]) {
+        const reply = await ask({ op: 'prefer', faults });
+        expect([reply.error, await ask({ op: 'prefer', faults: {} })]).toEqual([
+          `fault operation \`${key}\` is unavailable on the web`, before,
+        ]);
+      }
+      await expect(ask({ op: 'prefer', faults: { failSource: 'feedWindow', times: NaN } })).rejects.toThrow('fail source: `times` is a positive integer');
+      expect(await ask({ op: 'prefer', faults: {} })).toEqual(before);
+      expect(before.faults).toMatchObject([{ prefix: '/feed', armed: true }]);
+    } finally { try { await session?.close(); } finally { server.stop(true); } }
+  });
+}
+
+need('chrome', chromium().unavailable)('the playwright fault carrier preserves both __proto__ keys and non-JSON values', async () => {
+  faultModule ??= bundleHostModule(resolve(import.meta.dir, '..'), 'faults.js');
+  const source = await faultModule;
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
+    if (new URL(request.url).pathname === '/faults.js') {
+      return new Response(source, { headers: { 'content-type': 'text/javascript' } });
+    }
+    return new Response(`<!doctype html><script>
+      const ready = import('/faults.js');
+      globalThis.exact = { async agentSettled(req) { return (await ready).faultOp(req.faults); } };
+    </script>`, { headers: { 'content-type': 'text/html' } });
+  } });
+  const browser = await suiteBrowser('chromium');
+  try {
+    const page = await browser.newPage();
+    await page.goto(server.url.href);
+    const before = await evaluateAgentRequest(page, { op: 'prefer', faults: { fail: '/feed' } });
+    const protoReply = await evaluateAgentRequest(page, JSON.parse('{"op":"prefer","faults":{"pass":"/feed","__proto__":null}}'));
+    const undefReply = await evaluateAgentRequest(page, { op: 'prefer', faults: { pass: '/feed', holdSource: undefined } });
+    const nanReply = await evaluateAgentRequest(page, { op: 'prefer', faults: { failSource: 'feedWindow', times: NaN } });
+    expect(protoReply).toEqual({ error: 'fault operation `__proto__` is unavailable on the web' });
+    expect(undefReply).toEqual({ error: 'fault operation `holdSource` is unavailable on the web' });
+    expect(nanReply).toEqual({ malformed: true, error: 'fail source: `times` is a positive integer' });
+    expect(await evaluateAgentRequest(page, { op: 'prefer', faults: {} })).toEqual(before);
+  } finally {
+    try { await browser.close(); } finally { server.stop(true); }
+  }
+});
+
 let guestInputModule;
 for (const browser of ['chrome', 'firefox', 'webkit']) {
   engineTest[browser](`iframe taps reach the guest at the displayed point (${browser})`, async () => {
@@ -124,6 +189,25 @@ need('chrome', chromium().unavailable)('scaled avatars keep identical pixels aft
     try { await session?.close(); }
     finally { server.stop(true); rmSync(dir, {recursive:true, force:true}); }
   }
+}, 30000);
+
+// `--disable-features=OverlayScrollbar` has Chromium draw its scrollbars beside the content on any Mac, as a Mac with a
+// mouse attached does: 15 px of a scroller's width and of its height, unless the launch hides them.
+need('chrome', chromium().unavailable)('a suite\'s Chromium gives a scrollbar no room on a machine that always shows them', async () => {
+  const args = ['--disable-features=OverlayScrollbar'];
+  const room = `(() => {
+    const box = document.body.appendChild(document.createElement('div'));
+    box.style.cssText = 'width:100px;height:100px;overflow:scroll';
+    return [box.offsetWidth - box.clientWidth, box.offsetHeight - box.clientHeight];
+  })()`;
+  let cdp, playwright;
+  try {
+    cdp = await cdpBrowser({ args });
+    const { sessionId } = await cdp.page();
+    expect((await cdp.cdp.send('Runtime.evaluate', { expression: room, returnByValue: true }, sessionId)).result.value).toEqual([0, 0]);
+    playwright = await suiteBrowser('chromium', { args });
+    expect(await (await playwright.newPage()).evaluate(room)).toEqual([0, 0]);
+  } finally { await cdp?.close(); await playwright?.close(); }
 }, 30000);
 
 const bar = (at, color, top, height) => `<i style="position:absolute;left:${at}px;top:${top}px;width:100px;height:${height}px;background:${color}"></i>`;
@@ -628,6 +712,23 @@ test('suite owns contexts on one browser', async () => {
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 45000);
+
+// Without the home, `kept` is made in ~/Library/WebKit/org.webkit.Playwright and stays there.
+notApplicable(process.platform === 'darwin' ? null : 'macOS only', { test: engineTest.webkit })(
+  "a persistent WebKit context given a home keeps its pages' origin-private files under it", async () => {
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('<!doctype html>', { headers: { 'content-type': 'text/html' } }) });
+  const home = mkdtempSync(resolve(tmpdir(), 'exact-webkit-home-'));
+  try {
+    const { webkit } = await import('playwright-core');
+    const context = await webkit.launchPersistentContext(home, webkitHome(home));
+    try {
+      const page = await context.newPage();
+      await page.goto(server.url.href);
+      await page.evaluate(async () => { await (await navigator.storage.getDirectory()).getDirectoryHandle('kept', { create: true }); });
+      expect([...new Bun.Glob('**/FileSystem/kept').scanSync({ cwd: home, onlyFiles: false })]).toHaveLength(1);
+    } finally { await context.close(); }
+  } finally { server.stop(true); rmSync(home, { recursive: true, force: true }); }
+}, 30000);
 
 test('the benchmark handles a missing initial page, retries navigation and closes Chrome on failures', () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-bench-close-'));

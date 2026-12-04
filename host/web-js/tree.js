@@ -1,7 +1,7 @@
 // The element tree: elements built or adopted from a rendered page, their props and styles, and view ids.
 import { markdownText } from './markdown.js';
 import { oneActivation, suppressedInvocation, releaseAsset as rel, assetUrl } from './elements.js';
-import { listRow, listOwner, fieldText, renderMarkup } from './navigation.js';
+import { listRow, listOwner, fieldText, renderMarkup, linkHref } from './navigation.js';
 import { Refusal } from './shape.js';
 import { regions } from './regions.js';
 import { declare } from './declarations.js';
@@ -10,6 +10,8 @@ import { onEnd, onMount, effect, untracked, say, inflight, After, Paint, Probes,
 import { Adopt, adopting, PrepareTasks } from './mount.js';
 import { autofocusProp } from './focus.js';
 const SVG = 'http://www.w3.org/2000/svg';
+const LINK_HREFS = true;
+const propURL = LINK_HREFS ? (key, value) => key === 'href' ? linkHref(value) : rel(key, value) : rel;
 /** An element under `p`: its static class, attributes and text. */
 export function h(p, tag, cls, attrs, text, ns) {
   if (Adopt) {
@@ -26,7 +28,7 @@ export function h(p, tag, cls, attrs, text, ns) {
   e.$exactTree = true;
   e.authoredInert = attrs?.inert !== undefined;
   // `bits`, below: the paint facts the compiler wrote, kept as paint.js `facts` reads them rather than read back from
-  // the attribute names; a bound fact's `P` clears them (LLP 1071.001 A6)
+  // the attribute names; a bound fact's `Pf` clears them (LLP 1071.001 A6)
   if (cls !== 0) e.setAttribute('class', 'c' + cls);
   let bits = 0;
   if (attrs) {
@@ -35,7 +37,7 @@ export function h(p, tag, cls, attrs, text, ns) {
       else if (k === 'autofocus') autofocusProp(e, attrs[k] !== 'false');
       else if (k === 'draggable' && PropHooks.draggable) PropHooks.draggable(e, attrs[k]);
       else {
-        e.setAttribute(k, assetUrl(tag, k, rel(k, attrs[k]), e));
+        e.setAttribute(k, assetUrl(tag, k, propURL(k, attrs[k]), e));
         if (k === 'data-exact-f' || k.startsWith('data-exact-f-')) bits |= Number(attrs[k]);
       }
     if (tag === 'a') Links?.made(e, attrs);
@@ -99,7 +101,8 @@ function adopt(p, tag, cls, attrs) {
   e.$paintFacts = null;
   // Inline rows stay, except spinner alignment: its class follows the live parent.
   if (attrs?.['data-exact-progress'] !== undefined) e.style.removeProperty('justify-self');
-  if (e.hasAttribute('data-view')) e.removeAttribute('data-view');
+  // A renderer's view id goes. A link's `data-view` is among its `attrs`, which give it its value below.
+  if (attrs?.['data-view'] === undefined) e.removeAttribute('data-view');
   // With the paint piece, this commit's flush decides the served `isolation` (paint.js `paintFlush`).
   if (
     !Paint &&
@@ -118,7 +121,7 @@ function adopt(p, tag, cls, attrs) {
     // symbol, and the picture pass writes the computed font's where the served one differs (symbols.js `refresh`).
     const symbol = tag === 'img' && attrs['data-symbol-source'] !== undefined;
     for (const k in attrs) {
-      const v = assetUrl(tag, k, rel(k, attrs[k]), e);
+      const v = assetUrl(tag, k, propURL(k, attrs[k]), e);
       if (NOT_DOM.test(k)) e['$' + k] = v;
       else if (k === 'autofocus') autofocusProp(e, v !== 'false');
       else if (e.getAttribute(k) !== String(v) && !(link && (k === 'rel' || k === 'target')) && !(symbol && k === 'src')) e.setAttribute(k, v);
@@ -130,7 +133,8 @@ function adopt(p, tag, cls, attrs) {
   Paint?.list(e);
   return e;
 }
-// A region's anchor while adopting: the served comment at the cursor, or one made there for a page served without.
+// A region's anchor or a head's place while adopting: the served comment at the cursor, or one made there for a page
+// served without.
 export function mark(p) {
   const n = at(p);
   if (n?.nodeType === 8) {
@@ -214,7 +218,8 @@ export function fieldValue(e, f) {
     if (writeValue(e, accepted, e.$field?.replace)) e.exactDecorations?.sync();
   };
   const binding = effect(() => {
-    const value = fieldText(e, String(f() ?? ''));
+    // the bound value, which an input shows without its line breaks: the agent's `state` masks a password's (agent.js `masked`)
+    const value = fieldText(e, (e.$value = String(f() ?? '')));
     if (accepted === value) return;
     accepted = value;
     show();
@@ -229,16 +234,45 @@ const navigable = v => {
     return false;
   }
 };
-/** A dynamic prop, by the DOM name the live host uses (`applyProps`). */
-export function P(e, name, f) {
+/** A bound paint fact (src/paint.rs `binding_with_props`): its bits, kept on the element under `k`, where paint.js
+ * `said` reads them with the template's. An attribute would be a write on every element that adopts a page. */
+export function Pf(e, k, f) {
+  effect(() => {
+    const bits = f(),
+      said = (e.$pf ??= {});
+    if ((said[k] ?? 0) === bits) return;
+    said[k] = bits;
+    Paint?.facts(e);
+  });
+}
+/** Clear stale DOM attributes for literal `""` props stripped by `omits_empty`
+ * when adoption reuses a served element from another branch. */
+export function Po(e, names) {
+  if (Adopt) for (const name of names) if (e.hasAttribute(name)) e.removeAttribute(name);
+}
+/** A dynamic prop, by the DOM name the live host uses (`applyProps`).
+ * `fallback` is a fallback string for `tabindex`/`decoding`, or `1` (`element_semantic.rs`
+ * `omits_empty`) so `""` removes the DOM attribute. */
+export function P(e, name, f, fallback) {
   if (PrepareTasks && ['navigationKey', 'navigationBack', 'aria-selected', 'aria-controls', 'id'].includes(name))
     (e.$taskProps ??= {})[name] = f;
   if (name === 'data-scrolldocument') Hooks.documentScroll.track(e);
   const fx = effect(() => {
     let v = f();
-    const raw = rel(name, v == null ? null : typeof v === 'boolean' ? String(v) : String(v));
+    if (fallback === 1 && v === '') v = null;
+    const raw = propURL(name, v == null ? null : String(v));
     v = assetUrl(e.localName, name, raw, e);
-    if (name === 'tabindex') e.exactAuthoredTabIndex = v;
+    if (name === 'tabindex') {
+      e.exactAuthoredTabIndex = v;
+      if (v == null && fallback != null) v = fallback;
+    }
+    if (name === 'decoding' && e.localName === 'img') {
+      v = v === 'sync' || v === 'auto' ? v : 'async';
+      if (fallback === 'lazy') {
+        if (v === 'sync') e.removeAttribute('loading');
+        else if (e.getAttribute('loading') !== 'lazy') e.setAttribute('loading', 'lazy');
+      }
+    }
     // A URL that navigates is written only if the web host's policy takes it (navigation.js `navigableURL`): a refused
     // link loses its `href`. An iframe's `src` and `sandbox` are iframes.js's `PropHooks`.
     if (name === 'href' && v != null && (!navigable(v) || v === '')) v = null;
@@ -249,8 +283,9 @@ export function P(e, name, f) {
       e.$srcGen = (e.$srcGen ?? 0) + 1;
     }
     if (PropHooks[name]?.(e, v)) return;
-    // links.js writes a link's `href`, and its `rel` and `target` with what the three need.
-    if (Links && e.localName === 'a' && /^(href|rel|target)$/.test(name)) return Links.prop(e, name, v);
+    // links.js writes a link's `href`, and its `rel` and `target` with what the three need. `fallback` is the `role`
+    // its author wrote, which links.js writes while the link has no `href`.
+    if (Links && e.localName === 'a' && /^(href|rel|target)$/.test(name)) return Links.prop(e, name, v, fallback);
     if (NOT_DOM.test(name)) return void (e['$' + name] = v);
     // media.js: `paused`, `volume`, `currentTime` … are the glue's; an `app:/` source its own
     if (e.$media && Media.mediaProp(e, name, v)) return;
@@ -264,6 +299,7 @@ export function P(e, name, f) {
         e.$value = v ?? '';
         e.$set = true;
       }
+      // an input's bound value, which the browser shows without its line breaks: the agent's `state` masks a password's (agent.js `masked`)
       // a cleared option's value is its label again
       if (v == null && e.localName === 'option') e.removeAttribute('value');
       else writeValue(e, v ?? '');

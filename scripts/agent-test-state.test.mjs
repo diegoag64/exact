@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { failureMark, runTests, stateExpectation, stateHolds, unarranged } from './agent-test.mjs';
+import { open } from './agent.mjs';
 import { serveBuildTree } from '../host/web/serve.mjs';
 import { fileURLToPath } from 'node:url';
 import { engineTests } from './coverage.mjs';
@@ -359,4 +360,233 @@ test "step virtual clock through chunks, reload, and mid-stream fail"
     expect(result.results.map(t => t.failures)).toEqual([[], []]);
     expect([result.passed, result.failed]).toEqual([2, 0]);
   } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
+}, 180_000);
+
+engineTest.chromium('hold fetch / release fetch CLI parsing, prefix resolution, unarranged failure checks, and end-to-end Chromium drive', async () => {
+  const { faultRequest, backendFetchPrefixes } = await import('./agent-origins.mjs');
+  const { unarranged } = await import('./agent-launch-facts.mjs');
+
+  expect(faultRequest('hold', ['fetch', 'https://api.test/items'], ['https://api.test'])).toEqual({
+    op: 'prefer', faults: { hold: 'https://api.test/items' },
+  });
+  expect(faultRequest('release', ['fetch', 'https://api.test/items', 'method', 'post'], ['https://api.test'])).toEqual({
+    op: 'prefer', faults: { release: 'https://api.test/items', method: 'POST' },
+  });
+  expect(() => faultRequest('hold', ['fetch'], [])).toThrow();
+  expect(() => faultRequest('release', ['fetch', '/a', 'extra'], [])).toThrow();
+
+  const resolved = backendFetchPrefixes([
+    { name: 't', steps: [{ op: 'hold-fetch', prefix: '/items' }, { op: 'release-fetch', prefix: '/items' }] },
+  ], ['https://api.example.test']);
+  expect(resolved[0].steps.map(s => s.prefix)).toEqual(['https://api.example.test/items', 'https://api.example.test/items']);
+
+  // A hold with failureHits=0 must NOT excuse an unrelated failure; failureHits=1 (arranged timeout) DOES.
+  const was = { failures: {}, failed: {}, mutations: {}, faults: { '["hold","https://api.test/",null]': 0 }, sourceFaultMessages: {}, journal: 0 };
+  const noTimeout = { failures: { item: 1 }, failed: { item: 'boom' }, mutations: {}, faults: { '["hold","https://api.test/",null]': 0 }, sourceFaultMessages: {}, journal: 1 };
+  expect(unarranged(was, noTimeout)).toHaveLength(1);
+  const withTimeout = { failures: { item: 1 }, failed: { item: 'the request timed out' }, mutations: {}, faults: { '["hold","https://api.test/",null]': 1 }, sourceFaultMessages: {}, journal: 1 };
+  expect(unarranged(was, withTimeout)).toEqual([]);
+
+  // End-to-end authored .test.contract drive on Web JS (Chromium):
+  // verifies loading UI across `clock settle`, `release fetch` against a newly armed `answer fetch`,
+  // virtual `exactTimeout` & `AbortSignal.timeout` advancing only on `clock +N` with `expect no failures`,
+  // and `reload` carrying armed holds.
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const dir = mkdtempSync(join(root, 'target/hold-fetch-e2e-'));
+  const dist = join(dir, 'dist'), file = join(dir, 'app.test.contract');
+  const server = createServer((req, res) => serveBuildTree(dist, req, res));
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const appOrigin = `http://127.0.0.1:${server.address().port}`;
+  try {
+    writeFileSync(join(dir, 'app.json'), JSON.stringify({
+      name: 'Hold Fixture',
+      app: { id: 'test.hold-fixture', name: 'Hold Fixture' },
+      host: { web: {} },
+      rust: false,
+    }));
+    writeFileSync(join(dir, 'app.contract'), `shape Item
+  value: string
+component App
+  state mode = "plain"
+  state rev = 0
+  resource item = loadItem(mode, rev) as shape Item
+  action load_plain
+    mode = "plain"
+    rev = rev + 1
+  action load_exact_timeout
+    mode = "exactTimeout"
+    rev = rev + 1
+  action load_signal_timeout
+    mode = "signalTimeout"
+    rev = rev + 1
+  view
+    column
+      if pending(item)
+        text "loading" testId="status"
+      else if failed(item)
+        match failure(item)
+          case some(f)
+            text "failed:" + f.code testId="status"
+          case none
+            text "failed:none" testId="status"
+      else
+        text item.value testId="status"
+      button "plain" testId="btn-plain" press=load_plain
+      button "et" testId="btn-et" press=load_exact_timeout
+      button "st" testId="btn-st" press=load_signal_timeout
+`);
+    writeFileSync(join(dir, 'app.ts'), `export const grants = 'net.fetch https://hold-fixture.invalid';
+export async function answer(_source: string, args: unknown[]) {
+  const mode = args[0] as string;
+  const rev = args[1] as number;
+  const url = 'https://hold-fixture.invalid/item?rev=' + rev;
+  const init: any = mode === 'exactTimeout'
+    ? { exactTimeout: 500 }
+    : mode === 'signalTimeout'
+      ? { signal: AbortSignal.timeout(500) }
+      : {};
+  const res = (await fetch(url, init)) as any;
+  return { value: res.status + ':' + await res.text() };
+}
+`);
+    writeFileSync(file, `test "hold parks loading UI, release dispatches new answer, reload keeps hold"
+  hold fetch "https://hold-fixture.invalid/item"
+  clock settle
+  expect text "status" == "loading"
+  answer fetch "https://hold-fixture.invalid/item" with 200 "ready"
+  release fetch "https://hold-fixture.invalid/item"
+  clock data
+  expect text "status" == "200:ready"
+  hold fetch "https://hold-fixture.invalid/item"
+  reload
+  clock settle
+  expect text "status" == "loading"
+  release fetch "https://hold-fixture.invalid/item"
+  clock data
+  expect text "status" == "200:ready"
+  expect no failures
+test "held exactTimeout and AbortSignal.timeout skip clock settle and fire on clock +N"
+  hold fetch "https://hold-fixture.invalid/item"
+  clock settle
+  tap "btn-et"
+  clock settle
+  expect text "status" == "loading"
+  clock +400
+  expect text "status" == "loading"
+  clock +100
+  clock data
+  expect text "status" == "failed:timeout"
+  tap "btn-st"
+  clock settle
+  expect text "status" == "loading"
+  clock +400
+  expect text "status" == "loading"
+  clock +100
+  clock data
+  expect text "status" == "failed:error"
+  expect no failures
+`);
+    const build = Bun.spawn([process.execPath, 'host/web-js/build.mjs', 'hold-fixture', '--out', dist, '--render', 'none'], {
+      cwd: root,
+      env: { ...process.env, EXACT_APP_DIR: dir },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const [status, stdout, stderr] = await Promise.all([build.exited, new Response(build.stdout).text(), new Response(build.stderr).text()]);
+    expect(status, stdout + stderr).toBe(0);
+    const result = await runTests({ host: 'web', app: dir, file, webDist: dist, url: `${appOrigin}/` });
+    expect(result.results.map(t => t.failures)).toEqual([[], []]);
+    expect([result.passed, result.failed]).toEqual([2, 0]);
+  } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
+}, 180_000);
+
+const treeText = async (session, id) => (await session.tree(id, { shallow: true })).nodes[0].props.text;
+const insetCSS = session => session.carrier.evaluate("getComputedStyle(document.querySelector('[data-testid=insets]')).paddingTop");
+
+engineTest.chromium.each([
+  ['AX states', async drive => {
+    const session = await drive();
+    const { ax } = await session.tree(null, { ax: true });
+    const states = id => ax.elements.find(e => e.testId === id && e.via === 'self')?.states;
+    expect({ orientation: states('vol')?.orientation, busy: states('feed')?.busy })
+      .toEqual({ orientation: 'vertical', busy: true });
+  }],
+  ['safe-area insets', async drive => {
+    const session = await drive();
+    const viewport = (await session.layout()).viewport;
+    const edges = '47 0 34 0';
+    expect(await treeText(session, 'insets')).toBe('0 0 0 0');
+    expect(await session.prefer({ 'safe-area': edges })).toHaveProperty('page.safe-area', edges);
+    expect(await insetCSS(session)).toBe('47px');
+    expect((await session.layout()).viewport).toEqual(viewport);
+    expect(await treeText(session, 'insets')).toBe(edges);
+    const fresh = await drive(session.carrier);
+    expect(fresh.carrier).toBe(session.carrier);
+    expect(await insetCSS(fresh)).toBe('0px');
+    expect(await treeText(fresh, 'insets')).toBe('0 0 0 0');
+  }],
+  ['safe-area refusal before changing the page', async drive => {
+    const session = await drive();
+    const scroller = "document.querySelector('[data-testid=scroller]')";
+    await session.prefer({ 'safe-area': '10 0 0 0' });
+    await session.carrier.evaluate(`${scroller}.scrollTop = 250`);
+    const read = async () => [await insetCSS(session), await session.carrier.evaluate(`${scroller}.scrollTop`)];
+    expect(await read()).toEqual(['10px', 250]);
+    const reply = await session.prefer({ 'safe-area': '40000000 0 0 0' }).catch(error => error.message);
+    expect(await read()).toEqual(['10px', 250]);
+    expect(reply).toMatch(/prefer safe-area.*0 to 10000.*40000000/);
+  }],
+  ['root-font-size after the resize action', async drive => {
+    const session = await drive();
+    await session.clock('settle');
+    expect(await treeText(session, 'rem-size')).toBe('16');
+    await session.prefer({ 'root-font-size': 24 });
+    expect(await treeText(session, 'rem-size')).toBe('24');
+  }],
+])('web driver reports %s', async (_, check) => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const dir = mkdtempSync(join(root, 'target/web-driver-2781-'));
+  const dist = join(dir, 'dist');
+  let session;
+  try {
+    writeFileSync(join(dir, 'app.json'), JSON.stringify({
+      name: 'driver-2781',
+      app: { id: 'com.exact.test.driver2781', name: 'driver-2781' },
+      host: { web: {} },
+    }));
+    writeFileSync(join(dir, 'app.contract'), `shape Insets
+  safeAreaTop: number
+  safeAreaRight: number
+  safeAreaBottom: number
+  safeAreaLeft: number
+
+component App
+  resource viewport = exactViewport() as shape Insets
+  state remWidth = 0
+  action resized(width: number, height: number)
+    remWidth = width
+  view
+    column
+      text "40" role="slider" aria-label="Volume" aria-orientation="vertical" aria-valuenow=40 aria-valuemin=0 aria-valuemax=100 tabindex=0 testId="vol"
+      column role="feed" aria-label="Events" aria-busy=true testId="feed"
+        column role="article" aria-label="One"
+          text "One"
+      text \`\${viewport.safeAreaTop} \${viewport.safeAreaRight} \${viewport.safeAreaBottom} \${viewport.safeAreaLeft}\` testId="insets" padding-top="env(safe-area-inset-top)"
+      scroll testId="scroller" height=100
+        box height="calc(600px - env(safe-area-inset-top))"
+      box width="1rem" height=1 resize=resized
+      text \`\${remWidth}\` testId="rem-size"
+`);
+    const built = spawnSync(process.execPath, ['host/web/build.mjs', 'driver-2781'], {
+      cwd: root,
+      env: { ...process.env, EXACT_APP_DIR: dir, EXACT_WEB_DIST: dist },
+      encoding: 'utf8',
+      timeout: 150_000,
+    });
+    expect(built.status, built.stdout + built.stderr).toBe(0);
+    await check(async reuse => session = await open({ host: 'web', app: dir, webDist: dist, reuse }));
+  } finally {
+    await session?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 }, 180_000);

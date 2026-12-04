@@ -129,12 +129,75 @@ if (process.argv.includes('--stress-url')) {
 // The starter's, RealWorld's and Caltrain's were raised the same day by 1,233, 1,278 and 1,278 B (entry) and 1,255,
 // 1,296 and 1,312 B (eager closure): a plan with a navigation root keeps the page's place in each history entry and
 // puts it back on Back and Forward (document-scroll.js `Places`, LLP 1048.003 D4). Hello and the video player link none.
+// A runtime finds the head tags it keeps by name, in whatever order a server left them (expo/exact#3004, document.js
+// `writeTags`): the starter's two were raised by 22 and 28 B, and RealWorld's and Caltrain's lowered by 17 and 13 B and
+// by 132 and 136 B. Hello and the video player do not link it. These six moved by that change's own difference.
+// A row that adopts in a slice keeps to the slice's budget (expo/exact#3009; mount.js `slice`, which every entry
+// links), and the ask after a refused commit calls again a source that used the store the refusal put back
+// (expo/exact#3010; resources.js `unheard`, which a plan with a resource links): hello's two were raised by 3 B and
+// RealWorld's by 22 and 24 B, and the starter's, the video player's and Caltrain's lowered by 45 and 36 B, by 6 and
+// 7 B and by 8 and 8 B. All ten moved by the two changes' own difference.
+// The boot answers its viewport readers from the layout read before its first write (expo/exact#3007; facts.js
+// `viewport`, which a plan that reads `exactViewport` links), and a press's tinted pictures wait for the frame in
+// every engine where the page draws no symbol (expo/exact#3006; image-pass.js `framed`, which a plan with a symbol or
+// a tinted picture links): the video player's two were raised by 48 and 44 B, RealWorld's by 122 and 125 B and
+// Caltrain's by 15 and 2 B, and the starter's lowered by 24 and 13 B. Hello links neither. These eight moved by the
+// two changes' own difference. RealWorld's entry is the same length before compression: the 20 B are in its symbols
+// chunk, and its entry differs in the 64 characters of the chunk names' hashes, which brotli took 122 B more for.
+// The ask after a refused commit also calls again a declared fetch whose header took a store value the refusal put back
+// (follows expo/exact#3010; one condition in resources.js `unheard`): the video player's two were raised by 4 and 11 B
+// and Caltrain's by 106 and 123 B, and the starter's lowered by 4 and 14 B and RealWorld's by 57 and 63 B. Hello does
+// not link it. These eight moved by that change's own difference, most of it the chunk names' hashes (QUEUE.md).
+// Adopting a rendered page writes nothing for a link, a head, a lowered style, a bound `rotate` of `none`, a bound
+// paint fact or a box's bound gap (expo/exact#3005): the starter's two were raised by 178 and 180 B and RealWorld's by
+// 107 and 100 B, which keep a bound paint fact on its element (tree.js `Pf`), RealWorld adopting its heads' served
+// `template` too (mount.js `hd`), and hello's by 1 B; the video player's and Caltrain's were lowered by 284 and 282 B
+// and by 224 and 219 B, whose boxes no longer write a native button's face rows. All ten moved by that change's own
+// difference.
+// Under a modal dialog the focus follows the dialog's own stack, so `arrive` (input-glue.js) reads the front modal
+// dialog (layers.js `openLayers`): the starter's two were raised by 131 and 162 B, RealWorld's by 151 and 172 B and
+// the video player's by 150 and 169 B, and Caltrain's lowered by 55 and 18 B. Hello does not link it. These eight
+// moved by that change's own difference.
+// The ask after a refused commit hears an answer that read only store names the refusal did not put back (follows
+// expo/exact#3010): an answer's call keeps the names it read (admission.js, fetches.js) and resources.js `unheard`
+// compares them, 73 to 126 B in each entry before compression and none outside it. The starter's two were raised by 59
+// and 62 B, RealWorld's by 22 and 9 B, the video player's by 110 and 106 B and Caltrain's by 34 and 46 B. Hello does
+// not link it. These eight moved by that change's own difference.
+// A key's press waits for the frame and the first symbol's pass takes no frame the rasters' asked for (refs
+// expo/exact#3006; image-pass.js `framed`, `watch`: 57 B before compression in the starter's entry, 53 B in
+// RealWorld's symbols chunk), and a fitted root's write no longer precedes the boot's viewport reading
+// (follows expo/exact#3007; facts.js `viewportAhead`, which the video player's entry calls, and `viewport`, which
+// Caltrain's links too): the video player's two were raised by 91 and 87 B, Caltrain's by 23 and 31 B and RealWorld's
+// eager closure by 16 B, and the starter's two lowered by 35 and 33 B. RealWorld's entry has none of the code and does
+// not move, and hello links none. These seven moved by the two changes' own difference.
+// An answer's package calls go one at a time on the JS target (LLP 1162 D2; ts-data.js `__exact_module`, which a plan
+// with a TypeScript data module links): the starter's two were raised by 234 and 231 B and RealWorld's by 273 and
+// 257 B. Hello, the video player and Caltrain link none. These four moved by that change's own difference.
+// A timer a press armed, fired in a script's click, has its tinted pictures read before the paint (follows
+// expo/exact#3006; image-link.js puts `isInputClick` on the runtime link for image-pass.js `framed`: 19 B before
+// compression in the starter's entry, 16 B in RealWorld's and 3 B in its symbols chunk), and a boot with the keys up
+// or on a fold only CSS tells of reads its layout before it writes (follows expo/exact#3007; environment.js
+// `fitVisualViewport` and `onFold`, which with the first make 19 B in the video player's entry and 35 B in
+// Caltrain's): the starter's two were raised by 29 and 29 B, the video player's by 41 and 46 B and Caltrain's entry
+// by 7 B. RealWorld's two and Caltrain's eager closure measured smaller and do not move, and hello links none. These
+// five moved by the two changes' own difference.
+// A head's node is an empty comment, as a region's anchor is (follows expo/exact#3005; mount.js `hd`: 94 B fewer
+// before compression in an entry that links it), and the page's sheet excepts no `template`, so an entry that names
+// the sheet holds new file names: RealWorld's two were lowered by 44 and 54 B, Caltrain's raised by 23 and 28 B, and
+// the starter's, which links no head and differs in those names alone, by 16 and 10 B. Hello and the video player
+// name no sheet and do not move. These six moved by that change's own difference.
+// The build names the classes that tint a picture and the pictures a rule can fit by their box, so image-pass.js walks
+// no sheet and the entry runs no scan ahead of the first render (refs expo/exact#2652; symbols.rs `Sheet`), and
+// image-pass.js, reorder.js and ts-stream.js read the runtime link where they use a name (expo/exact#3281): the
+// starter's two were lowered by 198 and 197 B, Caltrain's by 213 and 220 B and RealWorld's eager closure, whose
+// symbols chunk holds image-pass.js, by 151 B. RealWorld's entry measured the same, and hello and the video player
+// link none. These five moved by the two changes' own difference.
 const JS_TARGET_BYTES = {
-  hello: { target: 14 * 1024, entry: 10750, eager: 10750 },
-  starter: { target: 45 * 1024, entry: 57977, eager: 71845 },
-  realworld: { target: 45 * 1024, entry: 78338, eager: 101356 },
-  'video-player': { target: 17 * 1024, entry: 35082, eager: 43899 },
-  caltrain: { target: 25 * 1024, entry: 73914, eager: 111593 },
+  hello: { target: 14 * 1024, entry: 10754, eager: 10754 },
+  starter: { target: 45 * 1024, entry: 58340, eager: 72254 },
+  realworld: { target: 45 * 1024, entry: 78917, eager: 101778 },
+  'video-player': { target: 17 * 1024, entry: 35236, eager: 44073 },
+  caltrain: { target: 25 * 1024, entry: 73490, eager: 111222 },
 };
 
 const brotli = (b) => brotliCompressSync(b, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: b.length } }).length;
@@ -632,10 +695,8 @@ await step('boot', () => {
   out._browser_s = (Date.now() - t) / 1000;
 }
 
-// 5. The dev loop: edit app.contract → the page shows it, through the
-// resident driver (host/web/dev.mjs; no cargo build in the loop). The budget
-// row "Dev restart, request to present" measured end to end: file saved →
-// first frame of the new plan in the DOM.
+// 5. The dev loop: from saving app.contract to a frame rendered with the edit on the JS target.
+// The resident loop measures the changed DOM and reports the next frame opportunity separately.
 {
   const t = Date.now();
   const { executable: chrome, unavailable } = chromium({ needs: ['gpu', 'perf'] });
@@ -683,12 +744,16 @@ await step('boot', () => {
         if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
         return r.result.value;
       };
-      const connected = until(/^page connected/, 20000);
-      await call('Page.enable');
-      await call('Page.navigate', { url: `http://127.0.0.1:${port}/` });
-      if (!await connected) throw new Error('the page did not subscribe to the dev stream');
       // The JS target's loop (LLP 1071) rebuilds and reloads the page per edit.
       const js = lines.some(l => /^JS target: /.test(l));
+      const connected = until(/^page connected/, 20000);
+      await call('Page.enable');
+      if (js) {
+        await call('Runtime.enable');
+        await call('Runtime.addBinding', { name: '__exactEditFrame' });
+      }
+      await call('Page.navigate', { url: `http://127.0.0.1:${port}/` });
+      if (!await connected) throw new Error('the page did not subscribe to the dev stream');
       await evaluate(`new Promise((resolve, reject) => {
         const start = performance.now();
         const check = () => {
@@ -709,9 +774,71 @@ await step('boot', () => {
         const marker = `exact-metrics-${Date.now()}-${index}`;
         const replacement = match[0].replace(match[1], JSON.stringify(`${JSON.parse(match[1])} ${marker}`));
         const edited = original.slice(0, match.index) + replacement + original.slice(match.index + match[0].length);
+        if (js) {
+          const { identifier } = await call('Page.addScriptToEvaluateOnNewDocument', { source: `(${function observeEdit(marker) {
+            if (window !== window.top) return;
+            let seq = null, dom, awaitingFrame = false;
+            const hasMarker = () => {
+              const root = document.getElementById('exact-root');
+              return root?.textContent.includes(marker) && root.innerText.includes(marker);
+            };
+            const observer = new MutationObserver(() => {
+              seq ??= document.querySelector('script[type="application/vnd.exact.dev-checkpoint"]')?.dataset.seq ?? null;
+              if (awaitingFrame || !hasMarker()) return;
+              dom ??= Date.now();
+              awaitingFrame = true;
+              // The task follows HTML's rendering step: the time is of a frame rendered after the edit reached
+              // the layout, text scrolled out of view included. Headless Chrome has no display to present it on.
+              // https://html.spec.whatwg.org/multipage/webappapis.html#update-the-rendering
+              requestAnimationFrame(() => {
+                const { port1, port2 } = new MessageChannel();
+                port1.onmessage = () => {
+                  const frame = Date.now();
+                  port1.close(); port2.close();
+                  awaitingFrame = false;
+                  if (!hasMarker()) return;
+                  observer.disconnect();
+                  globalThis.__exactEditFrame(JSON.stringify({ marker, seq, dom, frame }));
+                };
+                port2.postMessage(null);
+              });
+            });
+            observer.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+          }.toString()})(${JSON.stringify(marker)})` });
+          let listener, timer;
+          const rendered = new Promise(ok => {
+            listener = msg => {
+              if (msg.sessionId !== sessionId || msg.method !== 'Runtime.bindingCalled' || msg.params.name !== '__exactEditFrame') return;
+              let payload;
+              try { payload = JSON.parse(msg.params.payload); } catch { return; }
+              if (payload?.marker === marker) ok(payload);
+            };
+            cdp.listeners.push(listener);
+            timer = setTimeout(() => ok(null), 30_000);
+            exited.then(() => ok(null));
+          });
+          try {
+            const start = lines.length, saved = Date.now();
+            writeFileSync(source, edited);
+            const result = await rendered;
+            if (!result) throw new Error('edited text did not reach a rendered frame');
+            const { seq, dom, frame } = result;
+            if (!/^\d+$/.test(seq)) throw new Error('the edited page carried no reload checkpoint, so it has no dev loop timing line');
+            const phases = await until(new RegExp(`^reloaded seq=${seq} total_ms=-?\\d+ seen_at=(\\d+) published_at=(\\d+)$`), 30_000, start);
+            if (!phases) throw new Error(`the dev loop did not report timings for reload ${seq}`);
+            const seen = Number(phases[1]), published = Number(phases[2]);
+            samples.push({ frame_ms: frame - saved, dom_ms: dom - saved,
+              watch_ms: seen - saved, build_ms: published - seen, page_ms: frame - published });
+          } finally {
+            clearTimeout(timer);
+            cdp.listeners.splice(cdp.listeners.indexOf(listener), 1);
+            await call('Page.removeScriptToEvaluateOnNewDocument', { identifier }).catch(() => {}); // a browser that is gone has no script to remove
+          }
+          continue;
+        }
         // Observe before saving; the timestamp includes filesystem notification,
         // producer work, publication and the browser's actual changed content.
-        if (!js) await evaluate(`globalThis.__exactReloadMetric = new Promise((resolve, reject) => {
+        await evaluate(`globalThis.__exactReloadMetric = new Promise((resolve, reject) => {
           const observer = new MutationObserver(() => {
             if (!exact.root.innerText.includes(${JSON.stringify(marker)})) return;
             const dom = Date.now(); observer.disconnect();
@@ -723,15 +850,7 @@ await step('boot', () => {
         const planReady = until(/^(?:(?:edit → plan ready|module generation ready in) (\d+) ms|Rust generation \w+ ready)/, 10000);
         const saved = Date.now();
         writeFileSync(source, edited);
-        let result = null;
-        if (js) {
-          // Across the reload: the new page's root holds the edited text.
-          const until = Date.now() + 30000;
-          let dom = 0;
-          while (!dom && Date.now() < until) dom = await evaluate(`document.getElementById('exact-root')?.innerText.includes(${JSON.stringify(marker)}) ? Date.now() : 0`).catch(() => 0) || (await sleep(5), 0);
-          if (!dom) throw new Error('edited text did not arrive');
-          result = { dom, frame: await evaluate('new Promise(r => requestAnimationFrame(() => r(Date.now())))') };
-        } else result = await evaluate('__exactReloadMetric');
+        const result = await evaluate('__exactReloadMetric');
         const ready = await planReady;
         samples.push({ dom_ms: result.dom - saved, frame_opportunity_ms: result.frame - saved,
           producer_and_publish_ms: ready?.[1] ? Number(ready[1]) : null });
@@ -744,12 +863,18 @@ await step('boot', () => {
           : values[Math.ceil(values.length * fraction) - 1];
       };
       out.reload_samples = samples;
-      out.reload_ms = percentile('dom_ms', .5);
-      out.reload_p95_ms = percentile('dom_ms', .95);
-      out.reload_frame_opportunity_ms = percentile('frame_opportunity_ms', .5);
-      out.reload_plan_ms = percentile('producer_and_publish_ms', .5);
+      out.reload_ms = percentile(js ? 'frame_ms' : 'dom_ms', .5);
+      out.reload_p95_ms = percentile(js ? 'frame_ms' : 'dom_ms', .95);
+      if (js) {
+        out.reload_watch_ms = percentile('watch_ms', .5);
+        out.reload_build_ms = percentile('build_ms', .5);
+        out.reload_page_ms = percentile('page_ms', .5);
+      } else {
+        out.reload_frame_opportunity_ms = percentile('frame_opportunity_ms', .5);
+        out.reload_plan_ms = percentile('producer_and_publish_ms', .5);
+      }
       out.reload_verified = true;
-      out.reload_note = js ? `${edits} distinct Contract edits on the JS target: a rebuild and a page reload each; save-to-visible-DOM p50/p95`
+      out.reload_note = js ? `${edits} distinct Contract edits on the JS target, from the save to a frame rendered with the edit in the layout; the watcher is save to its event, the rebuild its event to the reload's publication, the reload publication to that frame`
         : '20 distinct Contract edits; save-to-visible-DOM p50/p95, next frame opportunity reported separately; includes module producer for TypeScript apps';
     } else {
       out.reload_ms = NaN;
@@ -1189,7 +1314,9 @@ const rows = [
   ['browser: → contentful paint', ms(out.browser_contentful_paint_ms), 'browser content, not application readiness'],
   ['browser: click → changed DOM', ms(out.browser_first_interaction?.changed_dom_ms - out.browser_first_interaction?.input_ms), out.browser_first_interaction?.target ?? out.browser_interaction_note ?? out.browser_note ?? 'unmeasured'],
   ['boot modules before first pixel', `${out.boot_modules}`, `${out.boot.javascript_bytes} B source JS; ${out.boot_ok ? 'allowed paths' : 'VIOLATION'}; not a content/work proof`],
-  [out.web_target === 'js' ? 'edit → DOM (JS target: rebuild, reload)' : 'edit → DOM (resident dev loop)', ms(out.reload_ms), Number.isFinite(out.reload_ms) ? `p50; p95 ${ms(out.reload_p95_ms)}; next frame ${ms(out.reload_frame_opportunity_ms)}; budget ${budget('Dev restart')}` : out.reload_note ?? ''],
+  out.web_target === 'js'
+    ? ['edit → frame (JS target dev loop)', ms(out.reload_ms), Number.isFinite(out.reload_ms) ? `p50; p95 ${ms(out.reload_p95_ms)}; the watcher ${ms(out.reload_watch_ms)}, the rebuild ${ms(out.reload_build_ms)}, the reload to the frame ${ms(out.reload_page_ms)} (p50 each); budget ${budget('Dev restart')}` : out.reload_note ?? '']
+    : ['edit → DOM (resident dev loop)', ms(out.reload_ms), Number.isFinite(out.reload_ms) ? `p50; p95 ${ms(out.reload_p95_ms)}; next frame ${ms(out.reload_frame_opportunity_ms)}; budget ${budget('Dev restart')}` : out.reload_note ?? ''],
   ['macOS: exec → first paint (raw)', ms(out.macos_total_ms), Number.isFinite(out.macos_paint_ms) ? `${out.macos_views} views; empty AppKit main → draw ${ms(out.floor_draw_ms)}; a development build (host-dev, no LTO: ~5% slower than release)` : out.macos_note ?? ''],
 ];
 if (Number.isFinite(out.macos_paint_ms)) rows.push(

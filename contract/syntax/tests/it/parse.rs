@@ -333,6 +333,33 @@ fn rejections_carry_stable_ids_and_spans() {
             "contract-match-arms",
             3,
         ),
+        // A value `match` (LLP 1035.005.005): `else` is last, cases are one
+        // kind of literal, each once, and never mixed with the option form's.
+        (
+            "component A\n  derive x = match s { case \"a\" => 1, case 2 => 2, else => 0 }\n",
+            "contract-match-arms",
+            2,
+        ),
+        (
+            "component A\n  derive x = match s { case \"a\" => 1, case \"a\" => 2, else => 0 }\n",
+            "contract-match-duplicate",
+            2,
+        ),
+        (
+            "component A\n  derive x = match s { case \"a\" => 1, case none => 2, else => 0 }\n",
+            "contract-match-arms",
+            2,
+        ),
+        (
+            "component A\n  derive x = match s { case \"a\" => 1, case _ => 0 }\n",
+            "syntax-refused-idiom",
+            2,
+        ),
+        (
+            "component A\n  action go\n    match s\n      case 1\n        n = 1\n      else\n        n = 2\n      case 3\n        n = 3\n",
+            "contract-match-arms",
+            8,
+        ),
         (
             "component A\n  derive x = (1 + \n",
             "syntax-expected-expression",
@@ -1126,5 +1153,65 @@ fn data_attribute_names_do_not_become_binding_names_or_assignment_targets() {
                 "{source}: {error:?}"
             );
         }
+    }
+}
+
+#[test]
+fn statement_value_match_allows_empty_case_arms_while_else_and_view_match_do_not() {
+    let accepted = [
+        // First and last empty, middle non-empty.
+        "component A\n  state s = \"a\"\n  state n = 0\n  action go\n    match s\n      case \"a\"\n      case \"b\"\n        n = 1\n      case \"c\"\n  view\n    text \"\"\n",
+        // Alone.
+        "component A\n  state s = \"a\"\n  action go\n    match s\n      case \"a\"\n  view\n    text \"\"\n",
+        // Empty case with a comment under it, before `else`.
+        "component A\n  state s = \"a\"\n  state n = 0\n  action go\n    match s\n      case \"a\"\n        // nothing\n      else\n        n = 1\n  view\n    text \"\"\n",
+        // Empty case followed by another statement in the action.
+        "component A\n  state s = \"a\"\n  state n = 0\n  action go\n    match s\n      case \"a\"\n    n = 2\n  view\n    text \"\"\n",
+        // Option match case arms stay emptyable in actions and views.
+        "component A\n  state o: option<string> = none\n  action go\n    match o\n      case some(x)\n      case none\n  view\n    column\n      match o\n        case some(x)\n        case none\n",
+    ];
+    for src in accepted {
+        parse(src).unwrap_or_else(|e| panic!("{src:?}: {e}"));
+    }
+
+    let refused = [
+        // Duplicate beside an empty arm: empty first, empty second, both empty.
+        (
+            "component A\n  state s = \"a\"\n  state n = 0\n  action go\n    match s\n      case \"a\"\n      case \"a\"\n        n = 1\n  view\n    text \"\"\n",
+            "contract-match-duplicate",
+            7,
+        ),
+        (
+            "component A\n  state s = \"a\"\n  state n = 0\n  action go\n    match s\n      case \"a\"\n        n = 1\n      case \"a\"\n  view\n    text \"\"\n",
+            "contract-match-duplicate",
+            8,
+        ),
+        (
+            "component A\n  state s = \"a\"\n  action go\n    match s\n      case \"a\"\n      case \"a\"\n  view\n    text \"\"\n",
+            "contract-match-duplicate",
+            6,
+        ),
+        // Empty `else` is still refused.
+        (
+            "component A\n  state s = \"a\"\n  state n = 0\n  action go\n    match s\n      case \"a\"\n        n = 1\n      else\n  view\n    text \"\"\n",
+            "syntax-empty-block",
+            8,
+        ),
+        // View value match and platform match `case` arms still need a body.
+        (
+            "component A\n  state s = \"a\"\n  view\n    column\n      match s\n        case \"a\"\n        case \"b\"\n          text \"b\"\n",
+            "syntax-empty-block",
+            6,
+        ),
+        (
+            "component A\n  view\n    column\n      match page.platform\n        case \"ios\"\n        case \"web\"\n          text \"web\"\n",
+            "syntax-empty-block",
+            5,
+        ),
+    ];
+    for (src, id, line) in refused {
+        let error = parse(src).expect_err(src);
+        assert_eq!(error.id, id, "{src:?}: {error}");
+        assert_eq!(error.span.line, line, "{src:?}: {error}");
     }
 }

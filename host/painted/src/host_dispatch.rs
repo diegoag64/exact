@@ -137,6 +137,8 @@ impl<D: DataSource> Host<D> {
         committed: Option<Box<dyn FnOnce(exact_runner::InputCommit) + Send>>,
     ) -> Option<String> {
         let event = self.document_value(view, event);
+        let pan = matches!(event, Event::Pan(..));
+        let pan_release = matches!(event, Event::PanRelease(..));
         let press = matches!(event, Event::Press | Event::PressWith(_));
         let refused = |host: &Self, dialog| {
             let refusal = if host.neutral_dialog_invoker(view) {
@@ -155,29 +157,103 @@ impl<D: DataSource> Host<D> {
             self.log(refusal.clone());
             return Some(refusal);
         }
+        let reveal = discrete_reveal_cause(&event);
         // At the event's time: an action's `performanceNow()` is the host's (LLP 1096 D3).
         // The checks above read the event as it is; the person's act marks it for the runner.
         let event = event.acted(self.acts.open);
-        let a = crate::traced(c"exact dispatch", || match committed {
-            Some(committed) => {
+        let this_pan = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let a = crate::traced(c"exact dispatch", || {
+            if pan || pan_release {
+                let flag = std::sync::Arc::clone(&self.pan_state);
+                let this_pan_cb = std::sync::Arc::clone(&this_pan);
+                let pending = std::sync::Arc::clone(&self.pending_pan_releases);
+                if pan_release {
+                    pending.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 self.runner
-                    .dispatch_at_with_receipt(view, event, self.now_ms, committed)
+                    .dispatch_at_with_receipt(view, event, self.now_ms, move |ic| {
+                        if pan && matches!(ic, exact_runner::InputCommit::Committed { .. }) {
+                            this_pan_cb.store(true, std::sync::atomic::Ordering::Relaxed);
+                            flag.fetch_or(
+                                crate::host::PAN_COMMITTED,
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                        } else if pan_release {
+                            pending.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                            flag.fetch_or(
+                                crate::host::PAN_RELEASE_DONE,
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                        }
+                        if let Some(cb) = committed {
+                            cb(ic);
+                        }
+                    })
+            } else {
+                match committed {
+                    Some(committed) => {
+                        self.runner
+                            .dispatch_at_with_receipt(view, event, self.now_ms, committed)
+                    }
+                    None => self.runner.dispatch_at(view, event, self.now_ms),
+                }
             }
-            None => self.runner.dispatch_at(view, event, self.now_ms),
         });
-        self.commit(&a.receipts, a.error.map(|e| format!("{e:?}")))
+        self.pan_dispatch = pan && this_pan.load(std::sync::atomic::Ordering::Relaxed);
+        let err = self.commit(&a.receipts, a.error.map(|e| format!("{e:?}")));
+        self.pan_dispatch = false;
+        if err.is_none() && !a.receipts.is_empty() {
+            if let Some(cause) = reveal {
+                self.reveal_cause = Some(cause);
+            }
+        }
+        err
     }
 
     /// [`Self::dispatch_at`] with nothing the clock owes run first, for a target just
     /// checked (an image's `load`); the clock then moves to the commit's, as there.
     pub(crate) fn dispatch_now(&mut self, view: ViewId, event: Event) -> Option<String> {
+        let reveal = discrete_reveal_cause(&event);
         let event = self.document_value(view, event);
         let dispatched = crate::traced(c"exact dispatch", || self.runner.dispatch(view, event));
         self.now_ms = self.runner.now_ms().max(self.now_ms);
         let at_ms = self.now_ms;
         match dispatched {
-            Ok(receipt) => self.commit(&[Timed { at_ms, receipt }], None),
+            Ok(receipt) => {
+                let err = self.commit(&[Timed { at_ms, receipt }], None);
+                if err.is_none() {
+                    if let Some(cause) = reveal {
+                        self.reveal_cause = Some(cause);
+                    }
+                }
+                err
+            }
             Err(e) => self.commit(&[], Some(format!("{e:?}"))),
         }
+    }
+}
+
+/// Whether `event` is one of LLP 1145 D6's discrete person inputs (press, key,
+/// text input, focus change, drop) — never scroll, hover, timer, or reply.
+fn discrete_reveal_cause(event: &Event) -> Option<crate::image::reveal::RevealCause> {
+    use crate::image::reveal::RevealCause;
+    match event {
+        Event::Press
+        | Event::PressWith(_)
+        | Event::Dblclick
+        | Event::Atompress(_)
+        | Event::Contextmenu
+        | Event::ContextmenuAt(_)
+        | Event::Submit
+        | Event::Cancel => Some(RevealCause::Press),
+        Event::Key(_) | Event::Keycapture(_) | Event::Keyup(_) => Some(RevealCause::Key),
+        Event::Input(_) | Event::Change(_) | Event::BeforeInput(_, _, _) => {
+            Some(RevealCause::TextInput)
+        }
+        Event::Focus | Event::Blur | Event::Focusin { .. } | Event::Focusout { .. } => {
+            Some(RevealCause::Focus)
+        }
+        Event::Drop(_) | Event::ReorderDrop { .. } => Some(RevealCause::Drop),
+        _ => None,
     }
 }

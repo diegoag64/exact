@@ -46,8 +46,7 @@ impl<D: DataSource> Host<D> {
         let continuing = admitted.continuing;
         let mut out = self.advanced(admitted.advanced);
         if continuing {
-            out.pop();
-            out.push_str(",\"waitContinue\":true}");
+            crate::batch::mark_wait_continue(&mut out);
         }
         out
     }
@@ -123,7 +122,10 @@ impl<D: DataSource> Host<D> {
         let motion = self.motion_onto(&mut batch);
         let out = batch.finish(deadline, motion, self.runner.now_ms(), error);
         if let Some(key) = key {
-            self.quiet_collection = Some((key, out.clone()));
+            let bin = (out == crate::batch::BIN_MARKER)
+                .then(crate::batch::peek_binary_wire)
+                .flatten();
+            self.quiet_collection = Some((key, out.clone(), bin));
         }
         out
     }
@@ -172,6 +174,9 @@ impl<D: DataSource> Host<D> {
         // These geometry rows will be withheld. Force a settled retry to
         // publish them even if the kernel's last guessed boxes compare equal.
         self.layout_withheld = true;
+        if !self.flat.hits.is_empty() {
+            self.flat.dirty_hits_all = true;
+        }
         for (_, published) in self.flat.hits.values_mut() {
             *published = false;
         }
@@ -424,6 +429,7 @@ impl<D: DataSource> Host<D> {
         // fit-content routes above them (`emit_fitted`).
         let mut visited: Vec<ViewId> = Vec::new();
         let mut moved: IdSet<ViewId> = IdSet::default();
+        let mut prop_buf = String::new();
         for key in pending {
             let Some(node) = self.runner.kernel().node_by_key(key) else {
                 continue;
@@ -486,32 +492,16 @@ impl<D: DataSource> Host<D> {
                     ("spellcheck", node.spellcheck()),
                     ("writingSuggestions", node.writing_suggestions()),
                 ] {
-                    let next = hint.map(|value| value.to_string());
-                    if m.props.get(name) != next.as_ref() {
-                        if let Some(value) = next {
-                            batch.props(id, &[(name, value.clone())], &[]);
-                            m.props.insert(name, value);
-                        } else {
-                            batch.props(id, &[], &[name]);
-                            m.props.remove(name);
-                        }
-                    }
+                    m.derived_prop_str(
+                        id,
+                        name,
+                        hint.map(|v| if v { "true" } else { "false" }),
+                        batch,
+                    );
                 }
             }
             // A fitted paragraph's scale moves with its layout (LLP 1116.001 D1.4).
-            let fit = fit_scale(&node);
-            if m.props.get("fitScale") != fit.as_ref() {
-                match fit {
-                    Some(scale) => {
-                        batch.props(id, &[("fitScale", scale.clone())], &[]);
-                        m.props.insert("fitScale", scale);
-                    }
-                    None => {
-                        batch.props(id, &[], &["fitScale"]);
-                        m.props.remove("fitScale");
-                    }
-                }
-            }
+            m.derived_prop(id, "fitScale", fit_scale(&node), batch);
             self.emit_separators(id, batch);
             let kernel = self.runner.kernel();
             let Some(node) = kernel.node(id) else {
@@ -535,49 +525,61 @@ impl<D: DataSource> Host<D> {
             let grows = (column
                 && node.style.flex_grow >= 1.0
                 && !node.style.mask.has(exact_kernel::StyleId::MaxHeight))
-            .then(|| "true".to_string());
-            m.derived_prop(id, "flexGrows", grows, batch);
+            .then_some("true");
+            m.derived_prop_str(id, "flexGrows", grows, batch);
             let (fixed_host, fixed_hidden) = closed::fixed_props(&node, kernel);
             m.derived_prop(id, "fixedHost", fixed_host, batch);
             m.derived_prop(id, "fixedHidden", fixed_hidden, batch);
             // The anonymous text item's placement within its content box.
             let offset = kernel.text_line_offset(&node);
             let item = kernel.text_item_box(&node);
-            for (name, value) in [
-                ("textOffset", (offset != 0.0).then_some(offset)),
-                ("textLeft", item.map(|item| item.x)),
-                ("textWidth", item.map(|item| item.width)),
-            ] {
-                let offset = value.map(crate::style::num);
-                if m.props.get(name) != offset.as_ref() {
-                    match offset {
-                        Some(value) => {
-                            batch.props(id, &[(name, value.clone())], &[]);
-                            m.props.insert(name, value);
-                        }
-                        None => {
-                            batch.props(id, &[], &[name]);
-                            m.props.remove(name);
-                        }
-                    }
-                }
-            }
+            m.derived_prop_f32(
+                id,
+                "textOffset",
+                (offset != 0.0).then_some(offset),
+                &mut prop_buf,
+                batch,
+            );
+            m.derived_prop_f32(
+                id,
+                "textLeft",
+                item.map(|item| item.x),
+                &mut prop_buf,
+                batch,
+            );
+            m.derived_prop_f32(
+                id,
+                "textWidth",
+                item.map(|item| item.width),
+                &mut prop_buf,
+                batch,
+            );
             // The edges it names to mirror on, for the host to size where the kernel has no band (`Presenter.sideExtension`)
-            m.derived_prop(
-                id,
-                "boxExtendEdges",
-                kernel
-                    .extension_edges(key)
-                    .map(|edges| edges.map(|on| if on { "1" } else { "0" }).join(" ")),
-                batch,
-            );
-            let extension = kernel.extension(key).filter(|edges| *edges != [0.0; 4]);
-            m.derived_prop(
-                id,
-                "boxExtension",
-                extension.map(|edges| edges.map(crate::style::num).join(" ")),
-                batch,
-            );
+            let extend_edges = kernel.extension_edges(key).map(|edges| {
+                prop_buf.clear();
+                for (i, on) in edges.into_iter().enumerate() {
+                    if i > 0 {
+                        prop_buf.push(' ');
+                    }
+                    prop_buf.push(if on { '1' } else { '0' });
+                }
+                prop_buf.as_str()
+            });
+            m.derived_prop_str(id, "boxExtendEdges", extend_edges, batch);
+            let extension = kernel
+                .extension(key)
+                .filter(|edges| *edges != [0.0; 4])
+                .map(|edges| {
+                    prop_buf.clear();
+                    for (i, v) in edges.into_iter().enumerate() {
+                        if i > 0 {
+                            prop_buf.push(' ');
+                        }
+                        crate::style::push_num(&mut prop_buf, v);
+                    }
+                    prop_buf.as_str()
+                });
+            m.derived_prop_str(id, "boxExtension", extension, batch);
             let field_content = published_content_box(&node, kernel);
             let field_cell = node.is_cell_field();
             if self.layout_withheld
@@ -734,11 +736,21 @@ impl<D: DataSource> Host<D> {
                 return Ok(());
             }
             self.collection_heads = Some(heads);
+            if batch.is_binary() {
+                let snaps = self.runner.collections();
+                if self.collections_last.as_ref() != Some(&snaps) {
+                    batch.collections_bin(&snaps);
+                    self.collections_last = Some(snaps);
+                    self.collections_json.clear();
+                }
+                return Ok(());
+            }
             self.runner.collections_json()
         };
         if collections != self.collections_json {
             batch.collections("items", &collections);
             self.collections_json = collections;
+            self.collections_last = None;
         }
         Ok(())
     }
@@ -875,13 +887,21 @@ pub(super) fn published_content_box(
             padding: None,
         });
     }
-    let (x, y, width, height) = exact_kernel::svg::scene::content_box(kernel, node);
+    let (mut x, mut y, mut width, mut height) = exact_kernel::svg::scene::content_box(kernel, node);
+    // A segmented control or tab bar drawn in a group's place sits below a cover, where layout reserved its content
+    if let Some([left, top, right, bottom]) = kernel.segment_clearance(node.key) {
+        (x, y) = (x + left, y + top);
+        (width, height) = (
+            (width - left - right).max(0.0),
+            (height - top - bottom).max(0.0),
+        );
+    }
     let f = node.frame;
     let (left, top, right, bottom) = kernel.resolved_padding(node.key).unwrap_or_default();
     let button = exact_kernel::ControlKind::of(node.node_type, node.props)
         == Some(exact_kernel::ControlKind::Button);
-    // A list's row inset is a side the host places the title by too (LLP 1138).
-    let row = button && kernel.takes_row_inset(node.key);
+    // A list's row inset (LLP 1138) and a Mac menu row's (LLP 1021 D4) are sides the host places the title by too.
+    let row = button && (kernel.takes_row_inset(node.key) || kernel.takes_mac_menu_inset(node.key));
     let side = |id: exact_kernel::StyleId, value: f32, inset: bool| {
         (!button || node.style.mask.has(id) || inset).then_some(value)
     };

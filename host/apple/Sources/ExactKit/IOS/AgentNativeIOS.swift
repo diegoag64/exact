@@ -289,7 +289,7 @@ extension Agent {
         for (id, leaf) in presenter.flats.leaves.sorted(by: { $0.key < $1.key }) {
             guard let host = presenter.flats.host(of: id), host.window != nil,
                   let frame = presenter.flats.frameInHost(id) else { continue }
-            let r = box(host, region: frame)
+            let r = box(host, region: host.convert(frame, from: host.container))
             let local = CGRect(origin: .zero, size: leaf.frame.size)
             let corners = BorderPaint.reduced(BorderPaint.radii(leaf.style, in: local), in: local)
             nodes.append(["id": Int(id), "x": Agent.r2(r.minX), "y": Agent.r2(r.minY),
@@ -709,10 +709,37 @@ extension Presenter {
     }
 }
 extension Agent {
+    #if os(iOS)
+    /// Whether UIKit is replacing an iPad's tab list in a tab controller that holds a tab's stack: Exact's
+    /// own, or each of the app's from a stack up to the container its `tabContainer` hatch returned, that
+    /// container included (LLP 1075.003 §3.6). A tab controller above the container is an embedder's and is
+    /// not asked.
+    private var replacingStacksTabList: Bool {
+        let navigation = presenter.navigation
+        if let own = navigation.tabController { return own.replacingTabList }
+        guard let owner = navigation.primaryOwner else { return false }
+        var asked = Set<ObjectIdentifier>()
+        return navigation.primaryStacks.contains { stack in
+            var holders: [UITabBarController] = []
+            for holder in sequence(first: stack, next: \.parent) {
+                if let tabs = holder as? UITabBarController { holders.append(tabs) }
+                // Only a stack inside the container has holders to ask
+                if holder === owner { return holders.contains { asked.insert(ObjectIdentifier($0)).inserted && $0.replacingTabList } }
+            }
+            return false
+        }
+    }
+    #endif
+
     /// Native transitions, keyboard work and an agent-issued caret reveal
     /// must finish before `clock settle` returns (LLP 1035.003 D5).
     func nativeInFlight() -> Bool {
         if hostsInTransition || nativeGeometryInFlight() { return true }
+        #if os(iOS)
+        // UIKit takes about 1.3 s to replace an iPad's top tab bar with its sidebar, or the sidebar with the
+        // bar (iPadOS 26.5, 27.2), and animates no layer the geometry walk sees.
+        if replacingStacksTabList { return true }
+        #endif
         // A smooth correction (a list following its end, a smooth
         // `scrollIntoView`) and an element reveal are UIKit's scroll
         // animation under platform timing (LLP 1070.000 §11, §14): the fixed

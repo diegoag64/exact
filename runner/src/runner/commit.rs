@@ -163,6 +163,7 @@ impl<D: DataSource> Runner<D> {
                 self.samples_refused();
                 self.restore_store_refused(c.store);
                 self.refuse_batches(c.sockets, &crate::failure::Failure::of(e).message);
+                self.apply_failed_sockets();
             }
             Err(e) => {
                 self.samples_refused();
@@ -221,6 +222,7 @@ impl<D: DataSource> Runner<D> {
                     }
                 }
                 self.pending = c.pending;
+                self.apply_failed_sockets();
                 self.retired_fetches = c.retired_fetches;
                 self.letting_restored(c.letting);
                 self.origins_restore(c.origins);
@@ -266,20 +268,14 @@ impl<D: DataSource> Runner<D> {
     }
 
     /// After any restore, or a request let go outside a commit: the source
-    /// hears what is really in flight (a re-ask's wait is not, `overrun.rs`).
+    /// hears which sent requests are still in flight.
     pub(super) fn hear_forgotten(&mut self) {
         if std::mem::take(&mut self.forgot) {
             let in_flight: Vec<InFlight<'_>> = self
                 .pending
                 .iter()
-                .filter(|p| p.reask_at.is_none())
-                .map(|p| InFlight {
-                    target: p.target,
-                    source: &p.source,
-                    args: &p.args,
-                    fetch: p.fetch,
-                    continuation: p.continuation,
-                })
+                .filter(|p| !p.unsent())
+                .map(PendingReq::source_flight)
                 .collect();
             self.data.forgotten(&self.store, &in_flight);
         }
@@ -440,7 +436,28 @@ impl<D: DataSource> Runner<D> {
         frames: &[Frame],
         edit: Option<field::InputEdit>,
     ) -> Result<CommitReceipt, RunnerError> {
-        let outcome = self.action_outcome(action, &args, frames)?;
+        if let Some(router) = self.router.as_deref() {
+            router.clear_tab_back_returns();
+        }
+        let mut outcome = match self.action_outcome(action, &args, frames) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                if let Some(router) = self.router.as_deref_mut() {
+                    router.take_tab_back(None);
+                }
+                return Err(error);
+            }
+        };
+        if let Some(router) = self.router.as_deref_mut() {
+            let slot = router.slot().0;
+            if let Some((_, value)) = outcome.writes.iter_mut().rev().find(|(s, _)| *s == slot) {
+                if let Some(selection) = router.take_tab_back(Some(value)) {
+                    *value = selection;
+                }
+            } else {
+                router.take_tab_back(None);
+            }
+        }
         self.commit_outcome(outcome, frames, edit)
     }
 
@@ -562,6 +579,7 @@ impl<D: DataSource> Runner<D> {
         // queue instead, every send in order, its head asked once the source
         // is ready (LLP 1092 D2).
         let mut unsent: Vec<Unsent> = Vec::new();
+        let mut queued_for_module = Vec::new();
         for (m, source, sargs) in &outcome.sends {
             // A child's send goes to its instance's row (LLP 1035.005.004 D6).
             let m = match self.send_row(*m as usize, frames) {
@@ -583,11 +601,14 @@ impl<D: DataSource> Runner<D> {
                 }
             }
             let target = self.send_target(m);
-            let early = !self.source_ready(source) && !exact_plan::runner_owned_source(source);
+            let early = !self.send_source_ready(source);
             if queue && (early || asked.contains(&m) || !self.asks_now(m)) {
                 if let Err(e) = self.wait_turn(m, source, sargs) {
                     self.discard_later(&later);
                     return Err(e);
+                }
+                if early && self.waits_for_module(source) {
+                    queued_for_module.push(m);
                 }
                 continue;
             }
@@ -851,12 +872,14 @@ impl<D: DataSource> Runner<D> {
                 self.forget(target);
             }
         }
-        for m in unsent
-            .iter()
-            .map(|u| of(u.0))
-            .filter(|m| !assigned.contains(m))
-        {
-            self.log(super::lines::unsent(self.mutation_name(m)));
+        for u in unsent.iter().filter(|u| !assigned.contains(&of(u.0))) {
+            self.log(super::lines::unsent(
+                self.mutation_name(of(u.0)),
+                self.waits_for_module(&u.1),
+            ));
+        }
+        for m in queued_for_module {
+            self.log(super::lines::unsent(self.mutation_name(m), true));
         }
         self.take_set_modes(first_command);
         // A module's sends that answer nothing (LLP 1133.004 D5): the
@@ -1003,6 +1026,7 @@ impl<D: DataSource> Runner<D> {
         self.pending.clear();
         self.unsent.clear();
         self.forget_waiting();
+        self.drop_waiting_statements();
         self.sync_pending_flags();
     }
 
@@ -1111,6 +1135,7 @@ impl<D: DataSource> Runner<D> {
                     p.ask_again.context = true;
                 }
                 p.args = args;
+                p.asked_args = None;
                 // (new arguments: a new streak after a turn over its budget)
                 p.reasks = 0;
                 p.inspection_generation = self.resources[i].inspection.request;
@@ -1212,6 +1237,7 @@ impl<D: DataSource> Runner<D> {
             target,
             source,
             args,
+            asked_args: None,
             continuation: request.continuation,
             fetch: request.fetch,
             keepable: keepable.then(|| request.clone()),

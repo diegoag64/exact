@@ -56,6 +56,7 @@ pub use selection::event_record;
 /// The strings call and the tables it is checked against (LLP 1060).
 pub mod strings;
 mod uses;
+mod value_match;
 
 use checks::check_shape_cycles;
 use contract_syntax::{BinOp, Component, Expr, File, Span, TemplatePart, TypeExpr, UnOp};
@@ -212,15 +213,19 @@ impl std::fmt::Display for TypeError {
 /// one pass, few enough to read.
 pub const MAX_REFUSALS: usize = 20;
 
-/// Refusals from one check, in the order they were found. A refusal that
-/// mentions `?` after another is a consequence of it, and a repeat is not
-/// news: neither is kept.
+/// Independent refusals from one check, in the order they were found.
 #[derive(Debug, Default)]
 pub(crate) struct Sink {
     pub(crate) errors: Vec<TypeError>,
 }
 
 impl Sink {
+    pub(crate) fn is_provisional(error: &TypeError) -> bool {
+        // Initializer compatibility already treats unknown types as wildcards.
+        error.id != "type-state-initializer"
+            && !literals::is_refusal(error.id)
+            && error.message.contains("`?`")
+    }
     pub(crate) fn push(&mut self, e: TypeError) {
         // The use checks' refusal of a missing prop or an unknown component
         // repeats expansion's at the same use.
@@ -232,7 +237,7 @@ impl Sink {
             }
         }
         if self.errors.len() >= MAX_REFUSALS
-            || (!self.errors.is_empty() && e.message.contains("`?`"))
+            || (!self.errors.is_empty() && Self::is_provisional(&e))
             || self
                 .errors
                 .iter()
@@ -379,6 +384,7 @@ pub struct Scope {
     // The component whose declarations are the bottom frame; empty for a
     // scope of values alone.
     component: Arc<str>,
+    action_captures: Option<Arc<[usize]>>,
 }
 
 impl Scope {
@@ -506,6 +512,7 @@ pub(crate) fn record_source(
     result: Ty,
     own_answer: bool,
     span: Span,
+    shapes: &Shapes,
 ) -> Result<(), TypeError> {
     // The runner fills each reader's own shape for the sources it answers, so
     // their uses are not one signature; the plan's source table still names
@@ -536,11 +543,12 @@ pub(crate) fn record_source(
         match a.unify(b) {
             Some(u) => unified.push(u),
             None => {
+                let note = records::nominal_note(b, a, shapes);
                 return err(
                     "type-source-signature",
-                    format!("`{source}` takes `{b}` as argument {i} here and `{a}` elsewhere: one source, one signature"),
+                    format!("`{source}` takes `{b}` as argument {i} here and `{a}` elsewhere: one source, one signature{note}"),
                     span,
-                )
+                );
             }
         }
     }
@@ -548,11 +556,12 @@ pub(crate) fn record_source(
         Some(u) => u,
         None if own_answer => have_result.clone(),
         None => {
+            let note = records::nominal_note(&result, have_result, shapes);
             return err(
                 "type-source-signature",
-                format!("`{source}` answers `{result}` here and `{have_result}` elsewhere: one source, one signature"),
+                format!("`{source}` answers `{result}` here and `{have_result}` elsewhere: one source, one signature{note}"),
                 span,
-            )
+            );
         }
     };
     ct.sources.insert(source.to_string(), (unified, result));
@@ -621,6 +630,11 @@ impl Types {
         }
         let mut scope = Scope {
             component: Arc::from(c.name.as_str()),
+            action_captures: c
+                .actions
+                .iter()
+                .any(|a| calls::capture_count(a) > 0)
+                .then(|| c.actions.iter().map(calls::capture_count).collect()),
             ..Scope::default()
         };
         scope.push(names);
@@ -676,11 +690,14 @@ pub fn ascribe(
     let declared = shapes.resolve(declared)?;
     match fits(&declared, t, expr, scope, shapes) {
         Some(t) => Ok(t),
-        None => err(
-            "type-prop",
-            format!("this argument is `{t}`, where the prop is declared `{declared}`"),
-            span,
-        ),
+        None => {
+            let note = records::nominal_note(t, &declared, shapes);
+            err(
+                "type-prop",
+                format!("this argument is `{t}`, where the prop is declared `{declared}`{note}"),
+                span,
+            )
+        }
     }
 }
 
@@ -735,7 +752,9 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
         // `[]` is a `list<?>` as `none` is an `option<?>`: the other arm of a
         // `match` or `?:`, a declared `list<T>`, or a write into the state
         // it initializes fills the `?` through `unify`.
-        Expr::List(items, _) => lists::literal(items, |_, value| infer(value, scope, shapes))?,
+        Expr::List(items, _) => {
+            lists::literal(items, shapes, |_, value| infer(value, scope, shapes))?
+        }
         Expr::Some(inner, _) => {
             let t = infer(inner, scope, shapes)?;
             held::value(&t, inner, "`some(…)`")?;
@@ -824,9 +843,10 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
                         return err(
                             "type-argument",
                             format!(
-                                "{} expects `{want}`, given `{t}`{}",
+                                "{} expects `{want}`, given `{t}`{}{}",
                                 contract_syntax::idioms::argument(name, i),
-                                shadows::note(name, None, shapes)
+                                shadows::note(name, None, shapes),
+                                records::nominal_note(want, &t, shapes)
                             ),
                             arg.span(),
                         );
@@ -836,11 +856,11 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
             }
             // @ref LLP 1038 D3 — adding roster names must not capture existing
             // scoped action/prop references, e.g. a reader's `open(path)` handler.
-            if let Some((Ref::Action(_) | Ref::Prop(_), Ty::Action(params))) =
+            if let Some((target @ (Ref::Action(_) | Ref::Prop(_)), Ty::Action(params))) =
                 calls::callee(name, *span, scope, shapes)
                     .filter(|_| !routes::value_call(name, args, scope, shapes))
             {
-                component::action_call(name, params, args, *span, scope, shapes)?
+                component::action_call(name, target, params, args, *span, scope, shapes)?
             } else if let Some(f) = Stdlib::from_name(name).filter(|f| lists::is_list_op(*f)) {
                 return lists::infer_call(f, args, *span, scope, shapes);
             } else if let Some(f) = Stdlib::from_name(name) {
@@ -866,23 +886,8 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
                 }
                 let mut given = Vec::with_capacity(args.len());
                 for (i, (arg, spec)) in args.iter().zip(f.params()).enumerate() {
-                    // String literals that end in a digit range (`formatNumber`'s
-                    // code or fraction digits) take a number literal in it.
-                    let range = spec.rsplit(" | ").next().and_then(|r| r.split_once("..="));
-                    if let (true, Some(range), Expr::Number(..)) = (spec.starts_with('"'), range, arg) {
-                        literals::digits_argument(name, i, range, arg)?;
-                        given.push(Ty::Number);
-                        continue;
-                    }
-                    if spec.starts_with('"') {
-                        let spec = spec.split(" | ").filter(|c| c.starts_with('"')).collect::<Vec<_>>().join(" | ");
-                        literals::literal_argument(name, i, &spec, arg)?;
-                        given.push(Ty::String);
-                        continue;
-                    }
-                    if let Some(range) = spec.split_once("..=") {
-                        literals::digits_argument(name, i, range, arg)?;
-                        given.push(Ty::Number);
+                    if let Some(ty) = literals::check_argument(f, i, spec, args, arg)? {
+                        given.push(ty);
                         continue;
                     }
                     let t = infer(arg, scope, shapes)?;
@@ -906,9 +911,7 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
                     }
                 }
                 routes::location(f, args, scope, shapes)?;
-                if f == Stdlib::FormatNumber {
-                    literals::currency_code(args, *span)?;
-                }
+                literals::check_required(f, args, *span)?;
                 match (f, given.first()) {
                     // `first(list<T>)` is `option<T>` (LLP 1054.000 C4).
                     (Stdlib::First, Some(Ty::List(item))) => Ty::Option(item.clone()),
@@ -1004,10 +1007,12 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
                     Ty::Bool
                 }
                 BinOp::Eq | BinOp::Ne => {
+                    held::compared(&ta, &tb, *span)?;
                     if ta.unify(&tb).is_none() {
+                        let note = records::nominal_note(&ta, &tb, shapes);
                         return err(
                             "type-operand",
-                            format!("cannot compare `{ta}` with `{tb}`"),
+                            format!("cannot compare `{ta}` with `{tb}`{note}"),
                             *span,
                         );
                     }
@@ -1027,12 +1032,16 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
         }
         Expr::Ternary(..) | Expr::Match { .. } => {
             let (ta, tb) = arms(e, scope, shapes, infer)?;
-            ta.unify(&tb).ok_or_else(|| disagree(e, &ta, &tb))?
+            ta.unify(&tb).ok_or_else(|| disagree(e, &ta, &tb, shapes))?
         }
         Expr::Let {
-            name, value, body, ..
+            name,
+            value,
+            body,
+            span,
         } => {
             let t = infer(value, scope, shapes)?;
+            value_match::expr_cases(name, &t, body, *span)?;
             let mut inner = scope.clone();
             inner.push(vec![(name.clone(), Ref::Local(0), t)]);
             infer(body, &inner, shapes)?
@@ -1101,14 +1110,15 @@ pub(crate) fn arms(
 }
 
 /// Two arm types where one was needed.
-pub(crate) fn disagree(e: &Expr, ta: &Ty, tb: &Ty) -> TypeError {
+pub(crate) fn disagree(e: &Expr, ta: &Ty, tb: &Ty, shapes: &Shapes) -> TypeError {
     let what = match e {
         Expr::Match { .. } => "`match` arms disagree",
         _ => "branches disagree",
     };
+    let note = records::nominal_note(ta, tb, shapes);
     TypeError {
         id: "type-branches",
-        message: format!("{what}: `{ta}` and `{tb}`"),
+        message: format!("{what}: `{ta}` and `{tb}`{note}"),
         span: e.span(),
     }
 }
@@ -1180,15 +1190,9 @@ pub fn check_declarations(
     for s in &file.shapes {
         shapes.bounded(&Ty::Record(s.name.clone()), s.span)?;
     }
-    // `fn`s (LLP 1017 P5): signatures first, then each body in a scope of
-    // its parameters only — pure by construction — against the declared
-    // result; a cycle through calls is refused, since a body is expanded
-    // where it is called.
-    //
-    // A `fn` named like a roster entry shadows it, in every expression of
-    // the program, as a JavaScript function declared over a global does:
-    // a later roster that gains the name never breaks an app that had it
-    // first (x2apps files' `fn indexOf`, batch 6).
+    // Check `fn` signatures before bodies, which see only their parameters (LLP 1017 P5).
+    // Calls expand bodies in place, so cycles are refused.
+    // A `fn` shadows its roster namesake so adding a roster entry preserves existing calls.
     for f in &file.fns {
         // @ref LLP 1035.005.000 D3 — `Name(…)` builds a declared shape.
         if shapes.declared.contains(&f.name)
@@ -1243,9 +1247,13 @@ pub fn check_declarations(
         );
         let t = infer(&f.body, &scope, &shapes)?;
         if !checks::accepts_expr(ret, &f.body, &t, &scope, &shapes) {
+            let note = records::nominal_note(ret, &t, &shapes);
             return err(
                 "type-fn-return",
-                format!("`fn {}` declares `{ret}` but its body is `{t}`", f.name),
+                format!(
+                    "`fn {}` declares `{ret}` but its body is `{t}`{note}",
+                    f.name
+                ),
                 f.body.span(),
             );
         }
@@ -1390,7 +1398,6 @@ fn check_with_sites(
     } else {
         let mut errors = uses::prefer_call_sites(sink.errors, independent, file, &types, &expanded);
         for e in &mut errors {
-            records::nominal(e, &types.shapes, file);
             uses::routes_owner(e, file);
         }
         Err(errors)
@@ -1445,19 +1452,25 @@ fn check_root(
     types.components[0] = component::check_component(
         &expanded.root,
         types,
-        &component::Expansion::of(expanded),
+        &component::Expansion::checked(expanded, file, types),
         &[],
         sink,
     );
     // @ref LLP 1048.000 D2 — each route's `pages=` source, in the root's seam.
     for row in file.routes.iter().flat_map(|r| &r.rows) {
         for field in row.fields.iter().filter(|f| f.name == "pages") {
-            sink.keep_unit(routes::pages_source(row, field, &mut types.components[0]));
+            sink.keep_unit(routes::pages_source(
+                row,
+                field,
+                &mut types.components[0],
+                &types.shapes,
+            ));
         }
     }
     let scope = types.component_scope(&expanded.root, &types.components[0]);
     let root = &file.components[0];
     uses::check_uses(&root.view, &scope, types, file, sink);
+    held::root_derives(&expanded.root, &types.components[0], sink);
     let invalid = check_injects(root, &scope, types, file, sink, refused_bindings);
     (independent, invalid)
 }

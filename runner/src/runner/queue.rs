@@ -137,11 +137,48 @@ impl Queues {
 }
 
 impl<D: DataSource> Runner<D> {
+    /// Whether a send to `source` can be asked now: the source can answer,
+    /// and the host does not hold the module it is addressed to.
+    pub(super) fn send_source_ready(&self, source: &str) -> bool {
+        !self.waits_for_module(source)
+            && (self.source_ready(source) || exact_plan::runner_owned_source(source))
+    }
+
+    /// Whether a `queue` mutation has a send waiting for its source, its
+    /// module or its turn. One behind a request in flight is `has_pending`'s
+    /// to count, which leaves a held request out; a stalled queue waits for
+    /// a change that may never come.
+    pub(super) fn has_waiting_queue_heads(&self) -> bool {
+        self.queues.waiting.iter().enumerate().any(|(m, queue)| {
+            !queue.is_empty()
+                && self.queues.stalled[m].is_none()
+                && !self.queue_request_in_flight(m)
+        })
+    }
+
+    fn queue_request_in_flight(&self, m: usize) -> bool {
+        self.pending.iter().any(|p| p.target == Target::Mutation(m))
+    }
+
+    /// A head armed before the host said it holds its modules waits for
+    /// them: the scan after the hold arms it again (`arm_next`).
+    pub(super) fn disarm_queues_waiting_for_modules(&mut self) {
+        for (m, queue) in self.queues.waiting.iter().enumerate() {
+            if self.queues.next_due[m].is_finite()
+                && queue
+                    .front()
+                    .is_some_and(|w| self.waits_for_module(&w.source))
+            {
+                self.queues.next_due[m] = f64::INFINITY;
+            }
+        }
+    }
+
     /// Whether `m` is free (D3): no request of it in flight, neither its
     /// `then` nor its `next` armed, and not stalled. Checked from state,
     /// never from the kind of commit.
     fn idle(&self, m: usize) -> bool {
-        !self.pending.iter().any(|p| p.target == Target::Mutation(m))
+        !self.queue_request_in_flight(m)
             && !self.then_due[m].is_finite()
             && !self.queues.next_due[m].is_finite()
             && self.queues.stalled[m].is_none()
@@ -253,11 +290,11 @@ impl<D: DataSource> Runner<D> {
             }
             // A head made before the source could answer waits for it, as
             // an unqueued send does (`unsent`); `data_ready` scans again.
-            let ready = self.data_source_ready()
-                || self.queues.waiting[m].front().is_some_and(|w| {
-                    exact_plan::runner_owned_source(&w.source) || self.source_ready(&w.source)
-                });
-            if self.queues.waits(m) && self.idle(m) && ready {
+            if self.queues.waiting[m]
+                .front()
+                .is_some_and(|w| self.send_source_ready(&w.source))
+                && self.idle(m)
+            {
                 self.queues.next_due[m] = self.armed_at();
             }
         }
@@ -542,7 +579,7 @@ impl<D: DataSource> Runner<D> {
             p.in_flight()
                 && p.refusal.is_none()
                 && !p.refused
-                && p.reask_at.is_none()
+                && !p.unsent()
                 && p.target
                     .mutation()
                     .is_some_and(|m| self.mutation_row(m).mode == MutationMode::Queue)
@@ -660,6 +697,7 @@ impl<D: DataSource> Runner<D> {
         self.take_data_logs();
         if let Err(error @ (DataError::Failed(..) | DataError::Overrun(_))) = &answer {
             let failure = crate::failure::Failure::from_data(error);
+            self.discard_staged_sockets(&staged, &failure.message);
             let name = name(&self.plan);
             let overrun = failure.is_overrun();
             let line = if overrun {
@@ -677,16 +715,27 @@ impl<D: DataSource> Runner<D> {
             self.end_write(target, write);
             return Ok(Asked::Failed);
         }
-        let answer = answer.map_err(|error| RunnerError::Data {
-            resource: name(&self.plan),
-            error,
-        })?;
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(error) => {
+                let why = crate::failure::Failure::from_data(&error).message;
+                self.discard_staged_sockets(&staged, &why);
+                return Err(RunnerError::Data {
+                    resource: name(&self.plan),
+                    error,
+                });
+            }
+        };
         match answer {
             Answer::Now(v) => {
                 if !self.conforms(&v, ty) {
-                    return Err(self.shape(name(&self.plan), &v, ty));
+                    let err = self.shape(name(&self.plan), &v, ty);
+                    let why = crate::failure::Failure::of(&err).message;
+                    self.discard_staged_sockets(&staged, &why);
+                    return Err(err);
                 }
-                if let Err(why) = self.stage_sockets(m, staged) {
+                if let Err(why) = self.stage_sockets(m, &staged) {
+                    self.discard_staged_sockets(&staged, &why);
                     self.alert(super::lines::send_failed_now(&name(&self.plan), &why));
                     self.end_write(target, write);
                     return Ok(Asked::Failed);
@@ -698,6 +747,7 @@ impl<D: DataSource> Runner<D> {
             }
             Answer::Later(_) if !staged.is_empty() => {
                 let why = "a socket mutation must answer synchronously";
+                self.discard_staged_sockets(&staged, why);
                 self.alert(super::lines::send_failed_now(&name(&self.plan), why));
                 self.end_write(target, write);
                 Ok(Asked::Failed)

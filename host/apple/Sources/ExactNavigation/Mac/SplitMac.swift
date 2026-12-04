@@ -91,6 +91,9 @@ final class SplitHost {
         let base: Int
         /// The owning row's press, else the list's current press for a detail no row owns.
         let row: UInt32?
+        /// The route `row` owns, by its press or its link, or owned before the list rebound the row's view to
+        /// another item (LLP 1078). nil where no row owns the detail.
+        let owner: UInt32?
     }
     private(set) var shown: Shown?
     private var inspector: RouteInspector?
@@ -107,19 +110,23 @@ final class SplitHost {
     /// Whether a window shows the split: the stack splits, and the window's
     /// owner composed a controller that holds this session's view.
     var active: Bool { shown != nil && capable }
-    /// The session's document spans both panes while its window is split.
-    var agentRoot: NSView { active || hasInspector ? controller?.view ?? presenter.viewport : presenter.viewport }
+    /// Whether the session's document spans more of the window than the page's view: beside a detail or an
+    /// inspector, or under a full-screen route's cover.
+    var agentSpansWindow: Bool { active || hasInspector || cover.pane != nil }
+    /// The window's content then, else the page's view.
+    var agentRoot: NSView { agentSpansWindow ? controller?.view ?? presenter.viewport : presenter.viewport }
     /// Captures keep the layout/pointer origin at the page's clip, and
     /// extend across the detail rather than including the window's chrome.
     var agentCaptureArea: CGRect {
         let root = agentRoot
-        guard active || hasInspector else { return CGRect(origin: .zero, size: root.bounds.size) }
+        guard agentSpansWindow else { return CGRect(origin: .zero, size: root.bounds.size) }
         let clip = presenter.viewport.contentView, rect = root.convert(clip.bounds, from: clip)
         let x = rect.minX - root.bounds.minX
         let y = root.isFlipped ? rect.minY - root.bounds.minY : root.bounds.maxY - rect.maxY
         return CGRect(x: x, y: y, width: root.bounds.width - x, height: clip.bounds.height)
     }
     private var capable: Bool { controller?.holds(presenter) == true }
+    private var cover: RouteCover { presenter.navigationHost.cover }
     /// Whether the window's owner should compose a controller: a stack of
     /// this session has split. It stays wanted while the session runs, so a
     /// tab whose stack pushes only collapses the detail's pane.
@@ -166,9 +173,6 @@ final class SplitHost {
     /// is asked for again (`Runner::show_split_placeholder`).
     private var placeholderRestyled = false
     func restyled(_ id: UInt32) { if id == placeholder?.id { placeholderRestyled = true } }
-    /// The placeholder the pane shows, whose gates the navigation's pass
-    /// reads by its authored ancestors (`NavigationHost.sync`).
-    var shownPlaceholder: NodeView? { placeholder }
     /// The painted list's row drawn selected, and whether it is drawn
     /// emphasized (`mark`).
     private weak var marked: NodeView?
@@ -182,12 +186,18 @@ final class SplitHost {
     /// is painted in it takes the selected item's ink (`inEmphasizedRow`).
     var emphasizedRow: NodeView? { markEmphasized ? marked : nil }
 
-    /// Whether `route` is in the detail's pane: out of its tabpanel's
+    /// Whether `route` is in the detail's pane or the cover: out of its tabpanel's
     /// views, so what hides and inerts the panel must reach it by name.
-    func holds(_ route: NodeView) -> Bool { held[route.id]?.route === route }
-    /// The ancestor's exit ended; its pane route can now leave the window.
+    func holds(_ route: NodeView) -> Bool { held[route.id]?.route === route || cover.holds(route) }
+    /// The cover takes a route this pane held (a mounted detail that became full-screen): its block and its
+    /// authored parent go with it, and the pane shows it again when the cover gives it back.
+    func yieldToCover(_ route: NodeView) {
+        if held[route.id]?.route === route { held[route.id] = nil }
+    }
+    /// An exit ended, the route's own or an ancestor's: the route can now leave the window.
     func retire(_ route: NodeView) {
-        guard holds(route) else { return }
+        if cover.holds(route) { cover.retire(route); return }
+        guard held[route.id]?.route === route else { return }
         held[route.id] = nil
         presenter.blocks.release(route)
         schedule()
@@ -204,6 +214,7 @@ final class SplitHost {
         guard self.controller === controller else { return }
         controller.showInspector(nil, node: nil)
         self.controller = nil
+        cover.detach()
         sync()
     }
     /// Read and present again with no batch: a controller came or went, or
@@ -216,22 +227,36 @@ final class SplitHost {
     private var paneState: [UInt32] {
         held.keys.sorted() + [controller?.inspectorNode?.id ?? 0, placeholder?.id ?? 0, controller?.view.window == nil ? 0 : 1, active ? 1 : 0]
     }
-    /// The node children `home` holds with the pane's routes back in their
+    /// The node children `home` holds with the panes' nodes back in their
     /// authored places among them: the page's Tab order goes through the
-    /// detail where its route was written, after the list. A route in a
-    /// sheet's window is a Tab loop of its own, and stays out.
+    /// detail where its route was written, after the list, and through the
+    /// sidebar's footer. A route in a sheet's window is a Tab loop of its
+    /// own, and stays out.
     func authored(_ mounted: [NodeView], in home: NSView) -> [NodeView] {
-        guard !held.isEmpty || placeholder != nil || hasInspector else { return mounted }
-        return presenter.blocks.authored(mounted, in: home).filter { node in mounted.contains { $0 === node } || holds(node) || node === placeholder || node === controller?.inspectorNode }
+        let footer = controller?.footer
+        guard !held.isEmpty || placeholder != nil || hasInspector || cover.pane != nil || footer != nil else { return mounted }
+        return presenter.blocks.authored(mounted, in: home).filter { node in
+            mounted.contains { $0 === node } || holds(node) || node === placeholder || node === controller?.inspectorNode || node === footer
+        }
     }
-    /// The detail's pane, when `view` is in it.
+    /// The cover, the detail's pane, the inspector's and the sidebar's footer: each holds subtrees out of their
+    /// authored parents' views.
+    var liftedPanes: [NSView] {
+        [cover.pane, liftedDetailPane, controller?.inspectorPane, controller?.footerPane].compactMap { $0 }
+    }
+    private var liftedDetailPane: NSView? { active || !held.isEmpty ? detailPane : nil }
+    func isLiftedPane(_ view: BlockView) -> Bool {
+        view === cover.pane || view === liftedDetailPane || view === controller?.inspectorPane || view === controller?.footerPane
+    }
+    var blockingCoverPane: BlockView? { cover.blockingPane }
+    func coverGround(under view: NSView) -> Bool? { cover.ground(under: view) }
+    /// The pane that holds `view`, which owns its popover layer and menu bounds.
     func pane(holding view: NSView?) -> NSView? {
         guard let view else { return nil }
-        if let pane = controller?.inspectorPane, view.isDescendant(of: pane) { return pane }
-        guard active, let pane = controller?.detailPane, view.isDescendant(of: pane) else { return nil }
-        return pane
+        return [cover.pane, liftedDetailPane, controller?.inspectorPane].compactMap { $0 }
+            .first { view.isDescendant(of: $0) }
     }
-    /// Whether the keyboard is in the detail's pane: `view` is in it.
+    /// Whether the keyboard is in one of those panes: `view` is in it.
     func holdsFocus(_ view: NSView?) -> Bool { pane(holding: view) != nil }
 
     /// A restart: every view goes, the pane's routes with them, and the new
@@ -270,6 +295,7 @@ final class SplitHost {
         // association keeps the route's place in the pane, with no row, as the batch's own press does
         let renewed = Set(batch.ops.lazy.filter { $0.op == .renew }.compactMap(\.nodeID))
         for (route, entry) in rowOf where entry.row.map(renewed.contains) == true { rowOf[route] = (nil, entry.at, entry.list, true) }
+        if case .row(_, let row, let owner?)? = selected, renewed.contains(row) { selected = .item(of: owner) }
         heardPress = batch.splitPress.map { ($0, renewed.contains($0.row) ? nil : $0.row) }
         guard let read = batch.split, read.sequence > heardSplit?.read.sequence ?? 0 else { return }
         heardSplit = heardSplit?.read.json == read.json ? heardSplit.map { HeardSplit(read, rule: $0.rule) } : HeardSplit(read)
@@ -351,7 +377,7 @@ final class SplitHost {
         // The app's current row stands in where no press owns the detail; a press whose row was recycled still does
         let current = detail != nil && owner?.row == nil && owner?.recycled != true ? rule.current : nil
         shown = Shown(root: root, list: list, table: rule.list, width: rule.width.map { CGFloat($0) }, placeholder: rule.placeholder, routes: pane, detail: detail,
-                      base: base, row: owner?.row ?? current)
+                      base: base, row: owner?.row ?? current, owner: owner.flatMap { $0.row != nil || $0.recycled ? routes[base].id : nil })
         wantController()
     }
 
@@ -600,10 +626,12 @@ final class SplitHost {
     private var samplingPlacement = false
     /// Runtime reads sample native movement even when the pane's model frame is unchanged.
     func samplePlacement() {
-        guard !samplingPlacement, active, !held.isEmpty || placeholder != nil, let pane = controller?.detailPane else { return }
+        // Re-entry: a read that a resize told here raises finds this pass sampling the same panes; nothing is dropped.
+        guard !samplingPlacement else { return }
         samplingPlacement = true
         defer { samplingPlacement = false }
-        resized(pane.bounds.size)
+        if active, !held.isEmpty || placeholder != nil, let pane = controller?.detailPane { resized(pane.bounds.size) }
+        cover.resize()
     }
 
     private func resized(_ size: CGSize) {
@@ -611,22 +639,27 @@ final class SplitHost {
         for route in shown { presenter.blocks.resize(route, .size(size), placement: controller.map { placement(of: route, in: $0.detailPane) } ?? nil) }
     }
 
-    /// Show the detail's owning or current row; no detail or no such row clears it.
+    /// Show the detail's owning or current row; no detail or no such row clears it. The owning row the table was
+    /// told of stays selected once its view shows another item: the table holds the selected item by its key
+    /// (`TableFeed.sync`), as an AppKit table keeps its selection through a scroll.
     private func select(_ shown: Shown) {
         guard let table = shown.table, let feed = presenter.tables.feeds[table] else { return }
         if shown.detail == nil {
             if lastDetail != nil { feed.show(selected: nil) }
             selected = nil
         } else if shown.row == nil {
+            if let owner = shown.owner, selected == .item(of: owner) { return }
             if selected != nil { feed.show(selected: nil) }
             selected = nil
-        } else if let row = shown.row, selected?.detail != shown.detail?.id || selected?.row != row {
+        } else if let row = shown.row, selected != .row(detail: shown.detail?.id, row, of: shown.owner) {
             // Told once for a detail and its row, and again until the row is mounted: not on every batch of a scroll.
-            if feed.show(selected: row) { selected = (shown.detail?.id, row) }
+            if feed.show(selected: row) { selected = .row(detail: shown.detail?.id, row, of: shown.owner) }
         }
     }
-    /// The detail and the row the table was last told of.
-    private var selected: (detail: UInt32?, row: UInt32)?
+    /// What the table was last told of: a detail, its row and the route that row owns, or, once the list rebound
+    /// the row's view to another item, that route alone, whose item the table still holds.
+    private enum Told: Equatable { case row(detail: UInt32?, UInt32, of: UInt32?), item(of: UInt32) }
+    private var selected: Told?
 
     /// The person took the selection off the list's row (a Command-click on
     /// it): the pane shows nothing, so its routes go, as the stack goes back.

@@ -1,9 +1,8 @@
 //! Tests for Android projected dropdown menu container styling and sibling
 //! leading-column alignment (LLP 1115.001 D10, #1956).
 use super::*;
-use crate::paint::look::luminance;
+use crate::paint::look::{luminance, over};
 use crate::presenter::access::flag;
-use crate::presenter::bars::look::ink::over;
 use crate::presenter::top::SurfacePainter;
 use crate::presenter::{PainterChoice, Presenter};
 use std::cell::RefCell;
@@ -174,7 +173,7 @@ fn authored_background_color_and_uniform_radius_honor_contrast_and_theme() {
                     .targets
                     .iter()
                     .find(|t| t.node == *node)
-                    .map_or(true, |t| t.enabled);
+                    .is_none_or(|t| t.enabled);
                 if enabled {
                     assert!(
                         contrast(*color, open.layout.container) >= 4.5,

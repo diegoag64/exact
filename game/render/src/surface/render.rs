@@ -257,6 +257,16 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, 
         self.format = Some(format);
         self.dirty = true;
     }
+    pub(super) fn hold_surface_assets(&mut self) {
+        let Some(sim) = &mut self.sim else { return };
+        static EMPTY: std::sync::LazyLock<std::collections::BTreeSet<String>> =
+            std::sync::LazyLock::new(std::collections::BTreeSet::new);
+        let drawn = self
+            .render
+            .as_ref()
+            .map_or(&*EMPTY, |(_, feed)| feed.drawn_assets());
+        sim.hold_assets_with(drawn, H::TEXTURES);
+    }
     /// `Surface::prepare_assets` under whatever pipeline timing is on.
     pub(super) fn prepare_now(
         &mut self,
@@ -270,6 +280,7 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, 
         if !ASSETS {
             return;
         }
+        self.hold_surface_assets();
         let models = self.sim.as_ref().map(|s| s.world().model_revision());
         if models.is_some_and(|m| m != self.models_seen) {
             self.models_seen = models.unwrap();
@@ -416,8 +427,8 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, 
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        format: wgpu::TextureFormat,
+        (target, format): (&wgpu::TextureView, wgpu::TextureFormat),
+        scale_before: f32,
     ) -> bool {
         let period = if H::ENABLED && H::ALLOWANCE > 0 && !frame.seekable {
             FramePeriod::new(
@@ -676,6 +687,7 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, 
             trace.pointer = pointer;
         }
         let mut input = feed.frame_pixels(sim.world(), sim.alpha(), (frame.width, frame.height));
+        renderer.rung = self.rung.map_or(crate::GpuTier::High, |rung| rung.level);
         if let Some(rung) = self.rung {
             let authored = sim.world().try_resource::<exact_game::Shadows>().is_some();
             rung.clamp(&mut input, authored);
@@ -849,8 +861,16 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, 
             self.idle_tick = None;
             false
         };
+        let scale_after = crate::quality::effective_scale(
+            self.rung,
+            G::render_scale(sim.args()),
+            self.hooks.render_scale(),
+        );
+        let scale_changed = H::ENABLED && scale_after != scale_before;
         let needs = self.hooks.needs();
-        let hooks = needs.contains(crate::Needs::ANIMATE) || preparing(needs, frame.seekable);
+        let hooks = needs.contains(crate::Needs::ANIMATE)
+            || preparing(needs, frame.seekable)
+            || scale_changed;
         self.resting = rests && !hooks && !asset_work && !sim.input_pending();
         if self.resting {
             self.perf.submitted_live = None;
@@ -859,6 +879,8 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, 
             demand.or(idle_world.then_some("settling"))
         } else if asset_work {
             Some("asset-work")
+        } else if scale_changed {
+            Some("hook-render-scale")
         } else {
             None
         };

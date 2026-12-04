@@ -1,11 +1,12 @@
-import { symbolSheet, glueDeclarations, glueCase, wasmSource } from './glue-fixture.mjs';
+import { glueDeclarations, glueCase, wasmSource } from './glue-fixture.mjs';
 import { EXE } from '../../../scripts/paths.mjs';
 import { hostFixtureFile as readFileSync } from './glue-fixture.mjs';
 // The document parity check (LLP 1048.000 §4): Caltrain's page as the
 // projection renders it, parsed by Chrome with JavaScript off, against the
 // live host's DOM at the same URL once the runtime is ready. A difference
 // names the view. What the browser owns after layout — a symbol's sized
-// source, a surface's pixel size, focus — is left out of both sides.
+// source, a surface's pixel size, focus — is left out of both sides; what
+// the glue writes on a surface as it runs is left out of the live one.
 import { afterAll, test, expect } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -88,6 +89,9 @@ const NORMALIZED = `(() => {
     const tag = el.localName, attrs = {}, style = {};
     for (const a of el.attributes) if (a.name !== 'style') attrs[a.name] = a.value;
     delete attrs.autofocus;
+    // The live page's own mark on a root whose tab bar the navigation glue has placed, or found none to place
+    // (tab-bar.js placeTabBar); until then the sheet finds the bar by the served page's structure (neutral.css).
+    if (globalThis.exact) delete attrs['data-exact-tab-bar-placed'];
     if (tag === 'img' && 'data-symbol-path' in attrs) delete attrs.src;
     if (tag === 'canvas' && 'data-surface' in attrs) { delete attrs.width; delete attrs.height; }
     if (tag === 'input' || tag === 'textarea') { delete attrs.value; attrs['.value'] = el.value; }
@@ -97,6 +101,13 @@ const NORMALIZED = `(() => {
     // A surface's box follows its host's content box once laid out (canvas2d-glue.js report, LLP 1056 D6).
     if (tag === 'canvas' && 'data-surface' in attrs) for (const p of ['top', 'right', 'bottom', 'left', 'width', 'height']) delete style[p];
     if (tag === 'canvas' && 'data-surface' in attrs) for (const p of Object.keys(style)) if (/^border-.*-radius$/.test(p)) delete style[p];
+    // What the glue writes on a surface as it runs, left out of the live page (the one with the glue's global): its bitmap's fit
+    // follows its host's (the same report), and a GPU surface is hidden until its first complete frame, or for good in a browser
+    // with no adapter (gpu-glue.js, LLP 1181 D13).
+    if (globalThis.exact && tag === 'canvas' && 'data-surface' in attrs) {
+      for (const p of ['object-fit', 'object-position']) if (style[p] === 'inherit') delete style[p];
+      if (style.visibility === 'hidden') delete style.visibility;
+    }
     const content = [];
     for (const n of el.childNodes) {
       if (n.nodeType === Node.ELEMENT_NODE) content.push(walk(n));
@@ -171,7 +182,7 @@ async function withDocument(location, drive, { wasmAfter = null, glueAfter = nul
     url = `http://127.0.0.1:${server.address().port}${location}`;
   }
   // A browser context of its own: no cookie, storage, cache or history of another test's
-  const suite = await cdpBrowser({ needs, args: [`--window-size=${width},${height}`, '--hide-scrollbars', DESKTOP_INPUT] });
+  const suite = await cdpBrowser({ needs, args: [`--window-size=${width},${height}`, DESKTOP_INPUT] });
   const { cdp, lines } = suite;
   lines.length = 0;
   try {
@@ -804,15 +815,11 @@ browserCheck('the ink on an accent fill is chosen for contrast in each scheme', 
 });
 
 // LLP 1081 stage 2: a symbol is drawn in its `color`, as the Apple hosts
-// draw a page symbol (130e009940), not the nearest accent (LLP 1116.003 D3.2
-// had it so): under an authored accent an unstyled symbol is still its
-// text's colour. Both targets' symbol sheets; an ink a native face or a bar
-// sets (`--exact-tint`) still wins.
-for (const sheet of ['host/web/glue.js', 'host/web-js/symbols.js']) browserCheck(`an untinted symbol is its text's colour (${sheet})`, async () => {
-  const style = symbolSheet(readFileSync(resolve(ROOT, sheet), 'utf8'));
+// draw a page symbol. An ink a native face or a bar sets (`--exact-tint`) wins.
+browserCheck("an untinted symbol is its text's colour", async () => {
   const shell = SHIPPED;
   const img = (id, css = '') => `<img id="${id}" data-symbol-path="M0 0h16v16H0Z" style="width:16px;height:16px;${css}">`;
-  const html = shell.replace('<div id="exact-root"></div>', `<style>${style}</style><div id="exact-root"><div style="--exact-accent:light-dark(#6652c5, #b5a4ff)"><div style="color-scheme:light">${img('light')}</div><div style="color-scheme:dark">${img('dark')}</div>${img('authored', '--exact-tint:rgb(255, 0, 0)')}</div>${img('unsaid')}<span id="system" style="color:var(--exact-accent, AccentColor)"></span></div>`).replace('<script type="module" src="./glue.js"></script>', '');
+  const html = shell.replace('<div id="exact-root"></div>', `<div id="exact-root"><div style="--exact-accent:light-dark(#6652c5, #b5a4ff)"><div style="color-scheme:light">${img('light')}</div><div style="color-scheme:dark">${img('dark')}</div>${img('authored', '--exact-tint:rgb(255, 0, 0)')}</div>${img('unsaid')}<span id="system" style="color:var(--exact-accent, AccentColor)"></span></div>`).replace('<script type="module" src="./glue.js"></script>', '');
   await withDocument('/', async tab => {
     const page = await tab(true);
     await page.until("document.readyState === 'complete'", 'symbol fixture');
@@ -826,11 +833,10 @@ for (const sheet of ['host/web/glue.js', 'host/web-js/symbols.js']) browserCheck
 
 // LLP 1081 stage 2: a symbol nobody tinted draws in its `color`, written
 // or inherited, a `light-dark()` one by its scheme and a later one at once; an ink set on it
-// (`--exact-tint`) still wins. Both targets' sheets.
-for (const sheet of ['host/web/glue.js', 'host/web-js/symbols.js']) browserCheck(`a symbol draws in its written colour (${sheet})`, async () => {
-  const style = symbolSheet(readFileSync(resolve(ROOT, sheet), 'utf8'));
+// (`--exact-tint`) still wins.
+browserCheck('a symbol draws in its written colour', async () => {
   const img = (id, css = '') => `<img id="${id}" data-symbol-path="M0 0h16v16H0Z" style="width:16px;height:16px;${css}">`;
-  const html = SHIPPED.replace('<div id="exact-root"></div>', `<style>${style}</style><div id="exact-root" style="--exact-accent:rgb(102, 82, 197)"><div id="ink" style="color:rgb(10, 20, 30)">${img('inherited')}${img('authored', '--exact-tint:rgb(255, 0, 0)')}${img('own', 'color:rgb(30, 20, 10)')}${img('cleared', 'color:inherit')}${img('refused', 'color:not-a-colour')}${['light', 'dark'].map(scheme => `<div style="color-scheme:${scheme};color:light-dark(rgb(1, 2, 3), rgb(4, 5, 6))">${img(scheme)}</div>`).join('')}</div></div>`).replace('<script type="module" src="./glue.js"></script>', '');
+  const html = SHIPPED.replace('<div id="exact-root"></div>', `<div id="exact-root" style="--exact-accent:rgb(102, 82, 197)"><div id="ink" style="color:rgb(10, 20, 30)">${img('inherited')}${img('authored', '--exact-tint:rgb(255, 0, 0)')}${img('own', 'color:rgb(30, 20, 10)')}${img('cleared', 'color:inherit')}${img('refused', 'color:not-a-colour')}${['light', 'dark'].map(scheme => `<div style="color-scheme:${scheme};color:light-dark(rgb(1, 2, 3), rgb(4, 5, 6))">${img(scheme)}</div>`).join('')}</div></div>`).replace('<script type="module" src="./glue.js"></script>', '');
   await withDocument('/', async tab => {
     const page = await tab(true);
     await page.until("document.readyState === 'complete'", 'symbol fixture');

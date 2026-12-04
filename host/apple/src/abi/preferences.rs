@@ -14,11 +14,17 @@ use std::ffi::c_void;
 impl<D: DataSource> Bridge<D> {
     /// The modes of subsequent boots (`exact_launch_modes`): bit 0 omits layout-only boxes inside quiet collection
     /// rows (LLP 1171 D4), bit 1 turns on stage 5's owner layout (`Kernel::set_owner_layout`), bit 2 says the host
-    /// marks the person's acts, so the session keeps the budget of geometry corrections (LLP 1123 D6).
+    /// marks the person's acts, so the session keeps the budget of geometry corrections (LLP 1123 D6), and bit 3
+    /// enables binary batch wire encoding (`0xEB 0x01`) for subsequent replies.
     pub fn set_launch_modes(&mut self, bits: u32) {
         self.launch_layout.flat_nodes = bits & 1 != 0;
         self.launch_layout.owner_layout = bits & 2 != 0;
         self.launch_layout.mark_inputs = bits & 4 != 0;
+        self.binary_wire = bits & 8 != 0;
+    }
+
+    pub(crate) fn binary_wire(&self) -> bool {
+        self.binary_wire
     }
 
     /// Frame tasks at their presentation target after timer admission.
@@ -366,9 +372,25 @@ impl<D: DataSource> Bridge<D> {
         self.app_module = later.map(|later| crate::app_module::handler(later, ctx));
         self.app_call = call.map(|call| crate::app_module::caller(call, ctx));
         self.adopt_app_module();
+        if self.should_hold_modules() {
+            if let Some(host) = &mut self.host {
+                host.runner_mut().hold_modules();
+            }
+        }
         if changed {
             self.watch_view_bindings();
         }
+    }
+
+    /// Whether a runner made now waits for the app's module
+    /// (`Runner::hold_modules`): the session has one, and neither
+    /// `bind_extensions` nor `data_ready` has told the bridge that
+    /// `prepareAppModule` ran (the main-thread turn after first pixel, LLP
+    /// 1067.000 D8).
+    pub(super) fn should_hold_modules(&self) -> bool {
+        !self.data_ready_called
+            && self.bound.is_none()
+            && (self.app_module.is_some() || self.app_call.is_some())
     }
 
     fn watches_view_bindings(&self) -> bool {

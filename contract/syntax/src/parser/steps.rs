@@ -123,6 +123,7 @@ impl Parser {
                         | Step::AnswerFetch { .. }
                         | Step::AnswerStream { .. }
                         | Step::AnswerSource { .. }
+                        | Step::HoldFetch { .. }
                         | Step::Prefer { .. }
                         | Step::PreferExtension { .. }
                 )
@@ -172,6 +173,7 @@ impl Parser {
                 Step::Rotate { .. } => Some("`rotate` waits for the scene on the wall clock, so it cannot run in a `perf` block".to_string()),
                 Step::Fold { .. } => Some("`fold` waits for the simulator hinge on the wall clock, so it cannot run in a `perf` block".to_string()),
                 Step::Background { .. } => Some("`background` waits on iOS and the wall clock, so it cannot run in a `perf` block".to_string()),
+                Step::AwaitKeyboard { .. } => Some("`await keyboard` waits on the wall clock, so it cannot run in a `perf` block".to_string()),
                 Step::Session { .. } => Some("a `perf` block measures one session's work: put `session` before the block".to_string()),
                 // `clock +N real`, `clock held` and `clock until` let real
                 // time pass while the agent's clock stands.
@@ -511,8 +513,6 @@ impl Parser {
         };
         self.next();
         let step = match word.as_str() {
-            "tap" if self.at_ident("midi") => return self.tap_midi(span),
-            "tap" if self.at_ident("listed") => return self.tap_listed(span),
             "prefer" if self.at_ident("midi") => return self.prefer_midi(span),
             "prefer" => {
                 // A module's permission is dotted (`permission.notifications`).
@@ -588,128 +588,7 @@ impl Parser {
                 target: self.str_lit("a testId")?,
                 span,
             },
-            "tap" => {
-                let target = self.str_lit("a testId")?;
-                if target.starts_with('@') {
-                    self.ticket_step(&target, span, false)?
-                } else if self.at_ident("drag") {
-                    self.next();
-                    return self.drag_step(target, span);
-                } else {
-                let form = match self.peek_kind().clone() {
-                    TokenKind::Ident(w) if w == "hover" || w == "dblclick" || w == "contextmenu" || w == "into" || w == "pinch" || w == "swipe" || w == "wheel" => {
-                        self.next();
-                        match w.as_str() {
-                            "hover" => TapForm::Hover,
-                            "dblclick" if self.at_ident("touch") => { self.next(); TapForm::DoubleTap }
-                            "dblclick" => TapForm::Dblclick,
-                            "contextmenu" => TapForm::Contextmenu,
-                            "pinch" => {
-                                // `tap "id" pinch <scale> [at x y]` (stocks: the agent op, refused as a newline).
-                                let scale = self.step_number("the pinch's scale, a number greater than 0")?;
-                                if !scale.is_finite() || scale <= 0.0 {
-                                    return self.err(
-                                        "syntax-expected-step",
-                                        "`pinch` takes a scale greater than 0",
-                                    );
-                                }
-                                let at = if self.at_ident("at") {
-                                    self.next();
-                                    Some((
-                                        self.step_number("the pinch's x in the node's box")?,
-                                        self.step_number("the pinch's y in the node's box")?,
-                                    ))
-                                } else {
-                                    None
-                                };
-                                TapForm::Pinch { scale, at }
-                            }
-                            // `tap "id" swipe <direction> [at x y]`: the platform's discrete swipe (LLP 1057.001 §8.3).
-                            "swipe" => {
-                                let direction = match self.peek_kind().clone() {
-                                    TokenKind::Ident(d) if ["left", "right", "up", "down"].contains(&d.as_str()) => {
-                                        self.next();
-                                        d
-                                    }
-                                    _ => {
-                                        return self.err(
-                                            "syntax-expected-step",
-                                            "`swipe` takes a direction: left, right, up or down",
-                                        )
-                                    }
-                                };
-                                let at = if self.at_ident("at") {
-                                    self.next();
-                                    Some((
-                                        self.step_number("the swipe's x in the node's box")?,
-                                        self.step_number("the swipe's y in the node's box")?,
-                                    ))
-                                } else {
-                                    None
-                                };
-                                TapForm::Swipe { direction, at }
-                            }
-                            // `tap "id" wheel <dx> <dy>`: the agent's wheel, so a Mac's scroll can be tested.
-                            "wheel" => {
-                                let dx = self.step_number("the wheel's dx, in points")?;
-                                let dy = self.step_number("the wheel's dy, in points")?;
-                                if !dx.is_finite() || !dy.is_finite() {
-                                    return self.err("syntax-expected-step", "`wheel` takes two finite deltas");
-                                }
-                                TapForm::Wheel { dx, dy }
-                            }
-                            _ => TapForm::Into(self.str_lit("the row's key")?),
-                        }
-                    }
-                    TokenKind::Ident(w) if w == "mediasession" => self.tap_media_session()?,
-                    TokenKind::Ident(w) if w == "drop" => {
-                        self.next();
-                        let (mut files, mut text, mut url) = (Vec::new(), None, None);
-                        loop {
-                            if self.at_ident("file") {
-                                self.next();
-                                files.push(self.str_lit("the dropped file's path")?);
-                            } else if self.at_ident("text") && text.is_none() {
-                                self.next();
-                                text = Some(self.str_lit("the dropped text")?);
-                            } else if self.at_ident("url") && url.is_none() {
-                                self.next();
-                                url = Some(self.str_lit("the dropped link")?);
-                            } else {
-                                break;
-                            }
-                        }
-                        if files.is_empty() && text.is_none() && url.is_none() {
-                            return self.err("syntax-expected-step", "`drop` takes what the drag carries: `file \"path\"` (from the test file's folder), `text \"…\"` or `url \"…\"`, as `tap \"zone\" drop text \"Mount Fuji\"`");
-                        }
-                        TapForm::Drop { files, text, url }
-                    }
-                    TokenKind::Ident(w) if w == "history" => {
-                        self.next();
-                        let delta = self.step_number("the history delta, a nonzero integer")?;
-                        if delta == 0.0 || delta.fract() != 0.0
-                            || !(i32::MIN as f64..=i32::MAX as f64).contains(&delta)
-                        {
-                            return self.err("syntax-expected-step", "`history` takes a nonzero 32-bit integer");
-                        }
-                        TapForm::History(delta as i32)
-                    }
-                    _ => TapForm::Press,
-                };
-                let modifiers = if form == TapForm::Press && self.at_ident("modifiers") {
-                    self.next();
-                    self.str_lit("the modifiers held, as \"Shift+Meta\"")?
-                } else {
-                    String::new()
-                };
-                Step::Tap {
-                    target,
-                    form,
-                    modifiers,
-                    span,
-                }
-                }
-            }
+            "tap" => self.tap_step(span)?,
             "type" => {
                 let target = self.str_lit("a testId")?;
                 if target.starts_with('@') {
@@ -837,6 +716,8 @@ impl Parser {
                 }
                 Step::Background { ms: ms as u32, span }
             }
+            "keyboard" => self.keyboard_step(span)?,
+            "await" => self.await_step(span)?,
             "clock" => {
                 let arg = match self.peek_kind().clone() {
                     TokenKind::Ident(w) if w == "settle" || w == "data" => {
@@ -1123,6 +1004,8 @@ impl Parser {
                 let prefix = self.launch_str("drop stream", "a URL prefix")?;
                 Step::DropStream { prefix, span }
             }
+            "hold" => self.hold_or_release_fetch(true, span)?,
+            "release" => self.hold_or_release_fetch(false, span)?,
             "answer" if self.at_ident("source") => {
                 self.next();
                 let source = self.ident()?.0;
@@ -1362,7 +1245,7 @@ impl Parser {
                 return Err(SyntaxError {
                     id: "syntax-expected-step",
                     message: format!(
-                    "expected `tap`, `scroll`, `type`, `pick`, `authorize`, `presence`, `clock`, `fold`, `rotate`, `resize`, `reload`, `close`, `back`, `session`, `screenshot`, `prefer`, `request`, `expect`, or a launch line (`size`, `epoch`, `time-zone`, `locale`, `seed`, `signed-in`, `secret`, `stored`, `fresh`, `before data`), found `{other}`"
+                    "expected `tap`, `scroll`, `type`, `pick`, `authorize`, `presence`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `session`, `screenshot`, `prefer`, `request`, `expect`, or a launch line (`size`, `epoch`, `time-zone`, `locale`, `seed`, `signed-in`, `secret`, `stored`, `fresh`, `before data`), found `{other}`"
                 ),
                     span,
                 })
@@ -1372,7 +1255,7 @@ impl Parser {
         Ok(step)
     }
 
-    fn tap_listed(&mut self, span: Span) -> R<Step> {
+    pub(super) fn tap_listed(&mut self, span: Span) -> R<Step> {
         self.next(); // `listed`
         let (state, _) = self.ident()?;
         let key = self.str_lit("the listed entry's key")?;
@@ -1404,7 +1287,9 @@ impl Parser {
         let choice = if matches!(
             self.peek_kind(),
             TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof
-        ) {
+        ) || (self.at_ident("at")
+            && matches!(self.peek2(), TokenKind::Number(_) | TokenKind::Punct("-")))
+        {
             None
         } else {
             let tok = self.next();
@@ -1422,7 +1307,6 @@ impl Parser {
                 }
             }
         };
-        self.newline()?;
         Ok(Step::TapListed {
             state,
             key,

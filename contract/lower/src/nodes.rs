@@ -486,7 +486,12 @@ impl Lowerer<'_> {
         let (expanded, children) = match grouped {
             Some(style) => {
                 listed = [grouped::list_rows(style, *span), expanded.to_vec()].concat();
-                sections = Some(grouped::sections(style, children, &|a| self.class_rows(a))?);
+                sections = Some(grouped::sections(
+                    style,
+                    children,
+                    &|a| self.class_rows(a),
+                    &self.declaration_arms,
+                )?);
                 (
                     listed.as_slice(),
                     sections.as_deref().expect("sections just set"),
@@ -593,6 +598,14 @@ impl Lowerer<'_> {
                     *span,
                 );
             }
+        }
+        // @ref LLP 1039 D11 — only the root `main` hears `keyboardgeometrychange`.
+        if has(&["keyboardgeometrychange"]) && !(first && tag == "main") {
+            return err(
+                "lower-keyboardgeometrychange-root",
+                "`keyboardgeometrychange` belongs to the root `main`",
+                *span,
+            );
         }
         crate::aspect_fit::check(first, expanded, *span)?;
         crate::overscan::check(first, expanded)?;
@@ -853,6 +866,7 @@ impl Lowerer<'_> {
             if crate::handlers::swipe::skipped(tag, a) {
                 continue;
             }
+            let whole = states.as_ref().is_none_or(|s| index < s.base_len);
             if let Err(e) = self.attr(
                 tag,
                 contract_syntax::payload_control(tag, attrs),
@@ -863,6 +877,7 @@ impl Lowerer<'_> {
                 &mut handlers,
                 &mut surface,
                 &font,
+                whole,
             ) {
                 self.errors.push(native::name_the_fix(n, e));
             }
@@ -988,6 +1003,7 @@ impl Lowerer<'_> {
                 &mut handlers,
                 &mut surface,
                 font,
+                false,
             ) {
                 self.errors.push(native::name_the_fix(n, e));
             }
@@ -1320,6 +1336,7 @@ impl Lowerer<'_> {
                     &mut handlers,
                     &mut surface,
                     &font,
+                    false,
                 )?;
                 if self.sites.is_none() {
                     continue;

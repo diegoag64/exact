@@ -452,6 +452,8 @@ package final class TextSelection {
     /// The paragraph the last press landed in: its release follows a link there.
     private weak var pressed: NodeView?
     private var clickOrigin: NSPoint?
+    /// The press in `window` ends: its release follows no link.
+    func endPress(in window: NSWindow?) { if pressed?.window === window { pressed = nil } }
     func begin(_ node: NodeView, event: NSEvent) {
         requested = nil
         pressed = node
@@ -862,12 +864,15 @@ package final class TextSelection {
             }
             return
         }
-        guard !dragged, pressed === node, let url = link(node, at: node.local(event.locationInWindow)) else { return }
-        if node.pressReaderAtom(url) { return } // an inline atom's press (LLP 1045.000 D7)
-        // A route of this app navigates in it; the containing app owns the
-        // rest (local Markdown, anchors, browser URLs); no arbitrary URL
-        // scheme is launched by the presenter.
-        presenter?.session?.follow(url)
+        guard !dragged, pressed === node, let link = node.inlineLinkTarget(at: node.local(event.locationInWindow)) else { return }
+        if node.pressReaderAtom(link.href) { return } // an inline atom's press (LLP 1045.000 D7)
+        // An inert or disabled link is left alone, as the keyboard leaves it (`canActivateInline`).
+        guard link.enabled else { return }
+        // A route of this app navigates in it, or in the window the link's
+        // `target` names (LLP 1030.004 D1); the containing app owns the rest
+        // (local Markdown, anchors, browser URLs); no arbitrary URL scheme is
+        // launched by the presenter.
+        presenter?.session?.follow(link.href, target: link.target)
     }
 
     private func logicalList(_ node: NodeView) -> NodeView? {
@@ -1088,8 +1093,6 @@ package final class TextSelection {
         return min(max(at, range.location), range.location + range.length - 1)
     }
 
-    private func link(_ node: NodeView, at point: NSPoint) -> String? { node.inlineLink(at: point) }
-
     /// Over the paragraph's own paint: the selection's fill, which covers
     /// the ink and any inline background inside it, then the selected glyphs
     /// in the selection's colour, or in their own where they keep it (`ink`),
@@ -1103,15 +1106,20 @@ package final class TextSelection {
         var paint = spec, changed = false
         for i in paint.runs.indices where !(keepsFixed && paint.runs[i].fixedInk) {
             let run = paint.runs[i]
-            guard run.underlined || !run.decoration.isEmpty || run.underlineColor != nil || run.strikeColor != nil else { continue }
+            guard run.underlined || !run.decoration.isEmpty || !run.decorationSpec.isDefault else { continue }
             func opaque(_ color: [Double]?) -> [Double]? {
                 guard var color, color.count == 4, color[3] > 0, color[3] < 255 else { return color }
                 color[3] = 255; changed = true
                 return color
             }
             paint.runs[i].color = opaque(run.color ?? spec.color)
-            paint.runs[i].underlineColor = opaque(run.underlineColor)
-            paint.runs[i].strikeColor = opaque(run.strikeColor)
+            paint.runs[i].decorationSpec.own.color = opaque(run.decorationSpec.own.color)
+            if paint.runs[i].decorationSpec.underline != nil {
+                paint.runs[i].decorationSpec.underline?.color = opaque(run.decorationSpec.underline?.color)
+            }
+            if paint.runs[i].decorationSpec.strike != nil {
+                paint.runs[i].decorationSpec.strike?.color = opaque(run.decorationSpec.strike?.color)
+            }
         }
         let indices = Set(lines.map(\.line))
         var repainted: [Int: CTLine] = [:]

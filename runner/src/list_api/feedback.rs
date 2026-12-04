@@ -125,6 +125,10 @@ pub struct CollectionFill {
     /// dispatches and carry its lineage. Not carried on the wire, so a report decoded from
     /// bytes carries none.
     pub act: bool,
+    /// Continue realizing newly visible rows exposed after post-layout
+    /// `measure_laid_out_rows` shrank estimated heights in the same host turn.
+    /// Not carried on the wire.
+    pub continue_visible: bool,
 }
 /// A mounted row; unmounted keys and records never cross the host seam.
 #[derive(Debug, Clone, PartialEq)]
@@ -301,13 +305,8 @@ impl CollectionFeedback {
     /// the optional f64 actual view offset.
     /// Main and cross are the list's axes. No keys, strings, or JSON parsing.
     pub fn encode_with(&self, fill: CollectionFill) -> Result<Vec<u8>, FeedbackError> {
-        self.validate()?;
-        if !fill.velocity.is_finite()
-            || fill
-                .view_offset
-                .is_some_and(|n| !n.is_finite() || n.abs() > f32::MAX as f64)
-            || fill.limit == Some(u32::MAX)
-        {
+        self.validate_with_fill(fill)?;
+        if fill.limit == Some(u32::MAX) {
             return Err(FeedbackError);
         }
         let mut w = Writer::default();
@@ -364,8 +363,15 @@ impl CollectionFeedback {
     /// Decode once in the common runner layer. Reject trailing/truncated bytes,
     /// duplicate wrappers, zero identities, and invalid numbers before mutation.
     pub fn decode_with_fill(bytes: &[u8]) -> Result<(Self, CollectionFill), FeedbackError> {
+        let (facts, fill) = Self::decode_packet(bytes)?;
+        facts.validate_with_fill(fill)?;
+        Ok((facts, fill))
+    }
+
+    /// Decode the packet structure, retaining its view for geometry diagnostics.
+    pub(crate) fn decode_packet(bytes: &[u8]) -> Result<(Self, CollectionFill), FeedbackError> {
         let mut r = Reader::new(bytes);
-        let out = (|| -> Result<(Self, CollectionFill), exact_plan::PlanError> {
+        (|| -> Result<(Self, CollectionFill), exact_plan::PlanError> {
             if r.u32()? != 4 {
                 return Err(exact_plan::PlanError::BadCount(0));
             }
@@ -403,6 +409,7 @@ impl CollectionFeedback {
                 animating: flags & 128 != 0,
                 view_offset: None,
                 act: false,
+                continue_visible: false,
             };
             let count = r.u32()? as usize;
             if count
@@ -438,17 +445,19 @@ impl CollectionFeedback {
             };
             Ok((facts, fill))
         })()
-        .map_err(|_| FeedbackError)?;
-        out.0.validate()?;
-        if !out.1.velocity.is_finite()
-            || out
-                .1
+        .map_err(|_| FeedbackError)
+    }
+
+    pub(crate) fn validate_with_fill(&self, fill: CollectionFill) -> Result<(), FeedbackError> {
+        self.validate()?;
+        if !fill.velocity.is_finite()
+            || fill
                 .view_offset
                 .is_some_and(|n| !n.is_finite() || n.abs() > f32::MAX as f64)
         {
             return Err(FeedbackError);
         }
-        Ok(out)
+        Ok(())
     }
     pub(crate) fn validate(&self) -> Result<(), FeedbackError> {
         let valid = |n: f64| n.is_finite() && n >= 0.0 && n <= f32::MAX as f64;

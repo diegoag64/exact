@@ -74,7 +74,7 @@ pub(crate) fn page_at(
         html.replace_range(at..stop, with);
         Ok(())
     };
-    let lang = lang_attr(shell, &rendered.document.lang);
+    let lang = lang_attr(&rendered.document.lang);
     cut(
         &mut html,
         "<html",
@@ -204,17 +204,29 @@ fn disable_manifest_theme_colors(html: &str) -> String {
 
 /// The JavaScript runtime's capture script (LLP 1048.001 D5, as
 /// `capture()`): presses and edits before activation, replayed after
-/// adoption. It also starts the runtime, by the page's policy
-/// ([`activate_js`]): an `eager` page's after its first paint, once the
-/// document is parsed; an `idle` page's when the browser is idle after
-/// `load`; an `interaction` page's at the first press or edit, or at once
-/// where the device keeps a secret (LLP 1048.003 D5); every page's at a
-/// press that comes first; and, in a development build, whose head says it
-/// admits agent mode (`<meta name="exact-agent">`, LLP 1069.007 D2), every
-/// page's once the document is parsed where the query asks for agent mode
-/// (`agent` alone or `agent=1`). Once the browser is idle after first paint
-/// it also loads the page module the head names (`<meta name="exact-native">`,
-/// LLP 1067 D5) and calls its `connect`, on every page not under the agent.
+/// adoption, and each key that may be a rendered shortcut's
+/// (`button[aria-keyshortcuts]`), which the input piece gives to the
+/// shortcut rule as it starts. It also starts the runtime, by the page's
+/// policy ([`activate_js`]): an `eager` page's after its first paint, once
+/// the document is parsed; an `idle` page's when the browser is idle after
+/// `load`; an `interaction` page's at the first press, edit or such key, or
+/// at once where the device keeps a secret (LLP 1048.003 D5); every page's
+/// at a press or such a key that comes first; that of a page served at a
+/// path that is not its own (`data-path` on its checkpoint, LLP 1048.000
+/// D6) as an `eager` page's, whatever its policy; and, in a development build,
+/// whose head says it admits agent mode (`<meta name="exact-agent">`, LLP
+/// 1069.007 D2), every page's once the document is parsed where the query
+/// asks for agent mode (`agent` alone or `agent=1`). If the load fails, the
+/// capture script drops the queued presses and keys, keeps the edits, and
+/// retries at the reader's next press, edit or such key. Once the browser is
+/// idle after first paint, the script loads the page module named in the head
+/// (`<meta name="exact-native">`, LLP 1067 D5) and calls its `connect` on
+/// every page not under the agent.
+/// First paint is the browser's first paint entry
+/// ([Paint Timing](https://w3c.github.io/paint-timing/)) or, if it comes
+/// first, 250 ms after the second frame that follows `load`: a browser
+/// records no entry for a page that draws nothing, and WebKit none until a
+/// page draws text or an image.
 pub fn capture_js() -> &'static str {
     concat!(
         include_str!("../../web/scheme.js"),
@@ -453,25 +465,14 @@ fn preloads(shell: &str, places: &Places) -> Vec<(usize, usize)> {
     found
 }
 
-/// A rendered page's `<html lang>` value, escaped: the language of the
-/// strings table the render resolved, or, for a plan with no table (`lang`
-/// is empty), the one the shell carries, which the build wrote from the
-/// manifest's `lang` (LLP 1115.000 D4.6).
-fn lang_attr(shell: &str, lang: &str) -> String {
-    if !lang.is_empty() {
-        return lang
-            .replace('&', "&amp;")
-            .replace('"', "&quot;")
-            .replace('<', "&lt;");
-    }
-    // As the build wrote it, escaped already.
-    let tag = shell
-        .find("<html")
-        .and_then(|at| shell[at..].find('>').map(|end| &shell[at..at + end]));
-    tag.and_then(|tag| tag.split(" lang=\"").nth(1))
-        .and_then(|value| value.split('"').next())
-        .unwrap_or("")
-        .to_string()
+/// A rendered page's `<html lang>` value, escaped: supplied by the plan
+/// (the resolved strings table, else `Plan::manifest_lang()`, defaulting
+/// to `"en"`; LLP 1069.000 D2, LLP 1115.000 D4.6).
+fn lang_attr(lang: &str) -> String {
+    let lang = if lang.is_empty() { "en" } else { lang };
+    lang.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
 }
 
 /// One of the shell's `modulepreload` lines (`<link …>\n`), marked
@@ -508,7 +509,7 @@ pub(crate) fn head_js(
     scroll: bool,
 ) -> String {
     let at = &js.at;
-    let lang = lang_attr(shell, lang);
+    let lang = lang_attr(lang);
     let mut out = String::with_capacity(at.root + 1024);
     out.push_str(&shell[..at.html.0]);
     let _ = std::fmt::Write::write_fmt(
@@ -618,7 +619,7 @@ pub(crate) fn body_after_boot_js(
         &rendered.digest,
         rendered.activate,
         &rendered.wake,
-        &rendered.checkpoint,
+        (&rendered.state.location, &rendered.checkpoint),
         checkpoints,
     );
     out.push_str(&crate::direct::close_after_boot(
@@ -692,17 +693,26 @@ pub(crate) fn body_open_js(
 }
 
 /// [`body_js`] from the root's `</div>`: the rest of the shell, with the
-/// checkpoint in the entry's place.
+/// checkpoint in the entry's place. Its element names the page's path
+/// (`data-path`: the checkpoint's `location` as the runtime compares it
+/// with the browser's, [`canonical_location`](exact_web::document::canonical_location)
+/// without its query), which the capture script reads.
 pub(crate) fn body_close_js(
     shell: &str,
     js: &Js,
     digest: &str,
     activate: exact_plan::ActivatePolicy,
     wake: &str,
-    checkpoint: &str,
+    (location, checkpoint): (&str, &str),
     checkpoints: Option<&Checkpoints>,
 ) -> String {
     let (src, checkpoint) = deferred::checkpoint(checkpoint, activate, checkpoints);
+    let canonical = exact_web::document::canonical_location(location);
+    let path = escape_attr(
+        canonical
+            .split_once('?')
+            .map_or(&canonical, |(path, _)| path),
+    );
     let at = &js.at;
     let mut out = String::with_capacity(shell.len() - at.root + checkpoint.len() + 256);
     out.push_str("</div>");
@@ -721,7 +731,7 @@ pub(crate) fn body_close_js(
     let _ = std::fmt::Write::write_fmt(
         &mut out,
         format_args!(
-            "<script type=\"application/vnd.exact.checkpoint\" data-digest=\"{}\" data-activate=\"{}\" data-entry=\"{}\"{}{src}>{}</script>",
+            "<script type=\"application/vnd.exact.checkpoint\" data-digest=\"{}\" data-activate=\"{}\" data-path=\"{path}\" data-entry=\"{}\"{}{src}>{}</script>",
             digest,
             activate_js(activate),
             &shell[at.entry_url.clone()],
@@ -1171,6 +1181,30 @@ pub(crate) const LAUNCH: &str = " data-exact-launch>";
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_js_pages_checkpoint_names_its_document_path() {
+        let shell = "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<base href=\"/\">\n<title>Blog</title>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<div id=\"exact-root\"></div>\n<script type=\"module\" data-entry src=\"./app.js\"></script>\n";
+        let js = Js::of(shell).unwrap();
+        for (location, path) in [
+            ("/", "/"),
+            ("/site/docs", "/site/docs"),
+            ("/site//docs/?q=guide", "/site/docs"),
+            ("/books/a&b|c", "/books/a&amp;b%7Cc"),
+        ] {
+            let checkpoint = serde_json::json!({ "location": location }).to_string();
+            let html = body_close_js(
+                shell,
+                &js,
+                "0",
+                exact_plan::ActivatePolicy::Interaction,
+                "",
+                (location, &checkpoint),
+                None,
+            );
+            assert!(html.contains(&format!(" data-path=\"{path}\" ")), "{html}");
+        }
+    }
+
     /// A streamed page's head went before its render found the page's
     /// scroller: the rest marks `<html>` with the one script the CSP admits.
     #[test]
@@ -1381,7 +1415,7 @@ mod tests {
     fn a_page_head_leaves_out_the_seams_preload() {
         let shell = "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<base href=\"/\">\n<title>Site</title>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<link rel=\"modulepreload\" href=\"./app.js\">\n<link rel=\"modulepreload\" href=\"./ts-data.js\" data-exact-asks>\n<style></style>\n<div id=\"exact-root\"></div>\n<script type=\"module\" data-entry src=\"./app.js\"></script>\n";
         let js = Js::of(shell).unwrap();
-        let head = head_js(shell, &js, "", "ltr", true, false);
+        let head = head_js(shell, &js, "en", "ltr", true, false);
         assert!(
             head.contains("<link rel=\"modulepreload\" href=\"./app.js\" fetchpriority=\"low\">\n"),
             "{head}"
@@ -1389,19 +1423,21 @@ mod tests {
         assert!(!head.contains("ts-data.js"), "{head}");
     }
 
-    /// LLP 1115.000 D4.6: a rendered page keeps the manifest's `lang`, which
-    /// the build wrote on the shell, when its plan has no strings table to
-    /// name a language (`lang` empty); a resolved table's language still wins.
+    /// LLP 1069.000 D2, LLP 1115.000 D4.6: a rendered page's `<html lang>`
+    /// comes from the plan (resolved table, else `Plan::manifest_lang()`,
+    /// defaulting to `"en"`), never from the shell's `<html lang>`.
     #[test]
-    fn a_rendered_page_keeps_the_shells_lang_when_the_plan_names_none() {
+    fn a_rendered_page_uses_the_plans_lang_over_the_shells() {
         let shell = "<!doctype html>\n<html lang=\"pt-BR\">\n<meta charset=\"utf-8\">\n<base href=\"/\">\n<title>Olá</title>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<style></style>\n<div id=\"exact-root\"></div>\n<script type=\"module\" data-entry src=\"./app.js\"></script>\n";
         let js = Js::of(shell).unwrap();
+        let head = head_js(shell, &js, "en", "ltr", true, false);
+        assert!(head.contains("<html lang=\"en\" dir=\"ltr\">"), "{head}");
         let head = head_js(shell, &js, "", "ltr", true, false);
-        assert!(head.contains("<html lang=\"pt-BR\" dir=\"ltr\">"), "{head}");
+        assert!(head.contains("<html lang=\"en\" dir=\"ltr\">"), "{head}");
         let head = head_js(shell, &js, "fr", "ltr", true, false);
         assert!(head.contains("<html lang=\"fr\" dir=\"ltr\">"), "{head}");
-        assert_eq!(lang_attr("<html lang=\"pt-BR\">", ""), "pt-BR");
-        assert_eq!(lang_attr("<html>", ""), "");
-        assert_eq!(lang_attr("<html lang=\"en\">", "a\"b"), "a&quot;b");
+        assert_eq!(lang_attr(""), "en");
+        assert_eq!(lang_attr("pt-BR"), "pt-BR");
+        assert_eq!(lang_attr("a\"b"), "a&quot;b");
     }
 }

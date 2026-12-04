@@ -104,11 +104,63 @@ unsafe impl Sync for Reader {}
 static READER: OnceLock<Option<Reader>> = OnceLock::new();
 
 /// A question: the face's numbers and the width, its slant and whether it
-/// wraps, its file, axes and features, and the text.
-type Asked = ([u32; 5], bool, bool, String, String);
+/// wraps, its family, axes, features, and the text.
+#[derive(PartialEq, Eq)]
+struct Asked {
+    nums: [u32; 5],
+    italic: bool,
+    multiline: bool,
+    family: String,
+    axes: String,
+    features: String,
+    text: String,
+}
+
+impl Asked {
+    fn hash_borrowed(
+        nums: [u32; 5],
+        italic: bool,
+        multiline: bool,
+        family: &str,
+        axes: &str,
+        features: &str,
+        text: &str,
+    ) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        nums.hash(&mut h);
+        italic.hash(&mut h);
+        multiline.hash(&mut h);
+        family.hash(&mut h);
+        axes.hash(&mut h);
+        features.hash(&mut h);
+        text.hash(&mut h);
+        h.finish()
+    }
+
+    fn matches(
+        &self,
+        nums: [u32; 5],
+        italic: bool,
+        multiline: bool,
+        family: &str,
+        axes: &str,
+        features: &str,
+        text: &str,
+    ) -> bool {
+        self.nums == nums
+            && self.italic == italic
+            && self.multiline == multiline
+            && self.family == family
+            && self.axes == axes
+            && self.features == features
+            && self.text == text
+    }
+}
+
 /// Every question asked so far, with its answer. Emptied when it grows
 /// large: a form asks a handful, a field typed into one a key.
-static MEMO: Mutex<Option<HashMap<Asked, [f32; 3]>>> = Mutex::new(None);
+static MEMO: Mutex<Option<HashMap<u64, Vec<(Asked, [f32; 3])>>>> = Mutex::new(None);
 const MEMO_MOST: usize = 512;
 
 /// `Fields.measure(size, weight, flags, spacing, line, family, axes, features, text, width)`.
@@ -168,6 +220,23 @@ pub unsafe fn attach(env: *mut JNIEnv, scale: f32) {
 /// # Safety
 /// `env` is the JNI call's.
 pub unsafe fn java(env: *mut JNIEnv, s: &str) -> jstring {
+    // Every UTF-8 byte encodes to at most one UTF-16 code unit.
+    if s.len() <= 128 {
+        let mut units = [0u16; 128];
+        let mut len = 0;
+        if s.is_ascii() {
+            for &b in s.as_bytes() {
+                units[len] = u16::from(b);
+                len += 1;
+            }
+        } else {
+            for u in s.encode_utf16() {
+                units[len] = u;
+                len += 1;
+            }
+        }
+        return ((**env).NewString.expect("jni"))(env, units.as_ptr(), len as i32);
+    }
     let units: Vec<u16> = s.encode_utf16().collect();
     ((**env).NewString.expect("jni"))(env, units.as_ptr(), units.len() as i32)
 }
@@ -183,7 +252,16 @@ pub unsafe fn text(env: *mut JNIEnv, s: jstring) -> String {
         return String::new();
     }
     let n = ((**env).GetStringLength.expect("jni"))(env, s).max(0);
-    let mut units = vec![0u16; n as usize];
+    if n == 0 {
+        return String::new();
+    }
+    let len = n as usize;
+    if len <= 128 {
+        let mut units = [0u16; 128];
+        ((**env).GetStringRegion.expect("jni"))(env, s, 0, n, units.as_mut_ptr());
+        return String::from_utf16_lossy(&units[..len]);
+    }
+    let mut units = vec![0u16; len];
     ((**env).GetStringRegion.expect("jni"))(env, s, 0, n, units.as_mut_ptr());
     String::from_utf16_lossy(&units)
 }
@@ -251,22 +329,39 @@ impl Bridge {
 
 impl FieldMetrics for Bridge {
     fn measure(&self, face: &FieldFace, text: &str, width: Option<f32>) -> [f32; 3] {
-        let key: Asked = (
-            [
-                face.size.to_bits(),
-                u32::from(face.weight),
-                face.spacing.to_bits(),
-                face.line.to_bits(),
-                width.map_or(u32::MAX, f32::to_bits),
-            ],
+        let nums = [
+            face.size.to_bits(),
+            u32::from(face.weight),
+            face.spacing.to_bits(),
+            face.line.to_bits(),
+            width.map_or(u32::MAX, f32::to_bits),
+        ];
+        let hash = Asked::hash_borrowed(
+            nums,
             face.italic,
             face.multiline,
-            format!("{}\0{}\0{}", face.family, face.axes, face.features),
-            text.to_owned(),
+            &face.family,
+            &face.axes,
+            &face.features,
+            text,
         );
-        let known = |memo: &Option<HashMap<Asked, [f32; 3]>>| memo.as_ref()?.get(&key).copied();
-        if let Some(answer) = known(&MEMO.lock().unwrap_or_else(|e| e.into_inner())) {
-            return answer;
+        {
+            let memo = MEMO.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(bucket) = memo.as_ref().and_then(|m| m.get(&hash)) {
+                if let Some((_, answer)) = bucket.iter().find(|(k, _)| {
+                    k.matches(
+                        nums,
+                        face.italic,
+                        face.multiline,
+                        &face.family,
+                        &face.axes,
+                        &face.features,
+                        text,
+                    )
+                }) {
+                    return *answer;
+                }
+            }
         }
         // SAFETY: the reader's class and method were found by `attach`.
         let answer = unsafe { Bridge::ask(face, text, width) }.unwrap_or_else(|| {
@@ -284,12 +379,26 @@ impl FieldMetrics for Bridge {
             };
             [across * face.size * 0.5, lines * line, face.size]
         });
+        let key = Asked {
+            nums,
+            italic: face.italic,
+            multiline: face.multiline,
+            family: face.family.clone(),
+            axes: face.axes.clone(),
+            features: face.features.clone(),
+            text: text.to_owned(),
+        };
         let mut memo = MEMO.lock().unwrap_or_else(|e| e.into_inner());
         let memo = memo.get_or_insert_with(HashMap::new);
         if memo.len() >= MEMO_MOST {
             memo.clear();
         }
-        memo.insert(key, answer);
+        let bucket = memo.entry(hash).or_default();
+        if let Some((_, existing)) = bucket.iter_mut().find(|(k, _)| *k == key) {
+            *existing = answer;
+        } else {
+            bucket.push((key, answer));
+        }
         answer
     }
 }

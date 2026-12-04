@@ -8,8 +8,10 @@ use std::fmt::Write as _;
 /// The reserved sources facts.js answers (LLP 1071 §7): each declared
 /// record's fields checked against the runner's names and passed by name;
 /// `exactSurface` readers with their surface and shape. `exactTime`'s
-/// readers too, though the entry answers it (build.mjs). Returns the import.
-pub fn reserved(plan: &Plan, body: &mut String) -> Result<String, String> {
+/// readers too, though the entry answers it (build.mjs). Returns the import,
+/// with `viewportAhead` where the entry called it (`viewport_ahead`,
+/// viewport.rs `fit`).
+pub fn reserved(plan: &Plan, body: &mut String, viewport_ahead: bool) -> Result<String, String> {
     use exact_runner::{
         delivery, native_geometry as geometry, page, surface_record, time, viewport,
     };
@@ -123,9 +125,21 @@ pub fn reserved(plan: &Plan, body: &mut String) -> Result<String, String> {
             ));
         }
         if !readers.is_empty() {
-            let _ = write!(body, "${name}({{{}}});", readers.join(","));
+            if source == "exactPage" {
+                let _ = write!(
+                    body,
+                    "${name}({{{}}},{});",
+                    readers.join(","),
+                    serde_json::to_string(plan.manifest_lang()).unwrap()
+                );
+            } else {
+                let _ = write!(body, "${name}({{{}}});", readers.join(","));
+            }
             imports.push(format!("{name} as ${name}"));
         }
+    }
+    if viewport_ahead {
+        imports.push("viewportAhead as $viewportAhead".into());
     }
     let facts = if imports.is_empty() {
         String::new()
@@ -217,27 +231,7 @@ fn modules(plan: &Plan, body: &mut String) -> String {
     if plan.modules.is_empty() && plan.views.is_empty() && plan.module_events.is_empty() {
         return String::new();
     }
-    let rows: Vec<String> = plan
-        .modules
-        .iter()
-        .map(|m| {
-            let source = &plan.sources[m.source.0 as usize];
-            let key = format!("{}.{}", plan.str(m.extension), plan.str(m.declared));
-            let options = (plan.source_params.get(source.params.start as usize))
-                .filter(|_| source.params.len > 0)
-                .map_or("null".into(), |p| surface_type_json(plan, p.ty));
-            format!(
-                "{}:[{},{},{},{},{},{options},{}]",
-                serde_json::to_string(plan.str(source.name)).unwrap(),
-                serde_json::to_string(&key).unwrap(),
-                m.send,
-                plan.str(m.substitute),
-                surface_type_json(plan, source.ty),
-                serde_json::to_string(plan.str(m.request)).unwrap(),
-                m.live,
-            )
-        })
-        .collect();
+    let rows = module_rows(plan);
     let loaders: Vec<String> = extensions(plan)
         .iter()
         .map(|e| {
@@ -291,13 +285,54 @@ fn modules(plan: &Plan, body: &mut String) -> String {
         .collect();
     let _ = write!(
         body,
-        "$modules({{{}}},{{{}}},{{{}}},{{{}}});",
-        rows.join(","),
+        "$modules({rows},{{{}}},{{{}}},{{{}}});",
         loaders.join(","),
         views.join(","),
         events.join(",")
     );
     "import{modules as $modules}from\"./modules.js\";".into()
+}
+
+/// The rows of `modules`, a JavaScript object literal. A source whose readers
+/// each name their own shape (`answersWidget`, LLP 1126.005 D4) has an eighth
+/// element mapping each resource's name to the type one request answers.
+pub(super) fn module_rows(plan: &Plan) -> String {
+    let mut rows = Vec::new();
+    for m in &plan.modules {
+        let source = &plan.sources[m.source.0 as usize];
+        let key = format!("{}.{}", plan.str(m.extension), plan.str(m.declared));
+        let options = (plan.source_params.get(source.params.start as usize))
+            .filter(|_| source.params.len > 0)
+            .map_or("null".into(), |p| surface_type_json(plan, p.ty));
+        let substitute = plan.str(m.substitute);
+        let mut row = format!(
+            "{}:[{},{},{substitute},{},{},{options},{}",
+            serde_json::to_string(plan.str(source.name)).unwrap(),
+            serde_json::to_string(&key).unwrap(),
+            m.send,
+            surface_type_json(plan, source.ty),
+            serde_json::to_string(plan.str(m.request)).unwrap(),
+            m.live,
+        );
+        let readers = serde_json::from_str(substitute)
+            .ok()
+            .and_then(|sub| exact_runner::runner::source_answer_readers(plan, m, &sub));
+        if let Some(readers) = readers {
+            let readers: Vec<String> = readers
+                .map(|(name, answer_ty)| {
+                    format!(
+                        "[{}]:{}",
+                        serde_json::to_string(name).unwrap(),
+                        surface_type_json(plan, answer_ty),
+                    )
+                })
+                .collect();
+            let _ = write!(row, ",{{{}}}", readers.join(","));
+        }
+        row.push(']');
+        rows.push(row);
+    }
+    format!("{{{}}}", rows.join(","))
 }
 
 /// The plan's viewport comparisons for the renderers (LLP 1048.007 D2):
@@ -390,17 +425,33 @@ fn event_only_extensions_have_web_loaders() {
 
 #[test]
 fn frozen_is_a_valid_page_field_and_unknown_names_refuse() {
-    let source = "shape Page\n  frozen: bool\ncomponent App\n  resource page = exactPage() as shape Page\n  view\n    text `${page.frozen}`\n";
-    let plan = contract::compile(source).unwrap();
+    let source = "shape Page\n  frozen: bool\n  lang: string\n  dir: enum<\"ltr\", \"rtl\">\ncomponent App\n  resource page = exactPage() as shape Page\n  view\n    text `${page.frozen}|${page.lang}|${page.dir}`\n";
+    let mut plan = contract::compile(source).unwrap();
     let mut body = String::new();
-    assert!(reserved(&plan, &mut body)
+    assert!(reserved(&plan, &mut body, false)
         .unwrap()
         .contains("page as $page"));
-    assert!(body.contains("frozen"));
+    assert!(body.contains("\"frozen\",\"lang\",\"dir\""));
+    assert!(body.contains("},\"en\");"), "{body}");
+    plan.set_lang("en");
+    let mut explicit_en = String::new();
+    reserved(&plan, &mut explicit_en, false).unwrap();
+    assert_eq!(explicit_en, body);
+    plan.set_lang("pt-BR");
+    let mut with_lang = String::new();
+    reserved(&plan, &mut with_lang, false).unwrap();
+    assert!(with_lang.contains("},\"pt-BR\");"), "{with_lang}");
     let plan = contract::compile(&source.replace("frozen", "freezing")).unwrap();
-    assert!(reserved(&plan, &mut String::new())
+    assert!(reserved(&plan, &mut String::new(), false)
         .unwrap_err()
         .contains("has no `freezing`"));
+    let bad_dir = contract::compile(
+        "shape Page\n  direction: string\ncomponent App\n  resource page = exactPage() as shape Page\n  view\n    text page.direction\n",
+    )
+    .unwrap();
+    assert!(reserved(&bad_dir, &mut String::new(), false)
+        .unwrap_err()
+        .contains("has no `direction`"));
 }
 
 #[test]

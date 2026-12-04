@@ -120,8 +120,8 @@ pub static LISTS: ListLinks = ListLinks {
 /// A list engine's state where the plan has no way to reach it: admission
 /// refused the plan, so this is the runner's defect, named rather than trapped on.
 fn unlinked() -> InstanceError {
-    InstanceError::Collection(
-        "a list engine is in use but this artifact doesn't link lists (LLP 1047 D6)".into(),
+    InstanceError::collection(
+        "a list engine is in use but this artifact doesn't link lists (LLP 1047 D6)",
     )
 }
 
@@ -157,6 +157,8 @@ pub struct NodeInst {
     colour_moved: bool,
     /// Whether a region can appear under this node.
     contains_regions: bool,
+    /// Whether a virtualized collection can appear in `children` under this node.
+    contains_collections: bool,
     /// The tuple around it when its rows were last set.
     around: u32,
 }
@@ -171,6 +173,8 @@ enum Child {
 #[derive(Debug, Clone)]
 pub struct RegionInst {
     region: RegionsId,
+    /// Whether a virtualized collection can appear inside this region.
+    contains_collections: bool,
     active: Active,
     /// A `for` subject as last keyed: the same object again, with the key's
     /// other inputs unchanged, is the same keys.
@@ -254,6 +258,11 @@ pub struct Ids {
     kept: std::vec::IntoIter<Option<ViewId>>,
     /// Every instance node's view and site, destroyed ones kept till [`Ids::retain`] drops them.
     sites: exact_kernel::id::IdMap<ViewId, NodesId>,
+    /// Instance views whose site handles `EventKind::Intersect`, pruned by
+    /// [`Ids::retain`] and [`crate::Runner::intersect_due`].
+    intersect: Vec<ViewId>,
+    /// New resize subscriptions awaiting the kernel commit that mounts them.
+    pub(crate) resize_mounts: Vec<ViewId>,
     /// Each plan site's work across its instances' lifetimes, by node
     /// index; empty while nothing is measured (LLP 1079 D1).
     pub(crate) work: crate::perf::Work,
@@ -270,6 +279,8 @@ pub struct Ids {
 #[derive(Debug)]
 pub(crate) struct IdsCheckpoint {
     sites: exact_kernel::id::IdMap<ViewId, NodesId>,
+    intersect: Vec<ViewId>,
+    resize_mounts: Vec<ViewId>,
     theme: theme::ThemeIndex,
     tabs: tabs::Tabs,
     media_changed: bool,
@@ -279,6 +290,8 @@ impl Ids {
     pub(crate) fn checkpoint(&self) -> IdsCheckpoint {
         IdsCheckpoint {
             sites: self.sites.clone(),
+            intersect: self.intersect.clone(),
+            resize_mounts: self.resize_mounts.clone(),
             theme: self.theme.clone(),
             tabs: self.tabs.clone(),
             media_changed: self.media_changed,
@@ -287,22 +300,11 @@ impl Ids {
 
     pub(crate) fn restore(&mut self, saved: IdsCheckpoint) {
         self.sites = saved.sites;
+        self.intersect = saved.intersect;
+        self.resize_mounts = saved.resize_mounts;
         self.theme = saved.theme;
         self.tabs = saved.tabs;
         self.media_changed = saved.media_changed;
-    }
-
-    pub(crate) fn from_last(last: ViewId) -> Self {
-        Self {
-            next: last,
-            tabs: tabs::Tabs::for_boot(),
-            defer_media: crate::page::defer_media_at_boot(),
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn last_issued(&self) -> ViewId {
-        self.next
     }
 
     fn fresh(&mut self) -> Result<ViewId, InstanceError> {
@@ -326,9 +328,48 @@ impl Ids {
         self.sites.iter().map(|(v, n)| (*v, *n))
     }
 
+    /// Remembered views whose site handles `EventKind::Intersect`.
+    pub(crate) fn intersect_views(&self) -> &[ViewId] {
+        &self.intersect
+    }
+
+    #[cfg(test)]
+    pub(crate) fn intersect_capacity(&self) -> usize {
+        self.intersect.capacity()
+    }
+
+    /// Visit remembered intersect views and drop those `live` says are gone.
+    pub(crate) fn retain_intersect(&mut self, mut live: impl FnMut(ViewId) -> bool) {
+        const COMPACT_FLOOR: usize = 64;
+        #[cfg(debug_assertions)]
+        let sites = &self.sites;
+        self.intersect.retain(|&view| {
+            #[cfg(debug_assertions)]
+            debug_assert!(
+                sites.contains_key(&view),
+                "intersect view {view} missing from site map"
+            );
+            live(view)
+        });
+        let cap = self.intersect.capacity();
+        if cap > COMPACT_FLOOR {
+            let len = self.intersect.len();
+            if len == 0 {
+                self.intersect = Vec::new();
+            } else if len.saturating_mul(4) < cap {
+                self.intersect.shrink_to(len.saturating_mul(2));
+            }
+            debug_assert!(
+                self.intersect.capacity() <= COMPACT_FLOOR
+                    || self.intersect.capacity() <= len.saturating_mul(4)
+            );
+        }
+    }
+
     /// Forget views `live` says are gone; a measured site keeps the count.
     pub fn retain(&mut self, live: impl Fn(ViewId) -> bool) {
         self.theme.retain(&live);
+        self.retain_intersect(&live);
         let work = &mut self.work.sites;
         self.sites.retain(|view, node| {
             let keep = live(*view);
@@ -433,6 +474,8 @@ pub struct InstanceWork {
     /// Retiring list rows rebound to another item instead of building one
     /// (LLP 1078).
     pub rows_rebound: usize,
+    /// Newly constructed list rows (`Collection::build_row`).
+    pub rows_built: usize,
 }
 
 /// Per-commit evaluation context and deterministic work counters.
@@ -449,6 +492,8 @@ pub struct Update<'a> {
     pub ids: &'a mut Ids,
     /// Ops accumulated for one atomic `Kernel::apply`.
     pub ops: Vec<Op>,
+    /// Reusable scalar `StyleProps` patch boxes returned by `Runner::apply`.
+    pub patch_pool: Vec<Box<StyleProps>>,
     /// Surface inputs that changed, in tree order.
     pub surfaces: Vec<SurfaceUpdate>,
     /// Work performed during instance evaluation.
@@ -514,8 +559,8 @@ pub struct Update<'a> {
     pub scroll_padding: Option<&'a dyn Fn(ViewId, [f64; 2]) -> [f64; 4]>,
     /// Resolved CSS target outsets, top/right/bottom/left.
     pub scroll_margin: Option<&'a dyn Fn(ViewId) -> [f64; 4]>,
-    /// Row margins as the kernel lays them out, under a terminal's rule.
-    pub cell_margins: Option<&'a dyn Fn(ViewId) -> [f64; 4]>,
+    /// Row margins resolved by the kernel for a keyed list jump.
+    pub row_margins: Option<&'a dyn Fn(ViewId) -> Option<[f64; 4]>>,
     /// The app modes around the nodes being visited (LLP 1121 D5).
     pub theme: theme::Around,
     /// Layout viewport width in CSS px for `Plan.media` evaluation (LLP 1048.003 D3).
@@ -540,6 +585,7 @@ impl<'a> Update<'a> {
             sites,
             ids,
             ops: Vec::new(),
+            patch_pool: Vec::new(),
             surfaces: Vec::new(),
             work: InstanceWork::default(),
             full: false,
@@ -564,7 +610,7 @@ impl<'a> Update<'a> {
             list_seeds: None,
             scroll_padding: None,
             scroll_margin: None,
-            cell_margins: None,
+            row_margins: None,
             theme,
             viewport_width: 0.0,
             media_changed,
@@ -611,12 +657,8 @@ impl<'a> Update<'a> {
         code: exact_plan::Code,
         frames: &[Frame],
     ) -> Result<Value, Trap> {
-        self.sites.data.projections[binding.0 as usize].eval(
-            self.env.plan.code(code),
-            &self.env,
-            frames,
-            &mut self.scratch,
-        )
+        let code = self.env.plan.code(code);
+        (self.sites.data).eval_binding(binding, code, &self.env, frames, &mut self.scratch)
     }
 
     /// Whether anything `reads` reads may differ from what the tree shows.
@@ -841,7 +883,14 @@ impl NodeInst {
         let node_type = NodeType::from_wire(row.node_type)
             .ok_or(InstanceError::UnknownNodeType(row.node_type))?;
         let view = u.ids.fresh()?;
-        u.ids.sites.insert(view, node);
+        let replaced = u.ids.sites.insert(view, node);
+        debug_assert!(replaced.is_none(), "fresh view id {view} already mapped");
+        if u.sites.has_intersect(node) {
+            u.ids.intersect.push(view);
+        }
+        if !u.discard && u.sites.has_resize(node) {
+            u.ids.resize_mounts.push(view);
+        }
         if let Some(w) = u.ids.work.sites.get_mut(node.0 as usize) {
             w.created += 1;
         }
@@ -849,7 +898,7 @@ impl NodeInst {
             id: view,
             node_type,
         });
-        let slots = Self::slot(u.sites, &row, row.bindings.len as usize);
+        let slots = u.sites.data.node_dynamic[node.0 as usize].len();
         let mut inst = NodeInst {
             node,
             view,
@@ -861,6 +910,7 @@ impl NodeInst {
             themed: theme::Themed::default(),
             colour_moved: false,
             contains_regions: u.sites.data.contains_regions[node.0 as usize],
+            contains_collections: u.sites.data.contains_collections[node.0 as usize],
             around: u.theme.tuple,
         };
         inst.emit_bindings(u, frames, true)
@@ -912,12 +962,11 @@ impl NodeInst {
             bridge::set_tuple(around);
             force = !fresh && (u.theme.retheme || around != before);
         }
-        let layered = Self::layered_styles(plan, &row);
+        let layered = u.sites.data.layered_styles[self.node.0 as usize];
         let mut dirty_layered = exact_kernel::StyleMask::default();
         let mut changed_layered = Vec::new();
-        let order = mode
-            .into_iter()
-            .chain((0..row.bindings.len as usize).filter(|i| Some(*i) != mode));
+        let mut dup_last: Option<(u32, Value)> = None;
+        let order = Self::binding_order(u.sites, self.node, &row, mode, fresh || force || u.full);
         for i in order {
             let b = exact_plan::BindingsId(row.bindings.start + i as u32);
             if !tuned && Some(i) != mode {
@@ -939,11 +988,11 @@ impl NodeInst {
                 .then(|| exact_kernel::StyleId::from_bit(binding.id as u32))
                 .flatten()
                 .filter(|s| layered.has(*s));
-            let reads = &deps.bindings[b.0 as usize];
             let evaluated = u.work.bindings_evaluated;
             // A constant's value is the one it was created with.
-            let slot = (!reads.is_constant()).then(|| Self::slot(u.sites, &row, i));
-            let value = if reads.is_constant() {
+            let meta = u.sites.data.node_binding(self.node, i);
+            let slot = (meta.slot != u32::MAX).then_some(meta.slot as usize);
+            let value = if slot.is_none() {
                 let known = u.sites.constants.borrow().get(&b.0).cloned();
                 match known {
                     Some(value) => Evaluated::Value(value),
@@ -957,8 +1006,7 @@ impl NodeInst {
                     }
                 }
             } else {
-                u.work.bindings_evaluated += 1;
-                self.eval_row(u, b, frames)?
+                self.eval_shared(u, b, i, meta, frames, &mut dup_last)?
             };
             // A trap unsets the row (`trapped`); the next value is new.
             let value = match value {
@@ -1049,7 +1097,10 @@ impl NodeInst {
                     Err(e) => return Err(InstanceError::Bridge(e)),
                 },
                 BindingKind::Style => {
-                    self.apply_style_binding(u, i, &binding, &value, themed_plan, &mut patch)?;
+                    let redo = fresh || forced;
+                    if !self.skip_zero_translate(redo, meta, patch.as_deref(), &value, slot) {
+                        self.apply_style_binding(u, i, &binding, &value, themed_plan, &mut patch)?;
+                    }
                 }
             }
             if let Some(slot) = slot {
@@ -1182,6 +1233,10 @@ impl NodeInst {
             && self
                 .bound_style(plan, u.sites, exact_kernel::StyleId::ScrollBehavior)
                 .is_some_and(|value| value.as_str() == Some("smooth"));
+        let align_end = self.list().is_some()
+            && self
+                .bound_style(plan, u.sites, exact_kernel::StyleId::AlignContent)
+                .is_some_and(|value| matches!(value.as_str(), Some("end" | "flex-end")));
         // Its estimate and its gap, read again as they change (`sizing.rs`).
         use exact_kernel::PropId::{EstimatedItemHeight, EstimatedItemWidth};
         let estimate = (self
@@ -1201,6 +1256,7 @@ impl NodeInst {
                     frames,
                     follow,
                     smooth,
+                    align_end,
                     keep: keep.as_ref(),
                     sizing: [estimate.as_ref(), gap.as_ref()],
                     children: &self.children,
@@ -1434,3 +1490,5 @@ mod order_tests;
 
 #[cfg(test)]
 mod site_tests;
+#[cfg(test)]
+pub(crate) use site_tests::count_allocations;

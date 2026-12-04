@@ -503,6 +503,7 @@ for (const [browser, url] of [['chrome', undefined], ['chrome', '/item'], ['fire
 test('mounted destinations retain external URLs and canonicalize paths before adding the mount', () => {
   for (const value of ['https://else.invalid/item', '//else.invalid/item', 'mailto:a@b.invalid', 'data:image/png;base64,AA==', 'blob:https://site.invalid/id', 'app:/picture', 'symbol:star', '#part', '?q=1']) expect(mountedHref(value, '/app/')).toBe(value);
   for (const value of ['/../item', '/a/%2e%2e/item', 'a/../item', '/a\\..\\item']) expect(mountedHref(value + '?q=1#part', '/app/')).toBe('/app/item?q=1#part');
+  expect(mountedHref('/\\docs.example/guide', '/app/')).toBe('/app//docs.example/guide');
 });
 
 test('mounted destinations normalize URL whitespace before classifying the destination', () => {
@@ -534,12 +535,16 @@ test('association discovery stays at the origin root beside the site mount', asy
     save(dir, 'routes.json', JSON.stringify({ base: '/app/', routes: [] }));
     mkdirSync(resolve(dir, '.well-known'));
     for (const name of ['apple-app-site-association', 'assetlinks.json']) save(dir, '.well-known/' + name, '{}');
+    save(dir, '404.html', '<title>missing</title>');
     await serving(dir, async origin => {
       for (const name of ['apple-app-site-association', 'assetlinks.json']) {
         const response = await fetch(origin + '/.well-known/' + name);
         expect(response.status, name).toBe(200); expect(await response.json()).toEqual({});
       }
       expect((await fetch(origin + '/.well-known/private.json')).status).toBe(404);
+      // A root file the build did not write is missing, not the mounted site's 404 page.
+      const robots = await fetch(origin + '/robots.txt');
+      expect([robots.status, await robots.text()]).toEqual([404, '']);
     });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -110,6 +110,7 @@ impl<D: DataSource> Runner<D> {
                 }
             };
         self.mark_presses(&receipt.created);
+        self.update_resize_observations(&receipt);
         let renewed = self.settle_shown(shown, &mut receipt);
         self.tally(&ops, &receipt.touched);
         for note in std::mem::take(&mut self.notes) {
@@ -133,6 +134,7 @@ impl<D: DataSource> Runner<D> {
             self.batch += 1;
             let tail = self.kernel.apply(0, self.batch, &cleanup)?;
             self.mark_presses(&tail.created);
+            self.update_resize_observations(&tail);
             self.tally(&cleanup, &tail.touched);
             take_tail(&mut receipt, tail);
         }
@@ -142,7 +144,37 @@ impl<D: DataSource> Runner<D> {
         }
         self.commit_router(change);
         self.retire_holds();
+        self.refresh_drag_leave_scopes();
         self.note_receipt(&receipt);
+        // Recycle pure scalar paint/transform patch boxes so per-frame updates
+        // avoid allocating fresh `Box<StyleProps>` values.
+        const MAX_PATCH_POOL: usize = 512;
+        if self.patch_pool.len() < MAX_PATCH_POOL {
+            let mut scalar = exact_kernel::StyleMask::EMPTY;
+            scalar.set(exact_kernel::StyleId::Translate);
+            scalar.set(exact_kernel::StyleId::TranslatePercent);
+            scalar.set(exact_kernel::StyleId::TranslateZ);
+            scalar.set(exact_kernel::StyleId::Opacity);
+            scalar.set(exact_kernel::StyleId::Rotate);
+            scalar.set(exact_kernel::StyleId::RotateAxis);
+            scalar.set(exact_kernel::StyleId::Scale);
+            for op in ops {
+                if self.patch_pool.len() >= MAX_PATCH_POOL {
+                    break;
+                }
+                if let exact_kernel::Op::SetStyle { mut patch, .. } = op {
+                    let affected = patch.mask.union(patch.written);
+                    if !affected.is_empty()
+                        && affected.minus(scalar).is_empty()
+                        && patch.relative.is_empty()
+                    {
+                        patch.clear(affected);
+                        debug_assert_eq!(*patch, exact_kernel::StyleProps::default());
+                        self.patch_pool.push(patch);
+                    }
+                }
+            }
+        }
         Ok(receipt)
     }
 }

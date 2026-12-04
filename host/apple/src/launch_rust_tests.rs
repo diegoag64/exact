@@ -5,7 +5,9 @@ use exact_runner::request::{Launch as Entry, LaunchContext, LaunchRequest};
 use exact_runner::{Placement, Request};
 #[path = "launch_rust_fixture.rs"]
 mod fixture;
-use fixture::{begin, composed, definitions, signal, source, Drive};
+use fixture::{app_read, begin, composed, definitions, gated, read, signal, source, Drive};
+#[path = "launch_declared_tests.rs"]
+mod declared;
 #[test]
 fn rust_request_reaches_a_held_server_without_a_runner_and_boot_takes_it_once() {
     for asynchronous in [false, true] {
@@ -443,14 +445,14 @@ fn a_launch_past_its_deadline_releases_reads_and_discards_late_requests() {
         let (release, released) = channel();
         let released = Mutex::new(released);
         let url = format!("http://{}/private-path?private-query", server.address);
-        let source = source(&server, move |ctx| {
+        let source = gated(source(&server, move |ctx| {
             entered.send(()).unwrap();
             released.lock().unwrap().recv_timeout(HANG).unwrap();
             assert_eq!(
                 ctx.preload(LaunchRequest::new("too-late", Request::get(&url))),
                 Err("launch deadline".into())
             );
-        });
+        }));
         let launch = fixture();
         let (reading, reading_started) = channel();
         let (allow, allowed) = channel();
@@ -494,7 +496,11 @@ fn a_launch_past_its_deadline_releases_reads_and_discards_late_requests() {
         release.send(()).unwrap();
         running.wait_returned();
         definitions(&launch);
-        assert_eq!(launch.count(), 0);
+        assert_eq!(
+            launch.count(),
+            1,
+            "the gate, refused for its missing secret"
+        );
         assert!(format!("{:?}", launch.journal()).contains("LaunchDeadline"));
         assert_eq!(server.count.load(Ordering::Acquire), 1);
     }
@@ -852,22 +858,6 @@ impl Executing {
                 self.wakes.recv_timeout(HANG).unwrap();
             }
         }
-    }
-}
-/// The app's own read, as the runner stamps it: a preload answers only those.
-fn app_read(ticket: u64, mut request: Request) -> exact_runner::RequestOut {
-    request.reach.origin = exact_runner::CallOrigin::App;
-    read(ticket, request)
-}
-
-fn read(ticket: u64, request: Request) -> exact_runner::RequestOut {
-    exact_runner::RequestOut {
-        completion: None,
-        ticket,
-        target: "feed".into(),
-        request,
-        class: exact_runner::RequestClass::Read,
-        forced: false,
     }
 }
 

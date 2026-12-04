@@ -8,6 +8,7 @@ use std::process::Command;
 /// `swift -e <source>`, with a TMPDIR of its own that goes when it exits:
 /// `swift` leaves a `TemporaryDirectory.*` in TMPDIR each time it hands a
 /// run to the frontend.
+#[cfg(target_os = "macos")]
 fn swift_e(source: &str) -> std::process::Output {
     struct Dir(std::path::PathBuf);
     impl Drop for Dir {
@@ -57,7 +58,7 @@ import {developmentURLScheme} from './scripts/app.mjs';
 import {appleArtifacts, developmentAdmission, developmentLinks, infoPlist, macInfoPlist} from './host/apple/build.mjs';
 // Moved beside the simulator and device helpers (28a2ee81d).
 import {developmentLaunchEnvironment} from './host/apple/devices.mjs';
-import {developmentOpenPage} from './host/web/serve.mjs';
+import {developmentOpenPage} from './host/web/local-install.mjs';
 const dir = mkdtempSync(join(tmpdir(), 'exact-development-link-'));
 try {
 const app = {id:'test.one', dir, target:join(dir, 'target'), displayName:'<img src=x onerror=alert(1)>', crate:()=>'<script>bad</script>', manifest:{host:{ios:{urlSchemes:['existing']}}}};

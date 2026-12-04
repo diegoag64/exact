@@ -94,31 +94,42 @@ pub(super) struct Placement {
     pub height: u32,
 }
 
+use exact_ink::hash::FxMap;
+
+pub(super) const DEFAULT_FAMILY: &[FamilyChoice] = &[FamilyChoice::SansSerif];
+
+#[inline]
+pub(super) fn family_slice(families: &[Vec<FamilyChoice>], family: u16) -> &[FamilyChoice] {
+    families
+        .get(family as usize)
+        .map_or(DEFAULT_FAMILY, Vec::as_slice)
+}
+
 pub(super) struct Catalog {
     pub(super) fonts: FontContext,
     pub(super) layout: LayoutContext<u32>,
     /// Each file-backed blob's path (LLP 1076 §3.3).
     pub(super) files: Arc<HashMap<u64, Arc<str>>>,
     /// In-memory blobs (declared APK/OTA app fonts) materialized once under `$HOME/.exact-fonts/`.
-    materialized: HashMap<u64, Option<Arc<str>>>,
+    materialized: FxMap<u64, Option<Arc<str>>>,
     pub(super) locale: String,
     #[cfg(target_os = "android")]
     pub(super) density: f32,
     scale: ScaleContext,
     pub(super) ink_catalog: Rc<()>,
     pub(super) envelopes: ink::Envelopes,
-    glyphs: HashMap<(GlyphKey, u32), Option<Rc<Glyph>>>,
-    placements: HashMap<GlyphKey, Option<Placement>>,
-    normal: HashMap<(u16, u32, u16, bool, u32), FontMetrics>,
-    raw: HashMap<FaceId, Option<shaping::RawFontMetrics>>,
-    slots: HashMap<FaceKey, u32>,
+    glyphs: FxMap<(GlyphKey, u32), Option<Rc<Glyph>>>,
+    placements: FxMap<GlyphKey, Option<Placement>>,
+    normal: FxMap<(u16, u32, u16, bool, u32), FontMetrics>,
+    raw: FxMap<FaceId, Option<shaping::RawFontMetrics>>,
+    slots: FxMap<FaceKey, u32>,
     faces: Vec<(FontData, FaceKey)>,
     pub(super) families: Vec<Vec<FamilyChoice>>,
     /// The stacks besides stack 0 (`system-ui`) that are the device's
     /// default family: a compiled `-apple-system` alone, and a run-time
     /// list that is either name alone.
     pub(super) system_alone: Vec<u16>,
-    pub(super) declared_faces: HashMap<(u16, u16, bool), FaceId>,
+    pub(super) declared_faces: FxMap<(u16, u16, bool), FaceId>,
     pub(super) sans: String,
 }
 
@@ -251,11 +262,11 @@ impl Catalog {
             scale: ScaleContext::new(),
             ink_catalog: Rc::new(()),
             envelopes: ink::Envelopes::default(),
-            glyphs: HashMap::new(),
-            placements: HashMap::new(),
-            normal: HashMap::new(),
-            raw: HashMap::new(),
-            slots: HashMap::new(),
+            glyphs: FxMap::default(),
+            placements: FxMap::default(),
+            normal: FxMap::default(),
+            raw: FxMap::default(),
+            slots: FxMap::default(),
             faces: Vec::new(),
             sans: String::new(),
             families: vec![
@@ -269,8 +280,8 @@ impl Catalog {
                 vec![FamilyChoice::SansSerif],
             ],
             system_alone: Vec::new(),
-            declared_faces: HashMap::new(),
-            materialized: HashMap::new(),
+            declared_faces: FxMap::default(),
+            materialized: FxMap::default(),
         }
     }
 
@@ -630,6 +641,35 @@ impl Catalog {
             ],
         }
     }
+    /// Font decoration metrics in points: `(underline_below, stroke_size, strikeout_above)`.
+    /// Zero for any metric the font omits so callers apply their fallback.
+    pub(super) fn decoration_metrics(&mut self, run: &Run) -> (f32, f32, f32) {
+        let font = self.resolved_face(run.family, run.weight, run.italic, run.stretch);
+        match font.and_then(|f| self.raw_metrics(&f)) {
+            Some(m) if m.units_per_em > 0 => {
+                let scale = run.size / m.units_per_em as f32;
+                let underline = if m.underline_offset < 0.0 {
+                    -m.underline_offset * scale
+                } else {
+                    0.0
+                };
+                let stroke = if m.stroke_size > 0.0 {
+                    m.stroke_size * scale
+                } else {
+                    0.0
+                };
+                let strike = if m.strikeout_offset > 0.0 {
+                    m.strikeout_offset * scale
+                } else if m.x_height > 0.0 {
+                    m.x_height * scale * 0.5
+                } else {
+                    0.0
+                };
+                (underline, stroke, strike)
+            }
+            _ => (0.0, 0.0, 0.0),
+        }
+    }
     pub(super) fn line_height(&mut self, run: &Run) -> f32 {
         run.line_height
             .unwrap_or_else(|| self.normal_line_height(run))
@@ -674,6 +714,9 @@ impl Catalog {
                 leading: m.leading,
                 cap_height: m.cap_height,
                 x_height: m.x_height,
+                underline_offset: m.underline_offset,
+                strikeout_offset: m.strikeout_offset,
+                stroke_size: m.stroke_size,
             }
         });
         // An older OS/2 table has no cap or x height: the top of `H` and of
@@ -770,7 +813,7 @@ impl Catalog {
     }
     /// The kept placements (test inspection).
     #[cfg(test)]
-    pub(super) fn placements(&mut self) -> &mut HashMap<GlyphKey, Option<Placement>> {
+    pub(super) fn placements(&mut self) -> &mut FxMap<GlyphKey, Option<Placement>> {
         &mut self.placements
     }
     pub(super) fn has_placement(&self, key: &GlyphKey) -> bool {

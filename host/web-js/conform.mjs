@@ -46,10 +46,20 @@
 //   codes while allowing each host's error message (LLP 1097 D8).
 //   A scripted step other than `clock` that the reference
 //   refuses fails, unless it is written `refused <op>`: then both pages
-//   must refuse it with the same first line of message, and the Linux
+//   must refuse it for the same reason, and the Linux
 //   host, when the operation is one Linux performs, must refuse it too (its wording is
-//   not compared). Unknown, incomplete or extra words, and input labelled
+//   not compared). A reason is the first line of a refusal without what is the
+//   page's own: its runner's id for the view, a tap's point and the name of
+//   what covers it. Unknown, incomplete or extra words, and input labelled
 //   malformed by any driver or host, fail as "not a step", even if written `refused`.
+//   After the script the drive taps pressable testIds, each once, up to
+//   --steps of them. A tap the reference refuses is asked of the JS page too:
+//   refused there for the same reason it is an agreed step; taken, or refused
+//   for another reason, it fails. The pages are compared after it under the
+//   step's name with `(refused)`, since a refused tap may have scrolled its
+//   target into view. Input the driver calls malformed and a CDP call that
+//   failed are failures, not refusals. Under --browser a tap Chrome refuses
+//   is skipped.
 //   Under --browser drag, down, move, up and pinch are skipped, marked or not.
 //   Every page freezes media time (`mediaClock: 'frozen'`: rate 0 from a
 //   media element's first load): a playing video would otherwise follow the
@@ -104,14 +114,15 @@ import { basename, dirname, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { conformArgs } from './conform-args.mjs';
 import { withoutSlots } from './conform-linux.mjs';
-import { WASM_UNBOUND, markUnbound, referenceTapRefused } from './conform-marked.mjs';
+import { WASM_UNBOUND, markUnbound } from './conform-marked.mjs';
 import { clockOnAll, failedTests, parseStep } from './conform-steps.mjs';
 import { pageCut, uncut } from './conform-cut.mjs';
 import { open } from '../../scripts/agent.mjs';
 import { reloadWeb } from '../../scripts/agent-test.mjs';
-import { refuseStale, webChanges } from '../../scripts/agent-launch.mjs';
+import { cdpFailureContext, refuseStale, webChanges } from '../../scripts/agent-launch.mjs';
 import { poolBrowsers, probePlaywrightBrowser } from '../../scripts/agent-playwright.mjs';
-import { HOST_DEV, linuxBinary, resolveApp } from '../../scripts/app.mjs';
+import { HOST_DEV, cargoEnvironment, linuxBinary, resolveApp } from '../../scripts/app.mjs';
+import { findLinuxBin } from '../../scripts/app-shells.mjs';
 import { closeFilesystemReader } from '../../scripts/filesystem.mjs';
 import { decodePng, encodePng } from '../../scripts/png.mjs';
 import { startNet } from './conformance/net.mjs';
@@ -729,6 +740,11 @@ async function drive(t, report, targetFail, dir, ws, js) {
     };
     await bounds('boot');
     let tree = await compare('boot');
+    // What covers a tap is named by its view id where its element carries one, else by its tag: each page's own.
+    const refusalReason = line => line.replace(/^(no view|view|checkbox|radio|select) \d+(?= |$)/, '$1').replace(/^tap #\d+ at \([^)]*\): /, 'tap: ')
+      .replace(/^tap: (?:node #\d+|[a-z][\w-]*)(?= covers its middle|, which holds it, is under the point)/, 'tap: a view');
+    // No refusal: malformed input is not a step, and after a failed CDP call the tap may or may not have been delivered.
+    const notRefusal = e => e.malformed === true || cdpFailureContext(e) != null;
     // Once only the reference took a step, the two pages differ by that step:
     // later compares would report its consequences, not new differences.
     if (existsSync(script)) for (const line of readFileSync(script, 'utf8').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'))) {
@@ -773,7 +789,7 @@ async function drive(t, report, targetFail, dir, ws, js) {
         if (!mustRefuse && jsRefused !== null && refused === null) { fail(line, `${other}: ${jsRefused}`); peer.active = false; return; }
         if (jsRefused === null) answered(other);
         if ((refused === null) !== (jsRefused === null)) { peer.active = false; return; }
-        if (mustRefuse && refused !== null && jsRefused !== null && refused !== jsRefused) fail(line, `refusal: ${reference} «${refused}» ${other} «${jsRefused}»`);
+        if (mustRefuse && refused !== null && jsRefused !== null && refusalReason(refused) !== refusalReason(jsRefused)) fail(line, `refusal: ${reference} «${refused}» ${other} «${jsRefused}»`);
       });
       if (diverged) break;
       // A page-only operation a page took ends the Linux comparison. If both
@@ -791,18 +807,34 @@ async function drive(t, report, targetFail, dir, ws, js) {
       const next = tree.nodes.find(n => (n.handlers ?? []).includes('press') && n.props?.testId && !tapped.has(n.props.testId));
       if (!next) break;
       const id = next.props.testId; tapped.add(id);
-      let ok = true;
-      try { await W.tap(id); } catch (e) { ok = false; referenceTapRefused({ target: t.name, step: `tap ${id}`, why: `${reference}: ${e.message.split('\n')[0]}`, crossBrowser, fail, report: { steps: { push: recordStep } } }); }
-      if (!ok) continue;
-      await eachPeer(`tap ${id}`, async peer => {
-        try { await J.tap(id); } catch (e) { fail(`tap ${id}`, `${other}: ${e.message.split('\n')[0]}`); peer.active = false; }
+      const step = `tap ${id}`;
+      let refused = null;
+      try { await W.tap(id); } catch (e) { if (notRefusal(e)) { fail(step, e.message.split('\n')[0]); continue; } refused = e.message.split('\n')[0]; }
+      if (refused !== null && crossBrowser) {
+        recordStep({ target: t.name, step, skipped: `${reference}: ${refused}` });
+        continue;
+      }
+      await eachPeer(step, async peer => {
+        let jsRefused = null;
+        try { await J.tap(id); } catch (e) { if (notRefusal(e)) { fail(step, `${other}: ${e.message.split('\n')[0]}`); peer.active = false; return; } jsRefused = e.message.split('\n')[0]; }
+        if (refused === null && jsRefused === null) return;
+        if (refused !== null && jsRefused !== null) {
+          const reason = refusalReason(refused);
+          if (reason === refusalReason(jsRefused)) recordStep({ target: t.name, step, refused: `${reason} on ${reference}, ${other}` });
+          else fail(step, `refusal: ${reference} «${refused}» ${other} «${jsRefused}»`);
+          return;
+        }
+        fail(step, refused === null ? `${other}: ${jsRefused}` : `${other}: answered where ${reference} refused (${refused})`);
+        peer.active = false;
       });
       if (diverged) break;
-      await onLinux(`tap ${id}`, L => L.tap(id));
+      if (refused === null) await onLinux(step, L => L.tap(id));
+      // Linux, not asked a tap the pages refused, is not held at this checkpoint to what `LINUX_APART` says of the tap.
+      const checkpoint = refused === null ? step : `${step} (refused)`;
       // What the press sent lands on both first (a fetch races the compare otherwise).
-      await settle(`tap ${id}`);
-      await bounds(`tap ${id}`);
-      tree = await compare(`tap ${id}`);
+      await settle(checkpoint);
+      await bounds(checkpoint);
+      tree = await compare(checkpoint);
     }
     if (!diverged) {
       await clockAll('clock +60000', '+60000', 'clock +60000');
@@ -933,7 +965,7 @@ async function bootPress(t, report, fail, dist, browser) {
   const bin = `${t.app}-render`;
   const at = [['linux', `${t.app}-linux`], ['web', `${t.app}-web`]].find(([dir]) => existsSync(resolve(root, 'apps', t.app, dir, 'src/bin', `${bin}.rs`)));
   if (!at) return fail(step, `${t.app} has no ${bin} entry to serve the page`);
-  const b = await spawned('cargo', ['build', '--profile', HOST_DEV, '-q', '-p', at[1], '--bin', bin], { cwd: root });
+  const b = await spawned('cargo', ['build', '--profile', HOST_DEV, '-q', '-p', at[1], '--bin', bin], { cwd: root, env: cargoEnvironment() });
   if (b.status !== 0) return fail(step, `${bin}: ${b.stderr.trim().split('\n').slice(-3).join(' ').slice(0, 300)}`);
   const server = spawn(resolve(process.env.CARGO_TARGET_DIR ?? resolve(root, 'target'), HOST_DEV, bin), ['--serve', dist, '--port', '0'], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
   let proxy, S;
@@ -1025,18 +1057,18 @@ const LINUX_APART = {
   'synthetic-native-buttons': ['tap open-dialog', 'the Linux host does not present dialogs (LLP 1001, LLP 1021 D2): it refuses a `commandfor` press, so the opener keeps the focus'],
   'synthetic-file-drag': ['type composer paste --image scripts/fixtures/assets/tint.png', 'the Linux host pastes text only'],
 };
-const linuxCrate = app => { const f = resolve(root, 'apps', app, 'linux', 'Cargo.toml'); return existsSync(f) ? /^name\s*=\s*"([^"]+)"/m.exec(readFileSync(f, 'utf8'))?.[1] : null; };
+// The binary agent.mjs runs, or null: a Linux crate that holds only the web build's render entry has no host.
+const linuxHostBin = app => existsSync(resolve(root, 'apps', app, 'linux', 'Cargo.toml')) ? findLinuxBin(resolveApp(app)) : null;
 function linuxFor(t) {
   if (!linuxRef) return null;
   const why = t.contract && /^\/\/ linux: (.*)$/m.exec(readFileSync(t.contract, 'utf8'))?.[1];
   if (why?.startsWith('state only')) return { stateOnly: true };
   if (why === 'layout') return { layout: true };
   if (why) return { why: `not compared on Linux: ${why}` };
-  const crate = linuxCrate(t.app);
-  if (!crate) return { why: `not compared on Linux: ${t.app} has no Linux host` };
+  const bin = linuxHostBin(t.app);
+  if (!bin) return { why: `not compared on Linux: ${t.app} has no Linux host` };
   if (LINUX_APART[t.name]?.[0] === null) return { why: `not compared on Linux: ${LINUX_APART[t.name][1]}` };
-  // agent.mjs runs the crate's own binary; a crate that builds only other bins (a render server) has none.
-  if (!existsSync(linuxBinary(resolveApp(t.app)))) return { why: `not compared on Linux: ${t.app}'s Linux crate has no ${crate} binary built` };
+  if (!existsSync(linuxBinary(resolveApp(t.app), bin))) return { why: `not compared on Linux: ${t.app}'s ${bin} binary is not built` };
   return {};
 }
 
@@ -1132,7 +1164,7 @@ if (argv.includes('--build') && engineReady) for (const a of new Set([...apps, .
 }
 if (linuxRef && argv.includes('--build') && engineReady) {
   for (const a of new Set([...apps, ...planFixtures.map(s => s.data)])) {
-    if (!linuxCrate(a)) continue;
+    if (!linuxHostBin(a)) continue;
     const b = await spawned(process.execPath, [resolve(root, 'scripts/build-linux.mjs'), a], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, env: process.env });
     if (b.status !== 0) report.failures.push({ target: 'linux', step: `linux-build ${a}`, what: b.stderr.trim().split('\n').slice(-3).join(' ').slice(0, 300) });
   }
@@ -1218,7 +1250,7 @@ for (const reason of new Set(marked.map(([, m]) => m.reason))) {
 }
 const refusals = report.steps.filter(x => x.refused);
 if (refusals.length) {
-  lines.push('## Clock refusals compared', '');
+  lines.push('## Refusals compared', '');
   for (const x of refusals) lines.push(`- **${x.browser ? `${x.browser} / ` : ''}${x.target} / ${x.step}** — refused: ${x.refused}`);
   lines.push('');
 }

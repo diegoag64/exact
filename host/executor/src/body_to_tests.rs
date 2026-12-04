@@ -597,26 +597,51 @@ fn a_body_to_a_file_is_charged_a_bounded_allowance() {
     }
 }
 
-/// A native delegate must return promptly, so its disk destination is deferred
-/// to the Apple slice (LLP 1162 D8).
+/// A non-portable lane (DarwinLane on Apple) routes `exactBodyTo` through its
+/// lazy blocking file transport without contacting or stalling the async
+/// delegate queue (#2960).
 #[test]
-fn the_native_darwin_lane_refuses_a_body_to_a_file_before_contact() {
+fn a_non_portable_lane_writes_exact_body_to_off_the_async_delegate_queue() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let _turn = crate::tests::one_at_a_time();
     let files = Files::new();
-    let script = Arc::new(super::async_tests::Script::default());
-    let (core, woke) = super::async_tests::core(&script, GRANTS);
-    core.set_app_roots(files.roots());
-    core.run(job(1, download("/bytes/10", "app:/cache/a")), None)
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf);
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789"
+        )
         .unwrap();
+    });
+    let grants = format!("net.fetch {origin}\nfs.read app:/\nfs.write app:/");
+    let script = Arc::new(super::async_tests::Script::default());
+    let (core, woke) = super::async_tests::core(&script, &grants);
+    core.set_app_roots(files.roots());
+    let url = format!("{origin}/bytes/10");
+    let request = Request::get(&url).body_to("app:/cache/a");
+    core.run(job(1, request), None).unwrap();
     let outcomes = collect(&core, &woke, 1);
     assert!(
-        matches!(&outcomes[0].1,
-        Outcome::Failed { kind: FailureKind::Unsupported, message }
-        if message.contains("DarwinLane") && message.contains("URLSession")),
+        matches!(&outcomes[0].1, Outcome::Response(r) if r.body.is_empty() && r.body_written() == Some(10)),
         "{outcomes:?}"
     );
     physically_ended(&core);
-    assert_eq!(script.wait(0), 0);
-    assert!(files.cache().is_empty());
+    server.join().unwrap();
+    assert_eq!(
+        script.wait(0),
+        0,
+        "file download must bypass DarwinLane's serial delegate queue"
+    );
+    assert_eq!(files.cache(), ["a"]);
+    assert_eq!(
+        std::fs::read(files.0.join("cache/a")).unwrap(),
+        b"0123456789"
+    );
 }
 
 /// A plain reply on the independent lane is read into one buffer of its
@@ -928,5 +953,180 @@ fn an_upload_reserving_room_wakes_queued_reads_before_its_first_event() {
         assert_eq!(state.counts, [0, 0]);
         assert_eq!(state.bytes, [0, 0]);
         assert_eq!(state.streams.len(), 0);
+    }
+}
+
+#[test]
+fn downloads_wait_for_reader_places_instead_of_refusing() {
+    let _turn = one_at_a_time();
+    crate::body::settle_readers();
+    for asynch in [false, true] {
+        let files = Files::new();
+        let (core, _, woke) = serving_on(GRANTS, asynch);
+        core.set_app_roots(files.roots());
+        let ready = Arc::new(std::sync::Barrier::new(crate::body::MAX_READERS + 1));
+        let release = Arc::new(std::sync::Barrier::new(crate::body::MAX_READERS + 1));
+        let holders: Vec<_> = (0..crate::body::MAX_READERS)
+            .map(|_| {
+                let (ready, release) = (ready.clone(), release.clone());
+                crate::body::reader(move || {
+                    ready.wait();
+                    release.wait();
+                })
+                .expect("free reader place")
+            })
+            .collect();
+        ready.wait();
+
+        for ticket in 1..=8u64 {
+            let path = format!("app:/cache/f{ticket}");
+            core.run(
+                job(
+                    ticket,
+                    download(&format!("/bytes/{}", ticket * 10), &path).independent_http(1024),
+                ),
+                None,
+            )
+            .unwrap();
+        }
+        // In the async machine a non-file independent GET passes waiting downloads
+        // even while every reader place is held.
+        if asynch {
+            core.run(
+                job(
+                    99,
+                    Request::get("https://example.test/bytes/7").independent_http(1024),
+                ),
+                None,
+            )
+            .unwrap();
+            let plain = collect(&core, &woke, 1);
+            assert!(
+                matches!(&plain[0], (99, Outcome::Response(r)) if r.status == 200 && r.body.len() == 7),
+                "{plain:?}"
+            );
+        }
+        assert!(
+            core.drain().is_empty(),
+            "waiting downloads must not be refused while reader places are full"
+        );
+
+        release.wait();
+        for holder in holders {
+            holder.join().unwrap();
+        }
+        let mut outcomes = collect(&core, &woke, 8);
+        outcomes.sort_by_key(|(ticket, _)| *ticket);
+        for (ticket, outcome) in outcomes {
+            assert!(
+                matches!(&outcome, Outcome::Response(r) if r.status == 200 && r.body_written() == Some(ticket * 10)),
+                "asynch={asynch} ticket={ticket}: {outcome:?}"
+            );
+            assert_eq!(
+                std::fs::read(files.0.join(format!("cache/f{ticket}")))
+                    .unwrap()
+                    .len(),
+                (ticket * 10) as usize
+            );
+        }
+        physically_ended(&core);
+        crate::body::settle_readers();
+        let state = core.shared.state.lock().unwrap();
+        assert_eq!(state.counts, [0, 0]);
+        assert_eq!(state.bytes, [0, 0]);
+    }
+}
+
+#[test]
+fn a_burst_of_independent_downloads_on_cold_roots_succeeds_without_refusal() {
+    let _turn = one_at_a_time();
+    crate::body::settle_readers();
+    for asynch in [false, true] {
+        let files = Files::new();
+        let (core, _, woke) = serving_on(GRANTS, asynch);
+        core.set_app_roots(files.roots());
+        let count = 16u64;
+        for ticket in 1..=count {
+            let path = format!("app:/cache/b{ticket}");
+            core.run(
+                job(
+                    ticket,
+                    download(&format!("/bytes/{}", 16 + ticket), &path).independent_http(1024),
+                ),
+                None,
+            )
+            .unwrap();
+        }
+        let mut outcomes = collect(&core, &woke, count as usize);
+        outcomes.sort_by_key(|(ticket, _)| *ticket);
+        for (ticket, outcome) in outcomes {
+            assert!(
+                matches!(&outcome, Outcome::Response(r) if r.status == 200 && r.body_written() == Some(16 + ticket)),
+                "asynch={asynch} ticket={ticket}: {outcome:?}"
+            );
+        }
+        physically_ended(&core);
+        crate::body::settle_readers();
+    }
+}
+
+#[test]
+fn a_download_waiting_for_a_reader_place_fails_only_on_its_deadline() {
+    let _turn = one_at_a_time();
+    crate::body::settle_readers();
+    for asynch in [false, true] {
+        for independent in [false, true] {
+            let files = Files::new();
+            let (core, opened, woke) = serving_on(GRANTS, asynch);
+            core.set_app_roots(files.roots());
+            let ready = Arc::new(std::sync::Barrier::new(crate::body::MAX_READERS + 1));
+            let release = Arc::new(std::sync::Barrier::new(crate::body::MAX_READERS + 1));
+            let holders: Vec<_> = (0..crate::body::MAX_READERS)
+                .map(|_| {
+                    let (ready, release) = (ready.clone(), release.clone());
+                    crate::body::reader(move || {
+                        ready.wait();
+                        release.wait();
+                    })
+                    .expect("free reader place")
+                })
+                .collect();
+            ready.wait();
+
+            let mut request = download("/bytes/32", "app:/cache/a").timeout(50);
+            if independent {
+                request = request.independent_http(1024);
+            }
+            core.run(job(1, request), None).unwrap();
+            let outcomes = collect(&core, &woke, 1);
+            assert!(
+                matches!(
+                    &outcomes[0],
+                    (
+                        1,
+                        Outcome::Failed {
+                            kind: FailureKind::Timeout,
+                            ..
+                        }
+                    )
+                ),
+                "asynch={asynch} independent={independent}: {outcomes:?}"
+            );
+            assert!(
+                opened.lock().unwrap().is_empty(),
+                "timed-out download must not contact the server"
+            );
+
+            release.wait();
+            for holder in holders {
+                holder.join().unwrap();
+            }
+            physically_ended(&core);
+            crate::body::settle_readers();
+            let state = core.shared.state.lock().unwrap();
+            assert_eq!(state.counts, [0, 0]);
+            assert_eq!(state.bytes, [0, 0]);
+            assert!(files.cache().is_empty());
+        }
     }
 }

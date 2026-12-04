@@ -7,6 +7,29 @@ use super::*;
 /// times the loop passes the host.
 pub type Wall = std::rc::Rc<dyn Fn() -> f64>;
 
+/// The presenter's live clock and optional arrival-time anchor for buffered
+/// wheel gestures (`snap.rs`, `zoom.rs`).
+#[derive(Default)]
+pub(super) struct LiveClock {
+    wall: Option<Wall>,
+    wheel_time: Option<f64>,
+}
+
+impl LiveClock {
+    pub(super) fn is_some(&self) -> bool {
+        self.wall.is_some()
+    }
+    pub(super) fn is_none(&self) -> bool {
+        self.wall.is_none()
+    }
+    pub(super) fn as_ref(&self) -> Option<&Wall> {
+        self.wall.as_ref()
+    }
+    pub(super) fn wheel_time(&self) -> Option<f64> {
+        self.wheel_time
+    }
+}
+
 /// The live clock of a loop that started at `started`.
 pub fn wall_since(started: std::time::Instant) -> Wall {
     std::rc::Rc::new(move || started.elapsed().as_secs_f64() * 1000.0)
@@ -239,12 +262,22 @@ impl<D: DataSource> Presenter<D> {
         if wall.is_none() && self.live_clock.is_some() {
             self.driven_presented();
         }
-        self.live_clock = wall;
+        self.live_clock.wall = wall;
         self.give_clock();
     }
 
     pub(crate) fn live_time(&self) -> Option<f64> {
         self.live_clock.as_ref().map(|wall| wall())
+    }
+
+    /// Run `f` with wheel snap and zoom quiet deadlines anchored at `at_ms`
+    /// while the runner's live clock keeps advancing.
+    pub fn with_wheel_time<T>(&mut self, at_ms: f64, f: impl FnOnce(&mut Self) -> T) -> T {
+        debug_assert!(at_ms.is_finite());
+        let previous = self.live_clock.wheel_time.replace(at_ms);
+        let out = f(self);
+        self.live_clock.wheel_time = previous;
+        out
     }
 
     /// Delegate ordinary live timers to per-task OS timers.
@@ -294,7 +327,7 @@ impl<D: DataSource> Presenter<D> {
         }
         self.refresh_presentable();
         self.host.runner_mut().use_native_timers(self.native_timers);
-        let wall = self.live_clock.clone();
+        let wall = self.live_clock.wall.clone();
         let sample = wall.map(|wall| Box::new(move || wall()) as Box<dyn FnMut() -> f64>);
         self.host
             .runner_mut()
@@ -368,15 +401,22 @@ impl<D: DataSource> Presenter<D> {
 
     /// Sample idle after applying ordinary and admitted batches, before the loop sleeps.
     pub fn admit_idle_timer(&mut self, now: f64) -> Option<String> {
+        self.admit_idle_timer_yielding(now).0
+    }
+
+    /// Sample idle and report whether this batch yielded with more runner work to apply.
+    pub(super) fn admit_idle_timer_yielding(&mut self, now: f64) -> (Option<String>, bool) {
         self.idle_timer_retry = false;
-        self.live_clock.as_ref()?;
+        if self.live_clock.is_none() {
+            return (None, false);
+        }
         let pending = self.host.runner().waits();
         if pending.frame.held || pending.update.held || pending.scrollend.held {
             self.admit_timer_waits(now, false);
         }
         let waits = self.host.runner().waits();
         if !waits.idle.held {
-            return None;
+            return (None, false);
         }
         let idle = exact_runner::IdleObservation {
             scrolling: !self.timers_hidden && self.scroll_activity(),
@@ -411,17 +451,23 @@ impl<D: DataSource> Presenter<D> {
                 .reduce(f64::min),
         };
         if !idle.allows(now) {
-            return None;
+            return (None, false);
         }
         let batch = self
             .host
             .runner_mut()
             .release_waits(exact_runner::WaitKinds::IDLE, now);
+        let needs_apply = batch.advanced.needs_apply;
         let (e, paint) = self.host.advanced(batch.advanced);
         self.dirty |= paint;
         let result = e.or(self.finish_commit());
         self.idle_timer_retry = result.is_none() && self.host.runner().waits().idle.held;
-        result
+        (result, needs_apply)
+    }
+
+    /// Schedule another turn without waiting for a deadline or reply.
+    pub fn request_turn(&self) {
+        self.executor.notify();
     }
 
     fn clocked(&mut self, e: Option<String>) -> (f64, Option<String>) {

@@ -12,7 +12,7 @@ use crate::code::{self, Scope, Uses};
 use crate::style;
 use exact_kernel::{NodeType, PropId};
 use exact_plan::{BindingKind, EventKind, NodesId, Plan, Value};
-use exact_web::host::template::Parts;
+use exact_web::host::template::{omits_empty, Parts};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
@@ -323,7 +323,7 @@ pub fn emit(plan: &Plan, site_attrs: bool, dev_reload: bool) -> Result<Output, S
     em.transforms = em.drag_targets(PropId::TransformDragFor);
     let top = Scope::default();
     let mut body = String::new();
-    viewport::fit(&mut em, sites.root as usize, &mut body);
+    let viewport_ahead = viewport::fit(&mut em, sites.root as usize, &mut body);
     // The route table, and the router slot filled from the location before
     // any initializer (LLP 1038 D5).
     if let Some(slot) = plan.router {
@@ -412,7 +412,7 @@ pub fn emit(plan: &Plan, site_attrs: bool, dev_reload: bool) -> Result<Output, S
     body.push_str(&em.declare_derives(&top, site_attrs)?);
     // The reserved sources facts.js, midi.js and transport.js answer, their declared fields filled by name:
     // installed before any resource, since the boot's settlement asks them (the runner answers them itself).
-    let facts = crate::facts::reserved(plan, &mut body)?;
+    let facts = crate::facts::reserved(plan, &mut body, viewport_ahead)?;
     let midi = timers::midi(&mut em, &mut body)?;
     let transport = timers::transport(&mut em, &mut body)?;
     for (i, r) in plan.resources.iter().enumerate() {
@@ -481,7 +481,8 @@ pub fn emit(plan: &Plan, site_attrs: bool, dev_reload: bool) -> Result<Output, S
     }
     // Symbols (symbols.js, or image-source.js ahead of it): a bound source
     // picks its role, or an icon token (LLP 1121 D10), from the plan's own table.
-    let symbols = em.symbols.link(plan);
+    let sheet = crate::symbols::Sheet::new(&em.classes, &em.media_rules);
+    let symbols = em.symbols.link(plan, &sheet);
     body.push_str(symbols.as_ref().map_or("", |s| &s.1));
     if paint {
         let painting = em.uses.rt("usePaint");
@@ -589,6 +590,7 @@ pub fn emit(plan: &Plan, site_attrs: bool, dev_reload: bool) -> Result<Output, S
     }
     let root = em.parts[sites.root as usize].as_ref();
     let viewport = root.and_then(viewport::meta);
+    viewport::bound(plan, sites.root)?;
     // The sources' parameter types, then `|` and the answer's type, for a
     // data module that needs values encoded by type (records and lists are
     // both arrays here).
@@ -832,7 +834,7 @@ pub fn emit(plan: &Plan, site_attrs: bool, dev_reload: bool) -> Result<Output, S
         flow: em.flow,
         preloads: fonts.preloads,
         viewport,
-        warnings: em.warnings,
+        warnings: crate::style::owner_rows::collapse(em.warnings),
     })
 }
 
@@ -908,9 +910,7 @@ impl Em<'_> {
             attrs.push(("data-exact-view".into(), String::new()));
         }
         crate::symbols::path_in_source(&mut attrs);
-        if element == "img" && exact_runner::rows::repeated(plan, exact_plan::NodesId(i)) {
-            attrs.push(("loading".into(), "lazy".into()));
-        }
+        let (repeated_img, defer_src) = rows::image_hints(plan, element, NodesId(i), &mut attrs);
         let mut css = parts.css.clone();
         css.push_str(&extra);
         if !self.drag_timelines {
@@ -988,11 +988,16 @@ impl Em<'_> {
                 kinds.iter().map(|k| k.name()).collect::<Vec<_>>().join(" "),
             ));
         }
-        // An authored `tabindex` is explicit and wins, a negative one
-        // included (LLP 1088 D7.3); a bound one `P` sets over this.
-        if exact_web::host::template::tab_stop(element, i == self.sites.root, &kinds)
-            && !attrs.iter().any(|(k, _)| k == "tabindex")
-        {
+        // An authored `tabindex` is explicit and wins, a negative one included
+        // (LLP 1088 D7.3). When `tabindex` is bound, defer the default `"0"` to
+        // `P`'s fallback so neither SSR nor takeover writes `"0"` before it.
+        let binds_tabindex = crate::events::binds_tabindex(plan, row);
+        let default_tab_stop =
+            exact_web::host::template::tab_stop(element, i == self.sites.root, &kinds)
+                || (binds_tabindex && attrs.iter().any(|(k, v)| k == "tabindex" && v == "0"));
+        if binds_tabindex {
+            attrs.retain(|(k, _)| k != "tabindex");
+        } else if default_tab_stop && !attrs.iter().any(|(k, _)| k == "tabindex") {
             attrs.push(("tabindex".into(), "0".into()));
         }
         // A `symbol`'s content is drawn as `use`'s clones, which Chrome styles from their own attributes, not the page's
@@ -1005,7 +1010,6 @@ impl Em<'_> {
         if parts.tag == "canvas" {
             attrs.extend(style::canvas_bitmap(plan, row)?);
         }
-        attrs.extend(crate::safe_area::attribute(&parts.css)); // LLP 1123 D17
         let class = if css.is_empty() {
             "0".to_string()
         } else {
@@ -1100,7 +1104,7 @@ impl Em<'_> {
             let register = self.uses.rt(register);
             let _ = write!(self.out, "{register}({e});");
         }
-        self.element_extras(&parts.tag, &e, &attrs, &parts.props);
+        self.element_extras(i, node_type, &parts.tag, &e, &attrs, &parts.props);
         if !virtualized {
             self.end_follow(i, &e, parts.props.get("scrollFollowEnd"));
         }
@@ -1160,35 +1164,21 @@ impl Em<'_> {
                 }
                 continue;
             }
-            if b.kind == BindingKind::Prop
-                && (b.id == PropId::AppleMagnification as u16
-                    || b.id == PropId::AppleAllowsMagnification as u16
-                    || b.id == PropId::AppleAllowsBackForwardNavigationGestures as u16
-                    || b.id == PropId::AppleInactiveSchedulingPolicy as u16
-                    || b.id == PropId::StatusBarStyle as u16
-                    || b.id == PropId::StatusBarAnimation as u16
-                    || b.id == PropId::SystemBarsHidden as u16
-                    || b.id == PropId::GlassInteractive as u16
-                    || b.id == PropId::MenuOrder as u16
-                    || b.id == PropId::KeepsMenuPresented as u16
-                    || b.id == PropId::Arrangement as u16
-                    || b.id == PropId::Tip as u16
-                    || b.id == PropId::TipMessage as u16
-                    || b.id == PropId::TipImage as u16
-                    || b.id == PropId::TipDone as u16
-                    || b.id == PropId::DeliveryHold as u16)
-            {
+            if b.kind == BindingKind::Prop && rows::native_only_prop(b.id) {
                 continue;
             }
             let admitted = b.kind == BindingKind::Prop && admitted_on_the_page(b.id);
             if let Some(v) = style::literal(plan, plan.code(b.expr)).filter(|_| !admitted) {
+                let defer_img_src =
+                    defer_src && b.kind == BindingKind::Prop && b.id == PropId::ImageSource as u16;
                 if markdown && b.kind == BindingKind::Prop && b.id == PropId::Text as u16 {
                     let source = serde_json::to_string(v.as_str().unwrap_or_default()).unwrap();
                     self.markdown(i, &e, &format!("()=>{source}"), plan.code(b.expr));
                 }
                 // Refused SVG literals still run their binding to journal the refusal.
                 let svg_animation = self.needs_svg_animation_guard(node_type, b.kind, b.id);
-                if !svg_animation
+                if !defer_img_src
+                    && !svg_animation
                     && !(b.kind == BindingKind::Prop
                         && b.id == PropId::AccessibilityKeyShortcuts as u16
                         && v.as_str().is_some_and(exact_plan::shortcut::portable))
@@ -1209,7 +1199,7 @@ impl Em<'_> {
                     .map_err(|x| format!("node {i}: {x}"))?;
                 self.counted(i, &e, k, scope, f)
             };
-            self.paint_binding(node_type, &b, &e, &f);
+            self.paint_binding(i, node_type, &b, &e, &f);
             match b.kind {
                 BindingKind::Prop if markdown && b.id == PropId::Text as u16 => {
                     self.markdown(i, &e, &f, plan.code(b.expr))
@@ -1252,9 +1242,21 @@ impl Em<'_> {
                         f.clone()
                     };
                     let p = self.uses.rt("P");
+                    self.nodes.prop(i, prop);
+                    let fallback = if default_tab_stop && prop == PropId::TabIndex {
+                        ",\"0\""
+                    } else if prop == PropId::Decoding && repeated_img {
+                        ",\"lazy\""
+                    } else if prop == PropId::Href && commands::link_role(plan, row, &parts) {
+                        ",\"link\""
+                    } else if omits_empty(prop, &name) {
+                        ",1"
+                    } else {
+                        ""
+                    };
                     let _ = write!(
                         self.out,
-                        "{p}({e},{},{f});",
+                        "{p}({e},{},{f}{fallback});",
                         serde_json::to_string(&name).unwrap()
                     );
                     // A bound context menu popover (LLP 1021 §5.1): read at the event.
@@ -1398,7 +1400,7 @@ impl Em<'_> {
                 | EventKind::Capture // and the runtime refusing a capture (`onFrameCapture`)
                 | EventKind::Userpromptopened // @ref LLP 1020.002 D9: the browser's own dialogs
                 | EventKind::Historyswipe // @ref LLP 1115.000 D5.5: the browser shows its own arrow
-                | EventKind::Swipe | EventKind::Select => {} // @ref LLP 1057.001 §8.1 (swipe)
+                | EventKind::Swipe | EventKind::Select | EventKind::Keyboardgeometrychange => {} // @ref LLP 1057.001 §8.1 (swipe), LLP 1039 D11
                 // The motion piece's: the swipe's holds, a pan's velocity.
                 EventKind::Swiperight
                 | EventKind::Swipeleft
@@ -1474,11 +1476,11 @@ impl Em<'_> {
             status_owner,
             (panel || route) && self.dev_reload,
             scope,
-            |em, sc| {
+            |em, sc, same_scope| {
                 if virtualized {
                     em.collection_children(i, &e, sc, &edges)
                 } else {
-                    slot = em.mount_children(i, &parent_of_children, sc, !status_owner)?;
+                    slot = em.mount_children(i, &parent_of_children, sc, same_scope)?;
                     Ok(())
                 }
             },

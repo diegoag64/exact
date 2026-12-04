@@ -56,6 +56,25 @@ final class PixelGridMacTests: XCTestCase {
         XCTAssertEqual(box.layoutBounds.size, NSSize(width: 100.1, height: 1), "its content is laid out at layout's size")
     }
 
+    func testASeparatorWhoseEdgesRoundToOnePixelHasNoThicknessAndKeepsItsLength() {
+        // At 2x, 5.25 pt is device pixel 10.5, which rounds to 11. A separator
+        // a quarter point thick ends at 11: it has no thickness, as in WebKit,
+        // and keeps its 10-point length, vertical or horizontal. A half point ends at
+        // 11.5, which rounds to 12: one pixel.
+        for down in [false, true] {
+            let line = { (thickness: CGFloat) -> CGRect in
+                down ? CGRect(x: 0, y: 5.25, width: 10, height: thickness) : CGRect(x: 5.25, y: 0, width: thickness, height: 10)
+            }
+            let thickness = { (p: GridPlace) -> CGFloat in (down ? p.drawn.height : p.drawn.width) * 2 }
+            let axis = down ? "horizontal" : "vertical"
+            let quarter = PixelGrid.place(line(0.25), in: .zero, scale: 2)
+            XCTAssertEqual((down ? quarter.drawn.minY : quarter.drawn.minX) * 2, 11, accuracy: 1e-9, axis)
+            XCTAssertEqual(thickness(quarter), 0, accuracy: 1e-9, axis)
+            XCTAssertEqual((down ? quarter.drawn.width : quarter.drawn.height) * 2, 20, accuracy: 1e-9, axis)
+            XCTAssertEqual(thickness(PixelGrid.place(line(0.5), in: .zero, scale: 2)), 1, accuracy: 1e-9, axis)
+        }
+    }
+
     func testEdgesThatMeetInLayoutMeetWhenDrawnAtAnyDepth() throws {
         let p = try presenter()
         // A child 0.4 into a parent at 10.3 is at 10.7: pixel 21.4, so 21,
@@ -166,6 +185,68 @@ final class PixelGridMacTests: XCTestCase {
         // 27, 6 pixels below its drawn 21.
         XCTAssertEqual(PixelGrid.shift(place, by: CGPoint(x: 0, y: 3.3), scale: 2).y, 3)
         XCTAssertEqual(PixelGrid.round(-10.25, scale: 2), -10, "a half rounds up, below zero too")
+    }
+
+    func testWholePixelParentMoveUpdatesDescendantGridWithoutChangingDrawnFrame() throws {
+        let p = try presenter()
+        p.apply(wireBatch([
+            ["op": "create", "id": 1, "kind": "view"],
+            ["op": "create", "id": 2, "kind": "view"],
+            ["op": "create", "id": 3, "kind": "view"],
+            ["op": "create", "id": 4, "kind": "view"],
+            ["op": "children", "id": 1, "ids": [2]],
+            ["op": "children", "id": 2, "ids": [3]],
+            ["op": "children", "id": 3, "ids": [4]],
+            ["op": "roots", "ids": [1]],
+            ["op": "frame", "id": 1, "x": 0, "y": 0, "w": 400, "h": 300],
+            ["op": "frame", "id": 2, "x": 0, "y": 10, "w": 100, "h": 60],
+            ["op": "frame", "id": 3, "x": 0, "y": 4.3, "w": 80, "h": 30],
+            ["op": "frame", "id": 4, "x": 0, "y": 2.4, "w": 40, "h": 10],
+        ]))
+        let child = try XCTUnwrap(p.views[3]), grandchild = try XCTUnwrap(p.views[4])
+        let beforeChildFrame = child.frame
+        let beforeGrandchildFrame = grandchild.frame
+        // Shift parent by an exact whole number of device pixels (+12 pt = +24 px).
+        p.apply(wireBatch([["op": "frame", "id": 2, "x": 0, "y": 22, "w": 100, "h": 60]]))
+        XCTAssertEqual(child.frame, beforeChildFrame)
+        XCTAssertEqual(grandchild.frame, beforeGrandchildFrame)
+        XCTAssertEqual(child.grid?.origin.layoutY ?? 0, 26.3, accuracy: 1e-6)
+        XCTAssertEqual(grandchild.grid?.origin.layoutY ?? 0, 28.7, accuracy: 1e-6)
+        assertOnGrid(child, "child after whole-pixel parent shift")
+        assertOnGrid(grandchild, "grandchild after whole-pixel parent shift")
+    }
+
+    func testWholePixelShiftAndSubpixelReachUpdateOnAnyScale() throws {
+        let p = Presenter()
+        p.apply(wireBatch([
+            ["op": "create", "id": 1, "kind": "view"],
+            ["op": "create", "id": 2, "kind": "view"],
+            ["op": "create", "id": 3, "kind": "view"],
+            ["op": "create", "id": 4, "kind": "view"],
+            ["op": "children", "id": 1, "ids": [2]],
+            ["op": "children", "id": 2, "ids": [3]],
+            ["op": "children", "id": 3, "ids": [4]],
+            ["op": "roots", "ids": [1]],
+            ["op": "frame", "id": 1, "x": 0, "y": 0, "w": 400, "h": 300],
+            ["op": "frame", "id": 2, "x": 0, "y": 10, "w": 100, "h": 60],
+            ["op": "frame", "id": 3, "x": 0, "y": 4.2, "w": 80, "h": 30],
+            ["op": "frame", "id": 4, "x": 0, "y": 2.1, "w": 40, "h": 10],
+        ]))
+        let child = try XCTUnwrap(p.views[3]), grandchild = try XCTUnwrap(p.views[4])
+        let beforeChild = child.frame, beforeGrandchild = grandchild.frame
+        // Whole-pixel parent shift updates descendant origins while keeping frames unchanged.
+        p.apply(wireBatch([["op": "frame", "id": 2, "x": 0, "y": 22, "w": 100, "h": 60]]))
+        XCTAssertEqual(child.frame, beforeChild)
+        XCTAssertEqual(grandchild.frame, beforeGrandchild)
+        XCTAssertEqual(child.grid?.origin.layoutY ?? 0, 26.2, accuracy: 1e-6)
+        XCTAssertEqual(grandchild.grid?.origin.layoutY ?? 0, 28.3, accuracy: 1e-6)
+        // A child with reach whose parent moves subpixelly still recomputes its reached frame:
+        // at 1x, 26.2 -> 25.8 keeps child's drawn origin at px 26, while outset 25.8 -> 25.4 crosses to px 25.
+        child.setReach(NSEdgeInsets(top: 0.4, left: 0, bottom: 0, right: 0))
+        let beforeReachFrame = child.frame
+        p.apply(wireBatch([["op": "frame", "id": 2, "x": 0, "y": 21.6, "w": 100, "h": 60]]))
+        XCTAssertEqual(child.grid?.origin.layoutY ?? 0, 25.8, accuracy: 1e-6)
+        XCTAssertNotEqual(child.frame, beforeReachFrame)
     }
 }
 #endif

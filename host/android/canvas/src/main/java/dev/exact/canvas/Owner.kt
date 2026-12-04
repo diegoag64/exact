@@ -1,17 +1,55 @@
 package dev.exact.canvas
 
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.Choreographer
-import java.nio.ByteOrder
 import java.nio.IntBuffer
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.FutureTask
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONException
 import org.json.JSONObject
+
+/** Owner-thread stack size (8 MiB), matching Apple (`host/apple/Sources/ExactCore/Owner.swift`) and Windows
+ * (`host/windows/src/lib.rs`, `exact_runner::OWNER_STACK_BYTES`) so view nesting depth does not depend on the host. */
+internal const val OWNER_STACK_BYTES = 8L shl 20
+
+/** [Thread] with an explicit stack size running its own [Looper] in place of `HandlerThread` (~1 MiB on Android). */
+internal open class LooperThread(
+    name: String, private val priority: Int, stackSize: Long, private val onEnd: () -> Unit = {},
+) : Thread(null, null, name, stackSize) {
+    init { require(stackSize > 0L) { "stackSize must be positive: $stackSize" } }
+    @Volatile var threadId: Int = -1; private set
+    @Volatile private var prepared: Looper? = null
+    @Volatile var ended = false; private set
+    private val ready = java.util.concurrent.CountDownLatch(1)
+    internal open fun prepareLooper() = Looper.prepare()
+    override fun run() {
+        try {
+            try {
+                threadId = android.os.Process.myTid()
+                prepareLooper()
+                android.os.Process.setThreadPriority(priority)
+                prepared = checkNotNull(Looper.myLooper()) { "$name thread prepared no looper" }
+            } finally { ready.countDown() }
+            Looper.loop()
+        } finally { threadId = -1; ended = true; prepared?.quit(); onEnd() }
+    }
+    private fun awaitLooper(): Looper? {
+        if (state == State.NEW) return null
+        var interrupted = false
+        while (true) try { ready.await(); break } catch (_: InterruptedException) { interrupted = true }
+        if (interrupted) currentThread().interrupt()
+        return prepared
+    }
+    val looper: Looper get() {
+        check(state != State.NEW) { "$name thread has not been started" }
+        return checkNotNull(awaitLooper()) { "$name thread died before preparing its looper" }
+            .also { check(!ended && isAlive) { "$name thread has exited" } }
+    }
+    fun quitSafely(): Boolean = awaitLooper()?.takeIf { !ended && isAlive }?.also { it.quitSafely() } != null
+}
 
 /**
  * exact2 on a thread of its own (LLP 1072, on Android). Every call into the Rust host runs on the `exact` thread, which
@@ -31,6 +69,7 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
      * paint took 5-10 ms and its response missed the frame after the tap; with the hint, 1.8-2 GHz and 2-3 ms). */
     private val boost = intent("boost") != "0"
     private var session: Boolean? = null
+    private var lastDragBoost = 0L
 
     /** A press, release or key arrived: the threads that answer it clocked up now. (A host library without these
      * calls, an older exact2, goes without.) */
@@ -40,6 +79,13 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
             val made = session ?: Native.hintSession(intArrayOf(thread.threadId, android.os.Process.myPid()), 4_000_000L).also { session = it }
             if (made) Native.inputHint()
         } catch (e: UnsatisfiedLinkError) { session = false }
+    }
+
+    /** Keep ADPF clocks and fast-core placement warm while a drag is actively moving. */
+    fun dragInput() {
+        held(true)
+        val now = System.nanoTime()
+        if (now - lastDragBoost >= 100_000_000L) { lastDragBoost = now; input() }
     }
 
     /** mainfast=0: the main thread wakes for a release where the scheduler puts it, to compare. Otherwise it is kept to
@@ -63,7 +109,7 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
     private var colocate = intent("place") != "0"
 
     private fun colocated(waitMs: Long): Boolean {
-        if (!colocate || !fast || waitMs <= 0) return false
+        if (!colocate || !fast || waitMs <= 0 || ended) return false
         return try { Native.colocate(thread.threadId) } catch (e: UnsatisfiedLinkError) { colocate = false; false }
     }
 
@@ -87,15 +133,11 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
     /** At the main thread's own priority, not above it ([priority]): its work is ahead of the frame the main thread
      * draws, never instead of it (THREAD_PRIORITY_DISPLAY let it preempt the main thread on a phone with few big cores:
      * heavy 12k/24k dropped to 113/108 fps). */
-    @Volatile private var ended = false
-    private val thread = object : HandlerThread("exact", priority) {
-        override fun run() {
-            try { super.run() } finally {
-                ended = true
-                if (booted) Native.endSession()
-            }
-        }
+    private val waiters = java.util.concurrent.ConcurrentHashMap.newKeySet<FutureTask<*>>()
+    private val thread = LooperThread("exact", priority, OWNER_STACK_BYTES) {
+        waiters.forEach { it.cancel(false) }; if (booted) Native.endSession()
     }.apply { start() }
+    private val ended get() = thread.ended
     private val handler = Handler(thread.looper)
     private val main = Handler(Looper.getMainLooper())
     private val mainNow = Handler.createAsync(Looper.getMainLooper())
@@ -288,10 +330,10 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
         // paint notifications and platform requests must stay in queue order with completion.
         coldChrome = if (cold) chrome else null
         handler.post {
-            android.os.Trace.beginSection("exact boot")
-            try { Native.hardwarePictures(hwbuf) } catch (e: UnsatisfiedLinkError) { }
-            val ok = Native.start(width, height, scale, dir, store, live)
-            android.os.Trace.endSection()
+            val ok = traceSection("exact boot") {
+                try { Native.hardwarePictures(hwbuf) } catch (e: UnsatisfiedLinkError) { }
+                Native.start(width, height, scale, dir, store, live)
+            }
             if (ok) {
                 booted = true
                 started()
@@ -372,9 +414,29 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
         Native.requests()?.let { postRequests(it, to) }
     }
 
-    private fun postRequests(words: IntArray, to: Handler) {
-        val module = this.module
-        postMain(to) { if (!ended) asked?.invoke(words, module) ?: Requests.detached(words, module) }
+    private class PendingRequest(val words: IntArray, val module: ModuleSession?) {
+        var delivered = false
+    }
+
+    private val pendingRequests = ConcurrentLinkedQueue<PendingRequest>()
+
+    internal fun postRequests(words: IntArray, to: Handler) {
+        Extensions.notePictureCancellations(words)
+        val entry = PendingRequest(words, this.module)
+        pendingRequests.add(entry)
+        postMain(to) { drainRequestsThrough(entry) }
+    }
+
+    private fun drainRequestsThrough(target: PendingRequest) {
+        if (ended) { pendingRequests.clear(); return }
+        if (target.delivered) return
+        while (true) {
+            if (ended) { pendingRequests.clear(); return }
+            val next = pendingRequests.poll() ?: return
+            next.delivered = true
+            asked?.invoke(next.words, next.module) ?: Requests.detached(next.words, next.module)
+            if (next === target) return
+        }
     }
 
     /** The window ([Native.window]): told before [boot] so the host is laid out in it from its first frame, and
@@ -383,12 +445,91 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
         handler.post { Native.keyboardProgress(depth) }
     }
 
+    /** LLP 1039 D11: IME motion started or a late callback installed, queued FIFO on the exact thread. */
+    fun keyboardMotion(windowToken: Long, generation: Long, lateInstallUnknown: Boolean) {
+        handler.post {
+            try { Native.keyboardMotion(windowToken, generation, lateInstallUnknown) } catch (_: UnsatisfiedLinkError) {}
+            checkKeyboardWaiters()
+        }
+    }
+
+    /** LLP 1039 D11: dedicated resting IME sample carrying `(windowToken, generation)`, queued FIFO behind [window]. */
+    fun keyboardResting(windowToken: Long, generation: Long, imeBottomPx: Int, seedSilent: Boolean) {
+        handler.post {
+            try { Native.keyboardResting(windowToken, generation, imeBottomPx, seedSilent) } catch (_: UnsatisfiedLinkError) {}
+            if (watching) produce()
+            checkKeyboardWaiters()
+        }
+    }
+
+    private class KeyboardWaiter(val wantOverlap: Boolean) {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        @Volatile var reply: JSONObject? = null
+    }
+
+    private val keyboardWaiters = java.util.concurrent.CopyOnWriteArrayList<KeyboardWaiter>()
+
+    /** LLP 1039 D11: `await keyboard [no] overlap` (called from `AgentDrive` thread, off `Owner` looper).
+     * Registers before sampling, checks immediately, and wakes on reconciliation up to [timeoutMs]. */
+    fun awaitKeyboard(wantOverlap: Boolean, timeoutMs: Long = 5_000L): JSONObject {
+        val waiter = KeyboardWaiter(wantOverlap)
+        // Register BEFORE sampling (LLP 1039 D11).
+        keyboardWaiters.add(waiter)
+        handler.post { checkKeyboardWaiters() }
+        val completed = try {
+            waiter.latch.await(timeoutMs.coerceAtLeast(10L), java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            false
+        }
+        keyboardWaiters.remove(waiter)
+        if (completed) {
+            waiter.reply?.let { return it }
+        }
+        val status = try {
+            ask { try { Native.keyboardWaitStatus() } catch (_: UnsatisfiedLinkError) { intArrayOf(0, 0, 0, 0, 0) } }
+        } catch (_: Exception) {
+            intArrayOf(0, 0, 0, 0, 0)
+        }
+        val accepted = Float.fromBits(status[1])
+        val resting = if (status[3] != 0) formatOverlap(Float.fromBits(status[2])) else "none"
+        val motion = if (status[0] == 0) " (in motion)" else ""
+        val label = if (wantOverlap) "overlap" else "no overlap"
+        val seconds = if (timeoutMs % 1000L == 0L) "${timeoutMs / 1000L}" else "${timeoutMs / 1000.0}"
+        return JSONObject().put(
+            "error",
+            "await keyboard $label: timed out after ${seconds}s (last accepted overlap: ${formatOverlap(accepted)}, last resting overlap: $resting$motion)",
+        )
+    }
+
+    private fun formatOverlap(v: Float): String =
+        if (v == v.toInt().toFloat()) v.toInt().toString() else String.format(java.util.Locale.US, "%.2f", v)
+
+    private fun checkKeyboardWaiters() {
+        if (keyboardWaiters.isEmpty()) return
+        val status = try { Native.keyboardWaitStatus() } catch (_: UnsatisfiedLinkError) { return }
+        if (status.size < 5) return
+        val restingKnown = status[0] != 0 && status[4] == 0
+        if (!restingKnown) return
+        val accepted = Float.fromBits(status[1])
+        for (waiter in keyboardWaiters) {
+            val matches = if (waiter.wantOverlap) accepted > 0f else accepted == 0f
+            if (matches && keyboardWaiters.remove(waiter)) {
+                waiter.reply = JSONObject().put(
+                    "keyboard",
+                    JSONObject().put("height", accepted.toDouble()).put("resting", true),
+                )
+                waiter.latch.countDown()
+            }
+        }
+    }
+
     fun window(width: Int, height: Int, scale: Float, insets: IntArray) {
         val number = ++windowSent
         handler.post {
             Native.window(width, height, scale, insets)
             windowRead = number
             if (watching) produce()
+            checkKeyboardWaiters()
         }
     }
 
@@ -455,8 +596,9 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
     /** What is under a point of the view ([Native.under]), asked on the exact thread behind the touch that landed
      * there. [done] on the main thread with the answer, after the statement of the scrollers it names is published,
      * so the reader knows where each is before it decides anything. */
-    fun under(x: Float, y: Float, done: (IntArray) -> Unit) {
-        handler.post { val u = Native.under(x, y); produce(); postMain { done(u) } }
+    fun under(x: Float, y: Float, done: (IntArray, Long) -> Unit) {
+        // With the publication last made before the answer was read, whose later claim records outrank it
+        handler.post { val u = Native.under(x, y); val at = timerReports.publication; produce(); postMain { done(u, at) } }
     }
 
     /** [Native.snapsAround], on the exact thread; [done] on the main thread with the answer. */
@@ -472,10 +614,10 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
             moves = owedMoves
             owedMoves = ArrayList()
         }
-        android.os.Trace.beginSection("exact scroll")
-        for (m in moves) Native.scrolled(m.id, m.dx, m.dy, m.rev)
-        if (moves.isEmpty() || dy != 0f) Native.scroll(dy)
-        android.os.Trace.endSection()
+        traceSection("exact scroll") {
+            for (m in moves) Native.scrolled(m.id, m.dx, m.dy, m.rev)
+            if (moves.isEmpty() || dy != 0f) Native.scroll(dy)
+        }
         seq = s
         // A step of the reader's own moves whose frame would only move what it moved itself makes none, unless an
         // accessibility service is on (each frame tells it the scrollers' offsets). What follows a frame still runs.
@@ -489,15 +631,15 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
     private var led = false
 
     private val refiner: Runnable = Runnable {
-        android.os.Trace.beginSection("exact prefetch")
-        val v = velocity
-        led = v != 0f
-        val r = Native.refine(-1, v)
-        if (r and 1 != 0) produce()
-        // A pass exact2 cut short (while the view moves fast it builds what fits a frame's share): the rest after
-        // the steps queued meanwhile, each pass painting what it built.
-        if (r and 2 != 0) { handler.removeCallbacks(refiner); handler.post(refiner) }
-        android.os.Trace.endSection()
+        traceSection("exact prefetch") {
+            val v = velocity
+            led = v != 0f
+            val r = Native.refine(-1, v)
+            if (r and 1 != 0) produce()
+            // A pass exact2 cut short (while the view moves fast it builds what fits a frame's share): the rest after
+            // the steps queued meanwhile, each pass painting what it built.
+            if (r and 2 != 0) { handler.removeCallbacks(refiner); handler.post(refiner) }
+        }
     }
 
     /** Scrolling stopped while the window led: it goes back to a viewport each side. */
@@ -556,7 +698,7 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
     /** exact2's word for the pair of fingers the reader waits on ([Native.paired]), after sample [h] ([Paired]), to
      * [done] on the main thread, once it has one. */
     private fun pairTo(done: Paired?, h: Int) {
-        if (done != null) Native.paired()?.let { w -> postMain { done(h, w) } }
+        if (done != null) Native.paired()?.let { w -> val at = timerReports.publication; postMain { done(h, w, at) } }
     }
 
     /** [Native.touching] on the exact thread, in order with the touch's own events and waiting for nothing: a
@@ -584,7 +726,7 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
         // ingest ~1.1 ms after the answer was ready (every tap; an answer ready at 4.6 ms was drawn from 7.2 ms).
         val main = android.os.Process.myPid()
         val stays = pinned && waitPin && try { Native.colocate(main) } catch (e: UnsatisfiedLinkError) { false }
-        return try { waitForOwner(waitMs) { if (pinned) Native.fastCores(); f(); produce() }; true } catch (e: java.util.concurrent.TimeoutException) { false } finally {
+        return try { tryOwner(waitMs) { if (pinned) Native.fastCores(); f(); produce(); true } } finally {
             if (stays) try { Native.fastThread(main, isHeld && mainFast) } catch (e: UnsatisfiedLinkError) {}
         }
     }
@@ -614,12 +756,12 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
      * journal line as `{"journal"}` (`presenter::Handed`). */
     fun agentTurn(requests: IntArray?): String {
         check(Looper.myLooper() == thread.looper)
-        if (requests != null) postRequests(requests, main)
+        if (requests != null) postRequests(requests, if (awaitingColdDraw) mainNow else main)
         return org.json.JSONArray().apply {
             for (h in replies.take()) put(when (h) {
                 is OwnerReplies.Handed.After -> JSONObject().put("timer", h.timer).put("due", h.due)
-                is OwnerReplies.Handed.Answer -> org.json.JSONArray().put(h.id).put(h.value ?: org.json.JSONObject.NULL)
-                is OwnerReplies.Handed.Refused -> JSONObject().put("id", h.id).put("error", h.error).put("message", h.message)
+                is OwnerReplies.Handed.Answer -> { Extensions.finishPictureDelivery(h.id); org.json.JSONArray().put(h.id).put(h.value ?: org.json.JSONObject.NULL) }
+                is OwnerReplies.Handed.Refused -> { Extensions.finishPictureDelivery(h.id); JSONObject().put("id", h.id).put("error", h.error).put("message", h.message) }
                 is OwnerReplies.Handed.Changed -> h.topic
                 is OwnerReplies.Handed.Picture -> org.json.JSONObject().put("picture", h.source).put("revoked", h.revoked)
                 is OwnerReplies.Handed.Journal -> org.json.JSONObject().put("journal", h.line)
@@ -631,22 +773,29 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
      * [ms] in all, the main thread waiting (the activity going to the background). Whether they were. */
     fun drainStore(ms: Long): Boolean {
         val until = System.nanoTime() + ms * 1_000_000
-        return try {
-            waitForOwner(ms) { Native.storeDrain(((until - System.nanoTime()) / 1_000_000).coerceAtLeast(0).toInt()) }
-        } catch (e: java.util.concurrent.TimeoutException) { false }
+        return tryOwner(ms) { Native.storeDrain(((until - System.nanoTime()) / 1_000_000).coerceAtLeast(0).toInt()) }
     }
+
+    private fun tryOwner(waitMs: Long, work: () -> Boolean): Boolean = try { waitForOwner(waitMs, work) }
+        catch (_: java.util.concurrent.TimeoutException) { false } catch (_: IllegalStateException) { false }
 
     /** Run [f] on the exact thread and wait for it (Back, a surface's window): rare, and the answer is needed now. */
     fun <T> sync(publish: Boolean = true, f: () -> T): T {
-        if (Looper.myLooper() == thread.looper) return f()
-        return waitForOwner(null) { f().also { if (publish) produce() } }
+        if (!ended && Looper.myLooper() == handler.looper) return f()
+        return waitForOwner(null) { f().also { if (publish) produce(); checkKeyboardWaiters() } }
     }
 
     private fun <T> waitForOwner(waitMs: Long?, work: () -> T): T {
-        if (Looper.myLooper() == main.looper) Exact.backHandoff?.let { return it.awaitOwner(handler, waitMs, work) }
+        check(!ended && thread.isAlive) { "exact owner thread has exited" }
+        if (Looper.myLooper() == main.looper) Exact.backHandoff?.let { return it.awaitOwner(handler, waitMs, waiters, work) }
         val task = FutureTask(work)
-        handler.post(task)
-        return if (waitMs == null) task.get() else task.get(waitMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        waiters.add(task)
+        try {
+            check(!ended && handler.post(task)) { "exact owner thread rejected synchronous task" }
+            return if (waitMs == null) task.get() else task.get(waitMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw IllegalStateException("exact owner thread exited before running task", e)
+        } finally { waiters.remove(task) }
     }
 
     /** Run [f] on the exact thread and wait for it, publishing nothing: a question that changes nothing
@@ -659,12 +808,14 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
         handler.removeCallbacks(again)
         if (!running) { schedule(); return }
         drainWindow()
-        android.os.Trace.beginSection("exact native frame")
-        val started = System.nanoTime()
-        val fresh = Native.frame(vsync)
-        val picture = if (fresh != null) Native.presentToken() else 0L
-        late = System.nanoTime() - started > frameNanos
-        android.os.Trace.endSection()
+        var picture = 0L
+        val fresh = traceSection("exact native frame") {
+            val started = System.nanoTime()
+            val frame = Native.frame(vsync)
+            if (frame != null) picture = Native.presentToken()
+            late = System.nanoTime() - started > frameNanos
+            frame
+        }
         val told = Native.scrollers()
         val fields = Native.fields()
         val bars = Native.bars()
@@ -676,10 +827,8 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
         if (fresh == null && (told != null || fields != null || bars != null || access != null)) {
             if (bars != null) {
                 val pics = Native.pendingPictures()
-                if (pics.isNotEmpty()) {
-                    android.os.Trace.beginSection("exact pictures")
+                if (pics != null && pics.isNotEmpty()) traceSection("exact pictures") {
                     for (k in pics.indices step 3) if (!made.containsKey(pics[k])) made[pics[k]] = makePicture(pics[k], pics[k + 1], pics[k + 2], hwbuf)
-                    android.os.Trace.endSection()
                 }
             }
             queue.add(Pub(timerReports.publish(), null, true, seq, 0, told, fields, bars, access))
@@ -687,13 +836,10 @@ internal class Owner(private val hwbuf: Boolean, private val fast: Boolean, prio
             if (!notifying.getAndSet(true)) postMain { notifying.set(false); published() }
         }
         if (fresh != null) {
-            // A heap copy: no native allocation or Cleaner per stream, at up to a stream a frame.
-            val words = IntArray(fresh.capacity() / 4)
-            fresh.order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().get(words)
-            val ints = IntBuffer.wrap(words)
+            val ints = IntBuffer.wrap(fresh)
             // The pictures this stream announces, made here before the main thread needs them.
             val pics = Native.pendingPictures()
-            if (pics.isNotEmpty()) {
+            if (pics != null && pics.isNotEmpty()) {
                 android.os.Trace.beginSection("exact pictures")
                 for (k in pics.indices step 3) if (!made.containsKey(pics[k])) made[pics[k]] = makePicture(pics[k], pics[k + 1], pics[k + 2], hwbuf)
                 android.os.Trace.endSection()
@@ -1034,15 +1180,40 @@ internal object Exact {
      * what a surface's first frame is timed from (`x_log_surfaces=1`). */
     var touched = 0L
 
+    private val mainWakeTask = Runnable {
+        if (owner == null) mainThreadTurned()
+    }
+
+    /** Schedule one coalesced `mainThreadTurned()` on the next main-looper turn so replies delivered
+     * on main outside an active `ExactView.pump()` still paint without re-entering an in-progress turn. */
+    private fun scheduleMainTurnWake() {
+        sensorMain.removeCallbacks(mainWakeTask)
+        sensorMain.post(mainWakeTask)
+    }
+
+    /** Run [f] on the main thread where the Rust host lives in `owner=0` mode: off-main replies
+     * hop onto the main looper and wake the reader, and main-thread replies schedule a coalesced
+     * reader wake so asynchronous main-looper replies on an idle reader paint without subsequent input. */
+    private fun onMainHost(f: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            f()
+            scheduleMainTurnWake()
+        } else {
+            sensorMain.post { f(); mainThreadTurned() }
+        }
+    }
+
     /** The answer to a request exact2 made ([Native.answer]), or its cancellation (null): on exact2's thread. */
     fun answer(id: Int, answer: String?) {
         val o = owner
-        if (o != null) o.hand(OwnerReplies.Handed.Answer(id, answer)) else Native.answer(id, answer)
+        if (o != null) o.hand(OwnerReplies.Handed.Answer(id, answer))
+        else onMainHost { Extensions.finishPictureDelivery(id); Native.answer(id, answer) }
     }
 
     fun refuseModule(id: Int, error: String, message: String?) {
         val o = owner
-        if (o != null) o.hand(OwnerReplies.Handed.Refused(id, error, message)) else Native.refuseModule(id, error, message)
+        if (o != null) o.hand(OwnerReplies.Handed.Refused(id, error, message))
+        else onMainHost { Extensions.finishPictureDelivery(id); Native.refuseModule(id, error, message) }
     }
 
     /** A package calls an app handler on the host's thread and publishes what it changed. */
@@ -1122,7 +1293,8 @@ internal object Exact {
     /** A package's picture for request [id] ([Native.picture]), or why there is none: on exact2's thread. */
     fun picture(id: Int, bitmap: android.graphics.Bitmap?, error: String?) {
         val o = owner
-        if (o != null) o.call { Native.picture(id, bitmap, error) } else Native.picture(id, bitmap, error)
+        if (o != null) o.call { if (Extensions.finishPictureDelivery(id)) Native.picture(id, bitmap, error) }
+        else onMainHost { if (Extensions.finishPictureDelivery(id)) Native.picture(id, bitmap, error) }
     }
     /** Picture [source] changed or was revoked ([Native.pictureChanged]): on exact2's thread, in order with what the
      * extensions tell ([changed]). */

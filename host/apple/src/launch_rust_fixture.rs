@@ -92,6 +92,19 @@ pub(super) fn source(
         entry: Entry::new("launch-data", run),
     }
 }
+/// `source` with one manifest definition, `secret-gate`, which names the secret `session` (not `feed`, the name the
+/// app's own read waits for).
+pub(super) fn gated(mut source: RustSource) -> RustSource {
+    let gate = Baked {
+        name: "secret-gate",
+        headers: &[("Authorization", &[PreloadPart::Secret("session")])],
+        secrets: &["session"],
+        ..source.base.definitions[0]
+    };
+    source.base.definitions = Box::leak(vec![gate].into_boxed_slice());
+    source.manifest = true;
+    source
+}
 pub(super) fn begin(launch: &LaunchPreloads, source: &RustSource, prewarm: bool) {
     let source = source.clone();
     launch.begin(prewarm, move || composed(source));
@@ -172,4 +185,21 @@ impl Drive {
 }
 pub(super) fn definitions(launch: &LaunchPreloads) {
     launch.0.set.get().unwrap().control.wait_definitions();
+}
+
+/// The app's own read, as the runner stamps it: a preload answers only those.
+pub(super) fn app_read(ticket: u64, mut request: Request) -> exact_runner::RequestOut {
+    request.reach.origin = exact_runner::CallOrigin::App;
+    read(ticket, request)
+}
+
+pub(super) fn read(ticket: u64, request: Request) -> exact_runner::RequestOut {
+    exact_runner::RequestOut {
+        completion: None,
+        ticket,
+        target: "feed".into(),
+        request,
+        class: exact_runner::RequestClass::Read,
+        forced: false,
+    }
 }

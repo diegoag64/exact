@@ -15,7 +15,7 @@ async function fixture(run, engine = 'chromium') {
       if (path === '/favicon.ico') return new Response(null, { status: 204 });
       if (path === '/app.css') return new Response('');
       if (path === '/') return new Response('<!doctype html><link rel="stylesheet" href="/app.css"><div id="exact-root"></div>', { headers: { 'content-type': 'text/html' } });
-      if (path.endsWith('/names.js')) return new Response('export const sourceTypes={};', { headers: { 'content-type': 'text/javascript' } });
+      if (path.endsWith('/names.js')) return new Response('export default [[], [], []]; export const types = [[], [], []]; export const sourceTypes = {};', { headers: { 'content-type': 'text/javascript' } });
       const local = path.startsWith('/host/') ? resolve(root, '.' + path) : resolve(root, 'host', path.slice(1));
       const file = existsSync(local) ? local : resolve(root, 'host/web-js', path.split('/').pop());
       const actual = existsSync(file) ? file : resolve(root, 'host/web', path.split('/').pop());
@@ -255,6 +255,40 @@ test('a list that changes adopts its own waiting rows and leaves the other lists
     shape: [[2, 3, 3, 3, 3, 3], [0, 0, 0, 0, 0]] });
 }));
 
+// Three groups of 20 rows. The boot's budget ends with the first group's first row, so the other groups wait whole.
+// In the slices every clock read is 1 ms after the last: the slice reads it before each row it takes, and a list
+// adopting inside one before each row past its first.
+test('a row that adopts in a slice adopts the rows of its own list that fit the slice', () => fixture(async page => {
+  const result = await page.evaluate(async () => {
+    await import('/host/web-js/page-checkpoint.js'); // hears the reader's acts on waiting rows
+    const rt = await import('/host/web-js/rt.js');
+    const root = document.getElementById('exact-root');
+    root.innerHTML = `<div>${('<section>' + '<b></b>'.repeat(20) + '</section>').repeat(3)}</div>`;
+    const rendered = [...root.querySelectorAll('section, b')];
+    rt.checkpoint().kept = new Map();
+    const now = performance.now.bind(performance), postTask = scheduler.postTask;
+    let elapsed = now(), tick = 100, slice = null, built = 0;
+    const slices = [];
+    performance.now = () => elapsed += tick;
+    scheduler.postTask = f => { slice = f; return new Promise(() => {}); };
+    try {
+      rt.mount(() => rt.each(rt.h(root, 'div', 0, 0, 0), () => [0, 1, 2], item => item(), p =>
+        rt.each(rt.h(p, 'section', 0, 0, 0), () => Array.from({ length: 20 }, (_, i) => i), item => item(), p => { built++; rt.h(p, 'b', 0, 0, 0); }, 1), 1));
+      tick = 1;
+      while (slice) {
+        const f = slice, was = built;
+        slice = null;
+        f();
+        slices.push(built - was);
+      }
+    } finally { performance.now = now; scheduler.postTask = postTask; }
+    return { slices, adopted: rendered.every(e => e.isConnected && e.$exactTree), settled: rt.inflight.n,
+      afresh: rt.journal.filter(line => line.includes('afresh')) };
+  });
+  // The third slice ends the first group's rows and begins the second group, and the fourth begins the third group.
+  expect(result).toEqual({ slices: [7, 7, 8, 8, 7, 7, 7, 7, 1], adopted: true, settled: 0, afresh: [] });
+}));
+
 // LLP 1048.001 D5. Rows 1 to 12 wait for their slices, which never run. Each from the third on is rendered otherwise
 // than the plan builds it, so adopting it builds it afresh. Whether a press ends in a click, and where it lands, is
 // the browser's, so the browser's own input is what these drive.
@@ -492,4 +526,34 @@ test('owned checkpoint answers with colliding paths take linear work in page ord
   expect(result.missing).toBeNull();
   expect(result.missingReads).toBe(0);
   expect(result.typed).toBe('typed answer');
+}));
+
+// A head's node is an empty comment at its place (mount.js `hd`): a sheet's rule that counts children does not count
+// it, and the agent's tree has its `Head` node there, as the runner's has, with an id, a zero box and no view, so
+// `perf` of that id is refused as a target that matches no view is.
+test("a head's place is no child to the sheet, and the agent's Head node with no view", () => fixture(async page => {
+  const result = await page.evaluate(async () => {
+    const rt = await import('/host/web-js/rt.js'), { install } = await import('/host/web-js/agent.js');
+    rt.clock.agent = true;
+    const title = rt.sig('one');
+    let column;
+    rt.mount(root => {
+      column = rt.h(root, 'div', 0, { 'data-testid': 'column' }, 0);
+      rt.hd(column, { headTitle: () => title() });
+      rt.h(column, 'header', 0, { 'data-testid': 'bar' }, 'Bar');
+    });
+    const exact = globalThis.exact;
+    Object.assign(exact, { clock: rt.clock, After: rt.After, views: rt.Views, viewId: rt.viewId, resources: rt.Resources, mutations: rt.Mutations, state: [[], [], []] });
+    install(exact);
+    const tree = await exact.agentSettled({ op: 'tree' }), head = tree.nodes.find(n => n.type === 'Head');
+    const layout = await exact.agentSettled({ op: 'layout' });
+    const perf = await exact.agentSettled({ op: 'perf', target: head.id }).catch(e => ({ threw: String(e) }));
+    rt.commit(() => rt.W(title, 'two'));
+    return { nodes: tree.nodes.map(n => [n.depth, n.type, n.props.testId ?? null, n.children.length]),
+      box: layout.nodes.find(n => n.id === head.id), id: head.id, view: rt.Views.has(head.id), perf: perf.threw ?? perf.error,
+      place: [...column.childNodes].map(n => n.nodeType), first: column.querySelector('header').matches(':first-child'), title: rt.Head.headTitle };
+  });
+  expect(result).toEqual({ nodes: [[0, 'View', 'column', 2], [1, 'Head', null, 0], [1, 'View', 'bar', 0]],
+    box: { id: result.id, x: 0, y: 0, w: 0, h: 0 }, id: expect.any(Number), view: false, perf: `no view matches ${result.id}`,
+    place: [8, 1], first: true, title: 'two' });
 }));

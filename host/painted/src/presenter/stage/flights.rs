@@ -55,8 +55,17 @@ impl<D: DataSource> Presenter<D> {
             return;
         };
         let poses = self.shift_poses(self.host.now(), shift.sheet);
-        // A route in a sheet lies at its frame in its block, at the sheet's origin
+        // Where each crossing route rests in the page: at its frame in a sheet's block, at the sheet's origin, or in a
+        // split's column, at the column's (`pane_frame`)
         let block = (shift.sheet.and_then(|m| self.sheet_block_origin(m))).unwrap_or_default();
+        let rest = |key: NodeKey| {
+            let node = self.host.kernel().node_by_key(key)?;
+            match shift.sheet {
+                Some(_) => Some((block.0 + node.frame.x, block.1 + node.frame.y)),
+                None => self.pane_frame(node.id).map(|f| (f.x, f.y)),
+            }
+        };
+        let rests = [shift.incoming, shift.outgoing].map(|key| (key, rest(key)));
         let kernel = self.host.kernel();
         for f in &mut self.brush.shared.frames {
             let mut route = kernel.node_by_key(f.to);
@@ -74,7 +83,12 @@ impl<D: DataSource> Presenter<D> {
             } else {
                 poses.0
             };
-            let at = (block.0 + route.frame.x, block.1 + route.frame.y);
+            let Some(at) = (rests.iter())
+                .find(|(key, _)| *key == route.key)
+                .and_then(|(_, at)| *at)
+            else {
+                continue;
+            };
             // posed = at + d + o + s(p - o) for p in the route, s each
             // axis's scale; rest = at + p.
             let (o, d) = (pose.origin, (pose.dx, pose.dy));
@@ -156,10 +170,10 @@ impl<D: DataSource> Presenter<D> {
                 && (self.host.kernel().node_by_key(s.incoming))
                     .is_some_and(|n| self.host.flying(n.id))
         };
-        if (self.stage.shift.as_ref()).is_some_and(|s| !s.progress.moving(now) && !flies_in(s)) {
-            if self.stage.shift.take().is_some_and(|s| s.names.is_some()) {
-                self.host.land_seeking();
-            }
+        if (self.stage.shift.as_ref()).is_some_and(|s| !s.progress.moving(now) && !flies_in(s))
+            && self.stage.shift.take().is_some_and(|s| s.names.is_some())
+        {
+            self.host.land_seeking();
         }
     }
 
@@ -199,6 +213,102 @@ impl<D: DataSource> Presenter<D> {
                 }
             }
             (false, None) => self.fly_routes(forward, (old, new), &bounds_spring()),
+        }
+    }
+
+    /// The leaving and arriving routes' poses in a crossing or a
+    /// predictive Back, in the page or in the sheet `sheet` opened.
+    pub(super) fn shift_poses(&self, now: f64, sheet: Option<NodeKey>) -> (Pose, Pose) {
+        let width = match sheet {
+            Some(_) => self.sheet_span().1,
+            None => self.viewport.0,
+        };
+        if let Some(shift) = self.stage.shift.as_ref().filter(|s| s.sheet == sheet) {
+            if let Some(part) = &shift.authored {
+                // About the moving route's settled border box while it is live, its block installed and its band
+                // cleared; a removed route keeps the size it left with
+                let moving = if shift.forward {
+                    shift.incoming
+                } else {
+                    shift.outgoing
+                };
+                let pose = part.pose_at(now - shift.progress.start, self.posed_size(moving));
+                return match shift.forward {
+                    true => (Pose::REST, pose),
+                    false => (pose, Pose::REST),
+                };
+            }
+            let (t, linear) = (
+                shift.progress.at(now).clamp(0.0, 1.0),
+                shift.progress.linear(now),
+            );
+            if let Some(container) = shift.container {
+                let pose = container.pose(shift.forward, t, shift.from);
+                return match shift.forward {
+                    true => (Pose::REST, pose),
+                    false => (pose, Pose::REST),
+                };
+            }
+            if shift.through {
+                let (w, h) = self.window().map_or(self.viewport, |window| window.size);
+                let page = self.chrome().frame;
+                let out_pose = Pose {
+                    opacity: (1.0 - t / AXIS_FADE).clamp(0.0, 1.0),
+                    ..Pose::REST
+                };
+                // MaterialFadeThrough applies its interpolator to both
+                // providers: FadeThrough's threshold is eased progress,
+                // and Scale runs for the whole transition.
+                let in_pose = Pose {
+                    scale: FADE_THROUGH_SCALE + (1.0 - FADE_THROUGH_SCALE) * t,
+                    origin: (w / 2.0 - page[0], h / 2.0 - page[1]),
+                    opacity: ((t - AXIS_FADE) / (1.0 - AXIS_FADE)).clamp(0.0, 1.0),
+                    ..Pose::REST
+                };
+                return (out_pose, in_pose);
+            }
+            let way = if shift.forward != shift.rtl {
+                1.0
+            } else {
+                -1.0
+            };
+            // The fades go by the clock, the moves by the curve.
+            let out_fade = (1.0 - linear / AXIS_FADE).clamp(0.0, 1.0);
+            let in_fade = ((linear - AXIS_FADE) / (1.0 - AXIS_FADE)).clamp(0.0, 1.0);
+            let out_pose = match shift.from {
+                Some(from) => Pose {
+                    dx: from.dx + (from.dx.signum() * width * 0.1) * t,
+                    opacity: out_fade,
+                    ..from
+                },
+                None => Pose {
+                    dx: -way * AXIS_SHIFT * t,
+                    opacity: out_fade,
+                    ..Pose::REST
+                },
+            };
+            let in_pose = match shift.from {
+                Some(_) => Pose::REST,
+                None => Pose {
+                    dx: way * AXIS_SHIFT * (1.0 - t),
+                    opacity: in_fade,
+                    ..Pose::REST
+                },
+            };
+            return (out_pose, in_pose);
+        }
+        match &self.stage.preview {
+            Some(p) => match self.previewed_exit(p) {
+                Some(exit) => {
+                    let size = (self.stage.top.as_ref()).and_then(|top| self.posed_size(top.key));
+                    (
+                        exit.pose_at(self.play_ms(p.shown(now), exit.ms()), size),
+                        Pose::REST,
+                    )
+                }
+                None => (p.page_pose(now, width, self.viewport.1), Pose::REST),
+            },
+            None => (Pose::REST, Pose::REST),
         }
     }
 }

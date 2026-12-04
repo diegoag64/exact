@@ -1,11 +1,11 @@
-import { viewChildren } from "./navigation.js";
+import { fieldText, viewChildren, keyboardInset, preferKeyboardHeight } from "./navigation.js";
 // The agent's door into a JS-target page (LLP 1012's operations, as far as
 // the JS target carries them): `exact.agentSettled(request)` answers what
 // `scripts/agent.mjs web` asks. Input and screenshots stay the carrier's own
 // (CDP). Loaded only under `?agent`; never part of an app's boot bytes.
 import names, { types, sourceTypes } from './names.js';
 import { replacement } from './checkpoint.js';
-import { pieces, pageHistory, Head, navigateRoot, Tasks, journal, unopened, busy as busyIds, sourceChanged } from './rt.js';
+import { pieces, pageHistory, Head, navigateRoot, Tasks, journal, unopened, busy as busyIds, sourceChanged, notifyKeyboardGeometry } from './rt.js';
 import * as perf from './perf.js';
 import { resourceKey } from './resource-inspection.js';
 import { deliveryFacts } from './facts.js';
@@ -66,7 +66,7 @@ function streamTiming(start) {
     messageRate: +(r.messages / seconds).toFixed(2), commitRate: +(r.commits / seconds).toFixed(2), decodeRate: +(r.decodes / seconds).toFixed(2), busy: +(r.busy / 1000 / seconds).toFixed(4), toEntry: pct(r.toEntry), toDecode: pct(r.toDecode), toCommit: pct(r.toCommit) })) };
 }
 import { observe } from './check.js';
-import { faultOp, faultsJson, setFaultLog } from '../web/faults.js';
+import { faultOp, faultOperationError, faultsJson, setFaultLog } from '../web/faults.js';
 import { Open } from './held.js';
 
 function dropStreams(prefix) {
@@ -91,8 +91,19 @@ const GLIDE_BOUND_MS = 4000;
 // A runtime value as the runner's typed JSON: records by field name.
 const typed = (v, t) => v == null || typeof t === 'string' ? v : Array.isArray(t) ? (t[0] === '?' ? typed(v, t[1]) : v.map(x => typed(x, t[1]))) : Object.fromEntries(Object.keys(t).map((k, i) => [k, typed(v[i], t[k])]));
 // `state`'s reply with every string a live password field holds as the tree shows the field, `•••`: the slot it writes and
-// a value that copies it are the same secret (LLP 1156.001 D6). `expect state` asks `reveal` to compare; nothing prints that.
-const masked = (req, reply) => { const secrets = req.reveal ? [] : [...document.querySelectorAll('#exact-root input[type=password]')].map(e => e.value).filter(Boolean), hide = v => typeof v === 'string' ? secrets.includes(v) ? '•••' : v : Array.isArray(v) ? v.map(hide) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, hide(x)])) : v; return secrets.length ? hide(reply) : reply; };
+// a value that copies it are the same secret (LLP 1156.001 D6). A field holds its DOM value, its bound value and that value
+// as a field shows it (the browser drops an input's line breaks). `expect state` asks `reveal` to compare.
+const masked = (req, reply) => {
+  if (req.reveal === true) return reply;
+  const inputs = document.querySelectorAll(':is(#exact-root, body > [data-exact-portals]) input[type=password]');
+  const secrets = new Set([...inputs].flatMap(e => {
+    if (e.closest('[data-exiting]')) return [];
+    const bound = e.$value ?? e.getAttribute('value') ?? '';
+    return [e.value, bound, fieldText(e, bound)];
+  }).filter(Boolean));
+  const hide = v => typeof v === 'string' ? secrets.has(v) ? '•••' : v : Array.isArray(v) ? v.map(hide) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, hide(x)])) : v;
+  return secrets.size ? hide(reply) : reply;
+};
 const PROPS = [['aria-live', 'accessibilityLive'], ['role', 'accessibilityRole'], ['data-alertpart', 'alertPart'], ['aria-controls', 'accessibilityControls'], ['aria-activedescendant', 'accessibilityActiveDescendant'], ['id', 'id'], ['aria-description', 'accessibilityHint'], ['aria-keyshortcuts', 'accessibilityKeyShortcuts'], ['aria-orientation', 'accessibilityOrientation'], ['aria-pressed', 'accessibilityPressed'], ['aria-current', 'accessibilityCurrent'], ['aria-sort', 'accessibilitySort'], ['colspan', 'colSpan', 1], ['rowspan', 'rowSpan', 1], ['scope', 'scope'], ['aria-level', 'accessibilityHeadingLevel', 1], ['aria-posinset', 'accessibilityPosInSet', 1], ['aria-setsize', 'accessibilitySetSize', 1], ['aria-valuenow', 'accessibilityValueNow'], ['aria-valuemin', 'accessibilityValueMin'], ['aria-valuemax', 'accessibilityValueMax'], ['aria-valuetext', 'accessibilityValueText'], ['placeholder', 'placeholder'], ['autocomplete', 'autocomplete'], ['viewportFit', 'viewportFit'], ['interactiveWidget', 'interactiveWidget'], ['data-hatch', 'hatch'], ['data-nativeviewmodulename', 'nativeViewModuleName'], ['data-nativeviewprops', 'nativeViewProps'],
   ['aria-invalid', 'accessibilityInvalid'],
   ['data-datatransfertext', 'dataTransferText'], ['data-datatransferurl', 'dataTransferUrl'], ['data-datatransferfiles', 'dataTransferFiles'], ['data-datatransferhtml', 'dataTransferHtml'], ['data-datatransfernames', 'dataTransferNames'],
@@ -101,7 +112,7 @@ const PROPS = [['aria-live', 'accessibilityLive'], ['role', 'accessibilityRole']
   ['popovertarget', 'popovertarget'], ['popovertargetaction', 'popovertargetaction'], ['commandfor', 'commandfor'], ['command', 'command'],
 ];
 const SEMANTIC_TAGS = /^(main|header|footer|section|article|aside|nav|dialog|table|caption|thead|tbody|tfoot|tr|th|td|dl|dt|dd|p|blockquote|ul|ol|li|strong|em)$/;
-const TYPES = { TEMPLATE: 'Head', BUTTON: 'Pressable', INPUT: 'TextInput', TEXTAREA: 'TextInput', VIDEO: 'Video', AUDIO: 'Video', IMG: 'Image', IFRAME: 'WebView', A: 'Pressable' };
+const TYPES = { BUTTON: 'Pressable', INPUT: 'TextInput', TEXTAREA: 'TextInput', VIDEO: 'Video', AUDIO: 'Video', IMG: 'Image', IFRAME: 'WebView', A: 'Pressable' };
 /** The view an operation names: its id, else the first node with that testId on an active screen, a covered
  * screen's or an unselected tab's copy only when no active one carries it, as the runner's `target`. */
 const targetOf = (nodes, t) => { const named = nodes.filter(n => n.props.testId === t); return nodes.find(n => n.id === t) ?? named.find(n => !n.inactive) ?? named[0]; };
@@ -126,6 +137,10 @@ export function install(exact, { passive = false } = {}) {
   // tree is its own text and runs (flow.js keeps them).
   const flowed = el => el.$flow && el.querySelector(':scope > [data-flow-fragment]');
   const kids = el => el.getAttribute('markup') === 'markdown' ? [] : flowed(el) ? el.$flow.kids : viewChildren(el).filter(c => !c.hasAttribute('data-surface') && !c.hasAttribute('data-exiting') && (el.getAttribute('data-hatch') == null || c.$exactTree));
+  // A head is no element: its node is the comment mount.js `hd` keeps at its place, a `Head` among the views where
+  // it stands, as the runner's tree has it. It takes an id of the views' and is no view: `views` holds elements.
+  const under = el => { const heads = [...el.childNodes].filter(c => c.nodeType === 8 && c.$exactTree); return heads.length ? [...kids(el), ...heads].sort((a, b) => a.compareDocumentPosition(b) & 2 ? 1 : -1) : kids(el); };
+  const head = (c, depth) => { const i = id(c); views.delete(i); return { id: i, type: 'Head', depth, props: {} }; };
   // A text's inline runs are text nodes too (the runner's tree; element.rs
   // marks only the paragraph `data-exact-text`).
   // (A flowed paragraph's runs are held off the page: runs too.)
@@ -204,13 +219,13 @@ export function install(exact, { passive = false } = {}) {
     // A node's flags are at least its parent's: a flowed paragraph's runs are held off the page, where the projection
     // reaches none of them.
     const walk = (el, d, up) => {
-      const n = record(el, d), f = Math.max(up, flag(el)); out.push(n);
+      const view = el.nodeType === 1, n = view ? record(el, d) : head(el, d), f = view ? Math.max(up, flag(el)) : up; out.push(n);
       if (f) n.inactive = true;
       if (f > 1) n.hidden = true;
-      if (unopened(el)) n.unopened = true;
-      n.children = kids(el).map(c => walk(c, d + 1, f).id); return n;
+      if (view && unopened(el)) n.unopened = true;
+      n.children = view ? under(el).map(c => walk(c, d + 1, f).id) : []; return n;
     };
-    kids(root).forEach(el => walk(el, 0, 0));
+    under(root).forEach(el => walk(el, 0, 0));
     return out;
   };
   // Generations and epochs cross the dev checkpoint; incarnation belongs to one page (LLP 1029.000.002 D10).
@@ -421,7 +436,9 @@ export function install(exact, { passive = false } = {}) {
         // The viewport, its safe-area environment and a port's scroll offsets, as glue.js's reply.
         const r2 = x => Math.round(x * 100) / 100;
         const nodes = all().map(n => {
-          const el = views.get(n.id), b = viewBox(el);
+          const el = views.get(n.id);
+          if (!el) return { id: n.id, x: 0, y: 0, w: 0, h: 0 }; // a head
+          const b = viewBox(el);
           // An iframe says whether its centre hits it (glue.js).
           const hit = el instanceof HTMLIFrameElement ? { hit: document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2) === el } : {};
           return { id: n.id, x: b.x, y: b.y, w: b.width, h: b.height, ...hit, ...(el.dataset.scroll === 'true' ? { sx: r2(el.scrollLeft), sy: r2(el.scrollTop), ...scrollRange(el), ...zoomOf(el) } : {}) };
@@ -478,7 +495,7 @@ export function install(exact, { passive = false } = {}) {
         if (req.hatches) return exact.hatchPerf ? exact.hatchPerf.reply(tags()) : { ...tags(), seq: exact.clock.epoch, plan: exact.plan ?? null, measuring: exact.plan != null, hatches: {}, calls: [], tickets: 0, counters: {}, timings: {}, rejected: 0, abandoned: 0, limited: 0 };
         let el = document.getElementById('exact-root');
         // The view `tree` names (review b5-c 1).
-        if (req.target != null) { const hit = targetOf(all(), req.target); if (!hit) return { error: `no view matches ${req.target}` }; el = views.get(hit.id); }
+        if (req.target != null) { const hit = targetOf(all(), req.target); if (!views.has(hit?.id)) return { error: `no view matches ${req.target}` }; el = views.get(hit.id); } // a head has no view
         return perf.reply(el, tags());
       }
       // Each clock reply names what it left out because the server holds it (LLP 1016.000 D9).
@@ -675,7 +692,7 @@ export function install(exact, { passive = false } = {}) {
         // The painted surface of views with presence rows, exit ghosts included (glue.js `st.presence`).
         // Focus, the keyboard's overlap and the document's language, as glue.js's `state` adds them.
         const active = document.activeElement && document.activeElement !== document.body ? document.activeElement : null, activeId = active ? id(active) : null;
-        const overlap = Math.max(0, innerHeight - (globalThis.visualViewport?.height ?? innerHeight));
+        const overlap = keyboardInset();
         const focus = { logical: activeId, editor: active && (active.localName === 'input' || active.localName === 'textarea' || active.exactMarkup) ? activeId : null, responder: active?.localName ?? null, pending: null };
         const language = { lang: document.documentElement.lang || 'en', dir: document.documentElement.dir || 'ltr' };
         const atoms = globalThis.exact?.atoms?.state(id) ?? []; // LLP 1045.000 D9 (atoms.js)
@@ -726,7 +743,35 @@ export function install(exact, { passive = false } = {}) {
       case 'cancel': return exact.calls ? exact.calls.cancel(req.id) : { error: 'cancel: this app declares no tool' };
       case 'launchEntry': if (req.launch === 'call' && exact.calls) { const [, tool, args] = String(req.entry ?? '').trim().match(/^(\S+)\s*(.*)$/s) ?? []; return { ...exact.calls.call({ tool, args: args || '{}', door: req.door ?? 'agent', cold: true }), cold: true }; }
         return exact.extensions?.launch ? exact.extensions.launch(req) : { error: `--${req.launch}: this app reads no module` }; // LLP 1133.004 §7
-      case 'prefer': { if (req.faults) { if ('dropStream' in req.faults) return dropStreams(req.faults.dropStream); globalThis.__exactSourceTypes = sourceTypes; const out = faultOp(req.faults); if (req.faults.answerSource !== undefined && !out.error) exact.commit(() => { for (const r of exact.resources) if (r.source === req.faults.answerSource) sourceChanged(r, 'answer source'); }, 'answer source'); return out; } if (req.extension || req.permission) return exact.extensions ? exact.extensions.prefer(req, "drive") : { error: 'prefer: this app reads no module' }; if (req.midi) return exact.midi ? exact.midi.prefer(req.midi) : { error: 'prefer midi: this plan keeps no MIDI queue' }; const pins = Object.entries(req.mode ?? {}), why = req.mode && (exact.modes ? exact.modes.check(pins) : pins.length > 0 && `${pins.map(([a, v]) => `\`${a}=${v}\``).join(" ")} names an axis or value the app's design lacks, or an axis twice`); if (why) return { error: `prefer mode: ${why}` }; try { const facts = (exact.page ?? ownPage()).prefer(req.page ?? {}); if (req.page?.['root-font-size'] !== undefined) dispatchEvent(new Event('resize')); if (req.page?.['visibility-state'] !== undefined) exact.foreground?.(facts['visibility-state'] !== 'hidden'); const fold = !req.fold ? foldEnv() : exact.fold ? exact.fold.prefer(req.fold) : preferFold(Object.keys(req.fold).length ? req.fold : null); const display = req.media?.['display-mode']; if (display != null) (exact.displayMode?.prefer ?? preferDisplayMode)(display); if (req.mode) exact.modes?.set(pins); if (req.fold) dispatchEvent(new Event(FOLD_EVENT)); return { page: facts, fold, ...(req.mode ? { mode: exact.modes?.read() ?? {} } : {}) }; } catch (e) { return { error: e.message, ...(e.malformed === true ? { malformed: true } : {}) }; } } // @ref LLP 1121 D13 — the mode group: checked before any fact is set, set after the rest
+      case 'keyboard': {
+        if (req.await != null) return { error: 'await keyboard: web has no keyboard resting samples; use `keyboard height <points>` to drive keyboard geometry changes' };
+        if (req.clear !== true && typeof req.height !== 'number') return { malformed: true, error: 'keyboard: expected height <points>, clear, or await' };
+        try {
+          const height = preferKeyboardHeight(req.clear === true ? null : req.height);
+          if (exact.keyboardChanged) exact.keyboardChanged();
+          else notifyKeyboardGeometry();
+          return { keyboard: { height, synthetic: req.clear !== true } };
+        } catch (e) {
+          return { error: e.message, ...(e.malformed === true ? { malformed: true } : {}) };
+        }
+      }
+      case 'prefer': {
+        const faults = req.faults;
+        if (faults) {
+          const refused = faultOperationError(faults, true);
+          if (refused) return refused;
+          if ('dropStream' in faults) return dropStreams(faults.dropStream);
+          globalThis.__exactSourceTypes = sourceTypes;
+          const out = faultOp(faults);
+          if (faults.answerSource !== undefined && !out.error) exact.commit(() => {
+            for (const r of exact.resources) if (r.source === faults.answerSource) sourceChanged(r, 'answer source');
+          }, 'answer source');
+          if (!('release' in faults) || out.error) return out;
+          await Promise.resolve();
+          await Promise.resolve();
+          return { faults: faultsJson() };
+        }
+        if (req.extension || req.permission) return exact.extensions ? exact.extensions.prefer(req, "drive") : { error: 'prefer: this app reads no module' }; if (req.midi) return exact.midi ? exact.midi.prefer(req.midi) : { error: 'prefer midi: this plan keeps no MIDI queue' }; const pins = Object.entries(req.mode ?? {}), why = req.mode && (exact.modes ? exact.modes.check(pins) : pins.length > 0 && `${pins.map(([a, v]) => `\`${a}=${v}\``).join(" ")} names an axis or value the app's design lacks, or an axis twice`); if (why) return { error: `prefer mode: ${why}` }; try { const facts = (exact.page ?? ownPage()).prefer(req.page ?? {}); if (req.page?.['root-font-size'] !== undefined) dispatchEvent(new Event('resize')); if (req.page?.['visibility-state'] !== undefined) exact.foreground?.(facts['visibility-state'] !== 'hidden'); const fold = !req.fold ? foldEnv() : exact.fold ? exact.fold.prefer(req.fold) : preferFold(Object.keys(req.fold).length ? req.fold : null); const display = req.media?.['display-mode']; if (display != null) (exact.displayMode?.prefer ?? preferDisplayMode)(display); if (req.mode) exact.modes?.set(pins); if (req.fold) dispatchEvent(new Event(FOLD_EVENT)); return { page: facts, fold, ...(req.mode ? { mode: exact.modes?.read() ?? {} } : {}) }; } catch (e) { return { error: e.message, ...(e.malformed === true ? { malformed: true } : {}) }; } } // @ref LLP 1121 D13 — the mode group: checked before any fact is set, set after the rest
       default: return { error: `${req.op} is not carried by the JS target` };
     }
   };

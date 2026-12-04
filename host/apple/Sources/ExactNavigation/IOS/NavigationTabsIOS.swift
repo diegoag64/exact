@@ -6,9 +6,9 @@
 // Each tab's stack is kept as the router keeps it (LLP 1038 §7's "one
 // navigation owner per tab"), so a scroll offset, a draft or a pushed screen
 // survives a switch. The authored `tablist` supplies the items — a symbol
-// over a label, its `-fill` symbol when selected — and takes no room while
-// the bar shows, or the bar's where the author wrote rows between the panels
-// and it (TabBarRoomIOS.swift). A tap on the bar is UIKit's (`TabDelegateProxy`): on another
+// over a label, its `-fill` symbol when selected — and takes no room, or
+// that of what UIKit keeps at the page's bottom where the author wrote rows
+// between the panels and it (TabBarRoomIOS.swift). A tap on the bar is UIKit's (`TabDelegateProxy`): on another
 // tab, Exact presses that tab's authored tab inside `shouldSelect`, so the
 // router follows; on the selected tab above its root, UIKit pops the stack,
 // which the router follows as a Back. Under the agent
@@ -221,7 +221,7 @@ extension NavigationHost {
         guard !tabContainerAsked, presenter.modalHost.routes.isEmpty, !presenter.modalHost.inTransition, presentedNavigations.isEmpty,
               let root = self.container, let tabs = NavigationTabs.of(root, presenter), let parent = container.parent else { return }
         tabContainerAsked = true
-        // The stacks go without Exact's clearance for the rows on its bar (LLP 1083.000 D4), and get none until
+        // The stacks go without Exact's clearance for the rows above the tablist's room (LLP 1083.000 D4), and get none until
         // they have moved; when Exact's container keeps them, the next pass gives it back
         releaseRowStacks()
         // Offer the stacks in place: a container the hook returns takes them from Exact's, as UIKit moves any
@@ -351,17 +351,26 @@ extension NavigationHost {
     }
 
     /// Swap a replacement row's clearance with the native bar in one layout.
-    /// Showing the bar with the row's inset still installed makes UIKit retain both.
+    /// Showing the bar with the row's inset still installed makes UIKit retain both. On iOS 26.5 clearing the inset and
+    /// showing the bar in one layout leaves the stack on screen with both too, until its own view is marked and laid out
+    /// again (measured with a hand-built `UITabBarController`: the stack's safe area reads 133 for the bar's 83 and a
+    /// cleared 50, then 83; iOS 27.0 reads 83 at once), so the swap marks it. Laying the cleared inset out before the bar
+    /// shows reads 83 as well, and moves a scroller resting at its end by the inset.
+    /// The rows the tablist's room moves change places in one layout too, with what UIKit keeps under them.
     @available(iOS 18.0, tvOS 18.0, *)
     func setTabBarHidden(_ hidden: Bool, in tabs: UITabBarController, animated: Bool) {
         let before = besideOwner === tabs ? besideInsets.bottom : 0
+        let movesRows = adoptedTablist.flatMap({ presenter.views[$0] }).flatMap(rowsAbove) != nil
         clearBesideRoutes(tabBarHidden: hidden)
-        let replacesRow = before > 0 || (besideOwner === tabs && besideInsets.bottom > 0)
+        let replacesRow = before > 0 || (besideOwner === tabs && besideInsets.bottom > 0) || movesRows
         if replacesRow {
             UIView.performWithoutAnimation {
                 tabs.setTabBarHidden(hidden, animated: false)
                 tabs.view.layoutIfNeeded()
-                for stack in primaryStacks { stack.viewIfLoaded?.layoutIfNeeded() }
+                for stack in primaryStacks {
+                    if !hidden, stack.viewIfLoaded?.window != nil { stack.view.setNeedsLayout() }
+                    stack.viewIfLoaded?.layoutIfNeeded()
+                }
             }
         } else {
             tabs.setTabBarHidden(hidden, animated: animated)
@@ -372,7 +381,8 @@ extension NavigationHost {
     /// Before installing: a root that gains, loses or changes its tabs, or a
     /// stack that starts or stops splitting (its root route asks for the split
     /// or says `navigationSplit="none"` now, or, on an iPad outside a tab, the
-    /// rule finds or loses a list whose rows push; LLP 1127 D1, D2, D19), gets its
+    /// rule finds or loses a list whose rows push, or that list becomes or
+    /// stops being a grid of columns; LLP 1127 D1, D2, D19), gets its
     /// containers again (the router's stacks are untouched). While the
     /// runner cannot say whether the stack splits (a sync inside a callback
     /// it waits on), the containers stay, and the stack is asked again on
@@ -834,6 +844,23 @@ extension NavigationHost {
         if ScreenshotMode.uikitAnimationsOff { UIView.performWithoutAnimation(select) } else { select() }
     }
 
+    #if EXACT_AGENT
+    /// Whether UIKit is still showing a tab it selected, for the agent's settle. On iOS 26.5 an animated selection is a
+    /// transition, one made in code included: the tab's view is in no window when the selection returns, is in it
+    /// 0.1 s later, and the coordinator ends after that (measured with a hand-built `UITabBarController`; on iOS 27.0,
+    /// and inside `UIView.performWithoutAnimation`, the tab is in the window when the selection returns, with no
+    /// coordinator). It counts only in a scene the app connected that is not in the background now: a test process
+    /// with no app keeps the coordinator and never shows the tab, and in the background UIKit can leave a transition
+    /// unfinished, as it does a push (`canAnimate`).
+    var tabSelectionInFlight: Bool {
+        guard let tabs = tabController, let scene = tabs.viewIfLoaded?.window?.windowScene, scene.activationState != .background,
+              UIApplication.shared.connectedScenes.contains(scene),
+              let transition = tabs.transitionCoordinator, transition.presentationStyle == .none else { return false }
+        // Between two of the container's own tabs: a coordinator it inherits from an ancestor moves other controllers
+        return [UITransitionContextViewControllerKey.from, .to].allSatisfy { transition.viewController(forKey: $0)?.tabBarController === tabs }
+    }
+    #endif
+
     /// Whether a tap may let UIKit pop a stack to its root: only where Back
     /// goes (LLP 1035.001 D1); else the journal says why.
     private func backAllows(_ pop: String) -> Bool {
@@ -978,7 +1005,7 @@ extension NavigationHost {
     /// tablist paints again.
     func retireTabs() {
         projectSidebarFooter(nil)
-        // The stacks leave without Exact's clearance for the rows on the bar, and get none back while they go
+        // The stacks leave without Exact's clearance for the rows above the tablist's room, and get none back while they go
         releaseRowStacks()
         #if os(iOS)
         // The retiring container shows no accessory again, whatever UIKit calls back during the release

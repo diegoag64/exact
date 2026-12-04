@@ -211,6 +211,56 @@ final class NodePoolIOSTests: XCTestCase {
         }
     }
 
+    /// A recycled row's material is the next row's: the views of a plain row gain the blur of a row with a
+    /// `backdrop-filter`, and lose it when that row is parked.
+    func testARecycledRowTakesTheNextRowsBackdropFilterAndParksWithout() throws {
+        let p = fixture()
+        let row = try XCTUnwrap(p.views[10])
+        XCTAssertNil(row.materialView)
+        var blurred = rowOps(20, y: 0, label: "Save 20")
+        blurred[0]["style"] = ["backdrop_filter": [["blur": 12.0]]]
+        p.apply(wireBatch([collections([(20, 20)])] + destroy([10, 11, 12]) + blurred + [["op": "children", "id": 1, "ids": [20]]]))
+        XCTAssertTrue(p.views[20] === row, "the same view")
+        XCTAssertTrue(row.materialView is BackdropEffectView, "the blurred row's blur")
+        // The next row has another shape, so the blurred one stays parked
+        p.apply(wireBatch([collections([(30, 30)])] + destroy([20, 21, 22])
+            + [["op": "create", "id": 30, "kind": "view"], ["op": "children", "id": 1, "ids": [30]],
+               ["op": "frame", "id": 30, "x": 0.0, "y": 0.0, "w": 300.0, "h": 44.0]]))
+        XCTAssertTrue(p.pool.isParked(row))
+        XCTAssertNil(row.materialView, "a parked row keeps no blur")
+    }
+
+    /// A rebind for the next row clears the accessibility UIKit holds for the view, whatever wrote it and whatever the
+    /// getters computed: a hint assigned outside the props, the summary of its actions, and the element flag and
+    /// expanded state of a button hidden by its style
+    func testARebindClearsTheAccessibilityTheLastNodeLeft() throws {
+        let p = Presenter()
+        let paint: [String: Any] = ["background_color": [255, 255, 255, 255]]
+        p.apply(wireBatch([
+            ["op": "create", "id": 10, "kind": "view", "style": paint],
+            ["op": "create", "id": 11, "kind": "view", "props": ["accessibilityRole": "button", "accessibilityExpanded": "true"], "handlers": ["press"],
+             "style": paint.merging(["visibility": "hidden"]) { a, _ in a }],
+            ["op": "create", "id": 12, "kind": "text", "props": ["text": "Row"]],
+            ["op": "children", "id": 10, "ids": [11]], ["op": "children", "id": 11, "ids": [12]], ["op": "roots", "ids": [10]],
+        ]))
+        let plain = try XCTUnwrap(p.views[10]), button = try XCTUnwrap(p.views[11])
+        plain.accessibilityHint = "Opens row 10"
+        // The summary on a view whose accessibility nothing else touched
+        let untouched = NodeView(id: 30, kind: "view", presenter: p)
+        XCTAssertFalse(untouched.a11yTouched)
+        untouched.actionSummary = UIAccessibilityElement(accessibilityContainer: untouched)
+        XCTAssertFalse(button.isAccessibilityElement, "hidden, the button shows no element")
+        if #available(iOS 18, *) { XCTAssertEqual(button.accessibilityExpandedStatus, .expanded) }
+        plain.rebind(20)
+        button.rebind(21)
+        XCTAssertNil(plain.accessibilityHint, "the hint goes")
+        untouched.rebind(31)
+        XCTAssertNil(untouched.actionSummary, "the summary of its actions goes")
+        button.applyStyle(["background_color": [255, 255, 255, 255]])
+        XCTAssertFalse(button.isAccessibilityElement, "shown as a plain box, it is no element")
+        if #available(iOS 18, *) { XCTAssertEqual(button.accessibilityExpandedStatus, .unsupported, "and is not expanded") }
+    }
+
     func testAPropTheNewRowLacksIsGoneAndAnotherSymbolIsSet() throws {
         let p = fixture()
         let glyph = try XCTUnwrap(p.views[11])
@@ -362,8 +412,11 @@ final class NodePoolIOSTests: XCTestCase {
         XCTAssertTrue(view.superview === holder.lines)
         let resize = CABasicAnimation(keyPath: "bounds.size")
         resize.duration = 1
+        resize.isAdditive = true
+        resize.fromValue = NSValue(cgSize: CGSize(width: 20, height: 0))
+        resize.toValue = NSValue(cgSize: .zero)
         holder.box.add(resize, forKey: "bounds.size")
-        holder.box.show(from: key.spec, to: key.spec)
+        XCTAssertTrue(holder.lines.layer.masksToBounds)
         view.layer.add(CATransition(), forKey: "exact.numeric")
         TextShadowLayer.apply([1, 1, 2, 255, 0, 0, 255], to: view.layer)
         view.layer.applyTextCast(view.coverage?.mask, headroom: 2, limit: nil)
@@ -383,8 +436,7 @@ final class NodePoolIOSTests: XCTestCase {
         XCTAssertTrue(holder.box.animationKeys()?.isEmpty ?? true)
         XCTAssertTrue(holder.lines.layer.animationKeys()?.isEmpty ?? true)
         XCTAssertTrue(view.layer.animationKeys()?.isEmpty ?? true)
-        XCTAssertEqual(holder.lines.layer.speed, 1)
-        XCTAssertEqual(holder.lines.layer.timeOffset, 0)
+        XCTAssertFalse(holder.lines.layer.masksToBounds)
         XCTAssertEqual(text.textRasterFrame, .zero)
         let next = TextRasterKey(spec: text.paragraphSpec(), size: text.bounds.size, box: text.paragraphBox(), scale: 1)
         text.textRasterKey = next

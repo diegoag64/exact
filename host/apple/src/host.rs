@@ -236,7 +236,7 @@ pub struct Host<D: DataSource> {
     /// the store they read; none without I/O.
     widget_changed: Option<fn(&str)>,
     boot_requests: Vec<RequestOut>,
-    preload_content: Vec<String>,
+    preload_content: Vec<crate::launch_preloads::PreloadId>,
     preload_accepted: bool,
     runner: Runner<D>,
     reported_router_revision: u64,
@@ -298,6 +298,7 @@ pub struct Host<D: DataSource> {
     roots: Vec<ViewId>,
     /// Last published common collection snapshot; refreshed only after layout.
     collections_json: String,
+    collections_last: Option<Vec<exact_runner::CollectionSnapshot>>,
     collection_heads: Option<Vec<exact_runner::CollectionSnapshot>>,
     /// Section indices and mounted cells in the last batch for Mac split lists.
     #[cfg(target_os = "macos")]
@@ -351,6 +352,9 @@ pub struct Host<D: DataSource> {
     data_activated: bool,
     /// The source's activation, run ahead of `activate_data` by `prepare_data`.
     source_prepared: Option<Result<(), String>>,
+    /// The data source's last activation failed: nothing activates it again
+    /// for this runner.
+    pub(crate) activation_failed: bool,
     store_refresh_pending: bool,
     store_activation_pending: bool,
     store_retry_names: Vec<String>,
@@ -362,7 +366,7 @@ pub struct Host<D: DataSource> {
     /// Deadline at the last successful finish with no pending resize notifications;
     /// only a receipt-free collection report can reuse its settled passes.
     finished_deadline: Option<Option<f64>>,
-    quiet_collection: Option<([u64; 8], String)>,
+    quiet_collection: Option<([u64; 8], String, Option<Vec<u8>>)>,
     resize_pending: bool,
     #[cfg(test)]
     finish_passes: usize,
@@ -707,6 +711,7 @@ impl<D: DataSource> Host<D> {
             ranks: IdMap::default(),
             roots: Vec::new(),
             collections_json: "[]".into(),
+            collections_last: Some(Vec::new()),
             collection_heads: Some(Vec::new()),
             #[cfg(target_os = "macos")]
             section_tables: Default::default(),
@@ -748,6 +753,7 @@ impl<D: DataSource> Host<D> {
             now_ms: 0.0,
             data_activated: false,
             source_prepared: None,
+            activation_failed: false,
             store_refresh_pending,
             store_activation_pending: false,
             store_retry_names: Vec::new(),
@@ -1103,20 +1109,7 @@ impl<D: DataSource> Host<D> {
                 Some("invalid collection feedback time".into()),
             );
         }
-        match self.runner.collection_feedback_bytes(bytes) {
-            Ok(mut result) => {
-                if result.receipts.is_empty() && result.error.is_none() {
-                    return self.finish_collection();
-                }
-                self.now_ms = self.now_ms.max(now_ms);
-                for timed in &mut result.receipts {
-                    timed.at_ms = self.now_ms;
-                }
-                let error = result.error.map(|e| format!("{e:?}"));
-                self.in_inert_entry(|host| host.commit(&result.receipts, error))
-            }
-            Err(error) => self.finish(Batch::new(), Some(format!("{error:?}"))),
-        }
+        self.commit_collection_feedback(bytes, now_ms)
     }
 
     /// The agent's `tap <list> into <key>` (LLP 1070.000 §5).
@@ -1178,7 +1171,10 @@ impl<D: DataSource> Host<D> {
     /// Native Forward through the root's handler or the runner's own `go`.
     pub fn host_forward(&mut self, root: ViewId, now_ms: f64) -> String {
         self.now_ms = now_ms.max(self.now_ms);
-        let a = self.runner.host_forward_at(root, self.now_ms);
+        let a = self.runner.host_navigation_at(
+            exact_runner::runner::NativeNavigation::Forward(root),
+            self.now_ms,
+        );
         self.commit(&a.receipts, a.error.map(|e| format!("{e:?}")))
     }
 
@@ -1371,7 +1367,7 @@ impl<D: DataSource> Host<D> {
     }
 
     fn emit_language(&mut self, batch: &mut Batch) {
-        let language = self.runner.resolved_locale();
+        let language = self.runner.page_lang();
         if self.language.as_deref() != Some(language) {
             batch.language(language, self.runner.direction());
             self.language = Some(language.into());

@@ -5,10 +5,12 @@ use exact_kernel::{CommitReceipt, NodeKey, ViewId};
 use exact_plan::{Code, EventKind, NodesId, Opcode, Value};
 
 mod binding;
+mod drag_leave;
 mod focus;
 pub(super) mod frame_navigation;
 mod keyboard;
 mod picture_in_picture;
+pub(super) use drag_leave::DragLeave;
 pub(super) use picture_in_picture::FloatingVideo;
 mod view_event;
 use binding::{binding_step, BindingScalar, BINDING_STRING};
@@ -115,6 +117,8 @@ pub enum Event {
     Scrolldragend(super::host_kinds::ScrollDrag),
     /// The platform's history swipe, as the host tracks it.
     Historyswipe(super::host_kinds::HistorySwipe),
+    /// The software keyboard's resting overlap changed, in logical points (LLP 1039 D11).
+    KeyboardGeometryChange(f64),
     /// A text field's selection changed (HTML's `select`, x2apps codeedit
     /// #2): its text, and the selection its `InputEvent` reports.
     FieldSelect(String, super::FieldSelection),
@@ -201,8 +205,10 @@ pub enum Event {
     /// `drop_effect` the host's answer for the view there. It decides
     /// nothing.
     Dragover(super::DropEvent),
-    /// That drag left the view's box or was cancelled (DOM's `dragleave`,
-    /// likewise); a drop sends none, as the DOM's does.
+    /// That drag left the view's box or was cancelled. On both web targets,
+    /// a claimed drop sends this event to every other entered view still
+    /// on the page. The taker hears it only if delivery fails while it is
+    /// still on the page. A delivered drop ends the taker's visit.
     Dragleave(super::DropEvent),
     /// A drag of the view itself began (DOM's `dragstart`, LLP 1094.000 D16),
     /// as the platform began it; no data, which is the view's own props.
@@ -532,6 +538,9 @@ impl Event {
             ),
             Event::Wheel(w) => Some(w.value()),
             Event::Historyswipe(s) => Some(s.value()),
+            Event::KeyboardGeometryChange(height) => {
+                Some(Value::record(vec![Value::Number(*height)]))
+            }
             Event::Scrolldragend(d) => Some(d.value()),
             Event::MidiMessage(m) => Some(m.value()),
             Event::Drop(d)
@@ -646,6 +655,9 @@ impl Event {
             }
             Self::Pan(x, y) if !pixel(x) || !pixel(y) => Some("pan"),
             Self::PanRelease(vx, vy) if !vx.is_finite() || !vy.is_finite() => Some("panrelease"),
+            Self::KeyboardGeometryChange(height) if !height.is_finite() || height < 0.0 => {
+                Some("keyboardgeometrychange")
+            }
             Self::HeightRelease { height, velocity } if !valid_height_release(height, velocity) => {
                 Some("heightrelease")
             }
@@ -805,6 +817,7 @@ impl<D: DataSource> Runner<D> {
             Event::Scrolldragstart => "scrolldragstart",
             Event::Scrolldragend(_) => "scrolldragend",
             Event::Historyswipe(_) => "historyswipe",
+            Event::KeyboardGeometryChange(_) => "keyboardgeometrychange",
             Event::Select { .. } | Event::FieldSelect(..) => "select",
             Event::Hover(true) => "hover in",
             Event::Hover(false) => "hover out",
@@ -868,7 +881,14 @@ impl<D: DataSource> Runner<D> {
             .then(|| self.detached_focus_target(view))
             .flatten();
         let commands = self.commands.len();
-        let result = self.dispatch_inner(view, event, &mut what);
+        // A control's `change` straight after its own `input` reports what
+        // the control shows (`control_payload`).
+        let reports = self.own_input.take() == Some(view) && matches!(event, Event::Change(_));
+        let input = matches!(event, Event::Input(_));
+        let result = self.dispatch_inner(view, event, &mut what, reports);
+        if input && result.is_ok() {
+            self.own_input = Some(view);
+        }
         if let Some(path) = path {
             self.finish_blur_focus(view, path);
         }
@@ -895,6 +915,7 @@ impl<D: DataSource> Runner<D> {
         view: ViewId,
         event: Event,
         what: &mut String,
+        reports: bool,
     ) -> Result<CommitReceipt, RunnerError> {
         if let Some(event) = event.invalid_payload() {
             return Err(RunnerError::InvalidEvent { event });
@@ -913,6 +934,7 @@ impl<D: DataSource> Runner<D> {
                 | Event::Scrolldragstart
                 | Event::Scrolldragend(_)
                 | Event::Historyswipe(_)
+                | Event::KeyboardGeometryChange(_)
         ) {
             let kind = match event {
                 Event::Media(kind, _) => kind,
@@ -921,6 +943,7 @@ impl<D: DataSource> Runner<D> {
                 Event::Scrolldragstart => EventKind::Scrolldragstart,
                 Event::Scrolldragend(_) => EventKind::Scrolldragend,
                 Event::Historyswipe(_) => EventKind::Historyswipe,
+                Event::KeyboardGeometryChange(_) => EventKind::Keyboardgeometrychange,
                 _ => EventKind::Cancel,
             };
             let has_handler = self
@@ -937,8 +960,8 @@ impl<D: DataSource> Runner<D> {
         // @ref LLP 1069.001 D4, LLP 1069.002 D3 — each control's payload is
         // its own kind's, held to HTML's rules (`control.rs`).
         let control = match &event {
-            Event::Input(value) => Some(self.control_payload(view, "input", value)?),
-            Event::Change(value) => Some(self.control_payload(view, "change", value)?),
+            Event::Input(value) => Some(self.control_payload(view, "input", value, false)?),
+            Event::Change(value) => Some(self.control_payload(view, "change", value, reports)?),
             _ => None,
         };
         // The `InputEvent` (x2apps codeedit #2): the target as the event
@@ -993,6 +1016,11 @@ impl<D: DataSource> Runner<D> {
             Event::Scrolldragstart => (EventKind::Scrolldragstart, None, "scrolldragstart"),
             Event::Scrolldragend(_) => (EventKind::Scrolldragend, None, "scrolldragend"),
             Event::Historyswipe(_) => (EventKind::Historyswipe, None, "historyswipe"),
+            Event::KeyboardGeometryChange(_) => (
+                EventKind::Keyboardgeometrychange,
+                None,
+                "keyboardgeometrychange",
+            ),
             Event::Select {
                 formats,
                 mixed,
@@ -1232,7 +1260,8 @@ fn observed(event: &Event) -> bool {
         | Event::MidiMessage(..)
         | Event::FrameNavigation(..)
         | Event::FrameRecord(..)
-        | Event::TransformGeometry { .. } => true,
+        | Event::TransformGeometry { .. }
+        | Event::KeyboardGeometryChange(_) => true,
         _ => false,
     }
 }

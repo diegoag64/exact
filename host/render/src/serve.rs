@@ -30,6 +30,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+#[path = "serve_faults.rs"]
+mod faults;
 #[path = "serve_files.rs"]
 mod files;
 
@@ -184,6 +186,17 @@ impl Server {
     /// Bind `127.0.0.1:<port>` over `serve.dist`, with `plan` (the one the
     /// dist's wasm carries) and `grants` (the app's, for the pages' CSP).
     pub fn bind(serve: Serve, plan: Plan, grants: &str) -> std::io::Result<Server> {
+        Self::bind_named(serve, plan, grants, "the plan served")
+    }
+
+    /// [`Server::bind`], where `rendered` is how a refused node table's error
+    /// names `plan`: the path it was read from.
+    pub fn bind_named(
+        serve: Serve,
+        plan: Plan,
+        grants: &str,
+        rendered: &str,
+    ) -> std::io::Result<Server> {
         let shell = ["shell.html", "index.html"]
             .iter()
             .find_map(|name| std::fs::read_to_string(serve.dist.join(name)).ok())
@@ -220,12 +233,11 @@ impl Server {
         }
         variants.warm(files);
         let lang = (plan.locale.is_none() || plan.locales.len() <= 1).then(|| {
-            plan.locales.first().map_or((String::new(), "ltr"), |row| {
-                (
-                    plan.str(row.name).to_string(),
-                    if row.rtl { "rtl" } else { "ltr" },
-                )
-            })
+            plan.locales
+                .first()
+                .map_or((plan.manifest_lang(), "ltr"), |row| {
+                    (plan.str(row.name), if row.rtl { "rtl" } else { "ltr" })
+                })
         });
         let hints = crate::stream::preload_paths(&shell);
         // @ref LLP 1048.007 D4 — a rendered page carries its own rules of the build's analyzed sheet, whatever the
@@ -233,14 +245,16 @@ impl Server {
         let renders = |r: &exact_plan::RoutesRow| r.notfound || r.render != RenderPolicy::Client;
         let (composed, tables) = if js && plan.routes.iter().any(renders) {
             let (at, tables) = crate::files::js_site(&serve.dist, &shell)
-                .and_then(|site| crate::files::same_plan(&site.1, &plan).map(|()| site))
+                .and_then(|site| {
+                    crate::files::same_plan(&serve.dist, &site.1, &plan, rendered).map(|()| site)
+                })
                 .map_err(std::io::Error::other)?;
             (Some(at), tables)
         } else {
             Default::default()
         };
         let early = lang.zip(composed.as_ref()).map(|((lang, dir), at)| {
-            [true, false].map(|preload| page::head_js(&shell, at, &lang, dir, preload, false))
+            [true, false].map(|preload| page::head_js(&shell, at, lang, dir, preload, false))
         });
         let content = crate::files::content_files(&serve.dist)
             .into_values()
@@ -901,7 +915,7 @@ fn respond<D: DataSource + 'static>(
     if policy != Some(RenderPolicy::Cached)
         || shared.serve.lifetime.is_zero()
         || request.no_store
-        || driven(request, shared)
+        || faults::driven(request, shared)
     {
         return document(request, policy, notfound, shared, data, early);
     }
@@ -1181,17 +1195,6 @@ fn stream_file(path: &Path, kind: &str, request: &Request) -> Option<Response> {
     })
 }
 
-fn driven(request: &Request, shared: &Shared) -> bool {
-    let query = request
-        .target
-        .split_once('?')
-        .map_or("", |(_, query)| query);
-    !shared.delivery.production
-        && asks_agent(query)
-        && url::form_urlencoded::parse(query.as_bytes())
-            .any(|(key, value)| key == "failFetch" && value == "1")
-}
-
 /// Whether a query asks for agent mode: its first `agent`, as
 /// `URLSearchParams.get` reads it, is empty or `1` (LLP 1069.007 D2).
 fn asks_agent(query: &str) -> bool {
@@ -1208,21 +1211,9 @@ fn document<D: DataSource + 'static>(
     data: fn() -> D,
     early: Option<&mut TcpStream>,
 ) -> Response {
-    let faults = if driven(request, shared) {
-        let parsed = request
-            .faults
-            .as_deref()
-            .and_then(exact_data::envelope::unbase64)
-            .filter(|bytes| !bytes.is_empty() && bytes.len() <= 65536)
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .and_then(|spec| exact_runner::runner::faults::Faults::parse(&spec).ok());
-        let Some(faults) = parsed else {
-            return Response::text(400, "Invalid fetch fixtures.\n")
-                .header("Cache-Control", "no-store");
-        };
-        Some(faults)
-    } else {
-        None
+    let faults = match faults::launch(request, shared) {
+        Ok(table) => table,
+        Err(reply) => return reply,
     };
     let serve = &shared.serve;
     let started = Instant::now();

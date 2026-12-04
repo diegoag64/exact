@@ -64,7 +64,6 @@ mod svg_lengths;
 mod symbols;
 mod timelines;
 
-use exact_web::document::safe_area;
 use std::process::ExitCode;
 
 /// An empty directory `<name>-<pid>` under the temp dir, removed when dropped.
@@ -514,9 +513,12 @@ fn main() -> ExitCode {
         eprintln!("--frame requires the owning app.contract as input");
         return ExitCode::from(2);
     }
-    let compile = || match frame.as_deref() {
-        Some(frame) => contract::compile_frame_with_warnings(path, frame, true),
-        None => contract::compile_path_all_with_warnings(path, true),
+    let compile = || match (frame.as_deref(), app.as_deref()) {
+        (Some(frame), _) => contract::compile_frame_with_warnings(path, frame, true),
+        (None, Some(app)) => {
+            contract::compile_path_in_app_with_warnings(path, std::path::Path::new(app), true)
+        }
+        (None, None) => contract::compile_path_all_with_warnings(path, true),
     };
     // The dev loop watches every package the Contract reads (LLP 1091 D10),
     // even when this compile fails: the fix may be in the library.
@@ -840,7 +842,10 @@ fn main() -> ExitCode {
             if let Some(meta) = &out_files.viewport {
                 let _ = std::fs::write(dir.join("viewport.txt"), meta);
             }
-            let (web, rest): (Vec<_>, Vec<_>) = warned.iter().partition(|w| contract::web_only(w));
+            let warned = web_warnings(std::mem::take(&mut warned));
+            let whole = std::env::var_os("EXACT_WARNINGS_WHOLE").is_some();
+            let (web, rest): (Vec<_>, Vec<_>) =
+                warned.iter().partition(|w| !whole && contract::web_only(w));
             for w in rest {
                 eprintln!("{w}");
             }
@@ -1040,4 +1045,32 @@ fn drag_roles(plan: &exact_plan::Plan) -> serde_json::Map<String, serde_json::Va
         roles.insert(role.name.to_ascii_lowercase(), css.into());
     }
     roles
+}
+
+/// The compiler's warnings a web build prints: all but `lower-env-in-owner`, as on the web `env()` is the browser's own
+/// form, read where a box meets the edge (LLP 1123 D17).
+fn web_warnings(mut warned: Vec<contract::CompileError>) -> Vec<contract::CompileError> {
+    warned.retain(|w| w.id != "lower-env-in-owner");
+    warned
+}
+
+#[cfg(test)]
+mod web_warnings_tests {
+    /// A route that reads the window's `env()` is warned for by the compiler, and not by a web build.
+    #[test]
+    fn a_web_build_leaves_env_in_a_route_unwarned() {
+        let dir = std::env::temp_dir().join(format!("exact-web-warnings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.contract");
+        std::fs::write(&path, "routes nav\n  home \"/\"\n\ncomponent App\n  view\n    main navigationKey=`${top(nav).id}` navigationBack=\"back\"\n      for e in stack(nav) key=e.id\n        column navigationKey=`${e.id}`\n          header\n            text \"Home\" role=\"heading\" aria-level=1\n          column padding-top=\"env(safe-area-inset-top)\"\n").unwrap();
+        let (_, warned) = contract::compile_path_all_with_warnings(&path, false);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            warned.iter().any(|w| w.id == "lower-env-in-owner"),
+            "{warned:?}"
+        );
+        assert!(!super::web_warnings(warned)
+            .iter()
+            .any(|w| w.id == "lower-env-in-owner"));
+    }
 }

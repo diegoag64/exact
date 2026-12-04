@@ -48,13 +48,14 @@ pub(super) struct DataUpdate<'a> {
     pub frames: &'a [Frame],
     pub follow: bool,
     pub smooth: bool,
+    pub align_end: bool,
     pub keep: Option<&'a Value>,
     pub sizing: [Option<&'a Value>; 2],
     pub children: &'a [Child],
 }
 
 /// A collection's data update, through [`super::LISTS`] (LLP 1047.000 §9).
-pub(super) fn update_collection(
+fn update_collection(
     c: &mut Collection,
     u: &mut Update<'_>,
     data: DataUpdate<'_>,
@@ -63,16 +64,22 @@ pub(super) fn update_collection(
         frames,
         follow,
         smooth,
+        align_end,
         keep,
         sizing,
         children,
     } = data;
     c.fixed_children(u, children)?;
     c.smooth = smooth;
+    let align_changed = c.set_align_end(align_end);
     c.follow_end(follow);
     c.resize(u, frames, sizing[0], sizing[1])?;
     let remount = c.keep_mounted(keep);
-    c.update_data(u, frames, false, remount)
+    c.update_data(u, frames, false, remount)?;
+    if align_changed {
+        c.emit_children(u)?;
+    }
+    Ok(())
 }
 
 /// Travel the window leads by, past its viewport of overscan.
@@ -109,6 +116,7 @@ fn travel_lead(viewport: f64, velocity: f64) -> f64 {
 #[derive(Debug, Clone)]
 struct Mounted {
     position: usize,
+    ident: Rc<str>,
     wrapper: ViewId,
     epoch: u64,
     token: MeasurementToken,
@@ -148,6 +156,7 @@ pub(crate) struct Collection {
     /// Emit preview offsets at once: the rows moved with them (D8).
     instant: bool,
     view: ViewId,
+    node: NodesId,
     /// Fixed at creation from the list's style (LLP 1070 H1).
     axis: ListAxis,
     region: RegionsId,
@@ -167,6 +176,7 @@ pub(crate) struct Collection {
     string_keys: bool,
     mounted: Vec<Mounted>,
     any_awaiting: bool,
+    slack_spacer: Option<(ViewId, f64)>,
     spacers: Vec<(ViewId, f64)>,
     children: Vec<ViewId>,
     revision: u64,
@@ -191,6 +201,9 @@ pub(crate) struct Collection {
     /// Whether the list's current `scroll-behavior` asks the host to animate
     /// its end-follow corrections (LLP 1070.000 §11).
     smooth: bool,
+    /// `align-content: end | flex-end` on a vertical list: realized via safe
+    /// underflow slack outside [`SizeIndex`].
+    align_end: bool,
     edge_handlers: [bool; 2],
     reorderable: bool,
     edge_armed: [bool; 2],
@@ -265,15 +278,17 @@ pub(crate) struct Collection {
     /// What a retiring row may be rebound to another item under (LLP 1078):
     /// `None` when no row of this list can be.
     reuse: Option<Rc<reuse::Reuse>>,
+    /// Plan slot indices owned by this collection's row arm.
+    row_slots: Vec<u32>,
     /// It has shown its settled first rows (`live`), recorded by the report, or the commit that measures its rows,
     /// that confirmed them.
     live: bool,
 }
 fn index_error(e: index::IndexError) -> InstanceError {
-    InstanceError::Collection(e.to_string())
+    InstanceError::collection(e.to_string())
 }
 fn invalid(message: &str) -> InstanceError {
-    InstanceError::Collection(message.into())
+    InstanceError::collection(message)
 }
 // Only valid scalar keys may carry the prior ordered uniqueness proof. Keep
 // signed-zero changes on the normal path so the stored Value stays exact.
@@ -813,14 +828,9 @@ impl Collection {
                 ranges.sort_unstable_by_key(|range| range.start);
             }
         }
-        let mut old: BTreeMap<String, Mounted> = std::mem::take(&mut self.mounted)
+        let mut old: BTreeMap<Rc<str>, Mounted> = std::mem::take(&mut self.mounted)
             .into_iter()
-            .map(|row| {
-                (
-                    super::ident(&row.row.key, row.row.dup).expect("validated"),
-                    row,
-                )
-            })
+            .map(|row| (Rc::clone(&row.ident), row))
             .collect();
         // The rows a glimpse leaves are optional, and none is admitted.
         if let (Some((middle, visible)), Some(limit)) = (glimpsed, limit) {
@@ -858,10 +868,10 @@ impl Collection {
         // With reuse, the rows nothing mounts are built once the retiring
         // rows are known, so one can be rebound to each (LLP 1078).
         let reusing = self.reusing(u);
-        let mut needed: Vec<(usize, String)> = Vec::new();
+        let mut needed: Vec<(usize, Rc<str>)> = Vec::new();
         for position in ranges.into_iter().flatten() {
-            let text = self.index.key(position).unwrap().to_owned();
-            let mounted = match old.remove(&text) {
+            let text = Rc::clone(self.index.shared_key(position).unwrap());
+            let mounted = match old.remove(text.as_ref()) {
                 Some(mut mounted) => {
                     mounted.held = false;
                     let body = &u.sites.data.deps.bodies[self.region.0 as usize];
@@ -931,9 +941,9 @@ impl Collection {
             port.filter(|_| leaving_rows == Leaving::Own && keeps_at_rest(fill))
                 .map(|port| (0, port))
         });
-        let mut leaving: Vec<(f64, String, Mounted)> = Vec::new();
+        let mut leaving: Vec<(f64, Rc<str>, Mounted)> = Vec::new();
         let mut retiring: Vec<Mounted> = Vec::new();
-        let mut kept: Vec<(f64, String, Mounted)> = Vec::new();
+        let mut kept: Vec<(f64, Rc<str>, Mounted)> = Vec::new();
         for (text, mut mounted) in old {
             match (bounded, self.index.position(&text)) {
                 (Some((_, (top, end))), Some(p)) => {
@@ -964,7 +974,7 @@ impl Collection {
             // window's do: only rest keeps what travel built.
             let cap = if leaving_rows == Leaving::Retire {
                 usize::MAX
-            } else if limit == 0 || keeps_at_rest(fill) {
+            } else if leaving_rows == Leaving::Keep || limit == 0 || keeps_at_rest(fill) {
                 0
             } else {
                 (2 * limit as usize).max(4)
@@ -1027,11 +1037,23 @@ impl Collection {
     /// row). An equivalent item keeps its object for nested memos.
     fn reposition(&self, mounted: &mut Mounted, position: usize, reads_position: bool) -> u64 {
         mounted.position = position;
-        let item = Some(self.items[position].clone());
-        let dirty = crate::compare::changed_fields(&mounted.row.frame.item, &item);
-        if dirty != 0 {
-            mounted.row.frame.item = item;
-        }
+        let next = &self.items[position];
+        let dirty = if mounted
+            .row
+            .frame
+            .item
+            .as_ref()
+            .is_some_and(|old| crate::compare::same(old, next))
+        {
+            0
+        } else {
+            let item = Some(next.clone());
+            let dirty = crate::compare::changed_fields(&mounted.row.frame.item, &item);
+            if dirty != 0 {
+                mounted.row.frame.item = item;
+            }
+            dirty
+        };
         let moved = mounted.row.frame.index != Some(position);
         mounted.row.frame.index = Some(position);
         if moved && reads_position {
@@ -1078,7 +1100,7 @@ impl Collection {
         &mut self,
         u: &mut Update<'_>,
         position: usize,
-        text: &str,
+        text: &Rc<str>,
         frames: &[Frame],
     ) -> Result<Mounted, InstanceError> {
         let token = self.index.invalidate_row(text).map_err(index_error)?;
@@ -1088,6 +1110,7 @@ impl Collection {
             views::row_wrapper(u, self.axis, roots_of(&row.roots), text, self.reorderable)?;
         let mut mounted = Mounted {
             position,
+            ident: Rc::clone(text),
             wrapper,
             epoch: advance(&mut self.next_epoch)?,
             token,
@@ -1099,6 +1122,7 @@ impl Collection {
             awaiting: false,
             held: false,
         };
+        u.work.rows_built += 1;
         self.count_row(u, |w| w.row_constructed += 1);
         self.mounted_shown(u, &mut mounted);
         Ok(mounted)
@@ -1120,33 +1144,31 @@ impl Collection {
         };
         let mut inner = frames.to_vec();
         inner.push(frame.clone());
-        let arm = plan.region(self.region).arms.iter().next();
-        for (i, s) in plan.slots.iter().enumerate() {
-            if s.owner.is_some() && s.owner == arm {
-                let value = u
-                    .eval_named(s.init, &inner, || {
-                        crate::RunnerError::state_initializer(plan.str(s.name))
-                    })
-                    .map_err(|e| {
-                        e.at_view(
-                            self.view,
-                            u.env
-                                .plan
-                                .region(self.region)
-                                .parent
-                                .expect("collection parent"),
-                        )
-                    })?;
-                if !value.conforms(plan, s.ty) {
-                    return Err(InstanceError::slot_type(
-                        plan,
-                        &value,
-                        s.ty,
-                        plan.str(s.name),
-                    ));
-                }
-                slots.borrow_mut().slots.insert(i as u32, value);
+        for &i in &self.row_slots {
+            let s = &plan.slots[i as usize];
+            let value = u
+                .eval_named(s.init, &inner, || {
+                    crate::RunnerError::state_initializer(plan.str(s.name))
+                })
+                .map_err(|e| {
+                    e.at_view(
+                        self.view,
+                        u.env
+                            .plan
+                            .region(self.region)
+                            .parent
+                            .expect("collection parent"),
+                    )
+                })?;
+            if !value.conforms(plan, s.ty) {
+                return Err(InstanceError::slot_type(
+                    plan,
+                    &value,
+                    s.ty,
+                    plan.str(s.name),
+                ));
             }
+            slots.borrow_mut().slots.insert(i, value);
         }
         let around = std::mem::replace(&mut u.theme, self.around.clone());
         let roots = realize(u, None, plan.region(self.region).arms.iter().next(), &inner);
@@ -1247,6 +1269,7 @@ impl Collection {
             self.lose_preview_pin(u)?;
         }
         let previous = self.snapshot();
+        let prev_slack = self.slack_spacer.map_or(0.0, |(_, h)| h);
         self.scrolling = fill.scrolling;
         self.follow_into_view(fill);
         // A request that waited lands in the report that ends its wait (§2.6)
@@ -1337,7 +1360,8 @@ impl Collection {
         // Receiving a newer sequence without changing rows/extent/correction is
         // a fact update, not a new frame (avoids post-layout feedback loops).
         now.scroll_sequence = previous.scroll_sequence;
-        let changed = padding_changed || previous != now;
+        let slack_changed = (self.slack_spacer.map_or(0.0, |(_, h)| h) - prev_slack).abs() > 0.01;
+        let changed = padding_changed || slack_changed || previous != now;
         if changed {
             let same_coordinates = fill.create_only
                 && !had_measurements

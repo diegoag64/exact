@@ -34,6 +34,7 @@ pub type Obtain<D> = Box<dyn FnOnce() -> Result<D, DataError> + Send + 'static>;
 /// `Value` is not `Send`, so arguments cross as their canonical bytes.
 enum Job {
     SendReplacers(Vec<String>, Arc<OnceLock<SendReplacers>>),
+    Changes(exact_runner::Changed),
     Answer {
         instance: Option<exact_runner::ModuleInstance>,
         target: Option<Target>,
@@ -294,6 +295,8 @@ pub struct Placed<D> {
     placement: Placement,
     spawn: Spawn<D>,
     app_id: String,
+    /// The base app's id, when `named` was given one: a replacement naming it takes `app_id` too.
+    base: Option<String>,
     grants: String,
     preloads: Vec<exact_runner::request::Preload>,
     launch: Option<exact_runner::request::Launch>,
@@ -334,6 +337,9 @@ pub struct Placed<D> {
     /// The host's wake, which the owner calls when it hands an abort over
     /// with no reply to bring the host (a let-go's).
     abort_wake: Arc<std::sync::Mutex<Option<AbortWake>>>,
+    /// Latest topic announcer passed via [`DataSource::changes`], forwarded to
+    /// a `Spawn::Build` worker on spawn or an existing owner via `Job::Changes`.
+    changes: Option<exact_runner::Changed>,
     storage_changed: Arc<std::sync::atomic::AtomicBool>,
     ambient_clock: Arc<std::sync::atomic::AtomicBool>,
     ambient_entropy: Arc<std::sync::atomic::AtomicBool>,
@@ -392,6 +398,7 @@ impl<D: DataSource + 'static> Placed<D> {
             abandoned_clock: false,
             abandoned_entropy: false,
             app_id: source.app_id().to_string(),
+            base: None,
             grants: source.grants().to_string(),
             preloads: source.preloads().to_vec(),
             launch: source.launch(),
@@ -424,6 +431,7 @@ impl<D: DataSource + 'static> Placed<D> {
             logs: Vec::new(),
             aborted: Default::default(),
             abort_wake: Default::default(),
+            changes: None,
             told_overlay: Default::default(),
         }
     }
@@ -433,15 +441,17 @@ impl<D: DataSource + 'static> Placed<D> {
         self.stages.len()
     }
 
-    /// The app's identity for a source that names none (`DataSource::app_id`'s
-    /// default), as `exact_logic::Swappable::named` gives one app.json's: a
-    /// generated host crate composes an unnamed data crate beside app.ts under
-    /// the module's identity (LLP 1153.003 D2), which `Mixed` requires both
-    /// sides to share. A source that names its own id keeps it.
-    pub fn named(mut self, app: &str) -> Self {
-        if self.app_id.is_empty() {
+    /// The app's identity for a source composed beside app.ts (LLP 1153.003
+    /// D2): `app` is the TypeScript module's, which `Mixed` requires both
+    /// sides to share, and `base` the base app's id under a selected variant
+    /// (the bake's `APP_BASE`). A source that names none or either takes
+    /// `app`; any other keeps its id, and `Mixed` refuses the pair
+    /// (`exact_runner::names_app`, LLP 1030.008 D2).
+    pub fn named(mut self, app: &str, base: Option<&str>) -> Self {
+        if exact_runner::names_app(&self.app_id, app, base) {
             self.app_id = app.into();
         }
+        self.base = base.map(str::to_owned);
         self
     }
 
@@ -577,6 +587,15 @@ impl<D: DataSource + 'static> exact_runner::DataSourceWrapper for Placed<D> {
             DataSource::abort_wake(source, wake.clone());
         }
         *self.abort_wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake);
+    }
+
+    fn changes(&mut self, changed: exact_runner::Changed) {
+        self.changes = Some(changed.clone());
+        if let Some(owner) = &self.owner {
+            let _ = owner.lock().unwrap().sender.send(Job::Changes(changed));
+        } else if let Some(source) = &mut self.inner {
+            DataSource::changes(source, changed);
+        }
     }
 
     fn parse_tool(
@@ -762,10 +781,11 @@ impl<D: DataSource + 'static> exact_runner::DataSourceWrapper for Placed<D> {
                 "a worker placement is unavailable on this host",
             ));
         }
-        let obtain: Obtain<D> = match self.spawn {
+        let (obtain, initial_changes): (Obtain<D>, Option<exact_runner::Changed>) = match self.spawn
+        {
             Spawn::Build(build) => {
                 let retired = self.retired.clone();
-                build(self.here()?, retired)
+                (build(self.here()?, retired), self.changes.clone())
             }
             Spawn::Move(moved) => {
                 let mut source = self
@@ -782,10 +802,10 @@ impl<D: DataSource + 'static> exact_runner::DataSourceWrapper for Placed<D> {
                     &mut source,
                     self.queued_send_names.clone(),
                 ));
-                moved(source)
+                (moved(source), None)
             }
         };
-        self.spawn_owner(obtain)?;
+        self.spawn_owner(obtain, initial_changes)?;
         if self.queued_send_replacers.get().is_none() {
             self.request_send_replacers();
         }
@@ -1338,10 +1358,9 @@ impl<D: DataSource + 'static> exact_runner::DataSourceWrapper for Placed<D> {
         }
     }
 
-    /// A replacement keeps its placement (LLP 1027.002 §6) and the name it
-    /// was given. A moved source
-    /// has no `Self` left here to pair; a built one is replaced through its
-    /// template.
+    /// A replacement keeps its placement (LLP 1027.002 §6) and is named as
+    /// this was. A moved source has no `Self` left here to pair; a built one
+    /// is replaced through its template.
     fn replacement(&self, plan: &[u8], receipt: &str, module: Vec<u8>) -> Result<Self, DataError> {
         match (&self.inner, &self.spawn) {
             (Some(inner), Spawn::Build(build)) => Ok(Self::with_spawn(
@@ -1349,13 +1368,13 @@ impl<D: DataSource + 'static> exact_runner::DataSourceWrapper for Placed<D> {
                 self.placement,
                 Spawn::Build(*build),
             )
-            .named(&self.app_id)),
+            .named(&self.app_id, self.base.as_deref())),
             (Some(inner), Spawn::Move(moved)) => Ok(Self::with_spawn(
                 inner.replacement(plan, receipt, module)?,
                 self.placement,
                 Spawn::Move(*moved),
             )
-            .named(&self.app_id)),
+            .named(&self.app_id, self.base.as_deref())),
             (None, _) => Err(unavailable(
                 "a placed source is binary-bound once on its owner; rebuild it",
             )),

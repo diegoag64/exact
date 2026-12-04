@@ -52,6 +52,8 @@ type Found<T> = Result<T, Vec<CompileError>>;
 pub struct Advised {
     /// The plan or refusals, with lowering's warnings in rank order.
     pub compiled: Warned,
+    /// Ranked warnings omitted from the text preview.
+    pub omitted: usize,
     /// Surface findings, including whether their declaration is stale.
     pub surfaces: Found<SurfaceFindings>,
     /// Non-blocking resource clock warnings, absent when loading was refused.
@@ -87,6 +89,7 @@ pub fn compile_path_advised(
                 surfaces: Err(errors.clone()),
                 clocks: Vec::new(),
                 compiled: (Err(errors), Vec::new()),
+                omitted: 0,
             };
         }
     };
@@ -99,29 +102,44 @@ pub fn compile_path_advised(
         (Err(refused.errors.clone()), Vec::new())
     };
     let mut warnings = Vec::new();
-    if profile == contract_lower::Profile::Terminal {
-        let unadmitted = crate::terminal::check(&file).err().unwrap_or_default();
-        warnings.extend(unadmitted.into_iter().map(|e| CompileError {
-            pass: "warning",
-            ..sources.resolve(e)
-        }));
+    match profile {
+        contract_lower::Profile::Terminal => {
+            let unadmitted = crate::terminal::check(&file).err().unwrap_or_default();
+            warnings.extend(unadmitted.into_iter().map(|e| CompileError {
+                pass: "warning",
+                ..sources.resolve(e)
+            }));
+        }
+        // What the watch does not admit is a refusal, in `crate::compile_watch`.
+        contract_lower::Profile::Web | contract_lower::Profile::Watch => {}
     }
+    let selection = contract_lower::WarningSelection::new(
+        warning_limit,
+        sources.texts.iter().map(AsRef::as_ref),
+    );
     let compiled = compile_loaded(
         path,
         &root,
+        &crate::reach::ManifestScope::main(&root),
         file,
         sources,
         mapped,
         false,
         profile,
-        Some((warning_limit, &mut warnings)),
+        Some((&selection, &mut warnings)),
+        None,
+        &mut refused,
     );
+    let mut omitted = selection.omitted();
     if !refused.errors.is_empty() {
         warnings.clear();
+        omitted = 0;
     }
+    let mut warnings = CompileError::distinct(warnings, usize::MAX);
     warnings.sort_by_key(warning_rank);
     Advised {
         compiled: (refused.join(compiled), warnings),
+        omitted,
         surfaces,
         clocks,
     }
@@ -175,6 +193,36 @@ mod scratch;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advised_returns_the_plan_and_fresh_surface_findings_separately() {
+        let dir =
+            super::scratch::Scratch::new(format!("contract-advice-surface-{}", std::process::id()));
+        std::fs::create_dir(dir.join(".shells")).unwrap();
+        std::fs::write(
+            dir.join(".shells/surfaces.json"),
+            r#"{"world":[{"name":"seed"}]}"#,
+        )
+        .unwrap();
+        let path = dir.join("app.contract");
+        std::fs::write(
+            &path,
+            "component App\n  view\n    canvas surface=world(level=2)\n",
+        )
+        .unwrap();
+
+        let advised = compile_path_advised(
+            &path,
+            false,
+            contract_lower::Profile::Web,
+            contract_lower::MAX_WARNINGS,
+        );
+        assert!(advised.compiled.0.is_ok());
+        let surfaces = advised.surfaces.unwrap();
+        assert_eq!(surfaces.newer, None);
+        assert_eq!(surfaces.findings.len(), 1);
+        assert_eq!(surfaces.findings[0].id, "analyze-surface-arguments");
+    }
 
     #[test]
     fn shared_loading_keeps_the_independent_passes_results() {

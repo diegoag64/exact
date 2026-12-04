@@ -325,7 +325,7 @@ final class TableListMacTests: XCTestCase {
         f.table.selectRowIndexes([3], byExtendingSelection: false)
         XCTAssertTrue(f.feed.pressRow(3))
         f.settle()
-        XCTAssertEqual(try f.node("detail").accessibleText, "Item 3", "pressing the row followed its link")
+        XCTAssertEqual(try f.node("detail").drawnContent, "Item 3", "pressing the row followed its link")
         XCTAssertTrue(f.feed.keyTarget === link, "and the keys of the selected row are its link's")
         // No disclosure chevron on a table's row: its glyph is not drawn in the cell, and is in the painted list.
         f.presenter.press(try f.node("back").id)
@@ -380,7 +380,7 @@ extension TableListMacTests {
         hit.mouseDown(with: event(.leftMouseDown))
         hit.mouseUp(with: event(.leftMouseUp))
         f.settle()
-        XCTAssertEqual(try f.node("status").accessibleText, "removed 3", "the swipe's action was pressed")
+        XCTAssertEqual(try f.node("status").drawnContent, "removed 3", "the swipe's action was pressed")
         XCTAssertEqual(f.table.selectedRow, -1, "and its row was not selected")
         // The leading margin holds nothing of this row's: a click there is the table's, as before.
         let lead = NSPoint(x: inWindow(swipe).minX + 4, y: button.midY)
@@ -543,7 +543,7 @@ extension TableListMacTests {
         // The author's three red pixels remain; the gap below them stays clear.
         let x = picture.pixelsWide / 2
         for y in Int(end.rounded()) - 3..<Int(end.rounded()) {
-            let color = try XCTUnwrap(picture.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+            let color = try XCTUnwrap(picture.sRGBColorAt(x: x, y: y))
             XCTAssertGreaterThan(color.alphaComponent, 0.95, name)
             XCTAssertGreaterThan(color.redComponent, 0.95, name)
             XCTAssertLessThan(color.greenComponent, 0.05, name)

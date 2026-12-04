@@ -29,8 +29,38 @@ impl<D: super::DataSource> super::Runner<D> {
 }
 
 /// A line as the journal keeps it: stamped with the clock.
+#[cfg(test)]
 pub(super) fn stamped(now_ms: f64, line: &str) -> String {
-    text!("t={} {}", crate::json::num(now_ms), line)
+    let mut out = String::new();
+    stamp_into(&mut out, now_ms, line);
+    out
+}
+
+pub(super) fn stamp_into(out: &mut String, now_ms: f64, line: &str) {
+    exact_num::push_text!(out, "t={} {}", crate::json::num(now_ms), line);
+}
+
+pub(super) fn push_stamped(
+    journal: &mut std::collections::VecDeque<String>,
+    journal_start: &mut usize,
+    ring: usize,
+    now_ms: f64,
+    line: &str,
+) {
+    if ring == 0 {
+        *journal_start += 1;
+        return;
+    }
+    let mut buf = if journal.len() >= ring {
+        *journal_start += 1;
+        let mut old = journal.pop_front().unwrap_or_default();
+        old.clear();
+        old
+    } else {
+        String::new()
+    };
+    stamp_into(&mut buf, now_ms, line);
+    journal.push_back(buf);
 }
 
 pub(super) fn boot(carried: bool, nodes: usize, epoch: u64) -> String {
@@ -258,8 +288,13 @@ pub(super) fn dropped(ticket: u64, summary: &str) -> String {
     )
 }
 
-pub(super) fn unsent(name: &str) -> String {
-    text!("send {}: waits until the data source is ready", name)
+pub(super) fn unsent(name: &str, module: bool) -> String {
+    let until = if module {
+        "its module is bound"
+    } else {
+        "the data source is ready"
+    };
+    text!("send {}: waits until {}", name, until)
 }
 
 pub(super) fn unsent_refused(name: &str, error: &str) -> String {

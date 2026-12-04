@@ -181,15 +181,12 @@ fn source_capture_names_the_physical_file_in_an_oversized_mount() {
 }
 
 #[test]
-fn mixed_bake_reads_rust_identity_and_own_grants_without_executing_it() {
+fn mixed_bake_checks_rust_identity_without_executing_the_source() {
     use contract::DataSource;
     struct Rust;
     impl DataSource for Rust {
         fn app_id(&self) -> &str {
             "test.mixed"
-        }
-        fn grants(&self) -> &str {
-            "fs.read app:/data/rust"
         }
         fn query(
             &mut self,
@@ -202,27 +199,24 @@ fn mixed_bake_reads_rust_identity_and_own_grants_without_executing_it() {
             panic!("metadata collection must not activate the Rust source")
         }
     }
-    let javascript =
-        serde_json::json!({"appId":"test.mixed","grants":"net.fetch https://example.test/"});
+    let mixed = super::MixedSource {
+        rust: &Rust,
+        composer: None,
+    };
+    mixed.check_identity("test.mixed", None).unwrap();
+    mixed
+        .check_identity("test.mixed.dev", Some("test.mixed"))
+        .unwrap();
     assert_eq!(
-        super::mixed_grants(&javascript, Some(&Rust), None).unwrap(),
-        Some("fs.read app:/data/rust")
+        mixed.check_identity("test.other.dev", Some("test.other")).unwrap_err(),
+        "the Rust data's app_id is \"test.mixed\", but app.ts's is \"test.other.dev\" (a variant of \"test.other\"): the two halves of a mixed app declare one identity, so return either id or an empty one"
     );
-    assert!(super::mixed_grants(&serde_json::json!({"appId":"wrong"}), Some(&Rust), None).is_err());
-    assert_eq!(
-        super::mixed_grants(&javascript, Some(&()), None).unwrap(),
-        Some("")
-    );
-    // Under a variant the Rust source names the base app and the module the variant (LLP 1030.008 D2).
-    let variant = serde_json::json!({"appId":"test.mixed.dev","grants":""});
-    assert!(super::mixed_grants(&variant, Some(&Rust), None).is_err());
-    assert!(super::mixed_grants(&variant, Some(&Rust), Some("test.mixed")).is_ok());
-    assert!(super::mixed_grants(&variant, Some(&Rust), Some("test.other")).is_err());
+    assert!(mixed.check_identity("test.mixed.dev", None).is_err());
 }
 
 #[test]
 fn mixed_provider_types_follow_the_composer_and_survive_development_bakes() {
-    use super::{bake_in, BakeMode, Composer, Producer, Seed, Tools};
+    use super::{bake_in, BakeMode, Composer, MixedSource, Producer, Seed, Tools};
     use exact_runner::{DataError, DataSource, Value};
 
     if !exact_js::ENGINE_LINKED {
@@ -235,6 +229,15 @@ fn mixed_provider_types_follow_the_composer_and_survive_development_bakes() {
         }
         fn query(&mut self, _: &str, _: &[Value]) -> Result<Value, DataError> {
             Ok(Value::str("Rust"))
+        }
+    }
+    struct Other;
+    impl DataSource for Other {
+        fn app_id(&self) -> &str {
+            "test.other"
+        }
+        fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
+            Err(DataError::UnknownSource(source.into()))
         }
     }
     let app = Scratch::new(&std::env::temp_dir()).unwrap();
@@ -263,7 +266,10 @@ fn mixed_provider_types_follow_the_composer_and_survive_development_bakes() {
         &stage.0,
         &mut Default::default(),
         BakeMode::Production,
-        Some(composer()),
+        Some(MixedSource {
+            rust: &Rust,
+            composer: Some(composer()),
+        }),
         None,
     )
     .unwrap();
@@ -271,6 +277,53 @@ fn mixed_provider_types_follow_the_composer_and_survive_development_bakes() {
         std::fs::read_to_string(app.0.join("app.contract.d.ts")).unwrap(),
         baked.declarations,
         "a composer publishes its provider roster before type-checking, even with production trust"
+    );
+    // A Rust source naming another app is refused before the composer is given the pair.
+    let other = bake_in(
+        &app.0,
+        &tools,
+        &stage.0,
+        &mut Default::default(),
+        BakeMode::Production,
+        Some(MixedSource {
+            rust: &Other,
+            composer: Some(Composer {
+                rust_sources: vec!["rust".into(), "rustWrite".into()],
+                compose: Box::new(|_| panic!("composed a pair the bake refuses")),
+            }),
+        }),
+        None,
+    );
+    let error = other.err().expect("a Rust source naming another app");
+    assert!(
+        error.starts_with(
+            "the Rust data's app_id is \"test.other\", but app.ts's is \"test.mixed\":"
+        ),
+        "{error}"
+    );
+    // An app.ts naming another app than app.json is refused as the plan's gate says it, before the Rust source is asked.
+    std::fs::write(
+        app.0.join("app.json"),
+        r#"{"name":"Gate","app":{"id":"test.gate","name":"Gate"}}"#,
+    )
+    .unwrap();
+    let gated = bake_in(
+        &app.0,
+        &tools,
+        &stage.0,
+        &mut Default::default(),
+        BakeMode::Production,
+        Some(MixedSource {
+            rust: &Other,
+            composer: Some(composer()),
+        }),
+        None,
+    );
+    std::fs::remove_file(app.0.join("app.json")).unwrap();
+    let error = gated.err().expect("an app.ts naming another app");
+    assert!(
+        error.starts_with("AppMismatch { plan: \"test.gate\", host: \"test.mixed\""),
+        "{error}"
     );
     let output = app.0.join("dist");
     baked.write_new(&output).unwrap();
@@ -707,6 +760,67 @@ fn a_linked_bake_gives_the_archive_what_rust_compiles() {
     assert!(!out.0.join("app.plan").exists());
 }
 
+#[test]
+fn apple_cargo_bake_reports_each_warning_site_to_drives() {
+    if !exact_js::ENGINE_LINKED {
+        return;
+    }
+    const APP: &str = "EXACT_TEST_CARGO_WARNING_APP";
+    if let Some(app) = std::env::var_os(APP) {
+        super::build(std::path::Path::new(&app), "macos").unwrap();
+        return;
+    }
+    let app = Scratch::new(&std::env::temp_dir()).unwrap();
+    let out = Scratch::new(&std::env::temp_dir()).unwrap();
+    std::fs::write(
+        app.0.join("app.json"),
+        r#"{"app":{"id":"test.warnings","name":"Warnings"},"host":{"web":{}}}"#,
+    )
+    .unwrap();
+    std::fs::write(app.0.join("app.ts"), "export const appId = 'test.warnings';\nexport const grants = '';\nexport const answer = () => { throw new Error('no sources'); };\n").unwrap();
+    std::fs::write(app.0.join("app.contract"), "component App\n  view\n    main\n      image \"symbol:sf/flag.one\"\n      image \"symbol:sf/flag.two\"\n").unwrap();
+
+    let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+    run.args([
+        "--exact",
+        "sources_tests::apple_cargo_bake_reports_each_warning_site_to_drives",
+        "--nocapture",
+    ])
+    .env(APP, &app.0)
+    .env("OUT_DIR", &out.0)
+    .env("TARGET", "aarch64-apple-darwin")
+    .env_remove("EXACT_UPDATE_TRUST")
+    .env_remove("EXACT_BAKED")
+    .env_remove("EXACT_RUST_BAKE")
+    .env_remove("EXACT_WARNINGS_WHOLE");
+    for whole in [false, true] {
+        if whole {
+            run.env("EXACT_WARNINGS_WHOLE", "1");
+        }
+        let result = run.output().unwrap();
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        assert!(
+            result.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let symbols: Vec<_> = stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("cargo:warning="))
+            .filter(|line| line.contains("[lower-symbol-platform]"))
+            .collect();
+        if whole {
+            assert_eq!(symbols.len(), 2, "{symbols:?}");
+            assert!(symbols[0].contains("app.contract:4:"), "{}", symbols[0]);
+            assert!(symbols[1].contains("app.contract:5:"), "{}", symbols[1]);
+            assert!(stdout.contains("cargo:rerun-if-env-changed=EXACT_WARNINGS_WHOLE"));
+        } else {
+            assert_eq!(symbols.len(), 1, "{symbols:?}");
+            assert!(symbols[0].contains("2 SF Symbol uses"), "{}", symbols[0]);
+        }
+    }
+}
+
 /// A linked bake's `module.rs` names neither the bytecode's bytes nor their
 /// hash, so an edit to the TypeScript alone compiles no Rust; the embedded
 /// one includes the bytecode and says its hash.
@@ -718,7 +832,7 @@ fn a_linked_module_leaves_its_bytecode_to_the_link() {
         false,
         "ios",
         true,
-        false,
+        None,
         None,
         &serde_json::Value::Null,
     )
@@ -736,7 +850,7 @@ fn a_linked_module_leaves_its_bytecode_to_the_link() {
         false,
         "ios",
         false,
-        false,
+        None,
         None,
         &serde_json::Value::Null,
     )
@@ -765,8 +879,9 @@ fn android_image_grants_do_not_change_generated_rust() {
     };
     let before = "net.fetch https://one.example";
     let after = "net.fetch https://two.example";
-    assert_eq!(generate(before, true), generate(after, true));
-    assert_ne!(generate(before, false), generate(after, false));
+    let development = Some(super::AndroidImage::Development);
+    assert_eq!(generate(before, development), generate(after, development));
+    assert_ne!(generate(before, None), generate(after, None));
 }
 
 #[test]
@@ -782,20 +897,26 @@ fn android_image_surface_roster_does_not_change_generated_rust() {
 
 #[test]
 fn android_image_module_uses_symbols_accepted_by_rust_2018() {
-    let meta = serde_json::json!({
-        "appId": "a", "grants": "", "module": {"sha256": "beef"}, "surfaces": {"spark": 1},
-    });
-    let mut module = super::module_constants(
-        &meta,
-        false,
-        "android",
-        false,
-        true,
-        None,
-        &serde_json::Value::Null,
-    )
-    .unwrap();
-    module.push_str(&super::linked::canvas_surfaces(&meta, false, true));
+    let generate = |app, image| {
+        let meta = serde_json::json!({
+            "appId": app, "grants": "", "module": {"sha256": "beef"}, "surfaces": {"spark": 1},
+        });
+        let mut module = super::module_constants(
+            &meta,
+            false,
+            "android",
+            false,
+            Some(image),
+            None,
+            &serde_json::Value::Null,
+        )
+        .unwrap();
+        module.push_str(&super::linked::canvas_surfaces(&meta, false, true));
+        module
+    };
+    let production = super::AndroidImage::Production;
+    let development = super::AndroidImage::Development;
+    let module = generate("a", development);
     assert_eq!(
         module.matches(r#"android_baked!("exact_app_hbc")"#).count(),
         1
@@ -806,6 +927,11 @@ fn android_image_module_uses_symbols_accepted_by_rust_2018() {
             .count(),
         2
     );
+    assert!(module.contains(r#"APP: &str = "a""#));
+    let released = generate("a", production);
+    assert_eq!(released, generate("b", production));
+    assert!(released.contains("::exact_painted::android::baked_app("));
+    assert!(!released.contains(r#"APP: &str = "a""#));
 }
 
 /// A linked bake's entry names an unnamed source by the id the link carries,
@@ -813,18 +939,44 @@ fn android_image_module_uses_symbols_accepted_by_rust_2018() {
 /// same entry; an embedded bake names it by the manifest's id.
 #[test]
 fn a_linked_entry_names_its_source_from_the_link() {
+    use crate::linked::{embedded_entry, EntryIdentity};
     let inputs = |app: &str| serde_json::json!({"app": app, "linked": []});
     for mode in ["off", "native", "tiered", "wasm"] {
-        let a = crate::linked::embedded_entry(mode, &inputs("com.example.a"), true, false).unwrap();
-        let b = crate::linked::embedded_entry(mode, &inputs("com.example.b"), true, false).unwrap();
-        assert_eq!(a, b);
-        assert!(!a.contains("com.example.a"), "{a}");
+        let apple = embedded_entry(
+            mode,
+            &inputs("com.example.a"),
+            EntryIdentity::AppleLink,
+            false,
+        )
+        .unwrap();
         assert!(
-            a.contains(".named(::exact_apple::baked::identity().app)"),
-            "{a}"
+            apple.contains(&format!(".named({})", crate::linked::LINKED_APP)),
+            "{apple}"
         );
-        let embedded =
-            crate::linked::embedded_entry(mode, &inputs("com.example.a"), false, false).unwrap();
+        for unreached in [true, false] {
+            let android = |app| {
+                embedded_entry(mode, &inputs(app), EntryIdentity::AndroidImage, unreached).unwrap()
+            };
+            let entry = android("com.example.a");
+            assert_eq!(entry, android("com.example.b"));
+            assert!(
+                entry.contains(".named(::exact_painted::android::baked_app("),
+                "{entry}"
+            );
+            if unreached {
+                assert!(
+                    entry.contains("grants: ::exact_painted::android::baked_grants("),
+                    "{entry}"
+                );
+            }
+        }
+        let embedded = embedded_entry(
+            mode,
+            &inputs("com.example.a"),
+            EntryIdentity::Embedded,
+            false,
+        )
+        .unwrap();
         assert!(embedded.contains(".named(\"com.example.a\")"), "{embedded}");
     }
 }
@@ -896,7 +1048,7 @@ fn a_package_declaring_native_writes_the_factory_and_a_second_refuses() {
         false,
         "linux",
         false,
-        false,
+        None,
         Some(&slot),
         &serde_json::Value::Null,
     )
@@ -912,7 +1064,7 @@ fn a_package_declaring_native_writes_the_factory_and_a_second_refuses() {
         false,
         "web",
         false,
-        false,
+        None,
         Some(&slot),
         &serde_json::Value::Null,
     )

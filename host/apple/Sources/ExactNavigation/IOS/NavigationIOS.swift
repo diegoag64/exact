@@ -474,9 +474,9 @@ final class NavigationHost: NSObject, UINavigationControllerDelegate, UIGestureR
         // title collapsed when the stack was laid out in the window before it
         // had that root.
         tabPanels = []; adoptedTablist = nil; tablistAppearanceNone = false
-        // A stack whose root route asks for the split, or on an iPad outside a tab whose list's rows push, is the split's
-        // at every size (LLP 1127 D1, D2, D19); while the runner cannot say, the stack is installed pushed, and asked
-        // again on the main queue's next turn (`reshape`)
+        // A stack whose root route asks for the split, or that an iPad outside a tab admits unasked (`admitted`), is
+        // the split's at every size (LLP 1127 D1, D2, D19); while the runner cannot say, the stack is installed
+        // pushed, and asked again on the main queue's next turn (`reshape`)
         switch splitRule(first.first) {
         case .some(.some(let rule)): return installSplit(p, first: first, rule: rule, in: parent)
         case .none: askSplitNextTurn()
@@ -1062,9 +1062,9 @@ final class NavigationHost: NSObject, UINavigationControllerDelegate, UIGestureR
     var defersFocus: Bool { changing || syncing || mounting }
     var inTransition: Bool { defersFocus || pendingSync || splitAskOwed }
 
-    /// An explicit focus request may reach the arriving screen once UIKit mounts it.
+    /// An explicit focus request may reach the arriving screen once UIKit mounts it, except a push in a non-fullscreen modal (CoreAutoLayout crashes updating a split keyboard mid-push on iOS 27).
     func isArriving(_ node: NodeView) -> Bool {
-        guard node.headerField == nil, !syncing, !mounting, let navigation, let transition = pushOrPop(on: navigation),
+        guard node.headerField == nil, !syncing, !mounting, modalNavigation == nil || presenter.modalHost.presentation == "fullscreen", let navigation, let transition = pushOrPop(on: navigation),
               let route = transition.viewController(forKey: transition.isCancelled ? .from : .to) as? RouteController else { return false }
         return presenter.authored(node, inside: route.node)
     }
@@ -1121,7 +1121,7 @@ final class NavigationHost: NSObject, UINavigationControllerDelegate, UIGestureR
         #if os(iOS)
         if pairedSearch?.placesResultsInDetail == true { stack = shownKeys }
         #endif
-        let transition: [String: Any] = ["interactive": navigation?.transitionCoordinator?.isInteractive ?? false,
+        let transition: [String: Any] = ["interactive": navigation.flatMap { pushOrPop(on: $0)?.isInteractive } == true || (modalNavigation == nil && split?.interactiveTransition == true),
                                          "phase": changing || pendingSync || presenter.modalHost.inTransition ? "in-progress" : lastTransition]
         let root = container ?? presenter.root.subviews.first as? NodeView
         let top = navigation?.topViewController as? RouteController
@@ -1179,7 +1179,7 @@ final class NavigationHost: NSObject, UINavigationControllerDelegate, UIGestureR
         guard livePresenter != nil else { return }
         #if os(iOS)
         if let split, split.paired, split.holds(navigationController) {
-            observeSplitPop(in: split, from: navigationController, to: viewController)
+            splitWillShow(in: split, from: navigationController, to: viewController)
             if let transition = pushOrPop(on: navigationController) {
                 transition.animate(alongsideTransition: { [weak presenter = presenterRef] _ in presenter?.paintVisibleText() })
                 startRevealing()
@@ -1362,7 +1362,7 @@ final class NavigationHost: NSObject, UINavigationControllerDelegate, UIGestureR
             // left a band of it unpainted, or a cancelled pop the source).
             presenter.paintVisibleText()
             if !left {
-                presenter.flushPendingFocus()
+                presenter.flushPendingFocus(); if navigationController === modalNavigation { presenter.syncAccessibility() }
                 presenter.elementScrolls.flush()
             }
             #if os(iOS)

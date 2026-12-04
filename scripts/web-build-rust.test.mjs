@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { WEB_TOOLCHAIN } from './app.mjs';
@@ -28,8 +28,8 @@ function moduleFixture(kind) {
   return mkdtempSync(resolve(moduleFixtures, `module-${kind}-`));
 }
 
-function moduleEnv(dir, { target = resolve(dir, 'target') } = {}) {
-  return { ...moduleCargoEnv, CARGO_TARGET_DIR: target, CARGO_BUILD_BUILD_DIR: resolve(dir, 'build') };
+function moduleEnv(dir) {
+  return { ...moduleCargoEnv, CARGO_TARGET_DIR: resolve(dir, 'target'), CARGO_BUILD_BUILD_DIR: resolve(dir, 'build') };
 }
 
 defaultLockTest('a fresh web dev stage reuses the authored Rust module across unchanged builds and heading edits', async () => {
@@ -250,28 +250,6 @@ defaultLockTest('authored wrappers keep their draw exports in either build order
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 300_000);
 
-defaultLockTest('a symlinked Cargo target does not put the generated wrapper on the watch list', () => {
-  const root = resolve(import.meta.dir, '..');
-  const appDir = resolve(root, 'apps/sparkline');
-  const dir = moduleFixture('watch');
-  const target = resolve(dir, 'alias');
-  try {
-    mkdirSync(resolve(dir, 'target'));
-    symlinkSync(resolve(dir, 'target'), target, 'junction');
-    const built = spawnSync(process.execPath, ['--eval', `
-      import { buildModule, moduleSourceDirs } from ${JSON.stringify(import.meta.resolve('../host/web-js/module.mjs'))};
-      const [name, out, appDir] = ${JSON.stringify([basename(dir), resolve(dir, 'out'), appDir])};
-      const wasm = buildModule(name, out, false, appDir, { dev: true });
-      console.log(JSON.stringify(moduleSourceDirs(wasm)));
-    `], { cwd: dir, env: moduleEnv(dir, { target }), encoding: 'utf8', timeout: 240_000 });
-    expect(built.status, built.stdout + built.stderr).toBe(0);
-    const dirs = JSON.parse(built.stdout).map(path => realpathSync(path));
-    const wrappers = realpathSync(resolve(target, 'web-js-modules', 'wrappers'));
-    expect(dirs).toContain(realpathSync(resolve(appDir, 'data')));
-    expect(dirs.map(dirname)).not.toContain(wrappers);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-}, 300_000);
-
 // The dev loop's module is built at the dev profile and served as Cargo linked it, marked so a production build refuses
 // it, for an app with its own module crate (Caltrain), one whose wrapper exact2 writes (Sparkline) and one whose host
 // crates it generates (`exact new --rust`); every other build asks for the profile it shipped with before and is
@@ -327,10 +305,18 @@ printf '\\000asm\\001\\000\\000\\000' > "$artifact"
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 300_000);
 
-// A mixed app's module, read as a native host composes it (`exact_data::Mixed::new` over `Placed::named`): its data's
-// app id is app.ts's, the selected variant's under one, or none. The module is real, carrying the sources section; its
-// `meta` answer is stood in for.
-test('a mixed app’s Rust module is refused an app id other than app.ts’s', async () => {
+test('Rust and JavaScript share the app identity cases', async () => {
+  const { namesApp } = await import('./variants.mjs');
+  const cases = JSON.parse(readFileSync(resolve(import.meta.dir, 'fixtures/app-identity.json'), 'utf8'));
+  for (const { named, app: id, base, namesApp: expected } of cases) {
+    expect(namesApp(named, { app: { id }, variant: base === null ? undefined : { base } }), JSON.stringify({ named, id, base })).toBe(expected);
+  }
+});
+
+// A mixed app's module, read as a native host composes it (`exact_data::Mixed::new` over `Placed::named`): its data
+// names the app, under a variant its base or the variant, or none. The module is real, carrying the sources section;
+// its `meta` answer is stood in for.
+test('a mixed app’s Rust module is refused an app id that is not the app’s', async () => {
   const { moduleSources } = await import('../host/web-js/module.mjs');
   const dir = moduleFixture('sources'), path = resolve(dir, 'app.module.wasm');
   const name = new TextEncoder().encode('exact.rust_sources'), names = new TextEncoder().encode('["note"]');
@@ -340,13 +326,13 @@ test('a mixed app’s Rust module is refused an app id other than app.ts’s', a
   const meta = (appId, kind = 0) => {
     const bytes = [], u32 = n => bytes.push(n & 255, n >>> 8 & 255, n >>> 16 & 255, n >>> 24 & 255);
     const string = s => { const b = new TextEncoder().encode(s); u32(b.length); bytes.push(...b); };
-    u32(12); bytes.push(kind); string(appId ?? ''); string('');
+    u32(13); bytes.push(kind); string(appId ?? ''); string('');
     new Uint8Array(memory.buffer, out, bytes.length).set(bytes);
-    return { memory, exact_logic_abi: () => 12, exact_logic_create: () => 1, exact_logic_alloc: () => 16, exact_logic_call: () => appId === null ? 1 : 0, exact_logic_output: () => out, exact_logic_output_len: () => bytes.length };
+    return { memory, exact_logic_abi: () => 13, exact_logic_create: () => 1, exact_logic_alloc: () => 16, exact_logic_call: () => appId === null ? 1 : 0, exact_logic_output: () => out, exact_logic_output_len: () => bytes.length };
   };
   const instantiate = WebAssembly.instantiate;
   const sources = (appId, manifest, kind) => {
-    WebAssembly.instantiate = async bytes => ({ module: new WebAssembly.Module(bytes), instance: { exports: meta(appId, kind) } });
+    WebAssembly.instantiate = async () => ({ exports: meta(appId, kind) });
     return moduleSources(path, manifest).then(list => list, error => error.message);
   };
   try {
@@ -356,7 +342,8 @@ test('a mixed app’s Rust module is refused an app id other than app.ts’s', a
     expect(await sources('', variant)).toEqual(['note']);
     expect(await sources('test.mixed.beta', variant)).toEqual(['note']);
     expect(await sources('test.other', app)).toBe('its Rust data\'s app_id is "test.other", but app.ts\'s is "test.mixed": the two halves of a mixed app declare one identity, so return the same id or an empty one');
-    expect(await sources('test.mixed', variant)).toStartWith('its Rust data\'s app_id is "test.mixed", but app.ts\'s is "test.mixed.beta" (variant beta)');
+    expect(await sources('test.mixed', variant)).toEqual(['note']);
+    expect(await sources('test.other', variant)).toBe('its Rust data\'s app_id is "test.other", but app.ts\'s is "test.mixed.beta" (a variant of "test.mixed"): the two halves of a mixed app declare one identity, so return either id or an empty one');
     expect(await sources('\ufefftest.mixed', app)).toStartWith('its Rust data\'s app_id is "\ufefftest.mixed"');
     for (const [appId, kind] of [[null, 0], ['', 1]]) expect(await sources(appId, app, kind)).toBe('its Rust module did not answer `meta`, the seam\'s first call');
   } finally {

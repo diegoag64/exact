@@ -61,8 +61,9 @@ bun scripts/exact.mjs new ../hello
 
 The new app has `app.contract` (its interface), `app.ts` (its data module),
 `app.json` (its manifest) and `app.test.contract`; a native verb generates its host
-crates under `.exact/`. It consumes this checkout by path. Its generated `exact.mjs`
-runs the web and native commands (`bun exact.mjs test`, for example; `bun exact.mjs
+crates under `.exact/`. It consumes this checkout by path; `EXACT=<path>` names another
+checkout, and the app's verbs run with `EXACT` set to the checkout they use. Its generated
+`exact.mjs` runs the web and native commands (`bun exact.mjs test`, for example; `bun exact.mjs
 test web tests/*.test.contract` runs the files named, from the current directory,
 in turn); run it with no verb to list them, and see the [tooling reference](reference.md).
 Stopping or killing `bun exact.mjs web` stops its dev server too.
@@ -162,7 +163,9 @@ A `use` names one of three things:
 
 A library can supply components, shapes, functions, styles, keyframes and
 timelines. Its components may own resources and mutations using sources declared
-by its own package's module, with the app supplying the required grants. They may
+by its own package's module, and may `send` through a send that module
+declares once its file `use`s that send, with the app supplying
+the required grants. They may
 also own tasks at bounded uses, or take data through props, `inject` and slots.
 Fonts it names are the app's to supply.
 Contract never imports JavaScript or TypeScript. Import cycles and unknown names
@@ -643,8 +646,9 @@ component Items
 ```
 
 A data module reports `offline`, `timeout`, `refused` or `storage` only by letting
-the `fetch` or storage rejection reach the runner; an error it throws of its own,
-for an HTTP error status or invalid response, is `error`. A read source should
+the `fetch` or storage rejection reach the runner; an error it throws of its own
+without a nonempty `reason`, such as a plain error for an HTTP status or invalid
+response, is `error`. A read source should
 answer with a new value only when it has validated one. It should let a failed
 refresh fail the resource so Exact can retain the prior answer and expose the
 failure separately. A validated empty collection is a successful answer and may
@@ -1228,7 +1232,8 @@ a `Picked[]` for a file input. An action taking one more parameter also
 hears the target as the event leaves it, an `InputEvent`: its `value` (a
 checkbox's own), `checked`, and a text field's `selectionStart`, `selectionEnd`
 and `selectionDirection` ([form controls](contract-grammar.md#form-controls-radio-inputevent-setselectionrange)).
-`hover` carries a boolean; `key` (keydown) and `keyup` carry a key name, and to an action that
+`hover` carries a boolean, and on the web only a mouse or a pen fires it, not a finger's touch;
+`key` (keydown) and `keyup` carry a key name, and to an action that
 takes one more parameter its `KeyboardEvent` (the modifiers, the physical key `code`,
 whether it is an auto-`repeat`, and `isComposing`, whether an input method was composing). Captured arguments precede
 the payload: `input=edit(item.id)` calls the bound action with the id followed
@@ -1312,8 +1317,11 @@ inherits the page's font and colour. Tab/menu projections keep the existing
 ancestor `text-transform` on their projected title. `white-space="nowrap"` is one truncated
 line; `line-clamp=2` caps wrapping; `text-align="start"` places the face at the
 start of the box. An image can set its own `-exact-tint-color`, `font-size` and
-`font-weight`; otherwise its symbol follows the title. Image `width`, `height`
-and `object-fit` are refused.
+`font-weight`; otherwise its symbol follows the title. One exception: where iOS
+draws `buttonStyle="glass"` as glass (iOS 26's design), UIKit keeps the symbol in
+the glass's own ink whatever the title's `color`, and the image's own
+`-exact-tint-color` colours it. Image `width`, `height` and `object-fit` are
+refused.
 
 `gap`, or the gap for the chosen axis (`column-gap` in a row, `row-gap` in a
 column), sets image-to-title spacing. Leave it absent for the platform's
@@ -1386,7 +1394,11 @@ a `none` arm keeps the platform padding. Other expressions keep that padding
 because they may evaluate to `none`. Write explicit padding to control it.
 The title-to-subtitle gap stays the platform's
 unless you write your own gap. A row's own `min-height` alone still works
-on a standard cell. A section written `background-color="transparent"` has no card: its rows sit on the list's background with no separators or corners, as a profile header does (LLP 1084 §6.2). That literal is the only `background-color` a section takes, and not beside a `class`; a section that gains and loses its card is two sections under `if`.
+on a standard cell. A section written `background-color="transparent"` has no card: its rows sit on the list's background with no separators or corners, as a profile header does (LLP 1084 §6.2). That literal, written as is, is the only `background-color` a section takes, and such a
+section takes no `class`. Another colour is refused because the system draws the card, and a
+computed value is refused even when it comes to `"transparent"`, because whether a section
+has a card is fixed when the app is built. A section that gains and loses its card is two
+sections under `if`.
 
 ```text
 list appearance="auto" listStyle="inset-grouped" flex=1
@@ -1551,8 +1563,12 @@ top does not add a duplicate visit. The [router corpus](../contract/corpus/route
 shows a full retained navigation stack and tab UI.
 
 A `head` element declares document metadata: `title`, `description`, `canonical`,
-`image`, `robots`, and `status` (a literal 404, 410 or 503). The innermost active
-declaration wins field by field. The title updates the browser tab, the macOS
+`image`, `robots`, `themeColor`, and `status` (a literal 404, 410 or 503). The innermost
+active declaration wins field by field. `themeColor` sets the browser's toolbar colour
+on the web. It takes a colour, `light-dark(…)`, `var(…)` or an `-exact-*` role. While it
+is active, it replaces the manifest's `theme_color` tags, which return when it is no
+longer active. Without it and without a manifest `theme_color`, the toolbar colour
+follows the root background. The title updates the browser tab, the macOS
 window and the iOS scene. On Windows, it sets the window caption and the
 window's UI Automation name. An empty title clears both, and removing the title
 restores the app name. On Android, it sets the activity title. An empty title
@@ -1561,7 +1577,8 @@ caption displays the application label.
 [AOSP window decoration source](https://android.googlesource.com/platform/frameworks/base.git/+/f4e211cf82c8c3bffa3afd671e66c95eafdd28ad/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DesktopModeWindowDecoration.java#780)
 
 Use `scroll document` for document scrolling and ordinary `scroll` for an inner
-scrollport. Both need a bound. A route the window shows alone also scrolls the
+scrollport. Both need a bound. A route the window shows alone, or a split's
+detail beside its list, also scrolls the
 page with its own `scroll`, unmarked, where the route is its `header`, boxes
 above the scroller and the scroller filling the rest; `document=false` keeps it
 inner (LLP 1048.003 D4). Route rows can declare `render`, `activate`,
@@ -1769,7 +1786,12 @@ A browser or server-rendered web page reports `web`, a terminal app reports
 on an Android phone therefore reports `web`.
 
 `exactPage` answers the page's facts by the web's names: `visibilityState`
-(`"visible"` or `"hidden"`), `onLine`, `canShare`, `canOpenFiles`, and
+(`"visible"` or `"hidden"`), `onLine`, `canShare`, `canOpenFiles`, `lang` (the
+page's language: the resolved strings table when the app has tables, else
+`app.json`'s `lang`, defaulting to `"en"`), `dir` (`"ltr"` or `"rtl"`, the page's
+writing direction; `string` or `enum<"ltr", "rtl">`: the host's process direction
+where fixed at launch, such as macOS, else the resolved strings table's script
+direction, else `"ltr"`), and
 `hasFocus`, which is `document.hasFocus()`: true while the app's window has the
 system's focus, false while another app or window is in front. An app that
 tells the person something can show it in the window while it has focus and
@@ -1784,13 +1806,15 @@ component Finished
   view
     main
       if page.hasFocus
-        text "Build finished" role="status"
+        text "Build finished"
 ```
 
 Prefer responsive branches driven by dimensions and actual capabilities to
 inventing platform-specific Contract files. Safe-area lengths use CSS `env()`;
 viewport metadata uses the root element's `viewport-fit` and `interactive-widget`
-attributes. `exactViewport` also carries `prefersReducedMotion`,
+attributes. On the web JS target the two are literals: the page's HTML fixes the
+viewport policy before the app runs, so the build refuses a computed value.
+`exactViewport` also carries `prefersReducedMotion`,
 `prefersReducedTransparency`, `prefersContrast` and `prefersColorScheme`: facts
 for the app to honor, not automatic engine policy. `displayMode: string` reads
 CSS's current `display-mode`: the browser's media query on the web (in Chrome,
@@ -1808,8 +1832,10 @@ the exact tag to shorter tags, then to the base. An app's own language setting
 calls `setLocale("de")` in its action, and `setLocale("")` for "System": the
 choice stands over the host's locale, is kept across launches, and applies before
 the next launch's first frame, so the setting needs no mount task.
-`exactTime().resolvedLocale` follows it; `locale` and `formatLocale` stay the
-device's. See
+`exactTime().resolvedLocale` (which is `""` when the app has no strings tables)
+and `exactPage().lang` follow it; `exactPage().dir` follows the selected table's
+script direction except where the host fixes its process direction at launch (as
+macOS does); `locale` and `formatLocale` stay the device's. See
 [the locale fixture](../host/web-js/conformance/locale) and
 [the string tests](../contract/cli/tests/it/strings.rs).
 
@@ -1876,10 +1902,25 @@ an origin, a signing key, and the configured signed streams. Before
 changing trust or publishing, read [the reference](reference.md) on
 `EXACT_UPDATE_TRUST` (LLP 1030.000). Writing Contract does not require inventing a deployment
 service. `bun exact.mjs push` publishes a working-tree edit to installed release binaries
-immediately; `--watch` repeats it on save. It needs a production build receipt or
+immediately; `--watch` repeats it on save. A save to any file under `assets/` or `deck/`
+(whatever its type) or to a source file starts a push; a save under `.exact/`, `target/`,
+`node_modules/` or `.git/` does not. `push` needs a production build receipt or
 existing stream and the signing key. It has no dry run and publishes no web root.
 To put an iOS app on someone's iPhone, run `bun exact.mjs share`: it
 builds the app and prints an AppDrop link that installs it with their own Apple ID.
+An app that takes updates on iPhone (`deploy.store.ios` is not `"0"`) needs a
+verification key in `deploy.signing.keys`. Without one, `share` stops before it builds,
+with code `update_keys_missing`. Add `"deploy": { "store": { "ios": "0" } }` to
+`app.json` for a build that takes no updates, or name a key.
+With `EXACT_EXPERIMENTAL=1`, `share` builds on Exact Build when this machine cannot build
+for iOS (no Xcode on a Mac, no Apple cross SDK on Linux, or another system), or on any
+machine when `EXACT_BUILD=1` is also set. The first such share stops with code `exact_build_login`
+and names a page where you sign in to Expo; then run
+`bun exact.mjs share --login <the number the page shows>`, which saves the token to
+`~/.exact-build-token`. `EXACT_BUILD_URL` names another instance of the service, whose
+token goes in a file of its own.
+The AppDrop link's label is the app's version: `version` in `app.json`, else a non-empty
+`EXACT_VERSION`, else `0.1.0`. A share that rebuilds nothing leaves the label as it is.
 
 ## Where to go next
 

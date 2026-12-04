@@ -79,6 +79,7 @@ public final class Agent {
         // from launch (`Agent.systemAppearance`). Reduced motion and
         // transparency start at no-preference (`DisplayPreferences.agent`).
         #if os(iOS) || os(tvOS)
+        _ = KeyboardMotion.shared // an attached agent is made with no `startSocket`
         if ExactEnv.agentMode { systemScheme(dark: false) }
         #endif
     }
@@ -116,6 +117,10 @@ public final class Agent {
     #if os(macOS)
     /// The window that received down owns every phase, even without a target id.
     var contactWindow: NSWindow?
+    #if EXACT_INSPECT
+    /// The contact went down where a person's drag moves the window (`TitleBarAreaMac.windowServerMoves`).
+    var contactMovesWindow = false
+    #endif
     /// The held contact's event time, seconds on `systemUptime`'s clock.
     var contactClock: Double = 0
     /// The modifiers held through the contact: its `down`'s, until a
@@ -230,8 +235,9 @@ public final class Agent {
         else { reply(["malformed": true, "error": "unreadable request: \(line)"]); return }
         if op == "quit" { exitAfterLanding(); return }
         // A slice building off main lands before the agent reads or acts
-        // (LLP 1072 T9); under the agent slices are synchronous, so this is
-        // for a carrier attached to an ordinary run.
+        // (LLP 1072 T9), and the views a reveal took down are removed. Under
+        // the agent's clock both are synchronous, so this is for a carrier on
+        // a run that keeps the platform's timing (`--live`).
         let boundedFrameRead = op == "perf" && req["frames"] as? Bool == true
             && (req["report"] as? Bool == true || req["health"] as? Bool == true || req["capture"] is String || req["track"] is String)
         if !boundedFrameRead { ExactSession.drainAll() }
@@ -484,6 +490,8 @@ public final class Agent {
         case "midi": emit(tagged(midi(req)))
         case "prefer" where (req["faults"] as? [String: Any])?["dropStream"] != nil:
             emit(tagged(dropStream(line)))
+        case "prefer" where (req["faults"] as? [String: Any])?["release"] != nil:
+            emit(tagged(releaseFetch(line)))
         case "prefer" where req["faults"] == nil: emit(tagged(prefer(req)))
         case "screenshot": emit(tagged(screenshot(req)))
         // What is wrong with the presented screen, as observations the driver judges (LLP 1116.003 D8).
@@ -525,7 +533,7 @@ public final class Agent {
                 return field.atomFrames().map { range, atom, frame in
                     let box = field.convert(frame, to: node)
                     return ["id": Int(node.id), "kind": atom.kind, "source": (storage.string as NSString).substring(with: range), "start": range.location,
-                            "end": NSMaxRange(range), "label": atom.label, "frame": [box.minX, box.minY, box.width, box.height].map { ($0 * 100).rounded() / 100 }]
+                            "end": NSMaxRange(range), "label": atom.label, "frame": [box.minX, box.minY, box.width, box.height].map(Agent.r2)]
                 }
             }
             nativeSections["presence"] = presenter.presenceObservation()
@@ -551,12 +559,19 @@ public final class Agent {
             #endif
             nativeSections = session.canvases.decorate(req, nativeSections)
             // A session that plays fills in its output (LLP 1096 D10); under the agent none plays.
-            if !ExactEnv.agentMode, let output = try? JSONSerialization.data(withJSONObject: session.sound.state) { reply = reply.replacingOccurrences(of: "\"output\":\"agent\"", with: "\"output\":" + String(decoding: output, as: UTF8.self)) }
-            if reply.hasSuffix("}"), !reply.hasPrefix("{\"error\""),
-               let sections = try? JSONSerialization.data(withJSONObject: nativeSections) {
-                reply.removeLast()
+            if !ExactEnv.agentMode, let output = Agent.encodeReply(session.sound.state) {
+                reply = reply.replacingOccurrences(of: "\"output\":\"agent\"", with: "\"output\":" + String(decoding: output, as: UTF8.self))
+            }
+            if reply.hasSuffix("}"), !reply.hasPrefix("{\"error\"") {
+                guard let sections = Agent.encodeReply(nativeSections) else {
+                    Agent.raw("{\"error\":\"unencodable reply\"}")
+                    return
+                }
                 let tail = String(decoding: sections, as: UTF8.self)
-                reply += "," + tail.dropFirst()
+                if tail.count > 2 {
+                    reply.removeLast()
+                    reply += (reply == "{" ? "" : ",") + tail.dropFirst()
+                }
             }
             Agent.raw(reply)
         // `perf hatches` (LLP 1075.003.000.001 §3.3): the hatches' calls, timed, and what their code recorded.
@@ -577,6 +592,8 @@ public final class Agent {
                 frames["health"] = session.frameHealth.reply(virtual: session.clock != nil)
                 emit(frames)
             }
+        case "keyboard":
+            asynchronous = handleKeyboard(req, emit: emit, completed: completed)
         case "pictureHold":
             emit(["error": "pictureHold is internal to the agent"])
         default:
@@ -649,7 +666,7 @@ public final class Agent {
     /// empty, is a fixed mark whatever its length — the runner's
     /// `agent::MASKED`, by its rule (`agent::shown_value`).
     static func shownValue(_ value: String, of v: NodeView) -> String {
-        v.props["type"] == "password" && v.kind != "textarea" && !value.isEmpty ? "•••" : value
+        v.isPasswordField && !value.isEmpty ? "•••" : value
     }
 
     /// A field's or a text area's row with its editor's text as its `value`,
@@ -671,7 +688,7 @@ public final class Agent {
     }
 
     public static func reply(_ obj: [String: Any]) {
-        guard let d = try? JSONSerialization.data(withJSONObject: obj) else { raw("{\"error\":\"unencodable reply\"}"); return }
+        guard let d = encodeReply(obj) else { raw("{\"error\":\"unencodable reply\"}"); return }
         raw(String(decoding: d, as: UTF8.self))
     }
 
@@ -680,7 +697,7 @@ public final class Agent {
         out.write(Data((json + "\n").utf8))
     }
 
-    package static func r2(_ x: CGFloat) -> Double { (Double(x) * 100).rounded() / 100 }
+    package static func r2(_ x: CGFloat) -> Double { InspectionValue.r2(x) }
 
     /// `layout <node>` for a live node the host mounted no view for (a native
     /// button's face draws its svg): the runner's rows, no box, and why.
@@ -729,6 +746,16 @@ public final class Agent {
         session.apply(batch)
         if let error = batch.error { return ["error": error] }
         return ["dropped": true]
+    }
+
+    private func releaseFetch(_ line: String) -> [String: Any] {
+        let runtime = session.runtime
+        let batch = runtime.on(layout: true) { runtime.read(exact_agent(runtime.rt, runtime.write(line))) }
+        if batch.held { return ["error": "release fetch: the runtime is held"] }
+        session.apply(batch)
+        if let error = batch.error { return ["error": error] }
+        let raw = Data(session.agent("{\"op\":\"prefer\",\"faults\":{}}").utf8)
+        return (try? JSONSerialization.jsonObject(with: raw) as? [String: Any]) ?? ["faults": []]
     }
 
     /// `prefer extension` (LLP 1124 D7) and `prefer permission` (LLP

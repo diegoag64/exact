@@ -18,7 +18,15 @@ final class NativeButtonCellMac: NSButtonCell {
     private var owner: NodeView? { (controlView as? NativeButtonMac)?.owner }
     var imagePadding: NSEdgeInsets?
     var borderlessImage: Bool { !isBordered && imagePosition == .imageOnly && image != nil }
+    private func menuContent(_ rect: NSRect) -> NSRect? {
+        guard (controlView as? NativeButtonMac)?.written?.face.macMenuRow == true,
+              let p = owner?.kernelPadding, p.count == 4 else { return nil }
+        let top = p[0] ?? 0, right = p[1] ?? 0, bottom = p[2] ?? 0, left = p[3] ?? 0
+        return NSRect(x: rect.minX + left, y: rect.minY + (controlView?.isFlipped == false ? bottom : top),
+            width: max(0, rect.width - left - right), height: max(0, rect.height - top - bottom))
+    }
     override func imageRect(forBounds rect: NSRect) -> NSRect {
+        if let content = menuContent(rect) { return super.imageRect(forBounds: content) }
         guard borderlessImage, let p = imagePadding else { return super.imageRect(forBounds: rect) }
         let content = NSRect(x: rect.minX + p.left, y: rect.minY + (controlView?.isFlipped == false ? p.bottom : p.top),
             width: max(0, rect.width - p.left - p.right), height: max(0, rect.height - p.top - p.bottom))
@@ -50,6 +58,11 @@ final class NativeButtonCellMac: NSButtonCell {
     /// LLP 1138), as UIKit's configuration's content insets place it; a
     /// bezel's title stays AppKit's, centred in its bezel.
     override func titleRect(forBounds rect: NSRect) -> NSRect {
+        if let content = menuContent(rect) {
+            let title = super.titleRect(forBounds: content)
+            // An AppKit button's own text inset is not part of a menu item's title rect.
+            return image == nil ? NSRect(x: content.minX, y: title.minY, width: content.width, height: title.height) : title
+        }
         guard !isBordered, let p = owner?.kernelPadding, p.count == 4 else { return super.titleRect(forBounds: rect) }
         let left = p[3] ?? 0, right = p[1] ?? 0
         guard left > 0 || right > 0 else { return super.titleRect(forBounds: rect) }
@@ -122,7 +135,8 @@ final class NativeButtonMac: NSButton {
         var accent: NSColor?
         var destructive: Bool
         var red: Bool
-        var enabled: Bool
+        /// The author's `disabled`, as written: none and `false` both leave the button enabled.
+        var disabled: String?
         var label: String?
         var testId: String?
         var selected: Bool
@@ -140,7 +154,7 @@ final class NativeButtonMac: NSButton {
             face.rows.subtitle["written"] = nil; theirs.rows.subtitle["written"] = nil
             face.rows.symbol["written"] = nil; theirs.rows.symbol["written"] = nil
             return face == theirs && accent == other.accent && destructive == other.destructive && red == other.red
-                && enabled == other.enabled && appearance == other.appearance
+                && disabled == other.disabled && appearance == other.appearance
         }
     }
     var written: Written?
@@ -437,7 +451,9 @@ extension ControlHost {
     }
 
     /// Its look, face, accent, enabled state and accessibility, written only
-    /// when one of them changes.
+    /// when one of them changes. The enabled state is written only when the
+    /// author's `disabled` changes, so a hatch's `isEnabled` holds through a
+    /// redraw; a new button has none and is enabled.
     func configureNative(_ button: NativeButtonMac, _ owner: NodeView, accent: NSColor?) {
         defer { button.written?.active.present(on: owner, down: button.isEnabled && button.cell?.isHighlighted == true) }
         let face = self.face(owner.id)
@@ -448,7 +464,7 @@ extension ControlHost {
         let red = destructive && !owner.wrote("accent_color")
         let accent = red ? NSColor.systemRed : accent
         let written = NativeButtonMac.Written(
-            face: face, active: NativeButtonState(owner), accent: accent, destructive: destructive, red: red, enabled: !owner.disabled,
+            face: face, active: NativeButtonState(owner), accent: accent, destructive: destructive, red: red, disabled: owner.props["disabled"],
             label: owner.authoredLabel ?? face.title, testId: owner.props["testId"],
             selected: owner.props["accessibilitySelected"] == "true" || owner.checkedRole.map { $0.role == "radio" && $0.checked } == true,
             expanded: owner.props["accessibilityExpanded"],
@@ -462,10 +478,11 @@ extension ControlHost {
             presenter.session?.log("buttonStyle `\(face.style ?? "")` is not a button style; drawing bordered")
         }
         let redraw = button.written.map { !$0.draws(as: written) } ?? true
+        let disables = button.written?.disabled != written.disabled
         button.written = written
         if redraw {
             let (look, glass) = button.configureBase {
-                button.isEnabled = written.enabled
+                if disables { button.isEnabled = !owner.disabled }
                 return ButtonConfigurationMac.apply(face, to: button, appearance: owner.effectiveAppearance, accent: accent, destructive: destructive, red: red)
             }
             button.drawn = look
@@ -491,7 +508,7 @@ extension ControlHost {
         let face = button.written?.face ?? ButtonFace()
         let rows = ButtonConfigurationMac.observation(face, button: button)
         var standIns = rows.compactMapValues { ($0 as? [String: Any])?["standIn"] as? String }
-        let mapped = ButtonFace.drawn(face.macos)
+        let mapped = ButtonConfigurationMac.look(face)
         if mapped.standIn || mapped.name != button.drawn {
             standIns["buttonStyle"] = "AppKit draws \(button.drawn) for \(face.style ?? "")"
         }

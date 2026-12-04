@@ -13,6 +13,8 @@ import { binaryInputFile } from './deploy-heads.mjs';
 import { binaryInputChanges } from './publisher.mjs';
 import { receiptChanges } from './agent-launch.mjs';
 import { pinned } from './test-workspace.mjs';
+import { need, notApplicable } from './coverage.mjs';
+import { spawnSync as appleSpawnSync } from '../host/apple/toolchain.mjs';
 
 // These cases run cargo (the filesystem tool, bakes, locks). A shell whose PATH
 // omits rustup's bin directory still finds it there; without cargo, say so.
@@ -21,6 +23,11 @@ if (!(process.env.PATH ?? '').split(delimiter).includes(cargoBin)) process.env.P
 if (!Bun.which('cargo', { PATH: process.env.PATH })) throw new Error(`these tests need cargo: put it on PATH or in ${cargoBin}`);
 // The fixtures name their apps; a caller's EXACT_APP_DIR would redirect every one.
 delete process.env.EXACT_APP_DIR;
+const TARGET = resolve(import.meta.dir, '../target'); mkdirSync(TARGET, { recursive: true }); // a checkout that has built nothing has none
+// An Apple receipt lists the host's Swift sources as SwiftPM describes them (`completeBuild`). A Mac builds one, and so does Linux where SwiftPM is installed (README, "Building for iOS on Linux and WSL").
+const swiftpm = appleSpawnSync('swift', ['package', '--version'], { encoding: 'utf8' });
+const swiftMissing = swiftpm.status === 0 ? null : `\`swift package --version\` fails: ${(swiftpm.stderr || swiftpm.error?.message || `exit ${swiftpm.status}`).trim()}`;
+const appleReceiptTest = process.platform === 'darwin' ? need('swift', swiftMissing) : notApplicable(process.platform !== 'linux' ? 'an Apple receipt is built on a Mac or on Linux' : swiftMissing && 'SwiftPM, optional on Linux, does not run here');
 
 function notificationServiceIdentity(service) {
   const path = 'NotificationService.swift', bytes = readFileSync(resolve(service, path));
@@ -29,12 +36,12 @@ function notificationServiceIdentity(service) {
     files: [{ path, sha256: createHash('sha256').update(bytes).digest('hex') }] };
 }
 
-function productionAppleReceiptFixture() {
-  const root = pinned(realpathSync(mkdtempSync(resolve(import.meta.dir, '../target/production-apple-receipt-'))));
+function receiptFixture(platform = 'ios') {
+  const root = pinned(realpathSync(mkdtempSync(resolve(TARGET, 'receipt-'))));
   const target = bakeTarget('linux'), id = 'com.exact.receipt';
   const write = (name, bytes) => { const path = resolve(root, name); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, bytes); };
   write('package.json', '{}\n');
-  write('app.json', JSON.stringify({ name: 'receipt', app: { id, name: 'Receipt' }, host: { ios: {} }, rust: false }));
+  const manifest = { name: 'receipt', app: { id, name: 'Receipt' }, host: { ios: {} }, rust: false }; write('app.json', JSON.stringify(manifest));
   write('app.contract', 'component App\n  view\n    text "Receipt"\n');
   write('Cargo.toml', '[workspace]\nmembers=["linux"]\nresolver="2"\n');
   write('linux/Cargo.toml', '[package]\nname="receipt-linux"\nversion="0.1.0"\nedition="2021"\n');
@@ -50,15 +57,14 @@ function productionAppleReceiptFixture() {
     const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
   }
-  const manifest = { name: 'receipt', app: { id, name: 'Receipt' }, host: { ios: {} }, rust: false };
   const app = { dir: root, workspace: root, target: resolve(root, 'target'), name: 'receipt', displayName: 'Receipt', id, manifest,
     crate: kind => `receipt-${kind}` };
   const bake = ({ selected = false } = {}) => {
     const service = resolve(root, 'modules/apple/notification-service');
     const notificationService = selected ? notificationServiceIdentity(service) : null;
-    const compat = { target, delivery: {}, inputs: { platform: 'ios', app: id, store: { L: '0' }, keys: {}, notificationService } };
-    return buildBake(app, 'ios', target, { kind: 'linux', profile: 'dev', output: resolve(root, 'bakes'),
-      env: { CARGO_NET_OFFLINE: 'true', EXACT_UPDATE_TRUST: 'development', EXACT_APPLE_EXTENSIONS: selected ? 'notifications' : '', FIXTURE_COMPAT: JSON.stringify(compat) } });
+    const compat = { target, delivery: {}, inputs: { platform, app: id, store: { L: '0' }, keys: {}, notificationService } };
+    return buildBake(app, platform, target, { kind: 'linux', profile: 'dev', output: resolve(root, 'bakes'),
+      env: { CARGO_NET_OFFLINE: 'true', EXACT_UPDATE_TRUST: 'development', FIXTURE_COMPAT: JSON.stringify(compat), ...(platform === 'ios' && { EXACT_APPLE_EXTENSIONS: selected ? 'notifications' : '' }) } });
   };
   const evidence = receipt => JSON.parse(binaryInputFile(receipt).bytes);
   const localChanges = receipt => {
@@ -84,7 +90,7 @@ function productionAppleReceiptFixture() {
 }
 
 test('receipts resolve GPU sources and build scripts in their own Cargo workspace', () => {
-  const fixture = productionAppleReceiptFixture(), { root, app, write, bake } = fixture;
+  const fixture = receiptFixture('linux'), { root, app, write, bake } = fixture;
   try {
     app.gpuWorkspace = resolve(root, 'module');
     app.manifest.gpu = { modules: { sky: ['sky'] } };
@@ -96,17 +102,15 @@ test('receipts resolve GPU sources and build scripts in their own Cargo workspac
     const locked = spawnSync('cargo', ['generate-lockfile', '--offline'], { cwd: app.gpuWorkspace, encoding: 'utf8' });
     assert.equal(locked.status, 0, locked.stderr);
     const receipt = bake();
-    for (const path of ['src/lib.rs', 'src/color.rs', 'build.rs', 'helper.rs', 'Cargo.toml', 'Cargo.lock']) {
-      assert.ok(receipt.binary.inputs.some(input => input.path === resolve(app.gpuWorkspace, path)), path);
-    }
+    for (const path of ['src/lib.rs', 'src/color.rs', 'build.rs', 'helper.rs', 'Cargo.toml', 'Cargo.lock']) assert.ok(receipt.binary.inputs.some(input => input.path === resolve(app.gpuWorkspace, path)), path);
     assert.deepEqual(pendingBuildInputs(receipt), []);
     write('module/src/color.rs', '43');
-    assert.ok(pendingBuildInputs(receipt).some(name => name.endsWith('/src/color.rs')));
+    assert.deepEqual(pendingBuildInputs(receipt), [receipt.binary.inputs.find(input => input.path === resolve(app.gpuWorkspace, 'src/color.rs')).name]);
   } finally { fixture.dispose(); }
 }, 30000);
 
-test.skipIf(process.platform === 'win32')('production Apple receipts retain main module-root link behavior', async () => {
-  const fixture = productionAppleReceiptFixture(), { root, bake, evidence, localChanges, relocatedChanges } = fixture;
+appleReceiptTest('production Apple receipts retain main module-root link behavior', async () => {
+  const fixture = receiptFixture(), { root, bake, evidence, localChanges, relocatedChanges } = fixture;
   try {
     const moduleRoot = resolve(root, 'modules/apple'), platformRoot = resolve(root, 'ios/modules');
     const clean = () => {
@@ -190,8 +194,8 @@ test.skipIf(process.platform === 'win32')('production Apple receipts retain main
   } finally { fixture.dispose(); }
 }, 180_000);
 
-test('production Apple receipts retain compiler dependencies inside the notification service folder', async () => {
-  const fixture = productionAppleReceiptFixture(), { root, bake, evidence, localChanges, relocatedChanges, write } = fixture;
+appleReceiptTest('production Apple receipts retain compiler dependencies inside the notification service folder', async () => {
+  const fixture = receiptFixture(), { root, bake, evidence, localChanges, relocatedChanges, write } = fixture;
   const hidden = resolve(root, 'modules/apple/notification-service/.shared-data'), name = 'app/modules/apple/notification-service/.shared-data';
   try {
     write('modules/apple/notification-service/NotificationService.swift', 'class NotificationService {}\n');
@@ -213,9 +217,7 @@ test('production Apple receipts retain compiler dependencies inside the notifica
 }, 180_000);
 
 async function fixture(body) {
-  const scratch = resolve(import.meta.dir, '../target');
-  mkdirSync(scratch, {recursive:true});
-  const root = mkdtempSync(resolve(scratch, 'shell-repair-'));
+  const root = mkdtempSync(resolve(TARGET, 'shell-repair-'));
   const previous = process.env.EXACT_APP_DIR;
   const previousTarget = process.env.CARGO_TARGET_DIR;
   const write = (path, bytes) => { mkdirSync(dirname(resolve(root, path)), {recursive:true}); writeFileSync(resolve(root, path), bytes); };
@@ -285,9 +287,7 @@ test('shell fixture includes Apple build info', () => fixture(({root}) => {
 }), 60_000);
 
 test('the Hermes installer owns its workspace in ordinary and nested checkouts', () => {
-  const root = resolve(import.meta.dir, '..'), scratch = resolve(root, 'target');
-  mkdirSync(scratch, {recursive:true});
-  const outer = realpathSync(mkdtempSync(resolve(scratch, 'hermes-workspace-')));
+  const root = resolve(import.meta.dir, '..'), outer = realpathSync(mkdtempSync(resolve(TARGET, 'hermes-workspace-')));
   const installer = 'vendor/ibex/crates/hermes-lean-sys-installer';
   try {
     const nested = resolve(outer, '.claude/worktrees/lane');
@@ -425,7 +425,7 @@ test('ordinary GPU ownership requires its own manifest and matching metadata dir
   assert.equal(app().hasGpu,false);
   // A gpu/ crate of another name is not skipped in silence: the build names the package it must be.
   write('game/ordinary/foo/gpu/Cargo.toml','[package]\nname="some-other-gpu"\nversion="0.1.0"\n');
-  assert.throws(() => app().hasGpu, /gpu\/Cargo\.toml names the package some-other-gpu; the app's GPU module must be named foo-gpu/);
+  assert.throws(() => app().hasGpu, /gpu[/\\]Cargo\.toml: \[package\] name is "some-other-gpu"; it must be "<prefix>-gpu" \(here "foo-gpu"\), the app's resolved crate prefix followed by "-gpu", because the module's library is found by that name$/);
 }), 60_000);
 
 test('missing game entry refuses by key at resolve time', () => fixture(({app, dir, write}) => {
@@ -457,41 +457,42 @@ test('build graph refuses a requested GPU surface that Cargo cannot find', () =>
   assert.throws(()=>buildBake(fake,'web','wasm32-unknown-unknown'), /GPU.*ordinary-gpu|ordinary-gpu.*surface/);
 }), 60_000);
 
-test('deploy excludes generated shells and regenerates them from captured game source', () => fixture(({app, root, write, run, game, dir, update}) => {
+for (const captured of [true, false]) test(captured ? 'deploy excludes generated shells and regenerates them from captured game source'
+  : 'deploy derives a game lock from the captured SDK and root locks', () => fixture(({app, root, write, run, pkg, dir, update}) => {
   const manifest = JSON.parse(readFileSync(resolve(dir,'app.json'),'utf8'));
-  manifest.game.render = {crate:'foo-render',hooks:'Hooks'};
-  write('game/games/foo/app.json', JSON.stringify(manifest));
-  write('game/games/foo/render/Cargo.toml','[package]\nname="foo-render"\nversion="0.1.0"\nedition="2021"\nworkspace="../.shells"\n');
-  write('game/games/foo/render/src/lib.rs','pub struct Hooks;');
+  write('game/games/foo/app.json', JSON.stringify({...manifest, game:{...manifest.game, render:{crate:'foo-render',hooks:'Hooks'}}}));
+  write('game/games/foo/render/Cargo.toml','[package]\nname="foo-render"\nversion="0.1.0"\nedition="2021"\nworkspace="../.shells"\n[dependencies]\nexact-gpu.workspace=true\n');
+  write('game/games/foo/render/src/lib.rs','pub struct Hooks;'); pkg('gpu','exact-gpu'); // The capture's own crate: this checkout's has dependencies no lock here holds.
   write('game/games/foo/render/shaders/fog.wgsl','// captured shader');
   update();
-  const resolved = app();
-  resolved.cargoPackage('gpu');
-  run('cargo',['generate-lockfile','--offline','--manifest-path','game/games/foo/.shells/Cargo.toml']);
-  run('cargo',['generate-lockfile','--offline']);
-  run('cargo',['generate-lockfile','--offline','--manifest-path','game/Cargo.toml']);
+  if (!captured) {
+    const lock = resolve(dir,'Cargo.lock'), logic = 'game/games/foo/logic/Cargo.toml';
+    write('game/app/shells.lock', `${readFileSync(lock,'utf8')}\n[[package]]\nname = "ordinary-stub"\nversion = "0.1.0"\n`);
+    rmSync(lock);
+    write(logic, `${readFileSync(resolve(root,logic),'utf8')}\n[dependencies]\nroot-stub.workspace = true\n`);
+  }
+  for (const path of ['Cargo.toml', 'game/Cargo.toml']) run('cargo',['generate-lockfile','--offline','--manifest-path',path]);
   run('git',['init','-q']); run('git',['add','.']);
   run('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture']);
-  // A generated extra byte must never enter the captured source or dirty it.
-  write('game/games/foo/.shells/generated-note','not source');
-  write('game/target/cached-build','not source');
-  write('game/render/target/cached-build','not source');
-  const snapshot = snapshotOf(resolved,{},root);
+  for (const path of ['game/games/foo/.shells/generated-note', 'game/target/cached-build', 'game/render/target/cached-build']) write(path,'not source'); // A generated byte never enters the captured source or dirties it.
+  const resolved = app(), snapshot = snapshotOf(resolved,{},root);
   try {
     assert.equal(snapshot.dirty,false);
     const staged = materializeSnapshot(snapshot,resolve(root,'target/run'),resolved);
     assert.ok(!existsSync(resolve(staged.app.workspace,'generated-note')));
     const metadata = JSON.parse(spawnSync('cargo',['metadata','--no-deps','--offline','--format-version','1'],{cwd:staged.app.workspace,encoding:'utf8'}).stdout);
-    const gpu = metadata.packages.find(p=>p.name==='foo-gpu');
+    const [gpu, hooks] = ['foo-gpu', 'foo-render'].map(name => metadata.packages.find(pkg => pkg.name === name));
     assert.ok(gpu,'materialized source must regenerate the GPU shell');
-    assert.ok(gpu.manifest_path.startsWith(staged.sourceRoot));
-    assert.ok(readFileSync(resolve(dirname(gpu.manifest_path),'src/lib.rs'),'utf8').includes('SmallGame'));
-    assert.ok(readFileSync(resolve(dirname(gpu.manifest_path),'src/lib.rs'),'utf8').includes('game_render::Hooks'));
-    const hooks = metadata.packages.find(p=>p.name==='foo-render');
-    assert.ok(hooks.manifest_path.startsWith(staged.sourceRoot));
+    for (const pkg of [gpu, hooks]) assert.ok(pkg.manifest_path.startsWith(staged.sourceRoot));
+    const source = readFileSync(resolve(dirname(gpu.manifest_path),'src/lib.rs'),'utf8');
+    for (const entry of ['SmallGame', 'game_render::Hooks']) assert.ok(source.includes(entry));
     assert.equal(readFileSync(resolve(dirname(hooks.manifest_path),'shaders/fog.wgsl'),'utf8'),'// captured shader');
+    if (!captured) {
+      const packages = Bun.TOML.parse(readFileSync(resolve(staged.app.workspace,'Cargo.lock'),'utf8')).package;
+      for (const [name, present] of [['root-stub', true], ['ordinary-stub', false]]) assert.equal(packages.some(pkg => pkg.name === name), present, name);
+    }
   } finally { disposeSnapshot(snapshot); }
-}), 60000); // Three lockfiles, a commit, a capture and Cargo metadata; Windows filesystem cost is higher.
+}), 60_000); // Two lockfiles, a commit, a capture and Cargo metadata; Windows filesystem cost is higher.
 
 test('R12 resolution is lazy and does not create a workspace', () => fixture(({app, dir}) => {
   const started = performance.now();
@@ -917,7 +918,6 @@ test('native resource snapshot preserves ignored scoped packages, executable bit
   } finally {disposeSnapshot(snapshot);}
 }),60000);
 
-
 test('app update reports lock drift without changing it, and the app lock verb repairs it', async () => {
   const { createApp } = await import('../game/new.mjs');
   const { appVerbs } = await import('./app-cli.mjs');
@@ -983,7 +983,7 @@ test('lock says when the GPU module links a wasm-bindgen the CLI refuses, and wh
   const write = (file, text) => { mkdirSync(dirname(resolve(dir, file)), { recursive: true }); writeFileSync(resolve(dir, file), text); };
   const run = () => spawnSync(process.execPath, [resolve(import.meta.dir, 'app-cli.mjs'), '--lock', dir], { encoding: 'utf8' });
   const held = () => Bun.TOML.parse(readFileSync(lock, 'utf8')).package.filter((p) => p.name === 'wasm-bindgen').map((p) => p.version);
-  const pin = Bun.TOML.parse(readFileSync(resolve(import.meta.dir, '../game/Cargo.toml'), 'utf8')).workspace.dependencies['wasm-bindgen'].replace(/^=/, '');
+  const pin = Bun.TOML.parse(readFileSync(resolve(import.meta.dir, '../game/Cargo.toml'), 'utf8')).workspace.metadata['sdk-dependencies']['wasm-bindgen'].replace(/^=/, '');
   const crate = (name, deps = '') => `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n\n[target.'cfg(target_arch = "wasm32")'.dependencies]\n${deps}`;
   try {
     mkdirSync(dir); pinned(dir);
@@ -1166,7 +1166,7 @@ test('a gpu/ crate that is not the app\'s GPU module is named, not skipped', asy
       return resolveApp();
     };
     assert.equal(app('field-log-gpu', ['data', 'gpu']).hasGpu, true);
-    assert.throws(() => app('my-app-gpu', ['data', 'gpu']).hasGpu, /gpu\/Cargo\.toml names the package my-app-gpu; the app's GPU module must be named field-log-gpu$/);
+    assert.throws(() => app('my-app-gpu', ['data', 'gpu']).hasGpu, /gpu[/\\]Cargo\.toml: \[package\] name is "my-app-gpu"; it must be "<prefix>-gpu" \(here "field-log-gpu"\), the app's resolved crate prefix followed by "-gpu", because the module's library is found by that name$/);
     assert.throws(() => app('field-log-gpu', ['data']).hasGpu, /gpu\/Cargo\.toml \(field-log-gpu\) is not a member of the app's Cargo workspace: add "gpu" to its members$/);
   } finally {
     if (was === undefined) delete process.env.EXACT_APP_DIR; else process.env.EXACT_APP_DIR = was;
@@ -1298,7 +1298,7 @@ test('a crate beside app.json joins the generated workspace by naming it, and on
 
 test('host data and GPU lock refreshes preserve compatible captured versions', async () => {
   const { GPU_LOCK, lockShells, staleLock } = await import('./app-shells.mjs');
-  const dir = pinned(realpathSync(mkdtempSync(resolve(import.meta.dir, '../target/lock-refresh-'))));
+  const dir = pinned(realpathSync(mkdtempSync(resolve(TARGET, 'lock-refresh-'))));
   try {
     for (const [kind, file] of [['data', 'Cargo.lock'], ['gpu', GPU_LOCK]]) {
       const workspace = resolve(dir, kind), member = resolve(workspace, 'member'), captured = resolve(dir, file);
@@ -1424,8 +1424,8 @@ test('rust.data generates host crates over the data crate, composed with app.ts 
     assert.equal(ensureShells(dir).wrote, true);
     assert.match(read('web/build.rs'), /let source = \|\| -> pins_data::Pins \{ pins_data::Pins::new\(3\) \};\n\s*let rust = exact_js_bake::named!\(pins_data::Pins, source\(\)\);\n\s*exact_js_bake::build_beside\([^]*&rust,\n\s*exact_js_bake::hands_out_work!\(rust\),\n\s*pins_data::RUST_SOURCES,/);
     assert.match(read('apple/src/lib.rs'), /exact_data::Mixed::new\([^]*TYPESCRIPT_SOURCES,\n\s*pins_data::RUST_SOURCES,/);
-    // A data crate that names no app takes the module's identity, which `Mixed` requires both sides to share.
-    for (const [file, expr] of [['web/build.rs', 'source()'], ['apple/src/lib.rs', 'pins_data::Pins::new(3)']]) assert.match(read(file), new RegExp(`Placed::new\\(${expr.replace(/[()]/g, '\\$&')}, [^)]+\\)\\.named\\(&app\\)`));
+    // The data crate takes the module's identity when it names none or, under a variant, the base the bake gives.
+    for (const [file, named] of [['web/build.rs', '(&app, base)'], ['apple/src/lib.rs', '(&app, APP_BASE)'], ['apple/src/lib.rs', '(app, APP_BASE)']]) assert.ok(read(file).includes(`.named${named}`), file);
     assert.match(read('linux/Cargo.toml'), /^exact-js = /m);
     // Without rust.data, the module member goes with it.
     writeFileSync(resolve(dir, 'app.json'), JSON.stringify(manifest, null, 2));

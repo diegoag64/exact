@@ -100,7 +100,6 @@
         host(16, String(call.tickets[i]), "");
       }
       call.tickets = [];
-      call.socketOps = null;
     }
     // A fetch made while an error event's listener is dispatched (LLP 1175 D3): one round of plain HTTP requests
     // that no answer waits for, each sent as a report under the authority of the turn the dispatch interrupted
@@ -117,7 +116,7 @@
       if (line) runtimeLine(e.message);
       return errors.quiet(Promise.reject(errors.quietReason(e)));
     }
-    function report(url, init, special) {
+    function report(url, init, special, take) {
       if (host(12, "bake", "") === "1") {
         var baked = new Error("fetch() in an error event's listener is never sent at bake");
         baked.kind = "Unavailable";
@@ -165,6 +164,7 @@
         call: { id: 0, status: "report", tickets: [], mutation: false, tool: false },
         own: env.inTurn(errors.owner()),
         sent: false,
+        take: take,
       };
       reporting++;
       try {
@@ -194,12 +194,15 @@
                   : "fetch() is unavailable in a stream's mapper: fetch in the answer that opens the stream"
               )
         );
+      // A Request's body, used once the checks below pass (a report's request makes them for its caller's)
+      var take = reporter ? reporter.take : null;
       if (env.blob) {
         try {
           var unwrapped = env.blob.unwrapRequest(url, init);
           if (unwrapped) {
             url = unwrapped.url;
             init = unwrapped.init;
+            take = unwrapped.take;
           }
         } catch (e) {
           return Promise.reject(e);
@@ -215,7 +218,7 @@
         url = url.url;
       }
       url = String(url); // read once: the URL checked here and below is the one the host is sent
-      if (!reporter && !running && errors.dispatching()) return report(url, init, !!(listen || own || child));
+      if (!reporter && !running && errors.dispatching()) return report(url, init, !!(listen || own || child), take);
       if (!child && /^exact-process:/i.test(url))
         return Promise.reject(
           new TypeError(
@@ -395,6 +398,9 @@
           return refusedWith(new TypeError("fetch: init.signal is not an AbortSignal"));
         }
       }
+      // fetch(request, init) constructs a Request first (Fetch's fetch()): the request's body is used here, once
+      // the checks construction makes have passed and before an aborted signal rejects.
+      if (take) take();
       if (signal && signal.aborted) return Promise.reject(signal.reason);
       // An `AbortSignal.timeout`'s time left is the host's deadline, unless an earlier `exactTimeout` is; past the
       // longest a request waits (an hour), the hour is, and the signal does not abort when it passes.

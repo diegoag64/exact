@@ -17,6 +17,7 @@ extension Presenter {
                 v.documentNode = nil
                 v.scrollportBars = []
                 v.childLists = [:]
+                if v.writtenWhole { ScrollInsetsIOS.release(v) }
             }
             listRowDependencies = nil
             resetFragments()
@@ -92,6 +93,80 @@ extension Presenter {
             waiting.removeAll()
             intrinsicSizes.removeAll()
         }
+    }
+
+    /// Fast path for 120 Hz pure-`.present` motion ticks: skips collection,
+    /// control, menu, accessibility, navigation, and full-tree sync passes.
+    /// Two passes stay, for what a tick can change: the flat leaves' flush
+    /// (a layout transition puts a clipping box's children in a clip box, and
+    /// its leaves follow them) and the glass pass (an opacity or that
+    /// transition's mask on a grouped glass's path, LLP 1053.000.000 D4).
+    func applyPresentOnly(_ batch: Batch, languageChanged: Bool) -> Bool {
+        guard !applying, !languageChanged, !batch.ops.isEmpty,
+              !batch.replacesTree, batch.rides.isEmpty,
+              !batch.splitChanged, batch.routeInspectors == nil,
+              batch.rootTabs == nil, batch.segmentGroups == nil,
+              batch.controlReads == nil, !batch.controls,
+              batch.error == nil, batch.wakelock == nil, batch.orientation == nil,
+              !batch.layoutProvisional, batch.input == nil,
+              !pageGeometryOwed, !navigation.syncOwed,
+              !Presenter.animationMayBeOpen,
+              batch.ops.allSatisfy({ $0.op == .present }) else { return false }
+        for op in batch.ops where flats.isFlat(op.id) && op.property != "opacity" { return false }
+        let post = Self.signpostLog.signpostsEnabled ? Self.signposts.beginInterval("apply") : nil
+        let phase = HostPhases.shared.begin(.apply)
+        defer {
+            if let post { Self.signposts.endInterval("apply", post) }
+            HostPhases.shared.end(phase)
+        }
+        collections.invalidatePresent(batch)
+        anchorChanges.reset()
+        svg?.seek(clock: session?.clock); boxAnimations.seek(clock: session?.clock)
+        if !NodeView.extensionMirrors { NodeView.extensionsLookAgain() }
+        applying = true
+        var spatial = false
+        for op in batch.ops {
+            let id = op.id
+            if flats.isFlat(id) {
+                if let boxFilters, !boxFilters.isEmpty, let host = flats.host(of: id) { boxFilters.touched(host) }
+                flats.opacity(id, Float(op.x))
+                continue
+            }
+            guard let v = views[id] ?? leaving[id]?.view else { continue }
+            if let boxFilters, !boxFilters.isEmpty { boxFilters.touched(v) }
+            if let c = v.paragraphOwner.canvasAbove { c.needsCapture = true }
+            anchorChanges.notePresentation(op, on: v)
+            let x = CGFloat(op.x)
+            switch op.property {
+            case "translate": v.translatePx = CGPoint(x: x, y: CGFloat(op.y)); v.translatePercent = CGPoint(x: CGFloat(op.w), y: CGFloat(op.h)); v.applyTransform(); spatial = true
+            case "layout": v.layoutOffset = CGPoint(x: x, y: CGFloat(op.y)); v.layoutResize = CGSize(width: CGFloat(op.w), height: CGFloat(op.h)); v.applyTransform(); v.applySurface(); spatial = true
+            case "scale": v.scale = CGPoint(x: x, y: CGFloat(op.y)); v.applyTransform(); spatial = true
+            case "rotate": v.rotate = x; v.rotationAxis = [op.y, op.w, op.h]; v.applyTransform(); spatial = true
+            case "opacity": v.presentOpacity(x); navigation.presentOpacity(id, x)
+            case "flight": flightHost.present(id, x); spatial = true
+            default: break
+            }
+        }
+        flats.flush()
+        if spatial { fitDocument() }
+        if !flightHost.isEmpty { flightHost.batchApplied() }
+        glassGroups.reconcile()
+        if !contextNodes.isEmpty { positionContexts() }
+        applying = false
+        if spatial, !fixedGradients.allObjects.isEmpty { reaimFixedGradients() }
+        if let boxFilters, !boxFilters.isEmpty { boxFilters.render() }
+        if spatial { videoVisibility?.changed() }
+        if !chrome.ids("accessibilityModal").isEmpty { syncModal() }
+        if !waiting.isEmpty {
+            let q = waiting
+            waiting = []
+            for (id, f, dropped) in q { if id.map({ textHost($0) != nil }) ?? true { f() } else { dropped() } }
+        }
+        if spatial || !owedText.isEmpty { scrollPump.batchApplied(moved: spatial) }
+        #if os(iOS)
+        if spatial { textSelection.batchEnded() }
+        #endif
+        return true
     }
 }
 #endif

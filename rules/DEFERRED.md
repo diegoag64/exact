@@ -293,10 +293,11 @@ held to Chrome. The reader app's diary is the consumer: pagination and a
 two-page spread from one flow. Unblocks book pagination without a polled
 height or a duplicated chapter. Take: LLP 1043.000 stage 5
 (`shape-outside: <image>`, the dancer's traced silhouette) moves behind
-LLP 1093 stage 2. Still out: `column-span`, regions, `@page` (page size,
-margins and page-margin boxes), `box-decoration-break: clone`, and slicing
-decorated, fixed-height, flex-row and grid boxes (LLP 1093 §5); printing an
-element is LLP 1133.024.
+LLP 1093 stage 2. Inline `box-decoration-break: clone` for wrapped runs is
+admitted (LLP 1093 §5, #2904). Still out: `column-span`, regions, `@page`
+(page size, margins and page-margin boxes), block-box multicol
+`box-decoration-break: clone`, and slicing decorated, fixed-height, flex-row
+and grid boxes (LLP 1093 §5); printing an element is LLP 1133.024.
 
 **Expanded (Charlie, 2026-10-26, "Accept all (Recommended)", waived; LLP
 1133.024 §19 question 6):** printing one element through the platform's
@@ -688,8 +689,10 @@ and Spotlight's semantic index; `NSUserActivity` and Handoff; long-running
 intents; an App Intents extension; a structured `returns` through a face;
 entities that are not content-index entries; Android's App Actions built-in
 intents; the web's Launch Handler; Windows' and Linux's system search and
-Windows App Actions; a content index larger than 5,000 entries; and remote
-icons.
+Windows App Actions; a content index larger than 5,000 entries; remote
+icons; and automatically generated production agent tools for arbitrary UI
+controls (LLP 1111 D1: an app exposes only the root actions it declares with
+`tool`).
 
 **Standing rule (Charlie, 2026-11-24, "recs ok"; LLP 1133.023 D7a).**
 Host observations of a showing page run as the app's, including a warm
@@ -897,6 +900,12 @@ write `alphaMode="premultiplied"`, so the page shows through the fragment's
 alpha. Consumer: the reporter's avatar, a soft glowing blob over a ground
 that changes. Take: none offered; waived by Charlie, 2026-11-22, after it
 landed.
+
+**Waived by Charlie, 2026-12-04 (LLP 1181 D8):** a shader canvas may write
+`renderScale`, a number above 0 and at most 1, so its picture is drawn at that
+fraction of the canvas's device pixels and stretched to the canvas, as a
+world's is (`Surface::render_scale`). Consumer: none in the repository, where
+no app or example draws a `surface=shader` canvas yet. Take: none offered.
 
 **Expanded for AR5 (panel, 2026-11-25), 4–0 (Charlie, 2026-11-24,
 "ask panel about questions then follow recs of panel"; expo/exact#1764;
@@ -2241,7 +2250,17 @@ browser as the oracle, the same shape layout already has. In exchange, not in v1
   beside `press`, `pan` and `contextmenu` and take nothing from them (LLP 1005
   §Events). The Signal Clone's hold-to-record mic is the consumer: recording
   starts the moment the finger lands. Unblocks hold-to-act controls. Take:
-  none offered; waived by Charlie's approval. Still no multi-touch.
+  none offered; waived by Charlie's approval.
+  **Amended (2026-12-03, waived under Charlie's `/goal` delegation; #3002):**
+  `pointerdown`, `pointermove`, `pointerup` and `pointercancel` track multiple
+  simultaneous touch/pen contacts across sibling nodes and on the same node on
+  web (JS and wasm), iOS and Android/painted, each with its own unique active
+  `pointerId` (`>= 2` monotonic on native, DOM `pointerId` on web; mouse stays
+  `1`), held bubbling path and per-contact cancel. Consumer: multi-thumb mobile
+  controls and instruments (#3002). Unblocks simultaneous holdable controls
+  without dropping to a GPU `<canvas>`. Take: none offered; waived under
+  Charlie's delegation. Still out: multi-touch gesture recognizers (`press`,
+  `pan`, `swipe`, `reorder` and scroll stay single-pointer) and a gesture arena.
   **Amended (Charlie, 2026-10-15, option 1 of
   `issues/closed/20261010-pointer-events-reach-ancestors.md`):** both bubble
   to every ancestor that hears them, as `key` and `wheel` do; the innermost
@@ -2534,6 +2553,15 @@ at most `<ms>`, and a miss names the last value it saw. It is for state that a
 stream reaches after its first message, which settlement does not wait for
 (LLP 1016.000 D5).
 
+**Admitted (2026-12-02, panel 5–0; LLP 1158.000, #2899), development builds
+only:** prefix-scoped `hold fetch "<prefix>" [method <M>]` and `release fetch
+"<prefix>" [method <M>]` as a form of `prefer` on native hosts and the web JS
+host (refused on the web wasm host). Parks matching fetches in an orthogonal
+`hold` family without advancing virtual time or holding `clock settle`, while
+preserving `exactTimeout`/`AbortSignal.timeout` on `clock +N`, abort/let-go
+pruning, and FIFO release against the current fault table. Per-ticket network
+holds (`@t`) and request-body matching remain deferred.
+
 **Admitted (Charlie, 2026-11-18; LLP 1012.000, expo/exact#689), local development
 builds only:** an agent attaches to the development app a person already has open, once
 that person enables attach in the app and allows each connection in the window, and reads
@@ -2685,7 +2713,7 @@ standard `/.exact/install/` page for web/iOS/macOS with configured installation
 methods, and let a Mac development server invoke its existing simulator or device
 build for a local Simulator or paired phone. Unblocks sharing one honest
 installation URL and a local Apple development loop; the generic Go launcher,
-distributable IPA, EAS/AppDrop adapter and
+distributable IPA, Expo/AppDrop adapter and
 automatic provider provisioning remain behind proving this consumer. No new
 update service or production native carrier is introduced.
 
@@ -2694,7 +2722,7 @@ update service or production native carrier is introduced.
 identity or profile for a consumer that re-signs it (AppDrop). Unblocks handing
 an app to AppDrop without a stub profile; refused for apps with GPU modules,
 whose baked digests a re-signer would break. No AppDrop adapter is added; the
-distributable IPA and EAS/AppDrop adapter above stay deferred otherwise.
+distributable IPA and Expo/AppDrop adapter above stay deferred otherwise.
 
 **AppDrop lane, 2026-10-14 (Eliot; Charlie, waiver, 2026-10-22):** "for decisions,
 recs are ok", accepting the recommendation to waive the take for this lane and
@@ -2710,7 +2738,7 @@ its link and the git branch it came from in the app's gitignored
 with no account, committed state or AppDrop server change. It lifts the
 `--unsigned` waiver's GPU refusal: a GPU card's digest leaves out a Mach-O's code
 signature (`code_digest`), so a re-signer keeps it and a code change still breaks
-it. The EAS adapter, signed distribution IPAs and automatic provisioning stay
+it. The Expo adapter, signed distribution IPAs and automatic provisioning stay
 deferred. **`share` (Charlie, waiver, 2026-11-02):** "Yes commit anything you think
 is good", answering Eliot's "Can merge the exact2 part that just auto-uploads to
 appdrop on the build?"
@@ -2723,11 +2751,11 @@ bounded event, browser executors and the shared AppKit/UIKit/Linux geometry
 slice; native qualification remains open. Container
 queries, derive-time frame and general live-position feedback stay deferred.
 
-**EAS Build compatibility (Charlie, 2026-11-12, #48; LLP 1030.003 D6, D8):**
+**Expo Build compatibility (Charlie, 2026-11-12, #48; LLP 1030.003 D6, D8):**
 "Def want to make Exact work well w EAS Build" ([issue comment](https://github.com/expo/exact/issues/48#issuecomment-6807074446)).
 The owner admitted unattended native build commands, signing/version inputs,
-Android App Bundle output and one EAS recipe per platform on 2026-11-12. This unblocks an app repository's
-custom EAS build. Provider adapters and automatic account, credential and
+Android App Bundle output and one Expo Build recipe per platform on 2026-11-12. This unblocks an app repository's
+custom Expo build. Provider adapters and automatic account, credential and
 store provisioning remain deferred.
 
 **A second window at a route (LLP 1030.004; expo/exact#335, #280 item 7).** A

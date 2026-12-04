@@ -2,12 +2,14 @@ import { leaving, live, liveChildren, viewChildren, viewParent } from "./lists.j
 import { placeTabBar, inFlow } from "./tab-bar.js";
 import { fold, foldColumns, launched, onFold, launchLocation, launchVisits } from "./environment.js";
 import { contentScroller, offerPage, ownPosition, projected } from "./page-scroll.js";
-import { agentParameters, editQuery } from "./agent-parameters.js";
+import { agentParameters, editQuery } from "../agent-parameters.js";
 import { inertAncestor } from "./layers.js";
 import { popoverObservation } from "./popover.js";
-import { forgetDetent, inspectorColumn, selectedDetent, sheetsLeft, slideAway, slidesEnd, stackSheets } from "./sheet-stack.js";
+import { forgetDetent, inspectorColumn, selectedDetent, sheetsLeft, slideAway, slidesEnd, stackSheets, watchSheetDismiss } from "./sheet-stack.js";
 import { placeEdge } from "./split-motion.js";
 import { routePopover } from "./route-popovers.js";
+import { drop, own } from "./inputs.js";
+import { knowsPopoverOpen } from "./facts.js";
 import { landed, misplaced, placeOf, replaces, restamped } from "./history-replace.js";
 // @ref LLP 1038 D6/D7/D11 — host projection and the last committed URL.
 const AGENT_ADMITTED = true; // false in a release, as the release gate writes it (agent-gate.mjs, LLP 1069.007 D2)
@@ -195,7 +197,8 @@ function sheetFrame(routes, index, shownIn, inUse, selected) {
   if (route.style.getPropertyValue("--exact-sheet-detent") !== (chosen?.css ?? "")) {
     route.style.setProperty("--exact-sheet-detent", chosen?.css ?? "");
   }
-  sheetScroller(route, inUse.has(at));
+  // A route the browser shows as a popover has no foot on the window's, though it sits inside a sheet (LLP 1123 D17)
+  sheetScroller(route, inUse.has(at) && !route.hasAttribute("data-exact-route-popover"));
   if (index === routes.length - 1) {
     stackSheets(routes, shownIn, inUse, selected);
   }
@@ -498,8 +501,8 @@ function barItems(route, header) {
       }
       if (child.matches(`[role=tablist], input[type="search"], ${authored}`)) {
         placed++;
-        // The bar has one place for a search field and one for a tablist: a second is unplaced.
-        if (child.matches('input[type="search"]') && searches++ || child.matches("[role=tablist]") && tablists++) unplaced = true;
+        // The bar has one place for a search field and one for a tablist: a second is unplaced. One its author keeps in the page takes neither.
+        if (!child.matches(authored) && (child.matches('input[type="search"]') && searches++ || child.matches("[role=tablist]") && tablists++)) unplaced = true;
         continue;
       }
       // a layer, the bar's segments, its search field, or what its author wrote `appearance: none` on (iOS projects none of it): no item
@@ -574,21 +577,16 @@ export function pageTitle(said = saidTitle) {
 // (`document.title` collapses its spaces), the app's name, and the page's address: the top visit's, which the
 // browser's own lags while it makes a traversal, and with no router the document's.
 export const pageSaid = () => (title ?? pageTitle(), [title, appName, (last?.url ?? location.pathname + location.search).split("#")[0]]);
-const clearInset = new WeakMap(), clearBars = new WeakMap(), pendingBars = new Set();
+const barHeights = new WeakMap(), clearBars = new WeakMap(), pendingBars = new Set();
 let barResized, barFrame = 0;
-function restoreBarInset(route) {
-  const kept = clearInset.get(route);
-  if (kept && route.style.getPropertyValue("--exact-safe-area-inset-top") === kept.css) {
-    if (kept.said) route.style.setProperty("--exact-safe-area-inset-top", kept.said, kept.priority);
-    else route.style.removeProperty("--exact-safe-area-inset-top");
-  }
-}
 /** A route that says `navigationBar="transparent"` lays its bar over its top, clear (neutral.css), as iOS gives the bar
- * a clear scroll-edge appearance and insets no content (NavigationBarIOS.swift `transparentBar`): the route's top inset,
- * `var(--exact-safe-area-inset-top)`, then includes the bar's height, and the bar is `scrolled` while content is under
- * it. A header iOS makes no bar of keeps its place. The height and the scroller's place are read from layout in the
- * frame after the commit, every bar's before any inset is written, and nested insets compose in ancestor order. A
- * ResizeObserver says when to read again, never what the height is: it reports no size for an inline header. */
+ * a clear scroll-edge appearance and insets no content (NavigationBarIOS.swift `transparentBar`): what follows the bar
+ * in the route reads the bar's height, which the route holds as `--exact-bar-height` and which holds the top inset
+ * the bar pads by, or that inset where it is deeper, and the bar reads the route's own (LLP 1123 D17), so the inset
+ * counts once; the bar is `scrolled` while content is under it. A header iOS makes no bar of keeps its place. The
+ * heights and the scrollers' places are read from layout in the frame after the commit, every bar's before any height
+ * is written. A ResizeObserver says when to read again, never what the height is: it reports no size for an inline
+ * header. */
 function clearBar(route) {
   if (!CLEAR_BARS) {
     return;
@@ -605,10 +603,10 @@ function clearBar(route) {
     }
   }
   if (!clear) {
-    if (clearInset.has(route)) {
-      restoreBarInset(route);
-      route.style.removeProperty("--exact-bar-height");
-      clearInset.delete(route);
+    if (barHeights.has(route)) {
+      drop(route, "--exact-bar-height");
+      route.removeAttribute("data-exact-bar-route");
+      barHeights.delete(route);
     }
     pendingBars.delete(route);
     return;
@@ -626,17 +624,8 @@ function clearBar(route) {
   });
 }
 function measureBars() {
-  const queued = new Set([...pendingBars].filter(route => route.isConnected));
+  const routes = [...pendingBars].filter(route => route.isConnected);
   pendingBars.clear();
-  // A nested route's inset includes its ancestors' resolved insets, even when its own bar has not resized.
-  for (const route of [...queued]) {
-    for (const header of route.querySelectorAll('[data-exact-clear]')) {
-      const inner = clearBars.get(header);
-      if (inner) queued.add(inner);
-    }
-  }
-  const routes = [...queued];
-  routes.sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
   const facts = routes.map(route => {
     const header = headerOf(route);
     return clearBars.has(header) ? { route, header, height: header.offsetHeight, scrolled: (contentScroller(route) ?? document.scrollingElement)?.scrollTop > 0 } : null;
@@ -644,14 +633,10 @@ function measureBars() {
   for (const fact of facts) {
     if (!fact) continue;
     const { route, header, height, scrolled } = fact;
-    // Lift only our own inset, after ancestors have published theirs. The author may have replaced it.
-    restoreBarInset(route);
-    const below = getComputedStyle(route).getPropertyValue("--exact-safe-area-inset-top") || "0px", inset = `calc(${below} + ${height}px)`;
-    clearInset.set(route, { css: inset, height,
-      said: route.style.getPropertyValue("--exact-safe-area-inset-top"),
-      priority: route.style.getPropertyPriority("--exact-safe-area-inset-top") });
-    route.style.setProperty("--exact-bar-height", `${height}px`);
-    route.style.setProperty("--exact-safe-area-inset-top", inset);
+    // Owned, so a write of the route's whole inline style keeps it (inputs.js)
+    barHeights.set(route, height);
+    own(route, "--exact-bar-height", `${height}px`);
+    route.setAttribute("data-exact-bar-route", "");
     header.setAttribute("data-exact-clear", scrolled ? "scrolled" : "");
   }
 }
@@ -667,10 +652,10 @@ function watchClearBars() {
   }, { capture: true, passive: true });
   return globalThis.ResizeObserver ? new ResizeObserver((entries) => {
     // A header's first report follows the frame that measured it. A height already written is not measured again:
-    // writing an inset restyles its whole route.
+    // writing one restyles its whole route.
     for (const { target } of entries) {
       const route = clearBars.get(target);
-      if (route?.isConnected && clearInset.get(route)?.height !== target.offsetHeight) {
+      if (route?.isConnected && barHeights.get(route) !== target.offsetHeight) {
         pendingBars.add(route);
       }
     }
@@ -1167,28 +1152,13 @@ export const navigation = {
       settled();
     });
     if (SHEETS) {
-      document.addEventListener("keydown", (event) => {
-        // An input method's Escape cancels its composition.
-        if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) {
-          return;
-        }
-        if (!root.contains(event.target) && event.target !== document.body && event.target !== document.documentElement) {
-          return;
-        }
-        if (document.querySelector("dialog:modal") || [...document.querySelectorAll(":popover-open")].some((p) => p.popover === "auto" || p.popover === "hint")) {
-          return;
-        }
-        // The innermost shown sheet's Back: its named control, else the app bar's way, as iOS's swipe down (`goBack`).
-        // A route pushed inside a sheet goes Back to the route before it in the sheet, as Android's Back does there.
-        for (const nav of [...root.querySelectorAll("[navigationBack]")].reverse()) {
-          const route = selectedRoute(nav), routes = routesOf(nav), inSheet = route && sheetAt(routes, routes.indexOf(route)) >= 0;
-          if (!(inSheet || sheet(route)) || (route?.getAttribute("data-exact-split") === "inspector" && !route.contains(document.activeElement)) || inertAncestor(route) || route.checkVisibility?.({ visibilityProperty: true }) === false) {
-            continue;
-          }
-          event.preventDefault();
-          sheetBack(nav, route);
-          return;
-        }
+      watchSheetDismiss(root, {
+        selectedRoute, routesOf, sheetAt, sheet, inertAncestor, closedNone, backControl, sheetBack, navigate,
+        beneathUrl(below) {
+          const id = Number(below?.getAttribute("navigationKey"));
+          if (Number.isFinite(id)) for (let k = cursor - 1; k >= first; k--) if (written[k]?.id === id) return written[k].url.split("#")[0];
+          return null;
+        },
       });
     }
   },
@@ -1369,7 +1339,7 @@ export const navigation = {
         }
         // The route the window shows alone, the top or the one a sheet covers, or a split's detail beside its list
         const alone = routes.findLast((r, i) => i <= selected && !sheet(r) && sheetAt(routes, i) < 0) ?? null;
-        stack === at && offerPage(nav, split && alone === routes[0] ? null : alone, split ? found.detail : 0);
+        stack === at && offerPage(nav, split && alone === routes[0] ? null : alone, split ? found.detail : 0, CLEAR_BARS && !!alone && clearBars.has(headerOf(alone)), barHeights.get(alone));
         if (!SPLITS) {
           continue;
         }

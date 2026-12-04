@@ -1,7 +1,7 @@
 //! Shelf pages stay valid while a frame or kept row references them. @ref LLP 1149 D4, D8.
 use crate::device::{Device, Error, Format, Result, Submission, TextureDesc};
+pub(crate) use crate::hash::FxMap;
 use crate::instance::TextureId;
-use std::collections::HashMap;
 mod upload;
 use upload::PagePixels;
 
@@ -27,16 +27,18 @@ pub struct Atlas {
     padding: u32,
     ceiling: usize,
     frame: u64,
+    evictions: u64,
     pages: Vec<Page>,
-    entries: HashMap<Vec<u32>, Entry>,
+    entries: FxMap<Vec<u32>, Entry>,
     overflow: Vec<TextureId>,
-    overflow_sizes: HashMap<TextureId, u64>,
-    large_used: HashMap<TextureId, u64>,
-    pins: HashMap<TextureId, usize>,
+    overflow_sizes: FxMap<TextureId, u64>,
+    large_used: FxMap<TextureId, u64>,
+    pins: FxMap<TextureId, usize>,
     stats: Stats,
-    pixels: Option<HashMap<TextureId, PagePixels>>,
+    pixels: Option<FxMap<TextureId, PagePixels>>,
     dirty_pages: Vec<TextureId>,
     shadow_bytes: u64,
+    last_completed: Submission,
     #[cfg(test)]
     pub(crate) dirty_page_visits: [u64; 2],
 }
@@ -86,6 +88,22 @@ impl Atlas {
         self.entries.contains_key(key)
     }
 
+    #[inline]
+    pub(crate) fn evictions(&self) -> u64 {
+        self.evictions
+    }
+
+    #[inline]
+    pub(crate) fn record_hit(&mut self, texture: TextureId) {
+        self.stats.hits += 1;
+        self.touch(texture);
+    }
+
+    #[inline]
+    pub(crate) fn record_miss(&mut self) {
+        self.stats.misses += 1;
+    }
+
     pub fn paths() -> Self {
         Self::new([512, 512], Format::Alpha, 1, 16)
     }
@@ -108,16 +126,18 @@ impl Atlas {
             padding,
             ceiling,
             frame: 0,
+            evictions: 0,
             pages: Vec::new(),
-            entries: HashMap::new(),
+            entries: FxMap::default(),
             overflow: Vec::new(),
-            overflow_sizes: HashMap::new(),
-            large_used: HashMap::new(),
-            pins: HashMap::new(),
+            overflow_sizes: FxMap::default(),
+            large_used: FxMap::default(),
+            pins: FxMap::default(),
             stats: Stats::default(),
             pixels: None,
             dirty_pages: Vec::new(),
             shadow_bytes: 0,
+            last_completed: Submission(0),
             #[cfg(test)]
             dirty_page_visits: [0; 2],
         }
@@ -149,7 +169,11 @@ impl Atlas {
                 }
             }
             self.large_used.remove(&id);
+            let before = self.entries.len();
             self.entries.retain(|_, e| e.texture != id);
+            if self.entries.len() != before {
+                self.evictions += 1;
+            }
             device.retire_texture(id)?;
         }
         Ok(())
@@ -171,9 +195,13 @@ impl Atlas {
         }
     }
 
+    #[inline]
     pub fn touch(&mut self, texture: TextureId) {
-        if let Some(used) = self.large_used.get_mut(&texture) {
-            *used = self.frame;
+        if !self.large_used.is_empty() {
+            if let Some(used) = self.large_used.get_mut(&texture) {
+                *used = self.frame;
+                return;
+            }
         }
         if let Some(page) = self.pages.iter_mut().find(|p| p.id == texture) {
             page.used = self.frame;
@@ -206,27 +234,60 @@ impl Atlas {
         if size.contains(&0) || pixels.len() != size[0] as usize * size[1] as usize * channels {
             return Err(Error::Invalid("atlas entry length".into()));
         }
-        let completed = device.completed()?;
-        let mut busy = std::collections::HashSet::new();
-        // The pages an unfinished draw samples that the device can still append to:
-        // the draw reads none of the space an append fills.
-        let mut ordered = std::collections::HashSet::new();
-        for p in &self.pages {
-            let last = device.last_use(p.id)?;
+        // Inline bitmasks cover up to 64 pages (ceiling is 16) with zero heap allocation.
+        // Only poll `device.completed()` when some page has a draw newer than `last_completed`.
+        let mut busy_mask = 0u64;
+        let mut ordered_mask = 0u64;
+        let mut busy_extra = Vec::new();
+        let mut ordered_extra = Vec::new();
+        let mut completed = self.last_completed;
+        let mut polled = false;
+        for (i, p) in self.pages.iter().enumerate() {
+            let mut last = device.last_use(p.id)?;
             // The device orders consecutive uploads; only an unfinished draw
             // prevents appending to the page. @ref LLP 1149 D11, S2.5.
             if last > completed && last != p.upload {
-                busy.insert(p.id);
-                if device.orders_upload(p.id)? {
-                    ordered.insert(p.id);
+                if !polled {
+                    completed = device.completed()?;
+                    self.last_completed = completed;
+                    polled = true;
+                    last = device.last_use(p.id)?;
+                }
+                if last > completed && last != p.upload {
+                    if i < 64 {
+                        busy_mask |= 1u64 << i;
+                    } else {
+                        busy_extra.push(p.id);
+                    }
+                    if device.orders_upload(p.id)? {
+                        if i < 64 {
+                            ordered_mask |= 1u64 << i;
+                        } else {
+                            ordered_extra.push(p.id);
+                        }
+                    }
                 }
             }
         }
+        let is_busy = |i: usize, id: TextureId| {
+            if i < 64 {
+                busy_mask & (1u64 << i) != 0
+            } else {
+                busy_extra.contains(&id)
+            }
+        };
+        let is_ordered = |i: usize, id: TextureId| {
+            if i < 64 {
+                ordered_mask & (1u64 << i) != 0
+            } else {
+                ordered_extra.contains(&id)
+            }
+        };
         let padded = size.map(|s| s + 2 * self.padding);
         let mut slot = None;
         if padded[0] <= self.size[0] && padded[1] <= self.size[1] {
-            for page in &mut self.pages {
-                if busy.contains(&page.id) && !ordered.contains(&page.id) {
+            for (i, page) in self.pages.iter_mut().enumerate() {
+                if is_busy(i, page.id) && !is_ordered(i, page.id) {
                     continue;
                 }
                 if let Some(origin) = place(page, self.size, padded) {
@@ -240,12 +301,12 @@ impl Atlas {
                     .pages
                     .iter()
                     .enumerate()
-                    .filter(|(_, p)| {
+                    .filter(|(i, p)| {
                         p.used != self.frame
                             // A geometry-only walk can leave this page pending.
                             && !self.dirty_pages.contains(&p.id)
                             && !self.pins.contains_key(&p.id)
-                            && !busy.contains(&p.id)
+                            && !is_busy(*i, p.id)
                     })
                     .min_by_key(|(_, p)| p.used)
                     .map(|(i, _)| i);
@@ -267,7 +328,11 @@ impl Atlas {
                         }
                     } else {
                         let old = self.pages.swap_remove(oldest.unwrap());
+                        let before = self.entries.len();
                         self.entries.retain(|_, e| e.texture != old.id);
+                        if self.entries.len() != before {
+                            self.evictions += 1;
+                        }
                         Page {
                             x: 0,
                             y: 0,
@@ -300,12 +365,6 @@ impl Atlas {
             );
             (id, [0, 0], padded)
         };
-        let mut upload = vec![0; padded[0] as usize * padded[1] as usize * channels];
-        for (y, row) in pixels.chunks_exact(size[0] as usize * channels).enumerate() {
-            let start = ((y + self.padding as usize) * padded[0] as usize + self.padding as usize)
-                * channels;
-            upload[start..start + row.len()].copy_from_slice(row);
-        }
         if let Some(pages) = &mut self.pixels {
             let page = pages.entry(texture).or_insert_with(|| {
                 let page = PagePixels::new(extent, channels);
@@ -315,13 +374,35 @@ impl Atlas {
             if !page.dirty() {
                 self.dirty_pages.push(texture);
             }
-            page.write(origin, padded, &upload);
+            page.write_padded(origin, size, self.padding, pixels);
         } else {
-            let submitted = device.upload_texture(texture, origin, padded, &upload)?;
+            let upload_len = padded[0] as usize * padded[1] as usize * channels;
+            let submitted = if self.padding == 0 {
+                device.upload_texture(texture, origin, padded, pixels)?
+            } else if upload_len <= 4096 {
+                let mut stack = [0u8; 4096];
+                let upload = &mut stack[..upload_len];
+                for (y, row) in pixels.chunks_exact(size[0] as usize * channels).enumerate() {
+                    let start = ((y + self.padding as usize) * padded[0] as usize
+                        + self.padding as usize)
+                        * channels;
+                    upload[start..start + row.len()].copy_from_slice(row);
+                }
+                device.upload_texture(texture, origin, padded, upload)?
+            } else {
+                let mut upload = vec![0; upload_len];
+                for (y, row) in pixels.chunks_exact(size[0] as usize * channels).enumerate() {
+                    let start = ((y + self.padding as usize) * padded[0] as usize
+                        + self.padding as usize)
+                        * channels;
+                    upload[start..start + row.len()].copy_from_slice(row);
+                }
+                device.upload_texture(texture, origin, padded, &upload)?
+            };
             if let Some(page) = self.pages.iter_mut().find(|p| p.id == texture) {
                 page.upload = submitted;
             }
-            self.stats.uploaded_bytes += upload.len() as u64;
+            self.stats.uploaded_bytes += upload_len as u64;
         }
         let entry = Entry {
             texture,

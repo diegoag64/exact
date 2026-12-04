@@ -36,6 +36,12 @@ impl<D: DataSource> Presenter<D> {
         }
     }
 
+    /// The images, for a test to set up.
+    #[cfg(test)]
+    pub(crate) fn images_mut(&mut self) -> &mut Images {
+        &mut self.images
+    }
+
     /// A landed picture needs the next display tick, without waiting for a
     /// window-system redraw. Painting consumes this demand.
     pub fn pictures_need_paint(&self) -> bool {
@@ -181,6 +187,57 @@ impl<D: DataSource> Presenter<D> {
         any || loads || posters
     }
 
+    /// Read-only geometry walk + ready-pixel acceptance + bounded 4 ms
+    /// reveal wait before a non-geometry frame paints (LLP 1145 D6).
+    pub(crate) fn reveal_before_frame_paint(
+        &mut self,
+        override_scroll: Option<&BTreeMap<ViewId, (f32, f32)>>,
+        page: (f32, f32),
+        shows: &[ViewId],
+        roots: &[ViewId],
+    ) -> Vec<crate::image::Report> {
+        if let Some(cause) = self.host.reveal_cause.take() {
+            self.images.begin_reveal(cause);
+        }
+        let walk = {
+            let host = &self.host;
+            let hidden = |id: ViewId| match shows.is_empty() {
+                true => host.route_visibility(id).0,
+                false => host.route_hidden_but(id, shows),
+            };
+            let presented = |id: ViewId| host.presented(id);
+            let clips = |id: ViewId| host.presented_clip(id);
+            let scroll = override_scroll.unwrap_or(&self.scroll);
+            let scene = crate::paint::reveal_walk::RevealScene {
+                kernel: host.kernel(),
+                hidden: &hidden,
+                roots,
+                presented: &presented,
+                clips: &clips,
+                scroll,
+                page,
+                viewport: self.viewport,
+            };
+            crate::paint::reveal_walk::walk(&self.brush, &scene)
+        };
+        let scrolling =
+            self.reader_dragging() || self.has_active_scroll_end() || self.has_active_wheel_snap();
+        let stage_moving = self.stage_moving();
+        let keep_open = self.collection.pending();
+        let (reports, journal) = self.images.prepare_reveal_before_paint(
+            self.host.kernel(),
+            &walk,
+            self.brush.scale,
+            scrolling,
+            stage_moving,
+            keep_open,
+        );
+        for note in journal {
+            self.host.log(note);
+        }
+        reports
+    }
+
     pub(super) fn sync_images(&mut self) -> Option<String> {
         self.sync_images_moved(&BTreeMap::new())
     }
@@ -300,7 +357,9 @@ impl<D: DataSource> Presenter<D> {
         let has_picture_zoom = self.zooms.has_picture_zoom();
         let placed = |id: ViewId| -> crate::image::order::Placement {
             use crate::image::order::{score_rect, Placement, RANK_UNPLACED};
-            if status_sizes.contains_key(&id) || bar_sizes.contains_key(&id) {
+            if status_sizes.get(&id).is_some_and(|&s| s > 0)
+                || bar_sizes.get(&id).is_some_and(|&(s, _)| s > 0)
+            {
                 return Placement {
                     visible: true,
                     on_screen: true,

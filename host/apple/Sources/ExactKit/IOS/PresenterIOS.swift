@@ -248,7 +248,7 @@ package final class Presenter {
     var revealOwed = false
     /// The first root, as of the last batch, whose overflow the session's page scrolls.
     weak var documentRoot: NodeView? {
-        didSet { KeyboardDrag.bind(viewport, to: documentRoot) } // A destroyed root has already read nil
+        didSet { if oldValue !== documentRoot { KeyboardDrag.bind(viewport, to: documentRoot) } } // A destroyed root has already read nil
     }
     private var aspectFitWord: String? // the first root's `-exact-safe-area-aspect-fit` as last read (LLP 1123 D16)
     /// The safe-area insets the kernel was given (LLP 1008 §9): the
@@ -263,15 +263,15 @@ package final class Presenter {
     /// or a hinge — in which case `prefer posture`/`segments` is refused:
     /// the device decides (LLP 1078 D7).
     var hasFold = false
-    /// Whether `UIHingeInteraction` has reported once (a hinge or none):
-    /// before that, a 27.1 device's fold is unknown (LLP 1078 D7).
+    /// Whether `UIHingeInteraction` has reported: before that, a 27.1 device's fold is
+    /// unknown (LLP 1078 D7). On a device with no hinge UIKit never reports.
     var hingeReported = false
     /// The keyboard's overlap with the viewport before avoidance, derived by `ExactView.fit`.
     package var keyboardInset: CGFloat = 0
     /// The keyboard's own contribution to the viewport's shared insets.
-    private let keyboardViewportInset = KeyboardInset()
+    let keyboardViewportInset = KeyboardInset()
     /// What scrollers took below their content to show a field above pinned content, while the keyboard is up (`PinnedRoom`).
-    let pinnedRoom = PinnedRoom()
+    package let pinnedRoom = PinnedRoom()
     /// A native prompt outside the session's mounts, associated by its creator.
     package weak var keyboardPrompt: UITextField?
 
@@ -334,10 +334,7 @@ package final class Presenter {
         #if !os(tvOS)
         view.installKeyboardProbe()
         #endif
-        let change = {
-            view.setNeedsLayout()
-            view.layoutIfNeeded()
-        }
+        let change = { view.fitKeyboardGuide() }
         // Inherit an active animation; apply interactive transition geometry without a separate one
         if ExactEnv.agentFreezes || duration <= 0 || UIView.inheritedAnimationDuration > 0 || navigation.hasInteractiveTransition { change(); return }
         UIView.animate(withDuration: duration, delay: 0, options: [UIView.AnimationOptions(rawValue: curve << 16), .beginFromCurrentState, .allowUserInteraction], animations: change)
@@ -346,7 +343,7 @@ package final class Presenter {
     func setKeyboardInset(_ overlap: CGFloat) {
         keyboardInset = overlap
         let amount = keyboardPolicy == "resizes-visual" && !documentFixed ? overlap : 0
-        keyboardViewportInset.apply(amount, to: viewport)
+        applyViewportKeyboardInset(amount)
     }
 
     /// The viewport's size in points: what the kernel lays out under, the
@@ -396,6 +393,9 @@ package final class Presenter {
     /// the view each went down on takes no focus from it (LLP 1005 §3;
     /// `keepsFocus(from:)`).
     let preventedTouches = NSHashTable<UITouch>.weakObjects()
+    /// Monotonic DOM `pointerId` for touch and pen contacts across all recognizers (mouse is 1; #3002).
+    private var nextTouchId = 1
+    func issueTouchId() -> Int { nextTouchId += 1; return nextTouchId }
     /// An action's `focus()` (or the agent's) is being delivered: a prevented
     /// touch's view takes it all the same, as on the web and the Mac.
     var authoredFocus = false
@@ -479,7 +479,7 @@ package final class Presenter {
         let responder: UIView = target.headerField ?? target.textArea ?? target.field ?? target.projectedReorderResponder() ?? target
         chooseFocus(target)
         let became = responder.becomeFirstResponder()
-        if became, responder === target { target.showFocusRing(true) }
+        if became, responder === target { target.keyboardFocused() }
         if became { reveal(target) }
         return became
     }
@@ -641,12 +641,6 @@ package final class Presenter {
     /// Attached paragraphs that use a raster and lack it whole. Direct drawing owes no raster work.
     var owedText: Set<UInt32> = []
     var movingText: Set<UInt32> = []
-    /// Bumped when a scrollport origin or view visibility moves without changing `NodeView.textGeometry`.
-    static var scrollOriginEpoch: UInt64 = 0
-    /// Epoch at which `paintVisibleText()` last painted every visible unsettled paragraph.
-    var visibleTextPaintedEpoch: UInt64 = 0
-    var visibleTextPaintedValid = false
-    var visibleTextFresh: Bool { visibleTextPaintedValid && visibleTextPaintedEpoch == NodeView.textGeometry &+ Self.scrollOriginEpoch }
     #if DEBUG
     var textSurfaceBuilds = 0, scrollSignpostIntervals = 0
     #endif
@@ -681,9 +675,11 @@ package final class Presenter {
         let finishActivation = views[id].flatMap(navigation.beginSearchActivation)
         defer { finishActivation?() }
         pressHeld = held; pressPoint = at.map(client); defer { pressHeld = ""; pressPoint = nil }
-        if let node = views[id], let url = node.defaultLink, node.activateLink(url, bubbled: bubbled) { return }
         let original = views[id]
-        dispatchPressHandler(id, from: original)
+        // A link takes its press, followed or not: no `press` above it hears
+        if let original, let url = original.defaultLink {
+            if original.activateLink(url, bubbled: bubbled) { return }
+        } else { dispatchPressHandler(id, from: original) }
         if let original, views[id] === original { menus.invoke(original, bubbled: bubbled) }
     }
     package func change(_ id: UInt32, _ value: String) { send(id) { [self] in onChange?(id, value) } }
@@ -729,7 +725,7 @@ package final class Presenter {
     /// window; the browser fires no blur on removal, so neither does this
     /// host), and never while a batch is being applied — it waits for the
     /// batch to finish, then goes if its view survived it.
-    private(set) package var applying = false
+    internal(set) package var applying = false
     var waiting: [(UInt32?, () -> Void, dropped: () -> Void)] = []
     /// Paragraphs whose presented colour a batch changed, painted as it ends.
     var presentedText: Set<UInt32> = []
@@ -840,7 +836,6 @@ package final class Presenter {
     }
     func apply(_ batch: Batch) {
         NodeView.scrollLayoutEpoch &+= 1
-        visibleTextPaintedValid = false
         defer { NodeView.scrollLayoutEpoch &+= 1 }
         let pressChanged = pressPaintChanges(batch)
         // Keep a GPU surface's explicit transactions inside the batch so capture reads
@@ -860,7 +855,7 @@ package final class Presenter {
         defer { inputStarted = outerInput }
         let languageChanged = takeLanguage(batch)
         defer { applyLanguage(batch, documentChanged: languageChanged); applyWakeLock(batch); applyOrientationLock(batch) }
-        if applySnapshots(batch) { return }
+        if applySnapshots(batch) || applyPresentOnly(batch, languageChanged: languageChanged) { return }
         takeRootTabs(batch); if let groups = batch.segmentGroups { segments.take(groups) }
         PaintOrder.begin(); let schemes = ColorSchemes.begin(); defer { schemes.end() }
         let post = Self.signpostLog.signpostsEnabled ? Self.signposts.beginInterval("apply") : nil
@@ -930,6 +925,7 @@ package final class Presenter {
                 }
                 reaimFixedGradients()
                 ApplyProfile.time("pass.text") { paintPresentedText(); paintChangedText() }
+                landShownCanvases()
                 if let boxFilters, !boxFilters.isEmpty { boxFilters.render() }
                 ImageLink.pixelated?.refresh(in: self)
                 videoVisibility?.changed()
@@ -1164,7 +1160,7 @@ package final class Presenter {
             let id = op.id
             if kind == .children { touched(id, children: true) } else if ![.roots, .create, .fieldContent].contains(kind) {
                 let wordsOnly = kind == .props && op.props.keys.allSatisfy { $0 == "text" } && op.clear.allSatisfy { $0 == "text" }
-                touched(id, textChanged: [.props, .style, .destroy].contains(kind), boxChanged: kind != .paragraph && !wordsOnly)
+                touched(id, textChanged: [.props, .style, .destroy].contains(kind), boxChanged: kind != .paragraph && kind != .present && !wordsOnly)
             }
             if animating { moveOrPlace(kind == .create ? nil : views[id] ?? leaving[id]?.view) { applyOp(op, kind, id) } } else { applyOp(op, kind, id) }
         }
@@ -1196,10 +1192,7 @@ package final class Presenter {
         documentRoot = root.subviews.first as? NodeView
         let first = documentRoot
         let widget = first?.props["interactiveWidget"]
-        if widget != interactiveWidget {
-            interactiveWidget = widget
-            session?.view?.setNeedsLayout()
-        }
+        if widget != interactiveWidget { interactiveWidget = widget; session?.view?.setNeedsLayout() }
         let fit = first?.props["viewportFit"]
         if fit != viewportFit { viewportFit = fit; onViewportFit?() }
         #if os(tvOS)
@@ -1212,7 +1205,7 @@ package final class Presenter {
         let changed = touchedAndAbove(touchedIDs + geometryApplied)
         geometryApplied = []
         for id in touchedAndAbove(pressChanged) { views[id]?.endPressCrossFade() }
-        swipeActions.sync(changed: changed, reshaped: touchedAndAbove(reshapedIDs)); rowCells.sync(changed: changed)
+        let reshaped = touchedAndAbove(reshapedIDs); swipeActions.sync(changed: changed, reshaped: reshaped); rowCells.sync(changed: changed)
         groupedLists?.sync(changed: changed)
         if rowFill, pageGeometryOwed || listRowDependencies?.scrollers != scrollers { rowFill = false }
         if !rowFill { pageGeometryOwed = false; reachPageEdges() } // a list mounted now reaches its bands too
@@ -1255,7 +1248,7 @@ package final class Presenter {
         NodeView.inkPlaced(placedAnew[anewFrom...].compactMap { views[$0] })
         placedAnew.removeSubrange(anewFrom...)
         // What a node's name, state and focus read: not its box (an autofocus waiting for one is indexed).
-        let named = touchedAndAbove(batch.ops.compactMap { [.create, .props, .style, .children, .paragraph, .flow].contains($0.op) ? $0.id : nil })
+        let named = (groupedLists == nil && !menusNeedSync) ? reshaped : touchedAndAbove(reshapedIDs)
         // Finish controls and frames before UIKit synchronously lays out the destination.
         if navigation.syncOwed { rowFill = false; listRowDependencies = nil }
         ApplyProfile.time("pass.nav") { navigation.batchApplied(batch, rowsOnly: rowsOnly) }
@@ -1329,10 +1322,10 @@ package final class Presenter {
         // An open popover under the agent stays in the top layer, and a node nested beside the tab panels over their container.
         menus.children(container, want)
         navigation.lifted?.children(parent, ids, want)
-        let wanted = Set(want.map(ObjectIdentifier.init))
         var current = container.subviews
-        for case let child as NodeView in current where !wanted.contains(ObjectIdentifier(child)) && !pool.isParked(child) && !isLeaving(child) {
-            if !modals.retainsRemovedView(child) { child.removeFromSuperview() }
+        if !current.isEmpty {
+            let wanted = Set(want.map(ObjectIdentifier.init))
+            for case let child as NodeView in current where !wanted.contains(ObjectIdentifier(child)) && !pool.isParked(child) && !isLeaving(child) && !modals.retainsRemovedView(child) { child.removeFromSuperview() }
         }
         // In order, below anything else in the container (a scroll
         // view's indicators): inserting a subview at an index moves
@@ -1410,7 +1403,7 @@ package final class Presenter {
             if v.props["navigationDetent"] != nil { modals.contentChanged(v) }
         case .fieldContent: applyContentGeometry(v, op)
         // A scene is laid out in its content box (its `viewBox` scaled to it)
-        case .svg: svg?.scene(id, op.payload, layer: v.layer, dark: v.drawsDark, clock: session?.clock, limit: v.style["dynamic_range_limit"]?.string, tint: v.viewTint)
+        case .svg: v.hasSvgScene = true; svg?.scene(id, op.payload, layer: v.layer, dark: v.drawsDark, clock: session?.clock, limit: v.style["dynamic_range_limit"]?.string, tint: v.viewTint)
         default: break
         }
     }
@@ -1453,8 +1446,8 @@ package final class Presenter {
     /// An op touched a node (LLP 1014 D4 a): every canvas it is painted
     /// through captures again at the end of the batch — the canvas above it, and itself for its own `children` op.
     func touched(_ id: UInt32, children: Bool = false, textChanged: Bool = false, boxChanged: Bool = true) {
-        // A filtered box draws again when it or anything in it changes, a flat leaf (a layer in its parent's view) included.
-        if let boxFilters, !boxFilters.isEmpty, let v = views[id] ?? flats.parent(of: id).flatMap({ views[$0] }) { boxFilters.touched(v) }
+        // A filtered box draws again when it or anything in it changes, a flat leaf (a layer in a view above it) included.
+        if let boxFilters, !boxFilters.isEmpty, let v = views[id] ?? flats.host(of: id) { boxFilters.touched(v) }
         guard let start = views[id] else { return }
         var paragraph: NodeView? = start
         while let node = paragraph, node.kind == "text" {

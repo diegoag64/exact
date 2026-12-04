@@ -44,6 +44,11 @@
       "name": "routes_external_fallback",
       "codec": "opt:routes",
       "_comment": "@ref LLP 1038 D2/D8 (expo/exact#2250): table-level fallback route for refused external entries when declared on `routes <slot>`."
+    },
+    {
+      "name": "lang",
+      "codec": "string",
+      "_comment": "@ref LLP 1069.000 D2 (LLP 1115.000 D4.6): the manifest's `lang` (BCP 47 tag from `app.json`), or empty when absent (which reads as `\"en\"`). Used by `exactPage().lang` when the app has no strings tables."
     }
   ],
   "_about": "The single declaration authority for the plan: its tables, the expression VM's opcodes, the stdlib roster, and the enum vocabularies. plan/build.rs generates the row structs, the canonical encoder, the validating decoder, the opcode and stdlib enums, and FORMAT_DIGEST from this file. Nothing here is hand-mirrored anywhere else. Kernel node types, props, and style rows are NOT declared here: plan rows carry the kernel's ordinals as numbers, and the crates that give them meaning take the vocabulary from exact-kernel (LLP 1004 D2).",
@@ -1408,7 +1413,8 @@
       "pinchrelease",
       "dragstart",
       "dragend",
-      "dragover"
+      "dragover",
+      "keyboardgeometrychange"
     ]
   },
   "_opcodes": "The expression VM: a stack machine over values with a small locals stack (`BindLocal` pops into it, `LoadLocal` copies from it, `DropLocal` pops it) for names an inline `match` binds and the item and index a `Map`/`Filter` callback binds. Each opcode names its operand layout; the decoder validates framing and every index operand. `depth` operands count enclosing instance scopes (0 = innermost). Type inference guarantees stack discipline; the VM still traps, never UB.",

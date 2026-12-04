@@ -161,6 +161,9 @@ impl Template {
     }
 }
 
+/// Each body's place in [`Templates::bodies`].
+type BodyIds = HashMap<Rc<[Part]>, usize>;
+
 #[derive(Default)]
 pub(super) struct Templates {
     /// Shared functions are declared here. A deeper binding must come from their caller.
@@ -169,7 +172,7 @@ pub(super) struct Templates {
     /// A shared computation takes this argument at the point it is evaluated.
     argument: Option<&'static str>,
     bodies: Vec<Template>,
-    index: HashMap<Option<Rc<[Part]>>, HashMap<Rc<[Part]>, usize>>,
+    index: HashMap<Option<Rc<[Part]>>, BodyIds>,
     calls: Vec<Call>,
 }
 
@@ -319,9 +322,22 @@ impl Templates {
             names: &[],
             enclosing: false,
         };
+        let mut parts = self.parts(source);
+        // A static read compares names. A binder declared outside these
+        // templates takes one that none declared in them has.
+        for value in parts.iter_mut().flat_map(Part::values) {
+            match value {
+                Value::BinderRef(depth, binder) if *depth <= self.declaration_depth => {
+                    let outer = usize::MAX - (self.declaration_depth - *depth);
+                    let name = format!("{}{outer}{}", binder.prefix, binder.suffix);
+                    *value = Value::Local(name.into());
+                }
+                _ => {}
+            }
+        }
         let mut expanded = String::new();
         inline.expand(
-            &self.parts(source),
+            &parts,
             Base::Absolute(0),
             DepthBase::Absolute(0),
             &[],

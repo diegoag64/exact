@@ -4,7 +4,8 @@ use super::{observer, Clock, Executor, Game, Sim, SurfaceError, Value, WorldSurf
 use exact_game::Args;
 
 impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, P, ASSETS, H> {
-    /// The world raster's scale: the rung's choice, or the game's own.
+    /// The world raster's scale: the hook's override when valid, else the
+    /// rung's choice or the game's own.
     pub(super) fn raster_scale(&self) -> f32 {
         let game = self
             .sim
@@ -12,10 +13,7 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, 
             .map_or(exact_game::AUTO_RENDER_SCALE, |sim| {
                 G::render_scale(sim.args())
             });
-        self.rung
-            .map_or(crate::quality::unresolved_scale(game), |rung| {
-                rung.scale(game)
-            })
+        crate::quality::effective_scale(self.rung, game, self.hooks.render_scale())
     }
     /// The device's tier changed (`prefer gpu-tier`): the rung is resolved
     /// again, and a renderer made at another rung is released. True when a
@@ -161,12 +159,33 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, 
         if resample {
             self.release_renderer();
         }
-        if let Err(error) = self.check_primitive_assets() {
+        if let Err(error) = self
+            .check_primitive_assets()
+            .and_then(|()| self.check_hook_textures())
+        {
             self.sim = None;
             self.asset_check = None;
             return Err(error);
         }
         self.dirty = true;
+        Ok(())
+    }
+    fn check_hook_textures(&self) -> Result<(), SurfaceError> {
+        if !ASSETS {
+            return Ok(());
+        }
+        for &name in H::TEXTURES {
+            if !name.ends_with(".tex") {
+                return Err(SurfaceError(format!(
+                    "Hooks::TEXTURES `{name}` must name a `.tex` asset"
+                )));
+            }
+            if !G::ASSETS.contains(&name) && !G::STREAMED.contains(&name) {
+                return Err(SurfaceError(format!(
+                    "Hooks::TEXTURES `{name}` must also be listed in Game::ASSETS or Game::STREAMED"
+                )));
+            }
+        }
         Ok(())
     }
 }

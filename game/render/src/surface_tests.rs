@@ -1,8 +1,12 @@
 use super::*;
+#[path = "surface_tests/atmosphere.rs"]
+mod atmosphere;
 #[path = "surface_tests/cosmetics.rs"]
 mod cosmetics;
 #[path = "surface_tests/frames.rs"]
 mod frames;
+#[path = "surface_tests/hooks_scaling.rs"]
+mod hooks_scaling;
 #[path = "surface_tests/later.rs"]
 mod later;
 #[path = "surface_tests/performance.rs"]

@@ -350,12 +350,14 @@ test("async's changed paths name both of a rename's", () => {
 });
 
 test('async names the suites of each failure its log attributes', () => {
-  const glue = ['bun test v1.4.2 (744846f84) 2x PARALLEL', 'host/web/a.test.mjs:', '(fail) a fails [0.44ms]', './scripts/b.test.mjs:', '(fail) group > b fails [1.20ms]', '(fail) a fails [3ms]', ' 3 fail'].join('\n');
+  const glue = ['bun test v1.4.2 (744846f84) 2x PARALLEL', 'host/web/a.test.mjs:', '(fail) a fails [0.44ms]', './scripts/b.test.mjs:', '(fail) group > b fails [1.20ms]', '(fail) a fails [3ms]', 'host/web/c.test.mjs:', '(pass) c passes [1ms]',
+    // The closing list names no file, so the last file above owns none of it
+    '', '3 tests failed:', '(fail) a fails [0.44ms]', '(fail) group > b fails [1.20ms]', '(fail) a fails [3ms]', '', ' 1 pass', ' 3 fail'].join('\n');
   expect(owners('glue', glue, ['glue: a fails', 'glue: group > b fails'])).toEqual({'glue: a fails': ['bun:host/web/a.test.mjs', 'bun:scripts/b.test.mjs'], 'glue: group > b fails': ['bun:scripts/b.test.mjs']});
   expect(owners('test', '', ['test: -p exact-painted --lib a::b', 'test: exact-web (lib test) does not compile'])).toEqual({'test: -p exact-painted --lib a::b': ['cargo:exact-painted'], 'test: exact-web (lib test) does not compile': ['cargo:exact-web']});
   // Name and own a build script that failed, a binary that failed with no failing test (it crashed) and a Bun file
   // whose code threw outside its tests
-  const cargo = ['error: failed to run custom build command for `exact-svg v0.1.0 (/x/svg)`', '     Running unittests src/lib.rs (target/debug/deps/a)',
+  const cargo = ['error: failed to run custom build command for `exact-svg v0.1.0 (/x/svg)`', '     Running unittests src/lib.rs (target/debug/build/a/0123456789abcdef/out/a-0123456789abcdef)',
     'error: test failed, to rerun pass `-p exact-render --lib`'].join('\n');
   const named = failures('test', cargo, 101);
   expect(named).toEqual(['test: exact-svg build script failed', 'test: -p exact-render --lib did not finish']);
@@ -431,6 +433,19 @@ test('async runs each module drive whole and keeps its failure until it runs aga
     retainSkippedFailures(found, ran);
     expect(ran.failures).toEqual([]);
   }
+});
+
+test('a complete web build rerun clears an earlier failure without a suite owner', () => {
+  const name = 'web-build-test';
+  const selection = { ...asyncLane.nothing(), webBuild: true };
+  const [, , args] = asyncLane.checks('new', 'old', selection).find(([step]) => step === name);
+  const log = 'host/web/file-pinning.test.mjs:\n(fail) wasm target > webkit: file requests stay under the root and release [10.00ms]\n';
+  const found = failures(name, log, 1);
+  expect(found).toEqual([`${name}: wasm target > webkit: file requests stay under the root and release`]);
+  const owned = owners(name, log, found, args);
+  const ran = { checks: { [name]: { status: 0, complete: true, covers: asyncLane.covers(name, selection) } }, failures: [] };
+  retainSkippedFailures(found, ran, owned);
+  expect(ran.failures).toEqual([]);
 });
 
 test('async compiles tvOS per commit with no simulator, and tier 2 installs it', () => {
@@ -735,7 +750,7 @@ test('a deploy snapshot omits the app\'s generated workspace and Exact\'s run re
   commit(dir);
   commit(exact);
   const appOutputs = ['.exact/shells/Cargo.toml', '.exact/shells/.stamp.json', '.exact/shells/src/lib.rs',
-    '.exact/gpu/Cargo.toml', '.exact/commands.jsonl', '.exact/runs.jsonl',
+    '.exact/gpu/Cargo.toml', '.exact/package-gpu/sky/Cargo.toml', '.exact/commands.jsonl', '.exact/runs.jsonl',
     '.exact/verify/a.png', '.exact/warnings-web.txt', '.exact/ios-build.log', '.exact/web-js-loop.json.lock',
     '.exact/typescript-inputs.json', 'app.contract.d.ts'];
   const marked = ['rust-toolchain.toml', '.cargo/config.toml'];
@@ -757,9 +772,9 @@ test('a deploy snapshot omits the app\'s generated workspace and Exact\'s run re
     for (const path of exactOutputs) expect(existsSync(join(captured.exactRoot, path))).toBe(false);
   } finally { disposeSnapshot(snapshot); }
 
-  // Authored Cargo files, a bake's inputs, a name no writer uses, a package's workspace, and another app's workspace.
+  // Authored Cargo files, a bake's inputs, a name no writer uses, and another app's workspace.
   const inputs = ['.cargo/config.toml', '.exact/backend-origin', '.exact/customer-prebuild.json', '.exact/metal/a.metal',
-    '.exact/package-gpu/sky/Cargo.toml', '.exact/source.txt', 'rust-toolchain.toml'];
+    '.exact/source.txt', 'rust-toolchain.toml'];
   for (const path of inputs) write(dir, path, path === 'rust-toolchain.toml' ? toolchain : offline);
   write(exact, 'apps/other/.exact/shells/Cargo.toml');
   expect(() => snapshotOf(app, { compiler }, exact)).toThrow(new RegExp(['the source repositories this bake reads have',
@@ -781,54 +796,97 @@ test('the captured checkout writes the app\'s workspaces again before their Carg
   app.workspace = join(dir, '.exact/shells');
   const crate = name => `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n`;
   const workspace = '[workspace]\nmembers = ["member"]\nresolver = "2"\n';
+  const pkg = '@fixture/sky', packageWorkspace = 'package-gpu/fixture-sky';
   write(dir, 'dependency/Cargo.toml', crate('dependency'));
   write(dir, 'dependency/src/lib.rs', '');
+  write(dir, '.gitignore', readFileSync(join(dir, '.gitignore'), 'utf8') + '/node_modules/\n');
+  write(dir, 'package.json', JSON.stringify({ name: 'test', dependencies: { [pkg]: 'file:packages/sky' } }));
+  write(dir, 'packages/sky/package.json', JSON.stringify({ name: pkg, version: '1.0.0', exports: { '.': './exact.json' } }));
+  write(dir, 'packages/sky/exact.json', JSON.stringify({ gpu: {
+    crate: 'rust', exactGpu: '0.4', surfaces: { sky: { arity: 0, factory: 'dependency::surface' } }, targets: ['macos'],
+  } }));
+  write(dir, 'packages/sky/rust/Cargo.toml', crate('dependency'));
+  write(dir, 'packages/sky/rust/src/lib.rs', '');
+  const installed = spawnSync(process.execPath, ['install'], { cwd: dir, encoding: 'utf8' });
+  expect(installed.status, installed.stderr).toBe(0);
   commit(dir);
   pinned(exact);
-  // The stand-in generator writes each workspace with one member, which depends on a crate at the paths given.
-  const generator = paths => `
+  // The stand-in generator writes each workspace with one member, which depends on a crate at the path given.
+  const generator = (paths, packageAt = packageWorkspace) => `
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+function writeWorkspace(dir, name, dependency) {
+  const write = (file, text) => {
+    const path = resolve(dir, '.exact', name, file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+  };
+  write('Cargo.toml', ${JSON.stringify(workspace)});
+  write('member/Cargo.toml', ${JSON.stringify(crate('member'))} + '[dependencies]\\ndependency = { path = ' + JSON.stringify(dependency) + ' }\\n');
+  write('member/src/lib.rs', '');
+  write('.cargo/config.toml', '[net]\\noffline = true\\n');
+  copyFileSync(new URL('../rust-toolchain.toml', import.meta.url), resolve(dir, '.exact', name, 'rust-toolchain.toml'));
+}
 export function settleShells(dir) {
-  for (const [name, dependency] of Object.entries(${JSON.stringify(paths)})) {
-    const write = (file, text) => {
-      const path = resolve(dir, '.exact', name, file);
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, text);
-    };
-    write('Cargo.toml', ${JSON.stringify(workspace)});
-    write('member/Cargo.toml', ${JSON.stringify(crate('member'))} + '[dependencies]\\ndependency = { path = ' + JSON.stringify(dependency) + ' }\\n');
-    write('member/src/lib.rs', '');
-    write('.cargo/config.toml', '[net]\\noffline = true\\n');
-    copyFileSync(new URL('../rust-toolchain.toml', import.meta.url), resolve(dir, '.exact', name, 'rust-toolchain.toml'));
-  }
+  writeWorkspace(dir, 'shells', ${JSON.stringify(paths.shells)});
+  writeWorkspace(dir, 'gpu', ${JSON.stringify(paths.gpu)});
+}
+export function settlePackageGpu(dir, name) {
+  writeWorkspace(dir, ${JSON.stringify(packageAt)}, ${JSON.stringify(paths[packageWorkspace])});
 }
 `;
   const inside = '../../../dependency', live = join(dir, 'dependency');
-  for (const paths of [{ shells: live, gpu: inside }, { shells: inside, gpu: live }]) {
-    write(exact, 'scripts/app-shells.mjs', generator(paths));
+  const closedPaths = { shells: inside, gpu: inside, [packageWorkspace]: `../../../../node_modules/${pkg}/rust` };
+  const old = new Date('2020-01-01T00:00:00Z');
+  const livePackageManifest = `.exact/${packageWorkspace}/Cargo.toml`;
+  write(dir, livePackageManifest, workspace);
+  utimesSync(join(dir, livePackageManifest), old, old);
+  const authored = { ...app, generated: false, workspace: dir };
+  for (const name of Object.keys(closedPaths)) {
+    const selected = name === packageWorkspace ? authored : app;
+    write(exact, 'scripts/app-shells.mjs', generator({ ...closedPaths, [name]: live }));
     commit(exact);
-    const escaping = snapshotOf(app, { compiler }, exact);
+    const escaping = snapshotOf(selected, { compiler }, exact);
     try {
       // The capture's generator runs, not the live checkout's.
-      write(exact, 'scripts/app-shells.mjs', generator({ shells: inside, gpu: inside }));
-      expect(() => materializeSnapshot(escaping, join(root, `run-${Object.keys(paths).find(name => paths[name] === live)}`), app))
+      expect(escaping.dirty).toBe(false);
+      write(exact, 'scripts/app-shells.mjs', generator(closedPaths));
+      expect(() => materializeSnapshot(escaping, join(root, 'run-escape', name), selected))
         .toThrow('resolves outside the captured source root');
     } finally { disposeSnapshot(escaping); }
   }
-
+  // A package workspace the capture wrote somewhere else is refused: its closure would go unchecked.
+  write(exact, 'scripts/app-shells.mjs', generator(closedPaths, 'package-gpu/elsewhere'));
   commit(exact);
+  const elsewhere = snapshotOf(app, { compiler }, exact);
+  try {
+    expect(() => materializeSnapshot(elsewhere, join(root, 'run-elsewhere'), app)).toThrow('generated no package GPU workspace there');
+  } finally { disposeSnapshot(elsewhere); }
+
+  write(exact, 'scripts/app-shells.mjs', generator(closedPaths));
+  commit(exact);
+  // An app that authored its workspace has a package workspace generated all the same, and nothing else.
+  const plain = snapshotOf(authored, { compiler, captureRoot: join(root, 'capture-authored') }, exact);
+  try {
+    const captured = materializeSnapshot(plain, join(root, 'run-authored'), authored);
+    expect(captured.generated).toEqual([join(captured.app.dir, '.exact', packageWorkspace)]);
+    expect(statSync(join(captured.app.dir, livePackageManifest)).mtime).toEqual(old);
+  } finally { disposeSnapshot(plain); }
   // At a stable path, a file written with the live workspace's bytes keeps the live file's time.
-  const old = new Date('2020-01-01T00:00:00Z');
   write(dir, '.exact/shells/Cargo.toml', workspace);
   write(dir, '.exact/shells/member/Cargo.toml', crate('member'));
   write(dir, '.exact/shells/member/src/lib.rs', '');
   write(dir, '.exact/shells/rust-toolchain.toml', readFileSync(new URL('../rust-toolchain.toml', import.meta.url), 'utf8'));
   for (const file of ['Cargo.toml', 'member/Cargo.toml']) utimesSync(join(dir, '.exact/shells', file), old, old);
-  const closed = snapshotOf(app, { compiler, captureRoot: join(root, 'capture') }, exact);
+  const captureRoot = join(root, 'capture');
+  const closed = snapshotOf(app, { compiler, captureRoot }, exact);
   try {
+    expect(closed.dirty).toBe(false);
+    expect(existsSync(join(captureRoot, 'source/app', livePackageManifest))).toBe(false);
     const captured = materializeSnapshot(closed, join(root, 'run-closed'), app);
-    for (const name of ['shells', 'gpu']) expect(readFileSync(join(captured.app.dir, '.exact', name, 'Cargo.toml'), 'utf8')).toBe(workspace);
+    for (const name of Object.keys(closedPaths)) expect(readFileSync(join(captured.app.dir, '.exact', name, 'Cargo.toml'), 'utf8')).toBe(workspace);
+    expect(captured.generated).toContain(join(captured.app.dir, '.exact', packageWorkspace));
+    expect(statSync(join(captured.app.dir, livePackageManifest)).mtime).toEqual(old);
     expect(statSync(join(captured.app.dir, '.exact/shells/Cargo.toml')).mtime).toEqual(old);
     expect(statSync(join(captured.app.dir, '.exact/shells/member/Cargo.toml')).mtime).not.toEqual(old);
   } finally { disposeSnapshot(closed); }
@@ -1189,14 +1247,21 @@ test('unchanged production web roots stay current and source edits publish', asy
 test('unitDepInfo uses hard-link identity when two Cargo units produce identical bytes', () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'exact-unit-dep-')));
   try {
-    const target = join(dir, 'target'), debug = join(target, 'debug'), deps = join(debug, 'deps');
-    mkdirSync(deps, { recursive: true });
+    const target = join(dir, 'target'), debug = join(target, 'debug');
     const bytes = Buffer.from('same-binary-bytes');
     const src = join(dir, 'src/main.rs');
-    const first = join(deps, 'bin_pkg-aaaa1111'), second = join(deps, 'bin_pkg-bbbb2222');
+    const unit = hash => {
+      const out = join(debug, 'build/bin-pkg', hash, 'out');
+      mkdirSync(out, { recursive: true });
+      return join(out, 'bin_pkg');
+    };
+    const first = unit('aaaa111100000000'), second = unit('bbbb222200000000');
     const firstDep = `${first}.d`, secondDep = `${second}.d`, copied = join(debug, 'bin-pkg');
+    const sharedTime = 1_700_000_000;
     writeFileSync(first, bytes);
     writeFileSync(second, bytes);
+    utimesSync(first, sharedTime, sharedTime);
+    utimesSync(second, sharedTime, sharedTime);
     writeFileSync(firstDep, `${firstDep}: ${src}\n`);
     writeFileSync(secondDep, `${secondDep}: ${src}\n`);
     linkSync(second, copied);
@@ -1205,6 +1270,10 @@ test('unitDepInfo uses hard-link identity when two Cargo units produce identical
     expect(unitDepInfo(message, dir, metadata)).toBe(secondDep);
     rmSync(copied);
     writeFileSync(copied, bytes);
+    utimesSync(copied, sharedTime + 1, sharedTime + 1);
+    utimesSync(second, sharedTime + 1, sharedTime + 1);
+    expect(unitDepInfo(message, dir, metadata)).toBe(secondDep);
+    utimesSync(first, sharedTime + 1, sharedTime + 1);
     expect(() => unitDepInfo(message, dir, metadata)).toThrow(/ambiguous rustc unit dep-info for bin-pkg/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

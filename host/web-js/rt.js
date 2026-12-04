@@ -69,7 +69,7 @@ export function useLinks(l) {
   Links = l;
 }
 // The runtime's other parts, each its own file, which import what they share from here.
-import { clock, time, armedAt, agentMode, agentSeed, launchEpoch, every, advance, drive, unpark, fire, pauseTimers } from './clock.js';
+import { clock, time, armedAt, agentMode, every, advance, drive, unpark, fire, pauseTimers } from './clock.js';
 import { Resources, Mutations, lateReaders, lateIdle } from './resources.js';
 import { Hooks, Views, viewId } from './tree.js';
 import { KeyEvent, Propagating } from './events.js';
@@ -514,6 +514,9 @@ export let Writes = null,
 // What settles physical output on a page freeze (output.js): null unless the plan makes sounds, haptics or MIDI
 let Output = null;
 export const useOutput = o => { Output = o; };
+// Locale slot comparison once per commit (strings.js): null unless the plan has strings tables.
+let LocaleCommit = null;
+export const useLocaleCommit = f => { LocaleCommit = f; };
 // Cut by code point; a write's value or a source's error may be long, or private.
 const why = (step, m, c = [...m]) =>
     `while ${step}: ${c.length > WHY_MAX ? `${c.slice(0, WHY_MAX).join('')}… (${c.length - WHY_MAX} more characters in the journal)` : m}`,
@@ -760,6 +763,7 @@ export function commit(f, what = 'commit', finished, presenceSnap = false) {
     step = Booting ? 'building the view' : `running the ${what}`;
   Origin.as(cause, () => {
     try {
+      const beforeLocale = LocaleCommit?.();
       untracked(f);
       step = 'landing its writes and sends';
       tick();
@@ -771,6 +775,7 @@ export function commit(f, what = 'commit', finished, presenceSnap = false) {
         write(n, v);
         if (n.m && !n.landing) n.m.forget(undo);
       }
+      LocaleCommit?.(beforeLocale);
       for (const [m, source, args, own] of Sends) m.send(source, args, undo, own);
       // an assignment beside a send wins
       for (const [n] of Writes) if (n.m && !n.landing && Sends.some(x => x[0] === n.m)) n.m.forget(undo);
@@ -1155,9 +1160,6 @@ export function tick() {
 // The runtime's objects for lazy chunks (rt-link.js).
 Object.assign(Link, {
   clock,
-  time,
-  agentSeed,
-  epoch: launchEpoch,
   every,
   commit,
   journal,
@@ -1176,6 +1178,7 @@ Object.assign(Link, {
   pauseTimers,
   Origin,
   Invocation,
+  LetGo,
 });
 /** The app's data sources (LLP 1016). `answer(source, args, store)` gives `{v}` now, `{req}` (an HTTP request the host
  * runs, then `parse`s), a Promise (an executor-local continuation: TypeScript), or `null` while the source is not
@@ -1191,10 +1194,12 @@ export const data = {
 // A development build's app directory, as storage-environment.js's (host/web-js/build.mjs writes both).
 export const DEVELOPMENT_STORE = null;
 /** The page's `localStorage` keys of a kind: "exact.<kind>.<name>", or in a development build
- * "exact.<kind>.@<digest>/<name>", its app's own on the origin the dev server's apps share (LLP 1116.004 D8). Persisted
- * state's kind is "state" (persist.js); the durable store's (LLP 1018, `Store`: name → text, kept after a commit
- * stands) is "secret". */
+ * "exact.<kind>.@<digest>/<name>", its app's own on the origin the dev server's apps share (LLP 1116.004 D8).
+ * The durable store's kind is "secret" (LLP 1018). */
 export const Kept = kind => `exact.${kind}.${DEVELOPMENT_STORE ? `@${DEVELOPMENT_STORE}/` : ''}`;
+// Release builds bind the same prefix for persisted slots, the kept scheme, and the kept locale.
+const RELEASE_STATE = null;
+export const statePrefix = () => RELEASE_STATE ?? Kept("state");
 export const Store = {
   map: new Map(),
   writes: [],

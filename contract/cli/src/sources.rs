@@ -1,10 +1,11 @@
 //! File loading and source identity shared by Contract compilation and navigation.
 //! @ref LLP 1017.000 P8; LLP 1035.005 D2/D3; LLP 1091 (module scope).
 
-mod data;
+pub(crate) mod data;
 mod home;
 mod library;
 mod load;
+use load::digest;
 mod members;
 pub(crate) use members::standalone_members;
 pub(crate) mod packages;
@@ -17,6 +18,7 @@ pub(crate) use refused::Refused;
 
 use crate::resolve::{resolve, Origin};
 use crate::CompileError;
+use contract_lower::motion;
 use contract_syntax::scope::{rescope, Elsewhere, Kind, Scope};
 use contract_syntax::{File, NameSpans, Span, UseDecl, UseName};
 use std::{
@@ -59,7 +61,7 @@ pub(crate) struct Sources {
     pub(crate) texts: Vec<std::sync::Arc<str>>,
     /// The literals a motion token was written into, or that a component's
     /// argument names one in (LLP 1121 D3): what `uses` reports for one.
-    pub(crate) motion: Vec<contract_lower::motion::Site>,
+    pub(crate) motion: Vec<motion::Site>,
     /// Each `var()` whose fallback the loader dropped (LLP 1153 D6): one
     /// warning says them.
     pub(crate) var_fallbacks: Vec<(Span, String)>,
@@ -296,7 +298,7 @@ impl Loader<'_> {
             .iter()
             .flat_map(|u| contract_lower::params::identities(&u.file))
             .collect();
-        self.motion = contract_lower::motion::tokens(
+        self.motion = motion::tokens(
             design.as_ref().map(|d| d.text.as_str()),
             &package_designs,
             &params,
@@ -322,6 +324,7 @@ impl Loader<'_> {
                 file.library = library.components;
                 file.library_packages = library.packages;
                 file.design = design;
+                file.design_searched = searches_app_design(path);
                 file.package_designs = package_designs;
                 crate::modules::desugar(&mut file, &scopes)
                     .map_err(|all| resolve(&self.sources, all))?;
@@ -340,6 +343,11 @@ fn unnamed(package: &str) -> String {
     format!("the package `{package}` is outside the app and its `package.json` has no `name`: a package outside the app needs a name in its package.json")
 }
 
+/// Whether default design discovery looks for `app.forma` beside `root`.
+fn searches_app_design(root: &Path) -> bool {
+    root.file_name().is_some_and(|name| name == "app.contract")
+}
+
 /// Where the app's design is (LLP 1121 D2): the file `app.json`'s
 /// `"forma"` names, else `app.forma` beside the app's `app.contract`.
 pub fn design_path(root: &Path) -> Option<PathBuf> {
@@ -350,7 +358,7 @@ pub fn design_path(root: &Path) -> Option<PathBuf> {
         .and_then(|app| app.get("forma")?.as_str().map(|p| dir.join(p)));
     named.or_else(|| {
         let beside = dir.join("app.forma");
-        (root.file_name()? == "app.contract" && beside.is_file()).then_some(beside)
+        (searches_app_design(root) && beside.is_file()).then_some(beside)
     })
 }
 
@@ -395,6 +403,11 @@ std::thread_local! {
     /// compiled in place of the files' while [`with_contract_texts`] runs.
     static CONTRACT_TEXT: std::cell::RefCell<Vec<(PathBuf, String)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Whether this thread is compiling in-memory Contract or design text.
+pub(crate) fn has_source_text_overrides() -> bool {
+    DESIGN_TEXT.with_borrow(Option::is_some) || CONTRACT_TEXT.with_borrow(|texts| !texts.is_empty())
 }
 
 /// Run `f` with each `(path, text)` read as that Contract source, written
@@ -594,6 +607,7 @@ pub(crate) fn graph_base(
     src: &str,
     app_root: &Path,
     frame: Option<&Path>,
+    image_paths: impl FnOnce(&File) -> Vec<String>,
 ) -> GraphBase {
     let root_key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mut loader = Loader::new(app_root, path, root_key.clone(), src, &root_key);
@@ -622,9 +636,7 @@ pub(crate) fn graph_base(
         Err(all) => all,
         Ok(()) if loader.refused.errors.is_empty() => loader
             .scope()
-            .map(|(file, _)| {
-                images = contract_lower::image_svg_paths(&file);
-            })
+            .map(|(file, _)| images = image_paths(&file))
             .err()
             .unwrap_or_default(),
         Ok(()) => Vec::new(),
@@ -936,7 +948,7 @@ impl Loader<'_> {
         if self.units.len() == 1 {
             let mut file = self.units.pop().unwrap().file;
             self.vars(&mut file);
-            self.sources.motion = contract_lower::motion::substitute(&mut file, &self.motion);
+            self.sources.motion = motion::substitute(&mut file, &self.motion, self.vars.as_ref());
             contract_syntax::resolve_clock_timelines(&mut file).map_err(|e| vec![e.into()])?;
             file.uses.clear();
             return Ok((file, vec![Scope::default()]));
@@ -1028,7 +1040,7 @@ impl Loader<'_> {
         let mut units = std::mem::take(&mut self.units);
         for unit in units.iter_mut() {
             self.vars(&mut unit.file);
-            let sites = contract_lower::motion::substitute(&mut unit.file, &motion);
+            let sites = motion::substitute(&mut unit.file, &motion, self.vars.as_ref());
             self.sources.motion.extend(sites);
         }
         self.units = units;
@@ -1284,10 +1296,12 @@ impl Loader<'_> {
         let mut files: Vec<File> = self.units.drain(..).map(|unit| unit.file).collect();
         let mut names = NameSpans::default();
         for file in &mut files {
-            names.names.extend(std::mem::take(&mut file.names.names));
-            names
-                .sources
-                .extend(std::mem::take(&mut file.names.sources));
+            let from = std::mem::take(&mut file.names);
+            names.names.extend(from.names);
+            names.sources.extend(from.sources);
+            names.written.extend(from.written);
+            names.margin_values.extend(from.margin_values);
+            names.var_rewritten.extend(from.var_rewritten);
         }
         let faces = |font: &contract_syntax::FontDecl| {
             let mut faces: Vec<_> = font
@@ -1365,6 +1379,7 @@ impl Loader<'_> {
             theme: files[0].theme.take(),
             // The design is the app's, read beside its root (`design`).
             design: None,
+            design_searched: false,
             package_designs: Vec::new(),
             library: Vec::new(),
             library_packages: Vec::new(),
@@ -1482,13 +1497,4 @@ fn name_error(id: &str, message: String, span: Span) -> CompileError {
 
 fn use_error(id: &str, message: String, u: &UseDecl) -> CompileError {
     name_error(id, message, u.span)
-}
-
-/// The SHA-256 of a source's text, hex.
-fn digest(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }

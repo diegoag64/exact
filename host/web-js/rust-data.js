@@ -5,20 +5,13 @@ import { rt } from './rt-link.js'; // (rt.js's own, as a lazy chunk takes them)
 import { heldReply } from './held.js';
 // A Rust data module on the JS runtime (LLP 1029.000's seam, ABI 12,
 // `logic/abi/src/lib.rs`): the app's module wasm (importing at most the closed
-// deterministic host table `exact_data.{random, agent_seed}` and
-// `exact_clock.{now, epoch}`; LLP 1069.005 D5) and its plan's source
+// deterministic host table, which rust-host.js supplies where the module
+// imports from it; LLP 1069.005 D5) and its plan's source
 // signatures (`app.bind.plan`), fetched after first pixel; once bound and
 // activated, every answer is a synchronous call, as the runner's
 // `DataSource::answer` is. Until then the runtime shows its compiled value or
 // placeholder and asks again at `ready`.
-const ABI = 12, MAX_RANDOM = 65536, utf8 = new TextEncoder(), text = new TextDecoder(), CALL = Symbol('call'), TARGET = Symbol('target');
-const ALLOWED_IMPORTS = { exact_data: ['random', 'agent_seed'], exact_clock: ['now', 'epoch'] };
-function checkImports(compiled) {
-  const bad = WebAssembly.Module.imports(compiled)
-    .filter(i => i.kind !== 'function' || !ALLOWED_IMPORTS[i.module]?.includes(i.name))
-    .map(i => `${i.module}.${i.name}`);
-  if (bad.length) throw new Error(`Rust module has unsupported imports: ${bad.join(', ')}`);
-}
+const ABI = 13, utf8 = new TextEncoder(), text = new TextDecoder(), CALL = Symbol('call'), TARGET = Symbol('target');
 // shape.js's `FailureClass`, by its registered key, so this module imports nothing more.
 const FAILURE_CLASS = Symbol.for('exact.failure-class');
 const FAILURE_CLASSES = ['offline', 'timeout', 'refused', 'shape', 'storage', 'error'];
@@ -82,53 +75,25 @@ function reader(b) {
   return r;
 }
 
+/** Refuses a module for `imports` its page supplies nothing for, naming each (LLP 1069.005 D5). */
+export function refuseImports(imports) {
+  if (imports.length) throw new Error(`Rust module has unsupported imports: ${imports.map(i => `${i.module}.${i.name}`).join(', ')}`);
+}
+
+/** `table` is rust-host.js `hostTable`, given for a module that imports from the host table. With none the page was
+ * built for a module that imports nothing, and every import is refused. */
 export async function install(data, sources, load = p => fetchHostAsset(p).then(r => {
   if (!r.ok) throw new Error(`${p.slice(2)} answered HTTP ${r.status}`);
   return r.arrayBuffer();
-}, e => { throw new Error(`${p.slice(2)} could not be fetched: ${e?.message ?? e}`); })) {
+}, e => { throw new Error(`${p.slice(2)} could not be fetched: ${e?.message ?? e}`); }), table = null) {
   const [wasm, plan] = await Promise.all([load('./rust/wasm/app.module.wasm'), load('./app.bind.plan')]);
   // Bytes, or a module a renderer compiled once for every render.
   const compiled = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compile(wasm);
-  checkImports(compiled);
   // The instance and its session, which a failed call replaces (`call`); `unavailable` once that failed too.
-  // `phase` refuses ambient reads during overlay (`op 5`) and latches module-wide taint across resets.
-  let e, session, active = false, unavailable = null, phase = 'init', moduleEntropy = false, moduleClock = false;
-  const noteEntropy = () => { moduleEntropy = true; globalThis.__exactAmbientEntropy?.(); };
-  const noteClock = () => { moduleClock = true; globalThis.__exactClock?.(); };
-  const refuseOverlay = what => { if (phase === 'overlay') throw new Error(`overlay must be deterministic: cannot read ${what} during overlay`); };
-  const imports = {
-    exact_data: {
-      random: (ptr, len) => {
-        refuseOverlay('randomness');
-        const offset = ptr >>> 0, count = len >>> 0;
-        if (count > MAX_RANDOM) throw new Error(`exact_data.random: at most ${MAX_RANDOM} bytes a draw, not ${count}`);
-        const mem = e?.memory;
-        if (!mem || offset + count > mem.buffer.byteLength) throw new Error('exact_data.random: buffer out of bounds');
-        if (count > 0) {
-          globalThis.crypto.getRandomValues(new Uint8Array(mem.buffer, offset, count));
-          noteEntropy();
-        }
-      },
-      agent_seed: () => {
-        refuseOverlay('agent seed');
-        noteEntropy();
-        return globalThis.__exactRender ? -1 : (rt.agentSeed?.() ?? -1);
-      },
-    },
-    exact_clock: {
-      now: () => {
-        refuseOverlay('ambient clock');
-        noteClock();
-        if (rt.clock && !rt.clock.agent) rt.time?.();
-        return rt.clock?.now ?? 0;
-      },
-      epoch: () => {
-        refuseOverlay('ambient clock');
-        noteClock();
-        return globalThis.__exactRender ? 0 : (rt.epoch?.() ?? Math.floor(Date.now() - (rt.clock?.now ?? 0)));
-      },
-    },
-  };
+  // `phase` is what the module is being called for, by which the host table refuses an overlay's ambient reads.
+  let e, session, active = false, unavailable = null, phase = 'init';
+  if (!table) refuseImports(WebAssembly.Module.imports(compiled));
+  const host = table?.(compiled, () => e?.memory, () => phase), imports = host?.imports ?? {};
   const made = await WebAssembly.instantiate(compiled, imports);
   const start = instance => {
     e = instance.exports;
@@ -261,6 +226,14 @@ export async function install(data, sources, load = p => fetchHostAsset(p).then(
   // refused whole if one is not open, as natively. The batch goes once the commit stands, checked whole again, as
   // TypeScript's (ts-stream.js `publish`); a refused commit sends none of it, and the journal says so either way.
   const said = (turn, why) => rt.journal.push(`t=${rt.clock.now} ${turn.verb} ${turn.name} failed: ${why}; socket frames were refused`);
+  const failDiscarded = (items, why, kind = 2) => {
+    const seen = new Set();
+    for (const o of items) {
+      if (o.op !== 'send') continue;
+      const s = o.s ?? [...sockets].find(x => x.id === o.id && live(x));
+      if (s && !seen.has(s)) { seen.add(s); s.transport.fail?.(kind, String(why ?? 'socket frames were refused')); }
+    }
+  };
   const sending = (ops, turn) => {
     const batch = ops.map(o => {
       const s = [...sockets].find(s => s.id === o.id && live(s));
@@ -272,29 +245,48 @@ export async function install(data, sources, load = p => fetchHostAsset(p).then(
     const release = () => { if (held) for (const o of batch) o.s.unsent -= o.size; held = false; };
     return Object.assign(() => {
       release();
-      try {
-        const totals = new Map();
-        for (const o of batch) {
-          if (!live(o.s)) throw new DOMException('the socket is not open', 'InvalidStateError');
-          totals.set(o.s, (totals.get(o.s) ?? 0) + o.size);
+      const groups = new Map();
+      for (const o of batch) {
+        let g = groups.get(o.s);
+        if (!g) groups.set(o.s, g = []);
+        g.push(o);
+      }
+      for (const [s, group] of groups) {
+        const hasData = group.some(o => o.op === 'send');
+        if (!live(s)) { said(turn, 'the socket is not open'); continue; }
+        const bytes = group.reduce((n, o) => o.op === 'send' ? n + o.size : n, 0);
+        if (bytes > 0) {
+          try { s.transport.check(bytes); } catch (e) {
+            const why = e?.message ?? String(e);
+            s.transport.fail?.(2, why);
+            said(turn, why);
+            continue;
+          }
         }
-        for (const [s, n] of totals) s.transport.check(n);
-        for (const o of batch) {
-          if (o.op === 'close') o.s.transport.close(o.code, o.reason); else o.s.transport.send(o.data);
-          rt.journal.push(`t=${rt.clock.now} socket ${o.op}: ${o.size} bytes (${o.s.name})`);
+        for (const o of group) {
+          try {
+            if (o.op === 'notifyWhenLow') s.transport.notifyWhenLow?.(o.threshold);
+            else if (o.op === 'close') { s.transport.close(o.code, o.reason); rt.journal.push(`t=${rt.clock.now} socket close: 0 bytes (${s.name})`); }
+            else { s.transport.send(o.data); rt.journal.push(`t=${rt.clock.now} socket send: ${o.size} bytes (${s.name})`); }
+          } catch (e) {
+            const why = e?.message ?? String(e);
+            if (hasData) s.transport.fail?.(e?.name === 'QuotaExceededError' || e?.name === 'InvalidStateError' ? 2 : 1, why);
+            said(turn, why);
+            break;
+          }
         }
-      } catch (e) { said(turn, e?.message ?? e); }
-    }, { refused: why => { release(); said(turn, why); } });
+      }
+    }, { refused: why => { release(); said(turn, why); failDiscarded(batch, why); } });
   };
-  // The call's socket turn (`encode_socket_turn`): who may send, and each open socket with its buffered bytes,
-  // the transport's and what earlier calls of this commit staged on it.
+  // The call's socket turn (`encode_socket_turn`): who may send, and each open socket with its buffered bytes
+  // (transport + earlier calls of this commit) and buffered messages (0 on web).
   const socketTurn = (w, turn) => {
     if (turn?.own) { w.u8(2); w.u32(turn.own.id); w.u64(turn.own.ticket); } else w.u8(turn?.mutation ? 1 : 0);
     const open = [...sockets].filter(live);
     w.u32(open.length);
-    for (const s of open) { w.u32(s.id); w.u64(s.ticket); w.u64(s.transport.bufferedAmount + s.unsent); }
+    for (const s of open) { w.u32(s.id); w.u64(s.ticket); w.u64(s.transport.bufferedAmount + s.unsent); w.u32(0); }
   };
-  // What the call staged (`encode_socket_ops`), and a mapper's overload.
+  // What the call staged (`encode_socket_ops`), plus any invalid-op refusal.
   const socketOps = r => {
     const ops = [];
     for (let n = r.u32(); n--;) {
@@ -302,10 +294,11 @@ export async function install(data, sources, load = p => fetchHostAsset(p).then(
       if (tag === 0) { const data = r.str(); ops.push({ id, op: 'send', data, size: utf8.encode(data).length }); }
       else if (tag === 1) { const data = r.bytes(r.u32()); ops.push({ id, op: 'send', data, size: data.length }); }
       else if (tag === 2) ops.push({ id, op: 'close', code: r.u16(), reason: r.str(), size: 0 });
+      else if (tag === 3) ops.push({ id, op: 'notifyWhenLow', threshold: r.u32(), size: 0 });
       else throw new Error('invalid socket operation');
     }
-    const over = r.u8(), why = r.str();
-    return { ops, overload: over === 1 ? why : null };
+    const invalid = r.u8(), why = r.str();
+    return { ops, invalid: invalid === 1 ? why : null };
   };
   // One call (`call_request`): source, arguments by type, target, admitted secret names, the store's
   // snapshot, its socket turn; its reply (`call_reply`): a store read, the topics it watched, its draws of randomness,
@@ -328,10 +321,10 @@ export async function install(data, sources, load = p => fetchHostAsset(p).then(
         if (outcome.storage) { w.u8(5); w.bytes(outcome.storage); }
         // One message of a stream (LLP 1016.000), the ABI's tag 8, or 12 for a socket's binary frame; 11 a socket's close.
         else if (outcome.streamed) {
-          const m = outcome.streamed, binary = typeof m.data !== 'string';
-          w.u8(binary ? 12 : 8); w.str(m.event); w.str(m.id);
-          if (binary) w.bytes(new Uint8Array(m.data)); else w.str(m.data);
-          w.u32(m.coalesced); w.str(m.protocol ?? '');
+          const m = outcome.streamed, low = m.event === 'bufferedamountlow', binary = !low && typeof m.data !== 'string';
+          w.u8(binary ? 12 : 8); w.str(m.event); w.str(m.id ?? '');
+          if (binary) w.bytes(new Uint8Array(m.data)); else w.str(low ? String(m.bufferedAmount ?? m.data ?? 0) : m.data);
+          w.u32(m.coalesced ?? 0); w.str(m.protocol ?? '');
         }
         else if (outcome.closed) { const c = outcome.closed; w.u8(11); w.u16(c.code); w.str(c.reason); w.u8(c.wasClean ? 1 : 0); }
         else if (outcome.failed) { w.u8(outcome.failed); w.str(outcome.message); }
@@ -344,8 +337,7 @@ export async function install(data, sources, load = p => fetchHostAsset(p).then(
     for (let n = r.u32(); n--;) topics.push(r.str());
     // Draws of randomness, which make a server render's page its reader's alone (render.mjs, LLP 1069.005 D2)
     if (r.u32() > 0) globalThis.__exactDrew?.();
-    if (moduleEntropy) globalThis.__exactAmbientEntropy?.();
-    if (moduleClock) globalThis.__exactClock?.();
+    host?.tainted();
     const writes = [];
     // A write's tag: bit 0, a value follows; bit 1, written under a lease (the page's store keeps no lease).
     for (let n = r.u32(); n--;) {
@@ -355,23 +347,22 @@ export async function install(data, sources, load = p => fetchHostAsset(p).then(
       if (!admitsSecret(rustGrantSet, k)) throw new Error(`secret ${k} is not granted`);
       writes.push([k, v]);
     }
-    const { ops, overload } = socketOps(r);
+    const { ops, invalid } = socketOps(r);
     let out;
     try { out = result(r); } catch (error) {
       threwRead = observed; threwWatches = topics.length ? new Set(topics) : null; if ((error.refuse || error.coded) && !globalThis.__exactRender) for (const [k, v] of writes) store.set(k, v);
       if (turn?.mutation && error.refuse && !error.unknown) error.refuse = false;
-      if (ops.length) said(turn, error.message);
+      if (ops.length) { said(turn, error.message); failDiscarded(ops, error.message); }
       throw error;
     }
     if (!globalThis.__exactRender) for (const [k, v] of writes) store.set(k, v);
     if (observed) out.store = true;
     if (topics.length) out.watches = new Set(topics);
-    // A mapper's call past D7's bounds fails its frame, whatever it answered (LLP 1016.003 D4).
-    if (overload) { if (ops.length) said(turn, overload); throw new Error(overload); }
+    if (invalid) { if (ops.length) { said(turn, invalid); failDiscarded(ops, invalid); } throw new Error(invalid); }
     if (!ops.length) return out;
     // A mutation that sends answers now (D4); a mapper's answer that asks again reopens the stream, and sends none.
-    if (out.req && turn.mutation) throw new Error('a socket mutation must answer synchronously');
-    if (out.req) said(turn, 'its answer reopened the stream');
+    if (out.req && turn.mutation) { failDiscarded(ops, 'a socket mutation must answer synchronously'); throw new Error('a socket mutation must answer synchronously'); }
+    if (out.req) { said(turn, 'its answer reopened the stream'); failDiscarded(ops, 'its answer reopened the stream'); }
     else out.effects = [sending(ops, turn)];
     return out;
   };

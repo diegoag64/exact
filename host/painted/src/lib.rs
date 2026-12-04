@@ -79,6 +79,7 @@ pub mod image;
 pub mod ink;
 pub mod journal;
 mod kept;
+pub mod keys;
 pub mod launch_marks;
 mod media_session;
 pub mod navigation;
@@ -126,6 +127,7 @@ pub use app::Composed;
 /// thread, its folder held (LLP 1094.001 D8).
 #[cfg(target_os = "linux")]
 pub use exact_data::documents::Checked;
+pub use exact_runner::OWNER_STACK_BYTES;
 pub use hatches::Hatches;
 pub use host::{Host, HostError};
 pub use presenter::{Dropped, Presenter};
@@ -273,7 +275,7 @@ impl std::ops::Deref for TestDir {
 /// Whether this is the child process the calling test runs alone in. The parent starts
 /// that child with a home of its own and returns false once it has passed. For a test
 /// that changes what the process shares (its `app:/` directories, its pad registry),
-/// which the tests beside it read.
+/// which the tests beside it read, and for one that names files under those directories.
 #[cfg(test)]
 pub(crate) fn own_process() -> bool {
     const CHILD: &str = "EXACT_PAINTED_OWN_PROCESS_TEST";

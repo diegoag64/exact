@@ -87,7 +87,7 @@ mod number;
 mod painter;
 mod pan_release;
 mod picker;
-mod pointer;
+pub(crate) mod pointer;
 mod present;
 mod reader_selection;
 mod replacement;
@@ -217,7 +217,7 @@ pub use requests::android::attach as attach_android_module;
 pub use requests::{AgentTurn, Handed, Haptic, Pick, Request};
 pub use scrollers::{Scroller, Under, PAGE};
 pub use stage::SHEET_HANDLE;
-pub(crate) use stage::{sheet_handle, sheet_span};
+pub(crate) use stage::{sheet_full_size, sheet_handle, sheet_span};
 pub use window::{Chrome, Window};
 
 #[derive(PartialEq, Eq)]
@@ -243,7 +243,7 @@ pub struct Presenter<D: DataSource> {
     /// The snap geometry each scroller last had a chance to settle in.
     snap_layout: snap::Layouts,
     /// The display's clock while it owns time, given to every host (`clock.rs`)
-    live_clock: Option<clock::Wall>,
+    live_clock: clock::LiveClock,
     /// Pictures reach a display whose presents the host hears (`present.rs`).
     presents: bool,
     native_timers: bool,
@@ -369,18 +369,17 @@ pub struct Presenter<D: DataSource> {
     /// Where the pointer last moved for hover (`hover_at`): a frame that
     /// moves content under it hovers again there (`follow_pointer`).
     hover_point: Option<(f32, f32)>,
-    /// The node holding the pointer's `pointerdown` until it lifts: the innermost hearing a pointer event, which hears the moves.
+    /// The node holding the pointer's `pointerdown` until it lifts.
     pointer_held: Option<exact_kernel::NodeKey>,
     /// Where the last pointer press was, its `clientX`/`clientY` (LLP 1021 D2).
     pub(crate) press_point: Option<(f32, f32)>,
-    /// The nodes from the held one up that hear `pointerdown` or
-    /// `pointerup`, innermost first: each hears the up.
+    /// Bubbling path from `pointer_held` up for `pointerdown`/`pointerup`/`pointercancel`.
     pointer_path: Vec<exact_kernel::NodeKey>,
-    /// During a pointer or wheel walk, a retired contact is cancelled when it
-    /// ends so no other walk runs inside it ([`Presenter::retire_pointer`]).
+    /// During a pointer or wheel walk, defer retired-contact cancel until it ends.
     pointer_walking: bool,
-    /// The held pointer's buttons as DOM counts them: 1 primary, 2 secondary, 4 middle (review b5-b 1).
+    /// Held primary pointer buttons (DOM bits) and active multi-touch contacts (#3002).
     pointer_buttons: u8,
+    pointers: pointer::Contacts,
     pub(crate) pads: crate::surfaces::controls::PadRoute,
     pub(crate) control_bindings: BTreeMap<(u32, u32), crate::surfaces::ControlBinding>,
     pub(crate) control_contact: Option<(ViewId, f32, f32)>,
@@ -736,6 +735,7 @@ impl<D: DataSource> Presenter<D> {
             pointer_path: Vec::new(),
             pointer_walking: false,
             pointer_buttons: 0,
+            pointers: pointer::Contacts::default(),
             control_contact: None,
             pads: Default::default(),
             control_bindings: BTreeMap::new(),
@@ -748,7 +748,7 @@ impl<D: DataSource> Presenter<D> {
             image_paint_pending: false,
             deferred_collections: None,
             media: Default::default(),
-            live_clock: None,
+            live_clock: Default::default(),
             presents: false,
             native_timers: false,
             timers_hidden: false,
@@ -763,7 +763,7 @@ impl<D: DataSource> Presenter<D> {
             window: Default::default(),
             reader: Default::default(),
             colors: Default::default(),
-            requests: Default::default(),
+            requests: requests::State::new(),
             hosted: Default::default(),
             top: Default::default(),
             alerts: Vec::new(),
@@ -1098,10 +1098,10 @@ impl<D: DataSource> Presenter<D> {
             }
         }
         // Socket frames of the commits that stood (LLP 1016.000 D7).
-        let executor = &self.executor;
+        let ex = &self.executor;
         self.host
             .runner_mut()
-            .publish_sockets(|batch| executor.socket(batch));
+            .publish_sockets(|b| ex.socket(b), |t, k, m| ex.fail_socket(t, k, m));
         let commands = self.host.take_commands();
         self.view_transition(&commands, top);
         if let Some(op) = self.host.router_op() {

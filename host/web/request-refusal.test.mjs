@@ -14,7 +14,7 @@ import { cdpBrowser, chromium } from '../../scripts/agent-launch.mjs';
 import { need } from '../../scripts/coverage.mjs';
 import { builtFile } from '../web-js/content-names.mjs';
 import { bundleHostModule, localImports } from '../web-js/glue.mjs';
-import { runtimeSource, stageRuntime, stageHostHelpers } from './tests/stand-ins.mjs';
+import { loadEmpty, runtimeSource, stageRuntime, stageHostHelpers } from './tests/stand-ins.mjs';
 const { unavailable } = chromium(), chromeTest = need('chrome', unavailable);
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -461,11 +461,11 @@ test('sealed native tuples still require valid source grammar and exact decoded 
 
 test('the production file command refuses a source outside the admitted fs.read prefix', async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-files-admission-'));
-  // The real modules files.js needs, and a stand-in for any other it imports; the test's own below replace some.
-  stageRuntime(dir, ['rt-link.js', 'pointer.js', 'url.js'], {}, ['files.js']);
-  writeFileSync(resolve(dir, 'files.js'), runtimeSource('files.js')
-    .replace("from './rt.js'", "from './rt-stub.js'").replace("from './navigation.js'", "from './navigation-stub.js'"));
-  writeFileSync(resolve(dir, 'rt-stub.js'), `export const journal=[],clock={now:0,agent:true},inflight={n:0},Hosts={},OnHooks={},Views=new Map(),data={appId:'test.files'};export const nextTicket=()=>1,viewId=()=>1,painted=()=>Promise.resolve(),pressFeedback=()=>{};\n`);
+  // The real modules files.js needs, and a stand-in for any other it imports; the test's own below replace some. The
+  // runtime's stand-in states the values files.js reads, and every other name files.js takes from it does nothing.
+  const runtimeValues = { journal: '[]', clock: '{now:0,agent:true}', inflight: '{n:0}', Hosts: '{}', OnHooks: '{}', Views: 'new Map()', data: "{appId:'test.files'}", nextTicket: '()=>1', viewId: '()=>1', painted: '()=>Promise.resolve()' };
+  stageRuntime(dir, ['rt-link.js', 'pointer.js', 'url.js'], { 'rt.js': runtimeValues }, ['files.js']);
+  writeFileSync(resolve(dir, 'files.js'), runtimeSource('files.js').replace("from './navigation.js'", "from './navigation-stub.js'"));
   writeFileSync(resolve(dir, 'navigation-stub.js'), `export { inertAncestor, liveById } from './navigation.js';\nexport const reportPlace=()=> ['en','UTC','1'].join(String.fromCharCode(0));\n`);
   writeFileSync(resolve(dir, 'admission.js'), localImports(readFileSync(resolve(ROOT, 'host/web-js/admission.js'), 'utf8')));
   stageHostHelpers(dir);
@@ -476,7 +476,7 @@ test('the production file command refuses a source outside the admitted fs.read 
   try {
     const admission = await import(pathToFileURL(resolve(dir, 'admission.js')).href);
     admission.setAppGrantSet(normalized('fs.read app:/elsewhere'));
-    const runtime = await import(pathToFileURL(resolve(dir, 'rt-stub.js')).href);
+    const runtime = await import(pathToFileURL(resolve(dir, 'rt.js')).href);
     await import(pathToFileURL(resolve(dir, 'files.js')).href);
     runtime.Hosts.saveFile('export', 'app:/data/notes.json', 'notes.json');
     expect(runtime.journal.at(-1)).toContain('outside the app\'s fs.read grants');
@@ -863,10 +863,10 @@ test('rust-data decodes an ABI child scope before the production executor refuse
   const response = fill => {
     const bytes = [], u8 = value => bytes.push(value), u32 = value => bytes.push(value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255);
     const string = value => { const encoded = new TextEncoder().encode(value); u32(encoded.length); bytes.push(...encoded); };
-    u32(12); fill({ u8, u32, string }); output = Uint8Array.from(bytes); new Uint8Array(memory.buffer, out, output.length).set(output);
+    u32(13); fill({ u8, u32, string }); output = Uint8Array.from(bytes); new Uint8Array(memory.buffer, out, output.length).set(output);
   };
   const exports = {
-    memory, exact_logic_abi: () => 12, exact_logic_create: () => 1, exact_logic_alloc: () => 16, exact_logic_dealloc() {},
+    memory, exact_logic_abi: () => 13, exact_logic_create: () => 1, exact_logic_alloc: () => 16, exact_logic_dealloc() {},
     exact_logic_output: () => out, exact_logic_output_len: () => output.length,
     exact_logic_call(_session, pointer) {
       const code = new Uint8Array(memory.buffer)[pointer + 4];
@@ -885,7 +885,7 @@ test('rust-data decodes an ABI child scope before the production executor refuse
   try {
     const module = await import(`${pathToFileURL(resolve(dir, 'rust-data.js')).href}?abi=${Date.now()}`);
     const data = { q: [] };
-    await module.install(data, { probe: '' }, async () => new ArrayBuffer(0));
+    await module.install(data, { probe: '' }, loadEmpty);
     const answer = data.answer('probe', [], { map: new Map(), set() {} });
     expect(answer.req).toMatchObject({ method: 'GET', url: 'https://outside.example/private', scope: 'net.fetch https://api.example' });
     expect(await data.fetch(answer.req)).toMatchObject({ failed: 2, message: "outside the app's grants (net.fetch)" });

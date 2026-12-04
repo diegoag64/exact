@@ -275,7 +275,7 @@ internal class Layers(
         l.dashAt = if (dash in 0 until len - HEADER_WORDS) dash else -1
         contents(l, b, at + HEADER_WORDS, at + len)
         l.recordedScale = 1f
-        l.ops = IntArray(len - HEADER_WORDS) { b.get(at + HEADER_WORDS + it) }
+        l.ops = b.copyRange(at + HEADER_WORDS, len - HEADER_WORDS)
         l.glyphColors = null; l.backgroundAt = -1; l.runs = null; l.textSampled = false
         if (recolored) colors(l)
         l.memo = PathMemo()
@@ -349,7 +349,7 @@ internal class Layers(
             c.setMatrix(r.matrix)
             runPaint.textSize = r.size; runPaint.textSkewX = r.skew
             if (android.os.Build.VERSION.SDK_INT >= 31) c.drawGlyphs(r.ids, 0, r.positions, 0, r.ids.size, r.font, runPaint)
-            else LegacyGlyphs.draw(c, r.ids, r.positions, r.ids.size, r.font, runPaint)
+            else LegacyGlyphs.draw(c, r.ids, r.positions, r.ids.size, r.font, runPaint, r.matrix)
         }
         l.node.endRecording()
     }
@@ -396,6 +396,17 @@ internal class Layers(
         l.turns = l.tracks.any { it.prop in 1..5 || it.prop == 7 || it.prop == 8 || it.prop == 17 }
         l.resetTurns = hadTurns && !l.turns
         l.settled = l.tracks.isEmpty() && !hadTracks && !wasPending && !l.resetTurns
+    }
+
+    /** Op 34: layer [id]'s base values updated without re-recording its drawing. */
+    fun base(id: Int, b: IntBuffer, at: Int) {
+        val l = layers[id] ?: return
+        for (k in 0 until 8) l.base[k] = java.lang.Float.intBitsToFloat(b.get(at + k))
+        val hadTransform = !l.tx.isNaN()
+        val baseTurns = l.base[0] != 0f || l.base[1] != 0f || l.base[2] != 1f || l.base[3] != 0f || l.base[7] != 1f
+        if ((hadTransform || baseTurns) && !l.turns) l.resetTurns = true
+        val needsAlphaSync = if (l.alpha.isNaN()) l.base[4] != 1f else l.alpha != l.base[4]
+        if (!l.settled || l.tracks.isNotEmpty() || l.resetTurns || hadTransform || needsAlphaSync || l.composited) l.settled = false
     }
 
     /** Op 32: freed with the next stream (a row recorded before may still draw it this frame). */

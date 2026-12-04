@@ -6,7 +6,7 @@
 //! destroyed and its slot reused, so a stale reference can never alias a newer
 //! node. Receipts and agent refs carry `NodeKey`s, never bare `u32`s.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
 /// Hash table for internal integer identities (slots, NodeKey and layout IDs).
@@ -21,20 +21,33 @@ pub type IdSet<K> = HashSet<K, BuildHasherDefault<IdHasher>>;
 pub struct IdHasher(u64);
 
 impl Hasher for IdHasher {
+    #[inline(always)]
     fn finish(&self) -> u64 {
         self.0
     }
+    #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        for byte in bytes {
-            self.write_u64(u64::from(*byte));
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            self.write_u64(u64::from_le_bytes(*chunk));
+        }
+        if !rest.is_empty() {
+            let mut tail = 0u64;
+            for (i, &byte) in rest.iter().enumerate() {
+                tail |= u64::from(byte) << (i * 8);
+            }
+            self.write_u64(tail | ((rest.len() as u64) << 56));
         }
     }
+    #[inline(always)]
     fn write_u32(&mut self, value: u32) {
         self.write_u64(u64::from(value));
     }
+    #[inline(always)]
     fn write_usize(&mut self, value: usize) {
         self.write_u64(value as u64);
     }
+    #[inline(always)]
     fn write_u64(&mut self, value: u64) {
         self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x517c_c1b7_2722_0a95);
     }
@@ -42,6 +55,58 @@ impl Hasher for IdHasher {
 
 /// The producer's wire-local node id. Unique among live nodes in one kernel.
 pub type ViewId = u32;
+
+/// Inclusive runs keep exact membership across commits. There is at least one
+/// missing ID between runs, so the u32 ID space bounds the map to 2^31 runs.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RetiredViews(BTreeMap<ViewId, ViewId>);
+
+impl RetiredViews {
+    pub(crate) fn insert(&mut self, view: ViewId) {
+        let mut start = view;
+        if let Some((&first, &last)) = self.0.range(..=view).next_back() {
+            if view <= last {
+                return;
+            }
+            if last.checked_add(1) == Some(view) {
+                start = first;
+            }
+        }
+        let end = view
+            .checked_add(1)
+            .and_then(|next| self.0.remove(&next))
+            .unwrap_or(view);
+        self.0.insert(start, end);
+        debug_assert!(self.0.len() <= 1usize << (ViewId::BITS - 1));
+    }
+
+    pub(crate) fn contains(&self, view: ViewId) -> bool {
+        self.0
+            .range(..=view)
+            .next_back()
+            .is_some_and(|(_, &end)| view <= end)
+    }
+}
+
+#[cfg(test)]
+mod retired_views_tests {
+    use super::*;
+
+    #[test]
+    fn retirement_runs_merge_without_filling_gaps_or_wrapping() {
+        let mut retired = RetiredViews::default();
+        for view in [0, 2, 5, 4, ViewId::MAX, 1, 1] {
+            retired.insert(view);
+        }
+        assert_eq!(retired.0.len(), 3);
+        for view in [0, 1, 2, 4, 5, ViewId::MAX] {
+            assert!(retired.contains(view));
+        }
+        for view in [3, 6, ViewId::MAX - 1] {
+            assert!(!retired.contains(view));
+        }
+    }
+}
 
 /// Generation-checked handle to one node allocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

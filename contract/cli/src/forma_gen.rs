@@ -497,7 +497,8 @@ pub fn compile_path_swift(
         contract_lower::Profile::Web,
         None,
         None,
-        Some(&mut swift),
+        Some(crate::CompileCapture::Swift(&mut swift)),
+        None,
     )?;
     Ok((plan, map, swift))
 }

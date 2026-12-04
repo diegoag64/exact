@@ -8,7 +8,6 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
-import android.os.HandlerThread
 import android.os.Looper
 import android.view.View
 import android.widget.FrameLayout
@@ -38,8 +37,6 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.util.ReflectionHelpers
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -69,14 +66,11 @@ class HeadlessLaunchTest {
             var bootResult = true
             var bootEntered: CountDownLatch? = null
             var releaseBoot: CountDownLatch? = null
-            var paint: ByteBuffer? = null
+            var paint: IntArray? = null
             var chrome: IntArray? = null
 
-            fun rectangle(color: Int, top: Float = 8f): ByteBuffer {
-                val words = intArrayOf(2, color, 8f.toBits(), top.toBits(), 16f.toBits(), 8f.toBits()) + IntArray(8)
-                return ByteBuffer.allocate(words.size * 4).order(ByteOrder.LITTLE_ENDIAN)
-                    .apply { asIntBuffer().put(words) }
-            }
+            fun rectangle(color: Int, top: Float = 8f): IntArray =
+                intArrayOf(2, color, 8f.toBits(), top.toBits(), 16f.toBits(), 8f.toBits()) + IntArray(8)
 
             @JvmStatic @Implementation fun __staticInitializer__() {}
             @JvmStatic @Implementation fun start(width: Int, height: Int, scale: Float, dir: String, store: String, live: Boolean): Boolean {
@@ -108,11 +102,11 @@ class HeadlessLaunchTest {
                     chrome = intArrayOf(0, 16, width, height - 16, Color.TRANSPARENT, 0)
                 }
             }
-            @JvmStatic @Implementation fun frame(vsync: Boolean): ByteBuffer? {
+            @JvmStatic @Implementation fun frame(vsync: Boolean): IntArray? {
                 told += "frame"
                 return paint.also { paint = null }
             }
-            @JvmStatic @Implementation fun pendingPictures() = IntArray(0)
+            @JvmStatic @Implementation fun pendingPictures(): IntArray? = null
             @JvmStatic @Implementation fun chrome(): IntArray? = chrome.also { chrome = null }
             @JvmStatic @Implementation fun drew(): Boolean { turns += "drew"; return false }
             @JvmStatic @Implementation fun dataActive(unshown: Boolean): Int { turns += "dataActive $unshown"; return 1 }
@@ -159,8 +153,10 @@ class HeadlessLaunchTest {
 
     private val main = shadowOf(Looper.getMainLooper())
     private val made = ArrayList<org.robolectric.android.controller.ActivityController<Reader>>()
+    private var savedTimeZone: java.util.TimeZone? = null
 
     @Before fun setup() {
+        savedTimeZone = java.util.TimeZone.getDefault()
         Host.told.clear(); Host.turns.clear(); Host.windowFolds.clear(); Host.environment.clear(); Environment.values.clear()
         Host.pageHidden = false; Host.bootResult = true; Host.bootEntered = null; Host.releaseBoot = null
         Host.paint = null; Host.chrome = null
@@ -171,11 +167,12 @@ class HeadlessLaunchTest {
     @After fun finish() {
         made.forEach { it.pause().stop().destroy() }
         Exact.owner?.let { owner ->
-            val thread = Owner::class.java.getDeclaredField("thread").apply { isAccessible = true }.get(owner) as HandlerThread
+            val thread = Owner::class.java.getDeclaredField("thread").apply { isAccessible = true }.get(owner) as LooperThread
             thread.quitSafely(); thread.join(5000)
         }
         Exact.owner = null; Exact.reader = null; Exact.live = false; Exact.unshown = false
         ReflectionHelpers.setStaticField(Exact::class.java, "pageHidden", null)
+        savedTimeZone?.let { java.util.TimeZone.setDefault(it) }
     }
 
     /** The host's thread has done what it was asked so far, and the main thread what that posted. */
@@ -478,7 +475,18 @@ class HeadlessLaunchTest {
         assertEquals("a=b é", Host.environment["EXACT_AGENT_STORAGE"])
         assertEquals(stored, Host.environment["EXACT_AGENT_STORED"])
         assertEquals("1234", Host.environment["EXACT_AGENT_EPOCH"])
+        assertEquals("UTC", Host.environment["TZ"])
+        assertEquals("UTC", java.util.TimeZone.getDefault().id)
         assertTrue(Host.turns.indexOf("environment") in 0 until Host.turns.indexOf("start"))
+    }
+
+    @Test fun aDriverLaunchAppliesExplicitAgentTimeZoneBeforeBoot() {
+        development(true)
+        activity(Intent(Intent.ACTION_MAIN).putExtra("x_agent", "1")
+            .putExtra("x_agent_time_zone", "America/Los_Angeles"))
+        assertEquals("America/Los_Angeles", Host.environment["EXACT_AGENT_TIME_ZONE"])
+        assertEquals("America/Los_Angeles", Host.environment["TZ"])
+        assertEquals("America/Los_Angeles", java.util.TimeZone.getDefault().id)
     }
 
     @Test fun aProductionLaunchDoesNotTransferDriverExtras() {

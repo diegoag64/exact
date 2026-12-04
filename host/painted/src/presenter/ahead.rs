@@ -104,7 +104,7 @@ impl<D: DataSource> Presenter<D> {
     pub fn foresee_press(&mut self, x: f32, y: f32, now_ms: f64) {
         self.ahead = self
             .hit(x, y)
-            .and_then(|hit| self.handler_target(hit, EventKind::Press))
+            .and_then(|hit| self.press_targets(hit, Some((x, y))).0)
             .map(|target| Ahead {
                 target,
                 at: now_ms,
@@ -155,7 +155,7 @@ impl<D: DataSource> Presenter<D> {
         } else {
             Direction::Ltr
         };
-        let language = runner.resolved_locale();
+        let language = runner.page_lang();
         if kernel
             .apply_document(0, 1, ops, Some((language, direction)))
             .is_err()

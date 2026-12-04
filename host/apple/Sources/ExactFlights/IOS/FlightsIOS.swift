@@ -41,7 +41,9 @@ final class Flight {
     let source: FlightSource
     var progress: CGFloat = 0
     weak var view: NodeView?
+    /// The parent it was lifted from, where it lands when its slot has left it.
     weak var parent: UIView?
+    /// Its empty place in its parent, set with `view` at lift.
     var slot: UIView?
     var container: UIView?
     /// A view that is not an image flies scaled inside this: the shown box,
@@ -248,51 +250,53 @@ extension Presenter {
         }
     }
 
-    /// The `land` op, or a flight replaced or destroyed.
+    /// The `land` op, or a flight replaced or destroyed: its view goes back
+    /// where it lays out, with the look its style gives it.
     func landFlight(_ f: Flight) {
         flights.removeValue(forKey: f.id)
-        guard let view = f.view, let slot = f.slot, let parent = slot.superview else {
-            // Its slot went (e.g. a roots change): never leave a landed view
-            // orphaned inside the pass-through FlightLayer (LLP 1156.008.001 A2).
-            if let view = f.view {
-                if view.superview === f.clip || view.superview === f.container {
-                    view.transform = .identity
-                    view.removeFromSuperview()
-                    if views[f.id] === view, let original = f.parent, original.window != nil {
-                        let r = f.geometry.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) }
-                            ?? view.grid?.layout ?? CGRect(origin: .zero, size: view.bounds.size)
-                        original.addSubview(view)
-                        var op = BatchOp(op: .frame, nodeID: f.id)
-                        op.x = r.minX; op.y = r.minY; op.w = r.width; op.h = r.height
-                        applyGeometry(op)
-                    }
-                }
-                restore(view, f)
-                view.applyTransform()
-            }
-            f.clip?.removeFromSuperview()
-            f.slot?.removeFromSuperview(); f.container.map(Self.dropEmptyLayer); return
+        defer { f.container.map(Self.dropEmptyLayer) }
+        // With no view it never lifted, or its view is gone: only the
+        // flight's own views are left.
+        guard let view = f.view, let slot = f.slot else {
+            assert(f.view == nil, "lifting sets a flight's view and its slot together")
+            f.slot?.removeFromSuperview(); f.clip?.removeFromSuperview()
+            return
         }
         view.flightLook = nil
-        parent.insertSubview(view, aboveSubview: slot)
+        var home = slot.superview
+        if let home {
+            home.insertSubview(view, aboveSubview: slot)
+        } else if view.superview === f.clip || view.superview === f.container {
+            // Its slot left its parent, so nothing says where among its
+            // siblings it stood: it goes on top of the parent it was lifted
+            // from, if the presenter still holds it and that parent is in a
+            // window. Either way it leaves the flight layer, which takes no
+            // touches (LLP 1156.008.001 A2).
+            view.transform = .identity
+            view.removeFromSuperview()
+            if views[f.id] === view, let parent = f.parent, parent.window != nil {
+                parent.addSubview(view)
+                home = parent
+            }
+        }
         slot.removeFromSuperview()
         f.clip?.removeFromSuperview()
-        let op = f.geometry ?? {
-            var op = BatchOp(op: .frame, nodeID: f.id)
-            let r = view.grid?.layout ?? slot.frame // layout's, not the drawn one the slot took
-            op.x = r.minX; op.y = r.minY; op.w = r.width; op.h = r.height
-            return op
-        }()
-        applyGeometry(op)
+        if home != nil {
+            applyGeometry(f.geometry ?? {
+                var op = BatchOp(op: .frame, nodeID: f.id)
+                let r = view.grid?.layout ?? slot.frame // layout's, not the drawn one the slot took
+                op.x = r.minX; op.y = r.minY; op.w = r.width; op.h = r.height
+                return op
+            }())
+        }
         // At its landed size: a radius CSS reduces to fit is the size's.
         restore(view, f)
+        view.applyTransform()
         view.setNeedsLayout()
         if view.kind == "image" { view.applyImageLayer() }
-        f.container.map(Self.dropEmptyLayer)
     }
 
     private func restore(_ view: NodeView, _ f: Flight) {
-        view.flightLook = nil
         if let s = f.saved {
             view.isUserInteractionEnabled = s.interaction
             view.accessibilityElementsHidden = s.hidden
@@ -461,17 +465,17 @@ extension Presenter {
             let ratio = to.width / max(layout.width, 1)
             clip.frame = shown
             clip.layer.cornerRadius = mix(f.source.radius, (view.cornerRadii(in: CGRect(origin: .zero, size: layout)).max() ?? 0) * ratio)
-            view.transform = .identity
             view.bounds = CGRect(origin: .zero, size: layout)
+            // The flying view takes its scale as its look, which `applyTransform` makes its whole transform.
             func place(_ v: UIView, scale: CGFloat, at origin: CGPoint) {
                 let a = v.layer.anchorPoint
-                v.transform = .identity
                 v.layer.position = CGPoint(x: origin.x + a.x * v.bounds.width * scale, y: origin.y + a.y * v.bounds.height * scale)
-                v.transform = CGAffineTransform(scaleX: scale, y: scale)
+                guard v === view else { v.transform = CGAffineTransform(scaleX: scale, y: scale); return }
+                view.flightLook = FlightLook(image: CGRect(origin: .zero, size: layout), scale: scale)
+                view.applyTransform()
             }
             guard let fade = f.fade else {
                 place(view, scale: s, at: .zero)
-                view.flightLook = FlightLook(image: CGRect(origin: .zero, size: layout), scale: s)
                 CATransaction.commit()
                 return
             }
@@ -487,11 +491,9 @@ extension Presenter {
                 let sa = c.width / max(mine.width, 1), sf = c.width / max(fade.content.width, 1)
                 place(view, scale: sa, at: CGPoint(x: c.minX - shown.minX - mine.minX * sa, y: c.minY - shown.minY - mine.midY * sa))
                 place(fade.view, scale: sf, at: CGPoint(x: c.minX - shown.minX - fade.content.minX * sf, y: c.minY - shown.minY - fade.content.midY * sf))
-                view.flightLook = FlightLook(image: CGRect(origin: .zero, size: layout), scale: sa)
             } else {
                 place(view, scale: s, at: .zero)
                 place(fade.view, scale: FlightScale.of(shown: shown.size, layout: size) ?? 1, at: .zero)
-                view.flightLook = FlightLook(image: CGRect(origin: .zero, size: layout), scale: s)
             }
             // Early in the flight, each end at full strength half that time, as the Android reader dissolves,
             // so content alike at both ends does not dim.

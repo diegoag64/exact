@@ -78,7 +78,7 @@ impl<D: DataSource> Runner<D> {
         inline: &str,
     ) -> Result<CommitReceipt, RunnerError> {
         let bad = |name: &str| {
-            RunnerError::Instance(crate::instance::InstanceError::Collection(format!(
+            RunnerError::Instance(crate::instance::InstanceError::collection(format!(
                 "no alignment {name}: start, center, end or nearest"
             )))
         };
@@ -253,6 +253,7 @@ impl<D: DataSource> Runner<D> {
                 total.derives_evaluated += work.derives_evaluated;
                 total.store_bytes_copied += work.store_bytes_copied;
                 total.rows_rebound += work.rows_rebound;
+                total.rows_built += work.rows_built;
             }
             statuses.push(status);
         }
@@ -298,6 +299,7 @@ impl<D: DataSource> Runner<D> {
         }
         let mut receipt = self.kernel.finish_document_commit()?;
         self.mark_presses(&receipt.created);
+        self.update_resize_observations(&receipt);
         let live_unique = |keys: &mut Vec<exact_kernel::NodeKey>| {
             keys.retain(|key| self.kernel.node_by_key(*key).is_some());
             keys.sort_unstable_by_key(|key| (key.index, key.generation));

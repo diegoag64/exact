@@ -47,6 +47,7 @@ impl<D: DataSource> Presenter<D> {
             hovered,
             pointer_held,
             pointer_path,
+            pointers,
             pads,
             control_bindings,
             control_contact,
@@ -220,6 +221,7 @@ impl<D: DataSource> Presenter<D> {
         hovered.clear();
         *pointer_held = None;
         pointer_path.clear();
+        pointers.fingers.clear();
         pads.replaced();
         control_bindings.clear();
         *control_contact = None;
@@ -244,6 +246,7 @@ impl<D: DataSource> Presenter<D> {
         self.read_ranges();
         self.give_clock();
         self.modules_replaced();
+        self.pictures_replaced();
         self.auth_replaced();
         self.opens_replaced();
         self.frame_partitions_asked();

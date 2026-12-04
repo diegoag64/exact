@@ -96,8 +96,10 @@ test('verify of an app that ships no host verify drives builds nothing and says 
   // The semantics check answers at once; a build or a drive would be recorded as a failure.
   writeFileSync(preload, `
     import { mock } from 'bun:test';
-    mock.module(${at('verify-semantics.mjs')}, () => ({ contractVerify: () => ({ stop() {}, done: Promise.resolve({ exit: 0, output: '', errors: '' }) }), semanticsSummary: () => ['contract verify: stubbed'] }));
-    mock.module(${at('agent.mjs')}, () => ({ open: async () => { throw new Error('drove a host'); } }));
+    import * as semantics from ${at('verify-semantics.mjs')};
+    import * as agent from ${at('agent.mjs')};
+    mock.module(${at('verify-semantics.mjs')}, () => ({ ...semantics, contractVerify: () => ({ stop() {}, done: Promise.resolve({ exit: 0, output: '', errors: '' }) }), semanticsSummary: () => ['contract verify: stubbed'] }));
+    mock.module(${at('agent.mjs')}, () => ({ ...agent, open: async () => { throw new Error('drove a host'); } }));
   `);
   try {
     const run = (...args) => spawnSync(process.execPath, ['--preload', preload, resolve(scripts, 'verify.mjs'), '--app', 'mac-only', ...args],
@@ -345,7 +347,7 @@ test('web setup installs its wasm tools without native or game provisioning and 
   const { BINARYEN } = await import('../host/web/stages.mjs');
   const { createHash } = await import('node:crypto');
   const root = resolve(import.meta.dir, '..'), pin = Bun.TOML.parse(readFileSync(resolve(root, 'rust-toolchain.toml'), 'utf8')).toolchain;
-  const bindgen = Bun.TOML.parse(readFileSync(resolve(root, 'game/Cargo.toml'), 'utf8')).workspace.dependencies['wasm-bindgen'].replace(/^=/, '');
+  const bindgen = Bun.TOML.parse(readFileSync(resolve(root, 'game/Cargo.toml'), 'utf8')).workspace.metadata['sdk-dependencies']['wasm-bindgen'].replace(/^=/, '');
   const scratch = mkdtempSync(resolve(tmpdir(), 'exact-web-setup-')), library = resolve(scratch, 'lib/rustlib/src/rust/library');
   mkdirSync(library, { recursive: true });
   for (const file of ['Cargo.toml', 'Cargo.lock']) writeFileSync(resolve(library, file), '');

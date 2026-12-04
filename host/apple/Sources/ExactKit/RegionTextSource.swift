@@ -33,6 +33,7 @@ package struct RegionTextRun: Sendable {
     /// Its inline boxes' room beside its text (`Run.inlineStart`, `inlineEnd`).
     package let inlineStart: CGFloat
     package let inlineEnd: CGFloat
+    package let cloneEdges: InlineCloneEdges
     package let color: CGColor
     /// `Run.fixedInk`: its colour is one its author fixed.
     package let fixedInk: Bool
@@ -41,6 +42,7 @@ package struct RegionTextRun: Sendable {
     /// A decorating box's colour for a line its own colour does not draw (`Run.propagate`).
     package let underlineColor: CGColor?
     package let strikeColor: CGColor?
+    let customDecoration: TextRunDecoration?
     package let href: String
     package let range: NSRange
     package let box: InlineBox?
@@ -102,14 +104,20 @@ package final class RegionTextSource: Sendable {
             var paint: [NSAttributedString.Key: Any] = [.font: engine.font(run)]
             engine.presentation?.attributes(run, color: spec.color, scale: engine.lineScale, attributes: &paint)
             paints.append(paint as NSDictionary)
+            let nativeUnderline = ((paint[.underlineStyle] as? NSNumber)?.intValue ?? 0) != 0
+            let nativeStrike = ((paint[.strikethroughStyle] as? NSNumber)?.intValue ?? 0) != 0
+            let nativeUnderlineColor = (paint[.underlineColor] as? PlatformColor)?.cgColor
+            let nativeStrikeColor = (paint[.strikethroughColor] as? PlatformColor)?.cgColor
             return RegionTextRun(text: run.text, font: font(run), lineHeight: run.lineHeight,
                                  letterSpacing: run.letterSpacing, inlineStart: run.inlineStart, inlineEnd: run.inlineEnd,
+                                 cloneEdges: run.cloneEdges,
                                  color: TextEngine.color(run.color ?? spec.color).cgColor,
                                  fixedInk: run.fixedInk && run.color != nil,
-                                 underline: run.underlined || run.underlineColor != nil,
-                                 strike: run.decoration.contains("line-through") || run.strikeColor != nil,
-                                 underlineColor: run.underlined ? nil : run.underlineColor.map { TextEngine.color($0).cgColor },
-                                 strikeColor: run.decoration.contains("line-through") ? nil : run.strikeColor.map { TextEngine.color($0).cgColor },
+                                 underline: nativeUnderline,
+                                 strike: nativeStrike,
+                                 underlineColor: nativeUnderlineColor,
+                                 strikeColor: nativeStrikeColor,
+                                 customDecoration: paint[.exactDecoration] as? TextRunDecoration,
                                  href: run.href,
                                  range: NSRange(location: offset, length: count), box: run.box,
                                  icon: paint[.exactAtomIcon] as? any TextAtomIconPainting, background: paint[.exactBackground] as? InlineBackground)
@@ -150,6 +158,7 @@ package final class RegionTextSource: Sendable {
         var value = LineInsets()
         value.textIndent = textIndent; value.rtl = direction == 1; value.bases = bases
         value.edgeStarts = LineInsets.edgeStarts(runs.map { (text: $0.text, start: $0.inlineStart) })
+        value.cloneSpans = LineInsets.cloneSpans(runs.map { (text: $0.text, clone: $0.cloneEdges) })
         return value
     }
 
@@ -195,10 +204,11 @@ package final class RegionTextSource: Sendable {
             if run.icon == nil, run.strike { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             if let c = run.underlineColor { attributes[NSAttributedString.Key(kCTUnderlineColorAttributeName as String)] = c }
             if let c = run.strikeColor { attributes[.strikethroughColor] = c }
+            if run.icon == nil, let deco = run.customDecoration { attributes[.exactDecoration] = deco }
             value.append(NSAttributedString(string: run.text, attributes: attributes))
         }
         let rooms = runs.map { (text: $0.text, start: $0.inlineStart, end: $0.inlineEnd) }
-        TextEngine.kernInlineEdges(value, runs: rooms, rtl: direction == 1)
+        TextEngine.kernInlineEdges(value, runs: runs.map { (text: $0.text, start: $0.inlineStart, end: $0.inlineEnd, clone: $0.cloneEdges) }, rtl: direction == 1)
         TextEngine.setBaseDirection(value, bases: bases.isEmpty ? [(start: 0, rtl: direction == 1)] : bases)
         let empties = runs.indices.compactMap { i -> EmptyRun? in
             guard runs[i].text.isEmpty, let background = runs[i].background else { return nil }

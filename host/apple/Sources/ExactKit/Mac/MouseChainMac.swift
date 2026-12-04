@@ -769,9 +769,9 @@ extension Presenter {
     /// A move and a resting-pointer layout update share the same hit test.
     /// Ancestor tracking exits cannot evict a child under visible overflow.
     func hoverAt(_ point: NSPoint) -> NodeView? {
-        // The page, or a split's detail pane beside it (LLP 1115.002 D4).
-        let pane = navigation.stackSplit.active ? navigation.stackSplit.detailPane : nil
-        let ports = [viewport] + [pane].compactMap { $0 }
+        // The page, or a pane that holds part of it (LLP 1115.002 D4, D7.6).
+        let panes = navigation.stackSplit.liftedPanes
+        let ports = [viewport] + panes
         guard let content = viewport.window?.contentView,
               ports.contains(where: { $0.bounds.contains($0.convert(point, from: nil)) }) else {
             setHoverPath([]); pointerCursor(over: nil, at: point); return nil
@@ -788,7 +788,7 @@ extension Presenter {
                 path.append(node)
             } else if leaf == nil, ContentRegionLink.isSurface?(current) == true { region = true }
             // A subtree in the pane is its authored parent's, out in the page.
-            view = pane != nil && current.superview === pane ? authoredSuperview(of: current) : current.superview
+            view = panes.contains { current.superview === $0 } ? authoredSuperview(of: current) : current.superview
         }
         let run = leaf.flatMap { $0.inlineTarget(at: $0.local(point), handler: "hover") }
         setHoverPath(path, inline: run?.id)
@@ -863,6 +863,17 @@ extension Presenter {
         // A button held as the window resigns has its up delivered to no
         // view of it: the press and what it shows end here (LLP 1061 D7).
         for view in views.values where view.pressed { view.pressed = false }
+    }
+
+    /// The presses in `window` end, and the mouse's release fires nothing.
+    func endPresses(in window: NSWindow?) {
+        if mouseChain.bubbledPress?.source?.window === window { mouseChain.bubbledPress?.cancel() }
+        selection.endPress(in: window)
+        for view in views.values where view.window === window {
+            if view.pressed { view.pressed = false }
+            view.svgPressed = nil
+            view.inlinePressed = nil
+        }
     }
 
 }

@@ -54,7 +54,10 @@ keeps them: run it, not `build:pages`, before `bun exact.mjs test web`. The work
 page's path, an `Accept` header that gives HTML and Markdown a quality of 0 gets a 406 that lists both
 URLs (RFC 9110 §15.5.7). A request with no `Accept` header gets the HTML. A
 page's `.md` copy carries `Link: <page URL>; rel="canonical"`, because a Markdown file has no `<head>` to
-name its page in; other `.md` files carry none. `bun
+name its page in; other `.md` files carry none. A missing path, with or without a file extension, gets a
+JSON 404 when the request prefers JSON, and so does a missing `.json` path when `Accept` is absent or `*/*`.
+`_routes.json` keeps the build's files away from the worker by pattern, and its JSON files by path, so a
+missing `.json` path such as `/openapi.json` still reaches it. `bun
 run test:worker` tests the worker, and `bun run test:pages` the tree under `wrangler pages dev`.
 
 `constants/redirects.ts` holds the redirects. A moved page goes in `redirects`. A page split from a
@@ -115,6 +118,11 @@ loses its query.
 - On the home page, a click sends `home_click` (section, link text, link URL), and a section that
   scrolls into view sends `home_section_view`. The section is the nearest `data-home-section`, a
   word that `app.json` declares under `data`.
+- Each WebMCP tool call sends `webmcp_tool_call` with the tool's name, the call's outcome (`ok`,
+  `failed`, `refused` or another the runtime gives) and the path where the call started. The script
+  wraps `document.modelContext.registerTool`, so it sees only the tools registered after it runs. An
+  `async` script runs before the `load` event, and the runtime starts after `load`, unless a click on
+  an interactive control starts it sooner. The calls on that page then go unreported.
 - A new event or parameter goes in both files: the worker drops what its list does not name.
   `tests/browser.test.mjs` answers `https://exact.expo.dev` from the local build and records what the
   page posts, and `tests/worker.test.ts` covers what the worker forwards.
@@ -147,7 +155,7 @@ them for readers.
 
 ## Descriptions
 
-A page's description is in `llms.txt`, `sitemap.md`, the page's head and the top of its Markdown.
+A page's description is under its title, and in `llms.txt`, `sitemap.md`, the page's head and the top of its Markdown.
 `constants/navigation.ts` holds a written one: `description` on a page's row, the map given to
 `pagesFromFolder` for a recipe, and `sectionDescriptions`, keyed by the section's anchor, for a
 section of a split guide. A page with none takes its first sentence of 40 characters or more. A

@@ -8,6 +8,8 @@ import { localImports } from '../../web-js/glue.mjs';
 const WEB_JS = resolve(import.meta.dirname, '../../web-js');
 // These pure helpers keep their promise and cache contracts even beside inert modules.
 export const ALWAYS_REAL = ['load-once.js'];
+// Pure URL helpers bundled into navigation.js in builds (glue.mjs `localImports`).
+const NAVIGATION_URL_HELPERS = new Set(['canonical', 'cleanURL', 'dec', 'enc', 'fragmentOf', 'leavesApp', 'locationOf', 'mountedHref', 'withBase', 'linkHref']);
 
 export const hostHelperSource = file => readFileSync(resolve(WEB_JS, '../web', file), 'utf8');
 
@@ -15,6 +17,10 @@ export const hostHelperSource = file => readFileSync(resolve(WEB_JS, '../web', f
 export function stageHostHelpers(dir) {
   for (const file of ALWAYS_REAL) writeFileSync(resolve(dir, file), hostHelperSource(file));
 }
+// An app's Rust module for a test that stubs its instance: the module with no sections, which rust-data.js's `install`
+// compiles and finds no import in, and a loader of it with an empty bind plan.
+export const EMPTY_WASM = Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0);
+export const loadEmpty = async path => path.endsWith('.wasm') ? EMPTY_WASM : new ArrayBuffer(0);
 // Names whose do-nothing function would break their caller: `router.js` spreads `launchVisits()`'s list, and
 // mount.js iterates `checkpointFaults()`'s.
 const VALUES = { 'navigation.js': { launchVisits: '() => []' }, 'faults.js': { checkpointFaults: '() => []', takeSourceFault: '() => null', takeSourceAnswer: '() => null' } };
@@ -50,13 +56,20 @@ export function standIns(real, given = {}) {
     // A module imported for its side effects alone (native.js's `import './native-glue.js'`): an empty stand-in.
     for (const [, from] of runtimeSource(file).matchAll(/import\s*['"]\.\/([\w-]+\.js)['"]/g)) if (!real.includes(from) && !taken.has(from)) taken.set(from, new Set());
   }
+  let needsUrls = false;
   const sources = new Map([...taken].map(([file, names]) => {
     const stated = { ...VALUES[file], ...given[file] };
     const lines = Object.entries(stated).map(([n, value]) => `export const ${n} = ${value};`);
-    for (const n of names) if (!(n in stated)) lines.push(`export function ${n}() {}`);
+    const urls = file === 'navigation.js' ? [...names].filter(n => !(n in stated) && NAVIGATION_URL_HELPERS.has(n)) : [];
+    if (urls.length) {
+      needsUrls = true;
+      lines.push(`export { ${urls.join(', ')} } from './navigation-urls.js';`);
+    }
+    for (const n of names) if (!(n in stated) && !(file === 'navigation.js' && NAVIGATION_URL_HELPERS.has(n))) lines.push(`export function ${n}() {}`);
     return [file, lines.join('\n')];
   }));
   for (const file of ALWAYS_REAL) sources.set(file, hostHelperSource(file));
+  if (needsUrls) sources.set('navigation-urls.js', hostHelperSource('navigation/urls.js'));
   return sources;
 }
 

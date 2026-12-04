@@ -19,8 +19,11 @@ rendered ahead or per request, sent whole, then a small script for its links and
   `border-bottom="1px solid var(--line)"`. A bare number is pixels; quote units and
   keywords. `row` and `column` are a flex `view`, `view` a `div`. `style Card` with its rows,
   then `class=Card`, is a class.
-- **A design's tokens** come in with `bun exact.mjs forma import css tokens.css`, which
-  writes `app.forma`; a row names one as `var(--ink)` or `ink`, also inside `calc()`.
+- **A design's tokens** live in `app.forma` by default. Import CSS custom properties
+  under `:root` and dark overrides under `@media (prefers-color-scheme: dark)` with
+  `bun exact.mjs forma import css tokens.css`. For shadcn or Tailwind stylesheets,
+  use the [theme import guide](contract-for-agents.md#importing-a-shadcn-or-tailwind-theme).
+  A row names a token as `var(--ink)` or `ink`, including inside `calc()`.
 - **A page is a route**, so Back, reload, a shared link and a new tab work.
 - **The page's colour is the root's `background-color`**, on the `App` view's outermost node. The
   browser paints it wherever the page does not reach: behind an iPhone's status bar, in the
@@ -106,6 +109,9 @@ A route's entry `e` (from `for e in stack(nav)`) has `e.name`, `e.id` and `e.par
 a link, `replace(nav, url)` changes the location in place, `searchParam(top(nav), "q")` reads
 the query and `fragment(top(nav))` what follows `#`.
 
+An `href` such as `"about"` or `"./about"` points to `/about` from every page.
+If the site is mounted at `/app/`, both point to `/app/about`.
+
 - **Syntax.** Indent with spaces. Subtract with spaces (`a - b`): names hold hyphens. A view
   chooses with `if`/`else` and repeats with `for x in xs key=x.id`; there is no `form` (a
   field's Enter is its `submit`).
@@ -150,7 +156,8 @@ requests to the manifest's `app.origin`, normalized to its URL origin. Use expli
 `include` for cookie endpoints when `app.origin` is unset; use `credentials: 'omit'`
 for public reads that send no cookies. See [web sessions](recipes/web-sessions.md).
 
-A `render=build` page is rendered once at build time at the default viewport (390×844), so
+A `render=build` page is rendered once at build time, at clock zero (`performanceNow()`
+reads 0, so the page holds no build date) and at the default viewport (390×844), so
 reading `exactViewport()` in a `render=build` route bakes mobile markup into the static HTML
 until hydration. Use `@media (min-width: 900px)` blocks (on a `style` or directly under an
 element, for literal CSS style properties — LLP 1048.003 D3) or fluid CSS (`responsive-columns`

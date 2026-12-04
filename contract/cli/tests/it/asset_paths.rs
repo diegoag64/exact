@@ -418,3 +418,100 @@ fn svg_image_build_inputs_are_reported_to_cargo() {
         assert!(output.lines().any(|found| found == line), "{output}");
     }
 }
+
+#[test]
+fn native_build_watches_svg_paths_in_view_order() {
+    let dir = AppDir::new(&format!(
+        "use Frame from \"@acme/frame\"\n{}",
+        app(concat!(
+            "      text \"label\" height=\"var(--card.height)\"\n",
+            "      Frame(stem=\"derived\")\n",
+            "        image \"deck/missing.svg\"\n",
+            "      if false\n",
+            "        image \"assets/dead.svg\"\n",
+            "      else\n",
+            "        image \"assets/otherwise.svg\"\n",
+        )),
+    ));
+    std::fs::write(
+        dir.0.join("app.forma"),
+        "forma app\n\ntheme\n  card.height = 24px\n",
+    )
+    .unwrap();
+    let package = dir.0.join("node_modules/@acme/frame");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("package.json"),
+        r#"{"name":"@acme/frame","version":"1.0.0","exports":{".":"./index.contract"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        package.join("index.contract"),
+        "component Frame\n  slot\n  props\n    stem: string\n  derive picture = `assets/${stem}.svg`\n  view\n    column\n      image picture\n      children\n",
+    )
+    .unwrap();
+    let paths =
+        ["derived", "dead", "otherwise"].map(|name| dir.0.join(format!("assets/{name}.svg")));
+    for path in &paths {
+        std::fs::write(path, "<svg/>").unwrap();
+    }
+    let root = dir.0.join("app.contract");
+    let expected = contract::source_graph(&root);
+    let main = std::thread::current().id();
+    let (graph, result) = contract::watch_native_build(&root, true, |watch| {
+        assert_eq!(std::thread::current().id(), main);
+        watch.compile(&root, false)
+    });
+    result.unwrap();
+    assert_eq!(graph.sources, expected.sources);
+    assert_eq!(graph.consulted, expected.consulted);
+    assert!(graph.errors.is_empty(), "{graph:?}");
+    let images: Vec<_> = graph
+        .sources
+        .iter()
+        .map(|s| &s.path)
+        .filter(|p| p.extension().is_some_and(|e| e == "svg"))
+        .collect();
+    assert_eq!(images, paths.each_ref());
+    assert!(graph.consulted.contains(&dir.0.join("deck/missing.svg")));
+
+    contract::with_contract_texts(vec![(root.clone(), app("      text \"hello\"\n"))], || {
+        let (graph, result) =
+            contract::watch_native_build(&root, true, |watch| watch.compile(&root, false));
+        let (plan, _) = result.unwrap();
+        assert!(plan.strings.iter().any(|s| s == "hello"));
+        assert!(graph.errors.is_empty(), "{graph:?}");
+        assert_eq!(
+            graph
+                .sources
+                .into_iter()
+                .map(|s| s.path)
+                .collect::<Vec<_>>(),
+            [root.clone(), dir.0.join("app.forma")],
+        );
+    });
+}
+
+#[test]
+fn native_build_watches_image_paths_before_design_rewrites() {
+    let dir = AppDir::new(
+        "component App\n  view\n    Badge(stem=\"var(--ink)\")\n\ncomponent Badge\n  props\n    stem: string\n  view\n    image `assets/${stem}.svg`\n",
+    );
+    std::fs::write(
+        dir.0.join("app.forma"),
+        "forma app\n\ntheme\n  ink = #123456\n",
+    )
+    .unwrap();
+    let root = dir.0.join("app.contract");
+    let expected = contract::source_graph(&root);
+    let (graph, result) =
+        contract::watch_native_build(&root, true, |watch| watch.compile(&root, false));
+    let (plan, _) = result.unwrap();
+    assert!(plan.strings.iter().any(|s| s == "assets/ink.svg"));
+    assert!(graph.errors.is_empty(), "{graph:?}");
+    assert_eq!(graph.sources, expected.sources);
+    assert_eq!(graph.consulted, expected.consulted);
+    assert!(graph
+        .consulted
+        .contains(&dir.0.join("assets/var(--ink).svg")));
+}

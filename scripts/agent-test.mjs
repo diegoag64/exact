@@ -9,15 +9,15 @@ import { basename, dirname, resolve } from 'node:path';
 import { ROOT, contractTool } from './tools.mjs';
 import { packageClock, preferExtension, preferGroups } from './agent-prefer.mjs';
 import { open } from './agent.mjs';
-import { duringOp } from './agent-drag.mjs';
+import { evaluateDragCheckpoints, planDragStep } from './agent-drag-during.mjs';
 import { dragExpectation } from './agent-drag-out.mjs';
 import { equalJson } from '../host/web-js/declared-values.js';
 import { compareBox, samplePoints } from './agent-compare.mjs';
-import { perfDelta } from './agent-inspect.mjs';
+import { perfDelta, readBox } from './agent-inspect.mjs';
 import { compareWithFreshBuild } from './agent-rebuild.mjs';
 import { backendClock, backendClockNote, backendHead } from './agent-backend-clock.mjs';
 import { driveStore, faultSpecOf, launchFacts, unsupportedPlatformView } from './agent-launch.mjs';
-import { NO_FAILURES, failureMark, unarranged, churnLines } from './agent-launch-facts.mjs';
+import { NO_FAILURES, failureMark, unarranged, churnLines, leadingFaultStep, runFaultStep } from './agent-launch-facts.mjs';
 export { NO_FAILURES, failureMark, unarranged, churnLines } from './agent-launch-facts.mjs';
 import { macAppGroup, macSandboxed } from './agent-build.mjs';
 import { resolveApp, webDist as defaultWebDist } from './app.mjs';
@@ -126,8 +126,10 @@ export async function layoutExpectation(s, nodes, st) {
     if (!n) return { message: `${said} is absent (no view carries that testId${unopenedHint(nodes)})` };
     if (n.unshown) return { message: `testId "${target}" is in the tree, but ${n.unshown}`, unshown: true };
     const space = (await s.layout(n.id)).node?.space;
-    if (!space?.viewport) return { message: `${said} is unknown: ${space?.unavailable ?? 'the host reports no box for it'}` };
-    const { x, y, w, h } = space.viewport;
+    let box;
+    try { box = readBox(space?.viewport, n.id); } catch (e) { return { message: `${said} is unknown: ${e.message}` }; }
+    if (!box) return { message: `${said} is unknown: ${space?.unavailable ?? 'the host reports no box for it'}` };
+    const { x, y, w, h } = box;
     if (dimension === 'baseline' && !Number.isFinite(space.baseline))
       return { message: `${said} is unknown: the host reports no text baseline for it` };
     const values = { baseline: space.baseline, width: w, height: h, x, left: x, y, top: y, right: x + w, bottom: y + h, centerX: x + w / 2, centerY: y + h / 2 };
@@ -151,7 +153,9 @@ async function paintExpectation(s, st, file) {
   const nodes = (await s.tree()).nodes, node = targetNode(nodes, st.target);
   if (!node) return `no view carries testId "${st.target}"${unopenedHint(nodes)}`;
   if (node.unshown) return `testId "${st.target}" is in the tree, but ${node.unshown}`;
-  const space = (await s.layout(node.id)).node?.space, box = space?.viewport;
+  const space = (await s.layout(node.id)).node?.space;
+  let box;
+  try { box = readBox(space?.viewport, node.id); } catch (e) { return e.message; }
   if (!box) return space?.unavailable ?? `the host reports no viewport box for "${st.target}"`;
   if (st.op === 'expect-screenshot') return compareBox(s, box, resolve(dirname(file), st.reference));
   if (!(st.x >= 0 && st.x < box.w && st.y >= 0 && st.y < box.h))
@@ -477,9 +481,6 @@ export function driveNotes(s, { host, storage, origins = [] }) {
       const menu = paintedMenu((await bounded(s.tree(), 3000))?.nodes, reply.tapped);
       if (menu) note('menu', `the tap opened the popover \`${menu}\` as the agent paints it, in the page; the app presents it as UIKit's pull-down menu, which a drive shows under --touch platform`);
     }
-    // The tap is sent inside the app; a person's click goes through the window server, which may take one under a Mac
-    // window's title bar as a drag of the window (expo/exact#2340).
-    if (op === 'tap' && reply?.windowDrag) note('window-drag', 'the tap pressed a node under the window\'s title bar, in the region AppKit gives the window server to move the window by: a person\'s click there may move the window and reach no node. Without a toolbar the title bar is the window\'s; a title row of the page\'s own is "display_override": ["window-controls-overlay"] in app.json (docs/contract-grammar.md, the title-bar area)');
     // A system sheet held for the agent is drawn by no host: a screenshot of it shows the app alone (euxy port).
     if (op === 'screenshot') {
       const ios = ['ios', 'host-ios'].includes(host), real = ios && s.carrier?.touch === 'platform';
@@ -559,20 +560,31 @@ export function stateHolds(got, step) {
   }
 }
 
-function readStatePath(state, name) {
+/** Resolve a dotted state path without formatting any value on failure. */
+export function resolveStatePath(state, name) {
   const bag = { ...state.resources, ...state.derives, ...state.slots };
   const [root, ...fields] = name.split('.');
-  if (!Object.hasOwn(bag, root)) return { message: `no state named "${root}"` };
+  if (!Object.hasOwn(bag, root)) return { ok: false, kind: 'root', root };
   let value = bag[root], path = root;
   for (const field of fields) {
     if (value === null || typeof value !== 'object' || !Object.hasOwn(value, field)) {
-      const description = value !== null && typeof value === 'object' && !Array.isArray(value)
-        ? `its fields: ${Object.keys(value).join(', ')}` : `it is ${JSON.stringify(value).slice(0, 200)}`;
-      return { message: `${path} has no field "${field}" (${description})` };
+      return { ok: false, kind: 'field', path, field, value };
     }
     value = value[field]; path += `.${field}`;
   }
-  return { value };
+  return { ok: true, value };
+}
+
+export function formatStatePathError(res) {
+  if (res.kind === 'root') return `no state named "${res.root}"`;
+  const description = res.value !== null && typeof res.value === 'object' && !Array.isArray(res.value)
+    ? `its fields: ${Object.keys(res.value).join(', ')}` : `it is ${JSON.stringify(res.value).slice(0, 200)}`;
+  return `${res.path} has no field "${res.field}" (${description})`;
+}
+
+function readStatePath(state, name) {
+  const res = resolveStatePath(state, name);
+  return res.ok ? { value: res.value } : { message: formatStatePathError(res) };
 }
 
 /** Both paths read one state reply. A missing path fails before inequality can negate equality. */
@@ -664,6 +676,15 @@ export function propertyHolds(line, state, previous) {
   }
 }
 
+function positionedTap(step) {
+  if (!step.at || !['press', 'contextmenu', 'dblclick'].includes(step.form)) return null;
+  const form = step.form === 'press' ? '' : step.form;
+  return {
+    operation: `tap ${JSON.stringify(step.target)}${form ? ` ${form}` : ''} at ${step.at.join(' ')}`,
+    options: { ...(form ? { [form]: true } : {}), at: step.at },
+  };
+}
+
 async function propertyFailure(p, line, state, previous, s, file, test, step, index, host) {
   const label = ['boot', 'reload'].includes(step.op) ? step.op
     : step.op === 'clock' ? `clock ${step.arg}`
@@ -671,7 +692,7 @@ async function propertyFailure(p, line, state, previous, s, file, test, step, in
     : step.op === 'fold' ? `fold ${step.degrees}`
     : step.op === 'presence' ? `presence ${step.answer}`
     : step.op === 'ticket' ? (step.text !== undefined ? `type ${JSON.stringify(`@${step.target}`)} ${JSON.stringify(step.text)}` : `tap ${JSON.stringify(`@${step.target}`)} ${/^\S+$/.test(step.choice) ? step.choice : JSON.stringify(step.choice)}`)
-    : `${step.op} ${JSON.stringify(step.target)}${step.op === 'type' ? ` ${JSON.stringify(step.text)}` : ''}`;
+    : (step.op === 'tap' && positionedTap(step)?.operation) || `${step.op} ${JSON.stringify(step.target)}${step.op === 'type' ? ` ${JSON.stringify(step.text)}` : ''}`;
   const location = at => `${at.file}:${at.line}:${at.col}`;
   const out = [`PROPERTY ${JSON.stringify(p.name)} is false on ${host}`,
     `  property line: ${file}:${line.line}`,
@@ -723,7 +744,7 @@ export function faultGrants({ host, url, webDist, env = process.env } = {}) {
   return dist ? fetchOrigins(resolve(dist)) : [];
 }
 
-export async function runTests({ host, browser, file, plan, app, size, env, webDist, device = false, phone, reader, url, seed, locale, formatLocale, timeZone, epoch, platform, failFetch, storage = 'test', touch = 'agent', chrome: bars = 'agent', scale, atEnd, atStep, atLine, atResult, port, running, appServerUrl = running?.url, only, testIndex, replayLaunch, replayShots, ax } = {}) {
+export async function runTests({ host, browser, file, plan, app, size, env, webDist, device = false, phone, reader, url, seed, locale, formatLocale, timeZone, epoch, platform, failFetch, storage = 'test', touch = 'agent', chrome: bars = 'agent', scale, atEnd, atStep, atLine, atResult, port, running, appServerUrl = running?.url, only, testIndex, replayLaunch, replayShots, ax, onMissingCompiler } = {}) {
   const selected = resolveApp(app);
   // The APK carrier runs at the phone's size (agent-stdio.mjs reads `reader` the same way).
   const apk = host === 'android' && (reader ?? !!process.env.EXACT_ANDROID_READER);
@@ -742,7 +763,7 @@ export async function runTests({ host, browser, file, plan, app, size, env, webD
   try { schema = readFileSync(resolve(selected.dir, '../snapback/schema.q'), 'utf8'); } catch { /* No schema beside this app. */ }
   // What `fresh` resets: every loopback origin the app's web build fetches (its net.fetch grants).
   const backends = url ? [] : loopbackOrigins(resolve(webDist));
-  const compiler = contractTool({ targetDir: process.env.CARGO_TARGET_DIR });
+  const compiler = contractTool({ targetDir: process.env.CARGO_TARGET_DIR, onMissing: onMissingCompiler });
   if (!compiler) throw new Error('cannot compile the authored tests without the Contract compiler');
   const c = spawnSync(compiler.cmd, [...compiler.pre, 'test', resolve(file), '--app', selected.dir], { cwd: ROOT, env: compiler.env, encoding: 'utf8' });
   if (c.status !== 0) throw new Error(c.stderr?.trim() || c.error?.message || 'contract test compiler failed');
@@ -799,7 +820,7 @@ export async function runTests({ host, browser, file, plan, app, size, env, webD
     // Advice beside the verdict, never a failure: a `fail fetch` armed before the app's data first loaded (app farm
     // round 2: six builds read the failed first load as a broken app; a client that must sync once cannot open offline).
     const notes = [], shots = []; // `shots`: the paths of the test's own `screenshot` steps (verify --shots copies them)
-    for (const st of granted.length ? t.steps : []) if (['fail-fetch', 'pass-fetch', 'answer-stream', 'pass-stream'].includes(st.op) && !prefixMatchesGrants(st.prefix, granted)) notes.push(`line ${st.line}: \`${st.op.replace('-', ' ')} ${JSON.stringify(st.prefix)}\` names no origin app.ts fetches (its net.fetch grants: ${granted.join(', ')}), so it changes nothing`);
+    for (const st of granted.length ? t.steps : []) if (['fail-fetch', 'pass-fetch', 'hold-fetch', 'release-fetch', 'answer-stream', 'pass-stream'].includes(st.op) && !prefixMatchesGrants(st.prefix, granted)) notes.push(`line ${st.line}: \`${st.op.replace('-', ' ')} ${JSON.stringify(st.prefix)}\` names no origin app.ts fetches (its net.fetch grants: ${granted.join(', ')}), so it changes nothing`);
     const early = (st) => notes.push(`line ${st.line}: \`fail fetch ${JSON.stringify(st.prefix)}\` is armed before the app has loaded its data, so every first load to it fails; a client that must sync once before it works offline (Snapback4's) cannot open its data at all. To test going offline after a load, put \`clock data\` before it; a launch with no network is what it tests as written`);
     for (const st of t.steps) {
       if (st.op === 'before-data') beforeData = true;
@@ -807,15 +828,7 @@ export async function runTests({ host, browser, file, plan, app, size, env, webD
       else if (st.op === 'signed-in') sessions.push(st);
       else if (st.op === 'secret') secrets.push(st);
       else if (st.op === 'stored') stored.push([st.window ? '#window.' + st.name : st.name, st.json]);
-      else if (st.op === 'fail-fetch') { early(st); facts.failFetch = [facts.failFetch, st.times == null ? st.prefix : `${st.prefix}\t${st.times}`].filter(Boolean).join('\n'); if (st.times != null) armed.set(st.prefix, st.line); }
-      else if (st.op === 'fail-source') {
-        facts.failFetch = [facts.failFetch, faultSpecOf([{ family: 'source', prefix: st.source, ...(st.message != null ? { message: st.message } : {}), times: st.times ?? null, left: st.times ?? null, hits: 0, failureHits: 0, armed: true }])].filter(Boolean).join('\n');
-        if (st.times != null) armedSources.set(st.source, st.line);
-      }
-      else if (st.op === 'answer-source') {
-        facts.failFetch = [facts.failFetch, faultSpecOf([{ family: 'source', prefix: st.source, hasAnswer: true, answer: JSON.parse(st.json), times: null, left: null, hits: 0, failureHits: 0, armed: true }])].filter(Boolean).join('\n');
-      }
-      else if (st.op === 'answer-fetch' || st.op === 'answer-stream') facts.failFetch = [facts.failFetch, faultSpecOf([st.op === 'answer-stream' ? { family: 'stream', prefix: st.prefix, method: st.method, hits: 0, armed: true, stream: st.stream } : { prefix: st.prefix, method: st.method, hits: 0, armed: true, response: st.response }])].filter(Boolean).join('\n');
+      else if (leadingFaultStep(st, facts, armed, armedSources, early)) {}
       else if (st.op === 'size') facts.size = [st.width, st.height];
       else if (st.op === 'at') opensAt = st.value;
       else if (st.op === 'prefer-extension') retainSubstitute(st);
@@ -1028,7 +1041,7 @@ export async function runTests({ host, browser, file, plan, app, size, env, webD
       };
       // Before an input while counted faults are outstanding: those that fired leave the check, so a press the app
       // answers with `close()` cannot take an unfired one's evidence with it (LLP 1103 D3).
-      const INPUTS = new Set(['tap', 'tap-listed', 'drag', 'type', 'key', 'pick', 'authorize', 'presence', 'ticket', 'clipboard', 'resize', 'fold', 'rotate', 'back']);
+      const INPUTS = new Set(['tap', 'tap-listed', 'drag', 'type', 'key', 'pick', 'authorize', 'presence', 'ticket', 'clipboard', 'resize', 'fold', 'rotate', 'keyboard-height', 'await-keyboard', 'back']);
       const settleFired = async () => {
         if (!armed.size && !armedSources.size) return;
         const faults = (await s.state()).faults ?? [];
@@ -1048,6 +1061,7 @@ export async function runTests({ host, browser, file, plan, app, size, env, webD
       // The test's last line, a `perf` block's steps included.
       const last = Math.max(...t.steps.flatMap((x) => [x.line, ...(x.steps ?? []).map((y) => y.line)]));
       const runStep = async (st, n, at) => {
+        current = st.line;
         atLine?.({ name: t.name, index, line: st.line, last, op: st.op });
         if (n < leading) return;
         if (INPUTS.has(st.op)) await settleFired();
@@ -1070,52 +1084,13 @@ export async function runTests({ host, browser, file, plan, app, size, env, webD
             }
             break;
           case 'prefer': if (n >= leading) await prefer(st); break;
-          // A driver fault (LLP 1103): a leading one was a launch line; a later one arms (or re-arms) now, a `pass` stops it.
-          case 'fail-fetch': {
-            if (n < leading) break;
-            // Under `before data` nothing has loaded until a clock step (or a reload) waits for it.
-            if (beforeData && !loaded) early(st);
-            await unfired(st.prefix);
-            const r = await s.op({ op: 'prefer', faults: { fail: st.prefix, ...(st.times != null ? { times: st.times } : {}) } });
-            if (r?.error) throw new Error(r.error);
-            if (st.times != null) armed.set(st.prefix, st.line);
+          // Driver faults, fixtures and holds (LLP 1103, LLP 1158.000).
+          case 'fail-fetch': case 'answer-fetch': case 'pass-fetch':
+          case 'hold-fetch': case 'release-fetch':
+          case 'fail-source': case 'pass-source': case 'answer-source':
+          case 'answer-stream': case 'pass-stream': case 'drop-stream':
+            await runFaultStep(st, { s, n, leading, beforeData, loaded, host, early, unfired, unfiredSource, armed, armedSources, data });
             break;
-          }
-          case 'answer-fetch': {
-            if (n < leading) break;
-            if (st.method === undefined) await unfired(st.prefix);
-            const r = await s.op({ op: 'prefer', faults: { answer: st.prefix, method: st.method, response: st.response } });
-            if (r?.error) throw new Error(r.error);
-            break;
-          }
-          case 'pass-fetch': { const r = await s.op({ op: 'prefer', faults: { pass: st.prefix } }); if (r?.error) throw new Error(r.error); break; }
-          case 'fail-source': {
-            if (n < leading) break;
-            await unfiredSource(st.source);
-            const r = await s.op({ op: 'prefer', faults: { failSource: st.source, ...(st.message != null ? { message: st.message } : {}), ...(st.times != null ? { times: st.times } : {}) } });
-            if (r?.error) throw new Error(r.error);
-            if (st.times != null) armedSources.set(st.source, st.line);
-            break;
-          }
-          case 'pass-source': { const r = await s.op({ op: 'prefer', faults: { passSource: st.source } }); if (r?.error) throw new Error(r.error); break; }
-          case 'answer-source': {
-            if (n < leading) break;
-            const r = await s.op({ op: 'prefer', faults: { answerSource: st.source, value: JSON.parse(st.json) } });
-            if (r?.error) throw new Error(r.error);
-            if (!beforeData || loaded) await data();
-            break;
-          }
-          case 'answer-stream': { if (n < leading) break; const r = await s.op({ op: 'prefer', faults: { answerStream: st.prefix, method: st.method, stream: st.stream } }); if (r?.error) throw new Error(r.error); break; }
-          case 'pass-stream': { const r = await s.op({ op: 'prefer', faults: { passStream: st.prefix } }); if (r?.error) throw new Error(r.error); break; }
-          case 'drop-stream': {
-            const r = await s.op({ op: 'prefer', faults: { dropStream: st.prefix } }).catch(e => {
-              if (e.reply?.error) throw new Error(e.reply.error);
-              throw e;
-            });
-            if (r?.error) throw new Error(r.error);
-            if (r?.dropped !== true) throw new Error(`drop stream is unavailable on ${host}`);
-            break;
-          }
           case 'scroll': {
             const node = await s.find(st.target);
             await s.reveal(node.id);
@@ -1123,7 +1098,7 @@ export async function runTests({ host, browser, file, plan, app, size, env, webD
           }
           // The driver's `tap` forms (feed F10): `into` brings a virtualized list's row into view by its key.
           case 'tap': {
-            const opts = st.form === 'into' ? { into: { key: st.key } }
+            const opts = positionedTap(st)?.options ?? (st.form === 'into' ? { into: { key: st.key } }
               : st.form === 'pinch' ? { pinch: st.scale, ...(st.at ? { at: st.at } : {}) }
               : st.form === 'dblclick' && st.touch ? { dblclick: true, touch: true }
               : st.form === 'swipe' ? { swipe: st.direction, ...(st.at ? { at: st.at } : {}) }
@@ -1132,20 +1107,20 @@ export async function runTests({ host, browser, file, plan, app, size, env, webD
               : st.form === 'drop' ? { drop: st.files.map((f) => resolve(dirname(file), f)), ...(st.text != null ? { text: st.text } : {}), ...(st.url != null ? { url: st.url } : {}) }
               : st.form === 'mediasession' ? { mediaSession: st.action, ...(st.seconds != null ? { seconds: st.seconds } : {}) }
               : st.form !== 'press' ? { [st.form]: true }
-              : st.modifiers ? { modifiers: st.modifiers } : undefined;
+              : st.modifiers ? { modifiers: st.modifiers } : undefined);
             delivered(await s.tap(st.target, opts)); input = st.line; break;
           }
           // MIDI (LLP 1125 §4): the ports a request finds, and a message from an input now.
           case 'prefer-midi': { const r = await s.op({ op: 'prefer', midi: { ...(st.state ? { state: st.state } : {}), ...(st.inputs ? { inputs: st.inputs } : {}), ...(st.outputs ? { outputs: st.outputs } : {}) } }); if (r?.error) throw new Error(r.error); await s.clock('settle'); break; }
           case 'tap-midi': delivered(await s.tap(null, { midi: st.clock ? { input: st.input, clock: st.clock } : { input: st.input, data: st.data } })); input = st.line; break;
           case 'drag': {
-            const drag = { ...(st.to != null ? { to: st.to, ...(st.at ? { at: st.at } : {}) } : { dx: st.dx, dy: st.dy }), ...(st.from ? { from: st.from } : {}), ...(st.mouse ? { mouse: true } : {}), ...(st.press != null ? { press: st.press } : {}), ...(st.over != null ? { over: st.over } : {}), ...(st.hold != null ? { hold: st.hold } : {}) };
-            if (st.into != null) drag.into = st.into;
-            if (st.modifiers) drag.modifiers = st.modifiers;
-            const reads = (ops) => ops.map((op) => () => duringOp(s, op));
-            if (st.during?.length) drag.during = reads(st.during);
-            if (st.path) drag.path = st.path.map(({ during, ...leg }) => ({ ...leg, ...(during ? { during: reads(during) } : {}) }));
-            delivered(await s.tap(st.target, { drag })); input = st.line; break;
+            const { drag, checkpoints } = planDragStep(s, st);
+            const reply = await s.tap(st.target, { drag });
+            delivered(reply);
+            for (const message of evaluateDragCheckpoints(checkpoints, reply, { resolveStatePath, formatStatePathError, stateExpectation, treeExpectation, textExpectation }, { to: st.to != null })) {
+              failures.push(`${at}: ${message}`);
+            }
+            input = st.line; break;
           }
           case 'type': {
             // `append`: after the field's value as the tree shows it, the text a keyboard would add (feed F8).
@@ -1217,6 +1192,8 @@ export async function runTests({ host, browser, file, plan, app, size, env, webD
           // shows changes until it reads again.
           case 'request': await serverRequest(server, st); unpolled = st.line; break;
           case 'rotate': delivered(await s.rotate(st.orientation)); input = st.line; break;
+          case 'keyboard-height': delivered(await s.keyboardHeight(st.clear ? null : st.points)); input = st.line; break;
+          case 'await-keyboard': delivered(await s.awaitKeyboard(st.overlap)); input = st.line; break;
           case 'fold': {
             const r = await s.fold(st.degrees);
             delivered(r);
@@ -1363,6 +1340,7 @@ export async function runTests({ host, browser, file, plan, app, size, env, webD
             const under = new Map();
             for (const name of new Set(named)) if (!components.has(name)) { try { under.set(name, await s.perf(name)); } catch { /* neither a component nor a view on screen: its expect says so */ } }
             for (const inner of st.steps) await runStep(inner, Infinity, `${t.name}: line ${inner.line}`);
+            current = st.line;
             measured = { line: st.line, components, whole: perfDelta(whole, await s.perf()), under: new Map() };
             for (const [name, before] of under) measured.under.set(name, perfDelta(before, await s.perf(name)));
             break;
@@ -1397,7 +1375,6 @@ export async function runTests({ host, browser, file, plan, app, size, env, webD
       for (const [n, st] of (failures.length ? [] : t.steps).entries()) {
         const at = `${t.name}: line ${st.line}`;
         if (closedAt != null) { failures.push(`${at}: the window closed at line ${closedAt}, so nothing after it runs`); break; }
-        current = st.line;
         try {
           await runStep(st, n, at);
           if (atStep && closedAt == null && (INPUTS.has(st.op) || st.op === 'reload')) {
@@ -1406,7 +1383,7 @@ export async function runTests({ host, browser, file, plan, app, size, env, webD
             if (next === 'stop' || next === 'done') break;
           }
         } catch (e) {
-          failures.push(`${at}: ${e.message}`);
+          failures.push(`${t.name}: line ${current}: ${e.message}`);
           break;
         }
       }

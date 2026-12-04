@@ -2985,3 +2985,54 @@ percentage of padding as a flex, block and grid item, in flow and absolute,
 as a leaf and as a container, at the root, along a flex line, and in
 `content-box` sizing; and `kernel/tests/segmented_native.rs`, the segmented
 groups the kernel sizes through it.
+
+## Patch 98: a calculation with no basis is resolved against 0 — to upstream
+
+`ResolveOrZero` resolves a calculation against a basis of 0 where it is given
+none, as a percentage alone already counts 0 there. A cyclic percentage in a
+padding or margin resolves against 0 for an intrinsic size contribution
+([CSS Box Sizing 3 §5.2.1](https://www.w3.org/TR/css-sizing-3/#cyclic-percentage-contribution)),
+so in a box sized by its content `calc(10% + 8px)` counts 8 and
+`min(10%, 8px)` 0. Upstream counts 0 for the whole calculation. `MaybeResolve`
+still answers `None`, so an inset or a size with no basis stays `auto`.
+
+A grid's calculated gap is not covered: its gutter is a track, which
+`definite_value` sizes, and counts 0 in the grid's intrinsic size. The kernel
+lowers a gap to a length, so none reaches the engine from it.
+
+**Held by** `kernel/tests/it/browser_intrinsic.rs` (the calculated padding
+and margin cases of `fixtures/browser_intrinsic.tsv`, measured in Chromium
+159: under a block, a flex row, a flex column and a grid, each sized as a
+row's item and as a `max-content` box),
+`kernel/src/kernel/reservation_tests.rs`
+`a_reservation_added_to_a_percentage_padding_counts_in_an_intrinsic_width`,
+and `util::resolve::tests::calc_without_basis` for each of the three types.
+
+## Patch 99: cache lookup packing, block scratch pool, and redundant flex/resolve work — to upstream
+
+`src/tree/cache.rs` and `src/tree/taffy_tree.rs` pack `CacheKey`'s definiteness,
+margin-collapsibility and sizing-mode flags into a single `u8`, bail out on empty
+cache slots before reading `node.style` or constructing a `CacheKey`, compute
+`indefinite_offer` lazily only when a known dimension is indefinite, fold parent-size
+and axis checks into two `u64` compares, and guard `last_used_pass` and
+`recently_used_entries` updates so hits skip redundant atomic RMW writes when the
+pass stamp or bit already matches.
+
+`src/compute/block.rs` pools `Vec<BlockItem>` scratch buffers in a thread-local stack
+capped at 32 (mirroring Patch 4's `flex_item_scratch`), pre-reserves `child_count`,
+fills items in a direct loop, and tracks `has_keyword_bounds`, `has_out_of_flow` and
+`has_hidden` flags to skip empty pre-layout keyword and post-layout child scans.
+
+`src/compute/flexbox.rs`, `flexbox/main_size.rs`, `flexbox/cross_size.rs` and
+`flexbox/placed.rs` pass container padding, border and raw min/max bounds from
+`compute_flexbox_layout` into `compute_preliminary`/`compute_constants` when the
+container has no keyword bounds, pre-reserve and push `FlexItem` directly in
+`generate_anonymous_flex_items` instead of `Vec::spec_extend` over `.filter()`, cache
+`flex_basis`, `box_sizing`, replaced and `min-width: auto` flags on `FlexItem` so
+main/cross passes skip repeated `child_style` lookups on non-ratio items, and skip
+empty pre-layout ratio/keyword and post-layout out-of-flow/hidden child scans. `src/util/resolve.rs`,
+`src/compute/ratio.rs` and `src/compute/mod.rs` inline hot dimension resolution and
+use `CompactLength`'s `KEYWORD_BIT`/`PERCENTAGE_BIT` bit layout directly.
+
+All `bench/layout` digests stay bitwise identical; every `exact-kernel` layout and
+differential suite passes.

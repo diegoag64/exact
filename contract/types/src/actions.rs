@@ -2,7 +2,7 @@
 //! block-scoped, immutable `let` locals of LLP 1035.005.000 D2.
 
 use super::{calls, checks, err, infer, ComponentTypes, Ref, Scope, Shapes, Sink, Ty, TypeError};
-use contract_syntax::{Component, Expr, Span, Stmt};
+use contract_syntax::{Action, Component, Expr, Span, Stmt};
 
 /// The `let`s a block sees: those in force (declared above, in it or a
 /// block around it) and those declared below, which it may not read yet.
@@ -17,7 +17,7 @@ struct Lets<'a> {
 /// bodies and handlers: a scan for each of them is quadratic in a large root.
 pub(super) struct Names<'c> {
     /// The component the names are of.
-    pub(super) c: &'c Component,
+    c: &'c Component,
     states: std::collections::HashMap<&'c str, usize>,
     mutations: std::collections::HashMap<&'c str, usize>,
     pub(super) actions: std::collections::HashMap<&'c str, usize>,
@@ -42,16 +42,14 @@ impl<'c> Names<'c> {
 }
 
 /// Check an action's body, recording each statement's refusal and moving
-/// on. `lifted` is a child's action expanded into the root: its names were
-/// checked in the child's own scope, where a `let` shadows nothing, and it
-/// may spell a root name the child never saw.
+/// on. A lifted action's `let` may spell a root name its child never saw.
 pub(super) fn check_body(
-    stmts: &[Stmt],
+    action: &Action,
     scope: &Scope,
-    lifted: bool,
     names: &Names<'_>,
     ct: &mut ComponentTypes,
     shapes: &Shapes,
+    bindings: &calls::Bindings<'_>,
     sink: &mut Sink,
 ) -> Vec<usize> {
     let mut cx = Cx {
@@ -60,10 +58,11 @@ pub(super) fn check_body(
         ct,
         shapes,
         sink,
-        lifted,
+        lifted: action.name.contains('#'),
+        bindings,
         written: Vec::new(),
     };
-    cx.block(stmts, scope, &Lets::default());
+    cx.block(&action.body, scope, &Lets::default());
     cx.written
 }
 
@@ -74,6 +73,7 @@ struct Cx<'c, 's> {
     shapes: &'c Shapes,
     sink: &'s mut Sink,
     lifted: bool,
+    bindings: &'c calls::Bindings<'c>,
     written: Vec<usize>,
 }
 
@@ -183,11 +183,7 @@ impl Cx<'_, '_> {
                         let t = infer(expr, scope, shapes)?;
                         let mt = Ty::Option(Box::new(self.ct.mutations[mi].clone()));
                         if !super::enums::accepts_expr(&mt, expr, &t, scope, shapes) {
-                            return err(
-                                "type-assign",
-                                super::enums::assignment_error(target, &mt, expr, &t),
-                                *span,
-                            );
+                            return assign_error(target, &mt, expr, &t, *span, shapes);
                         }
                         return Ok(());
                     }
@@ -200,11 +196,7 @@ impl Cx<'_, '_> {
                 let t = infer(expr, scope, shapes)?;
                 if super::enums::contains(&self.ct.slots[si]) {
                     if !super::enums::accepts_expr(&self.ct.slots[si], expr, &t, scope, shapes) {
-                        return err(
-                            "type-assign",
-                            super::enums::assignment_error(target, &self.ct.slots[si], expr, &t),
-                            *span,
-                        );
+                        return assign_error(target, &self.ct.slots[si], expr, &t, *span, shapes);
                     }
                     self.written.push(si);
                     return Ok(());
@@ -215,11 +207,7 @@ impl Cx<'_, '_> {
                         self.written.push(si);
                     }
                     None => {
-                        return err(
-                            "type-assign",
-                            super::enums::assignment_error(target, &self.ct.slots[si], expr, &t),
-                            *span,
-                        )
+                        return assign_error(target, &self.ct.slots[si], expr, &t, *span, shapes)
                     }
                 }
             }
@@ -231,7 +219,15 @@ impl Cx<'_, '_> {
                     for arg in args {
                         params.push(crate::source_argument(arg, name, scope, shapes)?);
                     }
-                    return crate::record_source(self.ct, name, params, Ty::Unit, false, *span);
+                    return crate::record_source(
+                        self.ct,
+                        name,
+                        params,
+                        Ty::Unit,
+                        false,
+                        *span,
+                        shapes,
+                    );
                 }
                 // An action prop or injected action, called anywhere (LLP
                 // 1089 D1, D7): its arguments here, against its declared
@@ -249,7 +245,15 @@ impl Cx<'_, '_> {
                 return checks::check_command(name, args, scope, shapes, &c.name, *span);
             }
             Stmt::Call { .. } => {
-                return calls::check(stmt, self.lifted, self.names, self.ct, scope, shapes)
+                return calls::check(
+                    stmt,
+                    self.lifted,
+                    self.names,
+                    self.ct,
+                    scope,
+                    shapes,
+                    self.bindings,
+                )
             }
             Stmt::Send {
                 target,
@@ -288,7 +292,7 @@ impl Cx<'_, '_> {
                     });
                 }
                 let result = self.ct.mutations[mi].clone();
-                crate::record_source(self.ct, source, params, result, false, *span)?;
+                crate::record_source(self.ct, source, params, result, false, *span, shapes)?;
             }
             Stmt::Refresh { target, span } => {
                 if !c.resources.iter().any(|r| &r.name == target) {
@@ -321,7 +325,7 @@ impl Cx<'_, '_> {
                 subject,
                 some,
                 none,
-                ..
+                span,
             } => {
                 let ts = infer(subject, scope, shapes)?;
                 let Ty::Option(inner) = ts else {
@@ -331,6 +335,18 @@ impl Cx<'_, '_> {
                         subject.span(),
                     );
                 };
+                crate::value_match::block_cases(
+                    &some.0,
+                    &inner,
+                    some.1.first(),
+                    |s| match s {
+                        Stmt::If {
+                            cond, otherwise, ..
+                        } => Some((cond, otherwise.first())),
+                        _ => None,
+                    },
+                    *span,
+                )?;
                 let mut inner_scope = scope.clone();
                 inner_scope.push(vec![(some.0.clone(), Ref::Local(0), (*inner).clone())]);
                 self.block(&some.1, &inner_scope, lets);
@@ -388,4 +404,23 @@ fn names<'e>(e: &'e Expr, bound: &mut Vec<&'e str>, out: &mut Vec<(&'e str, Span
         names(child, bound, out);
         bound.truncate(depth);
     }
+}
+
+fn assign_error(
+    target: &str,
+    want: &Ty,
+    expr: &Expr,
+    have: &Ty,
+    span: Span,
+    shapes: &Shapes,
+) -> Result<(), TypeError> {
+    err(
+        "type-assign",
+        format!(
+            "{}{}",
+            super::enums::assignment_error(target, want, expr, have),
+            super::records::nominal_note(want, have, shapes)
+        ),
+        span,
+    )
 }

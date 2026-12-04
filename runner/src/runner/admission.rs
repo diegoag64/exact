@@ -2,7 +2,7 @@
 //! a separate failure queue. Supersession drops them with the old ticket.
 use super::{CommitReceipt, DataSource, Outcome, Runner, RunnerError, Target};
 use crate::failure::Failure;
-use crate::FailureKind;
+use crate::{FailureKind, Value};
 
 impl<D: DataSource> Runner<D> {
     /// Ask `which` resources again in one commit — what a host fact that
@@ -223,6 +223,7 @@ impl<D: DataSource> Runner<D> {
             let ticket = self.module_aborts.remove(0);
             // A pump may answer the abort before it takes queued requests.
             self.requests.retain(|r| r.ticket != ticket);
+            self.remove_held_fetch(ticket);
             self.explicit_aborts.push(ticket);
             // Kept module work is answered aborted too: its cancelled reply
             // never comes, and the let-go answer's continuation hears this
@@ -355,16 +356,37 @@ impl<D: DataSource> Runner<D> {
         target: Target,
         why: Failure,
     ) -> Result<Option<CommitReceipt>, RunnerError> {
-        let (failed_args, ask_again, write, upload, sent) = self
+        let failed = self
             .pending
             .iter()
             .find(|p| p.ticket == ticket)
-            .map(|p| (Some(p.args.clone()), p.ask_again, p.write, p.upload, p.sent))
+            .map(|p| {
+                // A sent upload's failure stands at the arguments its resource asks (its
+                // mark's); any other is recorded at those its source was asked at.
+                let args = if p.sent { &p.args } else { p.source_args() };
+                (Some(args.to_vec()), p.ask_again, p.write, p.upload, p.sent)
+            })
             .unwrap_or_default();
         self.pending.retain(|p| p.ticket != ticket);
         self.forget_ticket(target);
         self.forgot = true;
         self.sync_pending_flags();
+        self.fail_target(ticket, target, why, failed)
+    }
+
+    fn fail_target(
+        &mut self,
+        ticket: u64,
+        target: Target,
+        why: Failure,
+        (failed_args, ask_again, write, upload, sent): (
+            Option<Vec<Value>>,
+            super::resources::AskAgain,
+            Option<u64>,
+            bool,
+            bool,
+        ),
+    ) -> Result<Option<CommitReceipt>, RunnerError> {
         let name = self.target_name(target);
         // Why, on the line the test runner quotes for a mutation (which has
         // no `state.failed`): sb4 farm wave 6, E3.

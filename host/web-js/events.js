@@ -18,6 +18,8 @@ import {
   contextAt,
   liveById,
   isInputClick,
+  keyboardInset,
+  onKeyboard,
 } from './navigation.js';
 import { Owner, onEnd, onMount, Origin, Media, inflight, Sounds, Flushing, FocusQueue, commit, Writes, Finishes, deferForReplacement } from './rt.js';
 import { clock, advanceBeforeInput } from './clock.js';
@@ -34,12 +36,15 @@ export let KeyEvent = null,
 // run as `app` while the page shows (`asShown`), keeping no cause of their own while hidden.
 const OBSERVED = new Set([
   'load', 'beforeunload', 'midimessage', 'framenavigation', 'framecapture', 'transformgeometry',
+  'keyboardgeometrychange',
   'loadedmetadata', 'durationchange', 'timeupdate', 'play', 'playing', 'pause', 'ended', 'waiting',
   'seeking', 'seeked', 'ratechange', 'volumechange', 'canplay', 'fullscreenchange',
 ]);
 /** A loaded piece's own handling of an event (files.js's file input): true when handled. */
 export const OnHooks = {};
 export function on(e, kind, f, bind) {
+  // Server renders emit static `data-exact-on` and dispatch no browser events.
+  if (globalThis.__exactRender) return;
   // The runner's dispatch_at fires what is due at the event's time first (a focus's `then` before the input); a refusal
   // still lets the event run.
   let received;
@@ -552,11 +557,36 @@ export const onClipboard = (e, kind, f, l) => {
   return l(kind, handler);
 };
 export const onToggle = (e, kind, f, l) => l(kind, ev => f([ev.oldState, ev.newState]));
+// @ref LLP 1039 D11 — `keyboardgeometrychange` on the root `main`, dispatched after D9 commits when overlap changes.
+let keyboardListener = null, announcedKeyboard = 0;
+export function notifyKeyboardGeometry() {
+  const next = keyboardInset();
+  if (next === announcedKeyboard) return;
+  announcedKeyboard = next;
+  const active = keyboardListener;
+  if (active && active.e.isConnected && !active.own?.gone) active.f([next]);
+}
+export const onKeyboardGeometry = (e, kind, f) => {
+  if (globalThis.__exactRender) return;
+  const entry = { e, f, own: Owner };
+  keyboardListener = entry;
+  onEnd(() => { if (keyboardListener === entry) keyboardListener = null; });
+  const ex = (globalThis.exact ??= {});
+  if (!ex.keyboardChanged) {
+    const changed = () => {
+      if (!deferForReplacement(changed)) notifyKeyboardGeometry();
+    };
+    ex.keyboardChanged = changed;
+    globalThis.visualViewport?.addEventListener('resize', changed);
+    onKeyboard(changed);
+  }
+};
 // a capture's `FrameCapture`, always the refusal (frame-navigation.js, LLP 1020.002 D7)
 export const onFrameCapture = (e, kind, f, l) =>
   l('exactcapture', ev => f(['path', 'width', 'height', 'error', 'message'].map(k => ev.detail[k])));
 // an iframe's navigation records, the subset a page sees (frame-navigation.js, LLP 1020.002 D2)
 export const onFrameNavigation = (e, kind, f) => {
+  if (globalThis.__exactRender) return;
   inflight.n++;
   import('./frame-navigation.js')
     .then(m =>
@@ -572,12 +602,14 @@ export const onAtompress = (e, kind, f, l) =>
     if (Array.isArray(ev.detail)) f(ev.detail);
   });
 export const onSelectionChange = (e, kind, f, l) => {
+  if (globalThis.__exactRender) return;
   return sourceField(e)
     ? l(kind, () => f(inputRecord(e, e.value, false)))
     : onEnd(onSelection(e, (text, a, b, rects) => f([text, a, b, rects])));
 };
 /** `select`: the editor's selection facts (runner Event::Select); a field's `InputEvent` (x2apps codeedit #2). */
 export function onSelect(e, f) {
+  if (globalThis.__exactRender) return;
   e.$select = f;
   e.addEventListener('select', () => {
     if (textField(e)) f(inputRecord(e, e.value, false));
@@ -605,6 +637,7 @@ function inputRecord(e, value, checked, event) {
  * (macOS consumes the click too); a text field's edit menu stays the browser's (navigation.js `editMenu`), and a
  * disabled or inert node opens nothing. */
 export function cp(e) {
+  if (globalThis.__exactRender) return;
   e.addEventListener('contextmenu', ev => {
     if (
       ev.$cp ||
@@ -620,7 +653,8 @@ export function cp(e) {
     contextAt(ev, () => {
       if (!e.isConnected || e.matches(':disabled') || inertAncestor(e)) return;
       const p = liveById(e.getAttribute('contextpopover') ?? '');
-      if (p && !p.matches(':popover-open')) return [p, e];
+      // An engine that does not know `:popover-open` has no popover open
+      if (p && !((globalThis.CSS?.supports?.("selector(:popover-open)") ?? true) && p.matches(':popover-open'))) return [p, e];
     });
   });
 }

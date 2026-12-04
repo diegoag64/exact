@@ -418,12 +418,58 @@ pub(crate) fn blur(mut img: Img, sx: f32, sy: f32) -> Img {
 fn pass(px: &mut [f32], len: usize, lines: usize, step: usize, stride: usize, sigma: f32) {
     let mut line = vec![0.0f32; len * 4];
     let mut tmp = vec![0.0f32; len * 4];
+    let small_kernel = (sigma < 2.0).then(|| {
+        let r = (sigma * 3.0).ceil() as isize;
+        let weights: Vec<f32> = (-r..=r)
+            .map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp())
+            .collect();
+        let total: f32 = weights.iter().sum();
+        (r, weights, total)
+    });
     for l in 0..lines {
         let base = l * stride;
         for i in 0..len {
             line[i * 4..i * 4 + 4].copy_from_slice(&px[base + i * step..base + i * step + 4]);
         }
-        if sigma >= 2.0 {
+        if let Some((r, weights, total)) = small_kernel.as_ref() {
+            let r = *r;
+            let total = *total;
+            #[cfg(target_arch = "aarch64")]
+            let used_neon = if has_neon() {
+                // SAFETY: `has_neon()` verified NEON support; `line`/`tmp` have `len * 4` floats.
+                #[allow(unsafe_code)]
+                unsafe {
+                    convolve_small_neon(&line, &mut tmp, len, r, weights, total);
+                }
+                true
+            } else {
+                false
+            };
+            #[cfg(not(target_arch = "aarch64"))]
+            let used_neon = false;
+            if !used_neon {
+                for i in 0..len as isize {
+                    let mut acc = [0.0f32; 4];
+                    for (k, &wgt) in weights.iter().enumerate() {
+                        let j = i + k as isize - r;
+                        if j < 0 || j >= len as isize {
+                            continue;
+                        }
+                        let off = j as usize * 4;
+                        acc[0] += line[off] * wgt;
+                        acc[1] += line[off + 1] * wgt;
+                        acc[2] += line[off + 2] * wgt;
+                        acc[3] += line[off + 3] * wgt;
+                    }
+                    let out = i as usize * 4;
+                    tmp[out] = acc[0] / total;
+                    tmp[out + 1] = acc[1] / total;
+                    tmp[out + 2] = acc[2] / total;
+                    tmp[out + 3] = acc[3] / total;
+                }
+            }
+            std::mem::swap(&mut line, &mut tmp);
+        } else {
             let d =
                 (sigma * 3.0 * (2.0 * std::f32::consts::PI).sqrt() / 4.0 + 0.5).floor() as usize;
             let d = d.max(1);
@@ -439,28 +485,6 @@ fn pass(px: &mut [f32], len: usize, lines: usize, step: usize, stride: usize, si
                 boxed(&line, &mut tmp, len, d / 2, d / 2);
                 std::mem::swap(&mut line, &mut tmp);
             }
-        } else {
-            let r = (sigma * 3.0).ceil() as isize;
-            let weights: Vec<f32> = (-r..=r)
-                .map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp())
-                .collect();
-            let total: f32 = weights.iter().sum();
-            for i in 0..len as isize {
-                let mut acc = [0.0f32; 4];
-                for (k, wgt) in weights.iter().enumerate() {
-                    let j = i + k as isize - r;
-                    if j < 0 || j >= len as isize {
-                        continue;
-                    }
-                    for c in 0..4 {
-                        acc[c] += line[j as usize * 4 + c] * wgt;
-                    }
-                }
-                for c in 0..4 {
-                    tmp[i as usize * 4 + c] = acc[c] / total;
-                }
-            }
-            std::mem::swap(&mut line, &mut tmp);
         }
         for i in 0..len {
             px[base + i * step..base + i * step + 4].copy_from_slice(&line[i * 4..i * 4 + 4]);
@@ -468,30 +492,119 @@ fn pass(px: &mut [f32], len: usize, lines: usize, step: usize, stride: usize, si
     }
 }
 
-/// A box blur over `[i − left, i + right]`, transparent past the ends.
-fn boxed(src: &[f32], dst: &mut [f32], len: usize, left: usize, right: usize) {
-    let size = (left + right + 1) as f32;
-    let mut acc = [0.0f32; 4];
-    // The window for i = 0 is [−left, right].
-    for j in 0..=right.min(len.saturating_sub(1)) {
-        for c in 0..4 {
-            acc[c] += src[j * 4 + c];
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn has_neon() -> bool {
+    #[cfg(target_vendor = "apple")]
+    {
+        true
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        std::arch::is_aarch64_feature_detected!("neon")
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[allow(unsafe_code)]
+unsafe fn convolve_small_neon(
+    line: &[f32],
+    tmp: &mut [f32],
+    len: usize,
+    r: isize,
+    weights: &[f32],
+    total: f32,
+) {
+    use std::arch::aarch64::*;
+    assert!(line.len() >= len * 4 && tmp.len() >= len * 4);
+    let vtotal = vdupq_n_f32(total);
+    let lp = line.as_ptr();
+    let tp = tmp.as_mut_ptr();
+    for i in 0..len as isize {
+        let mut acc = vdupq_n_f32(0.0);
+        for (k, &wgt) in weights.iter().enumerate() {
+            let j = i + k as isize - r;
+            if j < 0 || j >= len as isize {
+                continue;
+            }
+            let px4 = vld1q_f32(lp.add(j as usize * 4));
+            acc = vaddq_f32(acc, vmulq_f32(px4, vdupq_n_f32(wgt)));
         }
+        vst1q_f32(tp.add(i as usize * 4), vdivq_f32(acc, vtotal));
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[allow(unsafe_code)]
+unsafe fn boxed_neon(
+    src: &[f32],
+    dst: &mut [f32],
+    len: usize,
+    left: usize,
+    right: usize,
+    size: f32,
+) {
+    use std::arch::aarch64::*;
+    assert!(src.len() >= len * 4 && dst.len() >= len * 4);
+    let mut acc = vdupq_n_f32(0.0);
+    let vsize = vdupq_n_f32(size);
+    let sp = src.as_ptr();
+    let dp = dst.as_mut_ptr();
+    for j in 0..=right.min(len - 1) {
+        acc = vaddq_f32(acc, vld1q_f32(sp.add(j * 4)));
     }
     for i in 0..len {
-        for c in 0..4 {
-            dst[i * 4 + c] = acc[c] / size;
-        }
+        vst1q_f32(dp.add(i * 4), vdivq_f32(acc, vsize));
         let add = i + right + 1;
         if add < len {
-            for c in 0..4 {
-                acc[c] += src[add * 4 + c];
-            }
+            acc = vaddq_f32(acc, vld1q_f32(sp.add(add * 4)));
         }
         if i >= left {
-            let sub = i - left;
+            acc = vsubq_f32(acc, vld1q_f32(sp.add((i - left) * 4)));
+        }
+    }
+}
+
+/// A box blur over `[i − left, i + right]`, transparent past the ends.
+fn boxed(src: &[f32], dst: &mut [f32], len: usize, left: usize, right: usize) {
+    if len == 0 {
+        return;
+    }
+    let size = (left + right + 1) as f32;
+    #[cfg(target_arch = "aarch64")]
+    if has_neon() {
+        // SAFETY: `has_neon()` verified NEON support; `boxed_neon` asserts slice lengths.
+        #[allow(unsafe_code)]
+        unsafe {
+            boxed_neon(src, dst, len, left, right, size);
+        }
+        return;
+    }
+    {
+        let mut acc = [0.0f32; 4];
+        // The window for i = 0 is [−left, right].
+        for j in 0..=right.min(len.saturating_sub(1)) {
             for c in 0..4 {
-                acc[c] -= src[sub * 4 + c];
+                acc[c] += src[j * 4 + c];
+            }
+        }
+        for i in 0..len {
+            for c in 0..4 {
+                dst[i * 4 + c] = acc[c] / size;
+            }
+            let add = i + right + 1;
+            if add < len {
+                for c in 0..4 {
+                    acc[c] += src[add * 4 + c];
+                }
+            }
+            if i >= left {
+                let sub = i - left;
+                for c in 0..4 {
+                    acc[c] -= src[sub * 4 + c];
+                }
             }
         }
     }

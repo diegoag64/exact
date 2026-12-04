@@ -45,6 +45,37 @@ pub(crate) struct SafeArea {
     extension: HashMap<NodeKey, [f32; 4]>,
     /// Moves on with each change, so a still frame, which nothing else of this moves, is no longer still.
     generation: u64,
+    /// The boxes the owners' allocations lie in, each with how far scrolling moved what lies in it when their updates
+    /// were last sent (`Presenter::shown_scroll`), which a scroll compares to send them again (LLP 1123 D2).
+    pub(crate) owner_anchors: Vec<(ViewId, (f32, f32))>,
+    /// The owners' updates, reach and claims are being settled (`Presenter::refresh_owner_updates`,
+    /// `Presenter::sync_reach`); a scroll's refresh asked for meanwhile, which a claim's clamp can publish, waits in
+    /// `settle_again` for the settlement to end.
+    pub(crate) settling: bool,
+    pub(crate) settle_again: bool,
+    /// Snapshot of the shell state and accepted owner updates from the last `apply_owner_updates`,
+    /// so `Host::project_bars` can apply stable non-fitted sheet band changes before commit layout.
+    pub(crate) owner_snapshot: Option<OwnerSnapshot>,
+}
+
+/// Per-route metadata captured alongside an accepted `OwnerUpdate` in `apply_owner_updates`.
+#[derive(Debug, Clone)]
+pub(crate) struct SettledRoute {
+    pub(crate) update: exact_kernel::OwnerUpdate,
+    pub(crate) bar_shape: Option<bool>,
+    pub(crate) sheet: Option<crate::navigation::SheetModal>,
+    pub(crate) band: [f32; 4],
+}
+
+/// Shell geometry and per-route metadata captured when `apply_owner_updates` last settled owners.
+#[derive(Debug, Clone)]
+pub(crate) struct OwnerSnapshot {
+    pub(crate) rooms: (Option<(f32, f32, f32)>, f32, (f32, f32)),
+    pub(crate) tabs_shown: bool,
+    pub(crate) window_safe: Option<[f32; 4]>,
+    pub(crate) env_safe: [f32; 4],
+    pub(crate) viewport: (f32, f32),
+    pub(crate) routes: HashMap<NodeKey, SettledRoute>,
 }
 
 impl SafeArea {
@@ -108,8 +139,8 @@ impl SafeArea {
         self.scrollers.iter().map(|(k, c)| (*k, *c))
     }
 
-    /// Set or release (`None`) the scroller `key`'s claim; whether it changed. As `set_reach`, each call drops the
-    /// claims of scrollers no longer live.
+    /// Set or release (`None`, or 0 on each edge of its reach and its insets) the scroller `key`'s claim; whether it
+    /// changed. As `set_reach`, each call drops the claims of scrollers no longer live.
     pub(crate) fn set_scroll_claim(
         &mut self,
         kernel: &Kernel,
@@ -119,7 +150,8 @@ impl SafeArea {
         self.scrollers
             .retain(|k, _| kernel.node_by_key(*k).is_some());
         let finite = |c: &ScrollClaim| c.reach.iter().chain(&c.insets).all(|v| v.is_finite());
-        let claim = claim.filter(|c| finite(c) && c.reach.iter().all(|v| *v >= 0.0));
+        let moves = |c: &ScrollClaim| c.reach.iter().chain(&c.insets).any(|v| *v != 0.0);
+        let claim = claim.filter(|c| finite(c) && c.reach.iter().all(|v| *v >= 0.0) && moves(c));
         let changed = match claim {
             Some(c) => self.scrollers.insert(key, c) != Some(c),
             None => self.scrollers.remove(&key).is_some(),

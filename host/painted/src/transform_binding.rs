@@ -1,6 +1,6 @@
 //! One authored transform owner; native tokens stay typed and bounded.
 use super::*;
-use exact_kernel::TransformDragBinding;
+use exact_kernel::{InvalidTransformDragBounds, TransformDragBinding};
 use exact_motion::{HoldEnd, TransformHold, Value};
 use exact_plan::EventKind;
 use std::collections::BTreeSet;
@@ -10,6 +10,11 @@ pub(super) struct Bindings {
     handles: BTreeSet<NodeKey>,
     owner: Option<NodeKey>,
     active: Option<Active>,
+}
+impl Bindings {
+    pub(super) fn active_target(&self) -> Option<NodeKey> {
+        self.active.map(|a| a.binding.target)
+    }
 }
 #[derive(Clone, Copy)]
 struct Active {
@@ -144,6 +149,7 @@ impl<D: DataSource> Host<D> {
                         .engine
                         .end_hold(start.token, self.engine.now(), HoldEnd::Cancel);
                 }
+                self.retire_transform_drag_layer(active.binding.target);
             }
         }
     }
@@ -168,8 +174,9 @@ impl<D: DataSource> Host<D> {
             .node_by_key(binding.target)
             .expect("live target");
         let (view, frame) = (target.id, target.frame);
-        let Ok(clamp) = binding.resolve_clamp(frame.width as f64, frame.height as f64) else {
-            return Ok(None);
+        let clamp = match binding.resolve_clamp(frame.width as f64, frame.height as f64) {
+            Ok(clamp) => clamp,
+            Err(InvalidTransformDragBounds) => return Ok(None),
         };
         let p = self.presented(view);
         let values = [
@@ -191,9 +198,11 @@ impl<D: DataSource> Host<D> {
                 held,
                 released: false,
             });
+            self.promote_transform_drag_layer(binding.target);
             self.now_ms = now_ms;
             if let Err(error) = self.present_hold() {
                 self.transform_bindings.active = None;
+                self.retire_transform_drag_layer(binding.target);
                 for start in [held.translate(), held.scale()] {
                     let _ = self
                         .engine
@@ -330,14 +339,19 @@ impl<D: DataSource> Host<D> {
                 )
                 .map_err(|e| format!("transform end: {e:?}"))?;
         }
-        if self
+        let retiring = self
             .transform_bindings
             .active
-            .is_some_and(|a| a.held == held)
-        {
+            .filter(|a| a.held == held)
+            .map(|a| a.binding.target);
+        if retiring.is_some() {
             self.transform_bindings.active = None;
         }
         self.now_ms = now_ms;
-        self.present_hold()
+        let presented = self.present_hold();
+        if let Some(target) = retiring {
+            self.retire_transform_drag_layer(target);
+        }
+        presented
     }
 }

@@ -36,14 +36,18 @@ mod source_decl;
 mod state_step;
 mod states;
 mod steps;
+mod steps_keyboard;
 mod steps_launch;
 mod steps_stream;
+mod tap_step;
 mod theme;
 mod ticket_step;
 mod tool;
+mod value_match;
 mod view;
 pub use steps_launch::{is_launch, same_launch, PLATFORMS, TEST_HOSTS};
 use steps_launch::{iso_date, launch_word, prefer_key, LAUNCH};
+pub use value_match::{value_match_cases, value_match_site};
 
 /// A parse failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +138,7 @@ struct Parser {
     pos: usize,
     names: NameSpans,
     view_ranges: bool,
+    margin_ranges: Vec<(Span, Span, Span)>,
     /// Expressions (and prefix operators) open around the current token.
     depth: u32,
     stmt_depth: usize,
@@ -255,9 +260,8 @@ impl Parser {
         }
     }
 
-    /// A `match` arm's `some` or `none` after `case`. A value there
-    /// (`case "unread"`, `case _`) is a switch's pattern, which `match` does not
-    /// take: it matches an option only.
+    /// An option `match` arm's `some` or `none` after `case`. A value there
+    /// belongs to a value `match`, whose first arm is one (LLP 1035.005.005).
     fn case_word(&mut self, w: &'static str) -> R<Span> {
         let value = match self.peek_kind() {
             TokenKind::Ident(x) => x != "some" && x != "none",
@@ -268,7 +272,7 @@ impl Parser {
             return self.err(
                 "syntax-expected",
                 format!(
-                    "a `match` case is `some(x)` or `none`, found {}: `match` takes an option; to choose by a value, compare it: `if x == \"a\"` in a view or an action, `x == \"a\" ? a : b` in an expression",
+                    "this `match` takes an option, so its cases are `some(x)` and `none`, found {}; a `match` on a value has only literal cases: `match x {{ case \"a\" => …, else => … }}`",
                     describe(self.peek_kind())
                 ),
             );
@@ -1002,6 +1006,9 @@ impl Parser {
             let span = self.expect_word("match")?;
             let subject = self.expr()?;
             self.newline()?;
+            if self.at_value_case_block() {
+                return self.stmt_value_match(subject, span);
+            }
             let mut some = None;
             let mut none = None;
             self.block(|p| {
@@ -1143,53 +1150,8 @@ impl Parser {
     }
 
     fn node_inner(&mut self) -> R<Node> {
-        if self.at_state() {
-            return self.err(
-                "syntax-state",
-                "a state part (`:disabled`) goes under its node, before the node's children",
-            );
-        }
-        if self.at_media() {
-            return self.err(
-                "syntax-media",
-                "`@media` goes inside a `style` or under a view element, before the element's children",
-            );
-        }
-        let (word, span) = match self.peek_kind().clone() {
-            TokenKind::Ident(w) => (w, self.peek().span),
-            other => {
-                return self.err(
-                    "syntax-expected-node",
-                    format!("expected a view node, found {}", describe(&other)),
-                )
-            }
-        };
-        if self.at_continuation() {
-            return self.err(
-                "syntax-continuation-indent",
-                format!(
-                    "`{word}=` continues an element's attributes only on a line indented deeper than the element's; a child begins with a tag or component name"
-                ),
-            );
-        }
+        let (word, span) = self.node_word()?;
         match word.as_str() {
-            // @ref LLP 1035.005.000 D9 — `provide` is a component section;
-            // the nested view form, whose scope was its subtree, is gone.
-            "provide" => {
-                let name = match self.peek2() {
-                    TokenKind::Ident(name) => name.clone(),
-                    _ => "name".into(),
-                };
-                self.err(
-                    "syntax-provide-in-view",
-                    format!(
-                        "`provide` is a component section, not a view node: write `provide` \
-                         beside `props` and `inject`, with `{name} = …` (or `{name}` alone, \
-                         for the value of that name) indented under it; it reaches the \
-                         component's whole view"
-                    ),
-                )
-            }
             "children" => {
                 self.next();
                 self.newline()?;
@@ -1207,28 +1169,14 @@ impl Parser {
                 self.node_for(span)
             }
             "match" => self.node_match(span),
-            "else" | "case" => self.err(
-                "syntax-stray-keyword",
-                names::stray(&word),
-            ),
-            "map" | "filter" if matches!(self.peek2(), TokenKind::Punct("(")) => self.err(
-                "syntax-map-view",
-                format!("`{word}` makes a value, not view nodes: repeat children with `for x in xs key=x.id` (LLP 1017.003)"),
-            ),
-            // `xs.map(x => …)` as a view line: the JSX habit, as a method call.
-            _ if matches!(self.peek2(), TokenKind::Punct("."))
-                && matches!(
-                    self.tokens.get(self.pos + 2).map(|t| &t.kind),
-                    Some(TokenKind::Ident(m)) if matches!(m.as_str(), "map" | "filter" | "forEach")
-                ) =>
-            {
-                self.err(
-                    "syntax-map-view",
-                    format!("`{word}.map(…)` makes a value, not view nodes: repeat children with `for x in {word} key=x.id` (LLP 1017.003)"),
-                )
+            _ => {
+                self.refuse_view_word(&word)?;
+                if word.chars().next().is_some_and(char::is_uppercase) {
+                    self.node_use(word, span)
+                } else {
+                    self.node_element(word, span)
+                }
             }
-            _ if word.chars().next().is_some_and(char::is_uppercase) => self.node_use(word, span),
-            _ => self.node_element(word, span),
         }
     }
 
@@ -1267,6 +1215,10 @@ impl Parser {
                 let start = self.peek().span;
                 let value = self.attr_value()?;
                 self.view_range(aspan, start);
+                if matches!(name.as_str(), "margin" | "margin-top" | "margin-bottom") {
+                    self.margin_ranges
+                        .push((aspan, start, self.tokens[self.pos - 1].span));
+                }
                 self.unquoted_unit(&name, &value)?;
                 if attrs.iter().any(|a: &Attr| a.name == name) {
                     return Err(SyntaxError {

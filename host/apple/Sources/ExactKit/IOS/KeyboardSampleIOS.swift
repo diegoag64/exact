@@ -24,6 +24,9 @@ package final class KeyboardSampleIOS {
         objc_getAssociatedObject(window, &key) as? KeyboardSampleIOS
     }
 
+    /// Whether `view` is one of the two probes this sampler put in its window.
+    package func isProbe(_ view: UIView) -> Bool { view === following || view === docked }
+
     /// `window`'s sampler, made and put behind its other views on first use.
     @discardableResult
     package static func install(in window: UIWindow) -> KeyboardSampleIOS {
@@ -108,6 +111,8 @@ package final class KeyboardSampleIOS {
     }
     /// A pan left during a batch, whose end settles the window (`release`).
     private var dirty = false
+    /// Whether the previous settle had an active interactive pan following the finger (LLP 1039 D11).
+    private var wasFollowingFinger = false
 
     /// Runs `work` on the main queue's next turn once no pan here is one the keys follow, after UIKit has ended the
     /// drag and set the keyboard's end; on the next turn too if none is now.
@@ -142,6 +147,17 @@ package final class KeyboardSampleIOS {
         let padding = winner?.padding() ?? 0
         let guide = following.keyboardLayoutGuide
         if guide.keyboardDismissPadding != padding { guide.keyboardDismissPadding = padding }
+        let nowFollowing = winner != nil
+        if nowFollowing != wasFollowingFinger {
+            wasFollowingFinger = nowFollowing
+            if let window = following.window {
+                if nowFollowing {
+                    KeyboardGeometryCoordinatorIOS.shared.panDidBegin(in: window)
+                } else {
+                    KeyboardGeometryCoordinatorIOS.shared.panDidEnd(in: window)
+                }
+            }
+        }
         releaseWaiting(free: winner == nil)
     }
 

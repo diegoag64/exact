@@ -394,6 +394,79 @@ fn a_popover_after_the_scroller_leaves_it_the_bottom_edge() {
     );
 }
 
+/// A box that says `display: none` after a route's bottom-edge scroller
+/// leaves the scroller the edge until a host keeps its room (LLP 1083.000
+/// D4): the room is laid out after the scroller, so the route pads its bar
+/// again.
+#[test]
+fn a_hidden_box_after_the_scroller_takes_the_bottom_edge_with_its_room() {
+    let mut k = Kernel::with_monospace();
+    let mut ops = vec![];
+    // 1 the root; 2 the route the bars cover; 3 its scroller; 4 a hidden box after it.
+    for id in 1..=4 {
+        ops.push(Op::CreateView {
+            id,
+            node_type: NodeType::View,
+        });
+    }
+    let column = [
+        (StyleId::Display, StyleValue::Text("flex".into())),
+        (StyleId::FlexDirection, StyleValue::Text("column".into())),
+    ];
+    ops.push(style(
+        1,
+        &[
+            column[0].clone(),
+            column[1].clone(),
+            (StyleId::Height, StyleValue::Number(844.0)),
+        ],
+    ));
+    ops.push(style(
+        2,
+        &[
+            column[0].clone(),
+            column[1].clone(),
+            (StyleId::FlexGrow, StyleValue::Number(1.0)),
+        ],
+    ));
+    ops.push(style(
+        3,
+        &[
+            (StyleId::FlexGrow, StyleValue::Number(1.0)),
+            (StyleId::MinHeight, StyleValue::Number(0.0)),
+            (StyleId::OverflowY, StyleValue::Text("scroll".into())),
+        ],
+    ));
+    ops.push(style(
+        4,
+        &[(StyleId::Display, StyleValue::Text("none".into()))],
+    ));
+    ops.push(Op::SetChildren {
+        id: 1,
+        children: vec![2],
+    });
+    ops.push(Op::SetChildren {
+        id: 2,
+        children: vec![3, 4],
+    });
+    ops.push(Op::AttachRoot { id: 1 });
+    k.apply(0, 1, &ops).unwrap();
+    k.set_host_cover(2, Some(HostCover::Edges([0.0, 0.0, 83.0, 0.0])))
+        .unwrap();
+    k.set_host_cover(3, Some(HostCover::Inset([0.0, 83.0])))
+        .unwrap();
+    for (room, bottom) in [
+        (None, 844.0),
+        (Some(76.0), 844.0 - 83.0 - 76.0),
+        (None, 844.0),
+    ] {
+        k.set_host_cover(4, room.map(HostCover::Room)).unwrap();
+        k.compute_layout(1, Offer::definite(390.0, 844.0)).unwrap();
+        let f = k.node(3).unwrap().frame;
+        assert_eq!(f.y + f.height, bottom, "room {room:?}");
+    }
+}
+
 /// A `head` written after a route's bottom-edge scroller, as a route names
 /// itself for Back's history menu, takes no box: the scroller keeps the
 /// bottom edge and the route pads nothing of its bottom bar.
@@ -624,4 +697,289 @@ fn absolute_auto_width_cover_stays_inside_the_containing_padding_box() {
             }
         }
     }
+}
+
+/// An arranged container whose platform places its first child on the bottom
+/// segment (UIKit's laptop-fold overlay puts primary below secondary) still
+/// lets that pane own the route's bottom inset.
+#[test]
+fn arranged_first_pane_inset_suppresses_route_bottom_padding() {
+    let mut k = Kernel::with_monospace();
+    let text = |s: &'static str| StyleValue::Text(s.into());
+    k.apply(
+        0,
+        1,
+        &[
+            Op::CreateView {
+                id: 1,
+                node_type: NodeType::View,
+            },
+            Op::CreateView {
+                id: 2,
+                node_type: NodeType::View,
+            },
+            Op::CreateView {
+                id: 3,
+                node_type: NodeType::View,
+            },
+            Op::CreateView {
+                id: 4,
+                node_type: NodeType::ScrollView,
+            },
+            Op::CreateView {
+                id: 5,
+                node_type: NodeType::ScrollView,
+            },
+            style(
+                1,
+                &[
+                    (StyleId::Display, text("flex")),
+                    (StyleId::FlexDirection, text("column")),
+                    (StyleId::Width, StyleValue::Number(669.)),
+                    (StyleId::Height, StyleValue::Number(951.)),
+                ],
+            ),
+            style(
+                2,
+                &[
+                    (StyleId::Display, text("flex")),
+                    (StyleId::FlexDirection, text("column")),
+                    (StyleId::PositionType, text("absolute")),
+                    (StyleId::Left, StyleValue::Number(0.)),
+                    (StyleId::Right, StyleValue::Number(0.)),
+                    (StyleId::Top, StyleValue::Number(0.)),
+                    (StyleId::Bottom, StyleValue::Number(0.)),
+                ],
+            ),
+            style(
+                3,
+                &[
+                    (StyleId::Display, text("flex")),
+                    (StyleId::FlexDirection, text("column")),
+                    (StyleId::FlexGrow, StyleValue::Number(1.)),
+                    (StyleId::MinHeight, StyleValue::Number(0.)),
+                ],
+            ),
+            Op::SetChildren {
+                id: 1,
+                children: vec![2],
+            },
+            Op::SetChildren {
+                id: 2,
+                children: vec![3],
+            },
+            Op::SetChildren {
+                id: 3,
+                children: vec![4, 5],
+            },
+            Op::AttachRoot { id: 1 },
+        ],
+    )
+    .unwrap();
+    let pane = HostBlock {
+        tactic: Default::default(),
+        width: BlockAxis::Is(669.),
+        height: BlockAxis::Is(455.),
+    };
+    k.set_host_block(4, Some(pane)).unwrap();
+    k.set_host_block(5, Some(pane)).unwrap();
+    k.set_host_cover(2, Some(HostCover::Edges([82., 0., 83., 0.])))
+        .unwrap();
+    // Laptop overlay: child 4 (primary) is on the bottom segment with the 83 pt
+    // tab-bar inset, while child 5 (secondary, last in tree order) is on top.
+    k.set_host_cover(4, Some(HostCover::Inset([0., 83.])))
+        .unwrap();
+    k.set_host_cover(5, Some(HostCover::Inset([82., 0.])))
+        .unwrap();
+    k.compute_layout(1, Offer::definite(669., 951.)).unwrap();
+    assert_eq!(
+        k.node(3).unwrap().frame.height,
+        951.0 - 82.0,
+        "primary's bottom inset suppresses the route's 83 pt padding"
+    );
+    // Clearing primary's bottom inset restores the route's bottom padding.
+    k.set_host_cover(4, None).unwrap();
+    k.compute_layout(1, Offer::definite(669., 951.)).unwrap();
+    assert_eq!(
+        k.node(3).unwrap().frame.height,
+        951.0 - 82.0 - 83.0,
+        "without a bottom-inset pane the route pads 83 pt"
+    );
+    // An uninset non-scrolling sibling pane also restores the route's bottom padding.
+    k.set_host_cover(4, Some(HostCover::Inset([0., 83.])))
+        .unwrap();
+    k.set_host_cover(5, None).unwrap();
+    k.compute_layout(1, Offer::definite(669., 951.)).unwrap();
+    assert_eq!(
+        k.node(3).unwrap().frame.height,
+        951.0 - 82.0 - 83.0,
+        "a non-scrolling sibling pane keeps the route's 83 pt bottom padding"
+    );
+}
+
+/// An arranged container whose last pane wraps an inset scroller still descends
+/// into the wrapper, while footers and hidden inset panes preserve bottom padding.
+#[test]
+fn arranged_nested_wrapper_footers_and_hidden_panes() {
+    let mut k = Kernel::with_monospace();
+    let text = |s: &'static str| StyleValue::Text(s.into());
+    k.apply(
+        0,
+        1,
+        &[
+            Op::CreateView {
+                id: 1,
+                node_type: NodeType::View,
+            },
+            Op::CreateView {
+                id: 2,
+                node_type: NodeType::View,
+            },
+            Op::CreateView {
+                id: 3,
+                node_type: NodeType::View,
+            },
+            Op::CreateView {
+                id: 4,
+                node_type: NodeType::ScrollView,
+            },
+            Op::CreateView {
+                id: 5,
+                node_type: NodeType::View,
+            },
+            Op::CreateView {
+                id: 6,
+                node_type: NodeType::ScrollView,
+            },
+            Op::CreateView {
+                id: 7,
+                node_type: NodeType::View,
+            },
+            style(
+                1,
+                &[
+                    (StyleId::Display, text("flex")),
+                    (StyleId::FlexDirection, text("column")),
+                    (StyleId::Width, StyleValue::Number(669.)),
+                    (StyleId::Height, StyleValue::Number(951.)),
+                ],
+            ),
+            style(
+                2,
+                &[
+                    (StyleId::Display, text("flex")),
+                    (StyleId::FlexDirection, text("column")),
+                    (StyleId::PositionType, text("absolute")),
+                    (StyleId::Left, StyleValue::Number(0.)),
+                    (StyleId::Right, StyleValue::Number(0.)),
+                    (StyleId::Top, StyleValue::Number(0.)),
+                    (StyleId::Bottom, StyleValue::Number(0.)),
+                ],
+            ),
+            style(
+                3,
+                &[
+                    (StyleId::Display, text("flex")),
+                    (StyleId::FlexDirection, text("column")),
+                    (StyleId::FlexGrow, StyleValue::Number(1.)),
+                    (StyleId::MinHeight, StyleValue::Number(0.)),
+                ],
+            ),
+            style(7, &[(StyleId::Height, StyleValue::Number(40.))]),
+            Op::SetChildren {
+                id: 1,
+                children: vec![2],
+            },
+            Op::SetChildren {
+                id: 2,
+                children: vec![3],
+            },
+            Op::SetChildren {
+                id: 3,
+                children: vec![4, 5],
+            },
+            Op::SetChildren {
+                id: 5,
+                children: vec![6],
+            },
+            Op::AttachRoot { id: 1 },
+        ],
+    )
+    .unwrap();
+    let pane = HostBlock {
+        tactic: Default::default(),
+        width: BlockAxis::Is(669.),
+        height: BlockAxis::Is(455.),
+    };
+    k.set_host_block(4, Some(pane)).unwrap();
+    k.set_host_block(5, Some(pane)).unwrap();
+    k.set_host_cover(2, Some(HostCover::Edges([82., 0., 83., 0.])))
+        .unwrap();
+    k.set_host_cover(4, Some(HostCover::Inset([82., 0.])))
+        .unwrap();
+    k.set_host_cover(6, Some(HostCover::Inset([0., 83.])))
+        .unwrap();
+    k.compute_layout(1, Offer::definite(669., 951.)).unwrap();
+    assert_eq!(
+        k.node(3).unwrap().frame.height,
+        951.0 - 82.0,
+        "descending into a wrapper last pane finds its inset scroller"
+    );
+    // An unowned footer inside the arranged container keeps the route's bottom padding.
+    k.apply(
+        0,
+        2,
+        &[Op::SetChildren {
+            id: 3,
+            children: vec![4, 5, 7],
+        }],
+    )
+    .unwrap();
+    k.compute_layout(1, Offer::definite(669., 951.)).unwrap();
+    assert_eq!(
+        k.node(3).unwrap().frame.height,
+        951.0 - 82.0 - 83.0,
+        "an unowned footer inside the arranged container keeps the route's bottom padding"
+    );
+    // A sibling footer after the arranged container also keeps the route's bottom padding.
+    k.apply(
+        0,
+        3,
+        &[
+            Op::SetChildren {
+                id: 3,
+                children: vec![4, 5],
+            },
+            Op::SetChildren {
+                id: 2,
+                children: vec![3, 7],
+            },
+        ],
+    )
+    .unwrap();
+    k.compute_layout(1, Offer::definite(669., 951.)).unwrap();
+    assert_eq!(
+        k.node(3).unwrap().frame.height,
+        951.0 - 82.0 - 83.0 - 40.0,
+        "a sibling footer after the arranged container keeps the route's bottom padding"
+    );
+    // A display:none inset pane does not mark the container arranged for a flowing owned pane.
+    k.apply(
+        0,
+        4,
+        &[
+            Op::SetChildren {
+                id: 2,
+                children: vec![3],
+            },
+            style(4, &[(StyleId::Display, text("none"))]),
+        ],
+    )
+    .unwrap();
+    k.compute_layout(1, Offer::definite(669., 951.)).unwrap();
+    assert_eq!(
+        k.node(3).unwrap().frame.height,
+        951.0 - 82.0 - 83.0,
+        "a hidden inset pane cannot mark another owned pane as flowing"
+    );
 }

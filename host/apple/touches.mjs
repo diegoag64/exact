@@ -10,7 +10,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, resolve } from 'node:path';
 import { iosTriple } from './build.mjs';
 import { claimLive, readManifest } from '../../scripts/app.mjs';
-import { chooseSimulator, decodeProfile, identity, installedProfiles, phoneBridge, profile, simulatorTempDirectory } from './devices.mjs';
+import { chooseSimulator, decodeProfile, identity, installedProfiles, phoneBridge, profile, simulatorTempDirectory, useXcode } from './devices.mjs';
 import { watchCloak } from './cloak.mjs';
 import { lockHeld, takeLock } from '../web/build-lock.mjs';
 import { retainCleanupError, simulatorDisplay, simulatorDisplayLockPath } from '../../scripts/agent-launch.mjs';
@@ -27,6 +27,7 @@ const must = (cmd, args) => {
 
 /** Compile a runner for its destination SDK and architecture. Signing profiles can change independently. */
 export function runnerKey(device = false) {
+  useXcode();
   const developer = must('xcode-select', ['-p']).trim();
   const name = device ? 'iPhoneOS' : 'iPhoneSimulator', sdk = name.toLowerCase();
   const platform = resolve(developer, `Platforms/${name}.platform/Developer`);
@@ -34,7 +35,7 @@ export function runnerKey(device = false) {
   const text = path => { try { return readFileSync(path, 'utf8'); } catch { return null; } };
   const source = readFileSync(resolve(ROOT, 'host/apple/touches.swift'), 'utf8');
   const key = createHash('sha256').update(JSON.stringify({
-    source, build: buildRunner.toString(), signing: signRunner.toString(), sdk, triple, developer,
+    source, build: buildRunner.toString(), thin: thinTo.toString(), signing: signRunner.toString(), sdk, triple, developer,
     settings: text(resolve(platform, `SDKs/${name}.sdk/SDKSettings.json`)) ?? must('xcrun', ['--sdk', sdk, '--show-sdk-version']).trim(),
     xcode: text(resolve(developer, '../version.plist')) ?? must('xcodebuild', ['-version']).trim(),
   })).digest('hex').slice(0, 16);
@@ -65,6 +66,8 @@ function buildRunner({ platform, source: text, sdk, triple, device }, dir) {
   const source = resolve(dir, 'touches.swift');
   writeFileSync(source, text);
   cpSync(resolve(platform, 'Library/Xcode/Agents/XCTRunner.app'), app, { recursive: true });
+  // A phone starts XCTRunner's arm64e slice, and that process cannot load the arm64 test bundle.
+  if (device) thinTo(resolve(app, 'XCTRunner'), triple.split('-')[0]);
   must('plutil', ['-replace', 'CFBundleExecutable', '-string', 'XCTRunner', resolve(app, 'Info.plist')]);
   must('plutil', ['-replace', 'CFBundleIdentifier', '-string', RUNNER_ID, resolve(app, 'Info.plist')]);
   must('plutil', ['-replace', 'CFBundleName', '-string', 'ExactTouches-Runner', resolve(app, 'Info.plist')]);
@@ -84,6 +87,13 @@ function buildRunner({ platform, source: text, sdk, triple, device }, dir) {
   signRunner(app, '-');
   rmSync(resolve(dir, 'cache'), { recursive: true, force: true });
   rmSync(source, { force: true });
+}
+
+/** Rewrites `file` to hold only `arch`. lipo refuses to thin a file that has one architecture, so one that already matches is kept. */
+export function thinTo(file, arch) {
+  if (must('lipo', ['-archs', file]).trim() === arch) return;
+  must('lipo', [file, '-thin', arch, '-output', `${file}.thin`]);
+  renameSync(`${file}.thin`, file);
 }
 
 function signRunner(app, certificate) {
@@ -207,6 +217,20 @@ const forget = (udid) => {
   try { rmSync(derivedData(udid), { recursive: true, force: true }); } catch {}
 };
 const logTail = (log, n = 20) => { try { return readFileSync(log, 'utf8').trim().split('\n').slice(-n).join('\n'); } catch { return ''; } };
+/** Why a runner sent no hello: `first` is 'timeout', or how its xcodebuild ended (its exit `code`, the `signal` that
+ * ended it, or the `error` that kept it from starting). A phone that has not allowed UI automation asks a person on
+ * its own screen, which the Mac cannot see. */
+export function runnerStartFailure(first, device, tail) {
+  const silent = first === 'timeout';
+  const why = silent ? 'no hello in 30 s' : first.error ? `xcodebuild did not start: ${first.error.message}`
+    : first.signal ? `xcodebuild was ended by ${first.signal}` : `xcodebuild exited ${first.code}`;
+  return `the touch runner did not start (${why}):\n${tail}${device && silent ? '\nThe phone may be showing Enable UI Automation: allow it there, then run again.' : ''}`;
+}
+/** How `child` ends: its exit, or the error of a spawn that failed. Node also emits `error` on a started child, when a
+ * signal could not be sent (https://nodejs.org/api/child_process.html#event-error); that child's exit is still to come. */
+export function childEnd(child) {
+  return new Promise((r) => child.on('exit', (code, signal) => r({ code, signal })).on('error', (error) => { if (child.pid === undefined) r({ error }); }));
+}
 /** Whether `pid` is still the xcodebuild a record names (a PID can be reused once it exits). */
 const isRunner = (pid, run) => alive(pid) && read('ps', ['-p', String(pid), '-o', 'command=']).stdout.includes(run);
 
@@ -295,7 +319,9 @@ const hostedAccessibilityLock = udid => resolve(simulatorTempDirectory(), `exact
 const heldAccessibilityRecord = udid => resolve(simulatorTempDirectory(), `exact-held-accessibility-${udid}.json`);
 const heldAccessibilityLease = udid => resolve(simulatorTempDirectory(), `exact-held-accessibility-${udid}.lock`);
 const heldAccessibility = new Map();
-/** A hosted XCTest holds this while its temporary ApplicationAccessibilityEnabled is on, including between launches. */
+/** A holder of `ApplicationAccessibilityEnabled` (`holdAccessibilityRuntime`) holds this while the setting is on. Its
+ * file says what the setting was: a touch session that begins meanwhile takes that as what it found, and one that ends
+ * meanwhile leaves the setting on. */
 export function markHostedAccessibility(udid, before) {
   const path = hostedAccessibilityLock(udid);
   const release = takeLock(path, { shared: true, noFollow: true });
@@ -315,9 +341,10 @@ function liveTouchBaseline(udid) {
   } catch { return null; }
 }
 
-/** Turn `ApplicationAccessibilityEnabled` on once for a whole multi-launch leg (e.g. `verify ios`),
+/** Turn `ApplicationAccessibilityEnabled` on once for a whole multi-launch leg (`verify ios`, the hosted XCTest runs),
  * recording the pre-existing value on disk and taking a shared flock lease so concurrent processes (including
- * touch sessions and hosted XCTests) restore only when the last live holder releases, and a crash heals next run.
+ * touch sessions) restore only when the last live holder releases, and a crash heals at the next hold that finds
+ * the setting still on.
  * While held, `withAccessibilityRuntime` for the same simulator keeps its display lock and skips defaults spawns. */
 export async function holdAccessibilityRuntime(udid, { enabled = 'try', run = simDefaults } = {}) {
   const noop = { active: false, async release() {} };
@@ -336,6 +363,8 @@ export async function holdAccessibilityRuntime(udid, { enabled = 'try', run = si
       console.error(`note: ${error.message}; launched without UIKit's accessibility runtime, so the accessibility tree is not read`);
       return noop;
     }
+    // A leftover record says what the setting was only while the setting is still on
+    if (!otherLive && current[key] !== '1') saved = null;
     const before = saved ? saved.before
       : touch ? touch.before
       : hosted ? (hosted.ApplicationAccessibilityEnabled ?? null)
@@ -570,11 +599,14 @@ export async function openTouches({ udid, appId, foldable, device = false, insta
     foundAccessibility(udid, axRecord, accessibility === undefined ? undefined : () => accessibility));
   let restored = null;
   // Unread keys were never turned on: the session ends before a write or a runner's start (`readKeys`).
-  const putBack = () => (restored ??= axFound.then(async (keys) => {
+  const putBack = () => (restored ??= axFound.then(keys => {
     if (!keys) return;
-    const failed = await restoreAccessibility(udid, keys);
-    if (failed) console.error(`note: the simulator's accessibility was not put back (${failed}), so its launches stay about a second slower until the next --touch platform drive ends`);
-    else rmSync(axRecord, { force: true });
+    // Inside one take of the display lock: an accessibility hold that ends reads this record to tell whether the session still restores
+    return withAccessibilityLock(udid, async () => {
+      const failed = await restoreAccessibility(udid, keys);
+      if (failed) console.error(`note: the simulator's accessibility was not put back (${failed}), so its launches stay about a second slower until the next --touch platform drive ends`);
+      else rmSync(axRecord, { force: true });
+    });
   }));
   const release = async () => { await putBack(); lockRelease(); };
   let socket = null, talk = null, kept = null, child = null, bridge = null, exited = null, reused = false;
@@ -633,13 +665,14 @@ export async function openTouches({ udid, appId, foldable, device = false, insta
       // Turn parallel testing off: the runner drives this simulator itself, not a clone, and the iOS
       // tests' clone cleanup (xctest.mjs `mayClone`) reads that off its command line
       child = spawn('xcodebuild', ['test-without-building', '-xctestrun', run, '-derivedDataPath', derivedData(udid), '-destination', `id=${udid}`, '-collect-test-diagnostics', 'never', '-parallel-testing-enabled', 'NO', '-only-testing:ExactTouches/ExactTouches/testDrive'], { stdio: ['ignore', out, out], detached: true });
+      // Set before a step below can fail: teardown waits on it before it releases the device's lock.
+      exited = childEnd(child);
       closeSync(out);
       // Recorded before its hello: a driver killed while it waits leaves a runner the next one can retire.
       kept = { key: identity.key, port: null, token: bridge.env.EXACT_AGENT_TOKEN, pid: child.pid, run, log };
       writeFileSync(keptPath(udid), JSON.stringify(kept), { mode: 0o600 });
-      exited = new Promise((r) => child.on('exit', (code) => r(code)));
-      const first = await within(Promise.race([bridge.ready.then((x) => ({ x })), exited.then((code) => ({ code }))]), 30000, () => 'timeout');
-      if (!first?.x) throw new Error(`the touch runner did not start (${first === 'timeout' ? 'no hello in 30 s' : `xcodebuild exited ${first.code}`}):\n${logTail(log)}`);
+      const first = await within(Promise.race([bridge.ready.then((x) => ({ x })), exited]), 30000, () => 'timeout');
+      if (!first?.x) throw new Error(runnerStartFailure(first, device, logTail(log)));
       socket = first.x.socket;
       talk = conversation(socket, () => logTail(log, 10));
       kept = { ...kept, port: first.x.announcement.listen ?? null };

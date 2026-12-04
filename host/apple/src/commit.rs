@@ -2,6 +2,25 @@
 use super::*;
 
 impl<D: DataSource> Host<D> {
+    /// Fill `out` with the event kinds `view` handles, reusing its buffer.
+    pub(super) fn handlers_into(&self, view: ViewId, out: &mut Vec<EventKind>) {
+        out.clear();
+        let Some(node) = self
+            .runner
+            .plan_site_of(view)
+            .filter(|_| self.runner.kernel().node(view).is_some())
+        else {
+            return;
+        };
+        let plan = self.runner.plan();
+        out.extend(
+            plan.node(node)
+                .handlers
+                .iter()
+                .map(|h| plan.handler(h).event),
+        );
+    }
+
     /// [`crate::link::TurnMotion`]'s commit: what Core Animation can play
     /// of the motion a commit's sync started, and the rest resampled.
     pub(crate) fn lower_committed_motion(&mut self, sync: &MotionSync) {
@@ -61,18 +80,13 @@ impl<D: DataSource> Host<D> {
         // A commit that changed no node cannot move a route's overflow; marking
         // it would wake a reply pump after every firing of an idle timer.
         self.route_overflow.dirty |= receipts.iter().any(|t| !unchanged(&t.receipt));
-        let bulk_handlers = (receipts
-            .iter()
-            .map(|t| t.receipt.created.len())
-            .sum::<usize>()
-            > 1)
-        .then(|| self.runner.handlers());
         self.close_new_top_layer(receipts);
         if receipts.iter().any(|t| !unchanged(&t.receipt)) {
             self.prepare_flat(&mut batch);
         }
         let mut repaint = Vec::new();
         let mut omitted_gone = IdSet::default();
+        let mut handlers = Vec::new();
         for t in receipts {
             let r = &t.receipt;
             // Flights capture their leavers before an exit takes them
@@ -94,6 +108,8 @@ impl<D: DataSource> Host<D> {
                         let omitted = self.flat.nodes.remove(&id);
                         if omitted {
                             omitted_gone.insert(id);
+                            self.flat.dirty_hits_all = true;
+                            self.flat.paths_dirty = true;
                         }
                         self.mirror.remove(&id);
                         self.end_flight_of(id);
@@ -110,10 +126,7 @@ impl<D: DataSource> Host<D> {
             for key in &r.created {
                 if let Some(node) = self.runner.kernel().node_by_key(*key) {
                     let id = node.id;
-                    let handlers = bulk_handlers.as_ref().map_or_else(
-                        || self.runner.handlers_of(id),
-                        |all| all.get(&id).cloned().unwrap_or_default(),
-                    );
+                    self.handlers_into(id, &mut handlers);
                     self.create(id, &handlers, &mut batch);
                 }
             }
@@ -152,6 +165,23 @@ impl<D: DataSource> Host<D> {
             parents.sort_by_key(|&id| !self.receives(id, &movers));
         }
         for id in parents {
+            if !self.flat.nodes.is_empty() {
+                if self.flat.nodes.contains(&id) {
+                    self.flat.paths_dirty = true;
+                    if let Some(parent) = self.presented_parent(id) {
+                        self.flat.dirty_hit_parents.insert(parent);
+                    }
+                } else if self.flat.hits.contains_key(&id)
+                    || self.runner.kernel().node(id).is_some_and(|n| {
+                        n.children()
+                            .into_iter()
+                            .any(|c| self.flat.nodes.contains(&c))
+                    })
+                {
+                    self.flat.dirty_hit_parents.insert(id);
+                    self.flat.paths_dirty = true;
+                }
+            }
             self.emit_children(id, &mut batch);
         }
         for id in std::mem::take(&mut self.flat.parents) {
@@ -159,6 +189,7 @@ impl<D: DataSource> Host<D> {
                 self.emit_children(id, &mut batch);
             }
         }
+        self.refresh_flat_paths();
         self.emit_paragraphs(&mut batch);
         let roots = self.runner.roots();
         if roots != self.roots {
@@ -221,7 +252,7 @@ impl<D: DataSource> Host<D> {
                 .flat_map(|t| t.receipt.created.iter().copied())
                 .collect();
             self.runner.kernel_mut().hold_in_place(&created);
-            self.runner.kernel_mut().hold_presented(&created);
+            self.runner.kernel_mut().hold_presented(&created, false);
         }
         // An advance, a list's feedback, an action, a pump of replies or a
         // module's event whose commits changed no node (state nothing shows;

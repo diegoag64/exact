@@ -1,4 +1,4 @@
-import { onVisualViewport, listItem, syncListItemRoles, sheetLeaves, liveById, sourceField, popoverCommand, contextAt, placePopovers, grantOrigins, createGrantSet, grantError, rawGrantText, scopedGrantSet, deferredFulfill, refusal, commitGuestOrigin, guestMessageAuthorized, pageGivenFiles, focusController, runFocusCommands, controlEvent, environment, onKeyboard, preferences, updateCode, orientationCode, onPreferences, inertAncestor, modalLayers, stampOpenings, editMenu, navigation, afterPaintPieces, afterPaint, presenceLoader, animationClock, scrollFollowers, renderMarkup, navigableURL, navigates, refuseURL, frameURL, dataURL, releaseAssets, devFirst, reportPlace, reportTime, launchLocation, pageReporter, appRootFontSize, valuedControl, typedControl, settleValue, foldBits, foldEnv, onFold, preferFold, fold, animationClocks, onSelection, noteFit, refitTexts, pageTitle, pageStore, routeFlags, scrollDrag, pageScroller, isDocumentScroll, syncDocumentScrollLock } from "./navigation.js";
+import { onVisualViewport, listItem, syncListItemRoles, sheetLeaves, liveById, sourceField, popoverCommand, contextAt, placePopovers, grantOrigins, createGrantSet, grantError, rawGrantText, scopedGrantSet, deferredFulfill, refusal, commitGuestOrigin, guestMessageAuthorized, pageGivenFiles, focusController, runFocusCommands, controlEvent, environment, keyboardInset, onKeyboard, preferences, updateCode, orientationCode, onPreferences, inertAncestor, modalLayers, stampOpenings, editMenu, navigation, afterPaintPieces, afterPaint, presenceLoader, animationClock, scrollFollowers, renderMarkup, navigableURL, navigates, refuseURL, frameURL, dataURL, releaseAssets, devFirst, reportPlace, reportTime, launchLocation, pageReporter, appRootFontSize, valuedControl, typedControl, settleValue, foldBits, foldEnv, onFold, preferFold, fold, animationClocks, onSelection, noteFit, refitTexts, pageTitle, pageStore, routeFlags, scrollDrag, pageScroller, isDocumentScroll, syncDocumentScrollLock } from "./navigation.js";
 import { send, applyBatch } from "./wasm/commit.js";
 import { positionContexts, contextPanel } from "./wasm/context.js";
 import { refreshSymbols, syncViewportFit } from "./wasm/views.js";
@@ -9,7 +9,7 @@ import { loadOnce, retryTransient, isTransientLoadError, isModuleFetchError, cla
 placePopovers();
 stampOpenings();
 // @ref LLP 1007 §3: the wasm DOM host and its live session state.
-export const host = {};
+export const host = { announcedKeyboard: 0 };
 host.guestOutline = undefined;
 host.guestTap = undefined;
 host.guestType = undefined;
@@ -27,6 +27,7 @@ export const AGENT_ADMITTED = true; // false in a release, as the release gate w
 // The page's launch URL, its navigation's, which history entries the app pushes leave as it was (Navigation Timing):
 // agent mode and a drive's facts are the launch's (LLP 1069.007 D2)
 const launchURL = () => new URL(globalThis.performance?.getEntriesByType?.("navigation")[0]?.name ?? location.href);
+export { launchURL };
 host.httpModule = undefined;
 host.pickerModule = undefined;
 host.documentsModule = undefined;
@@ -79,6 +80,8 @@ export const pieces = afterPaintPieces(loadAfterPaint, {
   root,
   views,
   applyBatch,
+  appURL: (path) => picker().then((m) => m.appURL(path)),
+  track,
   agent: () => agentMode,
   inert: inertAncestor,
   now: () => now(),
@@ -481,10 +484,24 @@ export const pageFacts = pageReporter(agentMode), pageChanged = () => {
     if (host.toldSize !== `${innerWidth}x${innerHeight}`) {
       resizeRunner();
     } else if (host.wasm.exact_set_viewport_geometry && document.body) {
-      applyBatch(JSON.parse(readOut(host.wasm.exact_set_viewport_geometry(writeIn(pageGeometry())))));
+      const batch = JSON.parse(readOut(host.wasm.exact_set_viewport_geometry(writeIn(pageGeometry()))));
+      applyBatch(batch);
+      if (!batch.error) notifyKeyboardGeometry();
     }
   }
 };
+// @ref LLP 1039 D11 — notify the root `main`'s `keyboardgeometrychange` handler after D9 commits when the overlap changes.
+export function notifyKeyboardGeometry() {
+  if (!host.wasm || !host.incarnation || !host.inputReady) return;
+  const next = keyboardInset();
+  if (next === host.announcedKeyboard) return;
+  const main = root.firstElementChild;
+  const id = main?.dataset?.view != null ? Number(main.dataset.view) : null;
+  host.announcedKeyboard = next;
+  if (id != null && main.exactHandlers?.includes("keyboardgeometrychange") && !retiredViews.has(main)) {
+    send(host.wasm.exact_dispatch(id, 73, writeIn(String(next)), now()));
+  }
+}
 pageFacts.onChange(pageChanged);
 // @ref LLP 1039 D9 — the page's geometry as the browser resolves it: the safe-area insets, the segments and the keyboard's overlap
 export const pageGeometry = () => {
@@ -510,6 +527,7 @@ const resizeRunner = () => {
     // preference, the fold) is applied as a commit's is: the moves under way keep running, and what the app commits in
     // answer plays.
     applyBatch(resized ? presence.resize(batch) : batch);
+    if (!batch.error) notifyKeyboardGeometry();
   }
 };
 // The window's `resize` comes here alone: the page's facts follow the size, never before it.
@@ -528,18 +546,9 @@ onFold(foldChanged);
 // @ref LLP 1078 D6 — the posture and the segment counts ride the facts word beside the preferences; the browser resolves the `env(viewport-segment-*)` lengths itself
 visualViewport?.addEventListener("resize", () => { pageChanged(); requestAnimationFrame(positionContexts); });
 onKeyboard(pageChanged); // LLP 1039 D9: the VirtualKeyboard API moves the keys without a resize
-const symbolStyle = document.createElement("style");
-document.head.append(symbolStyle);
 matchMedia("(forced-colors: active)").addEventListener("change", (event) => {
   if (!event.matches) refreshSymbols();
 });
-// @ref LLP 1081 stage 2 — a symbol draws in its `color`: a zero-specificity default, so a native face's or a bar's own ink wins.
-// In forced colours preserve-parent-color takes the parent's used foreground when color inherits.
-// https://www.w3.org/TR/css-color-adjust-1/#forced-color-adjust-prop
-// The shell's sheet registers `--exact-tint` (index.html): this sheet, added to a live document, would restyle every
-// element if it held the `@property` rule (symbols.js `STYLE`).
-symbolStyle.textContent = ":where(img[data-symbol-path]){--exact-tint:currentcolor}:where(img[data-symbol-path]:not([data-symbol-source^=\"symbol:icon||\"],[data-symbol-sized],[data-exact-width],[data-exact-height])){width:calc(1em * var(--exact-symbol-scale,1));height:calc(1em * var(--exact-symbol-scale,1))}:where(img[data-symbol-path]:not([data-symbol-source^=\"symbol:icon||\"])){aspect-ratio:1}img[data-symbol-path]{background-color:var(--exact-tint)!important;mask-image:var(--exact-symbol-mask);mask-repeat:no-repeat;mask-position:var(--exact-symbol-position,center);mask-size:var(--exact-symbol-fit,contain);mask-origin:content-box;mask-clip:content-box}" +
-  "@media (forced-colors:active){img[data-symbol-path]{color:inherit!important;forced-color-adjust:preserve-parent-color;background-color:currentColor!important}}";
 // An image's `load` and `error` (LLP 1011 §2) as HTML `<img>` fires them, once per source, the error with its message (rt.js `imageEvent`); a symbol fires neither. A tinted raster paints
 // through its CSS mask, a CORS fetch, and is fetched in CORS mode itself (element_symbol.rs `image_marks`): from an origin that sends no CORS headers it fails, and a probe outside CORS mode says whether the file is there, for the message. One whose author chose another mode loads, and a CORS probe says whether its mask does. An adopted page's image may have settled before this attached.
 export const IMAGE_ERROR = "the image did not load", CORS_ERROR = "a tinted image from another origin needs CORS (Access-Control-Allow-Origin)", imageProbes = new Map();

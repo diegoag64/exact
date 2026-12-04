@@ -4,7 +4,8 @@
 // security sandbox. Values cross as messages; the page's runner commits.
 // Loaded only after the page's first pixel, by module-glue.js.
 import { bindAnswerStorage, createStorage, finishLetGo } from './storage.js';
-import { agentStream, keyStore, refuseCodeFromStrings } from './storage-environment.js';
+import { keyStore, refuseCodeFromStrings } from './storage-environment.js';
+import { agentStream } from './agent-stream.js';
 import { sameGrantDeclaration } from './grant-admission.js';
 
 // Taken before `init` evaluates the prelude, which wraps `Promise.prototype.then` for app code.
@@ -87,15 +88,17 @@ self.__exact_host = (op, name, value) => {
   if (op === 8) { context.entropy = true; return; }
   // Under the agent, the realm's repeatable random bytes (LLP 1069.005 D2b).
   if (op === 11) return stream ? Array.from(stream(Number(value)), b => b.toString(16).padStart(2, '0')).join('') : undefined;
-  // `authCallback()` is the page's; `openAuthSession` refuses here: its popup
-  // must open in the press's call stack, on the page (LLP 1069.006).
+  // What the prelude asks of this host by name, as module-glue.js answers it: the device's facts are reads the
+  // runner counts, and any other name (a render's `locale`) has no answer and reads nothing. `authCallback()` is
+  // the page's. `placement` has the prelude refuse `openAuthSession` here: its popup must open in the press's
+  // call stack, on the page (LLP 1069.006).
   if (op === 12) {
+    const device = answer => { context.externalRead = true; return answer; };
     if (name === 'placement') return 'worker';
-    if (name === 'bake') return undefined;
-    context.externalRead = true;
-    if (name === 'host') return 'web';
-    if (name === 'process') return processId;
-    return `${location.origin}/.exact/auth/callback`;
+    if (name === 'host') return device('web');
+    if (name === 'process') return device(processId);
+    if (name === 'callback') return device(`${location.origin}/.exact/auth/callback`);
+    return;
   }
   if (op >= 18 && op <= 20) { context.externalRead = true; return presenceRead(context.store, op, name); }
   // The answer's write to the name it holds, or its request with effects, while
@@ -158,8 +161,9 @@ function init(message) {
       postMessage({ op: 'digest', id, bytes });
     });
   }
-  // Kept keys (LLP 1069.005 D1b): the CryptoKeyPair in this realm's IndexedDB.
-  self.__exact_keys = keyStore(message.storage, self.indexedDB);
+  // Kept keys (LLP 1069.005 D1b): the CryptoKeyPair in this realm's IndexedDB. The store's journal line goes to
+  // the page, which keeps this realm's journal (module-glue.js `prepareWorker`).
+  self.__exact_keys = keyStore(message.storage, self.indexedDB, line => postMessage({ op: 'journal', line }));
   evaluate(message.binary);
   self.__exact_browser_secrets = true;
   self.__exact_fetch_base = () => pageBase;

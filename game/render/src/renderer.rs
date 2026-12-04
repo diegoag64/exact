@@ -56,6 +56,7 @@ pub struct RendererWithAssets<const ASSETS: bool> {
     pub(crate) model_poses_current: bool,
     pub(crate) slot_list: Vec<u32>,
     pub(crate) uniform: wgpu::Buffer,
+    pub(crate) viewmodel_uniform: wgpu::Buffer,
     prepass_active: bool,
     transforms: [Buffer; 2],
     attachment_matrices: Buffer,
@@ -68,8 +69,11 @@ pub struct RendererWithAssets<const ASSETS: bool> {
     pub(crate) grids: u32,
     slots: Buffer,
     scene_binds: [wgpu::BindGroup; 2],
+    viewmodel_scene_binds: [wgpu::BindGroup; 2],
     /// The same scene group over the culled lists: binding 4 is a dynamic window.
     culled_binds: [wgpu::BindGroup; 2],
+    viewmodel_culled_binds: [wgpu::BindGroup; 2],
+    has_viewmodel_proj: bool,
     culled_key: ListsKey,
     /// The camera's occlusion culling (occlusion.rs), made on first use.
     occlusion: Option<crate::occlusion::Occlusion>,
@@ -135,10 +139,14 @@ pub struct RendererWithAssets<const ASSETS: bool> {
     ssao: Option<crate::ssao::Ssao>,
     pub(crate) water: crate::water::Passes,
     water_effects: crate::WaterEffects,
+    pub(crate) rung: crate::GpuTier,
     texture_creations: u64,
     hook_binding: Option<crate::hooks::FrameBinding>,
     custom_bindings: Option<crate::hooks::MaterialBindings>,
     hook_targets: Option<crate::hooks::HookTargets>,
+    pub(crate) hook_pipelines: u64,
+    pub(crate) hook_pipelines_last: u64,
+    pub(crate) custom_material_pipelines: std::sync::atomic::AtomicU64,
     pub(crate) idle_hook_reads: Option<std::cell::RefCell<Vec<crate::hooks::HookRead>>>,
     pub(crate) hook_metrics: Option<Box<crate::hooks::metrics::Metrics>>,
     /// A look frame's instruments, armed for one encode (`probe.rs`).
@@ -272,6 +280,12 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let viewmodel_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("game viewmodel frame"),
+            size: (frame::FLOATS * 4) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let transforms = [
             Buffer::new(
                 device,
@@ -313,12 +327,34 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             &environment,
             &lights,
         );
+        let viewmodel_retained_binds = scene_binds(
+            device,
+            &pipelines.scene_layout,
+            &viewmodel_uniform,
+            &transforms,
+            &materials,
+            (&slots.raw, None),
+            &attachment_matrices,
+            &environment,
+            &lights,
+        );
         let cull = crate::cull::Cull::new(device, pipelines.cache.handle.as_ref());
         let culled_key = (cull.compacted.raw.clone(), cull.binding());
         let culled_binds = scene_binds(
             device,
             &pipelines.scene_layout,
             &uniform,
+            &transforms,
+            &materials,
+            (&cull.compacted.raw, cull.binding()),
+            &attachment_matrices,
+            &environment,
+            &lights,
+        );
+        let viewmodel_culled_binds = scene_binds(
+            device,
+            &pipelines.scene_layout,
+            &viewmodel_uniform,
             &transforms,
             &materials,
             (&cull.compacted.raw, cull.binding()),
@@ -380,6 +416,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 device,
                 queue,
                 &uniform,
+                &viewmodel_uniform,
                 (samples, format),
                 pipelines.cache.handle.as_ref(),
             ),
@@ -392,6 +429,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             pipelines,
             outlines: None,
             uniform,
+            viewmodel_uniform,
             prepass_active: false,
             transforms,
             attachment_matrices,
@@ -402,7 +440,10 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             grids: 0,
             slots,
             scene_binds: retained_binds,
+            viewmodel_scene_binds: viewmodel_retained_binds,
             culled_binds,
+            viewmodel_culled_binds,
+            has_viewmodel_proj: false,
             culled_key,
             occlusion: None,
             occluding: false,
@@ -445,10 +486,14 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             ssao: None,
             water: Default::default(),
             water_effects: Default::default(),
+            rung: crate::GpuTier::High,
             texture_creations: if samples == 1 { 3 } else { 4 },
             hook_binding: None,
             custom_bindings: None,
             hook_targets: None,
+            hook_pipelines: 0,
+            hook_pipelines_last: 0,
+            custom_material_pipelines: std::sync::atomic::AtomicU64::new(0),
             idle_hook_reads: None,
             hook_metrics: None,
             probe: None,
@@ -915,6 +960,17 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             &self.environment,
             &self.lights,
         );
+        self.viewmodel_scene_binds = scene_binds(
+            &self.device,
+            &self.pipelines.scene_layout,
+            &self.viewmodel_uniform,
+            &self.transforms,
+            &self.materials,
+            (&self.slots.raw, None),
+            &self.attachment_matrices,
+            &self.environment,
+            &self.lights,
+        );
         self.rebind_culled();
         self.rebind_locals();
     }
@@ -924,6 +980,17 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             &self.device,
             &self.pipelines.scene_layout,
             &self.uniform,
+            &self.transforms,
+            &self.materials,
+            (&self.cull.compacted.raw, self.cull.binding()),
+            &self.attachment_matrices,
+            &self.environment,
+            &self.lights,
+        );
+        self.viewmodel_culled_binds = scene_binds(
+            &self.device,
+            &self.pipelines.scene_layout,
+            &self.viewmodel_uniform,
             &self.transforms,
             &self.materials,
             (&self.cull.compacted.raw, self.cull.binding()),

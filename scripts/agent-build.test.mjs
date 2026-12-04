@@ -11,7 +11,7 @@ import { basename, delimiter, dirname, relative, resolve } from 'node:path';
 import { appleArtifacts, appleRunBinary } from '../host/apple/build.mjs';
 import { notBuildInput, receiptChanges, refuseBinaryBackend } from './agent-launch.mjs';
 import { directoryInputSnapshot } from './cargo-dep-info.mjs';
-import { buildArgs, buildFirst, buildReason, childFailure, failureSummary, linuxRebuild, lockHolder, logged, nativeBuild, overrideDir, planOverride, planSource, planSources, ownVerb, prebuild, rebuildCommand, refuseBuild } from './agent-build.mjs';
+import { buildArgs, buildFirst, buildReason, childFailure, failureSummary, linuxRebuild, lockHolder, logged, nativeBuild, overrideDir, planOverride, planSource, planSources, ownVerb, prebuild, rebuildCommand, refuseBuild, waitForBuild } from './agent-build.mjs';
 import { openStdio } from './agent-stdio.mjs';
 import { bakeOutput, hermesBundle, hermesTarget, linuxBinary, resolveApp, windowsFile, PINNED_RUST } from './app.mjs';
 import { recordBuiltSettings } from '../js/bake/src/__exact_env.mjs';
@@ -340,7 +340,7 @@ test('a Linux build without a backend record is told the build that writes one',
     await assert.rejects(openStdio({ host: 'linux', app: 'fixture-backend', onProcess: () => assert.fail('refusal must precede spawn') }),
       { message: 'the native build receipt has no backend origin; run bun scripts/build-linux.mjs fixture-backend before driving this app' });
     // What scripts/build-linux.mjs does once Cargo has linked: the record the bake's module names, bound to the executable.
-    const out = resolve(app.target, 'host-dev/build/fixture-backend-linux-0/out');
+    const out = resolve(app.target, 'host-dev/build/fixture-backend-linux/0123456789abcdef/out');
     write(relative(dir, resolve(out, 'app.module.json')), JSON.stringify({ backendOrigin: 'http://127.0.0.1:4400' }));
     write(relative(dir, `${bin}.d`), `${bin}: ${resolve(out, 'app.hbc')}\n`);
     recordBuiltSettings(bin, app);
@@ -758,13 +758,12 @@ test('a build already running ends before the check: the drive neither races it 
     process.env.EXACT_APP_DIR = dir;
     const app = resolveApp('busy-log'), lock = appleArtifacts(app).lock;
     mkdirSync(dirname(lock), { recursive: true });
-    // This process holds the claim, as a background `bun exact.mjs ios` would, and lets it go in a moment.
+    // This process holds the claim, as a background `bun exact.mjs ios` would, through the wait's first pause and lets it go in the second. A pause ends on a later turn of the event loop, so a build begun without awaiting the wait finds the claim held.
     writeFileSync(lock, JSON.stringify({ pid: process.pid, app: app.id, source: dir, started: new Date().toISOString() }) + '\n');
-    setTimeout(() => rmSync(lock), 400);
-    const said = [], started = Date.now();
-    const code = await buildFirst('ios', app, { say: line => said.push(line), build: async () => ({ code: 0, output: '' }) });
+    const said = [], pauses = [], began = [], pause = () => new Promise(done => setImmediate(() => { if (pauses.push(existsSync(lock)) === 2) rmSync(lock); done(); }));
+    const code = await buildFirst('ios', app, { say: line => said.push(line), wait: (it, say) => waitForBuild(it, say, pause), build: async () => (began.push(existsSync(lock)), { code: 0, output: '' }) });
     assert.equal(code, 0);
-    assert.ok(Date.now() - started >= 350, 'it waited for the claim');
+    assert.deepEqual([pauses, began], [[true, true], [false]], 'it read the claim until it was let go, and built then');
     assert.deepEqual(said.map(l => l.split(':')[0]), ['waiting for the Apple build of busy-log already running', 'building for iOS']);
   } finally {
     if (previous === undefined) delete process.env.EXACT_APP_DIR; else process.env.EXACT_APP_DIR = previous;
@@ -796,7 +795,7 @@ test('a plan-only edit runs its bake on the existing build; any other edit, or a
     write('.exact/typescript-inputs.json',JSON.stringify({modules:['app.ts','lib/model.ts','lib/seed.json','lib/format.mjs','lib/digits.mjs'].map(file=>[file,resolve(dir,file)]),types:[['types.ts',resolve(dir,'types.ts')]]}));
     for (const file of ['app.contract', 'app.ts', 'types.ts', 'lib/model.ts', 'lib/seed.json', 'lib/format.mjs', 'lib/digits.mjs', 'scripts/export.mjs', 'server/index.ts', 'server/routes.ts', 'server/fixtures.json', 'app.json', 'exact.mjs']) stamp(file, -60);
     // The build: its receipt names the plan its build script baked, beside which is the module receipt it paired.
-    const target = 'aarch64-apple-ios-sim', out = resolve(app.target, target, 'host-dev/build/plan-log-apple-0123/out');
+    const target = 'aarch64-apple-ios-sim', out = resolve(app.target, target, 'host-dev/build/plan-log-apple/0123456789abcdef/out');
     const module = { version: 1, appId: 'com.exact.plan-log', grants: '', abi: 1, surfaces: {}, bytecodeVersion: 96 };
     mkdirSync(out, { recursive: true });
     writeFileSync(resolve(out, 'app.plan'), 'plan one');
@@ -1107,15 +1106,16 @@ test('an Apple bake says the web-only symbol warnings in one line', async () => 
 test('a long build says how long it has run and its last step, then a lock it waits on', async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-logged-')), said = [];
   try {
-    const script = 'console.log("   Compiling exact-kernel v0.1.0"); await Bun.sleep(400); console.error("    Blocking waiting for file lock on package cache"); await Bun.sleep(400);';
-    const { code } = await logged(process.execPath, ['-e', script], resolve(dir, 'build.log'), { say: line => said.push(line), every: 100 });
-    assert.equal(code, 0);
-    // A tick may come before the child has said anything (a loaded machine starts Bun slowly); a later one quotes its step.
+    // The build prints its next line only after a note has quoted the last: `say` leaves a file named for the line, and the build waits for it. A note before its first line quotes none.
+    const script = 'const end = Date.now() + 20_000, heard = async word => { for (; !await Bun.file(word).exists(); await Bun.sleep(50)) if (Date.now() > end) { console.error(`no note quoted ${word}`); process.exit(1); } }; console.log("   Compiling exact-kernel v0.1.0"); await heard("Compiling"); console.error("    Blocking waiting for file lock on package cache"); await heard("Blocking");';
+    const say = line => { said.push(line); const word = /Compiling|Blocking/.exec(line)?.[0]; if (word) writeFileSync(resolve(dir, word), ''); };
+    const { code, output } = await logged(process.execPath, ['-e', script], resolve(dir, 'build.log'), { cwd: dir, say, every: 100, holder: line => line.endsWith('package cache') && 'held by: 4242 cargo' });
+    assert.equal(code, 0, output);
     assert.ok(said.some(line => /^ {2}still building \(\d+ s\): Compiling exact-kernel v0\.1\.0$/.test(line)), said.join('\n'));
-    assert.ok(said.some(line => /Blocking waiting for file lock on package cache, (held by|cargo running|its holder)/.test(line)), said.join('\n'));
+    assert.ok(said.some(line => /^ {2}still building \(\d+ s\): Blocking waiting for file lock on package cache, held by: 4242 cargo$/.test(line)), said.join('\n'));
     assert.match(readFileSync(resolve(dir, 'build.log'), 'utf8'), /Compiling exact-kernel/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-}, 30_000); // Naming the lock's holder runs `lsof`, which takes seconds on a Mac running many processes.
+}, 30_000); // Longer than the 20 s the build waits for its notes, so a missing note fails the case by name.
 
 test("a package-cache lock's holder is named by the process that has the file open", () => {
   const calls = [];
@@ -1286,7 +1286,6 @@ tar -czf "$2" -C bundle .
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 30_000);
 
-
 for (const intl of [false, true]) hermesBundleTest(`the local Hermes installer authenticates every receipt file with Intl ${intl}`, () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-hermes-manifest-'));
   try {
@@ -1342,7 +1341,6 @@ for (const intl of [false, true]) hermesBundleTest(`the local Hermes installer a
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 180_000);
 
-
 for (const [form, dependencies, api, bundleApi = 30] of [
   ['API-29 Hermes', '[dependencies.exact-js]\npath = "../js"', 29, 29],
   ['inline', '[dependencies]\nexact-js = { path = "../js" }', 30],
@@ -1379,7 +1377,7 @@ for (const [form, dependencies, api, bundleApi = 30] of [
       ['other', '[dependencies]\nshared = { path = "../shared", features = ["js"] }'],
       ['macros', '[lib]\nproc-macro = true\n[dependencies]\nexact-js = { path = "../js" }']]) {
       mkdirSync(resolve(dir, name, 'src'), { recursive: true });
-      writeFileSync(resolve(dir, name, 'src/lib.rs'), '');
+      writeFileSync(resolve(dir, name, 'src', name === 'linux' ? 'main.rs' : 'lib.rs'), name === 'linux' ? 'fn main() {}\n' : '');
       if (deps !== null) writeFileSync(resolve(dir, name, 'Cargo.toml'), `[package]\nname = "${name === 'js' ? 'exact-js' : name}"\nversion = "0.1.0"\n${deps}\n`);
     }
     // Cargo resolves local fixture crates; the stand-in records the build without compiling them.
@@ -1387,7 +1385,7 @@ for (const [form, dependencies, api, bundleApi = 30] of [
     expect(metadata.status).toBe(0);
     writeFileSync(resolve(tools, 'rustup'), '#!/bin/sh\necho aarch64-linux-android\n', { mode: 0o755 });
     writeFileSync(resolve(tools, 'cargo'), `#!${process.execPath}
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 if (process.argv[2] === 'tree') {
   writeFileSync(${JSON.stringify(resolve(dir, 'tree-call'))}, JSON.stringify(process.argv.slice(2)));
@@ -1398,7 +1396,7 @@ if (process.argv[2] === 'metadata') {
   writeFileSync(${JSON.stringify(resolve(dir, 'metadata-call'))}, JSON.stringify(process.argv.slice(2)));
   console.log(${JSON.stringify(metadata.stdout)});
 }
-else writeFileSync(${JSON.stringify(resolve(dir, 'cargo-call'))}, JSON.stringify({ args: process.argv.slice(2), env: process.env }));
+else { writeFileSync(${JSON.stringify(resolve(dir, 'cargo-call'))}, JSON.stringify({ args: process.argv.slice(2), env: process.env })); mkdirSync(${JSON.stringify(resolve(dir, 'target/aarch64-linux-android/host-dev'))}, { recursive: true }); writeFileSync(${JSON.stringify(resolve(dir, 'target/aarch64-linux-android/host-dev', basename(dir) + '-linux'))}, ''); } // the build recorded, and the host a real one leaves
 `, { mode: 0o755 });
     const built = spawnSync(process.execPath, ['scripts/agent-android.mjs', 'build', dir], { encoding: 'utf8', env: {
       ...process.env, PATH: tools + delimiter + process.env.PATH, ANDROID_NDK_HOME: dir,
@@ -1435,11 +1433,9 @@ import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
 if (!existsSync(${JSON.stringify(shells)})) { console.error('shells missing before tree'); process.exit(1); }
-if (args[0] === 'fetch') writeFileSync(${JSON.stringify(resolve(dir, 'fetched'))}, '');
-else if (${cold} && !existsSync(${JSON.stringify(resolve(dir, 'fetched'))})) {
-  console.error('attempting to make an HTTP request, but --offline was specified'); process.exit(1);
-} else if (args[0] === 'tree') console.log('fixture-android v0.1.0');
-else console.log(JSON.stringify({ packages: [{ id: 'app', name: 'fixture-android' }], resolve: { nodes: [{ id: 'app', deps: [] }] } }));
+if (args[0] === 'fetch') writeFileSync('fetched', '');
+else if (${cold} && !existsSync('fetched')) { console.error('attempting to make an HTTP request, but --offline was specified'); process.exit(1); }
+else if (args[0] === 'tree') console.log('fixture-android v0.1.0');
 `, { mode: 0o755 });
     if (cold) mkdirSync(shells);
     expect(existsSync(shells)).toBe(cold);
@@ -1458,25 +1454,30 @@ else console.log(JSON.stringify({ packages: [{ id: 'app', name: 'fixture-android
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-for (const failure of ['cold', 'still cold', 'stale lock']) test(`the Android game query preserves its captured lock when ${failure}`, () => {
-  const dir = mkdtempSync(resolve(tmpdir(), 'exact-android-game-query-')), calls = resolve(dir, 'calls');
+for (const [title, failure, captured = true, render = false] of [['preserves its captured lock when cold', 'cold'], ['preserves its captured lock when still cold', 'still cold'],
+  ['refuses a stale captured lock without fetching', 'stale lock'], ['derives a lock when its cache is missing a crate', 'cold', false], ["fetches every target's crates for a render crate", 'cold', true, true],
+]) test(`the Android game query ${title}`, () => {
+  const dir = mkdtempSync(resolve(tmpdir(), 'exact-android-game-query-')), calls = resolve(dir, 'calls'), lock = 'version = 4\n', own = resolve(dir, 'Cargo.lock');
   try {
-    mkdirSync(resolve(dir, 'logic/src'), { recursive: true });
+    for (const folder of render ? ['logic/src', 'render'] : ['logic/src']) mkdirSync(resolve(dir, folder), { recursive: true });
     writeFileSync(resolve(dir, 'logic/src/lib.rs'), `impl Game for Fixture { const ID: &'static str = "fixture"; }`);
     writeFileSync(resolve(dir, 'app.contract'), 'app "Fixture"\n');
-    const lock = 'version = 4\n';
-    writeFileSync(resolve(dir, 'Cargo.lock'), lock);
+    if (render) for (const [file, text] of [['app.json', JSON.stringify({ game: { render: { crate: 'fixture-render', hooks: 'Hooks' } } })],
+      ['render/Cargo.toml', '[package]\nname = "fixture-render"\nversion = "0.1.0"\nworkspace = "../.shells"\n']]) writeFileSync(resolve(dir, file), text);
+    if (captured) writeFileSync(own, lock);
     writeFileSync(resolve(dir, 'cargo'), `#!${process.execPath}
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
-const args = process.argv.slice(2);
+const args = process.argv.slice(2), members = ['logic', 'render', 'gpu', 'web', 'apple', 'linux', 'windows', 'android'].map(kind => 'fixture-' + kind);
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
-if (args[0] === 'fetch') writeFileSync(${JSON.stringify(resolve(dir, 'fetched'))}, '');
-else if (args[0] === 'metadata') {
+if (args[0] === 'fetch') {
+  if (!${captured}) writeFileSync('Cargo.lock', ${JSON.stringify(lock)});
+  writeFileSync('fetched', '');
+} else if (args[0] === 'metadata') {
   if (${failure === 'stale lock'}) { console.error('cannot update the lock file because --locked was passed'); process.exit(1); }
-  if (${failure === 'still cold'} || !existsSync(${JSON.stringify(resolve(dir, 'fetched'))})) {
+  if (${failure === 'still cold'} || !existsSync('fetched')) {
     console.error('failed to download jni-sys: attempting to make an HTTP request, but --offline was specified'); process.exit(1);
   }
-  console.log(JSON.stringify({ packages: [], resolve: { nodes: [] } }));
+  console.log(JSON.stringify({ packages: members.map(id => ({ id, name: id, source: 'fixture' })), workspace_members: members, resolve: { nodes: members.map(id => ({ id, deps: [] })) } }));
 } else if (args[0] === 'tree') console.log('fixture-android v0.1.0');
 `, { mode: 0o755 });
     const child = spawnSync(process.execPath, ['--eval', `
@@ -1484,17 +1485,16 @@ else if (args[0] === 'metadata') {
       import { usesHermes } from ${JSON.stringify(resolve(import.meta.dir, 'agent-android.mjs'))};
       console.log(usesHermes(resolveApp(${JSON.stringify(dir)}), 'android'));
     `], { encoding: 'utf8', env: { ...process.env, PATH: dir + delimiter + process.env.PATH } });
-    expect(child.status).toBe(failure === 'cold' ? 0 : 1);
-    if (failure === 'cold') expect(child.stdout.trim()).toBe('false');
+    const succeeds = failure === 'cold';
+    expect(child.status).toBe(succeeds ? 0 : 1);
+    if (succeeds) expect(child.stdout.trim()).toBe('false');
     else expect(child.stderr).toContain(failure === 'stale lock' ? 'lock file' : '--offline was specified');
-    expect(readFileSync(resolve(dir, 'Cargo.lock'), 'utf8')).toBe(lock);
+    if (captured) expect(readFileSync(own, 'utf8')).toBe(lock); else expect(existsSync(own)).toBe(false);
     expect(readFileSync(resolve(dir, '.shells/Cargo.lock'), 'utf8')).toBe(lock);
-    const commands = readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse);
-    expect(commands.map(args => args[0])).toEqual(failure === 'stale lock' ? ['metadata']
-      : failure === 'cold' ? ['metadata', 'fetch', 'metadata', 'tree'] : ['metadata', 'fetch', 'metadata']);
-    for (const args of commands.filter(args => args[0] === 'metadata')) {
-      expect(args).toEqual(['metadata', '--offline', '--locked', '--filter-platform', 'aarch64-linux-android', '--format-version', '1']);
-    }
-    if (failure !== 'stale lock') expect(commands[1]).toEqual(['fetch', '--locked', '--target', 'aarch64-linux-android']);
+    const commands = readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse), target = 'aarch64-linux-android', metadata = ['--filter-platform', target, '--format-version', '1'];
+    const locked = ['metadata', '--offline', '--locked', ...metadata], fetch = ['fetch', ...(captured ? ['--locked'] : []), ...(render ? [] : ['--target', target])]; // A render crate's check reads every target's packages.
+    const tree = ['tree', '-p', 'fixture-android', '--target', target, '-e', 'normal,no-proc-macro', '--prefix', 'none', '--format', '{p}', '--locked', '--offline'];
+    expect(commands).toEqual(failure === 'stale lock' ? [locked] : !captured ? [['metadata', '--offline', ...metadata], fetch, locked, tree]
+      : render ? [locked, fetch, locked, ['metadata', '--offline', '--locked', '--format-version', '1'], tree] : succeeds ? [locked, fetch, locked, tree] : [locked, fetch, locked]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

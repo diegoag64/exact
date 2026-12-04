@@ -38,7 +38,7 @@ class ExactViewDetachTest {
         companion object {
             @JvmStatic @Implementation fun __staticInitializer__() {}
             @JvmStatic @Implementation fun displayFrame(vsync: Long, arrival: Long, fastest: Long, thermal: Int, period: Long) {}
-            @JvmStatic @Implementation fun frame(vsync: Boolean): java.nio.ByteBuffer? = null
+            @JvmStatic @Implementation fun frame(vsync: Boolean): IntArray? = null
             @JvmStatic @Implementation fun requests(): IntArray? = null
             @JvmStatic @Implementation fun timerObservation(a: Boolean, b: Boolean, c: Boolean, d: Boolean) = false
             var due = -1.0
@@ -205,7 +205,7 @@ class ExactViewDetachTest {
         val view = view()
         val owner = Owner(false, false, 0) { "0" }
         val thread = Owner::class.java.getDeclaredField("thread").apply { isAccessible = true }
-            .get(owner) as android.os.HandlerThread
+            .get(owner) as LooperThread
         try {
             view.owner = owner
             val width = 200f.toBits()
