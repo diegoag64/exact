@@ -211,7 +211,7 @@ impl Headset {
                             set_state(2);
                             set_status("the headset shows the game");
                             self.request_refresh_rate();
-                            self.request_fixed_levels();
+                            self.request_levels();
                         }
                         xr::SessionState::STOPPING => {
                             self.session.end()?;
@@ -302,26 +302,36 @@ impl Headset {
         Ok(())
     }
 
-    /// The `fixed-levels` debug switch (`docs/quest.md`, "Debug switches"):
-    /// CPU and GPU held at XR_EXT_performance_settings' sustained-high level,
-    /// so that A/B measurements are not skewed by the runtime lowering the
-    /// clocks of a lighter frame. Never on otherwise: the runtime's dynamic
-    /// levels save power.
-    fn request_fixed_levels(&self) {
-        if !platform::debug_switch("fixed-levels") {
+    /// Ask the runtime for its sustained-high CPU level
+    /// (XR_EXT_performance_settings) on a headset of its own. Left to
+    /// itself a Quest 3 runs the app at CPU level 2, where a frame's CPU
+    /// work runs long about twice a second in a busy scene and the
+    /// compositor shows the frame before it again: unseen under a flat sky,
+    /// a hitch against the real room behind a passthrough frame. The GPU's
+    /// level stays the runtime's: holding it high as well changed nothing
+    /// (`docs/quest.md`, "Late frames and the CPU level").
+    ///
+    /// Two debug switches for A/B measurements: `dynamic-cpu` leaves the
+    /// CPU's level to the runtime too, and `fixed-levels` asks for the GPU's
+    /// as well (the only request made on a PC).
+    fn request_levels(&self) {
+        let cpu = cfg!(target_os = "android") && !platform::debug_switch("dynamic-cpu");
+        let both = platform::debug_switch("fixed-levels");
+        if !(cpu || both) {
             return;
         }
         let Some(perf) = self.instance.exts().ext_performance_settings else {
             log(
-                true,
-                "fixed-levels: the runtime has no XR_EXT_performance_settings",
+                false,
+                "levels: the runtime has no XR_EXT_performance_settings; it chooses them",
             );
             return;
         };
-        for domain in [
-            xr::sys::PerfSettingsDomainEXT::CPU,
-            xr::sys::PerfSettingsDomainEXT::GPU,
-        ] {
+        let domains = [
+            Some(xr::sys::PerfSettingsDomainEXT::CPU),
+            both.then_some(xr::sys::PerfSettingsDomainEXT::GPU),
+        ];
+        for domain in domains.into_iter().flatten() {
             // SAFETY: the extension's function on this live session.
             let result = unsafe {
                 (perf.perf_settings_set_performance_level)(
@@ -331,8 +341,8 @@ impl Headset {
                 )
             };
             log(
-                true,
-                &format!("fixed-levels: {domain:?} sustained high ({result:?})"),
+                result.into_raw() < 0,
+                &format!("levels: {domain:?} sustained high ({result:?})"),
             );
         }
     }
