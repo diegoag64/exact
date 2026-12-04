@@ -194,7 +194,6 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
     pub(super) fn prepare_shadow_cache(
         &mut self,
         cascades: Option<&Cascades>,
-        frame: &FrameInput<'_>,
         custom: &[CustomMaterial],
     ) -> bool {
         let probing = self.probe.is_some();
@@ -248,10 +247,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 let index = (slot - crate::RENDER_SLOT_BASE) as usize;
                 let record = &self.models.records[index];
                 if record.skin.is_some()
-                    || frame
-                        .attachments
-                        .iter()
-                        .any(|a| a.entity.index() == record.transform)
+                    || attachment_matrix(&self.attachment_words, record.transform).is_some()
                 {
                     return false;
                 }

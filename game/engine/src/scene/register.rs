@@ -31,6 +31,7 @@ pub(crate) fn register(world: &mut World) {
         .register::<crate::Tint>()
         .register::<MouseLook>()
         .register::<PointerPan>()
+        .register::<crate::XrHeld>()
         .register::<Visible>()
         .register::<Ambient>()
         .register::<Follow>()

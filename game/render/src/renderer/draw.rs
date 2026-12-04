@@ -372,7 +372,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         if let Some(probe) = &mut self.probe {
             probe.uncounted = uncounted;
         }
-        let cached_shadows = self.prepare_shadow_cache(cascades.as_ref(), frame, hooks.materials());
+        let cached_shadows = self.prepare_shadow_cache(cascades.as_ref(), hooks.materials());
         let lean = self.lights.info[0] == 0. && frame.fill.is_none() && self.grids == 0;
         let early = self.pipelines.early;
         let e = &frame.environment;
@@ -618,6 +618,10 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         self.attachment_words
             .resize(previous.max(end as usize / 4), 0.);
         self.attachment_words.fill(0.);
+        self.attachment_mirrored = frame
+            .attachments
+            .iter()
+            .any(|a| a.matrix.determinant() < 0.);
         for attachment in frame.attachments {
             let at = attachment.entity.index() as usize * 16;
             self.attachment_words[at..at + 16].copy_from_slice(&attachment.matrix.to_cols_array());

@@ -10,7 +10,85 @@
 //! the session's reference space) into the world: [`XrStage::to_world`],
 //! [`XrStage::ray_to_world`].
 
-use glam::{Mat4, Quat, Vec3};
+use crate::{XrHand, XrInput};
+use glam::{Affine3A, Mat4, Quat, Vec3};
+
+/// Draws an entity, and everything under it, where a headset's controller is
+/// in the frame being drawn. A tick's pose is older than the frame, by a
+/// different amount each frame when the headset draws faster than the world
+/// ticks, so a hand drawn from ticks alone trails the real one and shakes.
+///
+/// Write it from [`crate::Game::present`], on an entity whose parent carries
+/// the session's reference space ([`XrStage::to_world`]; its children are in
+/// metres) and that the tick placed from the same controller's pose in
+/// [`crate::Input::xr`]. The frame keeps the entity's place relative to that
+/// pose, as the last two ticks had it, and moves the pose: a panel that opens
+/// over a hand still opens smoothly. Do not put one under another.
+///
+/// Presentation only: never saved or hashed, and picking and gameplay use the
+/// tick's pose.
+#[derive(Clone, Copy, Debug, PartialEq, crate::Presentation)]
+pub enum XrHeld {
+    /// Rigid with the hand's grip: the controller, a thing held.
+    Grip(XrHand),
+    /// Rigid with the hand's aim: its ray.
+    Aim(XrHand),
+    /// Carried by the hand's grip, its turn the tick's own: a panel over the
+    /// hand that faces the head.
+    Carried(XrHand),
+    /// The mark where the hand's aim lands: it slides over the surface it
+    /// lies on (the plane across its own +Z) to where the frame's ray meets it.
+    Landing {
+        /// The hand whose aim it marks.
+        aim: XrHand,
+        /// The hand that carries that surface ([`XrHeld::Carried`]), if one does.
+        carried: Option<XrHand>,
+    },
+}
+impl Default for XrHeld {
+    fn default() -> Self {
+        Self::Grip(XrHand::default())
+    }
+}
+impl XrHeld {
+    /// The pose it keeps its place relative to, in the reference space.
+    pub fn anchor(self, input: &XrInput) -> Affine3A {
+        let grip = |hand| input.hand(hand).grip;
+        match self {
+            Self::Grip(hand) => {
+                Affine3A::from_rotation_translation(grip(hand).rotation, grip(hand).position)
+            }
+            Self::Aim(hand) => {
+                let aim = input.hand(hand).aim;
+                Affine3A::from_rotation_translation(aim.rotation, aim.position)
+            }
+            Self::Carried(hand)
+            | Self::Landing {
+                carried: Some(hand),
+                ..
+            } => Affine3A::from_translation(grip(hand).position),
+            Self::Landing { carried: None, .. } => Affine3A::IDENTITY,
+        }
+    }
+
+    /// How far a landing mark at `at`, on a surface facing `normal`, slides
+    /// to meet the aim in `input`; nothing for the rest. A ray that grazes
+    /// the surface, or has left it, keeps the mark about as far along as it was.
+    pub fn slide(self, input: &XrInput, at: Vec3, normal: Vec3) -> Vec3 {
+        let Self::Landing { aim, .. } = self else {
+            return Vec3::ZERO;
+        };
+        let (origin, direction) = input.hand(aim).aim.ray();
+        let away = (at - origin).length();
+        let along = (at - origin).dot(normal) / direction.dot(normal);
+        let along = if along.is_finite() && along > 0.0 {
+            along.clamp(away * 0.5, away * 2.0)
+        } else {
+            away
+        };
+        origin + direction * along - at
+    }
+}
 
 /// The world → reference-space placement of an immersive session, in the
 /// session's `local-floor` space (metres, +Y up, the person facing −Z):

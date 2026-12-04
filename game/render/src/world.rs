@@ -478,7 +478,7 @@ impl Versions {
 pub(crate) struct IdlePicture {
     mesh: Option<Versions>,
     lights: Option<[u64; 7]>,
-    components: [u64; 8],
+    components: [u64; 9],
     resources: [Option<(u64, u64)>; 5],
 }
 
@@ -532,6 +532,7 @@ impl IdlePicture {
                 "PointerPan",
                 "SocketFollow",
                 "Sprite",
+                "XrHeld",
             ],
             &mut changed,
         );
@@ -702,7 +703,7 @@ impl Feed {
     pub(crate) fn idle_picture(&self, w: &World) -> IdlePicture {
         use exact_game::{
             AmbientOcclusion, Emitter, Environment, EnvironmentMap, LightShadows, MouseLook,
-            ParticleLook, Placed, PointerPan, Shadows, SocketFollow, Sprite, Water,
+            ParticleLook, Placed, PointerPan, Shadows, SocketFollow, Sprite, Water, XrHeld,
         };
         IdlePicture {
             mesh: self.versions,
@@ -716,6 +717,7 @@ impl Feed {
                 w.revision::<PointerPan>(),
                 w.revision::<SocketFollow>(),
                 w.revision::<Sprite>(),
+                w.revision::<XrHeld>(),
             ],
             resources: [
                 w.resource_revision::<AmbientOcclusion>(),
@@ -775,6 +777,15 @@ impl Feed {
     /// Obtain it from `Sim::frame_pointer`; it is consumed once by `frame`.
     pub fn pointer_sample(&mut self, sample: Option<exact_game::PointerSample>) {
         self.scene.pointer.sample = sample;
+    }
+    /// Whether any fed entity is drawn at a headset's hand (`XrHeld`).
+    pub fn xr_held(&self) -> bool {
+        self.scene.held.any()
+    }
+    /// The headset's newest report (`Sim::frame_xr`), for the next frame's
+    /// `XrHeld` entities; `frame` takes it. Without one they draw as ticked.
+    pub fn xr_input(&mut self, input: Option<exact_game::XrInput>) {
+        self.scene.held.newest = input;
     }
     /// Frame projection at the CSS-pixel viewport size, including integer scaling.
     pub fn frame_pixels(

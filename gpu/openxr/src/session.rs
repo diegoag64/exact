@@ -8,7 +8,7 @@
 //! The frame loop rides the host's own: the host calls [`render`] (`xr_render`)
 //! where it would render the canvas, and that call waits for the headset's
 //! next frame (`xrWaitFrame`), so the host is paced by the headset. The world
-//! ticks once per headset frame, on its predicted display time.
+//! advances to each frame's predicted display time at its own tick rate.
 
 use crate::capture::{Capture, Perf};
 use crate::module::{Module, StereoTarget, USAGE_ALL};

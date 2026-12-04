@@ -62,6 +62,8 @@ pub struct RendererWithAssets<const ASSETS: bool> {
     transforms: [Buffer; 2],
     attachment_matrices: Buffer,
     attachment_words: Vec<f32>,
+    /// An attachment this frame turns its owner inside out.
+    attachment_mirrored: bool,
     current: usize,
     materials: Buffer,
     // Each slot's material draws the grid (negative alpha), and how many do: a
@@ -203,7 +205,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             at += 1;
             // A model batch shares its nodes' parity; only owners with a negative
             // scale axis or an attachment can differ within it.
-            if frame.attachments.is_empty()
+            if !self.attachment_mirrored
                 && (!ASSETS
                     || self.model_batches[index].is_none()
                     || !self.models.any_mirrored_owner())
@@ -433,6 +435,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             transforms,
             attachment_matrices,
             attachment_words: Vec::new(),
+            attachment_mirrored: false,
             current: 1,
             materials,
             grid: Vec::new(),

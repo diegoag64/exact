@@ -569,6 +569,10 @@ share the host input clock; their difference is sample age, not display latency.
 Measure native input and presented frames together on a device before making a
 physical latency claim.
 
+For what a headset's hands hold, `XrHeld` does the same: the controller, its
+ray and a panel over the hand are drawn at the pose of the frame itself
+(`docs/quest.md`, "Controllers").
+
 `NodeOffsets` moves marked model nodes after clips, layers and IK. Save a gait's
 phase and amplitude, then derive its rows without collecting entities:
 

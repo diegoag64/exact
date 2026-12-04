@@ -697,6 +697,10 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, 
         if let Some(trace) = &mut self.trace {
             trace.pointer = pointer;
         }
+        // The hands where this frame's eyes were located, not the last tick's.
+        if xr.is_some() && feed.xr_held() {
+            feed.xr_input(sim.frame_xr());
+        }
         let mut input = feed.frame_pixels(sim.world(), sim.alpha(), (frame.width, frame.height));
         // The game's stage between its last two ticks, as the world's
         // transforms are drawn (`sim.alpha()`): drawn at the latest tick's

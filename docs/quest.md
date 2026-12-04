@@ -90,7 +90,8 @@ draws its canvas as on any other host.
    frame into it (`gpu_render_stereo`, which wraps the `VkImage` and calls
    `Module::render_xr_stereo`, below), the module hands the image back in
    `COLOR_ATTACHMENT_OPTIMAL`, and `xrEndFrame` submits one projection layer.
-   The world ticks once per headset frame on its predicted display time.
+   The world advances to the frame's predicted display time at its own tick
+   rate (`Game::HZ`), and the frame draws between its last two ticks.
 4. The swapchain: one colour swapchain at the runtime's recommended size with
    two array layers (left, right), sRGB (the canvas's own format when the
    runtime offers it, `gpu_vulkan_format`, else `R8G8B8A8_SRGB`, else
@@ -229,9 +230,22 @@ Drawing the hands is the game's: an entity whose transform is the stage's
 inverse (`position: stage.to_world(Vec3::ZERO)`, `rotation:
 stage.rotation_to_world(Quat::IDENTITY)`, `scale: 1 / stage.scale`) is the
 reference space in the world, and a child placed at a grip pose is in the
-hand. Poses reach the picture a tick late and interpolated, as every
-transform does; late latching (drawing a hand at the frame's own pose) is not
-done.
+hand. A tick's poses reach the picture late and interpolated, as every
+transform does, by 5 to 14 ms that change each frame (60 Hz ticks on a 72 Hz
+display), so a hand drawn from them trails and shakes. `XrHeld`, written from
+`Game::present`, draws an entity and everything under it at the pose located
+for the frame itself, with its eyes:
+
+| | |
+|---|---|
+| `XrHeld::Grip(hand)` | rigid with the grip: the controller, a thing held |
+| `XrHeld::Aim(hand)` | rigid with the aim: its ray |
+| `XrHeld::Carried(hand)` | goes where the grip goes, turned as its ticks turn it: a panel over the hand |
+| `XrHeld::Landing { aim, carried }` | the mark where an aim lands: on the frame's ray, in the plane its tick laid it in, which the `carried` hand moves |
+
+The tick still places each of them, from the same pose; the frame keeps its
+place relative to the hand and moves the hand. Gameplay, saves and hashes see
+only the ticks. `Sim::frame_xr` is the report a frame reads.
 
 **Vibration.** The same action set has a haptic action bound to each
 profile's `/user/hand/{left,right}/output/haptic`. A canvas asks for a pulse

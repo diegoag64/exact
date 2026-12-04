@@ -10,4 +10,15 @@ impl<G: Game> Sim<G> {
             player: 0,
         });
     }
+
+    /// The headset's newest report, one no tick has read yet included: what a
+    /// frame draws [`crate::XrHeld`] entities by. None before the first.
+    /// Never read by a tick, saved or hashed.
+    pub fn frame_xr(&self) -> Option<crate::XrInput> {
+        let queued = self.queue.iter().rev().find_map(|e| match &e.event {
+            InputEvent::Xr { input, .. } => Some(*input),
+            _ => None,
+        });
+        queued.or_else(|| self.world.try_resource::<crate::XrInput>().map(|x| *x))
+    }
 }
