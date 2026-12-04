@@ -181,8 +181,9 @@ Settings portal. A change updates the window decorations and the app’s
 On Linux KMS, `EXACT_ROTATE=0|90|180|270` turns the completed image clockwise.
 Without it, the connector's `panel orientation` property chooses the angle; an
 absent property means 0. At 90 or 270 degrees layout uses the swapped mode size.
-The GPU rotates the image before display. Absolute evdev and VNC coordinates use
-the inverse transform; relative mouse movement and scrolling keep the user's axes.
+Ink turns the image on its GPU device; another painter's finished pixels are turned
+on the CPU, so rotation needs no GPU. Absolute evdev and VNC coordinates use the
+inverse transform; relative mouse movement and scrolling keep the user's axes.
 Agent screenshots show the rotated framebuffer, at the panel mode's size. Their
 replies give that image's point dimensions and clockwise `rotation` in degrees;
 comparison maps layout boxes onto those axes. Agent layout and target coordinates
@@ -1780,10 +1781,10 @@ beside the app's Rust; the host's two Rust modules build in
 it from the same bytes. A target directory that has compiled nothing starts
 with the registry crates this machine has compiled, and an app's also with the
 checkout's own crates (runner, kernel, hosts) another app naming that checkout
-compiled, when the app builds in its own `target/` (`~/.cache/exact/apple-crates`; Cargo decides which it can use, and a
-crate edited, pulled or switched since compiles again). An app's own crates are
-never kept; a checkout unused for 14 days, or gone, is forgotten, and
-`EXACT_APPLE_KEEP_CHECKOUT=0` keeps registry crates only. Delete either
+compiled, when the app builds in its own `target/` (`~/.cache/exact/kept-crates`; Cargo decides which it can use, and a
+crate edited, pulled or switched since compiles again, across Apple, Android, Linux and Windows development-trust builds). An app's own crates are
+never kept; a checkout unused for 14 days, or gone, is forgotten,
+`EXACT_KEEP_CHECKOUT=0` (`EXACT_APPLE_KEEP_CHECKOUT=0`) keeps registry crates only, and `EXACT_KEPT_CRATES=0` disables the store. Delete either
 directory to compile everything here. Every production Apple build (`--release`,
 `--archive`, `exact release`, or `EXACT_UPDATE_TRUST=production`) uses the whole-module
 Swift build and strips its executable, writing `<executable>.dSYM` beside the staged

@@ -1279,6 +1279,16 @@ Computed declarations, including objects that are mutated or escape to other
 code, and a `tools` value whose type has only an index signature keep their
 runtime checks.
 
+`createLanguageModel` is the app's own foreground call on every target, since
+a create may start the model's download: from a tool, a model's tool call (so
+from a handler), a wake or the background it fails `NotAllowedError`. Those
+callers may append to and clone a session the app made, and prompt it where
+the platform generates for them (Android generates only in the foreground). On
+the web a session's browser session is built again after a clone, an aborted
+or failed reply, a failed append or an eviction, and only the app's own
+foreground `prompt`, `promptStreaming` or `prewarmLanguageModel` builds it;
+another caller's prompt that would have to fails `NotAllowedError`.
+
 Choose the mechanism from its lifetime:
 
 | Requirement | Mechanism |
@@ -4040,7 +4050,12 @@ Keep `id` and `testId` separate:
 Events bind actions (`press=save`, `input=edit(item.id)`). Captured arguments come
 before host payload arguments. Do not add an event object or a JavaScript closure.
 `navigate` is special: no captured arguments and zero or one location parameter.
-`transformgeometry` and `transformrelease` must be paired. The complete payload
+`transformgeometry` and `transformrelease` must be paired on a 2-axis target; a
+1-axis target (`transformDragAxis="x"` or `"y"`, optionally with
+`transformDragBounds="<min> <max>"` in CSS `<length-percentage>` resolved against the
+target's own axis dimension) may omit `transformgeometry`, locks the perpendicular
+axis and scale, clamps live drag and spring return, and yields perpendicular pans
+and pinch (LLP 1057.001 §4). The complete payload
 matrix is in [events](contract-grammar.md#events).
 
 Known host commands are statements, not expression-returning functions. Several
@@ -8823,9 +8838,8 @@ implementation for its supported APIs.
 Other text takes a style by name with `font`, as WebKit's
 `font: -apple-system-headline`: `font="-exact-footnote"` (or
 `"-apple-system-footnote"`) sets the style's size and a `normal` font style, and
-the style's weight and leading as each platform draws it (LLP 1115.000 D12.2:
-the Mac's `headline` bold and its styles' own leading, 13/16 for body; iOS's the
-face's own), beating an inherited weight or line height as CSS's shorthand
+the style's weight and leading as each platform draws it (LLP 1115.000 D12.2),
+beating an inherited weight or line height as CSS's shorthand
 resets them. The styles are `-exact-large-title`, `-exact-title1`, `-exact-title2`,
 `-exact-title3`, `-exact-headline`, `-exact-body`, `-exact-callout`,
 `-exact-subheadline`, `-exact-footnote`, `-exact-caption1`, `-exact-caption2`;
@@ -8840,6 +8854,14 @@ line height written on the node wins either way, and `layout` names each one's
 source (`style`, `heading`, `inherited`, `authored`). `font` takes nothing else
 but `inherit`, the common reset's: a control's text then takes every font
 longhand from the text around it.
+
+On iOS a text style's line height is the pitch UIKit sets the style at for the
+current Dynamic Type size, on every line, and it inherits as a multiple of the
+font size. Text in a system font that says no size and no line height is body
+and takes body's (22 pt at the default 17). A written size that is no text
+style (`font-size=17`, `font-size="1rem"`) and a declared family keep `normal`,
+the face's own metrics; so does text whose font a control or a bar gives.
+
 Bold Text (iOS's setting, Android's font weight adjustment) weights the system
 font one step heavier, a written weight included, as a hand-built app's text
 is, and leaves a family the app names alone: write the weight you mean, not one

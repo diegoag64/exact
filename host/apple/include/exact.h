@@ -1,4 +1,4 @@
-/* exact.h — the Apple host's C ABI, v10 (LLP 1008 §4; LLP 1031 D2).
+/* exact.h — the Apple host's C ABI (LLP 1008 §4; LLP 1031 D2).
  *
  * Session calls take a runtime handle: exact_create() hands one out (a u32,
  * never 0, never reused) and exact_destroy() frees everything attributable
@@ -32,7 +32,7 @@
 #include <stdint.h>
 
 /* The ABI's version: part of the compatibility id (LLP 1030 D3a). */
-#define EXACT_ABI_VERSION 22
+#define EXACT_ABI_VERSION 23
 
 #ifdef __cplusplus
 extern "C" {
@@ -334,6 +334,8 @@ typedef struct ExactMeasureRequest {
     const uint8_t *faces; size_t faces_len; /* its `atomFaces` JSON */
     uint8_t natural;       /* 1: natural text (LLP 1060.000 D3): each paragraph's base is
                               exact_text_paragraph_bases's, `direction` its fallback and alignment's */
+    uint8_t has_markup_line_height_ratio; /* 1 if display pieces resolve the source's unitless line height */
+    double markup_line_height_ratio;
 } ExactMeasureRequest;
 
 /* LLP 1045 D3/D4. Markdown source into display pieces, the same for measure and paint. */
@@ -437,7 +439,6 @@ typedef struct {
     float top, right, bottom, left, minimum_height; uint8_t provisional;
 } ExactFieldChrome;
 typedef ExactFieldChrome (*ExactFieldChromeFn)(void *ctx, const ExactFieldChromeRequest *request);
-void exact_set_control_text(ExactRuntime rt, ExactControlTextFn text, ExactFieldChromeFn chrome);
 /* LLP 1069.011.001 D11: identical face/row JSON for sizing and drawing. */
 typedef struct {
     const uint8_t *face; size_t face_len; uint8_t width_kind; float width;
@@ -445,6 +446,21 @@ typedef struct {
 typedef struct { float width, height; uint8_t provisional; } ExactButtonMeasure;
 typedef ExactButtonMeasure (*ExactButtonMeasureFn)(void *ctx, const ExactButtonMeasureRequest *request);
 void exact_set_button_measure(ExactRuntime rt, ExactButtonMeasureFn measure);
+/* The segmented control a host draws for a tablist or radio group, measured
+ * before the layout that places it. A segment's kind: 0 words (text), 1 a
+ * native button's symbol (text, its SF Symbol name; empty for a custom icon,
+ * on iOS and tvOS only), 2 a picture (iOS and tvOS only). control_size: 0 mini,
+ * 1 small, 2 medium, 3 large. The answer is the control's narrowest width then
+ * its height in out: 1 when it says, 0 when not. */
+typedef struct {
+    uint8_t kind; const uint8_t *text; size_t text_len;
+} ExactSegment;
+typedef struct {
+    const ExactSegment *segments; size_t count; uint8_t control_size;
+} ExactSegmentedRequest;
+typedef uint8_t (*ExactSegmentedMeasureFn)(void *ctx, const ExactSegmentedRequest *request, float *out);
+void exact_set_segmented_measure(ExactRuntime rt, ExactSegmentedMeasureFn measure);
+void exact_set_control_text(ExactRuntime rt, ExactControlTextFn text, ExactFieldChromeFn chrome);
 uint32_t exact_control_text_changed(ExactRuntime rt);
 /* LLP 1008 §3: the text engine rounds line boxes to another scale; every paragraph is measured again. */
 uint32_t exact_text_scale_changed(ExactRuntime rt);

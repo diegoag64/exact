@@ -58,6 +58,14 @@ extension BatchReader {
         }
     }
 
+    package mutating func batchSegmentGroups() throws -> [SegmentGroup]? {
+        guard case .array(let groups) = try value() else { return nil }
+        return groups.compactMap { group in
+            guard case .object(let o) = group else { return nil }
+            return SegmentGroup(o)
+        }
+    }
+
     package mutating func batchSequence() throws -> (UInt64, UInt64)? {
         let range = try array { try $0.number() }
         if range.count == 2, range.allSatisfy({ $0 >= 0 && $0 == $0.rounded() }) { return (UInt64(range[0]), UInt64(range[1])) }
@@ -231,9 +239,7 @@ extension InlineStyle {
     package mutating func height(_ value: BatchValue?) throws {
         guard let value, value != .null else { return }
         switch value {
-        case .number(let ratio): run.lineHeight = CGFloat(Float(ratio) * Float(run.size))
-        case .string(let s):
-            if s.hasSuffix("px"), let px = Float(s.dropLast(2)) { run.lineHeight = CGFloat(px) }
+        case .number, .string: run.lineHeight = TextStyle.lineHeight(value, size: run.size)
         default: throw BatchReader.Invalid.wire
         }
     }

@@ -99,6 +99,30 @@ impl<D: DataSource> Host<D> {
         Ok(())
     }
 
+    /// Send each group whose Apple control changed with the tree that produced it: `{"id", "kind", "members",
+    /// "reports"}`, with no kind for a group whose members are drawn as authored.
+    pub(super) fn segment_groups(&mut self, batch: &mut Batch) {
+        let groups = self.runner.kernel_mut().take_apple_groups();
+        if groups.is_empty() {
+            return;
+        }
+        let said: Vec<serde_json::Value> = (groups.into_iter())
+            .map(|(id, group)| match group {
+                Some(draw) => serde_json::json!({
+                    "id": id,
+                    "kind": match draw.kind {
+                        exact_kernel::segmented::AppleKind::Segmented => "segmented",
+                        exact_kernel::segmented::AppleKind::TabBar => "tabBar",
+                    },
+                    "members": draw.members,
+                    "reports": draw.reports,
+                }),
+                None => serde_json::json!({ "id": id }),
+            })
+            .collect();
+        batch.segment_groups = Some(serde_json::Value::Array(said).to_string());
+    }
+
     /// Send changed navigation shapes with the tree that produced them. A layout
     /// can change an inspector's eligibility without adding or removing a node.
     pub(super) fn navigation_shapes(&mut self, batch: &mut Batch) {

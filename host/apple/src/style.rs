@@ -139,10 +139,11 @@ pub(crate) fn style_json_rows(
             "translate" | "translate_velocity" | "scale" | "rotate" | "opacity" | "animation"
         ) || !keep.has(id) && (presenter_ignores(name) || size)
         {
-            // A size is layout's and an animation the engine's; that its
-            // author wrote one is still said (a glass the author animates
-            // in does not also materialize).
-            if (size || name == "animation") && style.written.has(id) {
+            // A size is layout's and an animation or opacity is the engine's;
+            // that its author wrote one is still said (a glass the author
+            // animates in does not also materialize, and a projected bar title
+            // mirrors authored opacity, LLP 1075.003 §9.10).
+            if (size || name == "animation" || name == "opacity") && style.written.has(id) {
                 let comma = if written.is_empty() { "" } else { "," };
                 let _ = write!(written, "{comma}\"{name}\"");
             }
@@ -398,7 +399,12 @@ pub(crate) fn style_json_rows(
             }
             RowValue::LineHeight(v) => {
                 match v {
-                    exact_kernel::LineHeight::Number(n) => push_num(&mut out, n),
+                    exact_kernel::LineHeight::Number(n) if n == 0.0 => {
+                        out.push('0');
+                    }
+                    exact_kernel::LineHeight::Number(n) => {
+                        let _ = write!(out, "{n}");
+                    }
                     _ => {
                         let _ = write!(out, "\"{}\"", v.css());
                     }
@@ -1069,6 +1075,11 @@ fn style_json_shown(
         ask.set(StyleId::FontWeight);
     }
     let mut computed = node.computed_style(ask);
+    // The text readers need the measured size even when it is the kernel's
+    // initial 16 and the cascade leaves the row unmarked.
+    if rows.has(StyleId::FontSize) {
+        computed.mask.set(StyleId::FontSize);
+    }
     if authored_text_style_weight {
         computed.written.set(StyleId::FontWeight);
     }

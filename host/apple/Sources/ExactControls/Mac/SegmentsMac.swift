@@ -1,7 +1,7 @@
 // @ref LLP 1035.001 D10 — the same tab semantics use AppKit's segmented
 // control on macOS; Contract remains the owner of selection and actions.
-// The control fills the tablist's content box and reports its native height
-// to layout as the tablist's automatic minimum, as on iOS (LLP 1059 D2a).
+// The host draws the control the kernel decides (`NodeArena::apple_group`),
+// filling the content box the kernel gave the control's size (LLP 1059 D2a).
 // @ref LLP 1116.004 D5.2 — a radio group of radios is the same control.
 #if os(macOS)
 import AppKit
@@ -32,6 +32,8 @@ private final class SegmentAccessibility: NSAccessibilityElement, InspectionOwne
     override func accessibilityAttributeNames() -> [NSAccessibility.Attribute] { native?.accessibilityAttributeNames() ?? [] }
     override func accessibilityAttributeValue(_ attribute: NSAccessibility.Attribute) -> Any? {
         if attribute == .enabled { return enabled }
+        // Its name is its description, as `accessibilityLabel` is (NSAccessibility); its title stays its words
+        if attribute == .description { return accessibilityLabel() }
         if attribute == .parent { return control }
         if attribute == .identifier { return accessibilityIdentifier() }
         return native?.accessibilityAttributeValue(attribute)
@@ -41,7 +43,10 @@ private final class SegmentAccessibility: NSAccessibilityElement, InspectionOwne
     override func accessibilityRole() -> NSAccessibility.Role? { native?.accessibilityRole() }
     override func isAccessibilityElement() -> Bool { native?.isAccessibilityElement() ?? false }
     override func accessibilitySubrole() -> NSAccessibility.Subrole? { native?.accessibilitySubrole() }
-    override func accessibilityLabel() -> String? { native?.accessibilityLabel() }
+    override func accessibilityLabel() -> String? {
+        guard let control, control.segmentNames.indices.contains(index) else { return native?.accessibilityLabel() }
+        return control.segmentNames[index]
+    }
     override func accessibilityHelp() -> String? { native?.accessibilityHelp() }
     override func accessibilityValue() -> Any? { native?.accessibilityValue() }
     override func accessibilityFrame() -> NSRect { native?.accessibilityFrame() ?? .zero }
@@ -62,6 +67,8 @@ private final class ExactSegmentedControl: NSSegmentedControl, AccentControl {
     var accessibilityDisabledSegments: [Bool] = []
     var memberIDs: [UInt32] = []
     var memberTestIDs: [String?] = []
+    /// Each segment's accessible name, its tab's (LLP 1116 D6).
+    var segmentNames: [String] = []
     private var segmentElements: [SegmentAccessibility] = []
     private var exposingNativeChildren = false
     init(ownerID: UInt32) {
@@ -127,15 +134,10 @@ final class SegmentHost: SegmentHosting {
         presenter.session?.log("\(owner.props["accessibilityRole"] ?? "tablist") #\(owner.id): \(decision)")
     }
 
-    /// A tablist's pressable tabs, or a radio group's pressable radios.
-    private func tabs(in owner: NodeView) -> [NodeView] {
-        let role = owner.props["accessibilityRole"] == "radiogroup" ? "radio" : "tab"
-        return owner.childNodes.filter {
-            $0.isButton && $0.props["accessibilityRole"] == role && $0.handlers.contains("press")
-        }
-    }
     /// AppKit's size for each `-exact-control-size` value.
     private static let controlSizes: [String: NSControl.ControlSize] = ["mini": .mini, "small": .small, "medium": .regular, "large": .large]
+    /// What the kernel decides AppKit draws for each group it draws a control for (`take`).
+    private var groups: [UInt32: SegmentGroup] = [:]
     /// The chosen member: a tab `aria-selected`, a radio `aria-checked`.
     private static func chosen(_ tab: NodeView) -> Bool {
         tab.props[tab.props["accessibilityRole"] == "radio" ? "accessibilityChecked" : "accessibilitySelected"] == "true"
@@ -147,21 +149,69 @@ final class SegmentHost: SegmentHosting {
             else { hidden.removeValue(forKey: childID) }
         }
         controls.removeValue(forKey: id)?.removeFromSuperview()
-        if sizes.removeValue(forKey: id) != nil, let owner = presenter.views[id] { report(owner, nil) }
+        // Forget its size without a report: the kernel forgets a group that left the role as the commit ends, and
+        // `decline` reports a group that shows no control
+        sizes.removeValue(forKey: id)
     }
 
-    /// The control's own size, at any width of the box: its height does not
-    /// follow that width. Its width is the narrowest it can be, the
-    /// tablist's automatic minimum width (LLP 1116.004 D2): AppKit's control
-    /// does not shrink its segments, so its natural width. It fills the
-    /// content box, so a border-box minimum also holds the padding and
-    /// border around it.
-    private func measure(_ owner: NodeView, _ control: NSSegmentedControl) {
+    /// The size `measure(_:_:)` reports for the control `sync` makes for
+    /// `request`'s segments, measured in the session's view, `surface`, at
+    /// its appearance (`ControlLink.measureSegments`): the kernel asks before
+    /// the layout that places the control. Nil for a picture, whose size is
+    /// its view's.
+    static func measure(_ request: SegmentedMeasureRequest, _ surface: NSView) -> CGSize? {
+        let control = ExactSegmentedControl(ownerID: 0)
+        control.isHidden = true
+        surface.addSubview(control)
+        defer { control.removeFromSuperview() }
+        control.segmentCount = request.faces.count
+        control.controlSize = controlSizes[request.controlSize] ?? .regular
+        for (index, face) in request.faces.enumerated() {
+            switch face {
+            case .title(let words): set(.title(words), at: index, in: control)
+            case .symbol(let name):
+                let image = FaceSymbol.image(name, accessibilityDescription: nil) ?? NSImage(size: NSSize(width: 1, height: 1))
+                set(.image(image, scaling: nil), at: index, in: control)
+            case .picture: return nil
+            }
+        }
+        return size(control)
+    }
+
+    /// What a segment shows: words, or an image at its scaling.
+    private enum Content {
+        case title(String)
+        case image(NSImage, scaling: NSImageScaling?)
+    }
+
+    /// Show `content` in `control`'s segment `index`, as `sync` and `measure` both do.
+    private static func set(_ content: Content, at index: Int, in control: NSSegmentedControl) {
+        switch content {
+        case .title(let words):
+            control.setImage(nil, forSegment: index)
+            control.setLabel(words, forSegment: index)
+        case .image(let image, let scaling):
+            control.setImage(image, forSegment: index)
+            if let scaling { control.setImageScaling(scaling, forSegment: index) }
+            control.setLabel("", forSegment: index)
+        }
+    }
+
+    /// `control`'s own size: AppKit's natural size, at least a point wide.
+    private static func size(_ control: NSSegmentedControl) -> CGSize? {
         let natural = control.intrinsicContentSize
-        var size = CGSize(width: max(natural.width, 1), height: natural.height)
-        // The padding and border around the content box layout sent
-        if owner.style["box_sizing"]?.string == "border-box" { size.height += owner.layoutBounds.height - owner.contentBox().height }
-        guard size.width.isFinite, size.height.isFinite, size.height > 0, sizes[owner.id] != size else { return }
+        guard natural.width.isFinite, natural.height.isFinite, natural.height > 0 else { return nil }
+        return CGSize(width: max(natural.width, 1), height: natural.height)
+    }
+
+    /// Report what layout cannot know of `owner`'s control: its size where the kernel does not read its segments
+    /// (`reports`: a picture, a custom icon, Markdown or a text of spans) or where a hatch set a segment's width. The
+    /// control of segments the kernel read is the size its measurer gave for them (`SegmentedMeasureCache`) and
+    /// reports nothing; one a hatch no longer sizes withdraws its report.
+    private func measure(_ owner: NodeView, _ control: NSSegmentedControl, reports: Bool) {
+        let hatched = (0..<control.segmentCount).contains { control.width(forSegment: $0) > 0 }
+        let size = reports || hatched ? Self.size(control) : nil
+        guard sizes[owner.id] != size else { return }
         sizes[owner.id] = size
         report(owner, size)
     }
@@ -182,33 +232,22 @@ final class SegmentHost: SegmentHosting {
         if !order.isEmpty { presenter.onIntrinsic?(order.map { ($0, latest[$0]!) }) }
     }
 
+    /// What the kernel decides AppKit draws for each tablist and radio group a batch says changed
+    /// (`Batch.segmentGroups`), taken before the batch's ops apply: `sync` draws exactly that, and the kernel has
+    /// laid each group out for it.
+    func take(_ said: [SegmentGroup]) {
+        for group in said { groups[group.id] = group.kind == nil ? nil : group }
+    }
+
     func sync() {
-        // @ref LLP 1039 D6 — only explicit vertical tablists opt out; ignore invalid ARIA values.
-        // The root tablist the window's sidebar shows is no segmented control (LLP 1115.002 D3),
-        // nor a header's that the window's toolbar shows as its own group (D2).
-        let owners = (presenter.carrying("role:tablist") + presenter.carrying("role:radiogroup")).filter {
-            $0.props["accessibilityOrientation"] != "vertical" && !presenter.chromeAdopts(tablist: $0) &&
-                !($0.wrote("appearance") && $0.style["appearance"]?.string == "none")
-        }
-        let live = Set(owners.map(\.id))
-        for id in Array(controls.keys) where !live.contains(id) { restore(owner: id) }
-        for id in Array(decisions.keys) where !live.contains(id) { decisions.removeValue(forKey: id) }
-        for owner in owners {
-            let tabs = tabs(in: owner)
-            // Authored tabs a segment cannot show stay as authored (LLP 1035.001 D10);
-            // AppKit gives a title segment no label of its own, so a title its
-            // `aria-label` disagrees with is one (iOS labels it, LLP 1116 D6).
-            let unshown = tabs.first { tab in
-                guard let face = tab.segmentFace else { return true }
-                if case .title(let title) = face { return title != tab.accessibleName }
-                return false
-            }
-            if tabs.count <= 1 || unshown != nil {
-                restore(owner: owner.id)
-                let member = owner.props["accessibilityRole"] == "radiogroup" ? "radio" : "tab"
-                decide(owner, unshown.map { "kept as authored: \(member) #\($0.id) is not one image or its label alone, which a segment cannot show" } ?? "kept as authored: fewer than two pressable \(member)s")
-                continue
-            }
+        var drawn = Set<UInt32>()
+        for group in Array(groups.values) {
+            guard let owner = presenter.views[group.id] else { groups[group.id] = nil; continue }
+            // Its members by their ids, wherever their views are. The root tablist the window's sidebar shows is no
+            // segmented control (LLP 1115.002 D3), nor a header's that the window's toolbar shows as its own group (D2).
+            let tabs = group.members.compactMap { presenter.views[$0] }
+            guard !presenter.chromeAdopts(tablist: owner), tabs.count == group.members.count else { continue }
+            drawn.insert(owner.id)
             for tab in tabs { tab.rejectNativeActiveProperties(on: "NSSegmentedControl") }
             decide(owner, "projected to NSSegmentedControl (\(tabs.count) segments)")
             let ids = tabs.map(\.id)
@@ -238,36 +277,41 @@ final class SegmentHost: SegmentHosting {
             control.segmentCount = tabs.count
             control.memberIDs = tabs.map(\.id)
             control.memberTestIDs = tabs.map { $0.props["testId"] }
+            // A segment shows its words and is named by its tab's name, as an `aria-label` that says more names it
+            // (LLP 1116 D6)
+            control.segmentNames = tabs.map(\.segmentName)
             control.accessibilityDisabledSegments = tabs.map(\.ariaUnavailable)
             for (index, tab) in tabs.enumerated() {
-                if case .image(let icon)? = tab.segmentFace {
+                switch tab.segmentFace {
+                case .image(let icon)?:
                     // Keep the native accessibility description even with no glyph.
                     // A symbol in the control's tint, not the page's ink (`faceImage`).
                     let image = (icon.faceImage?.copy() as? NSImage) ?? NSImage(size: NSSize(width: 1, height: 1))
                     if icon.bounds.width > 0, icon.bounds.height > 0 { image.size = icon.bounds.size }
-                    image.accessibilityDescription = tab.accessibleName
-                    control.setImage(image, forSegment: index)
-                    control.setImageScaling(.scaleProportionallyDown, forSegment: index)
-                    control.setLabel("", forSegment: index)
-                    control.setToolTip(tab.accessibleName, forSegment: index)
-                } else if case .symbol(let name)? = tab.segmentFace {
+                    image.accessibilityDescription = tab.segmentName
+                    Self.set(.image(image, scaling: .scaleProportionallyDown), at: index, in: control)
+                    control.setToolTip(tab.segmentName, forSegment: index)
+                case .symbol(let name)?:
                     // A native tab's symbol, carrying its label (LLP 1069.011.000 D4).
-                    let image = FaceSymbol.image(name, accessibilityDescription: tab.accessibleName)
+                    let image = FaceSymbol.image(name, accessibilityDescription: tab.segmentName)
                         ?? NSImage(size: NSSize(width: 1, height: 1))
-                    image.accessibilityDescription = tab.accessibleName
-                    control.setImage(image, forSegment: index)
-                    control.setLabel("", forSegment: index)
-                    control.setToolTip(tab.accessibleName, forSegment: index)
-                } else {
-                    control.setImage(nil, forSegment: index)
-                    control.setLabel(tab.accessibleName, forSegment: index)
+                    image.accessibilityDescription = tab.segmentName
+                    Self.set(.image(image, scaling: nil), at: index, in: control)
+                    control.setToolTip(tab.segmentName, forSegment: index)
+                case .title(let words)?:
+                    Self.set(.title(words), at: index, in: control)
+                case nil:
+                    // One segment as the kernel reads it: its name where its views say otherwise
+                    Self.set(.title(tab.segmentName), at: index, in: control)
                 }
                 control.setEnabled(!tab.disabled && !tab.inert, forSegment: index)
             }
             control.selectedSegment = tabs.firstIndex(where: Self.chosen) ?? -1
             owner.addSubview(control, positioned: .above, relativeTo: nil)
-            measure(owner, control)
+            measure(owner, control, reports: group.reports)
         }
+        for id in Array(controls.keys) where !drawn.contains(id) { restore(owner: id) }
+        for id in Array(decisions.keys) where !drawn.contains(id) { decisions.removeValue(forKey: id) }
     }
 
     @objc private func changed(_ sender: ExactSegmentedControl) {
@@ -301,6 +345,12 @@ final class SegmentHost: SegmentHosting {
                 "selected": control.selectedSegment, "segments": control.segmentCount]
     }
 
+    func forgetReports() {
+        sizes.removeAll()
+        groups.removeAll()
+        reports.removeAll()
+    }
+
     func reset() {
         for (childID, wasHidden) in hidden {
             presenter.views[childID]?.isHidden = wasHidden
@@ -312,6 +362,7 @@ final class SegmentHost: SegmentHosting {
         sizes.removeAll()
         reports.removeAll()
         decisions.removeAll()
+        groups.removeAll()
     }
 }
 #endif
