@@ -392,6 +392,20 @@ class LayersTest {
         assertEquals(listOf(red, blue), runs())
     }
 
+    @Test fun aFreedLayerAsksForNoFurtherFrame() {
+        val layers = Layers({ _, _, _, _, _, _ -> })
+        layers.set(7, IntBuffer.wrap(layerWords), 0, layerWords.size)
+        layers.clock(0, 0)
+        val endless = simpleTrack(0, 1f, 0.5f, Float.POSITIVE_INFINITY)
+        layers.tracks(7, IntBuffer.wrap(endless), 0, endless.size)
+        assertTrue(layers.sample(500_000_000L))
+        assertTrue(layers.playing())
+        // Its stream may be the page's last for a long while: nothing else would stop it.
+        layers.free(7)
+        assertFalse(layers.playing())
+        assertFalse(layers.sample(600_000_000L))
+    }
+
     @Test fun settledForwardsAndHeldTracksReportNotPlaying() {
         val layers = Layers({ _, _, _, _, _, _ -> })
         layers.set(7, IntBuffer.wrap(layerWords), 0, layerWords.size)

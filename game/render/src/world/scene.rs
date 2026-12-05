@@ -6,7 +6,9 @@ use glam::{Mat4, Vec3};
 
 use super::visibility::ParentChanges;
 
+mod held;
 mod pointer;
+use held::Held;
 use pointer::CameraPointer;
 
 /// Photometric units to renderer radiance, one scale for both: 10,000 lux of sun
@@ -135,6 +137,7 @@ pub(super) struct Scene {
     pub(super) attachments: Attachments,
     camera: Option<(History, Camera)>,
     pub(super) pointer: CameraPointer,
+    pub(super) held: Held,
     sun: Option<(History, DirectionalLight)>,
     fill: Option<(History, DirectionalLight)>,
     // Point lights, then spot lights, each in entity order.
@@ -160,6 +163,7 @@ impl Scene {
         self.attachments.reset();
         self.camera = None;
         self.pointer = CameraPointer::default();
+        self.held = Held::default();
         self.sun = None;
         self.fill = None;
         self.lights.clear();
@@ -213,6 +217,7 @@ impl Scene {
             structure,
             chains,
         );
+        self.held.feed(w, &poses, next_tick, chains);
         let visibility_changed = old.is_none_or(|v| v[6] != versions[6]) || chains.is_some();
         if old.is_none_or(|v| v[1] != versions[1]) || structure || visibility_changed {
             // The first two posed directional lights: the sun, then a fill.
@@ -388,6 +393,7 @@ impl Scene {
             &mut self.attachments.output,
             alpha,
         );
+        self.held.frame(&mut self.attachments.output, alpha);
         if !pixels {
             if let exact_game::Projection::Orthographic { integer_scale, .. } =
                 &mut camera.projection
@@ -483,10 +489,14 @@ impl Scene {
                 .try_resource::<exact_game::AmbientOcclusion>()
                 .as_deref()
                 .copied(),
+            saturation: w
+                .try_resource::<exact_game::Saturation>()
+                .map_or(1.0, |s| s.0.clamp(0.0, 1.0)),
             water: w.try_resource::<exact_game::Water>().as_deref().copied(),
             timestamps: None,
             attachments: &self.attachments.output,
             headroom: 1.0,
+            passthrough: None,
         }
     }
 }

@@ -25,6 +25,9 @@ mod android_init;
 pub(crate) use android_init::{attach as attach_application, bind as bind_application};
 #[cfg(any(target_os = "android", test))]
 mod fingers;
+#[cfg(any(target_os = "android", windows))]
+pub(crate) mod headset;
+mod lifecycle;
 mod performance;
 #[cfg(any(target_os = "android", test))]
 mod retry;
@@ -182,6 +185,8 @@ impl Abi {
                 android_init::run(&abi, path)?;
                 abi.initialized = true;
             }
+            #[cfg(any(target_os = "android", windows))]
+            headset::attach(artifact, path);
             if artifact.is_empty()
                 && compat["inputs"]["gpuModules"]
                     .as_object()
@@ -228,6 +233,8 @@ impl Abi {
                         .map_err(|e| format!("GPU ABI {name}: {e}"))?;
                 }
                 abi.load_device()?;
+                #[cfg(windows)]
+                headset::device_made(artifact);
                 abi.symbol::<unsafe extern "C" fn(bool)>(b"gpu_seekable")(
                     std::env::var("EXACT_AGENT").as_deref() == Ok("1"),
                 );
@@ -608,28 +615,6 @@ impl Surfaces {
             changed |= abi.reduced_motion(reduce);
         }
         changed
-    }
-
-    fn lifecycle(&mut self, hidden: bool, interrupted: bool) {
-        for canvas in self.canvases.values() {
-            let abi = &self.abis[&canvas.artifact];
-            if self.hidden != hidden {
-                abi.lifecycle(canvas.id, u32::from(!hidden));
-            }
-            if self.interrupted != interrupted {
-                abi.lifecycle(canvas.id, if interrupted { 2 } else { 3 });
-            }
-        }
-        self.hidden = hidden;
-        self.interrupted = interrupted;
-    }
-    fn initial_lifecycle(&self, abi: &Abi, id: u32) {
-        if self.hidden {
-            abi.lifecycle(id, 0);
-        }
-        if self.interrupted {
-            abi.lifecycle(id, 2);
-        }
     }
 
     pub(crate) fn enqueue(&mut self, request: RequestOut, admitted: &str) {

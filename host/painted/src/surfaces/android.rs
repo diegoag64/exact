@@ -25,6 +25,11 @@ pub(super) fn library_dir() -> Option<PathBuf> {
 /// Load `abi` with a device. The shared loader registers its shader roster.
 pub(super) fn load(abi: &mut Abi) -> Result<(), String> {
     agent_tier(abi);
+    // A load between [`prepare`] opening the module and asking for its device
+    // would make a second one, which a headset's runtime refuses.
+    while device_pending() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     abi.load_device()?;
     unsafe {
         abi.symbol::<unsafe extern "C" fn(Option<extern "C" fn()>)>(b"gpu_on_acquire")(Some(
@@ -550,7 +555,15 @@ impl<D: DataSource> Presenter<D> {
             let render = unsafe {
                 abi.symbol::<unsafe extern "C" fn(u32, f32, f32, f32, f64) -> u32>(b"gpu_render")
             };
-            let result = unsafe { render(c.id, w, h, scale, now) };
+            // A headset session draws the primary module's canvas instead.
+            let headset = c
+                .artifact
+                .is_empty()
+                .then(|| super::headset::render(c.id, now));
+            let result = match headset.flatten() {
+                Some(result) => result,
+                None => unsafe { render(c.id, w, h, scale, now) },
+            };
             service |= result == 0;
             match result {
                 1 => wants = true,

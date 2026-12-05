@@ -52,6 +52,7 @@ pub(super) fn material(color: [f32; 3], emissive: f32) -> [f32; 12] {
 pub(super) fn frame() -> FrameInput<'static> {
     FrameInput {
         viewport_css_height: None,
+        passthrough: None,
         glows: &[],
         seconds: 0.,
         view: view::look_at_mat4(Vec3::new(0.0, 0.0, 10.0), Vec3::ZERO, Vec3::Y),
@@ -78,6 +79,7 @@ pub(super) fn frame() -> FrameInput<'static> {
         },
         environment_map: None,
         ambient_occlusion: None,
+        saturation: 1.0,
         water: None,
         timestamps: None,
         attachments: &[],

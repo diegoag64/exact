@@ -56,6 +56,17 @@ fn is_editor_input(raw: *const std::ffi::c_void) -> bool {
 }
 
 impl<D: DataSource + Default + 'static> App<D> {
+    pub(super) fn pause_desktop_in_vr(&self) -> bool {
+        // Desktop paint competes with headset frames on the window thread.
+        self.headset_frame_active
+            && self.frames > 0
+            && self.pending_show.is_none()
+            && self
+                .presenter
+                .as_ref()
+                .is_some_and(Presenter::headset_focused)
+    }
+
     pub(super) fn queue_wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
         let at_ms = self.now();
         self.sync_wheel_input();
@@ -148,7 +159,10 @@ impl<D: DataSource + Default + 'static> App<D> {
         events: &ActiveEventLoop,
         mut clock: impl FnMut() -> Instant,
     ) -> Option<Instant> {
-        if self.unseen() {
+        let paused = self.pause_desktop_in_vr();
+        if paused || self.unseen() {
+            // The frame owed is drawn once the headset gives up its focus.
+            self.redraw_pending |= paused;
             self.flush_wheel_and_sync();
             return None;
         }
@@ -239,7 +253,8 @@ impl<D: DataSource + Default + 'static> App<D> {
 
     pub(super) fn serve_if_ready(&mut self, events: &ActiveEventLoop, before_sleep: bool) {
         // An empty message queue can occur between reports even before a paint.
-        if !self.wheel.waiting() {
+        // A headset session's frames pace the loop: no turn waits for a paint.
+        if !self.wheel.waiting() || self.headset_frame_active {
             self.serve(events, before_sleep);
             return;
         }
@@ -320,6 +335,11 @@ impl<D: DataSource + Default + 'static> App<D> {
         before_sleep: bool,
         deadlines: impl FnOnce(&Presenter<D>) -> (Option<Instant>, Option<Instant>),
     ) {
+        // A headset session's frame (`--vr`, docs/quest.md "PC VR on
+        // Windows"): drawn here, each turn of the loop, as xrWaitFrame paces
+        // it, whether or not the window shows.
+        let headset = self.presenter.as_mut().and_then(|p| p.headset_frame());
+        self.headset_frame_active = headset.is_some();
         let causes = if counters::enabled() {
             std::mem::take(&mut self.service_causes)
         } else {
@@ -381,6 +401,7 @@ impl<D: DataSource + Default + 'static> App<D> {
             self.fail(events, error);
             return;
         }
+        let desktop_paused = self.pause_desktop_in_vr();
         let visible = !self.unseen();
         let Some(p) = &mut self.presenter else { return };
         let wake = self.presents.poll(p, self.started);
@@ -429,7 +450,7 @@ impl<D: DataSource + Default + 'static> App<D> {
             present,
         };
         let now = Instant::now();
-        let redraw = visible
+        let redraw = (visible && !desktop_paused)
             .then(|| schedule.redraw(now, p.dirty() || continuous || self.redraw_pending))
             .flatten();
         // Only an app with an input canvas needs controller discovery wakes.
@@ -452,7 +473,14 @@ impl<D: DataSource + Default + 'static> App<D> {
                 window.request_redraw();
             }
         }
-        self.wait_until(events, redraw);
+        if headset.is_some() {
+            // The headset waits in its own frame call; a native modal loop
+            // (a drag of the window) keeps the frames coming on its timer.
+            events.set_control_flow(ControlFlow::Poll);
+            self.modal.wait_until(Some(now));
+        } else {
+            self.wait_until(events, redraw);
+        }
     }
 }
 

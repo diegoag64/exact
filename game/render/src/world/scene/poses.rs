@@ -39,6 +39,10 @@ impl<'w> PoseRows<'w> {
     pub(crate) fn has_parent(&self, entity: Entity) -> bool {
         self.parents.has(entity)
     }
+    /// Its own `Visible`, its parents' aside.
+    pub(crate) fn shown(&self, entity: Entity) -> bool {
+        self.visible.get(entity).is_none_or(|v| v.0)
+    }
     pub(crate) fn is_visible(&self, mut entity: Entity) -> bool {
         for _ in 0..self.world.len() {
             if !self.world.contains(entity) || self.visible.get(entity).is_some_and(|v| !v.0) {

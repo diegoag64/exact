@@ -18,6 +18,7 @@ import { unclaimedNote } from '../../scripts/links.mjs';
 import { pickWindowsIcons, windowsIconRes } from '../../scripts/app-icons.mjs';
 import { decodePng } from '../../scripts/png.mjs';
 import { packageStaticTrees } from '../web/serve.mjs';
+import { stageOpenxrArtifactWindows, stageOpenxrLoaderWindows, wantsPcVr, writePcVrLauncher } from '../../scripts/windows-openxr.mjs';
 
 const quote = (s) => `'${String(s).replaceAll("'", "''")}'`;
 const powershell = (command) => spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8', windowsHide: true });
@@ -340,8 +341,12 @@ if (import.meta.main) {
   if (unnamed) { console.error(unnamed); process.exit(1); }
   // Every build packages into one directory, with one set of libraries and one compat.json.
   if (app.manifest.variant) throw new Error(`variant ${app.manifest.variant.name}: Windows takes no variant (LLP 1030.008 §6); build without --variant or EXACT_VARIANT`);
-  prepareShaders(app.manifest);
   const target = bakeTarget('windows');
+  const pcVr = wantsPcVr(app.manifest);
+  if (pcVr && target !== 'x86_64-pc-windows-msvc') {
+    throw new Error('Windows PC VR packages require the x64 Windows target');
+  }
+  prepareShaders(app.manifest);
   const profile = args.includes('--release') ? 'release' : 'gpu-dev';
   const trust = process.env.EXACT_UPDATE_TRUST ?? (profile === 'release' ? 'production' : 'development');
   // The executable's icon (LLP 1163 D6), which the app crate's build script links.
@@ -394,6 +399,14 @@ if (import.meta.main) {
     executable = resolve(output, windowsFile(app, exe.path));
     packageStaticTrees(app.dir, output, ['assets', 'deck']);
     copyShaders(app, resolve(output, 'shaders'), {replace:true});
+    // PC VR (docs/quest.md, "PC VR on Windows"): the OpenXR artifact, the Khronos loader and the VR launcher, only
+    // where app.json asks; the game still opens flat unless launched with --vr.
+    if (pcVr) {
+      stageOpenxrArtifactWindows(output, { target, profile, env: process.env, targetDir: resolve(app.target, 'openxr') });
+      stageOpenxrLoaderWindows(output);
+      const launcher = writePcVrLauncher(output, windowsFile(app, exe.path));
+      console.log(`Windows: PC VR launcher ${launcher}`);
+    }
     writeAtomic(resolve(output, 'compat.json'), JSON.stringify(build.compat, null, 2) + '\n');
     // Remove stale DLLs while the prior receipt still records their ownership so a retry after EBUSY/EPERM
     // still knows to delete them; publish the new receipt once cleanup completes.

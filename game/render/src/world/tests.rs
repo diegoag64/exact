@@ -6,6 +6,9 @@ use exact_game::{
 #[path = "pointer_tests.rs"]
 mod pointer_tests;
 
+#[path = "held_tests.rs"]
+mod held_tests;
+
 #[derive(Debug, PartialEq)]
 enum Call {
     Begin,

@@ -14,7 +14,7 @@ import { padPoller } from "./gpu-pads.js";
 import { chooseTier, TIERS } from "./gpu-tier.js";
 import { showRefusal } from "./gpu-refusal.js";
 import { placementStyle, restoreChild, supplyChildren as supplySurfaceChildren, placeChildren as placeSurfaceChildren } from "./gpu-children.js";
-import { retryTransient, isTransientLoadError, classifyScriptError, withTry, fetchText, initWasm, armOnline, clearOnline, watchOnline } from "./load-once.js";
+import { retryTransient, isTransientLoadError, failureOutcome, classifyScriptError, withTry, fetchText, initWasm, armOnline, clearOnline, watchOnline } from "./load-once.js";
 const artifact = new URL(import.meta.url).searchParams.get("artifact");
 const stem = artifact ?? "gpu";
 let gpu, stopJobs;
@@ -199,6 +199,7 @@ const clockFor = (frameNow) => exact.now?.() ?? frameNow;
 let hidden = document.hidden;
 function lifecycle(code) {
   if (trapped()) return;
+  if (code === 0 && exact.gpu?.immersive?.active) return; // the page hides; the world keeps drawing in the headset
   if (code === 0 || code === 1) hidden = code === 0;
   const gen = moduleGen;
   const deliver = () => { if (moduleGen !== gen || trapped()) return; for (const entry of surfaces.values()) if (entry.id) gpu?.gpu_lifecycle(entry.id, code); };
@@ -278,14 +279,6 @@ function reportRecovery(error, terminal) {
   }
   recoveryErrorLogged = true;
   recoveryTerminalLogged ||= terminal;
-}
-function failureOutcome(error) {
-  const text = typeof error === "string" ? error : error?.message ?? String(error);
-  try {
-    const outcome = JSON.parse(text);
-    if (outcome?.status === "failed" && typeof outcome.code === "string" && typeof outcome.error === "string") return outcome;
-  } catch {}
-  return {status:"failed", code:error?.code ?? "recovery", error:text};
 }
 function recoverDevice() {
   if (recovering || recoveringDevice || recoveryTimer || recoveryFailures >= RECOVERY_LIMIT || !loaded) return recoveringDevice;
@@ -474,6 +467,7 @@ let sentPeriod = 0, frameGeneration = 0, frameRaw = 0;
 function frame(now) {
   raf = null;
   if (trapped() || recoveryBusy() || terminalDevice) return;
+  if (exact.gpu?.immersive?.active) return; // the immersive session's frames draw the world (xr-glue.js)
   if (hidden && !exact.now) return;
   const at = frameAt = pace(now);
   frameRaw = now; frameGeneration++;
@@ -1496,4 +1490,11 @@ function retryBoot() {
   const p = boot(false).then(replay => { if (booting === p) booting = null; if (replay && !loaded && loadFailedTransient && surfaces.size) return retryBoot(); });
   return booting = p;
 }
+// A game with immersive sessions (app.json `game.xr`) loads xr-glue.js before the first boot, as the module's adapter must
+// be XR compatible; then the session's frames draw the world (`connect`), and its state is `api.immersive`.
+const xr = artifact === null && document.documentElement?.hasAttribute?.("data-exact-xr")
+  ? await import("./xr-glue.js").then(m => (m.shimAdapter(), m), error => (console.error("exact xr:", error), null)) : null;
 try { if (await boot(true) && !loaded && loadFailedTransient && surfaces.size) await retryBoot(); } finally { finishReady(loaded); }
+if (xr && loaded) xr.connect({ api, gpu: () => gpu, surfaces, live, clockFor, trapped, messages, flush, lifecycle, schedule, recoverDevice,
+  pause: () => { if (raf !== null) { cancelAnimationFrame(raf); raf = null; } },
+  period: ms => { if (!ms) sentPeriod = 0; else if (gpu) gpu.gpu_period(sentPeriod = ms); } });

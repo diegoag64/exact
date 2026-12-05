@@ -6,6 +6,11 @@ use super::*;
 use crate::hooks::CustomMaterial;
 
 impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
+    pub(crate) fn model_outlines_enabled(&self) -> bool {
+        let switches = Skips::read();
+        !switches.outlines
+            && (!self.immersive || self.xr_model_outlines || switches.show_xr_outlines)
+    }
     pub(super) fn model_material(&self, batch: usize) -> Option<crate::MaterialId> {
         if ASSETS {
             self.model_batches[batch]
@@ -92,6 +97,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 0,
             );
             bound.flush(pass);
+            crate::counters::commands(1);
             pass.draw_indexed(
                 mesh.indices.clone(),
                 mesh.base_vertex,
@@ -131,6 +137,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 },
                 0,
             );
+            crate::counters::commands(1);
             pass.draw_indexed(
                 mesh.indices.clone(),
                 0,
@@ -147,6 +154,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 },
                 region,
             );
+            crate::counters::commands(1);
             pass.draw_indexed_indirect(&self.cull.indirect.raw, self.cull.hull_draw(group));
         }
     }
@@ -171,6 +179,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 && timing::encoder_stamp(&self.device, encoder, frame.timestamps, i as u32, false);
             if let Some(cache) = cache {
                 if cache.dirty && self.probe.is_none() {
+                    crate::counters::pass();
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("game static sun casters"),
                         color_attachments: &[],
@@ -210,6 +219,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 self.probe_note(|| Drew::Summary("cached sun casters"));
             }
             let copied = cache.is_some_and(|c| c.copy(encoder, shadows.view.texture(), i));
+            crate::counters::pass();
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("game sun shadow"),
                 color_attachments: &[],
@@ -259,6 +269,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
     /// (occlusion.rs).
     pub(super) fn encode_occluders(&self, encoder: &mut wgpu::CommandEncoder) {
         let occlusion = self.occlusion.as_ref().unwrap();
+        crate::counters::pass();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("game occluders"),
             color_attachments: &[],
@@ -274,6 +285,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        crate::counters::pipeline();
         pass.set_pipeline(occlusion.occluder());
         pass.set_vertex_buffer(0, self.vertices.raw.slice(..));
         pass.set_index_buffer(self.indices.raw.slice(..), wgpu::IndexFormat::Uint32);
@@ -347,13 +359,17 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
     ) -> Result<(), RenderError> {
         // Soft particles: translucency follows in its own pass over this depth.
         let split = self.quads.split();
-        let sky = frame
-            .environment
-            .background
-            .map_or(frame.environment.horizon, |c| c.0);
+        let sky = frame::graded(
+            frame
+                .environment
+                .background
+                .map_or(frame.environment.horizon, |c| c.0),
+            frame.saturation,
+        );
         // A direct frame draws into the target, through its own MSAA attachment at
         // 4x, which resolves into the target after the frame's last pass.
         let direct = state.direct.then(|| self.direct_attachments());
+        crate::counters::pass();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("game forward"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -381,9 +397,18 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 },
                 depth_slice: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(match direct {
-                        Some(d) => frame::tone(sky, frame, !d.format.is_srgb()),
-                        None => frame::clear_color(frame),
+                    load: wgpu::LoadOp::Clear(match (direct, state.see_through) {
+                        // Over the real room: no colour, and what of the
+                        // room the frame hides (premultiplied, as every
+                        // blend into it composes).
+                        (Some(_), Some(room)) => wgpu::Color {
+                            r: 0.,
+                            g: 0.,
+                            b: 0.,
+                            a: f64::from(1. - room),
+                        },
+                        (Some(d), None) => frame::tone(sky, frame, !d.format.is_srgb()),
+                        (None, _) => frame::clear_color(frame),
                     }),
                     store: if self.targets.samples == 1 || state.scene_copy || split {
                         wgpu::StoreOp::Store
@@ -415,7 +440,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 timing::writes(frame.timestamps, 3)
             },
             occlusion_query_set: self.probe_queries(Stage::Forward),
-            multiview_mask: None,
+            multiview_mask: self.view_mask(),
         });
         if state.direct {
             state.draws += self.draw_depth_prepass(&mut pass, state.size, true);
@@ -429,7 +454,10 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         pass.set_index_buffer(self.indices.raw.slice(..), wgpu::IndexFormat::Uint32);
         let mut bound = Bound::merging(self.probe.is_none());
         bound.group(&mut pass, 1, &self.shadow_sample);
-        for (index, group) in self.cull.groups.iter().enumerate() {
+        // Measuring switches (`xr-debug`, the engine's docs/quest.md): what a
+        // part of the pass costs is the time it saves when left out.
+        let skip = Skips::read();
+        for (index, group) in self.cull.groups.iter().enumerate().filter(|_| !skip.models) {
             if let Some(material) = self.model_material(group.batch) {
                 if let Some(custom) = hooks.materials().iter().find(|c| c.material == material) {
                     let binds = self.custom_bindings.as_ref().unwrap();
@@ -483,8 +511,9 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             self.scene_viewport(&mut pass, state.size, false);
             layer = false;
         }
-        for (index, _) in
-            (self.quads.draws.iter().enumerate()).filter(|(_, d)| self.quads.opaque(d))
+        for (index, _) in (self.quads.draws.iter().enumerate())
+            .filter(|(_, d)| self.quads.opaque(d))
+            .filter(|_| !skip.quads)
         {
             let viewmodel = self.quads.draw_viewmodel(&self.quads.draws[index]);
             if viewmodel != layer {
@@ -519,20 +548,27 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             state.times[2] = start.map(|s| s.elapsed());
             self.scene_viewport(&mut pass, state.size, false);
         }
-        let hulls = self.draw_outlines(&mut pass, state.size, state.direct);
+        let hulls = if self.model_outlines_enabled() {
+            self.draw_outlines(&mut pass, state.size, state.direct)
+        } else {
+            Default::default()
+        };
         if hulls.draws > 0 {
             self.probe_note(|| Drew::Hulls { draws: hulls.draws });
         }
         state.draws += hulls.draws;
         state.hull_instances += hulls.instances;
         state.hull_triangles += hulls.triangles;
-        if frame::has_sky(frame, self.sky_ready) {
+        // A frame over the real room has no sky: the room is its sky.
+        if frame::has_sky(frame, self.sky_ready) && !skip.sky && state.see_through.is_none() {
+            crate::counters::pipeline();
             pass.set_pipeline(if state.direct {
                 self.pipelines.sky_direct(&self.device)
             } else {
                 &self.pipelines.sky
             });
             pass.set_bind_group(0, &self.scene_binds[self.current], &[0]);
+            crate::counters::commands(1);
             pass.draw(0..3, 0..1);
             self.probe_note(|| Drew::Fixed("sky"));
             state.draws += 1;
@@ -549,15 +585,21 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             }
             state.times[3] = start.map(|s| s.elapsed());
         }
-        if frame.water.is_some() {
+        if frame.water.is_some() && !skip.water {
             // A background hook may have left its own viewport and scissor.
             self.scene_viewport(&mut pass, state.size, false);
             let above = crate::water::from_above(frame);
-            (self.water).draw_surface(&mut pass, &self.scene_binds[self.current], above);
+            (self.water).draw_surface(
+                &mut pass,
+                &self.scene_binds[self.current],
+                above,
+                state.direct,
+                crate::water::Passes::raster(&self.device, self.immersive),
+            );
             self.probe_note(|| Drew::Fixed("water surface"));
             state.draws += 1;
         }
-        if !state.scene_copy && !split {
+        if !state.scene_copy && !split && !skip.translucent {
             timing::pass_stamp(
                 &self.device,
                 &mut pass,
@@ -594,6 +636,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             (d.color.as_ref().unwrap_or(target), &d.depth)
         });
         let resolved = direct.map_or(&self.targets.resolved, |_| target);
+        crate::counters::pass();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("game translucent"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -621,7 +664,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 timing::writes(frame.timestamps, timing::TRANSLUCENT)
             },
             occlusion_query_set: self.probe_queries(Stage::Translucent),
-            multiview_mask: None,
+            multiview_mask: self.view_mask(),
         });
         self.probe_stage(Stage::Translucent);
         self.scene_viewport(&mut pass, state.size, false);
@@ -657,6 +700,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 self.targets.color.texture().size(),
             );
         }
+        crate::counters::pass();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("game surface + translucent"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -691,7 +735,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 timing::writes(frame.timestamps, 20)
             },
             occlusion_query_set: self.probe_queries(Stage::Translucent),
-            multiview_mask: None,
+            multiview_mask: self.view_mask(),
         });
         self.probe_stage(Stage::Translucent);
         self.scene_viewport(&mut pass, state.size, false);
@@ -767,6 +811,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             }
             state.draws += passes;
         }
+        crate::counters::pass();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("game ACES"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -786,9 +831,10 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 timing::writes(frame.timestamps, 15)
             },
             occlusion_query_set: None,
-            multiview_mask: None,
+            multiview_mask: self.view_mask(),
         });
         viewport(&mut pass, state.size);
+        crate::counters::pipeline();
         pass.set_pipeline(&self.pipelines.tone[usize::from(self.bloom.is_some())]);
         if let Some(bloom) = &self.bloom {
             pass.set_bind_group(1, &bloom.binds[0], &[0]);
@@ -800,6 +846,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 .map_or(&self.targets.tone_bind, |t| t.tone(&self.targets.tone_bind)),
             &[],
         );
+        crate::counters::commands(1);
         pass.draw(0..3, 0..1);
         Ok(())
     }
@@ -837,6 +884,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 let mirrored = self.slot_mirrored(self.slot_list[slot as usize], frame);
                 let key = model_frame.blended(material, mirrored);
                 self.probe_variant(key);
+                crate::counters::pipeline();
                 pass.set_pipeline(self.pipelines.model_variant(&self.device, key, false));
                 pass.set_bind_group(
                     0,
@@ -857,6 +905,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                     variant: None,
                     mirrored,
                 });
+                crate::counters::commands(1);
                 pass.draw_indexed(mesh.indices.clone(), mesh.base_vertex, slot..slot + 1);
                 Probe::end(pass, began);
             } else {
@@ -903,7 +952,8 @@ impl<'a> Bound<'a> {
     /// A run that merges, unless a look frame's probe brackets each draw.
     pub fn merging(merge: bool) -> Self {
         Self {
-            merge,
+            // A headset's debug switch (`docs/quest.md`): one indirect draw a group.
+            merge: merge && !exact_gpu::debug_switch("no-merge"),
             ..Self::default()
         }
     }
@@ -914,6 +964,9 @@ impl<'a> Bound<'a> {
     }
     /// Issue the held draws.
     pub fn flush(&mut self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.run.is_some() {
+            crate::counters::commands(1);
+        }
         match self.run.take() {
             Some((buffer, offset, 1)) => pass.draw_indexed_indirect(buffer, offset),
             Some((buffer, offset, count)) => {
@@ -932,6 +985,7 @@ impl<'a> Bound<'a> {
         const ARGS: u64 = size_of::<wgpu::util::DrawIndexedIndirectArgs>() as u64;
         if !self.merge || std::mem::take(&mut self.single) {
             self.flush(pass);
+            crate::counters::commands(1);
             pass.draw_indexed_indirect(buffer, offset);
             return;
         }
@@ -951,6 +1005,7 @@ impl<'a> Bound<'a> {
     ) {
         if self.pipeline != Some(pipeline) {
             self.flush(pass);
+            crate::counters::pipeline();
             pass.set_pipeline(pipeline);
             self.pipeline = Some(pipeline);
         }
@@ -998,4 +1053,54 @@ mod bound_tests;
 
 pub(super) fn hook_error(stage: &str, error: RenderError) -> RenderError {
     RenderError::Scene(format!("render hook {stage}: {error}"))
+}
+
+/// Parts of the forward pass a measurement leaves out (`xr-debug` switches:
+/// `skip-models`, `skip-quads`, `skip-outlines`, `skip-sky`, `skip-water`,
+/// `skip-translucent`). Never set outside a debug run.
+#[derive(Clone, Copy, Default)]
+struct Skips {
+    models: bool,
+    quads: bool,
+    outlines: bool,
+    show_xr_outlines: bool,
+    sky: bool,
+    water: bool,
+    translucent: bool,
+}
+
+impl Skips {
+    fn read() -> Self {
+        static SKIPS: std::sync::OnceLock<Skips> = std::sync::OnceLock::new();
+        *SKIPS.get_or_init(|| {
+            let on = exact_gpu::debug_switch;
+            let skips = Skips {
+                models: on("skip-models"),
+                quads: on("skip-quads"),
+                outlines: on("skip-outlines"),
+                show_xr_outlines: on("show-xr-outlines"),
+                sky: on("skip-sky"),
+                water: on("skip-water"),
+                translucent: on("skip-translucent"),
+            };
+            let named = [
+                ("skip-models", skips.models),
+                ("skip-quads", skips.quads),
+                ("skip-outlines", skips.outlines),
+                ("show-xr-outlines", skips.show_xr_outlines),
+                ("skip-sky", skips.sky),
+                ("skip-water", skips.water),
+                ("skip-translucent", skips.translucent),
+            ];
+            let left: Vec<_> = named
+                .iter()
+                .filter(|(_, on)| *on)
+                .map(|(name, _)| *name)
+                .collect();
+            if !left.is_empty() {
+                exact_gpu::debug_applied(&left.join(" "));
+            }
+            skips
+        })
+    }
 }

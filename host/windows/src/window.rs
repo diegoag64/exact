@@ -40,6 +40,7 @@ use theme::system_theme;
 
 struct App<D: DataSource> {
     service_causes: u8,
+    headset_frame_active: bool,
     proxy: EventLoopProxy<crate::accessibility::Event>,
     accessibility: Option<crate::accessibility::Access>,
     name: String,
@@ -319,6 +320,7 @@ pub(super) fn run<D: DataSource + Default + 'static, const DEVELOPMENT: bool>(
     });
     let state = App::<D> {
         service_causes: 0,
+        headset_frame_active: false,
         proxy,
         accessibility: None,
         name: name.to_owned(),

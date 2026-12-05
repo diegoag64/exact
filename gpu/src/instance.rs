@@ -18,8 +18,27 @@ impl Instance {
         false
     }
 
+    /// A surface's messages: a headset controller's requests kept apart
+    /// while a native headset draws ([`crate::haptics::xr_request`]), the
+    /// rest for the host.
+    pub(crate) fn take_in(&mut self, messages: Vec<String>) {
+        let headset = crate::headset();
+        for message in messages {
+            match crate::haptics::xr_request(&message) {
+                Some(body) if headset => {
+                    if self.xr_haptics.len() >= crate::haptics::XR_QUEUE {
+                        self.xr_haptics.remove(0);
+                    }
+                    self.xr_haptics.push(body.to_string());
+                }
+                _ => self.messages.push(message),
+            }
+        }
+    }
+
     pub(crate) fn drain(&mut self) {
-        self.messages.extend(self.surface.messages());
+        let messages = self.surface.messages();
+        self.take_in(messages);
         if let Some(record) = self.surface.published() {
             self.published = Some(record);
         }

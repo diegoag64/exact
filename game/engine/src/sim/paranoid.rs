@@ -2,6 +2,35 @@
 //! restore path (and, for FreshGame, freshly decoded assets), then compared.
 use super::*;
 
+/// Opt-in save reconstruction at the last tick of every advance, every tick that
+/// received input, and every 16th tick inside an advance. Never enabled by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Paranoid {
+    /// Normal execution.
+    #[default]
+    Off,
+    /// Rebuild through the production restore path at each sampled tick.
+    Save,
+    /// Also discard and decode immutable assets before reconstructing the world.
+    FreshGame,
+}
+impl Paranoid {
+    #[inline]
+    pub(super) fn environment() -> Self {
+        #[cfg(target_arch = "wasm32")]
+        let mode = option_env!("EXACT_GAME_PARANOID");
+        #[cfg(not(target_arch = "wasm32"))]
+        let owned = std::env::var("EXACT_GAME_PARANOID").ok();
+        #[cfg(not(target_arch = "wasm32"))]
+        let mode = owned.as_deref();
+        match mode {
+            Some("1") => Self::Save,
+            Some("fresh-game") => Self::FreshGame,
+            _ => Self::Off,
+        }
+    }
+}
+
 impl<G: Game> Sim<G> {
     pub(super) fn paranoid_rebuild(&mut self, mode: Paranoid) {
         // An asset first shown this tick is still in flight: no save can be

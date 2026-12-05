@@ -409,8 +409,9 @@ internal class Layers(
         if (!l.settled || l.tracks.isNotEmpty() || l.resetTurns || hadTransform || needsAlphaSync || l.composited) l.settled = false
     }
 
-    /** Op 32: freed with the next stream (a row recorded before may still draw it this frame). */
-    fun free(id: Int) { freeing.add(id) }
+    /** Op 32: freed with the next stream (a row recorded before may still draw it this frame). It plays no longer: a
+     * page that then stays as it is sends no next stream, and an endless track asked for a frame at every vsync. */
+    fun free(id: Int) { freeing.add(id); layers[id]?.settled = true }
 
     /** The layers freed in the last stream go, each told to [freed]. */
     fun flush(freed: (Int) -> Unit) {

@@ -117,7 +117,7 @@ const WEB_HOST_GROUPS = {
   storage: ['storage-request.js', 'storage.js', 'storage-fs.js', 'storage-image.js', 'storage-sqlite.js',
     'storage-worker.js', 'sqlite3.mjs', 'sqlite3.wasm'],
   rust: ['rust-glue.js'],
-  gpu: ['gpu-glue.js'],
+  gpu: ['gpu-glue.js', 'xr-glue.js'],
   gpuModules: ['gpu-modules.js'],
   gpuJobs: ['gpu-jobs.js', 'gpu-jobs-worker.js'],
   native: ['native-glue.js'],
@@ -179,7 +179,7 @@ export async function bundleModuleGlue(root, file, { production, minify = true }
  * behaviours the page leaves out (navigation.flag; LLP 1047.002 D2.1). */
 export async function bundleHostModule(root, name, { grants = false, production = false, unused = [], packageViews = false, hrefBase = '/' } = {}) {
   const web = resolve(root, 'host/web');
-  const externals = name === 'glue.js' ? ['navigation.js'] : name === 'gpu-glue.js' ? ['gpu-jobs.js', 'picker-glue.js'] : grants ? ['grant-admission.js'] : [];
+  const externals = name === 'glue.js' ? ['navigation.js'] : name === 'gpu-glue.js' ? ['gpu-jobs.js', 'picker-glue.js', 'xr-glue.js'] : grants ? ['grant-admission.js'] : [];
   const { rolldown } = await import('rolldown'), { gateAgent } = production ? await import('./agent-gate.mjs') : {};
   const bundle = await rolldown({
     input: resolve(web, name),

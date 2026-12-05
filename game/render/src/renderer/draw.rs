@@ -21,12 +21,18 @@ pub(super) struct Resolved {
     /// The frame needs no HDR image (`direct_frame`): it draws tonemapped into
     /// the target (resolving into it at 4x), and no tone pass follows.
     pub direct: bool,
+    /// The frame stands over the real room at this share of its brightness
+    /// (`FrameInput::passthrough`, a direct frame's only): no sky, and a clear
+    /// that stores no colour and an alpha of one minus the share.
+    pub see_through: Option<f32>,
     pub bilinear: bool,
     pub measure: bool,
     /// CPU stage times: prepare, compute, opaque, background, surface, post.
     pub times: [Option<f64>; 6],
     /// Engine draws beyond the retained per-batch count.
     pub draws: u32,
+    /// Of `draws`, the sun shadow cascades' caster groups.
+    pub shadow_draws: u32,
     pub hull_instances: u64,
     pub hull_triangles: u64,
 }
@@ -112,6 +118,9 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             }
         }
         self.pipelines.reap_specializations();
+        if let Some(stereo) = &self.stereo {
+            stereo.reap();
+        }
         self.cull.map_counts();
         if self.pipelines.cache.handle.is_some() {
             let work = self.pipeline_cache_work();
@@ -142,6 +151,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             self.hook_metrics = Some(Box::default());
         }
         let mut ran_hook_stage = false;
+        let began = crate::counters::begin();
         let result = self.encode_frame(
             encoder,
             target,
@@ -162,7 +172,14 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 self.probe.is_none(),
             );
         }
-        result
+        result.map(|mut stats| {
+            let counts = crate::counters::take();
+            stats.passes = counts.passes;
+            stats.pipelines = counts.pipelines;
+            stats.commands = counts.commands;
+            stats.encode_ms = began.elapsed_ms();
+            stats
+        })
     }
 
     // Order: skinning → hook compute → culling → shadows → forward (opaque, hook
@@ -252,7 +269,10 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         // Soft particles read the opaque depth: the translucent pass splits from
         // the opaque one (not under a scene copy, whose continuation draws them
         // hard).
-        let soft = self.quads.soft_drawn() && !needs.contains(crate::Needs::SCENE_COPY);
+        // A stereo frame draws them hard (`stereo.rs`).
+        let soft = self.quads.soft_drawn()
+            && !needs.contains(crate::Needs::SCENE_COPY)
+            && self.stereo_eyes.is_none();
         // A look frame counts its particle draws, which read the scene's depth
         // in a translucent pass of their own, as soft particles do
         // (quad_coverage.rs), on the path the live frame takes: into the HDR
@@ -261,13 +281,29 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         let particles = self.probe.is_some() && self.quads.particles_drawn();
         let counting = particles && !needs.contains(crate::Needs::SCENE_COPY);
         let direct = self.direct_frame::<H>(frame, soft);
+        // Only a direct frame's target holds the world's coverage: an HDR
+        // frame's tone pass writes every pixel opaque, so it keeps its sky.
+        let see_through = frame.passthrough.filter(|_| direct).map(|k| {
+            if k.is_finite() {
+                k.clamp(0., 1.)
+            } else {
+                1.
+            }
+        });
+        self.saw_through = see_through.is_some();
         let shafts = crate::water::shafts(frame, self.water_effects);
         // Keep depth retained after an effect reads it: toggling the effect or
         // crossing water must not replace the attachments, bloom and SSAO.
         self.effects_retained |= soft || shafts;
         // A direct frame leaves the HDR attachments as they are, unused.
         let scene_copy = if direct {
-            self.prepare_direct(target.texture().size(), counting);
+            // The target's texture, but one layer a view (an eye's layer of
+            // an immersive swapchain is one view; a stereo frame's, both).
+            let extent = wgpu::Extent3d {
+                depth_or_array_layers: if self.stereo_eyes.is_some() { 2 } else { 1 },
+                ..target.texture().size()
+            };
+            self.prepare_direct(extent, counting);
             false
         } else {
             let scene_copy = self.prepare_targets(
@@ -295,6 +331,8 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             &self.targets,
             frame.water.map(|_| crate::water::from_above(frame)),
             shafts,
+            direct,
+            crate::water::Passes::raster(&self.device, self.immersive),
         );
         let cascades = self.prepare_effects(frame);
         let map = frame.environment_map.and_then(|m| {
@@ -341,6 +379,11 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         uniform[31] *= self.environment.ambient_scale();
         crate::water::write(&mut uniform, frame, self.water_effects);
         self.queue.write_buffer(&self.uniform, 0, bytes(&uniform));
+        if let Some(eyes) = &self.stereo_eyes {
+            let at = (crate::stereo::EYE_WORDS * 4) as u64;
+            self.queue
+                .write_buffer(&self.uniform, at, bytes(&crate::stereo::eye_words(eyes)));
+        }
         self.has_viewmodel_proj = frame.viewmodel_proj.is_some();
         if let Some(proj) = frame.viewmodel_proj {
             let mut viewmodel_uniform = uniform;
@@ -397,7 +440,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         if let Some(probe) = &mut self.probe {
             probe.uncounted = uncounted;
         }
-        let cached_shadows = self.prepare_shadow_cache(cascades.as_ref(), frame, hooks.materials());
+        let cached_shadows = self.prepare_shadow_cache(cascades.as_ref(), hooks.materials());
         let lean = self.lights.info[0] == 0. && frame.fill.is_none() && self.grids == 0;
         let early = self.pipelines.early;
         let e = &frame.environment;
@@ -447,8 +490,10 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                     0
                 },
             direct,
+            see_through,
             times,
             draws: 0,
+            shadow_draws: 0,
             hull_instances: 0,
             hull_triangles: 0,
         };
@@ -495,7 +540,8 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             self.mark(timing::CULL);
         }
         self.encode_local_culls(encoder);
-        state.draws += self.encode_shadows(encoder, frame, hooks.materials(), cached_shadows);
+        state.shadow_draws = self.encode_shadows(encoder, frame, hooks.materials(), cached_shadows);
+        state.draws += state.shadow_draws;
         state.draws += self.encode_local_shadows(encoder, hooks.materials(), frame.timestamps);
         state.draws += self.encode_depth_prepass(encoder, frame, state.size, state.direct);
         self.encode_forward(encoder, target, &mut state, frame, hooks, &view)?;
@@ -570,13 +616,19 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
     /// 32,000-cube frame).
     fn direct_frame<H: crate::Hooks>(&self, frame: &FrameInput<'_>, soft: bool) -> bool {
         let blends = self.quads.draws.iter().any(|d| !self.quads.opaque(d));
-        self.allow_direct
+        // The immersive profile draws its water surface with a direct
+        // pipeline, and lets what blends blend after the tone curve: a tiler
+        // then keeps the frame, its samples and their resolve in tile memory.
+        let immersive = self.immersive;
+        (self.allow_direct || immersive)
             && !H::ENABLED
             && frame.environment.bloom.is_none()
             && frame.ambient_occlusion.is_none()
-            && frame.water.is_none()
+            && (frame.water.is_none()
+                || (immersive && !crate::water::shafts(frame, self.water_effects)))
             && !soft
             && (!blends
+                || immersive
                 || (frame.environment.tone_mapping == exact_game::ToneMapping::None
                     && self.pipelines.format().is_srgb()))
     }
@@ -644,6 +696,10 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         self.attachment_words
             .resize(previous.max(end as usize / 4), 0.);
         self.attachment_words.fill(0.);
+        self.attachment_mirrored = frame
+            .attachments
+            .iter()
+            .any(|a| a.matrix.determinant() < 0.);
         for attachment in frame.attachments {
             let at = attachment.entity.index() as usize * 16;
             self.attachment_words[at..at + 16].copy_from_slice(&attachment.matrix.to_cols_array());
@@ -785,13 +841,14 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             self.bloom = None;
             self.ssao = None;
             self.water.targets_replaced();
-            self.targets = Targets::with_retention(
+            self.targets = Targets::with_layers(
                 &self.device,
                 capacity,
                 &self.pipelines.tone_layout,
                 &self.uniform,
                 retained,
                 self.pipelines.samples,
+                self.targets.layers,
             );
             self.texture_creations += if self.pipelines.samples == 1 { 2 } else { 3 };
         }
@@ -885,6 +942,11 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         }
         let (poses, indices) = (&self.models.poses, &self.models.pose_indices);
         let words = &self.attachment_words;
+        let bias = if self.immersive {
+            crate::profile::LOD_BIAS
+        } else {
+            1.
+        };
         let distance = |e: &crate::lod::Lod| {
             let position = attachment_matrix(words, e.slot).map_or_else(
                 || {
@@ -893,7 +955,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 },
                 |m| m.w_axis.truncate(),
             );
-            position.distance(frame.camera_position)
+            position.distance(frame.camera_position) * bias
         };
         self.levels.select(distance);
         if let Some(probe) = &mut self.probe {
@@ -982,6 +1044,10 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         }
         stats.texture_creations = self.texture_creations;
         stats.direct_frames = self.direct_frames;
+        stats.stereo_frames = self.stereo_frames;
+        stats.shadow_draws = state.shadow_draws;
+        stats.cascades = self.shadows.as_ref().map_or(0, |s| s.count);
+        stats.samples = self.pipelines.samples;
         if H::ENABLED {
             let needs = state.needs;
             let metrics = self.hook_metrics.as_mut().unwrap();
@@ -996,9 +1062,13 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 } else {
                     0
                 };
+            let bytes_per_pixel = match self.pipelines.samples {
+                1 => 12,
+                n => 12 * u64::from(n) + 8,
+            };
             metrics.attachment_bytes = u64::from(self.targets.size.0)
                 * u64::from(self.targets.size.1)
-                * (if self.pipelines.samples == 1 { 12 } else { 56 } + extra);
+                * (bytes_per_pixel + extra);
             metrics.record_stages(
                 state.times,
                 hooks,

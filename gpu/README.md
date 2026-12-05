@@ -623,6 +623,16 @@ system haptics setting applies, as it does to `haptic()`.
   an amplitude, so its sharpness is not played, and a device without amplitude
   control plays no texture; a pattern is click and tick primitives, or a
   waveform. The shell's manifest asks for `VIBRATE`.
+- **A headset's controllers** (OpenXR: Quest, Windows PC VR): a message whose
+  JSON is `{"xr":{"hand":"left"|"right","amplitude":0–1,"seconds":…,"frequency":Hz}}`
+  (`haptics::xr_request`; frequency 0 is the controller's own) is one pulse on
+  that hand's controller. While a native headset draws the canvas the module
+  keeps these apart from its other messages, at most `haptics::XR_QUEUE`
+  undrained; the OpenXR host drains them after each frame's `gpu_render_stereo`
+  (`gpu_xr_haptics`, one JSON object a line) and applies an
+  `XrHapticVibration` through a haptic action bound to each profile's
+  `/user/hand/*/output/haptic` (`gpu/openxr/src/controls.rs`). With no headset
+  they reach the host like any other haptic message, and play nothing.
 - **macOS, tvOS, the web, Linux, Windows**, and every host under the driver,
   consume the messages and play nothing.
 

@@ -867,6 +867,17 @@ internal class Scrolling(private val view: ExactView) {
         }
     }
 
+    /** What moves the innermost scroller with room that way by a distance, px, with no finger on it ([Immersive]'s
+     * thumbstick). [w] is exact2's answer for the point it is at ([Native.under]). */
+    fun pushed(w: IntArray): (Float, Float) -> Unit {
+        val links = (3 until minOf(w.size - 10, 3 + 11 * w.getOrElse(1) { 0 }) step 11).map { link(w, it) }
+        return { dx, dy ->
+            if (mode == FLINGING) { halt(); mode = IDLE }
+            fun room(s: Scroller, side: Boolean, d: Float) = if (d > 0f) s.at(side) < s.end(side) else d < 0f && s.at(side) > s.start(side)
+            if (mode == IDLE) links.firstOrNull { it.x && room(it.s, true, dx) || it.y && room(it.s, false, dy) }?.let { panBoth(it.s, dx, dy) }
+        }
+    }
+
     /** Each scroller the reader has moved, drawn where the reader has it: its rows' node as far from where they were
      * painted as the offset is. Called after every stream too, which draws them where exact2 had them. */
     fun place() {
