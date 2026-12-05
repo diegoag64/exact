@@ -133,6 +133,10 @@ pub struct WorldSurface<G: Game, P: Executor = (), const ASSETS: bool = false, H
     xr_mode: &'static str,
     /// The last stereo frame stands over the real room (`Surface::xr_passthrough`).
     xr_see_through: bool,
+    /// The last stereo frame left its windows clear (`Surface::xr_windows`).
+    xr_windowed: bool,
+    /// What the last stereo frame drew of its world (`Surface::xr_tween`).
+    xr_tween: Option<(u64, f32)>,
     /// Stereo frames drawn, for the one-time state line (`xr_state_line`).
     xr_frames: u64,
 }
@@ -699,6 +703,9 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> Surface
         self.xr_see_through = stereo.passthrough
             && after.direct_frames > before.1
             && (self.render.as_ref()).is_some_and(|(renderer, _)| renderer.saw_through());
+        self.xr_windowed = after.direct_frames > before.1
+            && (self.render.as_ref()).is_some_and(|(renderer, _)| renderer.windowed());
+        self.xr_tween = (self.sim.as_ref()).map(|sim| (sim.world().tick(), sim.alpha()));
         self.still = !wants;
         self.perf.rendering = false;
         self.xr_frames += 1;
@@ -739,6 +746,12 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> Surface
     }
     fn xr_passthrough(&self) -> bool {
         self.xr_see_through
+    }
+    fn xr_windows(&self) -> bool {
+        self.xr_windowed
+    }
+    fn xr_tween(&self) -> Option<(u64, f32)> {
+        self.xr_tween
     }
     fn xr_focus(&self) -> Option<[f32; 3]> {
         let sim = self.sim.as_ref()?;

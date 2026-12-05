@@ -59,6 +59,14 @@ pub struct XrStereo {
     /// the frame over the room, and shows any other frame opaque. False:
     /// alpha is ignored and the surface must not say so.
     pub passthrough: bool,
+    /// Panels the host can show under this frame (a headset's page panels),
+    /// each a rectangle's corners in the reference space, metres, in order
+    /// round its edge. A surface that can leaves each clear where nothing
+    /// nearer is drawn, as zero colour and zero alpha, and says so after the
+    /// frame ([`crate::Surface::xr_windows`]). The host then shows those
+    /// panels under the frame. A surface that cannot draws as if there were
+    /// none, and the host shows them over it.
+    pub windows: Vec<[[f32; 3]; 4]>,
 }
 
 impl XrStereo {
@@ -145,6 +153,20 @@ impl Module {
         self.instances
             .get(&id)
             .is_some_and(|inst| inst.surface.xr_passthrough())
+    }
+
+    /// Whether canvas `id` left its last stereo frame's windows clear
+    /// ([`crate::Surface::xr_windows`]); false for no such canvas.
+    pub fn xr_windows(&self, id: u32) -> bool {
+        self.instances
+            .get(&id)
+            .is_some_and(|inst| inst.surface.xr_windows())
+    }
+
+    /// What canvas `id`'s last stereo frame drew of its world
+    /// ([`crate::Surface::xr_tween`]).
+    pub fn xr_tween(&self, id: u32) -> Option<(u64, f32)> {
+        self.instances.get(&id).and_then(|inst| inst.surface.xr_tween())
     }
 
     /// Where canvas `id`'s immersive subject stands in the reference space

@@ -76,6 +76,8 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> Default
             xr_left: false,
             xr_mode: "none",
             xr_see_through: false,
+            xr_windowed: false,
+            xr_tween: None,
             xr_frames: 0,
         }
     }
@@ -754,6 +756,15 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, 
                 input.passthrough = G::xr_passthrough(sim.world(), sim.args());
             }
         }
+        // The panels under a stereo frame, in the world where the stage the
+        // eyes are drawn by puts them.
+        let windows = match (xr, xr_stage) {
+            (Some(super::xr::Immersive::Stereo(stereo)), Some(stage)) => (stereo.windows.iter())
+                .map(|corners| corners.map(|p| stage.to_world(exact_game::Vec3::from_array(p))))
+                .collect(),
+            _ => Vec::new(),
+        };
+        renderer.set_windows(windows);
         self.perf.lights(input.lights.len(), input.lights_dropped);
         input.headroom = frame.headroom;
         // Armed perf adds asynchronous pass timings and per-view culling counts.

@@ -61,3 +61,12 @@ fn view_ray(ndc: vec2<f32>) -> vec3<f32> {
     if DIRECT { return tonemap(color); }
     return vec4(color, 1.0);
 }
+// A panel that stands under the frame (`Renderer::set_windows`): the frame
+// leaves it clear, no colour and no alpha, at its depth, so that only what is
+// nearer covers it.
+@vertex fn window_vs(@location(0) world: vec3<f32>) -> @builtin(position) vec4<f32> {
+    return frame.view_proj * vec4(world, 1.0);
+}
+@fragment fn window_fs() -> @location(0) vec4<f32> {
+    return vec4(0.0);
+}

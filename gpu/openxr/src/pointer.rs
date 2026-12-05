@@ -30,6 +30,13 @@ pub struct Place {
     /// A hand pointed at it presses there. Else it is a picture, and the
     /// trigger stays the canvas's.
     pub touch: bool,
+    /// A ray stops on it. Else a ray passes through it, as through a label.
+    pub ray: bool,
+    /// It stands under the canvas's frame, which leaves a window clear where
+    /// it is (`exact_gpu::XrStereo::windows`): what the canvas draws in front
+    /// of it shows over it. Else, or where the canvas cannot, it is over the
+    /// frame.
+    pub under: bool,
 }
 
 impl Default for Place {
@@ -44,13 +51,16 @@ impl Default for Place {
             from: [0.0, 0.0],
             part: [1.0, 1.0],
             touch: true,
+            ray: true,
+            under: false,
         }
     }
 }
 
 impl Place {
     /// `{"page":true}` (the default place), `{"page":false}` (nowhere), a
-    /// place, its members in any order, `hand`, `from` and `touch` optional:
+    /// place, its members in any order, `hand`, `from`, `touch`, `ray` and
+    /// `under` optional:
     /// `{"page":{"hand":"left","at":[0,0.2,0],"turn":[0,0,0,1],"width":0.2,"from":[0.5,0],"part":[0.5,1]}}`,
     /// or a list of them. None for any other request.
     pub fn parse(request: &str) -> Option<Vec<Place>> {
@@ -96,10 +106,35 @@ impl Place {
             from,
             part,
             touch: !request.contains("\"touch\":false"),
+            ray: !request.contains("\"ray\":false"),
+            under: request.contains("\"under\":true"),
         };
         let on_page = |i: usize| from[i] >= 0.0 && part[i] > 0.0 && from[i] + part[i] < 1.0001;
         let sound = length > 0.0 && width > 0.0 && on_page(0) && on_page(1);
         sound.then_some(place)
+    }
+
+    /// Whether it shows the same part, carried and pointed at the same way:
+    /// one place moved to the other, rather than another panel.
+    pub fn moved(&self, to: &Place) -> bool {
+        (self.hand, self.touch, self.ray, self.under, self.from, self.part)
+            == (to.hand, to.touch, to.ray, to.under, to.from, to.part)
+    }
+
+    /// `alpha` of the way from here to `to` (0 here, 1 there): its middle and
+    /// width straight, its turn the short way round.
+    pub fn toward(&self, to: &Place, alpha: f32) -> Place {
+        let lerp = |a: f32, b: f32| a + (b - a) * alpha;
+        let dot: f32 = (0..4).map(|i| self.turn[i] * to.turn[i]).sum();
+        let sign = if dot < 0.0 { -1.0 } else { 1.0 };
+        let turn = [0, 1, 2, 3].map(|i| lerp(self.turn[i], sign * to.turn[i]));
+        let length = turn.iter().map(|n| n * n).sum::<f32>().sqrt();
+        Place {
+            at: [0, 1, 2].map(|i| lerp(self.at[i], to.at[i])),
+            turn: if length > 0.0 { turn.map(|n| n / length) } else { to.turn },
+            width: lerp(self.width, to.width),
+            ..*to
+        }
     }
 
     /// What it shows of a page `page` pixels in size: its left and top, its
@@ -112,11 +147,17 @@ impl Place {
 
     /// The panel there this frame, for a page `page` pixels in size.
     pub fn face(&self, page: (i32, i32), input: &XrInput) -> Face {
-        let from = self.hand.map_or([0.0; 3], |i| input.hands[i].grip.position);
+        self.face_from(page, [0, 1].map(|i| input.hands[i].grip.position))
+    }
+
+    /// The panel there, the hands' grips at `grips`.
+    pub fn face_from(&self, page: (i32, i32), grips: [[f32; 3]; 2]) -> Face {
+        let from = self.hand.map_or([0.0; 3], |i| grips[i]);
         let tall = page.1 as f32 * self.part[1] / (page.0 as f32 * self.part[0]);
         Face {
             hand: self.hand,
-            touch: self.touch,
+            touch: self.touch && self.ray,
+            ray: self.ray,
             middle: [0, 1, 2].map(|i| from[i] + self.at[i]),
             turn: self.turn,
             size: [self.width, self.width * tall],
@@ -131,6 +172,8 @@ pub struct Face {
     pub hand: Option<usize>,
     /// A press there is its own.
     pub touch: bool,
+    /// A ray stops there.
+    pub ray: bool,
     pub middle: [f32; 3],
     pub turn: [f32; 4],
     /// Its width and height, metres.
@@ -186,7 +229,7 @@ impl Face {
     /// Where hand `i`'s ray meets the panel's plane, on the panel or past its
     /// edge, and how far along the ray.
     fn meets(&self, i: usize, hand: &XrHand) -> Option<([f32; 2], f32)> {
-        if !(hand.active && hand.tracked) || self.hand == Some(i) {
+        if !(hand.active && hand.tracked) || self.hand == Some(i) || !self.ray {
             return None;
         }
         let [x, y, z, w] = self.turn;
@@ -331,6 +374,7 @@ mod tests {
     const FACE: Face = Face {
         hand: None,
         touch: true,
+        ray: true,
         middle: [0.0, 1.3, -1.5],
         turn: [0.0, 0.0, 0.0, 1.0],
         size: [1.6, 0.9],
@@ -488,6 +532,24 @@ mod tests {
         let covered = [faces[0], faces[1], beside(0.55, -1.0, false)];
         assert_eq!(on(&covered, 0.7, true), (None, true));
         assert_eq!(on(&covered, 0.7, false), (None, false));
+        // A label a ray passes through covers nothing.
+        let label = Face {
+            ray: false,
+            ..beside(0.55, -1.0, false)
+        };
+        assert_eq!(
+            on(&[faces[0], faces[1], label], 0.7, false),
+            (Some((1, false)), false)
+        );
+        let passing = Place::parse(&format!(
+            "{{\"page\":{}}}",
+            one.replace("\"part\"", "\"ray\":false,\"part\"")
+        ))
+        .unwrap()[0];
+        assert!(!passing.ray && !passing.face((1600, 800), &XrInput::default()).touch);
+        // One under the frame, which the canvas leaves a window for.
+        let under = |place: &str| Place::parse(&format!("{{\"page\":{place}}}")).unwrap()[0].under;
+        assert!(under(&one.replace("\"part\"", "\"under\":true,\"part\"")) && !under(one));
         // The press closed its panel: its trigger is still not the canvas's.
         assert_eq!(on(&faces, 0.5, true), (Some((1, true)), false));
         assert_eq!(on(&faces[..1], 0.5, true), (None, false));
@@ -503,5 +565,27 @@ mod tests {
         assert_eq!(frame(&mut pointer, 0.0, true).0, Some((0.5, true)));
         assert_eq!(pointer.frame(&[FACE], &mut XrInput::default()), None);
         assert_eq!(frame(&mut pointer, 0.0, false).0, Some((0.5, false)));
+    }
+
+    /// A panel between two ticks' places moves straight between them, and
+    /// turns the short way round; another panel, or another part of the
+    /// page, is not moved to.
+    #[test]
+    fn a_place_moves_between_two_ticks() {
+        let (s, c) = (0.25f32.sin(), 0.25f32.cos());
+        let a = Place { at: [0.0, 1.0, -1.0], turn: [0.0, 0.0, 0.0, 1.0], width: 0.4, ..Place::default() };
+        // A half turn about +Y, written as its negative: the same turn.
+        let b = Place { at: [0.2, 1.0, -1.0], turn: [0.0, -s, 0.0, -c], width: 0.6, ..a };
+        let half = a.toward(&b, 0.5);
+        assert!((half.at[0] - 0.1).abs() < 1e-6 && (half.width - 0.5).abs() < 1e-6);
+        let length: f32 = half.turn.iter().map(|n| n * n).sum::<f32>().sqrt();
+        assert!((length - 1.0).abs() < 1e-5, "a unit turn: {length}");
+        // A quarter of the way round, not round the long way.
+        let (qs, qc) = (0.125f32.sin(), 0.125f32.cos());
+        assert!((half.turn[1].abs() - qs).abs() < 1e-3 && (half.turn[3].abs() - qc).abs() < 1e-3, "{:?}", half.turn);
+        assert_eq!(a.toward(&b, 1.0).at, b.at);
+        assert!(a.moved(&b));
+        assert!(!a.moved(&Place { part: [0.5, 1.0], ..b }), "another part of the page");
+        assert!(!a.moved(&Place { hand: Some(0), ..b }), "carried now");
     }
 }

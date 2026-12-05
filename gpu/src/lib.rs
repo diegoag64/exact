@@ -387,6 +387,18 @@ pub trait Surface {
     fn xr_passthrough(&self) -> bool {
         false
     }
+    /// Whether the last stereo frame left its windows clear ([`XrStereo::windows`]).
+    fn xr_windows(&self) -> bool {
+        false
+    }
+    /// What the last stereo frame drew of its world: the world's last tick,
+    /// and how far past the tick before it the frame drew it, 0 to 1. A
+    /// host moves what the world asked of it at those two ticks (a headset's
+    /// page panels) as far between them, so that it moves as the world
+    /// does. None when the surface does not say.
+    fn xr_tween(&self) -> Option<(u64, f32)> {
+        None
+    }
     /// Where an immersive frame's subject stands in the session's reference
     /// space (metres): what a host's debug capture looks at when nobody wears
     /// the headset (`docs/quest.md`). None when the surface does not say.

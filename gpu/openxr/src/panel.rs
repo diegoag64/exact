@@ -64,8 +64,15 @@ pub(crate) struct Panel {
     dot: xr::Swapchain<xr::Vulkan>,
     /// Where it is this frame, if anywhere.
     dotted: Option<Dot>,
-    /// Where the canvas wants the page, or parts of it, if anywhere.
+    /// Where the canvas wants the page, or parts of it, if anywhere, as its
+    /// world's last tick asked; and as the tick before it did.
     places: Vec<Place>,
+    before: Vec<Place>,
+    /// The canvas asked this frame; the world's last tick a frame drew.
+    asked_now: bool,
+    tick: u64,
+    /// The hands' grips this frame.
+    grips: [[f32; 3]; 2],
     /// What this frame shows: where it was as the frame began, or was last
     /// ([`LINGERS`]).
     shown: Vec<Shown>,
@@ -184,6 +191,10 @@ impl Panel {
             dot,
             dotted: None,
             places: vec![Place::default()],
+            before: Vec::new(),
+            asked_now: false,
+            tick: 0,
+            grips: [[0.0; 3]; 2],
             shown: Vec::new(),
             lingers: 0,
             visible: true,
@@ -205,6 +216,8 @@ impl Panel {
             return false;
         };
         let was = std::mem::replace(&mut self.places, places);
+        self.before.clone_from(&was);
+        self.asked_now = true;
         let now = &self.places;
         let same = |a: &Place, b: &Place| (a.hand, a.touch) == (b.hand, b.touch);
         if was.len() != now.len() || !was.iter().zip(now).all(|(a, b)| same(a, b)) {
@@ -253,6 +266,7 @@ impl Panel {
 
     /// The hands as a finger on the page. `input` keeps what is the canvas's.
     pub(crate) fn point(&mut self, input: &mut XrInput) {
+        self.grips = [0, 1].map(|i| input.hands[i].grip.position);
         let faces: Vec<Face> = self.places.iter().map(|p| p.face(PAGE, input)).collect();
         if !faces.is_empty() {
             let was = std::mem::take(&mut self.shown);
@@ -308,18 +322,78 @@ impl Panel {
         self.point = point;
     }
 
+    /// The panels as this frame shows them, once the canvas has drawn it:
+    /// where its world's last tick asked, and as far back toward where the
+    /// tick before it asked as the frame drew the world between them
+    /// (`drawn`: that tick, and how far past the one before). A place moves
+    /// at every frame, as what the world draws does, rather than at its
+    /// ticks, which a headset's display outruns.
+    pub(crate) fn tween(&mut self, drawn: Option<(u64, f32)>) {
+        let asked = std::mem::take(&mut self.asked_now);
+        let Some((tick, alpha)) = drawn else {
+            return;
+        };
+        // Ticks that asked nothing new: the places stood still through them.
+        if !asked && tick != self.tick {
+            self.before.clone_from(&self.places);
+        }
+        self.tick = tick;
+        if self.places.is_empty() || self.lingers != LINGERS {
+            return;
+        }
+        let was = std::mem::take(&mut self.shown);
+        self.shown = (self.places.iter().enumerate())
+            .map(|(i, now)| {
+                let before = self.before.get(i).filter(|b| b.moved(now));
+                let place = before.map_or(*now, |b| b.toward(now, alpha));
+                Shown {
+                    place,
+                    face: place.face_from(PAGE, self.grips),
+                    supersampled: was.get(i).is_some_and(|was| was.supersampled),
+                }
+            })
+            .collect();
+    }
+
+    /// The panels this frame that stand under the canvas's frame, each a
+    /// rectangle's corners in the reference space, in order round its edge
+    /// (`StereoTarget::windows`). None while a panel taken away lingers.
+    pub(crate) fn windows(&self) -> Vec<[[f32; 3]; 4]> {
+        let fresh = self.lingers == LINGERS;
+        let under = self.shown.iter().filter(|shown| fresh && shown.place.under);
+        under
+            .map(|shown| {
+                let Face {
+                    middle, turn, size, ..
+                } = shown.face;
+                let [x, y] = [size[0] / 2.0, size[1] / 2.0];
+                [[-x, -y], [x, -y], [x, y], [-x, y]].map(|[x, y]| {
+                    let from = rotate(turn, [x, y, 0.0]);
+                    [0, 1, 2].map(|i| middle[i] + from[i])
+                })
+            })
+            .collect()
+    }
+
     /// The panels as this frame's layers, where the canvas wants them, and the
-    /// pointer over them.
+    /// pointer over them: those under the canvas's frame, where it left their
+    /// windows clear (`windowed`), and those over it.
     pub(crate) fn layers<'a>(
         &'a self,
         space: &'a xr::Space,
-    ) -> Vec<xr::CompositionLayerQuad<'a, xr::Vulkan>> {
-        let panels = self.shown.iter().map(|shown| self.layer(shown, space));
+        windowed: bool,
+    ) -> [Vec<xr::CompositionLayerQuad<'a, xr::Vulkan>>; 2] {
+        let fresh = self.lingers == LINGERS;
+        let under = |shown: &&Shown| windowed && fresh && shown.place.under;
+        let panels = |below: bool| {
+            let shown = self.shown.iter().filter(move |shown| under(shown) == below);
+            shown.map(|shown| self.layer(shown, space))
+        };
         let dot = self.dotted.map(|dot| {
             let all = [0, 0, DOT, DOT];
             quad(space, &self.dot, all, dot.middle, dot.turn, [dot.side; 2])
         });
-        panels.chain(dot).collect()
+        [panels(true).collect(), panels(false).chain(dot).collect()]
     }
 
     fn layer<'a>(

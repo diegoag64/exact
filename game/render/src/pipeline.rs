@@ -266,6 +266,7 @@ pub(crate) struct Pipelines {
     primitive_workers: Specializations,
     camera_depth: [OnceLock<wgpu::RenderPipeline>; 8],
     sky_direct: OnceLock<wgpu::RenderPipeline>,
+    window: OnceLock<wgpu::RenderPipeline>,
     pbr: wgpu::ShaderModule,
     sky_module: wgpu::ShaderModule,
     format: wgpu::TextureFormat,
@@ -791,6 +792,7 @@ impl Pipelines {
             primitive_workers: Specializations::default(),
             camera_depth: std::array::from_fn(|_| OnceLock::new()),
             sky_direct: OnceLock::new(),
+            window: OnceLock::new(),
             pbr,
             sky_module,
             format,
@@ -1264,6 +1266,35 @@ impl Pipelines {
                 Some(self.format),
                 self.samples,
                 self.multiview,
+            )
+        })
+    }
+    /// The panels under a direct frame (`Renderer::set_windows`): no colour
+    /// and no alpha, at their depth.
+    pub fn window(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.window.get_or_init(|| {
+            const CORNER: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
+            make_pipeline_views(
+                self.multiview,
+                device,
+                self.cache.handle.as_ref(),
+                &self.sky_module,
+                "game windows",
+                "window_vs",
+                Some("window_fs"),
+                &[Some(&self.scene_layout)],
+                &[Some(wgpu::VertexBufferLayout {
+                    array_stride: 12,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &CORNER,
+                })],
+                scene_depth(true, wgpu::CompareFunction::LessEqual, Default::default()),
+                self.samples,
+                self.format,
+                None,
+                &[],
+                false,
+                true,
             )
         })
     }

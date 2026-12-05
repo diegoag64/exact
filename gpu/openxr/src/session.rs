@@ -12,7 +12,7 @@
 //! advances to each frame's predicted display time at its own tick rate.
 
 use crate::capture::{Capture, Perf};
-use crate::module::{Module, StereoTarget, USAGE_ALL};
+use crate::module::{Module, StereoTarget, USAGE_ALL, WINDOWS};
 #[cfg(target_os = "android")]
 use crate::panel::Panel;
 use crate::passthrough::{self, Passthrough, Room};
@@ -862,6 +862,8 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
             projection(views[1].fov, NEAR, FAR),
         ],
         passthrough: u32::from(headset.passthrough.is_some()),
+        window_count: 0,
+        windows: [[[0.0; 3]; 4]; WINDOWS],
     };
     // The world's clock: the frame's predicted display time on the host's.
     let xr_ms = time.as_nanos() as f64 / 1e6;
@@ -930,6 +932,18 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
         }
     }
     headset.last_frame_ms = Some(now_ms);
+    // The panels that stand under the frame, where the hands put them this
+    // frame: the canvas leaves their windows clear.
+    #[cfg(target_os = "android")]
+    let mut target = target;
+    #[cfg(target_os = "android")]
+    if let Some(panel) = headset.panel.as_ref() {
+        let windows = panel.windows();
+        target.window_count = windows.len().min(WINDOWS) as u32;
+        for (to, from) in target.windows.iter_mut().zip(windows) {
+            *to = from;
+        }
+    }
     let encode = Instant::now();
     // The module hands the image back in COLOR_ATTACHMENT_OPTIMAL.
     let drawn = module.render_stereo(id, &target, now_ms);
@@ -948,6 +962,15 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
             controls.vibrate(&headset.session, &request);
         }
     }
+    // The panels between what the world's last two ticks asked, as far as
+    // the frame drew the world between them.
+    let between = module.xr_tween(id);
+    #[cfg(target_os = "android")]
+    if let Some(panel) = headset.panel.as_mut() {
+        panel.tween(between);
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = between;
     if capture.is_some() && drawn.is_ok() {
         let what = fixed.as_deref().unwrap_or("the tracked head");
         headset.capture.take(module, swapchain.size, what);
@@ -998,28 +1021,37 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
         }
         None => Room::None,
     };
+    // The canvas left clear the windows of the panels under it: its alpha is
+    // its coverage there, and one elsewhere.
+    let windowed = target.window_count > 0 && module.xr_windows(id);
     let mut layer = xr::CompositionLayerProjection::new()
         .space(space)
         .views(&projection_views);
-    if !matches!(room, Room::None) {
+    if !matches!(room, Room::None) || windowed {
         layer = layer.layer_flags(xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA);
     }
-    // Back to front.
-    let mut layers: Vec<&xr::CompositionLayerBase<xr::Vulkan>> = Vec::with_capacity(3);
-    if let Room::Under(under) = &room {
-        // SAFETY: a passthrough layer's structure, alive until the frame ends.
-        layers.push(unsafe { passthrough::as_layer(under) });
-    }
-    layers.push(&layer);
     #[cfg(target_os = "android")]
     if let Some(panel) = headset.panel.as_mut() {
         let (left, right) = (views[0].pose.position, views[1].pose.position);
         panel.seen([left.x + right.x, left.y + right.y, left.z + right.z].map(|sum| sum / 2.0));
     }
     #[cfg(target_os = "android")]
-    let panels = (headset.panel.as_ref()).map_or_else(Vec::new, |panel| panel.layers(space));
+    let [under, over] = (headset.panel.as_ref())
+        .map_or_else(Default::default, |panel| panel.layers(space, windowed));
+    // Back to front: the room, the panels under the frame, the frame, and
+    // the panels over it.
+    let mut layers: Vec<&xr::CompositionLayerBase<xr::Vulkan>> = Vec::with_capacity(3);
+    if let Room::Under(under) = &room {
+        // SAFETY: a passthrough layer's structure, alive until the frame ends.
+        layers.push(unsafe { passthrough::as_layer(under) });
+    }
     #[cfg(target_os = "android")]
-    for panel in &panels {
+    for panel in &under {
+        layers.push(panel);
+    }
+    layers.push(&layer);
+    #[cfg(target_os = "android")]
+    for panel in &over {
         layers.push(panel);
     }
     let blend = match room {
@@ -1036,8 +1068,20 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
     // A frame the runtime refuses with the panel is ended again without it:
     // the frame shows, and whether the panel is why is known.
     #[cfg(target_os = "android")]
-    let ended = if let (false, Err(with)) = (panels.is_empty(), ended) {
-        layers.truncate(layers.len() - panels.len());
+    let ended = if let (false, Err(with)) = (under.is_empty() && over.is_empty(), ended) {
+        // The frame alone, over the room: opaque where it left windows.
+        let mut alone = xr::CompositionLayerProjection::new()
+            .space(space)
+            .views(&projection_views);
+        if !matches!(room, Room::None) {
+            alone = alone.layer_flags(xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA);
+        }
+        layers.clear();
+        if let Room::Under(under) = &room {
+            // SAFETY: as above.
+            layers.push(unsafe { passthrough::as_layer(under) });
+        }
+        layers.push(&alone);
         let without = headset.stream.end(time, blend, &layers);
         if let Some(panel) = headset.panel.as_mut() {
             let kept = panel.refused();
