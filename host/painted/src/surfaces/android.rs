@@ -25,6 +25,11 @@ pub(super) fn library_dir() -> Option<PathBuf> {
 /// Load `abi` with a device. The shared loader registers its shader roster.
 pub(super) fn load(abi: &mut Abi) -> Result<(), String> {
     agent_tier(abi);
+    // A load between [`prepare`] opening the module and asking for its device
+    // would make a second one, which a headset's runtime refuses.
+    while device_pending() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     abi.load_device()?;
     unsafe {
         abi.symbol::<unsafe extern "C" fn(Option<extern "C" fn()>)>(b"gpu_on_acquire")(Some(
