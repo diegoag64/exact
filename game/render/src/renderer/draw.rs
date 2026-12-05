@@ -291,6 +291,27 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             }
         });
         self.saw_through = see_through.is_some();
+        // The panels under the frame, front and back: only a direct frame's
+        // target keeps the alpha that leaves them clear.
+        self.windowed = direct && !self.windows.is_empty();
+        if self.windowed {
+            let corners: Vec<f32> = (self.windows.iter())
+                .flat_map(|[a, b, c, d]| [a, b, c, a, c, d, a, c, b, a, d, c])
+                .flat_map(|p| p.to_array())
+                .collect();
+            let size = (corners.len() * 4) as u64;
+            if self.window_corners.as_ref().is_none_or(|b| b.size() < size) {
+                self.window_corners = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("game windows"),
+                    size,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            if let Some(buffer) = &self.window_corners {
+                self.queue.write_buffer(buffer, 0, crate::buffers::bytes(&corners));
+            }
+        }
         let shafts = crate::water::shafts(frame, self.water_effects);
         // Keep depth retained after an effect reads it: toggling the effect or
         // crossing water must not replace the attachments, bloom and SSAO.

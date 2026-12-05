@@ -38,7 +38,15 @@ pub(crate) struct StereoTarget {
     pub projections: [[f32; 16]; 2],
     /// 1 when the session can show the real room behind the frame.
     pub passthrough: u32,
+    /// How many of `windows` this frame has.
+    pub window_count: u32,
+    /// The panels that can stand under the frame, each a rectangle's corners
+    /// in the reference space (`Panel::windows`).
+    pub windows: [[[f32; 3]; 4]; WINDOWS],
 }
+
+/// `exact_gpu::vulkan::WINDOWS`: how many windows a [`StereoTarget`] holds.
+pub(crate) const WINDOWS: usize = 4;
 
 /// `exact_gpu::vulkan::usage`: sampled, a copy's source and destination.
 pub(crate) const USAGE_ALL: u32 = 1 | 2 | 4;
@@ -82,6 +90,8 @@ exports! {
     xr_focus: "gpu_xr_focus" => unsafe extern "C" fn(u32, *mut f32) -> u32,
     xr_stereo_mode: "gpu_xr_stereo_mode" => unsafe extern "C" fn(u32) -> u32,
     xr_passthrough: "gpu_xr_passthrough" => unsafe extern "C" fn(u32) -> u32,
+    xr_windows: "gpu_xr_windows" => unsafe extern "C" fn(u32) -> u32,
+    xr_tween: "gpu_xr_tween" => unsafe extern "C" fn(u32, *mut f32) -> u64,
     xr_haptics: "gpu_xr_haptics" => unsafe extern "C" fn(u32) -> u32,
     error: "gpu_error" => unsafe extern "C" fn() -> u32,
     out_ptr: "gpu_out_ptr" => unsafe extern "C" fn() -> *const u8,
@@ -215,6 +225,21 @@ impl Module {
     pub(crate) fn xr_passthrough(&self, id: u32) -> bool {
         // SAFETY: the module's own export.
         unsafe { (self.xr_passthrough)(id) == 1 }
+    }
+
+    /// Whether the canvas left the last frame's windows clear.
+    pub(crate) fn xr_windows(&self, id: u32) -> bool {
+        // SAFETY: the module's own export.
+        unsafe { (self.xr_windows)(id) == 1 }
+    }
+
+    /// What the canvas's last frame drew of its world: its last tick, and how
+    /// far past the tick before it, 0 to 1.
+    pub(crate) fn xr_tween(&self, id: u32) -> Option<(u64, f32)> {
+        let mut alpha = 0.0f32;
+        // SAFETY: the module's own export, given one writable f32.
+        let tick = unsafe { (self.xr_tween)(id, &mut alpha) };
+        (tick != u64::MAX).then_some((tick, alpha.clamp(0.0, 1.0)))
     }
 
     pub(crate) fn xr_stereo_mode(&self, id: u32) -> String {

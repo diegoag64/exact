@@ -208,6 +208,7 @@ fn stereo_target(gpu: &exact_gpu::Gpu, size: (u32, u32)) -> XrStereo {
         views,
         projections,
         passthrough: false,
+        windows: Vec::new(),
     }
 }
 
@@ -504,6 +505,79 @@ fn a_frame_over_the_real_room_stores_the_worlds_coverage() {
             back.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
             "{case}: opaque again"
         );
+    }
+}
+
+/// A panel under the frame (`XrStereo::windows`): the frame leaves it clear,
+/// no colour and no alpha, where nothing nearer is drawn, and draws as before
+/// everywhere else. One the ground stands in front of leaves nothing clear.
+#[test]
+fn a_panel_under_the_frame_is_left_clear_where_nothing_is_nearer() {
+    let extra = wgpu::Features::MULTIVIEW | wgpu::Features::MULTISAMPLE_ARRAY;
+    let Some(gpu) = fixture::device_or_skip(fixture::device_with(extra)) else {
+        return;
+    };
+    let size = (320, 288);
+    // Between the eyes and the scene, facing them; and under the ground.
+    let before: [[f32; 3]; 4] = [[-0.2, 1.4, 3.0], [0.6, 1.4, 3.0], [0.6, 1.9, 3.0], [-0.2, 1.9, 3.0]];
+    let under: [[f32; 3]; 4] = [[-1.0, -0.5, -1.0], [1.0, -0.5, -1.0], [1.0, -0.5, 1.0], [-1.0, -0.5, 1.0]];
+    for one_sample in [false, true] {
+        let case = if one_sample { "1x" } else { "4x" };
+        let mut surface = WorldSurface::<Diorama>::default();
+        let off = Value::Bool(false);
+        let args = [off.clone(), Value::Bool(one_sample), off.clone(), off.clone(), off];
+        surface.bind(&args, None).unwrap();
+        let mut stereo = stereo_target(&gpu, size);
+        let draw = |surface: &mut WorldSurface<Diorama>, stereo: &XrStereo, now_ms: f64| {
+            let frame = Frame {
+                now_ms,
+                ..frame(size)
+            };
+            surface
+                .render_xr_stereo(&frame, &gpu.device, &gpu.queue, stereo, FORMAT)
+                .unwrap();
+            surface.submitted();
+            assert!(surface.error().is_none(), "{:?}", surface.error());
+            [0, 1].map(|l| fixture::read_layer(&gpu, &stereo.target, l).unwrap())
+        };
+        draw(&mut surface, &stereo, 0.);
+        let opaque = draw(&mut surface, &stereo, NOW_MS);
+        assert!(!surface.xr_windows(), "{case}: no windows");
+        stereo.windows = vec![before];
+        let windowed = draw(&mut surface, &stereo, NOW_MS);
+        assert!(surface.xr_windows(), "{case}: the window is left clear");
+        let n = (size.0 * size.1) as usize;
+        for eye in 0..2 {
+            windowed[eye].save(&format!("stereo-window-{case}-{eye}"));
+            let (mut clear, mut part) = (0usize, 0usize);
+            let pixels = windowed[eye].data.as_chunks::<4>().0.iter();
+            for (p, q) in pixels.zip(opaque[eye].data.as_chunks::<4>().0) {
+                if p[3] == 0 {
+                    assert_eq!(p[..3], [0; 3], "{case}: a clear pixel has no colour");
+                    clear += 1;
+                } else if p[3] == 255 {
+                    let d = (0..3).map(|c| p[c].abs_diff(q[c])).max().unwrap();
+                    assert!(d <= 2, "{case}: a covered pixel moved by {d}: {p:?} {q:?}");
+                } else {
+                    part += 1;
+                }
+            }
+            eprintln!("{case} eye {eye}: {clear} clear, {part} at its edge, of {n}");
+            assert!(clear > n / 40, "{case} eye {eye}: {clear} pixels left clear");
+            assert!(part < n / 50, "{case} eye {eye}: {part} pixels partly clear");
+            if one_sample {
+                assert_eq!(part, 0, "{case}: one sample has no edge");
+            }
+        }
+        // The ground stands in front of this one: nothing is left clear.
+        stereo.windows = vec![under];
+        let hidden = draw(&mut surface, &stereo, NOW_MS);
+        for eye in 0..2 {
+            assert_eq!(
+                hidden[eye].data, opaque[eye].data,
+                "{case} eye {eye}: a window behind the ground changed the frame"
+            );
+        }
     }
 }
 

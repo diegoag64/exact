@@ -559,6 +559,18 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         state.draws += hulls.draws;
         state.hull_instances += hulls.instances;
         state.hull_triangles += hulls.triangles;
+        // The panels under the frame (`Renderer::set_windows`), before the sky,
+        // which their depth then keeps off them.
+        if let (true, Some(corners)) = (self.windowed && state.direct, &self.window_corners) {
+            crate::counters::pipeline();
+            pass.set_pipeline(self.pipelines.window(&self.device));
+            pass.set_bind_group(0, &self.scene_binds[self.current], &[0]);
+            pass.set_vertex_buffer(0, corners.slice(..));
+            crate::counters::commands(1);
+            pass.draw(0..12 * self.windows.len() as u32, 0..1);
+            self.probe_note(|| Drew::Fixed("windows"));
+            state.draws += 1;
+        }
         // A frame over the real room has no sky: the room is its sky.
         if frame::has_sky(frame, self.sky_ready) && !skip.sky && state.see_through.is_none() {
             crate::counters::pipeline();

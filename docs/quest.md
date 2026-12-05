@@ -613,7 +613,22 @@ panel, five frames a second were late that way. Drawn after each frame, none are
   layer drawn from the one page, and later places stand in front. A place with
   `"touch":false` is a picture. A ray stops on it and shows the dot, but the trigger
   stays the game's, so the game can pick what the ray points at, such as a map's tile.
-- It covers everything behind and in front of it: layers have no depth.
+  A place with `"ray":false` is a label: a ray passes through it, and no dot shows on it.
+- The headset shows each panel between the places the game's last two ticks asked
+  for, as far between them as the frame draws the world (`gpu_xr_tween`). A panel
+  the game moves, such as one that turns toward the head, then moves at every frame,
+  as the world does. Asked once a tick, it would stand still on one frame in six on
+  a 72 Hz display, and step twice as far on the next. So a game asks once a tick,
+  after the tick has placed its panels: two requests in one tick are taken for two
+  ticks. A place that shows another part of the page, or is carried another way,
+  is not moved between: it jumps there.
+- A panel covers everything behind and in front of it: layers have no depth. A place
+  with `"under":true` stands under the game's frame instead. The frame leaves a window
+  where it stands, so what the game draws in front of it shows over it, such as a
+  hand, or dots that move on a map. The page then need not be drawn again each time
+  they move, and Android draws it a few dozen times a second at most. Only a direct
+  frame keeps the alpha this needs (`Renderer::set_windows`). Under any other, the
+  place is over the frame, as without `under`.
 - A frame the runtime refuses with the panel is shown without it. After three the
   panel is given up, and the canvas hears `exact:xr {"page":false}`: its menus are its
   own to draw from there. (A Quest refuses a pose whose quaternion is a

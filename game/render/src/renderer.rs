@@ -139,6 +139,12 @@ pub struct RendererWithAssets<const ASSETS: bool> {
     pub(crate) direct_frames: u64,
     // The last frame was drawn over the real room (`saw_through`).
     pub(crate) saw_through: bool,
+    // The panels under the next frames, in the world (`set_windows`), their
+    // corners as a list of triangles, and whether the last frame left them
+    // clear (`windowed`).
+    pub(crate) windows: Vec<[Vec3; 4]>,
+    pub(crate) window_corners: Option<wgpu::Buffer>,
+    pub(crate) windowed: bool,
     // Stereo frames drawn in one pass since construction (`Stats::stereo_frames`).
     pub(crate) stereo_frames: u64,
     counts: Stats,
@@ -253,6 +259,22 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
     /// which is opaque with its sky.
     pub fn saw_through(&self) -> bool {
         self.saw_through
+    }
+
+    /// The panels that stand under the next frames (a headset's page panels,
+    /// `exact_gpu::XrStereo::windows`), each a rectangle's corners in the
+    /// world, in order round its edge. A direct frame leaves each clear where
+    /// nothing nearer is drawn: no colour and no alpha, and their depth, so
+    /// that what is behind them does not show. Its alpha is then its coverage
+    /// over premultiplied colour, as a frame over the real room's is.
+    pub fn set_windows(&mut self, windows: Vec<[Vec3; 4]>) {
+        self.windows = windows;
+    }
+
+    /// Whether the last frame left its windows clear (`set_windows`): false
+    /// for one that had none, or drew through an HDR image, which is opaque.
+    pub fn windowed(&self) -> bool {
+        self.windowed
     }
 
     /// Draw frames under the immersive profile (`crate::profile`): direct
@@ -533,6 +555,9 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             allow_direct: samples == 1 || cfg!(any(target_os = "android", target_os = "ios")),
             direct_frames: 0,
             saw_through: false,
+            windows: Vec::new(),
+            window_corners: None,
+            windowed: false,
             stereo_frames: 0,
             shadows: None,
             bloom: None,

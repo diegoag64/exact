@@ -13,7 +13,8 @@
 //!   layer of the last one back.
 //! - `gpu_input_xr`, `gpu_headset` and `gpu_debug_switches`, and what a
 //!   headset host asks of a canvas (`gpu_vulkan_format`, `gpu_xr_focus`,
-//!   `gpu_xr_stereo_mode`, `gpu_xr_passthrough`).
+//!   `gpu_xr_stereo_mode`, `gpu_xr_passthrough`, `gpu_xr_windows`,
+//!   `gpu_xr_tween`).
 #![allow(unsafe_code)]
 
 mod msaa;
@@ -409,7 +410,16 @@ pub struct StereoTarget {
     /// (passthrough), else 0 ([`crate::XrStereo::passthrough`]). After the
     /// frame, `gpu_xr_passthrough` says whether the canvas drew it so.
     pub passthrough: u32,
+    /// How many of `windows` this frame has, up to [`WINDOWS`].
+    pub window_count: u32,
+    /// Panels the provider can show under this frame, each a rectangle's
+    /// corners in the reference space ([`crate::XrStereo::windows`]). After
+    /// the frame, `gpu_xr_windows` says whether the canvas left them clear.
+    pub windows: [[[f32; 3]; 4]; WINDOWS],
 }
+
+/// How many windows a [`StereoTarget`] holds.
+pub const WINDOWS: usize = 4;
 
 /// [`StereoTarget::usage`]'s bits.
 pub mod usage {
@@ -458,6 +468,18 @@ pub fn xr_stereo_mode(id: u32) -> &'static str {
 /// ([`crate::Module::xr_passthrough`]).
 pub fn xr_passthrough(id: u32) -> bool {
     native::with(|m| m.xr_passthrough(id)).unwrap_or(false)
+}
+
+/// Whether canvas `id` left its last stereo frame's windows clear
+/// ([`crate::Module::xr_windows`]).
+pub fn xr_windows(id: u32) -> bool {
+    native::with(|m| m.xr_windows(id)).unwrap_or(false)
+}
+
+/// What canvas `id`'s last stereo frame drew of its world
+/// ([`crate::Module::xr_tween`]).
+pub fn xr_tween(id: u32) -> Option<(u64, f32)> {
+    native::with(|m| m.xr_tween(id)).flatten()
 }
 
 /// The `VkFormat` canvas `id` draws its page frames in (0 when it has none
@@ -600,6 +622,7 @@ pub fn render_stereo(id: u32, target: &StereoTarget, now_ms: f64) -> u32 {
         views: target.views,
         projections: target.projections,
         passthrough: target.passthrough == 1,
+        windows: target.windows[..(target.window_count as usize).min(WINDOWS)].to_vec(),
     };
     let drawn = native::with(|m| {
         let drawn = m.render_xr_stereo(id, now_ms, format, &stereo);
@@ -798,6 +821,29 @@ macro_rules! __vulkan_exports {
         #[no_mangle]
         pub extern "C" fn gpu_xr_passthrough(id: u32) -> u32 {
             u32::from($crate::vulkan::xr_passthrough(id))
+        }
+        /// Whether canvas `id` left its last stereo frame's windows clear
+        /// (`StereoTarget::windows`): 1 when the panels can show under it.
+        #[no_mangle]
+        pub extern "C" fn gpu_xr_windows(id: u32) -> u32 {
+            u32::from($crate::vulkan::xr_windows(id))
+        }
+        /// What canvas `id`'s last stereo frame drew of its world: its last
+        /// tick, and in `alpha` how far past the tick before it, 0 to 1.
+        /// `u64::MAX` when the canvas does not say.
+        /// # Safety
+        /// `alpha` is null or one writable `f32`.
+        #[no_mangle]
+        pub unsafe extern "C" fn gpu_xr_tween(id: u32, alpha: *mut f32) -> u64 {
+            match $crate::vulkan::xr_tween(id) {
+                Some((tick, a)) => {
+                    if let Some(out) = alpha.as_mut() {
+                        *out = a;
+                    }
+                    tick
+                }
+                None => u64::MAX,
+            }
         }
         /// How canvas `id` drew its last stereo frame, in gpu_out_ptr; its length.
         #[no_mangle]
