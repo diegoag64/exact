@@ -2976,6 +2976,8 @@ impl super::Adapter {
             // EXACT (EXACT-PATCHES.md, 6).
             surface_views: Mutex::new(Default::default()),
             framebuffers: Mutex::new(Default::default()),
+            // EXACT (EXACT-PATCHES.md, 20).
+            density: super::density::DensityMaps::new(),
             empty_descriptor_set_layout,
         });
 

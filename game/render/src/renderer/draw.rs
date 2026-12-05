@@ -281,6 +281,12 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         let particles = self.probe.is_some() && self.quads.particles_drawn();
         let counting = particles && !needs.contains(crate::Needs::SCENE_COPY);
         let direct = self.direct_frame::<H>(frame, soft);
+        // A headset's fixed foveation (the engine's docs/quest.md) is for a
+        // stereo frame drawn straight into the eyes' image: through an HDR
+        // image only the tone pass would draw under the density map.
+        if self.stereo_eyes.is_some() {
+            exact_gpu::foveate(&self.device, direct);
+        }
         // Only a direct frame's target holds the world's coverage: an HDR
         // frame's tone pass writes every pixel opaque, so it keeps its sky.
         let see_through = frame.passthrough.filter(|_| direct).map(|k| {

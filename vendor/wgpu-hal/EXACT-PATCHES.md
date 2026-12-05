@@ -1,4 +1,4 @@
-# wgpu-hal 30.0.1 — seventeen local patches: seven in Metal, nine in Vulkan, one in D3D12
+# wgpu-hal 30.0.1 — twenty local patches: seven in Metal, twelve in Vulkan, one in D3D12
 
 Complete crates.io archive, including the upstream MIT/Apache licenses and
 `.cargo_vcs_info.json`. No dependency upgrade. Patch 11 offers an explicit native arithmetic-only f16 opt-in. Every changed
@@ -374,6 +374,53 @@ This lets a DRM carrier wait for the corresponding page flip, including when
 the app goes idle after presenting a single frame. Surface creation keeps the
 selected plane’s stack position and checks that it supports opaque output.
 [Vulkan presentation IDs](https://docs.vulkan.org/refpages/latest/refpages/source/VkPresentIdKHR.html).
+
+## 20. A fragment density map on multiview render passes (Vulkan)
+
+`src/vulkan/density.rs`, `src/vulkan/mod.rs`, `src/vulkan/device.rs`,
+`src/vulkan/command.rs`, `src/vulkan/adapter.rs`. A headset's runtime lends a
+fragment density map with each swapchain image
+([`XR_FB_foveation_vulkan`](https://registry.khronos.org/OpenXR/specs/1.0/man/html/XR_FB_foveation_vulkan.html)),
+and a render pass that has it as its density attachment draws fewer fragments
+where the map says so
+([`VK_EXT_fragment_density_map`](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_fragment_density_map.html)).
+wgpu has no density maps, so the device is told apart from wgpu's API:
+
+- `Device::enable_density_maps(format, full, layers)` latches the device.
+  From then on `RenderPassKey::density_map` is set for every render pass and
+  every render pipeline whose view mask is at most `0b11`, and
+  `make_render_pass` adds the map as the pass's last attachment (one sample,
+  loaded, never stored, `FRAGMENT_DENSITY_MAP_OPTIMAL_EXT`) with
+  `VkRenderPassFragmentDensityMapCreateInfoEXT` chained beside the multiview
+  information. It refuses (`Ok(false)`) where a multiview render pass exists
+  already. `MAX_TOTAL_ATTACHMENTS` is one more.
+- `Device::set_density_map(texture, map, layers)` gives an image its map: a
+  `2D_ARRAY` view of the map's layers, kept by the image's identity and
+  destroyed with the image (`destroy_texture`, through `forget_view`, so the
+  framebuffers it is in go first), or with the device.
+- `begin_render_pass` takes the map of the image the pass's colour lands in:
+  the first colour attachment's resolve target, else that attachment. The
+  view is one more entry of the framebuffer's key, so each image keeps one
+  lasting framebuffer a pass (patch 13).
+- A pass whose image has no map binds the device's own: an image of the same
+  format where every texel is one, which is full density. Vulkan requires a
+  pipeline's render pass to be
+  [compatible](https://docs.vulkan.org/spec/latest/chapters/renderpass.html#renderpass-compatibility)
+  with the pass it draws in, and a density attachment is part of that. With
+  the map on every multiview pass and pipeline, every pipeline fits every
+  pass. The device's own map is filled in a submission of its own that has
+  finished before `enable_density_maps` returns: without the dynamic or the
+  deferred view flag, a map is read on the host when the pass is recorded.
+- `Device::use_given_density_maps(false)` makes the passes recorded from then
+  on take the device's own map (a frame that is not to be foveated), and
+  `Device::density_passes()` counts the passes begun with each.
+
+The images drawn into are ordinary ones (`fragmentDensityMapNonSubsampledImages`),
+so copies and samples of them need no change. A device that is never latched
+makes the render passes it made before. `exact-gpu` latches only a headset's
+device (`gpu/src/vulkan/density.rs`, `docs/quest.md`, "Foveation"). Metadata
+revision 20, which `gpu/build.rs` requires on Android. Not upstreamable as
+written: upstream would want the map on the render pass descriptor.
 
 ## Updating
 

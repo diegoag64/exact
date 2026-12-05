@@ -15,6 +15,8 @@ pub(crate) struct VulkanProvider {
     pub context: *mut c_void,
     pub api_version: u32,
     pub multiview_views: u32,
+    /// 1 when the session can lend a density map with each image.
+    pub density_maps: u32,
     pub create_instance:
         unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void, *mut u64) -> c_int,
     pub physical_device: unsafe extern "C" fn(*mut c_void, u64, *mut u64) -> c_int,
@@ -43,6 +45,10 @@ pub(crate) struct StereoTarget {
     /// The panels that can stand under the frame, each a rectangle's corners
     /// in the reference space (`Panel::windows`).
     pub windows: [[[f32; 3]; 4]; WINDOWS],
+    /// The `VkImage` of the image's fragment density map; 0 for none.
+    pub density_map: u64,
+    pub density_width: u32,
+    pub density_height: u32,
 }
 
 /// `exact_gpu::vulkan::WINDOWS`: how many windows a [`StereoTarget`] holds.
@@ -86,6 +92,7 @@ exports! {
     lifecycle: "gpu_lifecycle" => unsafe extern "C" fn(u32, u32),
     headset: "gpu_headset" => unsafe extern "C" fn(bool),
     debug_switches: "gpu_debug_switches" => unsafe extern "C" fn(*const u8, usize),
+    density_maps: "gpu_density_maps" => unsafe extern "C" fn() -> u32,
     vulkan_format: "gpu_vulkan_format" => unsafe extern "C" fn(u32) -> u32,
     xr_focus: "gpu_xr_focus" => unsafe extern "C" fn(u32, *mut f32) -> u32,
     xr_stereo_mode: "gpu_xr_stereo_mode" => unsafe extern "C" fn(u32) -> u32,
@@ -206,6 +213,13 @@ impl Module {
     pub(crate) fn lifecycle(&self, id: u32, code: u32) {
         // SAFETY: the module's own export.
         unsafe { (self.lifecycle)(id, code) }
+    }
+
+    /// Whether the module's device was made to draw under fragment density
+    /// maps: a swapchain may then be made with them.
+    pub(crate) fn density_maps(&self) -> bool {
+        // SAFETY: the module's own export.
+        unsafe { (self.density_maps)() == 1 }
     }
 
     /// The `VkFormat` canvas `id` draws its page in, if any.

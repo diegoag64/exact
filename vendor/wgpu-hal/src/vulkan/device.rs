@@ -85,6 +85,7 @@ impl super::DeviceShared {
                     ref depth_stencil,
                     sample_count,
                     multiview_mask,
+                    density_map,
                 } = *e.key();
 
                 let mut vk_attachments = Vec::new();
@@ -183,6 +184,26 @@ impl super::DeviceShared {
                     vk_attachments.push(vk_attachment);
                 }
 
+                // EXACT (EXACT-PATCHES.md, 20): the density map, the last
+                // attachment: one sample, read and never written.
+                let density_layout = vk::ImageLayout::FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;
+                let mut density_info = vk::RenderPassFragmentDensityMapCreateInfoEXT::default()
+                    .fragment_density_map_attachment(vk::AttachmentReference {
+                        attachment: vk_attachments.len() as u32,
+                        layout: density_layout,
+                    });
+                if let Some(format) = density_map {
+                    vk_attachments.push(
+                        vk::AttachmentDescription::default()
+                            .format(format)
+                            .samples(vk::SampleCountFlags::TYPE_1)
+                            .load_op(vk::AttachmentLoadOp::LOAD)
+                            .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                            .initial_layout(density_layout)
+                            .final_layout(density_layout),
+                    );
+                }
+
                 let vk_subpasses = [{
                     let mut vk_subpass = vk::SubpassDescription::default()
                         .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
@@ -217,6 +238,10 @@ impl super::DeviceShared {
                         .view_masks(&mask)
                         .correlation_masks(&mask);
                     vk_info = vk_info.push_next(&mut multiview_info);
+                }
+                // EXACT (EXACT-PATCHES.md, 20).
+                if density_map.is_some() {
+                    vk_info = vk_info.push_next(&mut density_info);
                 }
 
                 let raw = unsafe {
@@ -1359,6 +1384,8 @@ impl crate::Device for super::Device {
         if texture.surface_image && matches!(texture.memory, super::TextureMemory::Dedicated(_)) {
             self.shared.forget_surface_images(&[texture.identity]);
         }
+        // EXACT (EXACT-PATCHES.md, 20): its density map's view goes with it.
+        self.shared.forget_density_map(texture.identity);
         if texture.drop_guard.is_none() {
             unsafe { self.shared.raw.destroy_image(texture.raw, None) };
         }
@@ -2296,6 +2323,9 @@ impl crate::Device for super::Device {
             compatible_rp_key.colors.push(key);
             vk_attachments.push(attarchment);
         }
+        // EXACT (EXACT-PATCHES.md, 20): compatible with the passes of a
+        // latched device, which all have a density map.
+        compatible_rp_key.density_map = self.shared.density.slot(desc.multiview_mask);
 
         let vk_color_blend =
             vk::PipelineColorBlendStateCreateInfo::default().attachments(&vk_attachments);

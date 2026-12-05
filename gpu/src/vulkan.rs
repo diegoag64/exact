@@ -14,9 +14,11 @@
 //! - `gpu_input_xr`, `gpu_headset` and `gpu_debug_switches`, and what a
 //!   headset host asks of a canvas (`gpu_vulkan_format`, `gpu_xr_focus`,
 //!   `gpu_xr_stereo_mode`, `gpu_xr_passthrough`, `gpu_xr_windows`,
-//!   `gpu_xr_tween`).
+//!   `gpu_xr_tween`), and what the device was made with (`gpu_density_maps`).
 #![allow(unsafe_code)]
 
+#[cfg(target_os = "android")]
+pub(crate) mod density;
 mod msaa;
 pub use msaa::stereo_msaa_two;
 
@@ -41,6 +43,11 @@ pub struct VulkanProvider {
     /// `MULTIVIEW` where the GPU has it, and `MULTISAMPLE_ARRAY` with it where
     /// the GPU has that; 0 for none.
     pub multiview_views: u32,
+    /// 1 when the provider can lend a fragment density map with each target
+    /// ([`StereoTarget::density_map`]): the device is then made with
+    /// `VK_EXT_fragment_density_map` where the GPU draws under one into
+    /// ordinary images (`gpu_density_maps` says whether it was). 0 for none.
+    pub density_maps: u32,
     /// Make the instance from `info`, a `VkInstanceCreateInfo*`, with the
     /// module's `vkGetInstanceProcAddr`, and write it to `instance`.
     pub create_instance: unsafe extern "C" fn(
@@ -233,7 +240,20 @@ fn make(
     } else {
         wgpu::MemoryHints::Performance
     };
-    let device_extensions = exposed.adapter.required_device_extensions(features);
+    #[cfg_attr(not(target_os = "android"), expect(unused_mut))]
+    let mut device_extensions = exposed.adapter.required_device_extensions(features);
+    // A headset's fixed foveation (`density.rs`): asked for only where the
+    // provider lends the maps and the GPU draws under one into ordinary images.
+    #[cfg(target_os = "android")]
+    let density = density::Probe::read(&ash_instance, vk::PhysicalDevice::from_raw(raw_physical));
+    #[cfg(target_os = "android")]
+    let foveated = p.density_maps != 0 && density.usable();
+    #[cfg(target_os = "android")]
+    let mut density_features = density::enable();
+    #[cfg(target_os = "android")]
+    if foveated {
+        device_extensions.push(density::extension());
+    }
     let mut device_features = exposed
         .adapter
         .physical_device_features(&device_extensions, features);
@@ -249,6 +269,12 @@ fn make(
             .queue_create_infos(&queues)
             .enabled_extension_names(&extension_names),
     );
+    #[cfg(target_os = "android")]
+    let create = if foveated {
+        create.push_next(&mut density_features)
+    } else {
+        create
+    };
     let mut raw_device = 0u64;
     // SAFETY: the hook's contract; `create` and what it points at outlive the call.
     hook("device", unsafe {
@@ -319,6 +345,13 @@ fn make(
         features.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE),
         features.contains(wgpu::Features::DEPTH_CLIP_CONTROL)
     );
+    #[cfg(target_os = "android")]
+    let summary = {
+        if foveated {
+            density.granted();
+        }
+        format!("{summary}, {}", density.summary(foveated))
+    };
     // SAFETY: the hook's contract; the summary outlives the call.
     hook("device made", unsafe {
         (p.device_made)(
@@ -416,6 +449,15 @@ pub struct StereoTarget {
     /// corners in the reference space ([`crate::XrStereo::windows`]). After
     /// the frame, `gpu_xr_windows` says whether the canvas left them clear.
     pub windows: [[[f32; 3]; 4]; WINDOWS],
+    /// The `VkImage` of the fragment density map the provider lends with
+    /// `image`, for fixed foveation: as many layers as `image`, complete
+    /// before the frame is drawn and alive as long as `image`. 0 for none,
+    /// as it must be unless `gpu_density_maps` answered 1.
+    pub density_map: u64,
+    /// The density map's width in texels.
+    pub density_width: u32,
+    /// The density map's height in texels.
+    pub density_height: u32,
 }
 
 /// How many windows a [`StereoTarget`] holds.
@@ -459,9 +501,24 @@ pub fn xr_focus(id: u32) -> Option<[f32; 3]> {
     native::with(|m| m.xr_focus(id)).flatten()
 }
 
-/// How canvas `id` drew its last stereo frame ([`crate::Module::xr_stereo_mode`]).
-pub fn xr_stereo_mode(id: u32) -> &'static str {
-    native::with(|m| m.xr_stereo_mode(id)).unwrap_or("none")
+/// How canvas `id` drew its last stereo frame ([`crate::Module::xr_stereo_mode`]),
+/// and after it `+fdm` where its passes drew under the provider's density
+/// map (fixed foveation), `+fdm-flat` where under a full-density one.
+pub fn xr_stereo_mode(id: u32) -> String {
+    let mode = native::with(|m| m.xr_stereo_mode(id)).unwrap_or("none");
+    #[cfg(target_os = "android")]
+    return format!("{mode}{}", density::suffix());
+    #[cfg(not(target_os = "android"))]
+    mode.to_owned()
+}
+
+/// `gpu_density_maps`: whether the provider's device was made to draw under
+/// fragment density maps ([`VulkanProvider::density_maps`]).
+pub fn density_maps() -> bool {
+    #[cfg(target_os = "android")]
+    return density::granted();
+    #[cfg(not(target_os = "android"))]
+    false
 }
 
 /// Whether canvas `id` drew its last stereo frame over the real room
@@ -549,6 +606,8 @@ fn wrap(gpu: &Gpu, t: &StereoTarget, format: wgpu::TextureFormat) -> Result<wgpu
             wgpu::hal::vulkan::TextureMemory::External,
         )
     };
+    #[cfg(target_os = "android")]
+    density::attach(&device, &hal, t);
     drop(device);
     // SAFETY: as above; the image arrives in COLOR_ATTACHMENT_OPTIMAL.
     Ok(unsafe {
@@ -627,6 +686,10 @@ pub fn render_stereo(id: u32, target: &StereoTarget, now_ms: f64) -> u32 {
     let drawn = native::with(|m| {
         let drawn = m.render_xr_stereo(id, now_ms, format, &stereo);
         release(m.gpu(), &texture);
+        #[cfg(target_os = "android")]
+        if let Some(gpu) = m.gpu() {
+            density::drawn(&gpu.device);
+        }
         drawn
     })
     .flatten();
@@ -786,6 +849,12 @@ macro_rules! __vulkan_exports {
                 $crate::set_debug_switches(String::from_utf8_lossy(words).into_owned());
             }
         }
+        /// Whether the provider's device was made to draw under fragment
+        /// density maps (`VulkanProvider::density_maps`): 1 or 0.
+        #[no_mangle]
+        pub extern "C" fn gpu_density_maps() -> u32 {
+            u32::from($crate::vulkan::density_maps())
+        }
         /// The `VkFormat` canvas `id` draws its page in; 0 for none.
         #[no_mangle]
         pub extern "C" fn gpu_vulkan_format(id: u32) -> u32 {
@@ -848,7 +917,7 @@ macro_rules! __vulkan_exports {
         /// How canvas `id` drew its last stereo frame, in gpu_out_ptr; its length.
         #[no_mangle]
         pub extern "C" fn gpu_xr_stereo_mode(id: u32) -> u32 {
-            let bytes = $crate::vulkan::xr_stereo_mode(id).as_bytes().to_vec();
+            let bytes = $crate::vulkan::xr_stereo_mode(id).into_bytes();
             let len = bytes.len() as u32;
             EXACT_GPU_OUT.with(|out| *out.borrow_mut() = bytes);
             len

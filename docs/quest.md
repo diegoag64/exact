@@ -103,9 +103,9 @@ draws its canvas as on any other host.
    `B8G8R8A8_SRGB`), each image wrapped by the module as a wgpu `D2` texture
    of two layers the first time it is drawn into. No depth swapchain yet.
 5. Foveation: `XR_FB_foveation` (HIGH, dynamic) is applied to the colour
-   swapchain where offered. On Vulkan the runtime foveates through a fragment
-   density map the app's render passes must use, which wgpu's do not, so it
-   has no effect yet.
+   swapchain where offered. Under a foveation debug switch, a stereo frame's
+   multiview pass draws under the fragment density map the runtime lends
+   with each image ("Foveation" below, with what it measured: no gain yet).
 6. Each eye's matrices: the view is the inverse of the eye's pose
    (`pose_view`, `gpu/openxr/src/pose.rs`), the projection the asymmetric
    frustum of its field of view with 0–1 depth, near 0.05 m and far 200 m
@@ -152,6 +152,170 @@ more than one layer (`InvalidTransientTextureLayerCount`), so they take real
 memory: at 1680×1760 a layer, 4x colour (RGBA8) and depth (Depth32Float)
 are 2 × 90 MiB = 180 MiB. Their contents are still discarded at the end of
 the pass, so on a tiler they cost memory, not bandwidth.
+
+## Foveation
+
+Fixed foveated rendering draws the edges of each eye's image, which the
+lenses show at fewer pixels a degree than its middle, with fewer fragments.
+On Vulkan a Quest's runtime does it through a fragment density map
+([`VK_EXT_fragment_density_map`](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_fragment_density_map.html)):
+a small image, a layer an eye, whose texels say how dense the fragments are
+in the part of the eye's image they cover. A render pass that has it as its
+density attachment draws each tile at that density. The images drawn into
+are ordinary ones here (`fragmentDensityMapNonSubsampledImages`), so the
+driver fills each whole again as the pass ends: a coarse tile's fragments
+are repeated over blocks of two by two pixels or more. Copies of the image
+(the eye capture) and the compositor read it as before.
+
+**Measured on a Quest 3, it gains nothing yet** ("What it costs" below): the
+map itself costs about what the coarser edges save. So it is off unless a
+debug switch turns it on: `foveation` (HIGH, dynamic) or a level below.
+
+How it reaches a frame:
+
+1. `xr_open` enables `XR_FB_foveation_vulkan` where the runtime has it with
+   `XR_FB_foveation`, its configuration and `XR_FB_swapchain_update_state`,
+   and the provider says so (`VulkanProvider::density_maps`).
+2. The GPU module (`gpu/src/vulkan/density.rs`) reads what the GPU has and
+   makes the device with `VK_EXT_fragment_density_map`, `fragmentDensityMap`
+   and `fragmentDensityMapNonSubsampledImages` only where the provider asked,
+   the GPU has both features and takes `R8G8_UNORM` as a density map. The
+   `device …` line lists every feature and property read, and whether the
+   device was made with them (`density map enabled`). `gpu_density_maps`
+   tells the OpenXR host.
+3. The session then makes its colour swapchain with
+   `XrSwapchainCreateInfoFoveationFB` (`FRAGMENT_DENSITY_MAP_BIT_FB`) chained,
+   and enumerates its images with `XrSwapchainImageFoveationVulkanFB` chained
+   to each: the map's `VkImage` and size. A runtime that refuses gets the
+   plain swapchain. The profile is applied as before (`foveate`,
+   `xrUpdateSwapchainFB`), and the runtime writes it into the maps.
+4. Each frame's `StereoTarget` carries the acquired image's map
+   (`density_map`, `density_width`, `density_height`). The module gives it to
+   the image the first time it wraps it (`density::attach`).
+5. wgpu has no density maps, so the patched wgpu-hal attaches them
+   (`vendor/wgpu-hal/EXACT-PATCHES.md`, 20). The first map latches the
+   device: from then on every render pass and pipeline of two views has a
+   density attachment, a pass that resolves or draws into a swapchain image
+   takes that image's map, and any other takes the device's own map of full
+   density. A pipeline must be made for a pass compatible with the one it
+   draws in, and the attachment is part of that; with the map on every
+   multiview pass and pipeline, all of them fit. The stereo pipelines are
+   made in the first stereo frame, after the latch. A device that made a
+   multiview pass before its first map is not latched, and says so.
+6. The renderer says which stereo frames take the maps
+   (`exact_gpu::foveate`): one drawn straight into the eyes' image. A stereo
+   frame through an HDR image draws under the full-density map, since only
+   its tone pass would be foveated.
+
+What keeps the path it had: a frame drawn an eye at a time (its passes have
+one view and no map), a PC's runtime (the provider never asks), a phone (no
+provider), a runtime without the extension or that refuses the swapchain, a
+GPU without the features, and a launch without a foveation switch. In all of these the device is
+made without the extension and no pass changes.
+
+`perf mode=` and `stereo frames draw` end in `+fdm` when the last stereo
+frame drew under the runtime's map, and in `+fdm-flat` when under the
+full-density one.
+
+### What a Quest 3 reports
+
+Adreno 740, driver build `810c66ceb7` of 24 June 2026, Vulkan 1.1 (December 2026):
+
+| | |
+|---|---|
+| `fragmentDensityMap`, `…NonSubsampledImages` | true, true |
+| `fragmentDensityMapDynamic` | false |
+| density texel size | 16×16 to 256×256 pixels |
+| `fragmentDensityInvocations` | false |
+| formats that can be a density map | `R8G8_UNORM` alone, of Vulkan 1.0's formats |
+| `VK_EXT_fragment_density_map2` | `fragmentDensityMapDeferred` true, `subsampledLoads` false, `subsampledCoarseReconstructionEarlyAccess` false, 6 subsampled array layers, 16,777,216 subsampled samplers |
+| `VK_QCOM_fragment_density_map_offset` | feature true, granularity 8×8 |
+| the runtime's maps | one a swapchain image (3), 53×55 texels for 1680×1760 eyes: 32 pixels a texel |
+
+OpenXR does not name the map's format, layers or layout. The format can only
+be `R8G8_UNORM`. The layers are two: with a view of two layers each eye
+draws under its own pattern, the other's mirrored (below). The layout cannot
+be read back; the pass declares `FRAGMENT_DENSITY_MAP_OPTIMAL_EXT` and draws
+correctly. The runtime's image takes 21,684 bytes, where an image this
+device makes of that size and format takes 7,040 with one layer and 16,384
+with two, so it is not made as an app's would be.
+
+### What it does to the picture
+
+Eye captures of level 1, paused, from a fixed pose (`stage 0.8 30 -20`),
+each compared with the same capture without foveation. A cell of the
+table is a twelfth of the left eye's image each way; its number is how much
+neighbouring pixels differ inside two-pixel blocks over how much they differ
+across them: about 1 at full density, 0 where blocks were filled whole. `--`
+is sky.
+
+    foveation-high, left eye                      the right eye, mirrored
+     --   --   --   --   0.91 0.99 1.03 0.97 1.00 1.03 0.37 0.00     0.00 0.00 0.95 1.03 1.00 1.04 0.97 1.02 0.00 0.00 0.00  --
+     --   --   --  0.00  0.84 0.97 1.00 0.98 1.04 1.02 0.12 0.00     0.00 0.00 0.79 0.96 0.99 1.00 1.03 1.05 0.06  --   --  0.00
+     --   --   --  0.00  0.80 1.04 1.01 1.02 1.01 0.98 0.33 0.00     0.00 0.00 1.23 0.98 0.94 1.01 0.99 1.04 1.03  --   --   --
+     --   --   --  0.00  0.54 0.41 0.66 0.62 0.56 1.04 0.53  --      0.00 0.00 0.68 0.60 0.68 0.62 1.03  --   --   --   --   --
+     --   --   --  0.00  0.00 0.00 0.00 0.00 0.00 0.00 0.00  --      0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00  --   --   --   --
+
+(rows 5 to 9 of 12.) `foveation-low` keeps full density one or two cells
+further out on each side and one further down. Under `foveation-flat` the
+capture is the one without foveation: 0.03 % of its pixels differ from a
+capture without foveation from another launch, where two launches without it
+differ in 0.11 %. Under `foveation`, HIGH and dynamic, this light view is
+drawn at full density too (0.15 % of its pixels differ): the runtime lowers
+the level while the GPU has time to spare. The frame keeps its 42 lasting
+framebuffers and 17 render passes from one second to the next.
+
+### What it costs
+
+Level 1's first wave with four archer towers, the eyes held at the seat
+(`xr-hold`, `stage 0.9 35 0`), `fixed-levels`, 20 seconds a run, runs of the
+two alternated. `App` is VrApi's GPU milliseconds and the clock the GPU ran
+at (the runtime moves it within a level, so the next column is the same work
+at 545 MHz); `stale` is late frames a second; `cpu_ms` and `worst_ms` are the
+frame's own (`perf`).
+
+| eyes | display | foveation | App ms (GPU MHz) | at 545 MHz | GPU% | stale/s | FPS | levels | cpu_ms | worst_ms |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1680×1760 | 72 Hz | off | 7.08 (500), 7.31 (492), 6.61 (545) | 6.49, 6.60, 6.61 | 0.59, 0.61, 0.55 | 0.00, 0.00, 0.05 | 72 | 4/3–4 | 3.44, 3.45, 3.63 | 7.8, 7.4, 7.3 |
+| | | HIGH | 6.71 (545), 6.97 (542), 6.74 (545) | 6.71, 6.93, 6.74 | 0.56, 0.58, 0.56 | 0.05, 0.10, 0.15 | 72 | 4/3–4 | 4.08, 4.12, 4.16 | 8.3, 10.1, 8.4 |
+| | | full-density map | 7.99 (492) | 7.21 | 0.66 | 0.05 | 72 | 4/3 | 3.73 | 7.5 |
+| 2184×2288 (`eye-scale-1.3`) | 72 Hz | off | 8.90, 8.88, 8.83 (545) | the same | 0.72 | 0.00, 0.05, 0.15 | 72 | 4/4 | 3.48, 3.44, 3.37 | 7.0, 7.1, 7.1 |
+| | | HIGH | 8.80, 8.99, 8.86 (545) | the same | 0.72 | 0.10, 0.14, 0.20 | 72 | 4/4 | 4.31, 4.39, 4.33 | 10.1, 9.8, 10.9 |
+| | | full-density map | 9.68, 9.54 (545) | the same | 0.77 | 0.15, 0.15 | 72 | 4/4 | 3.69, 3.65 | 7.9, 8.0 |
+| 1680×1760 | 90 Hz (`refresh-90`) | off | 6.58 (545), 6.84 (529) | 6.58, 6.64 | 0.69, 0.72 | 0.45, 0.40 | 90 | 4/3–4 | 3.05, 2.98 | 7.4, 6.6 |
+| | | HIGH | 6.64, 6.64 (545) | the same | 0.70 | 0.80, 0.45 | 90 | 4/4 | 3.65, 3.60 | 8.0, 8.7 |
+| 2184×2288 | 90 Hz | off | 8.10 (572), 8.10 (599) | 8.51, 8.91 | 0.82, 0.81 | 0.70, 0.65 | 90 | 4/4 | 3.02, 3.03 | 7.2, 6.9 |
+| | | HIGH | 8.04 (620), 8.14 (626) | 9.14, 9.35 | 0.81, 0.82 | 1.05, 0.80 | 90 | 4/4 | 4.10, 4.08 | 10.6, 8.9 |
+
+- **The GPU gains nothing.** A density attachment costs by itself: under the
+  full-density map the frame is 0.6 ms longer at 1680×1760 and 0.75 ms at
+  2184×2288. HIGH saves 0.3 to 0.5 ms and about 0.75 ms of that, and ends
+  where the frame without foveation is, or a little over. At 90 Hz and
+  2184×2288 the runtime ran the GPU faster under HIGH for the same
+  milliseconds. Looking away from the island, all three are 1.2 to 1.4 ms.
+  At 1x MSAA (`msaa-1`) the wave is 4.9 to 5.0 ms at 492 MHz with and
+  without HIGH.
+- **The CPU pays.** `cpu_ms` is 0.5 to 1.1 ms more under HIGH. It is the
+  driver's, in `vkEndCommandBuffer`: 70 to 90 µs a frame without a map, 230
+  to 320 µs under the full-density one, and under HIGH 480 µs looking at the
+  sky, 580 µs at 1680×1760 and 900 µs at 2184×2288 (200 µs at 1x MSAA). The
+  longest frame of a run is 1 to 3 ms longer.
+- **Late frames** are no fewer: as many or a few more in every pair. At
+  90 Hz there are 0.4 to 1 a second with and without foveation, while the GPU
+  is at 70 to 82 %: they follow the frame's CPU time, not its GPU time.
+- The fragments HIGH spares are a small part of this frame: 69 % more pixels
+  (`eye-scale-1.3`) cost 2.3 ms of 6.6, and HIGH spares a part of the outer
+  ones. With ordinary images every pixel is still written as the pass ends.
+
+Not done: subsampled images (`VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT` on the
+swapchain's images and the frame's MSAA attachments), which keep the coarse
+tiles coarse in memory and leave the compositor to read them. They need the
+swapchain made with the flag, the frame's own attachments made with it (a
+second wgpu-hal patch), and another way to capture an eye, since a
+subsampled image cannot be copied from. What they would save is not known
+until tried: at best what the map costs now (0.6 to 0.75 ms here, if all of
+it is the driver filling whole images) and a part of the store. The driver's
+CPU time stays.
 
 ## Sound
 
@@ -468,7 +632,8 @@ Testing covers Virtual Desktop's VDXR runtime and a Meta Quest 3.
   swapchain, every session state, `first frame submitted`, and once a second
   `perf mode=… fps=… cpu_ms=… encode_ms=… worst_ms=… wait_ms=… skipped=…`
   (`mode` how the canvas drew its stereo frames, `multiview-direct-4x` or
-  `per-eye-…`, and `stereo frames draw …` when it changes; `cpu_ms` from
+  `per-eye-…`, with `+fdm` after it under the runtime's density map
+  ("Foveation"), and `stereo frames draw …` when it changes; `cpu_ms` from
   `xrBeginFrame` to `xrEndFrame`, `encode_ms` the canvas's stereo draw,
   `wait_ms` the time in `xrWaitFrame`).
 - `adb logcat -s VrApi` adds Meta's own per-second line (`FPS=…`, `Prd`,
@@ -559,6 +724,10 @@ They exist to bisect a picture that is wrong on the headset only:
 | `vk13` | the runtime makes the Vulkan instance at 1.3 rather than 1.1 |
 | `swap-color-only` | the swapchain is made for colour attachment only (no sampled or copy usage; the eye capture then cannot read it) |
 | `no-passthrough` | the session has no passthrough: every frame is opaque and the canvas is told the room cannot be shown |
+| `foveation` | fixed foveation, HIGH and dynamic: the device is made with fragment density maps and the stereo pass draws under the runtime's map ("Foveation"). Without a foveation switch the device has no maps, the swapchain is the plain one and no render pass has a map |
+| `foveation-low`, `foveation-medium`, `foveation-high` | foveation on at that level, held: the runtime does not lower it while the GPU has time to spare |
+| `foveation-flat` | foveation on, but every pass draws under the device's own full-density map: the picture without foveation at the cost of a density attachment |
+| `refresh-90` | the session asks for 90 Hz, not 72 |
 | `page-panel` | the app's page shows on a panel in the headset (below) |
 
 #### The page on a panel

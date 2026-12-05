@@ -31,11 +31,14 @@ use std::time::{Duration, Instant};
 const NEAR: f32 = 0.05;
 const FAR: f32 = 200.0;
 /// The display rate asked for (`XR_FB_display_refresh_rate`): a Quest's
-/// own 72 Hz, a PC's ordinary 90 Hz.
-#[cfg(target_os = "android")]
-const REFRESH_HZ: f32 = 72.0;
-#[cfg(not(target_os = "android"))]
-const REFRESH_HZ: f32 = 90.0;
+/// own 72 Hz (90 with the `refresh-90` debug switch), a PC's ordinary 90 Hz.
+fn refresh_hz() -> f32 {
+    if cfg!(target_os = "android") && !platform::debug_switch("refresh-90") {
+        72.0
+    } else {
+        90.0
+    }
+}
 
 // ---------------------------------------------------------------- what the host hears
 
@@ -145,6 +148,19 @@ struct Swapchain {
     size: (u32, u32),
     /// The images' usage besides colour attachment, as the module names it.
     usage: u32,
+    /// Each image's fragment density map, for fixed foveation; empty where
+    /// the swapchain has none.
+    maps: Vec<DensityMap>,
+}
+
+/// A swapchain image's fragment density map as the runtime lends it
+/// (`XrSwapchainImageFoveationVulkanFB`): the `VkImage`, and its size in
+/// texels.
+#[derive(Clone, Copy)]
+struct DensityMap {
+    image: u64,
+    width: u32,
+    height: u32,
 }
 
 /// `XR_FB_foveation` and its swapchain update, where the runtime has them.
@@ -406,8 +422,9 @@ impl Headset {
                 &mut count,
                 rates.as_mut_ptr(),
             );
-            let rate = if rates.iter().any(|r| (r - REFRESH_HZ).abs() < 0.5) {
-                REFRESH_HZ
+            let wanted = refresh_hz();
+            let rate = if rates.iter().any(|r| (r - wanted).abs() < 0.5) {
+                wanted
             } else {
                 rates.iter().copied().fold(0.0, f32::max)
             };
@@ -548,27 +565,62 @@ impl Headset {
         // measurement of what its other usages cost (the eye capture then
         // cannot read it back).
         let color_only = platform::debug_switch("swap-color-only");
-        let full = if color_only {
-            None
-        } else {
-            self.session.create_swapchain(&info(usage_full)).ok()
+        // Fixed foveation (`foveate`): a swapchain whose images each come
+        // with a fragment density map (XR_FB_foveation_vulkan), where the
+        // module's device draws under one. Refused, it is the plain one.
+        let foveated = self.foveation.is_some()
+            && self.instance.exts().fb_foveation_vulkan.is_some()
+            && module.density_maps();
+        let with_maps = foveated.then(|| {
+            let (usage, bits) = if color_only {
+                (xr::SwapchainUsageFlags::COLOR_ATTACHMENT, 0)
+            } else {
+                (usage_full, USAGE_ALL)
+            };
+            let handle = create_foveated(&self.session, &info(usage))?;
+            let (images, maps) = images_with_maps(&handle)?;
+            Ok::<_, xr::sys::Result>((handle, bits, images, maps))
+        });
+        let with_maps = match with_maps {
+            Some(Ok(made)) => Some(made),
+            Some(Err(e)) => {
+                log(
+                    true,
+                    &format!(
+                        "foveation: no swapchain with density maps ({e}); frames keep full density"
+                    ),
+                );
+                None
+            }
+            None => None,
         };
-        let (handle, usage) = match full {
-            Some(handle) => (handle, USAGE_ALL),
-            None => (
-                self.session
-                    .create_swapchain(&info(xr::SwapchainUsageFlags::COLOR_ATTACHMENT))
-                    .map_err(|e| format!("swapchain: {e}"))?,
-                0,
-            ),
+        let (handle, usage, images, maps) = match with_maps {
+            Some(made) => made,
+            None => {
+                let full = if color_only {
+                    None
+                } else {
+                    self.session.create_swapchain(&info(usage_full)).ok()
+                };
+                let (handle, usage) = match full {
+                    Some(handle) => (handle, USAGE_ALL),
+                    None => (
+                        self.session
+                            .create_swapchain(&info(xr::SwapchainUsageFlags::COLOR_ATTACHMENT))
+                            .map_err(|e| format!("swapchain: {e}"))?,
+                        0,
+                    ),
+                };
+                let images = handle
+                    .enumerate_images()
+                    .map_err(|e| format!("images: {e}"))?;
+                (handle, usage, images, Vec::new())
+            }
         };
-        let images = handle
-            .enumerate_images()
-            .map_err(|e| format!("images: {e}"))?;
         log(
             false,
             &format!(
-                "swapchain {}×{}×2 {}, {} images, usage {}",
+                "swapchain {}×{}×2 {}, {} images, usage {}{}",
                 size.0,
                 size.1,
                 if format == R8G8B8A8_SRGB {
@@ -581,7 +633,13 @@ impl Headset {
                     "colour+sampled+copy"
                 } else {
                     "colour"
-                }
+                },
+                maps.first().map_or(String::new(), |map| format!(
+                    ", {} density maps {}×{}",
+                    maps.len(),
+                    map.width,
+                    map.height
+                )),
             ),
         );
         self.swapchain = Some(Swapchain {
@@ -590,28 +648,44 @@ impl Headset {
             format,
             size,
             usage,
+            maps,
         });
         self.foveate();
         Ok(())
     }
 
-    /// Fixed foveation, HIGH and dynamic, on the colour swapchain
-    /// (`XR_FB_foveation`). On Vulkan the runtime applies it through a
-    /// fragment density map the render pass must use, which wgpu's passes
-    /// do not yet: until then this is asked for and has no effect.
+    /// Fixed foveation on the colour swapchain (`XR_FB_foveation`): HIGH and
+    /// dynamic (the runtime lowers the level while the GPU has time to
+    /// spare), or the level a debug switch holds (`foveation-low`,
+    /// `foveation-medium`, `foveation-high`). On Vulkan the runtime writes
+    /// the profile into each image's fragment density map, which the frame's
+    /// passes draw under (`docs/quest.md`, "Foveation"); on a swapchain
+    /// without maps it is asked for and has no effect.
     fn foveate(&self) {
         let (Some(f), Some(swapchain)) = (self.foveation.as_ref(), self.swapchain.as_ref()) else {
             log(false, "foveation: not offered by the runtime");
             return;
+        };
+        use xr::sys::{FoveationDynamicFB as Dynamic, FoveationLevelFB as Level};
+        let held = [
+            ("foveation-low", Level::LOW),
+            ("foveation-medium", Level::MEDIUM),
+            ("foveation-high", Level::HIGH),
+        ]
+        .into_iter()
+        .find(|(switch, _)| platform::debug_switch(switch));
+        let (level, dynamic) = match held {
+            Some((_, level)) => (level, Dynamic::DISABLED),
+            None => (Level::HIGH, Dynamic::LEVEL_ENABLED),
         };
         // SAFETY: the extensions' functions with valid structures.
         unsafe {
             let level = xr::sys::FoveationLevelProfileCreateInfoFB {
                 ty: xr::sys::FoveationLevelProfileCreateInfoFB::TYPE,
                 next: std::ptr::null_mut(),
-                level: xr::sys::FoveationLevelFB::HIGH,
+                level,
                 vertical_offset: 0.0,
-                dynamic: xr::sys::FoveationDynamicFB::LEVEL_ENABLED,
+                dynamic,
             };
             let info = xr::sys::FoveationProfileCreateInfoFB {
                 ty: xr::sys::FoveationProfileCreateInfoFB::TYPE,
@@ -633,10 +707,126 @@ impl Headset {
                 swapchain.handle.as_raw(),
                 &state as *const _ as *const _,
             );
-            log(false, &format!("foveation HIGH, dynamic: {updated:?} (no effect without a fragment density map)"));
+            log(
+                false,
+                &format!(
+                    "foveation {:?}, {}: {updated:?}, {}",
+                    level.level,
+                    if dynamic == Dynamic::LEVEL_ENABLED {
+                        "dynamic"
+                    } else {
+                        "held"
+                    },
+                    match swapchain.maps.len() {
+                        0 => "no density maps (no effect)".to_owned(),
+                        n => format!("{n} density maps"),
+                    }
+                ),
+            );
             let _ = (f.fov.destroy_foveation_profile)(profile);
             let _ = &f.config;
         }
+    }
+}
+
+/// `xrCreateSwapchain` with `XrSwapchainCreateInfoFoveationFB` chained,
+/// asking for a fragment density map with each image.
+fn create_foveated(
+    session: &xr::Session<xr::Vulkan>,
+    info: &xr::SwapchainCreateInfo<xr::Vulkan>,
+) -> Result<xr::Swapchain<xr::Vulkan>, xr::sys::Result> {
+    let foveation = xr::sys::SwapchainCreateInfoFoveationFB {
+        ty: xr::sys::SwapchainCreateInfoFoveationFB::TYPE,
+        next: std::ptr::null_mut(),
+        flags: xr::sys::SwapchainCreateFoveationFlagsFB::FRAGMENT_DENSITY_MAP,
+    };
+    let info = xr::sys::SwapchainCreateInfo {
+        ty: xr::sys::SwapchainCreateInfo::TYPE,
+        next: (&raw const foveation).cast(),
+        create_flags: info.create_flags,
+        usage_flags: info.usage_flags,
+        format: i64::from(info.format),
+        sample_count: info.sample_count,
+        width: info.width,
+        height: info.height,
+        face_count: info.face_count,
+        array_size: info.array_size,
+        mip_count: info.mip_count,
+    };
+    let mut handle = <xr::sys::Swapchain as xr::sys::Handle>::NULL;
+    // SAFETY: a live session, and structures valid for the call.
+    let result =
+        unsafe { (session.instance().fp().create_swapchain)(session.as_raw(), &info, &mut handle) };
+    if result.into_raw() < 0 {
+        return Err(result);
+    }
+    // SAFETY: the swapchain just made on this session.
+    Ok(unsafe { xr::Swapchain::from_raw(session.clone(), handle) })
+}
+
+/// A foveated swapchain's images, and the fragment density map of each
+/// (`XrSwapchainImageFoveationVulkanFB`, chained to each image).
+fn images_with_maps(
+    swapchain: &xr::Swapchain<xr::Vulkan>,
+) -> Result<(Vec<u64>, Vec<DensityMap>), xr::sys::Result> {
+    let enumerate = swapchain.instance().fp().enumerate_swapchain_images;
+    let checked = |result: xr::sys::Result| {
+        if result.into_raw() < 0 {
+            Err(result)
+        } else {
+            Ok(())
+        }
+    };
+    let mut count = 0u32;
+    // SAFETY: the two-call idiom on a live swapchain; each image's `next`
+    // points at its own map structure, which outlives the call.
+    unsafe {
+        checked(enumerate(
+            swapchain.as_raw(),
+            0,
+            &mut count,
+            std::ptr::null_mut(),
+        ))?;
+        let mut maps = vec![
+            xr::sys::SwapchainImageFoveationVulkanFB {
+                ty: xr::sys::SwapchainImageFoveationVulkanFB::TYPE,
+                next: std::ptr::null_mut(),
+                image: 0,
+                width: 0,
+                height: 0,
+            };
+            count as usize
+        ];
+        let mut images: Vec<xr::sys::SwapchainImageVulkanKHR> = maps
+            .iter_mut()
+            .map(|map| xr::sys::SwapchainImageVulkanKHR {
+                ty: xr::sys::SwapchainImageVulkanKHR::TYPE,
+                next: (&raw mut *map).cast(),
+                image: 0,
+            })
+            .collect();
+        checked(enumerate(
+            swapchain.as_raw(),
+            count,
+            &mut count,
+            images.as_mut_ptr().cast(),
+        ))?;
+        images.truncate(count as usize);
+        maps.truncate(count as usize);
+        if maps.iter().any(|map| map.image == 0) {
+            // A runtime that took the flag and lent no maps.
+            return Err(xr::sys::Result::ERROR_FEATURE_UNSUPPORTED);
+        }
+        Ok((
+            images.iter().map(|image| image.image).collect(),
+            maps.iter()
+                .map(|map| DensityMap {
+                    image: map.image,
+                    width: map.width,
+                    height: map.height,
+                })
+                .collect(),
+        ))
     }
 }
 
@@ -864,6 +1054,9 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
         passthrough: u32::from(headset.passthrough.is_some()),
         window_count: 0,
         windows: [[[0.0; 3]; 4]; WINDOWS],
+        density_map: (swapchain.maps.get(image as usize)).map_or(0, |map| map.image),
+        density_width: (swapchain.maps.get(image as usize)).map_or(0, |map| map.width),
+        density_height: (swapchain.maps.get(image as usize)).map_or(0, |map| map.height),
     };
     // The world's clock: the frame's predicted display time on the host's.
     let xr_ms = time.as_nanos() as f64 / 1e6;

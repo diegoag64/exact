@@ -24,7 +24,9 @@ fn main() {
     let patches = std::env::var("DEP_EXACT_WGPU_HAL_PATCHES")
         .ok()
         .and_then(|n| n.parse::<u32>().ok());
-    if patches.is_some_and(|n| n >= 16) {
+    // Android calls the density maps of patch 20 (`src/vulkan/density.rs`).
+    let needed = if os == "android" { 20 } else { 16 };
+    if patches.is_some_and(|n| n >= needed) {
         return;
     }
     let exact2 = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -29,6 +29,17 @@ pub fn debug_applied(line: &str) {
     #[cfg(not(any(target_os = "android", windows)))]
     let _ = line;
 }
+/// Whether the multiview passes encoded from here on draw under a headset's
+/// fragment density map (fixed foveation, `docs/quest.md`), where the host
+/// lends one: a renderer says so for each stereo frame, true for a frame
+/// drawn straight into its target. Without a call they do. Nothing where no
+/// headset lends a map.
+pub fn foveate(device: &wgpu::Device, on: bool) {
+    #[cfg(target_os = "android")]
+    crate::vulkan::density::frame(device, on);
+    #[cfg(not(target_os = "android"))]
+    let _ = (device, on);
+}
 /// Set by a headset host while its session draws this module's canvas
 /// (`gpu_headset`).
 pub fn set_headset(on: bool) {

@@ -29,6 +29,8 @@ mod command;
 pub mod conv;
 mod descriptor;
 mod device;
+// EXACT (EXACT-PATCHES.md, 20).
+mod density;
 // EXACT (EXACT-PATCHES.md, 11).
 mod drm;
 mod f16;
@@ -55,7 +57,8 @@ use semaphore_list::SemaphoreList;
 
 use crate::vulkan::semaphore_list::{SemaphoreListMode, SemaphoreType};
 
-const MAX_TOTAL_ATTACHMENTS: usize = crate::MAX_COLOR_ATTACHMENTS * 2 + 1;
+// EXACT (EXACT-PATCHES.md, 20): and a density map.
+const MAX_TOTAL_ATTACHMENTS: usize = crate::MAX_COLOR_ATTACHMENTS * 2 + 2;
 
 #[derive(Clone, Debug)]
 pub struct Api;
@@ -508,6 +511,9 @@ struct RenderPassKey {
     depth_stencil: Option<DepthStencilAttachmentKey>,
     sample_count: u32,
     multiview_mask: Option<NonZeroU32>,
+    /// EXACT (EXACT-PATCHES.md, 20): the format of the density map, the
+    /// pass's last attachment, where it has one.
+    density_map: Option<vk::Format>,
 }
 
 struct DeviceShared {
@@ -546,6 +552,8 @@ struct DeviceShared {
     /// EXACT (EXACT-PATCHES.md, 6 and 13): framebuffers whose attachments all
     /// outlive a command encoder, until one of their views is destroyed.
     framebuffers: Mutex<FastHashMap<FramebufferKey, vk::Framebuffer>>,
+    /// EXACT (EXACT-PATCHES.md, 20): the density maps of multiview passes.
+    density: density::DensityMaps,
 
     empty_descriptor_set_layout: vk::DescriptorSetLayout,
 
@@ -563,6 +571,8 @@ impl Drop for DeviceShared {
         for (_, view) in self.surface_views.lock().drain() {
             unsafe { self.raw.destroy_image_view(view.raw, None) };
         }
+        // EXACT (EXACT-PATCHES.md, 20).
+        unsafe { self.density.destroy(&self.raw) };
         for &raw in self.render_passes.lock().values() {
             unsafe { self.raw.destroy_render_pass(raw, None) };
         }

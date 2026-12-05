@@ -790,6 +790,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             depth_stencil: None,
             sample_count: desc.sample_count,
             multiview_mask: desc.multiview_mask,
+            density_map: None,
         };
         let mut fb_key = super::FramebufferKey {
             raw_pass: vk::RenderPass::null(),
@@ -852,6 +853,19 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 stencil_ops: ds.stencil_ops,
             });
             fb_key.push_view(ds.target.view.identified_raw_view());
+        }
+        // EXACT (EXACT-PATCHES.md, 20): a latched device's multiview pass
+        // has a density map last: that of the image its colour lands in (the
+        // resolve target, else the colour target), else full density.
+        if let Some(format) = self.device.density.slot(desc.multiview_mask) {
+            let lands_in = desc.color_attachments.iter().flatten().next().map(|cat| {
+                let landing = cat.resolve_target.as_ref().unwrap_or(&cat.target);
+                landing.view.texture_identity
+            });
+            if let Some(map) = self.device.density.bind(lands_in) {
+                rp_key.density_map = Some(format);
+                fb_key.push_view(map);
+            }
         }
 
         let render_area = vk::Rect2D {
