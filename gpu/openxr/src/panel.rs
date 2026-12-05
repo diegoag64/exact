@@ -4,8 +4,9 @@
 
 use crate::java;
 use crate::platform::log;
-use crate::pointer::{Face, Place, Point, Pointer};
-use crate::script::XrInput;
+use crate::pointer::{lands, Face, Place, Point, Pointer};
+use crate::pose::rotate;
+use crate::script::{button, XrInput};
 use openxr as xr;
 use xr::sys::{self, Handle as _};
 
@@ -31,6 +32,11 @@ const DISPLAY: f32 = 1432.0;
 /// it skips some, and edges break up (measured on a Quest 3).
 const DOWN: [f32; 2] = [2.2, 1.9];
 
+/// The side of the pointer's picture, pixels, and how large it shows, in the
+/// page's: resting, and while it presses.
+const DOT: i32 = 64;
+const DOT_SHOWS: [f32; 2] = [46.0, 33.0];
+
 /// The frames a panel taken away is still submitted. Android leaves its surface
 /// clear, and the runtime takes that picture only from a surface it shows:
 /// else the panel would come back with the old one.
@@ -47,19 +53,23 @@ const HERE: &str = r#"exact:xr {"page":true}"#;
 pub(crate) struct Panel {
     swapchain: xr::Swapchain<xr::Vulkan>,
     /// What asks the compositor to supersample the panel, where a layer can
-    /// (`XR_FB_composition_layer_settings`), and whether this frame's does.
+    /// (`XR_FB_composition_layer_settings`).
     supersampling: Option<sys::CompositionLayerSettingsFB>,
-    supersampled: bool,
     pointer: Pointer,
     /// What the page was last told.
     point: Option<Point>,
-    /// Where the canvas wants the page, if anywhere.
-    place: Option<Place>,
+    /// The pointer's picture. It is a layer of its own, placed as the frame
+    /// is: the page need not be drawn again as a hand moves over it, and the
+    /// pointer is where the hand points now.
+    dot: xr::Swapchain<xr::Vulkan>,
+    /// Where it is this frame, if anywhere.
+    dotted: Option<Dot>,
+    /// Where the canvas wants the page, or parts of it, if anywhere.
+    places: Vec<Place>,
     /// What this frame shows: where it was as the frame began, or was last
-    /// ([`LINGERS`]), and the panel there.
-    placed: Option<Place>,
+    /// ([`LINGERS`]).
+    shown: Vec<Shown>,
     lingers: u8,
-    pub(crate) face: Face,
     /// The session shows.
     visible: bool,
     announced: bool,
@@ -67,15 +77,34 @@ pub(crate) struct Panel {
     refused: u32,
 }
 
+/// The pointer this frame: its middle, its turn and its side, metres.
+#[derive(Clone, Copy)]
+struct Dot {
+    middle: [f32; 3],
+    turn: [f32; 4],
+    side: f32,
+}
+
+/// One panel this frame, and whether it is supersampled.
+#[derive(Debug)]
+struct Shown {
+    place: Place,
+    face: Face,
+    supersampled: bool,
+}
+
 impl Panel {
     /// What the canvas hears when the panel is given up: its page shows
     /// nowhere, so the menus are the canvas's own to draw.
     pub(crate) const GONE: &'static str = r#"exact:xr {"page":false}"#;
 
-    /// The panel, with Android drawing the page into it from now on.
-    pub(crate) fn new(session: &xr::Session<xr::Vulkan>) -> Result<Self, String> {
-        let exts = session.instance().exts();
-        let Some(fp) = exts.khr_android_surface_swapchain else {
+    /// A picture Android draws: `size` pixels, and the `android.view.Surface`
+    /// it draws into, for a thread attached to Java.
+    fn picture(
+        session: &xr::Session<xr::Vulkan>,
+        size: (i32, i32),
+    ) -> Result<(xr::Swapchain<xr::Vulkan>, jni_sys::jobject), String> {
+        let Some(fp) = session.instance().exts().khr_android_surface_swapchain else {
             return Err("the runtime has no XR_KHR_android_surface_swapchain".into());
         };
         // The extension requires zero for the members left out of the size
@@ -88,17 +117,14 @@ impl Panel {
                 | xr::SwapchainUsageFlags::SAMPLED,
             format: 0,
             sample_count: 0,
-            width: PAGE.0 as u32,
-            height: PAGE.1 as u32,
+            width: size.0 as u32,
+            height: size.1 as u32,
             face_count: 0,
             array_size: 0,
             mip_count: 0,
         };
         let mut handle = sys::Swapchain::NULL;
         let mut surface = std::ptr::null_mut();
-        // The runtime may answer with a local reference, so the thread stays
-        // attached until Java has the surface.
-        let _attached = java::attach()?;
         // SAFETY: the extension's function on this live session, with a valid
         // structure and out pointers.
         let made = unsafe {
@@ -114,8 +140,22 @@ impl Panel {
         }
         // SAFETY: the swapchain just made on this session, owned here alone.
         let swapchain = unsafe { xr::Swapchain::from_raw(session.clone(), handle) };
-        // SAFETY: the `android.view.Surface` the runtime just answered with.
-        unsafe { java::draw_page(surface.cast(), PAGE, SHARP) }?;
+        Ok((swapchain, surface.cast()))
+    }
+
+    /// The panel, with Android drawing the page into it from now on.
+    pub(crate) fn new(session: &xr::Session<xr::Vulkan>) -> Result<Self, String> {
+        // The runtime may answer with a local reference, so the thread stays
+        // attached until Java has the surfaces.
+        let _attached = java::attach()?;
+        let (swapchain, page) = Self::picture(session, PAGE)?;
+        let (dot, pointer) = Self::picture(session, (DOT, DOT))?;
+        // SAFETY: the surfaces the runtime just answered with.
+        unsafe {
+            java::draw_page(page, PAGE, SHARP)?;
+            java::draw_pointer(pointer, DOT)?;
+        }
+        let exts = session.instance().exts();
         let supersampling =
             exts.fb_composition_layer_settings
                 .map(|_| sys::CompositionLayerSettingsFB {
@@ -139,13 +179,13 @@ impl Panel {
         let panel = Self {
             swapchain,
             supersampling,
-            supersampled: false,
             pointer: Pointer::default(),
             point: None,
-            place: Some(Place::default()),
-            placed: None,
+            dot,
+            dotted: None,
+            places: vec![Place::default()],
+            shown: Vec::new(),
             lingers: 0,
-            face: Place::default().face(PAGE, &XrInput::default()),
             visible: true,
             announced: false,
             refused: 0,
@@ -161,15 +201,16 @@ impl Panel {
 
     /// The canvas's `request`, when it is about the page.
     pub(crate) fn asked(&mut self, request: &str) -> bool {
-        let Some(place) = Place::parse(request) else {
+        let Some(places) = Place::parse(request) else {
             return false;
         };
-        let was = std::mem::replace(&mut self.place, place);
-        if was.map(|p| p.hand) != place.map(|p| p.hand) {
-            self.pointer = Pointer::default();
+        let was = std::mem::replace(&mut self.places, places);
+        let now = &self.places;
+        let same = |a: &Place, b: &Place| (a.hand, a.touch) == (b.hand, b.touch);
+        if was.len() != now.len() || !was.iter().zip(now).all(|(a, b)| same(a, b)) {
+            self.pointer.others();
         }
-        let part = |place: Option<Place>| place.map(|p| p.rect(PAGE));
-        if part(was) != part(place) {
+        if part(&was) != part(now) {
             self.draws();
         }
         true
@@ -183,8 +224,7 @@ impl Panel {
 
     /// Android draws what the panel shows of the page, and no more.
     fn draws(&self) {
-        let place = self.place.filter(|_| self.visible);
-        java::page_shows(place.map(|place| place.rect(PAGE)));
+        java::page_shows(part(&self.places).filter(|_| self.visible));
     }
 
     /// The runtime refused a frame with the panel. False once it has refused
@@ -197,83 +237,159 @@ impl Panel {
     /// The panel is seen from `eye` this frame: how far the compositor takes
     /// the page down there says whether it is asked to supersample ([`DOWN`]).
     pub(crate) fn seen(&mut self, eye: [f32; 3]) {
-        let Some(place) = self.placed else {
-            return;
-        };
-        let away = [0, 1, 2].map(|i| eye[i] - self.face.middle[i]);
-        let far = away.iter().map(|d| d * d).sum::<f32>().sqrt();
-        let down = PAGE.0 as f32 * place.part[0] / self.face.size[0] * far / DISPLAY;
-        self.supersampled = down > DOWN[usize::from(self.supersampled)];
+        for shown in &mut self.shown {
+            let away = [0, 1, 2].map(|i| eye[i] - shown.face.middle[i]);
+            let far = away.iter().map(|d| d * d).sum::<f32>().sqrt();
+            let pixels = PAGE.0 as f32 * shown.place.part[0] / shown.face.size[0];
+            let down = pixels * far / DISPLAY;
+            shown.supersampled = down > DOWN[usize::from(shown.supersampled)];
+        }
+    }
+
+    /// What the runtime is asked to show, for the log.
+    pub(crate) fn shows(&self) -> String {
+        format!("{:?}", self.shown)
     }
 
     /// The hands as a finger on the page. `input` keeps what is the canvas's.
     pub(crate) fn point(&mut self, input: &mut XrInput) {
-        if self.place.is_some() {
-            (self.placed, self.lingers) = (self.place, LINGERS);
+        let faces: Vec<Face> = self.places.iter().map(|p| p.face(PAGE, input)).collect();
+        if !faces.is_empty() {
+            let was = std::mem::take(&mut self.shown);
+            let each = self.places.iter().zip(&faces).enumerate();
+            self.shown = each
+                .map(|(i, (place, face))| Shown {
+                    place: *place,
+                    face: *face,
+                    supersampled: was.get(i).is_some_and(|was| was.supersampled),
+                })
+                .collect();
+            self.lingers = LINGERS;
         } else if self.lingers == 0 {
-            self.placed = None;
+            self.shown.clear();
         } else {
             self.lingers -= 1;
         }
-        let Place { from, part, .. } = self.place.unwrap_or_default();
-        let point = self.place.and_then(|place| {
-            self.face = place.face(PAGE, input);
-            self.pointer.frame(&self.face, input)
+        let point = self.pointer.frame(&faces, input);
+        // The pointer shows on a picture too, whose trigger is the canvas's.
+        let dot = point.map(|(face, p)| (face, p.at, p.pressed)).or_else(|| {
+            [1, 0].iter().find_map(|i| {
+                let hand = &input.hands[*i];
+                let (face, at) = lands(&faces, *i, hand)?;
+                Some((face, at, hand.buttons & button::TRIGGER != 0))
+            })
         });
-        if point == self.point {
-            return;
-        }
-        self.point = point;
-        java::page_point(point.map(|p| {
-            let at = [
+        self.dotted = dot.map(|(k, at, pressed)| {
+            let (face, shows) = (&faces[k], self.places[k].part[0]);
+            let [x, y] = [at[0] - 0.5, 0.5 - at[1]];
+            // (In front of the panel by a hair.)
+            let from = rotate(face.turn, [x * face.size[0], y * face.size[1], 0.0005]);
+            let pixel = face.size[0] / (shows * PAGE.0 as f32);
+            Dot {
+                middle: [0, 1, 2].map(|i| face.middle[i] + from[i]),
+                turn: face.turn,
+                side: DOT_SHOWS[usize::from(pressed)] * pixel,
+            }
+        });
+        // Where on the page it is, pixels.
+        let point = point.map(|(face, mut p)| {
+            let Place { from, part, .. } = self.places[face];
+            p.at = [
                 (from[0] + p.at[0] * part[0]) * PAGE.0 as f32,
                 (from[1] + p.at[1] * part[1]) * PAGE.1 as f32,
             ];
-            (at, p.pressed, p.push)
-        }));
+            p
+        });
+        // The page hears what a finger does, and not where it hovers.
+        let rests = |p: Option<Point>| p.is_none_or(|p| !p.pressed && p.push == [0.0; 2]);
+        if point != self.point && !(rests(point) && rests(self.point)) {
+            java::page_point(point.map(|p| (p.at, p.pressed, p.push)));
+        }
+        self.point = point;
     }
 
-    /// The panel as this frame's layer, where the canvas wants it. Android's
-    /// pictures are premultiplied.
-    pub(crate) fn layer<'a>(
+    /// The panels as this frame's layers, where the canvas wants them, and the
+    /// pointer over them.
+    pub(crate) fn layers<'a>(
         &'a self,
         space: &'a xr::Space,
-    ) -> Option<xr::CompositionLayerQuad<'a, xr::Vulkan>> {
-        let [x, y, width, height] = self.placed?.rect(PAGE);
-        let image = xr::Rect2Di {
-            offset: xr::Offset2Di { x, y },
-            extent: xr::Extent2Di { width, height },
-        };
-        let ([x, y, z, w], at) = (self.face.turn, self.face.middle);
-        let mut layer = xr::CompositionLayerQuad::new()
-            .layer_flags(xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA)
-            .space(space)
-            .eye_visibility(xr::EyeVisibility::BOTH)
-            .sub_image(
-                xr::SwapchainSubImage::new()
-                    .swapchain(&self.swapchain)
-                    .image_rect(image),
-            )
-            .pose(xr::Posef {
-                orientation: xr::Quaternionf { x, y, z, w },
-                position: xr::Vector3f {
-                    x: at[0],
-                    y: at[1],
-                    z: at[2],
-                },
-            })
-            .size(xr::Extent2Df {
-                width: self.face.size[0],
-                height: self.face.size[1],
-            })
-            .into_raw();
-        if let Some(more) = self.supersampling.as_ref().filter(|_| self.supersampled) {
+    ) -> Vec<xr::CompositionLayerQuad<'a, xr::Vulkan>> {
+        let panels = self.shown.iter().map(|shown| self.layer(shown, space));
+        let dot = self.dotted.map(|dot| {
+            let all = [0, 0, DOT, DOT];
+            quad(space, &self.dot, all, dot.middle, dot.turn, [dot.side; 2])
+        });
+        panels.chain(dot).collect()
+    }
+
+    fn layer<'a>(
+        &'a self,
+        shown: &Shown,
+        space: &'a xr::Space,
+    ) -> xr::CompositionLayerQuad<'a, xr::Vulkan> {
+        let Face {
+            middle, turn, size, ..
+        } = shown.face;
+        let part = shown.place.rect(PAGE);
+        let mut layer = quad(space, &self.swapchain, part, middle, turn, size).into_raw();
+        let supersampling = self.supersampling.as_ref();
+        if let Some(more) = supersampling.filter(|_| shown.supersampled) {
             layer.next = std::ptr::from_ref(more).cast();
         }
         // SAFETY: a quad layer whose handles the builder set, extended by a
         // structure that lives as long as it does.
-        Some(unsafe { xr::CompositionLayerQuad::from_raw(layer) })
+        unsafe { xr::CompositionLayerQuad::from_raw(layer) }
     }
+}
+
+/// The part of `swapchain`'s picture at `[left, top, width, height]`, facing
+/// `turn`'s +Z in `space`. Android's pictures are premultiplied.
+fn quad<'a>(
+    space: &'a xr::Space,
+    swapchain: &'a xr::Swapchain<xr::Vulkan>,
+    [left, top, width, height]: [i32; 4],
+    [x, y, z]: [f32; 3],
+    turn: [f32; 4],
+    size: [f32; 2],
+) -> xr::CompositionLayerQuad<'a, xr::Vulkan> {
+    let image = xr::Rect2Di {
+        offset: xr::Offset2Di { x: left, y: top },
+        extent: xr::Extent2Di { width, height },
+    };
+    xr::CompositionLayerQuad::new()
+        .layer_flags(xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA)
+        .space(space)
+        .eye_visibility(xr::EyeVisibility::BOTH)
+        .sub_image(
+            xr::SwapchainSubImage::new()
+                .swapchain(swapchain)
+                .image_rect(image),
+        )
+        .pose(xr::Posef {
+            orientation: xr::Quaternionf {
+                x: turn[0],
+                y: turn[1],
+                z: turn[2],
+                w: turn[3],
+            },
+            position: xr::Vector3f { x, y, z },
+        })
+        .size(xr::Extent2Df {
+            width: size[0],
+            height: size[1],
+        })
+}
+
+/// The part of the page all of `places` show: its left and top, its width and
+/// height, pixels.
+fn part(places: &[Place]) -> Option<[i32; 4]> {
+    let each = places.iter().map(|p| p.rect(PAGE));
+    each.reduce(|a, b| {
+        let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+        let right = (a[0] + a[2]).max(b[0] + b[2]);
+        let bottom = (a[1] + a[3]).max(b[1] + b[3]);
+        [x, y, right - x, bottom - y]
+    })
 }
 
 impl Drop for Panel {

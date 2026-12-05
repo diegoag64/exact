@@ -11,7 +11,7 @@ const STEADY: f32 = 0.02;
 /// How far a thumbstick let go of may lean, of all the way.
 const REST: f32 = 0.2;
 
-/// Where the canvas asked for the page.
+/// Where the canvas asked for the page, or for a part of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Place {
     /// The hand that carries it (0 left, 1 right), or none: it stands.
@@ -27,6 +27,9 @@ pub struct Place {
     /// the page's width and height, from the top left.
     pub from: [f32; 2],
     pub part: [f32; 2],
+    /// A hand pointed at it presses there. Else it is a picture, and the
+    /// trigger stays the canvas's.
+    pub touch: bool,
 }
 
 impl Default for Place {
@@ -40,21 +43,31 @@ impl Default for Place {
             width: 1.5,
             from: [0.0, 0.0],
             part: [1.0, 1.0],
+            touch: true,
         }
     }
 }
 
 impl Place {
-    /// `{"page":true}` (the default place), `{"page":false}` (nowhere), or a
-    /// place, its members in any order, `hand` and `from` optional:
-    /// `{"page":{"hand":"left","at":[0,0.2,0],"turn":[0,0,0,1],"width":0.2,"from":[0.5,0],"part":[0.5,1]}}`.
-    /// None for any other request.
-    pub fn parse(request: &str) -> Option<Option<Place>> {
-        match request.strip_prefix("{\"page\":")?.strip_suffix('}')? {
-            "true" => return Some(Some(Place::default())),
-            "false" => return Some(None),
+    /// `{"page":true}` (the default place), `{"page":false}` (nowhere), a
+    /// place, its members in any order, `hand`, `from` and `touch` optional:
+    /// `{"page":{"hand":"left","at":[0,0.2,0],"turn":[0,0,0,1],"width":0.2,"from":[0.5,0],"part":[0.5,1]}}`,
+    /// or a list of them. None for any other request.
+    pub fn parse(request: &str) -> Option<Vec<Place>> {
+        let places = request.strip_prefix("{\"page\":")?.strip_suffix('}')?;
+        match places {
+            "true" => return Some(vec![Place::default()]),
+            "false" => return Some(Vec::new()),
             _ => {}
         }
+        let list = places
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .unwrap_or(places);
+        list.split_inclusive('}').map(Place::one).collect()
+    }
+
+    fn one(request: &str) -> Option<Place> {
         fn numbers<const N: usize>(request: &str, key: &str) -> Option<[f32; N]> {
             let key = format!("\"{key}\":");
             let rest = &request[request.find(&key)? + key.len()..];
@@ -82,10 +95,11 @@ impl Place {
             width,
             from,
             part,
+            touch: !request.contains("\"touch\":false"),
         };
         let on_page = |i: usize| from[i] >= 0.0 && part[i] > 0.0 && from[i] + part[i] < 1.0001;
         let sound = length > 0.0 && width > 0.0 && on_page(0) && on_page(1);
-        sound.then_some(Some(place))
+        sound.then_some(place)
     }
 
     /// What it shows of a page `page` pixels in size: its left and top, its
@@ -102,6 +116,7 @@ impl Place {
         let tall = page.1 as f32 * self.part[1] / (page.0 as f32 * self.part[0]);
         Face {
             hand: self.hand,
+            touch: self.touch,
             middle: [0, 1, 2].map(|i| from[i] + self.at[i]),
             turn: self.turn,
             size: [self.width, self.width * tall],
@@ -114,6 +129,8 @@ impl Place {
 pub struct Face {
     /// The hand that carries it, which cannot point at it.
     pub hand: Option<usize>,
+    /// A press there is its own.
+    pub touch: bool,
     pub middle: [f32; 3],
     pub turn: [f32; 4],
     /// Its width and height, metres.
@@ -191,6 +208,8 @@ impl Face {
 /// thumbstick, else the one that points at the panel.
 pub struct Pointer {
     hand: usize,
+    /// The panel it presses, of those there are.
+    face: usize,
     /// Where the press that is down began, until it is a drag.
     began: Option<[f32; 2]>,
     pressed: bool,
@@ -208,6 +227,7 @@ impl Default for Pointer {
         };
         Self {
             hand: 1,
+            face: 0,
             began: None,
             pressed: false,
             triggers: [held; 2],
@@ -217,23 +237,38 @@ impl Default for Pointer {
     }
 }
 
+/// The panel hand `i`'s ray lands on, the nearest, and where.
+pub fn lands(faces: &[Face], i: usize, hand: &XrHand) -> Option<(usize, [f32; 2])> {
+    let on = faces.iter().enumerate().filter_map(|(k, face)| {
+        let (at, far) = face.meets(i, hand)?;
+        let on = at.iter().all(|c| (0.0..=1.0).contains(c));
+        on.then_some((k, at, far))
+    });
+    let (k, at, _) = on.min_by(|a, b| a.2.total_cmp(&b.2))?;
+    Some((k, at))
+}
+
 impl Pointer {
-    /// One frame's point on `face`, and `input` without the triggers and
-    /// thumbsticks that are the panel's: those of hands pointing at it, until
-    /// let go of if taken up there. One taken up elsewhere stays the canvas's.
-    pub fn frame(&mut self, face: &Face, input: &mut XrInput) -> Option<Point> {
-        let met = [0, 1].map(|i| face.meets(i, &input.hands[i]));
-        let on = met.map(|met| {
-            let (at, _) = met?;
-            at.iter().all(|c| (0.0..=1.0).contains(c)).then_some(at)
-        });
+    /// The panels are others than they were: a press on one of them is over,
+    /// and its trigger is nobody's until it is let go of.
+    pub fn others(&mut self) {
+        self.face = usize::MAX;
+    }
+
+    /// One frame's point, and which of `faces` it is on; and `input` without
+    /// the triggers and thumbsticks that are the panels': those of hands
+    /// pointing at one, until let go of if taken up there. One taken up
+    /// elsewhere stays the canvas's.
+    pub fn frame(&mut self, faces: &[Face], input: &mut XrInput) -> Option<(usize, Point)> {
+        let on = [0, 1].map(|i| lands(faces, i, &input.hands[i]).filter(|on| faces[on.0].touch));
         let mut released = false;
         let mut pushes = [[0.0; 2]; 2];
         for (i, hand) in input.hands.iter_mut().enumerate() {
             let down = hand.buttons & button::TRIGGER != 0;
             let began = self.triggers[i].frame(down, on[i].is_some());
-            if let (true, false, Some(at)) = (began, self.pressed, on[i]) {
-                (self.hand, self.pressed, self.began) = (i, true, Some(at));
+            if let (true, false, Some((face, at))) = (began, self.pressed, on[i]) {
+                (self.hand, self.face) = (i, face);
+                (self.pressed, self.began) = (true, Some(at));
             } else if !down && self.pressed && self.hand == i {
                 (self.pressed, released) = (false, true);
             }
@@ -256,32 +291,35 @@ impl Pointer {
             if on[self.hand].is_none() && on[1 - self.hand].is_some() {
                 self.hand = 1 - self.hand;
             }
-            return on[self.hand].map(|at| Point {
-                at,
-                pressed: false,
-                push: pushes[self.hand],
+            return on[self.hand].map(|(face, at)| {
+                let push = pushes[self.hand];
+                let pressed = false;
+                (face, Point { at, pressed, push })
             });
         }
         // A press keeps to the panel's edge when the hand leaves it.
         let hand = &input.hands[self.hand];
-        if !hand.active {
+        let Some(face) = faces.get(self.face).filter(|_| hand.active) else {
             self.pressed = false;
             return None;
-        }
-        let (at, far) = met[self.hand].map_or((self.last, 0.0), |(at, far)| {
-            (at.map(|c| c.clamp(0.0, 1.0)), far)
-        });
+        };
+        let (at, far) = face
+            .meets(self.hand, hand)
+            .map_or((self.last, 0.0), |(at, far)| {
+                (at.map(|c| c.clamp(0.0, 1.0)), far)
+            });
         let moved = |from: [f32; 2]| {
             let away = [0, 1].map(|i| (at[i] - from[i]) * face.size[i]);
             away[0].hypot(away[1]) > STEADY * far
         };
         self.began = self.began.filter(|from| !moved(*from));
         self.last = self.began.unwrap_or(at);
-        Some(Point {
+        let point = Point {
             at: self.last,
             pressed: self.pressed,
             push: [0.0; 2],
-        })
+        };
+        Some((self.face, point))
     }
 }
 
@@ -292,6 +330,7 @@ mod tests {
 
     const FACE: Face = Face {
         hand: None,
+        touch: true,
         middle: [0.0, 1.3, -1.5],
         turn: [0.0, 0.0, 0.0, 1.0],
         size: [1.6, 0.9],
@@ -316,9 +355,9 @@ mod tests {
     /// the trigger.
     fn frame(pointer: &mut Pointer, x: f32, trigger: bool) -> (Option<(f32, bool)>, bool) {
         let mut input = right(x, trigger);
-        let point = pointer.frame(&FACE, &mut input);
+        let point = pointer.frame(&[FACE], &mut input);
         (
-            point.map(|p| ((p.at[0] * 100.0).round() / 100.0, p.pressed)),
+            point.map(|(_, p)| ((p.at[0] * 100.0).round() / 100.0, p.pressed)),
             input.hands[1].buttons != 0 && input.hands[1].trigger > 0.0,
         )
     }
@@ -356,9 +395,9 @@ mod tests {
         let mut frame = |x: f32, lean: [f32; 2]| {
             let mut input = right(x, false);
             input.hands[1].stick = lean;
-            let point = pointer.frame(&FACE, &mut input);
+            let point = pointer.frame(&[FACE], &mut input);
             (
-                point.map(|p| p.push.map(|n| (n * 100.0).round() / 100.0)),
+                point.map(|(_, p)| p.push.map(|n| (n * 100.0).round() / 100.0)),
                 input.hands[1].stick,
             )
         };
@@ -379,7 +418,7 @@ mod tests {
     #[test]
     fn a_page_goes_with_the_hand_that_carries_it() {
         let asked = r#"{"page":{"hand":"left","at":[0,0.2,0],"turn":[0,0.7071,0,0.7071],"width":0.2,"part":[0.5,1]}}"#;
-        let place = Place::parse(asked).unwrap().unwrap();
+        let place = Place::parse(asked).unwrap()[0];
         let mut input = right(0.0, false);
         input.hands[0].grip.position = [-0.3, 1.0, -0.4];
         // Half the page's width is as tall as it is wide; it faces +X.
@@ -403,16 +442,58 @@ mod tests {
 
         assert_eq!(
             Place::parse(r#"{"page":true}"#),
-            Some(Some(Place::default()))
+            Some(vec![Place::default()])
         );
-        assert_eq!(Place::parse(r#"{"page":false}"#), Some(None));
+        assert_eq!(Place::parse(r#"{"page":false}"#), Some(vec![]));
         assert_eq!(Place::parse(r#"{"page":{"at":[0,0]}}"#), None);
         // The page's right half; and no more than there is of it.
         let half = |from: &str| asked.replace("\"part\"", &format!("\"from\":{from},\"part\""));
-        let right_half = Place::parse(&half("[0.5,0]")).unwrap().unwrap();
+        let right_half = Place::parse(&half("[0.5,0]")).unwrap()[0];
         assert_eq!((place.from, right_half.from), ([0.0; 2], [0.5, 0.0]));
         assert_eq!(Place::parse(&half("[0.6,0]")), None);
         assert_eq!(Place::parse(r#"{"xr":{"hand":"left"}}"#), None);
+    }
+
+    #[test]
+    fn a_page_shows_on_several_panels_and_some_are_pictures() {
+        let one = r#"{"at":[0,1.3,-1.5],"turn":[0,0,0,1],"width":1.6,"part":[0.5,1]}"#;
+        let picture = one.replace("\"part\"", "\"touch\":false,\"part\"");
+        let both = Place::parse(&format!("{{\"page\":[{one},{picture}]}}")).unwrap();
+        assert_eq!(
+            both.iter().map(|p| p.touch).collect::<Vec<_>>(),
+            [true, false]
+        );
+        assert_eq!(Place::parse(&format!("{{\"page\":[{one},7]}}")), None);
+
+        // A panel to the left and one to the right; and a picture nearer than
+        // the right one, before its right half.
+        let beside = |x: f32, z: f32, touch: bool| Face {
+            middle: [x, 1.3, z],
+            size: [0.5, 0.5],
+            touch,
+            ..FACE
+        };
+        let faces = [beside(-0.5, -1.5, true), beside(0.5, -1.5, true)];
+        let mut pointer = Pointer::default();
+        let mut on = |faces: &[Face], x: f32, trigger: bool| {
+            let mut input = right(x, trigger);
+            let point = pointer.frame(faces, &mut input);
+            let face = point.map(|(face, p)| (face, p.pressed));
+            (face, input.hands[1].buttons != 0)
+        };
+        assert_eq!(on(&faces, -0.5, false), (Some((0, false)), false));
+        assert_eq!(on(&faces, 0.5, false), (Some((1, false)), false));
+        assert_eq!(on(&faces, 0.0, true), (None, true));
+        assert_eq!(on(&faces, 0.0, false), (None, false));
+        let covered = [faces[0], faces[1], beside(0.55, -1.0, false)];
+        assert_eq!(on(&covered, 0.7, true), (None, true));
+        assert_eq!(on(&covered, 0.7, false), (None, false));
+        // The press closed its panel: its trigger is still not the canvas's.
+        assert_eq!(on(&faces, 0.5, true), (Some((1, true)), false));
+        assert_eq!(on(&faces[..1], 0.5, true), (None, false));
+        assert_eq!(on(&[], 0.5, true), (None, false));
+        assert_eq!(on(&[], 0.5, false), (None, false));
+        assert_eq!(on(&[], 0.5, true), (None, true));
     }
 
     #[test]
@@ -420,7 +501,7 @@ mod tests {
         let mut pointer = Pointer::default();
         assert_eq!(frame(&mut pointer, 0.0, false).0, Some((0.5, false)));
         assert_eq!(frame(&mut pointer, 0.0, true).0, Some((0.5, true)));
-        assert_eq!(pointer.frame(&FACE, &mut XrInput::default()), None);
+        assert_eq!(pointer.frame(&[FACE], &mut XrInput::default()), None);
         assert_eq!(frame(&mut pointer, 0.0, false).0, Some((0.5, false)));
     }
 }

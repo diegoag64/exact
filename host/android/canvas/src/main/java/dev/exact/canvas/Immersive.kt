@@ -36,13 +36,26 @@ object Immersive {
         val activity = activity ?: return false
         val page = page ?: return false
         pageScale = scale
-        panel = PagePanel(activity, page, surface, scale)
+        panel = PagePanel(activity, page, surface)
         // The host hears the new density with the window's new size (`ExactActivity.window`).
         page.post { activity.window.setLayout(width, height) }
         return true
     }
 
-    /** Where the hands point on the panel ([on]: anywhere), in the page's pixels, whether they press there, and how hard
+    /** The pointer's picture, drawn into [surface] once: a white dot with a dark rim, [size] pixels a side. */
+    @JvmStatic fun drawPointer(surface: Surface, size: Int) {
+        val canvas = surface.lockHardwareCanvas()
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val half = size / 2f
+        canvas.drawColor(0, BlendMode.CLEAR)
+        for ((color, r) in listOf(0xff202020.toInt() to 0.96f, 0xffffffff.toInt() to 0.72f)) {
+            paint.color = color
+            canvas.drawCircle(half, half, half * r, paint)
+        }
+        surface.unlockCanvasAndPost(canvas)
+    }
+
+    /** Where a finger is on the panel ([on]: anywhere), in the page's pixels, whether it presses there, and how hard
      * a thumbstick is pushed there, right ([across]) and [down] the page, each at most 1. */
     @JvmStatic fun pagePoint(on: Boolean, pressed: Boolean, x: Float, y: Float, across: Float, down: Float) {
         panel?.point(on, pressed, x, y, across, down)
@@ -51,6 +64,9 @@ object Immersive {
     /** The part of the page the panel shows, which is all that is drawn for it, in pixels. Called on the session's
      * thread; once it returns from an empty part, nothing draws into the panel's surface. */
     @JvmStatic fun pageShows(x: Int, y: Int, width: Int, height: Int) { panel?.shows(Rect(x, y, x + width, y + height)) }
+
+    /** A frame of the headset's is done: the page's next picture is drawn now, if it has changed ([PagePanel.frame]). */
+    @JvmStatic fun pageFrame() { panel?.frame() }
 
     /** Whether this app is a headset app: the manifest's `dev.exact.xr` meta-data, which `host.android.xr` adds. */
     fun headset(activity: Activity): Boolean = try {
@@ -61,8 +77,8 @@ object Immersive {
     }
 }
 
-/** [page] drawn into [surface] as well as its window, after each frame the window draws. [scale] sizes the pointer. */
-private class PagePanel(private val activity: Activity, private val page: View, surface: Surface, private val scale: Float) {
+/** [page] drawn into [surface] as well as its window, after each frame the window draws. */
+private class PagePanel(private val activity: Activity, private val page: View, surface: Surface) {
     private companion object {
         /** A thumbstick pushed all the way scrolls this far in a second, CSS pixels. */
         const val SCROLL = 600f
@@ -85,11 +101,10 @@ private class PagePanel(private val activity: Activity, private val page: View, 
     private val shows get() = !part.isEmpty
     private val next = Runnable { draw() }
 
-    // The pointer, on the main thread: a dot on the page, and a finger while it presses.
-    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xffffffff.toInt() }
-    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff202020.toInt(); style = Paint.Style.STROKE; strokeWidth = 3f * scale }
-    private var pointing = false
+    // The pointer, on the main thread: a finger while it presses.
     private var pressing = false
+    /** The press that is down was a tap, and its finger has lifted: the trigger may still be held. */
+    private var tapped = false
     private var x = 0f
     private var y = 0f
     private var downAt = 0L
@@ -122,8 +137,14 @@ private class PagePanel(private val activity: Activity, private val page: View, 
         }
     }
 
-    /** After the window's own drawing, which leaves every view's display list recorded. */
-    private fun drawSoon() {
+    /** After the window's own drawing, which leaves every view's display list recorded, and in step with the headset's
+     * frames: drawn at any moment, a picture is now and then on the GPU as the game's frame is due, which is then late. */
+    private fun drawSoon() { changed = true }
+    @Volatile private var changed = false
+
+    fun frame() {
+        if (!changed) return
+        changed = false
         main.removeCallbacks(next)
         main.post(next)
     }
@@ -136,11 +157,6 @@ private class PagePanel(private val activity: Activity, private val page: View, 
         try {
             canvas.translate(-part.left.toFloat(), -part.top.toFloat())
             page.draw(canvas)
-            if (pointing) {
-                val r = (if (pressing) 7f else 10f) * scale
-                canvas.drawCircle(x, y, r, dot)
-                canvas.drawCircle(x, y, r, rim)
-            }
         } finally { node.endRecording() }
         // Not held while recording: a view's drawing can wait for the thread that calls [shows].
         synchronized(renderer) { if (shows) renderer.createRenderRequest().syncAndDraw() }
@@ -152,16 +168,36 @@ private class PagePanel(private val activity: Activity, private val page: View, 
             this.across = across; this.down = down
             if (across != 0f || down != 0f) Choreographer.getInstance().run { removeFrameCallback(step); postFrameCallback(step) }
             val action = when {
+                tapped -> -1
                 pressed && !pressing -> MotionEvent.ACTION_DOWN
                 pressed -> MotionEvent.ACTION_MOVE
                 pressing && on -> MotionEvent.ACTION_UP
                 pressing -> MotionEvent.ACTION_CANCEL
                 else -> -1
             }
-            pointing = on; pressing = pressed
+            pressing = pressed
+            tapped = tapped && pressed
             if (action >= 0) touch(action)
-            drawSoon()
+            if (action == MotionEvent.ACTION_DOWN) tap()
         }
+    }
+
+    /** A trigger pulled on what only a tap means anything to is that tap at once, as it is on what a canvas draws: a
+     * finger's is told from a drag or a long press as it lifts, a tenth of a second later. */
+    private fun tap() {
+        val view = (activity as? ExactActivity)?.view?.takeIf { it.started } ?: return
+        val began = downAt
+        view.ask(x - view.x, y - view.y) { under ->
+            if (pressing && !tapped && began == downAt && taps(under)) { tapped = true; touch(MotionEvent.ACTION_UP) }
+        }
+    }
+
+    /** Whether no drag, scroll, text field, hosted view or long press is under a point ([Native.under]'s answer for it). */
+    private fun taps(under: IntArray): Boolean {
+        val scrollers = under.getOrElse(1) { return false }
+        val view = 3 + 11 * scrollers
+        return under[0] == 0 && under[2] == 0 && (0 until scrollers).all { under[4 + 11 * it] and 3 == 0 } &&
+            under.getOrElse(view) { 0 } == 0 && under.getOrElse(view + 12) { 0 } == 0
     }
 
     private fun touch(action: Int) {
@@ -176,6 +212,9 @@ private class PagePanel(private val activity: Activity, private val page: View, 
     }
 
     fun shows(next: Rect) {
+        // Another part of the page is drawn at the next chance. The session's thread, which calls this, has a frame to
+        // make, and would wait here for the one being drawn.
+        if (shows && !next.isEmpty) { part = next; drawSoon(); return }
         synchronized(renderer) {
             part = next
             if (shows) {

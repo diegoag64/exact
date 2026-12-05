@@ -1017,9 +1017,9 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
         panel.seen([left.x + right.x, left.y + right.y, left.z + right.z].map(|sum| sum / 2.0));
     }
     #[cfg(target_os = "android")]
-    let panel = headset.panel.as_ref().and_then(|panel| panel.layer(space));
+    let panels = (headset.panel.as_ref()).map_or_else(Vec::new, |panel| panel.layers(space));
     #[cfg(target_os = "android")]
-    if let Some(panel) = &panel {
+    for panel in &panels {
         layers.push(panel);
     }
     let blend = match room {
@@ -1027,19 +1027,25 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
         _ => xr::EnvironmentBlendMode::OPAQUE,
     };
     let ended = headset.stream.end(time, blend, &layers);
+    // The page's next picture, drawn as this frame is handed over: drawn at any
+    // moment, it would now and then be on the GPU as a frame is due.
+    #[cfg(target_os = "android")]
+    if headset.panel.is_some() {
+        crate::java::page_frame();
+    }
     // A frame the runtime refuses with the panel is ended again without it:
     // the frame shows, and whether the panel is why is known.
     #[cfg(target_os = "android")]
-    let ended = if let (Some(_), Err(with)) = (&panel, ended) {
-        layers.pop();
+    let ended = if let (false, Err(with)) = (panels.is_empty(), ended) {
+        layers.truncate(layers.len() - panels.len());
         let without = headset.stream.end(time, blend, &layers);
         if let Some(panel) = headset.panel.as_mut() {
             let kept = panel.refused();
             log(
                 true,
                 &format!(
-                    "page panel: the runtime refused a frame with it ({with}), at {:?}{}",
-                    panel.face,
+                    "page panel: the runtime refused a frame with it ({with}), at {}{}",
+                    panel.shows(),
                     if kept {
                         ""
                     } else {

@@ -268,6 +268,39 @@ pub(crate) unsafe fn draw_page(
     }
 }
 
+/// Android draws the pointer into `surface`, `size` pixels a side, once
+/// (`Immersive.drawPointer`).
+///
+/// # Safety
+/// `surface` is a live reference to an `android.view.Surface`.
+pub(crate) unsafe fn draw_pointer(surface: jni_sys::jobject, size: i32) -> Result<(), String> {
+    let args = [jni_sys::jvalue { l: surface }, jni_sys::jvalue { i: size }];
+    // SAFETY: `static void drawPointer(Surface, int)`, and the caller's contract.
+    unsafe {
+        call_immersive(
+            c"drawPointer",
+            c"(Landroid/view/Surface;I)V",
+            |env, class, method| {
+                ((**env).CallStaticVoidMethodA.unwrap())(env, class, method, args.as_ptr())
+            },
+        )
+    }
+}
+
+/// A frame is done: Android draws the page's next picture now, if it has
+/// changed (`Immersive.pageFrame`).
+pub(crate) fn page_frame() {
+    // SAFETY: `static void pageFrame()`.
+    let told = unsafe {
+        call_immersive(c"pageFrame", c"()V", |env, class, method| {
+            ((**env).CallStaticVoidMethodA.unwrap())(env, class, method, std::ptr::null())
+        })
+    };
+    if let Err(e) = told {
+        log(true, &format!("page panel: {e}"));
+    }
+}
+
 /// Where the hands point on the page, in its pixels, whether they press there,
 /// and how a thumbstick pushes it (`Immersive.pagePoint`); None nowhere.
 pub(crate) fn page_point(point: Option<([f32; 2], bool, [f32; 2])>) {

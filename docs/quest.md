@@ -566,13 +566,26 @@ They exist to bisect a picture that is wrong on the headset only:
 `page-panel` is an experiment (a Quest only). It shows the app's Contract page,
 menus and dialogs included, on a panel, at first an upright one 1.5 m wide and 1.5 m
 ahead of where the app started: a quad layer over the game's frame (`gpu/openxr/src/panel.rs`).
-After each frame Android draws in the app's window, it draws what the panel shows of
-the same views into the layer's surface (`Immersive.kt`, `XR_KHR_android_surface_swapchain`).
+After each frame Android draws in the app's window, it draws what the panels show of
+the same views into the layer's surface (`Immersive.kt`, `XR_KHR_android_surface_swapchain`),
+in step with the headset's frames: as each is handed over (`Immersive.pageFrame`). A
+picture drawn at any other moment was now and then on the GPU as the game's next frame
+was due, and that frame was late (on a Quest 3, during a wave with the tactical map on
+a panel, five a second; in step, none).
 
-- A controller pointed at it is a finger on the page: a dot shows where, and the
-  trigger presses. Its thumbstick scrolls the list it points at, the faster the
-  further it is pushed. The game hears neither the trigger nor the stick of a hand
-  pointed at the panel (`gpu/openxr/src/pointer.rs`).
+- A controller pointed at it is a finger on the page, and the trigger presses. A dot
+  shows where: a quad layer of its own, placed with the frame from the hand's ray, so
+  that it keeps up with the hand, and the page is not drawn again as a hand moves over
+  it. The page hears what the finger does (a press, a drag, a push of the stick), not
+  where it hovers.
+- A trigger pulled on what only a tap means anything to (no scroller, drag, text field,
+  hosted view or long press under it: the hit's own answer, `Native.under`) is that tap
+  at once, as the canvas's own buttons are: a finger's tap is told as it lifts, a tenth
+  of a second later. Elsewhere the press lasts until the trigger is let go of.
+- Its thumbstick scrolls the list it points at, the faster the further it is pushed.
+  The game hears neither the trigger nor the stick of a hand pointed at a panel
+  (`gpu/openxr/src/pointer.rs`), nor a trigger pulled on one until it is let go of,
+  even when the press closes that panel.
 - The page is as opaque as the app paints it. Once it is on the panel the canvas
   hears the message `exact:xr {"page":true}`, so that the game can tell the app to
   paint no background.
@@ -596,6 +609,11 @@ the same views into the layer's surface (`Immersive.kt`, `XR_KHR_android_surface
   reference space), `turn` a unit quaternion, and `part` how much of the page's width
   and height it shows, beginning `from` the top left (without it, there). The page is
   1280 by 720 CSS pixels on a Quest 3. A hand cannot point at a panel it carries.
+- Or it asks for several, in a list (`{"page":[{…},{…}]}`): each a quad layer, the
+  later ones in front, all drawn from the one page. A place with `"touch":false` is a
+  picture: a ray on it stops there and shows the dot, but its trigger stays the
+  game's, which can tell for itself what is pointed at there (a map whose tiles the
+  game picks, say).
 - It covers everything behind and in front of it: layers have no depth.
 - A frame the runtime refuses with the panel is shown without it. After three the
   panel is given up, and the canvas hears `exact:xr {"page":false}`: its menus are its
