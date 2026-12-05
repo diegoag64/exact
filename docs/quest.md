@@ -567,25 +567,25 @@ They exist to bisect a picture that is wrong on the headset only:
 menus and dialogs included, on a panel, at first an upright one 1.5 m wide and 1.5 m
 ahead of where the app started: a quad layer over the game's frame (`gpu/openxr/src/panel.rs`).
 After each frame Android draws in the app's window, it draws what the panels show of
-the same views into the layer's surface (`Immersive.kt`, `XR_KHR_android_surface_swapchain`),
-in step with the headset's frames: as each is handed over (`Immersive.pageFrame`). A
-picture drawn at any other moment was now and then on the GPU as the game's next frame
-was due, and that frame was late (on a Quest 3, during a wave with the tactical map on
-a panel, five a second; in step, none).
+the same views into the layer's surface (`Immersive.kt`, `XR_KHR_android_surface_swapchain`).
+It draws them just after the session hands a frame to the runtime (`Immersive.pageFrame`).
+A picture drawn at another moment can keep the GPU busy when the game's next frame is
+due, and that frame is then late. On a Quest 3, during a wave with the tactical map on a
+panel, five frames a second were late that way. Drawn after each frame, none are.
 
-- A controller pointed at it is a finger on the page, and the trigger presses. A dot
-  shows where: a quad layer of its own, placed with the frame from the hand's ray, so
-  that it keeps up with the hand, and the page is not drawn again as a hand moves over
-  it. The page hears what the finger does (a press, a drag, a push of the stick), not
-  where it hovers.
-- A trigger pulled on what only a tap means anything to (no scroller, drag, text field,
-  hosted view or long press under it: the hit's own answer, `Native.under`) is that tap
-  at once, as the canvas's own buttons are: a finger's tap is told as it lifts, a tenth
-  of a second later. Elsewhere the press lasts until the trigger is let go of.
+- A controller pointed at a panel is a finger on the page, and the trigger presses. A dot
+  shows where the ray lands. The dot is a quad layer of its own, which the session places
+  from the hand's ray each frame. It keeps up with the hand, and a hand that moves over
+  the page does not make the page draw again. The page hears what the finger does (a
+  press, a drag or a push of the stick), not where it hovers.
+- A trigger pull on a plain button is its tap, at once. A button is plain when no
+  scroller, drag, text field, hosted view or long press is under the finger
+  (`Native.under`). The page does not wait for the trigger's release, as it would wait
+  for a finger to lift. On anything else, the press lasts until the trigger is released.
 - Its thumbstick scrolls the list it points at, the faster the further it is pushed.
   The game hears neither the trigger nor the stick of a hand pointed at a panel
-  (`gpu/openxr/src/pointer.rs`), nor a trigger pulled on one until it is let go of,
-  even when the press closes that panel.
+  (`gpu/openxr/src/pointer.rs`). A trigger pulled on a panel stays the panel's until it
+  is released, even when the press closes that panel.
 - The page is as opaque as the app paints it. Once it is on the panel the canvas
   hears the message `exact:xr {"page":true}`, so that the game can tell the app to
   paint no background.
@@ -609,11 +609,10 @@ a panel, five a second; in step, none).
   reference space), `turn` a unit quaternion, and `part` how much of the page's width
   and height it shows, beginning `from` the top left (without it, there). The page is
   1280 by 720 CSS pixels on a Quest 3. A hand cannot point at a panel it carries.
-- Or it asks for several, in a list (`{"page":[{…},{…}]}`): each a quad layer, the
-  later ones in front, all drawn from the one page. A place with `"touch":false` is a
-  picture: a ray on it stops there and shows the dot, but its trigger stays the
-  game's, which can tell for itself what is pointed at there (a map whose tiles the
-  game picks, say).
+- Or it asks for several places in a list (`{"page":[{…},{…}]}`). Each place is a quad
+  layer drawn from the one page, and later places stand in front. A place with
+  `"touch":false` is a picture. A ray stops on it and shows the dot, but the trigger
+  stays the game's, so the game can pick what the ray points at, such as a map's tile.
 - It covers everything behind and in front of it: layers have no depth.
 - A frame the runtime refuses with the panel is shown without it. After three the
   panel is given up, and the canvas hears `exact:xr {"page":false}`: its menus are its
