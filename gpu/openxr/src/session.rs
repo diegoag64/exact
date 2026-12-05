@@ -13,8 +13,12 @@
 
 use crate::capture::{Capture, Perf};
 use crate::module::{Module, StereoTarget, USAGE_ALL};
+#[cfg(target_os = "android")]
+use crate::panel::Panel;
 use crate::passthrough::{self, Passthrough, Room};
 use crate::platform::{self, log};
+#[cfg(target_os = "android")]
+use crate::pointer::Place;
 use crate::pose::{fov_projection, pose_view};
 use openxr as xr;
 #[cfg(windows)]
@@ -82,6 +86,15 @@ pub(crate) struct Headset {
     /// The real room behind the frame, where the runtime can show it. First,
     /// so that its handles go before the session they belong to.
     passthrough: Option<Passthrough>,
+    /// The app's page over the frame (the `page-panel` debug switch).
+    #[cfg(target_os = "android")]
+    panel: Option<Panel>,
+    /// The panel is wanted and not made yet.
+    #[cfg(target_os = "android")]
+    panel_wanted: bool,
+    /// The panel was given up, which the canvas is yet to hear.
+    #[cfg(target_os = "android")]
+    panel_gone: bool,
     instance: xr::Instance,
     system: xr::SystemId,
     session: xr::Session<xr::Vulkan>,
@@ -162,6 +175,12 @@ impl Headset {
     ) -> Self {
         Self {
             passthrough,
+            #[cfg(target_os = "android")]
+            panel: None,
+            #[cfg(target_os = "android")]
+            panel_wanted: platform::debug_switch("page-panel"),
+            #[cfg(target_os = "android")]
+            panel_gone: false,
             instance,
             system,
             session,
@@ -203,6 +222,15 @@ impl Headset {
                 Event::SessionStateChanged(change) => {
                     let state = change.state();
                     log(false, &format!("session state {state:?}"));
+                    // The panel's surface takes pictures only while the
+                    // session shows.
+                    #[cfg(target_os = "android")]
+                    if let Some(panel) = &mut self.panel {
+                        panel.session(matches!(
+                            state,
+                            xr::SessionState::VISIBLE | xr::SessionState::FOCUSED
+                        ));
+                    }
                     match state {
                         xr::SessionState::READY => {
                             self.session
@@ -439,6 +467,18 @@ impl Headset {
             self.space = Some(space);
         }
         Ok(self.space.as_ref().unwrap())
+    }
+
+    /// Make the page's panel where it is wanted.
+    #[cfg(target_os = "android")]
+    fn make_panel(&mut self) {
+        if !std::mem::take(&mut self.panel_wanted) {
+            return;
+        }
+        match Panel::new(&self.session) {
+            Ok(panel) => self.panel = Some(panel),
+            Err(e) => log(true, &format!("page panel: {e}")),
+        }
     }
 
     fn swapchain(&mut self, module: &Module, id: u32) -> Result<(), String> {
@@ -718,6 +758,8 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
         return Err(e);
     }
     headset.space().map_err(|e| format!("space: {e}"))?;
+    #[cfg(target_os = "android")]
+    headset.make_panel();
     let space = headset.space.as_ref().unwrap();
     let (located, mut views) = headset
         .session
@@ -848,11 +890,35 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
     if let Some(controls) = headset.controls.as_mut() {
         controls.passthrough(headset.passthrough.is_some());
         let at_ms = headset.last_frame_ms.unwrap_or(now_ms).min(now_ms);
-        let (input, messages) = controls.frame(&headset.session, space, time, platform::files_dir);
+        #[cfg(target_os = "android")]
+        let panel = headset.panel.as_mut();
+        let (input, messages) = controls.frame(
+            &headset.session,
+            space,
+            time,
+            platform::files_dir,
+            |_input| {
+                #[cfg(target_os = "android")]
+                if let Some(panel) = panel {
+                    panel.point(_input);
+                }
+            },
+        );
         let mut delivered =
             input.map_or(Ok(()), |input| module.input_xr(id, &input.floats(), at_ms));
         for text in messages {
             delivered = delivered.and(module.message(id, &text, at_ms));
+        }
+        // Once the canvas has drawn, so that its world is there to hear it.
+        #[cfg(target_os = "android")]
+        if headset.frames > 0 {
+            let news = match headset.panel.as_mut() {
+                Some(panel) => panel.announce(),
+                None => std::mem::take(&mut headset.panel_gone).then_some(Panel::GONE),
+            };
+            if let Some(text) = news {
+                delivered = delivered.and(module.message(id, text, at_ms));
+            }
         }
         if let Err(e) = delivered {
             if !std::mem::replace(&mut headset.refused_input, true) {
@@ -871,6 +937,14 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
     // What the frame asked the controllers to feel, played now.
     if let Some(controls) = headset.controls.as_ref() {
         for request in module.xr_haptics(id) {
+            #[cfg(target_os = "android")]
+            if match headset.panel.as_mut() {
+                Some(panel) => panel.asked(&request),
+                // A canvas yet to hear that its panel was given up.
+                None => Place::parse(&request).is_some(),
+            } {
+                continue;
+            }
             controls.vibrate(&headset.session, &request);
         }
     }
@@ -930,14 +1004,60 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
     if !matches!(room, Room::None) {
         layer = layer.layer_flags(xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA);
     }
-    let ended = match &room {
-        Room::Under(under) => {
-            // SAFETY: a passthrough layer's structure, alive until the call returns.
-            let under = unsafe { passthrough::as_layer::<xr::Vulkan>(under) };
-            (headset.stream).end(time, xr::EnvironmentBlendMode::OPAQUE, &[under, &layer])
+    // Back to front.
+    let mut layers: Vec<&xr::CompositionLayerBase<xr::Vulkan>> = Vec::with_capacity(3);
+    if let Room::Under(under) = &room {
+        // SAFETY: a passthrough layer's structure, alive until the frame ends.
+        layers.push(unsafe { passthrough::as_layer(under) });
+    }
+    layers.push(&layer);
+    #[cfg(target_os = "android")]
+    if let Some(panel) = headset.panel.as_mut() {
+        let (left, right) = (views[0].pose.position, views[1].pose.position);
+        panel.seen([left.x + right.x, left.y + right.y, left.z + right.z].map(|sum| sum / 2.0));
+    }
+    #[cfg(target_os = "android")]
+    let panel = headset.panel.as_ref().and_then(|panel| panel.layer(space));
+    #[cfg(target_os = "android")]
+    if let Some(panel) = &panel {
+        layers.push(panel);
+    }
+    let blend = match room {
+        Room::Blend => xr::EnvironmentBlendMode::ALPHA_BLEND,
+        _ => xr::EnvironmentBlendMode::OPAQUE,
+    };
+    let ended = headset.stream.end(time, blend, &layers);
+    // A frame the runtime refuses with the panel is ended again without it:
+    // the frame shows, and whether the panel is why is known.
+    #[cfg(target_os = "android")]
+    let ended = if let (Some(_), Err(with)) = (&panel, ended) {
+        layers.pop();
+        let without = headset.stream.end(time, blend, &layers);
+        if let Some(panel) = headset.panel.as_mut() {
+            let kept = panel.refused();
+            log(
+                true,
+                &format!(
+                    "page panel: the runtime refused a frame with it ({with}), at {:?}{}",
+                    panel.face,
+                    if kept {
+                        ""
+                    } else {
+                        "; it is given up, and the canvas told"
+                    }
+                ),
+            );
+            if !kept {
+                headset.panel = None;
+                headset.panel_gone = true;
+            }
         }
-        Room::Blend => (headset.stream).end(time, xr::EnvironmentBlendMode::ALPHA_BLEND, &[&layer]),
-        Room::None => (headset.stream).end(time, xr::EnvironmentBlendMode::OPAQUE, &[&layer]),
+        // Refused without the panel too, the room behind it may not be why: it
+        // is kept for the next frame to tell.
+        without.map_err(|e| format!("end: {e}"))?;
+        Ok(())
+    } else {
+        ended
     };
     if let Err(e) = ended {
         if !matches!(room, Room::None) {

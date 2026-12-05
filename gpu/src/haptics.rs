@@ -17,13 +17,19 @@
 /// What prefixes a haptic message.
 pub const PREFIX: &str = "exact:haptics ";
 
+/// What prefixes any other request to a headset's host, a JSON object on one
+/// line: `exact:xr {"page":false}` takes the app's page off its panel
+/// (`docs/quest.md`, "The page on a panel").
+pub const XR_PREFIX: &str = "exact:xr ";
+
 /// The most headset controller requests ([`xr_request`]) a canvas keeps
 /// undrained: an OpenXR host drains them every frame, so more means none is
 /// draining, and the oldest go.
 pub const XR_QUEUE: usize = 64;
 
-/// A headset controller's request, when `message` is one: the JSON after
-/// [`PREFIX`] when it is an object whose one member is `"xr"`, as
+/// A headset's request, when `message` is one: the JSON after [`XR_PREFIX`],
+/// or a controller's, after [`PREFIX`] when it is an object whose one member is
+/// `"xr"`, as
 /// `exact:haptics {"xr":{"hand":"left","amplitude":0.4,"seconds":0.02,"frequency":0}}`.
 ///
 /// `hand` is `left` or `right`, `amplitude` 0–1, `seconds` the pulse's
@@ -33,6 +39,9 @@ pub const XR_QUEUE: usize = 64;
 /// play on the controller; otherwise they reach the host as any haptic
 /// message does, and it plays nothing.
 pub fn xr_request(message: &str) -> Option<&str> {
+    if let Some(body) = message.strip_prefix(XR_PREFIX) {
+        return Some(body.trim());
+    }
     let body = message.strip_prefix(PREFIX)?.trim();
     body.strip_prefix('{')?
         .trim_start()
@@ -239,6 +248,10 @@ mod tests {
         assert_eq!(xr_request(&Haptic::texture(0.5, 0.5).message()), None);
         assert_eq!(xr_request(&Haptic::Stop.message()), None);
         assert_eq!(xr_request(r#"exact:audio {"xr":1}"#), None);
+        assert_eq!(
+            xr_request(r#"exact:xr {"page":false}"#),
+            Some(r#"{"page":false}"#)
+        );
     }
 
     #[test]

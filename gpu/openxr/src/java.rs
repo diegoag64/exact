@@ -111,21 +111,29 @@ impl Drop for Attached {
     }
 }
 
-/// The activity the reader registered (`dev.exact.canvas.Immersive.activity`),
-/// as a global reference, else the application Context.
-pub(crate) fn activity(java: &Java, env: *mut jni_sys::JNIEnv) -> jni_sys::jobject {
+/// Whether the last JNI call threw; the exception is cleared.
+///
+/// # Safety
+/// `env` is the calling thread's live `JNIEnv*`.
+unsafe fn threw(env: *mut jni_sys::JNIEnv) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe {
+        let e = &**env;
+        let threw = (e.ExceptionCheck.unwrap())(env) != 0;
+        if threw {
+            (e.ExceptionClear.unwrap())(env);
+        }
+        threw
+    }
+}
+
+/// The app's `dev.exact.canvas.Immersive`, by the app's own class loader (a
+/// native thread's `FindClass` knows only the system's).
+fn immersive(java: &Java, env: *mut jni_sys::JNIEnv) -> Option<jni_sys::jclass> {
     // SAFETY: JNI calls on an attached thread with live references; every
     // exception is cleared before the next call.
     unsafe {
         let e = &**env;
-        let clear = || {
-            if (e.ExceptionCheck.unwrap())(env) != 0 {
-                (e.ExceptionClear.unwrap())(env);
-                true
-            } else {
-                false
-            }
-        };
         let class = (e.GetObjectClass.unwrap())(env, java.context);
         let get_loader = (e.GetMethodID.unwrap())(
             env,
@@ -135,8 +143,8 @@ pub(crate) fn activity(java: &Java, env: *mut jni_sys::JNIEnv) -> jni_sys::jobje
         );
         let loader =
             (e.CallObjectMethodA.unwrap())(env, java.context, get_loader, std::ptr::null());
-        if clear() || loader.is_null() {
-            return java.context;
+        if threw(env) || loader.is_null() {
+            return None;
         }
         let loader_class = (e.GetObjectClass.unwrap())(env, loader);
         let load = (e.GetMethodID.unwrap())(
@@ -148,20 +156,31 @@ pub(crate) fn activity(java: &Java, env: *mut jni_sys::JNIEnv) -> jni_sys::jobje
         let name = (e.NewStringUTF.unwrap())(env, c"dev.exact.canvas.Immersive".as_ptr());
         let args = [jni_sys::jvalue { l: name }];
         let immersive = (e.CallObjectMethodA.unwrap())(env, loader, load, args.as_ptr());
-        if clear() || immersive.is_null() {
-            log(
-                true,
-                "no dev.exact.canvas.Immersive: the session is given the application Context",
-            );
-            return java.context;
-        }
+        (!threw(env) && !immersive.is_null()).then_some(immersive)
+    }
+}
+
+/// The activity the reader registered (`dev.exact.canvas.Immersive.activity`),
+/// as a global reference, else the application Context.
+pub(crate) fn activity(java: &Java, env: *mut jni_sys::JNIEnv) -> jni_sys::jobject {
+    let Some(immersive) = immersive(java, env) else {
+        log(
+            true,
+            "no dev.exact.canvas.Immersive: the session is given the application Context",
+        );
+        return java.context;
+    };
+    // SAFETY: JNI calls on an attached thread with live references; every
+    // exception is cleared before the next call.
+    unsafe {
+        let e = &**env;
         let field = (e.GetStaticFieldID.unwrap())(
             env,
             immersive,
             c"activity".as_ptr(),
             c"Landroid/app/Activity;".as_ptr(),
         );
-        if clear() || field.is_null() {
+        if threw(env) || field.is_null() {
             return java.context;
         }
         // The activity is made before the host boots; give it a moment.
@@ -177,6 +196,116 @@ pub(crate) fn activity(java: &Java, env: *mut jni_sys::JNIEnv) -> jni_sys::jobje
             "no activity registered: the session is given the application Context",
         );
         java.context
+    }
+}
+
+/// This thread attached to the app's VM.
+pub(crate) fn attach() -> Result<Attached, String> {
+    Attached::new(JAVA.get().ok_or("no Java VM")?.vm)
+}
+
+/// A static method of `Immersive`, called by `call` on this thread.
+///
+/// # Safety
+/// `signature` is `name`'s, and `call` calls it as the kind it is.
+unsafe fn call_immersive<T>(
+    name: &CStr,
+    signature: &CStr,
+    call: impl FnOnce(*mut jni_sys::JNIEnv, jni_sys::jclass, jni_sys::jmethodID) -> T,
+) -> Result<T, String> {
+    let java = JAVA.get().ok_or("no Java VM")?;
+    let attached = attach()?;
+    let env = attached.env;
+    let class = immersive(java, env).ok_or("no dev.exact.canvas.Immersive")?;
+    // SAFETY: JNI calls on an attached thread with live references, and the
+    // caller's contract.
+    unsafe {
+        let method =
+            ((**env).GetStaticMethodID.unwrap())(env, class, name.as_ptr(), signature.as_ptr());
+        if threw(env) || method.is_null() {
+            return Err(format!("no Immersive.{}", name.to_string_lossy()));
+        }
+        let value = call(env, class, method);
+        if threw(env) {
+            return Err(format!("Immersive.{} threw", name.to_string_lossy()));
+        }
+        Ok(value)
+    }
+}
+
+/// Android lays the app's page out at `width` by `height` pixels, `scale`
+/// times the display's density, and draws it into `surface` from now on
+/// (`Immersive.drawPage`). An error where the app has no page to draw.
+///
+/// # Safety
+/// `surface` is a live reference to an `android.view.Surface`.
+pub(crate) unsafe fn draw_page(
+    surface: jni_sys::jobject,
+    (width, height): (i32, i32),
+    scale: f32,
+) -> Result<(), String> {
+    let args = [
+        jni_sys::jvalue { l: surface },
+        jni_sys::jvalue { i: width },
+        jni_sys::jvalue { i: height },
+        jni_sys::jvalue { f: scale },
+    ];
+    // SAFETY: `static boolean drawPage(Surface, int, int, float)`, and the
+    // caller's contract.
+    let drawn = unsafe {
+        call_immersive(
+            c"drawPage",
+            c"(Landroid/view/Surface;IIF)Z",
+            |env, class, method| {
+                ((**env).CallStaticBooleanMethodA.unwrap())(env, class, method, args.as_ptr())
+            },
+        )
+    }?;
+    if drawn != 0 {
+        Ok(())
+    } else {
+        Err("the activity has no page to draw".into())
+    }
+}
+
+/// Where the hands point on the page, in its pixels, whether they press there,
+/// and how a thumbstick pushes it (`Immersive.pagePoint`); None nowhere.
+pub(crate) fn page_point(point: Option<([f32; 2], bool, [f32; 2])>) {
+    let ([x, y], pressed, [across, down]) = point.unwrap_or_default();
+    let args = [
+        jni_sys::jvalue {
+            z: point.is_some().into(),
+        },
+        jni_sys::jvalue { z: pressed.into() },
+        jni_sys::jvalue { f: x },
+        jni_sys::jvalue { f: y },
+        jni_sys::jvalue { f: across },
+        jni_sys::jvalue { f: down },
+    ];
+    // SAFETY: `static void pagePoint(boolean, boolean, float, float, float, float)`.
+    let told = unsafe {
+        call_immersive(c"pagePoint", c"(ZZFFFF)V", |env, class, method| {
+            ((**env).CallStaticVoidMethodA.unwrap())(env, class, method, args.as_ptr())
+        })
+    };
+    if let Err(e) = told {
+        log(true, &format!("page panel: {e}"));
+    }
+}
+
+/// The part of the page Android draws into its surface now: its left and top,
+/// its width and height, in pixels (`Immersive.pageShows`). Once this returns
+/// from None, nothing draws there.
+pub(crate) fn page_shows(part: Option<[i32; 4]>) {
+    let args = part.unwrap_or_default().map(|i| jni_sys::jvalue { i });
+    // SAFETY: `static void pageShows(int, int, int, int)`.
+    let told = unsafe {
+        call_immersive(c"pageShows", c"(IIII)V", |env, class, method| {
+            ((**env).CallStaticVoidMethodA.unwrap())(env, class, method, args.as_ptr())
+        })
+    };
+    if let Err(e) = told {
+        log(true, &format!("page panel: {e}"));
     }
 }
 

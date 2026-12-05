@@ -349,13 +349,15 @@ impl Controls {
 
     /// One frame: sync the actions, locate the poses in `base` at `time`,
     /// run the script, and return the frame's input when it differs from
-    /// what was last delivered, with the messages the script posted.
+    /// what was last delivered, with the messages the script posted. `takes`
+    /// may keep some of the input from the canvas.
     pub(crate) fn frame<G>(
         &mut self,
         session: &xr::Session<G>,
         base: &xr::Space,
         time: xr::Time,
         dir: impl FnOnce() -> Option<PathBuf>,
+        takes: impl FnOnce(&mut XrInput),
     ) -> (Option<XrInput>, Vec<String>) {
         self.poll_script(dir);
         // Not focused, the sync succeeds and every action reads inactive.
@@ -455,6 +457,7 @@ impl Controls {
             log(true, "controllers: a frame's input was not finite; dropped");
             return (None, messages);
         }
+        takes(&mut input);
         let changed = self.sent != Some(input);
         if changed {
             self.sent = Some(input);

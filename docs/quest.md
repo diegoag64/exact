@@ -559,6 +559,51 @@ They exist to bisect a picture that is wrong on the headset only:
 | `vk13` | the runtime makes the Vulkan instance at 1.3 rather than 1.1 |
 | `swap-color-only` | the swapchain is made for colour attachment only (no sampled or copy usage; the eye capture then cannot read it) |
 | `no-passthrough` | the session has no passthrough: every frame is opaque and the canvas is told the room cannot be shown |
+| `page-panel` | the app's page shows on a panel in the headset (below) |
+
+#### The page on a panel
+
+`page-panel` is an experiment (a Quest only). It shows the app's Contract page,
+menus and dialogs included, on a panel, at first an upright one 1.5 m wide and 1.5 m
+ahead of where the app started: a quad layer over the game's frame (`gpu/openxr/src/panel.rs`).
+After each frame Android draws in the app's window, it draws what the panel shows of
+the same views into the layer's surface (`Immersive.kt`, `XR_KHR_android_surface_swapchain`).
+
+- A controller pointed at it is a finger on the page: a dot shows where, and the
+  trigger presses. Its thumbstick scrolls the list it points at, the faster the
+  further it is pushed. The game hears neither the trigger nor the stick of a hand
+  pointed at the panel (`gpu/openxr/src/pointer.rs`).
+- The page is as opaque as the app paints it. Once it is on the panel the canvas
+  hears the message `exact:xr {"page":true}`, so that the game can tell the app to
+  paint no background.
+- The page is laid out and painted at twice the display's density, its text and its
+  pictures alike: 1280 by 720 CSS pixels in 3200 by 1800 on a Quest 3. The upright
+  panel then has about 60 pixels a degree, and one 23 cm wide held in the hand about
+  50, where the display shows 25: the compositor takes the page down to the display
+  and never up
+  ([Compositor layers](https://developers.meta.com/horizon/documentation/native/android/os-compositor-layers/)).
+  Measured on a Quest 3, small text is soft at the display's own density, and 2.5
+  times it shows no more. A view Android measures itself keeps the display's density.
+- Up to two of the page's pixels to one of the display's, the compositor's own filter
+  is the sharpest. Past that, as on the upright panel, the layer asks for supersampling
+  (`XR_FB_composition_layer_settings`): the compositor's own filter would skip pixels
+  there and break edges up, and supersampling a nearer panel would soften its text.
+- The game takes the panel away by emitting `exact:xr {"page":false}`, and puts
+  it back with `true`. Away, it costs nothing and takes no trigger.
+- Or it says where the panel stands: `exact:xr {"page":{"hand":"left","at":[0,0.2,0],`
+  `"turn":[0,0,0,1],"width":0.23,"from":[0,0.2],"part":[0.45,0.8]}}`. `at` is its
+  middle, in metres from the grip of the `hand` that carries it (without one, in the
+  reference space), `turn` a unit quaternion, and `part` how much of the page's width
+  and height it shows, beginning `from` the top left (without it, there). The page is
+  1280 by 720 CSS pixels on a Quest 3. A hand cannot point at a panel it carries.
+- It covers everything behind and in front of it: layers have no depth.
+- A frame the runtime refuses with the panel is shown without it. After three the
+  panel is given up, and the canvas hears `exact:xr {"page":false}`: its menus are its
+  own to draw from there. (A Quest refuses a pose whose quaternion is a
+  hundred-thousandth off a unit's length, so a place's `turn` is scaled to one.)
+- A system alert or menu is a window of its own and is not on the panel.
+- The eye capture does not have the panel, as the compositor adds it later.
+  `adb exec-out screencap -p` does.
 
 Measuring switches, which leave a part of the game renderer's frame out so
 that what it costs shows as what its absence saves (never a fix: the picture

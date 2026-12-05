@@ -1386,6 +1386,19 @@ class ScrollTouchTest {
         assertEquals(soon.first, late.first)
     }
 
+    @Test fun aPushWithNoFingerScrollsTheInnermostScrollerWithRoom() {
+        val push = view.scrolling.pushed(reply(scroller(1, 490f), scroller(2, 0f)))
+        push(0f, 30f)
+        push(0f, 30f)
+        push(30f, 0f)
+        assertEquals(mapOf(1 to 10f, 2 to 30f), thread.moved)
+        assertTrue("exact2 heard no touch", thread.touches.isEmpty())
+        // A finger on the page has its scrollers.
+        down(400f)
+        push(0f, 30f)
+        assertEquals(30f, thread.moved.getValue(2), 0f)
+    }
+
     private fun ExactView.scrolling(): Scrolling =
         ExactView::class.java.getDeclaredField("scrolling").apply { isAccessible = true }.get(this) as Scrolling
 

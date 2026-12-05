@@ -110,11 +110,12 @@ internal data class Device(
 
         /**
          * How many pixels a CSS pixel is: the display's density, except on a TV (LLP 1115.001.003 D6), where the page is
-         * [TV_HEIGHT] CSS pixels tall, as Apple TV's is that many points, so an app's TV layout is the same on both.
+         * [TV_HEIGHT] CSS pixels tall, as Apple TV's is that many points, so an app's TV layout is the same on both. A
+         * headset's panel shows the page at more than the display's density ([Immersive.pageScale]).
          */
         fun scale(context: Context): Float {
             val metrics = context.resources.displayMetrics
-            if (!tv(context)) return metrics.density
+            if (!tv(context)) return metrics.density * Immersive.pageScale
             return minOf(metrics.widthPixels, metrics.heightPixels) / TV_HEIGHT
         }
 

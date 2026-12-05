@@ -243,6 +243,7 @@ open class ExactActivity : Activity() {
             true
         }
         setContentView(root)
+        Immersive.page = root
         accessibility.addAccessibilityStateChangeListener(accessWatch)
         // A restored share keeps its route; an auth callback can recreate a destroyed activity with saved state.
         if (!launching && (arrived || intent.data?.let { Auth.claims(this, it) } == true)) received(intent)
@@ -1062,7 +1063,7 @@ open class ExactActivity : Activity() {
     }
 
     override fun onDestroy() {
-        if (Immersive.activity === this) Immersive.activity = null
+        if (Immersive.activity === this) { Immersive.activity = null; Immersive.page = null }
         picture.destroy()
         if (foldsOn) folds.stop()
         accessibility.removeAccessibilityStateChangeListener(accessWatch)

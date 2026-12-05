@@ -74,6 +74,9 @@ pub(crate) fn open() -> Result<&'static VulkanProvider, String> {
     let mut wanted = xr::ExtensionSet::default();
     wanted.khr_vulkan_enable2 = true;
     wanted.khr_android_create_instance = available.khr_android_create_instance;
+    // The page on a panel, and how the compositor filters it (`panel.rs`).
+    wanted.khr_android_surface_swapchain = available.khr_android_surface_swapchain;
+    wanted.fb_composition_layer_settings = available.fb_composition_layer_settings;
     wanted.ext_local_floor = available.ext_local_floor;
     wanted.fb_display_refresh_rate = available.fb_display_refresh_rate;
     wanted.fb_foveation = available.fb_foveation;
