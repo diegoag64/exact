@@ -35,6 +35,7 @@
 //! test on every host; the rest is Android's and Windows'.
 #![allow(unsafe_code)]
 
+pub mod pointer;
 pub mod pose;
 pub mod script;
 
@@ -48,6 +49,8 @@ mod device;
 mod java;
 #[cfg(any(target_os = "android", windows))]
 mod module;
+#[cfg(target_os = "android")]
+mod panel;
 #[cfg(any(target_os = "android", windows))]
 mod passthrough;
 #[cfg(any(target_os = "android", windows))]

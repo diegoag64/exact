@@ -267,7 +267,7 @@ class ExactView(context: Context, private val live: Boolean, private val onFirst
     }
 
     /** A finger's scroll, its fling and its ends ([Scrolling], LLP 1115.001 D7), and the fingers past a touch's first. */
-    private val scrolling = Scrolling(this)
+    internal val scrolling = Scrolling(this)
     internal val fingers = Fingers(this, scrolling)
 
     internal val textSelection = TextSelection(this)
