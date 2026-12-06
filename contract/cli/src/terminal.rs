@@ -110,6 +110,26 @@ fn non_cells(value: &Expr, row: StyleId, out: &mut Vec<String>) {
 
 fn check_attrs(tag: &str, attrs: &[contract_syntax::Attr], errors: &mut Vec<CompileError>) {
     for a in attrs {
+        if matches!(a.name.as_str(), "compositionstart" | "compositionend") {
+            let msg = format!(
+                "`{}` on `{tag}`: a terminal receives finished text with no IME composition",
+                a.name
+            );
+            errors.push(refusal("terminal-refused", msg, a.span));
+            continue;
+        }
+        if matches!(
+            contract_syntax::media::base_attr(&a.name),
+            "top" | "bottom" | "left" | "right" | "inset"
+        ) && matches!(&a.value, Expr::Str(v, _) if exact_kernel::position_try::anchor::names_anchor(v))
+        {
+            errors.push(refusal(
+                "terminal-anchor-inset",
+                "anchor() popover insets are not built for terminal entries".into(),
+                a.span,
+            ));
+            continue;
+        }
         let Some(AttrTarget::Styles(rows)) = attr_valued(&a.name, &a.value) else {
             continue;
         };
@@ -214,6 +234,16 @@ mod tests {
     }
 
     #[test]
+    fn the_document_scroll_by_is_refused_and_a_named_one_compiles() {
+        let document =
+            "component A\n  action go\n    scrollBy(0, 16)\n  view\n    button \"Go\" press=go\n";
+        let err = crate::compile_terminal(document).unwrap_err();
+        assert_eq!(err.id, "lower-scroll-by-host", "{err}");
+        let named = "component A\n  action go\n    scrollBy(\"page\", 0, 16)\n  view\n    scroll id=\"page\" height=\"10lh\"\n      button \"Go\" press=go\n";
+        crate::compile_terminal(named).expect("a named scroller's scrollBy");
+    }
+
+    #[test]
     fn every_admitted_row_names_a_schema_row() {
         assert!(column().len() >= 70, "the schema's terminal column is read");
         for name in column().keys() {
@@ -221,5 +251,32 @@ mod tests {
         }
         assert_eq!(admission(StyleId::PaddingTop), Some(Admission::Cell));
         assert_eq!(admission(StyleId::BoxShadow), None);
+    }
+
+    #[test]
+    fn anchor_inset_continues_checking_remaining_attributes() {
+        assert_eq!(
+            ids("component A\n  view\n    column\n      column popover=\"auto\" height=30 top=\"anchor(bottom)\"\n"),
+            ["terminal-length", "terminal-anchor-inset"]
+        );
+        assert_eq!(
+            ids("component A\n  view\n    column\n      column popover=\"auto\" top=\"anchor(bottom)\" height=30\n"),
+            ["terminal-anchor-inset", "terminal-length"]
+        );
+        assert_eq!(
+            ids("component A\n  view\n    column\n      column popover=\"auto\" left=\"1ch\" right=\"1ch\" top=\"anchor(bottom)\"\n"),
+            ["terminal-anchor-inset"]
+        );
+    }
+
+    #[test]
+    fn composition_events_are_refused_by_name() {
+        let src = "component A\n  action a(v: string)\n    let x = v\n  view\n    column\n      input value=\"\" compositionstart=a compositionend=a\n      textarea value=\"\" compositionstart=a compositionend=a\n";
+        let errs = check(&contract_syntax::parse(src).unwrap()).unwrap_err();
+        let names = ["compositionstart", "compositionend"].into_iter().cycle();
+        assert_eq!(errs.len(), 4);
+        for (e, n) in errs.iter().zip(names) {
+            assert!(e.id == "terminal-refused" && e.message.contains(n), "{e}");
+        }
     }
 }

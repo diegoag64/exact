@@ -144,6 +144,7 @@ extension NavigationHost {
                 let animated = controller.viewIfLoaded?.window != nil && !ExactEnv.agentFreezes
                 if !Self.same(item.leftBarButtonItems, leading) { item.setLeftBarButtonItems(leading, animated: animated) }
                 if !Self.same(item.rightBarButtonItems, trailing) { item.setRightBarButtonItems(trailing, animated: animated) }
+                BarBadgeOverlay.invalidate(in: nav.navigationBar, prepare: (leading + trailing).contains { ($0 as? BadgeBarItem)?.paintBadge != nil })
             }
         }
         if #available(iOS 26.0, *) {
@@ -184,6 +185,7 @@ extension NavigationHost {
             let item = controller.navigationItem
             item.leftBarButtonItems = nil
             item.rightBarButtonItems = nil
+            if let nav = controller.navigationController { BarBadgeOverlay.invalidate(in: nav.navigationBar) }
             item.title = nil
             if #available(iOS 26.0, *), item.subtitle == bar.subtitle { item.subtitle = nil }
             bar.titleInk.update(nil, item: item, bar: controller.navigationController?.navigationBar, transparent: false)
@@ -212,6 +214,17 @@ extension NavigationHost {
         var out: [UInt32: HostCover] = [:]
         for bar in dialogBars.values { if let lifted = bar.lifted, presenter.views[lifted.id] === lifted { out[lifted.id] = .bar } }
         return out
+    }
+
+    /// Lifted header cover (`HostCover::Bar`, kind 26) for `dialog` before `deliverCovers` lands.
+    func dialogBarCovers(for dialog: NodeView) -> [(UInt32, UInt32)] {
+        if let lifted = dialogBars[dialog.id]?.lifted, presenter.views[lifted.id] === lifted {
+            return [(lifted.id, 26)]
+        }
+        if !ExactEnv.authoredChrome, let shape = HeaderShape.dialogBar(of: dialog), presenter.views[shape.header.id] === shape.header {
+            return [(shape.header.id, 26)]
+        }
+        return []
     }
 
     /// The dialog bars on screen, for the agent's aim and taps.

@@ -351,8 +351,9 @@
   #exact-root input[type="search"]:not([data-native])::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
   #exact-root select:not([multiple]) { appearance: none; font: inherit; letter-spacing: inherit; color: inherit; line-height: var(--exact-control-line-height); --exact-control-line-height: 2.125; --exact-shell-line-height: var(--exact-said-line-height) var(--exact-control-line-height); padding-block: 0; padding-inline: .75em 2em; border: 1px solid; border-radius: calc(8px * var(--exact-curve-reach)); corner-shape: var(--exact-curve); background: linear-gradient(45deg, #0000 50%, var(--exact-secondary-label) 50%) right calc(.75em + 4px) center / 4px 4px no-repeat, linear-gradient(135deg, var(--exact-secondary-label) 50%, #0000 50%) right .75em center / 4px 4px no-repeat, transparent; }
   /* A select whose author wrote its height is that box: its text at the normal leading, which
-     the platform's taller one would push below the padding and cut (element.rs marks it). */
-  #exact-root select:not([multiple])[data-exact-said~="height"] { line-height: normal; }
+     the platform's taller one would push below the padding and cut (element.rs marks a literal
+     height, and the JS target's `data-exact-height` a bound one). */
+  #exact-root select:not([multiple]):is([data-exact-said~="height"], [data-exact-height]) { line-height: normal; }
   /* LLP 1115.000 D4.14: the chevron is at the inline end, so on a right-to-left page it is at the left. */
   #exact-root select:not([multiple]):dir(rtl) { background-position: left .75em center, left calc(.75em + 4px) center, 0 0; }
   #exact-root input[data-exact-field] { box-sizing: border-box; line-height: var(--exact-control-line-height); --exact-control-line-height: 2; --exact-shell-line-height: var(--exact-said-line-height) var(--exact-control-line-height); padding: 0 .75em; border: 1px solid; border-radius: calc(8px * var(--exact-curve-reach)); corner-shape: var(--exact-curve); }
@@ -402,6 +403,9 @@
      `popover_position`). Open, the popover is the browser's `fixed`, as one with no position is. */
   @property --exact-popover-position { syntax: "*"; inherits: false; }
   #exact-root [popover]:popover-open { --exact-popover-position: fixed; }
+  #exact-root [popover][data-exact-anchor-inset] { position-anchor: auto; position-visibility: always; inset: auto; margin: 0; width: auto; height: auto; }
+  /* Open anchor-inset popovers stay viewport-fixed over control resets and `-exact-hit-slop`. */
+  #exact-root [popover][data-exact-anchor-inset]:popover-open { position: fixed !important; }
   dialog:not([open]) { display: none !important; }
   #exact-root dialog[data-exact-dismissing]:not([data-exiting]) { animation: none !important; }
   @media (prefers-reduced-motion: no-preference) {
@@ -541,6 +545,16 @@
     & [data-exact-frame][navigationKey] { min-height: 100% !important; }
     & :is([data-scrolldocument="true"]:not([data-exact-offpage]), [data-exact-page-scroller]) { overflow: visible !important; height: auto !important; max-height: none !important; min-height: auto !important; }
   }
+  /* A route turns to the page's scroller, and back, while the page runs, so here `#exact-root` stays the block it is
+     on a bounded page: a change of its `display` builds every box under it again. In place of the grid's row, the
+     route's frame is at least the viewport tall itself, and the frames around it, in flow, are as tall as it. */
+  html[data-scrolldocument="route"] #exact-root { display: block; }
+  html[data-scrolldocument="route"] [data-exact-frame][navigationKey] { min-height: 100vh !important; min-height: 100svh !important; }
+  /* A percentage height under the route resolved against the row, which was the window's height or the content's. No
+     block's height is both definite and its content's, so the route has the window's while its content ends within
+     the window (navigation/page-scroll.js `fit`), and is as tall as its content past that, where a percentage height
+     under it is its box's content's. */
+  html[data-scrolldocument="route"] [data-exact-frame][data-exact-page-fits] { height: 100vh !important; height: 100svh !important; }
   /* A route the window shows alone scrolls the page with its own scroller
      (navigation/page-scroll.js): the other routes of its stack, a sheet over
      it or the route beneath a push while the push plays, are layers of the

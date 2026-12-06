@@ -2336,6 +2336,42 @@
       "watch": "admit",
       "_literalWords": ["async", "sync", "auto"],
       "_comment": "@ref LLP 1145 D6: HTML's image decoding hint (`async` default, `sync`, or `auto`). Native hosts treat `auto` as `async` and may briefly wait up to 4 ms for small on-device `sync` pictures on discrete-input reveals; web targets forward the word and never mark `sync` pictures `loading=\"lazy\"`."
+    },
+    {
+      "id": 367,
+      "name": "dataTransferType",
+      "kind": "str",
+      "_comment": "@ref LLP 1094.002 D1: `DataTransfer(type=)`, a custom drag type matching `^x-exact/[a-z0-9][a-z0-9.-]*$` (at most 100 bytes), admitted atomically with `dataTransferData`. The compiler's and the runner's, never authored."
+    },
+    {
+      "id": 368,
+      "name": "dataTransferData",
+      "kind": "str",
+      "_comment": "@ref LLP 1094.002 D1: `DataTransfer(data=)`, UTF-8 custom drag payload (at most 64 KiB, including `\"\"`), admitted atomically with `dataTransferType`. The compiler's and the runner's, never authored."
+    },
+    {
+      "id": 369,
+      "name": "dropAccept",
+      "kind": "str",
+      "_comment": "@ref LLP 1094.002 D2: declared drop acceptance on a `drop` node (`none`, or comma-separated `files`, `text/plain`, `text/uri-list`, IANA file MIME predicates, file endings (`.csv`), and `x-exact/<name>` custom types)."
+    },
+    {
+      "id": 370,
+      "name": "dropReject",
+      "kind": "str",
+      "_comment": "@ref LLP 1094.002 D2, D7: newline-terminated percent-encoded `x-exact/*` `data=` values refused by a `drop` target (at most one trailing `\\n` stripped before splitting so `\"\"`, `\"\\n\"`, and `\"\\n\\n\"` remain distinct)."
+    },
+    {
+      "id": 371,
+      "name": "springload",
+      "kind": "str",
+      "_comment": "@ref LLP 1094.002 D5: `\"true\"` or `\"false\"` on an activatable control (`link`, `button`, or `tab`), enabling native UIKit/AppKit spring loading under a hovering drag."
+    },
+    {
+      "id": 372,
+      "name": "groupedPlainLabel",
+      "kind": "bool",
+      "_comment": "Contract marks an aligned grouped row whose inner box carries a standard cell's labels. The kernel reads the live title and value for UIKit's accessibility element (LLP 1084 D4). Never authored."
     }
   ],
   "_enums": "Wire discriminant is the 0-based index. An unknown discriminant is a typed decode rejection, never a fallback. refused: keywords the wire carries and the compiler refuses an author, because no presenter builds them (LLP 1043.000 §3 D1); `contract vocab` lists the others. No wire reads it, so it is outside the digest.",
@@ -2374,7 +2410,27 @@
         "top left",
         "top right",
         "bottom left",
-        "bottom right"
+        "bottom right",
+        "block-end span-inline-end",
+        "block-end",
+        "block-end span-all",
+        "block-start span-inline-end",
+        "block-start",
+        "block-start span-all",
+        "inline-end span-block-end",
+        "block-end span-inline-start",
+        "block-start span-inline-start",
+        "inline-start",
+        "inline-end",
+        "inline-start span-block-start",
+        "inline-start span-block-end",
+        "inline-start span-all",
+        "inline-end span-block-start",
+        "inline-end span-all",
+        "block-start inline-start",
+        "block-start inline-end",
+        "block-end inline-start",
+        "block-end inline-end"
       ],
       "default": "none"
     },
@@ -2927,6 +2983,14 @@
         "observed-max"
       ],
       "default": "live"
+    },
+    "InlineSides": {
+      "_comment": "@ref LLP 1001 §1: how a padding or margin pair's left and right rows were written: `physical`, as `left` and `right`, or `logical`, as the inline start and end.",
+      "values": [
+        "physical",
+        "logical"
+      ],
+      "default": "physical"
     },
     "LayoutMarginsPreserved": {
       "_comment": "@ref LLP 1123 D8: `-exact-preserves-superview-layout-margins`, the keywords of the layout_margins_preserved row, not a wire enum: false is 0, true 1.",
@@ -4599,7 +4663,12 @@
       "bit": 116,
       "field": "transform",
       "codec": "transform",
-      "_comment": "@ref LLP 1055.000 D5: CSS `transform` on SVG elements; SVG's attribute grammar is its presentation attribute.",
+      "_comment": "@ref LLP 1055.000 D5: CSS `transform` on SVG elements (SVG's attribute grammar as its presentation attribute) and boxes (CSS's 2D function list, composed after `translate`, `rotate` and `scale`).",
+      "hosts": [
+        { "host": "ios", "on": "box", "fidelity": "none", "why": "a box's `transform` list draws on the web only; native hosts do not draw it yet (expo/exact#3322, LLP 1055.000 D5)" },
+        { "host": "macos", "on": "box", "fidelity": "none", "why": "a box's `transform` list draws on the web only; native hosts do not draw it yet (expo/exact#3322, LLP 1055.000 D5)" },
+        { "host": "painted", "on": "box", "fidelity": "none", "why": "a box's `transform` list draws on the web only; native hosts do not draw it yet (expo/exact#3322, LLP 1055.000 D5)" }
+      ],
       "cold": true
     },
     {
@@ -5072,7 +5141,7 @@
       "field": "position_area",
       "terminal": "admit",
       "codec": "enum:PositionArea",
-      "_comment": "@ref LLP 1021 D2: CSS physical position-area on an invoker-anchored popover. Painted Apple layers align the margin box and apply authored flip fallbacks; centred axes use CSS anchor-center overflow alignment, and a box no option fits is shifted inside the window as CSS shifts it. No anchor-name or position-anchor.",
+      "_comment": "@ref LLP 1021 D2: CSS position-area (physical areas and their logical twins) on an invoker-anchored popover. Logical areas resolve against the document's direction (the top-layer containing block) in kernel::position_try::area::resolve and emit as CSS on the web. Painted Apple layers align the margin box and apply authored flip fallbacks; centred axes use CSS anchor-center overflow alignment, and a box no option fits is shifted inside the window as CSS shifts it. No anchor-name, position-anchor, bare start/end, self-*, x-*, or y-*.",
       "cold": true
     },
     {
@@ -6419,6 +6488,58 @@
         "negated": false
       },
       "_comment": "@ref LLP 1093 §5 (#2904): CSS Fragmentation 3 `box-decoration-break` (`slice | clone`) for wrapped inline runs. Not inherited."
+    },
+    {
+      "bit": 326,
+      "field": "anchor_top",
+      "codec": "anchor-inset",
+      "layout": true,
+      "cold": true,
+      "hosts": [
+        { "host": "ios", "fidelity": "none", "why": "anchor() popover insets are placed on the web only; native hosts do not place them yet (LLP 1021 D2)" },
+        { "host": "macos", "fidelity": "none", "why": "anchor() popover insets are placed on the web only; native hosts do not place them yet (LLP 1021 D2)" },
+        { "host": "painted", "fidelity": "none", "why": "anchor() popover insets are placed on the web only; native hosts do not place them yet (LLP 1021 D2)" }
+      ],
+      "_comment": "@ref LLP 1021 D2: a literal `top` inset that queries a popover's implicit anchor (`anchor(top | center | bottom)`)."
+    },
+    {
+      "bit": 327,
+      "field": "anchor_bottom",
+      "codec": "anchor-inset",
+      "layout": true,
+      "cold": true,
+      "hosts": [
+        { "host": "ios", "fidelity": "none", "why": "anchor() popover insets are placed on the web only; native hosts do not place them yet (LLP 1021 D2)" },
+        { "host": "macos", "fidelity": "none", "why": "anchor() popover insets are placed on the web only; native hosts do not place them yet (LLP 1021 D2)" },
+        { "host": "painted", "fidelity": "none", "why": "anchor() popover insets are placed on the web only; native hosts do not place them yet (LLP 1021 D2)" }
+      ],
+      "_comment": "@ref LLP 1021 D2: a literal `bottom` inset that queries a popover's implicit anchor (`anchor(top | center | bottom)`)."
+    },
+    {
+      "bit": 328,
+      "field": "press_transition",
+      "capability": "transitions",
+      "codec": "transitions",
+      "cold": true,
+      "_comment": "@ref LLP 1061 D7 (expo/exact#3306): compiler representation of `:active transition`, never an author's name. Times a press going in, by CSS Transitions 1 §3; the node's own `transition` times the release. Paint only; never lays out."
+    },
+    {
+      "bit": 329,
+      "field": "padding_inline_sides",
+      "terminal": "admit",
+      "codec": "enum:InlineSides",
+      "rare": true,
+      "layout": true,
+      "_comment": "@ref LLP 1001 §1 (\"Logical inline sides\"): not a CSS property. `logical` where the node's author wrote its padding's inline sides as CSS's logical properties (`padding-inline-start`, `padding-inline-end`, `padding-inline`): then `padding_left` holds the inline start and `padding_right` the end, and `style::sides` resolves them by the node's own `direction`. Not inherited."
+    },
+    {
+      "bit": 330,
+      "field": "margin_inline_sides",
+      "terminal": "admit",
+      "codec": "enum:InlineSides",
+      "rare": true,
+      "layout": true,
+      "_comment": "@ref LLP 1001 §1 (\"Logical inline sides\"): `padding_inline_sides`, for the margin pair (`margin-inline-start`, `margin-inline-end`, `margin-inline`): `margin_left` holds the inline start and `margin_right` the end. Not inherited."
     }
   ],
   "_transitions": "The `transition` row is CSS `transition` (LLP 1002): count u8 (≤8), then per declaration property u8 (0 all, then 1 + `Property`: 1 translate, 2 scale, 3 rotate, 4 opacity, 5 height, 6 stroke-dashoffset, 7 r, 8 color, 9 background-color, 10 fill, 11 stroke, 12 cx, 13 cy, 14 x, 15 y, 16 rx, 17 ry, 18 border-top-color, 19 border-right-color, 20 border-bottom-color, 21 border-left-color, 22 -exact-tint-color, 23 box-shadow — LLP 1062; 24, box-shadow's colour alone, is refused; 25 font-weight, 26 font-stretch, 27 font-variation-settings — LLP 1019 §13 D10; 28 is CSS's `border-color` shorthand; 29 is a path's `d`, LLP 1055.000 D15; 30 is `filter`, LLP 1003.002; 31 is a box's `clip-path`, LLP 1003.003), duration f32 s, delay f32 s, easing u8 (0 linear, 1 ease, 2 ease-in, 3 ease-out, 4 ease-in-out, 5 cubic-bezier + 4×f32, 6 steps + u16 count + u8 position, 7 spring + f32 stiffness/damping/mass, 8 linear() + u8 count + count×(f32 input, f32 output)). Its Rust type lives in exact-motion; the kernel owns the bytes.",

@@ -631,6 +631,7 @@ final class GroupedListView: NSObject, UICollectionViewDelegate {
             view.dequeueConfiguredReusableCell(using: cell, for: path, item: id)
         }
         #if os(iOS)
+        collection.isSpringLoaded = false
         collection.reorderList = self
         installReordering()
         #endif

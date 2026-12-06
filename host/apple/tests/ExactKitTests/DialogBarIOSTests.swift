@@ -167,5 +167,98 @@ final class DialogBarIOSTests: XCTestCase {
         XCTAssertTrue(controller.presentedViewController is DialogSheetController, "no navigation controller: the dialog's sheet as before")
         XCTAssertFalse(try XCTUnwrap(p.views[30]).isHidden, "the header with its field is the dialog's content")
     }
+
+    func testDialogBarBadgeUpdatesOnAppearanceChange() throws {
+        guard let scene = Self.scene else { throw missing("scene", "a sheet presents only in a scene's window") }
+        let (p, controller) = try page(in: scene)
+        let original = p.buttonFace
+        let face = ButtonFace(json: try JSONSerialization.data(withJSONObject: [
+            "button": true, "symbol": "bell", "leading": true, "fits": true, "known": true,
+            "itemBadge": [
+                "text": NSNull(),
+                "background": [[255, 0, 0, 255], [0, 0, 255, 255]],
+                "style": ["width": 6, "height": 6, "border_radius_top_left": 3, "border_radius_top_right": 3,
+                          "border_radius_bottom_right": 3, "border_radius_bottom_left": 3],
+            ],
+        ]))
+        p.buttonFace = { $0 == 33 ? face : (original?($0) ?? ButtonFace()) }
+        p.controls.facesChanged()
+        p.dialogCommand("showModal", "invite")
+        spin { controller.presentedViewController?.viewIfLoaded?.window != nil && !p.menus.inTransition }
+        let nav = try XCTUnwrap(controller.presentedViewController as? UINavigationController)
+        let bar = nav.navigationBar
+        let window = try XCTUnwrap(bar.window)
+        window.traitOverrides.userInterfaceStyle = .light
+        window.updateTraitsIfNeeded()
+        nav.view.layoutIfNeeded()
+        waitForMainQueue()
+        let item = try XCTUnwrap(nav.topViewController?.navigationItem.rightBarButtonItems?.first as? BadgeBarItem)
+        waitFor("dialog badge painted in light mode") { item.badgeView.image != nil }
+        func centerPixel() throws -> (UInt8, UInt8, UInt8, UInt8) {
+            let cg = try XCTUnwrap(item.badgeView.image?.cgImage)
+            return try XCTUnwrap(SharePictureCase.rgba(cg, x: cg.width / 2, y: cg.height / 2))
+        }
+        let lightPx = try centerPixel()
+        XCTAssertGreaterThan(lightPx.0, 200, "light badge is red, got \(lightPx)")
+        XCTAssertLessThan(lightPx.2, 50)
+        window.traitOverrides.userInterfaceStyle = .dark
+        window.updateTraitsIfNeeded()
+        nav.view.layoutIfNeeded()
+        waitFor("dialog badge repainted blue in dark mode") {
+            guard let cg = item.badgeView.image?.cgImage,
+                  let px = SharePictureCase.rgba(cg, x: cg.width / 2, y: cg.height / 2) else { return false }
+            return px.2 > 200 && px.0 < 50
+        }
+        XCTAssertTrue(nav.topViewController?.navigationItem.rightBarButtonItems?.first === item)
+    }
+
+    func testScopedAccessibilityCoverageIgnoresTheSheetsModalGapOutsideItsSiblings() throws {
+        guard let scene = Self.scene else { throw missing("scene", "a sheet presents only in a scene's window") }
+        let (p, controller) = try page(in: scene)
+        p.apply(wireBatch([
+            ["op": "create", "id": 4, "kind": "button", "handlers": ["press"], "props": ["testId": "open", "accessibilityLabel": "Open"]],
+            ["op": "frame", "id": 4, "x": 20.0, "y": 20.0, "w": 100.0, "h": 40.0],
+            ["op": "children", "id": 1, "ids": [4, 2]],
+        ]))
+        p.dialogCommand("showModal", "invite")
+        spin { controller.presentedViewController?.viewIfLoaded?.window != nil && !p.menus.inTransition }
+        let nav = try XCTUnwrap(controller.presentedViewController as? UINavigationController)
+        let cancelItem = try XCTUnwrap(nav.topViewController?.navigationItem.leftBarButtonItems?.first)
+        spin { RouteGeometry.shownBar(cancelItem.projectedControl(in: self.window)) != nil }
+
+        func modalLimits(_ ax: [String: Any]) -> [[String: Any]] {
+            let coverage = ax["coverage"] as? [String: Any] ?? [:]
+            return (coverage["excluded"] as? [[String: Any]] ?? []).filter {
+                ($0["reason"] as? String)?.hasPrefix("a modal view UIKit owns") == true
+            }
+        }
+
+        let whole = p.axElements(roots: p.accessibilitySurfaces)
+        XCTAssertFalse(modalLimits(whole).isEmpty, "whole-tree coverage still reports UIKit's modal container")
+        XCTAssertEqual((whole["coverage"] as? [String: Any])?["complete"] as? Bool, false)
+
+        let insideButton = p.axElements(roots: p.accessibilitySurfaces, scope: [31])
+        XCTAssertTrue(modalLimits(insideButton).isEmpty, "a bar button inside the sheet is not covered by its sibling-hiding gap")
+        if Presenter.axRuntimeLoaded {
+            XCTAssertEqual((insideButton["coverage"] as? [String: Any])?["complete"] as? Bool, true)
+            let elements = insideButton["elements"] as? [[String: Any]] ?? []
+            let cancel = try XCTUnwrap(elements.first { $0["id"] as? UInt32 == 31 && $0["via"] as? String == "owner" })
+            XCTAssertEqual(cancel["name"] as? String, "Cancel")
+        }
+
+        let insideBody = p.axElements(roots: p.accessibilitySurfaces, scope: [3])
+        XCTAssertTrue(modalLimits(insideBody).isEmpty, "a control in the sheet body is not covered by its sibling-hiding gap")
+        if Presenter.axRuntimeLoaded {
+            XCTAssertEqual((insideBody["coverage"] as? [String: Any])?["complete"] as? Bool, true)
+        }
+
+        // The page behind the sheet is hidden by `accessibilityElementsHidden`, not a sibling of `nav.view`.
+        let outsideButton = p.axElements(roots: p.accessibilitySurfaces, scope: [4])
+        XCTAssertTrue((outsideButton["elements"] as? [[String: Any]] ?? []).isEmpty, "the button behind the sheet is hidden")
+        XCTAssertTrue(modalLimits(outsideButton).isEmpty, "a view outside the modal's superview is not in its sibling gap")
+        if Presenter.axRuntimeLoaded {
+            XCTAssertEqual((outsideButton["coverage"] as? [String: Any])?["complete"] as? Bool, true)
+        }
+    }
 }
 #endif

@@ -144,10 +144,18 @@
     if (!shouldCallPull(c)) return;
     if (c._pulling) { c._pullAgain = true; return; }
     c._pulling = true;
-    upon(c._pull(), function () {
+    upon(pullFor(c), function () {
       c._pulling = false;
       if (c._pullAgain) { c._pullAgain = false; callPullIfNeeded(c); }
     }, function (e) { readableControllerError(c, e); });
+  }
+  // A pull a waiting read asked for runs as the code that asked (prelude.js `__exact_async_context`), not as the
+  // turn the pull before it settled in: a fetch body's read is that code's answer's.
+  function pullFor(c) {
+    var reader = c._stream._reader, waiting = reader && reader._readRequests[0], context = global.__exact_async_context;
+    if (!waiting || !context || waiting.at === context.current()) return c._pull();
+    var before = context.swap(waiting.at);
+    try { return c._pull(); } finally { context.swap(before); }
   }
   function shouldCallPull(c) {
     var s = c._stream;
@@ -189,6 +197,8 @@
       else callPullIfNeeded(c);
       request.chunk(chunk);
     } else {
+      var context = global.__exact_async_context;
+      if (context) request.at = context.current();
       c._stream._reader._readRequests.push(request);
       callPullIfNeeded(c);
     }
@@ -1074,35 +1084,45 @@
     body: function () { return this._body; },
     bodyUsed: function () { return this._body._disturbed; },
   });
-  methods(StreamBody.prototype, {
-    arrayBuffer: function () {
-      var stream = this._body;
-      if (stream._reader || stream._disturbed) return rejected(new TypeError("Response: the ReadableStream is locked or was read already"));
-      var reader = new ReadableStreamDefaultReader(stream), chunks = [], length = 0, result = deferred();
-      function next() {
-        readerRead(reader, {
-          chunk: function (chunk) {
-            try {
-              if (typedName.call(chunk) !== "Uint8Array") throw new TypeError("Response: a ReadableStream chunk must be a Uint8Array");
-              // Fetch snapshots a chunk before the next pull can reuse its buffer.
+  function consumeStreamBody(stream, asText) {
+    if (stream._reader || stream._disturbed) return rejected(new TypeError("Response: the ReadableStream is locked or was read already"));
+    var reader = new ReadableStreamDefaultReader(stream), chunks = [], length = 0, result = deferred();
+    var decoder = asText ? new NativeTextDecoder() : null;
+    function next() {
+      readerRead(reader, {
+        chunk: function (chunk) {
+          try {
+            if (typedName.call(chunk) !== "Uint8Array") throw new TypeError("Response: a ReadableStream chunk must be a Uint8Array");
+            // Fetch snapshots a chunk before the next pull can reuse its buffer.
+            if (decoder) chunks.push(tdDecode.call(decoder, chunk, { stream: true }));
+            else {
               var copy = new Uint8Array(chunk);
               chunks.push(copy); length += copy.byteLength;
-              upon(resolved(), next, result.reject);
-            } catch (e) { result.reject(e); }
-          },
-          close: function () {
-            try {
+            }
+            upon(resolved(), next, result.reject);
+          } catch (e) { result.reject(e); }
+        },
+        close: function () {
+          try {
+            if (decoder) {
+              chunks.push(tdDecode.call(decoder));
+              result.resolve(chunks.join(""));
+            } else {
               var all = new Uint8Array(length), at = 0;
               chunks.forEach(function (chunk) { all.set(chunk, at); at += chunk.byteLength; });
               result.resolve(all.buffer);
-            } catch (e) { result.reject(e); }
-          },
-          error: result.reject,
-        });
-      }
-      next();
-      return result.promise;
-    },
+            }
+          } catch (e) { result.reject(e); }
+        },
+        error: result.reject,
+      });
+    }
+    next();
+    return result.promise;
+  }
+  methods(StreamBody.prototype, {
+    arrayBuffer: function () { return consumeStreamBody(this._body, false); },
+    text: function () { return consumeStreamBody(this._body, true); },
     clone: function () {
       var stream = this._body;
       if (stream._reader || stream._disturbed) throw new TypeError("Response.clone(): the ReadableStream is locked or was read already");

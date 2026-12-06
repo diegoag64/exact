@@ -1,7 +1,7 @@
 // The element tree: elements built or adopted from a rendered page, their props and styles, and view ids.
 import { markdownText } from './markdown.js';
 import { oneActivation, suppressedInvocation, releaseAsset as rel, assetUrl } from './elements.js';
-import { listRow, listOwner, fieldText, renderMarkup, linkHref } from './navigation.js';
+import { listRow, listOwner, fieldText, renderMarkup, adoptVirtualRowPosition, linkHref, htmlAnchor, writeLinkHref, refreshLinkHrefs } from './navigation.js';
 import { Refusal } from './shape.js';
 import { regions } from './regions.js';
 import { declare } from './declarations.js';
@@ -16,8 +16,10 @@ const propURL = LINK_HREFS ? (key, value) => key === 'href' ? linkHref(value) : 
 export function h(p, tag, cls, attrs, text, ns) {
   if (Adopt) {
     const e = adopt(p, tag, cls, attrs);
-    // A literal `draggable` is the app's too (drag.js `writeDraggable`)
+    // Literal `draggable` and drop-policy/springload attributes hook into their runtime owners on adoption too.
     if (attrs?.draggable !== undefined) PropHooks.draggable?.(e, attrs.draggable);
+    for (const k of ['data-dropaccept', 'data-dropreject', 'data-springload'])
+      if (attrs?.[k] !== undefined) PropHooks[k]?.(e, attrs[k]);
     if (tag === 'video' || tag === 'audio') Media.media(e, attrs);
     if (tag === 'iframe') Hooks.frame(e, attrs?.['data-app-src']);
     if (tag === 'button') oneActivation(e);
@@ -35,7 +37,8 @@ export function h(p, tag, cls, attrs, text, ns) {
     for (const k in attrs)
       if (NOT_DOM.test(k)) e['$' + k] = attrs[k];
       else if (k === 'autofocus') autofocusProp(e, attrs[k] !== 'false');
-      else if (k === 'draggable' && PropHooks.draggable) PropHooks.draggable(e, attrs[k]);
+      else if (LINK_HREFS && k === 'href' && htmlAnchor(e)) writeLinkHref(e, attrs[k], linkHref(attrs[k]));
+      else if ((k === 'draggable' || k === 'data-dropaccept' || k === 'data-dropreject' || k === 'data-springload') && PropHooks[k]) PropHooks[k](e, attrs[k]);
       else {
         e.setAttribute(k, assetUrl(tag, k, propURL(k, attrs[k]), e));
         if (k === 'data-exact-f' || k.startsWith('data-exact-f-')) bits |= Number(attrs[k]);
@@ -92,6 +95,7 @@ function adopt(p, tag, cls, attrs) {
   if (e?.hasAttribute('data-exact-list-item')) e = listRow(e);
   if (!e || e.localName.toLowerCase() !== tag.toLowerCase())
     throw new Mismatch(`adoption: expected <${tag}>, found ${e ? '<' + e.localName + '>' : 'nothing'}`);
+  adoptVirtualRowPosition(e);
   p.$n = shell.nextSibling;
   e.$exactTree = true;
   e.authoredInert = attrs?.inert !== undefined;
@@ -124,7 +128,8 @@ function adopt(p, tag, cls, attrs) {
       const v = assetUrl(tag, k, propURL(k, attrs[k]), e);
       if (NOT_DOM.test(k)) e['$' + k] = v;
       else if (k === 'autofocus') autofocusProp(e, v !== 'false');
-      else if (e.getAttribute(k) !== String(v) && !(link && (k === 'rel' || k === 'target')) && !(symbol && k === 'src')) e.setAttribute(k, v);
+      else if (LINK_HREFS && k === 'href' && htmlAnchor(e)) writeLinkHref(e, attrs[k], v);
+      else if (e.getAttribute(k) !== String(v) && !(link && (k === 'rel' || k === 'target')) && !(symbol && k === 'src') && !(k === 'data-exact-said' && Hooks.said?.(e, v))) e.setAttribute(k, v);
     }
     if (link) Links.made(e, attrs, queueMicrotask);
     if ('data-scrolldocument' in attrs) Hooks.documentScroll.track(e);
@@ -134,16 +139,14 @@ function adopt(p, tag, cls, attrs) {
   return e;
 }
 // A region's anchor or a head's place while adopting: the served comment at the cursor, or one made there for a page
-// served without.
+// served without. The cursor ends after the anchor either way, so a region's two ends are two comments.
 export function mark(p) {
-  const n = at(p);
-  if (n?.nodeType === 8) {
-    p.$n = n.nextSibling;
-    return n;
-  }
-  const c = document.createComment('');
-  p.insertBefore(c, n);
-  return c;
+  let n = at(p);
+  // A served text's own value comes before the regions it holds.
+  while (n?.nodeType === 3) n = n.nextSibling;
+  const served = n?.nodeType === 8;
+  p.$n = served ? n.nextSibling : n;
+  return served ? n : p.insertBefore(document.createComment(''), n);
 }
 // Present means true: a bound `autofocus` false is no attribute (rows.rs writes the static one so).
 const BOOL =
@@ -260,7 +263,8 @@ export function P(e, name, f, fallback) {
   const fx = effect(() => {
     let v = f();
     if (fallback === 1 && v === '') v = null;
-    const raw = propURL(name, v == null ? null : String(v));
+    const authored = v == null ? null : String(v);
+    const raw = propURL(name, authored);
     v = assetUrl(e.localName, name, raw, e);
     if (name === 'tabindex') {
       e.exactAuthoredTabIndex = v;
@@ -285,14 +289,21 @@ export function P(e, name, f, fallback) {
     if (PropHooks[name]?.(e, v)) return;
     // links.js writes a link's `href`, and its `rel` and `target` with what the three need. `fallback` is the `role`
     // its author wrote, which links.js writes while the link has no `href`.
-    if (Links && e.localName === 'a' && /^(href|rel|target)$/.test(name)) return Links.prop(e, name, v, fallback);
+    if (LINK_HREFS && name === 'href' && htmlAnchor(e)) {
+      if (Links) return Links.prop(e, name, v, fallback, v == null ? null : authored);
+      return writeLinkHref(e, v == null ? null : authored, v);
+    }
+    if (Links && htmlAnchor(e) && /^(rel|target)$/.test(name)) return Links.prop(e, name, v, fallback);
     if (NOT_DOM.test(name)) return void (e['$' + name] = v);
     // media.js: `paused`, `volume`, `currentTime` … are the glue's; an `app:/` source its own
     if (e.$media && Media.mediaProp(e, name, v)) return;
     // `$unset`: no text, as the runner's cleared row, not an empty one (difftest's drive.mjs)
     if (name === 'text') {
       e.$unset = v == null;
-      if (!e.childElementCount && e.textContent !== (v ?? '')) e.textContent = v ?? '';
+      // Its value is its first text node; the runs and the anchors of the regions it holds follow it and stay.
+      const t = v ?? '', n = e.firstChild;
+      if (n?.nodeType !== 3) t && e.prepend(t);
+      else if (n.data !== t) n.data = t;
     } else if (name === 'value') {
       if (e.localName === 'select') {
         onMount(() => Selects.add(e), (e.$selectMountKey ??= {}));
@@ -331,6 +342,7 @@ export function P(e, name, f, fallback) {
     }
     if (name === 'role') Hooks.listRoles?.(e);
     else if (name === 'popover' && e.parentElement?.hasAttribute('data-exact-list-item')) Hooks.listItem(e);
+    Hooks.virtualRowChanged?.(e, name);
   });
   if (name === 'data-shared-element') fx.$sharedProp = [e, f];
   else if (name === 'scrollTop' || name === 'scrollLeft') fx.$scroll = e;
@@ -354,7 +366,7 @@ export function controlValue(e, f) {
 }
 /** A reader uses built pieces; new text loads the parser on demand. */
 export function md(e, f, prepared) {
-  markdownText(e, f, prepared, { effect, inflight, adopting, renderMarkup });
+  markdownText(e, f, prepared, { effect, inflight, adopting, renderMarkup, refreshLinkHrefs });
 }
 /** Views by id, one id space for the agent and the GPU module (the web
  * host's `exact.views`): an element gets an id when either first asks. */
@@ -753,6 +765,8 @@ export const backdropValue = (v, report = true) =>
 /** Loaded pieces' hooks: `style(e, prop, value)` takes a dynamic row's write on a node the motion piece holds
  * (motion.js); `image(e)` an image built or adopted (image-pass.js, symbols.js); `frame(e, v)` an
  * iframe's app file (iframes.js); `listItem(e, owner)` and `listRoles(e)` a List's row and its role (list-items.js);
+ * `said(e, words)` whether an adopted element keeps the `data-exact-said` it was served, where its template's is
+ * `words` (button-fill.js);
  * `documentScroll.track(e)` an element that may be the page's scroller and `documentScroll.mark()` the page's marks
  * after a tree update (document-scroll.js), installed by a plan that can have one: without `?.` where an element
  * says `data-scrolldocument`, so a plan the compiler's rule missed fails at that element. */

@@ -229,9 +229,11 @@ impl Lowerer<'_> {
         let literal_bottom = routes::bottom_toolbar::bottom(attrs);
         let mut authored = std::borrow::Cow::Borrowed(attrs.as_slice());
         values::fold_attr_templates(&mut authored, &constant);
+        let folded_errors =
+            crate::anchor_inset::filter_folded(attrs, &mut authored, &self.non_literal_insets);
         let attrs = authored.as_ref();
         let button_context = grouped::button_context(attrs);
-        let separated = grouped::row_separator(attrs);
+        let row_flags = grouped::row_flags(attrs);
         let acting = grouped::actions::said(attrs);
         let shadow_part = grouped::shadow::part(attrs);
         let (mut sheet, unmarked) = grouped::split(attrs);
@@ -249,14 +251,18 @@ impl Lowerer<'_> {
             None => (&[][..], attrs),
         };
         let styles = |name: &str| self.styles.get(name).map(Vec::as_slice);
-        let (class_label, mut expanded, class_fallbacks) =
+        let (class_label, mut expanded, class_meta) =
             match crate::class::rows_with_fallbacks(attrs, &styles)? {
-                Some((label, rows, fallbacks)) => (Some(label), Some(rows), fallbacks),
-                None => (None, None, std::collections::BTreeSet::new()),
+                Some((label, rows, meta)) => (Some(label), Some(rows), meta),
+                None => (None, None, Default::default()),
             };
         for a in expanded.iter_mut().flatten() {
             values::fold_attr_template(a, &constant);
         }
+        let folded = |e: &Expr| constant(e, false);
+        let refused = crate::logical_sides::refuse(attrs, &styles, &folded, &self.errors);
+        self.errors.extend(folded_errors);
+        self.errors.extend(refused);
         if let (Some(rows), Some(card)) = (&mut expanded, shadow_part) {
             grouped::shadow::class_rows(rows, card);
         }
@@ -289,9 +295,8 @@ impl Lowerer<'_> {
                 || expanded.as_deref().is_some_and(grouped::margins_said);
             grouped::native_rows(&mut sheet, margins);
         }
-        // @ref LLP 1084 D7 — the platform's separator under a grouped row; a
-        // native button row is the platform's control, under none.
-        let separated = separated && !native_button;
+        // @ref LLP 1084 D7 — a native button row is the platform's own control.
+        let row_flags = row_flags.filter(|_| !native_button);
         let class_len = expanded.as_ref().map_or(0, Vec::len) + sheet.len();
         let expanded = match &mut expanded {
             Some(rows) => {
@@ -306,14 +311,7 @@ impl Lowerer<'_> {
             None => attrs,
         };
         let face = self.button_context == Some("a native button");
-        let inked = crate::symbols::symbol_ink(
-            tag,
-            positional,
-            &expanded[sheet.len()..],
-            face,
-            !self.fns.contains_key("startsWith")
-                && !contract_types::records::is_record_call("startsWith", &self.types.shapes),
-        );
+        let inked = crate::symbols::symbol_ink(tag, positional, &expanded[sheet.len()..], face);
         crate::popover_surface::check_authored(expanded)?;
         let surfaced = crate::popover_surface::implied(attrs, *span, &|name| {
             self.styles.get(name).map(Vec::as_slice)
@@ -333,6 +331,9 @@ impl Lowerer<'_> {
         values::check_paragraph_dirs(tag, expanded)?;
         menus::check_menu_remove(expanded, parent_tag.is_none())?;
         menus::check_menu_keys(expanded, parent_tag.is_none())?;
+        let (anchored, class_len) =
+            crate::anchor_inset::filter_element(expanded, class_len, parent_tag, &mut self.errors);
+        let expanded = anchored.as_deref().unwrap_or(expanded);
         values::check_position_area(expanded)?;
         menus::check_invoker(tag, expanded)?;
         crate::tips::check(expanded, *span)?;
@@ -486,10 +487,12 @@ impl Lowerer<'_> {
         let (expanded, children) = match grouped {
             Some(style) => {
                 listed = [grouped::list_rows(style, *span), expanded.to_vec()].concat();
+                let constants = self.constants(scope);
                 sections = Some(grouped::sections(
                     style,
                     children,
                     &|a| self.class_rows(a),
+                    &constants,
                     &self.declaration_arms,
                 )?);
                 (
@@ -557,7 +560,7 @@ impl Lowerer<'_> {
                 *span,
             )?;
         }
-        controls::check_zero_size(tag, expanded, children, *span)?;
+        zero_size::check(tag, expanded, children, *span)?;
         // @ref LLP 1116.007 D5 — a route that scrolls a grouped list is on
         // the grouped background, unless its author said otherwise.
         let grouped_page = self.nav_place.grouped_page(tag, expanded, children, *span);
@@ -619,6 +622,8 @@ impl Lowerer<'_> {
         } else {
             None
         };
+        let class = attrs.iter().find(|a| a.name == "class").map(|a| &a.value);
+        let target = target.map(|kind| (kind, tag.as_str(), *span, class));
         // A run inside a paragraph has no box of its own on every host: its
         // hover, focus and press are its paragraph's (theme2's 08:13 ruling;
         // D7's press rows paint no run on Apple or Linux either).
@@ -664,10 +669,9 @@ impl Lowerer<'_> {
             );
         }
         let (non_media, media_blocks, class_len) =
-            crate::media_rules::extract(expanded, class_len)?;
+            crate::media_rules::extract(expanded, class_len, &class_spans)?;
         let expanded = non_media.as_slice();
-        let states =
-            self.fold_states(expanded, target, &class_fallbacks, class_len, scope, locals)?;
+        let states = self.fold_states(expanded, target, &class_meta, class_len, scope, locals)?;
         let expanded = states.as_ref().map_or(expanded, |s| s.attrs.as_slice());
         let mut bindings: Vec<BindingsRow> = Vec::new();
         let mut handlers: Vec<(EventKind, exact_plan::ActionsId, Vec<Code>)> = Vec::new();
@@ -696,13 +700,9 @@ impl Lowerer<'_> {
             let mode = self.fixed(false, mode);
             bindings.push(prop_row(exact_kernel::PropId::RowDisclosure, mode, IMPLIED));
         }
-        if separated {
+        for prop in row_flags {
             let on = self.b.constant(&Value::Bool(true));
-            bindings.push(prop_row(
-                exact_kernel::PropId::GroupedRowSeparator,
-                on,
-                IMPLIED,
-            ));
+            bindings.push(prop_row(prop, on, IMPLIED));
         }
         // @ref LLP 1115.000 D6 — the author's own disabled look: no default dim.
         let styled = states
@@ -886,7 +886,7 @@ impl Lowerer<'_> {
                     s.fallbacks[index - s.base_len]
                 }
                 Some(s) if index >= s.pressed => false,
-                _ => a.written && class_fallbacks.contains(&(a.name.clone(), a.span)),
+                _ => a.written && class_meta.fallbacks.contains(&(a.name.clone(), a.span)),
             };
             fallbacks.resize(bindings.len(), fallback);
             if let Some(origins) = &mut origins {
@@ -1140,7 +1140,9 @@ impl Lowerer<'_> {
             let mut orig_iter = origins.take().map(Vec::into_iter);
             for (index, b) in bindings.into_iter().enumerate() {
                 let origin = orig_iter.as_mut().and_then(Iterator::next);
-                let entry = slots.entry((b.kind as u8, b.id)).or_default();
+                let entry = slots
+                    .entry((b.kind as u8, crate::anchor_inset::cascade_row(&b)))
+                    .or_default();
                 let target = if b.kind == BindingKind::Style && b.written && fallbacks[index] {
                     match entry.1 {
                         Some(slot) => Some(slot),
@@ -1366,7 +1368,7 @@ impl Lowerer<'_> {
             look_rows.push((state, bindings));
         }
         let media_rows =
-            self.lower_media_blocks(tag, &media_blocks, &bindings, scope, locals, &font)?;
+            self.lower_media_blocks(tag, in_svg, &media_blocks, &bindings, scope, locals, &font)?;
         let id = self.b.node(
             t.node_type as u8,
             parent,

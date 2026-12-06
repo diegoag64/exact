@@ -2,7 +2,9 @@
 //! plans: the live host's DOM as HTML, before browser layout.
 
 use exact_runner::{DataError, DataSource, Value};
-use exact_web::document::DocumentError;
+use exact_web::document::{
+    project_for_js, project_for_js_with, project_tree, DocumentError, NodeTables, Writing,
+};
 use exact_web::Host;
 
 /// A source that answers every call with one string, so a view can bind
@@ -24,7 +26,7 @@ fn host<D: DataSource + Clone>(src: &str, data: D, launch: &str) -> Host<D> {
         .0
 }
 
-fn document(src: &str) -> String {
+pub(super) fn document(src: &str) -> String {
     host(src, Says(""), "/").document().unwrap().root
 }
 
@@ -122,7 +124,7 @@ fn raw_symbols_prerender_as_nonfetching_decorative_images() {
 fn a_role_prerenders_at_the_size_it_paints() {
     let doc =
         document("component App\n  view\n    row font-size=20\n      image \"symbol:circle\"\n");
-    assert!(doc.contains("width='24' height='24'"), "{doc}");
+    assert!(doc.contains("width='24' height='24'/%3E\""), "{doc}");
 }
 
 /// A served symbol's mask is `symbolMask`'s text (symbol-geometry.js) for the
@@ -156,25 +158,20 @@ fn a_document_writes_masks_from_the_symbols_and_their_tree_styles() {
     );
     // Each mask's SVG, inside its root element.
     let masks: Vec<_> = doc
-        .split("--exact-symbol-mask:url(&quot;data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20")
+        .split("--exact-symbol-mask:url(&quot;data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' ")
         .skip(1)
-        .map(|s| s.split_once("%3C%2Fsvg%3E&quot;);").unwrap().0)
+        .map(|s| s.split_once("%3C/svg%3E&quot;);").unwrap().0)
         .collect();
     assert_eq!(masks.len(), 9, "{doc}");
     let add = |width: &str| {
-        format!("width%3D%2228.799999999999997%22%20height%3D%2228.799999999999997%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20d%3D%22M12%205v14M5%2012h14%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%22{width}%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E")
+        format!("width='28.799999999999997' height='28.799999999999997' viewBox='0 0 24 24'%3E%3Cpath d='M12 5v14M5 12h14' fill='none' stroke='black' stroke-width='{width}' stroke-linecap='round' stroke-linejoin='round'/%3E")
     };
     assert_eq!(masks[..4], ["1.85", "2.6", "2.1", "1.85"].map(add));
-    assert!(masks[4].contains("fill-rule%3D%22evenodd%22"), "{doc}");
-    assert!(
-        masks[5].contains("translate(24%200)%20scale(-1%201)"),
-        "{doc}"
-    );
-    let path = |d: &str| {
-        format!("%3Cpath%20d%3D%22{d}%22%20fill%3D%22black%22%20fill-rule%3D%22nonzero%22%2F%3E")
-    };
-    let [outer, inner] = ["M0%200H13V24H0Z", "M1%201H3V4H1Z"].map(path);
-    let boxed = "viewBox%3D%22-2.1%201.8%2013.3%2024%22%3E";
+    assert!(masks[4].contains("fill-rule='evenodd'"), "{doc}");
+    assert!(masks[5].contains("translate(24 0) scale(-1 1)"), "{doc}");
+    let path = |d: &str| format!("%3Cpath d='{d}' fill='black' fill-rule='nonzero'/%3E");
+    let [outer, inner] = ["M0 0H13V24H0Z", "M1 1H3V4H1Z"].map(path);
+    let boxed = "viewBox='-2.1 1.8 13.3 24'%3E";
     assert_eq!(masks[6], format!("{boxed}{outer}{inner}"));
     assert_eq!(masks[7], masks[0]);
     let fits: Vec<_> = doc.split("&quot;);--exact-").skip(1).collect();
@@ -182,7 +179,7 @@ fn a_document_writes_masks_from_the_symbols_and_their_tree_styles() {
     let least = "tint-fit:min(100%,28.799999999999997px) min(100%,28.799999999999997px);";
     assert!(fits[1].starts_with(least) && fits.len() == 2, "{doc}");
     // A comma after the fourth number is a fifth word to the browser, so the box is the square.
-    let square = "width%3D%2224%22%20height%3D%2224%22%20viewBox%3D%220%200%2024%2024%22%3E";
+    let square = "width='24' height='24' viewBox='0 0 24 24'%3E";
     assert_eq!(masks[8], format!("{square}{outer}"));
 }
 
@@ -200,7 +197,7 @@ fn images_decode_asynchronously_with_their_loading_and_hero_attributes() {
         Says(""),
         "/",
     );
-    let doc = exact_web::document::project_for_js(host.runner()).unwrap();
+    let doc = project_for_js(host.runner(), host.location()).unwrap();
     let images: Vec<_> = doc
         .root
         .split("<img ")
@@ -476,8 +473,8 @@ component App
         text "Go"
 "#;
     let host = host(src, Says(""), "/");
-    let tables = exact_web::document::NodeTables::default();
-    let js = exact_web::document::project_for_js_with(host.runner(), Some(&tables)).unwrap();
+    let tables = NodeTables::default();
+    let js = project_for_js_with(host.runner(), host.location(), Some(&tables)).unwrap();
     let tag = |name: &str| {
         let at = js.root.find(&format!("<{name}")).unwrap();
         js.root[at..at + js.root[at..].find('>').unwrap() + 1].to_owned()
@@ -569,19 +566,20 @@ component App
 }
 
 /// An element has a mark once when the node table and the document both give it: the paint summary's policy
-/// mark, and a link's `data-view`, which the table holds as the link's template is built with it.
+/// mark, and a link's `data-view` and a pressable's `data-exact-on`, which the table holds as its template does.
 #[test]
 fn a_mark_the_node_table_and_the_document_both_give_is_written_once() {
     for (src, mark) in [
         ("component App\n  state items = [\"a\"]\n  view\n    list virtualized=true height=300\n      for item in items key=item\n        text item\n", "data-exact-policy"),
         ("component App\n  view\n    link href=\"/x\"\n      text \"x\"\n", "data-view"),
+        ("component App\n  action go\n  view\n    button \"Go\" press=go\n", "data-exact-on"),
     ] {
         let host = host(src, Says(""), "/");
         let table = format!(
             r#"{{"plan":"","sites":false,"media":{{}},"nodes":{{"0":{{"class":0,"attrs":[["{mark}",""]]}}}}}}"#
         );
-        let tables = exact_web::document::NodeTables::parse(table.as_bytes()).unwrap();
-        let root = exact_web::document::project_for_js_with(host.runner(), Some(&tables))
+        let tables = NodeTables::parse(table.as_bytes()).unwrap();
+        let root = project_for_js_with(host.runner(), host.location(), Some(&tables))
             .unwrap()
             .root;
         let first = &root[..root.find('>').unwrap()];
@@ -609,8 +607,8 @@ fn a_javascript_document_carries_a_comment_at_each_heads_place() {
 /// The root of `src`'s document as the JavaScript runtime's renderer writes it.
 fn javascript_root(src: &str) -> String {
     let host = host(src, Says(""), "/");
-    let tables = exact_web::document::NodeTables::default();
-    exact_web::document::project_for_js_with(host.runner(), Some(&tables))
+    let tables = NodeTables::default();
+    project_for_js_with(host.runner(), host.location(), Some(&tables))
         .unwrap()
         .root
 }
@@ -1336,7 +1334,7 @@ component App
         let doc = host.document().unwrap();
         let tree = host.runner_mut().document_tree().unwrap();
         let (detached, _) =
-            exact_web::document::project_tree(&tree, host.runner(), Default::default()).unwrap();
+            project_tree(&tree, host.runner(), Writing::at(host.location())).unwrap();
         assert_eq!(detached.root, doc.root);
         let id = |name| {
             let kernel = host.runner().kernel();
@@ -1413,9 +1411,7 @@ fn bare_text_styles_fill_unsaid_rows_in_the_js_document() {
         doc[open..at].to_string()
     };
     let wasm = h.document().unwrap().root;
-    let js = exact_web::document::project_for_js(h.runner())
-        .unwrap()
-        .root;
+    let js = project_for_js(h.runner(), h.location()).unwrap().root;
     assert!(style(&wasm, "Bare").contains("font-weight:600"), "{wasm}");
     for text in ["Bare", "Inherited", "Heading", "Control"] {
         let tag = style(&js, text);

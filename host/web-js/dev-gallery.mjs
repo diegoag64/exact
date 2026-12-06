@@ -14,6 +14,7 @@ import { builtSettings, sourceInputChanges } from '../../js/bake/src/__exact_env
 import { changedContractReads, contractReadReceipt } from '../../scripts/web-build.mjs';
 import { filesystemRead } from '../../scripts/filesystem.mjs';
 import { within } from '../../scripts/paths.mjs';
+import { currentManifest } from '../../scripts/app.mjs';
 import { compilerFrom, freshCompiler, toolEnv } from '../../scripts/tools.mjs';
 import { childTreeOptions, stopBuildTree } from '../web/dev-startup.mjs';
 import { watchDirectoryInputs } from '../web/dev-watch.mjs';
@@ -171,6 +172,7 @@ function previewLoop({ app, root, appDist, base, label, cache, frame, inputs, qu
       rmSync(stage, { recursive: true, force: true });
       if (frame) log(`${shown}: building`);
       const started = Date.now(), webCompiler = env.EXACT_WEB_COMPILER || compiler();
+      const ownerId = (app.selector ? currentManifest(app)?.app.id : null) ?? app.id;
       const entry = frame ? [app.dir, '--frame', frame, '--serve-frame'] : [live];
       const buildEnv = { ...env };
       if (frame) buildEnv.BUN_RUNTIME_TRANSPILER_CACHE_PATH = '0';
@@ -179,7 +181,7 @@ function previewLoop({ app, root, appDist, base, label, cache, frame, inputs, qu
         !compilerFrom('exact-web-js', resolve(target, `debug/exact-web-js${EXE}`), env)) {
         buildEnv.CARGO_TARGET_DIR = resolve(cache, 'cargo');
       }
-      const out = await step(process.execPath, [resolve(root, 'host/web-js/build.mjs'), ...entry, '--out', stage, '--render', 'none', '--dev'], { env: buildEnv });
+      const out = await step(process.execPath, [resolve(root, 'host/web-js/build.mjs'), ...entry, ...(ownerId ? ['--resolved-app-id', ownerId] : []), '--out', stage, '--render', 'none', '--dev'], { env: buildEnv });
       if (mine !== run) return;
       if (frame) {
         if (inputs.read(frame, schedule, stage, started, out.code === 0)) again = true;
@@ -222,7 +224,7 @@ function previewLoop({ app, root, appDist, base, label, cache, frame, inputs, qu
   /** Its plan's map, by its digest, its own last few (never the app's store). */
   function keepMap() {
     try {
-      const digest = createHash('sha256').update(readFileSync(resolve(dist, 'app.plan'))).digest('hex'), bytes = readFileSync(resolve(dist, 'app.plan.map.json'));
+      const digest = createHash('sha256').update(readFileSync(resolve(dist, 'app.plan'))).digest('hex'), bytes = readFileSync(resolve(dist, '.gen', 'app.plan.map.json'));
       if (JSON.parse(bytes).digest !== digest) return;
       maps.delete(digest); maps.set(digest, bytes);
       for (const old of [...maps.keys()].slice(0, Math.max(0, maps.size - MAPS))) maps.delete(old);

@@ -969,6 +969,8 @@ impl<'a> Replay<'a> {
                         walk.boxes.push(PaintedBox {
                             baseline: None,
                             text_origin: matches!(n.payload, Payload::Text(..)).then_some((x, y)),
+                            editing: None,
+                            editing_fit: None,
                             rounded_border: if walk.scrollbar_cover {
                                 g.outer.rounded_outline()
                             } else {
@@ -977,6 +979,7 @@ impl<'a> Replay<'a> {
                             shape_clips: Vec::new(),
                             pointer_hit: n.pointer_hit,
                             visible: n.visible,
+                            masked: false,
                             projective: None,
                             affine: Some((parent, g.outer.rect)),
                             unpress: None,
@@ -1074,7 +1077,8 @@ impl<'a> Replay<'a> {
                                 }
                             }
                             if let Some(inline) = inline {
-                                let placed = inline.place((g.content.0, g.content.1), &[], parent);
+                                let box_origin = (g.outer.rect.0, g.outer.rect.1);
+                                let placed = inline.place(box_origin, g.inset, &[], parent);
                                 painter.highlight_reader(&placed);
                                 walk.inline.insert(n.id, placed);
                             }
@@ -1138,10 +1142,13 @@ mod hit_tests {
             let mut b = PaintedBox {
                 baseline: None,
                 text_origin: None,
+                editing: None,
+                editing_fit: None,
                 rounded_border: None,
                 shape_clips: Vec::new(),
                 pointer_hit: true,
                 visible: true,
+                masked: false,
                 id: 1,
                 rect: bbox(ts, rect),
                 clip: None,

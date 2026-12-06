@@ -19,9 +19,9 @@ import { spawnSync } from '../host/apple/toolchain.mjs';
 import { checkDesignName } from './forma-design-path.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, relative, resolve, sep, toNamespacedPath } from 'node:path';
-import { pathFrom, preservePaths, samePath, within } from './paths.mjs';
+import { assertOwnTarget, parseManifest, pathFrom, preservePaths, samePath, within } from './paths.mjs';
 import { parseColour, schemeColours } from './scheme-colours.mjs';
-export { INHERITING_KEYS, cargoCheckout, checkoutPathDependencies, checkoutPathRefusal, pathFrom } from './paths.mjs';
+export { INHERITING_KEYS, assertOwnTarget, cargoCheckout, checkoutPathDependencies, checkoutPathRefusal, parseManifest, pathFrom } from './paths.mjs';
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { BINARYEN, packageGpuWasm, webGpuTools } from '../host/web/stages.mjs';
@@ -42,7 +42,7 @@ import { runnerOwnedSource, sourceMissing } from './source-compat.mjs';
 import { installProblems } from './install-page.mjs';
 import { gameCargoEnv, gameDefaults, lintGame, prepareGame } from '../game/app/shells.mjs';
 import { generatedInputFiles } from '../game/inputs.mjs';
-import { shareTargetProblems, webShareTarget } from './share-target.mjs';
+import { shareTargetOn, shareTargetProblems, webShareTarget } from './share-target.mjs';
 import { bakedSettings, noteBunLoaded, settingChanges } from '../js/bake/src/__exact_env.mjs';
 noteBunLoaded(); // before this script starts a process: the settings Bun loaded from `.env` files (LLP 1153 D4)
 cargoOnPath(); process.env.HERMES_LEAN_SYS_OFFLINE = '1';
@@ -331,20 +331,6 @@ export function webGpuArtifacts(app, stage, { cargo = false, check = false, env 
   return { note: note || 'no GPU crate', built: artifacts.length > 0 };
 }
 
-/** The checkout containing `dir` and its repository's common git directory. */
-function checkoutOf(dir) {
-  for (let at = dir; ; at = dirname(at)) {
-    const git = resolve(at, '.git');
-    if (existsSync(git)) {
-      if (statSync(git).isDirectory()) return { top: at, common: realpathSync(git) };
-      const own = resolve(at, /^gitdir: (.+)$/m.exec(readFileSync(git, 'utf8'))?.[1].trim() ?? '.');
-      const common = existsSync(resolve(own, 'commondir')) ? resolve(own, readFileSync(resolve(own, 'commondir'), 'utf8').trim()) : own;
-      return { top: at, common: existsSync(common) ? realpathSync(common) : common };
-    }
-    if (dirname(at) === at) return null;
-  }
-}
-
 /** The web build's output directory: `EXACT_WEB_DIST` when set; for an app
  * selected by path or `EXACT_APP_DIR`, its own `target/web-dist` — a checkout's
  * `host/web/dist` is one slot every in-repo build writes (the checks rebuild
@@ -366,19 +352,6 @@ export function webBuildCommand(app, dist, flags = '', otherwise = null) {
   return otherwise ?? `EXACT_APP_DIR=${quote(app.dir)} EXACT_WEB_DIST=${quote(resolve(dist))} bun host/web/build.mjs ${app.crate('web')}${flags}`;
 }
 
-/** Refuse a target directory inside another checkout of the same repository:
- * worktrees sharing one target/ have failed with inputs that have no captured
- * source identity and with stale generated files. A private CARGO_TARGET_DIR
- * outside any checkout, or another repository's (an app consuming exact2 by
- * path), is fine. */
-export function assertOwnTarget(target, workspace) {
-  if (!existsSync(target)) return;
-  const real = realpathSync(target), mine = checkoutOf(realpathSync(workspace)), theirs = checkoutOf(real);
-  if (mine && theirs && theirs.common === mine.common && theirs.top !== mine.top) {
-    throw new Error(`target directory ${target} resolves to ${real}, inside ${theirs.top}, another checkout of this repository. Give ${mine.top} its own target/ (remove the symlink), or set CARGO_TARGET_DIR to a directory outside every checkout.`);
-  }
-}
-
 /** Cargo's package kind for an OS, including apps with a shared Apple crate. */
 export function platformCrateKind(dir, kind) {
   return ['ios', 'macos', 'tvos'].includes(kind)
@@ -393,7 +366,7 @@ export function resolveApp(nameOrCrate, { useOutput = true } = {}) {
   if (path) nameOrCrate = undefined;
   let name = nameOrCrate ? String(nameOrCrate).replace(/-(web|apple|ios|macos|linux|windows|gpu)$/, '') : outside ? basename(outside) : 'caltrain';
   // Keep the directory selector separate from the crate identity, so a child can select this app again.
-  const selector = path ?? name;
+  const selector = path ?? (nameOrCrate ? name : outside ?? name);
   let dir = outside ?? resolve(ROOT, 'apps', name);
   if (!outside && !existsSync(resolve(dir, 'app.contract')) && existsSync(resolve(ROOT, 'game/games', name, 'app.contract'))) dir = resolve(ROOT, 'game/games', name);
   if (!existsSync(resolve(dir, 'app.contract'))) throw new Error(`no app at ${dir} (no app.contract)${outside ? '' : '; set EXACT_APP_DIR for an app outside this repo'}`);
@@ -457,16 +430,17 @@ export function resolveApp(nameOrCrate, { useOutput = true } = {}) {
   // authored workspace's lock checked. Every build helper reads `workspace`, so every build passes here; a web
   // verb reads `dir` and `target` and runs no Cargo (D2.1). A generated app's GPU crates build in `.exact/gpu`
   // (LLP 1153.003 D5.1; `gpuWorkspace` is null without any), any other app's with its host crates.
-  let rusted = false, gpuWorkspace = generated ? null : workspace;
-  const rust = () => {
-    if (rusted) return workspace;
+  let settled = null, gpuWorkspace = generated ? null : workspace;
+  function rust(current = this?.manifest ?? manifest) {
+    const key = generated ? `${JSON.stringify(current)}\0${existsSync(resolve(dir, 'gpu/Cargo.toml'))}` : true;
+    if (settled === key) return workspace;
     output();
-    rusted = true;
     // A deploy builds its capture of the app where the app builds (scripts/deploy.mjs `materializeSnapshot`).
-    if (process.env.CARGO_TARGET_DIR && own !== ROOT && !process.env.EXACT_DEPLOY_CAPSULE) claimTargetCrates(target, name, dir);
-    if (generated) gpuWorkspace = settleShells(dir, manifest, name); else checkLock?.();
+    if (settled === null && process.env.CARGO_TARGET_DIR && own !== ROOT && !process.env.EXACT_DEPLOY_CAPSULE) claimTargetCrates(target, name, dir);
+    if (generated) gpuWorkspace = settleShells(dir, current, name); else checkLock?.();
+    settled = key;
     return workspace;
-  };
+  }
   if (useOutput) startSweep(target);
   let packages;
   const prepare = (refresh = false, options) => {
@@ -492,8 +466,8 @@ export function resolveApp(nameOrCrate, { useOutput = true } = {}) {
   return {
     name, dir, get target() { return output(); }, crate, generated, rust, outside: !!outside,
     selector,
-    get workspace() { return rust(); },
-    get gpuWorkspace() { rust(); return gpuWorkspace; },
+    get workspace() { return this.rust(); },
+    get gpuWorkspace() { this.rust(); return gpuWorkspace; },
     cargoPackage, prepare,
     get hasGpu() {
       if (manifest.game !== undefined) return true;
@@ -527,6 +501,12 @@ export function resolveApp(nameOrCrate, { useOutput = true } = {}) {
   };
 }
 
+/** The app's current manifest from `app.json` or its original selector's defaults; null if `app.json` is invalid. */
+export const currentManifest = app => { try { return readManifest(app.dir, basename(app.selector ?? app.dir)); } catch { return null; } };
+/** A view of `app` with `manifest` overlaid, preserving lazy getters (`target`, `workspace`, `gpuWorkspace`, `hasGpu`), and mutator (`idOnly` keeps `app.manifest` on failed builds). */
+export const withManifest = (app, manifest) => manifest ? Object.create(app, { manifest: { value: manifest, enumerable: true }, id: { value: manifest.app.id, enumerable: true }, displayName: { value: manifest.app.name, enumerable: true }, origin: { value: manifest.app.origin ?? null, enumerable: true } }) : app;
+export const applyManifest = (app, manifest, { idOnly = false } = {}) => { if (manifest) Object.assign(app, idOnly ? { id: manifest.app.id } : { manifest, id: manifest.app.id, displayName: manifest.app.name, origin: manifest.app.origin ?? null }); };
+
 /** Android's store identity (LLP 1030 D2); the shared id remains the default. */
 export const androidPackageId = manifest => (manifest.host?.android?.id ?? manifest.app.id).replaceAll('-', '_');
 
@@ -537,13 +517,6 @@ export function authoredTests(dir) {
   return [...(existsSync(resolve(dir, 'app.test.contract')) ? ['app.test.contract'] : []), ...others].map((n) => resolve(dir, n)).concat(nested);
 }
 
-/** app.json's text as JSON. A byte-order mark, which some Windows editors write and JSON does not allow, is named
- * with its fix rather than left to the parser's "Unrecognized token" (expo/exact-build#190). app-cli.mjs, which
- * copied SDKs carry alone, keeps its own copy. */
-export function parseManifest(text) {
-  if (text.charCodeAt(0) === 0xfeff) throw new Error('starts with a byte-order mark (U+FEFF), which JSON does not allow; save it as UTF-8 without a BOM');
-  return JSON.parse(text);
-}
 /** `app.json` from `dir`, validated — or the defaults an app had before the manifest: `com.exact.<name>`, the name capitalized. */
 export function readManifest(dir, name) {
   checkDesignName(dir);
@@ -579,29 +552,10 @@ import { DOCUMENT_UTIS, ownDocumentType, documentTypeProblems, canonicalizeDocum
 import { launchModules, moduleDirectory, moduleRoster } from './launch-modules.mjs';
 export { moduleDirectory } from './launch-modules.mjs';
 import { webManifestAtBase, webCspProblems, webHeadProblems } from './web-head.mjs';
-import { appIconProblems, missingMediaArtwork, mediaArtworkProblems, publishedIcons } from './app-icons.mjs';
+import { appIconProblems, launchImageProblems, missingMediaArtwork, mediaArtworkProblems, publishedIcons } from './app-icons.mjs';
 import { claimVariant, resolveVariant, selectedVariant, variantProblems } from './variants.mjs';
 import { REMOVED_DOMAINS, appleLinkDomains, androidLinkFilters, linkProblems, protocolHandlerProblems, isWebScheme, rawAppleDomains } from './links.mjs';
 export { DOCUMENT_UTIS, isWebScheme, ownDocumentType };
-
-// Check both launch pictures wherever a build reads the manifest: each is a PNG
-// file inside the app directory, a link out of it refused like a path (#1595).
-function launchImageProblems(manifest, dir) {
-  const picture = (key, src) => {
-    const path = resolve(dir, src);
-    if (isAbsolute(src) || !under(dir, path) || (existsSync(path) && !under(realpathSync(dir), realpathSync(path)))) {
-      return [`${key}: ${src} must name a PNG inside the app directory`];
-    }
-    if (!existsSync(path)) return [`${key}: ${src}, the launch screen's picture, does not exist`];
-    return statSync(path).isFile() ? [] : [`${key}.src: ${src} must be a PNG file`];
-  };
-  return ['ios', 'android', 'web'].flatMap((host) => {
-    const launch = manifest.host?.[host]?.launchImage, key = `host.${host}.launchImage`, dark = launch?.color_scheme_dark?.src;
-    if (launch === true) return [`${key}: true is not a picture; false shows no icon, { "src", "width" } a picture`];
-    const base = launch?.src ? picture(key, launch.src) : [];
-    return base.length || !dark ? base : picture(`${key}.color_scheme_dark`, dark);
-  });
-}
 
 /** The W3C keys of `app.json`, as the web builds write `manifest.json`
  * (LLP 1030 D2/D10; 1030.000 D7). A browser opens files only, so
@@ -619,7 +573,8 @@ export function webAppManifest(manifest, name, notes = [], dir = null) {
   if (web.protocol_handlers) web.protocol_handlers = web.protocol_handlers.filter((h) => !isWebScheme(h.protocol));
   // A shortcut's `apple` and `android` words are the native bakes' (LLP 1133.023 D11).
   if (web.shortcuts) web.shortcuts = web.shortcuts.map(({ apple, android, ...item }) => item);
-  if (manifest.share_target) web.share_target = webShareTarget(manifest.share_target, notes);
+  const shareTarget = webShareTarget(manifest.share_target, notes);
+  if (shareTarget) web.share_target = shareTarget;
   for (const member of ['background_color', 'theme_color']) {
     delete web[member];
     const { light, dark } = schemeColours(manifest, member), value = (text) => text && (member === 'background_color' ? parseColour(text, member).hex : text);
@@ -636,7 +591,11 @@ export function webAppManifest(manifest, name, notes = [], dir = null) {
   web.lang ??= 'en';
   return web;
 }
-export function nativeManifestMetadata(manifest, platform, target = '', env = process.env, development) { return {...(platform !== 'web' ? nativePackageConfig(manifest, configTarget(platform, target), env, development) : {}),app:manifest.app,host:platform === 'android' ? androidHostMetadata(manifest.host?.android) : manifest.host?.[platform]??{},icons:manifest.icons??[],...(platform === 'ios' && manifest.color_scheme_dark?.icons ? {dark_icons:manifest.color_scheme_dark.icons} : {}),...(platform === 'ios' && manifest.alternate_icons?.length ? {alternate_icons:manifest.alternate_icons} : {}),...(manifest.frame_health ? {frame_health:manifest.frame_health} : {}),...(['macos','ios','android'].includes(platform) && manifest.protocol_handlers?.length ? {protocol_handlers:manifest.protocol_handlers} : {}),...(['ios','android'].includes(platform) && manifest.orientation ? {orientation:manifest.orientation} : {}),...(['macos','ios'].includes(platform) && ['light','dark'].includes(manifest.userInterfaceStyle) ? {userInterfaceStyle:manifest.userInterfaceStyle} : {}),...(['macos','ios'].includes(platform) && manifest.categories ? {categories:manifest.categories} : {}),...linkMetadata(manifest, platform)}; }
+export function nativeManifestMetadata(manifest, platform, target = '', env = process.env, development) {
+  // Absent `share_target` preserves origin/main's Android receipt encoding; record `false` only when `hosts` explicitly excludes Android (LLP 1133.024 D1).
+  const androidShareExcluded = platform === 'android' && manifest.share_target && !shareTargetOn(manifest.share_target, 'android');
+  return {...(platform !== 'web' ? nativePackageConfig(manifest, configTarget(platform, target), env, development) : {}),app:manifest.app,host:platform === 'android' ? androidHostMetadata(manifest.host?.android) : manifest.host?.[platform]??{},icons:manifest.icons??[],...(platform === 'ios' && manifest.color_scheme_dark?.icons ? {dark_icons:manifest.color_scheme_dark.icons} : {}),...(platform === 'ios' && manifest.alternate_icons?.length ? {alternate_icons:manifest.alternate_icons} : {}),...(manifest.frame_health ? {frame_health:manifest.frame_health} : {}),...(['macos','ios','android'].includes(platform) && manifest.protocol_handlers?.length ? {protocol_handlers:manifest.protocol_handlers} : {}),...(['ios','android'].includes(platform) && manifest.orientation ? {orientation:manifest.orientation} : {}),...(['macos','ios'].includes(platform) && ['light','dark'].includes(manifest.userInterfaceStyle) ? {userInterfaceStyle:manifest.userInterfaceStyle} : {}),...(['macos','ios'].includes(platform) && manifest.categories ? {categories:manifest.categories} : {}),...(androidShareExcluded ? {share_target:false} : {}),...linkMetadata(manifest, platform)};
+}
 /** The link claims a binary bakes in (LLP 1038 D8): Apple's derived `applinks:` as signed, so a changed scope alone
  * changes only the origin's file; each Android filter's host and path, so a changed scope is a new APK. */
 const linkMetadata = (manifest, platform) => {
@@ -658,7 +617,7 @@ export function swiftPackagesProblems(value, at, implementation) {
   if (!implementation || !Array.isArray(value)) return value === undefined ? [] : validate(value, remote, at, root);
   return value.flatMap((item, i) => validate(item, item && Object.hasOwn(item, 'path') ? root.$defs.shippedSwiftPackage : remote.items, `${at}[${i}]`, root));
 }
-/** The subset of JSON Schema the manifest's schema uses — type, required, properties, additionalProperties, items, minItems, enum, pattern, minLength, oneOf, $ref into $defs — checked by hand so the reader needs no dependency. Every problem in one pass. */
+/** The subset of JSON Schema the manifest's schema uses — type, required, properties, additionalProperties, items, minItems, maxItems, uniqueItems, enum, pattern, minLength, oneOf, $ref into $defs — checked by hand so the reader needs no dependency. Every problem in one pass. */
 export function validate(value, node, at, root) {
   const problems = [];
   const where = at || '(root)';
@@ -683,6 +642,14 @@ export function validate(value, node, at, root) {
   if (actual === 'number' && (!Number.isFinite(value) || (node.minimum != null && value < node.minimum) || (node.exclusiveMinimum != null && value <= node.exclusiveMinimum) || (node.maximum != null && value > node.maximum))) problems.push(`${where}: outside the allowed numeric range`);
   if (actual === 'array' && node.minItems != null && value.length < node.minItems) problems.push(`${where}: fewer than ${node.minItems} items`);
   if (actual === 'array' && node.maxItems != null && value.length > node.maxItems) problems.push(`${where}: more than ${node.maxItems} items`);
+  if (actual === 'array' && node.uniqueItems && !node['x-uniqueModuleTag']) {
+    const seen = new Set();
+    value.forEach((v, i) => {
+      const key = canonicalBuild(v);
+      if (seen.has(key)) problems.push(`${at}[${i}]: duplicate item ${JSON.stringify(v)}`);
+      else seen.add(key);
+    });
+  }
   if (actual === 'array' && node['x-uniqueModuleTag']) moduleRoster(value, problems);
   if (actual === 'array' && node.items) value.forEach((v, i) => problems.push(...validate(v, node.items, `${at}[${i}]`, root)));
   if (actual === 'object') {
@@ -1110,7 +1077,7 @@ function completeBuild(app, platform, target, graph, messages, roots, env, prepa
     const swiftEnv = {...env, EXACT_APP_COMPOSITION: compat.inputs.store.L === '0' ? 'embedded' : 'updating'}; delete swiftEnv.SDKROOT;
     // Cache SwiftPM's description by manifest, composition and source inventory.
     const tree=(dir)=>readdirSync(dir,{withFileTypes:true}).flatMap((e)=>e.isDirectory()?tree(resolve(dir,e.name)):[resolve(dir,e.name)]).sort();
-    const described=resolve(app.target,'apple-swift',`package-${buildHash(canonicalBuild([readFileSync(resolve(packageRoot,'Package.swift'),'utf8'),swiftEnv.EXACT_APP_COMPOSITION,swiftEnv.EXACT_TESTS??null,swiftEnv.EXACT_WIDGET_GALLERY??null,tree(resolve(packageRoot,'Sources')).map((f)=>relative(packageRoot,f))])).slice(0,16)}.json`);
+    const described=resolve(app.target,'apple-swift',`package-${buildHash(canonicalBuild([readFileSync(resolve(packageRoot,'Package.swift'),'utf8'),swiftEnv.EXACT_APP_COMPOSITION,swiftEnv.EXACT_UPDATE_TRUST??null,swiftEnv.EXACT_ATTACH??null,swiftEnv.EXACT_TESTS??null,swiftEnv.EXACT_WIDGET_GALLERY??null,tree(resolve(packageRoot,'Sources')).map((f)=>relative(packageRoot,f))])).slice(0,16)}.json`);
     if(!existsSync(described)) {
       mkdirSync(dirname(described),{recursive:true});
       writeFileSync(`${described}.${process.pid}.tmp`,buildCommand('swift',['package','--package-path',packageRoot,'describe','--type','json'],app,swiftEnv).stdout);

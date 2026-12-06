@@ -204,7 +204,7 @@ impl<D: DataSource> Presenter<D> {
     /// delivered it, before any routing; the system's predictive Back; a
     /// reader's scroll drag or fling; or a row the keys lifted, which holds no
     /// button (LLP 1094 D9).
-    pub(super) fn interaction_hold(&self) -> Option<&'static str> {
+    pub(crate) fn interaction_hold(&self) -> Option<&'static str> {
         if self.composing_field().is_some() || self.hosted_composing() {
             Some("composition")
         } else if self.pressed != 0 || self.touching || self.surface_pressed() {
@@ -230,6 +230,10 @@ impl<D: DataSource> Presenter<D> {
     /// releases went to another window, and the hardware says so.
     pub fn buttons_released(&mut self, bits: u32) {
         self.pressed &= !bits;
+        self.pointers.cancelled &= !bits;
+        if bits & 1 != 0 {
+            self.agent_contact = crate::agent::contact::AgentContact::None;
+        }
     }
 
     /// A touch as Android's reader says it: 0 down, 1 up, 2 move, 3 its
@@ -445,6 +449,7 @@ impl<D: DataSource> Presenter<D> {
         self.content_region_refuses()?;
         let module = module.or_else(|| self.module.clone());
         let decoded = Plan::decode(plan).map_err(HostError::Plan)?;
+        crate::delivery::within_ceiling(&decoded, &self.compat).map_err(HostError::Asset)?;
         // Preserve live font state until the candidate runner boots successfully.
         let candidate_text = (self.make_text)(&decoded, &self.assets);
         if let Some(reason) = self.assets.take_refusal() {
@@ -506,6 +511,7 @@ impl<D: DataSource> Presenter<D> {
         let started = self.executor.let_go_started(|_| false);
         self.executor = self.host.executor_with(self.start_executor);
         self.host.runner_mut().uploads_started(&started);
+        self.images.reset();
         self.replaced();
         if self.display.new_session() {
             self.painted = false;
@@ -514,8 +520,6 @@ impl<D: DataSource> Presenter<D> {
         self.module = module;
         self.text = candidate_text.clone();
         self.brush.text = candidate_text;
-        self.images.reset();
-        self.packages_publish_to_images();
         self.restore_focus(kept);
         let e = self.after_commit();
         Ok(e)

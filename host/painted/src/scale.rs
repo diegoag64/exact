@@ -163,7 +163,9 @@ impl<D: DataSource> Host<D> {
             }
         }
         let told = size.map(|(w, h)| (f64::from(w), f64::from(h)));
-        let receipt = match self.runner.set_view(told, keyboard.map(f64::from), fold) {
+        let receipt = match self.commit_viewport_basis(size, |r| {
+            r.set_view(told, keyboard.map(f64::from), fold, None, None)
+        }) {
             Ok(receipt) => receipt,
             Err(e) => {
                 let _ = self.runner.kernel_mut().set_env(before.clone());
@@ -238,6 +240,9 @@ impl<D: DataSource> Host<D> {
                 }
             }
             self.observe_layout();
+            if self.restated_motion {
+                self.present();
+            }
             return laid_out.map_or(Ok(true), Err);
         }
         match restyled {
@@ -252,6 +257,105 @@ impl<D: DataSource> Host<D> {
             }
             false => Ok(false),
         }
+    }
+
+    /// Publish the size, scale, display mode and title-bar area of one window frame.
+    pub(crate) fn set_window_display(
+        &mut self,
+        width: f32,
+        height: f32,
+        scale: f32,
+        mode: exact_runner::viewport::DisplayMode,
+        area: Option<exact_kernel::Rect>,
+    ) -> Option<String> {
+        let before = self.runner.kernel().env().titlebar_area;
+        if before != area {
+            let kernel = self.runner.kernel_mut();
+            if let Err(error) = kernel.set_env(kernel.env().with_titlebar_area(area)) {
+                return Some(format!("title bar: {error:?}"));
+            }
+        }
+        let size = (scale.is_finite() && scale > 0.0).then_some((width, height));
+        let receipt = self.commit_viewport_basis(size, |r| {
+            r.set_view(
+                Some((f64::from(width), f64::from(height))),
+                None,
+                None,
+                Some((mode, scale)),
+                None,
+            )
+        });
+        if receipt.is_err() && before != area {
+            let kernel = self.runner.kernel_mut();
+            kernel
+                .set_env(kernel.env().with_titlebar_area(before))
+                .expect("the previous title-bar area was valid");
+            let _ = self.layout_unauthored();
+        }
+        self.fit_viewport(width, height, receipt)
+    }
+
+    pub(super) fn commit_viewport_basis<R, E>(
+        &mut self,
+        size: Option<(f32, f32)>,
+        commit: impl FnOnce(&mut Runner<D>) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let before = self.runner.kernel().viewport_basis();
+        let had_restated = !self.runner.kernel().restated_is_empty();
+        let next = size.filter(|&(w, h)| {
+            w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && before != (w, h)
+        });
+        if let Some((w, h)) = next {
+            let owed = self
+                .runner
+                .kernel_mut()
+                .set_viewport_basis(w, h)
+                .expect("finite positive viewport basis is valid");
+            debug_assert!(!owed, "set_viewport_basis must not owe layout");
+        }
+        let out = commit(&mut self.runner);
+        if out.is_err() && next.is_some() {
+            let k = self.runner.kernel_mut();
+            let owed = k
+                .set_viewport_basis(before.0, before.1)
+                .expect("the previous viewport basis was valid");
+            debug_assert!(!owed, "set_viewport_basis rollback must not owe layout");
+            if !had_restated {
+                let _ = k.take_restated();
+            }
+        }
+        out
+    }
+
+    pub(super) fn fit_viewport(
+        &mut self,
+        width: f32,
+        height: f32,
+        receipt: Result<Option<exact_kernel::CommitReceipt>, exact_runner::RunnerError>,
+    ) -> Option<String> {
+        // @ref LLP 1039 D2 — merge re-answer and relayout, once.
+        let receipt = match receipt {
+            Ok(receipt) => receipt,
+            Err(e) => return Some(format!("viewport: {e:?}")),
+        };
+        self.viewport = (width, height);
+        self.safe_area.owner_snapshot = None;
+        self.presence.snap = true;
+        if let Some(receipt) = receipt {
+            return self.commit(
+                &[Timed {
+                    at_ms: self.now_ms,
+                    receipt,
+                }],
+                None,
+            );
+        }
+        let error = self.layout().err();
+        self.observe_layout();
+        if self.restated_motion {
+            self.present();
+        }
+        error
     }
 
     /// Tell the runner the display's scale: a relayout in one commit where a

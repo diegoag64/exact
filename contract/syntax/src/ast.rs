@@ -2,7 +2,8 @@
 pub use crate::colours::{ColorProfileDecl, DesignSource, ThemeDecl};
 pub use crate::tap::TapForm;
 pub use crate::test_steps::{
-    DragLeg, DuringOp, LayoutOperand, StateComparison, StateOperand, Step, TestDecl, TicketAnswer,
+    DragLeg, DuringOp, FetchCheck, LayoutOperand, StateComparison, StateOperand, Step, TestDecl,
+    TicketAnswer,
 };
 use crate::Span;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,8 +17,8 @@ pub struct NameSpans {
     pub names: BTreeMap<Span, Span>,
     /// Data source name in a resource or send, keyed by its construct.
     pub sources: BTreeMap<Span, Span>,
-    /// The module name a resource or send wrote, where scoping gave it the
-    /// module's program-unique name, keyed by its construct.
+    /// The authored name scoping replaced with a program-unique name (module
+    /// source, style declaration, or `class=` arm), keyed by its construct.
     pub written: BTreeMap<Span, String>,
     /// Authored view ranges for focused symbol lookups, keyed by control
     /// keyword, attribute name or positional expression span.
@@ -132,7 +133,10 @@ impl Component {
     /// to call its actions.
     pub fn hands_on(&self, named: impl Fn(&str) -> bool) -> bool {
         let names = |e: &Expr| matches!(e, Expr::Ident(n, _) | Expr::Call(n, ..) if named(n));
-        self.provides.iter().any(|p| names(&p.expr))
+        self.provides
+            .iter()
+            .chain(&self.exposes)
+            .any(|p| names(&p.expr))
             || Node::walk(&self.view).any(
                 |n| matches!(n, Node::Use { args, .. } if args.iter().any(|a| names(&a.value))),
             )
@@ -539,6 +543,9 @@ pub struct Component {
     /// unless a nearer component's section provides it too. A bare name is
     /// `name = name`; the span is the name's.
     pub provides: Vec<Binding>,
+    /// Bindings listed under `slot` (LLP 1006 §2): same form as `provides`,
+    /// reaching only the `inject`s of components in that use's fill.
+    pub exposes: Vec<Binding>,
     /// Whether the component declares `slot`: the nodes indented under a use
     /// of it fill its `children` node (LLP 1017 P4b).
     pub slot: bool,
@@ -754,16 +761,12 @@ impl Action {
         fn walk<'a>(stmts: &'a [Stmt], call: Option<(&'a str, Span)>, out: &mut Vec<Effect<'a>>) {
             for stmt in stmts {
                 match stmt {
-                    Stmt::Assign { target, span, .. } => out.push(Effect {
+                    Stmt::Assign { target, span, .. }
+                    | Stmt::Forget { target, span }
+                    | Stmt::Send { target, span, .. } => out.push(Effect {
                         target,
                         span: *span,
-                        send: false,
-                        call,
-                    }),
-                    Stmt::Send { target, span, .. } => out.push(Effect {
-                        target,
-                        span: *span,
-                        send: true,
+                        send: matches!(stmt, Stmt::Send { .. }),
                         call,
                     }),
                     Stmt::If {
@@ -807,6 +810,13 @@ pub enum Stmt {
         target: String,
         /// The value.
         expr: Expr,
+        /// Where.
+        span: Span,
+    },
+    /// `forget slot` restores a persisted setting's initializer and removes its key (LLP 1018 D2).
+    Forget {
+        /// The persisted state.
+        target: String,
         /// Where.
         span: Span,
     },
@@ -897,6 +907,7 @@ impl Stmt {
         match self {
             Stmt::Let { span, .. }
             | Stmt::Assign { span, .. }
+            | Stmt::Forget { span, .. }
             | Stmt::Command { span, .. }
             | Stmt::Send { span, .. }
             | Stmt::Refresh { span, .. }

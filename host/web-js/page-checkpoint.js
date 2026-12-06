@@ -2,7 +2,7 @@
 // its adoption slice (LLP 1048.000 D6, LLP 1048.001 D5): linked by a page whose plan renders a document (build.mjs), as
 // only such a page carries any of them.
 import { checkpointFaults } from '../web/faults.js';
-import { clickFromInput } from './navigation.js';
+import { authoredHref, clickFromInput } from './navigation.js';
 import { documents } from './mount.js';
 import { say } from './rt.js';
 import { canonical, documentPath } from './route-pattern.js';
@@ -84,6 +84,10 @@ function capturedPress({ type, event, target }) {
     return true;
   } catch { return false; }
 }
+function replayClick(t, to) {
+  const sample = t.sample ?? (t.type === 'click' && t.event?.type === 'click' ? t.event : undefined);
+  clickFromInput(to, capturedPress(t), sample);
+}
 
 // Whether the app has a page module, which may have heard an act before its copy: false where the build finds none
 // (build.mjs), and such a plan links no `replay`.
@@ -95,7 +99,7 @@ const PAGE_MODULE = true;
 function replay(t, to) {
   globalThis.exact.nativeReplay = true;
   try {
-    if (t.type === 'click') clickFromInput(to, capturedPress(t));
+    if (t.type === 'click') replayClick(t, to);
     else to.dispatchEvent(new Event(t.type, { bubbles: true }));
   } finally { globalThis.exact.nativeReplay = false; }
 }
@@ -132,7 +136,7 @@ function early(rows) {
       // The page module heard an act kept after it connected (`native`) whose event has the copy's type. A key kept
       // as a press was no click to it, so that copy is the first it hears.
       else if (PAGE_MODULE && t.native && (t.event ?? t).type === t.type) replay(t, to);
-      else if (t.type === 'click') clickFromInput(to, capturedPress(t));
+      else if (t.type === 'click') replayClick(t, to);
       else to.dispatchEvent(new Event(t.type, { bubbles: true }));
     }
     // The focus and the pointer may rest on a waiting row, with no sign of either to come.
@@ -159,7 +163,7 @@ function select(from, to) {
 // its text, unless the reader edits it.
 const IDS = ['id', 'data-testid', 'href', 'name', 'aria-label'],
   KINDS = ['data-exact-on', 'type', 'role'];
-const named = e => JSON.stringify([e.localName, [...IDS, ...KINDS].map(k => e.getAttribute(k)),
+const named = e => JSON.stringify([e.localName, [...IDS, ...KINDS].map(k => k === 'href' ? authoredHref(e) : e.getAttribute(k)),
   IDS.some(k => e.hasAttribute(k)) || e.matches('input, textarea, select') ? '' : e.textContent]);
 /** Before the waiting row `old` adopts, where its `nodes` are: each one's name, and its place among its parent's
  * children at each step down from the row's element. Adoption writes the plan's attributes over the rendered ones

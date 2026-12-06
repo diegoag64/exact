@@ -2,7 +2,7 @@
 //! display and accessibility readings.
 //! @ref LLP 1039 D1–D4; LLP 1061 D4; LLP 1069.000 D1; LLP 1078 D2
 
-use exact_plan::Value;
+use exact_plan::{Plan, ResourcesRow, TypeKind, TypesId, Value};
 
 /// Reserved resource source, answered before the app data seam.
 pub const SOURCE: &str = "exactViewport";
@@ -30,12 +30,15 @@ pub const FIELDS: &[&str] = &[
     "verticalViewportSegments",
     "pointer",
     "hover",
+    "anyPointer",
+    "anyHover",
     "gpuTier",
     "accessibilityTextSize",
     "screenReader",
     "update",
     "orientationType",
     "orientationAngle",
+    "fullscreen",
 ];
 
 /// The host's layout viewport, before the first settlement.
@@ -224,7 +227,7 @@ impl ScreenOrientation {
 /// `prefers-color-scheme`. The runner has no policy of its own
 /// (`rules/DEFERRED.md` §Motion): the app reads these and chooses.
 /// @ref LLP 1061 D5; LLP 1069.000 D1
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Eq)]
 pub struct Preferences {
     /// The screen containing the window, when the host has one.
     pub orientation: Option<ScreenOrientation>,
@@ -246,6 +249,9 @@ pub struct Preferences {
     pub pointer: Pointer,
     /// `hover`: whether the primary input can hover.
     pub hover: Hover,
+    /// Additional pointing capabilities beyond `pointer` and `hover` (bits 25–27:
+    /// `EXTRA_COARSE` | `EXTRA_FINE` | `EXTRA_HOVER`; LLP 1069.000 D1).
+    pub extra_input: u8,
     /// `color-gamut`: the widest of `srgb`, `p3`, `rec2020` the display
     /// covers (Media Queries 5 §6.4; LLP 1100 D9).
     pub gamut: Gamut,
@@ -259,6 +265,9 @@ pub struct Preferences {
     pub bold_text: bool,
     /// `update`: how often the output can change once shown.
     pub update: Update,
+    /// The session's window, or on the web the document's root element, holds
+    /// the full screen `exitFullscreen()` leaves (LLP 1039 D7).
+    pub fullscreen: bool,
 }
 
 /// A detected screen reader; inability to detect one never means off.
@@ -460,7 +469,23 @@ impl Contrast {
     }
 }
 
+impl PartialEq for Preferences {
+    fn eq(&self, other: &Self) -> bool {
+        self.bits() == other.bits()
+    }
+}
+
 impl Preferences {
+    /// Bit 0 of `extra_input` (wire bit 25): another coarse pointer is present.
+    pub const EXTRA_COARSE: u8 = 1;
+    /// Bit 1 of `extra_input` (wire bit 26): another fine pointer is present.
+    pub const EXTRA_FINE: u8 = 2;
+    /// Bit 2 of `extra_input` (wire bit 27): another input can hover.
+    pub const EXTRA_HOVER: u8 = 4;
+    /// Wire bits 25–27: the canonical `extra_input` mask in [`Self::bits`].
+    pub(crate) const EXTRA_INPUT_MASK: u32 =
+        ((Self::EXTRA_COARSE | Self::EXTRA_FINE | Self::EXTRA_HOVER) as u32) << 25;
+
     /// No preference stated, a light system: what a host that reads nothing
     /// reports.
     pub const NONE: Preferences = Preferences {
@@ -473,11 +498,13 @@ impl Preferences {
         dark: false,
         pointer: Pointer::Fine,
         hover: Hover::Hover,
+        extra_input: 0,
         gamut: Gamut::Srgb,
         high_dynamic_range: false,
         display_mode: DisplayMode::Standalone,
         bold_text: false,
         update: Update::Fast,
+        fullscreen: false,
     };
 
     /// The hosts' wire form: bit 0 reduced motion, bit 1 reduced
@@ -487,10 +514,12 @@ impl Preferences {
     /// (0 sRGB, 1 P3, 2 rec2020), bit 10 a high dynamic range, bits 11–13
     /// the [`DisplayMode`] discriminant, bit 14 Bold Text, bits 15–16
     /// `update` (0 `fast`, 1 `slow`, 2 `none`), bits 17–18 screen reader
-    /// (0 unknown, 1 off, 2 on), bit 19 Android's large-text range, bits 20–24 the screen orientation.
-    /// Zero is a mouse's `fine` and `hover` on a screen.
+    /// (0 unknown, 1 off, 2 on), bit 19 Android's large-text range, bits 20–24 the screen orientation,
+    /// bits 25–27 additional `any-pointer: coarse`, `any-pointer: fine` and `any-hover: hover`,
+    /// bit 28 the window's full screen.
+    /// Zero is a mouse's `fine` and `hover` (`["fine"]`, `hover`) on a screen.
     pub fn from_bits(bits: u32) -> Self {
-        Self {
+        let mut prefs = Self {
             orientation: ScreenOrientation::from_code(bits >> 20),
             screen_reader: ScreenReader::from_bits((bits >> 17) & 3),
             accessibility_text_size: bits & (1 << 19) != 0,
@@ -513,6 +542,7 @@ impl Preferences {
             } else {
                 Hover::Hover
             },
+            extra_input: ((bits >> 25) & 7) as u8,
             gamut: match (bits >> 8) & 3 {
                 1 => Gamut::P3,
                 2 | 3 => Gamut::Rec2020,
@@ -526,7 +556,47 @@ impl Preferences {
                 2 | 3 => Update::None,
                 _ => Update::Fast,
             },
+            fullscreen: bits & (1 << 28) != 0,
+        };
+        prefs.extra_input &= !prefs.primary_input_mask();
+        prefs
+    }
+
+    fn primary_input_mask(self) -> u8 {
+        let pointer = match self.pointer {
+            Pointer::Coarse => Self::EXTRA_COARSE,
+            Pointer::Fine => Self::EXTRA_FINE,
+            Pointer::None => 0,
+        };
+        pointer
+            | if self.hover == Hover::Hover {
+                Self::EXTRA_HOVER
+            } else {
+                0
+            }
+    }
+
+    /// Derive `(anyPointer, anyHover)` from the primary pair joined with `extra_input`
+    /// (LLP 1069.000 D1). `Viewport::field` is its only caller.
+    fn any_input(self) -> (Vec<Value>, Hover) {
+        let mask = (self.extra_input & 7) | self.primary_input_mask();
+        let mut pointers = Vec::with_capacity(2);
+        if mask & Self::EXTRA_COARSE != 0 {
+            pointers.push(Value::str("coarse"));
         }
+        if mask & Self::EXTRA_FINE != 0 {
+            pointers.push(Value::str("fine"));
+        }
+        let hover = if mask & Self::EXTRA_HOVER != 0 {
+            Hover::Hover
+        } else {
+            Hover::None
+        };
+        debug_assert!(
+            self.pointer == Pointer::None || pointers.contains(&Value::str(self.pointer.keyword()))
+        );
+        debug_assert!(self.hover != Hover::Hover || hover == Hover::Hover);
+        (pointers, hover)
     }
 
     /// The inverse of [`Preferences::from_bits`].
@@ -537,6 +607,9 @@ impl Preferences {
             Contrast::Less => 8,
             Contrast::Custom => 12,
         };
+        let extra = self.extra_input & !self.primary_input_mask() & 7;
+        debug_assert_eq!(extra & !7, 0);
+        debug_assert_eq!(extra & self.primary_input_mask(), 0);
         u32::from(self.reduced_motion)
             | (self.orientation.map_or(0, ScreenOrientation::code) << 20)
             | ((self.screen_reader as u32) << 17)
@@ -550,6 +623,7 @@ impl Preferences {
                 Pointer::None => 64,
             }
             | (u32::from(self.hover == Hover::None) << 7)
+            | (u32::from(extra) << 25)
             | (match self.gamut {
                 Gamut::Srgb => 0,
                 Gamut::P3 => 1,
@@ -563,6 +637,7 @@ impl Preferences {
                 Update::Slow => 1,
                 Update::None => 2,
             } << 15)
+            | (u32::from(self.fullscreen) << 28)
     }
 
     /// `"light"` or `"dark"`, CSS's words for the system's scheme.
@@ -645,14 +720,75 @@ impl Viewport {
                 "standard"
             })),
             "displayMode" => Some(Value::str(self.preferences.display_mode.keyword())),
+            "fullscreen" => Some(Value::Bool(self.preferences.fullscreen)),
             "devicePosture" => Some(Value::str(self.fold.posture.keyword())),
             "horizontalViewportSegments" => Some(Value::Number(f64::from(self.fold.cols))),
             "verticalViewportSegments" => Some(Value::Number(f64::from(self.fold.rows))),
             "pointer" => Some(Value::str(self.preferences.pointer.keyword())),
             "hover" => Some(Value::str(self.preferences.hover.keyword())),
+            "anyPointer" => Some(Value::list(self.preferences.any_input().0)),
+            "anyHover" => Some(Value::str(self.preferences.any_input().1.keyword())),
             "update" => Some(Value::str(self.preferences.update.keyword())),
             _ => None,
         }
+    }
+}
+
+const SAFE_AREA: [&str; 4] = [
+    "safeAreaTop",
+    "safeAreaRight",
+    "safeAreaBottom",
+    "safeAreaLeft",
+];
+
+/// Expected type name of an `exactViewport()` field (`FIELDS`), or `None` if unknown.
+pub fn field_type(name: &str) -> Option<&'static str> {
+    match name {
+        _ if SAFE_AREA.contains(&name) => Some("number"),
+        "accessibilityTextSize" => Some("bool"),
+        "gpuTier" => Some("string"),
+        "segments" => Some("segments"),
+        _ => Some(match Viewport::default().field(name)? {
+            Value::Number(_) => "number",
+            Value::Bool(_) => "bool",
+            Value::Option(_) => "option<number>",
+            Value::List(_) => "string[]",
+            _ => "string",
+        }),
+    }
+}
+
+/// Whether `ty` is a record declaring `field`.
+pub fn type_has_field(plan: &Plan, ty: TypesId, field: &str) -> bool {
+    let t = plan.type_(ty);
+    let has = |f| plan.str(plan.field(f).name) == field;
+    t.kind == TypeKind::Record && t.fields.iter().any(has)
+}
+
+/// Whether `plan` has an `exactViewport()` reader declaring `fullscreen` (LLP 1039 D7).
+pub fn plan_reads_fullscreen(plan: &Plan) -> bool {
+    plan.resources
+        .iter()
+        .any(|r| plan.str(r.source) == SOURCE && type_has_field(plan, r.ty, "fullscreen"))
+}
+
+/// Validate an `exactViewport()` resource's arguments and field types against
+/// a sample answer before boot, including gated (`when`) readers.
+pub fn validate_resource(plan: &Plan, row: &ResourcesRow) -> Result<(), crate::RunnerError> {
+    use crate::{DataError, RunnerError};
+    let resource = plan.str(row.name).to_string();
+    let sample = Viewport {
+        device_pixel_ratio: Some(1.0),
+        ..Viewport::default()
+    };
+    match Geometry::default().answer(plan, row, sample, crate::Page::default().gpu_tier(), false) {
+        Ok(v) if v.conforms(plan, row.ty) => Ok(()),
+        Ok(v) => Err(RunnerError::Shape {
+            resource,
+            why: crate::conform::mismatch(plan, &v, row.ty),
+        }),
+        Err(DataError::Unavailable(why)) => Err(RunnerError::Shape { resource, why }),
+        Err(error) => Err(RunnerError::Data { resource, error }),
     }
 }
 
@@ -806,6 +942,51 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_uses_bit_28_and_defaults_false() {
+        assert!(FIELDS.contains(&"fullscreen"));
+        assert_eq!(
+            Viewport::default().field("fullscreen"),
+            Some(Value::Bool(false))
+        );
+        assert!(!Preferences::default().fullscreen);
+        assert_eq!(Preferences::NONE.bits() & (1 << 28), 0);
+        let full = Preferences::from_bits(1 << 28);
+        assert!(full.fullscreen);
+        assert_eq!(full.bits(), 1 << 28);
+        assert_eq!(
+            Viewport {
+                preferences: full,
+                ..Viewport::default()
+            }
+            .field("fullscreen"),
+            Some(Value::Bool(true))
+        );
+        // Bit 28 stays independent of displayMode and every lower preference bit.
+        let combined = Preferences {
+            fullscreen: true,
+            display_mode: super::DisplayMode::Browser,
+            reduced_motion: true,
+            dark: true,
+            extra_input: Preferences::EXTRA_COARSE,
+            ..Preferences::NONE
+        };
+        assert_eq!(Preferences::from_bits(combined.bits()), combined);
+        assert!(!Preferences::from_bits(2 << 11).fullscreen);
+        assert!(!Preferences::from_bits(1 << 25).fullscreen);
+    }
+
+    #[test]
+    fn validate_resource_uses_default_gpu_tier_for_enum_shapes() {
+        use exact_plan::builder::PlanBuilder;
+        let mut b = PlanBuilder::new(0, 1);
+        let tier = b.string_enum(&["low".into(), "mid".into(), "high".into()]);
+        let vp = b.record("Viewport", &[("gpuTier", tier)]);
+        b.resource("viewport", super::SOURCE, &[], vp, None);
+        let plan = b.finish().unwrap();
+        super::validate_resource(&plan, &plan.resources[0]).unwrap();
+    }
+
+    #[test]
     fn bits_round_trip() {
         assert_eq!(Preferences::from_bits(0), Preferences::NONE);
         for bits in 0..32 {
@@ -890,10 +1071,84 @@ mod tests {
             assert_eq!(Preferences::from_bits(bits).bits(), bits);
         }
     }
+
+    #[test]
+    fn any_pointer_and_any_hover_table_and_canonical_equality() {
+        use super::Hover;
+        assert!(FIELDS.contains(&"anyPointer") && FIELDS.contains(&"anyHover"));
+        let zero = Viewport {
+            preferences: Preferences::from_bits(0),
+            ..Viewport::default()
+        };
+        assert_eq!(
+            zero.field("anyPointer"),
+            Some(Value::list(vec![Value::str("fine")]))
+        );
+        assert_eq!(zero.field("anyHover"), Some(Value::str("hover")));
+
+        let mut cases = Vec::new();
+        for (p_bits, primary) in [
+            (0u32, Pointer::Fine),
+            (32, Pointer::Coarse),
+            (64, Pointer::None),
+        ] {
+            for (h_bits, hover) in [(0u32, Hover::Hover), (128, Hover::None)] {
+                for extra in 0u32..8 {
+                    let raw = p_bits | h_bits | (extra << 25);
+                    let from_raw = Preferences::from_bits(raw);
+                    let literal = Preferences {
+                        pointer: primary,
+                        hover,
+                        extra_input: extra as u8,
+                        ..Preferences::NONE
+                    };
+                    assert_eq!(from_raw.pointer, primary);
+                    assert_eq!(from_raw.hover, hover);
+                    assert_eq!(from_raw, literal, "raw={raw:#x}");
+                    assert_eq!(from_raw.bits(), literal.bits(), "raw={raw:#x}");
+                    assert_eq!(Preferences::from_bits(from_raw.bits()), from_raw);
+                    let expect_coarse = primary == Pointer::Coarse || (extra & 1 != 0);
+                    let expect_fine = primary == Pointer::Fine || (extra & 2 != 0);
+                    let expect_hover = hover == Hover::Hover || (extra & 4 != 0);
+                    let mut list = Vec::new();
+                    if expect_coarse {
+                        list.push(Value::str("coarse"));
+                    }
+                    if expect_fine {
+                        list.push(Value::str("fine"));
+                    }
+                    let expected_hover = if expect_hover { "hover" } else { "none" };
+                    for prefs in [from_raw, literal] {
+                        let v = Viewport {
+                            preferences: prefs,
+                            ..Viewport::default()
+                        };
+                        assert_eq!(v.field("anyPointer"), Some(Value::list(list.clone())));
+                        assert_eq!(v.field("anyHover"), Some(Value::str(expected_hover)));
+                    }
+                    cases.push((from_raw, literal, (primary, hover, list, expected_hover)));
+                }
+            }
+        }
+        assert_eq!(cases.len(), 48);
+        for (a_raw, a_lit, a_ans) in &cases {
+            for (b_raw, b_lit, b_ans) in &cases {
+                if a_ans == b_ans {
+                    assert_eq!(a_raw, b_raw);
+                    assert_eq!(a_lit, b_lit);
+                    assert_eq!(a_raw.bits(), b_raw.bits());
+                    assert_eq!(a_lit.bits(), b_lit.bits());
+                } else {
+                    assert_ne!(a_raw, b_raw);
+                    assert_ne!(a_raw.bits(), b_raw.bits());
+                }
+            }
+        }
+    }
 }
 
 /// The kernel environment last published to viewport readers.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct Geometry {
     pub insets: [f32; 4],
     pub segments: Vec<exact_kernel::Rect>,
@@ -926,15 +1181,7 @@ impl Geometry {
         name: &str,
         viewport: Viewport,
     ) -> Result<Option<Value>, crate::DataError> {
-        if let Some(i) = [
-            "safeAreaTop",
-            "safeAreaRight",
-            "safeAreaBottom",
-            "safeAreaLeft",
-        ]
-        .iter()
-        .position(|n| *n == name)
-        {
+        if let Some(i) = SAFE_AREA.iter().position(|n| *n == name) {
             return Ok(Some(Value::Number(self.insets[i] as f64)));
         }
         if name != "segments" {
@@ -982,5 +1229,41 @@ impl Geometry {
                 .collect()
         };
         Ok(Some(Value::list(values)))
+    }
+
+    pub(crate) fn answer(
+        &self,
+        plan: &Plan,
+        row: &ResourcesRow,
+        viewport: Viewport,
+        gpu_tier: &str,
+        a11y: bool,
+    ) -> Result<Value, crate::DataError> {
+        use crate::DataError::{BadArguments, Unavailable};
+        if row.args.len > 0 {
+            return Err(BadArguments(format!("{SOURCE} takes no arguments")));
+        }
+        let ty = plan.type_(row.ty);
+        if ty.kind != TypeKind::Record {
+            return Err(Unavailable(format!(
+                "{SOURCE} answers a record; this one is declared `{}`",
+                plan.str(ty.name)
+            )));
+        }
+        ty.fields
+            .iter()
+            .map(|f| {
+                let (name, fty) = (plan.str(plan.field(f).name), plan.field(f).ty);
+                let val = match name {
+                    "gpuTier" => Some(Value::str(gpu_tier)),
+                    "accessibilityTextSize" => Some(Value::Bool(a11y)),
+                    _ => self
+                        .field(plan, fty, name, viewport)?
+                        .or_else(|| viewport.field(name)),
+                };
+                val.ok_or_else(|| Unavailable(format!("{SOURCE} has no field `{name}`")))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::record)
     }
 }

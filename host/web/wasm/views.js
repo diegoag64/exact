@@ -1,7 +1,7 @@
 import { symbolSize, symbolPlaceholder, symbolMask, syncSymbolPlaceholder, symbolFit, tintFits } from "../symbol-geometry.js";
 import { downForDrag, dragPathFrom, elementOf, observeDragInput, pressedAt } from "../drag-input.js";
-import { picker, track, iframeLoading, localAssetURL, host, agentMode, pageFacts, pageNative, loadAfterPaint, moduleReady, views, writeIn, now, afterNativePaint, log, retiredViews, lists, root, encoder, readOut, imageProbes, inflight, IMAGE_ERROR, CORS_ERROR, heldValues, composing, loadDecorations, markupPending, scrollDocs, followScroll, pendingScrolls, DATA_LIMIT, authoredDisabled, holdWake, holdOrientation } from "../glue.js";
-import { resolveShortcuts, pageGivenFiles, commitGuestOrigin, frameURL, refuseURL, fieldText, replaceFieldText, valuedControl, renderMarkup, editMenu, inertAncestor, contextAt, liveById, navigates, navigableURL, linkHref, dataURL, settleValue, fitVisualViewport } from "../navigation.js";
+import { picker, documentsGlue, track, iframeLoading, localAssetURL, host, agentMode, pageFacts, pageNative, loadAfterPaint, moduleReady, views, writeIn, now, afterNativePaint, log, retiredViews, lists, root, encoder, readOut, imageProbes, inflight, IMAGE_ERROR, CORS_ERROR, heldValues, composing, loadDecorations, markupPending, scrollDocs, followScroll, pendingScrolls, DATA_LIMIT, authoredDisabled, holdWake, holdOrientation } from "../glue.js";
+import { resolveShortcuts, pageGivenFiles, commitGuestOrigin, frameURL, refuseURL, fieldText, replaceFieldText, valuedControl, renderMarkup, editMenu, inertAncestor, contextAt, liveById, navigates, navigableURL, linkHref, htmlAnchor, writeLinkHref, dataURL, settleValue, fitVisualViewport } from "../navigation.js";
 import { send } from "./commit.js";
 import { attach } from "./input.js";
 import { loadOnce } from '../load-once.js';
@@ -321,6 +321,7 @@ export function syncMarkup(el) {
     install(el, {
       live,
       replace(node) {
+        views.get(id)?.exactDrop?.retire();
         views.get(id)?.exactUnload?.abort();
         views.get(id)?.exactIntersect?.();
         views.set(id, node);
@@ -439,8 +440,16 @@ export function writeDraggable(el, value) {
 
 export function applyProps(el, set, clear, adopting = false) {
   syncMedia(el, set, clear);
+  const row = set?.["data-listitemkey"] !== undefined || el.$listPosition !== undefined;
+  if (row && (!el.$listPosition || set?.["aria-posinset"] !== undefined || set?.["aria-setsize"] !== undefined)) {
+    const [position, count] = el.$listPosition ?? [];
+    el.$listPosition = [set?.["aria-posinset"] ?? position, set?.["aria-setsize"] ?? count];
+  }
   if (set && "data-scrolldocument" in set) {
     scrollDocs.add(el);
+  }
+  if (set && "data-hatch" in set && (!host.hatchWords || host.hatchWords.includes(set["data-hatch"]))) {
+    el.$exactHatch = true;
   }
   let sandboxChanged = false;
   for (const name of clear || []) {
@@ -493,6 +502,8 @@ export function applyProps(el, set, clear, adopting = false) {
     } else if (name === "inert") {
       el.authoredInert = false;
       el.inert = false;
+    } else if (name === "href" && htmlAnchor(el)) {
+      writeLinkHref(el, null);
     } else {
       el.removeAttribute(name);
     }
@@ -506,6 +517,7 @@ export function applyProps(el, set, clear, adopting = false) {
     }
   }
   for (const [name, value] of Object.entries(set || {})) {
+    if (row && (name === "role" || name === "aria-posinset" || name === "aria-setsize")) continue;
     if (el instanceof HTMLImageElement && (name === "decoding" || name === "loading")) {
       continue;
     }
@@ -628,7 +640,10 @@ export function applyProps(el, set, clear, adopting = false) {
       }
       // kept: the sandbox decides a `data:` one
       if (navigates(el, name) && !(name === "src" ? frameURL(value, "sandbox" in set ? set.sandbox : el.getAttribute("sandbox")) : navigableURL(value))) {
+        if (name === "href" && htmlAnchor(el)) writeLinkHref(el, null);
         refuseURL(el, name, value);
+      } else if (name === "href" && htmlAnchor(el)) {
+        writeLinkHref(el, value, v);
       } else if (!same && v !== null) {
         el.setAttribute(name, v);
       }
@@ -658,6 +673,14 @@ export function applyProps(el, set, clear, adopting = false) {
   // a valued control shows its committed value when it changes, not another prop (LLP 1069.001 D4, amended)
   if (set && ("viewportFit" in set || "interactiveWidget" in set) || clear?.some((n) => n === "viewportFit" || n === "interactiveWidget")) {
     syncViewportFit();
+  }
+  if (set && ("data-dropaccept" in set || "data-dropreject" in set || "data-springload" in set)
+    || clear?.some((n) => n === "data-dropaccept" || n === "data-dropreject" || n === "data-springload")) {
+    if (globalThis.exact?.documents?.refreshDrag) globalThis.exact.documents.refreshDrag(el);
+    else {
+      (el.ownerDocument ?? globalThis.document)?.[Symbol.for("exact.earlyDragState")]?.owe?.(true);
+      if (set && set["data-springload"] && set["data-springload"] !== "false") documentsGlue().then(() => globalThis.exact.documents.refreshDrag(el));
+    }
   }
   if (set && "data-exact-wakelock" in set && !host.wakeLock) {
     holdWake();

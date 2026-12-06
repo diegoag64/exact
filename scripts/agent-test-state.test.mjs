@@ -1,15 +1,18 @@
 import { test, expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { failureMark, runTests, stateExpectation, stateHolds, unarranged } from './agent-test.mjs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { HOST_DEV, cargoEnvironment, injectedProfiles, resolveApp } from './app.mjs';
+import { failureMark, propertyHolds, runTests, stateExpectation, stateHolds, unarranged } from './agent-test.mjs';
+import { needsReveal } from './agent-test-state.mjs';
 import { open } from './agent.mjs';
 import { serveBuildTree } from '../host/web/serve.mjs';
 import { fileURLToPath } from 'node:url';
-import { engineTests } from './coverage.mjs';
+import { engineTests, notApplicable } from './coverage.mjs';
 
 const engineTest = await engineTests(['chromium']);
+const linuxHostTest = notApplicable(['darwin', 'linux'].includes(process.platform) ? null : 'headless Linux host runs on macOS and Linux');
 
 test('script state equality compares lists and records structurally', () => {
   const holds = (got, value) => stateHolds(got, { comparison: 'equal', value });
@@ -31,6 +34,26 @@ test('script state equality compares lists and records structurally', () => {
   expect(stateHolds([{ id: 'one' }, { id: 'two' }], { comparison: 'not-equal', value: [{ id: 'two' }, { id: 'one' }] })).toBe(true);
   expect(stateHolds({ id: 'one', n: 2 }, { comparison: 'not-equal', value: { n: 2, id: 'one' } })).toBe(false);
   expect(stateHolds({ id: 'one' }, { comparison: 'in', value: [{ id: 'one' }] })).toBe(true);
+});
+
+test('always predicates preserve JSON types, option kinds and the previous state', () => {
+  const state = { slots: { n: 2, flag: false, absent: null, answer: { ok: true }, empty: [], text: '2' }, derives: { doubled: 4 } };
+  const check = (name, test, rest = {}, previous) => propertyHolds({ name, test, ...rest }, state, previous);
+  expect(check('n', 'whole')).toBe(true);
+  expect(check('text', 'whole')).toBe(false);
+  expect(check('doubled', 'at-least', { number: 4 })).toBe(true);
+  expect(check('doubled', 'at-most', { number: 3 })).toBe(false);
+  expect(check('text', 'at-least', { number: 1 })).toBe(false);
+  expect(check('n', 'in', { values: [{ kind: 'number', value: 2 }] })).toBe(true);
+  expect(check('text', 'in', { values: [{ kind: 'number', value: 2 }] })).toBe(false);
+  expect(check('absent', 'in', { values: [{ kind: 'none' }] })).toBe(true);
+  expect(check('answer', 'in', { values: [{ kind: 'some' }] })).toBe(true);
+  expect(check('absent', 'in', { values: [{ kind: 'some' }] })).toBe(false);
+  expect(check('empty', 'equal', { value: { kind: 'empty-list' } })).toBe(true);
+  expect(check('missing', 'in', { values: [{ kind: 'some' }] })).toBe(false);
+  expect(check('flag', 'stays', { value: { kind: 'bool', value: true } }, { slots: { flag: true } })).toBe(false);
+  expect(check('flag', 'stays', { value: { kind: 'bool', value: true } }, { slots: { flag: false } })).toBe(true);
+  expect(check('flag', 'stays', { value: { kind: 'bool', value: true } })).toBe(true);
 });
 
 engineTest.chromium('authored state comparisons resolve literals and paths and report both values', async () => {
@@ -500,6 +523,198 @@ test "held exactTimeout and AbortSignal.timeout skip clock settle and fire on cl
   } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
 }, 180_000);
 
+function writeSetCookieFixture(dir, crateName) {
+  const file = join(dir, 'app.test.contract');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'app.json'), JSON.stringify({
+    name: 'Cookie Fixture',
+    app: { id: `test.${crateName}`, name: 'Cookie Fixture' },
+    host: { web: {}, linux: {} },
+    deploy: { store: { web: '0', linux: '0' } },
+    rust: false,
+  }));
+  writeFileSync(join(dir, 'app.contract'), `shape Session
+  accountId: string
+  cookie: string
+component App
+  state mode = "idle"
+  state rev = 0
+  resource session = verify(mode, rev) as shape Session
+  action signIn
+    mode = "fetch"
+    rev = rev + 1
+  action signInMulti
+    mode = "multi"
+    rev = rev + 1
+  action signInStream
+    mode = "stream"
+    rev = rev + 1
+  view
+    column
+      text session.accountId testId="account"
+      text session.cookie testId="cookie"
+      button "Sign in" testId="signin" press=signIn
+      button "Multi" testId="multi" press=signInMulti
+      button "Stream" testId="stream" press=signInStream
+`);
+  writeFileSync(join(dir, 'app.ts'), `export const grants = 'net.fetch http://127.0.0.1:4311';
+export async function answer(_source: string, args: unknown[]) {
+  const mode = args[0] as string;
+  if (mode === 'idle') return { accountId: 'signed-out', cookie: '' };
+  if (mode === 'stream') {
+    let cookies = '';
+    return fetch('http://127.0.0.1:4311/v1/auth/stream', {
+      method: 'POST',
+      exactStreamOpen: true,
+      exactStream(ev: any) {
+        if (ev.type === 'open') {
+          cookies = ev.headers.getSetCookie().join('|');
+          return { accountId: 'stream-open', cookie: cookies };
+        }
+        return { accountId: 'stream-' + ev.type, cookie: cookies };
+      },
+    });
+  }
+  const path = mode === 'multi' ? '/v1/auth/multi' : '/v1/auth/email-otp/verify';
+  const res = (await fetch('http://127.0.0.1:4311' + path, { method: 'POST' })) as any;
+  const body = (await res.json()) as { account_id: string };
+  const sc = res.headers.getSetCookie().join('|');
+  const sc2 = res.headers.get('set-cookie2') ?? '';
+  return { accountId: body.account_id, cookie: sc2 ? sc + '|2:' + sc2 : sc };
+}
+`);
+  writeFileSync(file, `test "a sign-in keeps the session cookie" on linux
+  answer fetch "http://127.0.0.1:4311/v1/auth/email-otp/verify" method POST with 200 header "set-cookie" "app.session=tok; Path=/; HttpOnly" {"account_id":"a1"}
+  tap "signin"
+  clock data
+  expect text "account" == "a1"
+  expect text "cookie" == "app.session=tok; Path=/; HttpOnly"
+  reload
+  tap "signin"
+  clock data
+  expect text "cookie" == "app.session=tok; Path=/; HttpOnly"
+  expect no failures
+test "repeated set-cookie, set-cookie2 and stream cookies survive reload" on linux
+  answer fetch "http://127.0.0.1:4311/v1/auth/multi" method POST with 200 header "set-cookie" "sid=1; HttpOnly" header "set-cookie" "csrf=2; SameSite=Strict" header "set-cookie2" "old=3" {"account_id":"a2"}
+  answer stream "http://127.0.0.1:4311/v1/auth/stream" method POST with 200 header "set-cookie" "s1=a" header "set-cookie" "s2=b"
+    event "ok" after 0
+    end after 100
+  tap "multi"
+  clock data
+  expect text "account" == "a2"
+  expect text "cookie" == "sid=1; HttpOnly|csrf=2; SameSite=Strict|2:old=3"
+  tap "stream"
+  clock data
+  expect text "cookie" == "s1=a|s2=b"
+  reload
+  tap "multi"
+  clock data
+  expect text "cookie" == "sid=1; HttpOnly|csrf=2; SameSite=Strict|2:old=3"
+  expect no failures
+test "unscoped set-cookie fixture"
+  answer fetch "http://127.0.0.1:4311/v1/auth/email-otp/verify" method POST with 200 header "set-cookie" "app.session=tok; Path=/; HttpOnly" {"account_id":"a1"}
+  tap "signin"
+  clock data
+  expect text "cookie" == "app.session=tok; Path=/; HttpOnly"
+  expect no failures
+test "web mid-test set-cookie fixture" on web
+  clock data
+  answer fetch "http://127.0.0.1:4311/v1/auth/email-otp/verify" method POST with 200 header "set-cookie" "app.session=tok; Path=/; HttpOnly" {"account_id":"a1"}
+test "web stream set-cookie fixture" on web
+  answer stream "http://127.0.0.1:4311/v1/auth/stream" method POST with 200 header "set-cookie" "s1=a"
+    end after 0
+test "web with prefer platform ios refuses set-cookie" on web
+  prefer platform ios
+  answer fetch "http://127.0.0.1:4311/v1/auth/email-otp/verify" method POST with 200 header "set-cookie" "app.session=tok; Path=/; HttpOnly" {"account_id":"a1"}
+`);
+  return file;
+}
+
+linuxHostTest('set-cookie fixtures pass on headless Linux (#3525)', async () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const targetDir = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : resolve(root, 'target');
+  mkdirSync(join(root, 'target'), { recursive: true });
+  const home = mkdtempSync(join(root, 'target', 'set-cookie-linux-'));
+  const crateName = `cookie-${home.split('-').at(-1).toLowerCase()}`;
+  const dir = join(home, crateName);
+  const prevTarget = process.env.CARGO_TARGET_DIR;
+  let linuxBin = '', testFailed = false, cleanError = null;
+  try {
+    const file = writeSetCookieFixture(dir, crateName);
+    const linuxBuild = spawnSync(process.execPath, ['scripts/build-linux.mjs', dir], {
+      cwd: root,
+      env: { ...process.env, EXACT_APP_DIR: dir, CARGO_TARGET_DIR: targetDir },
+      encoding: 'utf8',
+      timeout: 300_000,
+    });
+    expect(linuxBuild.status, linuxBuild.stdout + linuxBuild.stderr).toBe(0);
+    linuxBin = linuxBuild.stdout.trim().split('\n').find(l => l.endsWith(`/${crateName}-linux`)) ?? '';
+
+    process.env.CARGO_TARGET_DIR = targetDir;
+    const linuxResult = await runTests({ host: 'linux', app: dir, file, atEnd: async (_s, end) => ({ launch: end.launch }) });
+    expect([linuxResult.passed, linuxResult.failed, linuxResult.skipped]).toEqual([3, 0, 3]);
+    expect(linuxResult.results.slice(0, 3).map(t => t.failures)).toEqual([[], [], []]);
+    expect(linuxResult.results.slice(0, 3).map(t => t.end?.error)).toEqual([undefined, undefined, undefined]);
+    expect(linuxResult.results.slice(3).map(t => t.skipped)).toEqual(['on web', 'on web', 'on web']);
+  } catch (error) {
+    testFailed = true;
+    throw error;
+  } finally {
+    if (prevTarget === undefined) delete process.env.CARGO_TARGET_DIR;
+    else process.env.CARGO_TARGET_DIR = prevTarget;
+    const shells = join(dir, '.exact', 'shells');
+    if (existsSync(join(shells, 'Cargo.toml'))) {
+      const builtApp = resolveApp(dir, { useOutput: false });
+      const cleaned = spawnSync(
+        'cargo',
+        ['clean', '--offline', ...injectedProfiles(builtApp), '--profile', HOST_DEV, '-p', builtApp.crate('linux')],
+        { cwd: builtApp.workspace, env: cargoEnvironment({ ...process.env, CARGO_TARGET_DIR: targetDir }), encoding: 'utf8', timeout: 60_000 },
+      );
+      if (cleaned.status !== 0) cleanError = new Error(`cargo clean -p ${builtApp.crate('linux')} failed (${cleaned.status}): ${cleaned.stderr || cleaned.stdout}`);
+      else if (existsSync(join(targetDir, 'host-dev', 'build', builtApp.crate('linux')))) cleanError = new Error(`cargo clean -p ${builtApp.crate('linux')} left ${join(targetDir, 'host-dev', 'build', builtApp.crate('linux'))}`);
+    }
+    if (linuxBin) for (const suffix of ['', '.d', '.settings.json']) rmSync(linuxBin + suffix, { force: true });
+    rmSync(join(targetDir, 'host-dev', `test.${crateName}.desktop`), { force: true });
+    rmSync(join(targetDir, '.exact-crates', crateName), { force: true });
+    rmSync(home, { recursive: true, force: true });
+    if (cleanError && !testFailed) throw cleanError;
+  }
+}, 360_000);
+
+engineTest.chromium('set-cookie fixtures are refused on web (#3525)', async () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const targetDir = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : resolve(root, 'target');
+  mkdirSync(join(root, 'target'), { recursive: true });
+  const dir = mkdtempSync(join(root, 'target', 'set-cookie-web-'));
+  const dist = join(dir, 'dist');
+  const server = createServer((req, res) => serveBuildTree(dist, req, res));
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const appOrigin = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const file = writeSetCookieFixture(dir, 'cookie-web');
+    const webBuild = spawnSync(process.execPath, ['host/web-js/build.mjs', 'cookie-web', '--out', dist, '--render', 'none'], {
+      cwd: root,
+      env: { ...process.env, EXACT_APP_DIR: dir, CARGO_TARGET_DIR: targetDir },
+      encoding: 'utf8',
+      timeout: 150_000,
+    });
+    expect(webBuild.status, webBuild.stdout + webBuild.stderr).toBe(0);
+
+    const webResult = await runTests({ host: 'web', app: dir, file, webDist: dist, url: `${appOrigin}/` });
+    expect([webResult.passed, webResult.failed, webResult.skipped]).toEqual([0, 4, 2]);
+    expect(webResult.results.slice(0, 2).map(t => t.skipped)).toEqual(['on linux', 'on linux']);
+    const fetchRefusal = 'answer fetch: set-cookie and set-cookie2 headers cannot be exposed on the web host; scope cookie tests to native hosts';
+    const streamRefusal = 'answer stream: set-cookie and set-cookie2 headers cannot be exposed on the web host; scope cookie tests to native hosts';
+    expect(webResult.results[2].failures[0]).toContain(fetchRefusal);
+    expect(webResult.results[3].failures[0]).toContain(fetchRefusal);
+    expect(webResult.results[4].failures[0]).toContain(streamRefusal);
+    expect(webResult.results[5].failures[0]).toContain(fetchRefusal);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 180_000);
+
 const treeText = async (session, id) => (await session.tree(id, { shallow: true })).nodes[0].props.text;
 const insetCSS = session => session.carrier.evaluate("getComputedStyle(document.querySelector('[data-testid=insets]')).paddingTop");
 
@@ -589,4 +804,148 @@ component App
     await session?.close();
     rmSync(dir, { recursive: true, force: true });
   }
+}, 180_000);
+
+test('dotted state paths separate records, redact revealed reads, and bound the mask walk (#3527)', () => {
+  const reply = { slots: { badge: 7 }, derives: {}, resources: {}, badge: 3, notifications: [{ title: 'Ready' }] };
+  const masked = { slots: { pw: '•••', other: 'ok' }, derives: {}, resources: {}, badge: null };
+  const rev = { slots: { pw: 'hunter2', other: 'ok', items: ['hunter2', 'ok'], n: 1 }, derives: {}, resources: {} };
+  for (const [s, st, o] of [
+    [reply, { name: 'badge', comparison: 'equal', value: 7 }],
+    [reply, { name: '.badge', comparison: 'equal', value: 3 }],
+    [reply, { name: '.notifications.0.title', comparison: 'equal', value: 'Ready' }],
+    [rev, { name: 'pw', comparison: 'equal', value: 'hunter2' }, { revealed: true }],
+  ]) expect(stateExpectation(s, st, o)).toBeUndefined();
+  for (const st of [
+    { name: 'pw', comparison: 'equal', value: 'hunter2' }, { name: 'pw', comparison: 'equal', value: '•••' },
+    { name: 'other', comparison: 'equal', state: 'pw' }, { name: 'pw', comparison: 'in', value: ['a', 'b'] },
+  ]) expect(stateExpectation(masked, st)).toEqual({ needsReveal: true });
+  for (const [s, st, o, want] of [
+    [reply, { name: '.badge', comparison: 'equal', value: 4 }, undefined, 'state.badge is 3, expected 4'],
+    [reply, { name: '.notifications.0.missing', comparison: 'equal', value: '' }, undefined, 'state.notifications.0 has no field "missing" (its fields: title)'],
+    [reply, { name: '.missing', comparison: 'equal', value: 1 }, undefined, 'no record named "missing" in the state reply (it has: badge, derives, notifications, resources, slots)'],
+    [reply, { name: '.constructor', comparison: 'equal', value: 1 }, undefined, 'no record named "constructor" in the state reply (it has: badge, derives, notifications, resources, slots)'],
+    [masked, { name: 'badge', comparison: 'equal', value: 3 }, undefined, 'no state named "badge"; the reply\'s record is `expect state.badge`'],
+    [masked, { name: 'typo', comparison: 'equal', value: 3 }, undefined, 'no state named "typo"'],
+    [masked, { name: '.slots', comparison: 'equal', value: null }, undefined, 'state.slots is {"pw":"•••","other":"ok"}, expected null'],
+    [masked, { name: 'pw', comparison: 'equal', value: '' }, undefined, 'pw is "•••", expected ""'],
+    [masked, { name: 'pw', comparison: 'at-least', value: 1 }, undefined, 'pw is "•••", expected >= 1'],
+    [masked, { name: 'other', comparison: 'equal', value: '•••' }, undefined, 'other is "ok", expected "•••"'],
+    [masked, { name: '.slots.pw.foo', comparison: 'equal', value: 1 }, undefined, 'state.slots.pw has no field "foo" (it is "•••")'],
+    [rev, { name: 'pw', comparison: 'equal', value: 'wrong' }, { revealed: true }, 'pw is a string, expected "wrong"'],
+    [rev, { name: 'other', comparison: 'equal', state: 'pw' }, { revealed: true }, 'other is a string, expected == state pw (a string)'],
+    [rev, { name: '.slots', comparison: 'equal', value: { x: 1 } }, { revealed: true }, 'state.slots is an object of 4 keys, expected {"x":1}'],
+    [rev, { name: 'items', comparison: 'equal', value: ['wrong', 'ok'] }, { revealed: true }, 'items is a list of 2, expected ["wrong","ok"]'],
+    [rev, { name: 'n', comparison: 'equal', value: 2 }, { revealed: true }, 'n is 1, expected 2'],
+    [rev, { name: '.slots.pw.foo', comparison: 'equal', value: 1 }, { revealed: true }, 'state.slots.pw has no field "foo" (it is a string)'],
+  ]) {
+    const res = stateExpectation(s, st, o);
+    expect(res.message).toBe(want);
+    expect(res.message).not.toContain('hunter2');
+  }
+  let reads = 0;
+  const big = new Proxy(Array(2000).fill('ok'), { get(t, k, r) { if (/^\d+$/.test(String(k))) reads++; return Reflect.get(t, k, r); } });
+  expect(needsReveal(big, ['ok'], { comparison: 'equal' }, 2)).toBe(true);
+  expect(reads).toBeLessThan(5);
+});
+
+test('runTests expect-state uses one snapshot for ordinary and masked failures and redacts revealed reads (#3527)', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const dir = mkdtempSync(join(root, 'target/state-drift-')), file = join(dir, 'app.test.contract'), script = join(dir, 'check.mjs');
+  writeFileSync(join(dir, 'app.contract'), 'component App\n  state phase = ""\n  state pw = ""\n  state other = ""\n  view\n    text "Test"\n');
+  writeFileSync(file, `test "phase"
+  expect state phase == "done"
+test "slots"
+  expect state.slots == none
+test "num"
+  expect state.streams.0.bufferedAmount == 0
+test "rev"
+  expect state pw == "hunter2"
+  expect state pw == "wrong"
+  expect state other == state pw
+`);
+  writeFileSync(script, `
+    import assert from 'node:assert/strict';
+    import { mock } from 'bun:test';
+    import * as agent from ${JSON.stringify(fileURLToPath(new URL('./agent.mjs', import.meta.url)))};
+    const calls = []; let session = 0;
+    mock.module(${JSON.stringify(fileURLToPath(new URL('./agent.mjs', import.meta.url)))}, () => ({ ...agent, open: async () => {
+      const sid = ++session; let k = 0; const log = []; calls.push(log);
+      return {
+        host: 'web', now: 0,
+        state: async (_a, _b, _c, _d, opts) => {
+          const reveal = opts?.reveal === true, i = ++k; log.push(reveal);
+          const pw = reveal || (sid !== 4 && i > 1) ? 'hunter2' : '•••';
+          return { slots: { phase: i === 1 ? 'opening' : 'open', pw, other: 'ok' }, derives: {}, resources: {}, streams: [{ bufferedAmount: i === 1 ? 128 : 0 }], failures: {}, failed: {}, mutationRequests: 0, pending: [] };
+        },
+        clock: async () => ({ settled: true }), landed: (r) => r, declaration: async () => null, logs: async () => ({ lines: [] }), close: async () => {},
+      };
+    } }));
+    const { runTests } = await import(${JSON.stringify(fileURLToPath(new URL('./agent-test.mjs', import.meta.url)))});
+    const r = await runTests({ host: 'web', app: ${JSON.stringify(dir)}, file: ${JSON.stringify(file)}, url: 'https://fixture.test/' });
+    assert.deepEqual([r.passed, r.failed], [0, 4]);
+    assert.match(r.results[0].failures[0], /phase is "opening", expected "done"/);
+    assert.match(r.results[1].failures[0], /state\\.slots is \\{"phase":"opening","pw":"•••","other":"ok"\\}, expected null/);
+    assert.match(r.results[2].failures[0], /state\\.streams\\.0\\.bufferedAmount is 128, expected 0/);
+    assert.equal(r.results[3].failures.length, 2);
+    assert.match(r.results[3].failures[0], /pw is a string, expected "wrong"/);
+    assert.match(r.results[3].failures[1], /other is a string, expected == state pw \\(a string\\)/);
+    assert.ok(!JSON.stringify(r.results).includes('hunter2'));
+    assert.deepEqual(calls.map((c) => c.filter(Boolean).length), [0, 0, 0, 3]);
+  `);
+  try {
+    const r = spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8', timeout: 60_000 });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 60_000);
+
+engineTest.chromium('expect state.<record> reads state.badge on web, separates app state, and masks passwords (#3527)', async () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const dir = mkdtempSync(join(root, 'target/state-badge-')), dist = join(dir, 'dist'), file = join(dir, 'app.test.contract');
+  try {
+    cpSync(join(root, 'packages/notifications/test/fixture'), dir, { recursive: true });
+    writeFileSync(join(dir, 'app.ts'), readFileSync(join(dir, 'app.ts'), 'utf8').replace('__APP_ID__', 'test.state-badge'));
+    mkdirSync(join(dir, 'node_modules/@exact'), { recursive: true });
+    symlinkSync(join(root, 'packages/notifications'), join(dir, 'node_modules/@exact/notifications'), process.platform === 'win32' ? 'junction' : 'dir');
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'state-badge', dependencies: { '@exact/notifications': 'file:./node_modules/@exact/notifications' } }));
+    writeFileSync(join(dir, 'app.json'), JSON.stringify({ name: 'State Badge', app: { id: 'test.state-badge', name: 'State Badge' }, host: { web: {} }, rust: false }));
+    const drive = async (src) => {
+      writeFileSync(file, src);
+      const b = spawnSync(process.execPath, ['host/web/build.mjs', 'state-badge'], { cwd: root, env: { ...process.env, EXACT_APP_DIR: dir, EXACT_WEB_DIST: dist }, encoding: 'utf8', timeout: 150_000 });
+      expect(b.status, b.stdout + b.stderr).toBe(0);
+      return runTests({ host: 'web', app: dir, file, webDist: dist });
+    };
+    const r = await drive(`test "badge record"
+  expect state.badge == none
+  tap "count"
+  expect state.badge == 3
+  expect state.badge >= 1
+  expect state.badge in 3 "flag"
+  tap "flag"
+  expect state.badge == "flag"
+  tap "clear"
+  expect state.badge == none
+test "bare badge hints dotted form"
+  tap "count"
+  expect state badge == 3
+`);
+    expect([r.passed, r.failed, r.results[0].failures]).toEqual([1, 1, []]);
+    expect(r.results[1].failures[0]).toContain('no state named "badge"; the reply\'s record is `expect state.badge`');
+    writeFileSync(join(dir, 'app.contract'), readFileSync(join(dir, 'app.contract'), 'utf8')
+      .replace('component App\n', 'component App\n  state badge = 7\n  state pw = "hunter2"\n')
+      .replace('column notificationclick=clicked notificationshow=shown\n', 'column notificationclick=clicked notificationshow=shown\n      input type="password" value=pw testId="pw"\n'));
+    const both = await drive(`test "app state, record, and password masking"
+  tap "count"
+  expect state badge == 7
+  expect state.badge == 3
+  expect state pw == "hunter2"
+  expect state pw == "wrong"
+  expect state.slots == none
+`);
+    const [pwFail, slotsFail] = both.results[0].failures;
+    expect([both.passed, both.failed, both.results[0].failures.length]).toEqual([0, 1, 2]);
+    expect(pwFail).toContain('pw is a string, expected "wrong"');
+    expect(slotsFail).toContain('"pw":"•••"');
+    expect(`${pwFail}\n${slotsFail}`).not.toContain('hunter2');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 180_000);

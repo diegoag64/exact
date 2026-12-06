@@ -66,6 +66,12 @@ final class TextField: UITextField {
         set { super.accessibilityActivationPoint = newValue }
     }
     weak var owner: NodeView?
+    #if os(iOS)
+    override var accessibilityDropPointDescriptors: [UIAccessibilityLocationDescriptor]? {
+        get { owner.flatMap { $0.presenter?.dragIn?.dropPoints(of: $0) } ?? super.accessibilityDropPointDescriptors }
+        set { super.accessibilityDropPointDescriptors = newValue }
+    }
+    #endif
     // A commit that changes no text sends no editing change: a `direction`
     // that came while it was marked applies here (LLP 1001 §1).
     override func unmarkText() {
@@ -159,16 +165,51 @@ final class TextField: UITextField {
     // DOM's clipboard events, before the field's own (Clipboard.swift).
     override func copy(_ sender: Any?) { NodeView.fieldEdit(owner, #selector(NodeView.copy(_:))) { super.copy(sender) } }
     override func cut(_ sender: Any?) { NodeView.fieldEdit(owner, #selector(NodeView.cut(_:))) { super.cut(sender) } }
+    #if os(iOS)
+    /// The pasteboard `canPerformAction` and `paste` inspect; nil uses `UIPasteboard.general`.
+    var pasteboard: UIPasteboard?
+    private var forwardingPaste = false
+    override func paste(_ sender: Any?) { performPaste(#selector(paste(_:)), sender: sender) }
+    override func pasteAndMatchStyle(_ sender: Any?) { performPaste(#selector(pasteAndMatchStyle(_:)), sender: sender) }
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if let owner, owner.fieldIsEditable {
+            if owner.pastesFiles(action, on: pasteboard) { return true }
+        } else if isEnabled, owner?.pastesDeclaredAttachment(action, on: pasteboard) == true {
+            return false
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+    private func performPaste(_ action: Selector, sender: Any?) {
+        // Drop re-entry from an embedder target that redirects the forwarded attachment back to this field.
+        guard !forwardingPaste else { return }
+        if let owner, !owner.fieldIsEditable, owner.clipboardHearer(#selector(NodeView.paste(_:))) != nil {
+            let board = pasteboard ?? .general
+            // `canPerformAction` cannot separate `UIPasteboard.urls = [file]` from a web link
+            // without reading values. Decide at the paste itself, forwarding any attachment up
+            // the responder chain as declining `canPerformAction` would have.
+            let claim = NodeView.pasteClaim(board)
+            if !claim.urls.isEmpty || claim.png != nil {
+                if let target = next?.target(forAction: action, withSender: sender), (target as AnyObject) !== self {
+                    forwardingPaste = true
+                    defer { forwardingPaste = false }
+                    UIApplication.shared.sendAction(action, to: target, from: sender, for: nil)
+                }
+                return
+            }
+            NodeView.fieldEdit(owner, #selector(NodeView.paste(_:)), board: board, files: []) {
+                if super.canPerformAction(#selector(paste(_:)), withSender: sender) { super.paste(sender) }
+            }
+            return
+        }
+        NodeView.fieldEdit(owner, #selector(NodeView.paste(_:)), board: pasteboard) {
+            if super.canPerformAction(#selector(paste(_:)), withSender: sender) { super.paste(sender) }
+        }
+    }
+    #else
     override func paste(_ sender: Any?) {
         NodeView.fieldEdit(owner, #selector(NodeView.paste(_:))) {
             if super.canPerformAction(#selector(paste(_:)), withSender: sender) { super.paste(sender) }
         }
-    }
-    #if os(iOS)
-    override func pasteAndMatchStyle(_ sender: Any?) { paste(sender) }
-    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if owner?.pastesFiles(action) == true { return isEnabled && owner?.props["editable"] != "false" }
-        return super.canPerformAction(action, withSender: sender)
     }
     #endif
 }
@@ -204,6 +245,12 @@ package final class TextArea: UITextView {
     }
 
     weak var owner: NodeView?
+    #if os(iOS)
+    package override var accessibilityDropPointDescriptors: [UIAccessibilityLocationDescriptor]? {
+        get { owner.flatMap { $0.presenter?.dragIn?.dropPoints(of: $0) } ?? super.accessibilityDropPointDescriptors }
+        set { super.accessibilityDropPointDescriptors = newValue }
+    }
+    #endif
     /// Whether the text fits its box, as a browser's textarea scrolls only
     /// text that overflows: its laid-out height and vertical inset, within
     /// half a device pixel of the box, which absorbs the arithmetic between
@@ -455,9 +502,11 @@ package final class TextArea: UITextView {
         }
     }
     #if os(iOS)
+    /// The pasteboard `canPerformAction` inspects; nil uses `UIPasteboard.general`.
+    var pasteboard: UIPasteboard?
     package override func pasteAndMatchStyle(_ sender: Any?) { paste(sender) }
     package override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if owner?.pastesFiles(action) == true { return isEditable }
+        if let owner, owner.fieldIsEditable, owner.pastesFiles(action, on: pasteboard) { return true }
         return super.canPerformAction(action, withSender: sender)
     }
     #endif

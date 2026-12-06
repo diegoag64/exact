@@ -534,7 +534,7 @@ extension NavigationHost {
         let traits = tabController.flatMap { $0.tabBar.window == nil ? nil : $0.tabBar.traitCollection }
             ?? presenter.session?.view?.traitCollection ?? UITraitCollection.current
         let points = FaceSymbol.tabBarPoints(traits)
-        let signature = zip(faces, ids).map { face, id in "\(points)|\(id)|\(face.base ?? "")|\(face.raster ?? "")|\(face.title)|\(face.disabled)|\(face.accessibilityDisabled)|\(face.badge ?? "")" }
+        let signature = zip(faces, ids).map { face, id in "\(points)|\(id)|\(face.base ?? "")|\(face.raster ?? "")|\(face.title)|\(face.disabled)|\(face.accessibilityDisabled)|\(face.springload)|\(face.badge ?? "")" }
         for (index, (nav, face)) in zip(navs, faces).enumerated() where !tabItems.indices.contains(index) || tabItems[index] != signature[index] {
             let item: UITabBarItem = nav.tabBarItem
             // An svg-only icon's path (stage 9 A2) at a tab bar's glyph size, one image for both states;
@@ -550,13 +550,18 @@ extension NavigationHost {
             item.selectedImage = filled ?? image
             item.accessibilityIdentifier = ids[index]
             item.isEnabled = !face.disabled
+            #if os(iOS)
+            // Spring-load the item only when no `UITab` stands for it: with `builtTabs` (iOS 18
+            // and later), the `UITab` carries `isSpringLoaded` (LLP 1094.002 D5).
+            if builtTabs.isEmpty { item.isSpringLoaded = face.springload }
+            #endif
             if face.disabled || face.accessibilityDisabled { item.accessibilityTraits.insert(.notEnabled) }
             else { item.accessibilityTraits.remove(.notEnabled) }
             // An authored badge, or one it just lost; a badge a hatch set on
             // a tab that never authored one is left alone.
             let had = tabItems.indices.contains(index) && !tabItems[index].hasSuffix("|")
             if face.badge != nil || had { item.badgeValue = face.badge }
-            writeBuiltTab(index, item: item, title: face.title)
+            writeBuiltTab(index, item: item, title: face.title, springload: face.springload)
         }
         tabItems = signature
         tint(tabs.tablist)
@@ -1066,9 +1071,12 @@ extension NavigationHost {
     /// the tablist names one, its pass once the batch ends.
     func batchApplied(_ batch: Batch, rowsOnly: Bool) {
         if !rowsOnly || syncOwed { sync(batch) }
-        else if batch.ops.isEmpty {
+        else {
             // Page facts can carry no ops after UIKit sized an inactive owner.
-            fitOwner()
+            if batch.ops.isEmpty { fitOwner() }
+            if recordBottomEdgeBatch(batch), syncing || syncContinuation != nil {
+                sync(Batch(ops: [], timers: false, motion: false, clock: nil, error: nil), recorded: true)
+            } else if !syncing, syncContinuation == nil, noteBottomEdgeCommits() { reportCovers() }
         }
         presenter.modalHost.inheritFromAncestors()
         followAuthoredTablist()

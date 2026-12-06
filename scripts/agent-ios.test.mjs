@@ -6,8 +6,9 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync,
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
-import { appleArtifacts } from '../host/apple/build.mjs';
-import { buildFirst, nativeBuild } from './agent-build.mjs';
+import { appleArtifacts, shippedReceipt } from '../host/apple/build.mjs';
+import { buildFirst, nativeBuild, refuseBuild } from './agent-build.mjs';
+import { receiptChanges } from './agent-launch.mjs';
 import { foldTaken, rotateSimulator } from './duo/hinge.mjs';
 import { resolveApp } from './app.mjs';
 
@@ -24,6 +25,40 @@ function run(script, dir) {
   const r = spawnSync(process.execPath, ['-e', script], { cwd: root, env, encoding: 'utf8', timeout: 20000 });
   assert.equal(r.status, 0, r.stdout + r.stderr + (r.error ?? ''));
 }
+
+test('an authored name assertion requests UIKit accessibility without making launch depend on it', () => {
+  const dir = fixture(), file = resolve(dir, 'accessibility.test.contract');
+  try { run(`
+    import assert from 'node:assert/strict';
+    import { mock } from 'bun:test';
+    import * as tools from './scripts/tools.mjs';
+    const authored = { properties: [], tests: [{ name: 'name', steps: [
+      { op: 'clock', arg: 'settle', line: 2 },
+      { op: 'expect-name', target: 'title', value: 'Hello', line: 3 },
+    ] }] };
+    mock.module('./scripts/tools.mjs', () => ({ ...tools,
+      contractTool: () => ({ cmd: process.execPath, pre: ['-e', 'console.log(' + JSON.stringify(JSON.stringify(authored)) + ')', '--'] }),
+    }));
+    const stamp = { generation: 1, epoch: 1, incarnation: 1 };
+    const nodes = [{ id: 1, props: { testId: 'title' } }];
+    const coverage = { complete: false, excluded: [{ root: 'process', reason: 'UIKit accessibility runtime is not loaded' }] };
+    mock.module('./scripts/agent.mjs', () => ({ open: async ({ ax }) => {
+      assert.equal(ax, 'try');
+      return { host: 'ios', carrier: { host: 'ios' }, now: 0, clock: async () => ({}),
+        state: async () => ({ mutationRequests: 0 }), logs: async () => ({ lines: [] }),
+        op: async (req) => ({ ...stamp, nodes, ...(req.ax ? { ax: { coverage, elements: [] } } : {}) }), close: async () => {} };
+    } }));
+    const { runTests } = await import('./scripts/agent-test.mjs');
+    for (const ax of [undefined, 'try']) {
+      const lines = [];
+      const result = await runTests({ host: 'ios', file: ${JSON.stringify(file)}, ax, atLine: step => lines.push(step.line) });
+      assert.deepEqual(lines, [2, 3]);
+      assert.deepEqual(result.results[0].failures, [
+        'name: line 3: accessible name of "title" is unavailable (incomplete coverage: process: UIKit accessibility runtime is not loaded)',
+      ]);
+    }
+  `, dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 function withPlanBuild(script) {
   const dir = fixture();
@@ -544,6 +579,56 @@ test('macOS freshness checks the full product receipt when the bundle carries a 
     if (checkOut === undefined) delete process.env.EXACT_BUILD_CHECK_OUT; else process.env.EXACT_BUILD_CHECK_OUT = checkOut;
     if (previous === undefined) delete process.env.EXACT_APP_DIR; else process.env.EXACT_APP_DIR = previous;
     if (target === undefined) delete process.env.CARGO_TARGET_DIR; else process.env.CARGO_TARGET_DIR = target;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a development drive rebuilds after a first macOS release build with a stripped receipt', async () => {
+  const saved = { app: process.env.EXACT_APP_DIR, target: process.env.CARGO_TARGET_DIR, trust: process.env.EXACT_UPDATE_TRUST, check: process.env.EXACT_BUILD_CHECK_OUT };
+  const dir = fixture();
+  delete process.env.CARGO_TARGET_DIR;
+  delete process.env.EXACT_UPDATE_TRUST;
+  delete process.env.EXACT_BUILD_CHECK_OUT;
+  try {
+    process.env.EXACT_APP_DIR = dir;
+    const app = resolveApp(dir), paths = appleArtifacts(app);
+    const executable = resolve(paths.bundle, 'Contents/MacOS', paths.executable);
+    const bundled = resolve(paths.bundle, 'Contents/Resources/receipt.json');
+    mkdirSync(dirname(executable), { recursive: true });
+    mkdirSync(dirname(bundled), { recursive: true });
+    writeFileSync(executable, 'release binary');
+    const time = new Date(Date.now() + 60_000).toISOString();
+    const raw = JSON.stringify({
+      built: time, started: time, target: paths.target, composition: paths.composition, platform: 'macos',
+      sdk: '/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.4.sdk',
+      build: { trust: 'production', binary: { sha256: 'release', inputs: [], missing: [], directories: [] }, products: [] },
+    });
+    // First mac --release writes a stripped receipt into the shared bundle, with no development receipt in paths.products.
+    writeFileSync(bundled, shippedReceipt(raw, app.dir, { env: {} }));
+    const state = nativeBuild('macos', app);
+    assert.equal(state.receipt, bundled);
+    assert.deepEqual(state.changed, [bundled]);
+    assert.throws(() => refuseBuild('macos', state, app), /build is stale/);
+    assert.ok(receiptChanges(bundled, app).length > 0);
+    let rebuilt = 0;
+    const code = await buildFirst('macos', app, { wait() {}, say() {}, build: async () => { rebuilt++; return { code: 0, output: '' }; } });
+    assert.equal(code, 0);
+    assert.equal(rebuilt, 1);
+
+    // Sample host release build with no development host receipt also marks stale rather than crashing.
+    const hostPaths = appleArtifacts(app, { host: true });
+    const hostExe = resolve(hostPaths.bundle, 'Contents/MacOS', hostPaths.executable);
+    const hostBundled = resolve(hostPaths.bundle, 'Contents/Resources/receipt.json');
+    mkdirSync(dirname(hostExe), { recursive: true });
+    mkdirSync(dirname(hostBundled), { recursive: true });
+    writeFileSync(hostExe, 'release host binary');
+    writeFileSync(hostBundled, shippedReceipt(raw, app.dir, { env: {} }));
+    assert.ok(nativeBuild('macos', app, { sample: true }).changed.length > 0);
+  } finally {
+    if (saved.check === undefined) delete process.env.EXACT_BUILD_CHECK_OUT; else process.env.EXACT_BUILD_CHECK_OUT = saved.check;
+    if (saved.trust === undefined) delete process.env.EXACT_UPDATE_TRUST; else process.env.EXACT_UPDATE_TRUST = saved.trust;
+    if (saved.app === undefined) delete process.env.EXACT_APP_DIR; else process.env.EXACT_APP_DIR = saved.app;
+    if (saved.target === undefined) delete process.env.CARGO_TARGET_DIR; else process.env.CARGO_TARGET_DIR = saved.target;
     rmSync(dir, { recursive: true, force: true });
   }
 });

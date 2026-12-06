@@ -16,6 +16,7 @@ const MOST_DURING_EXPECTS: usize = 32;
 /// Name a non-admitted `expect` step so a `during` refusal names what it rejected.
 fn refused_during_expect_name(step: &Step) -> &'static str {
     match step {
+        Step::ExpectName { .. } => "expect name",
         Step::ExpectLayout { .. } => "expect layout",
         Step::ExpectSample { .. } => "expect sample",
         Step::ExpectScreenshot { .. } => "expect screenshot",
@@ -26,6 +27,7 @@ fn refused_during_expect_name(step: &Step) -> &'static str {
         Step::ExpectFocused { .. } => "expect focused",
         Step::ExpectRefusal { .. } => "expect refusal",
         Step::ExpectSent { .. } => "expect sent",
+        Step::ExpectFetch { .. } => "expect fetch",
         Step::ExpectSound { .. } => "expect sound",
         Step::ExpectMediaSession { .. } | Step::ExpectMediaSessionAction { .. } => {
             "expect mediasession"

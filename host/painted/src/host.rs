@@ -139,6 +139,8 @@ pub struct Host<D: DataSource> {
     content_region: Option<crate::content_region::ContentRegionState>,
     #[cfg(test)]
     pub(crate) layout_calls: usize,
+    #[cfg(test)]
+    pub(crate) last_event: Option<Event>,
     data_activated: bool,
     pub(crate) sound: crate::sound::Pending,
     /// Reader-owned [`lower::LOWERED`] animations and their change count.
@@ -183,6 +185,12 @@ pub struct Host<D: DataSource> {
     painted_press_generation: u64,
     /// Bumped when `Host::present` changes any presented value (`paint_motion.rs`).
     pub(crate) presented_generation: u64,
+    /// False until boot's initial presentation finishes, so boot restates seed without motion.
+    pub(super) booted: bool,
+    /// True once a display host acknowledges a picture or takes over presentation.
+    pub(super) picture_acknowledged: bool,
+    /// True when a viewport restate advanced the engine or restated a `Translate` row.
+    pub(super) restated_motion: bool,
     /// The 2D canvases' bitmaps (LLP 1056 D7).
     canvas2d: crate::canvas2d::Canvases,
     /// Views commits renewed (LLP 1078) the presenter has yet to reset.
@@ -259,7 +267,7 @@ impl<D: DataSource> Host<D> {
         let plan = Plan::decode(plan_bytes).map_err(HostError::Plan)?;
         Self::boot_decoded(
             plan, data, measurer, width, height, carried, delivery, launch, region, None, None,
-            true,
+            true, None,
         )
     }
 
@@ -278,6 +286,7 @@ impl<D: DataSource> Host<D> {
         let plan = Plan::decode(plan_bytes).map_err(HostError::Plan)?;
         Self::boot_decoded(
             plan, data, measurer, width, height, carried, delivery, "/", None, None, None, false,
+            None,
         )
     }
 
@@ -297,6 +306,9 @@ impl<D: DataSource> Host<D> {
         font_sync: Option<crate::text::Shared>,
         mut boot_images: Option<(&mut crate::image::Images, f32)>,
         commit_presence: bool,
+        boot_inbox: Option<
+            std::sync::Arc<std::sync::Mutex<crate::presenter::requests::packages::ModuleInbox>>,
+        >,
     ) -> Result<(Host<D>, Option<String>), HostError> {
         // @ref LLP 1075.003.000 §3.3 — whether the plan marks nodes for a hatch.
         let hatched = plan.bindings.iter().any(|b| {
@@ -359,11 +371,13 @@ impl<D: DataSource> Host<D> {
                 )
             })
             .map_err(HostError::Runner)?;
+        runner.set_install_id(crate::package_install_id());
         #[cfg(target_os = "macos")]
         drop(boot_trace);
         #[cfg(any(windows, target_os = "macos"))]
         crate::app::boot_phase(c"runner-ready");
         runner.forget_unread_kept(&unread_kept);
+        crate::presenter::requests::packages::install_boot_inbox(&runner, boot_inbox);
         if let Some(action) = region.and_then(|r| r.activate) {
             runner.act(action, Vec::new()).map_err(HostError::Runner)?;
         }
@@ -397,6 +411,8 @@ impl<D: DataSource> Host<D> {
             content_region: None,
             #[cfg(test)]
             layout_calls: 0,
+            #[cfg(test)]
+            last_event: None,
             data_activated: false,
             sound: crate::sound::Pending::default(),
             lowering: false,
@@ -422,6 +438,9 @@ impl<D: DataSource> Host<D> {
             press_generation: 0,
             painted_press_generation: 0,
             presented_generation: 0,
+            booted: false,
+            picture_acknowledged: false,
+            restated_motion: false,
             canvas2d: Default::default(),
             renewed: Vec::new(),
             media_mounts: Default::default(),
@@ -493,6 +512,7 @@ impl<D: DataSource> Host<D> {
             error = error.or(host.set_intrinsics(reports));
         }
         host.present();
+        host.booted = true;
         if commit_presence {
             host.install_presence();
         }
@@ -1126,28 +1146,12 @@ impl<D: DataSource> Host<D> {
         }
     }
 
-    /// The viewport changed: lay out again.
+    /// The viewport changed: update the kernel translate basis before committing and lay out once.
     pub fn resize(&mut self, width: f32, height: f32) -> Option<String> {
-        // @ref LLP 1039 D2 — merge re-answer and relayout, once.
-        let receipt = match self.runner.set_viewport(width as f64, height as f64) {
-            Ok(receipt) => receipt,
-            Err(e) => return Some(format!("viewport: {e:?}")),
-        };
-        self.viewport = (width, height);
-        self.safe_area.owner_snapshot = None;
-        self.presence.snap = true;
-        if let Some(receipt) = receipt {
-            return self.commit(
-                &[Timed {
-                    at_ms: self.now_ms,
-                    receipt,
-                }],
-                None,
-            );
-        }
-        let error = self.layout().err();
-        self.observe_layout();
-        error
+        let receipt = self.commit_viewport_basis(Some((width, height)), |r| {
+            r.set_viewport(f64::from(width), f64::from(height))
+        });
+        self.fit_viewport(width, height, receipt)
     }
 
     /// The viewer's place and launch seed, together in one commit.
@@ -1386,6 +1390,10 @@ impl<D: DataSource> Host<D> {
                 .engine
                 .advance((t.at_ms.min(self.now_ms) / 1000.0).max(self.engine.now()));
             debug_assert!(seek.is_ok(), "the clock never runs backwards here");
+            let first_frame = self.before_first_present();
+            self.runner
+                .kernel_mut()
+                .coalesce_restated(&t.receipt, &mut self.engine, first_frame);
             let mut sync = self.runner.kernel().motion_sync(&t.receipt);
             self.looks_shown
                 .motion

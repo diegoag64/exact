@@ -195,6 +195,8 @@ impl<D: DataSource> Host<D> {
             !receipt.updated.is_empty() || !receipt.flow_changed.is_empty();
         self.pending_layout
             .extend(receipt.updated.iter().chain(&receipt.flow_changed).copied());
+        self.svg
+            .note_layout_updated(self.runner.kernel(), &receipt.updated);
     }
 
     pub(super) fn queue_layout(&mut self, id: ViewId) {
@@ -389,31 +391,6 @@ impl<D: DataSource> Host<D> {
         self.fragments = now;
     }
 
-    /// LLP 1083.000 D4: publish ranks independently of geometry, including zero.
-    /// Only a view has one: an inline run, an SVG element and an option's
-    /// content are painted by their paragraph, scene or control, so a
-    /// paragraph of a hundred runs sends no rank when an earlier node comes
-    /// or goes.
-    pub(super) fn emit_ranks(&mut self, batch: &mut Batch) {
-        let order = self
-            .flat
-            .order
-            .take()
-            .unwrap_or_else(|| self.runner.kernel().paint_order());
-        for (id, placed) in order {
-            if self.flat.nodes.contains(&id)
-                || self.inline_runs.contains_key(&id)
-                || self.svg.is_element(id)
-                || self.option_part(id)
-            {
-                continue;
-            }
-            if self.ranks.insert(id, placed.rank) != Some(placed.rank) {
-                batch.rank(id, placed.rank);
-            }
-        }
-    }
-
     /// The parent-relative frames and scroll content sizes that changed since
     /// the presenter last heard them.
     fn emit_layout(&mut self, batch: &mut Batch) -> Result<(), String> {
@@ -472,10 +449,11 @@ impl<D: DataSource> Host<D> {
             // The detent measures the route alone, independently of the
             // extent its scroller needs in the current sheet.
             let overflow = style::effective_overflow(&node);
-            let fits = node
-                .props
-                .str(PropId::NavigationDetent)
-                .is_some_and(|d| d.split(' ').any(|w| w == "fit-content"));
+            let fits = !kernel.owner_layout()
+                && node
+                    .props
+                    .str(PropId::NavigationDetent)
+                    .is_some_and(|d| d.split(' ').any(|w| w == "fit-content"));
             if fits {
                 if !self.fit_routes.iter().any(|(r, _)| *r == id) {
                     self.fit_routes.push((id, None));
@@ -801,6 +779,10 @@ impl<D: DataSource> Host<D> {
     /// measure stands. A nested scroller of a fixed length height that did not
     /// move holds what changes inside it, as it does in the trial.
     fn emit_fitted(&mut self, visited: &[ViewId], moved: &IdSet<ViewId>, batch: &mut Batch) {
+        if self.runner.kernel().owner_layout() {
+            self.prune_fit_maps();
+            return;
+        }
         let kernel = self.runner.kernel();
         self.fit_routes.retain(|(id, _)| kernel.node(*id).is_some());
         if self.fit_routes.is_empty() {
@@ -905,11 +887,15 @@ pub(super) fn published_content_box(
     let side = |id: exact_kernel::StyleId, value: f32, inset: bool| {
         (!button || node.style.mask.has(id) || inset).then_some(value)
     };
+    let direction = node.computed_row(exact_kernel::StyleId::Direction, |s| s.direction);
+    let [on_left, on_right] = node
+        .style
+        .physical_rows(exact_kernel::style::sides::Pair::Padding, direction);
     let padding = [
         side(exact_kernel::StyleId::PaddingTop, top, false),
-        side(exact_kernel::StyleId::PaddingRight, right, row),
+        side(on_right, right, row),
         side(exact_kernel::StyleId::PaddingBottom, bottom, false),
-        side(exact_kernel::StyleId::PaddingLeft, left, row),
+        side(on_left, left, row),
     ];
     let written = button && padding.iter().any(Option::is_some);
     (written || x != 0.0 || y != 0.0 || width != f.width || height != f.height).then_some(

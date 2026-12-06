@@ -5,33 +5,34 @@ use ibex2::host::Fetch;
 use ibex2::stdlib::abort::{AbortController, AbortSignal};
 use ibex2::stdlib::fetch::{Body, BodySource, Headers, Request, Response, StreamingResponse};
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 type Directives = BTreeMap<String, String>;
 fn directives(headers: &Headers) -> Directives {
-    headers
-        .get("cache-control")
-        .unwrap_or("")
-        .split(',')
-        .filter_map(|part| {
-            let (name, value) = part.trim().split_once('=').unwrap_or((part.trim(), ""));
-            (!name.is_empty()).then(|| {
-                (
-                    name.trim().to_ascii_lowercase(),
-                    value.trim().trim_matches('"').to_ascii_lowercase(),
-                )
-            })
-        })
-        .collect()
+    let mut out = Directives::new();
+    for part in headers.get("cache-control").unwrap_or("").split(',') {
+        let (name, value) = part.trim().split_once('=').unwrap_or((part.trim(), ""));
+        if !name.is_empty() {
+            // A directive given twice keeps its first value (RFC 9111 §4.2.1).
+            out.entry(name.trim().to_ascii_lowercase())
+                .or_insert_with(|| value.trim().trim_matches('"').to_ascii_lowercase());
+        }
+    }
+    out
 }
-fn seconds(value: Option<&String>) -> Option<f64> {
-    value
-        .filter(|v| !v.is_empty())?
-        .parse::<f64>()
-        .ok()
-        .filter(|n| n.is_finite() && *n >= 0.0)
+/// Delta-seconds (RFC 9111 §1.2.2), or `None` for any other value.
+fn seconds(value: Option<impl AsRef<str>>) -> Option<f64> {
+    let value = value?;
+    let digits = value.as_ref();
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| digits.parse().unwrap_or(f64::INFINITY))
+}
+/// A response's lifetime directive: `None` when absent, 0 when not
+/// delta-seconds, as `cache.rs`'s `Directives` reads it.
+fn lifetime_of(cc: &Directives, name: &str) -> Option<f64> {
+    cc.get(name).map(|v| seconds(Some(v)).unwrap_or(0.0))
 }
 fn date(headers: &Headers, name: &str) -> Option<f64> {
     super::cache::http_date(headers.get(name)?).map(|s| s as f64)
@@ -66,6 +67,8 @@ struct Limits {
 struct State {
     entries: VecDeque<(String, Entry)>,
     refreshing: BTreeMap<String, AbortController>,
+    fills: BTreeMap<String, std::sync::Weak<AtomicU64>>,
+    next_fill: u64,
 }
 #[derive(Clone)]
 struct Entry {
@@ -305,20 +308,15 @@ fn candidate(
         return None;
     }
     let date = date(&response.headers, "date").unwrap_or(now);
-    let lifetime = seconds(cc.get("s-maxage"))
-        .or_else(|| seconds(cc.get("max-age")))
+    let lifetime = lifetime_of(&cc, "s-maxage")
+        .or_else(|| lifetime_of(&cc, "max-age"))
         .or_else(|| {
             self::date(&response.headers, "expires").map(|expires| (expires - date).max(0.0))
         })?;
     if lifetime <= 0.0 {
         return None;
     }
-    let age = response
-        .headers
-        .get("age")
-        .and_then(|v| v.parse::<f64>().ok())
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        .unwrap_or(0.0);
+    let age = seconds(response.headers.get("age")).unwrap_or(0.0);
     Some(Candidate {
         status: response.status,
         status_text: response.status_text.clone(),
@@ -338,6 +336,34 @@ fn candidate(
             .collect(),
     })
 }
+// Overlapping requests share the sequence of the last published answer. A
+// failed request or a reader dropped before EOF never advances it.
+#[derive(Clone)]
+struct Fill {
+    published: Arc<AtomicU64>,
+    sequence: u64,
+}
+impl Fill {
+    fn start(state: &mut State, url: &str) -> Self {
+        state.fills.retain(|_, active| active.strong_count() != 0);
+        let weak = state.fills.entry(url.to_owned()).or_default();
+        let published = weak.upgrade().unwrap_or_else(|| {
+            let published = Arc::default();
+            *weak = Arc::downgrade(&published);
+            published
+        });
+        state.next_fill += 1;
+        Self {
+            published,
+            sequence: state.next_fill,
+        }
+    }
+
+    // Called under the entries lock, alongside the corresponding cache mutation.
+    fn publish(&self) -> bool {
+        self.published.fetch_max(self.sequence, Ordering::Relaxed) <= self.sequence
+    }
+}
 fn network(
     inner: &Arc<Inner>,
     fetch: &Fetch,
@@ -346,11 +372,13 @@ fn network(
     store: bool,
 ) -> Result<StreamingResponse, HostError> {
     let sent = (inner.now)();
+    // A guest may keep a reader after a newer response for this URL is complete.
+    let fill = store.then(|| Fill::start(&mut inner.state.lock().unwrap(), &request.url));
     let mut response = super::check_headers(fetch.stream(request.clone(), signal)?)?;
     signal.check()?;
-    if store {
+    if let Some(fill) = fill {
         if response.status == 304 {
-            renew(inner, &request, &response, sent, signal);
+            renew(inner, &request, &response, sent, signal, &fill);
             return Ok(response);
         }
         // A full answer supersedes the old representation even when it cannot be
@@ -375,6 +403,7 @@ fn network(
             {
                 let collection = Collection {
                     inner: inner.clone(),
+                    fill: fill.clone(),
                     bytes: Vec::new(),
                     reserved: 0,
                 };
@@ -401,18 +430,18 @@ fn network(
             }
         }
         if full && !collecting {
-            supersede(inner, &request);
+            supersede(inner, &request, &fill);
         }
     }
     Ok(response)
 }
-fn supersede(inner: &Inner, request: &Request) {
-    inner
-        .state
-        .lock()
-        .unwrap()
-        .entries
-        .retain(|(url, entry)| *url != request.url || !entry.head.matches(request));
+fn supersede(inner: &Inner, request: &Request, fill: &Fill) {
+    let mut state = inner.state.lock().unwrap();
+    if fill.publish() {
+        state
+            .entries
+            .retain(|(url, entry)| *url != request.url || !entry.head.matches(request));
+    }
 }
 fn renew(
     inner: &Arc<Inner>,
@@ -420,6 +449,7 @@ fn renew(
     response: &StreamingResponse,
     sent: f64,
     signal: &AbortSignal,
+    fill: &Fill,
 ) {
     if response.redirected {
         return;
@@ -432,6 +462,9 @@ fn renew(
     else {
         return;
     };
+    if !fill.publish() {
+        return;
+    }
     let old = &state.entries[index].1.head;
     let tag = old.headers.get("etag");
     let validates = if let Some(tag) = response.headers.get("etag") {
@@ -504,6 +537,7 @@ impl BodySource for Kept {
 }
 struct Collection {
     inner: Arc<Inner>,
+    fill: Fill,
     bytes: Vec<u8>,
     reserved: usize,
 }
@@ -517,6 +551,9 @@ impl Drop for Collection {
 impl Collection {
     fn reserve(&mut self, bytes: usize) -> bool {
         let mut state = self.inner.state.lock().unwrap();
+        if self.fill.published.load(Ordering::Relaxed) > self.fill.sequence {
+            return false;
+        }
         while self
             .inner
             .bytes
@@ -559,7 +596,7 @@ impl Collection {
     fn store(mut self, request: &Request, head: Candidate) {
         // The collected buffer and exact-size stored copy coexist, as in Bun's cache.
         if !self.reserve(self.bytes.len()) {
-            supersede(&self.inner, request);
+            supersede(&self.inner, request, &self.fill);
             return;
         }
         let bytes = self.bytes.clone();
@@ -575,6 +612,9 @@ impl Collection {
         self.reserved = 0;
         let url = request.url.clone();
         let mut state = self.inner.state.lock().unwrap();
+        if !self.fill.publish() {
+            return;
+        }
         state.entries.retain(|(u, _)| *u != url);
         state.entries.push_back((url, Entry { head, body }));
         while state.entries.len() > self.inner.limits.entries {
@@ -608,8 +648,8 @@ impl BodySource for Collecting {
                     .as_mut()
                     .is_some_and(|c| !c.append(&out[..n]))
                 {
-                    let inner = self.collection.take().unwrap().inner.clone();
-                    supersede(&inner, &self.request);
+                    let collection = self.collection.take().unwrap();
+                    supersede(&collection.inner, &self.request, &collection.fill);
                 }
                 Ok(n)
             }

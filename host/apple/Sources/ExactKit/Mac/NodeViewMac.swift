@@ -22,6 +22,8 @@ package final class NodeView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
     /// The opacity written while a reveal holds the box off screen (`holdOffstage`).
     var offstageAlpha: CGFloat?
     var stage = Stage.committed
+    /// Set by the input gates so AppKit cursor resets do not walk ancestors.
+    var cursorInert = false
     var hasToolTip = false
     var needsTeardownForget = false
     func setToolTip(_ tip: String?) {
@@ -48,6 +50,8 @@ package final class NodeView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
     var contextClicked = false
     var cachedTextSpec: Spec? { didSet { cachedTextHeadroom = nil; if cachedTextSpec == nil { cachedTextSpecKey = nil; cachedNeedsTint = nil } } }
     var cachedTextSpecKey: TextSpecKey?
+    var cachedSpecTemplate: (spec: Spec, key: TextSpecKey, epoch: UInt32, global: UInt64)?
+    var textStyleEpoch: UInt32 = 0
     var cachedNeedsTint: Bool?
     var cachedTextHeadroom: Float?
     var proseMarker: CATextLayer?
@@ -78,7 +82,11 @@ package final class NodeView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
     package var props: [String: String] = [:] { didSet { presenter?.propsChanged(self); presenter?.mouseChain.bubbledPress?.validate() } }
     var nativeActiveRefusals: [String: String] = [:]
     package var style: NodeStyle = [:] {
-        didSet { if oldValue["display"] != style["display"] { Self.scrollLayoutEpoch &+= 1 } }
+        didSet {
+            textStyleEpoch &+= 1
+            if oldValue["text_decoration_line"] != style["text_decoration_line"] { Self.textTemplateEpoch &+= 1 }
+            if oldValue["display"] != style["display"] { Self.scrollLayoutEpoch &+= 1 }
+        }
     }
     /// `hasLayoutBox`'s cache (LayoutBox.swift).
     package static var scrollLayoutEpoch: UInt64 = 0
@@ -242,6 +250,49 @@ package final class NodeView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
     /// How often a list renewed the view for another item (LLP 1078), by
     /// which a drag from it knows it still shows the item it lifted.
     package internal(set) var renewals = 0
+    /// Which incarnation of its node the view is, as `NodeView.incarnation` is on
+    /// iOS: a new, increasing number at creation and at each renewal for another
+    /// list item (LLP 1094.002 D2).
+    nonisolated(unsafe) private static var nextIncarnation: UInt64 = 1
+    static func issueIncarnation() -> UInt64 {
+        let issued = nextIncarnation
+        nextIncarnation &+= 1
+        return issued
+    }
+    package internal(set) var incarnation: UInt64 = NodeView.issueIncarnation()
+    /// The spring-loading highlight AppKit asks for (`SpringLoadMac.swift`, LLP 1094.002 D5)
+    package var springLoadingHighlight: NSSpringLoadingHighlight = .none {
+        didSet {
+            guard springLoadingHighlight != oldValue else { return }
+            updateSpringLoadingHighlight()
+        }
+    }
+    private var springHighlightLayer: CALayer?
+    private func updateSpringLoadingHighlight() {
+        switch springLoadingHighlight {
+        case .none:
+            springHighlightLayer?.removeFromSuperlayer()
+            springHighlightLayer = nil
+        case .standard, .emphasized:
+            wantsLayer = true
+            guard let layer else { return }
+            let highlight = springHighlightLayer ?? {
+                let h = CALayer()
+                h.cornerRadius = layer.cornerRadius
+                layer.addSublayer(h)
+                springHighlightLayer = h
+                return h
+            }()
+            highlight.frame = bounds
+            highlight.cornerRadius = layer.cornerRadius
+            let alpha: CGFloat = springLoadingHighlight == .emphasized ? 0.24 : 0.12
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                highlight.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(alpha).cgColor
+            }
+        @unknown default:
+            break
+        }
+    }
     var keyboardPressed = false
     var press = PressFeedback() // LLP 1061: the feedback `pressed` drives
     var pressPaint = PressPaint() // LLP 1061 D7: the author's pressed paint
@@ -396,7 +447,7 @@ package final class NodeView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
     /// of a fling's main thread on bones, 2026-09-30, against SwiftUI's 9).
     package override func resetCursorRects() {
         super.resetCursorRects()
-        guard !held else { return }
+        guard !held, !cursorInert else { return }
         if let cursor = boxCursor { addCursorRect(bounds, cursor: cursor); return }
         // An inline link has a pointing hand over its own fragments (LLP 1115 §3).
         for run in inlineText where run.isLink && !run.hidden {
@@ -523,9 +574,11 @@ package final class NodeView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
 
     /// The view is gone: no load in flight may report for it.
     func forget() {
+        springLoadingHighlight = .none
         scroll?.snap = ScrollSnap.State()
         holdGone() // out of the map: a hold on it is let go (HeldState.swift)
         presenter?.forgetParagraph(self)
+        if let p = presenter, !p.oneAxisClips.isEmpty { p.oneAxisClips.remove(ObjectIdentifier(self)) }
         cancelSurfaceControls()
         invalidateText()
         cachedTextLayout = nil
@@ -611,24 +664,6 @@ package final class NodeView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         guard placed != wasPlaced else { return }
         if placed { Self.placedViews.add(self) }
         else { Self.placedViews.remove(self) }
-    }
-
-    /// A homography applied to a point (row major, projective).
-    static func map(_ h: [Double], _ p: NSPoint) -> NSPoint {
-        let w = h[6] * p.x + h[7] * p.y + h[8]
-        guard abs(w) > 1e-9 else { return NSPoint(x: CGFloat.infinity, y: CGFloat.infinity) }
-        return NSPoint(x: (h[0] * p.x + h[1] * p.y + h[2]) / w, y: (h[3] * p.x + h[4] * p.y + h[5]) / w)
-    }
-
-    /// The inverse of a 3×3 (row major), or nil when singular.
-    static func invert(_ h: [Double]) -> [Double]? {
-        let (a, b, c, d, e, f, g, hh, i) = (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8])
-        let det = a * (e * i - f * hh) - b * (d * i - f * g) + c * (d * hh - e * g)
-        guard abs(det) > 1e-12 else { return nil }
-        let inv = [e * i - f * hh, c * hh - b * i, b * f - c * e,
-                   f * g - d * i, a * i - c * g, c * d - a * f,
-                   d * hh - e * g, b * g - a * hh, a * e - b * d]
-        return inv.map { $0 / det }
     }
 
     /// A window point in this node's own coordinates: AppKit's conversion,
@@ -864,15 +899,17 @@ package final class NodeView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         if pendingScrollTop != nil || pendingScrollLeft != nil { presenter?.pendingScrolls.insert(id) }
         let popoverTouched = set["popover"] != nil || clear.contains("popover")
         let wasOutOfFlow = popoverTouched ? ["absolute", "fixed"].contains(layoutPosition) : false
+        let oldBoxCursor = boxCursor
         var next = props
         for k in clear { next.removeValue(forKey: k) }
         for (k, v) in set { next[k] = v }
         props = next
+        if boxCursor !== oldBoxCursor { presenter?.noteCursorRects(self) }
         let value = fieldValueWrite(set: set, clear: clear)
         if popoverTouched { popoverFlowChanged(wasOutOfFlow: wasOutOfFlow) }
         if set["fixedHidden"] != nil || clear.contains("fixedHidden") { isHidden = hostHidden }
         if set["fixedHost"] != nil || clear.contains("fixedHost") { presenter?.fixedOverlay.noteHost(id) }
-        if isParagraph, hasInlineLinkCursorRects, ["textOffset", "textLeft", "textWidth"].contains(where: { set[$0] != nil || clear.contains($0) }) { presenter?.noteInlineCursorRects(self) }
+        if isParagraph, hasInlineLinkCursorRects, ["textOffset", "textLeft", "textWidth"].contains(where: { set[$0] != nil || clear.contains($0) }) { presenter?.noteCursorRects(self) }
         if set["listMarker"] != nil || clear.contains("listMarker") { layoutProseMarker() }
         if set["groupedSeparator"] != nil || clear.contains("groupedSeparator") { applyGroupedSeparator() }
         if set["symbolEffectValue"] != nil || clear.contains("symbolEffectValue") || set["symbolColorWritten"] != nil || clear.contains("symbolColorWritten")
@@ -1144,7 +1181,7 @@ package final class NodeView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
     }
 
     package override func viewDidMoveToSuperview() {
-        Self.scrollLayoutEpoch &+= 1
+        Self.scrollLayoutEpoch &+= 1; textStyleEpoch &+= 1
         presenter?.session?.rasters?.destinationsChanged(under: self)
         pressMoves &+= 1
         super.viewDidMoveToSuperview()
@@ -1204,8 +1241,8 @@ package final class NodeView: NSView, NSTextViewDelegate, NSTextFieldDelegate {
         glassFollower?.follow() // its display link runs only in a window (`GlassGeometryMac.swift`)
         presenter?.transformGeometry.changed()
         presenter?.videoVisibility?.changed()
-        // A node moved into or out of a scroller's clip view registers as it now stands (LLP 1094.000 D15)
-        if !handlers.isDisjoint(with: FileDrag.events) { syncDropTypes() }
+        // A node moved into or out of a scroller's clip view registers as it now stands (LLP 1094.000 D15, LLP 1094.002 D5)
+        if !handlers.isDisjoint(with: FileDrag.events) || props["springload"] != nil { syncDropTypes() }
     }
 
     package override func viewDidChangeBackingProperties() {

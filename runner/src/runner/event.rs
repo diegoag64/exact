@@ -270,8 +270,8 @@ pub enum Event {
     /// F14): the clipboard's plain text as the event carries it — what is
     /// pasted; empty on copy and cut, whose action writes the clipboard
     /// (`copyText`), as a DOM listener's `setData` does — and a paste's files
-    /// (`clipboardData.files`), each a `doc:` handle the host minted.
-    Clipboard(EventKind, String, Vec<String>),
+    /// (`clipboardData.files`), each a `Picked` whose `path` is a `doc:` handle.
+    Clipboard(EventKind, String, Vec<super::Picked>),
     /// The part of the reader's text selection inside a `text` changed (the
     /// web's `selectionchange`, the reader diary): the selected text and its
     /// UTF-16 start and end in the node's own text; nothing selected there
@@ -517,8 +517,8 @@ impl Event {
             Event::Pointerdown(p)
             | Event::Pointerup(p)
             | Event::Pointercancel(p)
-            | Event::Pointermove(p)
-            | Event::ContextmenuAt(p) => Some(p.value()),
+            | Event::Pointermove(p) => Some(p.value()),
+            Event::ContextmenuAt(p) => Some(p.value_with_primary(false)),
             // A menu asked for with no point (a keyboard's menu key): the
             // record DOM gives one, at the node's origin, no button held.
             Event::Contextmenu => Some(
@@ -533,6 +533,7 @@ impl Event {
                     client_x: 0.0,
                     client_y: 0.0,
                     held: KeyModifiers::default(),
+                    is_primary: false,
                 }
                 .value(),
             ),
@@ -563,7 +564,7 @@ impl Event {
             Event::Scroll(s) => Some(s.value(None)),
             Event::Clipboard(_, text, files) => Some(Value::record(vec![
                 Value::str(text),
-                Value::list(files.iter().map(|f| Value::str(f)).collect()),
+                Value::list(files.iter().map(|f| Value::str(&f.path)).collect()),
             ])),
             Event::SelectionChange {
                 text,
@@ -1166,19 +1167,27 @@ impl<D: DataSource> Runner<D> {
             Event::Scroll(s)
                 if self.plan.action(handler.action).params.len as usize > args.len() + 2 =>
             {
-                let anchor = self.links.lists.and_then(|lists| {
-                    self.tree.as_ref().and_then(|tree| {
-                        (lists.scroll_anchor)(
-                            tree,
-                            &self.kernel,
-                            view,
-                            s.left,
-                            s.top,
-                            s.client_width,
-                            s.client_height,
-                        )
+                let anchor = if scroll_action_reads_anchor(
+                    &self.plan,
+                    handler.action,
+                    (args.len() + 2) as u16,
+                ) {
+                    self.links.lists.and_then(|lists| {
+                        self.tree.as_ref().and_then(|tree| {
+                            (lists.scroll_anchor)(
+                                tree,
+                                &self.kernel,
+                                view,
+                                s.left,
+                                s.top,
+                                s.client_width,
+                                s.client_height,
+                            )
+                        })
                     })
-                });
+                } else {
+                    None
+                };
                 Some(s.value(anchor))
             }
             _ => event.record(),
@@ -1228,7 +1237,12 @@ impl<D: DataSource> Runner<D> {
         }
         if let Some(record) = record {
             if self.plan.action(handler.action).params.len as usize > args.len() {
-                args.push(record);
+                args.push(match (self.plan.event_record_prefix(&handler), record) {
+                    (Some(len), Value::Record(fields)) if fields.len() > len => {
+                        Value::record(fields[..len].to_vec())
+                    }
+                    (_, record) => record,
+                });
             }
         }
         super::lines::ran(what, self.plan.str(self.plan.action(handler.action).name));
@@ -1245,6 +1259,29 @@ impl<D: DataSource> Runner<D> {
 mod retained_binding_tests;
 
 mod projection;
+
+/// Returns false only when every `LoadParam(param_index)` in `action`'s
+/// bytecode is immediately followed by `Field(idx)` for a non-anchor field
+/// (fields 6 and 7 are `firstVisibleKey` and `firstVisibleOffset` in `ScrollEvent::value`).
+fn scroll_action_reads_anchor(
+    plan: &exact_plan::Plan,
+    action: exact_plan::ActionsId,
+    param_index: u16,
+) -> bool {
+    let code = plan.read_code(plan.code(plan.action(action).body)).0;
+    let mut iter = crate::vm::instructions(code).peekable();
+    while let Some(step) = iter.next() {
+        let Ok(step) = step else { return true };
+        if step.op == Opcode::LoadParam && step.args[0] == u64::from(param_index) {
+            match iter.peek() {
+                Some(Ok(next))
+                    if next.op == Opcode::Field && next.args[0] != 6 && next.args[0] != 7 => {}
+                _ => return true,
+            }
+        }
+    }
+    false
+}
 
 /// Whether `event` is the host's observation of the page rather than the
 /// person's act: a load, a resize, an intersection, a media element's
@@ -1263,5 +1300,67 @@ fn observed(event: &Event) -> bool {
         | Event::TransformGeometry { .. }
         | Event::KeyboardGeometryChange(_) => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod scroll_anchor_and_idle_action_tests {
+    use super::*;
+    use exact_kernel::Kernel;
+
+    #[test]
+    fn scroll_action_reads_anchor_distinguishes_non_anchor_and_anchor_reads() {
+        let no_anchor = contract::compile(
+            r#"component App
+  state nearTop = false
+  action onScroll(x: number, y: number, e: ScrollEvent)
+    if y < e.clientHeight * 2
+      nearTop = true
+  view
+    column overflow="auto" scroll=onScroll
+      text "a"
+"#,
+        )
+        .unwrap();
+        let a0 = exact_plan::ActionsId(0);
+        assert!(!scroll_action_reads_anchor(&no_anchor, a0, 2));
+
+        let with_anchor = contract::compile(
+            r#"component App
+  state last = ""
+  action onScroll(x: number, y: number, e: ScrollEvent)
+    if e.firstVisibleKey != none
+      last = "hit"
+  view
+    column overflow="auto" scroll=onScroll
+      text "a"
+"#,
+        )
+        .unwrap();
+        assert!(scroll_action_reads_anchor(&with_anchor, a0, 2));
+    }
+
+    #[test]
+    fn idle_action_fast_path_skips_commit_and_non_idle_still_updates() {
+        let plan = contract::compile(
+            r#"component App
+  state count = 0
+  action noop(n: number)
+    if n > 10
+      count = n
+  view
+    column
+      text `${count}`
+"#,
+        )
+        .unwrap();
+        let mut r =
+            Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
+        let epoch0 = r.kernel().epoch();
+        let receipt = r.act("noop", vec![Value::Number(1.0)]).unwrap();
+        assert_eq!(receipt.epoch, epoch0);
+        assert!(receipt.created.is_empty() && receipt.touched.is_empty());
+        let receipt2 = r.act("noop", vec![Value::Number(42.0)]).unwrap();
+        assert!(receipt2.epoch > epoch0);
     }
 }

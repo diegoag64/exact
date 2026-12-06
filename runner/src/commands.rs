@@ -83,6 +83,7 @@ pub fn request<D: DataSource>(runner: &mut Runner<D>, json: &str) -> String {
             None => error("the file pickers are not linked into this artifact"),
         },
         Some("openURL") => open_url(runner, json),
+        Some("dragTypes") => drag_types(runner),
         Some(other) => error(&format!("no ruling for command {other}")),
         None => error("no command"),
     }
@@ -106,6 +107,93 @@ fn open_url<D: DataSource>(runner: &mut Runner<D>, json: &str) -> String {
             error(&why)
         }
     }
+}
+
+/// Calls `visit(prop, literal)` for every string literal (constant or
+/// `Opcode::Str` in a computed expression) of a `PropId::DataTransferType` or
+/// `PropId::DropAccept` binding in `plan` (LLP 1094.002 D5, D7).
+pub fn visit_drag_literals(
+    plan: &exact_plan::Plan,
+    mut visit: impl FnMut(exact_kernel::PropId, &str),
+) {
+    use exact_kernel::PropId;
+    use exact_plan::{BindingKind, Opcode};
+    for binding in plan.bindings.iter() {
+        if binding.kind != BindingKind::Prop {
+            continue;
+        }
+        let Some(prop) = PropId::from_wire(binding.id) else {
+            continue;
+        };
+        if !matches!(prop, PropId::DataTransferType | PropId::DropAccept) {
+            continue;
+        }
+        let code = plan.code(binding.expr);
+        if let Some(s) = crate::uses::constant_str(plan, code) {
+            visit(prop, s);
+            continue;
+        }
+        for inst in crate::vm::instructions(plan.read_code(code).0).flatten() {
+            if inst.op == Opcode::Str {
+                if let Some(s) = plan.strings.get(inst.args[0] as usize) {
+                    visit(prop, s);
+                }
+            }
+        }
+    }
+}
+
+/// Whether any string literal in a `DropAccept` binding of `plan` parses to a
+/// file ending token (`.csv`, LLP 1094.002 D7).
+pub fn plan_uses_drop_accept_endings(plan: &exact_plan::Plan) -> bool {
+    use exact_kernel::PropId;
+    use exact_plan::drag_accept::{parse_drop_accept_bound, AcceptToken, DropAcceptRule};
+    let mut found = false;
+    visit_drag_literals(plan, |prop, raw| {
+        if found || prop != PropId::DropAccept {
+            return;
+        }
+        let (rule, _) = parse_drop_accept_bound(Some(raw));
+        if let DropAcceptRule::Tokens(tokens) = rule {
+            if tokens.iter().any(|t| matches!(t, AcceptToken::Ending(_))) {
+                found = true;
+            }
+        }
+    });
+    found
+}
+
+/// `{"command":"dragTypes"}`: the `x-exact/*` custom drag types that the
+/// running plan's `DataTransferType` and `DropAccept` bindings name in string
+/// literals, each once and sorted (LLP 1094.002 D5). AppKit registers a
+/// destination's pasteboard types up front, and this command gives them to it
+/// without a new C ABI export.
+fn drag_types<D: DataSource>(runner: &Runner<D>) -> String {
+    use exact_kernel::PropId;
+    use exact_plan::drag_accept::{
+        is_valid_custom_type, parse_drop_accept_bound, AcceptToken, DropAcceptRule,
+    };
+    let mut found = std::collections::BTreeSet::new();
+    visit_drag_literals(runner.plan(), |prop, raw| match prop {
+        PropId::DataTransferType => {
+            if is_valid_custom_type(raw) {
+                found.insert(raw.to_owned());
+            }
+        }
+        PropId::DropAccept => {
+            let (rule, _) = parse_drop_accept_bound(Some(raw));
+            if let DropAcceptRule::Tokens(tokens) = rule {
+                for tok in tokens {
+                    if let AcceptToken::Custom(ty) = tok {
+                        found.insert(ty);
+                    }
+                }
+            }
+        }
+        _ => {}
+    });
+    let list: Vec<String> = found.into_iter().collect();
+    serde_json::json!({ "types": list }).to_string()
 }
 
 #[cfg(test)]
@@ -135,5 +223,41 @@ mod tests {
             absent.starts_with(r#"{"error":"no element with id"#),
             "{absent}"
         );
+    }
+
+    #[test]
+    fn drag_types_collects_literal_custom_types_from_plan() {
+        let plan = contract::compile(
+            "component App\n  state flag = true\n  action onDrop(e)\n  view\n    column\n      box draggable=true dataTransfer=DataTransfer(type=\"x-exact/place\", data=\"1\")\n      box drop=onDrop dropAccept=\"files, x-exact/landmark\"\n      box drop=onDrop dropAccept=(flag ? \"x-exact/cond\" : \"none\")\n",
+        )
+        .unwrap();
+        let kernel = exact_kernel::Kernel::with_monospace();
+        let mut runner = Runner::boot(plan, NoData, kernel, Default::default(), "/").unwrap();
+        let reply = request(&mut runner, r#"{"command":"dragTypes"}"#);
+        assert_eq!(
+            reply,
+            r#"{"types":["x-exact/cond","x-exact/landmark","x-exact/place"]}"#
+        );
+    }
+
+    #[test]
+    fn plan_uses_drop_accept_endings_scans_literal_and_computed_bindings() {
+        let literal = contract::compile(
+            "component App\n  action onDrop(e: DragEvent)\n  view\n    box drop=onDrop dropAccept=\".csv\"\n",
+        )
+        .unwrap();
+        assert!(plan_uses_drop_accept_endings(&literal));
+
+        let computed = contract::compile(
+            "component App\n  state wide = false\n  action onDrop(e: DragEvent)\n  view\n    box drop=onDrop dropAccept=(wide ? \".csv,.tsv\" : \".csv\")\n",
+        )
+        .unwrap();
+        assert!(plan_uses_drop_accept_endings(&computed));
+
+        let mime_only = contract::compile(
+            "component App\n  action onDrop(e: DragEvent)\n  view\n    box drop=onDrop dropAccept=\"image/*\"\n",
+        )
+        .unwrap();
+        assert!(!plan_uses_drop_accept_endings(&mime_only));
     }
 }

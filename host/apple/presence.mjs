@@ -12,7 +12,7 @@
 // reports; a release build with a line it cannot keep is refused.
 import { installedProfiles, decodeProfile, profilesFor, byExpiry, signedEnvironment, allowsEntitlement, profileMisfit, macHardwareID, METHODS, identity, profileIdentity, developmentIdentities } from './devices.mjs';
 import { widgetSigningTeam, macWidgetProfiles, macWidgetSigning, platformWidgetEntries, macWidgetGroup, kindPhrase, identityVariable } from './widgets.mjs';
-import { shareId } from './extensions.mjs';
+import { shareId, shareTargetOn } from './extensions.mjs';
 import { appleLinkDomains, webAuthCallback } from '../../scripts/links.mjs';
 import { appClip } from '../../scripts/app.mjs';
 
@@ -234,7 +234,7 @@ export function macSigning(app, compat, { unsigned = false, current, widgets = n
   signWidgets = macWidgetSigning, namedWidgetProfile, identities = developmentIdentities, adHoc = current === '-' && (!distribution || !!store),
   shareProfile = shareStoreProfile } = {}) {
   const wantsWidgets = app.manifest && platformWidgetEntries(app, 'macos').length > 0;
-  const wantsShare = !!app.manifest?.share_target;
+  const wantsShare = shareTargetOn(app.manifest?.share_target, 'macos');
   // Unsigned distribution input carries no profile or restricted entitlements. Keep the baked HTTPS
   // callback requirements in `compat` for the separate Developer ID signer to verify and sign.
   if (unsigned) {
@@ -249,10 +249,9 @@ export function macSigning(app, compat, { unsigned = false, current, widgets = n
   }
   const method = store ?? (distribution ? 'developerid' : 'development');
   const values = grantEntitlementValues(app, compat?.reach);
-  // A store build signs the App Sandbox, as `mac --sandbox` does with the dev server's connection besides (LLP 1030.005
-  // D4); a line the sandbox cannot take refuses either before any profile is looked for. A pre-bake preflight has no
-  // `compat` yet, so sandbox checks wait for the post-bake call.
-  const sandbox = !preflight && (store || sandboxed) ? { ...sandboxEntitlements(compat), ...(store ? {} : { 'com.apple.security.network.client': true }) } : null;
+  // A store build or sandboxed release signs only the bake's sandbox entitlements; a sandboxed dev build
+  // (`mac --sandbox`, LLP 1030.005 D4) adds `network.client` for the dev server. Any refused grant stops signing.
+  const sandbox = !preflight && (store || sandboxed) ? { ...sandboxEntitlements(compat), ...(store || release || distribution ? {} : { 'com.apple.security.network.client': true }) } : null;
   const kind = { distribution, store };
   const teamOfKind = (sha1) => teamOf(sha1, distribution, store);
   const ambiguous = !current && !distribution && new Set(identities().map(id => id.team)).size > 1;

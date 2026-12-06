@@ -11,7 +11,9 @@ import { embedLibrary, placeLibrary } from '../../scripts/package-libraries.mjs'
 import { listAssets } from '../web/serve.mjs';
 import { packageActivityArm } from './activities.mjs';
 import { assertArchiveFrameworks, bakedAssetInputs, copyNativeResources, iosAssets, wrapFramework } from './assets.mjs';
+import { shippedReceipt as defaultShippedReceipt } from './buildinfo.mjs';
 import { controlWidgetsSource, offeredControls } from './controls.mjs';
+import { shareTargetOn } from './extensions.mjs';
 import { appleFaces, intentsSource, pressesTools, searchKeys } from './intents.mjs';
 import { alarmKeys, backgroundKeys, callsKeys, mediaPlistKeys, declaredOrigin, nfcKeys, startLocation, storeKeys, updateActivation } from './plist.mjs';
 import { associatedDomains, entitlementValue, grantEntitlements, grantEntitlementValues, merchantEntitlement, signInEntitlement } from './presence.mjs';
@@ -136,7 +138,7 @@ export function embedEntitlements({ app, reach, hasWidgets, ios, claimedDomains 
       appDict['aps-environment'] = 'production';
     }
   }
-  if (app.manifest.share_target) appDict['com.apple.security.application-groups'] = [group];
+  if (shareTargetOn(app.manifest.share_target, 'ios')) appDict['com.apple.security.application-groups'] = [group];
   const linked = [...new Set([...claimedDomains, ...associatedDomains(reach?.auth, false)])];
   if (linked.length) appDict['com.apple.developer.associated-domains'] = linked;
   const values = grantEntitlementValues(app, reach);
@@ -301,7 +303,7 @@ export function writeEmbedBundle({
   rosterKeys = {}, launchPartsDir = null, launchModuleNames = [], nativeIntents = [],
   shared = null, alarm = null, appleReach = null, swiftc = '', linkRoot = null,
   claimedDomains = [],
-  copyAppleGpuProducts, copyAppleStaticTrees, placeAppleArtifact, receipt, writeUsageStrings, usageKeys, runApple,
+  copyAppleGpuProducts, copyAppleStaticTrees, placeAppleArtifact, receipt, shippedReceipt = defaultShippedReceipt, writeUsageStrings, usageKeys, runApple,
 }) {
   const platform = ios ? (device ? 'ios' : 'ios-simulator') : 'macos';
   const embed = mkdtempSync(resolve(paths.namespace, '.embed-'));
@@ -423,7 +425,7 @@ export function writeEmbedBundle({
   }, null, 2) + '\n');
 
   const gpu = hasGpu ? (ios ? 'Frameworks/ExactGpu.framework/ExactGpu' : loadName) : null;
-  writeFileSync(resolve(embed, 'receipt.json'), receipt(app, {
+  const whole = receipt(app, {
     platform,
     target: ios ? target : (process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin'),
     sdk,
@@ -434,7 +436,8 @@ export function writeEmbedBundle({
     composition,
     compatibilityId: bakedCompat.id,
     build: buildReceipt,
-  }));
+  });
+  writeFileSync(resolve(embed, 'receipt.json'), production || distribution ? shippedReceipt(whole, app.dir) : whole);
 
   const linkNote = hasWidgets
     ? 'Frameworks/ExactCore.framework (shared-core)'

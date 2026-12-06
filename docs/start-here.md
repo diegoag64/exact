@@ -82,6 +82,7 @@ beside the nearest enclosing `app.json`. Pass `--app <directory>` to select the 
 |`verify`, `verify ios`|Builds, runs `app.test.contract` and each other `*.test.contract` beside it, `check`s the first screen and where each test ends (light, dark, two widths), reads each of those screens' accessibility tree once (`tree --ax`: a control with no name, or one a screen reader reaches though hidden or behind an open modal; counted as `check`'s findings are), relaunches once on real time, and reads those screens (on the web, also the ones the tests pass through) at the largest text size, where what spills is the app's layout to fix (the web comparison leaves out content iOS projects into its navigation bar and its tab bar, whose items UIKit keeps at one size), with a remedy that keeps the text's size (no `line-clamp` in a list's row; `hyphens="auto"` only on a text of one word, which a UILabel breaks between syllables when it is longer than its line); `verify ios` also plays real touches on a long list on the first screen, once per build, and says `scrolling: like UIKit` or what a person would notice, each with UIKit's value and its cause, counting only what the app can fix: one report. A clean run on the app's platform is done.|
 |`agent web --storage s1 "clock data" "tap add" "check both"`|Drives the app by hand, to see why something fails; `--keep-storage` reopens saved data.|
 |`web`, `ios --run`, `android --run --url <url>`, `windows --run`|For a person watching: its URL, rebuilds on save; a simulator; an Android device following `web`'s live loop without rebuilding the APK on each edit; a window (from SSH, on the signed-in desktop). A second web loop of the same target for this app refuses, naming the first URL and PID.|
+|`dev --ios`, `dev --android`, `dev --mac`|For you, looking at your changes in the native app: launches it once, then reloads each saved Contract or TypeScript change in place, keeping its state. On Android, use it rather than `android --run --url`, which is for a person following `web`'s loop. Rebuild with that platform's `--run` only when native code changed.|
 |`share`|For a person to try an iPhone app on their own phone: prints an AppDrop link that installs it. Run it when the app is ready for them, and again after each change they should see; send the link it prints.|
 
 An unanswered modal system alert gets one `verify` finding. The screen beneath it is left unjudged,
@@ -125,11 +126,6 @@ that link from authored Cargo workspaces. Run
 refreshes installed `file:` packages before checkout code consumes them. An older Android
 scaffold moves `canvas_jni!` to `exact-painted`; an authored dependency form gets the manual
 edit in the report. `update` also reports lock drift; `bun exact.mjs lock` refreshes it.
-When `update` or `new <path> --update` changes the Exact pin for an Android app with
-`gradle.lockfile`, it suggests `bun exact.mjs android --write-locks` if Exact's Android
-build, package-manifest, or packager files differ (including comment edits) or cannot be
-compared. Gradle remains the authority during packaging and catches third-party or
-plan-selected dependency changes the notice can miss.
 
 Keep scratch files in `.exact/` and helper scripts you commit (a screenshot comparer) in
 `tools/`: neither makes the build stale. Other files you add may (a Python helper under
@@ -181,7 +177,7 @@ required tool, device or simulator is unavailable, report that target as unteste
 |Android|`bun exact.mjs verify android`|Start `bun exact.mjs web`, then run `bun exact.mjs android --run --url http://127.0.0.1:8765/` in another terminal.|
 |Windows|`bun exact.mjs verify windows`|`bun exact.mjs windows --run`|
 |macOS|`bun exact.mjs test macos`, then `bun exact.mjs agent macos --chrome platform "clock data" "screenshot .exact/mac.png window"` (`check` is the web's and iOS's)|`bun exact.mjs mac --run`|
-|Linux|`bun exact.mjs linux`, then `bun exact.mjs test linux`|Run the binary the build prints from a Wayland desktop to open a window, or from a DRM/KMS console for full screen. For a headless screenshot, run `bun exact.mjs agent linux "screenshot .exact/linux.png"`.|
+|Linux|`bun exact.mjs linux`, then `bun exact.mjs test linux`|Run the binary the build prints from a Wayland desktop to open a window (an X11 window on Xorg is checked under Xvfb: a window, painting, basic input), or from a DRM/KMS console for full screen. For a headless screenshot, run `bun exact.mjs agent linux "screenshot .exact/linux.png"`.|
 
 For Android live iteration, use the port the web loop prints. Saving a Contract
 or `app.ts` edit updates the running app without rebuilding the APK.
@@ -234,6 +230,8 @@ For Expo Build, use [iOS](recipes/expo-build-ios.md) or [Android](recipes/expo-b
 |a chat header with an avatar, and day pills|`chat-header`|
 |a voice note's waveform, a bubble's tail (SVG in a row)|`waveform-and-tail`|
 |data the app ships and only reads (a JSON file `app.ts` imports)|`shipped-data`|
+|keeping each feature's data sources in its own file|[`feature-sources`](recipes/feature-sources.md)|
+|unit-testing `app.ts` with `bun test` (faking `fetch` and `@exact/*` packages)|[`unit-tests`](recipes/unit-tests.md)|
 |a floating button, a pinned row, a scroll bar's place, the keyboard, an iPhone Duo's hinge|`edges`|
 |a long list or grid that loads more|`long-lists`|
 |a large local history with live arrivals and offline sends|[`large-live-list`](recipes/large-live-list.md)|
@@ -405,6 +403,7 @@ works (`new Date(ms)`, `Intl.DateTimeFormat`). `console.log` appears in the agen
 where anyone with the device can read it: keep tokens and personal data out of it. It imports its own `.ts`/`.js` and pure-JS npm
 packages (ESM or CommonJS, a `browser` build first); one needing Node (`fs`, `Buffer`), the DOM or a native
 addon — or calling forbidden globals such as `Date.now`, `setInterval`, `window`, `document`, `navigator`, or `process` anywhere in `node_modules` — is refused by name. Type an untyped one with `@types/<name>` or `declare module '<name>';` in a `.d.ts`.
+Use [feature sources](recipes/feature-sources.md) to compose `app.ts`'s answer table from feature files.
 
 ```ts
 import type { Answer, Result, Sources, Storage } from './app.contract.d.ts';
@@ -467,7 +466,7 @@ This also works when `agent` finds a server already answering. The last drive
 using a mapping Exact created removes it. A mapping you set up stays in place,
 and a conflicting one stops the launch.
 
-Every step, launch line and `verify` flag is on the card.
+Every step, launch line and `verify` flag is on the card. To unit-test `app.ts` sources directly with `bun test` (including apps that import `@exact/*` packages), see [unit tests for `app.ts`](recipes/unit-tests.md).
 
 Interactive web drives also accept `reload` (keeps storage and fetch faults) and
 `pick <input-id> <path>`. `agent web --help all` lists driver capabilities.

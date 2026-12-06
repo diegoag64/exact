@@ -432,6 +432,7 @@ package protocol NavigationHosting: AnyObject {
     func replayHatches()
     func presentationCleared()
     func presentOpacity(_ id: UInt32, _ value: CGFloat)
+    func presentFootChanged(_ ids: Set<UInt32>)
 
     // Routes and containment.
     var container: NodeView? { get }
@@ -554,6 +555,15 @@ package protocol NavigationHosting: AnyObject {
     func clearanceInset(of scroll: UIScrollView) -> UIEdgeInsets
     /// Whether the kernel pads `route`'s top by its cover: a route whose title's scroller goes under the bar does not.
     func padsTop(_ route: any RouteSurface) -> Bool
+    /// Whether `OwnersIOS` holds `route`'s last sampled update across an active transition or pending safe-area layout
+    /// (LLP 1123, `NavigationCoversIOS` replacement): departing routes, dismissing modals, and routes whose safe area
+    /// or transitioning bar has not settled yet keep their settled update, while pop destinations sample fresh.
+    func holdsOwnerSample(for route: any RouteSurface) -> Bool
+    /// Updates the route's resting-title origin (`scrollOrigin`) and filters pull-to-refresh stretching out of
+    /// `update` (LLP 1123 D9, "Moving edges"). Only mutates live route state when `commit` is true.
+    func filterOwnerUpdate(_ update: inout OwnerUpdateIOS, for route: any RouteSurface, view: UIView, commit: Bool)
+    /// Keeps `node.scrollOrigin` current when D14's writer writes the top inset of a route's top-edge scroller.
+    func syncScrollOrigin(for node: NodeView)
     /// The block a paired search leaves for this route under the keyboard policy.
     func searchContentBlock(in view: UIView) -> CGRect?
     /// Ends the editing of the search in use, through its search, which holds the end back while UIKit moves the bar
@@ -591,6 +601,8 @@ package protocol NavigationHosting: AnyObject {
     func projectDialogBar(_ dialog: NodeView, on controller: UIViewController) -> Bool
     /// `dialog`'s sheet has gone: its header shows in the page again.
     func endDialogBar(_ dialog: NodeView)
+    /// Lifted header cover (`HostCover::Bar`, kind 26) for `dialog` before `deliverCovers` lands.
+    func dialogBarCovers(for dialog: NodeView) -> [(UInt32, UInt32)]
     #endif
     #if EXACT_INSPECT
     func barSegment(_ tab: NodeView) -> (control: UIControl, segment: CGRect)?
@@ -731,8 +743,21 @@ package protocol ModalHosting: AnyObject {
     func surfaces(includingRetiring: Bool) -> [SessionSurface]
     func reset()
     func unmounted()
+    func drainRetiredForBackground()
     #if os(iOS)
     func statusBarChanged()
+    /// Fitted-sheet publication decision for route `routeID` under the owner layout (LLP 1123 D7).
+    func fittedPublication(for routeID: UInt32, view: UIView, block: CGRect) -> FittedPublication?
+    /// Restore any consumed fitted publication flags when `exact_host_covers` is refused.
+    func rollbackFittedPublications()
+    /// Confirm consumed fitted publication flags after `exact_host_covers` succeeds.
+    func commitFittedPublications()
+    /// Re-check fitted sheets after a non-`OwnersIOS.tell()` batch lands (LLP 1123 D7).
+    func refreshFittedSheets()
+    /// Live routes whose fitted modal retired and need a one-shot `fitUnsettled = false` clear.
+    func takeClearedFitUnsettled() -> [UInt32]
+    func rollbackClearedFitUnsettled()
+    func commitClearedFitUnsettled()
     #endif
     var defersFocus: Bool { get }
     var inTransition: Bool { get }
@@ -834,6 +859,7 @@ package final class NoNavigation: NavigationHosting {
     package func replayHatches() {}
     package func presentationCleared() {}
     package func presentOpacity(_ id: UInt32, _ value: CGFloat) {}
+    package func presentFootChanged(_ ids: Set<UInt32>) {}
 
     package var container: NodeView? { nil }
     package var routeSurfaces: [UInt32: any RouteSurface] { [:] }
@@ -919,6 +945,9 @@ package final class NoNavigation: NavigationHosting {
         return false
     }
     package func padsTop(_ route: any RouteSurface) -> Bool { false }
+    package func holdsOwnerSample(for route: any RouteSurface) -> Bool { false }
+    package func filterOwnerUpdate(_ update: inout OwnerUpdateIOS, for route: any RouteSurface, view: UIView, commit: Bool) {}
+    package func syncScrollOrigin(for node: NodeView) {}
     package func searchContentBlock(in view: UIView) -> CGRect? { nil }
     package func resignSearch() -> Bool { false }
     package func barSearchOpen(around view: UIView) -> Bool { false }
@@ -946,6 +975,7 @@ package final class NoNavigation: NavigationHosting {
         return false
     }
     package func endDialogBar(_ dialog: NodeView) {}
+    package func dialogBarCovers(for dialog: NodeView) -> [(UInt32, UInt32)] { [] }
     #endif
     #if EXACT_INSPECT
     package func barSegment(_ tab: NodeView) -> (control: UIControl, segment: CGRect)? { nil }
@@ -1009,8 +1039,16 @@ package final class NoModals: ModalHosting {
     package func surfaces(includingRetiring: Bool) -> [SessionSurface] { [] }
     package func reset() {}
     package func unmounted() {}
+    package func drainRetiredForBackground() {}
     #if os(iOS)
     package func statusBarChanged() {}
+    package func fittedPublication(for routeID: UInt32, view: UIView, block: CGRect) -> FittedPublication? { nil }
+    package func rollbackFittedPublications() {}
+    package func commitFittedPublications() {}
+    package func refreshFittedSheets() {}
+    package func takeClearedFitUnsettled() -> [UInt32] { [] }
+    package func rollbackClearedFitUnsettled() {}
+    package func commitClearedFitUnsettled() {}
     #endif
     package var defersFocus: Bool { false }
     package var inTransition: Bool { false }

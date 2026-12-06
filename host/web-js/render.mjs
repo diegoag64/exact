@@ -24,6 +24,7 @@ import { lightDarkHalves } from './theme-color.js';
 import { buildPageFiles, pageRoute, writeCrawlerFiles } from '../web/crawl.mjs';
 import { buildBase, generationOf, treeAt, withGenerationBase } from '../web/generations.mjs';
 import { lockHeld } from '../web/build-lock.mjs';
+import { webPathQuery } from '../web/navigation/urls.js';
 
 const DEADLINE = 3000;
 const requestCredentials = (input, init) => {
@@ -197,6 +198,8 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
   // The rendered head combines the shell's scheme bootstrap with its capture script.
   shell = shell.replace(/<script data-exact-scheme>[\s\S]*?<\/script>\n/, '');
   const capture = (readFileSync(new URL('../web/scheme.js', import.meta.url), 'utf8') + readFileSync(new URL('./capture.js', import.meta.url), 'utf8')).trim();
+  if (!capture.includes('(q=matchMedia(q))')) throw new Error('capture.js wake hook changed');
+  const captureFullscreen = capture.replace('(q=matchMedia(q))', 'q=="fullscreen"?(d.fullscreenElement==d.documentElement)!=m||d.addEventListener("fullscreenchange",function f(){(d.fullscreenElement==d.documentElement)!=m&&(d.removeEventListener("fullscreenchange",f),g())}):(q=matchMedia(q))');
   // A dist file once; a wasm compiled once, instantiated per render.
   const cache = new Map();
   const files = p => { let v = cache.get(p); if (!v) { v = read(p.replace(/^\.?\//, '')); if (p.endsWith('.wasm')) v = new WebAssembly.Module(v); cache.set(p, v); } return v; };
@@ -252,7 +255,7 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
   const sheet = /<style>[\s\S]*?<\/style>\n?/;
   const rebase = head => generation ? withGenerationBase(head, generation, base) : head;
   // A rendered page paints without the runtime, which only adopts it, so its preloads are low priority (page.rs `push_low`).
-  const headOf = (preload, language) => rebase(shell.slice(0, title).replace(/<html[^>]*>/, () => htmlTag(language)) + `<script>${capture}</script>\n`
+  const headOf = (preload, language, fullscreen = false) => rebase(shell.slice(0, title).replace(/<html[^>]*>/, () => htmlTag(language)) + `<script>${fullscreen ? captureFullscreen : capture}</script>\n`
     // The TypeScript seam's line is the shell's alone: a page loads the seam at its first ask (LLP 1047.003 D6). So is
     // symbols.js's: a page that shows a symbol asks for it as its entry starts (image-source.js).
     + shell.slice(stop, early).replace(/<link rel="modulepreload" href="[^"]*" data-exact-asks>\n/g, '').replace(/<link rel="preload" as="image" [^>]*data-exact-launch>\n/g, '').replace(/(<link rel="modulepreload" href="[^"]*")>\n/g, preload ? '$1 fetchpriority="low">\n' : '')
@@ -434,12 +437,12 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
       if (explicit && !['https:', 'http:'].includes(explicit.protocol)) throw new TypeError('render needs a page path or an absolute HTTP(S) URL');
       pageOrigin = explicit?.origin ?? published?.origin;
       const trusted = pageOrigin ?? ctx.__exactRenderOrigin;
-      const page = new URL(path, 'http://render.invalid');
+      const page = explicit ?? new URL(typeof path === 'string' && path.startsWith('//') ? '/.' + path : path, 'http://render.invalid');
       // Only a complete URL from the embedder supplies an authority. A request target, even
       // one starting with two slashes, contributes only its path and query.
       document.URL = trusted ? trusted + page.pathname + page.search : undefined;
       const url = new URL(document.URL ?? 'http://render.invalid' + page.pathname + page.search);
-      Object.assign(location, { pathname: page.pathname, search: page.search, href: url.href, origin: url.origin });
+      Object.assign(location, { pathname: page.pathname, search: page.search, href: url.origin + webPathQuery(page), origin: url.origin });
       document.baseURI = new URL(base, url.origin).href;
       return page;
     };
@@ -471,10 +474,12 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
     // The capture script imports the entry by the policy; an interaction
     // page drops the head's modulepreloads, and an undeclared one adds them
     // after its head once its render chose `eager` (page.rs `head_js`).
-    let info, head;
+    let info, head, eager = false, wakeFull = false;
     try {
       info = await ctx.__start();
-      head = headOf(info.activate !== 'interaction' && info.activate !== 'inferred', info.language);
+      eager = info.activate !== 'interaction' && info.activate !== 'inferred';
+      wakeFull = Boolean(info.wakeFullscreen && !eager);
+      head = headOf(eager, info.language, wakeFull);
     } catch (error) { made.dispose(); throw error; }
     return { ...info, location, head, dispose: made.dispose, async finish(deadline = DEADLINE) {
       try {
@@ -504,7 +509,9 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
           + `<script type="application/vnd.exact.checkpoint" data-digest="${digest}" data-activate="${activate}" data-path="${path}" data-entry="${entryURL}"${wake}${src}>${deferred ? '' : checkpoint.replace(/</g, '\\u003c')}</script>${shell.slice(entryEnd)}`;
         // A complete page marks html and names the preloads in its head; a streamed head has gone already, so the rest
         // marks it before the body and names them after the head's fields, as page.rs does.
-        const whole = headTheme.length && shellHasManifestTheme ? disableManifestThemeColors(late ? headOf(true, info.language) : head) : (late ? headOf(true, info.language) : head);
+        const pageFull = activate === 'interaction' && out.wake.some(([q]) => q === 'fullscreen');
+        const pageHead = late || pageFull !== wakeFull ? headOf(Boolean(late) || eager, info.language, pageFull) : head;
+        const whole = headTheme.length && shellHasManifestTheme ? disableManifestThemeColors(pageHead) : pageHead;
         // The canvas a bound root background gave the html element (canvas.rs).
         const htmlAttrs = (out.scrollDocument ? 'data-scrolldocument ' : '') + (canvas ? `style="--exact-root-background:${esc(canvas, true)}" ` : '');
         const markedHead = htmlAttrs ? whole.replace('<html ', `<html ${htmlAttrs}`) : whole;

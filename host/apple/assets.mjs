@@ -7,14 +7,15 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, relative, resolve, isAbsolute } from 'node:path';
 import { chmodSync, closeSync, lstatSync, openSync, readlinkSync, readSync, copyFileSync, realpathSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 // The build's stamp, which build.mjs merges into Info.plist beside the icon keys.
-export { buildInfo } from './buildinfo.mjs';
+export { buildInfo, sourceDateEpoch } from './buildinfo.mjs';
+import { distributionRevision, sourceDateEpoch } from './buildinfo.mjs';
 import { alternateIcons, iconDigests, pickIcon, placeRgba, writeTinted } from '../../scripts/app-icons.mjs';
 import { encodePng } from '../../scripts/png.mjs';
 import { parseColour, schemeColours } from '../../scripts/scheme-colours.mjs';
 
 const run = (cmd, args, opts = {}) => {
   const r = spawnSync(cmd, args, { ...opts, stdio: opts.stdio === 'ignore' ? ['ignore', 'ignore', 'pipe'] : opts.stdio ?? 'inherit' });
-  if (r.status !== 0) throw new Error(`${cmd} failed (${r.status ?? r.error?.message})${r.stderr?.length ? ': ' + String(r.stderr).trim() : ''}`);
+  if (r.error || r.status !== 0) throw new Error(`${cmd} failed (${r.error?.message ?? r.status})${r.stderr?.length ? ': ' + String(r.stderr).trim() : ''}`);
   return r;
 };
 const sized = (source, width, height, out) => run('sips', ['-z', String(height), String(width), source, '--out', out], { stdio: 'ignore' });
@@ -325,10 +326,12 @@ const ICON_REFUSALS = { ios: iconRefusal, tvos: tvIconRefusal, macos: macIconRef
  * the same through these same functions. `archive`: a distributed iOS or tvOS
  * bundle (`--archive`). The manifest's own files are checked when it is read
  * (scripts/app-icons.mjs `appIconProblems`, scripts/app.mjs `launchImageProblems`). */
-export function appleRefusals(app, platform, { archive = false } = {}) {
+export function appleRefusals(app, platform, { archive = false, env = process.env } = {}) {
   let catalogs;
   try { catalogs = appleAssetCatalogInventory(app, platform); } catch (e) { return [e.message]; }
   const refused = [ICON_REFUSALS[platform]?.(app, catalogs, archive)];
+  try { sourceDateEpoch(env); } catch (e) { refused.push(e.message); }
+  try { distributionRevision(env, archive || env.EXACT_UPDATE_TRUST === 'production'); } catch (e) { refused.push(e.message); }
   // Info.plist's ExactModuleConfig is `moduleConfig` as written: refused before anything compiles.
   try { plist({ moduleConfig: app.manifest.moduleConfig ?? {} }); } catch (e) { refused.push(`${app.name}: app.json's ${e.message.slice('plist: '.length)}`); }
   return refused.filter(Boolean);
@@ -342,16 +345,29 @@ export function iosAssets(app, dir, device, options = {}) {
 }
 /** The bake graph's inputs to an app's icons and launch assets, as appleAssets and appleAssetsKey take them. */
 export const bakedAssetInputs = (graph) => ({ icons: graph.appleIcons ?? [], launch: graph.launchBackground, ground: graph.launchGround });
+/** Run `xcrun assetutil --info` into a file so large catalogs do not hit `spawnSync`'s 1 MiB pipe buffer. */
+export function assetCatalogReport(car, dir = null) {
+  const scratch = mkdtempSync(resolve(dir || tmpdir(), 'exact-assetutil-'));
+  try {
+    const report = resolve(scratch, 'assetutil.json');
+    const fd = openSync(report, 'wx');
+    try { run('xcrun', ['assetutil', '--info', car], { encoding: 'utf8', stdio: ['ignore', fd, 'pipe'] }); }
+    finally { closeSync(fd); }
+    return JSON.parse(readFileSync(report, 'utf8'));
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+}
 /** What an app's compiled icons and launch assets are made from: the key of their kept compile. */
-export function appleAssetsKey(app, { platform = 'ios', device = false, catalog = false, launch = 'system', ground = null, stamp = null, icons = [], catalogs = appleAssetCatalogInventory({ ...app, appleIcons: icons }, platform), launchImage = platform === 'ios' ? launchImageInventory(app) : null } = {}) {
+export function appleAssetsKey(app, { platform = 'ios', device = false, catalog = false, launch = 'system', ground = null, stamp = null, icons = [], catalogs = appleAssetCatalogInventory({ ...app, appleIcons: icons }, platform), launchImage = platform === 'ios' ? launchImageInventory(app) : null, host = process.platform } = {}) {
   const minimum = platform === 'watchos' ? WATCH_MINIMUM_OS : app.manifest.host?.[platform === 'tvos' ? 'ios' : platform]?.minimumOS ?? (platform === 'macos' ? '14.0' : '17.0');
   return createHash('sha256').update(JSON.stringify([catalogs, iconDigests(app.manifest, app.dir), schemeColours(app.manifest, 'background_color'), app.manifest.userInterfaceStyle ?? null, launch, ground, launchImage,
     minimum, platform, device, catalog, stamp,
     // What the compile itself writes: a cache from before `--accent-color` named no accent,
     // one from before `ExactLaunchImageSource` no launch image's source or digest,
     // one from before `digest` launch assets under fixed names, one from before
-    // `launch-image-loose` no launch image beside Assets.car
-    'live-icons-with-manifest-fallback', 'accent-color', 'launch-image-source', 'launch-image-digest', 'launch-names-digest', 'alternate-app-icons', 'icon-appearances', 'tv-brand-assets', 'launch-color-components', 'declared-alternate-icons', 'launch-ground', 'launch-per-scheme', 'launch-image-loose'])).digest('hex').slice(0, 16);
+    // `launch-image-loose` no launch image beside Assets.car, and on Linux a cache from
+    // before `portable-tinted-icons` wrote older `car.mjs` icon renditions and appearances
+    'live-icons-with-manifest-fallback', 'accent-color', 'launch-image-source', 'launch-image-digest', 'launch-names-digest', 'alternate-app-icons', 'icon-appearances', 'tv-brand-assets', 'launch-color-components', 'declared-alternate-icons', 'launch-ground', 'launch-per-scheme', 'launch-image-loose',
+    ...(host === 'linux' ? ['portable-tinted-icons'] : [])])).digest('hex').slice(0, 16);
 }
 export function appleAssets(app, dir, { platform = 'macos', device = false, catalog = false, requireIcon = catalog, kept = null, expected, expectedLaunchImage, icons = [], launch = 'system', ground = null, looseLaunchImage = true } = {}) {
   // tvOS takes the manifest's iOS section.
@@ -456,7 +472,7 @@ export function appleAssets(app, dir, { platform = 'macos', device = false, cata
     // looked for in every build, in the partial plist's roster for both idioms and in Assets.car.
     const distributed = catalog && (platform === 'ios' || platform === 'tvos') && iconName;
     if (distributed || alternates.length) {
-      const contents = JSON.parse(run('xcrun', ['assetutil', '--info', resolve(dir, 'Assets.car')], { encoding: 'utf8', stdio: 'pipe' }).stdout);
+      const contents = assetCatalogReport(resolve(dir, 'Assets.car'), work);
       const name = platform === 'tvos' ? keys.CFBundleIcons?.CFBundlePrimaryIcon : iconName;
       if (distributed && (!name || !contents.some(asset => asset.Name === name))) throw new Error(`host/apple: ${dir}/Assets.car has no ${name ?? iconName}`);
       const missing = alternates.map(alternate => alternate.name).filter(name => !contents.some(asset => asset.Name === name)
@@ -750,7 +766,7 @@ export function helperEntitlements(bundle, manifest, compat, order) {
  *  (widgets, share) the entitlements its build signed. A Mac App Store build (`store`, LLP 1030.005 D1) signs the app
  *  with the bake's sandbox entitlements too, and every other executable with `app-sandbox` and `inherit` alone (Apple,
  *  "Embedding a helper tool in a sandboxed app"). The plists are written into `scratch`. Returns the signing order. */
-export function signRelease(bundle, { compat, manifest, identity, id, scratch, timestamp = ['--timestamp'], store = false, hardened = true }) {
+export function signRelease(bundle, { compat, manifest, identity, id, scratch, timestamp = ['--timestamp'], store = false, sandbox = false, hardened = true }) {
   const order = signingOrder(bundle, compat, identity);
   const plists = helperEntitlements(bundle, manifest, compat, order);
   const info = JSON.parse(run('plutil', ['-convert', 'json', '-o', '-', resolve(bundle, 'Contents/Info.plist')], { encoding: 'utf8', stdio: 'pipe' }).stdout);
@@ -772,7 +788,7 @@ export function signRelease(bundle, { compat, manifest, identity, id, scratch, t
   }
   // What the build signed under its embedded macOS profile (LLP 1133.010 D7), kept as the build chose it.
   if (existsSync(resolve(bundle, 'Contents/embedded.provisionprofile'))) Object.assign(widgets, profileEntitlements(bundle));
-  if (store) {
+  if (store || sandbox) {
     Object.assign(widgets, Object.fromEntries((compat?.reach?.sandboxEntitlements ?? []).map((key) => [key, true])));
     const helper = plistFile({ 'com.apple.security.app-sandbox': true, 'com.apple.security.inherit': true });
     for (const path of order) {

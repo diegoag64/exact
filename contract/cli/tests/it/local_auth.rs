@@ -5,7 +5,7 @@
 //! delegated: a tool's call fails `person-required` before anything is
 //! asked, in every state. The interface is the package's own `exact.json`.
 
-use crate::source::{boxed, Source};
+use crate::source::{boxed, Read, Source};
 use exact_runner::{CallOrigin, Dispatch, HoldAnswer, Outcome, Reply, Runner, Work};
 use std::path::PathBuf;
 
@@ -57,8 +57,13 @@ impl Drop for App {
     }
 }
 
-struct Data;
+struct Data {
+    ready: bool,
+}
 impl exact_runner::DataSource for Data {
+    fn ready(&self) -> bool {
+        self.ready
+    }
     fn query(
         &mut self,
         source: &str,
@@ -77,7 +82,7 @@ fn boot(name: &str) -> (App, Runner<Source>) {
         .unwrap_or_else(|e| panic!("{e:?}"));
     let r = Runner::boot(
         plan,
-        boxed(Data),
+        boxed(Data { ready: true }),
         exact_kernel::Kernel::with_monospace(),
         Default::default(),
         "/",
@@ -238,4 +243,377 @@ fn presence_is_never_delegated_to_a_tool() {
             "{state}: {logs}"
         );
     }
+}
+
+#[test]
+fn unanswered_local_auth_status_reads_unknown_and_none() {
+    let app = App::new("pending-zero");
+    std::fs::write(
+        app.0.join("app.contract"),
+        r#"use localAuthStatus, LocalAuthStatus from "@exact/local-auth"
+
+component App
+  resource bare = localAuthStatus() as shape LocalAuthStatus
+  resource empty = localAuthStatus() as shape LocalAuthStatus else empty()
+  view
+    column
+      text `${bare.state}:${bare.biometry}` testId="bare"
+      text `${empty.state}:${empty.biometry}` testId="empty"
+"#,
+    )
+    .unwrap();
+    let (plan, _) = contract::compile_path_all(&app.0.join("app.contract"), false)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let mut r = Runner::boot(
+        plan,
+        boxed(Data { ready: false }),
+        exact_kernel::Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let tree = exact_runner::agent::handle(&r, r#"{"op":"tree"}"#);
+    assert_eq!(
+        tree.matches("unknown:none").count(),
+        2,
+        "both bare and else empty() pending zeros should be unknown:none, got: {tree}"
+    );
+    assert!(
+        !tree.contains("granted") && !tree.contains("faceID"),
+        "pending zero must not claim granted or faceID: {tree}"
+    );
+    // Once ready, the substitute still answers what it answers today.
+    r.source::<Data>().ready = true;
+    r.data_ready().unwrap();
+    let mut parked = Vec::new();
+    pump(&mut r, &mut parked);
+    let settled = exact_runner::agent::handle(&r, r#"{"op":"tree"}"#);
+    assert_eq!(
+        settled.matches("prompt:faceID").count(),
+        2,
+        "substitute answer changed: {settled}"
+    );
+}
+
+#[test]
+fn a_source_checks_enum_fields_in_an_implementation_shape() {
+    let app = App::new("implementation-enum");
+    let package = app.0.join("node_modules/@exact/local-auth");
+    for (file, shape, field, ty) in [
+        (
+            "exact.json",
+            "LocalAuthStatus",
+            "apple",
+            "AppleLocalAuthStatus",
+        ),
+        (
+            "apple/exact.json",
+            "AppleLocalAuthStatus",
+            "state",
+            "enum<granted|unknown>",
+        ),
+    ] {
+        let path = package.join(file);
+        let mut declaration: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        declaration["shapes"][shape][field] = ty.into();
+        std::fs::write(path, declaration.to_string()).unwrap();
+    }
+    let Err(errors) = contract::compile_path_all(&app.0.join("app.contract"), false) else {
+        panic!("the interface source reaches the implementation's enum field");
+    };
+    assert!(
+        errors.iter().any(|e| {
+            e.id == "contract-use-declaration"
+                && e.message.contains("@exact/local-auth")
+                && e.message.contains("AppleLocalAuthStatus.state")
+                && e.message.contains("Move `unknown` first")
+        }),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn direct_enum_answer_admits_reordered_shape_and_uses_package_order_for_pending_zero() {
+    let app = App::new("direct-enum-order");
+    let pkg = app.0.join("node_modules/@fixture/gate");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("package.json"),
+        r#"{"name":"@fixture/gate","version":"1.0.0","exports":{".":"./exact.json"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("exact.json"),
+        r#"{"kind":"interface","name":"@fixture/gate","version":"1.0.0","names":[{"source":"status","answers":"enum<unknown|granted>","live":true,"substitute":{"default":"granted"}},{"source":"maybe","answers":"option<enum<unknown|granted>>","live":true,"substitute":{"default":null}}]}"#,
+    )
+    .unwrap();
+    let entry = app.0.join("app.contract");
+    std::fs::write(
+        &entry,
+        r#"use status, maybe from "@fixture/gate"
+
+component App
+  resource result = status() as shape enum<"granted", "unknown">
+  resource optional = maybe() as shape option<enum<"granted", "unknown">>
+  view
+    column
+      text result testId="result"
+      match optional
+        case some(v)
+          text v
+        case none
+          text "none"
+"#,
+    )
+    .unwrap();
+    let (plan, _) = contract::compile_path_all(&entry, false).unwrap_or_else(|e| panic!("{e:?}"));
+    let r = Runner::boot(
+        plan,
+        boxed(Data { ready: false }),
+        exact_kernel::Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let tree = exact_runner::agent::handle(&r, r#"{"op":"tree"}"#);
+    assert!(
+        tree.contains("\"unknown\""),
+        "pending zero must use package's declared order: {tree}"
+    );
+    assert!(
+        !tree.contains("\"granted\""),
+        "pending zero must not use caller's reordered first member: {tree}"
+    );
+
+    // A different member set is still refused with contract-module-answers.
+    std::fs::write(
+        &entry,
+        r#"use status from "@fixture/gate"
+
+component App
+  resource result = status() as shape enum<"granted", "denied">
+  view
+    text result
+"#,
+    )
+    .unwrap();
+    let Err(errors) = contract::compile_path_all(&entry, false) else {
+        panic!("expected contract-module-answers refusal");
+    };
+    assert!(
+        errors.iter().any(|e| e.id == "contract-module-answers"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn android_boot_roster_reads_real_local_auth_status_and_declines_baked_value() {
+    use serde_json::{json, Value as Json};
+    use std::sync::{Arc, Mutex};
+
+    let app = App::new("boot-roster-read");
+    std::fs::write(
+        app.0.join("app.contract"),
+        r#"use localAuthStatus, LocalAuthStatus from "@exact/local-auth"
+
+component App
+  resource status = localAuthStatus() as shape LocalAuthStatus
+  view
+    column
+      text status.state testId="state"
+      match status.android
+        case some(_)
+          text "android:some" testId="android"
+        case none
+          text "android:none" testId="android"
+"#,
+    )
+    .unwrap();
+    let (plan, _) = contract::compile_path_all(&app.0.join("app.contract"), false)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let baked = contract::bake(plan, boxed(Data { ready: true })).unwrap();
+    assert!(
+        baked.resources[0].initial.len > 0,
+        "bake still compiles the substitute's answer as row.initial"
+    );
+
+    let launch = exact_runner::time::Launch {
+        module_target: Some("android"),
+        bound_extensions: vec!["local-auth".into()],
+        ..exact_runner::time::Launch::NONE
+    };
+    let mut r = exact_runner::time::launching_with(launch, || {
+        Runner::boot(
+            baked,
+            boxed(Data { ready: true }),
+            exact_kernel::Kernel::with_monospace(),
+            Default::default(),
+            "/",
+        )
+        .unwrap()
+    });
+
+    // First frame shows pending placeholder, never the compiled substitute value.
+    let state: Json =
+        serde_json::from_str(&exact_runner::agent::handle(&r, r#"{"op":"state"}"#)).unwrap();
+    assert_eq!(state["resources"]["status"]["state"], "unknown", "{state}");
+    assert_eq!(state["resources"]["status"]["biometry"], "none", "{state}");
+    assert_eq!(
+        state["resources"]["status"]["android"],
+        Json::Null,
+        "{state}"
+    );
+    assert!(
+        r.has_pending(),
+        "status must be pending until Android answers"
+    );
+
+    let calls: Arc<Mutex<Vec<Json>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    r.native_slot()
+        .host_packages(Some(Arc::new(move |body, reply| {
+            let req: Json = serde_json::from_slice(&body).unwrap();
+            seen.lock().unwrap().push(req);
+            reply.send(exact_runner::Outcome::Response(exact_runner::Response {
+                status: 200,
+                headers: Vec::new(),
+                body: json!({
+                    "available": true,
+                    "biometry": "other",
+                    "deviceCredential": true,
+                    "state": "granted",
+                    "presenceSecrets": true,
+                    "android": {
+                        "canAuthenticate": {
+                            "biometricStrong": 0,
+                            "biometricWeak": 0,
+                            "deviceCredential": 0
+                        },
+                        "label": "Fingerprint"
+                    }
+                })
+                .to_string()
+                .into_bytes(),
+            }));
+        })));
+
+    let mut parked = Vec::new();
+    pump(&mut r, &mut parked);
+
+    // Post-boot bind with the same roster runs its other effects without a second read.
+    r.bind_extensions(&["local-auth"], &[]);
+    pump(&mut r, &mut parked);
+
+    let recorded = calls.lock().unwrap();
+    let reads: Vec<&Json> = recorded
+        .iter()
+        .filter(|c| c.get("source").and_then(Json::as_str) == Some("localAuthStatus"))
+        .collect();
+    assert_eq!(
+        reads.len(),
+        1,
+        "expected one read between boot and bind: {recorded:?}"
+    );
+
+    let after: Json =
+        serde_json::from_str(&exact_runner::agent::handle(&r, r#"{"op":"state"}"#)).unwrap();
+    assert_eq!(after["resources"]["status"]["state"], "granted", "{after}");
+    assert!(
+        after["resources"]["status"]["android"].is_object(),
+        "first settled status must carry android field: {after}"
+    );
+    let tree = exact_runner::agent::handle(&r, r#"{"op":"tree"}"#);
+    assert!(tree.contains("android:some"), "{tree}");
+}
+
+#[test]
+fn android_boot_roster_resolves_first_turn_authenticate_send_once() {
+    use serde_json::{json, Value as Json};
+    use std::sync::{Arc, Mutex};
+
+    let app = App::new("boot-roster-send");
+    let (plan, _) = contract::compile_path_all(&app.0.join("app.contract"), false)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let baked = contract::bake(plan, boxed(Data { ready: true })).unwrap();
+
+    let launch = exact_runner::time::Launch {
+        module_target: Some("android"),
+        bound_extensions: vec!["local-auth".into()],
+        ..exact_runner::time::Launch::NONE
+    };
+    let mut r = exact_runner::time::launching_with(launch, || {
+        Runner::boot(
+            baked,
+            boxed(Data { ready: true }),
+            exact_kernel::Kernel::with_monospace(),
+            Default::default(),
+            "/",
+        )
+        .unwrap()
+    });
+
+    let calls: Arc<Mutex<Vec<Json>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    r.native_slot()
+        .host_packages(Some(Arc::new(move |body, reply| {
+            let req: Json = serde_json::from_slice(&body).unwrap();
+            let response = if req.get("send").and_then(Json::as_str) == Some("authenticate") {
+                json!({
+                    "timestamp": 1234,
+                    "android": { "authenticationType": "biometric" }
+                })
+            } else {
+                json!({
+                    "available": true,
+                    "biometry": "other",
+                    "deviceCredential": true,
+                    "state": "granted",
+                    "presenceSecrets": true,
+                    "android": {
+                        "canAuthenticate": {
+                            "biometricStrong": 0,
+                            "biometricWeak": 0,
+                            "deviceCredential": 0
+                        },
+                        "label": "Fingerprint"
+                    }
+                })
+            };
+            seen.lock().unwrap().push(req);
+            reply.send(exact_runner::Outcome::Response(exact_runner::Response {
+                status: 200,
+                headers: Vec::new(),
+                body: response.to_string().into_bytes(),
+            }));
+        })));
+
+    // Send authenticate in the first turn, before post-boot bind_extensions.
+    r.act("check", Vec::new()).unwrap();
+    assert!(
+        r.device_holds().is_empty(),
+        "send must route to the bound implementation, never park a substitute hold: {:?}",
+        r.device_holds()
+    );
+    let mut parked = Vec::new();
+    pump(&mut r, &mut parked);
+
+    // Post-boot bind must not replay the send or issue a second status read.
+    r.bind_extensions(&["local-auth"], &[]);
+    pump(&mut r, &mut parked);
+
+    let recorded = calls.lock().unwrap();
+    let sends: Vec<&Json> = recorded
+        .iter()
+        .filter(|c| c.get("send").and_then(Json::as_str) == Some("authenticate"))
+        .collect();
+    assert_eq!(sends.len(), 1, "expected authenticate once: {recorded:?}");
+    assert!(!r.has_pending(), "authenticate send must settle");
+    let state: Json =
+        serde_json::from_str(&exact_runner::agent::handle(&r, r#"{"op":"state"}"#)).unwrap();
+    assert_eq!(state["slots"]["checked"]["timestamp"], 1234, "{state}");
+    assert_eq!(
+        state["slots"]["checked"]["android"]["authenticationType"], "biometric",
+        "{state}"
+    );
 }

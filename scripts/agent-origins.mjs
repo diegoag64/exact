@@ -125,16 +125,24 @@ export function prefixMatchesGrants(prefix, granted) {
   if (prefix.startsWith('/')) return granted.includes('self');
   return granted.some((o) => o === 'loopback' ? isLoopbackPrefix(prefix) : /^https?:$/.test(o)
     ? prefix === o || prefix.startsWith(`${o}//`)
-    : o.startsWith(prefix) || prefix.startsWith(o));
+    : o.startsWith(prefix) || prefix.startsWith(o + '/') || prefix === o);
 }
+
+const FETCH_PREFIX_OPS = new Set([
+  'fail-fetch', 'answer-fetch', 'pass-fetch', 'hold-fetch', 'release-fetch',
+  'answer-stream', 'pass-stream', 'expect-fetch',
+]);
 
 /** `"backend"`, `"self"`, and `"/…"` follow the app's net.fetch grants at test runtime. Literal prefixes stay literal. */
 export function backendFetchPrefixes(tests, origins, opts = {}) {
   const unique = [...new Set(origins.map(o => o.replace(/\/+$/, '')))];
-  for (const t of tests) for (const step of t.steps) {
-    if (!['fail-fetch', 'answer-fetch', 'pass-fetch', 'hold-fetch', 'release-fetch', 'answer-stream', 'pass-stream'].includes(step.op)) continue;
-    step.prefix = resolveFaultPrefix(step.prefix, unique, console.warn, opts);
-  }
+  const rewrite = steps => {
+    for (const step of steps) {
+      if (step.op === 'perf' && Array.isArray(step.steps)) rewrite(step.steps);
+      else if (FETCH_PREFIX_OPS.has(step.op)) step.prefix = resolveFaultPrefix(step.prefix, unique, console.warn, opts);
+    }
+  };
+  for (const t of tests) rewrite(t.steps);
   return tests;
 }
 

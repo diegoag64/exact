@@ -20,15 +20,16 @@ import { requireReleasePins } from '../game/inputs.mjs';
 // the web root. `--watch` keeps the baker and the compiled modules resident
 // and publishes after each save.
 import { spawnSync } from 'node:child_process';
-import { existsSync, watch } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, realpathSync, watch } from 'node:fs';
 import { resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Refusal, refuse, loadSigner } from './deploy-signing.mjs';
-import { binaryCommand, defaultRelease, publishStream, publishTools, streamCandidates, streams } from './publisher.mjs';
+import { authenticatedReleaseFloor } from './deploy-heads.mjs';
+import { needsMarkAdvance, readMark, resolveKeysDir, verifyMarksWritable } from './deploy-marks.mjs';
+import { binaryCommand, defaultRelease, headChanges, publishStream, publishTools, streamCandidates, streams, sunsetFor } from './publisher.mjs';
 import { classifyArtifacts, readBuilds, resolveApp } from './app.mjs';
 import { RustBaker } from './rust.mjs';
-import { channelOf, channelOrigin, openOrigin, validateChannel } from './origin.mjs';
+import { appdropOrigin, channelOf, channelOrigin, checkAppdropSigning, openOrigin, validateChannel } from './origin.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const USAGE = 'usage: bun scripts/push.mjs <app> [--origin <dir|url>] [--channel <name>] [--variant <name>] [--keys <dir>] [--seq-above <n>] [--stream <compat id>] [--check] [--watch]';
@@ -72,27 +73,50 @@ function pushReads(file) {
 }
 
 export async function pusher(opts) {
-  const app = resolveApp(opts._[0]);
-  requireReleasePins(app);
-  const channel = validateChannel(opts.channel ?? channelOf(app.manifest));
-  const spec = opts.origin ?? channelOrigin(app.manifest, channel);
-  if (!spec) refuse(`no origin for the channel ${channel}: pass --origin <dir>, or name deploy.channels.${channel} ("appdrop" needs no server)`);
   const check = Boolean(opts.check || process.env.EXACT_PUSH_CHECK === '1');
-  if (check && opts.watch) refuse('--check cannot be combined with --watch');
-  const origin = openOrigin(spec);
-  if (!check && !origin.writable) refuse(`${origin.describe()} is read-only: pass --origin <the directory it serves>`);
-  const signer = loadSigner(app, opts.keys ?? process.env.EXACT_SIGNING_KEY_DIR ?? resolve(homedir(), '.config/exact/keys'));
-  origin.useSigner?.(signer);
-  const signingKey = { id: signer.keyId, public: app.manifest.deploy?.signing?.keys?.[signer.keyId] };
+  const stableJson = (v) => v && typeof v === 'object'
+    ? (Array.isArray(v) ? `[${v.map((x) => stableJson(x) ?? 'null').join(',')}]` : `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${stableJson(v[k])}`).join(',')}}`)
+    : JSON.stringify(v);
+  const loadTarget = (prev) => {
+    const app = resolveApp(prev ? prev.appDir : opts._[0]);
+    const appDir = realpathSync(app.dir);
+    if (prev && appDir !== prev.appDir) refuse(`${prev.appDir} moved to ${appDir}`);
+    if (prev && app.id !== prev.app.id) refuse(`app identity changed from ${prev.app.id} to ${app.id}; restart push --watch`);
+    requireReleasePins(app);
+    const channel = prev ? prev.channel : validateChannel(opts.channel ?? channelOf(app.manifest));
+    const keyDerived = prev ? prev.keyDerived : !opts.origin && (app.manifest.deploy?.channels?.[channel] ?? app.manifest.app?.origin ?? null) === 'appdrop';
+    const signing = app.manifest.deploy?.signing;
+    const signingChanged = !prev || stableJson(signing ?? null) !== stableJson(prev.app.manifest.deploy?.signing ?? null);
+    const keyId = typeof signing?.key === 'string' ? signing.key : null;
+    const keyPublic = keyId && signing.keys && typeof signing.keys === 'object' && !Array.isArray(signing.keys) && Object.hasOwn(signing.keys, keyId) ? signing.keys[keyId] : null;
+    const signerChanged = !prev || (signingChanged && (keyId !== prev.signingKey.id || keyPublic !== prev.signingKey.public));
+    const spec = prev ? (keyDerived && signerChanged ? appdropOrigin(app.manifest) : prev.spec) : (opts.origin ?? channelOrigin(app.manifest, channel));
+    if (!spec) refuse(`no origin for the channel ${channel}: pass --origin <dir>, or name deploy.channels.${channel} ("appdrop" needs no server)`);
+    if (!prev && check && opts.watch) refuse('--check cannot be combined with --watch');
+    const rawOrigin = prev && spec === prev.spec ? prev.origin : openOrigin(spec);
+    if (rawOrigin.kind === 'appdrop' && signingChanged && (prev ? !(keyDerived && signerChanged) : Boolean(opts.origin))) checkAppdropSigning(app.manifest);
+    if (!check && !rawOrigin.writable) refuse(`${rawOrigin.describe()} is read-only: pass --origin <the directory it serves>`);
+    const keys = prev ? prev.keys : resolveKeysDir(opts.keys, null, process.env);
+    const signer = signerChanged ? loadSigner(app, prev ? resolveKeysDir(keys, prev.signer, process.env) : keys) : prev.signer;
+    const signingKey = signerChanged ? { id: signer.keyId, public: signing?.keys?.[signer.keyId] } : prev.signingKey;
+    const origin = !prev && opts.watch && !rawOrigin.getURL && rawOrigin.url == null
+      ? Object.create(rawOrigin, { url: { value: (opts.origin ? channelOrigin(app.manifest, channel) : spec) ?? '', enumerable: true } })
+      : rawOrigin;
+    if (signingChanged || origin !== prev?.origin) origin.useSigner?.(signer, app.manifest);
+    return { app, appDir, channel, keyDerived, spec, origin, keys, signer, signingKey };
+  };
+  let target = loadTarget(null);
   // Release bytes: what `deploy` builds, signed as it signs a macOS module.
   const env = { ...process.env, EXACT_UPDATE_TRUST: 'production', EXACT_GAME_PROOF_PROFILE: 'release' };
-  const tools = publishTools(app, env, existsSync(resolve(app.dir, 'app.ts')));
-  const baker = new RustBaker(app, env);
+  const tools = publishTools(target.app, env, existsSync(resolve(target.appDir, 'app.ts')));
+  const baker = new RustBaker(target.app, env);
 
-  async function push() {
-    requireReleasePins(app);
+  async function push(refresh = false) {
+    if (refresh) target = loadTarget(target);
+    else requireReleasePins(target.app);
+    const { app, channel, origin, keys, signer, signingKey } = target;
     const started = performance.now();
-    const all = await streams(origin, app, channel, { builds: readBuilds(app, env) });
+    const all = await streams(origin, app, channel, { builds: readBuilds(app, env), bakeTool: tools.graph });
     // --stream (or EXACT_PUSH_STREAM) keeps one stream by compatibility id or prefix so other binaries on a shared channel stay untouched.
     const only = opts.stream ?? (process.env.EXACT_PUSH_STREAM || undefined);
     const found = only ? all.filter((s) => s.stream.compatibilityId.startsWith(only)) : all;
@@ -101,7 +125,10 @@ export async function pusher(opts) {
       refuse(`--stream ${only} matches ${found.length} of the channel's streams (${available})`);
     }
     if (only) console.log(`  only ${found[0].platform} ${found[0].stream.compatibilityId.slice(0, 8)}: ${all.length - 1} other stream(s) left as they are`);
-    const updates = await streamCandidates(app, origin, found, env, { baker, tools });
+    const updates = [
+      ...found.filter((s) => s.superseded?.length).map(({ stream, platform, superseded }) => ({ row: { kind: 'stream', platform, ...stream }, superseded })),
+      ...await streamCandidates(app, origin, found.filter((s) => !s.superseded?.length), env, { baker, tools }),
+    ];
     const bakedIn = seconds(started);
     const release = defaultRelease(gitHead()).replace(/^r-/, 'p-');
     const snapshot = { id: gitHead(), commit: gitHead(), dirty: true };
@@ -145,7 +172,22 @@ export async function pusher(opts) {
       if (update.note) console.log(`  note: ${update.note}`);
     }
     const results = [];
-    for (const update of fit) results.push(await publishStream({ origin, ...update, app, signer, release, snapshot, opts: { seqAbove: opts.seqAbove }, log: () => {} }));
+    const byId = new Map(found.map((entry) => [entry.stream.compatibilityId, entry]));
+    const above = opts.seqAbove ?? 0;
+    const markKeys = resolveKeysDir(keys, signer, process.env);
+    const preflight = [];
+    for (const update of fit) {
+      const entry = byId.get(update.row.compatibilityId);
+      const head = entry?.head ?? null;
+      const headAssetsOk = !head?.assets || Array.isArray(head.assets);
+      const unchanged = Boolean(head && headAssetsOk && !headChanges({ usable: true, head, cohort: entry.cohort }, update.bundle, sunsetFor(app, update.row), { hasHead: true, requireCohort: Boolean(update.build) }).length);
+      const headSeq = head?.stream?.seq ?? null;
+      const needsSeq = !unchanged || needsMarkAdvance(headSeq, above, readMark(markKeys, app, update.row));
+      const originSeq = needsSeq && head ? Math.max(headSeq ?? 0, (await authenticatedReleaseFloor(origin, app, update.row)).floor ?? 0) : headSeq ?? 0;
+      preflight.push({ ...update.row, headSeq, originSeq, unchanged });
+    }
+    verifyMarksWritable(markKeys, app, preflight, { above, signer });
+    for (const update of fit) results.push(await publishStream({ origin, ...update, app, signer, release, snapshot, opts: { seqAbove: opts.seqAbove, keys: markKeys }, log: () => {}, onNotice: (note) => console.log(`  ${note}`) }));
     for (const r of results) {
       const what = r.action === 'current' ? 'already current' : `seq ${r.seq}: ${r.changes.map((c) => c.name).join(', ')}`;
       console.log(`  ${r.platform} ${r.compatibilityId.slice(0, 8)} — ${what}`);
@@ -156,19 +198,19 @@ export async function pusher(opts) {
   try {
     const code = await push();
     if (!opts.watch) return code ?? 0;
-    console.log(`watching ${app.dir} — save to push`);
+    console.log(`watching ${target.appDir} — save to push`);
     let timer = null, running = null, again = false;
     const kick = () => {
       if (running) { again = true; return; }
-      running = push().catch((e) => console.error(`push refused: ${e.message}`)).finally(() => {
+      running = push(true).catch((e) => console.error(`push refused: ${e.message}`)).finally(() => {
         running = null;
         if (again) { again = false; kick(); }
       });
     };
-    watch(app.dir, { recursive: true }, (_, file) => {
+    watch(target.appDir, { recursive: true }, (_, file) => {
       if (!file || !pushReads(file)) return;
       clearTimeout(timer);
-      timer = setTimeout(() => { console.log(`edit: ${relative(app.dir, resolve(app.dir, file))}`); kick(); }, 60);
+      timer = setTimeout(() => { console.log(`edit: ${relative(target.appDir, resolve(target.appDir, file))}`); kick(); }, 60);
     });
     await new Promise(() => {});
   } finally { baker.close(); }

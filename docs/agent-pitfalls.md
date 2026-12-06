@@ -80,6 +80,19 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   banner shows, so the action that removes the view does not also change its
   parent's layout. (A vehicle app's offline banner, 2026-10-30.)
 
+- **A collapsing sidebar's children or neighbours jump under `-exact-layout-transition`.**
+  Symptom: putting `-exact-layout-transition` on a box whose `width` changes animates that
+  box's surface, while children whose own place inside it changes and the pane beside it
+  snap on the first frame. Cause: Exact lays out once at the final geometry and animates
+  each box that carries `-exact-layout-transition` from its old frame to its new one
+  relative to its parent; children ride with a moving parent, and a child or neighbour
+  whose own place or size changes snaps unless it carries the row too (LLP 1063 D6). Fix:
+  share one `style` holding `-exact-layout-transition` across the resizing box, any child
+  whose place inside it changes, and any neighbour whose place or size shifts, with
+  `overflow="hidden"` on the collapsing box to clip fading labels. A native `button`
+  carrying the row animates only its centre, taking its new size at once, and text still
+  takes its final line breaks in the first frame. (#3618, web in Chromium, 2026-12-06.)
+
 - **An unknown-size image stays blank after disclosure.** On Windows, an auto-height
   wrapper around a percentage-width image can leave the image at zero height before
   decoding. The lazy loader then sees no visible area to load. Give the image a fallback
@@ -95,6 +108,11 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   ```
 
   (Web split metadata fixtures, `lower-zero-size`, 2026-10-14.)
+
+- **`bake-zero-size` skips a zero-area button that no person can reach at the first frame:**
+  a button is exempt if it or an ancestor is `display="none"`, a closed `dialog`, or `inert`,
+  or if its computed `visibility` is not `visible` (`aria-hidden`, `pointer-events="none"`, and
+  `disabled` do not exempt it).
 
 - **A computed px `width` beside text in a role does not grow with Dynamic Type.** The
   compiler warns `lower-text-px-width` of a literal px width around text that scales with
@@ -125,6 +143,19 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   native hosts follow HTML (LLP 1115). Fix: call `close("id")` inside the action (without
   `commandfor`/`command="close"`), or clear `draft` in the mutation's `then` or the dialog's
   `close` handler. (Feedback `b39da82a`, web and native hosts, 2026-11-19.)
+
+- **A dialog's `::backdrop` refuses `backdrop-filter` and `opacity`.** Symptom: writing
+  `backdrop-filter="blur(8px)"` or `opacity=0.5` inside a `dialog`'s `::backdrop` block
+  fails with `lower-unknown-attr`. Cause: `::backdrop` admits `background-color` alone,
+  with the colour's alpha as its opacity (LLP 1035.001 D11). Fix: set opacity in
+  `::backdrop`'s `background-color` alpha (for example `rgba(0, 0, 0, 0.4)`); for a blurred
+  backdrop, size the `dialog` to the window (`width="100%" height="100%" max-width="100%"
+  max-height="100%" background-color="transparent" border-radius=0`), set `::backdrop`'s
+  `background-color="transparent"`, place the dialog's content in a `view position="relative"
+  z-index=1`, and put `backdrop-filter` on a `view position="absolute" inset=0` beneath it
+  (`contract vocab ::backdrop`). On macOS, `backdrop-filter` samples only its parent's
+  subtree (the transparent `dialog`), so the page outside it stays sharp; use `::backdrop`'s
+  `background-color` to dim there. (#3622, web in Chromium, 2026-12-06.)
 
 - **A root with `min-height="100%"` and `overflow-y="auto"` does not scroll itself.**
   `min-height` lets the box grow with its in-flow content (CSS), so it has nothing to
@@ -218,12 +249,27 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   read; a menu in the brand's colours writes `background-color` and `color` on its
   `popover` column, which the web draws and its rows take. (#552, 2026-11-14; #1469.)
 
+- **A custom property cannot hold a colour, and a colour row cannot read one.** Symptom:
+  declaring `--button-bg="red"` or reading `background-color="var(--button-bg)"` is refused
+  (`lower-attr-value`) when trying to vary colours across variants of one `style`. Cause: a
+  node's custom property (`--name`) holds one length only, read by length rows; a colour
+  that differs by subtree is a design token, not a runtime custom property (LLP 1123 D5).
+  Fix: declare an axis in `app.forma` (for example `variant = primary | danger | quiet`),
+  vary the colour tokens with `when variant=...:`, read those tokens from one `style`
+  (including inside `:hover`), and pin the subtree's variant on the element with
+  `-exact-mode="variant=danger"`. (#3620, web in Chromium, 2026-12-06.)
+
 - **The app is wider than the window, and its tests still pass.** A box with
   `width="100%"` and padding is wider than its parent by the padding (`content-box`, as
   in CSS without a reset), and an `expect` never sees it. The compiler warns
   (`lower-width-padding`) when the width and the padding are literal; a computed width or
   padding, and `height="100%"` with padding, it does not. Fix: `box-sizing="border-box"`
   on the box, or drop `width`: a box in a block or a `column` already fills the width.
+  A native `input` with `width="100%"` (including an `opacity=0` overlay placed with
+  `position="absolute" inset=0 width="100%"`) adds its platform chrome outside that
+  width (`content-box`, LLP 1104 D5: 32 dp across on Android/Material, 26 px on neutral
+  web and Linux); add `box-sizing="border-box"`, add `appearance="none"`, or omit
+  `width="100%"` so `inset=0` bounds the border box.
   On iOS the host pads a route's root clear of the iPhone Duo's side strip and of a
   split's list beside its detail (LLP 1123 D3, LLP 1127 D9), so a route's root with
   `width="100%"` runs past the screen by that much: place it with `position="absolute"
@@ -483,16 +529,19 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
 - **An "on return" task also runs at every launch.** Cause: a gated task arms
   when its gate becomes true and at boot when it is already true (LLP 1092 D8),
   and the page is `visible` at launch: `task returned when page.visibilityState
-  == "visible"` with `after(1, onVisible)` runs `onVisible` once at launch and
-  once after each return from the background. A gate follows a state; it is not
-  an event. Fix: have the action skip its own first run (`if launched` … then
-  `launched = true`); it then hears every return. To keep the run out of the
-  launch as well, latch the hide (`task hid when page.visibilityState ==
-  "hidden"` with `after(1, markHidden)` setting `wasHidden`) and gate the return
-  on `wasHidden and page.visibilityState == "visible"`, clearing `wasHidden` in
-  its action: that misses a return which lands before the hide's timer has fired
-  (`prefer visibility-state hidden` then `visible` with no clock step between).
-  (Web and iOS simulator, 2026-10-06.)
+  == "visible" key=page.visibilityState` with `change(onVisible)` runs `onVisible`
+  once at launch and once after each return from the background. A gate follows a
+  state; it is not an event. Fix: have the action skip its own first run (`if launched` … then
+  `launched = true`); it then hears every return. For a privacy cover shown while
+  hidden, branch directly on `page.visibilityState == "hidden"` or drive it from
+  `change(...)` (LLP 1092 D14), never `after(1, ...)`: an elapsed-time timer runs
+  after the background lifecycle callback returns and can miss iOS's app-switcher
+  snapshot. To keep a return task out of launch as well, latch the hide (`task hid
+  when page.visibilityState == "hidden" key=true` with `change(markHidden)` setting
+  `wasHidden`) and gate the return on `wasHidden and page.visibilityState == "visible"`,
+  clearing `wasHidden` in its action: under `prefer visibility-state hidden` then
+  `visible` with no `clock settle` between, a pending `change` still coalesces away.
+  (Web and iOS simulator, 2026-10-06; updated 2026-12-04.)
 - **A hidden or frozen page fact under a drive is not a suspended process.**
   `prefer visibility-state hidden` changes visibility and the background fact;
   `prefer frozen true` applies the runner transitions defined for `frozen`, such
@@ -878,8 +927,10 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   seems to work: it adds 0 to that clearance. Fix: pad or place the banner with
   `var(--exact-safe-area-inset-top)`, which outside every route is the screen's
   inset and inside a route that route's own, its bars included (LLP 1123 D9):
-  `top="calc(var(--exact-safe-area-inset-top) + 8px)"`. A box that covers the screen
-  pads its top with it and its bottom with `var(--exact-safe-area-inset-bottom)`: its
+  `top="calc(var(--status-top) + 8px)"`, with
+  `--status-top="var(--exact-safe-area-inset-top)"` on the root. A `top` that reads
+  the banner's own inset warns `lower-value-moves-reader`. A box that covers the
+  screen pads its top with the inset and its bottom with `var(--exact-safe-area-inset-bottom)`: its
   background still reaches the screen's edges, and its rows start below the status
   bar and end above the home indicator. A screen shown over the whole app is a route
   with `navigationPresentation="fullscreen"`. (euxy port's "COPY SAVED" notice,
@@ -925,6 +976,10 @@ This list holds what the [agent guide](contract-for-agents.md)'s rules don't mak
   padding because they may evaluate to `none`; write explicit padding to control it.
   The platform's interline gap stays. A column with `height=300` and no authored
   padding or border has a 300 pt border box. Classes count too. (Shelf recipe; grouped tile, #327.)
+- **A grouped row with an accessory ignores its own horizontal alignment on iOS.**
+  Put the content to align in an inner `row width="100%"` with its own
+  `justify-content`. A plain row of text and images with a literal alignment
+  gets that inner row automatically. (#3245.)
 - **On iOS, a custom grouped row's leading symbol and line differ from a standard row's
   right to left or at an accessibility size.** Cause: a row the platform's cell can't
   express (a badge before its chevron) is its own views carried into the cell; iOS draws
@@ -978,8 +1033,8 @@ What a port writes from habit, what the compiler says, and what to write (the eu
 | `withTiming(x)`, `withSpring(x)` with no configuration | nothing: neither function has a counterpart | a `transition` on the property that changes ([motion](recipes/motion.md)). Read the defaults in the installed Reanimated: in 4.7.1 timing is 300 ms with `Easing.inOut(Easing.quad)`, and the spring has stiffness 900, damping 120, mass 4. `transition="translate 300ms ease-in-out"` keeps the duration with a different curve; `transition="translate -exact-spring(900, 120, 4)"` takes the spring's numbers. Whether either ends when Reanimated's does, or follows Reduce Motion as it does, is not established |
 | `Gesture.Pan().activeOffsetX(…).failOffsetY(…).minPointers(2)` | nothing: no attribute sets a threshold or a pointer count | `pan` with `touch-action` is the drag the platform recognizes, without these thresholds, and its iOS recognizer takes one touch. Where the gesture needs two fingers or thresholds of its own, add a recognizer through an [access hatch](reference.md#access-hatches) |
 | `ScreenOrientation.lockAsync(OrientationLock.LANDSCAPE_LEFT)` | nothing: both landscape words compile | on iPhone `orientationlock="landscape-secondary"` is UIKit's landscape left, and `LANDSCAPE_RIGHT` is `"landscape-primary"`. The lock holds while its element is displayed, with no unlock call: when the element goes, another displayed lock or the platform decides ([the reference](reference.md#lock-the-screen-orientation) has the manifest's limit and iPad's) |
-| `transform="rotate(-2deg)"` | `lower-attr-tag` | `rotate="-2deg"`, `translate="0px 25px"`, `scale=0.8` |
-| Expo's `NativeTabs.Trigger role="search"`, SwiftUI's `Tab(role: .search)` | `lower-attr-value` on `role="search"` | `rel="search"` on the root tab, written last; `autofocus` on its root's header search field sets it apart on iOS 26 (`contract vocab search`) |
+| `transform="rotateX(45deg)"`, `transform="translate(50%, 0) skewX(5deg)"` | `lower-attr-tag` | `rotate="45deg x"`, `translate="50% 0" transform="skewX(5deg)"` (a box's `transform` takes 2D CSS functions with `px`/angle units; 3D functions and percentage translates stay on the individual rows) |
+| Expo's `NativeTabs.Trigger role="search"`, SwiftUI's `Tab(role: .search)` | `lower-attr-value` on `role="search"` | `rel="search"` on the root tab, written last. In a bar of five tabs or fewer, UIKit draws it apart on iOS 26, and on iOS 27 only with `autofocus` on its root's header search field; with no field, the app's `tabs` hatch sets `prominentTabIdentifier` once (`contract vocab search`) |
 | a `ScrollView` in a `flex: 1` `View`: `column flex=1` › `scroll flex=1` | `lower-scroll-grows` (warning) | `min-height=0` on the column; the scroller alone needs none |
 | `borderWidth` and `borderColor` without a style (solid in RN) | `lower-border-unstyled` (warning) | `border="1px solid" border-color="…"`, or add `border-style="solid"` to the written width; for one edge use `border-top-style="solid"` so the other sides stay absent |
 | `alignItems`, `justifyContent`, `gap` on a `View` (a flex column in RN) | `lower-flex-on-block` (warning) | `column` or `row`: a `view` is `display: block`, as a `<div>` is |
@@ -1509,8 +1564,14 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   (LLP 1115.004 D9.6.)
 
 - **A hold's `pointerup` never arrives.** Handle `pointercancel` when the system
-  takes the contact. Keep the pressed node mounted through either end. If a
-  state change replaces it during the hold, its handler is gone (LLP 1005).
+  takes the contact. A node removed from the tree while it holds a pointer hears
+  nothing more of it, and no node takes its place: a node rendered where it was,
+  or under the pointer, hears none of that pointer's events (LLP 1005). For a
+  drag that re-renders what it drags (such as moving a card between two lists),
+  put `pointerdown`, `pointermove`, `pointerup` and `pointercancel` on an
+  ancestor that stays mounted through the drag and none on the nodes the drag
+  re-renders (a row that stays in one keyed `for` keeps its node across a
+  reorder; for list reordering, use `reorderFor`).
   **Candidate diagnostic:** the runtime could log a dropped up in development.
 - **A `heightDragFor` handle does nothing.** Its target must be the handle's
   unique strict ancestor with that `id`, with `box-sizing="border-box"` and a
@@ -1578,11 +1639,11 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   (Round 23's and round 32's chat-rooms.)
 
 - **A test `drag` is a touch unless `mouse` is set.** `tap "chart" drag 20 0`
-  is a finger (`pointerType` `touch`) on the web, so a `pointerup` that treats
-  a touch as the finger leaving clears the hover the next assertion still wants.
-  Fix: on touch-up, end the drag and leave the hover, or write `mouse` for the
-  left button. iOS refuses `mouse`; macOS and Linux drag with the mouse anyway
-  ([authored tests](contract-grammar.md#authored-tests)). (Stocks diary: the chart
+  is a finger (`pointerType` `touch`) on the web, Android, Linux and Windows, so
+  a `pointerup` that treats a touch as the finger leaving clears the hover the
+  next assertion still wants. Fix: on touch-up, end the drag and leave the hover,
+  or write `mouse` for the left button. iOS refuses `mouse`; macOS drags with
+  the mouse anyway ([authored tests](contract-grammar.md#authored-tests)). (Stocks diary: the chart
   readout unmounted, about 10 minutes, 2026-10-04.)
   A finger on a box with its own pointer handlers also needs
   `touch-action="none"` when that box should own the drag: otherwise the browser
@@ -1696,6 +1757,12 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   (Authoring bench, LLP 1087, t2-todo on iOS: about 20 minutes, 2026-10-05.)
 
 ## Driving and testing
+
+- **`bun test` fails on an `@exact/*` import with `Export named '…' not found in module '…/exact.json'`.**
+  Capability packages export `./exact.json` from `package.json`, and Exact's build generates their
+  TypeScript binding from that declaration. Outside Exact's build, register `mock.module` (throwing on
+  any unfaked function so it names the package and says to fake it) before `await import('./app.ts')`,
+  or in a `--preload` file ([recipe](recipes/unit-tests.md)).
 
 - **`packages/speech-recognition/test/drives.mjs --help` runs the web drives.**
   That short package script has no help mode, so an unrecognized first argument
@@ -2213,11 +2280,15 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
 - **A drive shows another app's data.** Cause: a store is named by the app's id, and
   apps made before `exact new` wrote a unique id share one when they share a name
   (`com.example.contacts-exact2`, a bake-off's every round): a native drive's
-  `--storage s1`, a simulator's container and the installed app are that id's. The
-  web keeps a development store by the app's folder too, so there it is the app's
-  own. Fix: give an older app an id of its own, in `app.json`'s `app.id` (and `id`),
-  as `exact new` writes them (`com.example.<name>-3f9a2c`), and in an `appId` its
-  `app.ts` exports.
+  `--storage s1`, a simulator's container and the installed app are that id's. A
+  development web build names its browser storage by the app's resolved id too
+  (`app.id` with any selected variant's `idSuffix`), kept apart from a release build
+  on the same origin; two checkouts of one app share browser storage, while a web
+  drive's `--storage <name>` still isolates Chrome's profile and port by directory as
+  well as id. Existing browser data written under the older directory-keyed
+  development names is left behind and not migrated. Fix: give an older app an id of
+  its own, in `app.json`'s `app.id` (and `id`), as `exact new` writes them
+  (`com.example.<name>-3f9a2c`), and in an `appId` its `app.ts` exports.
   (LLP 1116.004 D8, bake-off round 6 contacts.)
 
 - **A key kept with `store.keepKey` is gone after a reload on the WebKit carrier.**

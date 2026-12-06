@@ -1,6 +1,6 @@
 import { host, loadAfterPaint, localAssetURL, agentMode, launchURL, now, collections, followOffset, readOut, root, log, pageNative, loadPageNative, pieces, mutate, REPLACE_SETTLE_MS, waiting, encoder, writeIn, loadStage, focus, ask, presence, arrange, motion, views, retiredViews, followedScrolls, followScroll, pendingScrolls, lists, messageFrames, messageViews, controllers, forgettable, inflight, heldAsks, pageFacts, loadGpuIfNeeded, moduleCall, rustImports, dataImports, t0, agentKeepsStore, decoder, assetNamespace, documentsGlue, AGENT_ADMITTED, httpHelpers, track } from "../glue.js";
 import { send, applyBatch, settleGeometry } from "./commit.js";
-import { navigation, shortcutKeyboard, launchLocation, launchVisits, reportTime, reportPlace, preferences, updateCode, orientationCode, foldBits, appRootFontSize, releaseAssets, afterPaint, grantOrigins, modalLayers, inertAncestor, editMenu } from "../navigation.js";
+import { navigation, shortcutKeyboard, launchLocation, launchVisits, reportTime, reportPlace, preferences, updateCode, orientationCode, anyInputCode, foldBits, appRootFontSize, releaseAssets, afterPaint, grantOrigins, modalLayers, inertAncestor, editMenu } from "../navigation.js";
 import { setInputReady } from "./input.js";
 import { WINDOW_STATE } from "../navigation/store.js";
 import { startClock } from "./flow.js";
@@ -308,7 +308,7 @@ async function bootNow(bytes, assets = host.devAssets, current = () => true, mod
   }
   const kept = keeps ? focus.keep(ask({ op: "tree" }), Number(document.activeElement?.closest?.("[data-view]")?.dataset.view)) : undefined;
   reportColors();
-  let len;
+  let len, bootedFullscreen;
   host.wasm.exact_live_clock?.(agentMode ? 0 : 1);
   // The page's clock owns time, the agent's when it drives (the timers RFC, D1); kept for every boot.
   if (module) {
@@ -331,8 +331,10 @@ async function bootNow(bytes, assets = host.devAssets, current = () => true, mod
     payload.set(launch, bytes.length);
     host.wasm.exact_set_update?.(updateCode());
     host.wasm.exact_set_orientation?.(orientationCode());
+    host.wasm.exact_set_any_input?.(anyInputCode());
     host.wasm.exact_set_screen_reader(pageFacts.screenReaderCode());
-    len = host.wasm.exact_boot_plan(bytes.length, innerWidth, innerHeight, launch.length, preferences() | foldBits());
+    bootedFullscreen = Boolean(globalThis.document?.documentElement && document.fullscreenElement === document.documentElement);
+    len = host.wasm.exact_boot_plan(bytes.length, innerWidth, innerHeight, launch.length, preferences() | foldBits(bootedFullscreen));
   } else {
     if (host.page?.checkpoint) {
       const checkpoint = agentMode
@@ -345,13 +347,16 @@ async function bootNow(bytes, assets = host.devAssets, current = () => true, mod
     new Uint8Array(host.memory.buffer, ptr, launch.length).set(launch);
     host.wasm.exact_set_update?.(updateCode());
     host.wasm.exact_set_orientation?.(orientationCode());
+    host.wasm.exact_set_any_input?.(anyInputCode());
     host.wasm.exact_set_screen_reader(pageFacts.screenReaderCode());
-    len = host.wasm.exact_boot(innerWidth, innerHeight, launch.length, preferences() | foldBits());
+    bootedFullscreen = Boolean(globalThis.document?.documentElement && document.fullscreenElement === document.documentElement);
+    len = host.wasm.exact_boot(innerWidth, innerHeight, launch.length, preferences() | foldBits(bootedFullscreen));
   }
   const batch = JSON.parse(readOut(len));
   if (batch.error) {
     throw new Error(batch.error);
   }
+  if (bootedFullscreen !== undefined) host.reportedFullscreen = bootedFullscreen;
   // @ref LLP 1063 D6 — the window's size the layout moves are laid out at, which a run of the resize runner at another
   // size changes (glue.js `resizeRunner`)
   host.movesSize = `${innerWidth}x${innerHeight}`;
@@ -422,6 +427,7 @@ async function bootNow(bytes, assets = host.devAssets, current = () => true, mod
     }
   }
   for (const el of views.values()) {
+    el.exactDrop?.retire();
     el.exactUnload?.abort();
     el.exactSelection?.();
     el.exactAppFrame?.dispose();
@@ -447,6 +453,7 @@ async function bootNow(bytes, assets = host.devAssets, current = () => true, mod
   }
   host.grants = [];
   host.grantSet = null;
+  host.hatchWords = null;
   host.unparsed = "";
   for (const controller of controllers) {
     controller.abort();
@@ -764,6 +771,7 @@ export async function main() {
         track,
         documents: () => documentsGlue()
       });
+      if (host.hasDropTarget) host.inputHandlers.guardDrop?.(root.ownerDocument ?? globalThis.document);
     }).then(() => host.inputHandlers.arrive()).catch(console.error);
     // the stack as it stands, for the focus to follow (LLP 1115.000 D4.2)
     try {

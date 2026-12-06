@@ -14,7 +14,8 @@ pub(in crate::presenter) fn at_point(
 }
 
 /// Where a popover's authored `left` and `top` put its border box in a
-/// viewport `viewport` big (LLP 1021 D2): past its margin, as CSS places a
+/// viewport `viewport` big (LLP 1021 D2), `style` its computed one with its
+/// pairs placed (`NodeRef::placed_style`): past its margin, as CSS places a
 /// fixed box by its insets; an axis with none at its margin. `None` when it
 /// writes neither, and its invoker places it; `None` too under an authored
 /// `position-area`, which CSS lets win. A host presents it as it presents a
@@ -24,7 +25,7 @@ pub(in crate::presenter) fn inset_point(
     env: &Env,
     viewport: (f32, f32),
 ) -> Option<(f32, f32)> {
-    if style.position_area.name() != "none" {
+    if style.position_area != exact_kernel::PositionArea::None {
         return None;
     }
     let written = |d: Dimension| (d.resolve(env) != Dimension::Auto).then_some(d);

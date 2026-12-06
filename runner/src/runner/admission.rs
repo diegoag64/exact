@@ -34,23 +34,27 @@ impl<D: DataSource> Runner<D> {
         which: Vec<usize>,
         what: &str,
     ) -> Result<CommitReceipt, RunnerError> {
-        self.commit_asks(which, what, None)
+        self.commit_asks(which, what, None, &[])
     }
 
-    fn commit_asks(
+    pub(super) fn commit_asks(
         &mut self,
         which: Vec<usize>,
         what: &str,
         kept: Option<(usize, bool)>,
+        waiting: &[usize],
     ) -> Result<CommitReceipt, RunnerError> {
         let what = format!("{what} ({} asked again)", which.len());
         let was_poisoned = self.poisoned;
         let checkpoint = self.checkpoint();
         self.refresh_next.extend(which);
+        self.refresh_next.sort_unstable();
+        self.refresh_next.dedup();
         let result = if self.poisoned {
             Err(RunnerError::Poisoned)
         } else {
-            self.settle_with_read(false, kept.and_then(|(i, refresh)| (!refresh).then_some(i)))
+            let ordinary = kept.and_then(|(i, refresh)| (!refresh).then_some(i));
+            self.settle_with_read(false, ordinary, waiting)
                 .and_then(|_| self.gate_step())
                 .and_then(|_| self.update())
         };
@@ -356,20 +360,27 @@ impl<D: DataSource> Runner<D> {
         target: Target,
         why: Failure,
     ) -> Result<Option<CommitReceipt>, RunnerError> {
-        let failed = self
-            .pending
-            .iter()
-            .find(|p| p.ticket == ticket)
-            .map(|p| {
-                // A sent upload's failure stands at the arguments its resource asks (its
-                // mark's); any other is recorded at those its source was asked at.
-                let args = if p.sent { &p.args } else { p.source_args() };
-                (Some(args.to_vec()), p.ask_again, p.write, p.upload, p.sent)
-            })
-            .unwrap_or_default();
-        self.pending.retain(|p| p.ticket != ticket);
+        let ended = (self.pending.iter().position(|p| p.ticket == ticket))
+            .map(|pos| self.pending.remove(pos));
         self.forget_ticket(target);
         self.forgot = true;
+        let failed = match ended {
+            // While its source is held, the failure is kept, and the request's
+            // end commits without it (LLP 1103 D5a).
+            Some(p) if self.should_keep(&p) => {
+                let kept = self.keep_end(p, super::advance::kept::Kept::Failure(why));
+                // Kept outside the commit, it stands whatever the commit does.
+                self.kept_stands(kept, target, None);
+                return self.commit_again(Vec::new(), "a kept failure").map(Some);
+            }
+            // A sent upload's failure stands at the arguments its resource asks (its
+            // mark's); any other is recorded at those its source was asked at.
+            Some(p) => {
+                let args = if p.sent { &p.args } else { p.source_args() };
+                (Some(args.to_vec()), p.ask_again, p.write, p.upload, p.sent)
+            }
+            None => Default::default(),
+        };
         self.sync_pending_flags();
         self.fail_target(ticket, target, why, failed)
     }
@@ -469,7 +480,7 @@ impl<D: DataSource> Runner<D> {
         if again.untraced {
             self.note_untraced_ask(i);
         }
-        match self.commit_asks(vec![i], "a kept read", Some((i, again.refresh))) {
+        match self.commit_asks(vec![i], "a kept read", Some((i, again.refresh)), &[]) {
             Ok(next) => Ok(super::owned::merged(landed, next)),
             // Even publication of the follow-up's failure can be refused. Its
             // journal reports that refusal; the host still needs the kept reply.

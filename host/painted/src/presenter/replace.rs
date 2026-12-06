@@ -51,6 +51,7 @@ impl<D: DataSource> Presenter<D> {
             pads,
             control_bindings,
             control_contact,
+            agent_contact,
             parked,
             collection,
             contact,
@@ -67,6 +68,7 @@ impl<D: DataSource> Presenter<D> {
             field_change_tasks,
             bars,
             stage,
+            frame_absence_said,
             // The tree's, made anew by the calls below.
             surfaces: _,
             brush: _,
@@ -128,7 +130,7 @@ impl<D: DataSource> Presenter<D> {
             timer_observations: _,
             dev: _,
             waiting: _,
-            pressed: _,
+            pressed,
             touching: _,
             package_holds: _,
             surface_press: _,
@@ -145,6 +147,7 @@ impl<D: DataSource> Presenter<D> {
             window_focuser: _,
             window_hider: _,
             window_closer: _,
+            window_fullscreen: _,
             portal: _,
             held: _,
             shortcut_keys: _,
@@ -222,9 +225,15 @@ impl<D: DataSource> Presenter<D> {
         *pointer_held = None;
         pointer_path.clear();
         pointers.fingers.clear();
+        pointers.primary_at = None;
+        pointers.cancelled = 0;
         pads.replaced();
         control_bindings.clear();
         *control_contact = None;
+        if agent_contact.take_held().is_some() {
+            *pressed &= !1;
+        }
+        *agent_contact = crate::agent::contact::AgentContact::None;
         parked.clear();
         *collection = Default::default();
         *contact = None;
@@ -243,6 +252,8 @@ impl<D: DataSource> Presenter<D> {
         bars.replaced();
         // Sheets, a crossing and a preview are the old tree's routes.
         *stage = Default::default();
+        // The new runner's journal does not have the line.
+        *frame_absence_said = false;
         self.read_ranges();
         self.give_clock();
         self.modules_replaced();

@@ -36,7 +36,8 @@ export async function heldClock(s, words) {
     if (!got) break;
     seen = got;
     const now = seen.heldReplies ?? {};
-    left = left.filter((t) => !((now[t] ?? 0) > (before[t] ?? 0)));
+    // Own counts only: a target named `constructor` starts at 0, not at what an object inherits.
+    left = left.filter((t) => !((Object.hasOwn(now, t) ? now[t] : 0) > (Object.hasOwn(before, t) ? before[t] : 0)));
   }
   // Tagged as the host tags a clock reply (its epoch and incarnation), though no host made this one.
   if (left.length) return { ...(await s.op({ op: 'tags' }).catch(() => ({}))), clock: s.now, settled: false, reason: 'held', held: seen.held.length, heldTargets: left, diagnostic: `clock held waited ${bound} ms of real time and ${left.join(', ')} had no reply: the server still holds ${left.length > 1 ? 'them' : 'it'}; give a longer bound (clock held ${Math.ceil(bound / 500)}s) or check the server` };
@@ -136,9 +137,9 @@ export async function untilClock(s, spec) {
 }
 
 /** A missed target's note on what is still out (`state.pending`): requests `clock data` lands, and held asks, whose
- * replies `clock held` waits for (LLP 1016.000 D9). */
+ * replies `clock held` waits for (LLP 1016.000 D9). A result kept while its source is held is neither. */
 export function inFlightNote(pending) {
-  const named = (held) => [...new Set(pending.filter((p) => !!p.held === held).map((p) => p.name).filter(Boolean))];
+  const named = (held) => [...new Set(pending.filter((p) => !p.hold && !!p.held === held).map((p) => p.name).filter(Boolean))];
   const waited = named(false), heldBy = named(true);
   return (waited.length ? `; ${waited.length} request${waited.length === 1 ? ' is' : 's are'} still in flight (${waited.join(', ')}): \`clock data\` waits for data, and \`state\` shows what is still pending` : '')
     + (heldBy.length ? `; ${heldBy.join(', ')} ${heldBy.length === 1 ? 'is' : 'are'} held by the server: \`clock held\` waits for ${heldBy.length === 1 ? 'its reply' : 'their replies'}` : '');
@@ -262,8 +263,8 @@ async function attachedHeld(s, words) {
 }
 
 /** `clock replies [<n>s|<n>ms]`: the first read with no data request in flight, `{clock, settled, pending, waitedMs}`.
- *  The server's held requests, answers waiting for their own timers and held device requests are not in flight for
- *  it (`state.pending`'s `held`, `timer` and `device`). Past the bound (20 s) `settled: false` with the last read's
+ *  The server's held requests, results kept while their source is held, answers waiting for their own timers and held
+ *  device requests are not in flight for it (`state.pending`'s `held`, `hold`, `timer` and `device`). Past the bound (20 s) `settled: false` with the last read's
  *  requests and clock, both null when no read answered. */
 async function attachedReplies(s, words) {
   const { words: rest, bound } = boundOf('clock replies', words);
@@ -273,7 +274,7 @@ async function attachedReplies(s, words) {
   for (;;) {
     const st = await w.read({ op: 'state' });
     if (!st) break;
-    last = { clock: clockOf(st), pending: pendingOf(st, 'clock replies').filter((p) => !p.held && p.timer === undefined && p.device === undefined) };
+    last = { clock: clockOf(st), pending: pendingOf(st, 'clock replies').filter((p) => !p.held && !p.hold && p.timer === undefined && p.device === undefined) };
     if (!last.pending.length) return { clock: last.clock, settled: true, pending: [], waitedMs: w.waited() };
     if (w.left() <= 0) break;
     await w.pause(50);

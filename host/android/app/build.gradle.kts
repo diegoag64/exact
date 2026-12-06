@@ -6,6 +6,7 @@
 import com.android.build.api.artifact.ScopedArtifact
 import com.android.build.api.variant.ScopedArtifacts
 import java.net.URLClassLoader
+import java.util.Properties
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 import org.objectweb.asm.ClassReader
@@ -91,6 +92,8 @@ android {
         manifestPlaceholders["videoPictureInPicture"] = providers.gradleProperty("videoPictureInPicture").orNull == "1"
         manifestPlaceholders["screenOrientation"] = screenOrientation
         manifestPlaceholders["exactDevelopment"] = providers.gradleProperty("exactDevelopment").orNull == "1"
+        // An EAS build's id, which Observe reports as `expo.eas_build.id`, as expo-observe does.
+        manifestPlaceholders["exactEasBuildId"] = providers.environmentVariable("EAS_BUILD_ID").orElse("").get()
         // The launcher icon (`android:icon` and `android:roundIcon`) and the TV banner among the resources below, as
         // agent-android.mjs names them. With no icon the system draws its default one; with no banner the TV launcher
         // shows the shell's plain one (res/drawable/banner.xml).
@@ -234,7 +237,7 @@ android {
         val dir = layout.buildDirectory.dir("widgets").get().asFile
         dir.deleteRecursively()
         val res = dir.resolve("res")
-        listOf("xml", "layout", "values", "raw").forEach { res.resolve(it).mkdirs() }
+        listOf("xml", "xml-v36", "layout", "values", "raw").forEach { res.resolve(it).mkdirs() }
         val kotlin = dir.resolve("java/dev/exact/app").apply { mkdirs() }
         val attr = { v: String -> v.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;") }
         val text = { v: String -> attr(v).replace("\\", "\\\\").replace("'", "\\'").replace(Regex("^([@?])"), "\\\\$1") }
@@ -259,14 +262,18 @@ android {
             val configured = row["configuration"] != null
             strings.append("    <string name=\"exact_widget_${i}_title\">${text(title)}</string>\n")
             strings.append("    <string name=\"exact_widget_${i}_description\">${text(description)}</string>\n")
-            res.resolve("xml/exact_widget_$i.xml").writeText("<appwidget-provider xmlns:android=\"http://schemas.android.com/apk/res/android\"\n" +
+            // From API 36, `not_keyguard` keeps a lock-screen surface from offering the widget (D1): its timeline can hold
+            // account content. Earlier releases read the plain directory.
+            val provider = { category: String -> "<appwidget-provider xmlns:android=\"http://schemas.android.com/apk/res/android\"\n" +
                 "    android:minWidth=\"${dp(w)}\" android:minHeight=\"${dp(h)}\" android:targetCellWidth=\"$w\" android:targetCellHeight=\"$h\"\n" +
                 "    android:minResizeWidth=\"${dp(w)}\" android:minResizeHeight=\"${dp(h)}\" android:resizeMode=\"horizontal|vertical\"\n" +
-                "    android:updatePeriodMillis=\"1800000\" android:widgetCategory=\"home_screen\"\n" +
+                "    android:updatePeriodMillis=\"1800000\" android:widgetCategory=\"$category\"\n" +
                 "    android:description=\"@string/exact_widget_${i}_description\"\n" +
                 "    android:initialLayout=\"@layout/exact_widget_${i}_initial\" android:previewLayout=\"@layout/exact_widget_${i}_initial\"" +
                 (if (configured) "\n    android:configure=\"dev.exact.widgets.Configure\" android:widgetFeatures=\"reconfigurable|configuration_optional\"" else "") +
-                " />\n")
+                " />\n" }
+            res.resolve("xml/exact_widget_$i.xml").writeText(provider("home_screen"))
+            res.resolve("xml-v36/exact_widget_$i.xml").writeText(provider("home_screen|not_keyguard"))
             // Until the first render: the widget's background in the system's colours, with the row's title (D9).
             res.resolve("layout/exact_widget_${i}_initial.xml").writeText("<FrameLayout xmlns:android=\"http://schemas.android.com/apk/res/android\"\n" +
                 "    android:id=\"@android:id/background\" android:layout_width=\"match_parent\" android:layout_height=\"match_parent\"\n" +
@@ -544,6 +551,45 @@ if (maven.isNotEmpty()) {
                 }
             }
         }
+    }
+}
+if (gradle.startParameter.writeDependencyVerifications.isNotEmpty()) {
+    // AGP's Aapt2FromMaven resolves only the running host's classifier, so verification metadata written on
+    // one OS fails strict verification on another (#3367). Resolve every host classifier in detached, unlocked
+    // configurations while writing metadata so Gradle downloads, checks and writes all three, even when the
+    // writer runs a local binary via android.aapt2FromMavenOverride.
+    val aapt2Version = providers.gradleProperty("android.aapt2Version").orNull?.takeIf { it.isNotBlank() } ?: run {
+        val buildNumber = Properties().apply {
+            val stream = ScopedArtifact::class.java.classLoader
+                .getResourceAsStream("com/android/build/gradle/internal/res/aapt2_version.properties")
+                ?: throw GradleException("AGP jar has no aapt2_version.properties")
+            stream.use(::load)
+        }.getProperty("aapt2Version")?.takeIf { it.isNotBlank() }
+            ?: throw GradleException("aapt2_version.properties has no aapt2Version")
+        "${com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION}-$buildNumber"
+    }
+    val resolvedVersions = linkedSetOf<String>()
+    for (classifier in listOf("linux", "osx", "windows")) {
+        val artifacts = configurations.detachedConfiguration(
+            dependencyFactory.create("com.android.tools.build", "aapt2", aapt2Version, classifier, null)
+        ).apply {
+            isCanBeConsumed = false
+            isCanBeResolved = true
+            resolutionStrategy.deactivateDependencyLocking()
+        }.incoming.artifacts.artifacts
+        val artifact = artifacts.singleOrNull()
+            ?: throw GradleException("Expected one aapt2 artifact for $classifier ($aapt2Version), resolved ${artifacts.map { it.file.name }}")
+        val id = artifact.id.componentIdentifier as? ModuleComponentIdentifier
+        check(
+            id != null && id.group == "com.android.tools.build" && id.module == "aapt2" &&
+                artifact.file.name == "aapt2-${id.version}-$classifier.jar"
+        ) {
+            "Expected aapt2-${id?.version ?: aapt2Version}-$classifier.jar, resolved ${artifact.file.name} (${artifact.id.componentIdentifier})"
+        }
+        resolvedVersions.add(id.version)
+    }
+    check(resolvedVersions.size == 1) {
+        "aapt2 host classifiers resolved inconsistent versions for $aapt2Version: $resolvedVersions"
     }
 }
 dependencies {

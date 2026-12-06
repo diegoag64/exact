@@ -32,7 +32,7 @@
 #include <stdint.h>
 
 /* The ABI's version: part of the compatibility id (LLP 1030 D3a). */
-#define EXACT_ABI_VERSION 24
+#define EXACT_ABI_VERSION 25
 
 #ifdef __cplusplus
 extern "C" {
@@ -45,6 +45,9 @@ extern "C" {
 void exact_preloads_begin(uint32_t prewarm);
 void exact_preloads_launched(void);
 void exact_preloads_opened(void);
+/* From then on, a Rust panic first writes {"message","location"} as JSON to path, a
+ * UTF-8 file path. The first call wins. */
+void exact_note_panics(const char *path);
 /* Absolute seconds on CACurrentMediaTime's mach_absolute_time clock, zero if
  * unobserved. committed marks the Rust batch; sequence identifies its last
  * runner commit. Read from any thread; these calls never wait for launch I/O. */
@@ -509,19 +512,21 @@ void exact_set_symbol_measure(ExactRuntime rt, ExactSymbolFn measure);
 void exact_set_wake(ExactRuntime rt, ExactWakeFn wake, void *ctx);
 void exact_set_fonts(ExactRuntime rt, ExactFontsFn fonts, void *ctx);
 
-/* The session's app module (LLP 1067.000). later(ctx, body, len, reply) is
- * called on the executor's thread with a long native call's JSON body; the
- * host dispatches it to the main thread and returns. Each reply is answered
- * exactly once, from any thread, with exact_app_reply: status 200 carries
- * the JSON answer, status 600 a refusal's error record ({"error": name,
- * "message"?}), which rejects with an error of that name, and any other
- * status a refusal message. call(ctx, body, len,
+/* The session's app module (LLP 1067.000). later(ctx, body, len, reply,
+ * generation) is called on the executor's thread with a long native call's
+ * JSON body and its runner generation; the host dispatches it to the main
+ * thread and returns. Each reply is answered exactly once, from any thread,
+ * with exact_app_reply: status 200 carries the JSON answer, status 600 a
+ * refusal's error record ({"error": name, "message"?}), which rejects with an
+ * error of that name, and any other status a refusal message. A null body and
+ * reply reset the outgoing receiver's registrations on plan replacement or
+ * callback detachment. call(ctx, body, len,
  * slot) is a native.call on the source's thread: the host answers it on the
  * main thread with exact_app_answer before returning. An interim status 102
  * reports library-load seconds as UTF-8 before the final answer (LLP 1067.000.001 D7).
  * exact_app_changed
  * announces a device topic (LLP 1016.002), on the main thread. */
-typedef void (*ExactAppLaterFn)(void *ctx, const uint8_t *body, size_t len, void *reply);
+typedef void (*ExactAppLaterFn)(void *ctx, const uint8_t *body, size_t len, void *reply, uint64_t generation);
 typedef void (*ExactAppCallFn)(void *ctx, const uint8_t *body, size_t len, void *slot);
 void exact_set_app_module(ExactRuntime rt, ExactAppLaterFn later, ExactAppCallFn call, void *ctx);
 void exact_app_answer(void *slot, uint32_t status, const uint8_t *bytes, size_t len);

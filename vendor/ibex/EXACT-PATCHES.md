@@ -1225,27 +1225,31 @@ exact2 runs its independent lane's six workers, its scoped requests and its
 launch preloads over one transport (LLP 1162 D5), so its reads share their
 connections.
 
-Darwin (`transport/darwin_http.mm`) ran each exchange on one of four
-sessions leased to it alone, because its delegate waits while the exchange's
-reader is behind, which would stall every task of a shared session; each
-session had its own connection pool. `Request::collected` says the caller
-reads the reply to its end as it arrives, into memory (exact2's plain reads
-and preloads, not a reply written to a file). Such an exchange, if not
-open-ended and its limit at most 64 MiB, a plain request's ceiling, now runs
-on one `shared` session per transport, whose delegate waits only while the
-reply is a mebibyte ahead of its reader, which a collecting reader never is
-for long: the session's other exchanges are not held, and what it holds of
-each reply stays bounded. The reader takes the reply from an offset and drops
-what it has taken once that is half the buffer. URLSession task suspension is
-no substitute: suspended in `didReceiveData`, a loopback task kept delivering
-its whole 8 MiB. The shared session's `HTTPMaximumConnectionsPerHost` is 32:
-URLSession's six (macOS) or four (iOS) would queue a read behind replies its
-origin holds, which sessions of their own never did, and 32 is more than
-exact2 runs at once on one transport (six workers, eight launch preloads,
-eight prefetches). HTTP/2 and HTTP/3
-carry an origin's exchanges on one connection. Any other exchange still
-leases a session of its own (local patch 48's kinds), so a stream, an unread
-reply or a slow file write never holds back the shared session.
+Every shipped Apple app uses URLSession. The render host defaults to rustls
+on macOS too. `EXACT_RENDER_TRANSPORT=platform` selects URLSession for that
+host, including tests that drive the render executor.
+
+In `transport/darwin_http.mm`, ordinary bounded replies share a session and its
+connections. A slow reader suspends its own task at 1 MiB unread and resumes
+it below 512 KiB, leaving the delegate free for other replies. The reader
+compacts the buffer once it has consumed at least half. These watermarks govern
+scheduling. A suspended loopback task still delivered all 8 MiB in a probe,
+and URLSession stops the task's timeout timer during suspension. The size check
+before each append bounds the bytes retained from one shared reply by its
+configured response limit (at most 64 MiB). With 32 open ordinary GETs the
+worst case is 2 GiB of response payload per executor, exclusive of allocator
+overhead, URLSession's own buffers, cache entries and copies held by the app.
+
+The shared session allows 32 HTTP/1.1 connections per host so an unread reply
+can coexist with requests to the same origin. HTTP/2 and HTTP/3 multiplex
+exchanges on a connection. Open-ended requests, file downloads and requests
+with a larger size limit lease a separate session (local patch 48).
+
+URLSession can hold the headers until the first body byte and can wait longer
+to identify an untyped body. A server waiting for a status acknowledgement
+must send a `Content-Type` and an initial body byte. The macOS Apple-executor
+tests in `js/tests/it/network.rs` cover that exchange, a paused reader, abort,
+and releasing an abandoned response. The untyped case is expo/exact#3209.
 `transport/darwin_stream_tests.rs` has eight collected exchanges at once take
 their heads, which the peer sends only once all eight are in, beside four
 open-ended ones, and eight more after them open no connection.
@@ -1451,3 +1455,41 @@ are unchanged; `en-US-u-hc-h24` with `hour12: false` is now `h23`, as the spec
 drops `hc` when `hour12` is set (V8 keeps `h24`). `js/tests/it/inputs.rs`
 checks the midnight hour. Replay on a refresh unless upstream adopts the 2024
 rule.
+
+## Local patch 60, an absent minimum fraction follows a smaller maximum
+
+`bindings/intl_number_format.js`, and `stdlib/intl.rs`'s check of what it
+passes, resolve fraction digits as ECMA-402 2023's
+SetNumberFormatDigitOptions does: with only `maximumFractionDigits` given, the
+minimum is the smaller of the style's default and that maximum, so
+`{ style: "currency", currency: "USD", maximumFractionDigits: 0 }` formats
+`$1,235` as Chrome, Safari and Firefox do. Upstream kept ECMA-402 2020's rule,
+which took the currency's two digits as the minimum and threw a RangeError. An
+explicit minimum above the maximum still throws. Exact's
+`pure::a_currency_formats_with_fewer_fraction_digits_than_its_own` checks it.
+Replay on a refresh unless upstream adopts the 2023 rule.
+
+## Local patch 61, a currency's fraction digits are the defaults only in standard notation
+
+`bindings/intl_number_format.js` reads `notation` before the fraction-digit
+defaults, and it and `stdlib/intl.rs` take the currency's digits as the defaults
+only in standard notation, as ECMA-402's InitializeNumberFormat does. Scientific,
+engineering and compact notation take a decimal number's 0 and 3, so
+`{ style: "currency", currency: "USD", notation: "scientific" }` formats 1234.5
+as `$1.235E3`, as Chrome does; upstream wrote `$1.23E3`. Exact's
+`pure::a_currency_takes_its_own_fraction_digits_only_in_standard_notation`
+checks it. Replay on a refresh unless upstream adopts the rule.
+
+## Local patch 62, `hermes-lean-sys-installer` clears inherited `O_NONBLOCK`
+
+`crates/hermes-lean-sys-installer/src/main.rs` includes Exact's shared
+`contract/cli/src/output.rs` via `#[path]` (preserving the installer's
+standalone workspace manifest and lockfile, as `build_support.rs` does) and
+calls `output::blocking_output()` at the top of `main()`. When `exact setup`
+launches the installer with inherited stdio from Bun after writing to a pipe,
+the shared pipe file description on Linux can remain nonblocking, causing the
+first write on a full pipe to panic with `EAGAIN` (exit 101).
+`tests/install_offline.rs::help_succeeds_on_a_full_nonblocking_stdout_pipe`
+pins `--help` against a prefilled `O_NONBLOCK` stdout pipe through Exact's
+shared `contract/cli/tests/it/nonblocking_output.rs` helper. Replay on a
+refresh unless upstream clears `O_NONBLOCK` itself (expo/exact#3584).

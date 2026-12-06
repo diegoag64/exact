@@ -36,7 +36,7 @@ pub(crate) struct PaintedField {
     multiline: bool,
     masked: bool,
     origin: (f32, f32),
-    scroll: (f32, f32),
+    pub(crate) scroll: (f32, f32),
     right_caret_inset: f32,
     pub(crate) scroll_max: (f32, f32),
     pub(super) transform: Transform,
@@ -448,8 +448,106 @@ impl PaintedBox {
 }
 
 impl Painter {
+    /// `node`'s laid-out editing (content) box in document coordinates before
+    /// scroll offsets or pixel-grid snapping.
+    pub(super) fn field_layout_rect(
+        &self,
+        node: &NodeRef<'_>,
+        paint: &BoxPaint,
+    ) -> exact_kernel::Frame {
+        let (x, y, width, height) = match node.field_content_rect() {
+            Some(c) => (c.x, c.y, c.width, c.height),
+            None => {
+                let (w, p) = (paint.widths, paint.padding);
+                (
+                    w[3] + p[3],
+                    w[0] + p[0],
+                    paint.content_width(node.frame.width),
+                    (node.frame.height - w[0] - w[2] - p[0] - p[2]).max(0.0),
+                )
+            }
+        };
+        debug_assert!(width >= 0.0 && height >= 0.0);
+        exact_kernel::Frame {
+            x: node.frame.x + x,
+            y: node.frame.y + y,
+            width,
+            height,
+        }
+    }
+
+    /// `node`'s editing (content) box in the same local plane as its border box,
+    /// with position-independent [`grid::snapped_extent`] dimensions so hosted
+    /// text-field measurement and placement share one physical width.
+    pub(super) fn field_content_rect(
+        &self,
+        node: &NodeRef<'_>,
+        paint: &BoxPaint,
+        offset: PaintOffset,
+    ) -> Rect4 {
+        let frame = self.field_layout_rect(node, paint);
+        let size_scale =
+            (crate::fields::hosts(node) && self.backend.name() != "tape").then_some(self.scale);
+        grid::field_rect_on_grid(frame, offset, self.grid(), size_scale)
+    }
+
+    /// Unsnapped horizontal editing and ancestor-clip bounds for `node` in
+    /// viewport points, measured on the same geometry as its clipping ancestors.
+    pub(super) fn field_editing_fit(
+        &self,
+        walk: &Walk<'_, '_>,
+        node: &NodeRef<'_>,
+        paint: &BoxPaint,
+        offset: PaintOffset,
+        ts: Transform,
+    ) -> grid::EditingFitX {
+        let frame = self.field_layout_rect(node, paint);
+        let ts = if walk.in_drag_transform {
+            walk.hit_space.map_or(ts, |(hit_ts, _)| hit_ts)
+        } else {
+            ts
+        };
+        grid::EditingFitX::from_layout(node.frame, frame, offset, ts, walk.field_clip)
+    }
+
+    /// Advance `walk.field_clip` for `node`'s horizontal overflow clip.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn child_field_clip(
+        &self,
+        walk: &Walk<'_, '_>,
+        node: &NodeRef<'_>,
+        widths: [f32; 4],
+        shown: &Presented,
+        ox: Overflow,
+        offset: PaintOffset,
+        ts: Transform,
+    ) -> grid::FieldClip {
+        if ox == Overflow::Visible {
+            return walk.field_clip;
+        }
+        let ts = if walk.in_drag_transform {
+            walk.hit_space.map_or(ts, |(hit_ts, _)| hit_ts)
+        } else {
+            ts
+        };
+        let raw = shown.port_reached(shown.reached(shown.surface((
+            node.frame.x,
+            node.frame.y,
+            node.frame.width,
+            node.frame.height,
+        ))));
+        let port = exact_kernel::Frame {
+            x: raw.0 + widths[3],
+            y: raw.1 + widths[0],
+            width: (raw.2 - widths[3] - widths[1]).max(0.0),
+            height: (raw.3 - widths[0] - widths[2]).max(0.0),
+        };
+        grid::clip_layout_x(walk.field_clip, port, offset, ts)
+    }
+
     /// Paint `node`, a text field, in `rect`: `surface` is its box as
-    /// presented, `content` its content box and `outer` its border shape.
+    /// presented, `content` its layout content box, `editing` its pixel-snapped
+    /// editing box for hosted placement and reveal, and `outer` its border shape.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn text_input(
         &mut self,
@@ -458,6 +556,7 @@ impl Painter {
         rect: Rect4,
         surface: Rect4,
         content: Rect4,
+        editing: Rect4,
         outer: &Shape,
         ts: Transform,
     ) {
@@ -476,11 +575,6 @@ impl Painter {
         // `BasicTextField`, however the focus came.
         let ringed =
             focused && !self.unringed(node) && !look::material() && (!native || look::neutral());
-        let content = if let Some(c) = node.field_content_rect() {
-            (rect.0 + c.x, rect.1 + c.y, c.width, c.height)
-        } else {
-            content
-        };
         // Typed text its bound value has not replaced (LLP 1069.001 D4).
         let composition = self.composition.clone().filter(|c| c.key == node.key);
         let value = composition
@@ -495,12 +589,12 @@ impl Painter {
             && !look::neutral()
             && self.field_label(node, surface, focused, value.is_empty(), ts);
         if hosted {
-            let within = [content.0 - rect.0, content.1 - rect.1, content.2, content.3];
+            let within = [editing.0 - rect.0, editing.1 - rect.1, editing.2, editing.3];
             self.field_content.insert(node.id, within);
-            if content.2 > 0.0 && content.3 > 0.0 {
+            if editing.2 > 0.0 && editing.3 > 0.0 {
                 let field = NativeKind::Field;
                 self.backend
-                    .native(node.id, field, &Shape::rect(content), ts, "", false);
+                    .native(node.id, field, &Shape::rect(editing), ts, "", false);
             }
             if ringed {
                 let accent = control::ring(node, self.dark);
@@ -508,6 +602,13 @@ impl Painter {
             }
             return;
         }
+        // Painted fields keep their unsnapped layout width so text wrapping
+        // agrees with `scrollMetrics()`.
+        let content = if let Some(c) = node.field_content_rect() {
+            (rect.0 + c.x, rect.1 + c.y, c.width, c.height)
+        } else {
+            content
+        };
         let placeholder = value.is_empty();
         // A password is masked, one bullet a character, as the web and
         // Apple's secure fields draw it.

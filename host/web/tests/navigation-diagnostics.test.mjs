@@ -1,6 +1,7 @@
 import { test, expect } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { suiteBrowser } from '../../../scripts/agent-launch.mjs';
+import { engineTests } from '../../../scripts/coverage.mjs';
 import { glueDeclarations, hostFixtureFile } from './glue-fixture.mjs';
 
 function runtimeServer() {
@@ -83,7 +84,10 @@ test('a link pop is journaled when the URL serializer leaves the link\'s `|` une
     navigation.apply(home);
     expect(navigation.samePage('/item/a|b')).toBe(true);
     navigation.apply({ op: 'router', top: 2, url: '/item/c', removed: [], visits: [[1, '/item/a%7Cb'], [2, '/item/c']] });
-    const link = { href: 'http://app.test/item/a|b#top', target: '', closest: () => link, hasAttribute: () => false };
+    const link = {
+      href: 'http://app.test/item/a|b#top', target: '', closest: () => link, hasAttribute: () => false,
+      getAttribute: name => name === 'href' ? '/item/a|b#top' : null,
+    };
     for (const capture of clicks) capture({ target: link, button: 0, eventPhase: 1, defaultPrevented: false });
     navigation.apply({ ...home, removed: [2] });
     expect(lines).toEqual(['navigation: link "/item/a|b#top" popped the stack to a retained visit']);
@@ -217,5 +221,33 @@ test('duplicate testIds across covered routes are inspected for only 32 projecti
     expect(result.first).toEqual([message]);
     expect(result.scans).toBe(32);
     expect(result.lines).toEqual([message, message, 'navigation: testId "late" occurs on multiple routes; covered routes remain mounted']);
+  } finally { await browser.close(); server.stop(true); }
+});
+
+// GitHub #2652: each inspection walks every test id on the page, and a served page's first commits each project.
+const engineTest = await engineTests(['chromium', 'webkit']);
+for (const engine of ['chromium', 'webkit']) engineTest[engine](`a root with fewer than two routes under it is not inspected, and keeps its inspections for when it has two (${engine})`, async () => {
+  const server = runtimeServer(), browser = await suiteBrowser(engine), page = await browser.newPage();
+  try {
+    await page.goto(server.url.href);
+    const result = await page.evaluate(async () => {
+      const { navigation } = await import('/navigation.js'), root = document.getElementById('exact-root'), lines = [];
+      root.innerHTML = `<main navigationBack="back" navigationKey="1">
+        <p data-testid="repeated">The root's own</p>
+        <section navigationKey="1"><p data-testid="repeated">Home</p><p data-testid="repeated">Home again</p></section>
+      </main>`;
+      navigation.connect(root, () => false, l => lines.push(l), null, null, () => false, true);
+      const query = root.querySelectorAll.bind(root); let scans = 0;
+      root.querySelectorAll = selector => { if (selector === '[data-testid]') scans++; return query(selector); };
+      navigation.activate(root, l => lines.push(l));
+      for (let i = 0; i < 100; i++) navigation.project(root, l => lines.push(l));
+      const alone = [scans, lines.slice()];
+      root.querySelector('main').setAttribute('navigationKey', '2');
+      root.querySelector('main').insertAdjacentHTML('beforeend', '<section navigationKey="2"><p data-testid="repeated">Detail</p></section>');
+      for (let i = 0; i < 100; i++) navigation.project(root, l => lines.push(l));
+      return { alone, scans, lines };
+    });
+    expect(result.alone).toEqual([0, []]);
+    expect([result.scans, result.lines]).toEqual([32, ['navigation: testId "repeated" occurs on multiple routes; covered routes remain mounted']]);
   } finally { await browser.close(); server.stop(true); }
 });

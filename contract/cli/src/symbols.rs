@@ -904,7 +904,7 @@ impl<'a> Resolver<'a> {
             }
             // A provided name is a declaration; its value reads the
             // component's scope (a bare name reads the name it spells).
-            for b in &c.provides {
+            for b in c.provides.iter().chain(&c.exposes) {
                 self.graph
                     .define("provide", &b.name, b.span, Some(c.name.as_str()), None);
                 self.expr(&b.expr);
@@ -965,6 +965,9 @@ impl<'a> Resolver<'a> {
                     for arg in args {
                         self.expr(arg);
                     }
+                }
+                Stmt::Forget { target, span } => {
+                    self.target(&["state"], target, self.file.names.name(*span))
                 }
                 Stmt::Refresh { target, span } => {
                     self.target(&["resource"], target, self.file.names.name(*span))

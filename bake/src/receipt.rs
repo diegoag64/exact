@@ -4,8 +4,8 @@
 
 use crate::compat::Compat;
 use contract::Manifest;
-use exact_update::{gpu_code_digest as code_digest, Baked, Envelope};
-use serde_json::{json, Value};
+use exact_update::{document, gpu_code_digest as code_digest, Baked, Envelope};
+use serde_json::{json, value::RawValue, Value};
 use std::path::{Path, PathBuf};
 
 pub(crate) mod watch;
@@ -170,7 +170,14 @@ pub(crate) fn emit(
         }) else {
             continue;
         };
-        for key in ["appleRasterIcons", "iconFillRules", "atomFace"] {
+        for key in [
+            "appleRasterIcons",
+            "iconFillRules",
+            "atomFace",
+            "viewportFullscreen",
+            "eventRecordFields",
+            "dropAcceptEndings",
+        ] {
             let value = &entry_graph["artifacts"][0]["requires"][key];
             if !value.is_null() {
                 card["requires"][key] = value.clone();
@@ -197,8 +204,14 @@ pub(crate) fn emit(
         }
     };
     graph["contractSources"] = json!(contract_sources.app);
+    if !contract_sources.app_names.is_empty() {
+        graph["contractSourceNames"] = json!(contract_sources.app_names);
+    }
     if !contract_sources.watch.is_empty() {
         graph["watchContractSources"] = json!(contract_sources.watch);
+    }
+    if !contract_sources.watch_names.is_empty() {
+        graph["watchContractSourceNames"] = json!(contract_sources.watch_names);
     }
     std::fs::write(out.join("artifacts.json"), graph.to_string()).map_err(|e| e.to_string())?;
     compat.target = target.into();
@@ -326,7 +339,7 @@ fn gpu_card(
 // A native platform's roster leaves out the texture families its devices do
 // not read (`scripts/texture-families.mjs`), and its bundle holds the roster;
 // the family it kept, when it left any file out.
-fn asset_cards(
+pub(crate) fn asset_cards(
     app: &Path,
     out: &Path,
     manifest: &Manifest,
@@ -339,31 +352,33 @@ fn asset_cards(
         gate.with_file_name("texture-families.mjs").display()
     );
     let code = r#"
+        import {readFileSync} from 'node:fs';
         import {pathToFileURL} from 'node:url';
         import {resolve} from 'node:path';
         import {createHash} from 'node:crypto';
         const {filesystem} = await import(pathToFileURL(process.argv[1]));
         const {shaderFiles,shaderRoots,shaderPreludeFiles} = await import(pathToFileURL(resolve(process.argv[1],'../app.mjs')));
         const {bundledFamily,unbundledTextures} = await import(pathToFileURL(resolve(process.argv[1],'../texture-families.mjs')));
-        const app={dir:process.argv[2],manifest:JSON.parse(process.argv[3])};
+        const app={dir:process.argv[2],manifest:JSON.parse(readFileSync(0,'utf8'))};
         let cards=[];
         for (const [source,prefix] of [['assets','assets'],['deck','deck']]) {
             const tree=filesystem({op:'inventory',root:resolve(process.argv[2],source),optionalRoot:true});
             for (const [name,card] of Object.entries(tree??{})) cards.push({name:`${prefix}/${name}`,...card});
         }
-        const held=bundledFamily(process.argv[4]), unbundled=unbundledTextures(cards.map(c=>c.name),held);
+        const held=bundledFamily(process.argv[3]), unbundled=unbundledTextures(cards.map(c=>c.name),held);
         cards=cards.filter(c=>!unbundled.has(c.name));
         for (const [name,bytes] of shaderFiles(app)) cards.push({name:`shaders/${name}`,sha256:createHash('sha256').update(bytes).digest('hex'),bytes:bytes.length});
         process.stdout.write(JSON.stringify({cards:cards.sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0),roots:[...shaderRoots(app),...shaderPreludeFiles(app)],
             family:unbundled.size?held:null}));
     "#;
-    let output = crate::bun()
+    let manifest_json = crate::shader_manifest_json(manifest);
+    let mut command = crate::bun();
+    command
         .args(["--input-type=module", "-e", code])
         .arg(gate)
         .arg(app)
-        .arg(manifest.json.to_string())
-        .arg(platform)
-        .output()
+        .arg(platform);
+    let output = crate::bun_output_with_stdin(&mut command, manifest_json.as_bytes())
         .map_err(|e| format!("bake asset gate: {}", crate::bun_error(e)))?;
     if !output.status.success() {
         return Err(format!(
@@ -697,6 +712,9 @@ pub fn plan_graph_entry(
 ) -> Result<Value, String> {
     let manifest = contract::Manifest::read(app)?;
     let plan = decode_graph_plan(plan_bytes, &manifest, entry)?;
+    if let Some(platform) = inputs["platform"].as_str() {
+        crate::compat::check_composition(app, platform, [&plan])?;
+    }
     let mut inputs = inputs.clone();
     if !target.contains("watchos") {
         crate::icon_rules::raster_inputs(app, &mut inputs, [&plan])?;
@@ -941,6 +959,15 @@ fn artifact_graph(
             "atomFace".into(),
             json!(exact_runner::decorations::ATOM_FACE_FIELDS),
         );
+    }
+    if exact_runner::viewport::plan_reads_fullscreen(plan) {
+        requires.insert("viewportFullscreen".into(), json!(true));
+    }
+    if plan.needs_extended_event_records() {
+        requires.insert("eventRecordFields".into(), json!(true));
+    }
+    if exact_runner::commands::plan_uses_drop_accept_endings(plan) {
+        requires.insert("dropAcceptEndings".into(), json!(true));
     }
     // The plan's source table covers resource calls and sends, including
     // branches not mounted during bake. Installed cohorts retain their own
@@ -1194,9 +1221,8 @@ pub fn write_development_artifacts(plan: &exact_plan::Plan) -> Result<(), String
         return Ok(());
     };
     let path = PathBuf::from(path);
-    let mut receipt: Value =
-        serde_json::from_slice(&std::fs::read(&path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+    let mut receipt = document::read(&std::fs::read(&path).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
     if receipt["trust"] != "development"
         || receipt["compat"]["inputs"]["app"] != plan.app_id
         || receipt["compat"]["inputs"]["platform"] != "web"
@@ -1225,19 +1251,24 @@ pub fn write_development_artifacts(plan: &exact_plan::Plan) -> Result<(), String
 }
 
 fn apply_release(compat: &mut Compat, bytes: &[u8], plan: &[u8]) -> Result<(), String> {
-    let receipt: Value =
-        serde_json::from_slice(bytes).map_err(|e| format!("publisher receipt is not JSON: {e}"))?;
-    let mut envelope =
-        Envelope::parse(&serde_json::to_vec(&receipt["envelope"]).map_err(|e| e.to_string())?)?;
+    let not_json = |e: serde_json::Error| format!("publisher receipt is not JSON: {e}");
+    let receipt = match document::read(bytes).map_err(not_json)? {
+        Value::Object(_) => document::members(bytes).map_err(not_json)?,
+        _ => document::Members::default(),
+    };
+    // The verifier reads each member as the receipt wrote it; an absent one is `null`.
+    let member = |name| receipt.get(name).map_or("null", RawValue::get);
+    let baked = Baked::from_compat(&compat.to_json(), plan)?;
+    let keys = &baked.embedded.verification_keys;
+    let mut envelope = Envelope::parse_carried(member("envelope").as_bytes(), keys)?;
     if envelope.index.is_some() {
         // The record carries the asset index as JSON; its blob is that
         // value's canonical bytes, which the signed head names by digest.
-        let index = exact_update::canonical_bytes(&receipt["assets"].to_string())
+        let index = exact_update::canonical_bytes(member("assets"))
             .map_err(|e| format!("publisher receipt's asset index: {e}"))?;
         envelope.read_index(&index)?;
     }
-    let baked = Baked::from_compat(&compat.to_json(), plan)?;
-    envelope.verify(&baked.embedded.verification_keys)?;
+    envelope.verify(keys)?;
     if envelope.app_id != baked.embedded.app_id
         || envelope.stream.channel != baked.embedded.channel
         || envelope.stream.compatibility_id != compat.id
@@ -1339,11 +1370,15 @@ fn hash(bytes: &[u8]) -> String {
     exact_update::sha256_hex(bytes)
 }
 
+#[cfg(test)]
+mod drop_accept_tests;
 mod launch;
 #[cfg(test)]
 mod launch_tests;
 #[cfg(all(test, unix))]
 mod plist_tests;
+#[cfg(test)]
+mod release_tests;
 #[cfg(test)]
 mod sources_tests;
 #[cfg(test)]

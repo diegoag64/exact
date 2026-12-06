@@ -26,7 +26,8 @@ final class RevealCoordinator {
     }
 
     var affectedViews = Set<UInt32>()
-    var affectedSubtrees: [WeakContainer] = []
+    private(set) var affectedSubtrees: [WeakContainer] = []
+    private var subtreeIndex: [ObjectIdentifier: Int] = [:]
     var affectedAll = false
 
     /// Ready results taken from delivery cells for views outside the current
@@ -58,9 +59,11 @@ final class RevealCoordinator {
 
     func noteAffected(under root: NodeView?) {
         if let root {
-            if !affectedSubtrees.contains(where: { $0.view === root }) {
-                affectedSubtrees.append(WeakContainer(view: root))
-            }
+            let identity = ObjectIdentifier(root)
+            if let at = subtreeIndex[identity], affectedSubtrees[at].view === root { return }
+            // A later view may reuse a released root's address within this batch.
+            subtreeIndex[identity] = affectedSubtrees.count
+            affectedSubtrees.append(WeakContainer(view: root))
         } else {
             affectedAll = true
         }
@@ -146,6 +149,7 @@ final class RevealCoordinator {
     func clearBatchAffected() {
         affectedViews.removeAll()
         affectedSubtrees.removeAll()
+        subtreeIndex.removeAll()
         affectedAll = false
     }
 
@@ -427,11 +431,13 @@ extension RasterLoader {
         var waitedTotal = 0
         var landedInWait = 0
 
+        var ancestorCache: [ObjectIdentifier: RasterScrollTracker.AncestorOrder] = [:]
+        let orderNow = CFAbsoluteTimeGetCurrent()
         for view in syncViews {
             guard view.raster == nil, view.presenter?.views[view.id] === view else { continue }
             guard let sourceName = view.imageSource, !sourceName.isEmpty, !sourceName.hasPrefix("symbol:") else { continue }
             guard Self.hasDestination(view) else { continue }
-            let order = viewOrder(view)
+            let order = scrollTracker.viewOrder(view, cache: &ancestorCache, now: orderNow)
             guard order.onScreen else { continue }
 
             // Promote from ordinary `deferred` admission using the reveal header reserve.

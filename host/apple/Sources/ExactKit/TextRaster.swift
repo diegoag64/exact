@@ -15,13 +15,36 @@ struct TextRasterKey: Hashable {
     /// its own, the view's bounds; nil means the box, which is then the
     /// view's bounds.
     var room: CGRect? = nil
-    func hash(into h: inout Hasher) {
-        h.combine(spec)
+    /// Precomputed hash of `(spec, size, box, scale)` so dictionary probes and
+    /// equality checks avoid re-hashing and deep-comparing every `Run` field.
+    private let baseHash: Int
+
+    init(spec: Spec, size: CGSize, box: CGRect, scale: CGFloat, clip: CGRect? = nil, room: CGRect? = nil, specHash: Int? = nil) {
+        self.spec = spec
+        self.size = size
+        self.box = box
+        self.scale = scale
+        self.clip = clip
+        self.room = room
+        var h = Hasher()
+        if let specHash { h.combine(specHash) } else {
+            var sh = Hasher(); sh.combine(spec); h.combine(sh.finalize())
+        }
         h.combine(size.width); h.combine(size.height)
         h.combine(box.minX); h.combine(box.minY); h.combine(box.width); h.combine(box.height)
         h.combine(scale)
+        self.baseHash = h.finalize()
+    }
+
+    func hash(into h: inout Hasher) {
+        h.combine(baseHash)
         if let clip { h.combine(clip.minX); h.combine(clip.minY); h.combine(clip.width); h.combine(clip.height) }
         if let room { h.combine(room.minX); h.combine(room.minY); h.combine(room.width); h.combine(room.height) }
+    }
+
+    static func == (lhs: TextRasterKey, rhs: TextRasterKey) -> Bool {
+        lhs.baseHash == rhs.baseHash && lhs.size == rhs.size && lhs.box == rhs.box && lhs.scale == rhs.scale
+            && lhs.clip == rhs.clip && lhs.room == rhs.room && lhs.spec == rhs.spec
     }
 
     /// This key whatever its room: the kept-pixel cache's (`TextRasterizer.keep`).
@@ -244,6 +267,7 @@ struct TextRasterJob {
     /// and a shadow cast 512 points to one side about 2 MB.
     static let maxShadowReach: CGFloat = 512
     private static let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+    private static let deviceGray = CGColorSpaceCreateDeviceGray()
     private static let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
     private static let extended = CGColorSpace(name: CGColorSpace.extendedSRGB)!
     private static let extendedP3 = CGColorSpace(name: CGColorSpace.extendedDisplayP3)!
@@ -327,14 +351,26 @@ struct TextRasterJob {
         let ahead = down ? clip.maxY - port.maxY : port.minY - clip.minY
         return (down ? clip.maxY >= height : clip.minY <= 0) || ahead >= port.height / 2
     }
+    /// Whether `measuredGlyphs` + `color` can render without building another typesetter.
+    static func canUseMeasuredGlyphs(_ glyphs: MeasuredGlyphs, color: CGColor) -> Bool {
+        guard ColorRange.headroom(color) <= 1 else { return false }
+        #if os(iOS) || os(tvOS)
+        guard glyphs.hasColorGlyphs else { return true }
+        #endif
+        guard !ColorRange.needsExtendedComponents(color), let space = color.colorSpace else { return false }
+        if space.model == .monochrome {
+            return color.components?.first.map { (0...1).contains($0) } == true
+        }
+        if let name = space.name, name == CGColorSpace.sRGB || name == CGColorSpace.extendedSRGB {
+            return color.components?.prefix(3).allSatisfy({ (0...1).contains($0) }) == true
+        }
+        return false
+    }
+
     func render(lines reused: [CTLine]? = nil) -> TextRasterImage? {
         if let measuredGlyphs, let measuredColor, !ellipsis, clamped == nil, !justifies, shadow == nil,
-           ColorRange.headroom(measuredColor) <= 1 {
-            #if os(macOS)
-            if !ColorRange.needsExtendedComponents(measuredColor) { return render(measuredGlyphs, color: measuredColor) }
-            #else
+           Self.canUseMeasuredGlyphs(measuredGlyphs, color: measuredColor) {
             return render(measuredGlyphs, color: measuredColor)
-            #endif
         }
         var lines: [CTLine]
         if let reused {
@@ -490,8 +526,9 @@ struct TextRasterJob {
         let positions = zip(glyphs.lines, baselines).map {
             CGPoint(x: box.minX + $0.origin, y: TextEngine.paintedLine($1, top: box.minY, scale: scale, lineScale: lineScale))
         }
+        let resolvedLines = glyphs.lines.map { $0.withResolvedInk() }
         var painted = CGRect.null
-        for (line, position) in zip(glyphs.lines, positions) {
+        for (line, position) in zip(resolvedLines, positions) {
             let ink = line.ink
             if !ink.isNull, !ink.isEmpty {
                 painted = painted.union(CGRect(x: position.x + ink.minX, y: position.y - ink.maxY,
@@ -506,10 +543,14 @@ struct TextRasterJob {
         let h = extent.pixels?.height ?? (frame.height * scale).rounded(.up)
         guard w.isFinite, h.isFinite, w > 0, h > 0, w < CGFloat(Int.max), h < CGFloat(Int.max) else { return nil }
         #if os(iOS) || os(tvOS)
-        // Retain glyph values; UIKit generates coverage when this drawing is shown
-        var out = TextRasterImage(TextDrawing(glyphs.lines, at: positions, frame: frame, scale: scale, color: color, smooths: !antialiased, pixels: CGSize(width: w, height: h)),
-                                  covered: covered.rect)
-        #else
+        if !glyphs.hasColorGlyphs {
+            // Retain glyph values; UIKit generates coverage when this drawing is shown
+            var out = TextRasterImage(TextDrawing(resolvedLines, at: positions, frame: frame, scale: scale, color: color, smooths: !antialiased, pixels: CGSize(width: w, height: h)),
+                                      covered: covered.rect)
+            out.ink = painted
+            return out
+        }
+        #endif
         // The fast path admits sRGB ink; wide/HDR colors retain the full paint path.
         let width = Int(w), height = Int(h)
         guard let pixels = bitmap(width: width, height: height, space: Self.srgb, headroom: 0, deep: false, paint: { ctx in
@@ -520,6 +561,8 @@ struct TextRasterJob {
             ctx.flush()
         }) else { return nil }
         var out = TextRasterImage(pixels.pixels, frame: frame, covered: covered.rect, headroom: 0)
+        #if os(iOS) || os(tvOS)
+        out.diagnosticFallback = 4
         #endif
         out.ink = painted
         return out
@@ -603,7 +646,7 @@ struct TextRasterJob {
         guard !rowOverflow, !overflow else { return nil }
         return withScratch(bytes) { scratch -> (pixels: Pixels, image: CGImage?)? in
             guard let ctx = CGContext(data: scratch, width: width, height: height, bitsPerComponent: deep ? 16 : 8,
-                                      bytesPerRow: row & ~63, space: alphaOnly ? CGColorSpaceCreateDeviceGray() : space, bitmapInfo: bitmapInfo)
+                                      bytesPerRow: row & ~63, space: alphaOnly ? Self.deviceGray : space, bitmapInfo: bitmapInfo)
             else { return nil }
             paint(ctx)
             guard var image = ctx.makeImage() else { return nil }

@@ -148,7 +148,9 @@ app-wide, like CSS's `@font-face`.
 A `use` names one of three things:
 
 - a file of the app: `./parts.contract`, or `../lib/row.contract`, as long as
-  it stays inside the app's directory;
+  it stays inside the app's directory (or, when the entry is a symlink whose
+  real path lies outside it, inside either that directory or the directory the
+  entry's real file is in);
 - a built-in: `use Activity from "exact:motion"` is the one app-wide timeline
   for loading indicators, so every spinner keeps one rhythm;
 - a package: `use Card from "@acme/ui"` reads an installed package's
@@ -613,11 +615,13 @@ component Items
 The `refreshes items` clause asks `items` again when the reply lands. To show the
 save before then, the data module exports an `overlay` for `loadItems` (the [agent
 guide](contract-for-agents.md#optimistic-writes-the-overlay) has the pattern).
-`then afterSave` runs a parameterless action in its own commit at the
-host's next clock advance, once for every answer that landed before it, so it
-reads the latest answer (the agent driver lands it at the end of the input
-that settled the answer). It does not run for a failure that brought no answer,
-and it must not send its own mutation. Do not use `then` as a general event queue.
+`then afterSave` runs an action in its own commit at the host's next clock
+advance. The agent driver runs it at the end of the input that settled the
+answer. The action may take one parameter of the mutation's answer type. It
+receives the last reply admitted before it runs, even if the slot has changed.
+A parameterless action can read the slot and is the form the web JS target
+supports. A failure without an answer runs no `then`. The action cannot send
+its own mutation.
 
 `pending(resourceOrMutation)` asks whether a request is in flight.
 `failed(resourceOrMutation)` asks whether its latest admitted request failed
@@ -1025,9 +1029,14 @@ percentages, the safe-area insets and viewport lengths: `padding-bottom="clamp(1
 env(safe-area-inset-bottom), 60px)"`, `bottom="calc(max(15px,
 env(safe-area-inset-bottom)) + 44px)"`, `width="min(50%, 600px)"`. `env()` is the
 screen's safe area; `var(--exact-safe-area-inset-top)` (and `-right`, `-bottom`,
-`-left`) is the one where the box is: inside a route, its bars included, so
-`margin-top="calc(-1 * var(--exact-safe-area-inset-top))"` takes a background up
-under the navigation bar (LLP 1123 D9). A route is cleared of its bars by itself, the
+`-left`) is the one where the box is: inside a route, its bars included. On native
+hosts whose layout Exact solves, a margin that reads its own box's inset moves the
+edge it reads (`lower-value-moves-reader`), so capture the route's inset on the route,
+`--bar-top="var(--exact-safe-area-inset-top)"`, and
+`margin-top="calc(-1 * var(--bar-top))"` on a box in it takes a background up under
+the navigation bar (LLP 1123 D9); a browser resolves the inset by CSS inheritance
+rather than a layout solver, so a read that only the web can reach does not oscillate
+and is not warned. A route is cleared of its bars by itself, the
 clearance added to its padding unless that padding reads the inset; `-exact-safe-area`
 on the route turns it off per edge (D3, D4). Supported values
 are property-specific; this is not
@@ -1399,6 +1408,18 @@ section takes no `class`. Another colour is refused because the system draws the
 computed value is refused even when it comes to `"transparent"`, because whether a section
 has a card is fixed when the app is built. A section that gains and loses its card is two
 sections under `if`.
+
+On a plain horizontal `row` with no class, control, accessory, or other layout properties,
+literal `justify-content` (such as `"center"`) lays out its text and images in a full-width
+inner row, which appears in `tree` as an anonymous view. Write `color` on the row to set
+its inherited ink. A symbol in that box uses its authored font and inherits that ink unless
+it writes `color` or `-exact-symbol-rendering` (with `-exact-symbol-palette`
+for `palette`). A value text keeps the secondary label
+colour unless it writes its own. On iOS a title and value speak as one cell while the title
+has text. With an empty title, a named image stays available to VoiceOver unless it sets
+`aria-hidden=true`. A standard cell tints its leading symbol unless the image writes `color`.
+For controls, accessories, or conditional alignment, write an inner `row width="100%"` with
+its own `justify-content`.
 
 ```text
 list appearance="auto" listStyle="inset-grouped" flex=1
@@ -1819,8 +1840,10 @@ viewport policy before the app runs, so the build refuses a computed value.
 for the app to honor, not automatic engine policy. `displayMode: string` reads
 CSS's current `display-mode`: the browser's media query on the web (in Chrome,
 an agent's `prefer display-mode` replaces the reading and leaves the query
-alone), `fullscreen` or `standalone` for the window on macOS, and `standalone`
-on other native hosts. On `exactPage`, `navigationType` is how the browser loaded the page
+alone). macOS and Windows report `fullscreen` while their window is in full
+screen. The window otherwise reports `window-controls-overlay` when the overlay
+is enabled, or `standalone`. Other native hosts report `standalone`. On
+`exactPage`, `navigationType` is how the browser loaded the page
 (`navigate`, `reload` or `back_forward`), and empty in a native app. Available fields are documented beside their source validation (LLP 1039); start with [the viewport corpus](../contract/corpus/viewport.contract).
 
 Localized strings live in the app's `strings/<locale>.json` files. Author calls

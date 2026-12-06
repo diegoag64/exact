@@ -3,11 +3,15 @@
 //! `select` and `option`, and the bare words and derived rows a control
 //! carries.
 
+mod file_input;
+
 use crate::tags::Tag;
 use crate::{err, LowerError, Lowerer};
 use contract_syntax::{Binds, Expr, Span};
 use exact_kernel::{NodeType, PropId, StyleId};
 use exact_plan::{BindingKind, BindingsRow, Value};
+use file_input::file_input;
+pub use file_input::{accept_tokens, media_accept, PICKER_ADMISSION};
 
 /// HTML's `input type` is ASCII-case-insensitive. Keep the prop every host
 /// reads in its canonical lowercase spelling as well as classifying it that
@@ -256,6 +260,7 @@ pub(crate) fn control(
         return Ok(None);
     }
     if let Some(a) = attrs.iter().find(|a| a.name == "type") {
+        crate::handlers::check_composition_type(attrs, &a.value)?;
         if let Some(kind) = contract_syntax::unsupported_input_type(&a.value) {
             return err(
                 "lower-input-type",
@@ -305,70 +310,6 @@ pub(crate) fn control(
         );
     }
     Ok(control)
-}
-
-/// The sentence of `rules/DEFERRED.md` that bounds the picker (LLP 1069.002
-/// D1), cited by each refusal.
-pub const PICKER_ADMISSION: &str = "rules/DEFERRED.md admits an unrestricted file input (Charlie, 2026-10-11); `capture` stays refused and specific `accept` types are bounded to media or the app's `file_handlers`";
-
-/// `input type="file"` (LLP 1069.002 D1): specific `accept` is a literal list of
-/// `image/*`, `video/*`, `image/<subtype>`, `video/<subtype>`, or a MIME
-/// type or extension the manifest's `file_handlers` declares (checked at
-/// bake, where the manifest is read: `contract::picker`); `capture` is
-/// refused, naming the camera's route. Missing, empty, and `*/*` accept
-/// take any file.
-fn file_input(attrs: &[contract_syntax::Attr]) -> Result<(), LowerError> {
-    if let Some(a) = attrs.iter().find(|a| a.name == "capture") {
-        return err(
-            "lower-picker-capture",
-            format!("`capture` is not admitted on the picker; take a photo with an app native module behind the `device.camera` grant, as `apps/recorder` is for the microphone: {PICKER_ADMISSION}"),
-            a.span,
-        );
-    }
-    let Some(a) = attrs.iter().find(|a| a.name == "accept") else {
-        return Ok(());
-    };
-    let Expr::Str(list, _) = &a.value else {
-        return err(
-            "lower-picker-accept",
-            format!("`accept` is a literal, so the bake can bound it: {PICKER_ADMISSION}"),
-            a.span,
-        );
-    };
-    let tokens = accept_tokens(list);
-    for t in tokens {
-        let wild = t
-            .split_once('/')
-            .is_some_and(|(k, s)| s == "*" && k != "*" && k != "image" && k != "video");
-        if t == "*" || wild || !(t.contains('/') || t.starts_with('.')) {
-            return err(
-                "lower-picker-accept",
-                format!("`accept` may not name `{t}`: {PICKER_ADMISSION}"),
-                a.span,
-            );
-        }
-    }
-    Ok(())
-}
-
-/// `accept`'s comma-separated tokens, trimmed and lowercased, as HTML reads them.
-pub fn accept_tokens(list: &str) -> Vec<String> {
-    list.split(',')
-        .map(|t| t.trim().to_ascii_lowercase())
-        .filter(|t| !t.is_empty())
-        .collect()
-}
-
-/// Whether an `accept` token is a media type every app may pick (LLP
-/// 1069.002 D1): `image/*`, `video/*`, or one image or video subtype.
-pub fn media_accept(token: &str) -> bool {
-    token.split_once('/').is_some_and(|(kind, sub)| {
-        matches!(kind, "image" | "video")
-            && !sub.is_empty()
-            && sub
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"*.+-_".contains(&b))
-    })
 }
 
 /// A range and a determinate `progress` are full width (LLP 1115.000 D10.2).
@@ -479,10 +420,15 @@ pub(crate) fn range_attrs(
                     return a.clone();
                 }
                 // A literal, negative or not, is its text at compile time; any
-                // other number is written at run time.
+                // other number is written at run time, as a template's
+                // `${n}`: a call named `toString` would be an app's `fn
+                // toString`, which shadows only the app's own calls.
                 let value = match super::values::numeric_literal(&a.value) {
                     Some(n) => Expr::Str(exact_num::js(n), a.value.span()),
-                    None => Expr::Call("toString".into(), vec![a.value.clone()], a.value.span()),
+                    None => Expr::Template(
+                        vec![contract_syntax::TemplatePart::Expr(a.value.clone())],
+                        a.value.span(),
+                    ),
                 };
                 contract_syntax::Attr { value, ..a.clone() }
             })
@@ -735,6 +681,7 @@ const NATIVE_ROWS: &[StyleId] = &[
     StyleId::PressOpacityTo,
     StyleId::PressBackgroundColor,
     StyleId::PressColor,
+    StyleId::PressTransition,
 ];
 
 /// Whether a native button's box may carry row `id` ([`NATIVE_ROWS`]): what
@@ -820,14 +767,19 @@ fn always_empty(e: &Expr) -> bool {
 
 /// Every literal a value can be: itself, or each arm of a choice.
 pub(crate) fn literals(e: &Expr) -> Option<Vec<&str>> {
+    string_literals(e, false)
+}
+
+fn string_literals(e: &Expr, allow_absent: bool) -> Option<Vec<&str>> {
     match e {
         Expr::Str(s, _) => Some(vec![s.as_str()]),
+        Expr::None(_) if allow_absent => Some(Vec::new()),
         Expr::Ternary(_, a, b, _) => {
-            let mut out = literals(a)?;
-            out.extend(literals(b)?);
+            let mut out = string_literals(a, allow_absent)?;
+            out.extend(string_literals(b, allow_absent)?);
             Some(out)
         }
-        Expr::Let { body, .. } => literals(body),
+        Expr::Let { body, .. } => string_literals(body, allow_absent),
         _ => None,
     }
 }
@@ -998,8 +950,10 @@ impl Lowerer<'_> {
                             format!("a native button draws its own `{name}`: {alternative}"),
                         );
                     }
-                    if rows.contains(&StyleId::Transition) {
-                        self.check_native_transition(a)?;
+                    if rows.contains(&StyleId::PressTransition) {
+                        self.check_native_transition(a, true)?;
+                    } else if rows.contains(&StyleId::Transition) {
+                        self.check_native_transition(a, false)?;
                     }
                     if rows.contains(&StyleId::Animation) || rows.contains(&StyleId::ExitAnimation)
                     {
@@ -1091,8 +1045,12 @@ impl Lowerer<'_> {
     }
 
     /// A native button's `transition`: only its opacity and transforms.
-    fn check_native_transition(&self, a: &contract_syntax::Attr) -> Result<(), LowerError> {
-        let Some(texts) = literals(&a.value) else {
+    fn check_native_transition(
+        &self,
+        a: &contract_syntax::Attr,
+        allow_absent: bool,
+    ) -> Result<(), LowerError> {
+        let Some(texts) = string_literals(&a.value, allow_absent) else {
             return err(
                 "lower-button-style-attr",
                 "a native button's `transition` is a literal, so its properties can be checked; write a custom `button` for other motion",
@@ -1413,53 +1371,6 @@ fn face_counts(
         faces = add(faces, here);
     }
     Ok(faces)
-}
-
-/// A `button` or `link` with nothing to press: no children, no size and no
-/// insets that size it (LLP 1017 P1c), refused before layout could find it.
-pub(crate) fn check_zero_size(
-    tag: &str,
-    attrs: &[contract_syntax::Attr],
-    children: &[contract_syntax::Node],
-    span: Span,
-) -> Result<(), LowerError> {
-    const SIZES: &[&str] = &[
-        "width",
-        "height",
-        "flex",
-        "flex-grow",
-        "flex-basis",
-        "padding",
-        "padding-top",
-        "padding-right",
-        "padding-bottom",
-        "padding-left",
-        "min-width",
-        "min-height",
-    ];
-    // An absolutely positioned box is sized by its insets (CSS 2 §10.3.7,
-    // §10.6.4): `inset=0`, or `top` with `bottom` or `left` with `right`
-    // (ledger2 Rough 4: a modal's backdrop button was refused).
-    let has = |name: &str| attrs.iter().any(|a| a.name == name);
-    let positioned = attrs.iter().any(|a| {
-        a.name == "position"
-            && !matches!(&a.value, contract_syntax::Expr::Str(s, _)
-                if matches!(s.as_str(), "static" | "relative" | "sticky"))
-    });
-    let inset =
-        positioned && (has("inset") || has("top") && has("bottom") || has("left") && has("right"));
-    if matches!(tag, "button" | "link")
-        && children.is_empty()
-        && !inset
-        && !attrs.iter().any(|a| SIZES.contains(&a.name.as_str()))
-    {
-        return err(
-            "lower-zero-size",
-            format!("`{tag}` has no children and no size, so it has zero area and nothing to press: give it children or a size"),
-            span,
-        );
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -180,6 +180,7 @@ pub(crate) fn describe(e: &StyleValueError) -> String {
         StyleValueError::BadAnimationTimeline { .. } => "expected auto, none, a `--name`, `scroll([nearest | root | self] [block | inline | x | y])` or `view([axis] [inset])`".into(),
         StyleValueError::BadAnimationRange { .. } => "expected normal, or one or two distinct ends, each normal, a length or percentage, or a range name (cover, contain, entry, exit, entry-crossing, exit-crossing) with an optional length or percentage (`0px 300px`, `entry 20% cover 50%`)".into(),
         StyleValueError::BadPositionTryFallbacks { .. } => "expected none, or comma-separated attempts, each one to three of flip-block, flip-inline and flip-start, applied in order; flip-x, flip-y and named rules are not implemented".into(),
+        StyleValueError::BadAnchorInset { .. } => "anchor() must be written directly as a literal inset on the element".into(),
         StyleValueError::BadTimelineScope { .. } => "expected none, all, or `--name`s separated by commas".into(),
         StyleValueError::BadSafeAreaProperties { .. } => "expected `--name: <length>` declarations: a length in px, rem, a percentage, a viewport unit, env(), var(), or calc(), min(), max() or clamp() of these, a container unit (cqw, cqh, cqi, cqb, cqmin, cqmax) not yet; a name is `--` and an identifier that does not start `--exact-`".into(),
         StyleValueError::BadTimelineName { .. } => "expected none or one `--name`".into(),
@@ -308,6 +309,7 @@ fn refused_keyword(row: StyleId, name: &str, v: &str, span: Span) -> Result<(), 
         // host has text selection (the web, macOS, iOS).
         StyleId::UserSelect => ("lower-css-user-select", "it keeps a selection from leaving its element, and the native presenters' text selection ownership has no such bound"),
         StyleId::WrapFlow => ("lower-attr-value", "CSS Exclusions defines it, and exact2 v1 builds `both` (an exclusion) and `auto` (none)"),
+        StyleId::PositionArea => ("lower-css-position-area", "only admitted physical areas and their logical twins are available, in the order listed. Use explicit block and inline sides in place of bare `start`/`end`. The `self-*` forms and the `x-*`/`y-*` forms requiring `writing-mode` are outside the subset"),
         _ => ("lower-attr-value", "no presenter builds it"),
     };
     err(
@@ -549,9 +551,9 @@ fn style_value(
                 return refused_keyword(*row, &a.name, v.trim(), span);
             }
             if rows.contains(&StyleId::PositionArea)
-                && !StyleId::PositionArea.enum_names().contains(&v.trim())
+                && exact_kernel::PositionArea::from_css(v).is_none()
             {
-                return err("lower-css-position-area", format!("`position-area=\"{v}\"`: exact2 places an invoker's popover in a subset of CSS `position-area`: {}. Logical areas and other spellings are not implemented by the native top layers", StyleId::PositionArea.enum_names().join(", ")), span);
+                return refused_keyword(StyleId::PositionArea, &a.name, v, span);
             }
             if let Some(why) = rows
                 .iter()
@@ -559,7 +561,7 @@ fn style_value(
             {
                 return err("lower-attr-value", why, span);
             }
-            if rows.contains(&StyleId::Transition) {
+            if rows.contains(&StyleId::Transition) || rows.contains(&StyleId::PressTransition) {
                 if let Err(reason) = exact_motion::Transitions::parse(v) {
                     let supported = "translate, scale, rotate, opacity; color, background-color, border-color (and each side), -exact-tint-color, box-shadow, filter, a box's clip-path; font-weight, font-stretch, font-variation-settings; SVG fill, stroke, stroke-dashoffset, r, cx, cy, x, y, rx, ry, d; numeric height on supported boxes";
                     let why = match reason {
@@ -570,7 +572,7 @@ fn style_value(
                     };
                     return err(
                         "lower-attr-value",
-                        format!("`transition=\"{v}\"`: {why}"),
+                        format!("`{}=\"{v}\"`: {why}", a.name),
                         span,
                     );
                 }
@@ -735,6 +737,9 @@ fn style_value(
                         );
                     }
                     if let Err(e) = probe.set_dynamic(*row, &v) {
+                        if matches!(e, StyleValueError::BadAnchorInset { .. }) {
+                            return crate::anchor_inset::refuse_value(a, span);
+                        }
                         // @ref LLP 1116.014 D1 — the edit leads when the fix is one.
                         if let Some(edit) = edits::value_edit(&a.name, value, rows, &e) {
                             return err("lower-attr-value", edit, span);
@@ -1056,6 +1061,9 @@ pub(crate) fn check_prop_value(
         crate::roles::check(value)?;
     }
     let want = tags::prop_ty(prop);
+    if prop == PropId::Popover {
+        popover::check(value, ty)?;
+    }
     if prop == PropId::Popover
         && matches!(ty, Ty::Option(inner) if matches!(**inner, Ty::String | Ty::Enum(_) | Ty::Unknown))
     {
@@ -1484,6 +1492,7 @@ pub(crate) fn flex_basis_bounds(basis: &str) -> bool {
     !(intrinsic || zero_percent)
 }
 mod multicol;
+mod popover;
 mod sizing;
 #[cfg(test)]
 mod tests;

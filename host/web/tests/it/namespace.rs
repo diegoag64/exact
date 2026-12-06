@@ -75,10 +75,14 @@ fn projected_gradients_and_clips_resolve_within_each_component() {
     let batch: serde_json::Value = serde_json::from_str(&batch).unwrap();
     let document = host.document().unwrap();
     let tree = host.runner_mut().document_tree().unwrap();
-    let (direct, _) =
-        exact_web::document::project_tree(&tree, host.runner(), Default::default()).unwrap();
+    let (direct, _) = exact_web::document::project_tree(
+        &tree,
+        host.runner(),
+        exact_web::document::Writing::at(host.location()),
+    )
+    .unwrap();
     assert_eq!(direct.root, document.root);
-    let js = exact_web::document::project_for_js(host.runner()).unwrap();
+    let js = exact_web::document::project_for_js(host.runner(), host.location()).unwrap();
     for i in 0..2 {
         let op = |name: &str| {
             batch["ops"]
@@ -126,4 +130,25 @@ fn the_web_host_reports_the_package_that_owns_a_placed_view() {
     let (_, batch) = Host::boot(&plan.encode(), NoData, Default::default(), "/").unwrap();
     let batch: serde_json::Value = serde_json::from_str(&batch).unwrap();
     assert_eq!(batch["packageViewOwners"], serde_json::json!({}));
+}
+
+#[test]
+fn the_web_host_reports_web_hatch_words_when_declared() {
+    let mut plan = contract::compile("component App\n  view\n    box\n").unwrap();
+    exact_web::link(exact_web_capabilities::ALL);
+    let (_, batch) = Host::boot(&plan.encode(), NoData, Default::default(), "/").unwrap();
+    let batch: serde_json::Value = serde_json::from_str(&batch).unwrap();
+    assert!(batch.get("hatchWords").is_none(), "{batch}");
+
+    plan.add_hatch("drop-receiver", exact_plan::Plan::hatch_platform_bit("web"));
+    plan.add_hatch("ios-only", exact_plan::Plan::hatch_platform_bit("ios"));
+    let (_, batch) = Host::boot(&plan.encode(), NoData, Default::default(), "/").unwrap();
+    let batch: serde_json::Value = serde_json::from_str(&batch).unwrap();
+    assert_eq!(batch["hatchWords"], serde_json::json!(["drop-receiver"]));
+
+    plan.hatches.clear();
+    plan.add_hatch("ios-only", exact_plan::Plan::hatch_platform_bit("ios"));
+    let (_, batch) = Host::boot(&plan.encode(), NoData, Default::default(), "/").unwrap();
+    let batch: serde_json::Value = serde_json::from_str(&batch).unwrap();
+    assert_eq!(batch["hatchWords"], serde_json::json!([]));
 }

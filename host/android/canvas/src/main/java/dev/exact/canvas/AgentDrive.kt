@@ -85,11 +85,17 @@ class AgentDrive(name: String, private val waitSeed: Boolean = false) : Drive {
                 if (request?.optString("op") == "clean_store") {
                     val appId = request.optString("appId")
                     val store = request.optString("store")
-                    val cache = Exact.reader?.get()?.cacheDir
-                    if (cache != null && appId.isNotEmpty() && store.isNotEmpty()
-                        && !appId.contains('/') && !appId.contains("..")
+                    val reader = Exact.reader?.get()
+                    val cache = reader?.cacheDir
+                    if (cache != null && store.isNotEmpty()
                         && !store.contains('/') && !store.contains("..")) {
-                        java.io.File(cache, "exact/$appId/agent/$store").deleteRecursively()
+                        // On Android, storage keys by installed package name (LLP 1211.001 D1);
+                        // also clean the caller's appId in case a run used the baked id.
+                        for (id in linkedSetOf(reader.packageName.orEmpty(), appId)) {
+                            if (id.isNotEmpty() && !id.contains('/') && !id.contains("..")) {
+                                java.io.File(cache, "exact/$id/agent/$store").deleteRecursively()
+                            }
+                        }
                     }
                     say("{\"ok\":true}")
                     continue
@@ -157,7 +163,7 @@ class AgentDrive(name: String, private val waitSeed: Boolean = false) : Drive {
      * `tree --ax` (LLP 1080.002; LLP 1115.001 D13): the accessibility tree Android has for the app, which exact2's
      * own handler cannot answer (it has no window). The reader answers a driver as it answers a service: exact2 is
      * asked for the tree, and each node's own `AccessibilityNodeInfo` is read back on the main thread
-     * ([ExactActivity.ax]), stamped with the runner's epoch, incarnation and clock as every reply is.
+     * ([ExactActivity.ax]), stamped with the runner's generation, epoch, incarnation and clock.
      */
     private fun ax(line: String): String {
         val activity = Exact.reader?.get() ?: return Exact.agent(line)
@@ -166,7 +172,8 @@ class AgentDrive(name: String, private val waitSeed: Boolean = false) : Drive {
         // A turn of exact2's thread: it publishes the tree, which the main thread takes before the read below.
         val tags = org.json.JSONObject(Exact.agent("{\"op\":\"tags\"}"))
         val ax = main { activity.ax(limit) }
-        return org.json.JSONObject().put("epoch", tags.opt("epoch")).put("incarnation", tags.opt("incarnation"))
+        return JSONObject().put("generation", tags.opt("generation"))
+            .put("epoch", tags.opt("epoch")).put("incarnation", tags.opt("incarnation"))
             .put("clock", tags.opt("clock")).put("ax", ax).toString()
     }
 

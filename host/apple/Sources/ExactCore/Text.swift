@@ -542,7 +542,7 @@ package final class TextEngine {
     /// before typesetting, and the painter takes its line breaks there.
     private(set) package var answers: TextAnswers?
     /// This engine's key for a lookup there (`TextAnswerKey`), reused.
-    private var answerKey: [UInt8] = []
+    var answerKey: [UInt8] = []
     /// Whether this engine is a measurer whose answers are published: its
     /// residency then keeps shaped text only, the table the answers.
     private var publishes: Bool { painter != nil && (answers?.limit ?? 0) > 0 }
@@ -977,31 +977,30 @@ package final class TextEngine {
     }
 
     /// The measurer's answer for `identity` at an offer, for both engines.
-    private func publish(_ identity: TextIdentity, offer: UInt64, _ p: Paragraph, lines: LineGeometry?) {
+    private func publish(_ identity: TextIdentity, offer: UInt64, _ p: Paragraph, lines: LineGeometry?, metrics: ExactMetrics? = nil, glyphsWidth: CGFloat? = nil) {
         guard publishes, let answers else { return }
         let hash = TextAnswerKey.write(identity.geometry, into: &answerKey)
         guard answers.metrics(hash: hash, key: answerKey, offer: offer) == nil else { return }
-        let width = CGFloat(Double(bitPattern: offer))
-        answers.put(hash: hash, key: answerKey, offer: offer,
-                    metrics: ExactMetrics(width: Float(p.width), height: Float(p.height), baseline: Float(p.firstBaseline)),
-                    lines: lines, glyphs: MeasuredGlyphs(p, spec: identity.geometry, width: width))
+        let width = glyphsWidth ?? CGFloat(Double(bitPattern: offer))
+        let out = metrics ?? ExactMetrics(width: CSSLineBox.ceilFloatWidth(p.width), height: Float(p.height), baseline: Float(p.firstBaseline))
+        answers.put(hash: hash, key: answerKey, offer: offer, metrics: out, lines: lines,
+                    glyphs: width.isFinite ? MeasuredGlyphs(p, spec: identity.geometry, width: width) : nil)
     }
     private func publish(_ identity: TextIdentity, offer: UInt64, _ metrics: ExactMetrics, lines: LineGeometry?) {
         guard publishes, let answers else { return }
         let hash = TextAnswerKey.write(identity.geometry, into: &answerKey)
         answers.put(hash: hash, key: answerKey, offer: offer, metrics: metrics, lines: lines)
     }
-    /// The line breaks the measurer published for `identity` at `width`.
     private func publishedLines(_ identity: TextIdentity, width: CGFloat) -> LineGeometry? {
         guard let answers else { return nil }
-        let hash = TextAnswerKey.write(identity.geometry, into: &answerKey)
-        return answers.lines(hash: hash, key: answerKey, width: width)
+        let g = identity.geometry
+        let hash = TextAnswerKey.write(g, into: &answerKey)
+        return answers.lines(hash: hash, key: answerKey, width: width, greedy: !g.balance && g.lineClamp == 0 && g.align != 3 && !g.ellipsis)
     }
-
     package func measuredGlyphs(_ spec: Spec, width: CGFloat) -> MeasuredGlyphs? {
         guard spec.reusesMeasuredGlyphs, let answers else { return nil }
         let hash = TextAnswerKey.write(spec, into: &answerKey)
-        return answers.takeGlyphs(hash: hash, key: answerKey, width: width)
+        return answers.takeGlyphs(hash: hash, key: answerKey, width: width, fixedOrigin: !spec.balance && spec.align == 0 && spec.direction == 0 && !spec.natural)
     }
 
     /// Wrap the complete source synchronously. Views/checkpoints keep accepted
@@ -1360,17 +1359,17 @@ package final class TextEngine {
             return ExactMetrics(width: 0, height: 0, baseline: -1)
         }
         if let pending = presentation?.measure(self, request) { return pending }
-        let lookupStarted = ProcessInfo.processInfo.systemUptime
+        let lookupStarted = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) * 1e-9
         let intrinsic = request.width < 0
         let offer = request.width == EXACT_MIN_CONTENT ? TextAnswerKey.minContent
             : intrinsic ? TextAnswerKey.maxContent : TextAnswerKey.offer(width: CGFloat(request.width))
-        // What this measurer answered before, whatever its residency still
-        // holds: no identity, shape or paragraph is touched for it.
+        // What this measurer answered before: no identity, shape or paragraph is touched for it.
         if publishes, let answers, request.exclusion_count == 0, request.markup == 0 {
             let hash = TextAnswerKey.write(request, into: &answerKey)
-            if let metrics = answers.metrics(hash: hash, key: answerKey, offer: offer) {
+            let greedy: CGFloat? = !intrinsic && request.width > 0 && request.line_clamp == 0 && request.text_wrap_style == 0 && request.align != 3 && request.text_indent >= 0 ? CGFloat(request.width) : nil
+            if let metrics = answers.metrics(hash: hash, key: answerKey, offer: offer, greedyWidth: greedy, allowDefiniteGreedy: !Spec.insertsHyphens(Int(request.hyphens), wrap: Int(request.overflow_wrap))) {
                 measureHits += 1
-                measureSeconds += ProcessInfo.processInfo.systemUptime - lookupStarted
+                measureSeconds += Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) * 1e-9 - lookupStarted
                 return metrics
             }
         }
@@ -1381,34 +1380,34 @@ package final class TextEngine {
         if request.exclusion_count == 0, let identity = knownIdentity {
             if !publishes, let metrics = residency.scalar(identity, kind: kind) {
                 measureHits += 1
-                measureSeconds += ProcessInfo.processInfo.systemUptime - lookupStarted
+                measureSeconds += Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) * 1e-9 - lookupStarted
                 return metrics
             }
             if !intrinsic, let p = residency.geometry(identity, width: CGFloat(request.width)) {
                 keepBreaks(p, identity: identity, width: CGFloat(request.width))
                 measureHits += 1
-                measureSeconds += ProcessInfo.processInfo.systemUptime - lookupStarted
+                measureSeconds += Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) * 1e-9 - lookupStarted
                 return ExactMetrics(width: CSSLineBox.ceilFloatWidth(p.width), height: Float(p.height), baseline: Float(p.firstBaseline))
             }
         }
         // Preserve measureSeconds as cache/layout work, excluding Run/Spec
         // decoding: a fallback adds its failed borrowed lookup interval below.
-        let lookupSeconds = ProcessInfo.processInfo.systemUptime - lookupStarted
+        let lookupSeconds = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) * 1e-9 - lookupStarted
         // A new width needs layout, but exact borrowed matching already
         // proved these owned runs and metric fields are the same request.
         let spec = knownIdentity?.geometry ?? requestSpec(request)
-        let started = ProcessInfo.processInfo.systemUptime
+        let started = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) * 1e-9
         if request.exclusion_count > 0, let shapes = request.exclusions {
             let flow = UnsafeBufferPointer(start: shapes, count: request.exclusion_count).map(TextFlowShape.init)
             let width = request.width >= 0 ? CGFloat(request.width) : request.width == EXACT_MIN_CONTENT ? minContentWidth(spec) : paragraph(spec, width: .infinity).width
             let p = paragraph(spec, width: width, flow: flow)
-            measureSeconds += lookupSeconds + (ProcessInfo.processInfo.systemUptime - started)
+            measureSeconds += lookupSeconds + (Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) * 1e-9 - started)
             return ExactMetrics(width: CSSLineBox.ceilFloatWidth(p.width), height: Float(p.height), baseline: Float(p.firstBaseline))
         }
         let identity = knownIdentity ?? residency.identityAfterBorrowedMiss(spec)
         if knownIdentity == nil, !publishes, let metrics = residency.scalar(identity, kind: kind) {
             measureHits += 1
-            measureSeconds += lookupSeconds + (ProcessInfo.processInfo.systemUptime - started)
+            measureSeconds += lookupSeconds + (Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) * 1e-9 - started)
             return metrics
         }
         let width: CGFloat = request.width == EXACT_MIN_CONTENT ? minContentWidth(spec) : intrinsic ? .infinity : CGFloat(request.width)
@@ -1426,14 +1425,19 @@ package final class TextEngine {
         if !intrinsic { keepBreaks(p, identity: identity, width: width) }
         let metrics = ExactMetrics(width: CSSLineBox.ceilFloatWidth(p.width), height: Float(p.height), baseline: Float(p.firstBaseline))
         if intrinsic {
-            if publishes { publish(identity, offer: offer, metrics, lines: nil) } else { residency.put(identity, kind: kind, metrics: metrics) }
+            if publishes {
+                if request.width != EXACT_MIN_CONTENT && spec.lineClamp == 0 && !spec.balance {
+                    publish(identity, offer: offer, p, lines: LineGeometry(p), metrics: metrics,
+                            glyphsWidth: spec.align == 0 && !p.insets.rtl && p.insets.bases.allSatisfy { !$0.rtl } ? p.width : .infinity)
+                } else { publish(identity, offer: offer, metrics, lines: nil) }
+            } else { residency.put(identity, kind: kind, metrics: metrics) }
         }
         if spec.emergencyHyphens, publishes, request.markup == 0, let answers {
             // Raw callbacks reuse scalar answers; prepared keys retain their synthetic line offsets.
             let hash = TextAnswerKey.write(request, into: &answerKey)
             answers.put(hash: hash, key: answerKey, offer: offer, metrics: metrics, lines: nil)
         }
-        measureSeconds += lookupSeconds + (ProcessInfo.processInfo.systemUptime - started)
+        measureSeconds += lookupSeconds + (Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) * 1e-9 - started)
         return metrics
     }
 

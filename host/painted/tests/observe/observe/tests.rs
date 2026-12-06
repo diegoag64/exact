@@ -234,6 +234,50 @@ fn a_failed_export_retries_while_idle() {
 }
 
 #[test]
+fn each_startup_metric_is_placed_at_its_own_mark() {
+    let marks = json!({ "didFinishLaunching": 2.0, "present": 104.0, "interactive": 230.0, "reported": 210.0 });
+    let at = |name| startup_time(&marks, name, 100.0);
+    assert!((at("coldLaunchTime") - 99.792).abs() < 1e-9);
+    assert!((at("timeToFirstRender") - 99.894).abs() < 1e-9);
+    assert_eq!(
+        at("timeToInteractive"),
+        100.0,
+        "a mark after `reported` is placed at it"
+    );
+    assert_eq!(startup_time(&json!({}), "timeToFirstRender", 100.0), 100.0);
+}
+
+#[test]
+fn going_to_the_background_sends_without_the_debounce() {
+    let (posted, received) = mpsc::channel();
+    let (url, seen) = sink(move |_| {
+        posted.send(()).unwrap();
+        (200, "")
+    });
+    let (s, _dir) = service(&url, "background");
+    let (events, idle) = mpsc::channel();
+    for e in [
+        json!({ "kind": "app.event", "name": "before.background" }),
+        json!({ "kind": "background" }),
+        json!({ "kind": "app.event", "name": "queued.behind" }),
+    ] {
+        events.send(e).unwrap();
+    }
+    let worker = std::thread::spawn(move || s.run(idle));
+    received
+        .recv_timeout(DEBOUNCE / 2)
+        .expect("sent before the debounce");
+    let (path, rows, _) = seen.lock().unwrap()[0].clone();
+    assert!(path.ends_with("/v1/logs"), "{path}");
+    assert_eq!(
+        rows, 2,
+        "the send carries the event queued behind `background`"
+    );
+    drop(events);
+    worker.join().unwrap();
+}
+
+#[test]
 fn custom_events_follow_observes_rules() {
     let (url, seen) = sink(|_| (200, ""));
     let (mut s, _dir) = service(&url, "events");
@@ -370,6 +414,16 @@ fn launch_defers_subscription_and_recovers_a_panic() {
     let record: Value = serde_json::from_slice(&std::fs::read(&pending[0]).unwrap()).unwrap();
     assert_eq!(record["message"], "index out of bounds");
     assert_eq!(record["meta"]["appIdentifier"], "com.example.crash");
+    assert!(record["location"]
+        .as_str()
+        .is_some_and(|l| l.contains("tests.rs:")));
+    // A Kotlin exception after it, which the host reports, is the session's one crash.
+    journal::uncaught(
+        "java.lang.IllegalStateException",
+        "java.lang.IllegalStateException: boom",
+        "dev.example.App.run(App.kt:3)",
+    );
+    let record: Value = serde_json::from_slice(&std::fs::read(&pending[0]).unwrap()).unwrap();
     let mut next = Service::new(
         Map::new(),
         &json!({}),
@@ -389,6 +443,18 @@ fn launch_defers_subscription_and_recovers_a_panic() {
         "against the session that crashed"
     );
     assert_eq!(row["attributes"]["expo.error.is_fatal"], true);
+    assert_eq!(
+        (
+            row["attributes"]["exception.type"].as_str(),
+            row["attributes"]["exception.message"].as_str(),
+            row["attributes"]["exception.stacktrace"].as_str()
+        ),
+        (
+            Some("java.lang.IllegalStateException"),
+            Some("java.lang.IllegalStateException: boom"),
+            Some("dev.example.App.run(App.kt:3)")
+        )
+    );
     let crashed = row["session"].as_str().unwrap();
     assert_eq!(
         next.sessions[crashed]["meta"]["appIdentifier"], "com.example.crash",
@@ -439,10 +505,19 @@ fn a_crash_record_stays_until_the_queue_holding_it_is_written() {
             0.0,
         )
     };
+    // Records other processes left before renaming into place: one may still be written.
+    let writing = dir.join("partial-other-1.json");
+    let left = dir.join("partial-other-2.json");
+    std::fs::write(&writing, "{").unwrap();
+    std::fs::File::create(&left)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120))
+        .unwrap();
     // A directory where the temporary queue file goes makes the queue write fail.
     std::fs::create_dir(dir.join("queue.json.tmp")).unwrap();
     open("s-a");
     assert!(record.exists(), "the panic is in no queue yet");
+    assert!(writing.exists() && !left.exists());
     std::fs::remove_dir(dir.join("queue.json.tmp")).unwrap();
     open("s-b");
     assert!(!record.exists());

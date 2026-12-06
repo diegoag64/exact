@@ -23,6 +23,7 @@ fn payload(event: &str, control: Option<&str>) -> Vec<(&'static str, &'static st
         ("change" | "input", Some("file")) => one("files", "Picked[]", "the picked `files`"),
         ("change" | "input", Some("select")) => one("value", "string", "the select's new `value`"),
         ("change" | "input", _) => one("value", "string", "the field's new `value`"),
+        ("compositionstart" | "compositionend", _) => one("value", "string", "the field's `value`"),
         ("key" | "keycapture" | "keyup", _) => one("key", "string", "the key's name, `key`"),
         ("message", _) => one("data", "string", "the message's `data`"),
         ("error", _) => one("message", "string", "the error's `message`"),
@@ -177,7 +178,17 @@ pub fn handler_arity_message(
             "`navigate={name}` passes no arguments of its own, then the location (string) when the action takes one; declare `action {name}` or `action {name}(location: string)`"
         );
     }
-    format!("{calls}; declare {declaration}")
+    let refused = if event == "hover"
+        && params
+            .iter()
+            .skip(args.len())
+            .any(|(_, ty)| matches!(ty, Ty::Record(r) if r == "PointerEvent"))
+    {
+        "; `hover=` supplies no `PointerEvent`"
+    } else {
+        ""
+    };
+    format!("{calls}; declare {declaration}{refused}")
 }
 
 /// The action `event=act` calls, for `contract vocab`: what the event

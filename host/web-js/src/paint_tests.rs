@@ -490,8 +490,12 @@ fn write_case(dir: &std::path::Path, plan: &Plan, steps: &[&str]) {
     let emitted = crate::emit::emit(plan, false, false).unwrap();
     let (mut host, _) = exact_web::Host::boot(&plan.encode(), (), Default::default(), "/").unwrap();
     let tree = host.runner_mut().document_tree().unwrap();
-    let (document, _) =
-        exact_web::document::project_tree(&tree, host.runner(), Default::default()).unwrap();
+    let (document, _) = exact_web::document::project_tree(
+        &tree,
+        host.runner(),
+        exact_web::document::Writing::at(host.location()),
+    )
+    .unwrap();
     assert_eq!(document.root, host.document().unwrap().root);
     for (name, value) in [
         ("app.js", emitted.js),
@@ -1094,7 +1098,7 @@ fn press_timing_from_a_bound_transition_matches_literal_lowering() {
         &crate::style::transition_spring(),
     );
     let spring = crate::style::transition_spring();
-    let map = crate::paint::press_timing_map(&parser, &spring, true);
+    let map = crate::paint::press_timing_map(&parser, &spring, true, None);
     let declarations = [
         "none",
         "all 0s",
@@ -1149,7 +1153,7 @@ fn a_refused_bound_transition_keeps_only_its_written_intent() {
     let sampler = crate::style::transition_spring();
     let values = ["scale 100ms linear, refused 1s", "unset"];
     let run = |written| {
-        let map = crate::paint::press_timing_map(&parser, &sampler, written);
+        let map = crate::paint::press_timing_map(&parser, &sampler, written, None);
         crate::style::tests::run(&map, &values)
     };
     assert_eq!(run(true), serde_json::json!(["{}", "{}"]));

@@ -53,7 +53,7 @@ import { basename, delimiter, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { webCompilesRust } from './app-shells.mjs';
 import { grantAdvice } from './grant-advice.mjs';
-import { checkoutPath, contractLauncherEnv, launcherRuns, linkCheckout, modulesMissing, modulesRefusal, writtenPath } from './paths.mjs';
+import { checkoutPath, contractLauncherEnv, launcherRuns, linkCheckout, modulesMissing, modulesRefusal, writeStream, writtenPath } from './paths.mjs';
 import { installedFileDependencies } from './file-dependencies.mjs';
 import { addOutside, installIn, outsideSpecifier } from './package-manager.mjs';
 import { builtContract, compilerCargo, contractTool, hostTriple, launch, prebuildCompilerSpawn, prebuiltWebTools, rustMissing, sweepCompilerTarget } from './tools.mjs';
@@ -160,8 +160,8 @@ function refuseForeignBundle(app, bundle) {
   assertAppleIdentity(app, executableIn(bundle, app));
 }
 /** Build the app's macOS bundle. Cargo and SwiftPM decide what is stale; this always asks them. */
-function build(app, { quiet = false, distribution = false, identity = null, appstore = null } = {}) {
-  const r = spawnSync(process.execPath, [resolve(ROOT, 'host/apple/build.mjs'), app.crate('apple'), '--bundle', ...(appstore ? ['--appstore', ...(appstore.adHoc ? ['--ad-hoc'] : [])] : distribution ? ['--distribution'] : [])], {
+function build(app, { quiet = false, distribution = false, sandbox = false, identity = null, appstore = null } = {}) {
+  const r = spawnSync(process.execPath, [resolve(ROOT, 'host/apple/build.mjs'), app.crate('apple'), '--bundle', ...(appstore ? ['--appstore', ...(appstore.adHoc ? ['--ad-hoc'] : [])] : distribution ? ['--distribution', ...(sandbox ? ['--sandbox'] : [])] : [])], {
     cwd: ROOT,
     stdio: quiet ? ['inherit', 'ignore', 'inherit'] : 'inherit',
     // What is distributed bakes production trust (host/apple/build.mjs); a local build, development.
@@ -232,7 +232,7 @@ function developerID() {
  * profile's name; an app-specific password on a command line ends up in the
  * shell history and the process table. */
 export const releaseArtifacts = (app, out) => { const name = appleExecutableName(app); return { name, staged: resolve(out, `${name}.app`), symbols: resolve(out, `${name}.dSYM`), zip: resolve(out, `${name}.zip`), dmg: resolve(out, `${name}.dmg`) }; };
-function release(app) {
+function release(app, { sandbox = false } = {}) {
   const identity = developerID();
   if (!identity) {
     throw new Error(`no "Developer ID Application" certificate is on this Mac, and notarisation needs one.
@@ -243,7 +243,7 @@ function release(app) {
   }
   const profile = process.env.EXACT_NOTARY_PROFILE ?? 'exact-notary';
   // The whole-module Swift host and the receipt a shipped bundle carries (host/apple/build.mjs).
-  const bundle = build(app, { distribution: true, identity });
+  const bundle = build(app, { distribution: true, sandbox, identity });
   const out = resolve(app.target, 'dist', app.name);
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
@@ -257,7 +257,7 @@ function release(app) {
   // The entitlements come from the bake receipt inside the bundle (`signRelease`:
   // the app's grants derive its own, LLP 1069.008 D4, D9; an extension keeps its own).
   const built = JSON.parse(readFileSync(resolve(bundle, 'Contents/Resources/receipt.json'), 'utf8'));
-  signRelease(staged, { compat: built.build?.compat, manifest: app.manifest, identity, id: app.id, scratch: out });
+  signRelease(staged, { compat: built.build?.compat, manifest: app.manifest, identity, id: app.id, scratch: out, sandbox });
   sh('codesign', ['--verify', '--deep', '--strict', '--verbose=1', staged]);
 
   // A zip is what notarytool takes for an app; ditto and not zip, which
@@ -663,18 +663,18 @@ export async function contract(args, env = process.env, { debug } = {}) {
     const built = typed ? source : writtenPath(input);
     const checked = typed ? checkTypes(dir, {capture: json || errorsOnly}) : jsTargetBuilds(args, built) ? await checkWebTarget(built) : null;
     if (checked) {
-      if (!json && (errorsOnly || !typed)) process.stderr.write(errorsOnly ? checked.report.split(/(?<=\n)/).filter((line) => !checkWarningLine(line)).join('') : checked.report);
+      if (!json && (errorsOnly || !typed)) await writeStream(process.stderr, errorsOnly ? checked.report.split(/(?<=\n)/).filter((line) => !checkWarningLine(line)).join('') : checked.report);
       if (!json) return checked.status;
       const diagnostics = JSON.parse(result.stdout);
       if (checked.status) diagnostics.push(...typeDiagnostics(checked.report, built, {target: !typed}));
       // The type check's warnings, after every refusal as the compiler's are (LLP 1116 D6), unless `--errors-only`.
       if (typed && !errorsOnly) diagnostics.push(...checkWarnings(checked.report, source));
       diagnostics.sort((a, b) => (a.severity === 'warning') - (b.severity === 'warning'));
-      process.stdout.write(`${JSON.stringify(diagnostics)}\n`);
+      await writeStream(process.stdout, `${JSON.stringify(diagnostics)}\n`);
       return checked.status;
     }
   }
-  if (json) process.stdout.write(result.stdout ?? '');
+  if (json) await writeStream(process.stdout, result.stdout ?? '');
   return result.status ?? 1;
 }
 /** A path as a shell reads it back: bare when it is plain, else single-quoted (a space in a folder's name). */
@@ -826,7 +826,7 @@ const USAGE = `exact — run an Exact app from the command line (macOS)
 
   exact run <app> [file …]     build and launch it here; ^C ends it
   exact install <app>          put it in ~/Applications and its name on PATH
-  exact release <app>          sign with a Developer ID, notarise, staple, package
+  exact release <app> [--sandbox]  Developer ID sign, notarise, staple, package (--sandbox: App Sandbox)
   exact appstore <app>         the Mac App Store's .pkg; --ad-hoc: signed ad hoc, to open here
   exact uninstall <app>        take both away
   exact setup [--check [--platform <host> [--device]]]
@@ -1489,7 +1489,7 @@ async function main(argv) {
   const app = (await import('./variants.mjs')).withoutVariant(verb, resolveApp(name), rest);
   if (verb === 'run') return run(app, rest);
   // `--release` on `install` is the same path, since that is what it is for.
-  if (verb === 'release' || (verb === 'install' && rest.includes('--release'))) return release(app);
+  if (verb === 'release' || (verb === 'install' && rest.includes('--release'))) return release(app, { sandbox: rest.includes('--sandbox') });
   if (verb === 'appstore') return (await import('../host/apple/appstore.mjs')).appstore(app, { adHoc: rest.includes('--ad-hoc'), out: resolve(app.target, 'dist', `${app.name}-appstore`), build: (app, { adHoc, identity }) => build(app, { appstore: { adHoc }, identity }) });
   if (verb === 'install') return install(app, build(app));
   return uninstall(app);

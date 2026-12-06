@@ -569,6 +569,26 @@ component App
 }
 
 #[test]
+fn a_keyframe_reads_a_records_length_field() {
+    let source = r#"shape Span
+  length: number
+fn far(s: Span): string = `${s.length}px 0px`
+fn half(): number = [1, 2].length / 4
+keyframes slide
+  from opacity=half()
+  to translate=far(Span(length=40))
+component App
+  view
+    view animation="slide 1s linear both"
+"#;
+    let plan = contract::compile(source).unwrap();
+    assert_eq!(
+        plan.str(plan.keyframes[0].css),
+        "0%{opacity:0.5;}100%{translate:40px 0px;}"
+    );
+}
+
+#[test]
 fn keyframe_records_refuse_invalid_fields_and_runtime_inputs() {
     for (value, reason) in [
         ("Cell(x=0.25)", "a field is never defaulted"),
@@ -1131,4 +1151,34 @@ component App
         s.transition,
         exact_motion::Transitions::parse("scale 1s linear").unwrap()
     );
+}
+
+#[test]
+fn a_refused_keyframes_is_still_declared_for_its_animations() {
+    let dir = Scratch::new(format!("keyframes-refused-declared-{}", std::process::id()));
+    // `slide` refuses its rows and `fade` its value: each is still declared,
+    // so a row's `animation` or a route part's that names it says no more.
+    let keyframes = "keyframes slide\n  from width=10\n  to width=20\nkeyframes fade\n  to opacity=\"lots\"\nroutes nav\n  home \"/\"\n";
+    for route in [
+        "animation=\"slide 1s\"",
+        "animation=\"fade 1s\"",
+        "\n          ::view-transition-new\n            animation=\"slide 1s both\"",
+        "\n          ::view-transition-old\n            animation=\"fade 1s both\"",
+    ] {
+        let source = format!("{keyframes}component App\n  view\n    main navigationKey=`${{top(nav).id}}` navigationBack=\"back\"\n      for e in stack(nav) key=e.id\n        column navigationKey=`${{e.id}}` {route}\n          text \"a\"\n");
+        std::fs::write(dir.join("app.contract"), source).unwrap();
+        let errors = contract::compile_path_all(&dir.join("app.contract"), false)
+            .err()
+            .expect("the keyframes are refused");
+        let ids: Vec<&str> = errors.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "lower-keyframe-property",
+                "lower-keyframe-property",
+                "lower-keyframes"
+            ],
+            "{route}: {errors:?}"
+        );
+    }
 }

@@ -12,6 +12,9 @@
 //! these properties: it tracks each animation's start and pause, and never
 //! samples it per frame.
 
+#[path = "svg_bin.rs"]
+mod svg_bin;
+
 use super::svg_lower::{specs, specs_in, transition_specs};
 use crate::batch::Batch;
 use crate::style::num;
@@ -71,6 +74,19 @@ pub(crate) fn lowered(box_motion: bool) -> Vec<Property> {
 /// A content box: x, y, width, height.
 type Rect = (f32, f32, f32, f32);
 
+#[derive(Debug, PartialEq)]
+enum SentScene {
+    Empty,
+    Json(String),
+    Simple(Vec<u8>),
+}
+
+impl SentScene {
+    fn clear(&mut self) {
+        *self = Self::Empty;
+    }
+}
+
 /// What the Apple host knows about SVG scenes and lowered animations.
 #[derive(Debug, Default)]
 pub(crate) struct SvgState {
@@ -78,10 +94,12 @@ pub(crate) struct SvgState {
     elements: IdMap<ViewId, ViewId>,
     /// Scenes to rebuild.
     dirty: IdSet<ViewId>,
+    /// Live `svg` roots whose layout updated since the last emit (checked for `content_box` changes).
+    resized: IdSet<ViewId>,
     #[cfg(test)]
     pub(crate) scene_builds: usize,
     /// The last scene sent per `svg`, and its content box.
-    sent: IdMap<ViewId, (String, Rect)>,
+    sent: IdMap<ViewId, (SentScene, Rect)>,
     /// SVG roots whose cost-limit warning was logged during this node's lifetime.
     over_warned: IdSet<ViewId>,
     /// Environment used by the cached scenes, including the window unit basis.
@@ -169,6 +187,21 @@ impl SvgState {
         None
     }
 
+    /// Record `svg` roots present in a layout receipt so `emit_scenes` checks
+    /// only resized/re-laid-out SVGs instead of scanning every live SVG each turn.
+    pub(crate) fn note_layout_updated(&mut self, kernel: &Kernel, updated: &[NodeKey]) {
+        if self.sent.is_empty() {
+            return;
+        }
+        for &key in updated {
+            if let Some(node) = kernel.node_by_key(key) {
+                if self.sent.contains_key(&node.id) {
+                    self.resized.insert(node.id);
+                }
+            }
+        }
+    }
+
     /// A presented value moved on an `svg` or an SVG element: its scene is
     /// rebuilt. `false` for any other node.
     pub(crate) fn touch(&mut self, kernel: &Kernel, id: ViewId) -> bool {
@@ -234,6 +267,7 @@ impl SvgState {
         self.pressable.remove(&id);
         self.played.remove(&id);
         self.sent.remove(&id);
+        self.resized.remove(&id);
         self.over_warned.remove(&id);
         self.box_sent.remove(&id);
         self.box_size.remove(&id);
@@ -307,16 +341,17 @@ impl SvgState {
             self.all_dirty();
             self.environment = Some(environment.clone());
         }
-        // A resized `svg` needs a new transform.
+        // Only check live `svg` roots touched by layout since the last emit.
         let moved: Vec<ViewId> = self
-            .sent
-            .iter()
-            .filter(|(id, (_, bx))| {
-                kernel
-                    .node(**id)
-                    .is_some_and(|n| content_box(kernel, &n) != *bx)
+            .resized
+            .drain()
+            .filter(|id| {
+                self.sent.get(id).is_some_and(|(_, bx)| {
+                    kernel
+                        .node(*id)
+                        .is_some_and(|n| content_box(kernel, &n) != *bx)
+                })
             })
-            .map(|(id, _)| *id)
             .collect();
         self.dirty.extend(moved);
         let mut dirty: Vec<ViewId> = self.dirty.drain().collect();
@@ -348,10 +383,27 @@ impl SvgState {
                     notes.push(format!("svg #{root}: {note}"));
                 }
             }
+            if batch.is_binary() {
+                if let Some(bytes) =
+                    svg_bin::try_encode_simple(&resolved, engine, &self.pressable, bx)
+                {
+                    let encoded = SentScene::Simple(bytes);
+                    if self.sent.get(&root).is_none_or(|(s, _)| *s != encoded) {
+                        if let SentScene::Simple(ref bytes) = encoded {
+                            batch.svg_simple(root, bytes);
+                        }
+                        self.sent.insert(root, (encoded, bx));
+                    }
+                    continue;
+                }
+            }
             let scene = serialize(&resolved, engine, &self.pressable, bx);
-            if self.sent.get(&root).is_none_or(|(s, _)| *s != scene) {
-                batch.svg(root, &scene);
-                self.sent.insert(root, (scene, bx));
+            let encoded = SentScene::Json(scene);
+            if self.sent.get(&root).is_none_or(|(s, _)| *s != encoded) {
+                if let SentScene::Json(ref scene) = encoded {
+                    batch.svg(root, scene);
+                }
+                self.sent.insert(root, (encoded, bx));
             }
         }
         notes

@@ -1,8 +1,13 @@
-import { host, root, views, authoredDisabled, motion, focusAutofocus, messageFrames, retiredViews, writeIn, now, moduleReady, messageViews, focus, compositionFlush, composing, heldValues, markupPending, iframeLoading, frameNav, loadAfterPaint, log, documentsGlue, agentMode, picker, inflight, encoder, keyChord, notifyKeyboardGeometry } from "../glue.js";
-import { guestMessageAuthorized, scrollDrag, pageScroller, scrollPort, sourceField, controlEvent, onSelection, inertAncestor } from "../navigation.js";
+import { host, root, views, authoredDisabled, motion, focusAutofocus, messageFrames, retiredViews, writeIn, now, moduleReady, messageViews, focus, compositionFlush, composing, heldValues, markupPending, iframeLoading, frameNav, loadAfterPaint, log, track, documentsGlue, agentMode, picker, inflight, encoder, keyChord, notifyKeyboardGeometry } from "../glue.js";
+import { guestMessageAuthorized, scrollDrag, pageScroller, scrollPort, scrollValues, sourceField, controlEvent, onSelection, inertAncestor, pressPointerType } from "../navigation.js";
 import { send } from "./commit.js";
 import { writeValue, syncMarkup, imageEvents } from "./views.js";
 import { loadOnce } from '../load-once.js';
+import { guardFileDrops } from '../drag-input.js';
+import { EARLY_STATE, earlyDragLine, earlyDeliverDrop, earlyStateOf, guardEarlyRefusal } from "./early-drag.js";
+
+// An exiting view can still be shown after its id leaves views.
+const isDropView = el => views.get(Number(el.dataset?.view)) === el || retiredViews.has(el) || !!el.exactNative;
 
 export function setInputReady(ready) {
   host.inputReady = ready;
@@ -246,7 +251,8 @@ export function attach(el, id, handlers) {
             return;
           }
         }
-        focus.press(e, el, () => send(host.wasm.exact_dispatch(id, 0, writeIn(`${e.clientX},${e.clientY},` + (e.shiftKey ? "Shift+" : "") + (e.ctrlKey ? "Control+" : "") + (e.altKey ? "Alt+" : "") + (e.metaKey ? "Meta+" : "")), now())));
+        const held = (e.shiftKey ? "Shift+" : "") + (e.ctrlKey ? "Control+" : "") + (e.altKey ? "Alt+" : "") + (e.metaKey ? "Meta+" : "");
+        focus.press(e, el, () => send(host.wasm.exact_dispatch(id, 0, writeIn(`${e.clientX},${e.clientY},${held},${e.detail ?? 0},${pressPointerType(e)}`), now())));
       });
     } else if (kind === "pan") {
       let pan;
@@ -255,8 +261,7 @@ export function attach(el, id, handlers) {
     } else if (kind === "scroll") {
       // The offsets, then the extents an action's `ScrollEvent` reads (chat F4).
       const sendScroll = () => {
-        const port = scrollPort(el);
-        const n = writeIn(`${port.scrollLeft},${port.scrollTop},${port.scrollWidth},${port.scrollHeight},${port.clientWidth},${port.clientHeight}`);
+        const n = writeIn(scrollValues(scrollPort(el)).join(","));
         send(host.wasm.exact_dispatch(id, 13, n, now()));
       };
       on("scroll", () => { if (!pageScroller(el)) sendScroll(); });
@@ -452,31 +457,87 @@ export function attach(el, id, handlers) {
         }
       };
       const live = () => views.get(id) === el && !retiredViews.has(el);
-      const go = (k, e) => host.inputHandlers?.mouse(el, k, e, (n, line) => {
-        if (live()) fire(n, line, e);
-      });
+      const disabled = () => el.matches(":disabled") || (el.hasAttribute("disabled") && el.getAttribute("disabled") !== "false");
+      const dragLine = (e) => host.inputHandlers?.dragLine(el, e) ?? globalThis.exact?.documents?.dragLine?.(el, e);
+      const go = (k, e) => {
+        if (host.inputHandlers) return host.inputHandlers.mouse(el, k, e, (n, line) => { if (live()) fire(n, line, e); });
+        if ((k === "drop" || k === "dragenter" || k === "dragover-heard") && host.inputReady && !disabled() && !inertAncestor(el)) {
+          if (globalThis.exact?.documents?.dragEvent) {
+            globalThis.exact.documents.dragEvent(k, el, e, {
+              fire: (n, line) => { if (live()) fire(n, line, e); },
+              line: (_el, ev) => dragLine(ev),
+              live,
+              track,
+              glue: () => documentsGlue(),
+              say: log,
+            });
+          } else if (k === "drop" && e.exactEarlyDrop?.el === el) {
+            earlyDeliverDrop(el, e, e.exactEarlyDrop, {
+              fire: (n, line) => { if (live()) fire(n, line, e); },
+              live,
+              track,
+              glue: () => documentsGlue(),
+              say: log,
+            });
+          }
+        }
+      };
       if (kind === "beforeunload") {
         el.exactUnload = new AbortController();
         addEventListener(kind, (e) => go(kind, e), { signal: el.exactUnload.signal });
       } else if (kind === "dragenter" || kind === "dragleave" || kind === "dragover") {
         const generation = host.incarnation;
         const current = () => generation === host.incarnation;
-        const line = (e) => host.inputHandlers?.dragLine(el, e);
-        const allowed = () => live() && host.inputReady && !el.matches(":disabled") && !inertAncestor(el);
+        const line = (e) => dragLine(e) ?? earlyDragLine(el, e);
+        const allowed = () => live() && host.inputReady && !disabled() && !inertAncestor(el);
         // An exit animation keeps the element after the runner has removed its view.
         const retain = (entering) => { if (current()) host.wasm.exact_drag_visit(id, Number(entering)); };
-        const leave = (e) => { if (current()) fire(56, e.exactLine ?? line(e), e); };
+        const leave = (e) => { if (current()) fire(56, `${e.exactLine ?? line(e)}\n${JSON.stringify(e.exactTypes ?? [])}`, e); };
         // LLP 1094.000 D18: dragover comes from the tracker at a display frame.
-        const hover = (e) => go(kind === "dragover" ? "dragover-heard" : kind, e);
+        const hover = (e) => {
+          if (host.inputHandlers || globalThis.exact?.documents?.dragEvent) return go(kind === "dragover" ? "dragover-heard" : kind, e);
+          if (allowed()) {
+            fire(kind === "dragover" ? 71 : 55, kind === "dragover"
+              ? `${e.exactLine ?? line(e)}\n${e.exactAnswer}\n${JSON.stringify(e.exactTypes ?? [])}`
+              : `${e.exactLine ?? line(e)}\n${JSON.stringify(e.exactTypes ?? [])}`, e);
+          }
+        };
         const ending = kind === "dragleave";
-        documentsGlue().then(() => globalThis.exact.documents.hearDrags(el, kind, allowed, ending ? leave : hover, line, ending ? retain : undefined));
+        const handler = ending ? leave : hover;
+        if (globalThis.exact?.documents?.hearDrags) {
+          globalThis.exact.documents.hearDrags(el, kind, allowed, handler, line, ending ? retain : undefined);
+        } else {
+          (el.exactEarlyDrags ??= { kinds: new Map(), allowed, capture: line }).kinds.set(kind, handler);
+          if (ending) el.exactEarlyDrags.retainLeave = retain;
+          host.hasDropTarget = true;
+          const targetDoc = el.ownerDocument ?? globalThis.document;
+          if (host.inputHandlers?.guardDrop) host.inputHandlers.guardDrop(targetDoc);
+          else guardEarlyRefusal(targetDoc);
+          if (kind === "dragover" && targetDoc) earlyStateOf(targetDoc).hovering.add(new WeakRef(el));
+          targetDoc?.[EARLY_STATE]?.owe?.(true);
+          documentsGlue().then(() => globalThis.exact.documents.hearDrags(el, kind, allowed, handler, line, ending ? retain : undefined));
+        }
       } else {
         on(kind, (e) => go(kind, e));
       }
       if (kind === "drop") {
-        // The tracker answers a `dragover` from the node that takes the drop there (LLP 1094.000 D18)
-        el.exactDrop = { allowed: () => !el.matches(":disabled") && !inertAncestor(el), capture: (e) => host.inputHandlers?.dragLine(el, e) };
-        for (const type of ["dragenter", "dragover"]) on(type, (e) => go("ask", e));
+        // The single document-level owner in documents-glue.js owns dragenter/dragover/drop verdicts (LLP 1094.002 D3).
+        // Before documents-glue.js loads, input-glue.js's full guard (or the zero-import early guard) blocks dropAccept="none".
+        el.exactDrop = {
+          allowed: () => live() && host.inputReady && !disabled() && !inertAncestor(el),
+          capture: (e) => dragLine(e),
+          retire: guardFileDrops(root, isDropView, () => el.isConnected && live(),
+            node => node.exactPortalParent, () => host.hatchWords),
+        };
+        host.hasDropTarget = true;
+        if (globalThis.exact?.documents?.registerDrop) globalThis.exact.documents.registerDrop(el);
+        else {
+          const targetDoc = el.ownerDocument ?? globalThis.document;
+          if (host.inputHandlers?.guardDrop) host.inputHandlers.guardDrop(targetDoc);
+          else guardEarlyRefusal(targetDoc);
+          targetDoc?.[EARLY_STATE]?.owe?.(true);
+          documentsGlue().then(() => globalThis.exact.documents.registerDrop(el));
+        }
       }
     } else if (kind === "dragstart" || kind === "dragend") {
       // A drag of the node itself, which drag-out.js tells a node so marked (LLP 1094.000 D16): the point it began at,

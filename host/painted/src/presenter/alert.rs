@@ -43,6 +43,7 @@ pub(super) struct Open {
 #[derive(PartialEq)]
 struct Inputs {
     epoch: u64,
+    document_direction: exact_kernel::Direction,
     env: exact_kernel::Env,
     frame: exact_kernel::Frame,
     viewport: (f32, f32),
@@ -138,6 +139,39 @@ impl<D: DataSource> Presenter<D> {
     pub(crate) fn top_inert(&self, id: ViewId) -> bool {
         self.shape_surface_open() || !self.alert_allows(id)
     }
+    /// Whether an alert or modal dialog is open, in the window slot or page.
+    pub(super) fn alert_or_modal_open(&self) -> bool {
+        let slot = self.top.open.as_ref();
+        self.alert_inert() || slot.is_some_and(|o| o.kind == top::SurfaceKind::Alert || o.modal)
+    }
+    /// Dialog or popover with a written background surface (LLP 1035.001 D11, #1020, #3179).
+    pub(super) fn painted_surface(&self, id: Option<ViewId>, modal: bool) -> bool {
+        use exact_kernel::StyleId::{BackgroundColor, BackgroundImage};
+        id.and_then(|id| self.host.kernel().node(id))
+            .is_some_and(|n| {
+                let s = n.style.written;
+                (modal || n.props.str(PropId::Popover).is_some())
+                    && (s.has(BackgroundColor) || s.has(BackgroundImage))
+            })
+    }
+    /// Menu-roled popovers may mount rows on their opening `toggle` (#1877).
+    pub(super) fn menu_role(&self, id: Option<ViewId>) -> bool {
+        id.and_then(|id| self.host.kernel().node(id))
+            .and_then(|n| n.props.str(PropId::AccessibilityRole))
+            .is_some_and(|r| matches!(r, "menu" | "listbox"))
+    }
+    /// Refuse a painted non-menu popover when an alert or modal dialog blocks it.
+    pub(super) fn block_painted(&mut self, id: Option<ViewId>, name: &str, was: bool) -> bool {
+        let modal_open = was || self.alert_or_modal_open();
+        let windowed = self.has_windows() && !self.desktop_overlays();
+        if !modal_open || !windowed || !self.painted_surface(id, false) {
+            return false;
+        }
+        self.host.log(format!(
+            "popover \"{name}\" refused: an alert or a modal dialog is open"
+        ));
+        true
+    }
     pub(super) fn open_holds_key(&self, key: NodeKey, id: ViewId) -> bool {
         let mut at = self.host.kernel().node(id);
         while let Some(node) = at {
@@ -217,9 +251,13 @@ impl<D: DataSource> Presenter<D> {
         else {
             if !modal && self.neutral_alerts() {
                 self.host.log(crate::navigation::POPOVER_UNSUPPORTED);
-            } else {
+            } else if modal {
                 self.host.log(format!(
                     "showModal {name:?} refused: no available dialog has that id"
+                ));
+            } else {
+                self.host.log(format!(
+                    "popover {name:?} refused: no available popover has that id"
                 ));
             }
             return false;
@@ -418,6 +456,7 @@ impl<D: DataSource> Presenter<D> {
             return;
         };
         let open = self.alerts.remove(pos);
+        self.retire_select_list_in(key, now);
         let mark_before_cancel = self.surface_mark();
         self.update_hosted_back();
         self.queue_surface_closed(open.key, open.modal);
@@ -616,10 +655,11 @@ impl<D: DataSource> Presenter<D> {
         self.host.layout()?;
         let placement = if let Some(anchor) = anchor {
             let k = self.host.kernel();
+            // The placement reads its margins as physical.
             let style = k
                 .node(id)
                 .ok_or("popover removed during layout")?
-                .computed_style(exact_kernel::StyleMask::INHERITED);
+                .placed_style(exact_kernel::StyleMask::INHERITED);
             let env = k.env_of(id);
             let frame = k.node(id).unwrap().frame;
             let scroll = self
@@ -637,6 +677,7 @@ impl<D: DataSource> Presenter<D> {
                     origin: top::area::origin(
                         &style,
                         &env,
+                        k.document_direction(),
                         anchor,
                         (frame.width, frame.height),
                         self.viewport,
@@ -648,6 +689,7 @@ impl<D: DataSource> Presenter<D> {
                 top::area::place(
                     &style,
                     &env,
+                    k.document_direction(),
                     anchor,
                     self.viewport,
                     scroll,
@@ -806,6 +848,7 @@ impl<D: DataSource> Presenter<D> {
         let k = self.host.kernel();
         Some(Inputs {
             epoch: k.epoch(),
+            document_direction: k.document_direction(),
             env: k.env_of(id),
             frame: k.node(id)?.frame,
             viewport: self.viewport,
@@ -973,8 +1016,12 @@ impl<D: DataSource> Presenter<D> {
         true
     }
     /// Whether a press outside the open box closes it: a modal dialog's only
-    /// under `closedby="any"`, a popover's unless it is `manual`.
+    /// under `closedby="any"`, a popover's unless it is `manual`. An open
+    /// select list takes the press first, including a mouse's Back button.
     pub(super) fn alert_light_dismiss(&self) -> bool {
+        if self.select_list_owner().is_some() {
+            return false;
+        }
         let Some(open) = self.dismissible_alert() else {
             return false;
         };
@@ -1154,3 +1201,7 @@ mod popover_tests;
 #[cfg(test)]
 #[path = "press_point_tests.rs"]
 mod press_point_tests;
+
+#[cfg(test)]
+#[path = "painted_popover_tests.rs"]
+mod painted_popover_tests;

@@ -1,6 +1,6 @@
 // A drive's session (scripts/agent.mjs `open`): one carrier opened on a host, and the operations a drive performs
 // on it — reads, the clock, screenshots; its input is agent-input.mjs's.
-import { webPort, launchFacts, bakedPlans, launchEnvironment, linuxPlanBinary } from './agent-launch.mjs';
+import { DRIVEN_NATIVE_HOSTS, webPort, launchFacts, bakedPlans, launchEnvironment, linuxPlanBinary } from './agent-launch.mjs';
 import {
   sourceMapReaders,
   identifyResources,
@@ -131,7 +131,7 @@ export async function open({
   browser ??= 'chrome';
   if (!['chrome', 'firefox', 'webkit'].includes(browser))
     throw new Error(`browser: chrome, firefox or webkit, not ${browser}`);
-  const facts = launchFacts({ seed, locale, formatLocale, timeZone, epoch, platform, failFetch, substitutes, restoreSubstitutes, env });
+  const facts = launchFacts({ seed, locale, formatLocale, timeZone, epoch, platform, failFetch, substitutes, restoreSubstitutes, env }, host);
   env = { ...env, ...launchEnvironment(facts, host) };
   if (world && !['web', 'mac', 'macos', 'ios', 'linux', 'windows'].includes(host))
     throw new Error(`world restore unavailable on this host yet: ${host}`);
@@ -206,7 +206,7 @@ export async function open({
   }
   // @ref LLP 1133.024 D9 — a cold share: the web's location, or the native host's claim before its boot.
   if (url?.startsWith('share:')) {
-    const target = appShareTarget(app),
+    const target = appShareTarget(app, host),
       share = driverShare(url, process.cwd());
     if (host === 'web') url = webShareLocation(target, share);
     else {
@@ -214,7 +214,7 @@ export async function open({
       url = undefined;
     }
   }
-  if (url !== undefined && ['macos', 'mac', 'ios', 'linux', 'android', 'windows', 'host', 'host-ios'].includes(host)) {
+  if (url !== undefined && DRIVEN_NATIVE_HOSTS.has(host)) {
     // @ref LLP 1038 D5/D11 — a native scheme/path is a launch location;
     // HTTP(S) keeps the existing development-plan locator form.
     if (/^https?:\/\//i.test(url)) {
@@ -277,7 +277,11 @@ export async function open({
           : linuxPlanBinary(a);
     return bakedPlans(bin, bakeOutput(a));
   };
-  const sourceMaps = sourceMapReaders(mapLocator ? [mapLocator] : carrier.host !== 'web' ? baked() : []);
+  // A web root's map names its files (siteSourceMap); in the checkout that built it, the compiler's map in .gen
+  // beside it gives their paths, and is read first.
+  const compiled =
+    carrier.host === 'web' && mapLocator && !/^https?:\/\//i.test(mapLocator) ? [resolve(dirname(mapLocator), '.gen', basename(mapLocator))] : [];
+  const sourceMaps = sourceMapReaders(mapLocator ? [...compiled, mapLocator] : carrier.host !== 'web' ? baked() : []);
   // Each session's journal cursors, by label, while the drive reads another (`use`).
   const journals = new Map();
   const s = {

@@ -304,8 +304,8 @@ test('clock held counts each target\'s replies rising; a target let go is no rep
   expect(await attachedClock(none, 'held')).toMatchObject({ settled: true, diagnostic: 'clock held: no held request was in flight, so it waited for none' });
 });
 
-test('clock replies reports the first read with no data request in flight, not counting held, timer or device ones', async () => {
-  const waiting = [{ name: 'held', ticket: 1, held: true }, { name: 'later', ticket: 2, timer: 9000 }, { name: 'mic', ticket: 3, device: { capability: 'audio' } }];
+test('clock replies reports the first read with no data request in flight, not counting held, kept, timer or device ones', async () => {
+  const waiting = [{ name: 'held', ticket: 1, held: true }, { name: 'later', ticket: 2, timer: 9000 }, { name: 'mic', ticket: 3, device: { capability: 'audio' } }, { name: 'window', ticket: 5, hold: 'source' }];
   const { s } = attached((ms) => ({ clock: 100 + ms, pending: ms < 100 ? [{ name: 'board', ticket: 4 }, ...waiting] : waiting }));
   const r = await attachedClock(s, 'replies');
   expect(r).toMatchObject({ settled: true, pending: [] });
@@ -346,4 +346,9 @@ test('clock held refuses a state with no pending, counts own replies only, and t
 test('a wait reports the wall clock the observation took, where the state has one', async () => {
   const { s } = attached(() => ({ clock: 100, observation: { clock: 2500, wall: 2500 }, pending: [] }));
   expect(await attachedClock(s, 'replies')).toMatchObject({ clock: 2500, settled: true });
+});
+
+test('a held target named as an object\'s own key counts its replies from 0, as the attached wait does', async () => {
+  const { s } = session([{ pending: [held(1, 'constructor')] }, { pending: [], heldReplies: { constructor: 1 } }]);
+  expect(await heldClock(s, ['constructor', '1s'])).toMatchObject({ settled: true });
 });

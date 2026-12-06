@@ -101,6 +101,10 @@ pub struct Store {
     /// Unix milliseconds at which `clock_ms` read zero (LLP 1027.000.000 /
     /// LLP 1195.000 D2.1); zero at bake or until the host reports `set_time`.
     epoch_at_zero: f64,
+    /// The host's id for the targeted call being made ([`Store::call`]): a
+    /// cell, so a wrapper dispatching a recorded turn scopes its call on the
+    /// store it was handed.
+    call: std::cell::Cell<Option<u64>>,
     /// Each entry's value before its first write since the open checkpoint:
     /// what a refused transaction puts back. A checkpoint costs what the
     /// transaction writes, not the store's size. Checkpoints do not nest.
@@ -365,6 +369,7 @@ impl Store {
             socket_call: SocketCall::None,
             clock_ms: 0.0,
             epoch_at_zero: 0.0,
+            call: std::cell::Cell::new(None),
             undo: Vec::new(),
             copied: 0,
         }
@@ -865,8 +870,23 @@ impl Store {
     /// The answer being made called native code (`native.call`): a device
     /// read, whose reply may hold a private store's data.
     pub fn observe_native_call(&self) {
-        self.observe_external_read();
-        self.native_calls.set(self.native_calls.get() + 1);
+        self.observe_native_calls(1);
+    }
+
+    /// Record `count` synchronous native calls at once (for example from a
+    /// worker or ordered turn envelope).
+    pub fn observe_native_calls(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.reads.set(self.reads.get().saturating_add(count));
+        self.native_calls
+            .set(self.native_calls.get().saturating_add(count));
+    }
+
+    /// How many synchronous native calls so far.
+    pub fn native_calls(&self) -> usize {
+        self.native_calls.get()
     }
 
     /// Snapshot of `(reads, entropy_draws, clock_reads, native_calls)` before an ask.
@@ -957,6 +977,19 @@ impl Store {
     /// Unix ms at `clock_ms == 0`; zero at bake or until told by `set_time`.
     pub fn epoch_at_zero(&self) -> f64 {
         self.epoch_at_zero
+    }
+
+    /// Set the host's id for the call about to be made ([`Store::call`]).
+    pub fn set_call(&self, call: Option<u64>) {
+        self.call.set(call);
+    }
+
+    /// The host's id for the targeted call being made: the same number at its
+    /// `answer_for` and at each `parse_for` and `parse_fetch_for` of its
+    /// replies; `None` in an untargeted `answer` and in `dispatch` (a source
+    /// records it with the token). A source parks a call's state under it.
+    pub fn call(&self) -> Option<u64> {
+        self.call.get()
     }
 
     /// The socket operations staged since the last take, left staged.

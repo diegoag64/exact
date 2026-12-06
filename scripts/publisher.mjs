@@ -6,8 +6,8 @@
 //   build receipt for a new stream, whose cohort is exactly the binary that build made;
 // - the candidate per stream (`streamCandidates`): the plan baked by the app's kind, its graph, its assets and its
 //   module pair, checked by the caller against the stream's cohort (`classifyArtifacts`);
-// - the signed publish (`publishStream`): blobs read back, `seq` under the stream's lock, the head signed, an
-//   immutable release record (LLP 1026 D11).
+// - the signed publish (`publishStream`): under the stream's lock, `seq` reserved durably in the local mark and the head
+//   signed before blobs are written and read back, then an immutable release record and conditional head put (LLP 1026 D11).
 import { addedSwiftPackageInputs, swiftPackageInputChanged } from './package-libraries.mjs';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -15,7 +15,9 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, 
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Refusal, refuse, assetIndex, canonicalBytes, canonicalJson, envelopeBytes, portableAssetNames } from './deploy-signing.mjs';
-import { admitHead, authenticatedReleaseFloor, binaryInputFile, cohortFiles, cohortReceipt, keepRecord, nextSeq, recoverCohort, sameCohortPayload } from './deploy-heads.mjs';
+import { admitHead, authenticatedReleaseFloor, binaryInputFile, cohortFiles, cohortReceipt, keepRecord, originFloor, readCohortReceiptBlob, recoverCohort, sameCohortPayload } from './deploy-heads.mjs';
+import { verifyRetiredHead } from './verify-heads.mjs';
+import { needsMarkAdvance, readMark, recordCurrentMark, reserveMark, resolveKeysDir } from './deploy-marks.mjs';
 import { bakedEntryAssets, buildBake, classifyArtifacts, nativeManifestMetadata } from './app.mjs';
 import { retainBinarySources } from './source-compat.mjs';
 import { directoryInputNames, watchOutput } from './cargo-dep-info.mjs';
@@ -38,7 +40,7 @@ export function defaultRelease(commit, now = new Date(), nonce = randomBytes(8).
 /** The streams of `channel` with their frozen cohorts (LLP 1030.007 D1).
  * Push can start any stream from a production build receipt. Deploy uses
  * production receipts for repair and to start Android streams (D4). */
-export async function streams(origin, app, channel, { deploying = false, platforms = [], builds = [] } = {}) {
+export async function streams(origin, app, channel, { deploying = false, platforms = [], builds = [], bakeTool = null } = {}) {
   const out = [];
   const productionBuilds = builds.filter(({ trust, compat: { inputs } }) => trust === 'production'
     && inputs.platform !== 'web' && inputs.store?.L !== '0' && (!platforms.length || platforms.includes(inputs.platform)));
@@ -69,7 +71,19 @@ export async function streams(origin, app, channel, { deploying = false, platfor
     if (platforms.length && platform && !platforms.includes(platform)) continue;
     if (!cohort) {
       const problem = head ? 'the head carries no cohort receipt' : `the head is not admissible (${admission?.problem ?? record?.cohortProblem ?? 'unauthenticated'})`;
-      if (!deploying) refuse(`${streamPath(stream)}: ${problem}; run deploy`);
+      if (!deploying) {
+        const base = `${streamPath(stream)}: ${problem}; run deploy`;
+        if (!bakeTool || admission?.authenticated) refuse(base);
+        let verdict;
+        try { verdict = verifyRetiredHead(bakeTool, found.bytes, await readCohortReceiptBlob(origin, found, app, stream), app, stream); }
+        catch (error) { verdict = { retired: false, problem: error?.message || String(error) }; }
+        if (verdict.retired) {
+          if (!platforms.length || !verdict.platform || platforms.includes(verdict.platform)) out.push({ stream, platform: verdict.platform, superseded: ['keys'] });
+          continue;
+        }
+        const local = build?.compat?.inputs?.platform ? ` This checkout has a production ${build.compat.inputs.platform} build receipt for this id.` : '';
+        refuse(`${base}. It is not a stream of another key table either: ${verdict.problem.replace(/\.$/, '')}.${local}`);
+      }
       const needsCohortBake = Boolean((admission?.authenticated && admission.head.cohortReceipt) || record?.cohortCard);
       out.push({ stream, platform, problem, ...(needsCohortBake ? { needsCohortBake } : {}) });
       continue;
@@ -200,7 +214,7 @@ function planGraph(tool, app, plan, compat, env, entries, entryName) {
       icons.push(...(entry.appleIcons ?? []));
       const req = entry.artifacts[0].requires;
       const copied = {};
-      for (const key of ['appleRasterIcons', 'appleUses', 'iconFillRules', 'atomFace']) {
+      for (const key of ['appleRasterIcons', 'appleUses', 'iconFillRules', 'atomFace', 'viewportFullscreen', 'eventRecordFields', 'dropAcceptEndings']) {
         if (req[key] !== undefined) copied[key] = req[key];
       }
       graph.artifacts.push({ ...entry.artifacts[0], name, requires: copied });
@@ -409,8 +423,6 @@ export async function streamCandidates(app, origin, found, env, { baker = null, 
   return updates;
 }
 
-// ---------------------------------------------------------------- publishing
-
 export function sunsetFor(app, stream) {
   const cards = app.manifest.deploy?.sunset;
   const key = `${stream.channel}/${stream.compatibilityId}`;
@@ -459,6 +471,8 @@ export function headChanges(admission, bundle, sunset, { hasHead = false, requir
     : changesAgainst(bundle, null, sunset);
 }
 
+// ---------------------------------------------------------------- publishing
+
 /** A stream's asset index, a blob beside the ones it names: its cards
  * resolve against its own URL, so each is `./<sha256>`. Null for no assets. */
 export function streamIndex(bundle) {
@@ -497,14 +511,18 @@ export async function publishedModule(origin, app, stream) {
 }
 
 /** Publish one stream (LLP 1030.000 D3 item 5): under its lock, refuse a
- * reused immutable receipt, read the head and allocate seq, put and verify
- * content-addressed blobs, prepare the immutable release record, then swap
- * the signed head conditionally. A failure before that last operation leaves
- * every URL in the prior head untouched and its bytes still retrievable. */
-export async function publishStream({ origin, row, bundle, compat, app, signer, release, snapshot, opts, log, build, recoveryBuild }) {
+ * reused immutable receipt, check the head and local mark, reserve the
+ * sequence durably in the local mark and sign the head before writing any
+ * blobs, put and verify content-addressed blobs, prepare the immutable
+ * release record, then swap the signed head conditionally. A failure before
+ * that last operation leaves every URL in the prior head untouched and its
+ * bytes still retrievable. */
+export async function publishStream({ origin, row, bundle, compat, app, signer, release, snapshot, opts, log, onNotice, build, recoveryBuild }) {
   const stream = { channel: row.channel, compatibilityId: row.compatibilityId };
   const base = streamPath(stream);
   const recordPath = `${base}/releases/${release}.json`;
+  const keysDir = resolveKeysDir(opts?.keys, signer);
+  const above = opts?.seqAbove ?? 0;
   const index = streamIndex(bundle);
   const files = [{ name: 'app.plan', sha256: bundle.plan.sha256, bytes: bundle.plan.bytes }, ...(index ? [{ name: 'assets.json', sha256: index.card.sha256, bytes: index.bytes }] : []), ...bundle.assets];
   if (await origin.get(recordPath)) refuse(`release ${release} already has an immutable record at ${origin.describe()}/${recordPath}; choose another --release`);
@@ -536,17 +554,40 @@ export async function publishStream({ origin, row, bundle, compat, app, signer, 
       hasHead: Boolean(current),
       requireCohort: Boolean(cohortCard),
     });
-    if (admission?.usable && !changes.length && admission.seq > (opts.seqAbove ?? 0)) {
-      if (restoreEvidence) await putVerifiedBlob(origin, restoreEvidence);
-      const note = restoreEvidence ? 'the head already names this bundle. Restored its signed binary input receipt' : 'the head is admissible and already names this bundle';
-      return { ...row, action: 'current', seq: admission.seq, note };
+    const notify = (notice) => (onNotice ? onNotice(notice) : log(notice));
+    let mark = readMark(keysDir, app, stream);
+    if (admission?.usable && !changes.length && !needsMarkAdvance(admission.seq, above, mark)) {
+      const checked = recordCurrentMark(keysDir, app, stream, admission.seq, { authenticated: admission.authenticated });
+      if (checked.current) {
+        for (const notice of checked.notes) notify(notice);
+        if (restoreEvidence) await putVerifiedBlob(origin, restoreEvidence);
+        const note = restoreEvidence ? 'the head already names this bundle. Restored its signed binary input receipt' : 'the head is admissible and already names this bundle';
+        return { ...row, action: 'current', seq: admission.seq, note, ...(checked.notes.length ? { notes: checked.notes } : {}) };
+      }
+      mark = checked.mark;
     }
-    // `seqAbove`: a stream moving to a new origin starts above every seq its clients accepted from the old one.
-    const seq = await nextSeq(origin, app, stream, admission, `the locked head at ${origin.describe()}/${base}/exact.json`, opts.seqAbove ?? 0, { startingCohort });
-    const head = streamHead({ app, bundle, stream, seq, release, sunset: sunsetFor(app, stream) });
-    if (cohortCard) head.cohortReceipt = cohortCard;
-    head.signature = signer.sign(head);
-    const bytes = envelopeBytes(head);
+    if (admission?.usable && !changes.length && mark !== null && admission.seq < mark) {
+      changes.push({ name: 'exact.json', change: 'advance', note: `origin seq ${admission.seq} is below local mark ${mark}` });
+    }
+    const at = `the locked head at ${origin.describe()}/${base}/exact.json`;
+    const originSeq = await originFloor(origin, app, stream, admission, at, { startingCohort });
+    const makeHead = (seq) => {
+      const head = streamHead({ app, bundle, stream, seq, release, sunset: sunsetFor(app, stream) });
+      if (cohortCard) head.cohortReceipt = cohortCard;
+      return head;
+    };
+    // Reserve the next sequence durably, emit any first-use or rollback notice
+    // immediately after the durable write, and sign while holding the local mark lock,
+    // releasing before any blob, release-record or head write to the origin.
+    const { seq, notes, value: { head, bytes } } = reserveMark(keysDir, app, stream, {
+      originSeq, above, at,
+      onNotice: notify,
+      validate: (reserved) => envelopeBytes({ ...makeHead(reserved), signature: { keyId: signer.keyId, ed25519: `${'A'.repeat(86)}==` } }),
+    }, (reserved) => {
+      const signed = makeHead(reserved);
+      signed.signature = signer.sign(signed);
+      return { head: signed, bytes: envelopeBytes(signed) };
+    });
     if (restoreEvidence) files.push(restoreEvidence);
     let written = 0;
     for (const file of files) {
@@ -582,7 +623,7 @@ export async function publishStream({ origin, row, bundle, compat, app, signer, 
       if (!observed?.bytes.equals(bytes)) throw error;
       log(`  ${row.platform} ${row.compatibilityId.slice(0, 8)}: the head write response failed, but readback confirms seq ${seq}`);
     }
-    return { ...row, action: 'published', seq, changes, head: { seq, sha256: originDigest, entryDigest, release }, previous: previousDigest };
+    return { ...row, action: 'published', seq, changes, head: { seq, sha256: originDigest, entryDigest, release }, previous: previousDigest, ...(notes.length ? { notes } : {}) };
   });
 }
 

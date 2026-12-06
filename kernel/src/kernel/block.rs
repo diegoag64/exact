@@ -52,10 +52,10 @@ mod space;
 pub use space::BlockSpace;
 #[path = "reservation.rs"]
 pub(crate) mod reservation;
-pub use measure::{BlockMeasure, FitCandidate, FitCarry, FitLimits, FitResult};
+pub use measure::{BlockMeasure, FitCandidate, FitCarry, FitLimits, FitResult, FitState, FitStep};
 pub(crate) use placement::{
     bar_slots_at, cleared_at, cleared_taking, cleared_taking_at, own_placement, region_slots_at,
-    root_offset,
+    root_offset, transparent_bar,
 };
 
 /// One axis of a host's containing block.
@@ -1226,7 +1226,7 @@ impl Kernel {
         };
         let x = axis(
             [s.left.clone(), s.right.clone()],
-            [s.margin_left.clone(), s.margin_right.clone()],
+            node.physical_sides(crate::style::sides::Pair::Margin),
             f.x,
             f.width,
             ends.0,

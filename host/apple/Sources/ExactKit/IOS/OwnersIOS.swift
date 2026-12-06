@@ -281,6 +281,9 @@ package final class OwnerBlocks {
     /// How far in from each edge of its block each owner's root lies by its own placement with nothing cleared, top right
     /// bottom left (LLP 1123 D3, "A root its own placement sets in"), as the last batch under the owner layout sent it.
     package private(set) var rootOffsets: [UInt32: UIEdgeInsets] = [:]
+    /// What the host clears from each owner's allocation edges for its content root, top right bottom left
+    /// (`ownerCleared` ops; LLP 1123 D3, D4, D11), read by `IntoView`'s page alignment under the owner layout.
+    package private(set) var ownerCleared: [UInt32: UIEdgeInsets] = [:]
     /// The scroller each owner registers on its top and bottom, by the owner's root, as the kernel's solve gives them
     /// (`edgeScrollers` ops; LLP 1123, the insets model's rule 4).
     package private(set) var edgeScrollers: [UInt32: (top: UInt32?, bottom: UInt32?)] = [:]
@@ -330,6 +333,81 @@ package final class OwnerBlocks {
     }
     /// The session's update as last sent (`reports`).
     private var toldSession: SessionUpdateWire?
+    /// Monotonic epoch bumped on every batch that did not originate from `OwnersIOS.tell()`:
+    /// independent content/style/layout input for iOS fitted sheets (LLP 1123 D7).
+    package private(set) var contentEpoch: UInt64 = 0
+    /// True while applying a batch returned by `OwnersIOS.tell()` or a block-only `Session.view()`,
+    /// so `noteBatch(_:)` does not bump `contentEpoch` for a sheet drag, presentation motion, or own publication.
+    private var inTell = false
+    var isInTell: Bool { inTell }
+
+    /// Whether `batch` contains only `navigationSelectedDetent` prop updates/clears, which
+    /// alone must not start a fitted transaction when moving away from the fitted stop (LLP 1123 D7).
+    private static func isOnlySelectedDetent(_ batch: Batch) -> Bool {
+        guard !batch.ops.isEmpty else { return false }
+        return batch.ops.allSatisfy { op in
+            op.op == .props
+                && op.props.keys.allSatisfy { $0 == "navigationSelectedDetent" }
+                && op.clear.allSatisfy { $0 == "navigationSelectedDetent" }
+        }
+    }
+
+    /// Called when an external input outside `Presenter.apply` changes (e.g. a native target report
+    /// returning an empty batch), so fitted sheets re-evaluate under `ownerLayout` (LLP 1123 D7).
+    package func noteExternalInput() {
+        contentEpoch &+= 1
+        #if os(iOS)
+        if presenter.session?.ownerLayout == true {
+            presenter.modals.refreshFittedSheets()
+            presenter.dialogs.refreshFittedSheets()
+        }
+        #endif
+    }
+
+    /// Called at the end of an outermost batch before deferred `afterBatch` callbacks run (`Presenter.apply`),
+    /// so nested batches (such as `deliverCovers`) never cause a duplicate epoch bump.
+    func noteBatch(_ batch: Batch) {
+        guard !inTell, presenter.session?.coversCause == nil,
+              !batch.ops.isEmpty, !Self.isOnlySelectedDetent(batch) else { return }
+        contentEpoch &+= 1
+    }
+
+    /// Called after an outermost batch and its `afterBatch` callbacks finish (`Presenter.apply`).
+    func refreshFittedAfterBatch() {
+        #if os(iOS)
+        if presenter.session?.ownerLayout == true {
+            presenter.modals.refreshFittedSheets()
+            presenter.dialogs.refreshFittedSheets()
+        }
+        #endif
+    }
+
+    /// Run `work` while suppressing `contentEpoch` bumps for owner-block-only applies.
+    package func applyFromOwners(_ work: () -> Void) {
+        let prev = inTell
+        inTell = true
+        defer { inTell = prev }
+        work()
+    }
+
+    /// Sample an owner's live `OwnerUpdateIOS` consistently across `OwnersIOS.take()` and fitted-sheet trials,
+    /// including `holdsEditor` and paired-search fallback ordinary bands (LLP 1123 D2, D7).
+    package func sampleOwner(controller: UIViewController, view: UIView, writeOrdinaryBand: Bool = true) -> OwnerUpdateIOS {
+        var update = OwnerUpdateIOS.sample(controller: controller, view: view, session: presenter.session?.view)
+        update.holdsEditor = presenter.ownsKeyboard(in: view)
+        // The visible fallback list's route, while a paired search's results hide, takes the paired search rule
+        // with its ordinary band, as the results do (LLP 1123, "Paired search"); the writer reads that band too
+        let paired = presenter.navigation.pairedFallback(in: view)
+        if let paired {
+            update.band?.bottom = paired.bottom
+            update.paired = .some(paired.field)
+        }
+        if let route = controller as? any RouteSurface {
+            presenter.navigation.filterOwnerUpdate(&update, for: route, view: view, commit: writeOrdinaryBand)
+        }
+        if writeOrdinaryBand { view.ordinaryBand = paired.flatMap { _ in update.band } }
+        return update
+    }
     /// The scrollers to write from their terms once the batch's frames stand (`writeScrollers`): those whose terms the
     /// batch brought or withdrew, whose box it moved, whose rows it changed, and those a new scroll view or a window
     /// took kept terms for, in the order asked, with the set of them, and the buffer a drain walks.
@@ -356,6 +434,7 @@ package final class OwnerBlocks {
     func applied(_ op: BatchOp) {
         if op.op == .destroy {
             rootOffsets[op.id] = nil
+            ownerCleared[op.id] = nil
             edgeScrollers[op.id] = nil
             #if os(iOS)
             boxReach[op.id] = nil
@@ -368,6 +447,10 @@ package final class OwnerBlocks {
         if name == "rootOffset" {
             let o = (op.payload["offset"] as? [Any])?.compactMap { ($0 as? NSNumber).map { CGFloat($0.doubleValue) } }
             rootOffsets[op.id] = o?.count == 4 ? ScrollInsetsIOS.edgeInsets(o ?? []) : nil
+        }
+        if name == "ownerCleared" {
+            let c = (op.payload["cleared"] as? [Any])?.compactMap { ($0 as? NSNumber).map { CGFloat($0.doubleValue) } }
+            ownerCleared[op.id] = c?.count == 4 ? ScrollInsetsIOS.edgeInsets(c ?? []) : nil
         }
         if name == "edgeScrollers" {
             let edges = (op.payload["edges"] as? [Any])?.map { ($0 as? NSNumber)?.uint32Value }
@@ -617,8 +700,12 @@ package final class OwnerBlocks {
             let records = takeChanges(shown: true)
             if !records.isEmpty {
                 let batch = session.runtime.blocks(records)
-                if batch.refused { callRefused() }
-                session.applyUnlessEmpty(batch, scrolled: true)
+                if batch.refused || batch.held || batch.busy {
+                    callRefused()
+                } else {
+                    callCommitted()
+                }
+                applyFromOwners { session.applyUnlessEmpty(batch, scrolled: true) }
             }
         }
         revealIfOwed()
@@ -655,6 +742,23 @@ package final class OwnerBlocks {
         guard let before = beforeTake else { return }
         beforeTake = nil
         toldState = before
+        #if os(iOS)
+        presenter.modals.rollbackFittedPublications()
+        presenter.modals.rollbackClearedFitUnsettled()
+        presenter.dialogs.rollbackFittedPublications()
+        presenter.dialogs.rollbackClearedFitUnsettled()
+        #endif
+    }
+
+    /// Confirm the last `takeChanges()` call succeeded (not refused), dropping saved rollback state.
+    package func callCommitted() {
+        beforeTake = nil
+        #if os(iOS)
+        presenter.modals.commitFittedPublications()
+        presenter.modals.commitClearedFitUnsettled()
+        presenter.dialogs.commitFittedPublications()
+        presenter.dialogs.commitClearedFitUnsettled()
+        #endif
     }
 
     /// Everything a take compares with what the runtime was last told.
@@ -694,30 +798,47 @@ package final class OwnerBlocks {
         var now: [UInt32: (block: HostBlock, placement: BlockPlacement?)] = [:]
         for pane in presenter.navigation.paneBlocks { now[pane.id] = (pane.block, pane.placement) }
         for (id, block) in presenter.navigation.barItemBlocks { now[id] = (block, nil) }
-        for (id, block) in presenter.dialogs.containingBlocks { now[id] = (block, nil) }
         var sideBars: [UInt32: UIEdgeInsets] = [:]
+        var fitUnsettled: [(UInt32, Bool)] = [], fitAdopts: [(UInt32, Bool)] = []
         #if os(iOS) || os(tvOS)
         var sampled: [UInt32: OwnerUpdateIOS] = [:]
         let sample = { (id: UInt32, controller: UIViewController, view: UIView) in
             guard self.samplesOwners else { return }
-            var update = OwnerUpdateIOS.sample(controller: controller, view: view, session: session.view)
-            update.holdsEditor = self.presenter.ownsKeyboard(in: view)
-            // The visible fallback list's route, while a paired search's results hide, takes the paired search rule
-            // with its ordinary band, as the results do (LLP 1123, "Paired search"); the writer reads that band too
-            let paired = self.presenter.navigation.pairedFallback(in: view)
-            if let paired {
-                update.band?.bottom = paired.bottom
-                update.paired = .some(paired.field)
-            }
-            view.ordinaryBand = paired.flatMap { _ in update.band }
-            sampled[id] = update
+            sampled[id] = self.sampleOwner(controller: controller, view: view)
         }
         #endif
+        for (id, block) in presenter.dialogs.containingBlocks {
+            #if os(iOS)
+            if samplesOwners, session.ownerLayout,
+               let fitted = presenter.dialogs.fittedPublication(for: id, block: block) {
+                switch fitted {
+                case .waitFirst, .holdLast:
+                    if let held = told[id] { now[id] = held }
+                    if let prev = toldUpdates[id] { sampled[id] = prev }
+                    continue
+                case .publish(let hostBlock, let unsettled, let adopt):
+                    now[id] = (hostBlock, nil)
+                    if let update = presenter.dialogs.ownerUpdate(for: id) { sampled[id] = update }
+                    if let unsettled { fitUnsettled.append((id, unsettled)) }
+                    if let adopt { fitAdopts.append((id, adopt)) }
+                    continue
+                }
+            }
+            if samplesOwners, session.ownerLayout, let update = presenter.dialogs.ownerUpdate(for: id) {
+                sampled[id] = update
+            }
+            #endif
+            now[id] = (block, nil)
+        }
         for (route, view, block, shown, presented) in routes {
             let id = route.node.id
             guard shown else {
-                if let held = told[id] { now[id] = held }
-                else if !block.isEmpty {
+                if let held = told[id] {
+                    now[id] = held
+                    #if os(iOS) || os(tvOS)
+                    if samplesOwners, let prev = toldUpdates[id] { sampled[id] = prev }
+                    #endif
+                } else if !block.isEmpty {
                     // A retained controller may rejoin below the top after
                     // leaving the stack. Its loaded bounds still own its
                     // content; no placement is claimed while it is offscreen.
@@ -726,6 +847,25 @@ package final class OwnerBlocks {
                 continue
             }
             #if os(iOS)
+            if presented, samplesOwners, session.ownerLayout,
+               let fitted = presenter.modals.fittedPublication(for: id, view: view, block: block) {
+                switch fitted {
+                case .waitFirst, .holdLast:
+                    if let held = told[id] { now[id] = held }
+                    if let prev = toldUpdates[id] { sampled[id] = prev }
+                    continue
+                case .publish(let hostBlock, let unsettled, let adopt):
+                    now[id] = (hostBlock, nil)
+                    if presenter.navigation.holdsOwnerSample(for: route) {
+                        if let prev = toldUpdates[id] { sampled[id] = prev }
+                    } else {
+                        sample(id, route, view)
+                    }
+                    if let unsettled { fitUnsettled.append((id, unsettled)) }
+                    if let adopt { fitAdopts.append((id, adopt)) }
+                    continue
+                }
+            }
             if !presented, !ExactEnv.authoredChrome, let tabs = presenter.navigation.tabController, route.tabBarController === tabs {
                 let insets = tabs.barInsets(beside: view)
                 if insets != .zero { sideBars[id] = insets }
@@ -733,7 +873,23 @@ package final class OwnerBlocks {
             #endif
             now[id] = (.size(block.size), presented ? nil : placement(of: route, block: block, in: view))
             #if os(iOS) || os(tvOS)
-            sample(id, route, view)
+            if samplesOwners, presenter.navigation.holdsOwnerSample(for: route) {
+                if let prev = toldUpdates[id] { sampled[id] = prev }
+            } else {
+                sample(id, route, view)
+            }
+            #endif
+        }
+        // A cancelled swipe's source leaves its stack for a moment before UIKit puts it back: while its view still shows
+        // in a window, hold its last block, side bars and sampled update so it neither retracts its block nor reflows mid-cancel.
+        for (id, route) in presenter.navigation.routeSurfaces where now[id] == nil && presenter.views[id] === route.node {
+            guard let held = told[id], (route.bootSurface ?? route.viewIfLoaded)?.window != nil else { continue }
+            now[id] = held
+            #if os(iOS)
+            if let sides = toldSideBars[id] { sideBars[id] = sides }
+            #endif
+            #if os(iOS) || os(tvOS)
+            if samplesOwners, let prev = toldUpdates[id] { sampled[id] = prev }
             #endif
         }
         if let results = presenter.navigation.measureSearchResults(), let owner = presenter.navigation.container, !results.block.isEmpty {
@@ -761,6 +917,17 @@ package final class OwnerBlocks {
                       let tabs = presenter.navigation.tabController, let view = presenter.views[id]?.superview else { continue }
                 let insets = tabs.barInsets(beside: view)
                 if insets != .zero { sideBars[id] = insets }
+            }
+        }
+        #endif
+        #if os(iOS)
+        if samplesOwners, session.ownerLayout {
+            var seenUnsettled = Set(fitUnsettled.map(\.0))
+            for id in presenter.modals.takeClearedFitUnsettled() where seenUnsettled.insert(id).inserted && presenter.views[id] != nil {
+                fitUnsettled.append((id, false))
+            }
+            for id in presenter.dialogs.takeClearedFitUnsettled() where seenUnsettled.insert(id).inserted && presenter.views[id] != nil {
+                fitUnsettled.append((id, false))
             }
         }
         #endif
@@ -799,12 +966,12 @@ package final class OwnerBlocks {
         let (inPlace, nowInPlace) = stacksInPlace()
         guard withShown else {
             if !shownChanges().isEmpty || !inPlace.isEmpty { publish() }
-            return Runtime.blockRecords(blocks, placements: placements, barItems: barItems, sideBars: sideChanges) + updates
+            return Runtime.blockRecords(blocks, placements: placements, barItems: barItems, sideBars: sideChanges, fitUnsettled: fitUnsettled, fitAdopts: fitAdopts) + updates
         }
         let shown = shownChanges()
         toldShown = visibilityClaims()
         toldInPlace = nowInPlace
-        return Runtime.blockRecords(blocks, placements: placements, shown: shown, inPlace: inPlace, barItems: barItems, sideBars: sideChanges) + updates
+        return Runtime.blockRecords(blocks, placements: placements, shown: shown, inPlace: inPlace, barItems: barItems, sideBars: sideChanges, fitUnsettled: fitUnsettled, fitAdopts: fitAdopts) + updates
     }
 
     /// The stacks that show their detail in place, and how that changed since it was last told, a stack no split holds
@@ -883,6 +1050,7 @@ package final class OwnerBlocks {
         beforeTake = nil
         blockRects = [:]
         rootOffsets = [:]
+        ownerCleared = [:]
         edgeScrollers = [:]
         #if os(iOS)
         boxReach = [:]

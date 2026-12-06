@@ -239,7 +239,7 @@ browserCheck('Markdown adoption keeps every document element and later source ch
       ['citation', 'button', icon, '', 'cite:1', source, 0, source.length, '', '', '', 'Citation 1']]]);
   });
   const content = [
-    '<span style="font-weight:700">Read</span><span> </span><a href="/before">more</a>',
+    '<span style="font-weight:700">Read</span><span> </span><a href="/#more" data-exact-href="#more">more</a>',
     '<span><br></span><span><br></span>',
     '<span style="display:block;padding-left:40px;text-indent:-40px">',
     '<span style="opacity:0.62;display:inline-flex;justify-content:flex-end;width:40px;white-space:pre;text-indent:0">• </span>',
@@ -253,13 +253,13 @@ browserCheck('Markdown adoption keeps every document element and later source ch
     '/web/load-once.js': readFileSync(resolve(ROOT, 'host/web/load-once.js'), 'utf8'),
     '/navigation.js': readFileSync(resolve(ROOT, 'host/web/navigation.js'), 'utf8'),
     '/atoms.js': readFileSync(resolve(ROOT, 'host/web/atoms.js'), 'utf8'),
-    '/glue.js': `import { renderMarkup } from './navigation.js';
+    '/glue.js': `import { adoptVirtualRowPosition, renderMarkup, refreshLinkHrefs } from './navigation.js';
       import { markdownText } from './markdown.js';
       globalThis.exact = {};
       const root = document.getElementById('exact-root'), el = root.firstElementChild;
       const before = [...root.querySelectorAll('*')];
       const host = { inputReady: true, page: { adopting: new Map([[1, el]]) } }, views = new Map();
-      const syncMedia = () => {}, syncMarkup = () => {}, noteFit = () => {}, noteSymbolEffect = () => {}, attach = () => {}, listView = () => {};
+      const syncMedia = () => {}, syncMarkup = () => {}, noteFit = () => {}, noteSymbolEffect = () => {}, attach = () => {}, listView = () => {}, rowChanged = () => {};
       const collectionOp = null;
       ${glueDeclarations(wasmSource, ['applyProps', 'loadAfterPaint'])}
       const create = op => { switch (op.op) { ${glueCase(wasmSource, 'create')} } return views.get(op.id); };
@@ -295,7 +295,7 @@ browserCheck('Markdown adoption keeps every document element and later source ch
       globalThis.jsMarkdown = () => {
         let effect, value = ${JSON.stringify(source)};
         globalThis.__exactMarkdownBuilt = [[value, '', '', ${JSON.stringify(pieces)}], ['changed', '', '', ${JSON.stringify(changed)}]];
-        markdownText(el, () => value, null, { effect: f => { effect = f; f(); }, inflight: { n: 0 }, adopting: () => true, renderMarkup });
+        markdownText(el, () => value, null, { effect: f => { effect = f; f(); }, inflight: { n: 0 }, adopting: () => true, renderMarkup, refreshLinkHrefs });
         return () => { value = 'changed'; effect(); };
       };
       globalThis.ready = true;`,
@@ -304,8 +304,11 @@ browserCheck('Markdown adoption keeps every document element and later source ch
     for (const runtime of ['wasm', 'js']) {
       const live = await tab(true);
       await live.until('globalThis.ready', 'the Markdown fixture');
+      await live('history.replaceState(null, "", "/?tab=a")');
       await live(runtime === 'wasm' ? 'createMarkdown()' : 'globalThis.change = jsMarkdown()');
       expect(await live('checkMarkdown()'), runtime).toBe(true);
+      expect(await live('document.querySelector("a").getAttribute("href")'), runtime).toBe('/?tab=a#more');
+      expect(await live('history.replaceState(null, "", "/?tab=b"); document.querySelector("a").getAttribute("href")'), runtime).toBe('/?tab=b#more');
       await live(runtime === 'wasm' ? 'changeMarkdown()' : 'change()');
       expect(await live(`(() => { const el = document.querySelector('[data-view="1"]'); return [el.textContent, el.querySelector('a')?.getAttribute('href'), el.querySelector('span')?.style.fontWeight]; })()`), runtime)
         .toEqual(['Changed link', '/after', '700']);
@@ -599,6 +602,40 @@ browserCheck(`interaction documents stay readable, then replay edits and actions
     expect(await live("[document.querySelector('input').value,document.querySelector('input').selectionStart,document.activeElement.localName]")).toEqual(['東京',1,'input']);
     expect(await live('__loads')).toBe(1);
     expect(await live("document.getElementById('reading').textContent")).toBe('Public content');
+  }, { html, files });
+}, 60000);
+
+browserCheck('wasm replay retains the click count and device before and during adoption', async () => {
+  const capture = readFileSync(resolve(ROOT, 'host/web/capture.js'), 'utf8');
+  const html = `<!doctype html><div id="exact-root">
+    <button data-view="1" data-exact-on="press">Press</button>
+    <div data-view="2" data-exact-on="press" tabindex="0">Card</div></div>
+    <script type="application/vnd.exact.checkpoint" data-activate="interaction">{}</script>
+    <script>${capture}</script>`;
+  const files = {
+    '/document-glue.js': readFileSync(resolve(ROOT, 'host/web/document-glue.js'), 'utf8'),
+    '/glue.js': `globalThis.__presses = [];
+      const views = new Map([...document.querySelectorAll('[data-view]')].map(el => {
+        el.exactHandlers = ['press'];
+        return [Number(el.dataset.view), el];
+      }));
+      const page = exact.documentPage.connect({ views,
+        dispatch: (id, kind, value) => __presses.push([id, kind, value]) });
+      globalThis.__release = () => { page.hold({ops:[{op:'adopt',adopted:true}]}); page.release(() => {}); };`,
+  };
+  await withDocument('/', async tab => {
+    const live = await tab(true);
+    await live(`document.querySelector('button').dispatchEvent(new PointerEvent('click',
+      { bubbles: true, detail: 2, pointerType: 'pen', clientX: 9, shiftKey: true }))`);
+    await live(`document.querySelector('[data-view="2"]').dispatchEvent(new KeyboardEvent('keydown',
+      { key: 'Enter', bubbles: true, cancelable: true, detail: 2 }))`);
+    await live(`void import('/document-glue.js')`);
+    await live.until('typeof globalThis.__release === "function"', 'interaction runtime');
+    await live(`document.querySelector('button').dispatchEvent(new PointerEvent('click',
+      { bubbles: true, detail: -1, pointerType: 'touch', clientY: 9, altKey: true }))`);
+    await live('__release()');
+    await live.until('!exact.documentPage.holding && __presses.length === 3', 'semantic replay');
+    expect(await live('__presses')).toEqual([[1, 0, '0,0,,2,pen'], [2, 0, ''], [1, 0, '0,0,,-1,touch']]);
   }, { html, files });
 }, 60000);
 

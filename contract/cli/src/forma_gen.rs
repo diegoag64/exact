@@ -481,24 +481,37 @@ pub(crate) fn swift_names(file: &contract_syntax::File) -> Option<String> {
     bindings.into_iter().next().map(|(_, text)| text)
 }
 
-/// Like [`crate::compile_path_all`], with optional Swift bindings derived from
-/// the same inputs. No bindings escape an unsuccessful compile.
-pub fn compile_path_swift(
+/// A compile's plan, source map and Swift bindings, or its refusals, with
+/// its warnings beside either, as [`crate::Warned`].
+pub type SwiftWarned = (
+    Result<(crate::Plan, Option<crate::SourceMap>, Option<String>), Vec<crate::CompileError>>,
+    Vec<crate::CompileError>,
+);
+
+/// Like [`crate::compile_path_all_with_warnings`], with optional Swift
+/// bindings derived from the same inputs. No bindings escape an
+/// unsuccessful compile.
+pub fn compile_path_swift(path: &Path, mapped: bool) -> SwiftWarned {
+    compile_path_swift_for_target(path, None, mapped)
+}
+
+/// [`compile_path_swift`] with the bake's actual host `target` added to the
+/// warning target mask when known.
+pub fn compile_path_swift_for_target(
     path: &Path,
+    target: Option<&str>,
     mapped: bool,
-) -> Result<(crate::Plan, Option<crate::SourceMap>, Option<String>), Vec<crate::CompileError>> {
-    let src = crate::read_source(path).map_err(|e| vec![e])?;
+) -> SwiftWarned {
     let mut swift = None;
-    let (plan, map) = crate::compile_path_warned(
+    let (compiled, warned) = crate::compile_path_all_warned_with(
         path,
-        &src,
+        None,
         mapped,
         true,
+        None,
         contract_lower::Profile::Web,
-        None,
-        None,
+        target,
         Some(crate::CompileCapture::Swift(&mut swift)),
-        None,
-    )?;
-    Ok((plan, map, swift))
+    );
+    (compiled.map(|(plan, map)| (plan, map, swift)), warned)
 }

@@ -113,7 +113,7 @@ export function runFullRefresh() {
   const liveObserver = !!Root && typeof Observer?.takeRecords === "function";
   RefreshAll = false; Dirty.clear(); PendingConnect.clear();
   if (liveObserver) for (const el of Images) if (!el.isConnected) PendingConnect.add(el);
-  Refresh();
+  Refresh(undefined, later);
 }
 function flush() {
   Pending = false;
@@ -130,7 +130,7 @@ function flush() {
     for (const el of Dirty) if (el.isConnected) targets.push(el); else PendingConnect.add(el);
     Dirty.clear();
     if (!targets.length) return;
-    Refresh(targets);
+    Refresh(targets, later);
   }
 }
 // Whether the pass waits for the next frame's callbacks, where its read of computed style is the frame's own style
@@ -144,14 +144,22 @@ function flush() {
 // agent's clock, whose jump expects the pass within it, and one in a hidden document, which gets no frame. A pass
 // that draws symbols writes a symbol's placeholder, which sizes the symbol in that frame only where an image has a
 // `data:` source's size by the next microtask checkpoint, as Chromium's has; WebKit loads it in a later task, so
-// there no such pass waits. The rasters' pass (`plain`) writes none, and waits in every engine. It also waits after
-// the commit that adopts a served page, whatever task that is: the reader has seen those pictures as the document
-// fits them since it was painted, so a paint before the pass shows nothing new, and the start's task reads no style
-// for them (GitHub #2652).
-let Framed = 0, Sized;
+// there no such pass waits. The rasters' pass (`plain`) writes none, and waits in every engine.
+// A tinted raster's fit also waits after the commit that adopts a served page, whatever task that is: the reader has
+// seen those pictures as the document fits them since it was painted, so a paint before they are read shows nothing
+// new, and the start's task reads no style for them (GitHub #2652). Until the frame after that commit a pass reads
+// none: it hands them to that frame (`later`), which is not the pass's own (`Framed`), so a symbol drawn meanwhile
+// does not wait with them. A hidden document gets no frame, and there a pass reads them itself.
+let Framed = 0, Sized, Late = null;
 function framed() {
   if (!Images.size || rt.clock.agent || document.visibilityState !== "visible") return false;
-  if (Framed || Refresh.plain && rt.adopting()) return true;
+  if (rt.adopting()) Late ??= (requestAnimationFrame(() => {
+    const rasters = [...Late].filter(el => el.isConnected && el.$template);
+    Late = null;
+    tintPass(rasters, ScaleDown);
+    taken();
+  }), new Set());
+  if (Framed) return true;
   const e = globalThis.event;
   if (!(e instanceof UIEvent) || e instanceof FocusEvent || !e.isTrusted && !rt.isInputClick(e)) return false;
   if (Refresh.plain) return true;
@@ -161,6 +169,13 @@ function framed() {
     queueMicrotask(() => { Sized = probe.naturalWidth > 0; });
   }
   return Sized;
+}
+/** Given to the pass with its targets, which asks it before it reads its tinted `rasters`: true where they wait for
+ * the frame after the page's adoption instead (`Late`). */
+function later(rasters) {
+  if (!Late || document.visibilityState !== "visible") return false;
+  for (const el of rasters) Late.add(el);
+  return true;
 }
 function schedule() {
   if (typeof window === "undefined" || globalThis.__exactRender) return Refresh?.();
@@ -268,14 +283,15 @@ export function watch(refresh) {
  * Answers `template`, which a bound source that is a file goes through (image-source.js). */
 export function rasters(tints, boxed) {
   sheet(tints, boxed);
-  // A literal raster as it is built or adopted; symbols.js takes a symbol and an `app:/` file too.
-  rt.Hooks.image = e => template(e, e.getAttribute("src"), true);
+  // A literal raster as it is built or adopted. A served symbol keeps its marks for symbols.js, which takes it and
+  // an `app:/` file too.
+  rt.Hooks.image = e => e.hasAttribute("data-symbol-source") || template(e, e.getAttribute("src"), true);
   if (typeof document === "undefined") return template;
-  watch(targets => {
+  watch((targets, later) => {
     if (typeof window === "undefined" || globalThis.__exactRender) return; // the render host's document computes no style
     const rasters = [];
     for (const el of targets ?? Images) if (el.isConnected && el.$template && unfit(el)) rasters.push(el);
-    tintPass(rasters, ScaleDown);
+    if (!later(rasters)) tintPass(rasters, ScaleDown);
     taken();
   });
   Refresh.plain = true;

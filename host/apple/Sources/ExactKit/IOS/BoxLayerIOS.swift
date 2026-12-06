@@ -96,6 +96,7 @@ final class NodeLayer: CALayer {
         // What allows an extension can change with no new outsets, as an image drawn into the box's own backing store
         // arrives (LLP 1123 D13)
         node.applyExtension()
+        node.boxLayerDisplayed = true
         if node.drawsPaint { super.display(); displayGeneration &+= 1; return }
         contents = nil
         node.drewFallbackText = false
@@ -105,7 +106,12 @@ final class NodeLayer: CALayer {
             if node.hasContentTransition { NumeralLink.installed?.hide(node) }
             let scale = max(1, node.window?.screen.scale ?? node.traitCollection.displayScale)
             if !node.textRasterSettled || node.textRasterScale != scale {
-                node.presenter?.textRasters.ensure(node, urgent: node.presenter?.textIsVisible(node) == true)
+                if node.presenter?.textIsVisible(node) == true {
+                    node.presenter?.textRasters.ensure(node, urgent: true)
+                } else if node.textRasterScale != scale && node.textRasterSettled {
+                    node.textRasterKey = nil
+                    node.presenter?.requestTextPublication()
+                }
             }
             if node.textRasterFailed { super.display(); displayGeneration &+= 1; return }
         }
@@ -512,18 +518,30 @@ extension NodeView {
            style["border_radius"] == nil, style["border_radius_top_left"] == nil, style["border_radius_top_right"] == nil,
            style["border_radius_bottom_right"] == nil, style["border_radius_bottom_left"] == nil,
            style["corner_shape"] == nil,
-           shadowCaster == nil, insetCaster == nil, groupedShadowCard == nil, defaultSurfaceShadow == nil,
+           shadowCaster == nil, !hasOwnBoxShadow, insetCaster == nil, groupedShadowCard == nil, defaultSurfaceShadow == nil,
            boxBorder == nil, boxFill == nil, clipBox == nil, boxExtension == nil, extras?.lentFill == nil,
            vibrancyView == nil, flightLook == nil,
            layer.backgroundColor == nil, layer.borderWidth == 0, layer.cornerRadius == 0 {
             boxDrawn = false
+            boxResizeDisplay = false
             if style["mask_image"] != nil || clipPath != nil || materialView != nil || hasBoxFilter || ownMask != nil || BoxMaskState.existing(self) != nil {
                 syncEllipticalClip()
             }
             applyColorRanges()
             return
         }
-        defer { syncEllipticalClip(); applyColorRanges() }
+        defer {
+            let percentRadius = style["border_radius"]?.string?.contains("%") == true
+                || style["border_radius_top_left"]?.string?.contains("%") == true
+                || style["border_radius_top_right"]?.string?.contains("%") == true
+                || style["border_radius_bottom_right"]?.string?.contains("%") == true
+                || style["border_radius_bottom_left"]?.string?.contains("%") == true
+            boxResizeDisplay = boxDrawn || boxGradient != nil || boxPattern != nil || boxBorder is CAShapeLayer || boxFill != nil
+                || shadowCaster != nil || insetCaster != nil || hasOwnBoxShadow || groupedShadowCard != nil || defaultSurfaceShadow != nil
+                || boxExtension != nil || extras?.lentFill != nil || scroll != nil || style["background_image"] != nil
+                || style["box_shadow"] != nil || style["corner_shape"] != nil || percentRadius
+            syncEllipticalClip(); applyColorRanges()
+        }
         let c0: CGColor?, c1: CGColor?, c2: CGColor?, c3: CGColor?
         if anyBorder {
             let top = color(Self.borderColorKeys[0], .clear)
@@ -543,8 +561,10 @@ extension NodeView {
             || style["border_radius_bottom_left"] != nil
         let r0: CGFloat, r1: CGFloat, r2: CGFloat, r3: CGFloat
         let radius: CGFloat, oneRadius: Bool
+        let cornerSizesCached: [CGSize]?
         if hasRadius {
             let sizes = cornerSizes(in: bounds)
+            cornerSizesCached = sizes
             r0 = sizes[0].width; r1 = sizes[1].width; r2 = sizes[2].width; r3 = sizes[3].width
             radius = max(max(r0, r1), max(r2, r3))
             oneRadius = sizes.allSatisfy { abs($0.width - $0.height) < 0.01 }
@@ -552,6 +572,7 @@ extension NodeView {
                 && (r2 == 0 || abs(r2 - radius) < 0.01) && (r3 == 0 || abs(r3 - radius) < 0.01)
                 && radius <= min(bounds.width, bounds.height) / 2 + 0.01
         } else {
+            cornerSizesCached = nil
             r0 = 0; r1 = 0; r2 = 0; r3 = 0; radius = 0; oneRadius = true
         }
         let gradient = style["background_image"] != nil
@@ -610,7 +631,9 @@ extension NodeView {
         // A backing store (`paintsContent`) paints under sublayers, so a sublayer fill would cover it.
         let cover = bg.flatMap { $0.alpha >= 1 && !gradient && !paintsContent && backgroundClip == "border-box" && !anyBorder
             && materialView == nil && glassBody == nil && extras?.lentFill == nil && !animatesBackground && flightLook == nil ? $0 : nil }
-        applyShadow(outline: roundedPath(in: bounds).cgPath, cover: cover)
+        applyShadow(outline: BorderPaint.roundedRect(bounds, cornerSizesCached ?? [CGSize](repeating: .zero, count: 4), shape: shape ?? CornerShape(nil)),
+                    radii: cornerSizesCached, cover: cover,
+                    direct: cover != nil && ground == nil && !shapedRadii && vibrancyView == nil && boxExtension == nil)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         if let box = clipBox {

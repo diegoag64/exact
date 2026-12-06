@@ -11,6 +11,7 @@ import { routePopover } from "./route-popovers.js";
 import { drop, own } from "./inputs.js";
 import { knowsPopoverOpen } from "./facts.js";
 import { landed, misplaced, placeOf, replaces, restamped } from "./history-replace.js";
+import { authoredHref, linkDestination } from "./urls.js";
 // @ref LLP 1038 D6/D7/D11 — host projection and the last committed URL.
 const AGENT_ADMITTED = true; // false in a release, as the release gate writes it (agent-gate.mjs, LLP 1069.007 D2)
 // @ref LLP 1047.002 D2.1 — the behaviours that act only on what a plan makes: a tablist's panels and the sidebar, a
@@ -26,11 +27,13 @@ let memory = false, written = [], gone = new Set(), cursor = 0, first = null, or
 const queue = [], waiters = new Set();
 let root, navigate, log, hostBack, hostGo, routeMatches = () => false, canonicalOf = (location) => location;
 let pressedLink = null, heldLink = null, reportedLinkPop = false, duplicateIds = new WeakMap();
-// Bound inspection by projections, including when an agent holds time still.
+// A drive names test ids, so only a build that admits the agent reports a repeated one (LLP 1069.007 D2).
+// Bound inspection by projections, including when an agent holds time still. Each walks every test id on the page, so
+// a root spends none while fewer than two routes under it could repeat one.
 function inspectTestIds(root, log) {
   let inspection = duplicateIds.get(root);
   if (!inspection) duplicateIds.set(root, inspection = { left: 32, reported: new Set() });
-  if (inspection.left === 0) return;
+  if (inspection.left === 0 || root.querySelectorAll('[navigationKey]:not([navigationBack])').length < 2) return;
   inspection.left--;
   const seen = new Map();
   for (const el of root.querySelectorAll('[data-testid]')) {
@@ -51,7 +54,7 @@ function captureLink(event) {
   if (!link || !root.contains(link) || event.defaultPrevented || event.button !== 0 ||
       event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
       link.hasAttribute('download') || link.target && link.target !== '_self') return;
-  const url = new URL(link.href, location.href);
+  const url = linkDestination(link, navigation.entry?.url);
   if (url.origin !== location.origin || !routeMatches(url.pathname + url.search)) return;
   // `url` names the link as clicked; `at` is the router's spelling of it, which a stored visit keeps.
   const press = pressedLink = { event, from: last?.top, url: url.pathname + url.search + url.hash, at: canonicalOf(url.pathname + url.search) };
@@ -68,6 +71,14 @@ export const liveById = (id, root = document) => {
   return !el ? null : live(el) && root.contains(el) ? el : [...root.querySelectorAll("[id]")].find((n) => n.id === id && live(n)) ?? null;
 };
 // a command by id means the live element: one leaving keeps its ids for its own references
+const inactive = new WeakSet();
+const setRouteInactive = (route, off) => off ? inactive.add(route) : inactive.delete(route);
+export function routeInactive(source) {
+  for (let el = source; el; el = viewParent(el)) {
+    if (inactive.has(el)) return true;
+  }
+  return false;
+}
 const shownRoutes = new WeakMap();
 // @ref LLP 1013.001 D2, D6 — while a route transition plays (shared.js), the route beneath a pushed route stays shown
 // and the pushed route inert; the projection keeps both so until the transition ends.
@@ -233,7 +244,7 @@ export const overPage = (route) => {
 let pressedRow = null, pendingRow = null;
 const excluded = (el) => el.hasAttribute("popover") || leaving(el) || el.getAttribute("navigationSplit") === "placeholder" || getComputedStyle(el).display === "none";
 const rowPress = (el) => el.getAttribute("data-exact-router-press");
-const rowHref = (el) => el.getAttribute("href") || null;
+const rowHref = (el) => authoredHref(el) || null;
 const linked = (href) => href?.startsWith("/") && !href.startsWith("//") && routeMatches(href);
 /** Outermost press owners; unlike candidate discovery, this walk crosses a navigationKey. */
 function listRows(list) {
@@ -950,7 +961,7 @@ function popped({ j, state, url, ua, sample = null }) {
   const routes = routesOf(nav), selected = routes.indexOf(selectedRoute(nav));
   // A completed pop presses the selected route's Back control; a route with none still goes back by the root's `navigate`
   // with the entry's URL. Unheard, a Back one entry down is the platform's own, as iOS's (NavigationBack.way): the route's
-  // control pressed (disabled, or closedby="none", refuses), else the runner's `back` from the visit the entry left (LLP 1115 D5), however routes are keyed. That `back` lands on the visit beneath the one shown in its stack, which is the entry's (`under`) until the app's own `go` drops the entry's visit: then the entry is an address. Any other entry unheard (that one, Forward, or more than one away) is the runner's own `go` there (LLP 1115.000 D4.3). An entry given to `navigate` at the URL already shown, which this page did not write or which holds the visit shown or one the router no longer holds, is accepted though nothing changed: a `replace` can give the only entry a reload wrote the URL of the one beneath it, and refusing would hold Back there. An earlier visit at that URL is still refused: accepting it would leave the visits after it on the stack.
+  // control pressed (disabled, or closedby="none", refuses), else the runner's `back` from the visit the entry left (LLP 1115 D5), however routes are keyed. That `back` lands on the visit beneath the one shown in its stack, which is the entry's (`under`) until the app's own `go` drops the entry's visit: then the entry is an address. It is told the entry, whose fragment a page with no navigation root takes (router.js `hostBack`). Any other entry unheard (that one, Forward, or more than one away) is the platform's own navigation there, told the entry's visit (LLP 1115.000 D4.3; router.js `hostGo`). An entry given to `navigate` at the URL already shown, which this page did not write or which holds the visit shown or one the router no longer holds, is accepted though nothing changed: a `replace` can give the only entry a reload wrote the URL of the one beneath it, and refusing would hold Back there. An earlier visit at that URL is still refused: accepting it would leave the visits after it on the stack.
   const step = owned && j === cursor - 1 && entry.id !== written[cursor]?.id, beneath = step && selected > 0 && routes[selected - 1].getAttribute("navigationKey") === String(entry.id), under = step && placeOf(last ?? {}).beneath?.split(",").at(-1) === String(entry.id);
   let back = beneath && !!backControl(nav), own = false, why = null;
   pop = { ua, target, entry: owned ? entry : stamped ? state : null };
@@ -963,9 +974,9 @@ function popped({ j, state, url, ua, sample = null }) {
       if (back) {
         why = pressBack(nav);
       } else if (under) {
-        hostBack?.(written[cursor].id);
+        hostBack?.(written[cursor].id, target, entry.id);
       } else {
-        hostGo?.(target);
+        hostGo?.(target, owned ? entry.id : undefined);
       }
     }
     const accepted = back ? last?.top === entry.id : (pop.op ?? (!owned || entry.id === last?.top || !last?.visits?.some(([id]) => id === entry.id) ? last : null))?.url === target;
@@ -1031,6 +1042,8 @@ const settled = () => {
 export const navigation = {
   get entry() { return pop?.entry ?? written[cursor]; },
   samePage(url) { return canonicalOf(url) === navigation.entry?.url.split("#")[0]; },
+  /** The router's form of a path and query, which an entry's `url` is in. */
+  canonical: (location) => canonicalOf(location),
   personScrolls: 0,
   // the person's scrolls (`byPerson`) from the page's start: one after a navigation asked a fragment's scroll cancels it (fragment.js, LLP 1153 D5)
   /** The JS target's places of the page by entry (document-scroll.js `Places`), which this owner tells when the page has
@@ -1059,7 +1072,7 @@ export const navigation = {
     heldLink = link;
     try { return update(); } finally { heldLink = was; }
   },
-  /** `dispatch(location)` is false when no `navigate` handler heard it; `back(id)` is the runner's own `back` from visit `id`, `goTo(location)` its own `go`;
+  /** `dispatch(location)` is false when no `navigate` handler heard it; `back(id, location, visit)` is the runner's own `back` from visit `id`, told the entry a browser's Back went to as `goTo` is, `goTo(location, visit)` its own navigation there, `visit` the one an entry it is for holds;
    * `canonical(location)` is the router's form of a path and query (route/src/location.rs `canonical`). */
   connect(hostRoot, dispatch, journal, back = null, goTo = null, matchesRoute = () => false, waitForActivation = false, canonical = (location) => location) {
     root = hostRoot;
@@ -1265,6 +1278,7 @@ export const navigation = {
         for (const panel of previous) {
           if (!panels.includes(panel) && live(panel)) {
             SHEETS && setScrim(panel, false);
+            setRouteInactive(panel, false);
             panel.style.visibility = "";
             setInert(panel, !!panel.authoredInert);
             panel.removeAttribute("data-exact-split-empty");
@@ -1291,6 +1305,7 @@ export const navigation = {
         for (const [index, panel] of panels.entries()) {
           const active = index === at;
           panel.style.visibility = active ? "" : "hidden";
+          setRouteInactive(panel, !active);
           setInert(panel, !active || !!panel.authoredInert);
         }
       }
@@ -1323,7 +1338,9 @@ export const navigation = {
           // a sheet shows what it sits over: the page (in the strip above a narrow sheet) and any sheets between, which only the top one dims
           route.style.visibility = active || covered || heldRoutes.has(route) ? "" : "hidden";
           route.toggleAttribute("data-exact-covered", covered && !popover);
-          setInert(route, !active && !(popover && covered) || arrivingRoutes.has(route) || !!route.authoredInert);
+          const off = !active && !(popover && covered);
+          setRouteInactive(route, !active);
+          setInert(route, off || arrivingRoutes.has(route) || !!route.authoredInert);
           const column = !split ? null : index === 0 ? "list" : index === inspector ? "inspector" : sheet(route) || shownIn[index] >= 0 ? null : "detail";
           if (route.getAttribute("data-exact-split") !== column) {
             column ? route.setAttribute("data-exact-split", column) : route.removeAttribute("data-exact-split");
@@ -1379,7 +1396,7 @@ export const navigation = {
       }
     }
     pendingRow = null;
-    inspectTestIds(root, log);
+    if (AGENT_ADMITTED) inspectTestIds(root, log);
     // The page module's container hatches, when it has them (LLP 1075.003.000 §3.7); the wake lock, which follows what shows (LLP 1125 D11).
     globalThis.exact?.onProject?.(root);
     globalThis.exact?.wakeLockGlue?.projected(root);

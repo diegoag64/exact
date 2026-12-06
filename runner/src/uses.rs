@@ -561,6 +561,17 @@ pub fn uses(plan: &Plan) -> Uses {
     plan_uses(plan, code_uses(plan, |_| None))
 }
 
+/// Whether `plan` has a drag source that can be enabled (`draggable` not
+/// constant `false`). Distinct from [`Capability::DragOut`], which also links
+/// for an explicitly disabled `draggable=false`.
+pub fn can_drag_out(plan: &Plan) -> bool {
+    plan.bindings.iter().any(|b| {
+        b.kind == BindingKind::Prop
+            && b.id == PropId::Draggable as u16
+            && constant_bool(plan, plan.code(b.expr)) != Some(false)
+    })
+}
+
 fn plan_uses(plan: &Plan, mut uses: Uses) -> Uses {
     if plan.tools.iter().any(|t| {
         serde_json::from_str::<serde_json::Value>(plan.str(t.face)).is_ok_and(|face| {
@@ -633,7 +644,14 @@ fn plan_uses(plan: &Plan, mut uses: Uses) -> Uses {
                 }
                 // A drag's data is admitted for its host whether or not the
                 // node drags now, and `draggable=false` is the web's too.
-                Some(PropId::Draggable) => uses = uses.with(Capability::DragOut),
+                Some(PropId::Draggable | PropId::DataTransferType) => {
+                    uses = uses.with(Capability::DragOut)
+                }
+                // @ref LLP 1094.002 D7 — `springload` links `DragIn` on iOS
+                // even in a spring-only plan with no drop/dragover handlers.
+                Some(PropId::Springload) if can_be(&binding, &|v| v == "true") => {
+                    uses = uses.with(Capability::DragIn)
+                }
                 // A shared element flies between its two places (LLP 1013.000).
                 Some(PropId::SharedElement) => uses = uses.with(Capability::Transitions),
                 Some(PropId::Virtualized)
@@ -696,6 +714,7 @@ fn plan_uses(plan: &Plan, mut uses: Uses) -> Uses {
                 if StyleId::from_bit(u32::from(binding.id)) == Some(StyleId::ContentTransition) {
                     uses = uses.with(Capability::Numerals);
                 }
+                // The host's press tracks play PressTransition, outside the runner's motion engine.
                 if StyleId::from_bit(u32::from(binding.id)) == Some(StyleId::Transition)
                     && can_be(&binding, &|v| v.contains("spring"))
                 {
@@ -907,7 +926,7 @@ const MIDI_COMMANDS: &[&str] = &["sendMIDI", "requestMIDIAccess"];
 /// table's commands (LLP 1096; LLP 1125 D3): what links the JS target's
 /// table and its output.
 pub fn runs_sounds(plan: &Plan) -> bool {
-    declares_sounds(plan) || runs_command(plan, SOUND_COMMANDS)
+    declares_sounds(plan) || runs_command(plan, |name, _| SOUND_COMMANDS.contains(&name))
 }
 
 fn declares_sounds(plan: &Plan) -> bool {
@@ -921,7 +940,7 @@ fn declares_sounds(plan: &Plan) -> bool {
 /// without access no note is sent.
 pub fn uses_midi(plan: &Plan) -> bool {
     reads_midi(plan)
-        || runs_command(plan, MIDI_COMMANDS)
+        || runs_command(plan, |name, _| MIDI_COMMANDS.contains(&name))
         || hears_midi(plan)
         || plan.sequences.iter().any(|q| {
             constant_str(plan, plan.code(q.clock_out)) != Some("")
@@ -946,7 +965,7 @@ fn hears_midi(plan: &Plan) -> bool {
 /// Whether the plan floats an image in picture in picture (LLP 1042 §9),
 /// which the video arm carries on Apple.
 pub fn uses_picture_in_picture(plan: &Plan) -> bool {
-    runs_command(plan, &[PICTURE_IN_PICTURE])
+    runs_command(plan, |name, _| name == PICTURE_IN_PICTURE)
 }
 
 /// A remote or computed image, media source, video poster or iframe URL
@@ -972,29 +991,34 @@ pub fn keeps_midi(plan: &Plan) -> bool {
 /// Whether the plan's code runs `setLocale`: only then does a language the
 /// app chose, kept in the store, choose its strings at the next launch.
 pub fn chooses_locale(plan: &Plan) -> bool {
-    runs_command(plan, &["setLocale"])
+    runs_command(plan, |name, _| name == "setLocale")
 }
 
 /// Whether the plan runs `setScheme`: then the scheme it chose is kept
 /// across launches.
 pub fn chooses_scheme(plan: &Plan) -> bool {
-    runs_command(plan, &["setScheme"])
+    runs_command(plan, |name, _| name == "setScheme")
 }
 
 /// Whether an action can cross-fade the window into its commit
 /// (`startViewTransition()`, LLP 1013.003): a painted host then keeps the
 /// drawing of each frame it shows, to fade from.
 pub fn transitions_window(plan: &Plan) -> bool {
-    runs_command(plan, &["startViewTransition"])
+    runs_command(plan, |name, _| name == "startViewTransition")
 }
 
-fn runs_command(plan: &Plan, names: &[&str]) -> bool {
+/// Whether the plan's code runs the two-argument document form `scrollBy(x, y)`.
+pub fn runs_document_scroll_by(plan: &Plan) -> bool {
+    runs_command(plan, |name, argc| name == "scrollBy" && argc == 2)
+}
+
+fn runs_command(plan: &Plan, want: impl Fn(&str, u64) -> bool) -> bool {
     let mut runs = false;
     plan.each_code(&mut |code| {
         runs = runs
             || crate::vm::instructions(plan.read_code(plan.code(code)).0)
                 .flatten()
-                .any(|i| command_name(plan, &i).is_some_and(|name| names.contains(&name)));
+                .any(|i| command_name(plan, &i).is_some_and(|name| want(name, i.args[1])));
     });
     runs
 }
@@ -1269,5 +1293,19 @@ mod window_tests {
             "    startViewTransition()\n"
         )));
         assert!(!super::transitions_window(&plan("")));
+    }
+
+    #[test]
+    fn runs_document_scroll_by_distinguishes_two_argument_form_from_element_form() {
+        let plan = |run: &str| {
+            let source = format!(
+                "component A\n  action go\n    {run}\n  view\n    scroll id=\"port\" height=100\n      text \"scrollBy\"\n"
+            );
+            contract::compile(&source).unwrap_or_else(|e| panic!("{source}: {e:?}"))
+        };
+        assert!(super::runs_document_scroll_by(&plan("scrollBy(0, 200)")));
+        assert!(!super::runs_document_scroll_by(&plan(
+            "scrollBy(\"port\", 0, 200)"
+        )));
     }
 }

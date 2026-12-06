@@ -53,6 +53,50 @@ pub enum StateComparison {
     In,
 }
 
+/// What an `expect fetch` step checks on requests matched by a declared fixture (#3518).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FetchCheck {
+    /// `times <op> <uint>` (or space-separated unsigned integers for `in`).
+    Times {
+        /// Comparison operator.
+        comparison: StateComparison,
+        /// Expected count(s).
+        values: Vec<u32>,
+    },
+    /// `method <op> <string>`: the last request's method, uppercased (`==`, `!=`, or `in`).
+    Method {
+        /// Comparison operator (`Equal`, `NotEqual`, or `In`).
+        comparison: StateComparison,
+        /// Expected uppercased method(s).
+        values: Vec<String>,
+    },
+    /// `body[.<path>] <op> <json>`: at the whole body (empty `path`), a string operand compares the raw text.
+    Body {
+        /// Dot-separated JSON field/index path; empty for the whole body.
+        path: String,
+        /// Comparison operator.
+        comparison: StateComparison,
+        /// Expected JSON literal (or JSON array of literals for `in`).
+        json: String,
+    },
+    /// `has header "<name>"` or `missing header "<name>"`.
+    HeaderPresence {
+        /// Lowercased HTTP header name.
+        name: String,
+        /// `true` for `has`, `false` for `missing`.
+        present: bool,
+    },
+    /// `header "<name>" <op> <string>` (`authorization`, `proxy-authorization`, `cookie` refused).
+    HeaderValue {
+        /// Lowercased HTTP header name.
+        name: String,
+        /// Comparison operator (`Equal`, `NotEqual`, or `In`).
+        comparison: StateComparison,
+        /// Expected string value(s).
+        values: Vec<String>,
+    },
+}
+
 /// The right operand of an authored state assertion.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StateOperand {
@@ -67,12 +111,14 @@ pub enum StateOperand {
 pub enum LayoutOperand {
     /// A viewport coordinate or length.
     Points(f64),
-    /// A measurement on another node.
+    /// A measurement on another node, optionally moved by a signed offset in points.
     BoxMeasure {
         /// The other node's testId.
         target: String,
         /// The coordinate or size to measure.
         dimension: String,
+        /// Signed offset in viewport points (`+ <points>` or `- <points>`).
+        offset: Option<f64>,
     },
 }
 
@@ -649,6 +695,15 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// `expect name "testId" == "value"`: the host's accessible name.
+    ExpectName {
+        /// The node, by `testId`.
+        target: String,
+        /// The expected name.
+        value: String,
+        /// Where.
+        span: Span,
+    },
     /// `reload`: the app restarts on the scratch store it had, so what it
     /// kept is what it reads (mail F19, kanban F25, weather F3).
     Reload {
@@ -698,10 +753,11 @@ pub enum Step {
         span: Span,
     },
     /// `expect state name <comparison> <operand>`: a slot, derive, or resource from the
-    /// `state` reply, or a field of one (`name.field.field`, feed F10), or a
+    /// `state` reply (or a leading `.` for a top-level record of the reply itself,
+    /// LLP 1017.000 P7), or a field of one (`name.field.field`, feed F10), or a
     /// list index (`rows.0`, drums R7).
     ExpectState {
-        /// The declaration's name, then fields and list indexes, joined by `.`.
+        /// The declaration's name (or a leading `.` for a `state` reply record), then fields and list indexes, joined by `.`.
         name: String,
         /// The comparison.
         comparison: StateComparison,
@@ -724,6 +780,18 @@ pub enum Step {
         comparison: StateComparison,
         /// A literal or a state path.
         value: StateOperand,
+        /// Where.
+        span: Span,
+    },
+    /// `expect fetch "<prefix>" [method METHOD] …`: inspect requests matched by
+    /// a declared `answer fetch` fixture (#3518).
+    ExpectFetch {
+        /// URL prefix matching a declared fixture.
+        prefix: String,
+        /// Optional uppercased HTTP method matching a declared fixture.
+        method: Option<String>,
+        /// What to assert on the fixture's recorded requests.
+        check: FetchCheck,
         /// Where.
         span: Span,
     },

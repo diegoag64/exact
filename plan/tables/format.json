@@ -313,7 +313,7 @@
         {
           "name": "then",
           "codec": "opt:actions",
-          "_comment": "The action a `mutation … then action` runs after each answer lands, as its own commit (LLP 1016.001). None: nothing runs."
+          "_comment": "The action a `mutation … then action` runs in its own commit after an answer lands. If more replies land before it runs, they arm the same action once (LLP 1016.001). None: nothing runs."
         },
         {
           "name": "mode",
@@ -329,6 +329,11 @@
           "name": "then_args",
           "codec": "range:args",
           "_comment": "@ref LLP 1035.005.004 D6: the arguments `then` takes, read in the frames of the instance whose send answered (the root's for a mutation without `owner`): a child's lifted action takes its captured props, as a handler passes them. Empty for the root's own mutation."
+        },
+        {
+          "name": "then_reply",
+          "codec": "bool",
+          "_comment": "@ref LLP 1016.001 D2: append the captured answer of type ty after then_args. Requires then."
         }
       ]
     },
@@ -1262,6 +1267,24 @@
           "codec": "range:texts"
         }
       ]
+    },
+    {
+      "name": "fns",
+      "_comment": "@ref LLP 1005 §1 (expo/exact#1110): shared function bodies called by `CallFn`. `arity` is the locals window size; `value` is true for a value-producing body (false is currently refused at decode, LLP 1089 §6); `body` ends in its only `Return` and calls only earlier rows. Rows are emitted on first call in callee-first lowering order.",
+      "fields": [
+        {
+          "name": "arity",
+          "codec": "u16"
+        },
+        {
+          "name": "value",
+          "codec": "bool"
+        },
+        {
+          "name": "body",
+          "codec": "code"
+        }
+      ]
     }
   ],
   "_enums": "Wire ordinal is the 0-based index. An unknown ordinal is a typed decode rejection.",
@@ -1414,7 +1437,9 @@
       "dragstart",
       "dragend",
       "dragover",
-      "keyboardgeometrychange"
+      "keyboardgeometrychange",
+      "compositionstart",
+      "compositionend"
     ]
   },
   "_opcodes": "The expression VM: a stack machine over values with a small locals stack (`BindLocal` pops into it, `LoadLocal` copies from it, `DropLocal` pops it) for names an inline `match` binds and the item and index a `Map`/`Filter` callback binds. Each opcode names its operand layout; the decoder validates framing and every index operand. `depth` operands count enclosing instance scopes (0 = innermost). Type inference guarantees stack discipline; the VM still traps, never UB.",
@@ -1696,6 +1721,14 @@
         "idx:resources"
       ],
       "_comment": "@ref LLP 1161.001 D1: `current(x)`: once the resource settled, whether the value it shows answers its current call arguments: not its placeholder, and not an answer kept from other call arguments (`with` values aside)."
+    },
+    {
+      "name": "CallFn",
+      "operands": [
+        "idx:fns",
+        "u16"
+      ],
+      "_comment": "@ref LLP 1005 §1 (expo/exact#1110): call `fns` row `idx` with locals window starting at `base`."
     }
   ],
   "_stdlib": "The enumerated roster (LLP 1004 D2/D4): every callable an expression may name, with its parameter types and return type (`any` = one of number, string, bool, list). The compiler checks calls against this table; the runner's VM implements each entry once; entries are added by fixture, never by speculation. LLP 1038 D3: Router and Entry name reserved record shapes; list<Router>, list<Entry>, and list<string> are typed lists.",
@@ -1910,7 +1943,7 @@
       "optional": ["\"\""],
       "locale": true,
       "returns": "string",
-      "_comment": "@ref LLP 1054.000.003 D3/D7/D8: `compact` is Intl.NumberFormat(\"en-US\", { notation: \"compact\", roundingMode: \"trunc\", signDisplay: \"negative\" }). @ref LLP 1116 D8: `decimal` is Intl.NumberFormat(\"en-US\") (grouped, at most three fraction digits), `currency` with an ISO 4217 code { style: \"currency\", currency } (`$1,481.47`, `-$5.00`, the code's own fraction digits), `percent` { style: \"percent\" } (`26%`); `decimal` with a whole-number literal from 0 to 100 in the code's place (expo/exact#491) has exactly that many fraction digits, { minimumFractionDigits, maximumFractionDigits } both that number (`1.0`, `1,0` in de): each rounds the value's shortest decimal digits half away from zero, as ICU does, and signs a negative zero. The code is written only with `currency`, a digit count only with `decimal`, and the compiler fills `\"\"` for a call that omits it. Every style prints `\"\"` for a non-finite value (D7). The linked capability `format`. @ref LLP 1054.000.003 D6 (amended 2026-11-12): `locale` marks the format locale the compiler passes after the parameters, which no call writes: `\"\"` prints these en-US forms, another names a table whose format data the plan carries (the format slot), printed as Intl prints that locale."
+      "_comment": "@ref LLP 1054.000.003 D3/D7/D8/D9: `compact` is Intl.NumberFormat(\"en-US\", { notation: \"compact\", roundingMode: \"trunc\", signDisplay: \"negative\" }). @ref LLP 1116 D8: `decimal` is Intl.NumberFormat(\"en-US\") (grouped, at most three fraction digits), `currency` with an ISO 4217 code { style: \"currency\", currency } (`$1,481.47`, `-$5.00`, the code's own fraction digits), `percent` { style: \"percent\" } (`26%`); `decimal` with a whole-number digit count from 0 to 100 in the code's place (expo/exact#491) has exactly that many fraction digits, { minimumFractionDigits, maximumFractionDigits } both that number (`1.0`, `1,0` in de): each rounds the value's shortest decimal digits half away from zero, as ICU does, and signs a negative zero. The code is written only with `currency`, a digit count only with `decimal`, and the compiler fills `\"\"` for a call that omits it; both may be computed values, checked at compile time when written as literals, and printing `\"\"` when a computed code is not one of the 24 or a computed count is not a whole number from 0 to 100 (`-0` is 0; expo/exact#2786). Every style prints `\"\"` for a non-finite value (D7). The linked capability `format`. @ref LLP 1054.000.003 D6 (amended 2026-11-12): `locale` marks the format locale the compiler passes after the parameters, which no call writes: `\"\"` prints these en-US forms, another names a table whose format data the plan carries (the format slot), printed as Intl prints that locale."
     },
     {
       "name": "frame",
@@ -2025,7 +2058,7 @@
       "name": "toFixed",
       "params": ["number", "0..=100"],
       "returns": "string",
-      "_comment": "@ref LLP 1102 §0, §3.2 (decided (c)): JavaScript's `Number.prototype.toFixed(digits)`, the binary value rounded (`toFixed(1.005, 2)` is `\"1.00\"`, a tie away from zero on the exact value), `-0.001` at 2 is `\"-0.00\"`, a magnitude of `1e21` or more printed as `toString` prints it. One declared difference: a non-finite number prints `\"\"` (LLP 1054.000.003 D7), where JavaScript prints `NaN` or `Infinity`. `digits` is a whole-number literal from 0 to 100, JavaScript's range. A linked `format` entry."
+      "_comment": "@ref LLP 1102 §0, §3.2 (decided (c)): JavaScript's `Number.prototype.toFixed(digits)`, the binary value rounded (`toFixed(1.005, 2)` is `\"1.00\"`, a tie away from zero on the exact value), `-0.001` at 2 is `\"-0.00\"`, a magnitude of `1e21` or more printed as `toString` prints it. Declared differences (LLP 1054.000.003 D7/D9, expo/exact#2786): a non-finite number prints `\"\"`, and `digits` is a whole number from 0 to 100 (checked at compile time when written as a literal; a computed count outside the range prints `\"\"`, `-0` is 0). A linked `format` entry."
     },
     {
       "name": "formatDecimal",
@@ -2129,6 +2162,18 @@
       "params": ["string"],
       "returns": "string",
       "_comment": "@ref LLP 1094.000 D19: the text with only ASCII letters and digits, U+0020, `# . , % - / ( )` and the characters from U+00A0 up kept, so it stays inside one declaration's value; the way data enters a `style` of a drag's `html=`."
+    },
+    {
+      "name": "cbrt",
+      "params": ["number"],
+      "returns": "number",
+      "_comment": "@ref LLP 1017.003 §Refused (2026-12-05, expo/exact#2786): JavaScript's `Math.cbrt`. The native runners compute it with `libm` (`exact_motion::math`), the same bits on every target; the web's JS target is `Math.cbrt`, which ECMA-262 lets differ in the last bits. Signed zero, negative inputs, infinities and NaN follow ECMA-262."
+    },
+    {
+      "name": "atan2",
+      "params": ["number", "number"],
+      "returns": "number",
+      "_comment": "@ref LLP 1017.003 §Refused (2026-12-05, expo/exact#2786): JavaScript's `Math.atan2(y, x)` and CSS's `atan2(y, x)`, computed as `sin` and `cbrt` are. Signed zeros on both axes, infinities and NaN follow ECMA-262."
     }
   ],
   "_sources": "LLP 1027 D2: the data seam's signatures. One row per data-source name the app's `resource` and `send` declarations use, with the parameter types and the result type every use agrees on (the compiler refuses a disagreement by name). An executor that marshals by shape \u2014 the TypeScript module's \u2014 reads this table at bind; a Rust crate ignores it. formatVersion 3.",

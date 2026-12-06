@@ -9,10 +9,11 @@
 //!   four sides, a side a `border` writes its component), so a state row
 //!   overrides each side the base wrote, longhand or not.
 //! - `:active` lowers to the press paint (LLP 1061 D7, D8 as amended
-//!   2026-10-18): its `background-color`, `color` and `-exact-press-scale` to
-//!   the node's `-exact-press-` rows, its `opacity` to the press's absolute
-//!   target (`-exact-press-opacity-to`, lowering's alone), each row keeping
-//!   its `:active` span; the host's one press shows them.
+//!   2026-10-18, 2026-12-05): its `background-color`, `color`, `translate`,
+//!   `-exact-press-scale` and `transition` (the press going in) to the node's
+//!   press rows, its `opacity` to the press's absolute target
+//!   (`-exact-press-opacity-to`, lowering's alone), each row keeping its
+//!   `:active` span; the host's one press shows them.
 //! - `:hover` and `:focus-visible` are recorded for the hosts to apply on
 //!   their own tracking: their rows by longhand ([`Folded::looks`]).
 //! - Hover and focus looks are literal; active targets may compute.
@@ -20,7 +21,7 @@
 //!   other native controls keep their platform states.
 
 use super::*;
-use contract_syntax::state::state_of;
+use contract_syntax::state::{state_attr, state_of};
 use contract_syntax::BinOp;
 
 /// The rows a runner-known state takes, as written (a `border-color` is its
@@ -48,7 +49,7 @@ const HOST_ROWS: [&str; 6] = [
 
 /// The rows `:active` takes, and the press paint's row each lowers to: the
 /// press's colour reaches the subtree, so `color` is one (LLP 1061 D7).
-const ACTIVE_ROWS: [(&str, &[exact_kernel::StyleId]); 5] = [
+const ACTIVE_ROWS: [(&str, &[exact_kernel::StyleId]); 6] = [
     (
         "background-color",
         &[exact_kernel::StyleId::PressBackgroundColor],
@@ -63,6 +64,7 @@ const ACTIVE_ROWS: [(&str, &[exact_kernel::StyleId]); 5] = [
     ("color", &[exact_kernel::StyleId::PressColor]),
     ("opacity", &[exact_kernel::StyleId::PressOpacityTo]),
     ("-exact-press-scale", &[exact_kernel::StyleId::PressScale]),
+    ("transition", &[exact_kernel::StyleId::PressTransition]),
 ];
 
 /// Nodes whose platform state handling restricts authored parts.
@@ -77,6 +79,28 @@ pub(crate) enum StateTarget {
 pub(crate) fn active_target(row: &str) -> Option<tags::AttrTarget> {
     let (_, rows) = ACTIVE_ROWS.iter().find(|(name, _)| *name == row)?;
     Some(tags::AttrTarget::Styles(rows))
+}
+
+/// The attribute name to resolve style rows for: keeps `:active` where
+/// [`active_target`] maps it to press rows, and strips any other `:state` or `@media` qualifier.
+pub(crate) fn row_name(name: &str) -> &str {
+    match state_of(name) {
+        Some(("active", row)) if active_target(row).is_some() => name,
+        _ => contract_syntax::media::base_attr(name),
+    }
+}
+
+pub(crate) fn transition_shorthand_hint(state: &str, row: &str) -> Option<&'static str> {
+    (state == "active"
+        && matches!(
+            row,
+            "transition-property"
+                | "transition-duration"
+                | "transition-timing-function"
+                | "transition-delay"
+                | "transition-behavior"
+        ))
+    .then_some("; write the `transition` shorthand in `:active`")
 }
 
 /// The press's absolute opacity, lowering's row for `:active`'s `opacity`
@@ -160,7 +184,10 @@ pub(crate) fn refusal(state: &str, row: &Attr, values: bool) -> Option<LowerErro
                     .to_string()
             }
             (_, "-exact-press-scale") => " and a press scale is `:active`'s".to_string(),
-            ("active", _) => " and is the host's press (LLP 1061 D7)".to_string(),
+            ("active", name) => format!(
+                " and is the host's press (LLP 1061 D7){}",
+                transition_shorthand_hint(state, name).unwrap_or_default()
+            ),
             _ => String::new(),
         };
         return Some(LowerError {
@@ -392,7 +419,35 @@ fn choose(condition: Expr, value: Expr, under: Expr, span: Span) -> Result<Expr,
         }))
 }
 
-impl Lowerer<'_> {
+impl<'a> Lowerer<'a> {
+    /// Authored `(class_spelling, style_name)` when `row_span` comes from a `style`.
+    fn class_state_origin(
+        &self,
+        class_expr: Option<&Expr>,
+        row_span: Span,
+    ) -> Option<(&'a str, &'a str)> {
+        let style = self
+            .file
+            .styles
+            .iter()
+            .find(|s| s.attrs.iter().any(|a| a.span == row_span))?;
+        let name =
+            |s: Span, fb: &'a str| self.file.names.written.get(&s).map_or(fb, String::as_str);
+        let declared = name(style.span, &style.name);
+        let folded = class_expr.map(contract_syntax::class::fold_expr);
+        let written = folded
+            .as_ref()
+            .and_then(|e| {
+                contract_syntax::class::style_names(e)
+                    .into_iter()
+                    .find(|(n, _)| *n == style.name)
+                    .map(|(_, s)| name(s, declared))
+            })
+            .unwrap_or(declared);
+        debug_assert!(!written.is_empty() && !declared.is_empty());
+        Some((written, declared))
+    }
+
     /// Fold `expanded`'s state parts; `None` when it has none. `target` is
     /// which states the platform alone handles (all on other native controls,
     /// non-press states on a native button or list row); `class_len` how many
@@ -401,8 +456,8 @@ impl Lowerer<'_> {
     pub(crate) fn fold_states(
         &mut self,
         expanded: &[Attr],
-        target: Option<StateTarget>,
-        class_fallbacks: &std::collections::BTreeSet<(String, Span)>,
+        target: Option<(StateTarget, &str, Span, Option<&Expr>)>,
+        class_meta: &crate::class::ClassMeta,
         class_len: usize,
         scope: &Scope,
         locals: u16,
@@ -423,11 +478,49 @@ impl Lowerer<'_> {
         let Some((_, first, _)) = parts.first() else {
             return Ok(None);
         };
-        if let Some(target) = target {
-            if let Some((_, row, _)) = parts
+        if let Some((target, tag, element_span, class_expr)) = target {
+            debug_assert!(!tag.is_empty());
+            if let Some((state, row, from_class)) = parts
                 .iter()
                 .find(|(state, ..)| target == StateTarget::NativeControl || *state != "active")
             {
+                if *from_class {
+                    if let Some((written_class, declared_style)) =
+                        self.class_state_origin(class_expr, row.span)
+                    {
+                        let (why, fix) = match target {
+                            StateTarget::NativeControl => (
+                                "a native control: its states are the platform's",
+                                "give the control a style without state parts",
+                            ),
+                            StateTarget::NativeButton => (
+                                "a native button: its non-press states are the platform's",
+                                "give the control a style without non-press state parts",
+                            ),
+                            StateTarget::ListRow => (
+                                "a list's row: its non-press states are the cell's",
+                                "give the row a style without non-press state parts",
+                            ),
+                        };
+                        let from = if row.span.source_id == element_span.source_id {
+                            format!("`style {written_class}` (line {})", row.span.line)
+                        } else if written_class == declared_style {
+                            format!("imported `style {written_class}` (line {})", row.span.line)
+                        } else {
+                            format!(
+                                "imported class `{written_class}` (`style {declared_style}`, line {})",
+                                row.span.line
+                            )
+                        };
+                        return err(
+                            "lower-state-target",
+                            format!(
+                                "`{tag}` takes `:{state}` from {from}, and `{tag}` is {why} (LLP 1121 D8); {fix}, style it with `accent-color`, or use a box of your own"
+                            ),
+                            element_span,
+                        );
+                    }
+                }
                 let why = match target {
                     StateTarget::NativeControl => "a native control",
                     StateTarget::NativeButton => {
@@ -451,7 +544,22 @@ impl Lowerer<'_> {
             if row.name == "border-color" {
                 shorthands::computed_list(self, scope, &row.name, &row.value)?;
             }
-            if let Some(e) = refusal(state, row, true) {
+            if let Some(mut e) = refusal(state, row, true) {
+                if e.id == "lower-state-literal" && row.written {
+                    let attr = state_attr(&format!(":{state}"), &row.name);
+                    if let Some(&winner) = class_meta.choices.get(&(attr.clone(), row.span)) {
+                        debug_assert!(matches!(*state, "hover" | "focus-visible"));
+                        debug_assert!(matches!(row.value, Expr::Ternary(..)));
+                        let o = row.value.span();
+                        let key = (o.source_id, o.line, o.col, attr);
+                        let span = *self.state_class_spans.entry(key).or_insert(winner);
+                        e = LowerError {
+                            id: "lower-state-class",
+                            message: format!("`{}` in `:{state}` differs across the arms of a conditional `class=`: the host applies a hover or focus look on its own with no computed value, so one node has one look per state. Give every arm the same look, or choose between two elements with `if`/`else`", row.name),
+                            span,
+                        };
+                    }
+                }
                 return Err(e);
             }
         }
@@ -564,7 +672,7 @@ impl Lowerer<'_> {
                                         parts: Vec::new(),
                                     };
                                     let fallback =
-                                        class_fallbacks.contains(&(a.name.clone(), a.span));
+                                        class_meta.fallbacks.contains(&(a.name.clone(), a.span));
                                     (value, *class, fold, fallback)
                                 }
                                 None => (Expr::None(row.span), *class, Fold::default(), true),

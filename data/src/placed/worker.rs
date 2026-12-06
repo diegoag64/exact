@@ -8,9 +8,14 @@ use std::sync::atomic::AtomicUsize;
 #[derive(Default)]
 pub(super) struct TurnRecord {
     pub(super) done: AtomicBool,
+    pub(super) handoffs: Mutex<HashMap<u64, Handoff>>,
     draws: AtomicUsize,
     clocks: AtomicUsize,
 }
+
+/// Independent host work a worker's turn moved out of its module, with the
+/// body a fetch body pull reads: the envelope carries only the token.
+pub(super) type Handoff = (Work, Option<exact_runner::response_body::BodyPull>);
 
 /// Marks a dispatched turn finished on drop, whether it completed, failed,
 /// panicked, or was dropped unsent after let-go or retirement.
@@ -109,6 +114,7 @@ impl<D: DataSource + 'static> Placed<D> {
         self.sweep_abandoned();
         self.recorded.clear();
         self.hosted.clear();
+        self.worker_work.clear();
         self.sent.clear();
         self.kept.clear();
         self.deliveries.clear();
@@ -175,6 +181,7 @@ impl<D: DataSource + 'static> Placed<D> {
                         snapshot,
                         clock,
                         epoch,
+                        call,
                         guard,
                         reply,
                     ) = match job {
@@ -289,11 +296,12 @@ impl<D: DataSource + 'static> Placed<D> {
                             snapshot,
                             clock,
                             epoch,
+                            call,
                             guard,
                             reply,
                         } => (
-                            instance, target, source, args, None, snapshot, clock, epoch, guard,
-                            reply,
+                            instance, target, source, args, None, snapshot, clock, epoch, call,
+                            guard, reply,
                         ),
                         Job::Resume {
                             instance,
@@ -306,6 +314,7 @@ impl<D: DataSource + 'static> Placed<D> {
                             snapshot,
                             clock,
                             epoch,
+                            call,
                             guard,
                             reply,
                         } => (
@@ -317,6 +326,7 @@ impl<D: DataSource + 'static> Placed<D> {
                             snapshot,
                             clock,
                             epoch,
+                            call,
                             guard,
                             reply,
                         ),
@@ -324,6 +334,7 @@ impl<D: DataSource + 'static> Placed<D> {
                     let mut local = Store::new(&grants, snapshot);
                     local.set_clock_ms(clock);
                     local.set_epoch_at_zero(epoch);
+                    local.set_call(call);
                     let result = match &mut source {
                         Err(e) => Err(e.clone()),
                         Ok(source) => match instance.as_ref().and_then(|i| i.failure()) {
@@ -348,6 +359,24 @@ impl<D: DataSource + 'static> Placed<D> {
                     } else {
                         Vec::new()
                     };
+                    // The envelope carries tokens. Move their independent host work
+                    // out of the module while it is still on its owner thread;
+                    // `dispatch` always sees `store.call() == None`.
+                    if let (Ok(source), Ok(Some(Answer::Later(first)))) = (source.as_mut(), &result)
+                    {
+                        local.set_call(None);
+                        for request in std::iter::once(first).chain(&more) {
+                            if let Some(token) = request.continuation.filter(|token| {
+                                request.is_independent_continuation()
+                                    && source.host_continuation(*token)
+                            }) {
+                                if let Dispatch::Run(work) = source.dispatch(token, &local) {
+                                    let pull = request.fetch_body_pull.clone();
+                                    guard.0.handoffs.lock().unwrap().insert(token, (work, pull));
+                                }
+                            }
+                        }
+                    }
                     guard.finish(&local);
                     reply.send(envelope::encode_optional(result, more, &mut local, logs));
                 }

@@ -187,6 +187,9 @@ final class GroupedCell: UICollectionViewListCell {
         if !rest.isEmpty { super.pressesBegan(Set(rest), with: event) }
     }
     weak var menuSource: NodeView?
+    var springLoadInteraction: UISpringLoadedInteraction?
+    var springLoadOwner: (id: UInt32, incarnation: UInt64)?
+    weak var springLoadList: GroupedListView?
     private var detailButton: UIButton?
     private var detailAction: (() -> Void)?
 
@@ -209,11 +212,9 @@ final class GroupedCell: UICollectionViewListCell {
         set { if let detailButton, detailButton.isEnabled != newValue { detailButton.isEnabled = newValue } }
     }
 
-    /// Whether the cell speaks for its row: UIKit draws the row's accessory, so the cell is the
-    /// row's one element, as each row of Settings is (`GroupedAccessoriesIOS.swift`). UIKit makes
-    /// a list cell an element only while it has content or a label of its own, and a cell's custom
-    /// accessory is not part of it on every iOS (17's VoiceOver read a switch after its row, with
-    /// no name), so this cell says so itself.
+    /// Whether the cell is the row's single accessibility element (`GroupedAccessoriesIOS.swift`).
+    /// UIKit may expose a custom accessory separately (iOS 17 spoke an unnamed switch after its row).
+    /// A cell that carries a plain row's labels also speaks for those labels together.
     var speaksForRow = false
     /// Its row's switch: the cell has its value and traits, and activating the cell flips it.
     /// One its author hid (`aria-hidden`) adds nothing, and the cell is activated as a touch on
@@ -328,6 +329,13 @@ final class GroupedCell: UICollectionViewListCell {
         NodeView.cellField(in: self, hit: super.hitTest(point, with: event))
     }
     #endif
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        #if os(iOS)
+        detachSpringLoad()
+        #endif
+    }
+
     override func preferredLayoutAttributesFitting(_ attributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
         if let height {
             let fitted = attributes.copy() as! UICollectionViewLayoutAttributes

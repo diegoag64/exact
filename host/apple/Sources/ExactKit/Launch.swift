@@ -529,6 +529,11 @@ public final class ExactLaunch: NSObject {
             return ExactJournal.shared.loadEnded(s.module, nil)
         }
         ExactJournal.shared.attach(service)
+        #if os(iOS)
+        // Loaded after the app left the foreground (it went during startup): the replayed
+        // `background` event sends without the background task that `background()` holds.
+        if UIApplication.shared.applicationState == .background { service.background() }
+        #endif
     }
 
     private func stopWatching() {
@@ -552,6 +557,13 @@ public final class ExactLaunch: NSObject {
             stopWatching()
             if marks[.present] != nil { loadServices(.afterStartup) }
         }
+        #if !os(macOS)
+        // The services also send when the app resigns active, as expo-observe does
+        // (its `ObserveAppDelegateSubscriber`).
+        NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
+            ExactJournal.shared.background()
+        }
+        #endif
     }
 
     // MARK: Cold or warm, by Observe's heuristic (`AppStartupMonitoring.getAppLaunchType`)
@@ -627,7 +639,10 @@ public final class ExactLaunch: NSObject {
         if let session { out["launchSession"] = session === launchSession }
         if facts.traced != 0 { out["debugger"] = true }
         if let p = marks[.process] {
-            out["marks"] = Dictionary(uniqueKeysWithValues: marks.map { ($0.key.rawValue, (($0.value - p) * 1000 * 10).rounded() / 10) })
+            var ms = Dictionary(uniqueKeysWithValues: marks.map { ($0.key.rawValue, (($0.value - p) * 1000 * 10).rounded() / 10) })
+            // When this report was made, so a reader can place each mark in wall time.
+            ms["reported"] = ((CACurrentMediaTime() - p) * 1000 * 10).rounded() / 10
+            out["marks"] = ms
         }
         out["metrics"] = metrics()
         return out

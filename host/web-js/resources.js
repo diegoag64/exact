@@ -25,6 +25,9 @@ import {
   recommit,
   deferForReplacement,
   say,
+  alert,
+  alertResource,
+  CommitAlerted,
   W,
   R,
   data,
@@ -47,6 +50,7 @@ import {
 import { booting, checkpoint, READER, keptAnswer } from './mount.js';
 /** Resource instances, including list members; list aggregates have no entry. */
 export const Resources = [];
+const CALL_ID = Symbol.for('exact.call-id');
 const plainRead = req => typeof req?.url === 'string' && !req.stream && !req.socket && req.listen == null && !req.longPoll &&
   req.storage === undefined && !req.canvas && (!req.http || req.http === 'ordered' || req.http === 'ordered held');
 /** A source change during an ordinary request waits for its reply. Several changes
@@ -61,7 +65,7 @@ export function sourceChanged(r, topic) {
   t.again = { ...t.again, refresh: true };
 }
 
-let ResourceIndex = 0;
+let ResourceIndex = 0, MutationIndex = 0;
 export let Ticket = 0;
 export const ticket = () => Ticket,
   nextTicket = () => ++Ticket;
@@ -141,6 +145,8 @@ const sameReq = (a, b) =>
   b &&
   !a.canvas &&
   !b.canvas &&
+  !a.surface &&
+  !b.surface &&
   a.scope === b.scope &&
   a.storage === b.storage &&
   a.method === b.method &&
@@ -149,6 +155,8 @@ const sameReq = (a, b) =>
   (!(plainRead(a) && plainRead(b)) || sameBytes(a.raw, b.raw)) &&
   JSON.stringify(a.headers) === JSON.stringify(b.headers) &&
   a.http === b.http &&
+  a.timeoutMs === b.timeoutMs &&
+  a.idleTimeoutMs === b.idleTimeoutMs &&
   a.cache === b.cache &&
   JSON.stringify(a.longPoll) === JSON.stringify(b.longPoll);
 const send = (t, land) => {
@@ -156,7 +164,7 @@ const send = (t, land) => {
   return sendRequest(t, land, Out, data, inflight, say);
 };
 
-function ask(source, args, name, mutation, forced, owner = mutation) {
+function ask(source, args, name, mutation, forced, owner = mutation, send) {
   checkArguments(name, args);
   if (mutation) {
     mutation.requests++;
@@ -177,7 +185,7 @@ function ask(source, args, name, mutation, forced, owner = mutation) {
   try {
     a = data.reserved?.[source]
       ? (v => (v?.then ? v : { v }))(data.reserved[source](source, args, name, forced))
-      : data.answer(source, args, Store, name, !!mutation, forced, owner);
+      : data.answer(source, args, Store, name, !!mutation, forced, owner, send);
   } catch (e) {
     // what a resource's source sent before it threw goes if the commit stands (ts-data.js)
     Out.push(...(data.thrown?.() ?? []));
@@ -254,8 +262,8 @@ function reply(t, name, source, held, f, next, gone) {
     // why, on the line a test failure quotes (sb4 farm wave 6, E3: a mutation's refused reply named nowhere); a
     // development page's console too (LLP 1142 D4)
     const failed = `request ${t.id} (${name}) failed and is no longer pending: ${next}: ${Refused?.message ?? Refused}`;
-    say(failed);
-    if (DEVELOPMENT_STORE) console.error(`exact: ${failed}`);
+    if (!globalThis.__exactProduction && DEVELOPMENT_STORE && !CommitAlerted) alert(failed);
+    else say(failed);
     gone(Refused.message, Refused.code, Refused.reason, o.ask?.args);
     recommit(() => {
       if (t.r) again(t);
@@ -323,6 +331,7 @@ export function res(
     context: args.context ?? 0,
   };
   Inspections.track(r, !kept && !carried, () => pend.n.v);
+  let givingUpAlerted = false;
   const flag = (s, v, undo) => {
       if (!eq(s.n.v, v)) {
         undo?.push([s.n, s.n.v]);
@@ -344,7 +353,8 @@ export function res(
       r.reason = reason;
       flag(fail, failure());
       release();
-      say(`resource ${name} failed: ${error}`);
+      if (!globalThis.__exactProduction && DEVELOPMENT_STORE && !givingUpAlerted) alertResource(r, `resource ${name} failed: ${error}`, args);
+      else say(`resource ${name} failed: ${error}`);
       Inspections.fail(r);
       return r.value;
     },
@@ -654,6 +664,7 @@ export function res(
             };
           }
           r.ticket.args = a;
+          if (ans.req && r.ticket.req && CALL_ID in ans.req) r.ticket.req[CALL_ID] = ans.req[CALL_ID];
           r.ticket.generation = r.inspection?.request;
           return data.uploads.kept(r, a, ans);
         }
@@ -777,6 +788,7 @@ export function res(
       r.deferred,
       r.ticket?.cause,
       r.ticket?.madeBy,
+      r.ticket?.req?.[CALL_ID],
     ],
     restore: x => {
       [r.value, r.settled, r.ticket] = x;
@@ -786,6 +798,8 @@ export function res(
         r.ticket.generation = x[16];
         if (x[31]) r.ticket.cause = x[31];
         r.ticket.madeBy = x[32];
+        if (r.ticket.req && x[33] !== undefined) r.ticket.req[CALL_ID] = x[33];
+        else if (r.ticket.req) delete r.ticket.req[CALL_ID];
       }
       r.store = x[4];
       r.failed = x[5];
@@ -833,7 +847,11 @@ export function res(
     // owed by a refused commit (`commit`)
     giveUp: why => {
       r.baked = r.forced = r.reconciling = r.launch = false;
-      fails(r.asked ?? [], why, 'error');
+      if (!globalThis.__exactProduction && DEVELOPMENT_STORE && CommitAlerted) {
+        givingUpAlerted = true;
+        try { fails(r.asked ?? [], why, 'error'); }
+        finally { givingUpAlerted = false; }
+      } else fails(r.asked ?? [], why, 'error');
     },
   });
   // its region ended: an open stream closes (`Open`)
@@ -867,7 +885,7 @@ export function mut(name, slot, refreshes, type, mode) {
   const pend = sig(false),
     fail = sig(null);
   const m = {
-    index: Mutations.length,
+    index: MutationIndex++,
     name,
     requests: 0,
     ticket: null,
@@ -1048,7 +1066,7 @@ export function mut(name, slot, refreshes, type, mode) {
       const prevSent = !globalThis.__exactProduction ? Mutations.sent?.[source] : undefined;
       let a;
       try {
-        a = ask(source, args, name, m);
+        a = ask(source, args, name, m, undefined, m, at);
         if (a && !('v' in a || a.req || a.promise || a.stream))
           throw new Refusal(`${name}: its source is not ready`);
         if (a && 'v' in a && type && !conforms(a.v, type, [0], m.checked))

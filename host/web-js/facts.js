@@ -14,7 +14,7 @@
 //   surface's published record, decoded against each reader's shape.
 import { data, Resources, commit, R, Refusal, Kept, say, Sounds } from "./rt.js";
 import * as rt from "./rt.js";
-import { environment, screenOrientation, keyboardInset, onKeyboard, displayMode, preferences, UPDATES, updateCode, onPreferences, pageReporter, fold, foldEnv, onFold, preferFold, preferDisplayMode, drawnBox, launchPlatform } from "./navigation.js";
+import { environment, screenOrientation, keyboardInset, onKeyboard, displayMode, rootFullscreen, preferences, UPDATES, updateCode, anyInputCode, onPreferences, pageReporter, fold, foldEnv, onFold, preferFold, preferDisplayMode, drawnBox, launchPlatform } from "./navigation.js";
 
 const asShown = (shown, f) => rt.Origin ? rt.Origin.asShown(shown, f) : f();
 const pageShown = () => rt.Origin ? rt.Origin.pageShown() : true;
@@ -35,9 +35,10 @@ const GAMUT = ["srgb", "p3", "rec2020", "rec2020"];
  * it (environment.js `foldRects`). */
 const layoutFacts = geometry => ({ width: innerWidth, height: innerHeight, keyboardHeight: keyboardInset(), env: geometry && globalThis.document?.body ? environment() : {}, f: fold() });
 const safeArea = name => name.startsWith("safeArea");
+const anyInput = name => name === "anyPointer" || name === "anyHover";
 /** Every viewport fact, by the runner's names, as the page reads them now, its layout as `layout` read it. */
 export function viewportFacts(geometry = false, layout = layoutFacts(geometry)) {
-  const p = preferences(), orientation = screenOrientation();
+  const p = preferences(), orientation = screenOrientation(), any = anyInputCode(p);
   const { width, height, keyboardHeight, f, env } = layout;
   const [safeAreaTop, safeAreaRight, safeAreaBottom, safeAreaLeft] = ["top", "right", "bottom", "left"].map(edge => env[`safe-area-inset-${edge}`] ?? 0);
   const segments = (f.cols === 1 && f.rows === 1 ? [[0, 0, width, height]] : f.rects ?? [])
@@ -50,6 +51,7 @@ export function viewportFacts(geometry = false, layout = layoutFacts(geometry)) 
     devicePosture: f.posture, horizontalViewportSegments: f.cols, verticalViewportSegments: f.rows, // @ref LLP 1078 D2, D6
     colorGamut: GAMUT[(p >>> 26) & 3], dynamicRange: p & (1 << 28) ? "high" : "standard", // @ref LLP 1100 D9
     pointer: p & 64 ? "none" : p & 32 ? "coarse" : "fine", hover: p & 128 ? "none" : "hover",
+    anyPointer: [...(any & 1 ? ["coarse"] : []), ...(any & 2 ? ["fine"] : [])], anyHover: any & 4 ? "hover" : "none",
     screenReader: reporter()?.fields()["screen-reader"] ?? "unknown",
     accessibilityTextSize: false, // a browser has no accessibility text sizes (runner/src/runner/root_font.rs)
     keyboardHeight,
@@ -82,7 +84,7 @@ export function viewport(readers) {
   addEventListener("resize", changed);
   globalThis.visualViewport?.addEventListener("resize", changed);
   onKeyboard(changed, globalThis, atBoot.keyboardHeight); // LLP 1039 D9
-  onPreferences(changed);
+  onPreferences(changed, Object.values(readers).some(([names]) => names.some(anyInput)));
   onFold(changed);
   viewportChanged = changed;
   (globalThis.exact ??= {}).keyboardChanged = changed;
@@ -92,6 +94,28 @@ export function viewport(readers) {
   // Its `display-mode` is always the substitute (LLP 1039 D7).
   (globalThis.exact ??= {}).fold = { prefer: (f) => preferFold(f && Object.keys(f).length ? f : null), env: foldEnv };
   globalThis.exact.displayMode = { prefer: (mode) => { preferDisplayMode(mode); changed(); } };
+}
+/** `viewport` with `exactViewport().fullscreen` (LLP 1039 D7): imported only by plans that declare `fullscreen`, so
+ * plans without it bundle neither `rootFullscreen` nor the `fullscreenchange` listener. */
+export function viewportFullscreen(readers) {
+  viewport(readers);
+  let reported = rootFullscreen();
+  const base = data.reserved.exactViewport, at = name => readers[name]?.[0].indexOf("fullscreen") ?? -1;
+  data.reserved.exactViewport = (s, a, name) => {
+    const out = base(s, a, name), i = at(name);
+    if (i >= 0) out[i] = readers[name][1] ? shaped(readers[name][1].fullscreen, reported, "viewport.fullscreen", name) : reported;
+    return out;
+  };
+  const fullChanged = () => {
+    if (rt.deferForReplacement(fullChanged)) return;
+    const next = rootFullscreen();
+    if (next === reported) return;
+    const prev = reported, targets = Resources.filter(r => !r.gone && !r.asleep && r.source === "exactViewport" && at(r.name) >= 0);
+    reported = next;
+    if (targets.length && asShown(pageShown(), () => commit(() => { for (const r of targets) R(r); }, "viewport")) === false) reported = prev;
+  };
+  (globalThis.exact ??= {}).reportedFullscreen = () => reported;
+  if (typeof addEventListener === "function") globalThis.document?.addEventListener?.("fullscreenchange", fullChanged);
 }
 
 // A release admits no agent mode (LLP 1069.007 D2): its build writes this false.
@@ -358,7 +382,7 @@ function surfaceKeeps(readers) {
   const entry = (name, text) => {
     if (typeof text !== 'string' || bytes(text) > 6 * (limit + 5)) throw Error('too large');
     const [surface, signature, value] = JSON.parse(text), row = readers[name];
-    if (!row || !row[2] || surface !== row[0] || signature !== row[2] || !keptFits(row[1], value)) throw Error('shape changed');
+    if (!row || !row[2] || surface !== row[0] || !sameKeepSignature(signature, row[2]) || !keptFits(row[1], value)) throw Error('shape changed');
     const size = keptSize(row[1], value) + 5 + bytes(surface) + signature.length / 2;
     if (size > limit) throw Error('too large');
     return {value, size:size + 5};
@@ -435,4 +459,78 @@ function keptEncode(t, v) {
   if (t[0] === '?') return v === null ? 'null' : keptEncode(t[1], v);
   if (Array.isArray(t)) return `[${v.map(x => keptEncode(t[1], x)).join(',')}]`;
   return `[${Object.values(t).map((f, i) => keptEncode(f, v[i])).join(',')}]`;
+}
+// Match `runner/src/surface_record.rs` `keep_signature_matches`: enum members
+// (`TypeKind::String`, 2) compare as sets, keeping record field order significant.
+function sameKeepSignature(saved, current) {
+  if (typeof saved !== 'string' || typeof current !== 'string') return false;
+  if (saved === current) return true;
+  const a = canonicalKeepSig(saved);
+  return a !== null && a === canonicalKeepSig(current);
+}
+function canonicalKeepSig(hex) {
+  if (hex.length < 10 || (hex.length & 1) !== 0 || !/^[0-9a-f]+$/i.test(hex)) return null;
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  if (bytes[0] !== 6) return null;
+  const view = new DataView(bytes.buffer), utf8 = new TextDecoder('utf-8', { fatal: true });
+  const count = view.getUint32(1, true);
+  let pos = 5;
+  if (count > bytes.length - pos) return null;
+  const items = [];
+  try {
+    for (let i = 0; i < count; i++) {
+      if (pos >= bytes.length) return null;
+      const tag = bytes[pos++];
+      if (tag === 0) {
+        if (pos + 8 > bytes.length) return null;
+        const n = view.getFloat64(pos, true); pos += 8;
+        if (!Number.isFinite(n)) return null;
+        items.push(n);
+      } else if (tag === 1) {
+        if (pos >= bytes.length || bytes[pos] > 1) return null;
+        items.push(bytes[pos++] === 1);
+      } else if (tag === 2) {
+        if (pos + 4 > bytes.length) return null;
+        const n = view.getUint32(pos, true); pos += 4;
+        if (n > bytes.length - pos) return null;
+        items.push(utf8.decode(bytes.subarray(pos, pos + n)));
+        pos += n;
+      } else return null;
+    }
+  } catch { return null; }
+  if (pos !== bytes.length) return null;
+  let at = 0;
+  const node = (depth) => {
+    if (depth > 32 || at + 3 > items.length) return null;
+    const kind = items[at++], name = items[at++], hasElem = items[at++];
+    if (typeof kind !== 'number' || !Number.isInteger(kind) || Object.is(kind, -0) || kind < 0 || kind > 6) return null;
+    if (typeof name !== 'string' || typeof hasElem !== 'boolean') return null;
+    const elem = hasElem ? node(depth + 1) : null;
+    if (hasElem && elem === null) return null;
+    if (at >= items.length) return null;
+    const len = items[at++];
+    if (typeof len !== 'number' || !Number.isInteger(len) || Object.is(len, -0) || len < 0 || len > (items.length - at) / 5) return null;
+    const fields = [];
+    for (let i = 0; i < len; i++) {
+      if (at >= items.length) return null;
+      const fname = items[at++];
+      if (typeof fname !== 'string') return null;
+      const fty = node(depth + 1);
+      if (fty === null) return null;
+      fields.push([fname, fty]);
+    }
+    if (kind === 2) {
+      const seen = new Set(), members = [];
+      for (const f of fields) {
+        const key = JSON.stringify(f);
+        if (!seen.has(key)) { seen.add(key); members.push(key); }
+      }
+      members.sort();
+      return [kind, name, elem, members];
+    }
+    return [kind, name, elem, fields];
+  };
+  const root = node(0);
+  return root !== null && at === items.length ? JSON.stringify(root) : null;
 }

@@ -533,6 +533,8 @@ test('only an explicit Mac --unsigned distribution input defers HTTPS callback p
   for (const change of [{ release: false }, { distribution: false }, { current: 'identity' }, { store: 'appstore' }, { sandboxed: true }])
     expect(() => macSigning(app, compat, { ...options, ...change })).toThrow(/Mac --unsigned/);
   expect(() => macSigning({ ...app, manifest: { share_target: {} } }, compat, options)).toThrow(/without extensions/);
+  expect(macSigning({ ...app, manifest: { share_target: { hosts: ['ios', 'android'] } } }, compat, options)).toEqual({ provisioning: null, widgets: null, sha1: '-' });
+  expect(() => macSigning({ ...app, manifest: { share_target: { hosts: ['macos'] } } }, compat, options)).toThrow(/without extensions/);
   expect(() => macSigning({ ...app, manifest: { widgets: [{ families: ['systemSmall'] }] } }, compat, options)).toThrow(/without extensions/);
 
   // Every other mandatory or optional profile need is refused post-bake, naming all rejected lines at once.
@@ -563,4 +565,13 @@ test('unsigned Mac production artifacts are isolated from signed production arti
   expect(full.requiresResigning).toBeUndefined();
   expect(shipped.requiresResigning).toBeUndefined();
   expect(shipped.build.compat).toEqual({ reach: {} });
+});
+
+test('sandboxed Developer ID release derives only grant sandbox entitlements without dev network.client', () => {
+  const offline = bake('');
+  offline.reach.sandboxEntitlements = ['com.apple.security.app-sandbox'];
+  const dev = macSigning(app, offline, { current: '-', sandboxed: true, find: none, log: () => {} });
+  expect(dev.sandbox).toEqual({ 'com.apple.security.app-sandbox': true, 'com.apple.security.network.client': true });
+  const dist = macSigning(app, offline, { current: 'A'.repeat(40), release: true, distribution: true, sandboxed: true, teamOf: () => 'TEAM1', find: none, log: () => {} });
+  expect(dist.sandbox).toEqual({ 'com.apple.security.app-sandbox': true });
 });

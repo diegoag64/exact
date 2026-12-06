@@ -192,6 +192,8 @@ pub enum HostError {
     /// The plan uses capabilities this archive doesn't link, by name
     /// (LLP 1047.001 D5): `Unlinked("grouped_lists")`.
     Unlinked(String),
+    /// The plan runs a command this host does not support (LLP 1010 §6.5).
+    Unsupported(&'static str),
     RuntimeIdExhausted,
 }
 
@@ -283,6 +285,10 @@ pub struct Host<D: DataSource> {
     /// Routes whose `navigationDetent` names `fit-content` (LLP 1075.003
     /// §9.11), each with its width, resolved padding, border and bottom cover when last measured.
     fit_routes: Vec<(ViewId, Option<[f32; 10]>)>,
+    /// Multi-sample fitted transactions in progress under the owner layout (LLP 1123 D7).
+    pub(super) fit_states: IdMap<ViewId, exact_kernel::FitState>,
+    /// Readers' inputs carried from each finished fitted transaction for `Kernel::adopt_fit` (D7).
+    pub(super) fit_carries: IdMap<ViewId, exact_kernel::FitCarry>,
     /// Each sticky node's constraint as the presenter last heard it (LLP 1083).
     stickies: IdMap<ViewId, exact_kernel::StickyConstraint>,
     reach_sent: reach::ReachSent,
@@ -334,6 +340,8 @@ pub struct Host<D: DataSource> {
     height_target_passes: usize,
     #[cfg(test)]
     pub(crate) layout_calls: usize,
+    #[cfg(test)]
+    pub(crate) last_event: Option<Event>,
     viewport: (f32, f32),
     route_overflow: route_overflow::Journal,
     now_ms: f64,
@@ -550,17 +558,35 @@ impl<D: DataSource> Host<D> {
                 return Err(HostError::Delivery("the baked store level does not match the linked delivery adapter; regenerate the app entry".into()));
             }
         }
-        let plan = plan_bytes.decode().map_err(HostError::Plan)?;
-        let entry_props = match plan_bytes {
+        let entry_meta = match &plan_bytes {
             PlanBytes::Entry(_, _, props, configuration)
                 if props.is_some() || configuration.is_some() =>
             {
-                Some(snapshot::slots(&plan, props, configuration).map_err(HostError::Layout)?)
+                Some((*props, *configuration))
             }
             _ => None,
         };
+        let plan = plan_bytes.decode().map_err(HostError::Plan)?;
+        if let Some(json) = compat.filter(|j| exact_runner::delivery::production(j)) {
+            exact_runner::grants::check_plan_against_ceiling(
+                &plan,
+                exact_runner::delivery::grant_ceiling(json).as_deref(),
+            )
+            .map_err(HostError::Delivery)?;
+        }
+        let entry_props = match entry_meta {
+            Some((props, configuration)) => {
+                Some(snapshot::slots(&plan, props, configuration).map_err(HostError::Layout)?)
+            }
+            None => None,
+        };
         let carried = entry_props.as_ref().or(carried);
-        // Before anything is built from it (LLP 1047.001 D5).
+        // Before anything is built from it (LLP 1047.001 D5; LLP 1010 §6.5).
+        if exact_runner::uses::runs_document_scroll_by(&plan) {
+            return Err(HostError::Unsupported(
+                "`scrollBy(x, y)` is unavailable on Apple hosts",
+            ));
+        }
         if let Some(names) = crate::link::missing(&plan, crate::link::linked()) {
             return Err(HostError::Unlinked(names));
         }
@@ -628,6 +654,7 @@ impl<D: DataSource> Host<D> {
         });
         exact_runner::page::set_awaits_present(was);
         let mut runner = runner.map_err(HostError::Runner)?;
+        runner.set_install_id(crate::bundle_install_id());
         runner.mark_inputs(layout.mark_inputs);
         runner.read_only_store(crate::watch_sync::read_only_names());
         // Its own roles from here, not those of the session it replaces (a
@@ -702,6 +729,8 @@ impl<D: DataSource> Host<D> {
             layout_owed: false,
             inert_entry: false,
             fit_routes: Vec::new(),
+            fit_states: IdMap::default(),
+            fit_carries: IdMap::default(),
             stickies: IdMap::default(),
             reach_sent: Default::default(),
             timeline_scrolls: Default::default(),
@@ -748,6 +777,8 @@ impl<D: DataSource> Host<D> {
             height_target_passes: 0,
             #[cfg(test)]
             layout_calls: 0,
+            #[cfg(test)]
+            last_event: None,
             viewport: (viewport.width as f32, viewport.height as f32),
             route_overflow: Default::default(),
             now_ms: 0.0,
@@ -1141,6 +1172,10 @@ impl<D: DataSource> Host<D> {
     /// motion the change started. A refusal is reported in the batch's
     /// `error`, and the presenter is untouched (as the kernel was).
     pub fn dispatch_at(&mut self, view: ViewId, event: Event, now_ms: f64) -> String {
+        #[cfg(test)]
+        {
+            self.last_event = Some(event.clone());
+        }
         self.now_ms = now_ms.max(self.now_ms);
         // At the event's time: an action's `performanceNow()` is the host's (LLP 1096 D3).
         let a = self.runner.dispatch_at(view, event, self.now_ms);

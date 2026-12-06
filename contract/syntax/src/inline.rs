@@ -37,6 +37,7 @@ pub use image_inputs::same_image_inputs;
 use place::{Siblings, Steps};
 pub use place::{SourceKind, SourceStep};
 use subst::{renamed_locals, subst_expr, subst_stmts, Subst};
+pub use use_node::discarded_slots;
 
 fn err<T>(
     id: &'static str,
@@ -219,6 +220,11 @@ pub struct Instance {
     pub parent: Option<u32>,
     /// The use site in the parent's view; the root's own span for the root.
     pub span: crate::Span,
+    /// For a use in the fill of a component whose `slot` lists bindings (LLP
+    /// 1006 §2), or in a fill nested in that one, the instance of that
+    /// component's use. The use reads values from it as a use in its view
+    /// would, so lowering shares its expressions as if it were the parent.
+    pub group: Option<u32>,
 }
 
 impl Expanded {
@@ -296,7 +302,12 @@ pub fn hygiene(expanded: &mut Expanded, file: &File) {
 /// scope only (LLP 1089 D1), so such a call is a `fn`'s, a standard
 /// function's or the strings' `t`. Inlining lifts it into the root
 /// unchanged, where the root's action of that name would otherwise capture it.
-pub fn free_calls(file: &File) -> BTreeSet<crate::Span> {
+/// `visit` also sees calls in task intervals and options, where lowering
+/// requires literals and inlining leaves the expressions untouched.
+pub fn free_calls(
+    file: &File,
+    mut visit: impl FnMut(&str, &[Expr], crate::Span),
+) -> BTreeSet<crate::Span> {
     fn statements<'a>(body: &'a [Stmt], out: &mut Vec<&'a Expr>) {
         for s in body {
             match s {
@@ -326,7 +337,7 @@ pub fn free_calls(file: &File) -> BTreeSet<crate::Span> {
                     out.extend(args);
                     statements(body, out);
                 }
-                Stmt::Refresh { .. } => {}
+                Stmt::Forget { .. } | Stmt::Refresh { .. } => {}
             }
         }
     }
@@ -337,6 +348,7 @@ pub fn free_calls(file: &File) -> BTreeSet<crate::Span> {
         exprs.extend(
             c.provides
                 .iter()
+                .chain(&c.exposes)
                 .chain(&c.states)
                 .chain(&c.derives)
                 .map(|b| &b.expr),
@@ -364,9 +376,21 @@ pub fn free_calls(file: &File) -> BTreeSet<crate::Span> {
                     .chain(&c.injects)
                     .any(|p| p.name == name && p.ty.as_ref().is_some_and(is_action))
         };
-        for e in exprs.into_iter().flat_map(Expr::walk) {
-            if let Expr::Call(name, _, span) = e {
-                if !own(name) {
+        let constants = c
+            .tasks
+            .iter()
+            .flat_map(|t| std::iter::once(&t.timer.0).chain(t.options.iter().map(|(_, e, _)| e)));
+        let roots = exprs
+            .into_iter()
+            .map(|e| (e, true))
+            .chain(constants.map(|e| (e, false)));
+        for (root, may_capture_action) in roots {
+            for e in root.walk() {
+                let Expr::Call(name, args, span) = e else {
+                    continue;
+                };
+                visit(name, args, *span);
+                if may_capture_action && !own(name) {
                     out.insert(*span);
                 }
             }
@@ -434,6 +458,7 @@ fn expand_with_sites(
         props: source.props.clone(),
         injects: source.injects.clone(),
         provides: source.provides.clone(),
+        exposes: source.exposes.clone(),
         slot: source.slot,
         states: source.states.clone(),
         persist: source.persist.clone(),
@@ -527,7 +552,9 @@ fn expand_with_sites(
             component: file.components[0].name.clone(),
             parent: None,
             span: file.components[0].span,
+            group: None,
         }],
+        group: None,
     };
     let none = BTreeMap::new();
     let mut subst = Subst::new(&none, &records);
@@ -696,6 +723,8 @@ struct Ctx<'a> {
     refused_bindings: &'a BTreeSet<crate::Span>,
     /// Every instantiation so far, the root first (LLP 1035.005 D3).
     instances: Vec<Instance>,
+    /// What a use made here records as its [`Instance::group`].
+    group: Option<u32>,
     /// Uses that could not be expanded, in the order met.
     errors: Vec<SyntaxError>,
 }
@@ -713,6 +742,7 @@ struct Fill {
     provides: Vec<Binding>,
     outer: Option<Rc<Fill>>,
     instance: u32,
+    group: Option<u32>,
     /// The use site's component path: a use in the fill is that site's.
     path: Vec<String>,
 }
@@ -808,6 +838,7 @@ fn inline_nodes(
                     let provides = std::mem::replace(&mut ctx.provides, fill.provides.clone());
                     let outer_fill = std::mem::replace(&mut ctx.fill, fill.outer.clone());
                     let outer_instance = std::mem::replace(&mut ctx.instance, fill.instance);
+                    let outer_group = std::mem::replace(&mut ctx.group, fill.group);
                     let outer_path = std::mem::replace(&mut ctx.path, fill.path.clone());
                     let mut site =
                         Subst::new(&fill.subst, ctx.records).with_value_only(&fill.value_only);
@@ -815,6 +846,7 @@ fn inline_nodes(
                     ctx.provides = provides;
                     ctx.fill = outer_fill;
                     ctx.instance = outer_instance;
+                    ctx.group = outer_group;
                     ctx.path = outer_path;
                     out.extend(nodes?);
                 }

@@ -194,13 +194,18 @@ fn node_text(r: &Runner<Oracle>, id: ViewId) -> Option<String> {
             return;
         };
         for child in node.children() {
-            if let Some(c) = r.kernel().node(child) {
-                if let Some(t) = c.props.str(PropId::Text) {
-                    *any = true;
-                    out.push_str(t);
-                }
+            // A text with a value speaks for what it holds: the kernel
+            // draws no run of one (`text_runs`).
+            if let Some(t) = r
+                .kernel()
+                .node(child)
+                .and_then(|c| c.props.str(PropId::Text))
+            {
+                *any = true;
+                out.push_str(t);
+            } else {
+                collect_descendant_text(r, child, out, any);
             }
-            collect_descendant_text(r, child, out, any);
         }
     }
     let mut joined = String::new();
@@ -209,7 +214,12 @@ fn node_text(r: &Runner<Oracle>, id: ViewId) -> Option<String> {
     if any {
         return Some(joined);
     }
-    shown_node_value(&node)
+    // A text that draws nothing reads as "".
+    let text = matches!(
+        node.node_type,
+        NodeType::Text | NodeType::SvgText | NodeType::SvgTSpan
+    );
+    shown_node_value(&node).or_else(|| text.then(String::new))
 }
 
 /// Boot `plan` against `oracle`, on the device store the oracle holds,

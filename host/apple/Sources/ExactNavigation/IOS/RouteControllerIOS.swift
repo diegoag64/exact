@@ -76,6 +76,10 @@ final class RouteController: UIViewController, UIScrollViewDelegate {
     weak var bandedTop: UIScrollView?, bandedBottom: UIScrollView?
     /// Its insets were last taken with no bar shown (LLP 1130 D3), so a title's are measured afresh.
     var insetsBarless = false
+    /// The resting incoming top band and top bar-region distance observed for the current configuration
+    /// (`OwnerUpdateIOS.configuration`), used to filter pull-to-refresh stretching out of owner updates
+    /// under the owner layout (LLP 1123 D9).
+    var restingIncomingTop: (config: UInt64, top: CGFloat, regionTop: CGFloat?)?
     var ridingBars: [NodeView] = []
     func rideBars() {
         let offset = node.convert(CGPoint(x: 0, y: surface.safeAreaInsets.top), from: surface).y
@@ -87,6 +91,44 @@ final class RouteController: UIViewController, UIScrollViewDelegate {
     /// The scroller that is the route's last in-flow child, which reaches
     /// the screen's bottom edge (LLP 1116 D2).
     weak var edgeScroll: NodeView?
+    /// Fresh-build bottom-edge replay state for a covered route (#3324).
+    struct BottomEdgeState {
+        enum Probe: Equatable { case idle, needed, waiting(Int), choosing }
+        /// Snapshot of the inputs that determined an unpadded rejection, so a later
+        /// cover response re-probes only when an eligibility input improves or changes.
+        struct Rejection: Equatable {
+            struct Step: Equatable {
+                let parentID: UInt32
+                let childID: UInt32
+                let blockers: [UInt32]
+                let wrapperPadsBottom: Bool
+                let flexGrows: Bool
+                let transform: NodeView.VerticalTransform
+            }
+            let candidateID: UInt32
+            let steps: [Step]
+            let top: CGFloat, right: CGFloat, bottomClearance: CGFloat, left: CGFloat
+            let safeArea: UIEdgeInsets
+            let surfaceSize: CGSize
+            let minY: CGFloat
+            let maxY: CGFloat
+            let contentHeight: CGFloat
+        }
+        var probe: Probe = .idle, ownerID: UInt32?, candidateID: UInt32?
+        var rejection: Rejection?
+        var rejectedID: UInt32? { rejection?.candidateID }
+        var refreshBandsAfterRestore = false, mutated = false, contentChanged = false
+        var isProbing: Bool { probe == .needed || { if case .waiting = probe { return true }; return false }() }
+        mutating func record(_ owner: UInt32?, _ candidate: UInt32?) { ownerID = owner; candidateID = candidate }
+        mutating func arm(_ candidate: UInt32) { probe = .needed; ownerID = nil; candidateID = candidate; rejection = nil }
+        mutating func finish(_ owner: UInt32?, _ candidate: UInt32?, rejection: Rejection?) {
+            record(owner, candidate)
+            self.rejection = owner == nil ? rejection : nil
+            refreshBandsAfterRestore = owner == nil
+            probe = .idle
+        }
+    }
+    var bottomEdge = BottomEdgeState()
     /// The bottom cover the route has with no such scroller (`reportCovers`).
     var bottomClearance: CGFloat = 0
     /// The targets of the bar items projected from its header.
@@ -277,9 +319,9 @@ final class RouteController: UIViewController, UIScrollViewDelegate {
         // Follow a tab UIKit selected with no call Exact hears (an app's own code selecting it) as its route
         // appears (`followSelection`)
         host?.followSelection(showing: self)
+        appearing = isPopDestination
         // UIKit sized its block (LLP 1123 D2); a deferred boot already published from its holder.
         host?.presenter.owners.publish()
-        appearing = isPopDestination
         // Run the edge passes that an app's selection owes it, whatever is under way, before the transition's first frame;
         // the covers follow below
         host?.runOwedScrollEdges(of: self)
@@ -306,12 +348,20 @@ final class RouteController: UIViewController, UIScrollViewDelegate {
             safeAreaNeedsLayout = false
             host?.coversChanged()
         }
+        #if os(iOS)
+        if let modal = (parent?.parent as? ModalController ?? parent as? ModalController),
+           modal.usesOwnerLayout, modal.fitted != nil, !modal.layingOutMountForFit {
+            modal.fittedDidLayoutSubviews()
+            if modal.settlingInitialFit { return }
+        }
+        #endif
         // The route's covers are reported for its safe area: a side kept while they were not is read again
         host?.presenter.releaseHeldSides()
         host?.presenter.owners.publish()
         if scrollEdgesOwed { host?.settleScrollEdges() }
         #if os(iOS)
         if #unavailable(iOS 27.0) { finishInitialTitleLayout() }
+        if bottomToolbar != nil, let nav = navigationController { host?.layoutToolbarBadges(in: nav) }
         search?.bindEditor()
         search?.labelScopes()
         // A fold or a width class can move where a filter the bar projects belongs (LLP 1134 and 1135, amended)

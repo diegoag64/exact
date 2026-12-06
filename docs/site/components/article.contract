@@ -3,7 +3,7 @@ use Blocks, tabShown from "./blocks.contract"
 use Rail, PageActions, Helpful from "./toc.contract"
 use Footer from "./footer.contract"
 use Home from "./home.contract"
-use wideFrom, roomyFrom, below from "./widths.contract"
+use wideFrom, roomyFrom, below, atLeast from "./widths.contract"
 
 style Eyebrow
   text-transform="uppercase" font-family="var(--font-mono)" font-size="var(--text-xs)" color="var(--color-text-secondary)" margin-bottom=8
@@ -20,10 +20,10 @@ component PageLink
     link href=link.href flex="1 1 14rem" display="flex" flex-direction="column" align-items=(end ? "flex-end" : "flex-start") gap=4 padding=24 border="0.5px solid var(--color-border-default)" border-radius="var(--radius-lg)" testId=`page-${label.toLowerCase()}`
       row gap=4 align-items="center"
         if not end
-          image "symbol:back" aria-hidden=true width="1rem" height="1rem" color="var(--color-icon-tertiary)"
+          image "symbol:icon.chevronleft" aria-hidden=true width="1rem" height="1rem" color="var(--color-icon-tertiary)"
         text label text-transform="uppercase" font-family="var(--font-mono)" font-size="var(--text-xs)" font-weight=500 line-height=1 letter-spacing="-0.5px" color="var(--color-text-secondary)"
         if end
-          image "symbol:back" aria-hidden=true width="1rem" height="1rem" color="var(--color-icon-tertiary)" transform="rotate(180deg)"
+          image "symbol:icon.chevronleft" aria-hidden=true width="1rem" height="1rem" color="var(--color-icon-tertiary)" transform="rotate(180deg)"
       text link.title font-size="var(--text-sm)" font-weight=500 line-height=1.4 color="var(--color-text-default)" text-align=(end ? "end" : "start")
 
 style Vote
@@ -78,7 +78,7 @@ component NotFound
             for s in suggestions key=s.href
               link href=s.href
                 row align-items="center" gap=8
-                  image "symbol:document" aria-hidden=true font-size="var(--text-sm)" color="var(--color-icon-tertiary)"
+                  image "symbol:icon.file" aria-hidden=true width="1.05rem" height="1.05rem" color="var(--color-icon-tertiary)"
                   text s.title font-size="var(--text-base)" color="var(--color-text-default)" text-decoration="underline"
         text "Or start from" class=Eyebrow
         row flex-wrap="wrap" gap=12
@@ -131,13 +131,18 @@ component Article
     voted: string
     vote: action
     roomy: bool
+    sidebar: bool
+    sliding: bool
+    steady: bool
+    still: bool
     year: string
     theme: string
     chooseTheme: action
   view
-    // In the wide layout the sidebar or its rail lies over the left safe area, so the article adds it only without them
-    row justify-content="center" padding=`clamp(24px, 5vw, 64px) calc(clamp(20px, 3vw, 32px) + var(--exact-safe-area-inset-right)) max(24px, var(--exact-safe-area-inset-bottom)) calc(clamp(20px, 3vw, 32px) + ${below(wideFrom(), "var(--exact-safe-area-inset-left)")})`
-      main flex=1 min-width=0 max-width=(page.slug == "home" ? "60rem" : "48rem") testId="page"
+    // Keep the outer row fixed at the viewport's left edge so `main` and `Rail` transition from their true
+    // horizontal centers when `main` keeps a constant width, without resizing into `Rail` or past the frame edge.
+    row justify-content="center" box-sizing="border-box" padding-top="clamp(24px, 5vw, 64px)" padding-right="calc(clamp(20px, 3vw, 32px) + var(--exact-safe-area-inset-right))" padding-bottom="max(24px, var(--exact-safe-area-inset-bottom))" padding-left=`calc(clamp(20px, 3vw, 32px) + var(--exact-safe-area-inset-left) + ${atLeast(wideFrom(), sidebar ? "266px" : "56px")})` testId="page-layout"
+      main flex=1 min-width=0 max-width=(page.slug == "home" ? "60rem" : "48rem") -exact-layout-transition=(not sliding or still or not steady ? "none" : sidebar ? "240ms cubic-bezier(0.32, 0.72, 0, 1)" : "200ms cubic-bezier(0.32, 0.72, 0, 1)") testId="page"
         // Not shown, but in the page's text: an agent that reads the HTML learns where the Markdown is.
         text position="absolute" width="0.0625rem" height="0.0625rem" overflow="hidden" white-space="nowrap" data-markdown-ignore="true" testId="agent-note"
           text "This documentation is available as Markdown for AI agents and LLMs. See the full Markdown index at "
@@ -153,7 +158,7 @@ component Article
           else
             if from != ""
               row gap=8 align-items="center" margin-bottom=20 padding="8px 12px" border-radius="var(--radius-lg)" background-color="var(--color-background-element)" testId="redirected"
-                image "symbol:info" aria-hidden=true font-size="var(--text-sm)" color="var(--color-icon-default)"
+                image "symbol:icon.info" aria-hidden=true width="1.05rem" height="1.05rem" color="var(--color-icon-default)"
                 text `You were redirected from ${from}.` font-size="var(--text-sm)" color="var(--color-text-secondary)"
             if page.crumbs.length > 0
               Breadcrumbs(crumbs=page.crumbs, title=page.title)
@@ -179,4 +184,4 @@ component Article
         view height=48
         Footer(year=year, theme=theme, choose=chooseTheme)
       if not missing and not failed and page.slug != "home"
-        Rail(page=page, roomy=roomy, active=active, voted=voted, vote=vote)
+        Rail(page=page, roomy=roomy, active=active, voted=voted, vote=vote, sidebar=sidebar, sliding=sliding, steady=steady, still=still)

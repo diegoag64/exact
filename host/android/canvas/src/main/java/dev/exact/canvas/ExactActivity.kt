@@ -204,11 +204,13 @@ open class ExactActivity : Activity() {
                 envBytes?.let(Native::environment)
                 Native.trust(appContext)
                 Native.assets(appContext.assets)
+                if (envBytes != null) Exits.report(appContext)
             }
         } else {
             envBytes?.let(Native::environment)
             Native.trust(appContext)
             Native.assets(appContext.assets)
+            if (envBytes != null) Exits.report(appContext)
         }
         // The modules' implementations the APK carries answer their names (LLP 1133.001 D5).
         Extensions.bind(this)
@@ -228,7 +230,10 @@ open class ExactActivity : Activity() {
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> window() }
         root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) { keyboardGeometry?.onWindowAttached() }
-            override fun onViewDetachedFromWindow(v: View) { keyboardGeometry?.onWindowDetached() }
+            override fun onViewDetachedFromWindow(v: View) {
+                keyboardGeometry?.onWindowDetached()
+                if (Build.VERSION.SDK_INT == 30 && api30KeyboardProgress) sendKeyboardProgress(-1)
+            }
         })
         syncKeyboardGeometryCallback()
         // A freeform window can move without laying out its children again.
@@ -633,22 +638,16 @@ open class ExactActivity : Activity() {
     private var bootChromeSeen = false
     private var hadSessionInput = false
     private var keyboardGeometry: KeyboardGeometryTracker? = null
+    private var api30KeyboardProgress = false
 
     /** Tell the host the keyboard as its inset animation moves it, which the inset dispatch gives only at its ends (LLP
      * 1123 D7), while this reader reads. On API 31+ LLP 1039 D11 manages the `WindowInsetsAnimation.Callback` lazily:
      * installed only while the app hears `keyboardgeometrychange`, a drive runs (from its start), or an owner follows
-     * the keys, and removed when nothing does. */
+     * the keys, and removed when nothing does; API 30 installs [KeyboardProgress] on the same condition. */
     internal fun followKeyboard() {
-        if (Build.VERSION.SDK_INT >= 31) {
-            hostWantsKeyboardResting = true
-            syncKeyboardGeometryCallback()
-            return
-        }
         if (Build.VERSION.SDK_INT < 30) return
-        root.setWindowInsetsAnimationCallback(KeyboardProgress { depth ->
-            if (stopped || !reads()) return@KeyboardProgress
-            view.owner?.keyboardProgress(depth) ?: Native.keyboardProgress(depth)
-        })
+        hostWantsKeyboardResting = true
+        syncKeyboardGeometryCallback()
     }
 
     internal fun keyboardGeometryDragStart() {
@@ -659,9 +658,21 @@ open class ExactActivity : Activity() {
         keyboardGeometry?.onControlledDragEnd()
     }
 
+    private fun sendKeyboardProgress(depth: Int) {
+        if (stopped || !reads()) return
+        view.owner?.keyboardProgress(depth) ?: Native.keyboardProgress(depth)
+    }
+
     private fun syncKeyboardGeometryCallback() {
-        if (Build.VERSION.SDK_INT < 31 || !::root.isInitialized) return
+        if (Build.VERSION.SDK_INT < 30 || !::root.isInitialized) return
         val want = hostWantsKeyboardResting || agentCarried() || driver is AgentDrive
+        if (Build.VERSION.SDK_INT == 30) {
+            if (want == api30KeyboardProgress) return
+            api30KeyboardProgress = want
+            root.setWindowInsetsAnimationCallback(if (want) KeyboardProgress(::sendKeyboardProgress) else null)
+            if (!want) sendKeyboardProgress(-1)
+            return
+        }
         val tracker = keyboardGeometry ?: KeyboardGeometryTracker(
             onMotion = { windowToken, generation, unknown ->
                 if (!stopped && reads()) {
@@ -990,16 +1001,15 @@ open class ExactActivity : Activity() {
     }
 
     /** Ask the app's own home-screen widgets to refresh, now that what it wrote is on disk (LLP 1126.003 D5): an
-     * explicit update to each provider of this package, by name, so the reader links nothing of the widgets module. An
-     * app without widgets has no providers. */
+     * explicit request to each placed provider of this package, by name, so the reader links nothing of the widgets
+     * module. Its action (the widgets' `Provider.ACTION_APP_REFRESH`) drops the kept timeline first, so a sign-out
+     * whose refresh then fails shows no account. An app without widgets has no providers. */
     private fun updateWidgets() {
         if (Build.VERSION.SDK_INT < 31) return
         val manager = getSystemService(android.appwidget.AppWidgetManager::class.java) ?: return
         for (info in manager.getInstalledProvidersForPackage(packageName, null)) {
-            val ids = manager.getAppWidgetIds(info.provider)
-            if (ids.isEmpty()) continue
-            sendBroadcast(android.content.Intent(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_UPDATE).setComponent(info.provider)
-                .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_IDS, ids))
+            if (manager.getAppWidgetIds(info.provider).isEmpty()) continue
+            sendBroadcast(android.content.Intent("dev.exact.widgets.APP_REFRESH").setComponent(info.provider))
         }
     }
 

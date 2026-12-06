@@ -4,13 +4,15 @@ import { homedir, tmpdir } from 'node:os';
 import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bakedEntryAssets, nativeManifestMetadata } from './app.mjs';
-import { admitHead, binaryInputFile, authenticatedReleaseFloor, recoverCohort } from './deploy-heads.mjs';
+import { admitHead, binaryInputFile, authenticatedReleaseFloor, readCohortReceiptBlob, recoverCohort } from './deploy-heads.mjs';
+import { verifyRetiredHead } from './verify-heads.mjs';
+import { needsMarkAdvance, readMark, resolveKeysDir, verifyMarksWritable } from './deploy-marks.mjs';
 import { canonicalJson } from './deploy-signing.mjs';
 import { directoryInputNames, watchOutput } from './cargo-dep-info.mjs';
 import { filesystem, filesystemRead, filesystemTree } from './filesystem.mjs';
 import { appleAssetCatalogInventory, launchImageInventory, nativeResourceInventory } from '../host/apple/assets.mjs';
 import { notificationServiceInputChanges, notificationServiceSourceRoot } from './notification-service.mjs';
-import { blobPath, channelOf, channelOrigin, sha256, streamPath, validateChannel } from './origin.mjs';
+import { appdropOrigin, blobPath, channelOf, channelOrigin, checkAppdropSigning, sha256, streamPath, validateChannel } from './origin.mjs';
 import { addedSwiftPackageInputs, swiftPackageInputChanged } from './package-libraries.mjs';
 import { publishedModule } from './publisher.mjs';
 import { retainBinarySources } from './source-compat.mjs';
@@ -56,7 +58,7 @@ function harness({
   const builds = streamIds.map(makeBuild);
   const logs = [], published = [];
   const bindings = {
-    ...Object.fromEntries(['closeSync', 'existsSync', 'mkdirSync', 'openSync', 'readFileSync', 'readlinkSync', 'writeFileSync', 'mkdtempSync', 'rmSync'].map((name) => [name, fs[name]])),
+    ...Object.fromEntries(['closeSync', 'existsSync', 'mkdirSync', 'openSync', 'readFileSync', 'readlinkSync', 'realpathSync', 'writeFileSync', 'mkdtempSync', 'rmSync'].map((name) => [name, fs[name]])),
     watch: fs.watch,
     filesystem,
     filesystemRead,
@@ -79,10 +81,14 @@ function harness({
     relative,
     homedir,
     ROOT: fileURLToPath(new URL('..', import.meta.url)),
-    process: { env: { ...env } },
+    process: { env: { EXACT_SIGNING_KEY_DIR: resolve(root, 'keys'), ...env } },
     console: { log: (...args) => logs.push(args.join(' ')) },
     Refusal: Error,
     refuse(message) { throw new Error(message); },
+    needsMarkAdvance,
+    readMark,
+    resolveKeysDir,
+    verifyMarksWritable,
     loadSigner: () => ({ keyId: 'test' }),
     resolveApp: () => app,
     readBuilds: () => builds,
@@ -97,7 +103,9 @@ function harness({
     cohortReceipt: (b) => ({ version: 1, compat: b.compat, binary: 'binary', sources: {} }),
     classifyArtifacts: classify,
     openOrigin: (spec) => ({ writable, list: async () => [], describe: () => spec }),
+    appdropOrigin,
     channelOrigin,
+    checkAppdropSigning,
     sha256,
     blobPath,
     streamPath,
@@ -106,6 +114,8 @@ function harness({
     canonicalJson,
     defaultRelease: () => 'r-fixture',
     admitHead,
+    readCohortReceiptBlob,
+    verifyRetiredHead,
     publishedModule,
     publishedSignature: () => null,
     requireReleasePins() {},

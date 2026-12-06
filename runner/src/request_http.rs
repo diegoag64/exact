@@ -1,3 +1,16 @@
+/// A [`super::Request`]'s call id ([`crate::Store::call`]). Every `CallId`
+/// equals every other, so comparing two requests, to keep one or to replay
+/// it, never reads it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CallId(pub Option<u64>);
+
+impl PartialEq for CallId {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for CallId {}
+
 /// What a redirect response does: the Fetch standard's `redirect` option.
 /// Native transports follow it in Rust, re-checking the grant on every hop;
 /// `Manual` hands the 3xx back (its `Location` readable), `Error` fails.
@@ -121,6 +134,12 @@ impl super::Request {
     pub fn independent(mut self, max_response_bytes: u32) -> Self {
         self.independent_continuation = Some(max_response_bytes);
         self
+    }
+
+    /// Whether it stands as a request of its own: no continuation, or a
+    /// GET's body read, which stands as the GET it continues (LLP 1195.000 D5).
+    pub fn stands_as_request(&self) -> bool {
+        self.continuation.is_none() || self.fetch_body_pull.is_some()
     }
 
     /// Whether this request is a valid lane-1 independent handoff continuation.

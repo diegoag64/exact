@@ -12,8 +12,7 @@
 //! the point that can take its dominant axis, else to the page.
 use crate::gpu::Gpu;
 use crate::host::{Host, HostError, PlanBytes};
-use crate::image::AssetResolver;
-use crate::image::{Assets, Images};
+use crate::image::{AssetResolver, Assets, Images};
 use crate::paint::{
     content_size, effective_overflow, Backend, Frame, PaintedBox, Painter, Rect4, Scene,
 };
@@ -138,7 +137,7 @@ pub(crate) mod palette;
 pub mod preferences;
 mod reach;
 pub(crate) mod remote;
-mod requests;
+pub(crate) mod requests;
 mod retained_action;
 mod reveal;
 #[cfg(test)]
@@ -220,12 +219,7 @@ pub use stage::SHEET_HANDLE;
 pub(crate) use stage::{sheet_full_size, sheet_handle, sheet_span};
 pub use window::{Chrome, Window};
 
-#[derive(PartialEq, Eq)]
-enum PaintHit {
-    Published,
-    Current,
-    ScrollbarCover,
-}
+use addressed_tap::PaintHit;
 
 /// The presenter: one host, its painter, and the host state.
 pub struct Presenter<D: DataSource> {
@@ -338,6 +332,7 @@ pub struct Presenter<D: DataSource> {
     window_closer: Option<Box<dyn Fn()>>,
     window_focuser: Option<Box<dyn Fn()>>,
     window_hider: Option<Box<dyn Fn()>>,
+    window_fullscreen: Option<commands::WindowFullscreen>,
     /// The desktop portal's answers to document pickers (`portal.rs`).
     pub(crate) portal: crate::portal::Inbox,
     /// The modifier keys held, each side a bit (Shift, Control, Alt, Meta,
@@ -383,6 +378,7 @@ pub struct Presenter<D: DataSource> {
     pub(crate) pads: crate::surfaces::controls::PadRoute,
     pub(crate) control_bindings: BTreeMap<(u32, u32), crate::surfaces::ControlBinding>,
     pub(crate) control_contact: Option<(ViewId, f32, f32)>,
+    pub(crate) agent_contact: crate::agent::contact::AgentContact,
     boxes: Vec<PaintedBox>,
     boxes_page: (f32, f32),
     /// Bumped whenever `boxes` is replaced.
@@ -490,6 +486,9 @@ pub struct Presenter<D: DataSource> {
     /// Whether the platform keeps an iframe's partition, where only the
     /// platform can say (`exactPage().iframePartition`; `presenter/frames.rs`).
     pub frame_partitions: Option<fn() -> Option<bool>>,
+    /// Whether the journal has the line for an `iframe` no reader shows
+    /// (`presenter/frames.rs`).
+    frame_absence_said: bool,
 }
 /// Two decimals, the agent API's precision.
 fn r2(x: f32) -> f64 {
@@ -607,7 +606,9 @@ impl<D: DataSource> Presenter<D> {
         #[cfg(not(windows))]
         let (backend, painter) = painter.open().map_err(HostError::Painter)?;
         let mut images = (services.open_images)(assets.clone());
+        images.enable_journal();
         images.fit(viewport, scale);
+        let requests = requests::State::new();
         let (mut host, error) = Host::boot_decoded(
             decoded,
             data,
@@ -621,6 +622,7 @@ impl<D: DataSource> Presenter<D> {
             Some(text.clone()),
             (painted_boot && !assets.is_selected()).then_some((&mut images, scale)),
             false,
+            Some(requests.inbox.clone()),
         )?;
         // Mark before the first delivery, which the presenter makes: the budget runs from the boot
         if services.marked {
@@ -651,6 +653,9 @@ impl<D: DataSource> Presenter<D> {
             }
         }
         images.enable_decode();
+        for line in images.take_journal() {
+            host.log(line);
+        }
         // Initial selected layout and asset metadata/integrity accepted.
         // Decoded pixels and their natural dimensions arrive together later.
         // Only now may the app's queued requests reach its executor.
@@ -716,6 +721,7 @@ impl<D: DataSource> Presenter<D> {
             window_closer: None,
             window_focuser: None,
             window_hider: None,
+            window_fullscreen: None,
             portal: Default::default(),
             held: 0,
             shortcut_keys: Default::default(),
@@ -737,6 +743,7 @@ impl<D: DataSource> Presenter<D> {
             pointer_buttons: 0,
             pointers: pointer::Contacts::default(),
             control_contact: None,
+            agent_contact: crate::agent::contact::AgentContact::None,
             pads: Default::default(),
             control_bindings: BTreeMap::new(),
             boxes: Vec::new(),
@@ -763,7 +770,7 @@ impl<D: DataSource> Presenter<D> {
             window: Default::default(),
             reader: Default::default(),
             colors: Default::default(),
-            requests: requests::State::new(),
+            requests,
             hosted: Default::default(),
             top: Default::default(),
             alerts: Vec::new(),
@@ -814,6 +821,7 @@ impl<D: DataSource> Presenter<D> {
             last_region_scale: None,
             hatches: Default::default(),
             frame_partitions: None,
+            frame_absence_said: false,
         };
         p.read_ranges();
         p.set_system_scheme(false);
@@ -821,6 +829,7 @@ impl<D: DataSource> Presenter<D> {
         // whenever the host runs the boot's commands.
         let kept = preferences::app_dark(p.host.runner().asked().scheme.as_ref());
         p.app_scheme(kept);
+        p.prepare_boot_modules(services.shell);
         let e = p.after_commit();
         p.booting = false;
         if let Some(reason) = p.assets.take_refusal() {
@@ -945,16 +954,7 @@ impl<D: DataSource> Presenter<D> {
         if error.is_some() {
             return error;
         }
-        let geometry_changed = self.viewport != (width, height);
-        self.field_reveal |= geometry_changed;
-        self.dirty |= geometry_changed;
-        self.viewport = (width, height);
-        crate::desktop::surface(self.viewport, self.brush.scale, self.pointer);
-        self.images.fit(self.viewport, self.brush.scale);
-        if geometry_changed {
-            self.collection.advance_all();
-        }
-        self.after_commit()
+        self.finish_resize(width, height)
     }
 
     /// After anything that may have committed: images follow the tree,
@@ -996,6 +996,7 @@ impl<D: DataSource> Presenter<D> {
         }
         self.restore_scroll_anchors();
         self.alert_sync();
+        self.sync_painted_select();
         // What the commit asked the host to run goes to the executor (LLP
         // 1016 D2); the reply comes back through `pump`. Its commands wait
         // for the loop (`run_commands`).
@@ -1362,7 +1363,7 @@ impl<D: DataSource> Presenter<D> {
             .iter()
             .rev()
             .filter(|b| {
-                self.alert_allows(b.id)
+                (mode == PaintHit::PublishedAll || self.alert_allows(b.id))
                     && !self.host.flying(b.id)
                     && (b.contains(x, y)
                         && crate::paint::hits(self.host.kernel(), b, x, y)

@@ -99,6 +99,10 @@ impl Loader<'_> {
                 span,
             )]);
         }
+        if resolved.origin == crate::Origin::App && !key.starts_with(self.app_root) {
+            debug_assert!(self.root.real.as_ref().is_some_and(|r| key.starts_with(r)));
+            self.root.used_real = true;
+        }
         if let Some(&used) = self.cache.get(&key) {
             return Ok(used);
         }
@@ -176,4 +180,24 @@ pub(super) fn digest(text: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+#[cfg(test)]
+impl super::Sources {
+    pub(crate) fn empty() -> Self {
+        Self {
+            frame_components: None,
+            paths: Vec::new(),
+            origins: Vec::new(),
+            imports: Vec::new(),
+            packages: Vec::new(),
+            consulted: Vec::new(),
+            digests: Vec::new(),
+            homes: Vec::new(),
+            texts: Vec::new(),
+            motion: Vec::new(),
+            var_fallbacks: Vec::new(),
+            var_undeclared: Vec::new(),
+        }
+    }
 }

@@ -66,7 +66,7 @@ mod wide;
 pub(crate) use block::{apply as apply_block, publication_start, Blocks};
 pub use block::{
     BlockAxis, BlockMeasure, BlockShown, BlockSpace, FitCandidate, FitCarry, FitLimits, FitResult,
-    HostBlock,
+    FitState, FitStep, HostBlock,
 };
 pub(crate) use cover::{
     apply as apply_cover, chain_changed as cover_chain_changed,
@@ -251,6 +251,11 @@ impl<'a> NodeRef<'a> {
     /// (`NodeArena::computed_source`), without copying a style.
     pub fn computed_row<T>(&self, id: StyleId, read: impl FnOnce(&StyleProps) -> T) -> T {
         read(self.arena.computed_source(self.slot, id))
+    }
+
+    /// The initial containing block's writing direction.
+    pub fn document_direction(&self) -> crate::Direction {
+        self.arena.document_style.direction
     }
 
     /// The run style this node's text measures and paints with: its own text
@@ -654,7 +659,7 @@ impl Kernel {
         if !self.arena.is_root(slot) {
             return Err(LayoutError::NotARoot(root).into());
         }
-        self.replace_env(self.arena.env().with_viewport(offer))?;
+        self.apply_layout_viewport(offer)?;
         self.imply_blocks();
         let withheld = self.withhold_observations();
         let mut result = self.region_pass(slot, offer, inputs)?;
@@ -772,7 +777,7 @@ impl Kernel {
                     return Err(LayoutError::DuplicatePresentedHeight(sample.node).into());
                 }
             }
-            self.replace_env(self.arena.env().with_viewport(offer))?;
+            self.apply_layout_viewport(offer)?;
             self.imply_blocks();
             engine(&mut self.layout).present_heights(&self.arena, presented);
             // The root, then each subtree a host gave a block (LLP 1115.002 D8.2) or aspect-fit guide (LLP 1123 D16)

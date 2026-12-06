@@ -3,6 +3,7 @@
 use super::{check, referenced_styles, refusal};
 use crate::{
     manifest::{Activity, Configuration, WatchEntry, Widget, WATCH_KIND},
+    modules::same,
     CompileError, Manifest,
 };
 use contract_syntax::{Attr, Binding, Expr, File, Node, ShapeDecl, Span, TypeExpr};
@@ -164,6 +165,7 @@ pub fn write_entries(entries: &BTreeMap<String, Entry>, out: &Path) -> Result<()
 /// is at bake: every field of the inject's shape is one the viewport fact
 /// supplies, with its type (`runner::viewport::FIELDS`).
 fn viewport_shape(shape: &TypeExpr, file: &File, at: Span) -> Result<(), Vec<CompileError>> {
+    const LIVE_INPUT_FIELDS: [&str; 2] = ["anyPointer", "anyHover"];
     let fail = |m: String| vec![refusal("snapshot-viewport", m, at)];
     let TypeExpr::Named(name, _) = shape else {
         return Err(fail(format!(
@@ -176,29 +178,29 @@ fn viewport_shape(shape: &TypeExpr, file: &File, at: Span) -> Result<(), Vec<Com
         return Err(fail(format!("`{}`: declare shape `{name}` with the viewport's fields it reads (`width: number`, `height: number`)", super::VIEWPORT_SLOT)));
     };
     for field in &declared.fields {
+        if LIVE_INPUT_FIELDS.contains(&field.name.as_str()) {
+            return Err(fail(format!(
+                "`{}`: `{}` requires a live host that observes pointing devices",
+                super::VIEWPORT_SLOT,
+                field.name
+            )));
+        }
         if field.name == "segments" {
             viewport_segments(&field.ty, file, at)?;
             continue;
         }
-        let expected = match field.name.as_str() {
-            "width"
-            | "height"
-            | "safeAreaTop"
-            | "safeAreaRight"
-            | "safeAreaBottom"
-            | "safeAreaLeft"
-            | "horizontalViewportSegments"
-            | "verticalViewportSegments"
-            | "orientationAngle"
-            | "keyboardHeight" => "number",
-            "prefersReducedMotion" | "prefersReducedTransparency" | "accessibilityTextSize" => {
-                "bool"
-            }
-            "devicePixelRatio" => "option<number>",
-            other if exact_runner::viewport::FIELDS.contains(&other) => "string",
-            _ => {
-                return Err(fail(format!("`{}`: `{name}` has a field `{}` the viewport fact does not supply; its fields are {}", super::VIEWPORT_SLOT, field.name, exact_runner::viewport::FIELDS.join(", "))));
-            }
+        let Some(expected) = exact_runner::viewport::field_type(&field.name) else {
+            let fields: Vec<_> = exact_runner::viewport::FIELDS
+                .iter()
+                .copied()
+                .filter(|field| !LIVE_INPUT_FIELDS.contains(field))
+                .collect();
+            return Err(fail(format!(
+                "`{}`: `{name}` has a field `{}` the viewport fact does not supply; its fields are {}",
+                super::VIEWPORT_SLOT,
+                field.name,
+                fields.join(", ")
+            )));
         };
         let fits = match &field.ty {
             TypeExpr::Named(n, _) => n == expected,
@@ -318,7 +320,7 @@ fn configuration(
                 return Err(fail(format!("`{slot}` needs its shape: `inject` with `{slot}: <shape>`, one field per configuration parameter"), inject.span));
             };
             match &injected {
-                Some((first, _)) if !same_type(first, ty) => {
+                Some((first, _)) if !same(first, ty) => {
                     return Err(fail(format!("`{slot}` is declared with another shape in `{}`; every component reads the configuration through one shape", c.name), inject.span));
                 }
                 Some(_) => {}
@@ -456,7 +458,7 @@ pub(super) fn compile_file(
             !root
                 .props
                 .iter()
-                .any(|p| p.name == f.name && p.ty.as_ref().is_some_and(|ty| same_type(ty, &f.ty)))
+                .any(|p| p.name == f.name && p.ty.as_ref().is_some_and(|ty| same(ty, &f.ty)))
         })
     {
         return Err(vec![fail(format!("entry {}: `{}` props must match every field and type of `{}`; edit the component props or manifest shape", widget.kind, root.name, widget.props))]);
@@ -618,7 +620,7 @@ pub(super) fn compile_file(
                 )]);
             };
             match &viewport {
-                Some((first, _)) if !same_type(first, ty) => {
+                Some((first, _)) if !same(first, ty) => {
                     return Err(vec![refusal("snapshot-viewport", format!("`{}` is declared with another shape in `{}`; every component reads the family's size through one shape", super::VIEWPORT_SLOT, c.name), inject.span)]);
                 }
                 Some(_) => {}
@@ -741,16 +743,6 @@ pub(super) fn compile_file(
         .map_err(|e| vec![fail(format!("invalid snapshot plan: {e:?}"))])?;
     super::inline::check(&plan, widget.families, span)?;
     Ok(plan)
-}
-
-fn same_type(a: &TypeExpr, b: &TypeExpr) -> bool {
-    match (a, b) {
-        (TypeExpr::Named(a, _), TypeExpr::Named(b, _)) => a == b,
-        (TypeExpr::Enum(a, _), TypeExpr::Enum(b, _)) => a == b,
-        (TypeExpr::List(a, _), TypeExpr::List(b, _))
-        | (TypeExpr::Option(a, _), TypeExpr::Option(b, _)) => same_type(a, b),
-        _ => false,
-    }
 }
 
 fn preview(v: &Value, ty: &TypeExpr, file: &File, depth: usize) -> Result<Expr, String> {
@@ -941,6 +933,32 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn snapshot_refuses_live_pointing_fields() {
+        use crate::snapshot::{
+            compile,
+            tests::{source, widget},
+        };
+
+        for (field, ty) in [("anyPointer", "string[]"), ("anyHover", "string")] {
+            let src = source(
+                "    text title",
+                &format!("shape Viewport\n  {field}: {ty}"),
+                "  inject\n    snapshot_viewport: Viewport\n",
+            );
+            assert!(
+                compile(&src, &widget()).is_err_and(|errors| {
+                    errors.iter().any(|e| {
+                        e.id == "snapshot-viewport"
+                            && e.message
+                                .contains(&format!("`{field}` requires a live host"))
+                    })
+                }),
+                "{field}"
+            );
+        }
     }
 
     #[test]

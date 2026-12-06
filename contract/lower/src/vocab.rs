@@ -21,11 +21,15 @@ pub fn accepts(prop: PropId) -> Option<&'static str> {
         PropId::ToolbarPlacement => Some("window (Mac window toolbar), keyboard (keyboard accessory), navigation (Mac item group), or bottom. A row role=\"toolbar\" toolbarPlacement=\"bottom\" must be a direct child of the route's column. Put a scroller with flex=1 and min-height=0 before the row. The compiler refuses two unconditional bottom toolbar rows and warns when an unconditional sibling follows a toolbar. On iOS and iPadOS the source row leaves the page. The route owns its buttons and flexible spaces in the native toolbar, which UIKit includes in the safe area. If several rows are live, UIKit uses the first in document order, omits all source rows and journals one line naming the route. Every other host lays out each live row as written"),
         PropId::NavigationDetent => Some("space-separated large, medium, finite positive point heights, or percentages of the sheet's maximum height above 0% and at most 100%; fit-content alone, as fit-content large, or last after ascending stops below large as a content-height ceiling; otherwise ascending, point heights and percentages (or medium) not mixed, large last"),
         PropId::Target => Some("empty, _blank, _self, _parent or _top (HTML's keywords, in any case), or a window's name, which does not start with _ and is not window-<n> (the agent's label for a window without a name)"),
+        PropId::Popover => Some("\"\" (same as \"auto\"), \"auto\" (light dismiss, Escape closes; hides other open auto popovers and open hints except its ancestors, leaving manual popovers open), \"hint\" (a tooltip: on the web, light dismiss and Escape close, and showing it hides other open hints except its ancestors and any auto popovers opened from inside a dismissed hint while leaving independent auto popovers open; a browser without \"hint\" shows it as \"manual\", and native hosts currently read \"hint\" as \"auto\"), or \"manual\" (closed only by its own controls or hidePopover)"),
         PropId::Portal => Some("the `id` of the element it is shown in, after that element's own children (LLP 1013.002): the first element with that id in the app root, which must be a plain box (box, view, column, row, main, section, article, aside, nav or footer with no role, navigationKey or popover) that its parent lays out; empty, it stays where it is written. With no such element it is alive and not shown. The same element moves, keeping its state; its press, pointer-button and key events bubble through where it is written"),
         PropId::ParagraphDirs => Some("ltr, rtl or auto, HTML's dir words: written, one word for every line; bound, one per source line in order, separated by white space, a line past the last word taking the last"),
         PropId::TransformDragAxis => Some("both (default: free two-axis pan and pinch), x, or y, on a transformDragFor target; on x or y, pinch is disabled, perpendicular pans yield before recognition, and transformgeometry is optional"),
         PropId::TransformDragBounds => Some("two CSS length-percentages `\"<min> <max>\"` (e.g. `\"0px 320px\"`, `\"-100% 0\"`, `\"0 calc(100% - 64px)\"`) on a transformDragFor target with transformDragAxis \"x\" or \"y\"; percentages resolve against the target's border box along the axis at hold begin"),
         PropId::Decoding => Some("async (the default), sync (wait briefly on discrete-input reveals for small on-device stills; never lazy on web), or auto (HTML's hint on web; native hosts take it as async)"),
+        PropId::DropAccept => Some("`none` alone, or a comma-separated list of `files`, `text/plain`, `text/uri-list`, IANA file MIME predicates (`image/*`, `application/pdf`), file endings (`.csv`, 2–16 ASCII bytes of letters, digits, `+` or `.`, not ending in `.`), and custom `x-exact/<name>` types (LLP 1094.002 D2)"),
+        PropId::DropReject => Some("list of `string` values excluded from accepted `x-exact/*` `data=` payloads by exact UTF-8 byte equality (LLP 1094.002 D2)"),
+        PropId::Springload => Some("bool on `link`, `button`, or `tab` (`role=\"tab\"`) enabling native UIKit/AppKit spring loading under a hovering drag (LLP 1094.002 D5)"),
         _ => None,
     }
 }
@@ -200,13 +204,15 @@ pub const CONTEXTUAL: &[(&str, &str)] = &[
     ("text-transform", "any tag but `input` and `textarea`"),
     (
         "transform",
-        "SVG elements, including `svg` and SVG `text`, with the whole property; a box takes a `translate`, `rotate`, `scale` list in that order, which lowers to those rows",
+        "SVG elements, including `svg` and SVG `text`, with SVG's grammar and bound strings; a box takes CSS's 2D function list as a literal or literal choice",
     ),
     (
         "selectionchange",
         "`text`, plain text `input` or `textarea`",
     ),
     ("beforeinput", "plain text `input` or `textarea`"),
+    ("compositionstart", "plain text `input` or `textarea`"),
+    ("compositionend", "plain text `input` or `textarea`"),
     ("name", "`input type=\"radio\"` or `iframe`"),
     ("markup", "`text` or `textarea`"),
     // @ref LLP 1098 D1, D2 — the media session's, `media::check_session`.
@@ -252,7 +258,7 @@ pub fn collection_edge_refusal(event: &str) -> String {
 
 /// What `transform` is on a box (LLP 1055.000 D5), printed by `contract
 /// vocab` and, with a clause naming the value's own fault, as the refusal.
-pub const BOX_TRANSFORM_REFUSAL: &str = "`transform` on a box is the individual `translate`, `rotate` and `scale` properties: a value made of those functions, each at most once, in that order (CSS applies the rows translate, then rotate, then scale: CSS Transforms 2 §6.1) lowers to the rows it equals, so `transform=\"translate(0px, 25px)\"` is `translate=\"0px 25px\"`, `transform=\"scale(0.8)\"` is `scale=0.8`, `transform=\"scale(1, 0.5)\"` is `scale=\"1 0.5\"`, `scaleX(x)` is `scale=\"x 1\"` and `scaleY(y)` is `scale=\"1 y\"`, and `transform=\"translate(10px) rotate(45deg) scale(1.5)\"` is all three; `none` is no row. The rest of the property is deferred on a box (LLP 1055.000 D5) and accepted only on SVG elements: `matrix`, a skew, a 3D scale, a 3D function, a function repeated, functions in another order (`scale(2) translate(10px)` is not `translate(10px) scale(2)`), and a bound string the compiler cannot read";
+pub const BOX_TRANSFORM_REFUSAL: &str = "`transform` on a box takes CSS's 2D function list (at most 32 of `matrix`, `translate`, `translateX/Y`, `scale`, `scaleX/Y`, `rotate`, `skew`, `skewX/Y`, or `none`) as a literal or literal choice, composed after `translate`, `rotate` and `scale` (CSS Transforms 2 §6.1, LLP 1055.000 D5). Lengths take CSS absolute units such as `px` or `in` (or `0`), angles take `deg`, `rad`, `grad` or `turn` (or `0`), and arguments are separated by commas. Refused on a box: 3D functions (use `perspective`, `translate` or `rotate` instead, LLP 1077 D8), a percentage in `translate` (use the `translate` row), SVG's unitless non-zero numbers and three-argument `rotate(a cx cy)` (use `transform-origin`), more than 32 functions, and a bound string";
 
 /// What a button with no `buttonStyle` is on each host (LLP 1115.000 D15,
 /// D14.5), in one sentence for both places that print it. The hosts hold the
@@ -272,7 +278,7 @@ pub const BUTTON_DEFAULT_NOTE: &str = button_default!();
 pub const TAG_NOTES: &[(&str, &str)] = &[
     ("time", "HTML time: `datetime` is an instant in epoch milliseconds from a source's numeric field, e.g. `datetime=event.at`. Parse date strings in the data module. For the current instant, use `datetime=(wall.epochAtZero + performanceNow())`, where `wall` is an `exactTime()` resource (see `contract vocab date`). `format` is a literal named presentation: relative, timer, countdown, date-short, date-medium (default), date-long, date-full, time-short or time-medium. The platform formats it in the viewer locale and time zone. Relative time advances on minute boundaries; timer and countdown advance each second on the runner clock, with no app task. Apple timers use SwiftUI’s unpadded first field (`0:05`, `1:00:00`). A timer counts away from either side of its instant; countdown stops at zero. On snapshots, timer uses `Text(date, style: .timer)`, countdown uses `Text(timerInterval: entryDate...instant, countsDown: true)` to stop at zero, and calendar formats draw the kernel’s formatted string without ticking. Children are fallback content when the host cannot format the instant. A standalone live time reserves its box at its font: two localized units for relative time, one extra hour digit for timer, and the first displayed shape for countdown. An inline time among other runs in a text reflows as on the web. Ticking formats use tabular digits by default."),
     ("head", "The document's metadata; it draws nothing. `title` is the whole document title (the app's name is not added to it), `description` the description meta, `image` the share image (og:image), `canonical` the canonical URL, `robots` the robots meta, `themeColor` the web `<meta name=\"theme-color\">` colour (wins over `app.json`'s `theme_color` and the root canvas; resolves `var(...)`, `light-dark(...)`, and `-exact-*` roles). A rendered page writes them as HTML with the OpenGraph and Twitter tags, `canonical` and `image` absolute against the manifest's `app.origin`. `status` is a literal 404, 410 or 503: a rendered page's HTTP status (a location the router sends to its notfound route is 404 unless its head says 410). `edited=true` says the document has unsaved changes. Put a head anywhere in a route's view, under an `if`, its fields bound or templates (head title=`${p.name} | Pokédex`): the innermost head of the shown route wins, field by field, and a covered route's head does not count. docs/contract-for-humans.md"),
-    ("scroll", "A box whose content scrolls inside its bound: give it one (a `height`, or `flex=1 min-height=0` in a flex column that has one). In a route it is the navigation bar's scroller (`navigationScroll` on the route names another by its `id`). `scroll document` (or `document=(expr)`) makes it the web page's own scroll: the page scrolls, not the box, so the mobile browser's toolbar collapses and `#id` anchors, printing and scroll restoration work. A website's pages each use one; in a stack that keeps its routes mounted (`for e in stack(nav)`), each route keeps its own place in the page's scroll. Natively it scrolls as without `document`. docs/patterns/site/app.contract"),
+    ("scroll", "A box whose content scrolls inside its bound: give it one (a `height`, or `flex=1 min-height=0` in a flex column that has one). It defaults to `overflow-y: auto`; by CSS Overflow 3 an unsaid `overflow-x` beside it computes to `auto`, so on graphical hosts it scrolls on either axis whose content overflows (the terminal scrolls vertically and clips sideways). Write `overflow-x=\"hidden\"` to keep a vertical `scroll` from scrolling sideways by touch or wheel. In a route it is the navigation bar's scroller (`navigationScroll` on the route names another by its `id`). `scroll document` (or `document=(expr)`) makes it the web page's own scroll: the page scrolls, not the box, so the mobile browser's toolbar collapses and `#id` anchors, printing and scroll restoration work. A website's pages each use one; in a stack that keeps its routes mounted (`for e in stack(nav)`), each route keeps its own place in the page's scroll. Natively it scrolls as without `document`. docs/patterns/site/app.contract"),
     ("section", "In a `list`, a group of rows. In a grouped list (`listStyle=\"inset-grouped\"`) a `header` child holding one `text` is the section's title, drawn in the list's header style, and a `footer` child holding one `text` the note under its rows: `section` / `header` / `text \"Results\"`, then its `row`s, then `footer` / `text \"Tap an option to vote.\"`. A `header` in a section is never the navigation bar. Its `box-shadow` belongs to the card around its rows, with the platform's corners, excluding its header and footer; a section without a card takes no shadow. Outside a list it is HTML's section. docs/recipes/grouped-form.md"),
     ("progress", "HTML progress: `value` and optional `max` (1 by default) make a determinate bar; with neither it is the platform activity indicator. `start` and `end` instead name epoch millisecond instants: the runner advances the bar from 0 to 1 over that interval, clamps before and after it, and executes no app task. Write both, with end after start; do not combine them with value or max. It remains a native control with no children; name it with aria-label."),
     // @ref LLP 1153 D7
@@ -341,7 +347,7 @@ pub fn attrs() -> Vec<(&'static str, AttrTarget)> {
         .map(|(n, ..)| *n)
         .filter(|n| !n.starts_with("::") && *n != crate::states::PRESS_OPACITY_TO)
         .collect();
-    sorted(&[ATTR_CANDIDATES, &styles].concat())
+    sorted(&[ATTR_CANDIDATES, &styles, &crate::transfer::ATTRS].concat())
         .into_iter()
         // A retired swipe name is a row for what the plan holds, no attribute to write (LLP 1057.001 §8)
         .filter(|n| crate::handlers::swipe::retired(n).is_none())
@@ -379,10 +385,30 @@ pub fn shorthand_rows(name: &str) -> &'static [StyleId] {
     crate::shorthands::rows(name)
 }
 
+const FLEX_ROWS: [StyleId; 3] = [StyleId::FlexGrow, StyleId::FlexShrink, StyleId::FlexBasis];
+const TOP_ROWS: [StyleId; 2] = [StyleId::Top, StyleId::AnchorTop];
+const BOTTOM_ROWS: [StyleId; 2] = [StyleId::Bottom, StyleId::AnchorBottom];
+
+/// All style rows an attribute can lower into, including `anchor_top` and
+/// `anchor_bottom` for literal popover `anchor()` queries on `top`/`bottom`.
+pub fn attr_rows(name: &str, a: &AttrTarget) -> &'static [StyleId] {
+    match (name, a) {
+        ("top", AttrTarget::Styles(_)) => &TOP_ROWS,
+        ("bottom", AttrTarget::Styles(_)) => &BOTTOM_ROWS,
+        (_, AttrTarget::Styles(rows)) => rows,
+        (_, AttrTarget::Flex) => &FLEX_ROWS,
+        (_, AttrTarget::Shorthand) => shorthand_rows(name),
+        _ => &[],
+    }
+}
+
 /// A row's keywords an author may write: an enum row's, less its `refused`
-/// (LLP 1043.000 §3 D1), or the size keywords a dimension row takes
-/// (LLP 1001.001 D2).
+/// (LLP 1043.000 §3 D1), the size keywords a dimension row takes
+/// (LLP 1001.001 D2), or the literal `anchor()` queries an anchor-inset row takes.
 pub fn authored_names(row: StyleId) -> Vec<&'static str> {
+    if row.codec() == StyleCodec::AnchorInset {
+        return vec!["anchor(top)", "anchor(center)", "anchor(bottom)"];
+    }
     let refused = row.refused_enum_names();
     row.enum_names()
         .iter()

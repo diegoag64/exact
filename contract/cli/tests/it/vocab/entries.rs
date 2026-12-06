@@ -185,3 +185,124 @@ fn listed_keywords_compile_and_refused_ones_are_named() {
         contract::compile(&at("buttonStyle", v)).unwrap_or_else(|e| panic!("{v}: {e}"));
     }
 }
+
+#[test]
+fn top_and_bottom_vocab_list_anchor_rows_and_native_host_gaps() {
+    for (attr, anchor_row) in [("top", "anchor_top"), ("bottom", "anchor_bottom")] {
+        let one: Value = serde_json::from_str(&stdout(&vocab(&["--json", attr]))).unwrap();
+        let rows = one["attribute"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{one}");
+        assert_eq!(rows[0]["row"], attr, "{one}");
+        assert!(rows[0].get("hosts").is_none(), "{one}");
+        assert_eq!(rows[1]["row"], anchor_row, "{one}");
+        assert_eq!(rows[1]["codec"], "anchorInset", "{one}");
+        assert_eq!(
+            rows[1]["values"],
+            serde_json::json!(["anchor(top)", "anchor(center)", "anchor(bottom)"]),
+            "{one}"
+        );
+        let hosts: Vec<_> = rows[1]["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| (h["host"].as_str().unwrap(), h["fidelity"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            hosts,
+            [
+                ("ios", "none"),
+                ("macos", "none"),
+                ("linux", "none"),
+                ("windows", "none"),
+                ("android", "none"),
+            ],
+            "{one}"
+        );
+        let text = stdout(&vocab(&[attr]));
+        assert!(
+            text.contains(anchor_row)
+                && text.contains("ios, macos, linux, windows, android: not drawn:")
+                && text.contains("no gap is recorded for the other hosts"),
+            "{text}"
+        );
+    }
+    let val: Value = serde_json::from_str(&stdout(&vocab(&["--json", "anchor(bottom)"]))).unwrap();
+    assert_eq!(
+        val["valueOf"],
+        serde_json::json!(["bottom", "top"]),
+        "{val}"
+    );
+}
+
+#[test]
+fn cbrt_and_atan2_answer_in_vocab_and_on_the_card() {
+    let text = stdout(&vocab(&["cbrt", "atan2"]));
+    for needle in [
+        "cbrt: standard function",
+        "signature: cbrt(number) -> number",
+        "`cbrt(-8)` is `-2`",
+        "write `cbrt(n)`",
+        "atan2: standard function",
+        "signature: atan2(number, number) -> number",
+        "`atan2(0, 1)` is `0`",
+        "write `atan2(y, x)`",
+    ] {
+        assert!(text.contains(needle), "missing {needle}:\n{text}");
+    }
+    let card = stdout(&vocab(&[]));
+    assert!(card.contains("cbrt(x) -> number"), "{card}");
+    assert!(card.contains("atan2(y, x) -> number"), "{card}");
+}
+
+#[test]
+fn transform_vocab_names_the_box_refusal_and_individual_properties() {
+    let text = stdout(&vocab(&["transform"]));
+    let json: Value = serde_json::from_str(&stdout(&vocab(&["--json", "transform"]))).unwrap();
+    assert!(text.contains("only on SVG elements"), "{text}");
+    assert!(json["attribute"]["only"]
+        .as_str()
+        .unwrap()
+        .contains("SVG elements"));
+    for host in [
+        "ios",
+        "macos",
+        "linux",
+        "windows",
+        "android",
+        "expo/exact#3322",
+    ] {
+        assert!(text.contains(host), "{host}: {text}");
+    }
+    for note in [text.as_str(), json["attribute"]["note"].as_str().unwrap()] {
+        for expected in [
+            "`transform`",
+            "2D function list",
+            "LLP 1055.000 D5",
+            "LLP 1077 D8",
+            "`translate`",
+            "`rotate`",
+            "`scale`",
+            "`transform-origin`",
+        ] {
+            assert!(note.contains(expected), "{expected}: {note}");
+        }
+    }
+}
+
+#[test]
+fn backdrop_and_motion_vocab_state_their_working_forms_and_host_limits() {
+    let backdrop = stdout(&vocab(&["::backdrop"]));
+    for needle in [
+        "backdrop-filter=\"blur(8px)\"",
+        "tabindex=-1",
+        "macOS",
+        "`::backdrop`'s `background-color`",
+    ] {
+        assert!(backdrop.contains(needle), "missing {needle}:\n{backdrop}");
+    }
+    let motion = stdout(&vocab(&["motion"]));
+    assert!(!motion.contains("children jump"), "{motion}");
+    for needle in ["children ride", "centre only"] {
+        assert!(motion.contains(needle), "missing {needle}:\n{motion}");
+    }
+}

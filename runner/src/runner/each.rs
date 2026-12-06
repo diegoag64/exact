@@ -120,6 +120,15 @@ impl PageAnswers {
     }
 }
 
+/// Whether member row `i` is listed in `order`, looked up through `rows`.
+pub(super) fn has_member(order: &[usize], rows: &HashSet<usize>, i: usize) -> bool {
+    #[cfg(test)]
+    scale_tests::count_row();
+    let hit = rows.contains(&i);
+    debug_assert_eq!(hit, order.contains(&i));
+    hit
+}
+
 impl<D: DataSource> Runner<D> {
     /// The resource rows the plan declares; the members follow them.
     pub fn declared_resources(&self) -> &[exact_plan::ResourcesRow] {
@@ -245,27 +254,47 @@ impl<D: DataSource> Runner<D> {
     }
 
     /// The members of family `i` for `elements`, in their order (an element
-    /// whose key repeats an earlier one's reads that one's answer), adding a
-    /// member for each new key; the family's live members no element keys,
-    /// which leave; and the members added.
+    /// whose key repeats an earlier one's reads that one's answer), the set of
+    /// those member rows, the family's live members no element keys (which
+    /// leave), and the members added for new keys.
     pub(super) fn join(
         &mut self,
         i: usize,
         elements: Vec<(String, Value)>,
-    ) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
+    ) -> (Vec<usize>, HashSet<usize>, Vec<usize>, Vec<usize>) {
+        let mut by_key = HashMap::with_capacity(elements.len());
+        for (m, row) in self.resources.iter().enumerate() {
+            #[cfg(test)]
+            scale_tests::count_row();
+            if let Some(member) = row
+                .member
+                .as_ref()
+                .filter(|row| row.family == i && !row.gone)
+            {
+                by_key.entry(member.key.clone()).or_insert(m);
+            }
+        }
         let mut order = Vec::with_capacity(elements.len());
+        let mut rows = HashSet::with_capacity(elements.len());
         let mut added = Vec::new();
         for (key, item) in elements {
-            let found =
-                (self.resources.iter().map(|row| &row.member).enumerate()).find_map(|(m, row)| {
-                    row.as_ref()
+            #[cfg(test)]
+            scale_tests::count_row();
+            let found = by_key.get(&key).copied();
+            debug_assert_eq!(
+                found,
+                self.resources.iter().enumerate().find_map(|(m, row)| {
+                    row.member
+                        .as_ref()
                         .filter(|row| row.family == i && !row.gone && row.key == key)
                         .map(|_| m)
-                });
+                }),
+            );
             let m = match found {
                 Some(m) => m,
                 None => {
-                    let m = self.add_member(i, key, item.clone());
+                    let m = self.add_member(i, key.clone(), item.clone());
+                    by_key.insert(key, m);
                     added.push(m);
                     m
                 }
@@ -274,7 +303,11 @@ impl<D: DataSource> Runner<D> {
                 self.join_member_writes(i, m);
             }
             // A repeated key reads the first element's request.
-            if !order.contains(&m) {
+            #[cfg(test)]
+            scale_tests::count_row();
+            let first = rows.insert(m);
+            debug_assert_eq!(!first, order.contains(&m));
+            if first {
                 if let Some(Some(row)) = self.resources.get_mut(m).map(|row| &mut row.member) {
                     row.item = item;
                 }
@@ -283,12 +316,20 @@ impl<D: DataSource> Runner<D> {
         }
         let leaving = (self.resources.iter().map(|row| &row.member).enumerate())
             .filter(|(m, row)| {
-                row.as_ref()
-                    .is_some_and(|row| row.family == i && !row.gone && !order.contains(m))
+                #[cfg(test)]
+                scale_tests::count_row();
+                row.as_ref().is_some_and(|row| {
+                    if row.family != i || row.gone {
+                        return false;
+                    }
+                    let listed = rows.contains(m);
+                    debug_assert_eq!(listed, order.contains(m));
+                    !listed
+                })
             })
             .map(|(m, _)| m)
             .collect();
-        (order, leaving, added)
+        (order, rows, leaving, added)
     }
 
     /// A member of family `i` for the element `item` keyed `key`: a copy of
@@ -390,58 +431,9 @@ impl<D: DataSource> Runner<D> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Answer, DataError, Store};
-    use exact_kernel::Kernel;
-    /// `look(u)` answers at once, with `u` as the phase.
-    struct Look;
+#[path = "each_tests.rs"]
+mod tests;
 
-    impl DataSource for Look {
-        fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-            Err(DataError::UnknownSource(source.into()))
-        }
-
-        fn answer(&mut self, _: &mut Store, _: &str, args: &[Value]) -> Result<Answer, DataError> {
-            Ok(Answer::Now(Value::record(vec![args[0].clone()])))
-        }
-    }
-
-    /// A member whose element left is a row a later element takes: a window
-    /// moved half a window at a time, many times over and back again, keeps as
-    /// many rows as one move has elements (those that stay, leave and join). The
-    /// list reads a resource declared after it, so its elements are read in a
-    /// later sweep than the members whose elements left.
-    #[test]
-    fn a_list_whose_elements_change_keeps_rows_for_the_elements_live() {
-        let plan = contract::compile(
-        "shape Got\n  phase: string\ncomponent App\n  state ids: string[] = []\n  resource got = look(u) for u in ids.filter(x => x != skip.phase) as shape Got\n  resource skip = look(\"none\") as shape Got\n  action show(xs: string[])\n    ids = xs\n  derive phases = got.map(g => g.phase).join(\",\")\n  view\n    text phases\n",
-    )
-    .unwrap();
-        let mut r = Runner::boot(
-            plan,
-            Look,
-            Kernel::with_monospace(),
-            Default::default(),
-            "/",
-        )
-        .unwrap();
-        let declared = r.declared_resources().len();
-        let mut most = 0;
-        for round in 0..300 {
-            // Pages 0, 1, 0, 1, 2, 1, 2, 3, 2…: keys leave and return.
-            let page = round / 3 + usize::from(round % 3 == 1);
-            let ids: Vec<String> = (page * 25..page * 25 + 50).map(|n| n.to_string()).collect();
-            let list = Value::list(ids.iter().map(|s| Value::str(s)).collect());
-            r.act("show", vec![list]).unwrap();
-            let phases = r.derive("phases").unwrap().as_str().unwrap().to_string();
-            assert_eq!(phases, ids.join(","), "round {round}");
-            most = most.max(r.resources.len());
-        }
-        assert_eq!(r.declared_resources().len(), declared);
-        assert!(
-            most <= declared + 75,
-            "{most} rows for 50 elements live and 25 joining"
-        );
-    }
-}
+#[cfg(test)]
+#[path = "each_scale_tests.rs"]
+mod scale_tests;

@@ -77,6 +77,7 @@ pub(crate) const OP_COLLECTIONS: u8 = 0x12;
 pub(crate) const OP_TITLE: u8 = 0x13;
 pub(crate) const OP_ROLES: u8 = 0x14;
 pub(crate) const OP_COLLECTIONS_BIN: u8 = 0x15;
+pub(crate) const OP_SVG_SIMPLE: u8 = 0x16;
 pub(crate) const OP_RAW_JSON: u8 = 0xFE;
 
 thread_local! {
@@ -729,6 +730,15 @@ impl BinOpsBuf {
         self.finish_op();
     }
 
+    pub(crate) fn op_svg_simple(&mut self, id: u32, payload: &[u8]) {
+        self.buf.reserve(9 + payload.len());
+        self.buf.push(OP_SVG_SIMPLE);
+        push_u32(&mut self.buf, id);
+        push_u32(&mut self.buf, payload.len() as u32);
+        self.buf.extend_from_slice(payload);
+        self.finish_op();
+    }
+
     pub(crate) fn op_title(&mut self, title: Option<&str>, edited: bool) {
         let flags = u8::from(title.is_some()) | (u8::from(edited) << 1);
         self.buf.reserve(8 + title.map_or(0, str::len));
@@ -874,7 +884,7 @@ impl BinOpsBuf {
             let op = &self.buf[start..end];
             start = end;
             let keep = match op[0] {
-                OP_FRAME | OP_CONTENT | OP_FIELD_CONTENT | OP_LAYOUT_HITS => false,
+                OP_FRAME | OP_CONTENT | OP_FIELD_CONTENT | OP_LAYOUT_HITS | OP_SVG_SIMPLE => false,
                 OP_PRESENT | OP_PRESENT4 => {
                     if keep_motion {
                         true
@@ -1137,6 +1147,35 @@ pub(crate) fn finish_binary(
     out
 }
 
+/// Write `timer_due_ms` and `nativeTimers` onto a JSON batch object; returns whether any timer is armed.
+pub(crate) fn write_timer_schedule_json(
+    out: &mut String,
+    timer_due_ms: Option<f64>,
+    native_timers: Option<&[exact_runner::NativeTimer]>,
+) -> bool {
+    use std::fmt::Write as _;
+    if let Some(due) = timer_due_ms {
+        debug_assert!(due.is_finite(), "timer deadline must be finite");
+        let _ = write!(out, ",\"timer_due_ms\":{due}");
+    }
+    if let Some(timers) = native_timers {
+        out.push_str(",\"nativeTimers\":[");
+        for (i, t) in timers.iter().enumerate() {
+            if i != 0 {
+                out.push(',');
+            }
+            debug_assert!(t.due_ms.is_finite(), "native timer deadline must be finite");
+            let _ = write!(
+                out,
+                "{{\"index\":{},\"generation\":\"{}\",\"due\":{},\"interval\":{},\"tolerance\":{},\"once\":{}}}",
+                t.index, t.generation, t.due_ms, t.interval_ms, t.tolerance_ms, t.once
+            );
+        }
+        out.push(']');
+    }
+    timer_due_ms.is_some() || native_timers.is_some_and(|timers| !timers.is_empty())
+}
+
 pub(crate) fn finish_json(
     batch: super::Batch,
     timer_due_ms: Option<f64>,
@@ -1145,28 +1184,10 @@ pub(crate) fn finish_json(
     error: Option<&str>,
 ) -> String {
     use std::fmt::Write as _;
-    let timers = timer_due_ms.is_some()
-        || batch
-            .native_timers
-            .as_ref()
-            .is_some_and(|timers| !timers.is_empty());
     let tail_hint = 256 + batch.images.iter().map(|i| i.len() + 3).sum::<usize>();
     let mut s = batch.ops.into_prefix_string(tail_hint);
     s.push(']');
-    if let Some(due) = timer_due_ms {
-        let _ = write!(s, ",\"timer_due_ms\":{due}");
-    }
-    if let Some(timers) = batch.native_timers {
-        s.push_str(",\"nativeTimers\":[");
-        for (i, timer) in timers.iter().enumerate() {
-            if i != 0 {
-                s.push(',');
-            }
-            let _ = write!(s, "{{\"index\":{},\"generation\":\"{}\",\"due\":{},\"interval\":{},\"tolerance\":{},\"once\":{}}}",
-                timer.index, timer.generation, timer.due_ms, timer.interval_ms, timer.tolerance_ms, timer.once);
-        }
-        s.push(']');
-    }
+    let timers = write_timer_schedule_json(&mut s, timer_due_ms, batch.native_timers.as_deref());
     if let Some(waits) = batch.waits {
         s.push_str(",\"waits\":[");
         for (i, wait) in [waits.frame, waits.update, waits.scrollend, waits.idle]

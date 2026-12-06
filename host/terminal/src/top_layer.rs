@@ -66,7 +66,8 @@ impl<D: DataSource> Host<D> {
             let (Some((anchor, scroll)), Some(node)) = (anchor, k.node(id)) else {
                 continue;
             };
-            let style = node.computed_style(StyleMask::INHERITED);
+            // The placement reads its margins as physical.
+            let style = node.placed_style(StyleMask::INHERITED);
             let env = k.env_of(id);
             let insets = [
                 style.top.clone(),
@@ -88,6 +89,7 @@ impl<D: DataSource> Host<D> {
                 self.layout_popover_blocks();
             }
             let viewport = (self.cols as f32 * COLUMN, self.rows as f32 * ROW);
+            let direction = self.kernel().document_direction();
             let block_backed = self.kernel().host_block(id).is_some();
             let frame = self.kernel().node(id).unwrap().frame;
             let state = self.popovers.open.get_mut(&id).unwrap();
@@ -96,6 +98,7 @@ impl<D: DataSource> Host<D> {
                 area::place(
                     &style,
                     &env,
+                    direction,
                     anchor,
                     viewport,
                     (0., scroll),
@@ -107,6 +110,7 @@ impl<D: DataSource> Host<D> {
                     origin: area::origin(
                         &style,
                         &env,
+                        direction,
                         anchor,
                         (frame.width, frame.height),
                         viewport,

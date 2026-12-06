@@ -45,7 +45,7 @@ mod ticket_step;
 mod tool;
 mod value_match;
 mod view;
-pub use steps_launch::{is_launch, same_launch, PLATFORMS, TEST_HOSTS};
+pub use steps_launch::{inherited_launch, is_launch, same_launch, PLATFORMS, TEST_HOSTS};
 use steps_launch::{iso_date, launch_word, prefer_key, LAUNCH};
 pub use value_match::{value_match_cases, value_match_site};
 
@@ -449,6 +449,7 @@ impl Parser {
                             span: p.span,
                         }));
                     }
+                    state_step::check_expect_fetches(&file, &mut errors);
                     file.deferred = deferred;
                     file.names = std::mem::take(&mut self.names);
                     if errors.is_empty() {
@@ -1076,6 +1077,12 @@ impl Parser {
             self.newline()?;
             return Ok(Stmt::Refresh { target, span });
         }
+        if self.at_ident("forget") && matches!(self.peek2(), TokenKind::Ident(_)) {
+            let span = self.expect_word("forget")?;
+            let target = self.named_ident(span)?;
+            self.newline()?;
+            return Ok(Stmt::Forget { target, span });
+        }
         // @ref LLP 1035.005.000 D2 — `let` starts a statement only before a
         // name, as `send` does; `let = x` assigns a state named `let`.
         if self.at_ident("let") && matches!(self.peek2(), TokenKind::Ident(_)) {
@@ -1131,7 +1138,7 @@ impl Parser {
         }
         self.err(
             "syntax-expected-statement",
-            "expected `slot = expr`, `let name = expr`, a call of an action or command `name(args)`, `send mutation = source(args)`, `refresh resource`, `if cond`, or `match option`",
+            "expected `slot = expr`, `let name = expr`, a call of an action or command `name(args)`, `send mutation = source(args)`, `refresh resource`, `forget state`, `if cond`, or `match option`",
         )
     }
 

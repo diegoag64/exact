@@ -1,10 +1,8 @@
 # Exact
 
-**The all-platform app framework. Agent native. Built for speed. No compromises.**
+**Exact is an agent-native, all-platform app framework from Expo. Build fast, native apps for the web, iOS, macOS, Android, Linux, and more.**
 
 Documentation: [exact.expo.dev](https://exact.expo.dev)
-
-Exact is an **all-platform** framework for building real apps on the web, iOS, macOS, Android, and Linux — with Windows in active development, plus tvOS, watchOS, Android TV, and the terminal.
 
 Exact is not a "cross-platform" framework. Cross-platform tools usually trade away each platform's strengths to maintain a lowest common denominator. Exact takes the opposite approach: build something **excellent on every platform on its own terms** — real DOM on the web, real UIKit on iOS, real AppKit on macOS, hardware-accelerated Material 3 rendering with native Android views on Android, and direct GPU/CPU rendering on Linux and Windows. Being **all-platform** is simply the side effect of getting every platform right from one source.
 
@@ -44,7 +42,7 @@ Everything in Exact is built around three priorities:
 | **Web** | Works | Browser DOM (~20 KB runtime, zero layout engine shipped) |
 | **iOS** | Works (Simulator & device) | UIKit views, native controls, and system bars |
 | **macOS** | Works | AppKit views and native controls (no SwiftUI) |
-| **Linux** | Works | Exact's painter draws in a Wayland window, full-screen on a DRM/KMS console, or into a headless buffer. |
+| **Linux** | Works | Exact's painter draws in a Wayland window, full-screen on a DRM/KMS console, or into a headless buffer; an X11 window is checked under Xvfb: a window, painting, basic input. |
 | **Android** | [Works](#android) (Material 3 polish in progress) | Hardware-accelerated Android Canvas (`RenderNode`) with Material 3 styling, native `EditText`, dialogs, and Compose date pickers |
 | **Windows** | [Early](#early-windows) | DirectX 11 (`ink`) or CPU painter (neutral look + Fluent symbols) with native file dialogs, IME, and UI Automation |
 
@@ -187,7 +185,7 @@ bun exact.mjs ios --run                     # iOS Simulator (--device --run for 
 bun host/web/dev.mjs                    # Web at http://127.0.0.1:8765/
 bun host/apple/build.mjs --run          # macOS
 bun host/apple/build.mjs --ios --run    # iOS Simulator
-bun scripts/build-linux.mjs caltrain    # Linux (Wayland window, DRM/KMS console, or headless)
+bun scripts/build-linux.mjs caltrain    # Linux (Wayland window, X11 window checked under Xvfb, DRM/KMS console, or headless)
 ```
 
 Add `--lan` to `dev.mjs` to open the page from a phone on your local network (unrecognized `Host` headers receive `421` against DNS rebinding; use `--allow-host <name>` for tunnels). For Linux KMS rotation (`EXACT_ROTATE`) and VNC (`EXACT_VNC`), see [`docs/reference.md`](docs/reference.md#linux-kms-rotation-and-vnc).

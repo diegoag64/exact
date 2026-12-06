@@ -10,6 +10,46 @@ pub(super) struct AskAgain {
     pub(super) untraced: bool,
 }
 
+/// How a replacement ask treats an equal ticket in flight and the HTTP cache.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Enqueue {
+    /// Ordinary ask: keeps an equal ticket when arguments move; uses the cache.
+    Ordinary,
+    /// Marked waiting member on a source change with no independent
+    /// invalidation: keeps an equal ticket and its refresh mark; bypasses the
+    /// cache if the request changed.
+    Waiting,
+    /// Forced ask: joins nothing (LLP 1162 D2) and bypasses the cache.
+    Forced,
+}
+
+/// `ty`'s zero (LLP 1054.000.002 D1): `0`, `""`, `false`, `()`, `none`, `[]`,
+/// and a record's fields' zeros in order — the compiler's
+/// `contract_types::placeholder::zero`, over the plan's tables.
+pub(crate) fn zero(plan: &exact_plan::Plan, ty: exact_plan::TypesId) -> Option<Value> {
+    let row = plan.types.get(ty.0 as usize)?;
+    Some(match row.kind {
+        exact_plan::TypeKind::Number => Value::Number(0.0),
+        exact_plan::TypeKind::String => Value::str(
+            row.fields
+                .iter()
+                .next()
+                .map_or("", |f| plan.str(plan.field(f).name)),
+        ),
+        exact_plan::TypeKind::Bool => Value::Bool(false),
+        exact_plan::TypeKind::Unit => Value::Unit,
+        exact_plan::TypeKind::Option => Value::NONE,
+        exact_plan::TypeKind::List => Value::list(Vec::new()),
+        exact_plan::TypeKind::Record => Value::record(
+            plan.fields
+                .get(row.fields.start as usize..(row.fields.start + row.fields.len) as usize)?
+                .iter()
+                .map(|f| zero(plan, f.ty))
+                .collect::<Option<Vec<_>>>()?,
+        ),
+    })
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct ResourceRow {
     pub(super) state: Option<ResourceState>,
@@ -33,6 +73,8 @@ pub(crate) struct ResourceRow {
     /// to `exact-native:`), so an app whose grants keep no answers keeps
     /// none for it (LLP 1069.008.000 D7).
     pub(super) native_caller: bool,
+    /// The host has been handed a stream for this resource in this runner.
+    pub(super) streamed: bool,
     /// Its own ask read what the store holds (a secret, a file, a
     /// database), not only randomness.
     pub(super) contents_reader: bool,
@@ -104,11 +146,71 @@ impl<D: DataSource> Runner<D> {
         row.store_reader && (row.contents_reader || !row.reads_known)
     }
 
+    /// Whether settlement detected an invalidation of waiting member `i`
+    /// beyond its family's source change. On any such invalidation, its
+    /// replacement ask is forced as on `origin/main` rather than keeping the
+    /// pre-invalidation ticket.
+    pub(super) fn waiting_invalidated(
+        &self,
+        i: usize,
+        row: &exact_plan::ResourcesRow,
+        secrets_unseen: bool,
+    ) -> bool {
+        exact_plan::runner_owned_source(self.plan.str(row.source))
+            || self.resources[i].state.as_ref().is_none_or(|s| {
+                (self.asks_on_store_change(i)
+                    && s.store_revision != self.store.revision()
+                    && !self.asks_again_after_reply(i))
+                    || (s.value.is_compiled() && secrets_unseen)
+            })
+    }
+
     /// Push both elapsed `clock_ms` and launch `epoch_at_zero` onto the store
     /// before calling into a data source (LLP 1195.000 D2.1).
     pub(super) fn sync_store_clock(&mut self) {
         self.store.set_clock_ms(self.now_ms);
         self.store.set_epoch_at_zero(self.time.epoch_at_zero);
+    }
+
+    /// Run one call into the data source with the store's clock and `call` set,
+    /// clearing `call` after it.
+    pub(super) fn with_source_store<T>(
+        &mut self,
+        call: Option<u64>,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        debug_assert_eq!(self.store.call(), None);
+        self.sync_store_clock();
+        self.store.set_call(call);
+        let out = run(self);
+        self.store.set_call(None);
+        out
+    }
+
+    /// Ask for `target` as a new call, whose id the request it answers with
+    /// carries to its ticket.
+    pub(super) fn answer_call(
+        &mut self,
+        target: Target,
+        source: &str,
+        args: &[Value],
+    ) -> Result<Answer, DataError> {
+        let call = self.next_call;
+        self.next_call = call.checked_add(1).expect("call id counter exhausted");
+        let mut answer = self.with_source_store(Some(call), |r| {
+            r.data.answer_for(target, &mut r.store, source, args)
+        })?;
+        if let Answer::Later(request) = &mut answer {
+            request.call = crate::CallId(Some(call));
+        }
+        Ok(answer)
+    }
+
+    pub(super) fn keepable(target: Target, request: &Request) -> bool {
+        matches!(target, Target::Resource(_))
+            && request.continuation.is_none()
+            && request.storage.is_none()
+            && request.surface.is_none()
     }
 
     /// Effective `(clock, entropy)` taint for resource `i`, combining its own
@@ -247,5 +349,43 @@ impl<D: DataSource> Runner<D> {
                 tree.release_resource(i, &released);
             }
         }
+    }
+
+    /// Hand each source the compiled value its resource just took, with the
+    /// arguments the bake answered it for (LLP 1027 D11): the one decoded
+    /// copy, shared.
+    pub(super) fn adopt(&mut self, adopted: &[bool]) {
+        for (i, _) in adopted.iter().enumerate().filter(|(_, a)| **a) {
+            let row = self.resource_row(i);
+            let (Ok(Value::List(args)), Some(state)) = (
+                Value::from_bytes(self.plan.bytes(row.initial_args)),
+                self.resources[i].state.as_ref(),
+            ) else {
+                continue;
+            };
+            self.data.adopt(
+                self.plan.str(row.source),
+                &args,
+                state.value.get(&self.plan),
+            );
+        }
+    }
+
+    /// Resource `i`'s answer now. Outside its shape it fails the resource
+    /// with `shape`, as a TypeScript source's answer does: the commit that
+    /// asked stands, and the resource keeps what it showed, whose shape was
+    /// checked when it was taken. A runner-owned source's answer outside its
+    /// shape is the runner's own fault and refuses the commit.
+    pub(super) fn shaped_answer(&self, i: usize, value: Value) -> Result<Answer, RunnerError> {
+        let Err(refusal) = self.check_shape(i, &value) else {
+            return Ok(Answer::Now(value));
+        };
+        if exact_plan::runner_owned_source(self.plan.str(self.resource_row(i).source)) {
+            return Err(refusal);
+        }
+        Err(RunnerError::Data {
+            resource: self.plan.str(self.resource_row(i).name).to_string(),
+            error: crate::failure::Failure::of(&refusal).into(),
+        })
     }
 }

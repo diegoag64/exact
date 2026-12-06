@@ -21,8 +21,8 @@ use exact_runner::Viewport;
 pub(crate) const DESKTOP: (f64, f64) = (1280.0, 800.0);
 
 /// The facts a request can say, with the client hint for each (none: the
-/// browser has no hint for it; the device class says `pointer` and `hover`).
-const HINTED: [(&str, Option<&str>); 8] = [
+/// browser has no hint for it; the device class says `pointer`, `hover`, `anyPointer` and `anyHover`).
+const HINTED: [(&str, Option<&str>); 10] = [
     ("width", Some("Sec-CH-Viewport-Width")),
     ("height", Some("Sec-CH-Viewport-Height")),
     (
@@ -37,6 +37,8 @@ const HINTED: [(&str, Option<&str>); 8] = [
     ("prefersColorScheme", Some("Sec-CH-Prefers-Color-Scheme")),
     ("pointer", None),
     ("hover", None),
+    ("anyPointer", None),
+    ("anyHover", None),
 ];
 
 /// What of the viewport a plan reads ([`PlanReads`]), as a server renders,
@@ -66,11 +68,18 @@ impl Reads {
     }
 
     /// Whether it reads what the device class decides: the size of a
-    /// browser that sends no hint for it, and the primary input.
+    /// browser that sends no hint for it, and the pointing capabilities.
     fn device(&self) -> bool {
-        ["width", "height", "pointer", "hover"]
-            .iter()
-            .any(|fact| self.plan.reads(fact))
+        [
+            "width",
+            "height",
+            "pointer",
+            "hover",
+            "anyPointer",
+            "anyHover",
+        ]
+        .iter()
+        .any(|fact| self.plan.reads(fact))
     }
 
     /// The header lines a page adds: `Accept-CH` naming the hints for the
@@ -430,5 +439,284 @@ mod tests {
             "Accept-CH: Sec-CH-Prefers-Color-Scheme\r\nVary: Sec-CH-Prefers-Color-Scheme\r\n"
         );
         assert_eq!(scheme.class(&phone, page), scheme.class(&desktop, page));
+    }
+
+    #[test]
+    fn explicit_and_inferred_interaction_routes_emit_fullscreen_wake_and_select_capture_only_when_needed(
+    ) {
+        struct Nothing;
+        impl exact_runner::DataSource for Nothing {
+            fn query(
+                &mut self,
+                name: &str,
+                _: &[exact_plan::Value],
+            ) -> Result<exact_plan::Value, exact_runner::DataError> {
+                Err(exact_runner::DataError::UnknownSource(name.into()))
+            }
+        }
+        let site = exact_web::document::Site {
+            name: "",
+            origin: None,
+        };
+        let js_shell = "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<base href=\"/\">\n<title>FS</title>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<link rel=\"modulepreload\" href=\"./app.js\">\n<style>p{margin:0}</style>\n<div id=\"exact-root\"></div>\n<script type=\"module\" data-entry src=\"./app.js\"></script>\n";
+        let wasm_shell = include_str!("../../web/index.html");
+        for (explicit, route) in [
+            (false, "routes nav\n  home \"/\" render=build\n"),
+            (
+                true,
+                "routes nav\n  home \"/\" render=build activate=interaction\n",
+            ),
+        ] {
+            let src = format!("{route}shape Viewport\n  fullscreen: bool\ncomponent App\n  resource viewport = exactViewport() as shape Viewport\n  view\n    text (viewport.fullscreen ? \"full\" : \"window\")\n");
+            let plan = contract::compile(&src).unwrap();
+            for ids in [crate::Ids::Any, crate::Ids::Runtime] {
+                let rendered = crate::render_with_at(
+                    &plan,
+                    &|| Nothing,
+                    Viewport::default(),
+                    "/",
+                    &site,
+                    crate::DEADLINE,
+                    ids,
+                    crate::Projection::Kernel,
+                    0.0,
+                    &Default::default(),
+                )
+                .unwrap();
+                let waits = ids == crate::Ids::Any || explicit;
+                assert_eq!(
+                    rendered.activate,
+                    if waits {
+                        exact_plan::ActivatePolicy::Interaction
+                    } else {
+                        exact_plan::ActivatePolicy::Inferred
+                    },
+                    "{route} {ids:?}"
+                );
+                assert_eq!(
+                    rendered.wake,
+                    if waits {
+                        r#"[["fullscreen",false]]"#
+                    } else {
+                        ""
+                    },
+                    "{route} {ids:?}"
+                );
+                if waits {
+                    let js_html = crate::page(js_shell, &rendered).unwrap();
+                    assert!(
+                        js_html.contains("data-wake=\"[[&quot;fullscreen&quot;,false]]\""),
+                        "{js_html}"
+                    );
+                    assert!(js_html.contains(crate::page::capture_js_for(true)));
+                    let wasm_html = crate::page(wasm_shell, &rendered).unwrap();
+                    assert!(
+                        wasm_html.contains("data-wake=\"[[&quot;fullscreen&quot;,false]]\""),
+                        "{wasm_html}"
+                    );
+                    assert!(wasm_html.contains("src=\"./document-glue.js\""));
+                }
+            }
+        }
+        // A plan without `fullscreen` emits plain `capture_js()` with no fullscreen wake code,
+        // and the server CSP admits the fullscreen capture variant by SHA-256 hash.
+        let plain = contract::compile(
+            "routes nav\n  home \"/\" render=build activate=interaction\ncomponent App\n  view\n    text \"plain\"\n",
+        )
+        .unwrap();
+        let plain_rendered = crate::render_with_at(
+            &plain,
+            &|| Nothing,
+            Viewport::default(),
+            "/",
+            &site,
+            crate::DEADLINE,
+            crate::Ids::Any,
+            crate::Projection::Kernel,
+            0.0,
+            &Default::default(),
+        )
+        .unwrap();
+        let plain_html = crate::page(js_shell, &plain_rendered).unwrap();
+        assert!(plain_html.contains(&format!("<script>{}</script>", crate::capture_js())));
+        assert!(!plain_html.contains("fullscreenchange"));
+
+        // Explicit `activate=interaction` displaying whole `width` beside `fullscreen` still
+        // emits the fullscreen wake on both JS and wasm shells; an inferred route does not wait.
+        let width_and_full = contract::compile(
+            "routes nav\n  home \"/\" render=build\n  explicit \"/explicit\" render=build activate=interaction\nshape Viewport\n  width: number\n  fullscreen: bool\ncomponent App\n  resource viewport = exactViewport() as shape Viewport\n  view\n    text `${viewport.width}:${viewport.fullscreen ? \"full\" : \"window\"}`\n",
+        )
+        .unwrap();
+        let inferred_wf = crate::render_with_at(
+            &width_and_full,
+            &|| Nothing,
+            Viewport::default(),
+            "/",
+            &site,
+            crate::DEADLINE,
+            crate::Ids::Any,
+            crate::Projection::Kernel,
+            0.0,
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(inferred_wf.activate, exact_plan::ActivatePolicy::Inferred);
+        assert_eq!(inferred_wf.wake, "");
+        let explicit_wf = crate::render_with_at(
+            &width_and_full,
+            &|| Nothing,
+            Viewport::default(),
+            "/explicit",
+            &site,
+            crate::DEADLINE,
+            crate::Ids::Runtime,
+            crate::Projection::Kernel,
+            0.0,
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            explicit_wf.activate,
+            exact_plan::ActivatePolicy::Interaction
+        );
+        assert_eq!(explicit_wf.wake, r#"[["fullscreen",false]]"#);
+        let wf_js = crate::page(js_shell, &explicit_wf).unwrap();
+        assert!(wf_js.contains("data-wake=\"[[&quot;fullscreen&quot;,false]]\""));
+        assert!(wf_js.contains(crate::page::capture_js_for(true)));
+        let wf_wasm = crate::page(wasm_shell, &explicit_wf).unwrap();
+        assert!(wf_wasm.contains("data-wake=\"[[&quot;fullscreen&quot;,false]]\""));
+
+        // A wasm `activate=interaction` page reading only `width >= 700` emits no `data-wake`,
+        // and one reading `width >= 700` beside `fullscreen` emits only the fullscreen entry on wasm.
+        let width_only = contract::compile(
+            "routes nav\n  home \"/\" render=build activate=interaction\nshape Viewport\n  width: number\ncomponent App\n  resource viewport = exactViewport() as shape Viewport\n  view\n    text (viewport.width >= 700 ? \"wide\" : \"narrow\")\n",
+        )
+        .unwrap();
+        let width_rendered = crate::render_with_at(
+            &width_only,
+            &|| Nothing,
+            Viewport::default(),
+            "/",
+            &site,
+            crate::DEADLINE,
+            crate::Ids::Runtime,
+            crate::Projection::Kernel,
+            0.0,
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(width_rendered.wake, "");
+        let width_wasm = crate::page(wasm_shell, &width_rendered).unwrap();
+        assert!(!width_wasm.contains("data-wake"), "{width_wasm}");
+
+        let cmp_and_full = contract::compile(
+            "routes nav\n  home \"/\" render=build\nshape Viewport\n  width: number\n  fullscreen: bool\ncomponent App\n  resource viewport = exactViewport() as shape Viewport\n  view\n    text (viewport.width >= 700 ? (viewport.fullscreen ? \"wf\" : \"w\") : \"n\")\n",
+        )
+        .unwrap();
+        let cmp_rendered = crate::render_with_at(
+            &cmp_and_full,
+            &|| Nothing,
+            Viewport::default(),
+            "/",
+            &site,
+            crate::DEADLINE,
+            crate::Ids::Any,
+            crate::Projection::Kernel,
+            0.0,
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(cmp_rendered.wake.contains("(width >= 700px)"));
+        assert!(cmp_rendered.wake.contains("\"fullscreen\""));
+        let cmp_wasm = crate::page(wasm_shell, &cmp_rendered).unwrap();
+        assert!(cmp_wasm.contains("data-wake=\"[[&quot;fullscreen&quot;,false]]\""));
+        assert!(!cmp_wasm.contains("700px"), "{cmp_wasm}");
+    }
+
+    #[test]
+    fn any_pointer_and_any_hover_vary_by_device_and_contrast_adds_no_headers() {
+        let page = Viewport::default();
+        let phone = Hints::parse(&[("Sec-CH-UA-Mobile", "?1")]);
+        let desktop = Hints::parse(&[("Sec-CH-UA-Mobile", "?0")]);
+        let none = Hints::parse(&[]);
+
+        let phone_vp = phone.viewport(page);
+        let desktop_vp = desktop.viewport(page);
+        assert_eq!(
+            phone_vp.field("anyPointer"),
+            Some(exact_plan::Value::list(vec![exact_plan::Value::str(
+                "coarse"
+            )]))
+        );
+        assert_eq!(
+            phone_vp.field("anyHover"),
+            Some(exact_plan::Value::str("none"))
+        );
+        assert_eq!(
+            desktop_vp.field("anyPointer"),
+            Some(exact_plan::Value::list(vec![exact_plan::Value::str(
+                "fine"
+            )]))
+        );
+        assert_eq!(
+            desktop_vp.field("anyHover"),
+            Some(exact_plan::Value::str("hover"))
+        );
+
+        let any_pointer_plan = contract::compile(
+            "shape Viewport\n  anyPointer: string[]\ncomponent A\n  resource viewport = exactViewport() as shape Viewport\n  derive touch = viewport.anyPointer.includes(\"coarse\")\n  view\n    text (touch ? \"touch\" : \"mouse\")\n",
+        )
+        .unwrap();
+        let any_pointer_reads = Reads::of(&any_pointer_plan);
+        assert!(any_pointer_reads.any());
+        assert_eq!(
+            any_pointer_reads.headers(),
+            "Vary: Sec-CH-UA-Mobile, User-Agent\r\n"
+        );
+        assert_ne!(
+            any_pointer_reads.class(&phone, page),
+            any_pointer_reads.class(&desktop, page)
+        );
+        assert_eq!(
+            any_pointer_reads.class(&none, page),
+            any_pointer_reads.class(&desktop, page)
+        );
+        assert!(
+            exact_runner::viewport_reads::Reads::of(&any_pointer_plan)
+                .media()
+                .is_none(),
+            "reading anyPointer whole has no wake media query"
+        );
+
+        let any_hover_plan = contract::compile(
+            "shape Viewport\n  anyHover: string\ncomponent A\n  resource viewport = exactViewport() as shape Viewport\n  derive noHover = viewport.anyHover == \"none\"\n  view\n    text (noHover ? \"touch\" : \"mouse\")\n",
+        )
+        .unwrap();
+        let any_hover_reads = Reads::of(&any_hover_plan);
+        assert!(any_hover_reads.any());
+        assert_eq!(
+            any_hover_reads.headers(),
+            "Vary: Sec-CH-UA-Mobile, User-Agent\r\n"
+        );
+        assert_ne!(
+            any_hover_reads.class(&phone, page),
+            any_hover_reads.class(&desktop, page)
+        );
+        assert_eq!(
+            any_hover_reads.class(&none, page),
+            any_hover_reads.class(&desktop, page)
+        );
+        assert_eq!(
+            exact_runner::viewport_reads::Reads::of(&any_hover_plan)
+                .media()
+                .unwrap()[0]
+                .query,
+            "not all and (any-hover: hover)"
+        );
+
+        let contrast = reads(
+            "shape Viewport\n  prefersContrast: string\ncomponent A\n  resource viewport = exactViewport() as shape Viewport\n  view\n    text viewport.prefersContrast\n",
+        );
+        assert!(contrast.headers().is_empty(), "{:?}", contrast.headers());
     }
 }

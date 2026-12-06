@@ -436,6 +436,13 @@ impl StyleValue<'_> {
                 style, expected: "nonnegative finite length in points/px (percentage shape-margin is not implemented in exact2 v1)",
             });
         }
+        // CSS Text 3 §7.2: `letter-spacing: normal` computes to zero.
+        if style == StyleId::LetterSpacing
+            && matches!(self, StyleValue::Text(t)
+                if t.trim_matches(['\t', '\n', '\u{c}', '\r', ' ']).eq_ignore_ascii_case("normal"))
+        {
+            return Ok(0.0);
+        }
         // @ref LLP 1053 G3 — a row CSS gives no negative value refuses a
         // negative number, as it refuses a negative length written as text.
         if calc::nonnegative_row(style) {
@@ -451,7 +458,11 @@ impl StyleValue<'_> {
             StyleValue::Number(n) if (*n as f32).is_finite() => Ok(*n as f32),
             _ => Err(StyleValueError::WrongKind {
                 style,
-                expected: "number",
+                expected: if style == StyleId::LetterSpacing {
+                    "number, length, or normal"
+                } else {
+                    "number"
+                },
             }),
         }
     }
@@ -517,6 +528,10 @@ impl StyleValue<'_> {
         style: StyleId,
         admits_auto: bool,
     ) -> Result<Dimension, StyleValueError> {
+        if matches!(self, StyleValue::Text(text) if crate::position_try::anchor::refuses_bound(style, text))
+        {
+            return Err(StyleValueError::BadAnchorInset { style });
+        }
         let value = match self {
             StyleValue::Number(n) if (*n as f32).is_finite() => Ok(Dimension::Points(*n as f32)),
             StyleValue::Percent(p) if (*p as f32).is_finite() => Ok(Dimension::Percent(*p as f32)),
@@ -777,7 +792,7 @@ pub(crate) fn parse_pixel_length(token: &str) -> Option<f32> {
 }
 
 /// A finite CSS number token, before a property's unit conversion and range check.
-pub(crate) fn parse_css_number(number: &str) -> Option<f64> {
+pub fn parse_css_number(number: &str) -> Option<f64> {
     // Rust floats accept spellings outside CSS number tokens. Check the
     // decimal/exponent grammar before the range-preserving conversion.
     let unsigned = number.strip_prefix(['+', '-']).unwrap_or(number);
@@ -931,27 +946,12 @@ impl ColorValue {
     /// `light-dark()` of two legacy colours; a reference is not valid inside
     /// one (LLP 1095 D1).
     pub(crate) fn parse_pair(text: &str) -> Option<ColorValue> {
-        let inner = text.trim().strip_prefix("light-dark(")?.strip_suffix(')')?;
-        let comma = top_level_comma(inner)?;
+        let (light, dark) = exact_color::light_dark(text.trim())?;
         Some(ColorValue::LightDark(
-            Color::parse(&inner[..comma])?,
-            Color::parse(&inner[comma + 1..])?,
+            Color::parse(light)?,
+            Color::parse(dark)?,
         ))
     }
-}
-
-/// The comma between two colours, not one inside an `rgb()`.
-pub(crate) fn top_level_comma(inner: &str) -> Option<usize> {
-    let mut depth = 0;
-    inner.find(|c| {
-        match c {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            ',' if depth == 0 => return true,
-            _ => {}
-        }
-        false
-    })
 }
 
 impl From<Color> for ColorValue {
@@ -1434,9 +1434,7 @@ pub(crate) fn style_in_block(
     arena.mac_menu_layout(slot, &style, &env, &mut s);
     crate::segmented::apply(arena, slot, &mut s);
     crate::replaced::apply_zoom(arena, slot, &mut s);
-    if direction == Direction::Rtl {
-        sides::mirror_unsaid(arena.style(slot), &mut s);
-    }
+    sides::place_pairs(arena.style(slot), direction, &mut s);
     crate::grouped::apply_card_margins(arena, slot, &mut s);
     // After the mirror: a table's sides are what they cancel, physically.
     prose::apply(arena, slot, &mut s);

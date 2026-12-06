@@ -66,8 +66,11 @@ mod decode_tests;
 #[cfg(test)]
 #[path = "image/destination_tests.rs"]
 mod destination_tests;
+#[path = "image/journal.rs"]
+mod journal;
 #[path = "image/jpeg.rs"]
 mod jpeg_decode;
+use journal::{passing, refusal_text, RefusalJournal};
 #[path = "image/order.rs"]
 pub(crate) mod order;
 #[path = "image/package.rs"]
@@ -77,7 +80,7 @@ mod package;
 mod priority_tests;
 #[path = "image/plan.rs"]
 mod sizing;
-use sizing::{drawn_pixels, plain_box, plan_view, resize_changes_view, PARTS};
+use sizing::{drawn_pixels, plain_box, plan_view, resize_changes_view, view_fits, Parked, PARTS};
 #[cfg(test)]
 use sizing::{drawn_size, plan, resize_changes_decode};
 pub(crate) mod sampling;
@@ -245,34 +248,6 @@ fn source_hash(source: &str) -> u64 {
     hasher.finish()
 }
 
-/// The core's refusal as an image's `error` says it (Apple's names).
-fn refusal_text(refusal: Refusal) -> &'static str {
-    match refusal {
-        Refusal::Overflow => "overflow",
-        Refusal::InvalidDimensions => "invalid dimensions",
-        Refusal::EncodedLimit => "encoded limit",
-        Refusal::HeaderLimit => "header limit",
-        Refusal::SourcePixels => "source pixels",
-        Refusal::TooLarge => "too large",
-        Refusal::Budget => "budget",
-        Refusal::QueueFull => "queue full",
-        Refusal::SubscriberLimit => "subscriber limit",
-        Refusal::ConflictingMetadata => "conflicting metadata",
-        Refusal::Paused => "paused",
-        Refusal::Shutdown => "shutdown",
-        Refusal::Stale => "stale",
-        Refusal::ActualExceedsReservation => "actual exceeds reservation",
-        Refusal::DecodeFailed => "decode failed",
-    }
-}
-/// A refusal that asking again in a later pass may get past: no `error`.
-fn passing(refusal: Refusal) -> bool {
-    matches!(
-        refusal,
-        Refusal::Budget | Refusal::QueueFull | Refusal::Paused | Refusal::Stale
-    )
-}
-
 /// A source's first picture has landed, or it failed for good: its view's
 /// `load`, or its `error` with the reason, waiting for the presenter, which
 /// sends it if the view is still that node (`key`, packed) with that source,
@@ -373,6 +348,9 @@ pub struct Images {
     poll_order: Vec<(u64, ViewId)>,
     /// D6 reveal coordinator (ready delivery staging, 4 ms frame wait, metrics).
     pub(crate) reveal: reveal::RevealState,
+    /// Per-assignment refusal journal (write-only from refusal points; never
+    /// read by decode, cache, reveal, wait, or draw logic).
+    journal: RefusalJournal,
 }
 
 /// Accepted pixels and natural size, or explicit empty-source removal.
@@ -422,14 +400,24 @@ impl Images {
             source_orders: Default::default(),
             poll_order: Vec::new(),
             reveal: Default::default(),
+            journal: RefusalJournal::default(),
         }
     }
     pub(crate) fn generation(&self) -> u64 {
         self.generation
     }
+    pub(crate) fn enable_journal(&mut self) {
+        self.journal.enable();
+    }
+    pub(crate) fn take_journal(&mut self) -> Vec<String> {
+        self.journal.take()
+    }
     pub(crate) fn candidate(&self, assets: Assets) -> Self {
         let mut images = Self::make(assets, self.backend.clone());
         images.package.inherit(&self.package);
+        if self.journal.is_enabled() {
+            images.enable_journal();
+        }
         images
     }
     /// Size the decoded-image budget to the screen, as the Apple host does
@@ -734,8 +722,8 @@ impl Images {
                     let status = self.backend.session.status(request);
                     // (A decode that failed for good is its `error`, out of view too.)
                     if status == Some(RequestStatus::Failed(Refusal::DecodeFailed)) {
-                        let message = refusal_text(Refusal::DecodeFailed).into();
-                        self.load_events.extend(view.settle(*id, Some(message)));
+                        self.journal
+                            .fail(&mut self.load_events, *id, view, Refusal::DecodeFailed);
                     }
                     if !view.displayed || status != Some(RequestStatus::Decoding) {
                         self.backend.cancel(request);
@@ -902,9 +890,14 @@ impl Images {
         self.bitmaps.remove(&id);
         self.package.forget(id);
         self.load_events.retain(|e| e.id != id);
+        self.journal.forget(id);
     }
     /// Consume bounded completions and retry metadata/decode admission once.
     pub fn poll(&mut self) -> Vec<Report> {
+        self.poll_pass(true)
+    }
+    /// One pass of [`Images::poll`]; a second follows part (3) of the budget-wait rule.
+    fn poll_pass(&mut self, allow_release: bool) -> Vec<Report> {
         self.backend.drain_wake();
         if !self.canvas_reads.is_empty() {
             self.start_canvas_reads();
@@ -953,6 +946,7 @@ impl Images {
         }
         self.poll_order.sort_unstable();
         let mut reports = Vec::new();
+        let mut waiting = Vec::new();
         let device_scale = self.scale;
         for idx in 0..self.poll_order.len() {
             let (ord, id) = self.poll_order[idx];
@@ -1066,8 +1060,7 @@ impl Images {
                     Err(e) => {
                         view.refusal = Some(e);
                         if !passing(e) {
-                            self.load_events
-                                .extend(view.settle(id, Some(refusal_text(e).into())));
+                            self.journal.fail(&mut self.load_events, id, view, e);
                         }
                         continue;
                     }
@@ -1107,8 +1100,8 @@ impl Images {
                         && view.retries >= RETRY_AFTER.len();
                     if !transient || spent {
                         let message = self.backend.message(source);
-                        let message = message.unwrap_or_else(|| refusal_text(e).into());
-                        self.load_events.extend(view.settle(id, Some(message)));
+                        self.journal
+                            .settle(&mut self.load_events, id, view, e, None, message);
                     }
                     continue;
                 }
@@ -1147,8 +1140,8 @@ impl Images {
                 if let Some((request, _)) = view.request {
                     let status = self.backend.session.status(request);
                     if status == Some(RequestStatus::Failed(Refusal::DecodeFailed)) {
-                        let message = refusal_text(Refusal::DecodeFailed).into();
-                        self.load_events.extend(view.settle(id, Some(message)));
+                        self.journal
+                            .fail(&mut self.load_events, id, view, Refusal::DecodeFailed);
                     }
                     if status != Some(RequestStatus::Decoding) {
                         self.backend.cancel(request);
@@ -1164,8 +1157,8 @@ impl Images {
             view.no_destination = false;
             // Ask for the intended bucket first: a cache hit requires no new
             // output/scratch reservation. Only a real budget wait downsizes.
-            let mut admission_budget = SESSION_BYTES;
-            if let Some((request, pixels)) = view.request {
+            let (mut admission_budget, mut wait_budget) = (SESSION_BYTES, false);
+            if let Some((request, _)) = view.request {
                 let staged = (view.accepted != Some(request))
                     .then(|| self.reveal.take_staged(request))
                     .flatten();
@@ -1212,23 +1205,11 @@ impl Images {
                             view.requested_demand = None;
                             // A decode that fails for good (others are asked again below).
                             if e == Refusal::DecodeFailed {
-                                self.load_events
-                                    .extend(view.settle(id, Some(refusal_text(e).into())));
+                                self.journal.fail(&mut self.load_events, id, view, e);
                             }
                             continue;
                         }
-                        Some(RequestStatus::WaitingBudget) => {
-                            // Once the decodes in flight land it may fit, at the
-                            // size it asked for: only what views hold shrinks it.
-                            admission_budget =
-                                admission_budget.min(self.backend.session.unheld_bytes());
-                            let smaller = plan_view(header, view, scale, admission_budget);
-                            if smaller.as_ref().is_ok_and(|p| p.pixels != pixels) {
-                                self.backend.cancel(request);
-                                view.request = None;
-                                view.requested_demand = None;
-                            }
-                        }
+                        Some(RequestStatus::WaitingBudget) => wait_budget = true,
                         None => {
                             self.backend.forget(request);
                             view.request = None;
@@ -1271,14 +1252,25 @@ impl Images {
                     view.requested_demand = None;
                 }
             }
+            if let Some((request, _)) = view.request.filter(|_| wait_budget) {
+                let peak = view.requested_demand.unwrap().cost.peak().unwrap();
+                match sizing::parked(&self.backend.session, peak, |l| view_fits(header, view, l)) {
+                    Parked::Wait(_) if allow_release => waiting.push((id, header, peak)),
+                    Parked::Hold | Parked::Wait(None) => {}
+                    Parked::Replace(l) | Parked::Wait(Some(l)) => {
+                        admission_budget = SESSION_BYTES.min(l);
+                        self.backend.cancel(request);
+                        (view.request, view.requested_demand) = (None, None);
+                    }
+                }
+            }
             if view.request.is_none() && !matches!(view.refusal, Some(Refusal::DecodeFailed)) {
                 let decode = match plan_view(header, view, scale, admission_budget) {
                     Ok(plan) => plan,
                     Err(e) => {
                         view.refusal = Some(e);
                         if !passing(e) {
-                            self.load_events
-                                .extend(view.settle(id, Some(refusal_text(e).into())));
+                            self.journal.fail(&mut self.load_events, id, view, e);
                         }
                         continue;
                     }
@@ -1302,6 +1294,8 @@ impl Images {
                 let decode = held
                     .filter(|p| *p != decode.pixels)
                     .and_then(|p| png_decode::DecodePlan::new(header, (p.width, p.height)).ok())
+                    .map(|p| p.for_budget(admission_budget))
+                    .filter(|p| p.storage() == decode.storage())
                     .filter(|p| p.peak_bytes() <= admission_budget)
                     .unwrap_or(decode);
                 // No whole picture to share: one that a box clips to itself
@@ -1370,8 +1364,13 @@ impl Images {
                         view.refusal = Some(e);
                         // One asking again cannot get past: its `error`.
                         if !passing(e) {
-                            self.load_events
-                                .extend(view.settle(id, Some(refusal_text(e).into())));
+                            let budget = demand
+                                .cost
+                                .peak()
+                                .ok()
+                                .map(|needs| (needs, self.backend.session.budget()));
+                            self.journal
+                                .settle(&mut self.load_events, id, view, e, budget, None);
                         }
                     }
                 }
@@ -1391,6 +1390,9 @@ impl Images {
                 view.displayed_source.clear();
                 view.size_reported = false;
             }
+        }
+        if allow_release && !waiting.is_empty() && self.release_parked(&waiting) {
+            reports.extend(self.poll_pass(false));
         }
         self.loaded = self
             .views
@@ -1431,6 +1433,7 @@ impl Images {
         self.source_orders.clear();
         self.poll_order.clear();
         self.reveal.reset();
+        self.journal.clear();
     }
     #[cfg(unix)]
     pub(crate) fn wake_fd(&self) -> std::os::fd::RawFd {

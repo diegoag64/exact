@@ -38,8 +38,11 @@ struct AimedGradient {
 final class TextSpecs {
     var rasterKey: TextRasterKey?
     var rasterSpec: Spec?
-    var cached: Spec? { didSet { headroom = nil; if cached == nil { cachedKey = nil; needsTint = nil } } }
+    var cached: Spec? { didSet { headroom = nil; cachedHash = nil; if cached == nil { cachedKey = nil; needsTint = nil } } }
+    var cachedHash: Int?
     var cachedKey: TextSpecKey?
+    /// Plain-text `Spec` template kept across words-only updates (e.g. recycled rows with identical style).
+    var specTemplate: (spec: Spec, key: TextSpecKey, epoch: UInt32, global: UInt64)?
     var needsTint: Bool?
     var headroom: Float?
     var raster: TextInk?
@@ -52,6 +55,7 @@ final class TextSpecs {
     /// and, while they sit in the view with no box, the box's place and size
     /// they were last placed for (`NodeView.placeTextRaster`).
     var inkFrame = CGRect.zero, placedAt = CGPoint.zero, placedSize = CGSize.zero
+    var hasNumeralRoll = false, hasStoredTextHeadroom = false
     /// What the shown pixels answer for in the paragraph's box, whether they
     /// are a band of it, the ink they were painted from (`TextRasterImage.ink`)
     /// and the room they serve (`TextRasterKey.room`).
@@ -111,13 +115,18 @@ final class NodePaintExtras {
     var aimedGradient: AimedGradient?
     /// `box-shadow` and the clip it casts outside (`BoxShadow.swift`).
     var shadowCaster: ShadowCaster?
+    /// Whether `NodeView.layer` itself casts a lone outer `box-shadow` (`BoxShadow.swift`).
+    var hasOwnBoxShadow = false
     /// Inset `box-shadow`s (LLP 1077 D4).
     var insetCaster: InsetShadowCaster?
     /// Whether this node owns an attached SVG scene root (`SvgLink.rootName`).
     var hasSvgScene = false
+    /// An SVG scene kept across row recycling (`NodePool`) so identical icons skip layer rebuilds.
+    var parkedSvgScene: AnyObject?
 }
 
 final class NodeExtras {
+    var storedAccessibilityTraits: UIAccessibilityTraits = []
     /// The scroll view that scrolls its overflow other than its own: the page's, a route's page or a dialog's sheet
     /// (`KeyboardDrag.bind`).
     weak var pageScroller: UIScrollView?
@@ -240,6 +249,8 @@ final class NodeExtras {
     var materialInteractive: Bool = false
     var materialTint: CGColor?
     var hiddenBeforePlacement = false
+    var storedAccessibilityLabel: String?
+    var storedAccessibilityIdentifier: String?
     var placementHidden = false
     var materialView: UIVisualEffectView?
     /// While a pull-down's menu has this invoker (`MenuButton`), its fill is
@@ -328,7 +339,41 @@ extension NodeView {
     var textRasterSpec: Spec? { get { specs?.rasterSpec } set { if newValue != nil || specs != nil { textMore.rasterSpec = newValue } } }
     var cachedTextSpec: Spec? { get { specs?.cached } set { if newValue != nil || specs != nil { textMore.cached = newValue } } }
     var cachedTextSpecKey: TextSpecKey? { get { specs?.cachedKey } set { if newValue != nil || specs != nil { textMore.cachedKey = newValue } } }
+    var cachedSpecTemplate: (spec: Spec, key: TextSpecKey, epoch: UInt32, global: UInt64)? {
+        get { specs?.specTemplate }
+        set { if newValue != nil || specs != nil { textMore.specTemplate = newValue } }
+    }
     var cachedNeedsTint: Bool? { get { specs?.needsTint } set { if newValue != nil || specs != nil { textMore.needsTint = newValue } } }
+    /// Fast path when `applyStyle` receives an unchanged `NodeStyle` on a recycled or updated view.
+    func skipUnchangedStyle(_ s: NodeStyle) -> Bool {
+        guard styleApplied, style == s, !hasBoxFilter, materialView == nil, vibrancyView == nil, scroll == nil,
+              s["filter"] == nil, s["backdrop_filter"] == nil, s["mask_image"] == nil, s["clip_path"] == nil,
+              s["background_image"] == nil, superview !== presenter?.root else { return false }
+        if s["display"]?.string == "none" || s["visibility"]?.string == "hidden" { isHidden = hostHidden }
+        if kind == "image" || symbolView != nil { updateSymbol() }
+        if textArea != nil { styleTextArea() }; if field != nil { applyFieldStyle() }
+        if !boxLayerDisplayed || drawsPaint || (kind == "image" && symbolView == nil) || firstDraw != nil { setNeedsDisplay() }
+        return true
+    }
+    /// Whether resizing this view's bounds requires `NodeLayer.display()` instead of plain `CALayer` / `boxBorder` sizing.
+    func handleBoundsResize(from oldSize: CGSize) {
+        guard oldSize != bounds.size else { return }
+        let clampedRadius = layer.cornerRadius > 0
+            && (min(oldSize.width, oldSize.height) < layer.cornerRadius * 2 + 1 || min(bounds.width, bounds.height) < layer.cornerRadius * 2 + 1)
+        if !boxLayerDisplayed || boxResizeDisplay || drawsPaint || kind == "image" || scroll != nil || clampedRadius || firstDraw != nil {
+            setNeedsDisplay()
+            return
+        }
+        if let b = boxBorder, !(b is CAShapeLayer), b.frame != bounds {
+            if Presenter.animationMayBeOpen {
+                b.frame = bounds
+            } else {
+                CATransaction.begin(); CATransaction.setDisableActions(true)
+                b.frame = bounds
+                CATransaction.commit()
+            }
+        }
+    }
     var cachedTextHeadroom: Float? { get { specs?.headroom } set { if newValue != nil || specs != nil { textMore.headroom = newValue } } }
     var textRaster: TextInk? { get { specs?.raster } set { if newValue != nil || specs != nil { textMore.raster = newValue } } }
     var textRasterLayer: CALayer? { get { specs?.rasterLayer } set { if newValue != nil || specs != nil { textMore.rasterLayer = newValue } } }
@@ -410,6 +455,7 @@ extension NodeView {
     var boxPattern: (any GradientPatterning)? { get { paintExtras?.boxPattern } set { if newValue != nil || paintExtras != nil { paintMore.boxPattern = newValue } } }
     var aimedGradient: AimedGradient? { get { paintExtras?.aimedGradient } set { if newValue != nil || paintExtras != nil { paintMore.aimedGradient = newValue } } }
     var shadowCaster: ShadowCaster? { get { paintExtras?.shadowCaster } set { if newValue != nil || paintExtras != nil { paintMore.shadowCaster = newValue } } }
+    package var hasOwnBoxShadow: Bool { get { paintExtras?.hasOwnBoxShadow ?? false } set { if newValue || paintExtras != nil { paintMore.hasOwnBoxShadow = newValue } } }
     var insetCaster: InsetShadowCaster? { get { paintExtras?.insetCaster } set { if newValue != nil || paintExtras != nil { paintMore.insetCaster = newValue } } }
     package var hasSvgScene: Bool { get { paintExtras?.hasSvgScene ?? false } set { if newValue || paintExtras != nil { paintMore.hasSvgScene = newValue } } }
     package var clipBox: PlainView? { get { extras?.clipBox } set { if newValue != nil || extras != nil { more.clipBox = newValue } } }

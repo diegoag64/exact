@@ -970,6 +970,10 @@ component App
       text \"\" testId=\"blank\"
       row testId=\"empty-row\"
         text \"\"
+      row testId=\"around\"
+        text \"x\" testId=\"paragraph\"
+          text \"run\"
+      text testId=\"bare\"
 
 test \"reads text, values, checked, and descendants like agent-test\"
   expect text \"field\" == \"hello\"
@@ -980,6 +984,9 @@ test \"reads text, values, checked, and descendants like agent-test\"
   expect text \"btn\" == \"Toggle\"
   expect text \"blank\" == \"\"
   expect text \"empty-row\" == \"\"
+  expect text \"paragraph\" == \"x\"
+  expect text \"around\" == \"x\"
+  expect text \"bare\" == \"\"
   type \"field\" \"world\"
   tap \"btn\"
   expect text \"field\" == \"world\"
@@ -999,6 +1006,12 @@ test \"reads text, values, checked, and descendants like agent-test\"
     );
     assert!(lines.iter().any(|l| l == "view \"field\" -"), "{lines:?}");
     assert!(lines.iter().any(|l| l == "view \"row-1\" -"), "{lines:?}");
+    // A paragraph's line is its own value, and a text with none has `-`.
+    assert!(
+        lines.iter().any(|l| l == "view \"paragraph\" \"x\""),
+        "{lines:?}"
+    );
+    assert!(lines.iter().any(|l| l == "view \"bare\" -"), "{lines:?}");
 
     // Mismatched field value or descendant text still fails and retains `; the runner shows`.
     let bad = format!("{source}\ntest \"wrong field\"\n  expect text \"field\" == \"nope\"\n");
@@ -1064,4 +1077,20 @@ fn no_expectation_holds_once_the_run_has_ended() {
         "{}",
         unmet.summary
     );
+}
+
+#[test]
+fn dotted_state_record_is_observed_without_stopping_delivery() {
+    let source = r#"component App
+  state n = 1
+  view
+    text "Ok"
+test "record"
+  expect state.badge == 3
+  expect state n == 1
+"#;
+    let s = script::scripted("record", source, None).unwrap().remove(0);
+    assert!(s.delivery.stopped.is_none(), "{:?}", s.delivery.stopped);
+    assert!(matches!(s.items.first(), Some(script::Item::Observe(_))));
+    crate::expectations(&s).unwrap();
 }

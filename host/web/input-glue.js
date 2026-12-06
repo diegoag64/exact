@@ -1,6 +1,6 @@
-import { navigation, clickFromInput, suppressPointerClick, focusStack, openLayers, viewChildren, viewParent, knowsPopoverOpen, withOpenPopovers, cleanURL } from './navigation.js';
-import { dragEvent } from './drag-in.js';
-import { performShortcut, replayShortcuts } from './shortcut-keys.js';
+import { navigation, clickFromInput, suppressPointerClick, focusStack, openLayers, viewChildren, knowsPopoverOpen, withOpenPopovers, linkDestination } from './navigation.js';
+import { dragEvent, installPreGlueDropGuard } from './drag-in.js';
+import { performShortcut, replayShortcuts, radioUsable, roveAllowed, rove, radioStops, radioArrow, openMenuButton } from './shortcut-keys.js';
 // Input-only glue: loaded after the baked first pixel, independently of data readiness.
 import "./prompt-glue.js"; // a prompt's Return
 import "./alert-message.js"; // a grouped alert's message box
@@ -21,7 +21,7 @@ const hearsPress = el => (el.exactHandlers ?? el.dataset?.exactOn?.split(" "))?.
  * JS target's `data-exact-on`). */
 const pressesByKey = el => !el.matches("button, a[href], input, select, textarea, summary")
   && hearsPress(el);
-/** The modifiers an event holds, as a chord prefix (a pointer record's last field; glue.js's press writes the same). */
+/** The modifiers an event holds, as a chord prefix. */
 const modifiers = e => (e.shiftKey ? "Shift+" : "") + (e.ctrlKey ? "Control+" : "") + (e.altKey ? "Alt+" : "") + (e.metaKey ? "Meta+" : "");
 /** A `DragEvent`'s point line: from the content box, then from the viewport (LLP 1094.000 D18), and the modifiers. */
 const dragLine = (el, e) => `${pointerLine(el, e).split(",").slice(0, 2)},${e.clientX},${e.clientY},${modifiers(e)}`;
@@ -31,43 +31,7 @@ function pointerLine(el, e, lifted = false, button = e.button ?? -1) {
   const sx = el.offsetWidth ? r.width / el.offsetWidth : 1, sy = el.offsetHeight ? r.height / el.offsetHeight : 1;
   const left = parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft), top = parseFloat(cs.borderTopWidth) + parseFloat(cs.paddingTop);
   const type = e.pointerType === "pen" || e.pointerType === "touch" ? e.pointerType : "mouse";
-  return `${(e.clientX - r.left) / (sx || 1) - left},${(e.clientY - r.top) / (sy || 1) - top},${button},${lifted ? 0 : e.buttons},${lifted ? 0 : Math.min(1, Math.max(0, e.pressure || 0))},${type},${e.pointerId ?? 1},${e.clientX},${e.clientY},${modifiers(e)}`;
-}
-/** @ref LLP 1116.004 D5.2 — a `radiogroup` of `radio`s, a value chosen from a few (the segmented
- * control the shell draws), keyed as WAI-ARIA's radio group and a native one: one Tab stop, its
- * checked eligible radio or else its first eligible one on entry, set as Tab goes down, before the browser moves the
- * focus; and the arrows move the choice, to the next or previous radio, wrapping and past
- * disabled ones (Left and Right mirrored right to left), focused and pressed. */
-const radiosOf = group => viewChildren(group).filter(el => el.getAttribute?.("role") === "radio");
-// Eligible as LLP 1166.000 D1 has it; the box test stands where a browser has no `checkVisibility`.
-const radioUsable = el => !el.disabled && el.getAttribute("aria-disabled") !== "true" && !el.closest("[inert]")
-  && el.checkVisibility?.({ visibilityProperty: true }) !== false && el.getClientRects().length > 0;
-// Both renderers keep authored updates here, even when the DOM already has roving's -1.
-const roveAllowed = el => {
-  if (el.exactAuthoredTabIndex === undefined) el.exactAuthoredTabIndex = el.getAttribute("tabindex");
-  return !(Number(el.exactAuthoredTabIndex) < 0);
-};
-const rove = (all, stop) => {
-  for (const r of all) if (roveAllowed(r)) r.tabIndex = r === stop ? 0 : -1;
-};
-function radioStops(root) {
-  for (const group of root.querySelectorAll('[role="radiogroup"]')) {
-    const all = radiosOf(group), live = all.filter(r => radioUsable(r) && roveAllowed(r)), at = document.activeElement;
-    rove(all, all.includes(at) ? at : live.find(r => r.getAttribute("aria-checked") === "true") ?? live[0]);
-  }
-}
-/** An arrow on a radio group's radio moves its choice; whether it did. */
-function radioArrow(root, event) {
-  const el = event.target, group = viewParent(el);
-  if (el?.getAttribute?.("role") !== "radio" || group?.getAttribute?.("role") !== "radiogroup" || !root.contains(group)) return false;
-  const rtl = getComputedStyle(group).direction === "rtl";
-  const step = { ArrowDown: 1, ArrowUp: -1, ArrowRight: rtl ? -1 : 1, ArrowLeft: rtl ? 1 : -1 }[event.key];
-  if (!step) return false;
-  event.preventDefault();
-  const all = radiosOf(group), live = all.filter(r => r === el || radioUsable(r));
-  const next = live[(live.indexOf(el) + step + live.length) % live.length];
-  if (next !== el) { rove(all, next); next.focus(); clickFromInput(next, event.isTrusted); }
-  return true;
+  return `${(e.clientX - r.left) / (sx || 1) - left},${(e.clientY - r.top) / (sy || 1) - top},${button},${lifted ? 0 : e.buttons},${lifted ? 0 : Math.min(1, Math.max(0, e.pressure || 0))},${type},${e.pointerId ?? 1},${e.clientX},${e.clientY},${modifiers(e)},${e.type !== "contextmenu" && e.isPrimary === true}`;
 }
 /** @ref LLP 1115.000 D4.5 — a `tablist`'s tabs and a `menu`'s items (a chooser's too, drawn as a menu) move by the
  * arrow keys, as WAI-ARIA's patterns give the roles and a web developer expects of them: Left and Right along a tablist
@@ -171,6 +135,16 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
   // Every holder is fixed before any down runs, as the native hosts fix the
   // path: a node a handler further in disables or removes still hears the up.
   if (WASM_HOST) root.addEventListener("pointerdown", e => { const path = e.composedPath(); for (const n of path) n.exactPointerDown?.(e, true); for (const n of path) n.exactPointerDown?.(e, false); }, true);
+  // Each holding element's end handler, with its contacts. A down anywhere in the document that reuses a held id first
+  // cancels that stale contact on every holder, innermost first (pointer.js `cancelStale`, the JS target's).
+  const holders = new Map();
+  let holdOrder = 0;
+  if (WASM_HOST) document.addEventListener("pointerdown", e => {
+    if (e.pointerId === undefined) return; // a scripted `Event` is no pointer's
+    const stale = [], cancel = { type: "pointercancel", pointerId: e.pointerId };
+    for (const [up, contacts] of holders) { const c = contacts.get(e.pointerId); if (c) stale.push([c.seq, up]); }
+    for (const [, up] of stale.sort((a, b) => a[0] - b[0])) up(cancel, true);
+  }, true);
   // @ref LLP 1038 §7 — a plain click on a same-origin link to a declared
   // route stays in this document: a link with its own `press` navigates by
   // it; any other goes to the root's `navigate` handler, as popstate does.
@@ -178,9 +152,8 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
   // D4.3), as Back is its own `back`: a link to a route never reloads the page.
   // A modified or other-button click, a `target` or `download`, is the
   // browser's alone — a pressing link's press does not also run — and so are
-  // other origins and undeclared paths (a file). A link to a fragment is a
-  // location too (LLP 1153 D5): `href="#moves"` is the visit shown, read from
-  // the attribute, since the shell's `<base href="/">` resolves it to `/`.
+  // other origins and undeclared paths (a file). A fragment or query refers
+  // to the shown visit (LLP 1153 D5), which may differ from the address bar.
   // The page's own `exact` names the route table and the root's handler.
   if (WASM_HOST) document.addEventListener("click", event => {
     const a = event.target.closest?.("a[href]");
@@ -188,8 +161,8 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
     const press = a.exactHandlers?.includes("press");
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey
       || (a.target && a.target !== "_self") || a.hasAttribute("download")) { if (press) event.stopPropagation(); return; }
-    const shown = navigation.entry?.url ?? location.pathname + location.search, href = cleanURL(a.getAttribute("href") ?? "");
-    const url = new URL(href[0] === "#" ? shown.split("#")[0] + href : a.href, location.href), to = url.pathname + url.search, here = navigation.entry ? navigation.samePage(to) : to === shown.split("#")[0];
+    const shown = navigation.entry?.url ?? location.pathname + location.search;
+    const url = linkDestination(a, shown), to = url.pathname + url.search, here = navigation.entry ? navigation.samePage(to) : to === shown.split("#")[0];
     // (A JS-target page with no GPU surface writes nothing in: its route table is its own.)
     const { wasm, writeIn = () => 0, navigate, go } = globalThis.exact;
     if (url.origin !== location.origin || wasm.exact_route_match(writeIn(to)) !== 1) return;
@@ -223,6 +196,7 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
     const el = event.target;
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key === "Process" || event.metaKey || event.ctrlKey || event.altKey || !ready()) return;
     if (RADIO_GROUPS && radioArrow(root, event) || ROVING && (roveArrow(root, event) || typeAhead(root, event)) || event.repeat) return;
+    if (ROVING && openMenuButton(root, event, ready)) return;
     // @ref LLP 1115.000 D4.14 — Space holds a `<button>` down until its keyup,
     // when the browser clicks it. Its press shows meanwhile, as under a pointer:
     // the unsaid dim, a native button's highlight, a `-exact-press-scale`, a pressed paint.
@@ -653,10 +627,15 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
     markPressed(el, down);
     const current = targets(el, state);
     refreshPaint(el, state);
-    const timings = parsePressTiming(ownPress(el, "--exact-press-timing"));
+    const inTimings = parsePressTiming(ownPress(el, "--exact-press-timing-in"));
+    const timings = (down ? inTimings : null)
+      ?? parsePressTiming(ownPress(el, "--exact-press-timing"));
+    const native = nativeButton(el);
     for (const property of new Set([...state.tracks.keys(), ...current])) {
+      // Only a native button's opacity and transforms can take timing from the authored transition.
+      const nativeSnap = native && (!inTimings || property === "background-color" || property === "color");
       const timing = property === "button" || property === "dim" ? DEFAULT_TIMING
-        : timings ? timings[property] : nativeButton(el) ? null : DEFAULT_TIMING;
+        : timings ? timings[property] : nativeSnap ? null : DEFAULT_TIMING;
       moveTrack(el, state, property, Number(down && current.includes(property)), agentMode ? null : timing);
     }
     if (down && !agentMode) state.frame = requestAnimationFrame(() => {
@@ -726,7 +705,8 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
     // state and the rows that state shows, by their
     // wire names: a press's paint rows (`:active` lowered to them), else the state look's rows in the looks sheet
     // (its `[data-exact-held~=…]` rule). The rows' places are the server's to join, from the source map.
-    const WIRE = { "--exact-press-translate": "press_translate", "--exact-press": "press_scale", "--exact-press-background-color": "press_background_color", "--exact-press-color": "press_color", "--exact-press-opacity": "press_opacity", "--exact-press-opacity-to": "press_opacity_to" };
+    const timingProperty = "--exact-press-timing-in", timingRow = "press_transition";
+    const WIRE = { "--exact-press-translate": "press_translate", "--exact-press": "press_scale", "--exact-press-background-color": "press_background_color", "--exact-press-color": "press_color", "--exact-press-opacity": "press_opacity", "--exact-press-opacity-to": "press_opacity_to", [timingProperty]: timingRow };
     // `ask`: the runner's agent (the wasm page): the rows as `layout` says the press's own (its D7 rows, `:active`
     // lowered to them) or its look's, each with the token it read (LLP 1121 D8, stage 9 E). Without one (the JS
     // target) they are the CSS the page holds, a varying token named where modes.js knows it. Either names the node
@@ -738,9 +718,14 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
       const view = /^\d+$/.test(el.dataset?.view ?? "") ? Number(el.dataset.view) : globalThis.$exactViewId?.(el) ?? null;
       const node = ask && view != null ? ask({ op: "node", id: view, plan: true }) : null;
       if (node && !node.error) {
-        const own = held.state === "active" ? Object.fromEntries(Object.entries(node.style ?? {}).filter(([name]) => Object.values(WIRE).includes(name)))
+        const own = held.state === "active" ? Object.fromEntries(Object.entries(node.style ?? {}).filter(([name]) => name !== timingRow && Object.values(WIRE).includes(name)))
           : node.looks?.[held.state === "hover" ? "hover" : "focus_visible"] ?? {};
         const rows = Object.entries(own).map(([name, row]) => ({ name, value: row.value, ...(row.token ? { token: row.token } : {}) }));
+        // The runner summarizes transition rows. Read the map the web press actually plays.
+        if (held.state === "active") {
+          const value = el.style.getPropertyValue(timingProperty).trim();
+          if (value) rows.push({ name: timingRow, value });
+        }
         return { held: { state: held.state, node: view, site: node.site ?? null, instance: node.instance ?? [], rows } };
       }
       const rows = [];
@@ -1214,9 +1199,8 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
       // click there, a press the platforms do not make. LLP 1056 §3 stage 3 —
       // `pointermove`: a free pointer over the node (no button down), or the
       // held one anywhere, at most once a frame, the latest. Each carries the
-      // `PointerEvent` record (`offsetX,offsetY,button,buttons,pressure,pointerType,
-      // pointerId,` the modifiers held, from the content box): `fire(29, r)` is down, 30 up, 31 a
-      // move and 65 a cancel. The JS target's pointer.js is the same rule.
+      // `PointerEvent` record (runner/src/runner/pointer.rs). `fire(29, r)` is down, 30 up,
+      // 31 a move and 65 a cancel. The JS target's pointer.js is the same rule.
       pointer(el, on, fire) {
         const contacts = new Map(), hover = { move: null, spent: false };
         let frame = 0;
@@ -1236,14 +1220,25 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
           if (!c.spent) { c.spent = true; flushOne(c); }
           if (!frame) frame = requestAnimationFrame(tick);
         };
-        // While held: each contact's owner moves, and every holder's latest point (for blur cancel).
-        const heldMove = e => { const c = contacts.get(e.pointerId); if (!c) return; c.last = e; if (c.owner) moved(c, e); };
+        // While held: each contact's owner moves, and every holder's latest point (for blur cancel). A mouse or pen
+        // move with no button down comes after a lift no document listener heard: the pending held move goes out, and
+        // the move itself is hover.
+        const heldMove = e => {
+          const c = contacts.get(e.pointerId);
+          if (!c) return;
+          if (e.buttons === 0 && e.pointerType !== "touch") return flushOne(c);
+          c.last = e;
+          if (c.owner) moved(c, e);
+        };
         const ends = [["pointerup", document], ["pointercancel", document], ["lostpointercapture", document], ["pointerout", document], ["blur", window]];
         const detach = () => {
           for (const [type, target] of ends) target.removeEventListener(type, up, target === document);
           document.removeEventListener("pointermove", heldMove, true);
+          holders.delete(up);
         };
-        const up = e => {
+        // `stale`: from the stale-contact cancel, which reports the contact's last point and leaves the click to the down
+        // that ended it.
+        const up = (e, stale = false) => {
           if (e.type === "blur") {
             if (e.target !== window || contacts.size === 0) return;
             const all = [...contacts.entries()]; contacts.clear(); detach();
@@ -1255,21 +1250,23 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
           }
           const c = contacts.get(e.pointerId);
           if (!c || (e.type === "pointerout" && e.relatedTarget && e.relatedTarget.localName !== "iframe")) return;
-          if (e.type === "lostpointercapture" && e.composedPath().some(n => n.exactPanCapturesFrom === e.target && n.hasPointerCapture?.(e.pointerId))) return;
+          // Losing capture ends a contact a `pan` took (`exactPan`, below; LLP 1057.001 §6), except the capture that pan
+          // moves to its own node; it ends no other contact (pointer.js, the JS target's same rule).
+          if (e.type === "lostpointercapture" && (!c.start.exactPan || e.composedPath().some(n => n.exactPanCapturesFrom === e.target && n.hasPointerCapture?.(e.pointerId)))) return;
           const lifted = e.type === "pointerup";
-          if (!lifted) suppressPointerClick(e.pointerId);
+          if (!lifted && !stale) suppressPointerClick(e.pointerId);
           flushOne(c);
           contacts.delete(e.pointerId);
           if (contacts.size === 0) detach();
           // Never for a removed node, nor past a handler further in that stopped this up (`exactStopped`, glue.js).
-          if (wants(lifted ? "pointerup" : "pointercancel") && ready() && el.isConnected && !e.exactStopped) fire(lifted ? 30 : 65, record(e, true, lifted ? e.button : -1), e);
+          if (wants(lifted ? "pointerup" : "pointercancel") && ready() && el.isConnected && !e.exactStopped) fire(lifted ? 30 : 65, record(stale ? c.last : e, true, lifted ? e.button : -1), e);
         };
         const disabled = () => el.matches(":disabled") || el.hasAttribute("disabled") || inertAncestor(el);
         // A free pointer over it: the innermost node hearing moves takes them.
         on("pointermove", e => {
           if (e.exactPointerMover || !wants("pointermove")) return;
           e.exactPointerMover = el;
-          if (!contacts.has(e.pointerId) && e.buttons === 0 && !disabled()) moved(hover, e);
+          if ((!contacts.has(e.pointerId) || e.pointerType !== "touch") && e.buttons === 0 && !disabled()) moved(hover, e);
         });
         // `hold`: the walk's first pass fixes the holders; then the down.
         return (e, hold) => {
@@ -1284,10 +1281,11 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
           if (!owner && !wants("pointerdown") && !wants("pointerup") && !wants("pointercancel")) return;
           e.exactPointerOwner = el;
           const first = contacts.size === 0;
-          contacts.set(e.pointerId, { owner, last: e, move: null, downOf: e, spent: false });
+          contacts.set(e.pointerId, { owner, last: e, move: null, start: e, downOf: e, spent: false, seq: ++holdOrder });
           if (first) {
             for (const [type, target] of ends) target.addEventListener(type, up, target === document);
             document.addEventListener("pointermove", heldMove, true);
+            holders.set(up, contacts);
           }
           flushOne(hover);
         };
@@ -1301,7 +1299,7 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
       mouse(el, kind, e, fire) {
         if (!ready()) return;
         if (kind === "beforeunload") return el.isConnected && fire(36, "");
-        if (el.matches(":disabled") || inertAncestor(el)) return;
+        if (el.matches(":disabled") || (el.hasAttribute("disabled") && el.getAttribute("disabled") !== "false") || inertAncestor(el)) return;
         if (kind === "wheel") return e.exactStopped || fire(37, `${pointerLine(el, e).split(",").slice(0, 2)},${e.deltaX},${e.deltaY},${e.deltaMode},${modifiers(e)}`);
         const live = () => el.isConnected && !retiredViews.has(el);
         if (dragEvent(kind, el, e, { fire, line: dragLine, live, track, glue: documents, say: log })) return;
@@ -1433,7 +1431,7 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
         // draggable, whatever is inside it, or the app's node when it carries something and no press inside it keeps it.
         const source = e.pointerType === "mouse" && draggableAround(e.target);
         const theirs = source && source.exactDraggable !== "true";
-        const carries = source && !theirs && ["text", "url", "files"].some(k => source.hasAttribute(`data-datatransfer${k}`));
+        const carries = source && !theirs && ["text", "url", "files", "type"].some(k => source.hasAttribute(`data-datatransfer${k}`));
         const kept = carries && e.target.closest("button,a[href],[data-exact-on~='press']");
         if ((theirs || carries) && source !== el && el.contains(source) && !(kept && kept !== source && source.contains(kept))) return;
         // A press handler between keeps it only within the slop, as a draggable
@@ -1458,6 +1456,15 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
         drop();
       };
       return start;
+    },
+    guardDrop(doc = root.ownerDocument ?? globalThis.document) {
+      if (!WASM_HOST) return;
+      const seen = (globalThis[Symbol.for('exact.dropRefused')] ??= new WeakMap());
+      installPreGlueDropGuard(doc, (el, line) => {
+        let s = seen.get(el);
+        if (!s) seen.set(el, s = new Set());
+        if (!s.has(line)) { s.add(line); log(line); }
+      }, log);
     },
   };
 }

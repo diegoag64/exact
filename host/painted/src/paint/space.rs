@@ -537,10 +537,23 @@ impl PaintedBox {
         )
     }
 
+    /// Whether this box stayed axis-aligned and unscaled on the display's pixel grid.
+    pub(crate) fn on_pixel_grid(&self) -> bool {
+        self.projective.is_none()
+            && self
+                .affine
+                .is_none_or(|(ts, _)| !super::grid::changes_axes(ts))
+    }
+
     /// Bounds in a scroll container's plane, retaining the painter's depth clipping.
     pub(crate) fn scroll_bounds(&self, mapping: &[f32; 9]) -> Option<Rect4> {
+        self.scroll_bounds_of(mapping, self.scroll_rect())
+    }
+
+    /// Bounds of local rectangle `rect` in a scroll container's plane.
+    pub(crate) fn scroll_bounds_of(&self, mapping: &[f32; 9], rect: Rect4) -> Option<Rect4> {
         let Some(&(_, _, _, planes)) = self.projective.as_deref() else {
-            return space::mapped_bounds(mapping, self.scroll_rect());
+            return space::mapped_bounds(mapping, rect);
         };
         // Depth planes are in the projective island, after the affine transform.
         let planes = planes.map(|[x, y, z]| {
@@ -552,7 +565,7 @@ impl PaintedBox {
                 ]
             })
         });
-        let bounds = crate::placement::clipped_bounds(mapping, planes, self.scroll_rect());
+        let bounds = crate::placement::clipped_bounds(mapping, planes, rect);
         (bounds != (0., 0., 0., 0.)
             && [bounds.0, bounds.1, bounds.2, bounds.3]
                 .iter()
@@ -886,20 +899,26 @@ pub(crate) fn content_extent_with(
 }
 
 impl PaintedBox {
-    pub(super) fn clip_within(&mut self, clip: Option<Rect4>) {
+    pub(super) fn clip_within(&mut self, clip: Option<Rect4>, field_clip: super::grid::FieldClip) {
         self.clip = super::rows::within(self.clip, clip);
         if let Some(hit) = self.hit.as_mut() {
             hit.clip = super::rows::within(hit.clip, clip);
         }
+        if let Some(fit) = self.editing_fit.as_deref_mut() {
+            fit.clip_within(field_clip);
+        }
     }
 
-    pub(super) fn place_row(&mut self, dx: f32, dy: f32) {
+    pub(super) fn place_row(&mut self, dx: f32, dy: f32, fit_dx: f64) {
         let translate = |(x, y, w, h): Rect4| (x + dx, y + dy, w, h);
         let mapping = |(ts, rect): (Transform, Rect4)| (ts.post_translate(dx, dy), rect);
         let unplace = [1., 0., -dx, 0., 1., -dy, 0., 0., 1.];
         self.translate_clips(dx, dy);
         self.rect = translate(self.rect);
         self.clip = self.clip.map(translate);
+        if let Some(fit) = self.editing_fit.as_deref_mut() {
+            fit.translate(fit_dx);
+        }
         if let Some((inv, ..)) = self.projective.as_deref_mut() {
             *inv = mul3(inv, &unplace);
         } else {

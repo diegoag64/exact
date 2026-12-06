@@ -94,13 +94,17 @@ impl Collection {
         u: &mut Update<'_>,
         frames: &[Frame],
     ) -> Result<(), InstanceError> {
-        let Some(request) = self.target.as_ref().and_then(|t| t.inner.clone()) else {
+        let (Some(target), Some(position)) = (&self.target, self.target_row()) else {
             return Ok(());
         };
-        let Some(position) = self.target_row() else {
+        let Some(request) = target.inner.clone() else {
             return Ok(());
         };
-        if let Err(why) = self.inner_target_at(u, frames, position, &request)? {
+        let result = match self.resolve_text(target.key.to_string()) {
+            Ok(_) => self.inner_target_at(u, frames, position, &request)?,
+            Err(why) => Err(why),
+        };
+        if let Err(why) = result {
             u.refused.push((request.list.clone(), why.clone()));
             self.end_into_view(IntoViewStatus::Refused(why));
         }
@@ -128,7 +132,8 @@ impl Collection {
             return (0.0, 0.0);
         };
         // A newly mounted row may still be waiting for its kernel node.
-        let bound = |id| match root.bound_style(u.env.plan, u.sites, id) {
+        let value = |id| root.styled(u.env.plan, u.sites, id);
+        let bound = |id| match value(id) {
             Some(Value::Number(n)) if n.is_finite() => n,
             _ => 0.0,
         };
@@ -138,7 +143,25 @@ impl Collection {
             (ListAxis::Horizontal, Some([_, right, _, left])) => (left, right),
             (ListAxis::Vertical, None) => (bound(StyleId::MarginTop), bound(StyleId::MarginBottom)),
             (ListAxis::Horizontal, None) => {
-                (bound(StyleId::MarginLeft), bound(StyleId::MarginRight))
+                // The rows that hold its left and right margins under the
+                // direction it says (`StyleProps::physical_rows`). The list's
+                // own is not read: a virtualized row list is windowed left
+                // to right only (`lower-collection-flow`).
+                let pair = exact_kernel::style::sides::Pair::Margin;
+                let [left, right, mark] = pair.rows();
+                let mut said = exact_kernel::StyleProps::default();
+                if value(mark).is_some() {
+                    said.rare.margin_inline_sides = exact_kernel::InlineSides::Logical;
+                }
+                for side in [left, right].into_iter().filter(|s| value(*s).is_some()) {
+                    said.written.set(side);
+                }
+                let direction = match value(StyleId::Direction).as_ref().and_then(Value::as_str) {
+                    Some("rtl") => exact_kernel::Direction::Rtl,
+                    _ => exact_kernel::Direction::Ltr,
+                };
+                let [left, right] = said.physical_rows(pair, direction);
+                (bound(left), bound(right))
             }
         };
         let [top, right, bottom, left] = u
@@ -776,6 +799,9 @@ impl Collection {
     }
     fn resolve_exactly(&self, key: &Value) -> Result<String, String> {
         let text = super::super::key_text(key).ok_or("the key is not a string, number or bool")?;
+        self.resolve_text(text)
+    }
+    fn resolve_text(&self, text: String) -> Result<String, String> {
         if self.index.position(&text).is_none() {
             return Err(format!("no row keyed {text} in the list"));
         }

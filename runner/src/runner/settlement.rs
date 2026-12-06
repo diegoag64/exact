@@ -1,10 +1,13 @@
 //! Resource and derive settlement, split from the runner's commit shell.
 
-use super::{DataError, DataSource, ResourceState, Runner, RunnerError, Target};
+use super::{
+    resources::{zero, Enqueue},
+    DataError, DataSource, ResourceState, Runner, RunnerError, Target,
+};
 use crate::held::Held;
 use crate::request::{Answer, Request};
 use crate::vm::{self, Env, Trap};
-use exact_plan::{ResourcesRow, TypeKind, Value};
+use exact_plan::{ResourcesRow, Value};
 
 /// What the published derives were computed against: an input equal to
 /// its value here has not changed since the last successful settlement.
@@ -18,6 +21,7 @@ pub(super) struct Settled {
     pending_mut: Vec<bool>,
     failed_mut: Vec<Option<crate::failure::Failure>>,
     store_readers: Vec<bool>,
+    pub(super) store_revision: u64,
     pub(super) resource_args: Vec<Vec<Value>>,
 }
 
@@ -41,7 +45,7 @@ enum RequestEffect {
     Later {
         args: Vec<Value>,
         requests: Vec<Request>,
-        forced: bool,
+        mode: Enqueue,
     },
     /// Refused by a turn over its budget: held to be asked again
     /// (`overrun.rs`), as an ask in flight.
@@ -136,16 +140,18 @@ impl<D: DataSource> Runner<D> {
     /// all settle or a cycle refuses the commit. At boot a resource can take a
     /// compiled answer whose arguments match (LLP 1038 D5).
     pub(super) fn settle(&mut self, boot: bool) -> Result<(), RunnerError> {
-        self.settle_with_read(boot, None)
+        self.settle_with_read(boot, None, &[])
     }
 
     pub(super) fn settle_with_read(
         &mut self,
         boot: bool,
         ordinary: Option<usize>,
+        waiting: &[usize],
     ) -> Result<(), RunnerError> {
+        debug_assert!(waiting.is_sorted());
         let mut effects = Vec::new();
-        let result = self.settle_pass(boot, ordinary, &mut effects);
+        let result = self.settle_pass(boot, ordinary, waiting, &mut effects);
         if result.is_err() {
             // A refused pass hands nothing out: the `Later` answers it
             // collected are dropped, and their sources forget the calls
@@ -220,6 +226,7 @@ impl<D: DataSource> Runner<D> {
         &mut self,
         boot: bool,
         ordinary: Option<usize>,
+        waiting: &[usize],
         effects: &mut Vec<RequestEffect>,
     ) -> Result<(), RunnerError> {
         // Store provenance as the derives below will see it.
@@ -240,6 +247,7 @@ impl<D: DataSource> Runner<D> {
         // Which resources took their compiled value in this settlement: each
         // source is told once it is published (LLP 1027 D11).
         let mut adopted = vec![false; states.len()];
+        let mut invalidated = vec![false; states.len()];
         let mut retired = super::writes::Retired::new();
         let mut passes = 0;
         let mut limit = None;
@@ -249,7 +257,7 @@ impl<D: DataSource> Runner<D> {
             passes += 1;
             // Over a list (`each.rs`), read anew in each pass: each family's
             // members in its list's order, and the members no element keys.
-            let mut lists = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+            let mut lists = std::collections::BTreeMap::<usize, (Vec<usize>, _)>::new();
             let mut leaving = Vec::new();
             let mut resource_args = vec![Vec::new(); states.len()];
             // What `current(x)` reads in this pass, set as each resource settles.
@@ -400,7 +408,7 @@ impl<D: DataSource> Runner<D> {
                                 all = false;
                                 continue;
                             }
-                            Some(order) => order.contains(&i),
+                            Some((order, rows)) => super::each::has_member(order, rows, i),
                         };
                         if !listed {
                             // One let go earlier holds nothing, whatever a reply to
@@ -416,7 +424,7 @@ impl<D: DataSource> Runner<D> {
                         }
                     }
                     if self.is_family(i) {
-                        if let Some(order) = lists.get(&i) {
+                        if let Some((order, _)) = lists.get(&i) {
                             if order.iter().any(|&m| !settled_res[m]) {
                                 all = false;
                                 continue;
@@ -506,11 +514,12 @@ impl<D: DataSource> Runner<D> {
                                 Err(error) => return Err(error),
                             }
                         };
-                        let (order, gone, added) = self.join(i, elements);
+                        let (order, rows, gone, added) = self.join(i, elements);
                         let n = self.resources.len();
                         states.resize(n, None);
                         effects.resize_with(n, || RequestEffect::None);
                         adopted.resize(n, false);
+                        invalidated.resize(n, false);
                         resource_args.resize(n, Vec::new());
                         resources.resize(n, None);
                         pending_res.resize(n, false);
@@ -522,24 +531,27 @@ impl<D: DataSource> Runner<D> {
                         // this pass already, while it was a left element's.
                         for m in added {
                             states[m] = None;
+                            invalidated[m] = false;
                             resources[m] = None;
                             pending_res[m] = false;
                             awaiting[m] = false;
                             settled_res[m] = false;
                             resource_changed[m] = false;
                         }
-                        // A refresh of the list refreshes each element, once, in
-                        // whichever pass first lists it.
+                        // Refresh each element once; marked in-flight members keep an equal
+                        // request's ticket and bypass cache only when the request changes.
                         if force.contains(&i) {
                             for &m in &order {
                                 if !refreshing.contains(&m) {
                                     refreshing.push(m);
-                                    force.push(m);
+                                    if waiting.binary_search(&m).is_err() {
+                                        force.push(m);
+                                    }
                                 }
                             }
                         }
                         leaving.extend(gone);
-                        lists.insert(i, order);
+                        lists.insert(i, (order, rows));
                         all = false;
                         progress = true;
                         continue;
@@ -679,6 +691,7 @@ impl<D: DataSource> Runner<D> {
                     // idleness (LLP 1161.002 D3).
                     let waking = states[i].as_ref().is_some_and(|s| s.asleep);
                     if waking && !force.contains(&i) {
+                        debug_assert!(passes > 1 || waiting.binary_search(&i).is_err());
                         force.push(i);
                     }
                     let mut args = Vec::with_capacity(row.args.len as usize);
@@ -928,6 +941,7 @@ impl<D: DataSource> Runner<D> {
                             && (launch || !ready && self.owned_row(i).is_none())
                             && !(hold && ready && states[i].is_some())
                             && !self.answers_unready(self.plan.str(row.source))
+                            && !self.declines_compiled(self.plan.str(row.source))
                             && row.initial.len > 0
                             && !self.secrets_unseen(i, &row, &resources)
                             && (!ready
@@ -994,6 +1008,9 @@ impl<D: DataSource> Runner<D> {
                             Held::new(self.placeholder(i, &row, &resources).expect("checked"))
                         }
                         None => {
+                            if forced || hold {
+                                invalidated[i] = true;
+                            }
                             awaiting[i] = false;
                             // A resource that consults the store is the device's,
                             // not the build's: bake gives it no compiled value
@@ -1044,6 +1061,7 @@ impl<D: DataSource> Runner<D> {
                                         )
                                         && states[i].is_some() =>
                                 {
+                                    self.refuse_held_at_once(i)?;
                                     let failure = crate::failure::Failure::of(&e);
                                     self.count_failure(i);
                                     self.source_alert(
@@ -1149,6 +1167,7 @@ impl<D: DataSource> Runner<D> {
                                             error: DataError::Failed(code, why, reason),
                                         });
                                     };
+                                    self.refuse_held_at_once(i)?;
                                     effects[i] = RequestEffect::Answered;
                                     pending_res[i] = false;
                                     self.count_failure(i);
@@ -1192,6 +1211,7 @@ impl<D: DataSource> Runner<D> {
                                         };
                                         pending_res[i] = true;
                                     } else {
+                                        self.refuse_held_at_once(i)?;
                                         effects[i] = RequestEffect::Answered;
                                         pending_res[i] = false;
                                         self.count_failure(i);
@@ -1209,6 +1229,7 @@ impl<D: DataSource> Runner<D> {
                                 }
                                 Err(error) => return Err(error),
                                 Ok(Answer::Now(v)) => {
+                                    self.refuse_held_at_once(i)?;
                                     generation = self.inspected_request(i);
                                     if pending_res[i] || self.streaming(i) {
                                         // Newer arguments answered now: the older
@@ -1240,7 +1261,8 @@ impl<D: DataSource> Runner<D> {
                                     }
                                     let kept =
                                         states[i].as_ref().map(|s| s.value.clone()).or_else(|| {
-                                            (row.initial.len > 0
+                                            (!self.declines_compiled(self.plan.str(row.source))
+                                                && row.initial.len > 0
                                                 && Value::from_bytes(
                                                     self.plan.bytes(row.initial_args),
                                                 )
@@ -1262,10 +1284,26 @@ impl<D: DataSource> Runner<D> {
                                     let Some(kept) = kept else {
                                         return Err(self.unanswerable(i));
                                     };
+                                    let mode = if !refreshed {
+                                        Enqueue::Ordinary
+                                    } else if !forced
+                                        && !invalidated[i]
+                                        && waiting.binary_search(&i).is_ok()
+                                    {
+                                        let secrets = self.secrets_unseen(i, &row, &resources);
+                                        if self.waiting_invalidated(i, &row, secrets) {
+                                            invalidated[i] = true;
+                                            Enqueue::Forced
+                                        } else {
+                                            Enqueue::Waiting
+                                        }
+                                    } else {
+                                        Enqueue::Forced
+                                    };
                                     effects[i] = RequestEffect::Later {
                                         args: args.clone(),
                                         requests,
-                                        forced: refreshed,
+                                        mode,
                                     };
                                     pending_res[i] = true;
                                     kept
@@ -1389,6 +1427,7 @@ impl<D: DataSource> Runner<D> {
                 pending_mut: self.pending_mut.clone(),
                 failed_mut: self.failed_mut.clone(),
                 store_readers,
+                store_revision: revision,
                 resource_args,
             });
             self.derive_store_dependent = derive_store_dependent;
@@ -1418,8 +1457,8 @@ impl<D: DataSource> Runner<D> {
                     RequestEffect::Later {
                         args,
                         requests,
-                        forced,
-                    } => self.enqueue_requests(Target::Resource(i), source, args, requests, forced),
+                        mode,
+                    } => self.enqueue_requests(Target::Resource(i), source, args, requests, mode),
                     RequestEffect::Wait {
                         args,
                         reasks,
@@ -1438,53 +1477,6 @@ impl<D: DataSource> Runner<D> {
             return Ok(());
         }
     }
-
-    /// Hand each source the compiled value its resource just took, with the
-    /// arguments the bake answered it for (LLP 1027 D11): the one decoded
-    /// copy, shared.
-    fn adopt(&mut self, adopted: &[bool]) {
-        for (i, _) in adopted.iter().enumerate().filter(|(_, a)| **a) {
-            let row = self.resource_row(i);
-            let (Ok(Value::List(args)), Some(state)) = (
-                Value::from_bytes(self.plan.bytes(row.initial_args)),
-                self.resources[i].state.as_ref(),
-            ) else {
-                continue;
-            };
-            self.data.adopt(
-                self.plan.str(row.source),
-                &args,
-                state.value.get(&self.plan),
-            );
-        }
-    }
-}
-
-/// `ty`'s zero (LLP 1054.000.002 D1): `0`, `""`, `false`, `()`, `none`, `[]`,
-/// and a record's fields' zeros in order — the compiler's
-/// `contract_types::placeholder::zero`, over the plan's tables.
-pub(crate) fn zero(plan: &exact_plan::Plan, ty: exact_plan::TypesId) -> Option<Value> {
-    let row = plan.types.get(ty.0 as usize)?;
-    Some(match row.kind {
-        TypeKind::Number => Value::Number(0.0),
-        TypeKind::String => Value::str(
-            row.fields
-                .iter()
-                .next()
-                .map_or("", |f| plan.str(plan.field(f).name)),
-        ),
-        TypeKind::Bool => Value::Bool(false),
-        TypeKind::Unit => Value::Unit,
-        TypeKind::Option => Value::NONE,
-        TypeKind::List => Value::list(Vec::new()),
-        TypeKind::Record => Value::record(
-            plan.fields
-                .get(row.fields.start as usize..(row.fields.start + row.fields.len) as usize)?
-                .iter()
-                .map(|f| zero(plan, f.ty))
-                .collect::<Option<Vec<_>>>()?,
-        ),
-    })
 }
 
 #[cfg(test)]

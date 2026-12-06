@@ -23,8 +23,20 @@ struct HeaderShape: Equatable {
         /// one: the item's image, in the box's own colours and corners.
         let badge: BadgeFace?
         /// A dot or string badge beside the item's face (`UIBarButtonItem.badge`
-        /// on iOS 26+, composited onto the icon image on earlier OS versions; #2489).
+        /// on iOS 26+ and `composite(onto:)` before 26 when size and full-round shape
+        /// are unsaid; overlay at `frame(in:)` on iOS when authored; #2489, #3417).
         let itemBadge: BarItemBadge?
+        let usesNativeBadge: Bool
+        let nameIncludesBadge: Bool
+        var paintsAuthoredBadge: Bool {
+            #if os(iOS)
+            itemBadge?.usesAuthoredGeometry(usesSystemBadge: usesNativeBadge) == true
+            #else
+            false
+            #endif
+        }
+        var usesSystemBadge: Bool { usesNativeBadge && itemBadge != nil && !paintsAuthoredBadge }
+        var usesCompositedBadge: Bool { !usesNativeBadge && itemBadge != nil && !paintsAuthoredBadge }
         /// ARIA `aria-pressed` tri-state (`"true"`, `"false"`, `"mixed"`),
         /// exposed via accessibility traits/value without setting `isSelected`.
         let pressed: String?
@@ -71,9 +83,14 @@ struct HeaderShape: Equatable {
         let active: NativeButtonState
         let activeTitleColor: BatchValue?
         var supportsActiveColor: Bool { symbol == nil && !hasPaintedFace && !hosted }
-        /// A readout (LLP 1141.004 D1): an item nothing presses, whose
-        /// custom view holds the element's own views (BarHostedIOS.swift).
+        /// A readout (LLP 1141.004 D1), which nothing presses, or a bar button
+        /// that declares `drop` (LLP 1094.002 D5): an item whose custom view
+        /// holds the element's own views (`BarHostedIOS.swift`).
         let hosted: Bool
+        /// Whether pressing the item acts: false only for a readout
+        let actionable: Bool
+        /// Whether the button declares `springload="true"` (LLP 1094.002 D5)
+        let springload: Bool
         /// The font UIKit draws a plain bar item's title in at `traits`, which
         /// it does not publish: the system font at the body style's size, the
         /// text size held between Large and extra-extra-large
@@ -100,21 +117,23 @@ struct HeaderShape: Equatable {
         }
         #endif
 
-        init(_ button: NodeView, hosted: Bool = false) {
+        init(_ button: NodeView, hosted: Bool = false, actionable: Bool = true, usesNativeBadge: Bool = Self.usesNativeBarBadge) {
             var symbol: String?, text = "", ink: (NodeView, String)?
             // A native button's children are its face, not views (LLP 1069.011.000 D1).
             let face = button.isNativeButton ? button.face : nil
-            var customBadge: BarItemBadge?
-            var badgeChildId: UInt32?
+            var customBadge: (UInt32, BarItemBadge)?
             if let face {
                 symbol = face.symbol
                 text = face.title ?? ""
             } else {
-                // Scan direct shown children first so a sibling badge box's text never leaks into `title`.
-                let direct = Self.shown(button)
+                // Scan direct shown children (including flat-leaf dot boxes) first so a sibling badge's text never leaks into `title`.
+                let flats = button.presenter?.flats
                 var found: [(UInt32, BarItemBadge)] = []
-                for child in direct {
+                for child in Self.shown(button) {
                     if let parsed = BarItemBadge(custom: child, on: button) { found.append((child.id, parsed)) }
+                }
+                for cid in flats?.children(of: button.id) ?? [] {
+                    if let leaf = flats?.leaves[cid], let parsed = BarItemBadge(leaf: leaf, on: button) { found.append((cid, parsed)) }
                 }
                 func walk(_ node: NodeView, skip: UInt32?) {
                     for child in Self.shown(node) where child.id != skip {
@@ -129,14 +148,12 @@ struct HeaderShape: Equatable {
                 let candidate = found.count == 1 ? found[0] : nil
                 walk(button, skip: candidate?.0)
                 if let candidate, symbol != nil || !text.isEmpty {
-                    badgeChildId = candidate.0
-                    customBadge = candidate.1
+                    customBadge = candidate
                 } else if candidate != nil {
                     // Single filled box with no sibling face: leave it to `BadgeFace` / `BarDotFace`.
                     walk(button, skip: nil)
                 }
             }
-            _ = badgeChildId
             // Up the authored tree: a hosted element the bar lifted keeps its group.
             var grouped: UInt32?, header: NodeView?
             if let presenter = button.presenter {
@@ -155,8 +172,11 @@ struct HeaderShape: Equatable {
             id = button.id
             testId = button.props["testId"]
             self.hosted = hosted
+            self.actionable = actionable
+            self.springload = button.props["springload"] == "true"
             badge = button.isNativeButton || hosted ? nil : BadgeFace(button)
-            itemBadge = hosted || badge != nil ? nil : face?.itemBadge.flatMap { BarItemBadge(native: $0, on: button) } ?? customBadge
+            itemBadge = hosted || badge != nil ? nil : face?.itemBadge.flatMap { BarItemBadge(native: $0, on: button) } ?? customBadge?.1
+            self.usesNativeBadge = usesNativeBadge
             pressed = hosted ? nil : button.props["accessibilityPressed"].flatMap { ["true", "false", "mixed"].contains($0) ? $0 : nil }
             darkScheme = button.drawsDark
             #if os(tvOS)
@@ -171,8 +191,10 @@ struct HeaderShape: Equatable {
             menuOrder = menu ? button.props["menuOrder"] ?? "" : ""
             self.symbol = symbol
             title = text
-            let contentName = hosted || face != nil ? "" : button.exposedContent(naming: true)
-            label = hosted ? nil : button.authoredLabel ?? face?.label ?? (contentName.isEmpty ? nil : contentName)
+            let readoutOnly = hosted && !actionable
+            let contentName = readoutOnly || face != nil ? "" : button.exposedContent(naming: true)
+            nameIncludesBadge = !hosted && face == nil && button.authoredLabel == nil && customBadge != nil
+            label = readoutOnly ? nil : button.authoredLabel ?? face?.label ?? (contentName.isEmpty ? nil : contentName)
             // An inert button is no enabled item, as in the page.
             disabled = button.disabled || button.inert
             accessibilityDisabled = button.ariaUnavailable
@@ -223,8 +245,13 @@ struct HeaderShape: Equatable {
         /// Everything a bar item is made from. A hosted element is not: its
         /// views follow it in place (`BarHosted.show`).
         var source: String {
-            if hosted { return "hosted:\(toolbarGroup.map(String.init) ?? ""):\(id):\(testId ?? "")" }
-            return "\(face):\(disabled):\(accessibilityDisabled)"
+            if hosted {
+                if actionable {
+                    return "hosted-action:\(toolbarGroup.map(String.init) ?? ""):\(id):\(testId ?? ""):\(disabled):\(accessibilityDisabled):\(springload):\(menu):\(menuTitle):\(menuOrder):\(label ?? ""):\(title)"
+                }
+                return "hosted:\(toolbarGroup.map(String.init) ?? ""):\(id):\(testId ?? "")"
+            }
+            return "\(face):\(disabled):\(accessibilityDisabled):\(springload)"
         }
         static var usesNativeBarBadge: Bool {
             #if os(iOS)
@@ -240,13 +267,14 @@ struct HeaderShape: Equatable {
             #else
             let paintedFace = badge?.source ?? ""
             #endif
-            return "\(toolbarGroup.map(String.init) ?? ""):\(id):\(title):\(symbol ?? ""):\(label ?? ""):\(prominent):\(ownGlass):\(paintedFace):\(itemBadge?.source ?? ""):\(pressed ?? ""):\(menu):\(menuTitle):\(menuOrder):\(tint ?? []):\(followsTint):\(accent.map { "\(ObjectIdentifier($0))" } ?? ""):\(font.map { "\($0.fontName) \($0.pointSize) \(TextEngine.controlWeight($0))" } ?? ""):\(testId ?? ""):\(activeSignature)"
+            return "\(toolbarGroup.map(String.init) ?? ""):\(id):\(title):\(symbol ?? ""):\(label ?? ""):\(nameIncludesBadge):\(prominent):\(ownGlass):\(paintedFace):\(itemBadge?.source ?? ""):\(pressed ?? ""):\(menu):\(menuTitle):\(menuOrder):\(tint ?? []):\(followsTint):\(accent.map { "\(ObjectIdentifier($0))" } ?? ""):\(font.map { "\($0.fontName) \($0.pointSize) \(TextEngine.controlWeight($0))" } ?? ""):\(testId ?? ""):\(activeSignature)"
         }
         func hasSameImage(as other: Item) -> Bool {
             #if os(tvOS)
             guard dot == other.dot else { return false }
             #endif
-            if !Self.usesNativeBarBadge, itemBadge != other.itemBadge || (itemBadge != nil && darkScheme != other.darkScheme) {
+            if usesCompositedBadge != other.usesCompositedBadge
+                || (usesCompositedBadge && (itemBadge != other.itemBadge || darkScheme != other.darkScheme)) {
                 return false
             }
             return symbol == other.symbol && badge == other.badge
@@ -257,12 +285,33 @@ struct HeaderShape: Equatable {
             #endif
             if let badge { return badge.image(dimmed: dimmed) }
             guard let base = symbol.flatMap({ FaceSymbol.image($0, points: FaceSymbol.barItemPoints) }) else { return nil }
-            if !Self.usesNativeBarBadge, let itemBadge {
+            if usesCompositedBadge, let itemBadge {
                 let iconTint = accent ?? SystemColor.tint(1)
                 return itemBadge.composite(onto: base, tint: iconTint, dimmed: dimmed, dark: darkScheme)
             }
             return base
         }
+        #if os(iOS)
+        func paintBadge(for frame: CGRect, visibleBounds: CGRect, traits: UITraitCollection,
+                        dimmed: Bool, rtl: Bool, barTint: UIColor?, buttonAccent: UIColor?,
+                        restingBarTint: UIColor? = nil) -> (image: UIImage, frame: CGRect)? {
+            guard paintsAuthoredBadge, let itemBadge else { return nil }
+            let dark = traits.userInterfaceStyle == .dark
+            let tintSource = accent ?? buttonAccent ?? (usesNativeBadge || !dimmed ? barTint : restingBarTint)
+            // Before iOS 26, full `@tint` matches `composite(onto:)` by staying undimmed:
+            // resolve against appearance/contrast/level traits without the bar's dimmed tint trait,
+            // and fall back in `paint` to `bgLight`/`bgDark` (already resolved from `carriedTint`) when nil.
+            let resolveTraits = usesNativeBadge ? traits : UITraitCollection(traitsFrom: [
+                UITraitCollection(userInterfaceStyle: traits.userInterfaceStyle),
+                UITraitCollection(accessibilityContrast: traits.accessibilityContrast),
+                UITraitCollection(userInterfaceLevel: traits.userInterfaceLevel),
+            ])
+            let badgeTint = tintSource?.resolvedColor(with: resolveTraits)
+            return itemBadge.paint(for: frame, visibleBounds: visibleBounds, tint: badgeTint,
+                                   dimmed: dimmed, dark: dark, rtl: rtl, scale: traits.displayScale,
+                                   usesSystemBadge: usesNativeBadge)
+        }
+        #endif
         private var activeSignature: String {
             let values = active.style.mapValues(\.any)
             guard !values.isEmpty, let data = try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]) else { return "" }
@@ -309,7 +358,17 @@ struct HeaderShape: Equatable {
         // particular the title's tap target is not one of its bar items.
         let buttons = rule.items + rule.unseen
         let roles = buttons + rule.hosted + [rule.heading, rule.tap, rule.search, rule.segments].compactMap { $0 }
-        let keeps = { (node: NodeView) in node.wrote("appearance") && node.style["appearance"]?.string == "none" }
+        let dragEvents: Set<String> = ["drop", "dragenter", "dragover", "dragleave"]
+        let interactiveSegments: Bool = rule.segments.map { seg in
+            guard !seg.hiddenWhole else { return false }
+            let tabs = HeaderShape.titleTabs(seg)
+            return (!seg.cssVisibilityHidden && (seg.props["springload"] != nil || !seg.handlers.isDisjoint(with: dragEvents)))
+                || tabs.contains { !$0.hiddenWhole && !$0.cssVisibilityHidden && ($0.props["springload"] != nil || !$0.handlers.isDisjoint(with: dragEvents)) }
+        } ?? false
+        let keeps = { (node: NodeView) in
+            (node.wrote("appearance") && node.style["appearance"]?.string == "none")
+                || (interactiveSegments && node === rule.segments)
+        }
         // Any other element its author keeps (a text, a box) stays in the page
         // too, and is not the title's: the outermost such in the header,
         // outside the bar's own parts (a tab that keeps its look is still
@@ -334,6 +393,7 @@ struct HeaderShape: Equatable {
         #else
         let search = rule.search.flatMap { projects($0) ? $0 : nil }
         #endif
+        // `keeps` holds the tablist authored when it or a tab declares `springload` or a drag event handler (LLP 1094.002 D5)
         let segments = rule.segments.flatMap { projects($0) ? $0 : nil }
         let tap = rule.tap.flatMap { projects($0) ? $0 : nil }
         header = rule.header
@@ -356,17 +416,26 @@ struct HeaderShape: Equatable {
         let group = heading.flatMap { HeaderTitle(header: rule.header, heading: $0, tap: tap, apart: apart, kept: authored, family: family) }
         #if os(tvOS)
         // tvOS's bar has no item that focus passes by undimmed: none hosted.
+        let dropButtons: [NodeView] = []
         let hosted: [NodeView] = []
         #else
-        // The readouts are the bar's hosted items (D1); every button is
+        // The readouts (D1) and the bar buttons that declare `drop`
+        // (LLP 1094.002 D5) are the bar's hosted items, so that a drag over
+        // one hit-tests to its authored `NodeView`; every other button is
         // UIKit's own item, drawn from its symbol and words.
-        let hosted = readouts
+        let dropButtons = (rule.leading + rule.trailing).filter { node in
+            projects(node) && !readouts.contains(where: { $0 === node }) && node.handlers.contains("drop")
+        }
+        let hosted = readouts + dropButtons
         #endif
         self.hosted = hosted
+        let hostedSet = Set(hosted.map(ObjectIdentifier.init))
         let item = { (node: NodeView) -> Item? in
-            if hosted.contains(where: { $0 === node }) { return Item(node, hosted: true) }
+            if hostedSet.contains(ObjectIdentifier(node)) {
+                return Item(node, hosted: true, actionable: !readouts.contains(where: { $0 === node }))
+            }
             guard !rule.hosted.contains(where: { $0 === node }) else { return nil }
-            return Item(node)
+            return Item(node, hosted: false, actionable: true)
         }
         leading = rule.leading.filter(projects).compactMap(item)
         trailing = rule.trailing.filter(projects).compactMap(item)
@@ -378,7 +447,8 @@ struct HeaderShape: Equatable {
         // The title's pressable wrapper goes with the title it holds, unless
         // it holds an opted-out node, which stays where it is.
         let wrapper = titleProjects ? tap.flatMap { tap in authored.contains { Self.inside($0, tap) } ? nil : tap } : nil
-        placed = ([rule.heading].compactMap { $0 } + buttons + [search, tablist, wrapper].compactMap { $0 }
+        let hostedIds = Set(hosted.map(ObjectIdentifier.init))
+        placed = ([rule.heading].compactMap { $0 } + buttons.filter { !hostedIds.contains(ObjectIdentifier($0)) } + [search, tablist, wrapper].compactMap { $0 }
                   + (HeaderShape.presented(group, segments: segments)?.placed ?? [])).filter(projects)
     }
 

@@ -4,6 +4,7 @@
 import { MalformedOperation, pointerArguments, tapWords, inputJSON } from './agent-keys.mjs';
 import { DRAG_BOUNDS, REACH_MS, reaches } from '../host/apple/touches.mjs';
 import { layoutArgs, perfOp, layoutBox } from './agent-inspect.mjs';
+import { cdpFailureContext, copyCdpFailureContext } from './agent-launch.mjs';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { FIELDS } from '../host/web/drag-in.js';
@@ -205,7 +206,7 @@ export async function dragTap({ s, carrier, node, target, host, timing, tapRefus
   const legs = dragLegs(opts);
   const { dx, dy, from, into, mouse = false, modifiers, press = 0, over = 250, hold = 0, during = [] } = opts, drag = { dx, dy, press, over, hold, during, ...(into ? { into } : {}) }, said = { dx, dy, press, over, hold, ...(mouse ? { mouse } : {}), ...(modifiers ? { modifiers } : {}), ...(opts.to !== undefined ? { to: opts.to } : {}), ...(opts.path ? { path: legs.slice(1).map(({ during: _, press: __, ...leg }) => leg) } : {}) };
   // `mouse` (files diary F10): the left button, where the carrier's contact
-  // is otherwise a finger (the web's); a desktop host's contact is the mouse.
+  // is otherwise a finger (web, Android, Linux and Windows); macOS's is the mouse.
   if (mouse && (carrier.touches || ['ios', 'host-ios'].includes(host))) throw new Error('drag: mouse is a desktop pointer\'s; an iOS contact is a finger');
   const moves = legs.some(l => l.dx !== 0 || l.dy !== 0);
   // The touch runner lifts at the end of its scripted hold, and its ops start after the press and the move: without a hold they would find the finger lifted.
@@ -558,6 +559,33 @@ export const folderTree = (dir, prefix = '') => readdirSync(dir, { withFileTypes
 /** The driver's pasted paths: a file's bytes, a folder's tree. */
 export const driverFiles = (paths) => paths.map((p) => statSync(p).isDirectory() ? { name: basename(p), files: folderTree(p) } : { name: basename(p), bytes: readFileSync(p).toString('base64') });
 
+let dropReleaseSeq = 0;
+
+const isDropOutcomeTimeout = (error) =>
+  cdpFailureContext(error)?.category === 'timeout'
+  || error?.name === 'TimeoutError'
+  || /\b(did not answer within|timed? ?out)\b/i.test(String(error?.message ?? ''));
+
+const PAGE_CONTEXT_GONE_RE = /^(?:Execution context was destroyed\.?|Cannot find (?:default execution context|context with specified id)|Inspected target navigated or closed|Target(?: page, context or browser)? (?:has been )?closed\.?|Session closed\.?|Detached from target\.?)(?: \(Runtime\.evaluate\))?$/i;
+
+const isPageContextGone = (error) => {
+  if (!error || error[Symbol.for('exact.pageException')]) return false;
+  const ctx = cdpFailureContext(error);
+  if (!ctx || (ctx.category !== 'protocol' && ctx.category !== 'closed')) return false;
+  return PAGE_CONTEXT_GONE_RE.test(String(error.message ?? '').trim());
+};
+
+// A drag reaches what the page hit-tests at the point: nothing outside the viewport, and whatever covers the named node
+// there or stands where it was, which the test did not aim at, as iOS refuses (LLP 1094.002 D6). The page script reads
+// the hit as `at`; a page with no node map (a test's fake) checks only the hit.
+const MISSED = {
+  unreachable: 'its point is outside the viewport, where no drag reaches; scroll it into view first',
+  covered: 'something else covers its middle, and a drag there reaches what is over it',
+  gone: 'the page changed as the held drag left it',
+  navigated: 'the page navigated before drop',
+};
+const aimed = (id) => `(!at ? 'unreachable' : ((m) => { if (!m) return 'ok'; const v = m.get(${id}); return v && v.isConnected !== false && (v === at || v.contains?.(at)) ? 'ok' : 'covered'; })(globalThis.exact?.views))`;
+
 /** `tap <target> drop|dragenter [<path…>] [--text "…"] [--url "…"]` and `tap <target> dragleave` on Chrome; returns
  * the drag it leaves held. */
 export async function fileDrag({ kind, opts, id, x, y, dragged, call, evaluate }) {
@@ -568,63 +596,220 @@ export async function fileDrag({ kind, opts, id, x, y, dragged, call, evaluate }
   // The drag goes out of the page, then is cancelled, as Chrome sends the page no dragleave for a bare cancel. Each step
   // runs whatever came of the one before, and the page's hover ends whatever Chrome kept, so nothing hovers once the
   // drag is let go; the caller holds none after a failure too (`error.dragged`), which reports the first error.
-  const away = async (data) => {
+  const away = async (data, token = null) => {
+    const guard = token ? `globalThis[Symbol.for("exact.dropDocId")] === ${JSON.stringify(token)} && ` : '';
     let failure = null;
-    for (const step of [
-      () => evaluate('globalThis.exact?.documents?.holds?.(false)'),
-      () => call('Input.dispatchDragEvent', { type: 'dragOver', x: -1, y: -1, data }),
-      () => call('Input.dispatchDragEvent', { type: 'dragCancel', x: -1, y: -1, data }),
-      () => evaluate('globalThis.exact?.documents?.endHover?.()'),
-    ]) await step().catch((e) => { failure ??= e; });
+    const sameDoc = async () => {
+      let same = false;
+      await evaluate(`globalThis[Symbol.for("exact.dropDocId")] === ${JSON.stringify(token)}`)
+        .then((v) => { same = v === true; }, (e) => { if (!isPageContextGone(e)) failure ??= e; });
+      return same;
+    };
+    if (token) {
+      let same = false;
+      await evaluate(`globalThis[Symbol.for("exact.dropDocId")] === ${JSON.stringify(token)} ? (globalThis.exact?.documents?.holds?.(false), true) : false`)
+        .then((v) => { same = v === true; }, (e) => {
+          if (isPageContextGone(e)) return;
+          failure ??= e;
+          if (!cdpFailureContext(e)) same = true;
+        });
+      if (!same) {
+        if (failure) throw Object.assign(failure, { dragged: null });
+        return false;
+      }
+    } else {
+      await evaluate('globalThis.exact?.documents?.holds?.(false)').catch((e) => { failure ??= e; });
+    }
+    await call('Input.dispatchDragEvent', { type: 'dragOver', x: -1, y: -1, data }).catch((e) => { failure ??= e; });
+    if (token && !await sameDoc()) {
+      if (failure) throw Object.assign(failure, { dragged: null });
+      return false;
+    }
+    await call('Input.dispatchDragEvent', { type: 'dragCancel', x: -1, y: -1, data }).catch((e) => { failure ??= e; });
+    await evaluate(`${guard}globalThis.exact?.documents?.endHover?.()`).catch((e) => { failure ??= e; });
     if (failure) throw Object.assign(failure, { dragged: null });
+    return true;
   };
+  // Whether the drag left the page (`away`): false when the page was another by then, which owes no leave and confirms none
+  const GONE = 'the page was another before the drag could leave it';
+  // A drop no node took, with no drag held after it. A refusal counts as the page's only once the drag has left it: a
+  // failed cleanup may leave the page owing a `dragleave`, so it is no refusal a step can expect (LLP 1094.002 D6)
+  const untaken = (why, refused, cleanup) => Object.assign(
+    new Error(`view ${id} took no drop: ${why}${cleanup ? `; taking the drag away failed: ${cleanup.message ?? cleanup}` : ''}`),
+    { dragged: null, refused: refused && !cleanup });
   if (kind === 'dragleave') {
     if (!dragged) throw new Error('no drag is held over the page');
     await away(dragged.data);
     dragged = null;
   } else {
     const { text, url } = opts, files = opts[kind];
-    const items = [...(text !== undefined ? [{ mimeType: 'text/plain', data: text }] : []), ...(url !== undefined ? [{ mimeType: 'text/uri-list', data: url }] : [])];
+    // A browser's drag stores one value per type, so two custom items of one type cannot both arrive (LLP 1094.002 D1, D6)
+    const custom = opts.items ?? [];
+    const repeated = custom.find((item, i) => custom.findIndex((other) => other.type === item.type) !== i);
+    if (repeated) throw Object.assign(new Error(`${kind}: two items of type ${repeated.type}: a browser's drag carries one value per type, so on the web each item needs its own type; test repeated types on ios or macos`), { malformed: true, dragged });
+    const items = [...(text !== undefined ? [{ mimeType: 'text/plain', data: text }] : []), ...(url !== undefined ? [{ mimeType: 'text/uri-list', data: url }] : []),
+      ...custom.map((item) => ({ mimeType: item.type, data: item.data }))];
     const data = { items, files, dragOperationsMask: 1 };
-    // The probe's drag carries the same types; an editable field under the point inserts plain text itself
-    const probe = `const dt = new DataTransfer(); ${files.length ? "dt.items.add(new File([], 'probe'));" : ''} ${items.map((i) => `dt.setData(${JSON.stringify(i.mimeType)}, ${JSON.stringify(i.data)});`).join(' ')}`;
-    if (kind === 'drop' && !await evaluate(`(() => { ${probe} const over = new DragEvent('dragover', { clientX: ${x}, clientY: ${y}, bubbles: true, cancelable: true, dataTransfer: dt }); over.exactProbe = true; const at = document.elementFromPoint(${x}, ${y}) ?? exact.views.get(${id}); at.dispatchEvent(over); const field = at.closest(${JSON.stringify(FIELDS)}); return over.defaultPrevented || (!!field && dt.types.includes('text/plain') && !dt.types.includes('Files')); })()`)) {
-      // A drag held over the page leaves it as `dragleave` takes it away, and the caller holds none (`error.dragged`)
-      if (dragged) await away(dragged.data).catch(() => {});
-      throw Object.assign(new Error(`view ${id} took no drop: nothing at its middle takes this drag`), { dragged: null });
-    }
+    // The probe distinguishes real directories from regular files (keeping regular file MIME unknown so Chrome's
+    // own OS MIME table decides during native dispatch rather than a static table mismatch); an actually editable
+    // field keeps plain text when no files are carried (excluding `contenteditable="false"` islands).
+    // A released path that names nothing is the test's mistake, which no target refused: refused before anything is
+    // probed or the held drag ends; a `dragenter` may name a file only by its name (LLP 1094.002 D6)
+    const probeMeta = files.map((f) => {
+      const name = basename(f);
+      let isDirectory = false, missing = false;
+      try { isDirectory = statSync(f).isDirectory(); } catch { missing = true; }
+      if (missing && kind === 'drop') throw Object.assign(new Error(`view ${id} took no drop: ${f} names no file or folder`), { dragged });
+      return { name, isDirectory, mime: '', unknown: !isDirectory };
+    });
+    const probeFiles = probeMeta
+      .map((m) => `dt.items.add(new File([], ${JSON.stringify(m.name)}, { type: '' }));`)
+      .join(' ');
+    // The probe's hover shows the page each custom type with no value, as a drag from outside does until it drops (LLP
+    // 1094.002 D1): the values reach the page only in Chrome's own drop
+    const probe = `const dt = new DataTransfer(); dt.effectAllowed = 'copy'; ${probeFiles} ${items.map((i) => `dt.setData(${JSON.stringify(i.mimeType)}, ${JSON.stringify(custom.some((c) => c.type === i.mimeType) ? '' : i.data)});`).join(' ')}`;
+    const textControl = ':is(input:is(:not([type]),[type=text i],[type=search i],[type=url i],[type=tel i],[type=email i],[type=password i],[type=number i]),textarea):not(:disabled,[readonly])';
+    const releaseToken = kind === 'drop' ? `${Date.now()}-${++dropReleaseSeq}` : null;
     // The same paths, text and link move the held drag; another payload ends it first, its nodes hearing `dragleave`
-    // (LLP 1094.000 D18)
+    // (LLP 1094.000 D18), before the target judges the new one, as what those leaves did counts. The probe then runs
+    // only in the document that heard them, which the release's token marks
+    const holdToken = releaseToken ?? `hold-${Date.now()}-${++dropReleaseSeq}`, docToken = JSON.stringify(holdToken);
+    let inherited = false;
     if (dragged && JSON.stringify([dragged.data.items, dragged.data.files]) !== JSON.stringify([items, files])) {
-      await away(dragged.data);
+      await evaluate(`globalThis[Symbol.for("exact.dropDocId")] = ${docToken}`).catch((e) => { throw Object.assign(e, { dragged: null }); });
+      await away(dragged.data, holdToken);
       dragged = null;
+      inherited = true;
+    }
+    // An evaluation that fails says what is held now: nothing once the held drag of another offer has left
+    const held = (e) => { throw 'dragged' in e ? e : Object.assign(e, { dragged }); };
+    const sameDocument = inherited ? `if (globalThis[Symbol.for("exact.dropDocId")] !== ${docToken}) return 'gone';` : '';
+    // The verdict at the point: a target that refuses the drag is forbidden, and nothing that takes it there is cancel (LLP 1094.002 D3)
+    const verdict = kind === 'drop' ? await evaluate(`(() => { ${sameDocument} ${probe} const over = new DragEvent('dragover', { clientX: ${x}, clientY: ${y}, bubbles: true, cancelable: true, dataTransfer: dt }); over.exactProbe = true; over.exactProbeFiles = ${JSON.stringify(probeMeta)}; const at = document.elementFromPoint(${x}, ${y}), aim = ${aimed(id)}; if (aim !== 'ok') { globalThis[Symbol.for("exact.dropDocId")] = ${JSON.stringify(releaseToken)}; return aim; } at.dispatchEvent(over); const field = over.exactProbeField ?? (() => { let cur = at; while (cur && cur.namespaceURI && cur.namespaceURI !== 'http://www.w3.org/1999/xhtml') cur = cur.parentElement; if (!cur) return false; if (cur.closest?.(${JSON.stringify(textControl)})) return true; if (typeof cur.isContentEditable === 'boolean') return cur.isContentEditable; const f = cur.closest?.(${JSON.stringify(FIELDS)}); if (!f) return false; const i = cur.closest?.('[contenteditable="false" i]'); return !(i && i !== f && f.contains?.(i)); })(); const ok = (over.exactProbeVerdict ? over.exactProbeVerdict === 'copy' : over.defaultPrevented) || (over.exactProbeVerdict !== 'forbidden' && field && dt.types.includes('text/plain') && !dt.types.includes('Files')); globalThis[Symbol.for("exact.dropDocId")] = ${JSON.stringify(releaseToken)}; return ok ? 'copy' : over.exactProbeVerdict === 'forbidden' ? 'forbidden' : 'cancel'; })()`).catch(held) : 'copy';
+    if (verdict === 'gone') throw Object.assign(new Error(`view ${id} took no drop: ${MISSED.gone}`), { dragged: null });
+    // A target the probe finds refusing still gets the release, where the drag enters for real: an ancestor's `dragenter`
+    // action can change the target's rule, and the page's record of the release says whether it refused (LLP 1094.002
+    // D3). Only a point nothing takes the drag at ends here, before Chrome could open what it carries
+    if (verdict !== 'copy' && verdict !== 'forbidden') {
+      // A drag held over the page leaves it as `dragleave` takes it away, and the caller holds none (`error.dragged`)
+      const cleanup = dragged ? await away(dragged.data, releaseToken).then((left) => (left ? null : GONE), (e) => e) : null;
+      throw untaken(MISSED[verdict] ?? 'nothing at its middle takes this drag', false, cleanup);
     }
     // A drop's move to its point and its release run no hover frame between them, as the release sends no waiting
     // `dragover`; the hold ends once the release is through, whatever came of it
     if (kind === 'drop') {
-      await evaluate('globalThis.exact?.documents?.releasing?.(true)');
+      const storeKey = `__exact_drop_${releaseToken}`;
+      const readNavStatusJs = `(() => { const sk = ${JSON.stringify(storeKey)}; try { const v = globalThis.sessionStorage?.getItem?.(sk) ?? null; globalThis.sessionStorage?.removeItem?.(sk); return v; } catch { return null; } })()`;
+      const disarmSetup = `const k = Symbol.for("exact.lastDropOutcome"), c = Symbol.for("exact.dropProbeCleanup"), r = Symbol.for("exact.dropReleaseId"), sk = ${JSON.stringify(storeKey)}; if (globalThis[r] !== ${JSON.stringify(releaseToken)}) { let st = null; try { st = globalThis.sessionStorage?.getItem?.(sk) ?? null; globalThis.sessionStorage?.removeItem?.(sk); } catch {} return st === "claimed" ? "claimed" : (st === "armed" || st === "unclaimed") ? "unclaimed-dropped" : "unverifiable"; } const o = globalThis[k], clean = globalThis[c]; let threw = false, err; const safe = (fn) => { try { fn?.(); } catch (e) { if (!threw) { threw = true; err = e; } } }; safe(() => clean?.drop?.()); safe(() => globalThis.exact?.documents?.holds?.(false)); safe(() => globalThis.exact?.documents?.releasing?.(false));`;
+      const disarmFinalize = `safe(() => clean?.hide?.()); if (globalThis[c] === clean) globalThis[c] = null; if (globalThis[k] === o) globalThis[k] = null; if (globalThis[r] === ${JSON.stringify(releaseToken)}) globalThis[r] = null; try { globalThis.sessionStorage?.removeItem?.(sk); } catch {}`;
+      const disarmJs = `(() => { ${disarmSetup} ${disarmFinalize} })()`;
+      const stillArmed = async () => {
+        let failed = false, err;
+        const armed = await evaluate(`globalThis[Symbol.for("exact.dropReleaseId")] === ${JSON.stringify(releaseToken)}`).catch((e) => { failed = true; err = e; return false; });
+        if (failed) {
+          if (isPageContextGone(err)) return false;
+          const detail = err instanceof Error ? err.message : String(err);
+          throw copyCdpFailureContext(err, Object.assign(new Error(`view ${id} drop outcome could not be verified: ${detail}`), { dragged: null, cause: err }));
+        }
+        if (armed === true) return true;
+        if (armed === false) return false;
+        throw Object.assign(new Error(`view ${id} drop outcome could not be verified: missing release probe result`), { dragged: null });
+      };
+      let armFailed = false, armError;
+      const armed = await evaluate(`(() => { const k = Symbol.for("exact.lastDropOutcome"), c = Symbol.for("exact.dropProbeCleanup"), r = Symbol.for("exact.dropReleaseId"), d = Symbol.for("exact.dropDocId"), sk = ${JSON.stringify(storeKey)}; if (globalThis[d] !== ${JSON.stringify(releaseToken)}) return false; globalThis[c]?.drop?.(); globalThis[c]?.hide?.(); globalThis.exact?.documents?.releasing?.(true); globalThis[r] = ${JSON.stringify(releaseToken)}; globalThis[k] = { dropped: false, claimed: false, tracked: false, pending: null }; try { globalThis.sessionStorage?.setItem?.(sk, "armed"); } catch {} let stopDrop = null, stopHide = null; if (typeof globalThis.document?.addEventListener === "function") { const onDrop = (ev) => { if (ev.exactProbe) return; const o = globalThis[k]; if (!o || o.tracked) return; const tracked = Boolean(globalThis.document?.[Symbol.for("exact.fullDropTracked")] || globalThis.document?.[Symbol.for("exact.preGlueDropGuard")] || globalThis.document?.[Symbol.for("exact.preInputDropGuard")]); const dt = ev.dataTransfer, hasData = Boolean((dt?.types?.length ?? 0) > 0 || (dt?.items?.length ?? 0) > 0 || (dt?.files?.length ?? 0) > 0); o.dropped = true; if (!tracked && hasData) o.claimed = true; }; globalThis.document.addEventListener("drop", onDrop, true); stopDrop = () => globalThis.document?.removeEventListener?.("drop", onDrop, true); } if (typeof globalThis.addEventListener === "function") { const onHide = () => { if (globalThis[r] !== ${JSON.stringify(releaseToken)}) return; try { globalThis.sessionStorage?.setItem?.(sk, globalThis[k]?.claimed ? "claimed" : "unclaimed"); } catch {} }; globalThis.addEventListener("pagehide", onHide, true); stopHide = () => globalThis.removeEventListener?.("pagehide", onHide, true); } globalThis[c] = { drop: () => { const f = stopDrop; stopDrop = null; f?.(); }, hide: () => { const f = stopHide; stopHide = null; f?.(); } }; return true; })()`).catch((e) => { armFailed = true; armError = e; return null; });
+      if (armFailed) {
+        if (isPageContextGone(armError)) {
+          throw Object.assign(new Error(`view ${id} took no drop: the page navigated before drop`), { dragged: null });
+        }
+        const detail = armError instanceof Error ? armError.message : String(armError);
+        throw copyCdpFailureContext(armError, Object.assign(new Error(`view ${id} drop outcome could not be verified: ${detail}`), { dragged: null, cause: armError }));
+      }
+      if (armed === false) {
+        throw Object.assign(new Error(`view ${id} took no drop: the page navigated before drop`), { dragged: null });
+      }
+      if (armed !== true) {
+        throw Object.assign(new Error(`view ${id} drop outcome could not be verified: missing release arm receipt`), { dragged: null });
+      }
       let refused = null;
       try {
-        if (!dragged) await call('Input.dispatchDragEvent', { type: 'dragEnter', x, y, data });
+        if (!await stillArmed()) throw new Error(`view ${id} took no drop: the page navigated before drop`);
+        if (!dragged) {
+          await call('Input.dispatchDragEvent', { type: 'dragEnter', x, y, data });
+          if (!await stillArmed()) throw new Error(`view ${id} took no drop: the page navigated before drop`);
+        }
         await call('Input.dispatchDragEvent', { type: 'dragOver', x, y, data });
+        // In the armed document still, what the drag's own entry put over the named node would take the drop, or refuse
+        // it, in that node's name
+        const aim = await evaluate(`(() => { if (globalThis[Symbol.for("exact.dropReleaseId")] !== ${JSON.stringify(releaseToken)}) return 'navigated'; const at = document.elementFromPoint(${x}, ${y}); return ${aimed(id)}; })()`);
+        if (aim !== 'ok') throw new Error(`view ${id} took no drop: ${MISSED[aim] ?? MISSED.navigated}`);
         await call('Input.dispatchDragEvent', { type: 'drop', x, y, data });
       } catch (e) {
-        // A release Chrome refused takes the drag out of the page undropped, and the caller holds none
+        // A release Chrome refused (or a page that navigated before drop) takes the drag out of the page undropped
+        // without touching any replacement document, and the caller holds none
         refused = Object.assign(e, { dragged: null });
-        await away(data).catch(() => {});
+        await away(data, releaseToken).catch(() => {});
       }
-      // End the hold whatever came of the release, and let a failed cleanup go: a drop that landed may have taken the
-      // page, and the glue's state with it, by its action, and a refused release reports its own error.
-      await evaluate('globalThis.exact?.documents?.holds?.(false); globalThis.exact?.documents?.releasing?.(false)').catch(() => {});
+      // End the hold whatever came of the release, keeping pagehide + sessionStorage armed until pending delivery
+      // settles so only confirmed delivery reports success while unclaimed or unreadable navigations reject.
+      let endFailed = false, endError;
+      const outcome = await evaluate(`(async () => { ${disarmSetup} try { if (threw) throw err; if (o?.pending) await Promise.resolve(o.pending).catch(() => {}); return o?.claimed ? "claimed" : o?.dropped ? (o?.refused && !o?.faulted ? "refused-dropped" : "unclaimed-dropped") : o?.hoverVerdict === "forbidden" ? "refused-nodrop" : "unclaimed-nodrop"; } finally { ${disarmFinalize} } })()`).catch((e) => { endFailed = true; endError = e; return null; });
       if (refused) throw refused;
+      if (endFailed) {
+        if (!isPageContextGone(endError)) {
+          if (!isDropOutcomeTimeout(endError)) await evaluate(disarmJs, 500).catch(() => {});
+          const detail = endError instanceof Error ? endError.message : String(endError);
+          throw copyCdpFailureContext(endError, Object.assign(new Error(`view ${id} drop outcome could not be verified: ${detail}`), { dragged: null, cause: endError }));
+        }
+        const st = await evaluate(readNavStatusJs, 500).catch(() => null);
+        if (st === 'armed' || st === 'unclaimed') {
+          throw Object.assign(new Error(`view ${id} took no drop: nothing at its middle takes this drag`), { dragged: null });
+        }
+        if (st !== 'claimed') {
+          const detail = endError instanceof Error ? endError.message : String(endError);
+          throw copyCdpFailureContext(endError, Object.assign(new Error(`view ${id} drop outcome could not be verified: ${detail}`), { dragged: null, cause: endError }));
+        }
+      }
+      if (!endFailed) {
+        // The page's own refusal at the release counts as one: a `drop` it marked refused once its leaves went out, as
+        // `dropReject` refuses a drag from outside the page there (LLP 1094.002 D2, D3), with no crossing or leave of the
+        // release faulted, or, with no `drop`, a forbidden last `dragover`. A release no node took is not
+        if (['refused-dropped', 'refused-nodrop', 'unclaimed-dropped', 'unclaimed-nodrop'].includes(outcome)) {
+          const cleanup = outcome.endsWith('-nodrop') ? await away(data, releaseToken).then((left) => (left ? null : GONE), (e) => e) : null;
+          const refused = outcome.startsWith('refused');
+          throw untaken(refused ? 'the page refused it at release' : 'nothing at its middle takes this drag', refused, cleanup);
+        }
+        if (outcome !== 'claimed') {
+          const detail = outcome === 'unverifiable'
+            ? 'navigation ended the release without a confirmed drop outcome'
+            : 'release returned no valid drop receipt';
+          throw Object.assign(new Error(`view ${id} drop outcome could not be verified: ${detail}`), { dragged: null });
+        }
+      }
       dragged = null;
     } else {
-      if (!dragged) await call('Input.dispatchDragEvent', { type: 'dragEnter', x, y, data });
-      await call('Input.dispatchDragEvent', { type: 'dragOver', x, y, data });
-      dragged = { x, y, data };
+      // The aimed document is the one the drag enters and is held in
+      const aim = await evaluate(`(() => { ${sameDocument} const at = document.elementFromPoint(${x}, ${y}), aim = ${aimed(id)}; if (aim === 'ok') globalThis[Symbol.for("exact.dropDocId")] = ${docToken}; return aim; })()`).catch(held);
+      if (MISSED[aim]) throw Object.assign(new Error(`view ${id} holds no drag: ${MISSED[aim]}`), { dragged });
       // The drag is held, repeating no native event as a person's does; the step runs one hover frame of its own, so
       // the next step reads what its `dragover`s did (LLP 1094.000 D18)
-      await evaluate('globalThis.exact?.documents?.holds?.(true); globalThis.exact?.documents?.hoverNow?.()');
+      const here = `globalThis[Symbol.for("exact.dropDocId")] === ${docToken}`;
+      let entered = false, left;
+      try {
+        entered = true;
+        if (!dragged) {
+          await call('Input.dispatchDragEvent', { type: 'dragEnter', x, y, data });
+          if (await evaluate(here) !== true) throw new Error(`view ${id} holds no drag: ${MISSED.navigated}`);
+        }
+        await call('Input.dispatchDragEvent', { type: 'dragOver', x, y, data });
+        dragged = { x, y, data };
+        // In the aimed document still: one hover frame, then what the entry left over the named node
+        left = await evaluate(`(() => { if (!(${here})) return 'navigated'; globalThis.exact?.documents?.holds?.(true); globalThis.exact?.documents?.hoverNow?.(); const at = document.elementFromPoint(${x}, ${y}); return ${aimed(id)}; })()`);
+        if (left !== 'ok') throw new Error(`view ${id} holds no drag: ${MISSED[left] ?? MISSED.navigated}`);
+      } catch (e) {
+        // A step that fails takes the drag away in that document, and leaves none held
+        if (entered) await away(data, holdToken).catch(() => {});
+        throw Object.assign(e, { dragged: null });
+      }
     }
   }
   return dragged;

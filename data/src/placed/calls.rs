@@ -39,6 +39,7 @@ impl<D: DataSource + 'static> Placed<D> {
             key(target, source, args),
             Recorded::Answer {
                 instance: self.generation.clone(),
+                call: store.call(),
                 target,
                 source: source.to_string(),
                 args: args.to_vec(),
@@ -109,10 +110,13 @@ impl<D: DataSource + 'static> Placed<D> {
         if self.stages.get(&k).is_some_and(VecDeque::is_empty) {
             self.stages.remove(&k);
         }
+        let mut handoffs = HashMap::new();
         if let Some(Stage::Turn(token)) = &stage {
             self.turn_ended(*token);
             if let Some(record) = self.turn_records.remove(token) {
-                if !envelope::is_turn(&outcome) {
+                if envelope::is_turn(&outcome) {
+                    handoffs = std::mem::take(&mut *record.handoffs.lock().unwrap());
+                } else {
                     self.abandoned.push(record);
                     self.flush_abandoned(store);
                 }
@@ -125,11 +129,13 @@ impl<D: DataSource + 'static> Placed<D> {
                 let Some(Answer::Later(request)) = answer else {
                     return Ok(answer);
                 };
-                let request = self.yield_request(call_key.clone(), args, request)?;
+                let call = store.call();
+                let request =
+                    self.yield_request(call_key.clone(), args, request, call, &mut handoffs)?;
                 if let Some(target) = target {
                     let more = more
                         .into_iter()
-                        .map(|r| self.yield_request(call_key.clone(), args, r))
+                        .map(|r| self.yield_request(call_key.clone(), args, r, call, &mut handoffs))
                         .collect::<Result<Vec<_>, _>>()?;
                     if !more.is_empty() {
                         self.more.insert(target, more);
@@ -145,6 +151,7 @@ impl<D: DataSource + 'static> Placed<D> {
                     call_key,
                     Recorded::Resume {
                         instance: self.generation.clone(),
+                        call: store.call(),
                         fetch,
                         continuation: child,
                         target,
@@ -164,6 +171,8 @@ impl<D: DataSource + 'static> Placed<D> {
         k: Key,
         args: &[Value],
         mut request: Request,
+        call: Option<u64>,
+        handoffs: &mut HashMap<u64, worker::Handoff>,
     ) -> Result<Request, DataError> {
         if let Some(fetch) = request.fetch.filter(|fetch| {
             request.has_effects() && self.inner.as_ref().is_some_and(|s| s.keeps_sent(*fetch))
@@ -172,7 +181,12 @@ impl<D: DataSource + 'static> Placed<D> {
         }
         let child = request.continuation;
         if let Some(child) = child {
-            if self
+            if let Some((work, pull)) = handoffs.remove(&child) {
+                let token = self.token()?;
+                self.worker_work.insert(token, work);
+                request.continuation = Some(token);
+                request.fetch_body_pull = pull;
+            } else if self
                 .inner
                 .as_ref()
                 .is_some_and(|s| s.host_continuation(child))
@@ -185,6 +199,7 @@ impl<D: DataSource + 'static> Placed<D> {
         if let Some(due) = request.due_ms {
             let resume = Recorded::Resume {
                 instance: self.generation.clone(),
+                call,
                 fetch: request.fetch,
                 continuation: request.continuation,
                 target: k.0,

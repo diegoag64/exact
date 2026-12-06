@@ -13,6 +13,46 @@ const read = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: 'utf8', 
 /** The device set xcodebuild makes the simulator clones for parallel test runners in. */
 const TESTING_DEVICES = resolve(homedir(), 'Library/Developer/XCTestDevices');
 
+/** Exercise numbered bodies through the same libraries and dispatcher as an app. */
+export async function packageRegistrationFixture(root, dir, sdk, triple, runApple) {
+  const { composedModule, moduleLibraryLinkArgs, moduleSeam, packageAdapter } = await import('./compose.mjs');
+  const { writeDataKeys } = await import('./data-keys.mjs');
+  const fixtures = resolve(root, 'host/apple/tests/fixtures');
+  const pkg = { extension: 'registration-probe', module: 'RegistrationProbe', className: 'RegistrationPackage' };
+  const composition = resolve(dir, 'ExactComposed.swift'), keys = resolve(dir, 'ExactDataKeys.swift'), adapter = resolve(dir, 'Adapter.swift');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(composition, composedModule([pkg], true));
+  writeFileSync(adapter, packageAdapter(pkg));
+  writeDataKeys({ manifest: {} }, keys, sdk === 'iphonesimulator' ? 'ios' : 'macos');
+  // ExactKitTests already links ExactPackage. Give the loaded fixture its own Swift class names.
+  const seam = 'RegistrationPackageSeam', object = resolve(dir, `${seam}.o`);
+  const compile = args => runApple('xcrun', ['--sdk', sdk, 'swiftc', '-target', triple, '-parse-as-library', '-swift-version', '5',
+    '-module-cache-path', resolve(dir, 'cache'), ...args]);
+  compile(['-module-name', seam, '-emit-module', '-emit-module-path', resolve(dir, `${seam}.swiftmodule`),
+    '-emit-object', resolve(root, 'host/apple/modules/ExactPackage.swift'), '-o', object]);
+  const imports = ['-module-alias', `ExactPackage=${seam}`, '-I', dir];
+  const hostModule = 'RegistrationModuleFixture';
+  const library = resolve(dir, `lib${hostModule}.dylib`);
+  compile(['-emit-library', '-module-name', hostModule, ...imports, object, ...moduleSeam(resolve, root), keys, composition,
+    resolve(fixtures, 'RegistrationModule.swift'), ...moduleLibraryLinkArgs({ module: hostModule }), '-o', library]);
+  compile(['-emit-library', '-module-name', pkg.module, ...imports, library,
+    resolve(fixtures, 'RegistrationPackage.swift'), adapter, ...moduleLibraryLinkArgs({ module: pkg.module }), '-o', resolve(dir, `lib${pkg.module}.dylib`)]);
+  return library;
+}
+
+/** Build the optional test arm dylibs and registration fixture into `armDir` and name them in `env`. */
+export async function buildTestArms({ root, pkg, armDir, ios, triple, only, env, appleFrameSources, runApple }) {
+  const sdk = ios ? 'iphonesimulator' : 'macosx';
+  const arm = (name, sources, frameworks, out = resolve(armDir, `lib${name}.dylib`)) => (runApple('xcrun', ['--sdk', sdk, 'swiftc', '-parse-as-library', '-emit-library', '-O', '-module-name', name,
+    '-module-cache-path', resolve(armDir, 'cache'), ...sources, ...frameworks.flatMap(f => ['-framework', f]), '-target', triple, '-o', out]), out);
+  const named = ios ? 'TEST_RUNNER_' : '';
+  if (!only || only.includes('PackageRegistrationsTests')) env[`${named}EXACT_PACKAGE_REGISTRATION_MODULE`] = await packageRegistrationFixture(root, resolve(armDir, 'registration'), sdk, triple, runApple);
+  env[`${named}EXACT_WIDGET_RELOAD_TEST`] = arm('WidgetReloadTest', [resolve(pkg, 'tests/ExactKitTests/WidgetContainerTests.swift'), '-D', 'EXACT_TEST_WIDGET_RELOAD'], ['Foundation']);
+  env[`${named}EXACT_VIDEO_DYLIB`] = arm('ExactVideoArm', ['VideoArm.swift', 'NowPlaying.swift', 'PictureInPicture.swift', 'VideoBackgroundPlayback.swift'].map(f => resolve(root, 'host/apple/videoarm', f)), ['AVKit', 'MediaPlayer']);
+  if (!ios) env.EXACT_MIDI_DYLIB = arm('ExactMIDIArm', [resolve(root, 'host/apple/midiarm/MIDIArm.swift'), '-import-objc-header', resolve(root, 'host/apple/midiarm/midi_ring.h')], ['CoreMIDI']); // MIDITests' loopback
+  env[`${named}EXACT_TEST_WEB_MODULE`] = arm('ExactWebArm', ['WebArm.swift', ...appleFrameSources].map(f => resolve(root, 'host/apple/webarm', f)).concat(['-D', 'EXACT_DEVELOPMENT']), ['WebKit', 'PDFKit']);
+}
+
 /** The package-screen test loads a package and its app module through their usual separate libraries. */
 export async function packageViewFixture(root, fixtureDir, triple, appId, env, runApple) {
   const { packageCompiler, composedModule, moduleLibraryLinkArgs, moduleSeam } = await import('./compose.mjs');
@@ -74,6 +114,7 @@ export function compileFixtures(root, run, env, dir, prefix, appId) {
   contract([resolve(root, 'scripts/fixtures/prose-list.contract'), '-o', env[`${prefix}_PROSE_LIST_PLAN`] = resolve(dir, 'prose-list.plan')]);
   contract([resolve(root, 'host/apple/tests/fixtures/body-leading.contract'), '-o', env[`${prefix}_BODY_LEADING_PLAN`] = resolve(dir, 'body-leading.plan')]);
   contract([resolve(root, 'host/apple/tests/fixtures/keyboard-geometry.contract'), '-o', env[`${prefix}_KEYBOARD_GEOMETRY_PLAN`] = resolve(dir, 'keyboard-geometry.plan')]);
+  contract([resolve(root, 'host/apple/tests/fixtures/drag-wire.contract'), '-o', env[`${prefix}_DRAG_WIRE_PLAN`] = resolve(dir, 'drag-wire.plan')]);
   if (prefix === 'TEST_RUNNER_EXACT') {
     contract([resolve(root, 'host/apple/tests/fixtures/media-cover.contract'), '-o', env[`${prefix}_MEDIA_COVER_PLAN`] = resolve(dir, 'media-cover.plan')]);
     contract([resolve(root, 'host/apple/tests/fixtures/header-family.contract'), '-o', env[`${prefix}_HEADER_FAMILY_PLAN`] = resolve(dir, 'header-family.plan')]);
@@ -120,6 +161,7 @@ export function compileFixtures(root, run, env, dir, prefix, appId) {
   contract([resolve(root, 'host/apple/tests/fixtures/scroll-clock.contract'), '-o', env[`${prefix}_SCROLL_CLOCK_PLAN`] = resolve(dir, 'scroll-clock.plan')]);
   contract([resolve(root, 'host/apple/tests/fixtures/scroll-snap.contract'), '-o', env[`${prefix}_SCROLL_SNAP_PLAN`] = resolve(dir, 'scroll-snap.plan')]);
   contract([resolve(root, 'host/apple/tests/fixtures/fixed-page.contract'), '-o', env[`${prefix}_FIXED_PAGE_PLAN`] = resolve(dir, 'fixed-page.plan')]);
+  contract([resolve(root, 'host/apple/tests/fixtures/fixed-overlay-route.contract'), '-o', env[`${prefix}_FIXED_OVERLAY_ROUTE_PLAN`] = resolve(dir, 'fixed-overlay-route.plan')]);
   contract([resolve(root, 'scripts/fixtures/collection-fixed-chat.contract'), '-o', env[`${prefix}_COLLECTION_FIXED_PLAN`] = resolve(dir, 'collection-fixed.plan')]);
   const eagerList = resolve(dir, 'collection-fixed-eager.contract');
   writeFileSync(eagerList, readFileSync(resolve(root, 'scripts/fixtures/collection-fixed-chat.contract'), 'utf8')
@@ -137,6 +179,7 @@ export function compileFixtures(root, run, env, dir, prefix, appId) {
   // A test that writes its own manifest names the app the tests link (`SheetFixture`'s `data`).
   env[`${prefix}_TEST_APP_ID`] = appId;
   contract([resolve(root, 'host/apple/tests/fixtures/page-freeze.contract'), '-o', env[`${prefix}_PAGE_FREEZE_PLAN`] = resolve(dir, 'page-freeze.plan')]);
+  contract([resolve(root, 'host/apple/tests/fixtures/background-cover.contract'), '-o', env[`${prefix}_BACKGROUND_COVER_PLAN`] = resolve(dir, 'background-cover.plan')]);
   const clicks = resolve(dir, 'page-freeze-sound');
   mkdirSync(resolve(clicks, 'assets'), { recursive: true });
   const wave = Buffer.alloc(44 + 8820);
@@ -287,6 +330,8 @@ export function compileFixtures(root, run, env, dir, prefix, appId) {
   contract([resolve(root, 'host/apple/tests/fixtures/pushed-barless-route.contract'), '-o', env[`${prefix}_PUSHED_BARLESS_ROUTE_PLAN`] = resolve(dir, 'pushed-barless-route.plan')]);
   // FoldRouteIOSTests': a route with no bar on a laptop fold's lower segment.
   contract([resolve(root, 'host/apple/tests/fixtures/fold-route.contract'), '-o', env[`${prefix}_FOLD_ROUTE_PLAN`] = resolve(dir, 'fold-route.plan')]);
+  // NavigationBottomEdgeIOSTests': bottom-edge scroller swap and fresh-build differential (#3324).
+  contract([resolve(root, 'host/apple/tests/fixtures/bottom-edge-swap.contract'), '-o', env[`${prefix}_BOTTOM_EDGE_SWAP_PLAN`] = resolve(dir, 'bottom-edge-swap.plan')]);
   // HeldStateTests' own (a card that presses over a flat leaf), beside them.
   contract([resolve(root, 'host/apple/tests/fixtures/held-state.contract'), '-o', env[`${prefix}_HELD_STATE_PLAN`] = resolve(dir, 'held-state.plan')]);
   // ScrollTimelineTests': a scroll timeline's and a view timeline's consumers (LLP 1057.003 D5).
@@ -364,6 +409,7 @@ export function compileFixtures(root, run, env, dir, prefix, appId) {
   contract([resolve(root, 'host/apple/tests/fixtures/intersect-route.contract'), '-o', env[`${prefix}_INTERSECT_ROUTE_PLAN`] = resolve(dir, 'intersect-route.plan')]);
   // KeyboardSheetIOSTests': a sheet's field, its keyboard toolbar and the keyboard's overlap as a value.
   contract([resolve(root, 'host/apple/tests/fixtures/keyboard-sheet.contract'), '-o', env[`${prefix}_KEYBOARD_SHEET_PLAN`] = resolve(dir, 'keyboard-sheet.plan')]);
+  contract([resolve(root, 'host/apple/tests/fixtures/fitted-sheet-owner.contract'), '-o', env[`${prefix}_FITTED_SHEET_OWNER_PLAN`] = resolve(dir, 'fitted-sheet-owner.plan')]);
   contract([resolve(root, 'host/apple/tests/fixtures/keyboard-toolbar.contract'), '-o', env[`${prefix}_KEYBOARD_TOOLBAR_PLAN`] = resolve(dir, 'keyboard-toolbar.plan')]);
   // PushedNoticeIOSTests': a pushed route whose row above navigationScroll mounts mid-push (#2055).
   contract([resolve(root, 'host/apple/tests/fixtures/pushed-notice.contract'), '-o', env[`${prefix}_PUSHED_NOTICE_PLAN`] = resolve(dir, 'pushed-notice.plan')]);
@@ -383,6 +429,8 @@ export function compileFixtures(root, run, env, dir, prefix, appId) {
   contract([resolve(root, 'host/apple/tests/fixtures/painted-groups.contract'), '-o', env[`${prefix}_PAINTED_GROUPS_PLAN`] = resolve(dir, 'painted-groups.plan')]);
   if (prefix === 'EXACT') contract([resolve(root, 'host/apple/tests/fixtures/painted-menu.contract'), '-o', env.EXACT_PAINTED_MENU_PLAN = resolve(dir, 'painted-menu.plan')]);
   contract([resolve(root, 'host/apple/tests/fixtures/top-layer-pins.contract'), '-o', env[`${prefix}_TOP_LAYER_PINS_PLAN`] = resolve(dir, 'top-layer-pins.plan')]);
+  // TabsIOSTests' search tab whose root has no field, a field, or one with `autofocus` (#3326).
+  contract([resolve(root, 'host/apple/tests/fixtures/search-tab-forms.contract'), '-o', env[`${prefix}_SEARCH_TAB_FORMS_PLAN`] = resolve(dir, 'search-tab-forms.plan')]);
   // PositionAreaRegionIOSTests' pages: Chrome's position-area table, and mirrored.
   contract([resolve(root, 'host/apple/tests/fixtures/position-area-region.contract'), '-o', env[`${prefix}_POSITION_AREA_PLAN`] = resolve(dir, 'position-area-region.plan')]);
   contract([resolve(root, 'host/apple/tests/fixtures/position-area-region-rtl.contract'), '-o', env[`${prefix}_POSITION_AREA_RTL_PLAN`] = resolve(dir, 'position-area-region-rtl.plan')]);

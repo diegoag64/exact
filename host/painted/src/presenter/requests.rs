@@ -26,7 +26,7 @@ use exact_runner::ControlValue;
 #[cfg(target_os = "android")]
 pub(super) mod android;
 mod open_url;
-mod packages;
+pub(crate) mod packages;
 #[cfg(test)]
 mod packages_tests;
 
@@ -290,8 +290,8 @@ pub(super) enum Waiting {
 }
 
 /// Module calls' bodies and replies, handed over from the native slot's
-/// handler on any thread.
-type Inbox = std::sync::Arc<std::sync::Mutex<Vec<(Vec<u8>, exact_runner::Reply)>>>;
+/// handler on any thread, stamped by replacement generation.
+type Inbox = std::sync::Arc<std::sync::Mutex<packages::ModuleInbox>>;
 
 /// What the presenter keeps of its shell's requests.
 #[derive(Default)]
@@ -331,7 +331,7 @@ pub(super) struct State {
     orientation_said: bool,
     /// Module calls the runner handed the native slot, from any thread,
     /// until a turn queues them (`modules_in`).
-    inbox: Inbox,
+    pub(super) inbox: Inbox,
     /// Module calls the shell took, by id, until it answers.
     modules: BTreeMap<u32, exact_runner::Reply>,
     /// Of those, the tells: calls with no `source` or `send`.
@@ -615,11 +615,10 @@ impl<D: DataSource> Presenter<D> {
         self.requests.packages.set(table, agent, development);
         // Said with no package composed too: a substitute's per-target answer
         // is this target's, not that of the OS the binary was built on.
-        let target = if cfg!(target_os = "windows") {
-            "windows"
-        } else {
-            "linux"
-        };
+        let target = self
+            .requests
+            .target
+            .unwrap_or_else(packages::default_target);
         self.say_target(target);
         if self.requests.packages.is_empty() {
             return;
@@ -660,11 +659,13 @@ impl<D: DataSource> Presenter<D> {
     /// executor, the target and the bound extensions. The package instances
     /// already made announce into its slot.
     pub(super) fn modules_replaced(&mut self) {
+        let native = self.host.runner().native_slot();
+        self.requests.packages.slot(native);
+        self.packages_publish_to_images();
+        self.reset_package_registrations();
         if std::mem::take(&mut self.requests.handling) {
             self.handle_modules();
         }
-        let native = self.host.runner().native_slot();
-        self.requests.packages.slot(native);
         if let Some(target) = self.requests.target {
             self.host.runner_mut().set_module_target(target);
         }
@@ -681,7 +682,7 @@ impl<D: DataSource> Presenter<D> {
 
     /// The native slot's one handler: every module call queued, with its
     /// reply, for the loop's turn (`modules_in`), and the loop woken.
-    fn handle_modules(&mut self) {
+    pub(super) fn handle_modules(&mut self) {
         if std::mem::replace(&mut self.requests.handling, true) {
             return;
         }
@@ -689,14 +690,7 @@ impl<D: DataSource> Presenter<D> {
     }
 
     pub(crate) fn install_shell_handlers(&self) {
-        let (inbox, wake) = (self.requests.inbox.clone(), self.executor.waker());
-        let handler: exact_runner::NativeHandler = std::sync::Arc::new(move |body, reply| {
-            inbox
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push((body, reply));
-            wake();
-        });
+        let handler = packages::inbox_handler(self.requests.inbox.clone(), self.executor.waker());
         let slot = self.host.runner().native_slot();
         #[cfg(target_os = "android")]
         install_android_handlers(
@@ -717,11 +711,12 @@ impl<D: DataSource> Presenter<D> {
         }
         let ready = self.requests.packages.take_ready();
         let calls = std::mem::take(
-            &mut *self
+            &mut self
                 .requests
                 .inbox
                 .lock()
-                .unwrap_or_else(|e| e.into_inner()),
+                .unwrap_or_else(|e| e.into_inner())
+                .queued,
         );
         if calls.is_empty() && ready.is_empty() {
             return;

@@ -227,6 +227,7 @@ impl Em<'_> {
         scope: &crate::code::Scope,
     ) -> Result<(), String> {
         let plan = self.plan;
+        let given = f;
         let row = &plan.node(NodesId(i));
         let shift = parts.css.contains("--exact-translate-composes:1");
         let binding = |id: StyleId| {
@@ -291,6 +292,12 @@ impl Em<'_> {
         });
         let f = measure.as_deref().unwrap_or(f);
         let length = style::length_value(id, f, &mut self.uses);
+        // The binding's own value, with the lengths it names read: a keyword is still itself.
+        let given = if f == given {
+            length.as_deref().unwrap_or(f)
+        } else {
+            given
+        };
         let f = length.as_deref().unwrap_or(f);
         // A list on a corner is the elliptical radius no row holds, which
         // the browser would draw: refused whole, as the kernel refuses it.
@@ -338,10 +345,12 @@ impl Em<'_> {
         // Mark bound rows while they are declared, a clear included, as the
         // kernel's written bit marks a literal one (data-exact-said): grouped
         // separators yield to authored edges and images (LLP 1084 D7), a native
-        // button's floor yields to authored size and padding, and a touch
-        // screen's tab keeps its padding even under an authored cap.
+        // button's floor yields to authored size and padding, a touch
+        // screen's tab keeps its padding even under an authored cap, and a
+        // select of an authored height keeps the normal leading (index.html).
         let button = kind == NodeType::Control && parts.props.contains_key("data-button-style");
         let image = kind == NodeType::Image;
+        let select = parts.tag == "select";
         // The rows that size an image beside its width and height (host/web `element_symbol.rs`).
         let sizes = |b: &BindingsRow| {
             use StyleId::{
@@ -376,7 +385,9 @@ impl Em<'_> {
                 Some("data-exact-hidden")
             }
             StyleId::Width if b.written && (button || image) => Some("data-exact-width"),
-            StyleId::Height if b.written && (button || image) => Some("data-exact-height"),
+            StyleId::Height if b.written && (button || image || select) => {
+                Some("data-exact-height")
+            }
             StyleId::MaxHeight if b.written && button => Some("data-exact-max-height"),
             StyleId::PaddingTop if b.written && button => Some("data-exact-padding-top"),
             StyleId::PaddingRight if b.written && button => Some("data-exact-padding-right"),
@@ -675,10 +686,22 @@ impl Em<'_> {
                 let mut writes = one("transition", Some(self.uses.share('m', style::transition_map(&entries, press, shift))));
                 if has_press {
                     let parser = crate::paint::Parser::Transition.emit(plan, &mut self.uses);
-                    let map = crate::paint::press_timing_map(&parser, &spring, b.written);
+                    let map = crate::paint::press_timing_map(&parser, &spring, b.written, None);
                     writes.extend(one("--exact-press-timing", Some(self.uses.share('m', map))));
                 }
                 writes
+            }
+            StyleId::PressTransition => {
+                if has_press {
+                    let spring = self.uses.constant("$transitionSpring", style::transition_spring);
+                    let parser = crate::paint::Parser::Transition.emit(plan, &mut self.uses);
+                    let (say, view) = (self.uses.rt("say"), self.uses.rt("viewId"));
+                    let map = crate::paint::press_timing_map(&parser, &spring, b.written, Some((&say, &view)));
+                    let map = self.uses.share('m', map);
+                    one("--exact-press-timing-in", Some(format!("v=>{map}(v,{e})")))
+                } else {
+                    vec![]
+                }
             }
             StyleId::LayoutTransition => {
                 let parser = crate::paint::Parser::Transition.emit(plan, &mut self.uses);
@@ -704,8 +727,9 @@ impl Em<'_> {
                 vec![]
             }
             // A side is the author's when they wrote it or the other of its
-            // pair (css.rs `unsaid_side`): only a side the sheet alone sets mirrors.
-            _ => style::style_writes(b.id, timeline, b.written || style::other_side(id).and_then(binding).is_some_and(|o| o.written))
+            // pair (css.rs `inline_side`): only a side the sheet alone sets
+            // mirrors, and every side of a pair written logically.
+            _ => style::style_writes(b.id, timeline, !super::sides::logical(plan, i, id) && (b.written || style::other_side(id).and_then(binding).is_some_and(|o| o.written)))
                 .map_err(|x| format!("node {i}: {x}"))?
                 .into_iter()
                 .map(|w| {
@@ -728,6 +752,18 @@ impl Em<'_> {
                         Some(format!(
                             "v=>{{if(v!=null&&/(^|[^a-z0-9-])({names})\\(/i.test(v)){{const x=globalThis.exact;x?.journal?.push(`t=${{x.now?.()??0}} invalid {} value ${{JSON.stringify(String(v))}}; unset`);return \"unset\"}}return({inner})(v)}}",
                             id.name().replace('_', "-")
+                        ))
+                    } else {
+                        map
+                    };
+                    let map = if matches!(id, StyleId::Top | StyleId::Bottom | StyleId::Left | StyleId::Right) {
+                        let has = self.uses.rt("hasCssFunction");
+                        let say = self.uses.rt("say");
+                        let reason = exact_kernel::position_try::anchor::BOUND_ANCHOR;
+                        let name = id.name();
+                        let inner = map.unwrap_or_else(|| "v=>v".into());
+                        Some(format!(
+                            "v=>{{if(typeof v==='string'&&{has}(v,'anchor')){{{say}(`{reason}: invalid {name} value ${{JSON.stringify(v)}}; unset`);return 'unset'}}return({inner})(v)}}"
                         ))
                     } else {
                         map
@@ -858,6 +894,12 @@ impl Em<'_> {
         });
         let f = clear.as_deref().unwrap_or(f);
         let clear_css = style::clear_css(id, press, has_press);
+        // The row's one declaration, of the binding's value as given or as the colour map leaves it.
+        if let [(name, _, map)] = &writes[..] {
+            if f == given && *map == cm && *name == exact_web::css::property_name(id) {
+                self.nodes.texts(plan, i, b.id, plan.code(b.expr));
+            }
+        }
         for (name, unit, map) in writes {
             let modes = self.answers.modes;
             let channel = crate::modes::CHANNELS
@@ -1086,6 +1128,7 @@ pub(super) fn presence_decls(css: &mut String) -> String {
                 "--exact-press-y:",
                 "--exact-base-translated:",
                 "--exact-press-timing:",
+                "--exact-press-timing-in:",
                 "--exact-press-opacity:",
                 "--exact-press-opacity-to:",
                 "--exact-press-background-color:",

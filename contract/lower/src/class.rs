@@ -8,11 +8,109 @@ use contract_syntax::class::{self as syntax_class, ClassError, ClassLeaf};
 use contract_syntax::media::{media_attr, media_of};
 use contract_syntax::state::state_of;
 use contract_syntax::{Attr, Expr, Node, Span};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-type ClassRowsWithFallbacks = (String, Vec<Attr>, BTreeSet<(String, Span)>);
+/// Per-row provenance from a conditional `class=` expansion.
+#[derive(Default)]
+pub(crate) struct ClassMeta {
+    pub fallbacks: BTreeSet<(String, Span)>,
+    /// Winning declaration span in the declaring arm for each ternary row.
+    pub choices: BTreeMap<(String, Span), Span>,
+}
+
+type ClassRowsWithFallbacks = (String, Vec<Attr>, ClassMeta);
 
 impl Lowerer<'_> {
+    /// Validate and record `file.styles` by name: style rows and styleable
+    /// props only, literal only (the parser holds the second).
+    pub(crate) fn declare_styles(&mut self, file: &contract_syntax::File) {
+        for s in &file.styles {
+            let mut attrs = Vec::with_capacity(s.attrs.len());
+            for a in &s.attrs {
+                if let Err(e) = crate::anchor_inset::style(a) {
+                    self.errors.push(e);
+                    continue;
+                }
+                if let Some((query, row)) = media_of(&a.name) {
+                    if let Some(e) =
+                        crate::media_rules::refuse_attr(row, query, &a.value, a.span, Some(&s.name))
+                    {
+                        self.errors.push(e);
+                        continue;
+                    }
+                    attrs.push(a.clone());
+                    continue;
+                }
+                attrs.push(a.clone());
+                // A state part's row is checked as the row it is; which rows a
+                // state takes is the fold's (`states`, LLP 1121 D8).
+                let name = state_of(&a.name).map_or(a.name.as_str(), |(_, row)| row);
+                // Lowering's own row for `:active`'s opacity (LLP 1121 D8).
+                let name = if name == crate::states::PRESS_OPACITY_TO {
+                    ""
+                } else {
+                    name
+                };
+                match tags::attr_valued(name, &a.value) {
+                    Some(AttrTarget::Styles(_) | AttrTarget::Flex | AttrTarget::Shorthand) => {}
+                    Some(AttrTarget::Prop(p)) if p.styleable() => {} // LLP 1069.011 D12, 1081 Q3
+                    Some(_) => self.errors.push(LowerError {
+                        id: "lower-style-attr",
+                        message: format!(
+                            "`{}` cannot be in `style {}`: a style holds style rows and styleable props (`backgroundMaterial`, `glassGroup`, `buttonStyle`) only — no `testId`, no handlers, no other props",
+                            a.name, s.name
+                        ),
+                        span: a.span,
+                    }),
+                    None if a.name.starts_with("--exact-") => {
+                        self.errors.extend(crate::lint::host_name_declared(a));
+                    }
+                    None => {
+                        let hint = (name.is_empty() && !a.name.is_empty())
+                            .then(|| {
+                                "; the press's opacity is `opacity` in an `:active` part (LLP 1121 D8)"
+                                    .to_string()
+                            })
+                            .or_else(|| crate::fields::part_hint(&a.name))
+                            .or_else(|| crate::route_parts::hint(&a.name))
+                            .or_else(|| {
+                                let (state, row) = state_of(&a.name)?;
+                                crate::states::transition_shorthand_hint(state, row)
+                                    .map(str::to_string)
+                            })
+                            .or_else(|| crate::lint::css_hint(name))
+                            .or_else(|| {
+                                tags::renamed(&a.name).map(|n| {
+                                    if n.starts_with(":active ") {
+                                        crate::lint::active_migration_hint(&a.name, n)
+                                    } else {
+                                        format!("; `{}` is spelled `{n}` here", a.name)
+                                    }
+                                })
+                            })
+                            .or_else(|| {
+                                tags::similar_attr(&a.name, true)
+                                    .map(|n| format!("; did you mean `{n}`?"))
+                            })
+                            .unwrap_or_default();
+                        self.errors.push(LowerError {
+                            id: "lower-unknown-attr",
+                            message: format!("`style {}` has no attribute `{}`{hint}", s.name, a.name),
+                            span: a.span,
+                        });
+                    }
+                }
+            }
+            if self.styles.insert(s.name.clone(), attrs).is_some() {
+                self.errors.push(LowerError {
+                    id: "lower-style-duplicate",
+                    message: format!("`style {}` is declared twice", s.name),
+                    span: s.span,
+                });
+            }
+        }
+    }
+
     /// A node's class rows as attributes ([`rows`]), from this file's styles.
     pub(crate) fn class_rows(
         &self,
@@ -36,6 +134,31 @@ pub(crate) fn rows<'s>(
     style: &dyn Fn(&str) -> Option<&'s [Attr]>,
 ) -> Result<Option<(String, Vec<Attr>)>, LowerError> {
     Ok(rows_with_fallbacks(attrs, style)?.map(|(label, rows, _)| (label, rows)))
+}
+
+/// The declarations that can supply one state row after class folding and
+/// node precedence. Each remaining class arm can supply its own declaration.
+pub(crate) fn state_row_sources<'a>(
+    attrs: &'a [Attr],
+    name: &str,
+    style: &impl Fn(&str) -> Option<&'a [Attr]>,
+) -> Vec<&'a Attr> {
+    let winner = |attrs: &'a [Attr]| attrs.iter().rfind(|a| a.name == name);
+    if let Some(own) = winner(attrs) {
+        return vec![own];
+    }
+    let Some(c) = attrs.iter().find(|a| a.name == "class") else {
+        return Vec::new();
+    };
+    let folded = syntax_class::fold_expr(&c.value);
+    syntax_class::leaves(&folded)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|leaf| match leaf {
+            ClassLeaf::Style(name, _) => style(name).and_then(winner),
+            ClassLeaf::None(_) => None,
+        })
+        .collect()
 }
 
 /// [`rows`], plus the `(name, span)` of every choice row where one style
@@ -81,14 +204,14 @@ pub(crate) fn rows_with_fallbacks<'s>(
     }
     let folded = syntax_class::fold_expr(&c.value);
     match &folded {
-        Expr::None(_) => Ok(Some(("none".to_string(), Vec::new(), BTreeSet::new()))),
+        Expr::None(_) => Ok(Some(("none".to_string(), Vec::new(), ClassMeta::default()))),
         Expr::Ident(name, span) => {
             let rows = style(name, *span)?
                 .iter()
                 .filter(|s| !own(&s.name))
                 .cloned()
                 .collect();
-            Ok(Some((name.clone(), rows, BTreeSet::new())))
+            Ok(Some((name.clone(), rows, ClassMeta::default())))
         }
         Expr::Ternary(..) => {
             let folded_leaves = syntax_class::leaves(&folded).expect("folded class tree is valid");
@@ -105,7 +228,7 @@ pub(crate) fn rows_with_fallbacks<'s>(
                 }
             }
             if names.is_empty() {
-                return Ok(Some(("none".to_string(), Vec::new(), BTreeSet::new())));
+                return Ok(Some(("none".to_string(), Vec::new(), ClassMeta::default())));
             }
             let raw: Vec<(&str, &[Attr])> = names
                 .iter()
@@ -122,8 +245,11 @@ pub(crate) fn rows_with_fallbacks<'s>(
             }
             let label = label_parts.join("/");
             let mut rows: Vec<Attr> = Vec::new();
-            let mut fallbacks: BTreeSet<(String, Span)> = BTreeSet::new();
-            for s in expanded.iter().flat_map(|(_, attrs)| attrs.iter()) {
+            let mut meta = ClassMeta::default();
+            for (arm_name, s) in expanded
+                .iter()
+                .flat_map(|(name, attrs)| attrs.iter().map(move |s| (*name, s)))
+            {
                 if own(&s.name) || rows.iter().any(|r| r.name == s.name) {
                     continue;
                 }
@@ -131,12 +257,7 @@ pub(crate) fn rows_with_fallbacks<'s>(
                     expanded
                         .iter()
                         .find(|(n, _)| *n == name)
-                        .and_then(|(_, attrs)| {
-                            attrs
-                                .iter()
-                                .rfind(|r| r.name == s.name)
-                                .map(|r| r.value.clone())
-                        })
+                        .and_then(|(_, attrs)| attrs.iter().rfind(|r| r.name == s.name))
                 };
                 let omitted = has_none || names.iter().any(|name| lookup(name).is_none());
                 // @ref LLP 1069.011 D12 — a prop has no `none` to fall to.
@@ -148,13 +269,17 @@ pub(crate) fn rows_with_fallbacks<'s>(
                         s.span,
                     );
                 }
-                let value = build_row_expr(&folded, &lookup);
+                let value = build_row_expr(&folded, &|name| lookup(name).map(|r| r.value.clone()));
                 if omitted && s.written {
-                    fallbacks.insert((s.name.clone(), s.span));
+                    meta.fallbacks.insert((s.name.clone(), s.span));
+                }
+                if s.written && matches!(value, Expr::Ternary(..)) {
+                    let span = lookup(arm_name).expect("row came from this arm").span;
+                    meta.choices.insert((s.name.clone(), s.span), span);
                 }
                 rows.push(Attr { value, ..s.clone() });
             }
-            Ok(Some((label, rows, fallbacks)))
+            Ok(Some((label, rows, meta)))
         }
         _ => unreachable!("validated class tree"),
     }
@@ -191,6 +316,10 @@ fn by_row(style: &[Attr], both: &[&Attr]) -> Vec<Attr> {
             .map(|(s, _)| format!(":{s}"))
             .or_else(|| media_of(&a.name).map(|(q, _)| format!("@media {q}")))
     };
+    let logical = |p| {
+        both.iter()
+            .any(|o| crate::logical_sides::pair(&o.name) == Some(p))
+    };
     style
         .iter()
         .flat_map(|a| {
@@ -201,7 +330,7 @@ fn by_row(style: &[Attr], both: &[&Attr]) -> Vec<Attr> {
                     && crate::anatomy::rows_of(o).iter().any(|id| ids.contains(id))
             });
             shared
-                .then(|| longhands(a))
+                .then(|| longhands(a, &logical))
                 .flatten()
                 .unwrap_or_else(|| vec![a.clone()])
         })
@@ -209,11 +338,15 @@ fn by_row(style: &[Attr], both: &[&Attr]) -> Vec<Attr> {
 }
 
 /// `a` as one attribute per row it writes, each named by the row's own
-/// longhand and valued as `a`'s lowering projects it onto that row. `None`
+/// longhand (a logical one for a side of a pair `logical` says is written
+/// so) and valued as `a`'s lowering projects it onto that row. `None`
 /// where a row has no longhand, for `font` (whose shorthand also marks the
 /// node), and for a computed value of a box shorthand, which only its own
 /// lowering splits (`shorthands::computed_list`).
-fn longhands(a: &Attr) -> Option<Vec<Attr>> {
+fn longhands(
+    a: &Attr,
+    logical: &dyn Fn(exact_kernel::style::sides::Pair) -> bool,
+) -> Option<Vec<Attr>> {
     fn literal(e: &Expr) -> bool {
         match e {
             Expr::Str(..) | Expr::Number(..) | Expr::None(_) => true,
@@ -254,9 +387,13 @@ fn longhands(a: &Attr) -> Option<Vec<Attr>> {
     ids.iter()
         .zip(values)
         .map(|(id, value)| {
+            let wanted = exact_kernel::style::sides::Pair::of(*id).is_some_and(logical);
             let longhand = crate::style_names::STYLE_NAMES
                 .iter()
-                .find(|(_, _, t)| matches!(t, AttrTarget::Styles(rows) if *rows == [*id]))?
+                .find(|(n, _, t)| {
+                    matches!(t, AttrTarget::Styles(rows) if *rows == [*id])
+                        && crate::logical_sides::pair(n).is_some_and(logical) == wanted
+                })?
                 .0;
             let name = match qual {
                 Qual::State(s) => contract_syntax::state::state_attr(&format!(":{s}"), longhand),

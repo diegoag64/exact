@@ -3,12 +3,14 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { appSettings } from './app-imports.mjs';
-import { injectBackendOrigin, staticFacts } from '../js/bake/src/typescript.mjs';
+import { appSettings, appSourceInputs } from './app-imports.mjs';
+import { backendOrigin, injectBackendOrigin, staticFacts } from '../js/bake/src/typescript.mjs';
 import { appleArtifacts } from '../host/apple/build.mjs';
 import { webDist as defaultWebDist } from './app.mjs';
 
 const SECRET_NAME = /^[a-z0-9._-]{1,64}$/;
+/** Whether the web output at `dist` is a finished build of the app `id`: the marker a web build writes last names it. */
+const builtFor = (dist, id) => { try { const marker = JSON.parse(readFileSync(resolve(dist, '.exact-build.json'), 'utf8')); return marker.exactBuild === 1 && marker.app?.id === id; } catch { return false; } };
 
 /** Parse raw grant lines into plain vs presence-locked `secret.keep` names (LLP 1018.000 D2). */
 export function parsePlainSecretGrants(text) {
@@ -25,9 +27,13 @@ export function parsePlainSecretGrants(text) {
   return { plain, presence };
 }
 
-/** Collect authoritative plain & presence `secret.keep` grants from app.ts and build receipts (no Rust source regex). */
-export function collectAppSecretGrants(selected, { launched, chosen, webDist, host } = {}) {
-  const plain = new Set(), presence = new Set();
+/** Collect authoritative plain & presence `secret.keep` grants from app.ts and build receipts (no Rust source regex).
+ * A page served `elsewhere` may be no build of this copy, so only what is this app's build's counts: app.ts's grants
+ * read through the module list a build here recorded, and the web output and receipts when that output's marker names
+ * the app (an app the checkout names shares `host/web/dist` with the app built there last). With neither, or when
+ * app.ts does not read, the grants are unknown and the served build is what refuses a name it does not grant. */
+export function collectAppSecretGrants(selected, { launched, webDist, host, elsewhere = false } = {}) {
+  const plain = new Set(), presence = new Set(), unknown = { known: false, plain: new Set(), presence: new Set(), nonDevWeb: false };
   let known = false;
   const addText = (text) => {
     const parsed = parsePlainSecretGrants(text);
@@ -35,15 +41,18 @@ export function collectAppSecretGrants(selected, { launched, chosen, webDist, ho
     for (const n of parsed.presence) presence.add(n);
     known = true;
   };
-  if (selected?.dir && existsSync(resolve(selected.dir, 'app.ts'))) {
+  if (selected?.dir && existsSync(resolve(selected.dir, 'app.ts')) && (!elsewhere || appSourceInputs(selected.dir))) try {
     const parse = createRequire(import.meta.url)('rolldown/utils').parseSync;
     const settings = appSettings(selected.dir, launched);
     const source = settings.modules.get('app.ts');
     const options = { source, load: settings.load };
-    const code = injectBackendOrigin(settings.code, chosen, parse, launched, options);
-    addText(staticFacts(code, parse, options).grants ?? '');
-  }
-  const dist = webDist ? resolve(webDist) : selected ? defaultWebDist(selected) : null;
+    const code = injectBackendOrigin(settings.code, backendOrigin(selected.dir, launched), parse, launched, options);
+    const { grants } = staticFacts(code, parse, options);
+    // No grants read, from an app.ts that does not parse or declares none, is not a known empty set here.
+    if (elsewhere && grants === undefined) return unknown;
+    addText(grants ?? '');
+  } catch (e) { if (!elsewhere) throw e; return unknown; }
+  const output = webDist ? resolve(webDist) : selected ? defaultWebDist(selected) : null, dist = !elsewhere || builtFor(output, selected?.id) ? output : null;
   if (dist) {
     const adm = resolve(dist, '.gen', 'admission-data.js');
     if (existsSync(adm)) {
@@ -56,7 +65,7 @@ export function collectAppSecretGrants(selected, { launched, chosen, webDist, ho
       for (const match of text.matchAll(/"((?:development )?secret\.keep [^"]+)"/g)) addText(match[1]);
     }
   }
-  if (selected) {
+  if (selected && (dist || !elsewhere)) {
     const receiptPaths = [
       resolve(appleArtifacts(selected).embed, 'compat.json'),
       resolve(appleArtifacts(selected).embed, 'receipt.json'),

@@ -20,7 +20,27 @@ extension NodeView {
             guard said?.isEmpty ?? true, actsAsButton || isReorderAccessibilityButton, !isNativeButton, authoredLabel == nil else { return said }
             return onlySymbol?.image?.accessibilityLabel ?? said
         }
-        set { super.accessibilityLabel = newValue; if newValue != nil { a11yTouched = true } }
+        set {
+            super.accessibilityLabel = newValue
+            if newValue != nil {
+                a11yDirty |= A11yDirty.labelOrId
+                more.storedAccessibilityLabel = newValue
+            } else {
+                extras?.storedAccessibilityLabel = nil
+            }
+        }
+    }
+    package override var accessibilityIdentifier: String? {
+        get { super.accessibilityIdentifier }
+        set {
+            super.accessibilityIdentifier = newValue
+            if newValue != nil {
+                a11yDirty |= A11yDirty.labelOrId
+                more.storedAccessibilityIdentifier = newValue
+            } else {
+                extras?.storedAccessibilityIdentifier = nil
+            }
+        }
     }
     /// Its one shown symbol, when it holds no words and no other picture.
     private var onlySymbol: UIImageView? {
@@ -65,9 +85,11 @@ extension NodeView {
         guard !actsAsButton, rangeRole == nil, kind == "image" || props["accessibilityRole"] == "img" else { return }
         let labelled = authoredLabel != nil
         // The getter masks CSS-hidden nodes; their stored exposure still changes.
-        isAccessibilityElement = labelled
-        if accessibilityTraits.contains(.image) != labelled { accessibilityTraits.formSymmetricDifference(.image) }
-        if accessibilityValue != nil { accessibilityValue = nil }
+        if heldAccessibilityElement != labelled { isAccessibilityElement = labelled }
+        if heldAccessibilityTraits.contains(.image) != labelled {
+            accessibilityTraits = heldAccessibilityTraits.symmetricDifference(.image)
+        }
+        if (a11yDirty & A11yDirty.value) != 0, accessibilityValue != nil { accessibilityValue = nil }
     }
     #endif
     /// ARIA disabled applies to focusable descendants, without changing input.
@@ -341,9 +363,28 @@ extension NodeView {
         #else
         // UIKit has no property for `aria-required`, `aria-invalid`, `aria-haspopup` or `aria-current` (a button's current is its selected trait, NodeViewIOS).
         let target: UIView = field ?? presenter?.controls.controls[id] ?? textArea as UIView? ?? self
+        let unavailable = disabled || ariaUnavailable
         // Only on change: a set is kept in UIKit's associated object table.
-        if target.accessibilityTraits.contains(.notEnabled) != (disabled || ariaUnavailable) { target.accessibilityTraits.formSymmetricDifference(.notEnabled) }
-        if target.accessibilityHint != description { target.accessibilityHint = description }
+        if target === self {
+            if heldAccessibilityTraits.contains(.notEnabled) != unavailable {
+                accessibilityTraits = heldAccessibilityTraits.symmetricDifference(.notEnabled)
+            }
+            if description != nil || (a11yDirty & A11yDirty.hint) != 0 {
+                if accessibilityHint != description { accessibilityHint = description }
+            }
+        } else if let button = target as? NativeButtonIOS {
+            if button.formNotEnabled != unavailable {
+                if button.accessibilityTraits.contains(.notEnabled) != unavailable { button.accessibilityTraits.formSymmetricDifference(.notEnabled) }
+                button.formNotEnabled = unavailable
+            }
+            if button.formHint != description {
+                button.accessibilityHint = description
+                button.formHint = description
+            }
+        } else {
+            if target.accessibilityTraits.contains(.notEnabled) != unavailable { target.accessibilityTraits.formSymmetricDifference(.notEnabled) }
+            if target.accessibilityHint != description { target.accessibilityHint = description }
+        }
         #endif
         let hasRefs = props["accessibilityActions"] != nil
         if hasRefs || hadFormActionRefs {
@@ -800,8 +841,11 @@ extension Presenter {
         #endif
         let nodes: [NodeView]
         if let changed {
-            let indexed = chrome.ids("accessibilityLive").union(chrome.ids("role:status")).union(chrome.ids("role:alert")).union(chrome.ids("autofocus"))
-            var ids = changed.union(indexed)
+            var ids = changed
+            for key in ["accessibilityLive", "role:status", "role:alert", "autofocus"] {
+                let extra = chrome.ids(key)
+                if !extra.isEmpty { ids.formUnion(extra) }
+            }
             if !disabledRoots.isEmpty {
                 for node in views.values {
                     #if os(macOS)
@@ -868,8 +912,8 @@ extension Presenter {
                 if node.accessibilityLabel() != name { node.setAccessibilityLabel(name) }
                 node.lastAccessibilityWrite.hasButtonName = true
                 #else
-                node.accessibilityLabel = node.accessibleName
-                node.a11yTouched = true
+                let name = node.accessibleName
+                if node.extras?.storedAccessibilityLabel != name { node.accessibilityLabel = name }
                 #endif
             }
             if let live = node.livePoliteness {

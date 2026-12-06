@@ -161,6 +161,124 @@ export function R(r){data.reserved[r.source](null,null,r.name);} export function
   }
 });
 
+test('kept surface readers restore pre-reorder enum signatures and reject changed sets or field order', async () => {
+  const dir = mkdtempSync(resolve(tmpdir(), 'exact-kept-surface-enum-')), saved = new Map();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {configurable:true, value:{get length(){return saved.size;}, key:i=>[...saved.keys()][i], getItem:k=>saved.get(k)??null, setItem:(k,v)=>saved.set(k,v), removeItem:k=>saved.delete(k)}});
+  // Encodes `exact_runner::surface_record::keep_signature` flat `Value::List` bytes as hex.
+  const encodeKeepSig = (root) => {
+    const items = [];
+    const walk = (n) => {
+      items.push(n.kind, n.name, !!n.elem);
+      if (n.elem) walk(n.elem);
+      const fields = n.fields ?? [];
+      items.push(fields.length);
+      for (const [fname, fty] of fields) { items.push(fname); walk(fty); }
+    };
+    walk(root);
+    const enc = new TextEncoder(), chunks = [];
+    const u32 = (v) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v, true); return b; };
+    const f64 = (v) => { const b = new Uint8Array(8); new DataView(b.buffer).setFloat64(0, v, true); return b; };
+    chunks.push(new Uint8Array([6]), u32(items.length));
+    for (const v of items) {
+      if (typeof v === 'number') chunks.push(new Uint8Array([0]), f64(v));
+      else if (typeof v === 'boolean') chunks.push(new Uint8Array([1, v ? 1 : 0]));
+      else { const s = enc.encode(v); chunks.push(new Uint8Array([2]), u32(s.length), s); }
+    }
+    return Buffer.concat(chunks).toString('hex');
+  };
+  const BOOL = { kind: 1, name: 'bool' };
+  const STR = { kind: 2, name: 'string' };
+  const ENUM = (members) => ({ kind: 2, name: 'enum', fields: members.map(m => [m, STR]) });
+  const OPT = (elem) => ({ kind: 4, name: 'option', elem });
+  const LIST = (elem) => ({ kind: 5, name: 'list', elem });
+  const REC = (name, fields) => ({ kind: 6, name, fields });
+  try {
+    copyFileSync(resolve(import.meta.dir, 'facts.js'), resolve(dir, 'facts.js'));
+    writeFileSync(resolve(dir, 'navigation.js'), await bundleHostModule(resolve(import.meta.dir, '../..'), 'navigation.js'));
+    writeFileSync(resolve(dir, 'rt.js'), `export const deferForReplacement = () => false; export const data={}, Sounds={}, Resources=[{name:'hud',source:'exactSurface'}]; export const Kept=k=>'exact.'+k+'.', say=()=>{}, Refusal=Error;
+export function R(r){data.reserved[r.source](null,null,r.name);} export function commit(f){try{f();return true;}catch{return false;}}`);
+    const {surfaces} = await import(resolve(dir, 'facts.js')), {data} = await import(resolve(dir, 'rt.js'));
+    const read = () => data.reserved.exactSurface(null, null, 'hud');
+
+    const oldMembers = ['granted', 'prompt', 'denied', 'unknown'];
+    const newMembers = ['unknown', 'granted', 'prompt', 'denied'];
+    const sortedMembers = ['denied', 'granted', 'prompt', 'unknown'];
+    const pushShape = (members) => ({ available: 'b', state: ['e', members] });
+    const pushSig = (members) => encodeKeepSig(REC('PushPermissionStatus', [['available', BOOL], ['state', ENUM(members)]]));
+    // Pin against the exact hex emitted by `exact_runner::surface_record::keep_signature` before the reorder.
+    expect(pushSig(oldMembers)).toBe(
+      '06220000000000000000000018400214000000507573685065726d697373696f6e53746174757301000000000000000000400209000000617661696c61626c6500000000000000f03f0204000000626f6f6c0100000000000000000000020500000073746174650000000000000000400204000000656e756d010000000000000000104002070000006772616e7465640000000000000000400206000000737472696e670100000000000000000000020600000070726f6d70740000000000000000400206000000737472696e670100000000000000000000020600000064656e6965640000000000000000400206000000737472696e6701000000000000000000000207000000756e6b6e6f776e0000000000000000400206000000737472696e670100000000000000000000'
+    );
+
+    // Save under pre-reorder unsorted enum order.
+    surfaces({ hud: ['world', pushShape(oldMembers), pushSig(oldMembers)] });
+    exact.surfaceRecord('world', '{"available":true,"state":"denied"}');
+    expect(saved.size).toBe(1);
+    const savedBefore = saved.get('exact.kept.hud');
+
+    // Reboot under reordered (both unsorted new order and sorted canonical order): restores `[true, "denied"]`.
+    for (const members of [newMembers, sortedMembers]) {
+      saved.set('exact.kept.hud', savedBefore);
+      surfaces({ hud: ['world', pushShape(newMembers), pushSig(members)] });
+      expect(read()).toEqual([true, 'denied']);
+      expect(saved.size).toBe(1);
+    }
+
+    // Adding or removing an enum member discards the entry.
+    for (const changed of [['unknown', 'granted', 'prompt', 'denied', 'other'], ['unknown', 'granted', 'denied']]) {
+      saved.set('exact.kept.hud', savedBefore);
+      surfaces({ hud: ['world', pushShape(changed), pushSig(changed)] });
+      expect(read()).toEqual([false, 'unknown']);
+      expect(saved.size).toBe(0);
+    }
+
+    // Swapping record field order discards the entry, including when both fields share a type.
+    saved.set('exact.kept.hud', savedBefore);
+    surfaces({ hud: ['world', { state: ['e', newMembers], available: 'b' }, encodeKeepSig(REC('PushPermissionStatus', [['state', ENUM(sortedMembers)], ['available', BOOL]]))] });
+    expect(read()).toEqual(['unknown', false]);
+    expect(saved.size).toBe(0);
+    surfaces({ hud: ['world', { a: ['e', oldMembers], b: ['e', oldMembers] }, encodeKeepSig(REC('Pair', [['a', ENUM(oldMembers)], ['b', ENUM(oldMembers)]]))] });
+    exact.surfaceRecord('world', '{"a":"denied","b":"prompt"}');
+    surfaces({ hud: ['world', { b: ['e', newMembers], a: ['e', newMembers] }, encodeKeepSig(REC('Pair', [['b', ENUM(sortedMembers)], ['a', ENUM(sortedMembers)]]))] });
+    expect(read()).toEqual(['unknown', 'unknown']);
+    expect(saved.size).toBe(0);
+
+    // Nested enums inside option, list, and nested records restore across reorders
+    // while keeping nested record field order significant.
+    const nestedShape = (members, swapInner) => ({
+      opt: ['?', ['e', members]],
+      items: ['[', ['e', members]],
+      inner: swapInner ? { tag: 's', state: ['e', members] } : { state: ['e', members], tag: 's' },
+    });
+    const nestedSig = (members, swapInner) => encodeKeepSig(REC('Outer', [
+      ['opt', OPT(ENUM(members))],
+      ['items', LIST(ENUM(members))],
+      ['inner', REC('Inner', swapInner ? [['tag', STR], ['state', ENUM(members)]] : [['state', ENUM(members)], ['tag', STR]])],
+    ]));
+    surfaces({ hud: ['world', nestedShape(oldMembers, false), nestedSig(oldMembers, false)] });
+    exact.surfaceRecord('world', '{"opt":"denied","items":["prompt"],"inner":{"state":"granted","tag":"ok"}}');
+    const nestedBefore = saved.get('exact.kept.hud');
+    surfaces({ hud: ['world', nestedShape(newMembers, false), nestedSig(sortedMembers, false)] });
+    expect(read()).toEqual(['denied', ['prompt'], ['granted', 'ok']]);
+    saved.set('exact.kept.hud', nestedBefore);
+    surfaces({ hud: ['world', nestedShape(newMembers, true), nestedSig(sortedMembers, true)] });
+    expect(read()).toEqual([null, [], ['', 'unknown']]);
+    expect(saved.size).toBe(0);
+
+    // Malformed or truncated hex signatures in localStorage are discarded cleanly.
+    for (const bad of ['zz', '0600000001', '06ffffff00', '06000000010202000000ffff', 123, null]) {
+      saved.set('exact.kept.hud', JSON.stringify(['world', bad, [true, 'denied']]));
+      surfaces({ hud: ['world', pushShape(newMembers), pushSig(sortedMembers)] });
+      expect(read()).toEqual([false, 'unknown']);
+      expect(saved.size).toBe(0);
+    }
+  } finally {
+    previous ? Object.defineProperty(globalThis,'localStorage',previous) : delete globalThis.localStorage;
+    rmSync(dir,{recursive:true,force:true});
+  }
+});
+
 
 test('delivery reads whether the page is a production build, even from a pre-baked plan', async () => {
   for (const production of [undefined, false, true]) {
@@ -468,5 +586,292 @@ test('exactPage answers lang and dir from resolved tables or manifest lang and r
   } finally {
     if (prior === undefined) delete globalThis.document; else globalThis.document = prior;
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('viewport fullscreen follows document.documentElement, ignores video fullscreen and reports transitions on fullscreenchange', async () => {
+  const winListeners = {}, docListeners = {}, rootEl = { style: { setProperty() {} } }, videoEl = {};
+  const prior = pageGlobals.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  Object.assign(globalThis, {
+    location: { search: '', href: 'http://127.0.0.1/' },
+    document: {
+      createElement: () => ({}),
+      documentElement: rootEl,
+      fullscreenElement: null,
+      addEventListener: (type, f) => { (docListeners[type] ??= new Set()).add(f); },
+    },
+    addEventListener: (type, f) => { (winListeners[type] ??= new Set()).add(f); },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    screen: { orientation: Object.assign(new EventTarget(), { type: 'landscape-primary', angle: 0 }) },
+    innerWidth: 800, innerHeight: 600, devicePixelRatio: 1,
+  });
+  const dir = mkdtempSync(resolve(tmpdir(), 'exact-fullscreen-facts-'));
+  try {
+    copyFileSync(resolve(import.meta.dir, 'facts.js'), resolve(dir, 'facts.js'));
+    writeFileSync(resolve(dir, 'navigation.js'), await bundleHostModule(resolve(import.meta.dir, '../..'), 'navigation.js'));
+    writeFileSync(resolve(dir, 'rt.js'), `export const deferForReplacement = () => false; export const data = {}, Sounds = {}, Resources = [{ name: 'vp', source: 'exactViewport' }, { name: 'plain', source: 'exactViewport' }], commits = [], refreshed = [];
+      export let refuseNext = false; export function setRefuseNext(v) { refuseNext = v; }
+      export const commit = (f, why) => {
+        const saved = Resources.map(r => r.value);
+        commits.push(why);
+        f();
+        if (refuseNext) { refuseNext = false; Resources.forEach((r, i) => { r.value = saved[i]; }); return false; }
+      };
+      export function R(r) { refreshed.push(r.name); r.value = data.reserved.exactViewport(null, null, r.name); }
+      export const Refusal = Error, Kept = () => '', say = () => {};`);
+    const { viewportFullscreen } = await import(resolve(dir, 'facts.js'));
+    const { data, Resources, commits, refreshed, setRefuseNext } = await import(resolve(dir, 'rt.js'));
+    viewportFullscreen({ vp: [['width', 'fullscreen'], { width: 'n', fullscreen: 'b' }], plain: [['width'], { width: 'n' }] });
+    for (const r of Resources) r.value = data.reserved.exactViewport(null, null, r.name);
+    const read = () => data.reserved.exactViewport(null, null, 'vp');
+    expect(read()).toEqual([800, false]);
+    // A video in fullscreen keeps `fullscreen` false and fires no viewport commit.
+    globalThis.document.fullscreenElement = videoEl;
+    for (const f of docListeners.fullscreenchange ?? []) f();
+    expect(commits).toEqual([]);
+    expect(read()).toEqual([800, false]);
+    // Leaving video fullscreen also fires no commit.
+    globalThis.document.fullscreenElement = null;
+    for (const f of docListeners.fullscreenchange ?? []) f();
+    expect(commits).toEqual([]);
+    // If `fullscreenElement` already flipped to root before `resize` or a preference update,
+    // both keep the last reported `fullscreen` (`false`) until `fullscreenchange` arrives.
+    globalThis.document.fullscreenElement = rootEl;
+    globalThis.innerWidth = 1280;
+    for (const f of winListeners.resize ?? []) f();
+    expect(commits).toEqual(['viewport']);
+    expect(Resources[0].value).toEqual([1280, false]);
+    globalThis.exact.displayMode.prefer('fullscreen');
+    expect(Resources[0].value).toEqual([1280, false]);
+    expect(globalThis.exact.reportedFullscreen()).toBe(false);
+    // If the `fullscreenchange` commit is refused, rollback restores `reported` to `false`
+    // so the next `fullscreenchange` retries.
+    commits.length = 0;
+    refreshed.length = 0;
+    setRefuseNext(true);
+    for (const f of docListeners.fullscreenchange ?? []) f();
+    expect(commits).toEqual(['viewport']);
+    expect(Resources[0].value).toEqual([1280, false]);
+    expect(globalThis.exact.reportedFullscreen()).toBe(false);
+    commits.length = 0;
+    refreshed.length = 0;
+    // Root fullscreenchange commits once and asks only the `fullscreen` reader.
+    for (const f of docListeners.fullscreenchange ?? []) f();
+    expect(commits).toEqual(['viewport']);
+    expect(refreshed.splice(0)).toEqual(['vp']);
+    expect(Resources[0].value).toEqual([1280, true]);
+    expect(globalThis.exact.reportedFullscreen()).toBe(true);
+    // Exit with `fullscreenElement` already cleared before `resize` keeps `fullscreen = true`
+    // during `resize`, then publishes `false` on `fullscreenchange` (two commits in browser order).
+    commits.length = 0;
+    refreshed.length = 0;
+    globalThis.innerWidth = 640;
+    globalThis.document.fullscreenElement = null;
+    for (const f of winListeners.resize ?? []) f();
+    expect(commits).toEqual(['viewport']);
+    expect(Resources[0].value).toEqual([640, true]);
+    expect(refreshed.splice(0)).toEqual(['vp', 'plain']);
+    for (const f of docListeners.fullscreenchange ?? []) f();
+    expect(commits).toEqual(['viewport', 'viewport']);
+    expect(refreshed.splice(0)).toEqual(['vp']);
+    expect(Resources[0].value).toEqual([640, false]);
+    expect(read()).toEqual([640, false]);
+    // Reverse order (`fullscreenchange` before `resize`) also commits both reports in browser order.
+    commits.length = 0;
+    refreshed.length = 0;
+    globalThis.document.fullscreenElement = rootEl;
+    for (const f of docListeners.fullscreenchange ?? []) f();
+    expect(Resources[0].value).toEqual([640, true]);
+    expect(refreshed.splice(0)).toEqual(['vp']);
+    globalThis.innerWidth = 1024;
+    for (const f of winListeners.resize ?? []) f();
+    expect(commits).toEqual(['viewport', 'viewport']);
+    expect(Resources[0].value).toEqual([1024, true]);
+  } finally {
+    delete globalThis.exact;
+    delete globalThis.__exactDisplayMode;
+    for (const [key, descriptor] of prior) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('anyPointer and anyHover join primary and any-* queries with commit parity and refusal recovery', async () => {
+  const matches = new Map();
+  const listeners = new Map();
+  const keys = [...pageGlobals, 'exact'];
+  const prior = keys.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  Object.assign(globalThis, {
+    exact: {},
+    location: { search: '?agent', href: 'http://127.0.0.1/?agent' },
+    document: { createElement: () => ({}), addEventListener() {}, documentElement: { style: { setProperty() {} } } },
+    addEventListener() {},
+    matchMedia: query => ({
+      get matches() { return matches.get(query) ?? false; },
+      addEventListener: (_, f) => listeners.set(query, f),
+      removeEventListener: () => listeners.delete(query),
+    }),
+    screen: { orientation: Object.assign(new EventTarget(), { type: 'portrait-primary', angle: 0 }) },
+    innerWidth: 390, innerHeight: 844, devicePixelRatio: 2,
+  });
+  const dir = mkdtempSync(resolve(tmpdir(), 'exact-any-input-'));
+  try {
+    copyFileSync(resolve(import.meta.dir, 'facts.js'), resolve(dir, 'facts.js'));
+    writeFileSync(resolve(dir, 'navigation.js'), await bundleHostModule(resolve(import.meta.dir, '../..'), 'navigation.js'));
+    writeFileSync(resolve(dir, 'rt.js'), `export const deferForReplacement = () => false; export const data = {}, Sounds = {}, Resources = [{ name: 'vp', source: 'exactViewport' }], answers = {}, commits = []; export let refuse = false; export const setRefuse = v => { refuse = v; }; export function R(r) { answers[r.name] = data.reserved[r.source](null, null, r.name); } export const commit = (f, why) => { commits.push(why); const saved = { ...answers }; f(); if (refuse) { Object.assign(answers, saved); return false; } return true; }; export const Refusal = Error; export const Kept = kind => 'exact.' + kind + '.'; export const say = () => {};`);
+    const { viewport } = await import(resolve(dir, 'facts.js'));
+    const { Resources, answers, commits, R, setRefuse } = await import(resolve(dir, 'rt.js'));
+    const setMedia = entries => { matches.clear(); for (const [q, v] of entries) matches.set(q, v); };
+    setMedia([['(any-pointer: fine)', true], ['(any-hover: hover)', true]]);
+    viewport({ vp: [['pointer', 'hover', 'anyPointer', 'anyHover']] });
+    expect(listeners.has('(any-pointer: coarse)')).toBe(true);
+    expect(listeners.has('(any-pointer: fine)')).toBe(true);
+    expect(listeners.has('(any-hover: hover)')).toBe(true);
+
+    // Mouse only (initial boot settlement through R)
+    R(Resources[0]);
+    expect(answers.vp).toEqual(['fine', 'hover', ['fine'], 'hover']);
+
+    // Commit parity: flipping primary (pointer: coarse) + (hover: none) together commits twice,
+    // and an unchanged notification commits once — matching origin/main.
+    const beforePrimary = commits.length;
+    setMedia([['(pointer: coarse)', true], ['(hover: none)', true], ['(any-pointer: coarse)', true]]);
+    listeners.get('(pointer: coarse)')();
+    listeners.get('(hover: none)')();
+    const primaryFlipCount = commits.length - beforePrimary;
+    expect(primaryFlipCount).toBe(2);
+    expect(answers.vp).toEqual(['coarse', 'none', ['coarse'], 'none']);
+
+    const beforePrimaryNoop = commits.length;
+    listeners.get('(pointer: coarse)')();
+    const primaryNoopCount = commits.length - beforePrimaryNoop;
+    expect(primaryNoopCount).toBe(1);
+    expect(answers.vp).toEqual(['coarse', 'none', ['coarse'], 'none']);
+
+    // Both with touch primary: flipping (any-pointer: fine) + (any-hover: hover) matches primary commit parity.
+    const beforeAny = commits.length;
+    setMedia([
+      ['(pointer: coarse)', true], ['(hover: none)', true],
+      ['(any-pointer: coarse)', true], ['(any-pointer: fine)', true], ['(any-hover: hover)', true],
+    ]);
+    listeners.get('(any-pointer: fine)')();
+    listeners.get('(any-hover: hover)')();
+    expect(commits.length - beforeAny).toBe(primaryFlipCount);
+    expect(answers.vp).toEqual(['coarse', 'none', ['coarse', 'fine'], 'hover']);
+
+    const beforeAnyNoop = commits.length;
+    listeners.get('(any-pointer: fine)')();
+    expect(commits.length - beforeAnyNoop).toBe(primaryNoopCount);
+    expect(answers.vp).toEqual(['coarse', 'none', ['coarse', 'fine'], 'hover']);
+
+    // Both with mouse primary
+    setMedia([['(any-pointer: coarse)', true], ['(any-pointer: fine)', true], ['(any-hover: hover)', true]]);
+    listeners.get('(pointer: coarse)')();
+    expect(answers.vp).toEqual(['fine', 'hover', ['coarse', 'fine'], 'hover']);
+
+    // Primary none with no extra pointers
+    setMedia([['(pointer: none)', true], ['(hover: none)', true]]);
+    listeners.get('(pointer: none)')();
+    expect(answers.vp).toEqual(['none', 'none', [], 'none']);
+
+    // After a refused commit, vp retains its prior settled answer; the next notification of any query
+    // settles the page's current mixed-input reading through R.
+    setMedia([['(pointer: coarse)', true], ['(hover: none)', true], ['(any-pointer: coarse)', true]]);
+    listeners.get('(pointer: coarse)')();
+    expect(answers.vp).toEqual(['coarse', 'none', ['coarse'], 'none']);
+    setRefuse(true);
+    setMedia([
+      ['(pointer: coarse)', true], ['(hover: none)', true],
+      ['(any-pointer: coarse)', true], ['(any-pointer: fine)', true], ['(any-hover: hover)', true],
+    ]);
+    const beforeRefused = commits.length;
+    listeners.get('(any-pointer: fine)')();
+    expect(commits.length - beforeRefused).toBe(1);
+    expect(answers.vp).toEqual(['coarse', 'none', ['coarse'], 'none']);
+    setRefuse(false);
+    listeners.get('(any-hover: hover)')();
+    expect(commits.length - beforeRefused).toBe(2);
+    expect(answers.vp).toEqual(['coarse', 'none', ['coarse', 'fine'], 'hover']);
+  } finally {
+    for (const [key, descriptor] of prior) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('any-* media queries subscribe only when a viewport reader declares anyPointer or anyHover', async () => {
+  const keys = [...pageGlobals, 'exact'];
+  const prior = keys.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  const root = mkdtempSync(resolve(tmpdir(), 'exact-any-input-gate-'));
+  const navBundle = await bundleHostModule(resolve(import.meta.dir, '../..'), 'navigation.js');
+  const setup = async (sub, fields) => {
+    const matches = new Map();
+    const listeners = new Map();
+    Object.assign(globalThis, {
+      exact: {},
+      location: { search: '?agent', href: 'http://127.0.0.1/?agent' },
+      document: { createElement: () => ({}), addEventListener() {}, documentElement: { style: { setProperty() {} } } },
+      addEventListener() {},
+      matchMedia: query => ({
+        get matches() { return matches.get(query) ?? false; },
+        addEventListener: (_, f) => listeners.set(query, f),
+        removeEventListener: () => listeners.delete(query),
+      }),
+      screen: { orientation: Object.assign(new EventTarget(), { type: 'portrait-primary', angle: 0 }) },
+      innerWidth: 390, innerHeight: 844, devicePixelRatio: 2,
+    });
+    const dir = mkdtempSync(resolve(root, `${sub}-`));
+    copyFileSync(resolve(import.meta.dir, 'facts.js'), resolve(dir, 'facts.js'));
+    writeFileSync(resolve(dir, 'navigation.js'), navBundle);
+    writeFileSync(resolve(dir, 'rt.js'), `export const deferForReplacement = () => false; export const data = {}, Sounds = {}, Resources = [{ name: 'vp', source: 'exactViewport' }], answers = {}, commits = []; export function R(r) { answers[r.name] = data.reserved[r.source](null, null, r.name); } export const commit = (f, why) => { commits.push(why); f(); return true; }; export const Refusal = Error; export const Kept = kind => 'exact.' + kind + '.'; export const say = () => {};`);
+    const { viewport } = await import(resolve(dir, 'facts.js'));
+    const rt = await import(resolve(dir, 'rt.js'));
+    viewport({ vp: [fields] });
+    return { matches, listeners, rt };
+  };
+  try {
+    // Primary-only reader: no any-* listeners are registered, keeping mouse->touch at two commits and
+    // secondary touchscreen notifications at zero.
+    const primary = await setup('primary', ['pointer', 'hover']);
+    expect(primary.listeners.has('(any-pointer: coarse)')).toBe(false);
+    expect(primary.listeners.has('(any-pointer: fine)')).toBe(false);
+    expect(primary.listeners.has('(any-hover: hover)')).toBe(false);
+    primary.matches.set('(pointer: coarse)', true);
+    primary.matches.set('(hover: none)', true);
+    primary.listeners.get('(pointer: coarse)')();
+    primary.listeners.get('(hover: none)')();
+    expect(primary.rt.commits).toEqual(['viewport', 'viewport']);
+    expect(primary.rt.answers.vp).toEqual(['coarse', 'none']);
+
+    // Declaring either anyPointer or anyHover alone subscribes all three any-* queries.
+    const anyPtr = await setup('any-pointer', ['anyPointer']);
+    expect(anyPtr.listeners.has('(any-pointer: coarse)')).toBe(true);
+    expect(anyPtr.listeners.has('(any-pointer: fine)')).toBe(true);
+    expect(anyPtr.listeners.has('(any-hover: hover)')).toBe(true);
+    anyPtr.matches.set('(any-pointer: coarse)', true);
+    anyPtr.listeners.get('(any-pointer: coarse)')();
+    expect(anyPtr.rt.commits).toEqual(['viewport']);
+    expect(anyPtr.rt.answers.vp).toEqual([['coarse', 'fine']]);
+
+    const anyHov = await setup('any-hover', ['anyHover']);
+    expect(anyHov.listeners.has('(any-pointer: coarse)')).toBe(true);
+    expect(anyHov.listeners.has('(any-pointer: fine)')).toBe(true);
+    expect(anyHov.listeners.has('(any-hover: hover)')).toBe(true);
+    anyHov.matches.set('(pointer: coarse)', true);
+    anyHov.matches.set('(hover: none)', true);
+    anyHov.matches.set('(any-hover: hover)', true);
+    anyHov.listeners.get('(any-hover: hover)')();
+    expect(anyHov.rt.commits).toEqual(['viewport']);
+    expect(anyHov.rt.answers.vp).toEqual(['hover']);
+  } finally {
+    for (const [key, descriptor] of prior) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+    rmSync(root, { recursive: true, force: true });
   }
 });

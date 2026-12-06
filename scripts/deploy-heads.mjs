@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { refuse, canonicalBytes, ENVELOPE_BYTES, fileCard, publicKeyFromRaw, indexCard, readAssetIndex, validateRawIntegers } from './deploy-signing.mjs';
+import { allocateSeq, readMark, resolveKeysDir } from './deploy-marks.mjs';
 import { channelOrigin, MAX_FILE_BYTES, OriginUnavailable, safeRelative, sha256, streamPath } from './origin.mjs';
 
 /** Binary source evidence travels as a blob: a full compiler input roster
@@ -282,13 +283,10 @@ function keptRecords(origin, app, stream) {
 /** Keep the record a publication wrote as authenticated (`keptRecords`): it holds the seq its own signed envelope names. */
 export const keepRecord = (origin, app, stream, name, seq) => keptRecords(origin, app, stream).keep({ [name]: seq });
 
-/** Allocate above the verified head and signed history. A missing payload
- * can make a signed head unusable while its sequence still binds clients. */
-export async function nextSeq(origin, app, stream, admission, at, above = 0, { startingCohort = false } = {}) {
-  return Math.max(above + 1, await nextOriginSeq(origin, app, stream, admission, at, startingCohort));
-}
-
-async function nextOriginSeq(origin, app, stream, admission, at, startingCohort) {
+/** The highest sequence authenticated by the origin's head or signed history
+ * (0 for a missing head with empty history). A missing payload can make a
+ * signed head unusable while its sequence still binds clients. */
+export async function originFloor(origin, app, stream, admission, at, { startingCohort = false } = {}) {
   const history = await authenticatedReleaseFloor(origin, app, stream);
   if (startingCohort && history.floor !== null) refuse(`${at} has authenticated release history but no authenticated capability receipt for this publication; run deploy to recover it`);
   let floor;
@@ -296,11 +294,18 @@ async function nextOriginSeq(origin, app, stream, admission, at, startingCohort)
   else {
     if (!history.known) throw new OriginUnavailable(`${at} ${admission ? `is unusable (${admission.problem})` : 'is missing'}, but ${origin.describe()} cannot enumerate its authenticated release history; a rollback-safe sequence cannot be allocated`);
     floor = history.floor;
-    if (floor === null && !admission && history.empty) return 1;
+    if (floor === null && !admission && history.empty) return 0;
     if (floor === null) refuse(`${at} ${admission ? `is unusable (${admission.problem}) and its` : 'is missing, and its nonempty'} release history has no authenticated sequence floor; restore a signed release record before repairing it`);
   }
   if (floor === Number.MAX_SAFE_INTEGER) refuse(`${at} is at the largest exact JavaScript seq; a higher repair seq cannot be allocated safely`);
-  return floor + 1;
+  return floor;
+}
+
+/** Allocate above the verified head, signed history, local mark and `--seq-above`. */
+export async function nextSeq(origin, app, stream, admission, at, above = 0, { startingCohort = false, keys } = {}) {
+  const localMark = readMark(resolveKeysDir(keys), app, stream);
+  const floor = await originFloor(origin, app, stream, admission, at, { startingCohort });
+  return allocateSeq(floor, above, localMark, at);
 }
 
 /** The latest signed release record and a verified cohort from its history.
@@ -366,4 +371,20 @@ export async function recoverCohort(origin, app, stream, admission, build) {
   if (record?.cohort) return record;
   const fromHistory = matchingBuildCohort(record?.cohortCard, build, stream);
   return fromHistory ? { ...record, cohort: fromHistory, cohortCard: null } : record;
+}
+
+/** Fetch an unauthenticated head's unchunked `cohortReceipt` blob under `readHeadCohort`'s rules. */
+export async function readCohortReceiptBlob(origin, found, app, stream) {
+  if (!Buffer.isBuffer(found?.bytes) || found.bytes.length > ENVELOPE_BYTES) return null;
+  let head;
+  try { head = cohortJson(found.bytes, 'the envelope'); }
+  catch { return null; }
+  const card = head?.cohortReceipt;
+  if (!card || typeof card !== 'object' || Array.isArray(card) || card.chunked !== undefined) return null;
+  cohortCard(card, 'the cohort receipt');
+  const get = (path) => origin.operation({ op: 'get', path, maxBytes: MAX_FILE_BYTES }).then((v) => (v === null ? null : Buffer.from(v, 'base64')));
+  const reader = !origin.getURL && origin.kind === 'directory' && typeof origin.operation === 'function' ? { url: origin.url, get } : origin;
+  const raw = (await headFiles(reader, app, stream).read(card)).raw ?? null;
+  if (raw && raw.length > MAX_FILE_BYTES) refuse(`the cohort receipt is ${raw.length} bytes; the most is ${MAX_FILE_BYTES}`);
+  return raw;
 }

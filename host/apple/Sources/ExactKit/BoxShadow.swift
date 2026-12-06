@@ -80,8 +80,18 @@ package final class ShadowCaster: CALayer {
         let extent = box.insetBy(dx: -reach, dy: -reach)
         if frame != extent { frame = extent }
         var local = CGAffineTransform(translationX: -extent.minX, y: -extent.minY)
+        var localOutline: CGPath?
+        func translated(_ shape: CGPath) -> CGPath? {
+            if shape === outline {
+                if let cached = localOutline { return cached }
+                let copy = shape.copy(using: &local)
+                localOutline = copy
+                return copy
+            }
+            return shape.copy(using: &local)
+        }
         func cast(_ layer: CALayer, _ shape: CGPath, _ spec: BoxShadowSpec) {
-            layer.shadowPath = shape.copy(using: &local)
+            layer.shadowPath = translated(shape)
             if layer.shadowColor != spec.color { layer.shadowColor = spec.color }
             if layer.shadowOffset != spec.offset { layer.shadowOffset = spec.offset }
             if layer.shadowRadius != spec.blur / 2 { layer.shadowRadius = spec.blur / 2 }
@@ -116,7 +126,7 @@ package final class ShadowCaster: CALayer {
             fill = f
             if f.superlayer !== self { addSublayer(f) }
             if f.frame != bounds { f.frame = bounds }
-            f.path = outline.copy(using: &local)
+            f.path = translated(outline)
             if f.fillColor != cover { f.fillColor = cover }
             return
         }
@@ -129,7 +139,7 @@ package final class ShadowCaster: CALayer {
             hole.addRect(extended.applying(local))
             hole.addRect(box.applying(local))
         }
-        if let path = outline.copy(using: &local) { hole.addPath(path) }
+        if let path = translated(outline) { hole.addPath(path) }
         outside.frame = CGRect(origin: .zero, size: extent.size)
         outside.path = hole
     }
@@ -284,11 +294,28 @@ extension NodeView {
         return (s.offset.width, s.offset.height, s.blur)
     }
 
+    #if os(iOS) || os(tvOS)
+    /// Clears a single outer `box-shadow` cast directly on `layer`, without touching `BoxFilter`'s drop-shadow.
+    package func clearOwnBoxShadow() {
+        guard hasOwnBoxShadow else { return }
+        hasOwnBoxShadow = false
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        if layer.shadowOpacity != 0 { layer.shadowOpacity = 0 }
+        if layer.shadowPath != nil { layer.shadowPath = nil }
+        if layer.shadowColor != nil { layer.shadowColor = nil }
+        if layer.shadowRadius != 0 { layer.shadowRadius = 0 }
+        if layer.shadowOffset != .zero { layer.shadowOffset = .zero }
+        CATransaction.commit()
+    }
+    #endif
+
     /// The casters onto the layer: the outer ones at its bottom, cast from
     /// the border box; the inset ones over the box's paint; or gone.
     /// `cover` is the box's opaque fill over its whole border box, which the
-    /// outer shadows then paint over themselves instead of a mask.
-    func applyShadow(outline makeOutline: @autoclosure () -> CGPath, cover: CGColor? = nil) {
+    /// outer shadows then paint over themselves instead of a mask; `direct`
+    /// allows a single outer shadow on iOS/tvOS to cast straight from `layer`
+    /// via `shadowPath` when `layer` itself paints that opaque fill unclipped.
+    func applyShadow(outline makeOutline: @autoclosure () -> CGPath, radii precomputedRadii: [CGSize]? = nil, cover: CGColor? = nil, direct: Bool = false) {
         #if os(macOS)
         let hadShadow = shadowCaster != nil || insetCaster != nil
         defer { if materialView != nil, hadShadow != (shadowCaster != nil || insetCaster != nil) { applyTransform() } }
@@ -304,6 +331,9 @@ extension NodeView {
             #endif
         }
         if cssVisibilityHidden {
+            #if os(iOS) || os(tvOS)
+            clearOwnBoxShadow()
+            #endif
             shadowCaster?.removeFromSuperlayer(); shadowCaster = nil
             insetCaster?.removeFromSuperlayer(); insetCaster = nil
             #if os(macOS)
@@ -319,6 +349,9 @@ extension NodeView {
         let all = surface == nil && bounds.width > 0 && bounds.height > 0 ? boxShadows : []
         // No shadow, the usual case, needs no outline: a batch that frames thousands of boxes builds none.
         guard !all.isEmpty else {
+            #if os(iOS) || os(tvOS)
+            clearOwnBoxShadow()
+            #endif
             shadowCaster?.removeFromSuperlayer(); shadowCaster = nil
             #if os(macOS)
             removeShadowStand()
@@ -326,7 +359,7 @@ extension NodeView {
             insetCaster?.removeFromSuperlayer(); insetCaster = nil
             return
         }
-        var sizes = BorderPaint.reduced(BorderPaint.radii(style, in: bounds), in: bounds)
+        var sizes = precomputedRadii ?? BorderPaint.reduced(BorderPaint.radii(style, in: bounds), in: bounds)
         // A default surface's corner where its author wrote none, its shadow cast from it.
         var outline = makeOutline()
         if let r = defaultSurfaceRadius, !writesCorner {
@@ -342,18 +375,63 @@ extension NodeView {
         let outerHost = outer.isEmpty ? nil : outerShadowHost()
         #endif
         if let outerHost {
+            let extended = extensionFrame
+            #if os(iOS) || os(tvOS)
+            if outer.count == 1, direct, cover != nil, extended == nil,
+               defaultSurfaceRadius == nil || writesCorner,
+               !clipsToBounds, !outerHost.masksToBounds, !hasBoxFilter, style["filter"] == nil {
+                shadowCaster?.removeFromSuperlayer(); shadowCaster = nil
+                let spec = outer[0]
+                let path: CGPath
+                if spec.spread == 0 {
+                    path = outline
+                } else {
+                    let grown = bounds.insetBy(dx: -spec.spread, dy: -spec.spread)
+                    if grown.width > 0 && grown.height > 0 {
+                        let radii = sizes.map { CGSize(width: BoxShadowSpec.spreadRadius($0.width, spec.spread),
+                                                       height: BoxShadowSpec.spreadRadius($0.height, spec.spread)) }
+                        path = BorderPaint.roundedRect(grown, radii, shape: shape)
+                    } else {
+                        path = CGMutablePath()
+                    }
+                }
+                CATransaction.begin(); CATransaction.setDisableActions(true)
+                outerHost.shadowPath = path
+                if outerHost.shadowColor != spec.color { outerHost.shadowColor = spec.color }
+                if outerHost.shadowOffset != spec.offset { outerHost.shadowOffset = spec.offset }
+                if outerHost.shadowRadius != spec.blur / 2 { outerHost.shadowRadius = spec.blur / 2 }
+                if outerHost.shadowOpacity != 1 { outerHost.shadowOpacity = 1 }
+                CATransaction.commit()
+                hasOwnBoxShadow = true
+            } else {
+                clearOwnBoxShadow()
+                let caster = shadowCaster ?? ShadowCaster()
+                if caster.superlayer !== outerHost { outerHost.insertSublayer(caster, at: 0) }
+                shadowCaster = caster
+                caster.cast(box: bounds, outline: outline, shadows: outer.map { spec in
+                    guard spec.spread != 0 else { return (outline, spec) }
+                    let grown = bounds.insetBy(dx: -spec.spread, dy: -spec.spread)
+                    let radii = sizes.map { CGSize(width: BoxShadowSpec.spreadRadius($0.width, spec.spread),
+                                                    height: BoxShadowSpec.spreadRadius($0.height, spec.spread)) }
+                    return (grown.width > 0 && grown.height > 0 ? BorderPaint.roundedRect(grown, radii, shape: shape) : CGMutablePath(), spec)
+                }, extended: extended, cover: cover)
+            }
+            #else
             let caster = shadowCaster ?? ShadowCaster()
             if caster.superlayer !== outerHost { outerHost.insertSublayer(caster, at: 0) }
             shadowCaster = caster
-            let extended = extensionFrame
             caster.cast(box: bounds, outline: outline, shadows: outer.map { spec in
                 guard spec.spread != 0 else { return (outline, spec) }
                 let grown = bounds.insetBy(dx: -spec.spread, dy: -spec.spread)
                 let radii = sizes.map { CGSize(width: BoxShadowSpec.spreadRadius($0.width, spec.spread),
                                                 height: BoxShadowSpec.spreadRadius($0.height, spec.spread)) }
-                return (BorderPaint.roundedRect(grown, radii, shape: shape), spec)
+                return (grown.width > 0 && grown.height > 0 ? BorderPaint.roundedRect(grown, radii, shape: shape) : CGMutablePath(), spec)
             }, extended: extended, cover: cover)
+            #endif
         } else {
+            #if os(iOS) || os(tvOS)
+            clearOwnBoxShadow()
+            #endif
             shadowCaster?.removeFromSuperlayer(); shadowCaster = nil
             #if os(macOS)
             removeShadowStand()
@@ -467,9 +545,13 @@ extension NodeView {
     /// Whether the overflow clips one axis and leaves the other visible
     /// (`clip` beside `visible`, CSS Overflow 3 §3.1).
     var clipsOneAxis: Bool {
+        #if os(iOS) || os(tvOS)
+        return (overflowFlags & 1) != 0
+        #else
         guard kind != "text" else { return false }
         let ox = style["overflow_x"]?.string ?? "visible", oy = style["overflow_y"]?.string ?? "visible"
         return (ox == "clip" && oy == "visible") || (ox == "visible" && oy == "clip")
+        #endif
     }
 
     /// Overflow clips at the padding edge; a one-axis clip has square corners.
@@ -507,6 +589,9 @@ extension NodeView {
         syncClipBox(overflowClips && kind != "text" && scroll == nil
                     && (clipsOneAxis || shadowColor != nil && overlay == nil && canHoldChildren))
         if clipsToBounds != clipsItself { clipsToBounds = clipsItself }
+        #if os(iOS) || os(tvOS)
+        if clipsToBounds, hasOwnBoxShadow { applyBoxLayer() }
+        #endif
     }
 
     /// Whether the node's own bounds clip its children: its overflow clips and
@@ -532,13 +617,21 @@ extension NodeView {
     /// The children into a clipping box of their own, or back out of it, as
     /// a scroll view takes them.
     func syncClipBox(_ wanted: Bool) {
+        #if os(iOS) || os(tvOS)
+        let scrolls = (overflowFlags & 12) != 0
+        #else
         let scrolls = ["overflow_x", "overflow_y"].contains { ["auto", "scroll"].contains(style[$0]?.string ?? "") }
+        #endif
         if scrolls { surface?.madeClipBox = false }
         let wanted = wanted || surface?.madeClipBox == true
         #if os(iOS) || os(tvOS)
         let previous = clipBox
         #endif
         defer {
+            if let p = presenter {
+                if clipBox != nil && clipsOneAxis { p.oneAxisClips.insert(ObjectIdentifier(self)) }
+                else if !p.oneAxisClips.isEmpty { p.oneAxisClips.remove(ObjectIdentifier(self)) }
+            }
             placeClipBox()
             #if os(iOS) || os(tvOS)
             if previous !== clipBox { presenter?.flats.containerChanged(id) }
@@ -595,6 +688,7 @@ extension NodeView {
     /// Descendant geometry can extend the visible axis without changing this
     /// node's size. Refit each enclosing one-axis clip in the same transaction.
     package func overflowClipGeometryChanged() {
+        if let p = presenter, p.oneAxisClips.isEmpty { return }
         var view = superview
         if clipBox != nil, clipsOneAxis { placeClipBox() }
         while let current = view {

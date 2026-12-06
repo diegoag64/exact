@@ -10,10 +10,17 @@ object Native {
         // otherwise first.
         android.system.Os.setenv("MIMALLOC_PURGE_DELAY", "0", false)
         System.loadLibrary("exactcanvas")
+        Uncaught.loaded = true
     }
     /** Copy the launch environment into the library's libc before any host thread boots. ARM translation can
      * give Android's Os and the library separate environments. */
     @JvmStatic external fun environment(values: ByteArray)
+    /** An uncaught exception's class, message and stack, which the launch parts record before the process ends. */
+    @JvmStatic external fun uncaught(type: String, message: String, stack: String)
+    /** `{"exits": [...]}`, the app's recent exit reasons, which the launch parts read ([Exits]). */
+    @JvmStatic external fun exits(json: String)
+    /** Whether a launch part reads [exits], once the launch parts have run; blocks until then, up to a minute. */
+    @JvmStatic external fun exitsWanted(): Boolean
     /** Bind the application JVM before any host starts TLS work. The host keeps [context] for the process and gives
      * it to a GPU artifact's initialization entry (LLP 1009 D11), so it is the application's, never an activity's. */
     @JvmStatic external fun trust(context: android.content.Context)
@@ -300,7 +307,8 @@ object Native {
      * the order a person reads: its identity, its parent's (0: the view), its view, its role and its flags
      * ([Access]'s constants), its box (x, y, width, height, pixels: in the window, or in its own window for a
      * surface), as float bits its range's least, greatest and present value (a scroller's offset and its farthest),
-     * its place in its set from 1 and the set's size, and three strings: its name, its value and its description. */
+     * its place in its set from 1 and the set's size, its table placement, and four strings: its name, its value,
+     * its description and its test id. */
     @JvmStatic external fun access(again: Boolean): IntArray?
     /** An accessibility service acts on node [id] of the tree last told, on the host's thread: [action] 1 press
      * (the presenter's own press at the node, as a driver's `tap`), 2 hold (its context menu), 3 scroll a scroller
@@ -334,8 +342,9 @@ object Native {
      * its 4 axes; [connected] false when it went away. [at] is the event's `eventTime`
      * (`SystemClock.uptimeMillis()`), 0 for a send no event caused: the host stamps it on arrival then. */
     @JvmStatic external fun pad(index: Int, connected: Boolean, values: FloatArray, at: Long)
-    /** A key, down or up, by the web's `code` and `key` ([Keys.named]): Tab, or a remote's D-pad arrow or Select.
-     * [shift]: Shift is held with it, which Android tells with the key rather than as a key of its own. */
+    /** A key, down or up, by the web's `code` and `key` ([Keys.named]): Tab, arrows (without Ctrl, Alt or Meta off a
+     * TV), or a TV remote's Select. [shift]: Shift is held with it, which Android tells with the key rather than as a
+     * key of its own. */
     @JvmStatic external fun namedKey(code: String, key: String, down: Boolean, repeat: Boolean, shift: Boolean)
     /** Subscribe to presentation requests, including the layers already open. False means the host has not booted. */
     @JvmStatic external fun hostedBack(on: Boolean): Boolean

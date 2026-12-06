@@ -1,6 +1,6 @@
 import { rt } from './rt-link.js';
-import { bundledAsset, admittingGrant, admitsFetchHop, isSelfGrant, sameOriginRequest, selfWithoutPage, admitsNetwork, admitsSecret, coversPath, createGrantSet, grantError, grantWords, hasGrant, rawGrantText, scopedGrantSet, unionGrantSets } from '../web/grant-admission.js';
-import { answeredFetch, countFault, countHoldTimeout, delayFixture, faultMessage, matchFault, matchHold, parkFetch } from '../web/faults.js';
+import { bundledAsset, admittingGrant, admitsFetchHop, isSelfGrant, sameOriginRequest, selfWithoutPage, admitsNetwork, admitsSecret, coversPath, createGrantSet, grantError, grantWords, hasGrant, rawGrantText, scopedGrantSet, unionGrantSets, timeoutRefusal } from '../web/grant-admission.js';
+import { answeredFetch, captureSyncRequest, countFault, countHoldTimeout, delayFixture, faultMessage, matchFault, matchHold, nextFetchSeq, parkFetch, recordFetch } from '../web/faults.js';
 import { redirectFor, reachRefusal, UNATTRIBUTED } from '../web/address-space.js';
 import { loadOnce } from '../web/load-once.js';
 
@@ -92,13 +92,13 @@ export function ownWithout(init, skip) {
 /** Where a request takes the deadline of the `AbortSignal.timeout` it carries (ts-fetch.js sets `arm`): called with
  * the signal the request reads and its `exactTimeout`, `arm` answers the function that ends that deadline once the
  * request is done, or nothing when the request has no such deadline. */
-export const signalDeadline = { arm: null, inspect: null };
+export const signalDeadline = { arm: null, inspect: null, seq: () => AGENT_ADMITTED && !globalThis.__exactRender ? nextFetchSeq() : 0 };
 
 // `read`: how the body is taken before the fetch answers, within the deadline (`exactBodyTo`'s writes it to a file).
 // `origin`: who asked it (LLP 1133.036 D6); a tool's, a wake's or the device's reach to a less public space is checked.
 // `decided`: `fetchOf` has already armed the signal's deadline before the file work, or found the request has none
 // (ts-fetch.js), so it is not weighed again.
-export async function fetchWith(set, input, init = {}, expires = null, redirect = redirectOf(input, init), read = within, origin = 'app', decided = false, forced, wait) {
+export async function fetchWith(set, input, init = {}, expires = null, redirect = redirectOf(input, init), read = within, origin = 'app', decided = false, forced, wait, seq = 0) {
   let value, asset, deadline, signal, own, armed, relay;
   init ??= {};
   const rawDeadline = deadlineOf(init);
@@ -159,7 +159,7 @@ export async function fetchWith(set, input, init = {}, expires = null, redirect 
       const t = wait?.call?.ticket, o = t?.owner;
       return !!t && (!(o.parallel ? o.tickets?.includes(t) : o.ticket === t) || !!o.gone);
     };
-    let wasHeld = false;
+    let wasHeld = false, issueSeq = seq || 0, heldSnapshot = null;
     if (AGENT_ADMITTED && !asset) {
       for (;;) {
         const holdRule = matchHold(value, normMethod);
@@ -168,6 +168,10 @@ export async function fetchWith(set, input, init = {}, expires = null, redirect 
           throw Object.assign(new Error('held HTTP fetch'), { renderDeferred: true, unavailable: 'the test clock' });
         }
         wasHeld = true;
+        if (!issueSeq) issueSeq = nextFetchSeq();
+        if (!heldSnapshot && checked.body != null && rest.body != null && typeof rest.body === 'object') {
+          heldSnapshot = captureSyncRequest(checked, rest.body);
+        }
         await parkFetch(
           { clock: rt.clock, drive: rt.drive, LetGo: rt.LetGo },
           wait, holdRule, value, normMethod,
@@ -215,6 +219,9 @@ export async function fetchWith(set, input, init = {}, expires = null, redirect 
     const response = fixture ? answeredFetch(fixture.response, checked) : await (globalThis.__exactRender
       ? browserFetch(checked, liveInit, admits)
       : liveInit ? browserFetch(checked, liveInit) : browserFetch(checked));
+    if (fixture && !(delay && globalThis.__exactRender)) {
+      recordFetch(fixture, heldSnapshot ?? captureSyncRequest(checked, rest.body), issueSeq || nextFetchSeq());
+    }
     // A no-cors response hides its destination; a manual redirect is the browser's opaque-redirect result.
     if (!response.url && response.type !== 'opaqueredirect') {
       response.body?.cancel().catch(() => {});
@@ -299,6 +306,9 @@ export function createRequestExecutor(appId, sourceSet, readBody = response => r
   const loads = {};
 
   return async (req, signal, controller, call) => {
+    const deadlineWhy = timeoutRefusal(req);
+    if (deadlineWhy) return { failed: 2, message: deadlineWhy };
+    if (req.surface) throw new Error('surface work is not carried by the JS target');
     if (req.url === 'exact-share-ack:') {
       let id = null;
       try {
@@ -336,12 +346,13 @@ export function createRequestExecutor(appId, sourceSet, readBody = response => r
       // Its ceiling bounds the read inside `fetchWith` too, so an oversized body that never ends is refused, not awaited.
       // It goes out as the asking commit's origin (LLP 1133.036 D6): one it does not carry is not taken for the app's.
       const init = { method: req.method, headers: req.headers, cache: req.forced && req.cache !== 'no-store' ? 'reload' : req.cache, mode: req.mode, body: ['GET', 'HEAD'].includes(req.method) ? undefined : req.raw,
-        signal, ...(req.maxResponseBytes != null ? { exactIndependentHttp: { maxResponseBytes: req.maxResponseBytes } } : {}) };
+        signal, ...(req.maxResponseBytes != null ? { exactIndependentHttp: { maxResponseBytes: req.maxResponseBytes } } : {}), ...(req.timeoutMs != null ? { exactTimeout: req.timeoutMs } : {}) };
       const response = await fetchWith(admitted, req.url, init, null, redirectOf(req.url, init), within, req.origin ?? UNATTRIBUTED, false, undefined, { call, kind: req.held ? 'held' : undefined });
       return { status: response.status, headers: [...response.headers], body: new Uint8Array(await readBody(response, req.maxResponseBytes)) };
     } catch (error) {
       if (globalThis.__exactRender && error?.renderDeferred) return { refused: error.message };
-      return { failed: error?.kind === 'Refused' ? 2 : 1, message: String(error?.message ?? error) };
+      const failed = error?.kind === 'Refused' ? 2 : error?.kind === 'Timeout' ? 9 : 1;
+      return { failed, message: String(error?.message ?? error) };
     }
   };
 }

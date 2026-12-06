@@ -30,7 +30,7 @@ private final class FlatRunAction: NSObject, CALayerDelegate {
 
 package final class FlatLeaf {
     package let id: UInt32
-    let layer = CALayer()
+    let layer: CALayer = FlatLeafLayer()
     package var style: NodeStyle
     /// Its paint, read from `style` on the owner thread (LLP 1072 stage 4).
     var paint: FlatPaint
@@ -137,7 +137,7 @@ package final class FlatLeaves {
         return at
     }
     /// The view a flat leaf is drawn in.
-    func host(of id: UInt32) -> NodeView? { hostID(of: id).flatMap { presenter.views[$0] } }
+    package func host(of id: UInt32) -> NodeView? { hostID(of: id).flatMap { presenter.views[$0] } }
     /// The nearest of a leaf and the flat boxes it is drawn in that is hidden or at `opacity: 0`.
     func hiddenBox(of id: UInt32) -> UInt32? {
         var at = leaves[id]
@@ -251,6 +251,7 @@ package final class FlatLeaves {
     package func style(_ id: UInt32, _ op: BatchOp) -> Bool {
         guard let leaf = leaves[id] else { return false }
         let style = op.style
+        presenter.anchorChanges.note(id, from: leaf.style, to: style, popover: false)
         guard let flat = op.flat ?? FlatPaint(style), !(flat.clips && holdsLeaves(id)),
               !isRoot(leaf) || (leaf.rank == 0 && !flat.positioned) else { promote(id, style: style); return false }
         leaf.style = style
@@ -376,6 +377,8 @@ package final class FlatLeaves {
         for parent in order.keys { if let v = presenter.views[parent], admits(v) { regrid(parent: v) } }
     }
     /// `parent`'s leaves drawn again from its origin, where that moves them.
+    func hasChildren(of parent: UInt32) -> Bool { order[parent]?.isEmpty == false }
+
     func regrid(parent: NodeView) {
         for id in order[parent.id] ?? [] {
             guard let leaf = leaves[id] else { continue }
@@ -620,7 +623,7 @@ package final class FlatLeaves {
                     while j < ids.count, !bounds.contains(ids[j]), let next = leaves[ids[j]], runKey(next) == key { j += 1 }
                 }
                 if j - i >= 2 {
-                    let run = CAShapeLayer()
+                    let run = FlatRunLayer()
                     run.delegate = FlatRunAction.shared
                     let path = CGMutablePath()
                     for id in ids[i..<j] {

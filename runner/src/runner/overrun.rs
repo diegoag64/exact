@@ -115,6 +115,7 @@ impl<D: DataSource> Runner<D> {
             asked_args: None,
             continuation: None,
             fetch: None,
+            call: None,
             keepable: None,
             stream: None,
             stream_url: None,
@@ -130,6 +131,7 @@ impl<D: DataSource> Runner<D> {
             fixture_opened: false,
             stream_meta: None,
             reask_at: Some(at),
+            kept: None,
             launch: self.launch.contains(&i),
             reasks,
             module_again: None,
@@ -206,6 +208,7 @@ impl<D: DataSource> Runner<D> {
         p.ticket = wait;
         p.reask_at = Some(at);
         p.continuation = None;
+        p.call = None;
         p.keepable = None;
         p.grant = None;
         p.held = false;

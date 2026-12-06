@@ -8,11 +8,13 @@ use contract_syntax::{BinOp, Expr, FnDecl, TemplatePart, TypeExpr, UnOp};
 use contract_types::{records, Ref, Scope, Shapes, Ty};
 use exact_plan::{asm::Asm, builder::PlanBuilder, Opcode, Stdlib, TypeKind, Value};
 use exact_runner::vm;
+use std::borrow::Cow;
+use std::rc::Rc;
 
 /// The app's checked types and functions, without runtime values.
 pub(crate) struct Context<'a> {
-    fns: Vec<&'a FnDecl>,
-    scope: &'a Scope,
+    fns: Rc<[&'a FnDecl]>,
+    scope: Cow<'a, Scope>,
     shapes: &'a Shapes,
 }
 
@@ -24,22 +26,64 @@ impl<'a> Context<'a> {
     ) -> Self {
         Self {
             fns: fns.into_iter().collect(),
-            scope,
+            scope: Cow::Borrowed(scope),
             shapes,
         }
+    }
+
+    pub(crate) fn checked(checked: &'a contract_types::Checked<'a>) -> Self {
+        let scope = checked
+            .types
+            .components
+            .first()
+            .map(|ct| checked.types.component_scope(&checked.expanded.root, ct))
+            .unwrap_or_default();
+        Self {
+            fns: checked.file.fns.iter().collect(),
+            scope: Cow::Owned(scope),
+            shapes: &checked.types.shapes,
+        }
+    }
+
+    fn with_scope(&self, scope: Scope) -> Self {
+        Self {
+            fns: Rc::clone(&self.fns),
+            scope: Cow::Owned(scope),
+            shapes: self.shapes,
+        }
+    }
+
+    pub(crate) fn for_each(&self, var: &str, index: Option<&str>, list: &Expr) -> Self {
+        let ty = contract_types::infer(list, &self.scope, self.shapes).unwrap_or(Ty::Unknown);
+        let mut scope = self.scope.as_ref().clone();
+        scope.push_each_of(var, index, ty);
+        self.with_scope(scope)
+    }
+
+    pub(crate) fn for_match_some(&self, name: &str, subject: &Expr) -> Self {
+        let ty = contract_types::infer(subject, &self.scope, self.shapes).unwrap_or(Ty::Unknown);
+        let mut scope = self.scope.as_ref().clone();
+        scope.push_some_of(name, ty);
+        self.with_scope(scope)
+    }
+
+    pub(crate) fn for_none(&self) -> Self {
+        let mut scope = self.scope.as_ref().clone();
+        scope.push_none();
+        self.with_scope(scope)
     }
 
     pub(crate) fn template_constant(&self, e: &Expr, string_only: bool) -> Option<String> {
         if needs_runtime_input(e) {
             return None;
         }
-        let ty = contract_types::infer(e, self.scope, self.shapes).ok()?;
+        let ty = contract_types::infer(e, &self.scope, self.shapes).ok()?;
         if let Expr::Typed(inner, ..) = e {
             if let Expr::Str(s, _) = inner.as_ref() {
                 return Some(s.clone());
             }
         }
-        (ty == Ty::String || (!string_only && ty == Ty::Number)).then(|| self.constant(e).ok())?
+        (ty.is_string() || (!string_only && ty == Ty::Number)).then(|| self.constant(e).ok())?
     }
 
     /// Evaluate literal text with the runtime VM, refusing executed input reads.
@@ -47,7 +91,7 @@ impl<'a> Context<'a> {
         let mut compiler = Constant {
             b: PlanBuilder::new(exact_kernel::SCHEMA_DIGEST, 0),
             fns: &self.fns,
-            inputs: self.scope,
+            inputs: &self.scope,
             shapes: self.shapes,
             remaining: FOLD_STEPS,
             depth: 0,
@@ -57,7 +101,7 @@ impl<'a> Context<'a> {
             deferred: false,
             failure: None,
         };
-        let value = compiler.evaluate(e, self.scope);
+        let value = compiler.evaluate(e, &self.scope);
         let text = value.and_then(|(_, value)| match value {
             Value::Number(n) => Some(exact_num::js(n)),
             Value::Bool(b) => Some(b.to_string()),
@@ -503,6 +547,17 @@ impl Constant<'_> {
                         asm.bool(descending).call(f).drop_local();
                         return Some(listed);
                     }
+                    // `x.length` of a record reads its `length` field, as
+                    // `expr.rs` lowers it and the checker types it.
+                    if let (Stdlib::Length, [value]) = (f, args.as_slice()) {
+                        if let Ty::Record(shape) = self.emit(asm, value, scope, locals)? {
+                            let (index, ty) = self.shapes.field(&shape, "length")?;
+                            asm.field(index as u16);
+                            return Some(ty.clone());
+                        }
+                        asm.call(f);
+                        return Some(Ty::Number);
+                    }
                     // Infer from operand types without expanding function bodies.
                     let mut typed = Scope::default();
                     let mut arguments = Vec::new();
@@ -512,6 +567,15 @@ impl Constant<'_> {
                         typed.push(vec![(name.clone(), Ref::Local(i as u32), ty)]);
                         arguments.push(match a {
                             Expr::Str(..) | Expr::Number(..) | Expr::Bool(..) | Expr::None(..) => {
+                                a.clone()
+                            }
+                            // Keep negated number literals at formatter digit positions so
+                            // `-1` / `-0` stay checked as literals instead of computed numbers.
+                            _ if matches!(
+                                (f, i),
+                                (Stdlib::ToFixed, 1) | (Stdlib::FormatNumber, 2)
+                            ) && contract_types::is_literal_argument(a) =>
+                            {
                                 a.clone()
                             }
                             _ => Expr::Ident(name, a.span()),
@@ -963,5 +1027,45 @@ fn value(): string = slot(2)
         )
         .unwrap();
         assert_eq!(constant(&file.fns[1].body, &file.fns).ok(), None);
+    }
+
+    #[test]
+    fn negated_and_out_of_range_formatter_literals_are_refused_in_constants() {
+        for bad in [
+            "(1).toFixed(-1).length",
+            "(1).toFixed(-0).length",
+            "(1).toFixed(101).length",
+            r#"sum([0].map(i => i == 0 ? 1 : formatNumber(1, "decimal", -1).length))"#,
+            r#"sum([0].map(i => i == 0 ? 1 : formatNumber(1, "decimal", -0).length))"#,
+            r#"sum([0].map(i => i == 0 ? 1 : formatNumber(1, "currency", "XXX").length))"#,
+        ] {
+            let file = contract_syntax::parse(&format!("fn value(): number = {bad}\n")).unwrap();
+            assert_eq!(constant(&file.fns[0].body, &file.fns).ok(), None, "{bad}");
+        }
+        for (src, expected) in [
+            ("fn value(): number = (1).toFixed(0).length\n", "1"),
+            (
+                "fn show(d: number): number = (1).toFixed(d).length\nfn value(): number = show(-1)\n",
+                "0",
+            ),
+            (
+                "fn show(d: number): number = (1).toFixed(d).length\nfn value(): number = show(101)\n",
+                "0",
+            ),
+            ("fn value(): number = max(-1, 1)\n", "1"),
+            (
+                "fn value(): number = sum([0].map(i => i == 0 ? 1 : sum(range(-1))))\n",
+                "1",
+            ),
+        ] {
+            let file = contract_syntax::parse(src).unwrap();
+            assert_eq!(
+                constant(&file.fns.last().unwrap().body, &file.fns)
+                    .ok()
+                    .as_deref(),
+                Some(expected),
+                "{src}"
+            );
+        }
     }
 }

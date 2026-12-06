@@ -2,8 +2,10 @@ Look up: `contract vocab <name> …`; list: `--all`.
 
 functions: call -> result
 xs.at(i) -> option<T>  (-1 is last)
+atan2(y, x) -> number
 back(router) -> Router
 calendarDiff(from, to, "years"|"months") -> option<number>  (whole; YYYY-MM-DD)
+cbrt(x) -> number
 ceil|floor(n) -> number
 xs.concat(ys) -> T[]
 cos|sin(rad) -> number
@@ -18,7 +20,7 @@ xs.flat() -> T[]
 formatDate(msOrDayKey, offset, "medium"|"month-year"|"month-day"|"iso") -> string
 formatDay(then, now, offset, "day"|"day-time"|"list"|"section") -> string  (Today)
 formatDecimal(units, digits) -> string  (cents to "12.34"; literal digits)
-formatNumber(n, "compact"|"decimal"|"percent"|"currency", "USD"|digits) -> string  (1,234.5; 26%)
+formatNumber(n, "currency", code) | formatNumber(n, "decimal", digits?) | formatNumber(n, "compact"|"percent") -> string
 formatShortcut(chord) -> string  (⇧⌘O or Ctrl+Shift+O; empty on server)
 formatTime(ms, offset, "short"|"2-digit"|"iso") -> string  (2:13 PM; offset: min east of UTC)
 fragment|shareId(entry) -> string
@@ -40,7 +42,7 @@ range(n) -> number[]
 rangeFrame(id, start, end) -> Geometry  (action)
 text.replaceAll(find, with) -> string
 round(n) -> number  (half up)
-scrollMetrics(id) -> option<ScrollMetrics>
+scrollMetrics(id) -> option<ScrollMetrics>  (action)
 searchParam(entry, name) -> string
 select(router, tabName) -> Router
 sharedFiles(entry, name) -> SharedFiles
@@ -51,7 +53,7 @@ stack(router) -> Entry[]
 text.startsWith(prefix) -> bool
 sum(xs) -> number
 t("key", name=value) -> string  (localized)
-n.toFixed(digits) -> string  (literal digits)
+n.toFixed(digits) -> string
 text.toLowerCase() -> string
 top(router) -> Entry
 x.toString() -> string
@@ -65,7 +67,7 @@ text "…": markup; on selectionchange
 image "…": alt decoding; on load
 button: disabled buttonStyle destructive; on press
 link: href; on press
-input textarea: value placeholder maxlength inputmode enterkeyhint autocomplete autocapitalize autocorrect spellcheck writingsuggestions autofocus disabled readonly emojiPicker; on input change select selectionchange beforeinput
+input textarea: value placeholder maxlength inputmode enterkeyhint autocomplete autocapitalize autocorrect spellcheck writingsuggestions autofocus disabled readonly emojiPicker; on input change select selectionchange beforeinput compositionstart compositionend
 input: type min max step checked name accept multiple; on submit
 textarea: rows markup
 select: value disabled; on change
@@ -92,6 +94,7 @@ tap "id" [contextmenu/dblclick] [at <x> <y>]
 type "id" "text", type "id" key "Enter"
 tap "@browser" dismissed, type "@date" "…"
 expect text "id" == "…"
+expect name "id" == "…"
 expect tree has "id" (missing) · expect disabled "id" (enabled) · expect focused "id" · expect state draft == ""
 clock data · clock settle · clock +5000 · reload
 tap "intro" drag 0 -170 over 400 hold 200
@@ -214,5 +217,5 @@ component App
 - `min`, `max`, `step` are numbers; with `inputmode="decimal"` a negative `min` gives the pad its ± key.
 - Screen readers announce changes to mounted `text role="status"` or `"alert"` (`vocab live`).
 - Not in Contract: abs pow sqrt sort reduce find some every contains padStart parseInt.
-idioms with code: viewport-and-container-units bluetooth scroll loading plural choice select screen notfound modal confirm date persist swipe task mutation resource transient source match switch for if let fn shape props derive action stepper gradients menu search menubar ::placeholder ::backdrop view-transition glass bar-buttons haptics symbol-effect status-bar live toast titlebar share showFile use members svg env edges safe-area var media css cache rtl :active
+idioms with code: viewport-and-container-units bluetooth scroll loading plural choice select screen notfound modal confirm date persist forget swipe task mutation resource transient source match switch for if let fn shape props derive action stepper gradients menu search menubar ::placeholder ::backdrop view-transition glass bar-buttons haptics symbol-effect status-bar live toast titlebar share showFile use members svg env edges safe-area var media css cache rtl :active
 symbol roles ("symbol:<role>"; * has a <role>-fill; symbol:sf/<name> is Apple-only): back close compose add microphone send search copy select-text more delete forward home* person* messages notifications* settings repeat activity bookmark* document select* reorder list cart sort filter heart* reply share ellipsis photo play* pause* skip-back-15 skip-forward-15 skip-back-30 skip-forward-30 speaker speaker-mute moon pin link checkmark forward-chevron at hashtag follow sign-out quote feeds calendar book layers lock people stop* circle alert* minus-circle pencil waveform info* camera star* minus chart sparkles refresh menu adjust chooser download install open-app download-pending package mail emoji translate bag* phone smartphone article radio running walking stopwatch timer history ruler speed location* location-off* skip-next* finish globe sim-card*

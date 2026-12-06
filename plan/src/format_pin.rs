@@ -59,10 +59,24 @@ use crate::FORMAT_DIGEST;
 /// (LLP 1039 D11, expo/exact#3279): every plan-reading host rebuilds for it.
 /// Manifest document language (header `lang`; LLP 1069.000 D2, LLP 1115.000
 /// D4.6, expo/exact#2794): every plan-reading host rebuilds for it.
+/// The `fns` table (rows emitted on first call in callee-first lowering order)
+/// and `CallFn` opcode (LLP 1005 §1, expo/exact#1110): every plan-reading host
+/// rebuilds for them.
+/// The `cbrt` and `atan2` roster entries (`Math.cbrt`, `Math.atan2`; LLP
+/// 1017.003 §Refused, expo/exact#2786): every plan-reading host rebuilds for them.
+/// Computed currency codes and fraction digit counts for `formatNumber` and
+/// `toFixed` (LLP 1054.000.003 D7/D9, expo/exact#2786): values outside the 24
+/// codes or whole numbers 0..=100 print `""` instead of trapping; every
+/// plan-reading host rebuilds for it.
+/// `mutations.then_reply` (LLP 1016.001 D2, expo/exact#3336) marks a handler
+/// that receives the admitted reply. Every plan-reading host rebuilds for it.
+/// `EventKind::Compositionstart` and `EventKind::Compositionend` bracket an
+/// input method's composition session on a plain text field (LLP 1005,
+/// expo/exact#2787): every plan-reading host rebuilds for them.
 /// The digest covers all of `tables/format.json`, including comments.
 #[test]
 fn the_format_digest_is_pinned() {
-    const PINNED: u64 = 0x0710_03d4_d5f6_a742;
+    const PINNED: u64 = 0x1359_6add_d536_aec2;
     assert_eq!(
         FORMAT_DIGEST, PINNED,
         "the plan format digest moved from {PINNED:#018x} to {FORMAT_DIGEST:#018x}: \

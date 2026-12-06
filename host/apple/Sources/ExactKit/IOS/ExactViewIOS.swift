@@ -387,6 +387,8 @@ public final class ExactView: UIView {
         let host = KeyboardGuideHost(frame: bounds)
         keyboardGuideHost = host
         insertSubview(host, at: 0)
+        assert(keyboardGuideHost === host && host.superview === self && subviews.filter { $0 is KeyboardGuideHost }.count == 1,
+               "ExactView must hold one KeyboardGuideHost")
         if window != nil { host.layoutIfNeeded() }
         host.onLayout = { [weak self] in self?.fit(layoutOwner: false) }
     }
@@ -402,7 +404,7 @@ public final class ExactView: UIView {
         let before = host.laidCount
         host.setNeedsLayout()
         host.layoutIfNeeded()
-        if host.laidCount == before { fit(layoutOwner: false) }
+        if host.laidCount == before || host.onLayout == nil { fit(layoutOwner: false) }
         #else
         setNeedsLayout()
         layoutIfNeeded()
@@ -828,19 +830,26 @@ public final class ExactView: UIView {
             if boot, let pre = session.launchPreboot {
                 // Record the geometry the preboot laid out with; `fitSession()`
                 // immediately below reconciles any difference (regions, fold, resize).
+                let preInsets = UIEdgeInsets(top: pre.insets.top, left: pre.insets.left, bottom: pre.insets.bottom, right: pre.insets.right)
+                let saved = (lastSize, lastScreen, lastInsets, presenter.insets, lastRegions, presenter.regions, lastFold, presenter.fold, primedGeometry)
                 lastSize = pre.size
                 lastScreen = pre.size
-                lastInsets = .zero
-                presenter.insets = .zero
+                lastInsets = preInsets
+                presenter.insets = preInsets
                 lastRegions = []
                 presenter.regions = nil
                 lastFold = .flat
                 presenter.fold = .flat
                 primedGeometry = true
                 if session.finishPreboot() != nil {
-                    if session.booted { fitSession() }
+                    if session.booted {
+                        fitSession()
+                        return
+                    }
+                    (lastSize, lastScreen, lastInsets, presenter.insets, lastRegions, presenter.regions, lastFold, presenter.fold, primedGeometry) = saved
                     return
                 }
+                (lastSize, lastScreen, lastInsets, presenter.insets, lastRegions, presenter.regions, lastFold, presenter.fold, primedGeometry) = saved
             }
             lastSize = size
             lastScreen = screen
@@ -920,6 +929,7 @@ public final class ExactView: UIView {
         change.blocks = presenter.owners.takeChanges()
         // The runtime took none of the blocks a refused change carried
         if session.view(change, fold: keyed) { presenter.owners.callRefused() }
+        else { presenter.owners.callCommitted() }
         // Scale reports also lay out the native container, so size goes first.
         fitDisplay()
         if change.insets != nil || resized { session.natives.scopesChanged() }
@@ -929,6 +939,9 @@ public final class ExactView: UIView {
         }
         if keyboard.changed || resized {
             presenter.menus.rehostPopovers()
+            #if os(iOS)
+            if session.ownerLayout { presenter.dialogs.refreshFittedSheets() }
+            #endif
             if session.fillInFlight { presenter.owners.revealOnceTold() }
             if presenter.revealEditorAsTheKeysMove() { presenter.owners.clearDeferredTermsChanged() }
         }

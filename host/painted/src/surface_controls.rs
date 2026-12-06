@@ -868,8 +868,9 @@ impl<D: DataSource> Presenter<D> {
         focus_before_down: Option<Option<ViewId>>,
     ) -> Option<ViewId> {
         // An open select menu takes the press: a row, or light dismiss.
-        if let Some(select) = self.menu_press(x, y) {
-            return Some(select);
+        if self.live_painted_menu().is_some() {
+            let choice = self.menu_choice_at(x, y);
+            return self.menu_press(choice);
         }
         let hit = self.hit(x, y)?;
         self.press_hit_after_down(hit, (x, y), now_ms, focus_before_down, false)
@@ -1044,12 +1045,10 @@ impl<D: DataSource> Presenter<D> {
     /// A key's press has none, as a browser's synthetic click is at 0, 0.
     pub(crate) fn press_event(&mut self, pointer: bool) -> Event {
         let point = self.press_point.take();
-        let (client_x, client_y) = point.filter(|_| pointer).unwrap_or_default();
-        Event::pressed(exact_runner::MouseEvent {
-            client_x: client_x.into(),
-            client_y: client_y.into(),
-            held: self.modifiers(),
-        })
+        Event::pressed(exact_runner::MouseEvent::from_point(
+            point.filter(|_| pointer).map(|(x, y)| (x.into(), y.into())),
+            self.modifiers(),
+        ))
     }
 
     /// Press `target` as its activation does at `now_ms`: by a pointer, or

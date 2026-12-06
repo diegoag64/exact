@@ -53,13 +53,17 @@ impl DataSource for Targets {
         args: &[Value],
     ) -> Result<Answer, DataError> {
         self.next += 1;
-        self.pending.insert(target, (self.next, false));
-        let request = Request::get(args[0].as_str().unwrap()).cache(CacheMode::NoStore);
-        Ok(Answer::Later(if source == "prefetch" {
-            request.prefetch()
-        } else {
-            request
-        }))
+        let call = self.next;
+        self.pending.insert(target, (call, false));
+        let request = Request::get(args[0].as_str().unwrap())
+            .cache(CacheMode::NoStore)
+            .header("x-exact-call", &format!("{}:{call}", target.text()));
+        Ok(match source {
+            "prefetch" => Answer::Later(request.prefetch()),
+            "timeout" => Answer::Later(request.timeout(5_000)),
+            "idle" => Answer::stream(request.idle_timeout(2_500)),
+            _ => Answer::Later(request),
+        })
     }
 
     fn parse_for(
@@ -85,10 +89,25 @@ impl DataSource for Targets {
             self.pending.remove(&target);
             return Ok(Answer::Now(value));
         }
+        if source == "timeout" || source == "idle" {
+            let Outcome::Failed {
+                kind: FailureKind::Timeout,
+                message,
+            } = outcome
+            else {
+                return Err(DataError::Unavailable("expected timeout failure".into()));
+            };
+            let value = Value::str(&format!("{}:{call}:timeout:{message}", target.text()));
+            self.pending.remove(&target);
+            return Ok(Answer::Now(value));
+        }
         if !*continued {
             *continued = true;
+            let call = *call;
             return Ok(Answer::Later(
-                Request::get(args[0].as_str().unwrap()).cache(CacheMode::NoStore),
+                Request::get(args[0].as_str().unwrap())
+                    .cache(CacheMode::NoStore)
+                    .header("x-exact-call", &format!("{}:{call}", target.text())),
             ));
         }
         let Outcome::Response(response) = outcome else {

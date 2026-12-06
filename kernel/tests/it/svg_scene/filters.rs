@@ -292,6 +292,209 @@ fn an_unknown_input_name_takes_the_previous_result() {
     assert_eq!(p[7].inputs[0], Input::Result(6), "a result named FillPaint");
 }
 
+/// Filter Effects 1 §9.5: a primitive without its own x, y, width or height
+/// takes them from the union of the subregions of the results it reads; the
+/// filter region only when it reads a standard input, reads nothing, or is
+/// `feTile`.
+#[test]
+fn a_default_subregion_is_the_union_of_its_inputs() {
+    use NodeType::*;
+    let mut d = Doc::new();
+    let svg = d.node(
+        Svg,
+        &[(StyleId::Width, "100"), (StyleId::Height, "100")],
+        &[],
+    );
+    let filter = d.node(
+        SvgFilter,
+        &[
+            (StyleId::X, "0"),
+            (StyleId::Y, "0"),
+            (StyleId::Width, "100"),
+            (StyleId::Height, "100"),
+        ],
+        &[(PropId::Id, "f"), (PropId::FilterUnits, "userSpaceOnUse")],
+    );
+    let fe = |d: &mut Doc, rows: &[(StyleId, &str)], props: &[(PropId, &str)]| {
+        d.node(SvgFe, rows, props)
+    };
+    let narrow = fe(
+        &mut d,
+        &[(StyleId::Width, "10")],
+        &[(PropId::Fe, "feFlood"), (PropId::Result, "narrow")],
+    );
+    let low = fe(
+        &mut d,
+        &[
+            (StyleId::Y, "50"),
+            (StyleId::Width, "30"),
+            (StyleId::Height, "20"),
+        ],
+        &[(PropId::Fe, "feFlood"), (PropId::Result, "low")],
+    );
+    let offset = fe(
+        &mut d,
+        &[],
+        &[
+            (PropId::Fe, "feOffset"),
+            (PropId::In, "narrow"),
+            (PropId::FeDx, "5"),
+        ],
+    );
+    let moved = fe(
+        &mut d,
+        &[(StyleId::X, "5")],
+        &[(PropId::Fe, "feOffset"), (PropId::In, "narrow")],
+    );
+    let merge = fe(&mut d, &[], &[(PropId::Fe, "feMerge")]);
+    let a = fe(
+        &mut d,
+        &[],
+        &[(PropId::Fe, "feMergeNode"), (PropId::In, "narrow")],
+    );
+    let b = fe(
+        &mut d,
+        &[],
+        &[(PropId::Fe, "feMergeNode"), (PropId::In, "low")],
+    );
+    d.children(merge, &[a, b]);
+    let standard = fe(
+        &mut d,
+        &[],
+        &[
+            (PropId::Fe, "feComposite"),
+            (PropId::In, "narrow"),
+            (PropId::In2, "SourceGraphic"),
+        ],
+    );
+    let tile = fe(
+        &mut d,
+        &[],
+        &[(PropId::Fe, "feTile"), (PropId::In, "narrow")],
+    );
+    let flood = fe(
+        &mut d,
+        &[],
+        &[(PropId::Fe, "feFlood"), (PropId::In, "narrow")],
+    );
+    d.children(
+        filter,
+        &[narrow, low, offset, moved, merge, standard, tile, flood],
+    );
+    let rect = d.node(
+        SvgRect,
+        &[
+            (StyleId::Width, "50"),
+            (StyleId::Height, "20"),
+            (StyleId::Filter, "url(#f)"),
+        ],
+        &[],
+    );
+    d.children(svg, &[filter, rect]);
+    let k = d.kernel(&[svg], 400.0);
+    let s = resolve(&k, svg);
+    let p = &find(&s.items, rect)
+        .unwrap()
+        .filter
+        .as_ref()
+        .unwrap()
+        .primitives;
+    let region = (0.0, 0.0, 100.0, 100.0);
+    let subs: Vec<_> = p.iter().map(|q| q.subregion).collect();
+    assert_eq!(
+        subs,
+        [
+            (0.0, 0.0, 10.0, 100.0),
+            (0.0, 50.0, 30.0, 20.0),
+            (0.0, 0.0, 10.0, 100.0),
+            (5.0, 0.0, 10.0, 100.0),
+            (0.0, 0.0, 30.0, 100.0),
+            region,
+            region,
+            region,
+        ],
+        "flood, flood, offset, offset at x, merge, composite with SourceGraphic, tile, flood"
+    );
+}
+
+/// Filter Effects 1 §9.4 (`primitiveUnits`) and the light source elements:
+/// under objectBoundingBox a light's x and y are fractions of the box and z
+/// of its normalized diagonal, as Chrome resolves them; `Light` carries user
+/// units.
+#[test]
+fn light_positions_follow_object_bounding_box_primitive_units() {
+    use exact_kernel::svg::filter::{Light, Op};
+    use NodeType::*;
+    let mut d = Doc::new();
+    let svg = d.node(
+        Svg,
+        &[(StyleId::Width, "200"), (StyleId::Height, "200")],
+        &[],
+    );
+    let filter = d.node(
+        SvgFilter,
+        &[],
+        &[
+            (PropId::Id, "f"),
+            (PropId::PrimitiveUnits, "objectBoundingBox"),
+        ],
+    );
+    let diffuse = d.node(SvgFe, &[], &[(PropId::Fe, "feDiffuseLighting")]);
+    let point = d.node(
+        SvgFe,
+        &[],
+        &[
+            (PropId::Fe, "fePointLight"),
+            (PropId::LightX, "0.5"),
+            (PropId::LightY, "0.2"),
+            (PropId::LightZ, "1"),
+        ],
+    );
+    d.children(diffuse, &[point]);
+    let specular = d.node(SvgFe, &[], &[(PropId::Fe, "feSpecularLighting")]);
+    let spot = d.node(
+        SvgFe,
+        &[],
+        &[
+            (PropId::Fe, "feSpotLight"),
+            (PropId::LightZ, "0.5"),
+            (PropId::PointsAtX, "1"),
+            (PropId::PointsAtY, "1"),
+        ],
+    );
+    d.children(specular, &[spot]);
+    d.children(filter, &[diffuse, specular]);
+    let rect = d.node(
+        SvgRect,
+        &[
+            (StyleId::X, "10"),
+            (StyleId::Y, "20"),
+            (StyleId::Width, "50"),
+            (StyleId::Height, "50"),
+            (StyleId::Filter, "url(#f)"),
+        ],
+        &[],
+    );
+    d.children(svg, &[filter, rect]);
+    let k = d.kernel(&[svg], 400.0);
+    let s = resolve(&k, svg);
+    let p = &find(&s.items, rect)
+        .unwrap()
+        .filter
+        .as_ref()
+        .unwrap()
+        .primitives;
+    let light = |i: usize| match &p[i].op {
+        Op::Lighting(l) => l.light,
+        op => panic!("expected lighting, got {op:?}"),
+    };
+    assert_eq!(light(0), Light::Point(35.0, 30.0, 50.0));
+    assert!(matches!(
+        light(1),
+        Light::Spot([10.0, 20.0, 25.0, 60.0, 70.0, 0.0], _, None)
+    ));
+}
+
 /// Filter Effects 1 §5: each function consumes the previous one's result,
 /// so the region covers what the last function spreads from it.
 #[test]

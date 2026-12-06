@@ -313,15 +313,19 @@ impl Reads {
     /// when some reading has none: a fact read whole, a fact no media
     /// feature carries (`gpuTier`, a fold's segments, a gamut, which a
     /// wider one also matches), or an order on a keyword. A fact the web
-    /// holds constant needs none: `accessibilityTextSize` is false and
-    /// `screenReader` unknown in every browser (`facts.js`), as in the render, so `exact:content`'s
-    /// `EmptyState`, which reads it, leaves a page free to wait.
+    /// holds constant needs none (`accessibilityTextSize` is false and
+    /// `screenReader` unknown in every browser, `facts.js`). `fullscreen`
+    /// starts false at load (a document cannot load with its root in full
+    /// screen), leaving a rendered page free to wait, and emits a
+    /// `"fullscreen"` wake entry so `capture.js` wakes on root
+    /// `fullscreenchange`.
     pub fn media(&self) -> Option<Vec<Media>> {
         let mut out = Vec::new();
         for (fact, read) in FIELDS.iter().zip(&self.facts) {
             match read {
                 None => {}
                 Some(_) if matches!(*fact, "accessibilityTextSize" | "screenReader") => {}
+                Some(_) if *fact == "fullscreen" => out.push(Media::fullscreen()),
                 Some(Read::Whole) => return None,
                 Some(Read::Compared(all)) => {
                     for (op, constant) in all {
@@ -340,6 +344,16 @@ impl Reads {
 }
 
 impl Media {
+    /// The wake entry for `exactViewport().fullscreen` (LLP 1039 D7).
+    pub fn fullscreen() -> Self {
+        Self {
+            query: "fullscreen".into(),
+            fact: "fullscreen",
+            op: Opcode::Eq,
+            constant: Constant::Bool(true),
+        }
+    }
+
     /// Whether the comparison holds in `viewport`, as the VM compares.
     pub fn holds(&self, viewport: &Viewport) -> bool {
         holds(
@@ -410,6 +424,11 @@ fn query(fact: &str, op: Opcode, constant: &Constant) -> Option<String> {
             feature("pointer", s, &["fine", "coarse", "none"]).map(|q| not(q, eq))
         }
         ("hover", Constant::Str(s)) => feature("hover", s, &["hover", "none"]).map(|q| not(q, eq)),
+        ("anyHover", Constant::Str(s)) => match s.as_str() {
+            "hover" => Some(not("(any-hover: hover)".into(), eq)),
+            "none" => Some(not("(any-hover: hover)".into(), !eq)),
+            _ => None,
+        },
         ("displayMode", Constant::Str(s)) => feature(
             "display-mode",
             s,
@@ -586,5 +605,111 @@ mod tests {
             .collect();
         assert_eq!(all, vec!["(width >= 900px)", "(width >= 640px)"]);
         assert_eq!(code, vec!["(width >= 640px)"]);
+    }
+
+    #[test]
+    fn fullscreen_starts_false_at_load_and_emits_a_fullscreen_wake_entry() {
+        let mut b = PlanBuilder::new(0, 1);
+        let boolean = b.primitive(TypeKind::Bool);
+        let viewport = b.record("Viewport", &[("fullscreen", boolean)]);
+        let resource = b.resource("viewport", SOURCE, &[], viewport, None);
+        let mut a = Asm::default();
+        a.load_resource(resource).field(0);
+        let body = b.code(a);
+        b.derive("full", boolean, body);
+        let reads = Reads::of(&b.finish().unwrap());
+        assert!(reads.reads("fullscreen"));
+        let wake = reads.media().expect("page stays free to wait");
+        assert_eq!(
+            wake,
+            vec![Media {
+                query: "fullscreen".into(),
+                fact: "fullscreen",
+                op: Opcode::Eq,
+                constant: Constant::Bool(true),
+            }]
+        );
+        assert!(!wake[0].holds(&Viewport::default()));
+        let mut entered = Viewport::default();
+        entered.preferences.fullscreen = true;
+        assert!(wake[0].holds(&entered));
+        assert_ne!(reads.key(&Viewport::default()), reads.key(&entered));
+
+        // Reading width whole beside fullscreen drops inferred waiting (`media() == None`),
+        // while `reads("fullscreen")` stays true so explicit `activate=interaction` routes wake.
+        let mut b = PlanBuilder::new(0, 1);
+        let number = b.primitive(TypeKind::Number);
+        let boolean = b.primitive(TypeKind::Bool);
+        let viewport = b.record("Viewport", &[("width", number), ("fullscreen", boolean)]);
+        let resource = b.resource("viewport", SOURCE, &[], viewport, None);
+        let mut a = Asm::default();
+        a.load_resource(resource).field(0);
+        let w_body = b.code(a);
+        b.derive("w", number, w_body);
+        let mut a = Asm::default();
+        a.load_resource(resource).field(1);
+        let f_body = b.code(a);
+        b.derive("f", boolean, f_body);
+        let both = Reads::of(&b.finish().unwrap());
+        assert!(both.reads("fullscreen"));
+        assert!(both.media().is_none());
+    }
+
+    #[test]
+    fn any_hover_maps_both_values_through_any_hover_hover() {
+        use crate::viewport::{Hover, Pointer, Preferences};
+        let check = |op: Opcode, value: &str| {
+            let mut b = PlanBuilder::new(0, 1);
+            let string = b.primitive(TypeKind::String);
+            let boolean = b.primitive(TypeKind::Bool);
+            let viewport = b.record("Viewport", &[("anyHover", string)]);
+            let resource = b.resource("viewport", SOURCE, &[], viewport, None);
+            let mut a = Asm::default();
+            let s = b.str(value);
+            a.load_resource(resource).field(0).str(s).op(op, &[]);
+            let body = b.code(a);
+            b.derive("check", boolean, body);
+            Reads::of(&b.finish().unwrap()).media()
+        };
+
+        let eq_none = check(Opcode::Eq, "none").unwrap();
+        assert_eq!(eq_none.len(), 1);
+        assert_eq!(eq_none[0].query, "not all and (any-hover: hover)");
+        let ne_none = check(Opcode::Ne, "none").unwrap();
+        assert_eq!(ne_none.len(), 1);
+        assert_eq!(ne_none[0].query, "(any-hover: hover)");
+        assert_eq!(
+            check(Opcode::Eq, "hover").unwrap()[0].query,
+            "(any-hover: hover)"
+        );
+        assert_eq!(
+            check(Opcode::Ne, "hover").unwrap()[0].query,
+            "not all and (any-hover: hover)"
+        );
+        assert!(check(Opcode::Eq, "other").is_none());
+
+        // On a mixed-input device (touchscreen + hovering mouse), `anyHover` is `"hover"`
+        // even though CSS `(any-hover: none)` also matches.
+        let mixed = Viewport {
+            preferences: Preferences {
+                pointer: Pointer::Coarse,
+                hover: Hover::None,
+                extra_input: Preferences::EXTRA_FINE | Preferences::EXTRA_HOVER,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let touch_only = Viewport {
+            preferences: Preferences {
+                pointer: Pointer::Coarse,
+                hover: Hover::None,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(!eq_none[0].holds(&mixed));
+        assert!(eq_none[0].holds(&touch_only));
+        assert!(ne_none[0].holds(&mixed));
+        assert!(!ne_none[0].holds(&touch_only));
     }
 }

@@ -705,10 +705,15 @@
     },
     "share_target": {
       "type": "object",
-      "description": "The Web App Manifest's share target: this app in other apps' share sheets (LLP 1133.024 D1). A share arrives as one location, `action` with the shared members under the names `params` gives them; files by a token that `sharedFiles(entry, name)` reads. The Apple bake derives a share extension, Android intent filters; the published web member is always GET with the text members only.",
+      "description": "The Web App Manifest's share target: this app in other apps' share sheets (LLP 1133.024 D1). A share arrives as one location, `action` with the shared members under the names `params` gives them; files by a token that `sharedFiles(entry, name)` reads. The Apple bake derives a share extension, Android intent filters; the published web member is always GET with the text members only. Set `hosts` to register only on named hosts.",
       "required": ["action", "params"],
       "properties": {
         "action": { "type": "string", "pattern": "^/", "description": "A path one of the app's routes matches, as the router matches a location: `/share/` matches no route `/share`." },
+        "hosts": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": { "enum": ["ios", "macos", "android", "web"] },
+          "description": "Hosts that register this share target (LLP 1133.024 D1). Absent: every host that supports one."
+        },
         "method": { "enum": ["GET", "POST"] },
         "enctype": { "enum": ["application/x-www-form-urlencoded", "multipart/form-data"] },
         "claim": {
@@ -1169,19 +1174,19 @@
           "additionalProperties": false
         },
         "linux": {
-          "description": "Linux: the painter and the Wayland `window` it opens in.",
+          "description": "Linux: the painter and the desktop `window` it opens in (Wayland, and X11 checked under Xvfb).",
           "type": "object",
           "properties": {
             "painter": {"enum": ["ink"], "description": "Opt into ink (LLP 1149 D12); absent: the GPU painter when available, otherwise the CPU, with `EXACT_PAINTER` overriding the choice."},
             "window": {
-              "description": "The Wayland desktop window, in logical pixels (LLP 1133.025, 2026-12-02). `EXACT_SIZE` overrides the initial size.",
+              "description": "The Linux desktop window (Wayland, and X11 checked under Xvfb), in logical pixels (LLP 1133.025, 2026-12-02; LLP 1015 §7). `EXACT_SIZE` overrides the initial size.",
               "type": "object",
               "properties": {
                 "width": { "type": "number", "minimum": 1, "maximum": 16384 },
                 "height": { "type": "number", "minimum": 1, "maximum": 16384 },
                 "minWidth": { "type": "number", "minimum": 1, "maximum": 16384 },
                 "minHeight": { "type": "number", "minimum": 1, "maximum": 16384 },
-                "keepRunning": { "type": "boolean", "description": "Closing the Wayland window withdraws its surface while the app keeps running (timers, data, and any `-exact-menu=\"status\"` tray item stay alive); activating the status item, launching the app again (`org.freedesktop.Application`), or calling bare `focus()` recreates the window. `hideWindow()` hides it too; `close()` and tray Quit end the app. Absent or false: closing the window ends the app." }
+                "keepRunning": { "type": "boolean", "description": "Closing the Linux desktop window withdraws its surface while the app keeps running (timers, data, and any `-exact-menu=\"status\"` StatusNotifierItem stay alive; X11 refuses the XEmbed tray); activating the status item, launching the app again (`org.freedesktop.Application`), or calling bare `focus()` recreates the window. `hideWindow()` hides it too; `close()` and tray Quit end the app. Absent or false: closing the window ends the app." }
               },
               "additionalProperties": false
             }
@@ -1268,7 +1273,7 @@
           "items": {"type": "object", "required": ["channel", "compatibilityId"], "properties": {"channel": {"type": "string"}, "compatibilityId": {"type": "string"}}, "additionalProperties": false}
         },
         "channels": {
-          "description": "Each channel's update origin: a directory or URL, or \"appdrop\" for AppDrop's origin named after deploy.signing.key (https://appdrop.app/u/<key id>), which needs no account or server.",
+          "description": "Each channel's update origin: a directory or URL, or \"appdrop\" for AppDrop's origin named after deploy.signing.key (https://appdrop.app/u/<key id>), which needs no account or server. AppDrop takes an Ed25519 trust root only.",
           "type": "object",
           "additionalProperties": { "type": "string" }
         },
@@ -1290,7 +1295,7 @@
           "type": "object",
           "properties": {
             "key": {"type": "string", "description": "The id of the key `exact deploy` signs with, by reference: the private key lives in the publisher's key directory (`EXACT_SIGNING_KEY_DIR`, default `~/.config/exact/keys/<id>.pem`), never here."},
-            "keys": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Verification keys by id, each an Ed25519 public key as base64 of its 32 raw bytes; baked into the binary and part of the compatibility id (LLP 1026 D11; 1030 D3a)."}
+            "keys": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Verification keys by id, all of one kind: bare canonical base64 of 32 Ed25519 bytes, or `MLDSA65-Ed25519-SHA512:<base64 of 1,984 bytes>` (ML-DSA-65 then Ed25519; RFC 10073); baked into the binary and part of the compatibility id (LLP 1026 D11; 1030 D3a)."}
           },
           "additionalProperties": false
         },

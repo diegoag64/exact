@@ -60,7 +60,7 @@ It derives `bluetooth-central` in `UIBackgroundModes` on iOS only. The native
 module owns Bluetooth calls; see docs/reference.md#bluetooth-in-a-native-module.
 
 ## scroll: scrolling to the top, or to an item
-names: scrollTo, scrollToTop, scroll-to-top, scrollToIndex, scrollIntoView, scrollTop, scrollToEnd, scrollToBottom, scroll-to-bottom
+names: scrollTo, scrollToTop, scroll-to-top, scrollToIndex, scrollIntoView, scrollBy, scrollTop, scrollToEnd, scrollToBottom, scroll-to-bottom
 
 From an action, `scrollIntoView(id)` scrolls every scroller above the element with that `id`
 until it shows, as the web's `Element.scrollIntoView()` does: `block="start"` by default
@@ -99,10 +99,18 @@ component App
   To restore after remount, save `ScrollEvent.firstVisibleKey` and
   `firstVisibleOffset` in the app, then call `scrollIntoView("list-id", key, offset=within)`.
   The optional key is text; the offset is signed CSS pixels into the row on the list's axis.
+- `scrollBy(x, y)` scrolls the document viewport by CSS pixels (`Window.scrollBy`) and
+  `scrollBy(id, x, y)` scrolls a named container (`Element.scrollBy`), both clamped to
+  the scroller's travel (zero travel moves zero). Web JS and painted hosts run both.
+  Terminal and watchOS refuse `scrollBy(x, y)` at compile time; iOS, macOS, tvOS and
+  watchOS refuse it in `exact-bake` and at boot; terminal and the wasm web host refuse
+  it at boot (the wasm web build accepts it). In a dev loop an Apple or wasm client
+  refuses a plan that adds it by name at boot, and `scrollBy(x, y)` neither follows nor
+  releases a `scroll document` with `scrollFollowEnd`.
 - `scrollTop=y` on a scroller moves it only when `y` changes, so a second "top" does
   nothing; `scroll=moved` reports the offset (`action moved(x: number, y: number)`).
 
-More: docs/contract-grammar.md#host-commands (`scrollIntoView`)
+More: docs/contract-grammar.md#host-commands (`scrollIntoView`, `scrollBy`)
 
 ## loading: what shows before the data, and while it loads
 names: spinner, skeleton, baked, bake, first-frame
@@ -535,8 +543,10 @@ More: docs/recipes/dates-and-days.md, docs/recipes/timers.md
 ## persist: keep a setting across launches
 names: persisted, remember, localStorage, AsyncStorage, UserDefaults
 
-A root `state` that ends in `persist` is read before the first frame and saved after every
-change (the page's `localStorage`, `UserDefaults` on Apple): no data module, grant or JSON.
+The host reads a root `state` declared `persist` from storage before the first frame.
+On the web JS target, an unsaved state starts writing to storage when a commit
+first leaves it at a different value. Once saved, a return to the initial value
+is also saved.
 
 ```contract
 component App
@@ -555,6 +565,17 @@ component App
   data, kept by a source (docs/recipes/files-and-grants.md). Only the root's state
   persists, keyed by its name. A test's `reload` relaunches on the same store; a drive
   keeps it across runs with the same `--storage s1` (on the web, with `--keep-storage` too).
+
+More: docs/recipes/persisted-setting.md
+
+## forget: reset a remembered setting
+
+On the web JS target, `forget <slot>` removes the stored value of a root state
+declared `persist` or `persist window`. The action restores the state's initial
+value in the same commit. The key stays absent until a commit leaves the state
+at a different storable value. A tab that sees a shared key's removal restores
+its own initial value. Runner hosts refuse the statement at build time
+(LLP 1018 D2).
 
 More: docs/recipes/persisted-setting.md
 
@@ -663,11 +684,13 @@ More: docs/recipes/timers.md
 ## mutation: a write to the data module, and its reply (send)
 names: send, mutate, post, put, patch, request
 
-`mutation name as shape T` is the reply slot, an option (`none` until the reply lands);
-`send name = source(args)` in an action asks the data module's source. `pending(name)` is true
-while it is in flight; `refreshes res` asks a resource again when the reply lands, `then act`
-runs an action (no parameters) after it. A send forgets the one in flight; `queue` keeps sends
-in order, one at a time; `parallel` asks each at once and lands every reply (no `then`).
+`mutation name as shape T` holds `option<T>`, initially `none`. In an action,
+`send name = source(args)` asks the data module. `pending(name)` reports a
+request in flight. `refreshes res` asks `res` again when the reply lands.
+`then act` can pass the last admitted reply of type `T` before the action runs,
+even if the slot changed. Web JS uses a parameterless action that can read the slot.
+A send replaces the one in flight. `queue` sends in order. `parallel` allows
+overlap and takes no `then`.
 
 ```contract
 shape Reply
@@ -683,8 +706,8 @@ component App
       text `Add (${items.length})`
 ```
 
-- One send of a mutation per path (`analyze-send-twice`): a second write needs its own mutation,
-  `queue` or `parallel`. Read the reply with `match added { case some(r) => r.ok, case none => false }`.
+- To send twice on one path, use two mutations, `queue` or `parallel`
+  (`analyze-send-twice`).
 
 More: docs/recipes/after-a-write.md
 
@@ -719,12 +742,14 @@ More: docs/recipes/fetch-loading-error.md
 names: keep, no-store, volatile, ephemeral
 
 A resource's answer is kept for the next launch unless the resource says otherwise, with one
-word after its shape:
+word after its shape. A stream's is not: once the host holds a resource's stream, its answers
+are kept only with `keep`, and the answer kept for it before is forgotten.
 
 - `transient`: the answer is never kept.
-- `keep`: in an app whose Health, contacts, calendar or photo-library grant keeps no answers,
-  this one is kept. It is the author's word that the answer holds no data from those stores.
-  Elsewhere it changes nothing.
+- `keep`: a stream's answers are kept as another resource's are, and so is an `exactSurface`
+  reader's record. In an app whose Health, contacts, calendar or photo-library grant keeps no
+  answers, this one is kept: it is the author's word that the answer holds no data from those
+  stores. Elsewhere it changes nothing.
 
 ## source: one HTTP request declared in Contract (a GET, a GraphQL query), with no data module
 names: declared, http, get, rest, endpoint, url, api, graphql, json, pointer
@@ -981,7 +1006,7 @@ component App
 ## action: what a press, an input or a key does
 names: state, useState, handler, onClick, onPress, onChange, setState, reducer
 
-`action name(params)` over indented statements: `x = expr` on its own state, `let`, `send`, `refresh`,
+`action name(params)` over indented statements: `x = expr` on its own state, `let`, `send`, `refresh`, `forget`,
 `if`/`else`, `match`, a host command, or a call of another action. No loops, awaits or returns; the
 writes commit together. An event passes the arguments the handler captured, then its payload:
 `press=add(1)`, `input=edit` (the new text), `change=toggle(i.id)` (the new bool).
@@ -1113,9 +1138,16 @@ component App
   the image of the bar button that opened it; a long-press menu that a keyboard's menu
   key opened closes at every pick.
 - At the click, as Electron's `Menu.popup({x, y})`: the button's `press` action takes
-  `e: MouseEvent`, keeps `e.clientX`, `e.clientY` (both 0 from a key; then leave the insets
-  `auto`), and calls `showPopover("menu", source="button")`; the popover writes them as `left`
-  and `top` with `margin=0` and no `position-area`. iOS keeps the menu on its invoker (LLP 1021 D2).
+  `e: MouseEvent`, keeps `e.clientX`, `e.clientY`, and calls `showPopover("menu", source="button")`.
+  Leave the insets `auto` when the point is 0, 0 so the menu opens at its invoker. Presses
+  replayed during web page activation keep the click count and device and report 0, 0.
+  Otherwise write the point as `left` and `top` with `margin=0` and no
+  `position-area`. iOS keeps the menu on its invoker (LLP 1021 D2).
+- A viewport-fixed popover's literal `top` or `bottom` can use `anchor(top)`, `anchor(bottom)`, or
+  `anchor(center)` with `position-area` unset. Open it with `showPopover(id, source=…)`, use
+  `position-try-fallbacks="flip-block"` to flip to the opposite edge, and use `margin-top` or
+  `margin-bottom` for a gap. Both web targets place it; native builds emit `style-undrawn`
+  (LLP 1159.000) and terminal entries refuse it (LLP 1021 D2).
 
 A test opens one with `tap "sort"`, a long-press one with `tap "row-1" contextmenu`, then
 taps the item. A row whose `popovertarget` names another menu is its submenu.
@@ -1208,12 +1240,15 @@ component App
 More: docs/recipes/list-rows.md
 
 **A search tab.** The root tab that says `rel="search"` (HTML's link type for "an interface
-for searching") is the app's search tab, a destination of its own: it stays `role="tab"`, and is written last. On iOS 18 and later it is a
-`UISearchTab` with the tab's own symbol and label; its root route's header `input
-type="search"` is its field, which UIKit moves into the bar when the tab is selected. With
-`autofocus` on that field, iOS 26 sets the tab apart at the bar's trailing end and opens the
-field each time the tab is selected; without it, the tab is one among the others. The web,
-the Mac's sidebar and the other hosts keep the tab where it is written.
+for searching") is the app's search tab, a destination of its own: it stays `role="tab"`, and is written last. On iOS 18 and later, in a bar of five tabs or
+fewer, it is a `UISearchTab` with the tab's own symbol and label; its root route's header
+`input type="search"` is its field, which UIKit moves into the bar when the tab is
+selected. On iOS 26 and later, `autofocus` on that field opens it each time the tab is
+selected. Where the tab is drawn is UIKit's default: iOS 26 sets it apart at the bar's
+trailing end, with a field or without; iOS 27 and later set it apart with `autofocus`, and
+draw it among the others without it or with no field (the HIG's standard search tab, over
+a landing page). The web, the Mac's sidebar and the other hosts keep the tab where it is
+written.
 
 ```contract
 routes nav
@@ -1259,6 +1294,20 @@ component App
 - `role="search"` on a tab (Expo's trigger) is refused: a tablist owns only tabs. A second
   `rel="search"`, or one not on the last tab, is a warning.
 - A test taps the tab and types its field: `tap "tab-find"`, `type "speaker-search" "Ada"`.
+- To set the tab apart on iOS 27 with no field, name it in the `tabs` hatch of the app's
+  Swift module (`AppHatches`, which `bun exact.mjs hatch --app` writes), once. A bar of
+  more than five tabs has no `UISearchTab` to name. Never clear it: on the iPhone Duo's
+  rail, a bar that drops prominence and takes it again throws. A hatch runs after first
+  pixel, so at a cold launch the bar's first frame can show the tab among the others.
+
+```swift
+#if os(iOS)
+override func tabs(_ tabs: ExactTabs) {
+    guard #available(iOS 27.0, *), let search = tabs.controller.tabs.first(where: { $0 is UISearchTab }) else { return }
+    tabs.controller.prominentTabIdentifier = search.identifier
+}
+#endif
+```
 
 More: docs/recipes/tabs.md
 
@@ -1351,18 +1400,37 @@ indented beneath it. It admits `background-color` alone, with its own alpha (`tr
 nothing over the page), and fades in and out with the dialog. Without one each platform keeps its
 own dim (UIKit's beneath a sheet, the web's and the painted hosts' scrim).
 
+For a blurred backdrop, cover the window with the `dialog`, set `::backdrop`'s `background-color`
+to `transparent`, and place a `view` carrying `backdrop-filter` behind the dialog's content:
+
 ```contract
 component App
+  action open
+    showModal("d")
+  action shut
+    close("d")
   view
-    column
-      dialog id="confirm" background-color="#0000008C" width="100%" height="100%"
+    main
+      button press=open
+        text "Open"
+      dialog id="d" width="100%" height="100%" max-width="100%" max-height="100%" background-color="transparent" border-radius=0
         ::backdrop
           background-color="transparent"
-        text "Panel" background-color="#14171D" color="#FFFFFF" padding=24
+        view position="relative" z-index=1 width="15rem" height="100%" background-color="Canvas" padding=16
+          text "Panel"
+          button press=shut
+            text "Done"
+        view position="absolute" inset=0 background-color="light-dark(rgba(0,0,0,0.3), rgba(0,0,0,0.5))" backdrop-filter="blur(8px)" press=shut aria-hidden=true tabindex=-1
 ```
 
-- Another property in the block (`backdrop-filter`, `opacity`) is refused; so is the block on any
-  element other than a `dialog`.
+- The panel comes before the scrim with `z-index=1` so initial focus lands on the panel's first
+  control while the scrim fills the window behind it, closes the dialog when pressed, and stays out
+  of the Tab order (`tabindex=-1`).
+- On macOS, `backdrop-filter` samples only its parent's subtree (here the transparent `dialog`), so
+  the page outside the dialog stays sharp; use `::backdrop`'s `background-color` to dim there.
+- Another property in `::backdrop` (`backdrop-filter`, `opacity`) is refused; set opacity in
+  `background-color`'s alpha, and put `backdrop-filter` on a box inside the dialog as above. The
+  block is also refused on any element other than a `dialog`.
 
 ## view-transition: a route's own entrance and exit
 names: ::view-transition-new, ::view-transition-old, view transition, route transition, screen transition, page transition, navigation animation, view-transition-name, stackAnimation, enterTransition, popExitTransition, transitionSpec, fade route, slide route
@@ -2032,23 +2100,35 @@ component App
 - `bun exact.mjs forma import css tokens.css` writes a stylesheet's `:root` custom properties
   into `app.forma`, a `prefers-color-scheme: dark` redeclaration as `light-dark()`, between
   `// forma:import tokens.css` and `// forma:end`; after an edit, import again. A `.dark` or
-  `[data-theme]` scope, or a value built around a `var()`, is refused by name.
+  `[data-theme]` scope, or a value built around a `var()`, is refused by name. For `:root`
+  with `.dark` (the dark side of a colour pair) or a named theme (`.theme-blue`,
+  `[data-theme=blue]`), use `forma import shadcn`; for Tailwind v4 `@theme` themes, use
+  `forma import tailwind`. Both propose renamed tokens (`shadcn.*` and `tw.*` by default:
+  `var(--shadcn.ink)` for shadcn's `--ink`, `var(--tw.ink)` for Tailwind's `--color-ink`);
+  write each accepted token's name as it appears in `app.forma`.
 - A token of another kind (`color="var(--space)"` for a length) is refused as its name is.
 - JavaScript's `var`, a name inside an action, is `let` (`contract vocab let`).
 
 More: docs/recipes/forma.md, docs/recipes/theme.md
 
 ## media: a layout by width, where CSS has `@media`
-names: @media, responsive, media-query, media-queries, breakpoint, breakpoints, matchMedia, container-query
+names: @media, responsive, media-query, media-queries, breakpoint, breakpoints, matchMedia, container-query, exactViewport, any-pointer, any-hover, anyPointer, anyHover
 
 Use `@media` blocks inside a `style` declaration or directly under an element to switch CSS style
 properties by viewport width (`min-width`, `max-width`, `width`, or Level 4 ranges such as
 `width >= 640px` and `600px <= width < 1200px`, in `px` — LLP 1048.003 D3). Rows inside `@media`
 must be literal CSS style values, so static `render=build` pages emit pure CSS `@media` rules
 with zero JavaScript and no mobile-to-desktop flash, while native hosts evaluate them on viewport
-resize. For fluid columns without breakpoints, use a grid of
+resize. With a conditional `class=`, put the breakpoint in the condition using `exactViewport()`
+in app components or the injected `snapshot_viewport.width` in snapshots.
+For fluid columns without breakpoints, use a grid of
 `repeat(auto-fill, minmax(min(100%, 12rem), 1fr))` or wrapping flex items; for structural
-branching (mounting different subtrees or reading preferences), read `exactViewport()`.
+branching (mounting different subtrees or reading preferences), read `exactViewport()`. For
+pointing input, read `pointer` (`"fine" | "coarse" | "none"`), `hover` (`"hover" | "none"`),
+`anyPointer` (`string[]` with `"coarse"` and `"fine"` for whichever are
+present), and `anyHover` (`"hover" | "none"`). Read
+`anyPointer.includes("coarse")` to keep custom controls finger-sized. The two
+`any` fields require a live host and are refused in snapshots.
 
 ```contract
 style Layout
@@ -2078,7 +2158,13 @@ styles, by CSS's name and value (`padding=16`, `font-family="Georgia, serif"`). 
 inherits are inherited, so `font-family` and `color` on the root reach every text below it. A
 `style Name` block at file scope is a class that an element takes with `class=Name`; its own
 attributes win over the class's. A stylesheet's custom properties become the app's design:
-`bun exact.mjs forma import css tokens.css`, then `var(--name)` names one (`contract vocab var`).
+`bun exact.mjs forma import css tokens.css` writes `:root` and `prefers-color-scheme: dark`
+variables by name, `forma import shadcn` proposes `shadcn.*` tokens (by default) for `:root`,
+`.dark` (dark pairs), and named themes (`.theme-blue`, `[data-theme=blue]`), and
+`forma import tailwind` proposes `tw.*` tokens (by default) for Tailwind v4 `@theme`. Once in
+`app.forma`, write a token by its name in `app.forma` or as `var(--<name>)` — for example
+`var(--ink)`, `var(--shadcn.ink)` (from shadcn's `--ink`), or `var(--tw.ink)` (from Tailwind's
+`--color-ink`) (`contract vocab var`).
 
 ```contract
 style Card
@@ -2093,7 +2179,7 @@ component App
         text "Ivysaur"
 ```
 
-More: docs/recipes/web-look.md
+More: docs/recipes/web-look.md, docs/recipes/forma.md
 
 ## cache: keeping an API's answers (HTTP caching, memoizing)
 names: caching, http-cache, cache-control, max-age, memoize, memoization
@@ -2140,27 +2226,38 @@ More: docs/contract-for-agents.md (`t`, `setLocale`)
 ## :active: Press feedback without app state
 names: active, pressed, press-translate
 
-`:active` takes `background-color`, `color`, `opacity`, `translate` and
-`-exact-press-scale`. The host shows them on the innermost pressable node,
-without a runner round trip. Translate adds to the node's own translation.
-Percentages use the border box by default. Only x and y are accepted; use
-transitions for 3D motion. A computed target changes with ordinary app
-commits; `none` clears the offset. The node remains the containing block of
-its absolute descendants while unpressed and when a computed target is `none`
-(LLP 1074).
+`:active` takes `background-color`, `color`, `opacity`, `translate`,
+`-exact-press-scale` and the `transition` shorthand. The host shows the press
+on the innermost pressable node without a runner round trip. `translate` adds
+an x offset and an optional y offset to the node's own translation. Percentages
+use the border box by default. Use transitions for 3D motion. A computed target
+changes with ordinary app commits. `none` clears the offset. The node remains
+the containing block of its absolute descendants in either press state and
+when a computed target is `none` (LLP 1074).
+
+On the web, press-in uses the `:active` list, falling back to the node's list
+and then to platform timing. The node's list times the release, so a press with
+a `transition` only in `:active` releases on platform timing. A property left
+out of the selected list lands at once. Write `transition="none"` on the node
+for an immediate release. The `active-transition-host` build warning names
+shipped targets that still use their earlier press timing.
 
 Layout stays unchanged. On the web, the hit area moves with the paint, as
 CSS does, and the browser's click rules apply. Native hosts keep the unpressed
 hit area and use their press timing. Release or cancellation removes the offset.
 
 ```contract
+style Press
+  transition = "translate 280ms cubic-bezier(0.34, 1.56, 0.64, 1)"
+  :active
+    translate = "0px 5px"
+    transition = "translate 60ms ease-out"
+
 component App
   state n = 0
   action count
     n = n + 1
   view
-    button press=count appearance="none"
-      :active
-        translate = "4px 4px"
+    button class=Press press=count
       text `Pressed ${n}`
 ```

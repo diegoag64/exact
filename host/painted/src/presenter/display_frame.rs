@@ -30,7 +30,6 @@ struct Identity {
 struct Witness {
     epoch: u64,
     /// `Host::presented_generation` when this picture was painted.
-    #[cfg(any(target_os = "android", test))]
     presented: u64,
     /// The presenter's `boxes_serial` this picture was rendered at.
     serial: u64,
@@ -43,7 +42,21 @@ struct Witness {
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android", test))]
     scale: u32,
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android", test))]
+    pixel_grid: bool,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android", test))]
     model_scroll: BTreeMap<ViewId, collection::ModelScroll>,
+    menu: Option<WitnessMenu>,
+}
+/// The painted select menu shown in one frame: its select identity, panel geometry,
+/// scroll offset, and each painted row's option identity in row order.
+#[derive(Clone, PartialEq)]
+pub(super) struct WitnessMenu {
+    pub select: ViewId,
+    pub key: NodeKey,
+    pub rect: crate::paint::Rect4,
+    pub row: f32,
+    pub offset: f32,
+    pub rows: Vec<(ViewId, NodeKey)>,
 }
 /// What a picture showed of one node.
 struct Seen {
@@ -244,6 +257,43 @@ impl State {
         self.active
             .then(|| self.witness().map_or((0., 0.), |a| a.viewport))
     }
+    /// Whether the acknowledged picture matches the live document, motion,
+    /// viewport and display scale (always true when no display is attached).
+    pub(super) fn is_current(
+        &self,
+        epoch: u64,
+        presented: u64,
+        viewport: (f32, f32),
+        scale: f32,
+        pixel_grid: bool,
+    ) -> bool {
+        if !self.active {
+            return true;
+        }
+        self.witness().is_some_and(|w| {
+            let current = w.epoch == epoch
+                && w.presented == presented
+                && w.viewport.0.to_bits() == viewport.0.to_bits()
+                && w.viewport.1.to_bits() == viewport.1.to_bits();
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android", test))]
+            {
+                current && w.scale == scale.to_bits() && w.pixel_grid == pixel_grid
+            }
+            #[cfg(not(any(
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "android",
+                test
+            )))]
+            {
+                let _ = (scale, pixel_grid);
+                current
+            }
+        })
+    }
+    pub(super) fn menu_witness(&self) -> Option<&WitnessMenu> {
+        self.witness().and_then(|a| a.menu.as_ref())
+    }
     pub(super) fn contains(&self, x: f32, y: f32) -> bool {
         self.viewport().is_none_or(|(w, h)| {
             x.is_finite() && y.is_finite() && x >= 0. && y >= 0. && x < w && y < h
@@ -354,7 +404,9 @@ impl<D: DataSource> Presenter<D> {
         next.document == shown.document
             && next.viewport == shown.viewport
             && next.scale == shown.scale
+            && next.pixel_grid == shown.pixel_grid
             && next.model_scroll.is_empty()
+            && next.menu == shown.menu
             && self
                 .scroll
                 .keys()
@@ -441,7 +493,9 @@ impl<D: DataSource> Presenter<D> {
         // Keep A's owners alive for replay/failure during B's paint; swapping
         // afterward moves B into its receipt, without deep-copying any payload.
         let old_paint = self.brush.presentation();
-        self.display.menu = self.menu_paint();
+        let menu_snapshot = self.menu_geometry();
+        self.display.menu = menu_snapshot.as_ref().map(|(paint, _)| paint.clone());
+        let menu_witness = menu_snapshot.map(|(_, witness)| witness);
         let old_boxes = std::mem::take(&mut self.boxes);
         let old_page = self.boxes_page;
         let old_shown = self.ranges.shown.get();
@@ -458,11 +512,11 @@ impl<D: DataSource> Presenter<D> {
         }
         let pixels = render(self);
         self.display.rendering = false;
+        self.display.menu = None;
         let limits = self.collection_scroll_limits();
         let kernel = self.host.kernel();
         let mut witness = Witness {
             epoch: kernel.epoch(),
-            #[cfg(any(target_os = "android", test))]
             presented: self.host.presented_generation,
             serial: self.boxes_serial,
             origin: self.display.origin.clone(),
@@ -470,7 +524,13 @@ impl<D: DataSource> Presenter<D> {
             document: self.live_document(),
             viewport: self.viewport,
             scale: self.brush.scale.to_bits(),
+            pixel_grid: self.brush.grid().is_some(),
             model_scroll: self.painted_collection_scroll(&self.boxes),
+            menu: if self.last_frame_succeeded {
+                menu_witness
+            } else {
+                None
+            },
         };
         if self.last_frame_succeeded {
             let split_active = self.host.navigation.split.active.as_ref();
@@ -709,6 +769,14 @@ impl<D: DataSource> Presenter<D> {
                 self.ranges.shown.set(picture.session);
                 self.publish_ranges();
                 self.display.acknowledged = Some(picture.witness);
+                // A menu opened before its select's first box existed needs one
+                // more frame once that box is acknowledged.
+                if self.menu.is_some()
+                    && self.acknowledged_painted_menu().is_none()
+                    && self.menu_paint().is_some()
+                {
+                    self.dirty = true;
+                }
                 self.scrollbars_shown();
                 self.retire_acknowledged_pointer();
                 self.retire_pointer();

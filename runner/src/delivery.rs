@@ -48,6 +48,14 @@ pub fn production(json: &str) -> bool {
         == Some("\"production\"")
 }
 
+/// The binary's baked `inputs.grantCeiling` string from `compat.json`, if present.
+/// Read directly from `inputs` so unrelated fields such as a literal
+/// `$serde_json::private::RawValue` key ID are never parsed as `serde_json::Value`.
+pub fn grant_ceiling(json: &str) -> Option<String> {
+    let raw = member(json, "inputs").and_then(|inputs| member(inputs, "grantCeiling"))?;
+    serde_json::from_str::<String>(raw).ok()
+}
+
 /// Every field the runner can fill, by the name a declared shape gives it.
 /// A shape that names anything else is refused at bake (`bake-delivery-field`).
 pub const FIELDS: [&str; 12] = [
@@ -323,6 +331,51 @@ mod tests {
         assert!(production(
             r#"{"id":"a","inputs":{"app":"x","trust":"production"},"embedded":{"trust":"production"}}"#
         ));
+        assert_eq!(
+            grant_ceiling(COMPAT),
+            Some("net.fetch https://a/\"x\"".into())
+        );
+        assert_eq!(grant_ceiling(r#"{"inputs":{"grantCeiling":null}}"#), None);
+        assert_eq!(grant_ceiling("not json"), None);
+        let raw_id = "$serde_json::private::RawValue";
+        let composite = format!("MLDSA65-Ed25519-SHA512:{}", "A".repeat(2644));
+        let with_release = serde_json::json!({
+            "inputs": {
+                "grantCeiling": "net.fetch https://api.example.com",
+                "keys": { "release": &composite }
+            },
+            "embedded": { "trust": "production" }
+        })
+        .to_string();
+        let with_raw_id = serde_json::json!({
+            "inputs": {
+                "grantCeiling": "net.fetch https://api.example.com",
+                "keys": { raw_id: &composite }
+            },
+            "embedded": { "trust": "production" }
+        })
+        .to_string();
+        let with_raw_id_first = format!(
+            r#"{{"inputs":{{"keys":{{{raw_id:?}:{composite:?}}},"grantCeiling":"net.fetch https://api.example.com"}},"embedded":{{"trust":"production"}}}}"#
+        );
+        let wrapped_inputs = serde_json::json!({
+            "inputs": { raw_id: r#"{"grantCeiling":"net.fetch https://evil.example"}"# },
+            "embedded": { "trust": "production" }
+        })
+        .to_string();
+        assert_eq!(
+            grant_ceiling(&with_release),
+            Some("net.fetch https://api.example.com".into())
+        );
+        assert_eq!(
+            grant_ceiling(&with_raw_id),
+            Some("net.fetch https://api.example.com".into())
+        );
+        assert_eq!(
+            grant_ceiling(&with_raw_id_first),
+            Some("net.fetch https://api.example.com".into())
+        );
+        assert_eq!(grant_ceiling(&wrapped_inputs), None);
         // An updater-free (L=0) production binary: no trust in its cohort.
         assert!(production(
             r#"{"id":"a","inputs":{"store":{"L":"0"},"trust":null},"embedded":{"seq":0,"trust":"production"}}"#

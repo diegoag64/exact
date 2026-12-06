@@ -1,7 +1,6 @@
 use super::*;
 use ibex2::host::Host;
 use ibex2::stdlib::fetch::{Response, Transport};
-use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
 type Reply = dyn Fn(&Request, usize, f64, &AbortSignal) -> Result<StreamingResponse, HostError>
@@ -157,6 +156,31 @@ fn freshness_uses_explicit_lifetimes_age_and_shared_precedence() {
         assert_ne!(f.get("/a").body, first.body);
         assert_eq!(f.count(), 2);
     }
+}
+
+#[test]
+fn a_max_age_that_is_not_delta_seconds_or_is_given_twice_leaves_the_answer_stale() {
+    // RFC 9111 §1.2.2 and §4.2.1, as host/web-js/http-cache.mjs and `cache.rs` read them.
+    for headers in [
+        vec![("cache-control", "max-age")],
+        vec![("cache-control", "max-age=0x3c")],
+        vec![("cache-control", "max-age=1.5")],
+        vec![("cache-control", "max-age=1e2")],
+        vec![("cache-control", "max-age=0, max-age=60")],
+        vec![
+            ("cache-control", "max-age=soon"),
+            ("expires", "Fri, 30 Oct 2026 13:00:00 GMT"),
+        ],
+    ] {
+        let f = fixture(&headers);
+        assert_ne!(f.get("/a").body, f.get("/a").body, "{headers:?}");
+    }
+    // A quoted delta-seconds is still one (§5.2).
+    let f = fixture(&[("cache-control", "max-age=\"60\"")]);
+    assert_eq!(f.get("/a").body, f.get("/a").body);
+    // An `Age` that is not delta-seconds counts as none.
+    let f = fixture(&[("cache-control", "max-age=60"), ("age", "1e9")]);
+    assert_eq!(f.get("/a").body, f.get("/a").body);
 }
 
 #[test]
@@ -823,6 +847,56 @@ fn pending_entries_share_the_byte_bound_and_release_reservations_after_rejection
     }
     assert!(f.cache.owner.inner.bytes.load(Ordering::Relaxed) <= 1024);
     assert_eq!(kept.collect().unwrap().body.len(), 128);
+}
+
+#[test]
+fn finishing_an_older_reader_preserves_the_newer_shared_cache_entry() {
+    let f = fixture(&[("Cache-Control", "public, max-age=60")]);
+    let older = f.stream(f.request("/a"), CacheMode::Default);
+    assert_eq!(f.ask(f.request("/a"), CacheMode::Reload).body, b"answer 2");
+    assert_eq!(older.collect().unwrap().body, b"answer 1");
+    assert_eq!(
+        f.ask(f.request("/a"), CacheMode::OnlyIfCached).body,
+        b"answer 2"
+    );
+    assert_eq!(f.count(), 2);
+}
+
+#[test]
+fn failed_and_abandoned_requests_leave_a_successful_shared_fill_eligible() {
+    let f = Fixture::new(
+        Limits {
+            entries: 4,
+            bytes: 4096,
+            entry: 1024,
+        },
+        |request, n, _, signal| {
+            let mut reply = response(request, n, &[("cache-control", "max-age=60")]);
+            if n == 2 {
+                reply.status = 503;
+            }
+            if n == 3 {
+                return Err(HostError::Failed("offline".into()));
+            }
+            Ok(reply.into_stream(request.body_limit(), signal.clone()))
+        },
+    );
+    let request = f.request("/menu");
+    let older = f.stream(request.clone(), CacheMode::Default);
+    assert_eq!(f.ask(request.clone(), CacheMode::Reload).status, 503);
+    assert!(f
+        .cache
+        .stream(
+            &f.fetch,
+            request.clone(),
+            CacheMode::Reload,
+            &AbortController::new().signal()
+        )
+        .is_err());
+    drop(f.stream(request.clone(), CacheMode::Reload));
+    assert_eq!(older.collect().unwrap().body, b"answer 1");
+    assert_eq!(f.ask(request, CacheMode::OnlyIfCached).body, b"answer 1");
+    assert_eq!(f.count(), 4);
 }
 
 #[test]

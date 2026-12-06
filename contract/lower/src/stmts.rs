@@ -71,6 +71,17 @@ impl Lowerer<'_> {
                 expr::compile(self, asm, expr, scope, locals)?;
                 asm.store_slot(self.slot_named(target));
             }
+            Stmt::Forget { target, span } => {
+                if self.profile != crate::Profile::WebJs {
+                    return crate::err(
+                        "lower-forget-host",
+                        format!("`forget {target}` requires the web JS target"),
+                        *span,
+                    );
+                }
+                asm.str(self.b.str(target));
+                asm.command(self.b.str("@forget"), 1);
+            }
             Stmt::Send {
                 target,
                 source,
@@ -140,6 +151,18 @@ impl Lowerer<'_> {
                     self.picture_ids
                         .get_or_init(|| PictureIds::in_view(&self.root.view))
                         .share_pictures(args)?;
+                }
+                // @ref LLP 1010 §6.5 — the document form, refused where no host runs it.
+                let refused = match self.profile {
+                    crate::Profile::Terminal => Some(
+                        "the terminal has no page scroller for `scrollBy(x, y)`; \
+                         `scrollBy(\"id\", x, y)` scrolls a named one",
+                    ),
+                    crate::Profile::Watch => Some("watchOS does not run `scrollBy(x, y)`"),
+                    crate::Profile::Web | crate::Profile::WebJs => None,
+                };
+                if let Some(message) = refused.filter(|_| name == "scrollBy" && args.len() == 2) {
+                    return crate::err("lower-scroll-by-host", message, *span);
                 }
                 crate::frames::check_command(&self.root.view, name, args)?;
                 let iframe = name == "postMessage"

@@ -15,17 +15,22 @@ import {
   scrollDrag,
   pageScroller,
   scrollPort,
+  scrollValues,
   contextAt,
   liveById,
   isInputClick,
+  pressPointerType,
+  pressSample,
   keyboardInset,
   onKeyboard,
 } from './navigation.js';
 import { Owner, onEnd, onMount, Origin, Media, inflight, Sounds, Flushing, FocusQueue, commit, Writes, Finishes, deferForReplacement } from './rt.js';
 import { clock, advanceBeforeInput } from './clock.js';
 import { Mutations } from './resources.js';
-import { start } from './mount.js';
+import { start, adoptDropTarget } from './mount.js';
+import { Ids } from './tree.js';
 import { input } from './pieces.js';
+import { guardFileDrops } from '../web/drag-input.js';
 // `Propagating`: the pointer's down or up a handler is running for, which only its `stopPropagation()` reaches (its
 // default is the browser's); `KeyEvent`: the key, focus, wheel, beforeunload or clipboard event whose handler is
 // running (`on`), whose `preventDefault()` and `stopPropagation()` commands run before its commit returns (rt.js
@@ -42,21 +47,22 @@ const OBSERVED = new Set([
 ]);
 /** A loaded piece's own handling of an event (files.js's file input): true when handled. */
 export const OnHooks = {};
-export function on(e, kind, f, bind) {
+export function on(e, kind, f, bind, recordPrefix) {
   // Server renders emit static `data-exact-on` and dispatch no browser events.
   if (globalThis.__exactRender) return;
   // The runner's dispatch_at fires what is due at the event's time first (a focus's `then` before the input); a refusal
   // still lets the event run.
   let received;
   const ends = kind === 'close' || kind === 'scrollend',
-    alive = ends || kind === 'scroll' || kind === 'scrolldragstart' || kind === 'scrolldragend',
+    pointer = kind === 'pointerdown' || kind === 'pointerup' || kind === 'pointercancel',
+    alive = ends || pointer || kind === 'pointermove' || kind === 'scroll' || kind === 'scrolldragstart' || kind === 'scrolldragend',
     go = f,
     wall = !clock.agent,
     own = alive ? Owner : null,
-    pointer = kind === 'pointerdown' || kind === 'pointerup' || kind === 'pointercancel',
     // another event's handler run inside a pointer handler (a focus it moved) is not that pointer event's: its
     // `stopPropagation()` does not stop it
     run = (...a) => {
+      if (recordPrefix && Array.isArray(a[0])) a[0] = a[0].slice(0, recordPrefix);
       if (pointer) return go(...a);
       const outer = Propagating;
       Propagating = null;
@@ -104,7 +110,7 @@ export function on(e, kind, f, bind) {
   // is its press.
   if (e.exactNative) {
     l('exact-native', ev => {
-      if (ev.detail.kind === kind) f(...(ev.detail.value == null ? [] : [ev.detail.value]));
+      if (ev.detail.kind === kind) f(...(ev.detail.value == null ? (kind === 'press' ? [pressRecord()] : []) : [ev.detail.value]));
     });
     if (kind === 'message') return;
   }
@@ -119,6 +125,10 @@ export const onImage = (e, kind, f, l) => (e.localName === 'img' ? imageEvent(e,
 // A link with a press is the app's navigation: the browser's is prevented. A modified or other-button click, a `target`
 // or `download`, is the browser's alone and the press does not run, with a router or without (`router`, input-glue.js).
 // a press action taking one more parameter hears the MouseEvent's modifiers (gallery F20) and point (LLP 1021 D2)
+const pressRecord = (ev = {}) => {
+  const sample = pressSample(ev) ?? ev;
+  return [!!ev.shiftKey, !!ev.ctrlKey, !!ev.altKey, !!ev.metaKey, ev.clientX ?? 0, ev.clientY ?? 0, sample.detail ?? 0, pressPointerType(sample) ?? ''];
+};
 export const onPress = (e, kind, f, l) => {
   // the input piece presses it by key (input-glue.js `pressesByKey`)
   if (!e.matches('button, a[href], input, select, textarea, summary')) input();
@@ -146,7 +156,7 @@ export const onPress = (e, kind, f, l) => {
     if (e.localName === 'a') ev.preventDefault();
     const done = ev.detail > 0 ? press(e) : null;
     try {
-      f([ev.shiftKey, ev.ctrlKey, ev.altKey, ev.metaKey, ev.clientX, ev.clientY]);
+      f(pressRecord(ev));
     } finally {
       done?.();
     }
@@ -213,6 +223,57 @@ export const onBeforeInput = (e, kind, f, l) =>
       KeyEvent = outer;
     }
   });
+// Composition session events on plain text fields (LLP 1005): start at DOM compositionstart, end (capture,
+// ahead of `writeValue`'s held rewrite) after any committing `input`, before later edits, keys, change or blur.
+export const onComposition = (e, kind, f) => {
+  let s = e.$compose;
+  if (!s) {
+    const compInput = ev => /composition/i.test(ev.inputType ?? '');
+    const active = () => e.ownerDocument?.activeElement === e;
+    const deliver = (k, value) => {
+      const h = s[k], run = () => e.isConnected && !h[1]?.gone && h[0](value);
+      if (h) Flushing ? FocusQueue.push(run) : run();
+    };
+    const afterInput = ev => { if (s.pending && compInput(ev)) { s.text = e.value; if (!/^delete/i.test(ev.inputType)) flush(); } };
+    const clear = () => { s.pending = false; clearTimeout(s.timer); e.removeEventListener('input', afterInput); };
+    const flush = () => { if (s.pending) { clear(); deliver('compositionend', s.text); } };
+    const close = () => { if (s.pending) flush(); else if (s.open) { s.open = s.pre = false; deliver('compositionend', e.value); } };
+    // A field already focused at bind time (adoption) may already be composing.
+    s = e.$compose = { open: false, pre: active(), pending: false, text: '', timer: 0, blurs: 0, clear };
+    e.addEventListener('compositionstart', () => {
+      const b = s.blurs, focused = active();
+      close();
+      s.pre = false;
+      if (!e.isConnected || s.blurs !== b || (focused && !active()) || e.disabled || e.readOnly || (!s.compositionstart && !s.compositionend)) return;
+      s.open = true;
+      deliver('compositionstart', e.value);
+    });
+    e.addEventListener('compositionend', () => {
+      if (!s.open && !s.pre) return;
+      s.open = s.pre = false;
+      if (!s.compositionend || !e.isConnected) return;
+      s.pending = true;
+      s.text = e.value;
+      s.timer = setTimeout(flush, 0);
+      e.addEventListener('input', afterInput);
+    }, true);
+    e.addEventListener('beforeinput', ev => { if (!compInput(ev)) { if (s.pending) flush(); else if (!ev.isComposing) { s.pre = false; close(); } } }, true);
+    e.addEventListener('input', ev => {
+      if (s.pending) compInput(ev) ? (s.text = e.value) : flush();
+      else if (ev.isComposing && (s.compositionstart || s.compositionend)) s.open = true;
+    }, true);
+    e.addEventListener('keydown', flush, true);
+    e.addEventListener('change', ev => { if (s.pending) flush(); else if (s.open && ev.isTrusted && !active()) close(); }, true);
+    e.addEventListener('blur', () => { s.blurs++; s.pre = false; close(); }, true);
+  }
+  const own = Owner;
+  s[kind] = [f, own];
+  onEnd(() => {
+    if (s[kind]?.[1] === own) delete s[kind];
+    if (!s.compositionend) s.clear();
+    if (!s.compositionstart && !s.compositionend) s.open = s.pre = false;
+  });
+};
 // A finger has no hover, as on iOS (LLP 1008): its tap sends an enter and a leave around itself.
 export const onHover = (e, kind, f, l) => {
   l('pointerenter', ev => ev.pointerType === 'touch' || f(true));
@@ -385,31 +446,22 @@ export const onMessage = (e, kind, f, l) => {
 // `scroll` and `scrollend` at `document` (bubbling to `window`), so `document-scroll.js` forwards them here.
 export const onScroll = (e, kind, f, l) => {
   const own = Owner;
-  const fire = fromDoc => {
+  const fire = () => {
     if (own?.gone) return;
     if (e.$bootScroll) {
       e.$bootScroll = false;
       return;
     }
     e.$bootScrollEnd = false;
-    const port = fromDoc ? scrollPort(e) : e;
-    f(port.scrollLeft, port.scrollTop, [
-      port.scrollLeft,
-      port.scrollTop,
-      port.scrollWidth,
-      port.scrollHeight,
-      port.clientWidth,
-      port.clientHeight,
-      ...(e.$list?.scrollAnchor() ?? [null, 0]),
-      e.$zoom ?? 1,
-    ]);
+    const values = scrollValues(scrollPort(e));
+    values.push(...(e.$list?.scrollAnchor() ?? [null, 0]), e.$zoom ?? 1);
+    f(values[0], values[1], values);
   };
   const slot = kind === 'scrollend' ? '$docScrollEnd' : '$docScroll';
-  const doc = () => fire(true);
-  (e[slot] ??= new Set()).add(doc);
-  onEnd(() => e[slot]?.delete(doc));
+  (e[slot] ??= new Set()).add(fire);
+  onEnd(() => e[slot]?.delete(fire));
   return l(kind, ev => {
-    if (!pageScroller(e) || ev?.$zoom) fire(false);
+    if (!pageScroller(e) || ev?.$zoom) fire();
     else if (kind === 'scrollend') e.$bootScrollEnd = false;
     else e.$bootScroll = false;
   });
@@ -518,6 +570,12 @@ export const onWheel = (e, kind, f, l) => {
 // Files dropped from outside, each a `doc:` handle, and a file drag's enter and leave (files.js, documents-glue.js;
 // studio diary R19).
 export const onFileDrop = (e, kind, f, l) => {
+  const root = e.ownerDocument?.getElementById?.('exact-root');
+  if (root && !globalThis.__exactRender) {
+    const live = () => (e._exactEditor ?? e).isConnected && !(e._exactEditor ?? e).closest('[data-exiting]');
+    onEnd(guardFileDrops(root, node => Boolean(node.$exactTree || node.exactMarkup || node.exactNative || Ids.has(node)), live,
+      node => node.$portal?.anchor.parentNode, () => globalThis.exact?.hatchWords, adoptDropTarget));
+  }
   return OnHooks.drop?.(e, f);
 };
 export const onFileDrag = (e, kind, f, l) => {
@@ -529,7 +587,7 @@ export const onDragSource = (e, kind, f, l) => {
   e.exactDragEvents = true;
   l(`exact${kind}`, ev => {
     const d = ev.detail;
-    f([d.x, d.y, [], '', '', d.effect, d.shift, d.ctrl, d.alt, d.meta, d.cx, d.cy]);
+    f([d.x, d.y, [], '', '', d.effect, d.shift, d.ctrl, d.alt, d.meta, d.cx, d.cy, [], []]);
   });
 };
 // Normal blur commits before focusout chooses its DOM path. Flush callbacks run before post-flush focus commands or

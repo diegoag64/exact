@@ -133,7 +133,7 @@ pub fn emit_checked(checked: &Checked, name: &str) -> Result<String, CompileErro
     // The same expansion, every prop's and inject's argument ascribed its
     // declared type: the checker's judgment of each use rides along.
     let (mut typed, _) = contract_syntax::expand_typed(checked.file);
-    typed.root.view = contract_lower::expand_row_deletes(&typed, &checked.file.styles);
+    typed.root.view = contract_lower::expand_row_deletes(&typed, checked);
     let mut e = Emitter {
         out: String::new(),
         checked,
@@ -563,6 +563,7 @@ impl Emitter<'_> {
                 &self.checked.types.shapes,
                 &r.name,
                 r.span,
+                None,
             )
             .map_err(|mut all| CompileError::from(all.swap_remove(0)))?;
             let placeholder = self.value(&placeholder, &ct.resources[i])?;
@@ -1043,6 +1044,12 @@ impl Emitter<'_> {
                 string(source),
                 list(args, |a| self.expr(a))?
             ),
+            Stmt::Forget { target, span } => {
+                return Err(refuse(
+                    format!("`forget {target}` requires the web JS target"),
+                    *span,
+                ));
+            }
             Stmt::Refresh { target, .. } => format!("(.refresh {})", string(target)),
             // A call by its callee's name and whole argument list (LLP 1089
             // D9), never the body the Rust compiler expanded: the semantics

@@ -150,6 +150,9 @@ struct State {
     next_source: u64,
     next_generation: u64,
 }
+/// The requests waiting for budget, and the bytes held, the bytes reserved
+/// and the budget: what the budget-wait rule reads (LLP 1010 §6.3).
+type BudgetNotice = (Vec<u64>, u64, u64, u64);
 pub(super) struct Backend {
     pub session: RasterSession,
     pub(super) published: super::published::Files,
@@ -161,7 +164,8 @@ pub(super) struct Backend {
     pub changed: Condvar,
     pub revision: Mutex<u64>,
     requests: Mutex<std::collections::BTreeSet<exact_raster::RequestId>>,
-    budget_notice: Mutex<Option<(u64, u64, u64)>>,
+    /// What the presenter last heard while decodes wait for budget.
+    budget_notice: Mutex<Option<BudgetNotice>>,
     wake_read: Mutex<UnixStream>,
     wake_write: Mutex<UnixStream>,
     wake_pending: AtomicBool,
@@ -633,15 +637,16 @@ impl Backend {
     fn notify_budget_wait(&self) {
         let mut requests = self.requests.lock().unwrap();
         requests.retain(|id| self.session.status(*id).is_some());
-        let id = requests.iter().find(|id| {
-            self.session.status(**id) == Some(exact_raster::RequestStatus::WaitingBudget)
-        });
+        let (s, w) = (&self.session, exact_raster::RequestStatus::WaitingBudget);
+        let f = |id: &exact_raster::RequestId| (s.status(*id) == Some(w)).then_some(id.get());
+        let ids: Vec<_> = requests.iter().filter_map(f).collect();
         let stats = self.session.stats();
-        let signature = id.map(|id| (id.get(), stats.resident_bytes, stats.reserved_bytes));
+        let held = stats.pinned_bytes + stats.retiring_bytes;
+        let signature = (!ids.is_empty()).then_some((ids, held, stats.reserved_bytes, s.budget()));
         let mut previous = self.budget_notice.lock().unwrap();
         if *previous != signature {
             *previous = signature;
-            if signature.is_some() {
+            if previous.is_some() {
                 self.notify();
             }
         }
@@ -933,9 +938,36 @@ impl Drop for Backend {
     }
 }
 
-trait Input: Read + Seek + Send {}
-impl<T: Read + Seek + Send> Input for T {}
-fn open(source: &SourceOwner) -> Result<(Box<dyn Input>, u64), Refusal> {
+enum Input {
+    File(std::fs::File),
+    Bytes(Cursor<Arc<[u8]>>),
+}
+impl Read for Input {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::File(file) => file.read(buf),
+            Self::Bytes(cursor) => cursor.read(buf),
+        }
+    }
+}
+impl Seek for Input {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        match self {
+            Self::File(file) => file.seek(pos),
+            Self::Bytes(cursor) => cursor.seek(pos),
+        }
+    }
+}
+impl super::jpeg_decode::InspectInput for Input {
+    #[cfg(any(target_os = "android", test))]
+    fn backing(&self) -> Option<super::jpeg_decode::InspectBacking<'_>> {
+        match self {
+            Self::File(file) => file.backing(),
+            Self::Bytes(cursor) => cursor.backing(),
+        }
+    }
+}
+fn open(source: &SourceOwner) -> Result<(Input, u64), Refusal> {
     if let Some(load) = &source.remote {
         let Some(Ok(body)) = load.outcome() else {
             return Err(Refusal::DecodeFailed);
@@ -944,7 +976,7 @@ fn open(source: &SourceOwner) -> Result<(Box<dyn Input>, u64), Refusal> {
         if file.metadata().map_err(|_| Refusal::DecodeFailed)?.len() != body.len {
             return Err(Refusal::DecodeFailed);
         }
-        return Ok((Box::new(file), body.len));
+        return Ok((Input::File(file), body.len));
     }
     let assets = source.assets.upgrade().ok_or(Refusal::Stale)?;
     match assets
@@ -956,7 +988,7 @@ fn open(source: &SourceOwner) -> Result<(Box<dyn Input>, u64), Refusal> {
             if len > exact_raster::MAX_ENCODED_BYTES {
                 return Err(Refusal::EncodedLimit);
             }
-            Ok((Box::new(Cursor::new(bytes)), len))
+            Ok((Input::Bytes(Cursor::new(bytes)), len))
         }
         ImageInput::Path(path) => {
             bounded(crate::file::open_regular(&path).map_err(|_| Refusal::DecodeFailed)?)
@@ -968,7 +1000,7 @@ fn open(source: &SourceOwner) -> Result<(Box<dyn Input>, u64), Refusal> {
 }
 
 /// A source's regular file, refused past the encoded bound.
-fn bounded(file: std::fs::File) -> Result<(Box<dyn Input>, u64), Refusal> {
+fn bounded(file: std::fs::File) -> Result<(Input, u64), Refusal> {
     let metadata = file.metadata().map_err(|_| Refusal::DecodeFailed)?;
     if !metadata.is_file() {
         return Err(Refusal::DecodeFailed);
@@ -976,7 +1008,7 @@ fn bounded(file: std::fs::File) -> Result<(Box<dyn Input>, u64), Refusal> {
     if metadata.len() > exact_raster::MAX_ENCODED_BYTES {
         return Err(Refusal::EncodedLimit);
     }
-    Ok((Box::new(file), metadata.len()))
+    Ok((Input::File(file), metadata.len()))
 }
 
 pub(super) struct Workers {
@@ -1052,7 +1084,7 @@ impl Workers {
     }
     // A single production scheduling turn. The callback is a deterministic test
     // seam for work arriving after the empty metadata scan and before waiting.
-    fn turn(&self, metadata_turn: &mut bool, before_wait: impl FnOnce()) {
+    pub(super) fn turn(&self, metadata_turn: &mut bool, before_wait: impl FnOnce()) {
         // Include work announced during either scan in the eventual wait.
         let observed = self.gate.wake_sequence();
         // Reveal decodes and header reads go ahead of all ordinary queued work
@@ -1113,6 +1145,13 @@ impl Workers {
         {
             return;
         }
+        // The gate parks a request as it looks for work, and the presenter's
+        // release may be all that lets it run: look, and tell it, before sleeping.
+        if let Some(permit) = self.gate.next_decode() {
+            *metadata_turn = true;
+            return self.complete(permit);
+        }
+        backends.iter().for_each(|b| b.notify_budget_wait());
         drop(backends);
         before_wait();
         // Requests, cancellation, freed budget and source metadata all notify

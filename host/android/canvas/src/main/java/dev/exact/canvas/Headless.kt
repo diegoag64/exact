@@ -49,6 +49,7 @@ internal object Headless {
             Native.environment(envBytes)
             Native.trust(app)
             Native.assets(app.assets)
+            Exits.report(app)
         }
         HttpNetworkWatch.start(app)
         Extensions.bind(app)
@@ -72,6 +73,7 @@ internal object Setup {
 
     /** Write exact2's environment as the application alone decides it. */
     fun environment(app: Context, intent: android.content.Intent? = null) {
+        Uncaught.install()
         android.system.Os.setenv("XDG_CACHE_HOME", app.cacheDir.absolutePath, true)
         // Rust's `temp_dir` is TMPDIR, else /data/local/tmp, which an app cannot write. API 29 sets none, and a
         // drive with no scratch store keeps its `app:/` files under it (`exact_painted::picker`).
@@ -89,6 +91,12 @@ internal object Setup {
         val videoPiP = meta?.getBoolean("dev.exact.video_pip") == true && app.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
         android.system.Os.setenv("EXACT_ANDROID_VIDEO_PIP", if (videoPiP) "1" else "0", true)
         android.system.Os.setenv("EXACT_ANDROID_APK", app.applicationInfo.sourceDir, true)
+        // The store's version and build number, which Observe reports as `service.version` and
+        // `expo.app.build_number` (`modules/observe/android/launch.rs`).
+        val info = app.packageManager.getPackageInfo(app.packageName, 0)
+        info.versionName?.let { android.system.Os.setenv("EXACT_ANDROID_VERSION_NAME", it, true) }
+        android.system.Os.setenv("EXACT_ANDROID_VERSION_CODE", info.longVersionCode.toString(), true)
+        meta?.getString("dev.exact.eas_build_id")?.takeIf { it.isNotEmpty() }?.let { android.system.Os.setenv("EXACT_EAS_BUILD_ID", it, true) }
         android.system.Os.setenv("EXACT_MOVE_TRACKS", "1", true)
         // The logcat tag of the app's `console` lines, in every build (`host/painted/src/android.rs`, `console`): the
         // package name, as Apple's subsystem is the bundle identifier. A label can be localized and hold spaces.

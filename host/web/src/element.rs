@@ -14,7 +14,7 @@ mod sized;
 mod svg;
 #[path = "element_symbol.rs"]
 pub(super) mod symbol;
-pub use button_css::{button_size_words, is_native_button};
+pub use button_css::{button_size_words, is_native_button, mark_padding};
 use exact_kernel::svg::Paint;
 use exact_kernel::SortedMap;
 use exact_kernel::{Kernel, NodeFacts, NodeRef, NodeType, PropId, PropValue, StyleId};
@@ -936,8 +936,8 @@ pub fn props_of(node: &NodeFacts<'_>) -> SortedMap<String, String> {
             PropId::RetainFocus => "retainFocus",
             // tvOS's focus guide; a browser's Tab order is sequential.
             PropId::FocusGuide => continue,
-            // The kernel's word from the grouped sheet; the page's sheet has the ink already.
-            PropId::GroupedAction => continue,
+            // The page's sheet has the ink. A browser exposes the row's DOM directly.
+            PropId::GroupedAction | PropId::GroupedPlainLabel => continue,
             // A page cannot style or hide the phone's system bars (LLP 1105 D7).
             PropId::StatusBarStyle | PropId::StatusBarAnimation | PropId::SystemBarsHidden => {
                 continue

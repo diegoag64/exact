@@ -315,9 +315,9 @@ impl<D: DataSource> Host<D> {
         let mut viewport = Viewport::sized(cols as f64 * COLUMN as f64, rows as f64 * ROW as f64);
         viewport.preferences.update = start.update;
         let (launch, notes) = crate::zone::launch(start.person, |key| std::env::var(key).ok())?;
-        let location = start.location.as_str();
+        crate::admit_plan(&plan)?;
         let mut runner = exact_runner::time::launching_with(launch, ||
-            exact_runner::page::Platform::Terminal.boot(|| Runner::boot(plan, data, kernel, viewport, location))).map_err(|e| match e {
+            exact_runner::page::Platform::Terminal.boot(|| Runner::boot(plan, data, kernel, viewport, start.location.as_str()))).map_err(|e| match e {
                 // The data module answered another declaration than the
                 // screen's: most often a binary older than the shapes.
                 RunnerError::Shape { resource, why } => format!(
@@ -524,6 +524,9 @@ impl<D: DataSource> Host<D> {
                 ) => self.runner.log(format!(
                     "{name} refused: the terminal has no application window"
                 )),
+                (name @ ("requestFullscreen" | "exitFullscreen"), None) => self
+                    .runner
+                    .log(format!("{name} refused: this host has no window")),
                 ("panel", _) => self
                     .runner
                     .log("panel unsupported: the terminal has no application window"),
@@ -1251,12 +1254,10 @@ impl<D: DataSource> Host<D> {
             } else if take && self.layers.is_empty() {
                 self.focus(None);
             }
-            let (x, y) = self.press_point.unwrap_or_default();
-            let mouse = exact_runner::MouseEvent {
-                client_x: x.into(),
-                client_y: y.into(),
-                ..Default::default()
-            };
+            let mouse = exact_runner::MouseEvent::from_point(
+                self.press_point.map(|(x, y)| (x.into(), y.into())),
+                Default::default(),
+            );
             self.dispatch(target, Event::pressed(mouse));
         }
         if let Some(key) = key {

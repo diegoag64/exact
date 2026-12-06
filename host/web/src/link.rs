@@ -388,8 +388,18 @@ pub(crate) fn runner_links() -> exact_runner::RunnerLinks {
     }
 }
 
-/// Admit a plan only if this artifact links everything it uses (D6).
+/// Refuse commands the wasm web host does not run (LLP 1010 §6.5).
+pub(crate) fn admit_commands(plan: &exact_plan::Plan) -> Result<(), &'static str> {
+    if exact_runner::uses::runs_document_scroll_by(plan) {
+        return Err("`scrollBy(x, y)` is unavailable on the wasm web host");
+    }
+    Ok(())
+}
+
+/// Admit a plan only if this artifact links everything it uses (D6) and this
+/// host runs every command it calls (LLP 1010 §6.5).
 pub(crate) fn admit(plan: &exact_plan::Plan) -> Result<(), HostError> {
+    admit_commands(plan).map_err(HostError::Unsupported)?;
     let missing = exact_runner::uses(plan).beyond(linked().uses());
     if missing.is_empty() {
         Ok(())
@@ -401,6 +411,30 @@ pub(crate) fn admit(plan: &exact_plan::Plan) -> Result<(), HostError> {
 #[cfg(test)]
 mod tests {
     use crate::{Host, HostError};
+
+    #[test]
+    fn a_computed_press_transition_boots_with_core_links() {
+        let plan = contract::compile(
+            r#"component App
+  state fast = true
+  action toggle
+    fast = !fast
+  view
+    button press=toggle
+      :active
+        translate = "0px 5px"
+        transition = (fast ? "translate 60ms" : "translate 90ms")
+      text "Press"
+"#,
+        )
+        .unwrap();
+        let uses = exact_runner::uses(&plan);
+        assert!(uses.has(exact_runner::Capability::Transitions));
+        crate::link(crate::Linked::CORE);
+        let (_, batch) = Host::boot(&plan.encode(), (), Default::default(), "/").unwrap();
+        assert!(batch.contains("--exact-press-timing-in"), "{batch}");
+        assert!(!uses.has(exact_runner::Capability::Motion));
+    }
 
     #[test]
     fn decoration_shadows_are_refused_when_unlinked_and_emitted_when_linked() {
@@ -565,5 +599,26 @@ mod tests {
         let time = contract::compile("component A\n  view\n    text formatTime(0, 0, \"short\")\n")
             .unwrap();
         assert!(Host::boot(&time.encode(), (), Default::default(), "/").is_ok());
+    }
+
+    #[test]
+    fn document_scroll_by_is_refused_at_wasm_boot_while_element_form_boots() {
+        crate::link(crate::Linked::CORE);
+        let doc = contract::compile(
+            "component A\n  action down\n    scrollBy(0, 200)\n  view\n    button \"Down\" press=down\n",
+        )
+        .unwrap()
+        .encode();
+        let refused = Host::boot(&doc, (), Default::default(), "/").map(|_| ());
+        assert!(
+            matches!(&refused, Err(HostError::Unsupported(why)) if why.contains("scrollBy(x, y)") && why.contains("wasm web host")),
+            "{refused:?}"
+        );
+        let elem = contract::compile(
+            "component A\n  action down\n    scrollBy(\"port\", 0, 200)\n  view\n    scroll id=\"port\" height=100\n      button \"Down\" press=down\n",
+        )
+        .unwrap()
+        .encode();
+        assert!(Host::boot(&elem, (), Default::default(), "/").is_ok());
     }
 }

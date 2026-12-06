@@ -218,31 +218,6 @@ impl BoxPaint {
             padding: [top, right, bottom, left],
         }
     }
-    fn geometry(&self, rect: Rect4) -> BoxGeometry {
-        let (x, y, w, h) = rect;
-        let widths = self.widths;
-        let pad = self.padding;
-        BoxGeometry {
-            inset: (pad[3] + widths[3], pad[0] + widths[0]),
-            bleed: [0.0; 4],
-            outer: Shape::elliptical(rect, self.outer_radii(w, h)).with_corners(self.corners),
-            content: (
-                x + widths[3] + pad[3],
-                y + widths[0] + pad[0],
-                self.content_width(w),
-                (h - widths[0] - widths[2] - pad[0] - pad[2]).max(0.0),
-            ),
-        }
-    }
-    /// The background colour: within its `background-clip` (LLP 1077 D6).
-    fn emit(&self, geometry: &BoxGeometry, mut emit: impl FnMut(Shape, [u8; 4])) {
-        let Some(shape) = self.background_shape(geometry) else {
-            return;
-        };
-        if self.background[3] > 0 && shape.rect.2 > 0.0 && shape.rect.3 > 0.0 {
-            emit(shape, self.background);
-        }
-    }
 }
 type ProjectiveHit = ([f32; 9], Rect4, Option<Rect4>, [[f32; 3]; 2]);
 
@@ -259,6 +234,12 @@ pub struct PaintedBox {
     pub(crate) baseline: Option<(f32, f32)>,
     /// The paragraph's layout origin in the same plane as its border box.
     pub(crate) text_origin: Option<(f32, f32)>,
+    /// A text field's editing (content) box in the same local plane as its
+    /// border box (`paint/field.rs`).
+    pub(crate) editing: Option<Rect4>,
+    /// Horizontal clip and editing bounds measured on the same geometry during
+    /// paint (`paint/grid.rs`), for keyboard-inset reveals.
+    pub(crate) editing_fit: Option<Box<grid::EditingFitX>>,
     /// The clip, `None` when unclipped.
     pub clip: Option<Rect4>,
     /// The scroll offset for a scroll container.
@@ -270,6 +251,8 @@ pub struct PaintedBox {
     /// Whether the node showed: by its `visibility` or a ghost's reveal, and
     /// outside any transparent (`opacity: 0`) subtree.
     pub(crate) visible: bool,
+    /// Whether this box or an ancestor painted inside a `mask-image` group.
+    pub(crate) masked: bool,
     /// Rounded box or control face in local space, used for scrollbar coverage.
     rounded_border: Option<Rc<exact_kernel::svg::Path>>,
     shape_clips: Vec<shape::HitClip>,
@@ -423,6 +406,7 @@ struct Walk<'a, 'b> {
     scrollbar_cover: bool,
     scroll_grids: Vec<(ViewId, Option<f32>)>,
     hit_space: Option<(Transform, Option<Rect4>)>,
+    field_clip: grid::FieldClip,
     in_drag_transform: bool,
     boxes: Vec<PaintedBox>,
     text: BTreeMap<exact_kernel::NodeKey, Rc<Paragraph>>,
@@ -688,6 +672,10 @@ impl Painter {
         replay: Option<&region::Replay<'_>>,
         target: FrameTarget,
     ) -> Result<Frame<Option<Arc<Pixmap>>>, String> {
+        debug_assert!(
+            scene.kernel.restated_is_empty(),
+            "viewport translate restates must be drained before paint"
+        );
         #[cfg(target_os = "macos")]
         let _trace = exact_ink::device::apple::Trace::new(c"paint walk");
         let started = std::time::Instant::now();
@@ -739,6 +727,7 @@ impl Painter {
             scrollbar_cover: self.scrollbars.enabled,
             scroll_grids: grid::page_scroll_grid(self.grid()),
             hit_space: None,
+            field_clip: None,
             in_drag_transform: false,
             boxes: Vec::with_capacity(self.boxes_hint),
             text: BTreeMap::new(),
@@ -959,11 +948,14 @@ impl Painter {
             baseline: None,
             text_origin: (node.node_type == NodeType::Text)
                 .then(|| grid::paint_origin((node.frame.x, node.frame.y), offset)),
+            editing: None,
+            editing_fit: None,
             rounded_border: None,
             shape_clips: Vec::new(),
             id,
             pointer_hit: pointer_events != exact_kernel::PointerEvents::None && visible,
             visible,
+            masked: false,
             projective: None,
             affine: Some((
                 if walk.in_drag_transform { hit_ts } else { ts },
@@ -1046,6 +1038,7 @@ impl Painter {
             offset,
             clip_rect,
             walk.hit_space,
+            walk.field_clip,
         );
         if hidden {
             self.unpainted(walk, &node);
@@ -1068,6 +1061,9 @@ impl Painter {
             self.backend.pop_clip();
         }
         if let Some(mask) = &mask {
+            walk.boxes[hit_start..]
+                .iter_mut()
+                .for_each(|b| b.masked = true);
             self.backend.pop_mask(&Shape::rect(rect), mask, ts);
         }
         match drawn {
@@ -1262,7 +1258,21 @@ impl Painter {
             // Its container, then its text and caret, or the shell's own
             // field in their place (`field.rs`).
             NodeType::TextInput => {
-                self.text_input(walk, node, rect, surface.outer.rect, content, &outer, ts)
+                let editing = self.field_content_rect(node, &paint, offset);
+                walk.boxes[owner].editing = Some(editing);
+                walk.boxes[owner].editing_fit = Some(Box::new(
+                    self.field_editing_fit(walk, node, &paint, offset, ts),
+                ));
+                self.text_input(
+                    walk,
+                    node,
+                    rect,
+                    surface.outer.rect,
+                    content,
+                    editing,
+                    &outer,
+                    ts,
+                );
             }
             NodeType::Svg => self.svg(walk, node, paint.content_shape(&geometry), ts),
             // @ref LLP 1042.001 D5 — the poster under the picture, until
@@ -1363,14 +1373,25 @@ impl Painter {
         if paints_self {
             self.alert_title(walk, node, ts, child_offset);
         }
-        let pushed_cb =
-            walk.fixed
-                .enter_children(node, clips, ts, child_offset, child_rect, walk.hit_space);
+        let prev_field_clip = walk.field_clip;
+        let child_field_clip =
+            self.child_field_clip(walk, node, paint.widths, shown, ox, offset, ts);
+        let pushed_cb = walk.fixed.enter_children(
+            node,
+            clips,
+            ts,
+            child_offset,
+            child_rect,
+            walk.hit_space,
+            child_field_clip,
+        );
+        walk.field_clip = child_field_clip;
         let child_start = walk.boxes.len();
         self.children(walk, node, ts, child_offset, child_rect);
         if pushed_cb {
             self.flush_fixed(walk);
         }
+        walk.field_clip = prev_field_clip;
         if clips {
             walk.fixed.pop_clip();
         }

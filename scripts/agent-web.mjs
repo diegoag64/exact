@@ -257,6 +257,8 @@ async function openWebUnlocked({
       [
         resolve(ROOT, 'host/web-js/build.mjs'),
         selected.name,
+        '--resolved-app-id',
+        selected.id,
         '--plan',
         resolve(plan),
         '--out',
@@ -504,7 +506,11 @@ async function openWebUnlocked({
         expression = `(${text})()`;
       }
       const r = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, timeoutMs);
-      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+      if (r.exceptionDetails) {
+        const error = new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+        error[Symbol.for('exact.pageException')] = true;
+        throw error;
+      }
       return r.result.value;
     };
     if (world && !plan) {

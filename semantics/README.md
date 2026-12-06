@@ -7,7 +7,7 @@ tested against it, differentially and at random.
 |---|---|
 | `Contract/Syntax.lean` | The abstract syntax: a deep embedding of the expanded root component (every used component's declarations lifted into it), the file's shapes and `fn`s. A statement may call an action (`Stmt.call`, LLP 1089 D9): by name, with its whole argument list, never the body the Rust compiler expanded. |
 | `Contract/Binary64.lean` | Numbers: IEEE-754 binary64 as its bits (`F64`), every operation the exact result rounded once to nearest, ties to even, over `Nat`/`Int` — computable in the kernel. |
-| `Contract/Trig.lean` | `sin` and `cos`: libm 0.2.16's kernels and argument reduction, including large arguments, over the exact F64 operations. No hardware floats or external oracle. |
+| `Contract/Trig.lean` | `sin`, `cos`, `cbrt` and `atan2`: libm 0.2.16's kernels and argument reduction (plus exact nearest-even `cbrt` matching libm 0.2.16's core-math `cbrt`), over the exact F64 operations. No hardware floats or external oracle. |
 | `Contract/Binary64Facts.lean` | That model proved: correct rounding, overflow, monotonicity, exactness (below). |
 | `Contract/Number.lean` | `max`/`min` as JavaScript's `Math.max`/`Math.min` (NaN and signed zero included), and JavaScript's `Number#toString` over exact rationals. |
 | `Contract/Value.lean` | Structural equality as the runner's `compare::equal`, and the roster's string functions. |
@@ -241,7 +241,8 @@ semantics names the target by its `testId` after the advance, where the
 runner keeps the view it picked before it: a due commit that renames the
 target's `testId`, or replaces it with another element of the same `testId`,
 is outside what an observed step models (the hosts differ there too: the web
-build's `on()` runs the listener it already holds).
+build's `on()` runs the listener it already holds, or, for a pointer event,
+none once that element has left the tree, LLP 1005 §3).
 
 ```
 cargo run -p contract-difftest -- corpus                    # every test block in corpus/
@@ -256,19 +257,19 @@ operand pair (random bits; edge values and their neighbours; pairs that
 cancel or sit a few exponents apart; integers around `2^53`; operands
 near overflow and underflow) and natural number, `+ - * / %`, `floor`,
 `max`, `min`, `trunc`, negation, a natural number as a double, `ceil`,
-`round` (JavaScript's `Math.round`), `sin`, `cos`, `sum([a, b, -a])`, and
+`round` (JavaScript's `Math.round`), `sin`, `cos`, `cbrt`, `atan2`, `sum([a, b, -a])`, and
 `< <= ==`, as the runner computes them, compared by bits (every NaN one); and, for a numeral and two dates
 each case carries, `parseNumber` and `calendarDiff` in years and months
 (LLP 1102 §3.1, §3.4), the runner's `stdlib` against `Contract.Value`'s;
 and, at a random digit count each, `toFixed` and `formatDecimal` (§3.2),
 the `format` capability against `Contract.Format`'s.
-The trigonometric reference is `exact_motion::math`, the runner's pinned
+The libm reference is `exact_motion::math`, the runner's pinned
 libm 0.2.16. Every run starts with both signs and the neighbours of zero,
 subnormals, tiny-input cutoffs, multiples of pi/2, argument-reduction
-cutoffs, large arguments through 1e300, the largest finite value, infinity
+and `atan` interval cutoffs, hard-to-round `cbrt` points, large arguments through 1e300, the largest finite value, infinity
 and NaN. Random cases also sample pi/2 neighbourhoods. This checks the
 port's bits; it is not a proof that the port refines libm. JavaScript's
-`Math.sin` and `Math.cos` may differ in the last bits.
+`Math.sin`, `Math.cos`, `Math.cbrt` and `Math.atan2` may differ in the last bits.
 
 `sum` folds binary64 addition left to right from +0; an empty list returns
 +0. As with `includes`, the semantics omits the runner's list-budget limit
@@ -568,8 +569,11 @@ which remain outside the model). Their sources answer what the runner
 answered at boot. A call the
 runner never made is noted (`# js: the oracle has no answer…`) and shows as
 the refusal it causes. It prints `Contract.Observe`'s format from the
-module's own state (names.js) and the DOM: a `testId`'s text is a text's,
-an inline run's, an option's or an SVG text's, as `agent.js` reads them.
+module's own state (names.js) and the DOM: a `testId`'s text is the own
+value of a text, an inline run, an option or an SVG text, whatever runs it
+holds, and `-` with none. The target compiles a text with no value as it
+compiles `text ""`, so for a static text that holds no text the driver
+prints `-|""`, which `js.rs` takes as either of the runner's two lines.
 A tap goes to the element's `press` listener. A `type` prefers its `input`
 listener, falling back to `change`. An element without the listener is
 refused, as the runner refuses (NoHandler), and so
@@ -578,16 +582,16 @@ option, a checkbox's text, a date outside HTML's format or its bounds).
 A press on a disabled control is outside the JS comparison: the runner's
 direct dispatch delivers it, while the browser's event handler declines it.
 
-The JS target's `sin` and `cos` are the browser's `Math.sin` and
-`Math.cos`, held to the runner's pinned libm by value, not by bits (LLP
-1003 §7); the semantics is held to the runner's bits. The driver replaces
-the two (`roster.js`'s `x_sin`, `x_cos`) with the runner's bits for each
+The JS target's `sin`, `cos`, `cbrt` and `atan2` are the browser's `Math`
+functions, held to the runner's pinned libm by value, not by bits (LLP
+1003 §7, LLP 1017.003); the semantics is held to the runner's bits. The driver replaces
+the four (`roster.js`'s `x_sin`, `x_cos`, `x_cbrt`, `x_atan2`) with the runner's bits for each
 input: an input it has no answer for is answered by `Math` and reported,
 the harness computes it with `exact_motion::math`, and the case is driven
-again until it asks for none, so a chain of trig results is answered link
+again until it asks for none, so a chain of libm results is answered link
 by link. Only a drive that asked for nothing is scored; a case still
 asking after 32 drives is a driver error (`ERROR-JS`). Every other number is compared by its bits, so the comparison stays
-exact; `Math.sin` and `Math.cos` themselves are not what it checks.
+exact; `Math.sin`, `Math.cos`, `Math.cbrt` and `Math.atan2` themselves are not what it checks.
 
 A program `exact-web-js` refuses is outside the JS target (`OUTSIDE-JS`),
 not a failure. A divergence prints `DIVERGE-JS` with whether the semantics
@@ -1074,7 +1078,9 @@ meeting the source's).
 fire in order of due time, ties by declaration order. A mutation's `then`
 is armed, due at the commit's time, by every commit that stood in which a
 send into the mutation was answered (here every answer is synchronous,
-`armThens`; arming again moves the due time); it runs as its own commit
+`armThens`). Arming again replaces the due time and the captured reply. A
+`then` that takes a parameter receives that reply after any captured props,
+even if the send's action cleared the slot (LLP 1016.001 D2). It runs as its own commit
 at the next advance or `land`, before any timer due at or after its time, ties by
 the mutations' order, then an instance's (below, "A child's sends"). A frame task is the runner's virtual display while
 the host presents no frames (the harness never does): due at
@@ -1325,6 +1331,9 @@ and no `expect`s. Random programs mark about a third of the root states of a
 persistable type `persist` (drawn apart from the program's own generator)
 and always run on a filled store. `--js` hands the JS target the same store
 as its `localStorage` (`persist.js`) and compares its `store` lines too.
+Until JS first stores a key that was absent at launch, an absent key (`getItem() === null`)
+matches the runner's store while the runner holds the slot's initial value; present
+unparseable bytes never count as absent.
 
 The store's text, its 16 KB bound, and the compiler's refusal of `persist`
 on other types (`type-persist-type`, `type-persist-child`) are the runner's

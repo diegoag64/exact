@@ -74,6 +74,7 @@ mod paired;
 mod phase_cost_tests;
 mod pure;
 mod reply;
+mod response_body;
 mod resume;
 mod retirement;
 mod secrets;
@@ -320,6 +321,7 @@ struct HostState {
     /// `CryptoKey`s by handle, never on the heap (LLP 1069.005 D1b, LLP 1195.000 D5 P0b).
     keys: HashMap<u64, crypto_subtle::NativeKey>,
     next_key: u64,
+    bodies: response_body::Bodies,
     /// `DecompressionStream`s' and `CompressionStream`s' contexts by handle,
     /// from the keys' counter, and what the last write yielded
     /// (`compression.rs`).
@@ -402,7 +404,7 @@ pub struct Module {
     watch: Arc<Watch>,
     storage: Option<storage::Session>,
     directories: Option<storage::Directories>,
-    host: Box<HostState>,
+    host: wire::HostBox,
     native_factory: Option<NativeFactory>,
     /// Where the host sends `native.later` requests; shared with an instance
     /// built from this template, which fills it on its owner.
@@ -506,7 +508,7 @@ impl Module {
             watch: Arc::default(),
             storage: None,
             directories: None,
-            host: Box::new(HostState {
+            host: wire::HostBox::new(HostState {
                 auth_callback,
                 launch,
                 max_heap: DEFAULT_MAX_HEAP as usize,
@@ -812,7 +814,7 @@ impl Module {
         self.storage.as_mut().unwrap().worker_retired = self.worker_retired.clone();
         self.host.max_heap = self.max_heap as usize;
         self.host.watch = Some(self.watch.clone());
-        let ctx = &mut *self.host as *mut HostState as *mut c_void;
+        let ctx = self.host.as_ptr().cast::<c_void>();
         let host: HostFn = host_door;
         let bytes: engine::BytesFn = crypto::bytes_door;
         let engine = Engine::new(
@@ -946,6 +948,7 @@ impl Module {
         self.parked.clear();
         self.work = Default::default();
         self.host.requests.clear();
+        self.host.bodies = Default::default();
         self.host.reports.clear();
         self.host.aborted.clear();
         self.background = Default::default();
@@ -1259,9 +1262,10 @@ impl Module {
                 let key = Module::key(target, source, args);
                 // Tool invocations are independent even with equal arguments.
                 // A targeted continuation also stays until `forgotten` or
-                // `discard` identifies which call the runner kept after commit.
+                // `discard` identifies which call the runner kept after commit;
+                // a body read replaces as the GET it continues does.
                 let replaced = if !is_package_handler(source)
-                    && (target.is_none() || request.continuation.is_none())
+                    && (target.is_none() || request.stands_as_request())
                 {
                     self.replace_on(&key)
                 } else {

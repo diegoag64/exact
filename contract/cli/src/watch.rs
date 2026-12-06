@@ -372,6 +372,15 @@ mod tests {
     }
 
     #[test]
+    fn the_document_scroll_by_is_refused() {
+        let app = App::new(&[(
+            "watch.contract",
+            "component Root\n  action go\n    scrollBy(0, 16)\n  view\n    button \"Go\" press=go\n",
+        )]);
+        assert_eq!(app.compile("Root"), ["lower-scroll-by-host"]);
+    }
+
+    #[test]
     fn the_named_component_must_be_the_files_first() {
         let app = App::new(&[(
             "watch.contract",
@@ -412,5 +421,15 @@ mod tests {
         assert_eq!(app.compile("Root"), Vec::<String>::new());
         let phone = crate::compile_path(&app.0.join("app.contract")).unwrap_err();
         assert_eq!(phone.id, "lower-header-item");
+    }
+
+    #[test]
+    fn composition_events_are_refused_by_name() {
+        let src = "component Root\n  action a(v: string)\n    let x = v\n  view\n    input value=\"\" compositionstart=a compositionend=a\n";
+        let errs = check(&contract_syntax::parse(src).unwrap()).unwrap_err();
+        assert_eq!(errs.len(), 2);
+        for (e, n) in errs.iter().zip(["compositionstart", "compositionend"]) {
+            assert!(e.id == "watch-handler" && e.message.contains(n), "{e}");
+        }
     }
 }

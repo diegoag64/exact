@@ -28,11 +28,13 @@
 mod hit_order;
 #[cfg(test)]
 mod hit_slop_tests;
+mod inline_frame;
 #[cfg(test)]
 mod inline_tests;
 mod intersection;
 mod links;
 mod modal;
+pub use inline_frame::InlineAnswer;
 #[cfg(test)]
 mod modal_tests;
 #[cfg(test)]
@@ -110,10 +112,11 @@ impl GeometryAnswer {
 pub type Measured = Vec<(StrId, GeometryAnswer)>;
 
 /// A native presenter's shaped inline fragments, read only when an action
-/// asks for a run. The answer is their union in viewport coordinates.
+/// asks for a run.
 pub trait InlineGeometry: std::fmt::Debug {
-    /// The last presented run, or `UNAVAILABLE` when it is not mounted.
-    fn frame(&self, view: ViewId) -> GeometryAnswer;
+    /// Line rectangles in the owning paragraph's border box (`Paragraph`),
+    /// a viewport answer (`Viewport`), or `Unavailable`.
+    fn answer(&self, kernel: &Kernel, owner: NodeKey, view: ViewId) -> InlineAnswer;
 
     /// A textarea’s CSSOM offsets, scroll size and client size, in CSS pixels.
     fn scroll_metrics(
@@ -440,35 +443,11 @@ fn kernel_frame(kernel: &Kernel, scrolled: &Scrolled, view: ViewId) -> GeometryA
         return client_rect(kernel, scrolled, view, frame, false);
     }
     let arena = kernel.arena();
-    if let Some(key) = arena
+    if arena
         .key_of(view)
-        .filter(|key| arena.is_inline_run(key.index))
+        .is_some_and(|key| arena.is_inline_run(key.index))
     {
-        let mut owner = key.index;
-        while arena.is_inline_run(owner) {
-            let Some(parent) = arena.parent(owner) else {
-                return GeometryAnswer::UNAVAILABLE;
-            };
-            owner = parent;
-        }
-        let Some((_, provisional)) = kernel.laid_out_frame(arena.key(owner)) else {
-            return GeometryAnswer::UNAVAILABLE;
-        };
-        let mut answer = scrolled
-            .inline
-            .as_ref()
-            .map_or(GeometryAnswer::UNAVAILABLE, |read| read.frame(view));
-        if answer.unavailable
-            || ![answer.x, answer.y, answer.width, answer.height]
-                .iter()
-                .all(|v| v.is_finite())
-            || answer.width < 0.0
-            || answer.height < 0.0
-        {
-            return GeometryAnswer::UNAVAILABLE;
-        }
-        answer.provisional |= provisional;
-        return answer;
+        return inline_frame::inline_frame(kernel, scrolled, view);
     }
     kernel
         .arena()
@@ -499,12 +478,51 @@ fn kernel_measure(kernel: &mut Kernel, scrolled: &Scrolled, view: ViewId) -> Geo
 /// Where the viewer sees `view`'s laid-out border box, as
 /// `getBoundingClientRect` places it: the box through its own transform and
 /// every ancestor's (CSS's individual `translate`, its percentages of the
-/// box included, `rotate` and `scale` about `transform-origin`), less every
-/// scroll offset above it, the page's included; the bounding box of its
-/// four corners (LLP 1051.000 D1, changed 2026-10-04: kanban2's drop aimed
+/// box included, `rotate`, `scale`, and `transform` about `transform-origin`),
+/// less every scroll offset above it, the page's included; the bounding box of
+/// its four corners (LLP 1051.000 D1, changed 2026-10-04: kanban2's drop aimed
 /// at a translated card's laid-out place). The rows as committed: a
 /// transition in flight counts at its end, which a presenter, not the
 /// kernel, knows; a 3D rotation or a z translation counts by its 2D parts.
+fn client_map(kernel: &Kernel, scrolled: &Scrolled, mut slot: u32, mut at: Frame) -> Affine {
+    let arena = kernel.arena();
+    // In f64, from the kernel's f32 boxes: the offsets telescope exactly,
+    // so an untransformed box answers its frame less the scrolling, bit for
+    // bit.
+    let mut m = IDENTITY;
+    for _ in 0..=arena.depth(slot) {
+        m = mul(
+            intersection::placed_transform(kernel, scrolled, slot, at).matrix,
+            m,
+        );
+        match shown_in(kernel, scrolled, slot, at) {
+            Shown::Viewport(to) => return mul(to, m),
+            Shown::Parent(parent, to) => {
+                debug_assert!(arena.depth(parent) < arena.depth(slot));
+                m = mul(to, m);
+                slot = parent;
+                at = arena.frame(parent);
+            }
+        }
+    }
+    unreachable!("rendered ancestors end at the viewport")
+}
+
+fn mapped_rect(m: Affine, [x, y, w, h]: [f64; 4]) -> [f64; 4] {
+    let corners = [(x, y), (x + w, y), (x, y + h), (x + w, y + h)]
+        .map(|(px, py)| (m[0] * px + m[2] * py + m[4], m[1] * px + m[3] * py + m[5]));
+    let (x0, y0, x1, y1) = corners.iter().fold(
+        (
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ),
+        |(a, b, c, d), (px, py)| (a.min(*px), b.min(*py), c.max(*px), d.max(*py)),
+    );
+    [x0, y0, x1, y1]
+}
+
 fn client_rect(
     kernel: &Kernel,
     scrolled: &Scrolled,
@@ -516,40 +534,10 @@ fn client_rect(
     let Some(key) = arena.key_of(view) else {
         return GeometryAnswer::UNAVAILABLE;
     };
-    // In f64, from the kernel's f32 boxes: the offsets telescope exactly,
-    // so an untransformed box answers its frame less the scrolling, bit for
-    // bit.
-    let mut m = IDENTITY;
-    let mut slot = key.index;
-    let mut at = frame;
-    loop {
-        m = mul(
-            intersection::placed_transform(kernel, scrolled, slot, at),
-            m,
-        );
-        match shown_in(kernel, scrolled, slot, at) {
-            Shown::Viewport(to) => {
-                m = mul(to, m);
-                break;
-            }
-            Shown::Parent(parent, to) => {
-                m = mul(to, m);
-                slot = parent;
-                at = arena.frame(parent);
-            }
-        }
-    }
-    let (w, h) = (f64::from(frame.width), f64::from(frame.height));
-    let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)]
-        .map(|(x, y)| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]));
-    let (x0, y0, x1, y1) = corners.iter().fold(
-        (
-            f64::INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-        ),
-        |(a, b, c, d), (x, y)| (a.min(*x), b.min(*y), c.max(*x), d.max(*y)),
+    let m = client_map(kernel, scrolled, key.index, frame);
+    let [x0, y0, x1, y1] = mapped_rect(
+        m,
+        [0.0, 0.0, f64::from(frame.width), f64::from(frame.height)],
     );
     if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
         return GeometryAnswer::UNAVAILABLE;
@@ -562,41 +550,6 @@ fn client_rect(
         provisional,
         unavailable: false,
     }
-}
-
-/// A box's own transform in its border box's space, `at` its frame: CSS's
-/// individual `translate` (its percentages of the box included), `rotate`
-/// and `scale` about `transform-origin`, as
-/// `T(origin + translate) · R · S · T(-origin)`. A 3D rotation counts by its
-/// 2D part, none.
-fn own_transform(s: &exact_kernel::StyleProps, at: Frame) -> Affine {
-    let (w, h) = (f64::from(at.width), f64::from(at.height));
-    let (ox, oy) = s.transform_origin.resolve(at.width, at.height);
-    let (ox, oy) = (f64::from(ox), f64::from(oy));
-    let turn = if s.rotate_axis.is_3d() {
-        0.0
-    } else {
-        exact_motion::rotation::presented(exact_motion::rotation::value(
-            f64::from(s.rotate),
-            s.rotate_axis.0.map(f64::from),
-        ))
-        .x
-    };
-    let (sx, sy) = (f64::from(s.scale.x), f64::from(s.scale.y));
-    let (sin, cos) = turn.to_radians().sin_cos();
-    let (tx, ty) = (
-        f64::from(s.translate.x) + f64::from(s.translate_percent.x) / 100.0 * w,
-        f64::from(s.translate.y) + f64::from(s.translate_percent.y) / 100.0 * h,
-    );
-    let (a, b, c, d) = (cos * sx, sin * sx, -sin * sy, cos * sy);
-    [
-        a,
-        b,
-        c,
-        d,
-        ox + tx - (a * ox + c * oy),
-        oy + ty - (b * ox + d * oy),
-    ]
 }
 
 /// A 2D affine `[a, b, c, d, e, f]`: `x' = a·x + c·y + e`, `y' = b·x + d·y + f`.
@@ -714,27 +667,18 @@ fn shift(x: f64, y: f64) -> Affine {
     [1.0, 0.0, 0.0, 1.0, x, y]
 }
 
+use exact_kernel::svg::transform::{is_singular_matrix, mul_f64 as mul};
+
 /// Where viewport `(x, y)` falls in the space `m` maps to the viewport;
-/// `None` when `m` flattens it (a `scale` of 0).
+/// `None` when `m` is singular (a `scale` of 0 or non-invertible `matrix()`).
 fn unmap(m: Affine, (x, y): (f64, f64)) -> Option<(f64, f64)> {
-    let det = m[0] * m[3] - m[1] * m[2];
-    if det == 0.0 || !det.is_finite() {
+    let d = m[0] * m[3] - m[1] * m[2];
+    if d == 0.0 || !d.is_finite() {
         return None;
     }
     let (x, y) = (x - m[4], y - m[5]);
-    Some(((m[3] * x - m[2] * y) / det, (m[0] * y - m[1] * x) / det))
-}
-
-/// `p · q`: `q` first.
-fn mul(p: Affine, q: Affine) -> Affine {
-    [
-        p[0] * q[0] + p[2] * q[1],
-        p[1] * q[0] + p[3] * q[1],
-        p[0] * q[2] + p[2] * q[3],
-        p[1] * q[2] + p[3] * q[3],
-        p[0] * q[4] + p[2] * q[5] + p[4],
-        p[1] * q[4] + p[3] * q[5] + p[5],
-    ]
+    let (lx, ly) = ((m[3] * x - m[2] * y) / d, (m[0] * y - m[1] * x) / d);
+    (lx.is_finite() && ly.is_finite()).then_some((lx, ly))
 }
 
 /// What an action's body reads geometry through (the VM's `Env`).
@@ -825,12 +769,10 @@ fn read(env: &GeometryEnv<'_>, plan: &Plan, f: Stdlib, args: &[Value]) -> Option
     let id = args.first()?.as_str()?;
     if f == Stdlib::ScrollMetrics {
         let metrics = view_of(env.kernel, id)
-            .and_then(|view| env.kernel.node(view))
-            .filter(|node| {
-                node.node_type == exact_kernel::NodeType::TextInput
-                    && node.props.str(exact_kernel::PropId::SemanticTag) == Some("textarea")
-            })
-            .and_then(|node| (env.links.scroll_metrics)(env.kernel, env.scrolled, node.id));
+            .and_then(|view| (env.links.scroll_metrics)(env.kernel, env.scrolled, view))
+            .filter(|values| {
+                values.iter().all(|v| v.is_finite()) && values[2..].iter().all(|v| *v >= 0.0)
+            });
         return Some(metrics.map_or(Value::NONE, |values| {
             Value::some(Value::record(values.map(Value::Number).into()))
         }));
@@ -1278,17 +1220,18 @@ impl Point<'_> {
         if placed.is_none() && !self.escapes.contains(&slot) {
             return;
         }
-        let m = placed.map(|placed| {
-            mul(
-                placed,
-                if native.is_some() {
-                    own_transform(style, f)
-                } else {
-                    intersection::placed_transform(self.kernel, self.scrolled, slot, f)
-                },
-            )
-        });
-        let local = m.and_then(|m| unmap(m, self.at));
+        let own = if native.is_some() {
+            arena.box_transform(slot, style, f.width, f.height)
+        } else {
+            intersection::placed_transform(self.kernel, self.scrolled, slot, f)
+        };
+        let m = placed.map(|placed| mul(placed, own.matrix));
+        // A singular matrix draws nothing and takes no press (CSS Transforms 1 §6).
+        let singular = own.singular || m.is_some_and(is_singular_matrix);
+        let local = (!singular)
+            .then_some(m)
+            .flatten()
+            .and_then(|m| unmap(m, self.at));
         let (width, height) = (f64::from(f.width), f64::from(f.height));
         let inside = |b: [f64; 4]| {
             local.is_some_and(|(x, y)| b[0] <= x && x < b[2] && b[1] <= y && y < b[3])
@@ -1318,8 +1261,8 @@ impl Point<'_> {
             (clip[1], clip[3]) = (f64::NEG_INFINITY, f64::INFINITY);
         }
         let clipped = (x_clips || y_clips) && !inside(clip);
-        if (!clipped || self.escapes.contains(&slot)) && native.is_none() {
-            above.push((slot, m.filter(|_| !clipped)));
+        if ((!clipped && !singular) || self.escapes.contains(&slot)) && native.is_none() {
+            above.push((slot, m.filter(|_| !clipped && !singular)));
             for child in hit_order::hit_order(self.kernel, &self.ranks, slot) {
                 // Where the child is shown, in this box or the one above that
                 // holds it; a top-layer child is tested in the top layer instead

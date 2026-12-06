@@ -530,6 +530,13 @@ pub(crate) fn continue_document(
                         crate::rows::prop_changed(arena, layout, slot, changed, touched);
                     receipt.layout_invalidated |=
                         segmented::prop_changed(arena, layout, slot, *prop, touched);
+                    if *prop == PropId::NavigationBar
+                        && (old.as_ref().and_then(|v| v.as_str()) == Some("transparent"))
+                            != (value.as_str() == Some("transparent"))
+                    {
+                        arena.observations.invalidate_band(Some(slot));
+                        receipt.layout_invalidated = true;
+                    }
                     touched.push(arena.key(slot));
                 }
                 Op::ClearProp { id, prop } => {
@@ -576,6 +583,10 @@ pub(crate) fn continue_document(
                             crate::rows::prop_changed(arena, layout, slot, changed, touched);
                         receipt.layout_invalidated |=
                             segmented::prop_changed(arena, layout, slot, *prop, touched);
+                        if *prop == PropId::NavigationBar && old.as_str() == Some("transparent") {
+                            arena.observations.invalidate_band(Some(slot));
+                            receipt.layout_invalidated = true;
+                        }
                         touched.push(arena.key(slot));
                     }
                 }
@@ -881,6 +892,12 @@ pub(crate) fn continue_document(
                     invalidate_text(arena, layout, slot);
                     receipt.layout_invalidated = true;
                     touched.push(arena.key(slot));
+                } else if turned {
+                    use crate::{position_try::area::resolve, Direction};
+                    let area = arena.style(slot).position_area;
+                    if resolve(area, Direction::Ltr) != resolve(area, Direction::Rtl) {
+                        touched.push(arena.key(slot));
+                    }
                 }
             }
         }

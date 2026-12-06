@@ -1,6 +1,7 @@
 //! An action, timer or request reply commits one transaction: settle, update
 //! the tree and apply one batch, or refuse and leave the kernel as it was.
 
+use super::resources::Enqueue;
 use super::*;
 
 /// A string argument or write past [`crate::vm::MAX_STRING`] bytes.
@@ -31,8 +32,8 @@ pub(super) struct Checkpoint {
     queues: super::queue::Saved,
     timers: Vec<super::Timer>,
     owned_sends: Vec<Option<super::owned_sends::OwnedSend>>,
-    then_due: Vec<f64>,
-    landed: Vec<(usize, super::provenance::Cause)>,
+    then_due: Vec<Option<super::owned_sends::ArmedThen>>,
+    landed: Vec<super::owned_sends::LandedSend>,
     render: Option<super::owned_tasks::RenderCheckpoint>,
     published: Option<Box<Published>>,
     commands: usize,
@@ -62,14 +63,6 @@ pub(super) struct Published {
 }
 
 impl<D: DataSource> Runner<D> {
-    /// The presenter's on-demand geometry for shaped inline runs.
-    pub fn set_inline_geometry(
-        &mut self,
-        read: Option<std::rc::Rc<dyn crate::geometry::InlineGeometry>>,
-    ) {
-        self.scrolled.inline = read;
-    }
-
     /// Before a commit, including every resource field a refusal restores.
     pub(super) fn checkpoint(&mut self) -> Checkpoint {
         self.start_commit();
@@ -157,6 +150,7 @@ impl<D: DataSource> Runner<D> {
                 audio.transport_stood(self);
                 self.samples_stood();
                 self.invocations_let_go();
+                self.dispose_let_go_handles();
             }
             Err(e) if self.poisoned && !was_poisoned => {
                 self.send_undo.truncate(c.send_undo);
@@ -340,12 +334,36 @@ impl<D: DataSource> Runner<D> {
         edit: Option<field::InputEdit>,
     ) -> Result<CommitReceipt, RunnerError> {
         let was_poisoned = self.poisoned;
-        let checkpoint = self.checkpoint();
-        let result = self.run_action_inner(action, args, frames, edit);
-        self.conclude(checkpoint, &result, was_poisoned);
-        self.arm_then(result.is_ok());
-        self.arm_next(result.is_ok());
-        result
+        // Full evaluation skips too: incremental receipts must equal its own.
+        let can_skip = edit.is_none()
+            && !self.presence_active()
+            && !self.geometry.is_delivering()
+            && self.refresh_next.is_empty()
+            && self
+                .settled
+                .as_ref()
+                .is_some_and(|s| s.store_revision == self.store.revision())
+            && self.router.as_ref().is_none_or(|r| !r.fragment_due());
+        if can_skip {
+            self.start_commit();
+            let outcome = self.eval_action_outcome(action, &args, frames);
+            let idle = matches!(&outcome, Ok(o) if self.changes_nothing(o)
+                && self.router.as_ref().is_none_or(|r| !o.writes.iter().any(|(s, _)| *s == r.slot().0)));
+            if idle {
+                self.conclude_router(true);
+                self.log_router_refusals();
+                self.sample();
+                return Ok(CommitReceipt {
+                    epoch: self.kernel.epoch(),
+                    ..CommitReceipt::default()
+                });
+            }
+            let cp = self.started_checkpoint();
+            return self.finish_outcome(cp, outcome, frames, None, was_poisoned);
+        }
+        let cp = self.checkpoint();
+        let outcome = self.eval_action_outcome(action, &args, frames);
+        self.finish_outcome(cp, outcome, frames, edit, was_poisoned)
     }
 
     /// A task's firing: [`Self::run_action`], or `None` and no commit when
@@ -360,17 +378,30 @@ impl<D: DataSource> Runner<D> {
         let was_poisoned = self.poisoned;
         self.start_commit();
         let outcome = self.action_outcome(action, args, frames);
-        if matches!(&outcome, Ok(outcome) if self.changes_nothing(outcome)) {
-            // As a commit's end does: the next beat follows the body's time.
+        if matches!(&outcome, Ok(o) if self.changes_nothing(o)) {
+            self.conclude_router(true);
+            self.log_router_refusals();
             self.sample();
             return Ok(None);
         }
-        let checkpoint = self.started_checkpoint();
-        let result = outcome.and_then(|outcome| self.commit_outcome(outcome, frames, None));
+        let cp = self.started_checkpoint();
+        self.finish_outcome(cp, outcome, frames, None, was_poisoned)
+            .map(Some)
+    }
+
+    fn finish_outcome(
+        &mut self,
+        checkpoint: Checkpoint,
+        outcome: Result<vm::Outcome, RunnerError>,
+        frames: &[Frame],
+        edit: Option<field::InputEdit>,
+        was_poisoned: bool,
+    ) -> Result<CommitReceipt, RunnerError> {
+        let result = outcome.and_then(|o| self.commit_outcome(o, frames, edit));
         self.conclude(checkpoint, &result, was_poisoned);
         self.arm_then(result.is_ok());
         self.arm_next(result.is_ok());
-        result.map(Some)
+        result
     }
 
     /// Whether committing `outcome` would change nothing a settlement, the
@@ -402,20 +433,6 @@ impl<D: DataSource> Runner<D> {
             && !self.sites.deps().reads_clock
     }
 
-    /// Arm the `then` action of each mutation answered in the commit just
-    /// made, if it stood. It runs as its own commit when the host next
-    /// advances the clock, which it does at once for a due time already
-    /// past (`timer_due_ms`): the answer's commit is never extended by
-    /// what it causes, and a refused `then` leaves the answer standing.
-    pub(super) fn arm_then(&mut self, stood: bool) {
-        for (m, cause) in std::mem::take(&mut self.landed) {
-            if stood && self.mutation_row(m).then.is_some() {
-                self.then_due[m] = self.armed_at();
-                self.note_then(m, cause);
-            }
-        }
-    }
-
     /// Journal the store's writes from index `since`: the names, never the
     /// values.
     pub(super) fn log_store_writes(&mut self, since: usize) {
@@ -429,17 +446,16 @@ impl<D: DataSource> Runner<D> {
         }
     }
 
-    pub(super) fn run_action_inner(
+    fn eval_action_outcome(
         &mut self,
         action: ActionsId,
-        args: Vec<Value>,
+        args: &[Value],
         frames: &[Frame],
-        edit: Option<field::InputEdit>,
-    ) -> Result<CommitReceipt, RunnerError> {
+    ) -> Result<vm::Outcome, RunnerError> {
         if let Some(router) = self.router.as_deref() {
             router.clear_tab_back_returns();
         }
-        let mut outcome = match self.action_outcome(action, &args, frames) {
+        let mut outcome = match self.action_outcome(action, args, frames) {
             Ok(outcome) => outcome,
             Err(error) => {
                 if let Some(router) = self.router.as_deref_mut() {
@@ -458,7 +474,7 @@ impl<D: DataSource> Runner<D> {
                 router.take_tab_back(None);
             }
         }
-        self.commit_outcome(outcome, frames, edit)
+        Ok(outcome)
     }
 
     /// What the action's body asks for at `args`; nothing is applied.
@@ -629,8 +645,8 @@ impl<D: DataSource> Runner<D> {
             asked.push(m);
             match self.ask_send(target, source, sargs, write) {
                 Ok(super::queue::Asked::Now(slot, v)) => {
-                    answered.push((m, slot, v));
-                    self.landed.push((m, self.cause()));
+                    self.record_landing(m, &v);
+                    answered.push((m, slot, Value::some(v)));
                     landed_now.push(m);
                     // It replaces an earlier send of this action still to go
                     // out (newest wins): that request never goes.
@@ -985,24 +1001,6 @@ impl<D: DataSource> Runner<D> {
         RunnerError::Shape { resource, why }
     }
 
-    /// Resource `i`'s answer now. Outside its shape it fails the resource
-    /// with `shape`, as a TypeScript source's answer does: the commit that
-    /// asked stands, and the resource keeps what it showed, whose shape was
-    /// checked when it was taken. A runner-owned source's answer outside its
-    /// shape is the runner's own fault and refuses the commit.
-    pub(super) fn shaped_answer(&self, i: usize, value: Value) -> Result<Answer, RunnerError> {
-        let Err(refusal) = self.check_shape(i, &value) else {
-            return Ok(Answer::Now(value));
-        };
-        if exact_plan::runner_owned_source(self.plan.str(self.resource_row(i).source)) {
-            return Err(refusal);
-        }
-        Err(RunnerError::Data {
-            resource: self.plan.str(self.resource_row(i).name).to_string(),
-            error: crate::failure::Failure::of(&refusal).into(),
-        })
-    }
-
     pub(super) fn poison(&mut self) {
         self.poisoned = true;
         self.notes.clear();
@@ -1024,6 +1022,7 @@ impl<D: DataSource> Runner<D> {
         self.drop_background();
         self.forgot |= !self.pending.is_empty();
         self.pending.clear();
+        self.dispose_let_go_handles();
         self.unsent.clear();
         self.forget_waiting();
         self.drop_waiting_statements();
@@ -1091,31 +1090,38 @@ impl<D: DataSource> Runner<D> {
         request: Request,
         forced: bool,
     ) {
-        self.enqueue_requests(target, source, args, vec![request], forced);
+        let mode = if forced {
+            Enqueue::Forced
+        } else {
+            Enqueue::Ordinary
+        };
+        self.enqueue_requests(target, source, args, vec![request], mode);
     }
 
     /// Replace the target's answer. Only one equal request on each side can
-    /// keep its ticket when arguments move (LLP 1162 D2).
+    /// keep its ticket when arguments move (LLP 1162 D2), or for a waiting
+    /// member with no independent invalidation.
     pub(super) fn enqueue_requests(
         &mut self,
         target: Target,
         source: String,
         args: Vec<Value>,
         requests: Vec<Request>,
-        forced: bool,
+        mode: Enqueue,
     ) {
         let single =
             requests.len() == 1 && self.pending.iter().filter(|p| p.target == target).count() == 1;
         let request = &requests[0];
-        if let (Target::Resource(i), true) =
-            (target, single && Self::keepable(target, request) && !forced)
-        {
+        if let (Target::Resource(i), true) = (
+            target,
+            single && Self::keepable(target, request) && mode != Enqueue::Forced,
+        ) {
             let identity_len = self.identity_len(i);
             if let Some(p) = self.pending.iter_mut().find(|p| {
                 p.target == target
                     && !p.refused
                     && p.refusal.is_none()
-                    && p.args != args
+                    && (p.args != args || mode == Enqueue::Waiting)
                     // Prefetch is a plain fetch (LLP 1162.000 D5); who asked
                     // is stamped as it goes out (LLP 1133.036 D6).
                     && p.keepable.as_ref().is_some_and(|k| {
@@ -1127,6 +1133,8 @@ impl<D: DataSource> Runner<D> {
                             }
                     })
             }) {
+                let same_args = p.args == args;
+                debug_assert!(mode != Enqueue::Waiting || p.ask_again.refresh);
                 // An upload's status read still belongs to the upload.
                 if !p.upload
                     && request.is_plain_http()
@@ -1134,14 +1142,17 @@ impl<D: DataSource> Runner<D> {
                 {
                     p.ask_again.context = true;
                 }
-                p.args = args;
-                p.asked_args = None;
-                // (new arguments: a new streak after a turn over its budget)
-                p.reasks = 0;
+                if !same_args {
+                    p.args = args;
+                    p.asked_args = None;
+                    // (new arguments: a new streak after a turn over its budget)
+                    p.reasks = 0;
+                }
+                p.call = request.call.0;
                 p.inspection_generation = self.resources[i].inspection.request;
                 let (ticket, upload) = (p.ticket, p.upload);
                 // An upload kept for newer arguments is asked at them too (D10).
-                if upload {
+                if upload && !same_args {
                     let args = p.args.clone();
                     self.upload_sent(target, &args, ticket);
                 }
@@ -1161,6 +1172,7 @@ impl<D: DataSource> Runner<D> {
             }
             return;
         }
+        let forced = mode != Enqueue::Ordinary;
         let reasks = self.overrun_reasks(target, &args, forced);
         self.forget_ticket(target);
         let first = self.pending.len();
@@ -1184,13 +1196,6 @@ impl<D: DataSource> Runner<D> {
         if let Target::Resource(i) = target {
             self.finish_activation_wait(i);
         }
-    }
-
-    fn keepable(target: Target, request: &Request) -> bool {
-        matches!(target, Target::Resource(_))
-            && request.continuation.is_none()
-            && request.storage.is_none()
-            && request.surface.is_none()
     }
 
     /// `refresh`: the executor bypasses what it holds for the request;
@@ -1240,6 +1245,7 @@ impl<D: DataSource> Runner<D> {
             asked_args: None,
             continuation: request.continuation,
             fetch: request.fetch,
+            call: request.call.0,
             keepable: keepable.then(|| request.clone()),
             stream: sockets::stream_count(&request),
             stream_url: super::faults::stream_url(&request),
@@ -1290,6 +1296,7 @@ impl<D: DataSource> Runner<D> {
                 })
             }),
             reask_at: None,
+            kept: None,
             launch,
             reasks: 0,
         });
@@ -1330,9 +1337,11 @@ impl<D: DataSource> Runner<D> {
         first: Request,
     ) -> Result<Vec<Request>, DataError> {
         let module = first.module.clone();
+        let call = first.call;
         let mut requests = vec![first];
         requests.extend(self.data.more_for(target).into_iter().map(|mut request| {
             request.module = module.clone();
+            request.call = call;
             request
         }));
         if target.mutation().is_some() && requests.len() > 1 {
@@ -1382,6 +1391,8 @@ impl<D: DataSource> Runner<D> {
         // A request the app aborted before it was handed out is never sent:
         // the next pump answers it aborted.
         requests.retain(|r| !self.module_aborts.contains(&r.ticket));
+        // Only a live mutation's own native call may carry `mutation_ticket` (`append_request`).
+        self.clear_unowned_mutation_tickets(&mut requests);
         let mut requests = self.hold_data_timers(requests);
         self.issue_completions(&mut requests);
         requests
@@ -1396,8 +1407,7 @@ impl<D: DataSource> Runner<D> {
         if let Some(dispatch) = self.module_dispatch(token).or(Self::held_dispatch(token)) {
             return dispatch;
         }
-        self.sync_store_clock();
-        self.data.dispatch(token, &self.store)
+        self.with_source_store(None, |r| r.data.dispatch(token, &r.store))
     }
 
     /// Where this app's long native calls go: the source's own slot, or,
@@ -1447,24 +1457,5 @@ impl<D: DataSource> Runner<D> {
         // A wait whose answer's timer came due (`data_timers.rs`).
         out.extend(self.take_woken());
         out
-    }
-
-    /// A request a refused transaction dropped before it was handed out:
-    /// its continuation token is never dispatched, so the source forgets it.
-    pub(super) fn discard_request(&mut self, request: &Request) {
-        if let Some(token) = request.continuation {
-            self.data.discard(token);
-        } else {
-            // A plain request has no token: the source hears what is still
-            // in flight (`forgotten`) and drops the call it parked for it.
-            self.forgot = true;
-        }
-    }
-
-    /// The `Later` sends an action collected before a refusal dropped them.
-    pub(super) fn discard_later(&mut self, later: &[Later]) {
-        for (_, _, _, request) in later {
-            self.discard_request(request);
-        }
     }
 }

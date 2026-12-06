@@ -12,7 +12,7 @@ mod ops;
 pub use bin::bind_binary_wire;
 pub(crate) use bin::{
     bind_wire_mode_only, is_binary_wire, mark_wait_continue, peek_binary_wire, put_binary_wire,
-    take_binary_wire, BinaryWireGuard, BIN_MARKER,
+    take_binary_wire, write_timer_schedule_json, BinaryWireGuard, BIN_MARKER,
 };
 use ops::OpsBuf;
 
@@ -1324,6 +1324,13 @@ impl Batch {
     pub fn svg(&mut self, id: u32, scene: &str) {
         self.ops
             .push(format!("{{\"op\":\"svg\",\"id\":{id},\"scene\":{scene}}}"));
+    }
+
+    /// Binary `OP_SVG_SIMPLE` op for a static shape-only SVG scene.
+    pub(crate) fn svg_simple(&mut self, id: u32, payload: &[u8]) {
+        if let OpsBuf::Binary(b) = &mut self.ops {
+            b.op_svg_simple(id, payload);
+        }
     }
 
     /// `{"op":"animations","id":…,"specs":[…]}`: a view's Core Animation

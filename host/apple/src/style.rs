@@ -17,6 +17,7 @@
 //! what the author left unsaid, and an inherited value is never in it.
 
 use crate::gradient::gradient_json;
+use exact_kernel::position_try::area::resolve as resolve_position_area;
 use exact_kernel::style::ColorValue;
 use exact_kernel::{
     Dimension, Env, NodeRef, NodeType, Overflow, PositionArea, PropId, PropValue, RowValue,
@@ -213,7 +214,21 @@ fn style_json_rows_into(
             RowValue::ShapeOutside(_) => false, // LLP 1043.000 M3
             // The kernel's own (LLP 1123 D5): the lengths that read them are sent resolved
             RowValue::SafeAreaProperties(_) => false,
-            // Layout only (LLP 1053 G1): the kernel sizes the box.
+            RowValue::AnchorInset(_) => {
+                skipped.push(Skipped {
+                    row: id,
+                    reason: "anchor insets are not wired on Apple hosts yet",
+                });
+                false
+            }
+            // Layout only (LLP 1053 G1): the kernel sizes the box, except
+            // projected bar badge boxes whose host reads their aspect ratio.
+            RowValue::AspectRatio(v) if keep.has(id) => v.preferred().is_some_and(|ratio| {
+                out.push('[');
+                push_num(out, ratio);
+                out.push_str(if v.content_box() { ",1]" } else { ",0]" });
+                true
+            }),
             RowValue::AspectRatio(_) => false,
             // The host claims the window's guide at it (LLP 1123 D16)
             RowValue::AspectFit(v) => {
@@ -1163,7 +1178,8 @@ fn style_json_shown(
     if authored_text_style_weight {
         ask.set(StyleId::FontWeight);
     }
-    let mut computed = node.computed_style(ask);
+    // A reader takes `padding_left` for the left; the marks are layout's.
+    let mut computed = node.placed_style(ask);
     // The text readers need the measured size even when it is the kernel's
     // initial 16 and the cascade leaves the row unmarked.
     if rows.has(StyleId::FontSize) {
@@ -1284,6 +1300,20 @@ fn style_json_shown(
         json.push('"');
         first = false;
     }
+    let authored_position_area = computed.position_area;
+    let resolved_position_area =
+        resolve_position_area(authored_position_area, node.document_direction());
+    if resolved_position_area != authored_position_area && computed.mask.has(StyleId::PositionArea)
+    {
+        if !first {
+            json.push(',');
+        }
+        json.push_str("\"position_area_authored\":\"");
+        json.push_str(authored_position_area.name());
+        json.push('"');
+        first = false;
+    }
+    computed.position_area = resolved_position_area;
     let resolved = computed.env_resolved(env);
     let skipped = style_json_rows_into(
         &mut json,

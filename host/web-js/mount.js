@@ -3,7 +3,7 @@
 import { rt as Link } from './rt-link.js';
 import { inOrder, rowKey } from './rows.js';
 import { reloadOnGone } from './generation-reload.js';
-import { viewChildren, listRow, listOwner, unwrapListItem, sheetLeaves } from './navigation.js';
+import { viewChildren, listRow, listOwner, unwrapListItem, sheetLeaves, refreshPreparedLinkHrefs } from './navigation.js';
 import { head } from './document.js';
 import { autofocus } from './focus.js';
 import {
@@ -22,11 +22,14 @@ import {
   stood,
   commit,
   say,
+  stageConsole,
+  setQuiet,
   journal,
   inflight,
   Store,
   After,
   Paint,
+  Hooks,
   presentArm,
   presentRows,
   Why,
@@ -70,12 +73,16 @@ export const usePortals = p => (Portals = p);
 export function adoptRow(w, f) {
   const a = Adopt;
   Adopt = true;
+  const endStage = !globalThis.__exactProduction ? stageConsole?.() : null;
+  let mismatch = false;
   try {
     return f();
   } catch (e) {
     if (!(e instanceof Mismatch)) throw e;
+    if (!globalThis.__exactProduction) mismatch = true;
     say(`list: a row built afresh: ${e.message}`);
   } finally {
+    if (!globalThis.__exactProduction) endStage?.(!mismatch);
     Adopt = a;
   }
   w.textContent = '';
@@ -113,9 +120,14 @@ function clear(a, b) {
     n = m;
   }
 }
-function build(b, f, own) {
+function fragment(parent) {
   const frag = document.createDocumentFragment();
-  frag.$listOwner = listOwner(b.parentNode);
+  frag.$listOwner = listOwner(parent);
+  frag.$parent = parent;
+  return frag;
+}
+function build(b, f, own) {
+  const frag = fragment(b.parentNode);
   const s = scope(() => f(frag), own);
   b.before(frag);
   Paint?.list(b.parentNode);
@@ -163,8 +175,7 @@ function finishTaskScopes() {
   }
 }
 function preparedView(view, own, parent) {
-  const frag = document.createDocumentFragment();
-  frag.$listOwner = listOwner(parent);
+  const frag = fragment(parent);
   const s = view ? scope(() => view(frag), own, true) : null;
   return { frag, s, used: false };
 }
@@ -217,13 +228,17 @@ function armRegion(p, subject, a0, a1, matched, sh) {
         next.made.used = true;
         s = next.made.s;
         pending.delete(want);
+        const resync = Hooks.virtualListsIn?.(next.made.frag);
+        refreshPreparedLinkHrefs(next.made.frag);
         b.before(next.made.frag);
+        resync?.();
         mounted(s);
         Paint?.list(b.parentNode);
       } else {
         const view = viewFor(want);
         s = view ? build(b, view, own) : null;
       }
+      Hooks.virtualRowChanged?.(b.parentNode);
       currentScope();
     });
   }).$r = () => ({ a, b, arm, s, matched, bound, a0, a1, subject, ready, sh });
@@ -351,8 +366,7 @@ export function each(p, list, key, row, pure, _region, sh) {
           }
         } else {
           r = { k, item: sig(item), index: sig(i) };
-          const frag = document.createDocumentFragment();
-          frag.$listOwner = listOwner(parent);
+          const frag = fragment(parent);
           r.s = scope(() => row(frag, r.item, r.index, r.k), own, !!PrepareTasks);
           if (PrepareTasks) {
             pending.set(k, r);
@@ -429,7 +443,10 @@ export function each(p, list, key, row, pure, _region, sh) {
           batchScopes = null;
         const flush = () => {
           if (batch) {
+            const resync = batchScopes ? Hooks.virtualListsIn?.(batch) : null;
+            if (batchScopes) refreshPreparedLinkHrefs(batch);
             parent.insertBefore(batch, anchor);
+            resync?.();
             if (batchScopes) for (let j = batchScopes.length - 1; j >= 0; j--) mounted(batchScopes[j]);
             anchor = first;
             batch = null;
@@ -466,6 +483,7 @@ export function each(p, list, key, row, pure, _region, sh) {
       }
       rows = next;
       Paint?.list(parent);
+      if (b) Hooks.virtualRowChanged?.(parent);
       b ??= mark(p);
     });
   }).$r = () => ({ a, b, rows, order, pure, list, key, prepared: prepared !== prepare ? prepared : null, sh, lazy: !!waiting?.size }); // for shared.js
@@ -487,6 +505,8 @@ const Lazy = [],
   LazyRows = new Map();
 let LazyAt = 0,
   LazyTask = null;
+/** Whether a rendered row still waits to be adopted. */
+export const rowsWait = () => LazyRows.size > 0;
 // `x`: a waiting row's parent, row, builder, owner and its list's waiting rows.
 function lazy(x) {
   Paint?.wait(x[1].start);
@@ -512,14 +532,19 @@ function adoptLazy(x, nodes = []) {
     a = Adopt;
   p.$n = old;
   Adopt = true;
+  const endStage = !globalThis.__exactProduction ? stageConsole?.() : null;
+  let mismatch = false;
   try {
     r.s = scope(() => row(p, r.item, r.index, r.k), own);
   } catch (e) {
     if (!(e instanceof Mismatch)) throw e;
+    if (!globalThis.__exactProduction) {
+      mismatch = true;
+      endStage?.(false);
+    }
     say(`each: a row built afresh: ${e.message}`);
     Adopt = false;
-    const frag = document.createDocumentFragment();
-    frag.$listOwner = listOwner(p);
+    const frag = fragment(p);
     r.s = scope(() => row(frag, r.item, r.index, r.k), own);
     if (frag.childNodes.length === 1 && frag.firstChild.nodeType === 1) r.start = r.end = frag.firstChild;
     else {
@@ -531,6 +556,7 @@ function adoptLazy(x, nodes = []) {
     old.replaceWith(frag);
     return kept?.(r.start === r.end ? r.start : null) ?? new Map();
   } finally {
+    if (!globalThis.__exactProduction && !mismatch) endStage?.(true);
     markRow(r);
     Adopt = a;
     p.$n = save;
@@ -543,6 +569,10 @@ function adoptAll() {
   lazyDone();
 }
 function lazyDone() {
+  // A waiting row may hold the page's scroller, which the page's marks see only once the row is adopted. The last
+  // one adopted, by a slice or by the reader's act, the marks are run (document-scroll.js `markDocument`): a change
+  // of the mark here turns the root's `display` under the rows adopted before, laid out under the mark as it was.
+  if (Lazy.length && !LazyRows.size) Hooks.documentScroll?.mark();
   if (LazyAt < Lazy.length || !Lazy.length) return;
   Lazy.length = LazyAt = 0;
   LazyRows.clear();
@@ -565,6 +595,19 @@ const Waiting = {
   },
   done: lazyDone,
 };
+/** A drag from outside the page sends none of the pointer events that adopt a waiting row, so the file drop guard adopts
+ * the row on the drag's path before the drop owners choose a zone. Answers whether that row was built afresh. */
+export function adoptDropTarget(path) {
+  if (!LazyRows.size) return false;
+  for (const node of path) {
+    const row = node.nodeType === 1 && LazyRows.get(node);
+    if (!row) continue;
+    const afresh = Waiting.adopt(row);
+    Waiting.done();
+    return afresh !== undefined;
+  }
+  return false;
+}
 function slice() {
   LazyTask = null;
   const end = performance.now() + SLICE_MS;
@@ -645,6 +688,8 @@ export function mount(f) {
     const view = scope(() => f(root));
     stood(Object.assign(() => {}, { refused: () => { if (!view.gone) end(view); } }));
   };
+  const endStage = !globalThis.__exactProduction && adopting ? stageConsole?.() : null;
+  if (!globalThis.__exactProduction) setQuiet?.(2);
   let booted = Origin.as(bootCause, () =>
     commit(
       () => {
@@ -660,6 +705,7 @@ export function mount(f) {
       adopting ? 'adopt' : 'boot',
     ),
   );
+  if (!globalThis.__exactProduction) setQuiet?.(0);
   AdoptedLists.clear();
   Adopt = false;
   AdoptBy = Infinity;
@@ -668,10 +714,12 @@ export function mount(f) {
     LazyRows.clear();
   }
   Adopted = adopting && built && booted !== false;
+  if (!globalThis.__exactProduction) endStage?.(Adopted);
   if (!built && adopting) {
     // The document isn't this plan's projection: build afresh (and say so).
     say(`adoption abandoned ${Why}`);
     root.textContent = '';
+    if (!globalThis.__exactProduction) setQuiet?.(2);
     booted = Origin.as(bootCause, () =>
       commit(() => {
         startLate();
@@ -679,6 +727,7 @@ export function mount(f) {
         built = true;
       }, 'boot'),
     );
+    if (!globalThis.__exactProduction) setQuiet?.(0);
   }
   // A boot whose settlement refused (a derive outside its type) is refused whole, as `Runner::boot` fails: nothing
   // shows.

@@ -10,6 +10,9 @@ mod data_crate_tests;
 #[path = "compat_widgets_tests.rs"]
 mod widgets_tests;
 
+#[path = "compat_commands_tests.rs"]
+mod commands_tests;
+
 #[test]
 fn default_media_artwork_only_identifies_phone_binaries() {
     let dir = app("default-artwork");
@@ -195,6 +198,7 @@ fn list_scroll_offset_requires_a_new_binary_cohort() {
                 "playSounds" => "1:4|5|6",
                 "playSound" => "6",
                 "sendMIDI" => "3",
+                "scrollBy" => "2|3",
                 "scrollIntoView" => list_shape,
                 "saveFile" => "3|4",
                 _ => "positional",
@@ -772,7 +776,7 @@ fn an_executor_is_linked_only_for_a_named_module() {
 
 #[test]
 fn rust_capability_receipts_bind_executor_abi_target_and_module() {
-    assert_eq!(super::RUST_ABI, 13);
+    assert_eq!(super::RUST_ABI, 15);
     let dir = app("rust-capabilities");
     let mut manifest = Manifest::read(&dir).unwrap();
     let mut ids = Vec::new();
@@ -1361,38 +1365,6 @@ fn the_apple_bundles_languages_are_in_the_id() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// LLP 1133.024 D1: omitted and explicit `"delivered"` produce the same Apple
-/// cohort inputs and ID, while `"acknowledged"` adds `shareTargetClaim` and
-/// changes the cohort.
-#[test]
-fn share_target_claim_acknowledged_changes_cohort() {
-    let dir = app("share-target-claim");
-    let mut base = Manifest::read(&dir).unwrap();
-    base.json["share_target"] = serde_json::json!({
-        "action": "/share",
-        "params": { "text": "text" }
-    });
-    let build = |m: &Manifest| {
-        compatibility_with_trust(&dir, "ios", "aarch64-apple-ios", m, Some(""), "development")
-            .unwrap()
-    };
-    let omitted = build(&base);
-    assert!(omitted.inputs.get("shareTargetClaim").is_none());
-
-    let mut delivered = base.clone();
-    delivered.json["share_target"]["claim"] = serde_json::json!("delivered");
-    let delivered_id = build(&delivered);
-    assert!(delivered_id.inputs.get("shareTargetClaim").is_none());
-    assert_eq!(delivered_id.id, omitted.id);
-
-    let mut ack = base.clone();
-    ack.json["share_target"]["claim"] = serde_json::json!("acknowledged");
-    let ack_id = build(&ack);
-    assert_eq!(ack_id.inputs["shareTargetClaim"], "acknowledged");
-    assert_ne!(ack_id.id, omitted.id);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 #[test]
 fn external_route_policy_enters_compat_cohort_and_blocks_silent_widening() {
     let dir = app("external-routes");
@@ -1477,4 +1449,47 @@ fn android_locales_changes_cohort_only_when_set() {
     fr.json["host"]["android"]["locales"] = serde_json::json!(["en", "fr"]);
     assert_ne!(build(&fr).id, zh_id.id);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_plan_that_reads_an_appended_event_field_requires_a_compatible_binary() {
+    use serde_json::{json, Value};
+    let dir = crate::TempDir(
+        std::env::temp_dir().join(format!("exact-event-fields-{}", std::process::id())),
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("app.json"),
+        r#"{"app":{"id":"com.example.events","name":"Events"}}"#,
+    )
+    .unwrap();
+    let manifest = Manifest::read(&dir).unwrap();
+    let target = "aarch64-apple-darwin";
+    let test = |field| {
+        let path = dir.join("app.contract");
+        std::fs::write(&path, format!("fn read(e: MouseEvent): number = e.{field}\ncomponent App\n  state count = 0\n  action countIt(e: MouseEvent)\n    count = read(e)\n  view\n    button \"Count\" press=countIt\n")).unwrap();
+        let plan = contract::compile_path(&path).unwrap();
+        let compat =
+            crate::compatibility_id(&dir, "macos", target, &manifest, Some(""), false).unwrap();
+        (plan, compat)
+    };
+    let (old, installed) = test("clientX");
+    let (new, expanded) = test("detail");
+    assert!(!old.needs_extended_event_records());
+    assert!(new.needs_extended_event_records());
+    assert_ne!(expanded.id, installed.id);
+    let mut inputs = expanded.inputs;
+    assert_eq!(
+        inputs.as_object_mut().unwrap().remove("eventRecordFields"),
+        Some(json!(true))
+    );
+    assert_eq!(inputs, installed.inputs);
+    for (plan, expected) in [(old, Value::Null), (new, json!(true))] {
+        let graph =
+            crate::receipt::plan_graph(&plan.encode(), &installed.inputs, target, &dir).unwrap();
+        assert_eq!(
+            graph["artifacts"][0]["requires"]["eventRecordFields"],
+            expected
+        );
+    }
 }

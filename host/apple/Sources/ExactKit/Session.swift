@@ -409,6 +409,9 @@ public final class ExactSession {
     let finishHold = FinishHold.platform()
     var freezeCloseHold = FinishHold.platform("closing a frozen page's sockets")
     public internal(set) var drainingForQuit = false
+    #if canImport(UIKit)
+    var flushingBackground = false, lastBackground = false
+    #endif
     /// The view presenting this session, while one is mounted (D1).
     weak package var view: ExactView? { didSet { if view !== oldValue { natives.sessionViewChanged() } } }
     /// A plan file's bytes (`EXACT_PLAN`) that the first boot takes in place of the baked plan.
@@ -1226,7 +1229,7 @@ public final class ExactSession {
         if !batch.canvasImages.isEmpty { presenter.canvas2d.load(batch.canvasImages) }
         ImageLink.animated?.poke()
         presenter.reorders.observe(outputs.reorders)
-        // An unchanged store receipt carries no runner schedule.
+        // An unchanged store receipt carries no motion, frame or wait schedule.
         if !batch.unchanged { followRunner(batch) }
         // The GPU module: after the first painted frame, only when a canvas exists.
         if firstDrawMs != nil {
@@ -1352,6 +1355,9 @@ public final class ExactSession {
                 if app.handleCommand(name) { continue }
                 deliverCommand { [weak self] in guard let self else { return }; delegate?.exactSession(self, command: name, args: args) }
             }
+            #if canImport(UIKit)
+            if AppBackground.now, !drainingForQuit, !flushingBackground, !batch.ops.isEmpty { flushForBackgroundSnapshot(refreshScene: true) }
+            #endif
         }
     }
 
@@ -1395,19 +1401,7 @@ public final class ExactSession {
         if view.error == nil, let screen = geometry.screen { screenSize = screen }
         return view.error == nil && segments.error == nil
     }
-    /// What changed of the view (`Runtime.ViewChange`); the window's size is what every viewport unit resolves against everywhere (LLP 1075.003 §9.11).
-    /// `fold`: a fold on the kernel's grid whose rects go with the change (a keyboard's), kept as `segments` keeps one. True where the runtime refused the change whole (`Batch.refused`).
-    @discardableResult func view(_ change: Runtime.ViewChange, fold: ViewportFold? = nil) -> Bool {
-        var change = change; change.segments = fold?.rects
-        guard booted, state != .destroyed, !change.isEmpty else { return false }
-        if let screen = change.screen { screenSize = screen }
-        let batch = runtime.view(change); let refused = batch.refused || batch.held || batch.busy || batch.error != nil
-        if let fold, batch.error == nil { presenter.fold = fold }
-        applyUnlessEmpty(batch, scrolled: true, resized: change.size != nil)
-        if let kb = change.keyboard { recordKeyboardCommit(Double(kb), refused: refused) }
-        return refused
-    }
-    private(set) var screenSize: CGSize? // the screen last told, for the agent's synthetic segments
+    var screenSize: CGSize? // the screen last told, for the agent's synthetic segments
     /// The appearance last reported for the session, and each node view found painting motion in another (a sheet's override, say), by id.
     var schemeDark: Bool?
     var viewDark: [UInt32: Bool] = [:]

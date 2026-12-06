@@ -3,7 +3,7 @@
 // sends the rows the way expo-observe does. Event processing, queries and export run
 // on one serial background queue.
 import Foundation
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 #endif
 
@@ -21,6 +21,8 @@ final class ObserveService {
     var globals: [String: Any] = [:]
     var gate: (after: Date?, failures: Int) = (nil, 0)
     var sending = false
+    /// Called when the dispatch in progress, or the next one, ends: an iOS background task waits on it.
+    var finished: [() -> Void] = []
     var scheduled = false
 
     static let logEnabled = ProcessInfo.processInfo.environment["EXACT_OBSERVE_LOG"] == "1"
@@ -34,6 +36,9 @@ final class ObserveService {
             self?.dispatch()
         }
     }
+
+    /// Receives MetricKit's crash diagnostics, where MetricKit exists.
+    var metricKit: AnyObject?
 
     /// The crash directory passed by the launch part, shared with `ObserveCrash`
     let crashDirectory: String?
@@ -62,6 +67,10 @@ final class ObserveService {
             store = ObserveStore(directory: directory)
             store?.saveSession(session, start: config["sessionStart"] as? Double ?? Date().timeIntervalSince1970, metadata: metadata)
             ingestCrashes()
+            #if canImport(MetricKit) && !os(tvOS)
+            // After the signal records, so a diagnostic completes its crash's row.
+            if root == nil { DispatchQueue.main.async { self.metricKit = ObserveMetricKitSubscriber(self) } }
+            #endif
             scheduleDispatch()
         }
     }
@@ -86,6 +95,16 @@ final class ObserveService {
             }
             if kind != "background" { scheduleDispatch() }
         }
+    }
+
+    /// When a startup metric ended: the event's wall less the time from its end mark to
+    /// `reported`, the mark at which the host recorded the event (`service.rs` `startup_time`).
+    static func startupTime(_ marks: [String: Double], _ name: String, wall: Double) -> Double {
+        let ends = ["coldLaunchTime": "didFinishLaunching", "warmLaunchTime": "didFinishLaunching",
+                    "timeToFirstRender": "present", "timeToInteractive": "interactive"]
+        guard let end = ends[name].flatMap({ marks[$0] }), let reported = marks["reported"] else { return wall }
+        // A present projected onto a later vsync can be after `reported`.
+        return wall - max(0, reported - end) / 1000
     }
 
     /// Stores the launch metrics from ExactLaunch's startup report under Observe's names.
@@ -150,7 +169,7 @@ final class ObserveService {
                 }
                 if let failed = e["failed"] as? [String] { params["exact.tti.failed"] = failed.count }
             }
-            store.addMetric(session: session, time: wall, category: "appStartup", name: name, value: value, params: params)
+            store.addMetric(session: session, time: Self.startupTime(marks, name, wall: wall), category: "appStartup", name: name, value: value, params: params)
         }
     }
 
@@ -236,24 +255,62 @@ final class ObserveService {
               let files = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return }
         for f in files where f.hasPrefix("exact-observe-pending-") && !f.contains(session) {
             let path = "\(dir)/\(f)"
+            let modified = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?.timeIntervalSince1970
             guard let data = FileManager.default.contents(atPath: path),
                   let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   let crashed = o["session"] as? String, let signal = o["signal"] as? Int else {
-                fputs("observe: an incomplete pending crash record cannot be read and is removed\n", stderr)
+                // Another Mac instance may be writing it; a minute is long enough to finish.
+                if Date().timeIntervalSince1970 - (modified ?? 0) > 60 {
+                    fputs("observe: an incomplete pending crash record cannot be read and is removed\n", stderr)
+                    try? FileManager.default.removeItem(atPath: path)
+                }
+                continue
+            }
+            let notePath = "\(dir)/exact-observe-panic-\(crashed).json"
+            // A session sends one crash: a record whose row was stored, or that MetricKit reported first, adds none.
+            if !store.rows("""
+                SELECT 1 FROM logs WHERE session = ? AND name = 'native.exception' AND severity = 'fatal'
+                AND json_extract(attributes, '$."expo.error.source"') = 'nativeCrash' LIMIT 1
+                """, [crashed]).isEmpty {
                 try? FileManager.default.removeItem(atPath: path)
+                try? FileManager.default.removeItem(atPath: notePath)
                 continue
             }
             let start = o["sessionStart"] as? Double ?? 0
-            store.saveSession(crashed, start: start, metadata: metadata)
-            let names = [6: "SIGABRT", 11: "SIGSEGV", 10: "SIGBUS", 4: "SIGILL", 8: "SIGFPE", 5: "SIGTRAP"]
-            let attrs: [String: Any] = ["exception.type": names[signal] ?? "SIG\(signal)", "exception.message": "fatal signal \(signal)",
+            // A record names the build that crashed; one from before it did is this build's.
+            var crashedMetadata = metadata
+            if let build = o["build"] as? [String: Any] {
+                for key in ["appVersion", "appBuildNumber", "easBuildId"] { crashedMetadata[key] = build[key] }
+                if let environment = build["environment"] { crashedMetadata["environment"] = environment }
+            }
+            // MetricKit names the crashed process; this process is not it.
+            crashedMetadata["processId"] = o["processId"]
+            store.saveSession(crashed, start: start, metadata: crashedMetadata)
+            var attrs: [String: Any] = ["exception.type": ObserveMetricKit.signalName(signal), "exception.message": "fatal signal \(signal)",
                                         "expo.error.source": "nativeCrash", "expo.error.is_fatal": true, "expo.crash.signal_number": signal]
-            let modified = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? start
-            if store.addLog(session: crashed, time: modified, severity: "fatal", name: "native.exception", body: nil, attributes: attrs, dropped: 0) {
+            // A Rust panic aborts, so a note names an abort, and not a later fault after a
+            // panic that unwound. It is reported as the Rust service reports a panic.
+            if signal == SIGABRT, let data = FileManager.default.contents(atPath: notePath),
+               let note = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                attrs["exception.type"] = "panic"
+                attrs["exception.message"] = note["message"] as? String ?? ""
+                if let at = note["location"] as? String { attrs["exception.stacktrace"] = "at \(at)" }
+            }
+            if store.addLog(session: crashed, time: modified ?? start, severity: "fatal", name: "native.exception", body: nil, attributes: attrs, dropped: 0) {
                 try? FileManager.default.removeItem(atPath: path)
+                try? FileManager.default.removeItem(atPath: notePath)
             } else {
                 fputs("observe: a pending crash record could not be stored and is kept for the next launch\n", stderr)
             }
+        }
+        // A panic with no signal record did not end its process. A minute's wait leaves a
+        // process that is still aborting, such as another Mac instance, time to write one.
+        let pending = Set((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [])
+        for f in files where f.hasPrefix("exact-observe-panic-") && !f.contains(session)
+            && !pending.contains(f.replacingOccurrences(of: "exact-observe-panic-", with: "exact-observe-pending-")) {
+            let path = "\(dir)/\(f)"
+            let modified = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date) ?? Date()
+            if Date().timeIntervalSince(modified) > 60 { try? FileManager.default.removeItem(atPath: path) }
         }
     }
 
@@ -284,31 +341,45 @@ final class ObserveService {
         store.setCursor("logs", next.map { $0 - 1 } ?? store.maxId("logs"))
     }
 
-    func dispatch() {
-        guard let store, !sending else { return }
+    func dispatch(then done: (() -> Void)? = nil) {
+        if let done { finished.append(done) }
+        guard !sending else { return }
+        guard let store else { return finish() }
         if let after = gate.after, after > Date() {
             scheduleDispatch(after: after.timeIntervalSinceNow)
-            return
+            return finish()
         }
         guard mayDispatch, let project = config["projectId"] as? String else {
             store.setCursor("metrics", store.maxId("metrics"))
             store.setCursor("logs", store.maxId("logs"))
-            return
+            return finish()
         }
         only = inSample ? nil : ObserveRules.feedbackName
         if only != nil { store.setCursor("metrics", store.maxId("metrics")) }
         let base = (config["endpoint"] as? String ?? "https://o.expo.dev").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         gate.after = nil
         sending = true
+        let from = (store.cursor("metrics"), store.cursor("logs"))
         send("metrics", url: "\(base)/\(project)/v1/metrics", limit: ObserveWire.chunk) { [self] in
             send("logs", url: "\(base)/\(project)/v1/logs", limit: ObserveWire.chunk) { [self] in
                 sending = false
                 if only != nil { skipToFeedback() }
                 if store.cursor("metrics") < store.maxId("metrics") || store.cursor("logs") < store.maxId("logs") {
+                    // A background task that joined this pass waits for rows stored during it,
+                    // while a pass still sends something.
+                    let moved = (store.cursor("metrics"), store.cursor("logs")) != from
+                    if !finished.isEmpty && gate.after == nil && moved { return dispatch() }
                     scheduleDispatch(after: gate.after?.timeIntervalSinceNow ?? 5)
                 }
+                finish()
             }
         }
+    }
+
+    func finish() {
+        let done = finished
+        finished = []
+        for f in done { f() }
     }
 
     /// Sends one signal's rows chunk by chunk until none are left or a send must wait.
@@ -387,12 +458,22 @@ final class ObserveService {
             // On a simulator, `uname` reports the Mac's architecture, so use the simulated model.
             "deviceModel": ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? machine,
             "language": Locale.preferredLanguages.first ?? "en",
+            "processId": Int(getpid()),
             "clientVersion": "0.1.0",
             "environment": config["environment"] as? String ?? ((config["fact.development"] as? Bool ?? false) ? "development" : "production"),
         ]
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
+        #if os(tvOS)
+        m["osName"] = "tvOS"
+        #else
         m["osName"] = "iOS"
+        #endif
+        #if targetEnvironment(simulator)
+        // As expo-observe names a simulator.
+        m["deviceName"] = "\(UIDevice.current.model) (Simulator)"
+        #else
         m["deviceName"] = UIDevice.current.model
+        #endif
         #else
         m["osName"] = "macOS"
         m["deviceName"] = "Mac"
@@ -402,6 +483,7 @@ final class ObserveService {
         m["appVersion"] = app("CFBundleShortVersionString")
         m["appBuildNumber"] = app("CFBundleVersion")
         m["appName"] = app("CFBundleDisplayName") ?? app("CFBundleName")
+        m["easBuildId"] = info["ExactEASBuildID"]
         return m
     }
 
@@ -463,7 +545,23 @@ public func exactServiceEvent(_ state: UnsafeMutableRawPointer?, _ json: UnsafeP
 public func exactServiceBackground(_ state: UnsafeMutableRawPointer?) {
     guard let state else { return }
     let service = Unmanaged<ObserveService>.fromOpaque(state).takeUnretainedValue()
+    #if os(iOS)
+    // Called on the main thread as the app leaves the foreground. Without a background task,
+    // iOS can suspend the app mid-send, and the rows wait until the app runs again.
+    var task = UIBackgroundTaskIdentifier.invalid
+    let end = {
+        let finish = {
+            guard task != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(task)
+            task = .invalid
+        }
+        if Thread.isMainThread { finish() } else { DispatchQueue.main.async(execute: finish) }
+    }
+    task = UIApplication.shared.beginBackgroundTask(withName: "Observe", expirationHandler: end)
+    service.queue.async { service.dispatch(then: end) }
+    #else
     service.queue.async { service.dispatch() }
+    #endif
 }
 
 @_cdecl("exact_service_query")

@@ -220,8 +220,8 @@ impl Event {
             38 => super::DropEvent::parse(payload)
                 .map(Event::Drop)
                 .ok_or("invalid drop event"),
-            // A file drag's enter (55) and leave (56): the point line alone.
-            55 | 56 => super::DropEvent::parse_point(payload)
+            // A destination's dragenter (55) and dragleave (56): point line + types JSON (LLP 1094.002 D7).
+            55 | 56 => super::DropEvent::parse_hover(payload)
                 .map(if kind == 55 {
                     Event::Dragenter
                 } else {
@@ -229,16 +229,16 @@ impl Event {
                 })
                 .ok_or("invalid drag event"),
             // @ref LLP 1094.000 D16 — a source's `dragstart` (69), the point
-            // line, and its `dragend` (70), the point line and the outcome.
+            // line alone, and its `dragend` (70), the point line and the outcome.
             69 => super::DropEvent::parse_point(payload)
                 .map(Event::Dragstart)
                 .ok_or("invalid dragstart event"),
             70 => super::DropEvent::parse_end(payload)
                 .map(Event::Dragend)
                 .ok_or("invalid dragend event"),
-            // @ref LLP 1094.000 D18 — a drag's `dragover` (71): the point line,
-            // then the host's answer for the node there.
-            71 => super::DropEvent::parse_end(payload)
+            // @ref LLP 1094.000 D18, LLP 1094.002 D7 — a drag's `dragover` (71):
+            // point line, host's answer, and types JSON.
+            71 => super::DropEvent::parse_over(payload)
                 .map(Event::Dragover)
                 .ok_or("invalid dragover event"),
             // @ref LLP 1039 D11 — the keyboard's resting overlap in logical points (73).
@@ -446,7 +446,7 @@ impl Event {
             if !file.starts_with("doc:/") {
                 return None;
             }
-            files.push(file.to_owned());
+            files.push(super::Picked::from_document(file.to_owned()));
             rest = after;
         }
         Some(Self::Clipboard(EventKind::Paste, rest.into(), files))
@@ -513,11 +513,16 @@ mod tests {
         assert!(matches!(
             Event::of_host_kind(57, "2\ndoc:/1/a.png\ndoc:/2/b c.txt\nline\nnext"),
             Ok(Event::Clipboard(exact_plan::EventKind::Paste, text, files))
-                if text == "line\nnext" && files == ["doc:/1/a.png", "doc:/2/b c.txt"]
+                if text == "line\nnext"
+                    && files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>()
+                        == ["doc:/1/a.png", "doc:/2/b c.txt"]
         ));
         assert!(matches!(
             Event::of_host_kind(57, "1\ndoc:/3/image.png"),
-            Ok(Event::Clipboard(_, text, files)) if text.is_empty() && files == ["doc:/3/image.png"]
+            Ok(Event::Clipboard(_, text, files))
+                if text.is_empty()
+                    && files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>()
+                        == ["doc:/3/image.png"]
         ));
         for bad in ["0\n", "1\n/tmp/a.png\n", "2\ndoc:/1/a", "x\ndoc:/1/a\n", ""] {
             assert_eq!(
@@ -527,11 +532,11 @@ mod tests {
             );
         }
         assert!(matches!(
-            Event::of_host_kind(55, "3,4,13,14,Shift"),
-            Ok(Event::Dragenter(d)) if d.offset_y == 4.0 && d.client_y == 14.0 && d.held.shift && d.files.is_empty()
+            Event::of_host_kind(55, "3,4,13,14,Shift\n[\"files\"]"),
+            Ok(Event::Dragenter(d)) if d.offset_y == 4.0 && d.client_y == 14.0 && d.held.shift && d.files.is_empty() && d.types == ["files"]
         ));
         assert!(matches!(
-            Event::of_host_kind(56, "0,0,0,0"),
+            Event::of_host_kind(56, "0,0,0,0\n[]"),
             Ok(Event::Dragleave(_))
         ));
         assert!(matches!(
@@ -557,6 +562,8 @@ mod tests {
                 Value::Bool(false),
                 Value::Number(110.0),
                 Value::Number(120.0),
+                Value::list(Vec::new()),
+                Value::list(Vec::new()),
             ]))
         );
         // The record's sixth field is its `dropEffect`
@@ -570,7 +577,7 @@ mod tests {
         assert_eq!(effect(70, "10,20,1,2,\ncopy"), Some(Value::str("copy")));
         assert_eq!(effect(70, "10,20,1,2\nnone"), Some(Value::str("none")));
         assert_eq!(
-            effect(38, "1,2,3,4\n[[],\"a\",\"\"]"),
+            effect(38, "1,2,3,4\n[[],\"a\",\"\",[\"text/plain\"],[]]"),
             Some(Value::str("copy")),
             "a drop takes a copy"
         );
@@ -578,6 +585,7 @@ mod tests {
             "10,20,1,2",
             "10,20,1,2\nmove",
             "10,20,1,2\ncopy\nx",
+            "10,20,1,2\ncopy\n[]",
             "10,20\ncopy",
         ] {
             assert_eq!(
@@ -586,14 +594,20 @@ mod tests {
                 "{bad:?}"
             );
         }
-        // LLP 1094.000 D18: a drag's `dragover`, the point line and the host's answer for the node there
+        // LLP 1094.000 D18, LLP 1094.002 D7: a drag's `dragover`, the point line, host's answer, and types JSON
         assert!(matches!(
-            Event::of_host_kind(71, "3,4,30,40,Shift\ncopy"),
+            Event::of_host_kind(71, "3,4,30,40,Shift\ncopy\n[\"files\"]"),
             Ok(Event::Dragover(d)) if d.offset_x == 3.0 && d.client_y == 40.0 && d.held.shift && d.files.is_empty()
-                && d.drop_effect == DropEffect::Copy
+                && d.drop_effect == DropEffect::Copy && d.types == ["files"]
         ));
-        assert_eq!(effect(71, "3,4,30,40\nnone"), Some(Value::str("none")));
-        for bad in ["3,4,30,40", "3,4\ncopy", "3,4,30,40\nlink"] {
+        assert_eq!(effect(71, "3,4,30,40\nnone\n[]"), Some(Value::str("none")));
+        for bad in [
+            "3,4,30,40",
+            "3,4\ncopy\n[]",
+            "3,4,30,40\ncopy",
+            "3,4,30,40\nlink\n[]",
+            "3,4,30,40\ncopy\n[]\nextra",
+        ] {
             assert_eq!(
                 Event::of_host_kind(71, bad).err(),
                 Some("invalid dragover event"),
@@ -683,6 +697,84 @@ mod tests {
         assert_eq!(
             Event::of_host_kind(99, "").err(),
             Some("unknown event kind")
+        );
+    }
+
+    #[test]
+    fn kind_57_parses_files_as_picked_and_delivers_origin_main_record() {
+        let payload = "3\ndoc:/1/photo.png\ndoc:/2/b, c\t.txt\ndoc:/3/raw.unknown\nline\nnext";
+        let Event::Clipboard(exact_plan::EventKind::Paste, text, mut files) =
+            Event::of_host_kind(57, payload).unwrap()
+        else {
+            panic!("paste event")
+        };
+        assert_eq!(text, "line\nnext");
+        assert_eq!(files.len(), 3);
+        assert_eq!(
+            (
+                files[0].path.as_str(),
+                files[0].name.as_str(),
+                files[0].mime.as_str(),
+                files[0].size_unread(),
+                files[0].width,
+                files[0].height,
+                files[0].duration,
+            ),
+            (
+                "doc:/1/photo.png",
+                "photo.png",
+                "image/png",
+                true,
+                None,
+                None,
+                None
+            )
+        );
+        assert_eq!(
+            (
+                files[1].path.as_str(),
+                files[1].name.as_str(),
+                files[1].mime.as_str(),
+                files[1].size_unread(),
+            ),
+            ("doc:/2/b, c\t.txt", "b, c\t.txt", "text/plain", true)
+        );
+        assert_eq!(
+            (
+                files[2].name.as_str(),
+                files[2].mime.as_str(),
+                files[2].size_unread(),
+            ),
+            ("raw.unknown", "application/octet-stream", true)
+        );
+
+        let expected = Value::record(vec![
+            Value::str("line\nnext"),
+            Value::list(vec![
+                Value::str("doc:/1/photo.png"),
+                Value::str("doc:/2/b, c\t.txt"),
+                Value::str("doc:/3/raw.unknown"),
+            ]),
+        ]);
+        assert_eq!(
+            Event::Clipboard(exact_plan::EventKind::Paste, text.clone(), files.clone()).record(),
+            Some(expected.clone())
+        );
+
+        files[0].apply_document_size(4096, false);
+        files[1].apply_document_size(0, true);
+        assert_eq!((files[0].size, files[0].size_unread()), (4096.0, false));
+        assert_eq!(
+            (
+                files[1].mime.as_str(),
+                files[1].size,
+                files[1].size_unread()
+            ),
+            ("", 0.0, false)
+        );
+        assert_eq!(
+            Event::Clipboard(exact_plan::EventKind::Paste, text, files).record(),
+            Some(expected)
         );
     }
 }

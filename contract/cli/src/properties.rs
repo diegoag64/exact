@@ -170,7 +170,7 @@ pub fn check_and_resolve_test_substitutes(
     let plan = match compiled {
         Some(plan) => plan,
         None => {
-            built = crate::compile_path(path).map_err(|e| vec![e])?;
+            built = crate::compile_web_js(path, None, None, false).0?.0;
             &built
         }
     };
@@ -249,8 +249,8 @@ fn check_test_source_faults(
     }
 }
 
-/// Refuse `expect sent` targeting an unknown source, hinting when the test named a
-/// mutation or forgot the `.0` argument index.
+/// Refuse `expect sent` targeting an answerless module send or an unknown source,
+/// hinting when the test named a mutation or forgot the `.0` argument index.
 fn check_test_sent(
     plan: &exact_plan::Plan,
     steps: &[(&str, contract_syntax::Span)],
@@ -276,6 +276,21 @@ fn check_test_sent(
         )
     };
     for &(source, span) in steps {
+        if plan.module_named(source).is_some_and(|row| {
+            row.send
+                && serde_json::from_str::<serde_json::Value>(plan.str(row.substitute))
+                    .is_ok_and(|sub| sub["effect"] == true)
+        }) {
+            debug_assert!(known.contains(source));
+            errors.push(crate::modules::error(
+                "test-sent-source",
+                format!(
+                    "`expect sent {source}`: `{source}` answers nothing: action-statement and data-code calls leave no `state.sent` entry, and `expect sent` reads only what `send m = <source>(…)` sends; check the app's state with `expect state`"
+                ),
+                span,
+            ));
+            continue;
+        }
         if known.contains(source) {
             continue;
         }
@@ -822,6 +837,7 @@ pub fn resolve_test_states_path(
                 value: StateOperand::State(other),
                 span,
             } => {
+                debug_assert!(!name.starts_with('.'));
                 let left = path_type(name, *span)?;
                 let right = path_type(other, *span)?;
                 let valid = match comparison {
@@ -944,14 +960,7 @@ pub fn tests_with_defaults(tests: Vec<TestDecl>, launch: &[Step]) -> Vec<TestDec
         .map(|mut test| {
             // By fact, among the test's own leading launch lines: a `fail
             // fetch` line by its prefix (LLP 1103 D3); a later one is a step.
-            let leading = test
-                .steps
-                .iter()
-                .take_while(|s| contract_syntax::is_launch(s));
-            let own = |l: &Step| leading.clone().any(|s| contract_syntax::same_launch(s, l));
-            let inherited = launch
-                .iter()
-                .filter(|l| !own(l))
+            let inherited = contract_syntax::inherited_launch(launch, &test.steps)
                 .cloned()
                 .collect::<Vec<_>>();
             test.steps = inherited.into_iter().chain(test.steps).collect();

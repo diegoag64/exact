@@ -11,7 +11,8 @@ export { faultOperationError };
 
 const AGENT_ADMITTED = true; // false in a release, as the release gate writes it (agent-gate.mjs, LLP 1069.007 D2)
 
-function parseWebFixtureHeaders(raw, verb) {
+function parseFixtureHeaders(raw, verb, options) {
+  const allowSetCookie = options?.allowSetCookie === true;
   const bad = msg => { throw new Error(`${verb}: ${msg}`); };
   let pairs;
   if (Array.isArray(raw)) {
@@ -32,7 +33,7 @@ function parseWebFixtureHeaders(raw, verb) {
   const checked = [];
   for (const [name, value] of pairs) {
     const lower = name.toLowerCase();
-    if (['set-cookie', 'set-cookie2'].includes(lower))
+    if (!allowSetCookie && ['set-cookie', 'set-cookie2'].includes(lower))
       bad('set-cookie and set-cookie2 headers cannot be exposed on the web host; scope cookie tests to native hosts');
     if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || typeof value !== 'string' || /[^\t\x20-\x7e\x80-\xff]/.test(value))
       bad('invalid header name or value');
@@ -43,11 +44,11 @@ function parseWebFixtureHeaders(raw, verb) {
   return { checked, hasDup };
 }
 
-export function fixtureResponse(response) {
+export function fixtureResponse(response, options) {
   if (!response || !Number.isInteger(response.status) || response.status < 200 || response.status > 599 || [301, 302, 303, 307, 308].includes(response.status)) throw new Error('answer fetch: status must be 200 through 599, excluding redirects');
   if (typeof response.body !== 'string' || new TextEncoder().encode(response.body).length > 64 * 1024) throw new Error('answer fetch: body must be text of at most 64 KiB');
   if ([204, 205, 304].includes(response.status) && response.body) throw new Error('answer fetch: this status takes no body');
-  const { checked, hasDup } = parseWebFixtureHeaders(response.headers, 'answer fetch');
+  const { checked, hasDup } = parseFixtureHeaders(response.headers, 'answer fetch', options);
   const headers = hasDup ? checked.map(([k, v]) => [k, v]) : Object.fromEntries(checked);
   const after = response.afterMs;
   if (after !== undefined && (!Number.isInteger(after) || after < 0 || after > 0xffffffff)) throw new Error('answer fetch: invalid delay in milliseconds');
@@ -169,7 +170,7 @@ export function decodeBase64(input) {
   return new Uint8Array(out);
 }
 
-export function fixtureStream(stream) {
+export function fixtureStream(stream, options) {
   const bad = msg => { throw new Error(`answer stream: ${msg}`); };
   if (!stream || typeof stream !== 'object' || Array.isArray(stream)) bad('fixture must be an object');
   const status = stream.status;
@@ -177,7 +178,7 @@ export function fixtureStream(stream) {
   const streaming = status >= 200 && status <= 299 && status !== 204 && status !== 205;
   const buffered = [204, 205, 304].includes(status) || (status >= 400 && status <= 599);
   if (!streaming && !buffered) bad('redirect and 3xx statuses other than 304 are refused');
-  const { checked, hasDup } = parseWebFixtureHeaders(stream.headers, 'answer stream');
+  const { checked, hasDup } = parseFixtureHeaders(stream.headers, 'answer stream', options);
   const normPairs = [];
   let explicitCt = null;
   for (const [name, value] of checked) {
@@ -303,7 +304,7 @@ function tableFits(entries) {
 }
 
 /** Launch lines are a prefix and optional count; reload also carries left, hits, armed, response/stream/hold and cumulative failureHits. */
-export function parseFaults(spec) {
+export function parseFaults(spec, options) {
   const count = field => {
     if (field === undefined || field === '-') return null;
     if (!/^\d+$/.test(field)) throw new Error(`fail fetch: \`${field}\` is not a count`);
@@ -338,9 +339,9 @@ export function parseFaults(spec) {
         sourceMessage = obj.message;
       }
     } else if (family === 'stream') {
-      stream = fixtureStream(obj.stream);
+      stream = fixtureStream(obj.stream, options);
       if (normMethod === 'HEAD' && stream.steps !== undefined) throw new Error('answer stream: explicit `method HEAD` cannot declare a streaming 2xx schedule');
-    } else if (family === 'fetch' && payload) response = fixtureResponse(obj);
+    } else if (family === 'fetch' && payload) response = fixtureResponse(obj, options);
     const at = entries.findIndex(f => (f.family ?? 'fetch') === family && f.prefix === prefix && f.method === normMethod);
     if (at >= 0) entries.splice(at, 1);
     const hitCount = count(hits) ?? 0;
@@ -377,8 +378,9 @@ function launchTable() {
 }
 
 const state = () => {
-  const s = globalThis.__exactFaults ??= { entries: launchTable(), log: null, pending: [], parked: [] };
+  const s = globalThis.__exactFaults ??= { entries: launchTable(), log: null, pending: [], parked: [], fetches: [] };
   s.parked ??= [];
+  s.fetches ??= [];
   return s;
 };
 const live = f => f.armed && f.left !== 0;
@@ -647,6 +649,147 @@ export const faultMatches = url => AGENT_ADMITTED && state().entries.length > 0 
 
 export const faultMessage = url => `fetch failed (driver fault): ${url}`;
 
+const MAX_CAPTURE_BODY_BYTES = 64 * 1024;
+const CREDENTIAL_HEADERS = new Set(['authorization', 'proxy-authorization', 'cookie']);
+// The platform operations a matched request's capture uses (#3518), taken as this module loads, before app code runs,
+// so an app that replaces one (a `TextEncoder` hook, a typed array's own `byteLength`) changes neither the record nor
+// the answer. A production build writes AGENT_ADMITTED false and takes none.
+const platform = AGENT_ADMITTED ? platformOperations() : null;
+
+function platformOperations() {
+  const uncurry = fn => fn ? Function.prototype.call.bind(fn) : null;
+  const getter = (proto, name) => uncurry(Object.getOwnPropertyDescriptor(proto, name)?.get);
+  const typed = Object.getPrototypeOf(Uint8Array.prototype), view = DataView.prototype;
+  const form = typeof URLSearchParams === 'function' ? URLSearchParams.prototype : null;
+  const encoder = new TextEncoder(), encode = uncurry(TextEncoder.prototype.encode);
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }), decode = uncurry(TextDecoder.prototype.decode);
+  return {
+    encode: text => encode(encoder, text),
+    decode: bytes => decode(decoder, bytes),
+    Uint8: Uint8Array,
+    isView: ArrayBuffer.isView,
+    bufferLength: getter(ArrayBuffer.prototype, 'byteLength'),
+    typedBuffer: getter(typed, 'buffer'), typedOffset: getter(typed, 'byteOffset'), typedLength: getter(typed, 'byteLength'),
+    viewBuffer: getter(view, 'buffer'), viewOffset: getter(view, 'byteOffset'), viewLength: getter(view, 'byteLength'),
+    set: uncurry(Uint8Array.prototype.set),
+    formText: uncurry(form?.toString),
+    formEntries: uncurry(form?.entries),
+    formNext: form && uncurry(Object.getPrototypeOf(new URLSearchParams().entries()).next),
+  };
+}
+
+// A credential header keeps presence only. The map has no prototype, so a header named `__proto__` is kept as natively.
+function captureHeaders(headers) {
+  const out = Object.create(null);
+  for (const [rawName, rawValue] of headers) {
+    const name = String(rawName).toLowerCase();
+    if (CREDENTIAL_HEADERS.has(name)) { out[name] = null; continue; }
+    const val = String(rawValue).replace(/^[ \t]+|[ \t]+$/g, '');
+    out[name] = Object.hasOwn(out, name) ? `${out[name]}, ${val}` : val;
+  }
+  return out;
+}
+
+function captureBodyBytes(bytes) {
+  if (bytes.byteLength > MAX_CAPTURE_BODY_BYTES) return { body: null, bodyOverLimit: true, bodyBytes: bytes.byteLength };
+  try { return { body: platform.decode(bytes) }; }
+  catch { return { body: null, bodyBinary: true, bodyBytes: bytes.byteLength }; }
+}
+
+function captureBodyString(text) {
+  // Every UTF-16 code unit encodes to at least one UTF-8 byte, so skip allocating when length already exceeds the cap.
+  if (text.length > MAX_CAPTURE_BODY_BYTES) return { body: null, bodyOverLimit: true };
+  return captureBodyBytes(platform.encode(text));
+}
+
+function tryUrlSearchParams(value) {
+  const { formText, formEntries, formNext } = platform;
+  if (!formText || typeof value !== 'object' || value === null) return null;
+  let iter;
+  try { iter = formEntries(value); } catch { return null; }
+  try {
+    let minLen = 0, first = true;
+    for (;;) {
+      const step = formNext(iter);
+      if (step.done) break;
+      const pair = step.value;
+      minLen += (first ? 0 : 1) + pair[0].length + 1 + pair[1].length;
+      first = false;
+      if (minLen > MAX_CAPTURE_BODY_BYTES) return { body: null, bodyOverLimit: true };
+    }
+    return captureBodyString(formText(value));
+  } catch {
+    return { body: null, bodyUnreadable: 'URLSearchParams body is not captured' };
+  }
+}
+
+// A BufferSource's bytes, copied through the platform's own getters; null for any other body.
+function tryBinaryBody(value) {
+  const p = platform;
+  if (typeof value !== 'object' || value === null) return null;
+  let buffer = value, byteOffset = 0, byteLength;
+  if (p.isView(value)) {
+    try { buffer = p.typedBuffer(value); byteOffset = p.typedOffset(value); byteLength = p.typedLength(value); }
+    catch { buffer = p.viewBuffer(value); byteOffset = p.viewOffset(value); byteLength = p.viewLength(value); }
+  } else {
+    try { byteLength = p.bufferLength(value); } catch { return null; }
+  }
+  if (byteLength > MAX_CAPTURE_BODY_BYTES) return { body: null, bodyOverLimit: true, bodyBytes: byteLength };
+  try {
+    const bytes = new p.Uint8(byteLength);
+    p.set(bytes, new p.Uint8(buffer, byteOffset, byteLength));
+    return captureBodyBytes(bytes);
+  } catch {
+    return { body: null, bodyUnreadable: 'bytes body is not captured' };
+  }
+}
+
+/** Synchronously snapshot a matched `answer fetch` request from bytes already in memory. Never opens a stream reader,
+ * reads a file or Blob, calls a getter of the app's body or awaits, and never throws: a request it cannot read is
+ * recorded as such, and the fixture answers it as it would unrecorded. */
+export function captureSyncRequest(request, syncBody) {
+  try {
+    const snap = { method: String(request.method).toUpperCase(), headers: captureHeaders(request.headers), body: '' };
+    if (request.body == null) return snap;
+    if (typeof syncBody === 'string') return Object.assign(snap, captureBodyString(syncBody));
+    const known = tryUrlSearchParams(syncBody) ?? tryBinaryBody(syncBody);
+    if (known) return Object.assign(snap, known);
+    // A browser reads these only asynchronously; natively the prelude has made them bytes, which are recorded.
+    let reason = 'stream or Request body is not captured';
+    if (typeof Blob === 'function' && syncBody instanceof Blob) reason = 'Blob or file body is not captured';
+    else if (typeof FormData === 'function' && syncBody instanceof FormData) reason = 'FormData body is not captured';
+    else if (typeof ReadableStream === 'function' && syncBody instanceof ReadableStream) reason = 'ReadableStream body is not captured';
+    return Object.assign(snap, { body: null, bodyUnreadable: reason });
+  } catch {
+    return { unreadable: true };
+  }
+}
+
+export const nextFetchSeq = () => AGENT_ADMITTED && !globalThis.__exactRender
+  ? (globalThis.__exactFetchSeq = (globalThis.__exactFetchSeq ?? 0) + 1)
+  : 0;
+
+export function recordFetch(entry, snapshot, seq) {
+  if (!AGENT_ADMITTED || !entry || !snapshot) return null;
+  const s = state();
+  const method = entry.method === undefined ? undefined : entry.method.toUpperCase();
+  let rec = s.fetches.find(r => r.prefix === entry.prefix && r.method === method);
+  if (rec) {
+    rec.times += 1;
+    if (seq >= rec.lastSeq) { rec.lastSeq = seq; rec.last = snapshot; }
+  } else {
+    rec = { prefix: entry.prefix, ...(method === undefined ? {} : { method }), times: 1, lastSeq: seq, last: snapshot };
+    s.fetches.push(rec);
+  }
+  return rec;
+}
+
+/** `state.fetches` (#3518): each `answer fetch` fixture's count, and with `reveal` its last request. A request may carry
+ * a secret anywhere, so only the test runner's revealed read, which it compares and never prints, sees one. */
+export const fetchesJson = reveal => state().fetches.map(({ lastSeq: _, last, ...rest }) => reveal
+  ? { ...rest, last: last.unreadable ? last : { ...last, headers: { ...last.headers } } }
+  : rest);
+
 /** The table as `state.faults` shows it. */
 export const faultsJson = () => {
   pruneParked();
@@ -768,6 +911,6 @@ export function faultOp(req) {
 
 // The wasm host's staged loader reads the helpers from `exact`.
 if (AGENT_ADMITTED && globalThis.exact) {
-  globalThis.exact.faults = { faultOp, faultsJson, countStreamFailureByPrefix, countStreamCreditByPrefix };
+  globalThis.exact.faults = { faultOp, faultsJson, fetchesJson, countStreamFailureByPrefix, countStreamCreditByPrefix };
   globalThis.exact.drivenCheckpoint = drivenCheckpoint;
 }

@@ -1,6 +1,6 @@
 //! The tests as JSON for the driver (LLP 1012).
 
-use contract_syntax::{DuringOp, Expr, Step, TapForm, TestDecl, TicketAnswer};
+use contract_syntax::{DuringOp, Expr, LayoutOperand, Step, TapForm, TestDecl, TicketAnswer};
 
 /// A JSON string.
 fn q(s: &str, out: &mut String) {
@@ -163,6 +163,45 @@ fn during_json(during: &[DuringOp], s: &mut String) {
     s.push(']');
 }
 
+/// What a `drop` or `dragenter` step carries: `files` always, `items` as `{"type","data"}` objects when there are
+/// any, and `text` and `url` when written (LLP 1094.002 D6)
+fn drag_offer_json(
+    files: &[String],
+    items: &[(String, String)],
+    text: &Option<String>,
+    url: &Option<String>,
+    s: &mut String,
+) {
+    s.push_str("\"files\":[");
+    for (i, file) in files.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        q(file, s);
+    }
+    s.push(']');
+    if !items.is_empty() {
+        s.push_str(",\"items\":[");
+        for (i, (ty, data)) in items.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            s.push_str("{\"type\":");
+            q(ty, s);
+            s.push_str(",\"data\":");
+            q(data, s);
+            s.push('}');
+        }
+        s.push(']');
+    }
+    for (key, value) in [("text", text), ("url", url)] {
+        if let Some(value) = value {
+            s.push_str(&format!(",\"{key}\":"));
+            q(value, s);
+        }
+    }
+}
+
 /// One step as JSON: `{"op":…,…,"line":n}`.
 fn step_json(step: &Step, s: &mut String) {
     let line = step.span().line;
@@ -207,21 +246,27 @@ fn step_json(step: &Step, s: &mut String) {
                 TapForm::Wheel { dx, dy } => {
                     s.push_str(&format!("\"wheel\",\"wheel\":[{dx},{dy}]"))
                 }
-                TapForm::Drop { files, text, url } => {
-                    s.push_str("\"drop\",\"files\":[");
-                    for (i, file) in files.iter().enumerate() {
-                        if i > 0 {
-                            s.push(',');
-                        }
-                        q(file, s);
+                TapForm::Drop {
+                    files,
+                    items,
+                    text,
+                    url,
+                    refused,
+                } => {
+                    s.push_str("\"drop\",");
+                    drag_offer_json(files, items, text, url, s);
+                    if *refused {
+                        s.push_str(",\"refused\":true");
                     }
-                    s.push(']');
-                    for (key, value) in [("text", text), ("url", url)] {
-                        if let Some(value) = value {
-                            s.push_str(&format!(",\"{key}\":"));
-                            q(value, s);
-                        }
-                    }
+                }
+                TapForm::DragEnter {
+                    files,
+                    items,
+                    text,
+                    url,
+                } => {
+                    s.push_str("\"dragenter\",");
+                    drag_offer_json(files, items, text, url, s);
                 }
                 // @ref LLP 1098 D10 — the platform's action, never a press.
                 TapForm::MediaSession { action, seconds } => {
@@ -709,12 +754,19 @@ fn step_json(step: &Step, s: &mut String) {
                 comparison_name(*comparison)
             ));
             match value {
-                contract_syntax::LayoutOperand::Points(n) => s.push_str(&n.to_string()),
-                contract_syntax::LayoutOperand::BoxMeasure { target, dimension } => {
+                LayoutOperand::Points(n) => s.push_str(&n.to_string()),
+                LayoutOperand::BoxMeasure {
+                    target,
+                    dimension,
+                    offset,
+                } => {
                     s.push_str("{\"target\":");
                     q(target, s);
                     s.push_str(",\"dimension\":");
                     q(dimension, s);
+                    if let Some(offset) = offset {
+                        s.push_str(&format!(",\"offset\":{offset}"));
+                    }
                     s.push('}');
                 }
             }
@@ -722,8 +774,13 @@ fn step_json(step: &Step, s: &mut String) {
                 s.push_str(&format!(",\"tolerance\":{tolerance}"));
             }
         }
-        Step::ExpectText { target, value, .. } => {
-            s.push_str("{\"op\":\"expect-text\",\"target\":");
+        Step::ExpectText { target, value, .. } | Step::ExpectName { target, value, .. } => {
+            let subject = if matches!(step, Step::ExpectName { .. }) {
+                "name"
+            } else {
+                "text"
+            };
+            s.push_str(&format!("{{\"op\":\"expect-{subject}\",\"target\":"));
             q(target, s);
             s.push_str(",\"value\":");
             q(value, s);
@@ -849,6 +906,81 @@ fn step_json(step: &Step, s: &mut String) {
                 contract_syntax::StateOperand::State(path) => {
                     s.push_str(",\"state\":");
                     q(path, s);
+                }
+            }
+        }
+        Step::ExpectFetch {
+            prefix,
+            method,
+            check,
+            ..
+        } => {
+            use contract_syntax::{FetchCheck as F, StateComparison as C};
+            s.push_str("{\"op\":\"expect-fetch\",\"prefix\":");
+            q(prefix, s);
+            if let Some(method) = method {
+                s.push_str(",\"method\":");
+                q(method, s);
+            }
+            match check {
+                F::Times { comparison, values } => {
+                    let val = if *comparison == C::In {
+                        serde_json::to_string(values).unwrap()
+                    } else {
+                        values[0].to_string()
+                    };
+                    s.push_str(&format!(
+                        ",\"kind\":\"times\",\"comparison\":\"{}\",\"value\":{val}",
+                        comparison_name(*comparison)
+                    ));
+                }
+                F::Method { comparison, values } => {
+                    let val = if *comparison == C::In {
+                        serde_json::to_string(values).unwrap()
+                    } else {
+                        serde_json::to_string(&values[0]).unwrap()
+                    };
+                    s.push_str(&format!(
+                        ",\"kind\":\"method\",\"comparison\":\"{}\",\"value\":{val}",
+                        comparison_name(*comparison)
+                    ));
+                }
+                F::Body {
+                    path,
+                    comparison,
+                    json,
+                } => {
+                    s.push_str(",\"kind\":\"body\"");
+                    if !path.is_empty() {
+                        s.push_str(",\"path\":");
+                        q(path, s);
+                    }
+                    s.push_str(&format!(
+                        ",\"comparison\":\"{}\",\"value\":{json}",
+                        comparison_name(*comparison)
+                    ));
+                }
+                F::HeaderPresence { name, present } => {
+                    s.push_str(",\"kind\":\"header-presence\",\"header\":");
+                    q(name, s);
+                    s.push_str(&format!(",\"present\":{present}"));
+                }
+                F::HeaderValue {
+                    name,
+                    comparison,
+                    values,
+                } => {
+                    let val = if *comparison == C::In {
+                        serde_json::to_string(values).unwrap()
+                    } else {
+                        serde_json::to_string(&values[0]).unwrap()
+                    };
+                    s.push_str(",\"kind\":\"header\",\"header\":");
+                    q(name, s);
+                    s.push_str(&format!(
+                        ",\"comparison\":\"{}\",\"value\":{val}",
+                        comparison_name(*comparison)
+                    ));
                 }
             }
         }
@@ -1101,6 +1233,23 @@ fn state_literal(value: &Expr, s: &mut String) {
         }
         Expr::None(_) => s.push_str("null"),
         _ => unreachable!("state expectations contain only literals"),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_name_expectation_compares_the_whole_accessible_name() {
+    let parsed =
+        crate::tests("test \"remove\"\n  expect name \"remove\" == \"Remove item\"\n").unwrap();
+    let json: serde_json::Value = serde_json::from_str(&crate::tests_json(&parsed)).unwrap();
+    assert_eq!(
+        json[0]["steps"][0],
+        serde_json::json!({"op": "expect-name", "target": "remove", "value": "Remove item", "line": 2})
+    );
+    for op in ["!=", "contains", ">="] {
+        let source = format!("test \"remove\"\n  expect name \"remove\" {op} \"Remove\"\n");
+        let error = crate::tests(&source).unwrap_err();
+        assert!(error.message.contains("=="), "{error:?}");
     }
 }
 

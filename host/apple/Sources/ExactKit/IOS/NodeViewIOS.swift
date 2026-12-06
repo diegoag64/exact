@@ -33,7 +33,7 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
     var proseMarker: CATextLayer?
     var textLayoutValid = false
     /// Whether a frame has shown it where it is (`Presenter.showed`).
-    var shown = Shown.uncopied
+    var shown = Shown.uncopied, awaitingShown = false
     /// What the host's own writers hid (a covered route, a tab a native control
     /// stands in for, a placement); a `display: none` box is hidden besides, as
     /// CSS removes it with its subtree, or its texts paint at its 0×0 frame's
@@ -107,10 +107,40 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
         storedProps.removeAll(keepingCapacity: true)
         if hadAriaDisabled, let p = presenter { AriaCarriers.note(self, of: p) }
     }
-    /// Set once any UIKit accessibility property has been written on this view, so `NodePool.rebind` skips ObjC associated-object lookups on plain boxes.
-    var a11yTouched = false
+    /// Per-property dirty bits for UIKit accessibility storage, so `NodePool.rebind`
+    /// and `applyProps` skip ObjC associated-object lookups on untouched fields.
+    enum A11yDirty {
+        static let element: UInt8 = 1 << 0
+        static let traits: UInt8 = 1 << 1
+        static let value: UInt8 = 1 << 2
+        static let hint: UInt8 = 1 << 3
+        static let modal: UInt8 = 1 << 4
+        static let expanded: UInt8 = 1 << 5
+        static let labelOrId: UInt8 = 1 << 6
+        static let hidden: UInt8 = 1 << 7
+    }
+    var a11yDirty: UInt8 = 0
+    var a11yTouched: Bool { a11yDirty != 0 }
+    var storedAccessibilityElement = false
+    /// Cached overflow flags updated in `style.didSet`: bit0=clipsOneAxis, bit1=clips, bit2=scrollsX, bit3=scrollsY.
+    var overflowFlags: UInt8 = 0
+    /// Reuse/display flags: associated layoutHits live, `applyStyle` ran once, `NodeLayer.display()` ran, resize needs display, has child NodeViews.
+    var hasLayoutHits = false, styleApplied = false, boxLayerDisplayed = false, boxResizeDisplay = true, hasChildNodes = false
+    var textStyleEpoch: UInt32 = 0
     package var style: NodeStyle = [:] {
-        didSet { if oldValue["display"] != style["display"] { Self.scrollLayoutEpoch &+= 1 } }
+        didSet {
+            textStyleEpoch &+= 1
+            if oldValue["text_decoration_line"] != style["text_decoration_line"] { Self.textTemplateEpoch &+= 1 }
+            if oldValue["display"] != style["display"] { Self.scrollLayoutEpoch &+= 1 }
+            if style.isEmpty { overflowFlags = 0; return }
+            let ox = style["overflow_x"]?.string ?? "visible", oy = style["overflow_y"]?.string ?? "visible"
+            var f: UInt8 = 0
+            if kind != "text" && ((ox == "clip" && oy == "visible") || (ox == "visible" && oy == "clip")) { f |= 1 }
+            if ox == "hidden" || ox == "clip" || oy == "hidden" || oy == "clip" { f |= 2 }
+            if ox == "scroll" || ox == "auto" { f |= 4 }
+            if oy == "scroll" || oy == "auto" { f |= 8 }
+            overflowFlags = f
+        }
     }
     /// Whether the host hid this view, whatever CSS's `display` says: what a
     /// projection or a placement saves and restores, since `isHidden` also
@@ -310,7 +340,7 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
     /// The actual scroll port; a native list supplies its collection view.
     /// `scroll` remains the plain scroller that holds authored children.
     package var scrollView: UIScrollView? { extras?.nativeScrollView ?? scroll }
-    package var scrollsVertically: Bool { ["scroll", "auto"].contains(style["overflow_y"]?.string ?? "") }
+    package var scrollsVertically: Bool { (overflowFlags & 8) != 0 }
     package var ownsScrollDelegate: Bool {
         guard let sv = scrollView else { return false }
         return sv.delegate === (extras?.nativeScrollView == nil ? self : extras?.nativeScrollDelegate)
@@ -342,7 +372,7 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
     package var storedAccessibilityElementsHidden: Bool { super.accessibilityElementsHidden }
     package override var accessibilityElementsHidden: Bool {
         get { super.accessibilityElementsHidden || isEmptyPanelPlaceholder || presenter?.navigation.searchCovers(self) == true }
-        set { super.accessibilityElementsHidden = newValue }
+        set { if newValue { a11yDirty |= A11yDirty.hidden }; super.accessibilityElementsHidden = newValue }
     }
     /// Marked before `becomeFirstResponder` runs: its `focus` handler can
     /// mount an autofocus field, whose pass must see the mark.
@@ -417,24 +447,33 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
             // when its view has some; else the box, named by the Contract.
             return accessibilityExposed && (super.isAccessibilityElement || authoredLabel != nil) && presenter?.session?.natives.speaksForItself(self) != true
         }
-        set { super.isAccessibilityElement = newValue; if newValue { a11yTouched = true } } // as `accessibilityValue`'s
+        set {
+            super.isAccessibilityElement = newValue
+            storedAccessibilityElement = newValue
+            if newValue { a11yDirty |= A11yDirty.element }
+        }
     }
     /// What UIKit holds, which the getter hides for a node that is hidden or native: what a pool rebind clears
-    var heldAccessibilityElement: Bool { super.isAccessibilityElement }
-    // Every writer of what a reused view must not keep marks the view (`a11yTouched`) in its setter, whichever path
+    var heldAccessibilityElement: Bool { storedAccessibilityElement }
+    /// Cached `accessibilityTraits` avoiding UIKit AX runtime lookups on hot paths.
+    var heldAccessibilityTraits: UIAccessibilityTraits {
+        let base: UIAccessibilityTraits = (a11yDirty & A11yDirty.traits) != 0 ? (extras?.storedAccessibilityTraits ?? []) : []
+        return base.union(derivedAccessibilityTraits)
+    }
+    // Every writer of what a reused view must not keep marks its bit in `a11yDirty` in its setter, whichever path
     // writes it (the props, a referenced name, a description's hint, the modal pass), so the props path and a pool
     // rebind clear it: these, `isAccessibilityElement`'s above, and `accessibilityLabel`'s and `accessibilityTraits`'s
     package override var accessibilityValue: String? {
         get { super.accessibilityValue }
-        set { super.accessibilityValue = newValue; if newValue != nil { a11yTouched = true } }
+        set { super.accessibilityValue = newValue; if newValue != nil { a11yDirty |= A11yDirty.value } }
     }
     package override var accessibilityHint: String? {
         get { super.accessibilityHint }
-        set { super.accessibilityHint = newValue; if newValue != nil { a11yTouched = true } }
+        set { super.accessibilityHint = newValue; if newValue != nil { a11yDirty |= A11yDirty.hint } }
     }
     package override var accessibilityViewIsModal: Bool {
         get { super.accessibilityViewIsModal }
-        set { super.accessibilityViewIsModal = newValue; if newValue { a11yTouched = true } }
+        set { super.accessibilityViewIsModal = newValue; if newValue { a11yDirty |= A11yDirty.modal } }
     }
     /// Semantic groups name their contents without combining their accessible elements.
     package override var accessibilityContainerType: UIAccessibilityContainerType {
@@ -527,11 +566,19 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
         // world's canvas they hear a key before the world, and one that
         // prevents it keeps it, as macOS's `routeKey` and the web order them
         // (the platformer's diary, R8).
+        let nodeRef = NodeRef(wrappedValue: self)
         let name = presses.first?.key.map(NodeView.keyName)
         let held = presses.first?.key.map { KeyCodes.held($0.modifierFlags) } ?? ""
-        if !formDisabled, isFirstResponder, let key = presses.first?.key, let name, hardwareKey(key, down: true) || presenter?.controls.roleKey(self, name, held: held) == true || presenter?.controls.radioKey(self, name, held: held) == true { return }
+        if !formDisabled, isFirstResponder, let key = presses.first?.key, let name {
+            if hardwareKey(key, down: true) { return }
+            guard nodeRef.wrappedValue === self else { return }
+            if presenter?.controls.roleKey(self, name, held: held) == true || presenter?.controls.radioKey(self, name, held: held) == true { return }
+            guard nodeRef.wrappedValue === self else { return }
+        }
         if inputCanvas?.canvasInput?.presses(presses, down: true, source: self) == true { return }
+        guard nodeRef.wrappedValue === self else { return }
         if let name, activateKey(name) { return }
+        guard nodeRef.wrappedValue === self else { return }
         super.pressesBegan(presses, with: event)
     }
     package override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -541,7 +588,11 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
         let presses=pressedControls(presses,down:false)
         if presses.isEmpty {return}
         // The release's `keyup` handlers, as `pressesBegan` the down's.
-        if !formDisabled, isFirstResponder, let key = presses.first?.key { _ = hardwareKey(key, down: false) }
+        let nodeRef = NodeRef(wrappedValue: self)
+        if !formDisabled, isFirstResponder, let key = presses.first?.key {
+            _ = hardwareKey(key, down: false)
+            guard nodeRef.wrappedValue === self else { return }
+        }
         if inputCanvas?.canvasInput?.presses(presses, down: false, source: self) != true { super.pressesEnded(presses, with: event) }
     }
     package override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -631,10 +682,15 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
         if let previousHeight = heightHold { heightHold = nil; DispatchQueue.main.async { previousHeight.cancel() } }
         if let prior = swipeHold { swipeHold = nil; DispatchQueue.main.async { prior.cancel() } }
         presenter?.forgetParagraph(self)
+        if let p = presenter, !p.oneAxisClips.isEmpty { p.oneAxisClips.remove(ObjectIdentifier(self)) }
         cancelSurfaceControls()
         invalidateText()
         cachedTextLayout = nil
         dropTextRaster()
+        if let parked = paintExtras?.parkedSvgScene {
+            paintExtras?.parkedSvgScene = nil
+            presenter?.svg?.dropParked(parked)
+        }
         loadGeneration += 1
         presenter?.session?.rasters?.cancel(id)
         buttonRasterView = nil
@@ -643,6 +699,11 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
         clearSymbol()
         image = nil
         video?.invalidate(); video = nil
+        #if os(iOS)
+        if let field { presenter?.dragIn?.fieldInvalidated(field) }
+        if let textArea { presenter?.dragIn?.fieldInvalidated(textArea) }
+        presenter?.dragIn?.dropped(self)
+        #endif
         destroyEmbedded()
         web = nil
         presenter = nil
@@ -662,8 +723,7 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
         // The box's background is the layer's (`applyBoxLayer`), never
         // UIView's: UIKit would reapply its own on a trait change.
         isOpaque = false
-        // A frame change repaints at the new width instead of stretching stale pixels.
-        contentMode = .redraw
+        // Resize repaints are dispatched selectively in `handleBoundsResize(from:)`.
         #if os(iOS)
         // Multiple simultaneous touches reach `PointerRecognizer` on nodes and their descendants (#3002);
         // `pressContact` stays single-pointer in `PointerIOS.swift`.
@@ -718,6 +778,7 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
     package override func didMoveToWindow() {
         presenter?.movingText.remove(id)
         presenter?.noteOwedText(self)
+        presenter?.menus.kept.syncOwed = true
         super.didMoveToWindow()
         if window == nil { pressEpoch &+= 1 }
         ControlBars.moved(self)
@@ -802,6 +863,8 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
         let room = extras?.nativeScrollContentInsets ?? .zero
         let outset = reportedScrollOutset, shift = (scrollView as? ScrollView)?.contentShift ?? .zero
         presenter.onScrolled?(id, Double(scrollView.contentOffset.x + room.left + outset.left - shift.x), Double(scrollView.contentOffset.y + room.top + outset.top - shift.y))
+        let wasDeferred = presenter.scrollPump.deferVisibleTextPaint
+        presenter.scrollPump.deferVisibleTextPaint = true
         presenter.stickies.scrolled(id); presenter.collections.changed(id, user: true, sequenceAdvanced: true)
         #if os(iOS)
         if swipeOwner, scrollView.isTracking { presenter.swipeActions.paintedScrolled(self) }
@@ -811,6 +874,7 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
         presenter.tipsScrolled()
         presenter.videoVisibility?.changed(in: scrollView)
         if presenter.gradientsMove(in: scrollView) { presenter.reaimFixedGradients() }
+        presenter.scrollPump.deferVisibleTextPaint = wasDeferred
         presenter.scrollPump.scrolled(self)
         if presenter.navigation.container === self { presenter.owners.publish() }
         let session = presenter.session
@@ -859,24 +923,6 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
             self.scrollEventQueued = false
             if self.incarnation == token { self.sendScrollEvent() }
         }
-    }
-
-    /// A homography applied to a point (row major, projective).
-    static func map(_ h: [Double], _ p: CGPoint) -> CGPoint {
-        let w = h[6] * p.x + h[7] * p.y + h[8]
-        guard abs(w) > 1e-9 else { return CGPoint(x: CGFloat.infinity, y: CGFloat.infinity) }
-        return CGPoint(x: (h[0] * p.x + h[1] * p.y + h[2]) / w, y: (h[3] * p.x + h[4] * p.y + h[5]) / w)
-    }
-
-    /// The inverse of a 3×3 (row major), or nil when singular.
-    static func invert(_ h: [Double]) -> [Double]? {
-        let (a, b, c, d, e, f, g, hh, i) = (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8])
-        let det = a * (e * i - f * hh) - b * (d * i - f * g) + c * (d * hh - e * g)
-        guard abs(det) > 1e-12 else { return nil }
-        let inv = [e * i - f * hh, c * hh - b * i, b * f - c * e,
-                   f * g - d * i, a * i - c * g, c * d - a * f,
-                   d * hh - e * g, b * g - a * hh, a * e - b * d]
-        return inv.map { $0 / det }
     }
 
     /// A window point in this node's own coordinates — through the surface's
@@ -1088,6 +1134,7 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
         guard let f = boxFilter ?? BoxFilterLink.make?() else { return }
         if f.set(style["filter"]) {
             boxFilter = f
+            if hasOwnBoxShadow { applyBoxLayer() }
             presenter?.boxFilters?.add(self) { [weak self] in self?.renderFilter(fresh: $0) }
             // Before the picture is drawn, which paints them as it draws them: no extension shows beneath a filter (LLP 1123 D13)
             Self.extensionsUnder(self)
@@ -1126,7 +1173,7 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
     /// (`GlassGroups.moving`, boot navigation): no authored reparenting.
     package static var containerMoves = 0
     package override func didMoveToSuperview() {
-        Self.scrollLayoutEpoch &+= 1
+        Self.scrollLayoutEpoch &+= 1; textStyleEpoch &+= 1; presenter?.menus.kept.syncOwed = true
         presenter?.session?.rasters?.destinationsChanged(under: self)
         if Self.containerMoves == 0 { pressEpoch &+= 1; cancelPressContact(reparenting: true); presenter?.unshown(self) } // a new parent: shown elsewhere
         super.didMoveToSuperview()
@@ -1147,6 +1194,8 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
         defer { video?.update(); layoutContent(); applyCssVisibility() }
         let origin = style["transform_origin"]
         let old = style
+        if skipUnchangedStyle(s) { return }
+        styleApplied = true; boxLayerDisplayed = false
         style = s
         #if os(iOS)
         // A scroller's rows are among the writer's inputs: new ones write it again with the batch's others (LLP 1123 D14)
@@ -1188,16 +1237,13 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
     /// Whether the style clips the children (`overflow: hidden` or `clip`); a waiting
     /// scroll clips as its scroll view would. Without a clip box, it is the
     /// layer's `masksToBounds`, except on a scroller drawn into a band (`clipsItself`).
-    package var overflowClips: Bool {
-        let ox = style["overflow_x"]?.string ?? "visible", oy = style["overflow_y"]?.string ?? "visible"
-        return ox == "hidden" || ox == "clip" || oy == "hidden" || oy == "clip" || scrollDormant
-    }
+    package var overflowClips: Bool { (overflowFlags & 2) != 0 || scrollDormant }
 
     func syncScroll() {
-        let ox = style["overflow_x"]?.string ?? "visible", oy = style["overflow_y"]?.string ?? "visible"
-        let scrolls = !isTextControl && ((ox == "scroll" || ox == "auto") || (oy == "scroll" || oy == "auto"))
+        let sx = (overflowFlags & 4) != 0, sy = (overflowFlags & 8) != 0
+        let scrolls = !isTextControl && (sx || sy)
         if scrolls { syncClipBox(false) }
-        ScrollportBars.raise(in: self) // its bars' holder at its padding box as its border moves
+        if extras?.scrollportHolder != nil { ScrollportBars.raise(in: self) }
         if scrolls && scroll == nil && !scrollWaits && !groupedOwner {
             if pageBand != .zero, extras?.nativeScrollView != nil { setPageBand(.zero) } // the list leaving keeps its scrollTop
             if reach != .zero { setReach(.zero) } // the box's own reach, or a native list's, goes as the scroll view comes
@@ -1234,39 +1280,32 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
             }
             forgetReach()
         }
-        scroll?.scrollsX = (ox == "scroll" || ox == "auto")
-        scroll?.scrollsY = (oy == "scroll" || oy == "auto")
-        // UIKit's default indicator is already thin. CSS permits `thin`
-        // to match `auto` on such platforms; `none` only hides the track.
-        // Indicators and deceleration are the app's once a hatch sets them
-        // (LLP 1075.003 §3.5): written when what the style says changes.
-        let snap = snapDeceleration == .fast
-        let sx = ox == "scroll" || ox == "auto"
-        let sy = oy == "scroll" || oy == "auto"
-        let indicators = (style["scrollbar_width"]?.string ?? "auto") != "none"
-        let scrollKey: UInt8 = (snap ? 1 : 0) | (sx ? 2 : 0) | (sy ? 4 : 0) | (indicators ? 8 : 0)
-        if let sv = scrollView, scrollWritten != scrollKey {
-            scrollWritten = scrollKey
-            sv.decelerationRate = snap ? .fast : .normal
-            sv.showsHorizontalScrollIndicator = sx && indicators
-            sv.showsVerticalScrollIndicator = sy && indicators
+        if let sv = scroll { sv.scrollsX = sx; sv.scrollsY = sy }
+        // Indicators and deceleration are the app's once a hatch sets them (LLP 1075.003 §3.5).
+        if let sv = scrollView {
+            let snap = snapDeceleration == .fast
+            let indicators = (style["scrollbar_width"]?.string ?? "auto") != "none"
+            let scrollKey: UInt8 = (snap ? 1 : 0) | (sx ? 2 : 0) | (sy ? 4 : 0) | (indicators ? 8 : 0)
+            if scrollWritten != scrollKey {
+                scrollWritten = scrollKey
+                sv.decelerationRate = snap ? .fast : .normal
+                sv.showsHorizontalScrollIndicator = sx && indicators
+                sv.showsVerticalScrollIndicator = sy && indicators
+            }
+            bindKeyboardDismissal()
         }
-        bindKeyboardDismissal()
-        fitScroll()
+        if scroll != nil { fitScroll() }
         syncShadowClip()
-        syncScrollCorner()
-        // A scroll's children, back out, go where a material holds them.
+        if scroll != nil { syncScrollCorner() }
         if materialView != nil, scroll == nil { rehomeMaterialChildren() }
-        syncGlassGroup()
+        if glassGroupView != nil || storedProps["glassGroup"] != nil { syncGlassGroup() }
         settleVibrancy()
         if columnRecord?.columns.isEmpty == false { layoutColumnRules() }
     }
 
     var scrollWaits: Bool { swipeOwner && !scrollNeeded && !handlers.contains("scroll") && !handlers.contains("scrollend") }
     /// The node's overflow scrolls, and its scroll view is still waiting.
-    package var scrollDormant: Bool {
-        !groupedOwner && !isTextControl && scrollView == nil && (["scroll", "auto"].contains(style["overflow_x"]?.string ?? "") || ["scroll", "auto"].contains(style["overflow_y"]?.string ?? ""))
-    }
+    package var scrollDormant: Bool { !groupedOwner && !isTextControl && scrollView == nil && (overflowFlags & 12) != 0 }
 
     package func needScroll() {
         guard scrollDormant else { return }
@@ -1314,22 +1353,22 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
         else if !sv.scrollsY { sv.alwaysBounceHorizontal = true }
     }
 
-    // Giving the route's bottom cover to its scroller can extend the frame under
-    // the bar. With automatic adjustment off, only the safe area changes.
-    package override func safeAreaInsetsDidChange() {
-        super.safeAreaInsetsDidChange()
-        guard scrollView?.contentInsetAdjustmentBehavior == .never,
+    // Moving an unbanded route scroller into or out of the safe area (or changing an
+    // unadjusted edge scroller's safe area) changes its reported bottom inset.
+    package func notifyRouteCoversForSafeArea() {
+        guard let sv = scrollView,
               let route = ViewPresentation.controllers(for: self, layout: true).lazy.compactMap({ $0 as? any RouteSurface }).first,
-              route.edgeScroll === self else { return }
+              (sv.contentInsetAdjustmentBehavior == .never && route.edgeScroll === self)
+                  || (route.ridingBars.isEmpty && pageBand == .zero && (route.edgeScroll === self || route.collapseScroll === self)) else { return }
         SafeAreaSteps.react(self) { [weak route] in route?.hosting?.coversChanged() }
     }
+
+    package override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); notifyRouteCoversForSafeArea() }
 
     /// Its parts move with its frame: in an animation UIKit has open only if the last frame showed it (`Presenter.moveOrPlace`).
     package override func layoutSubviews() {
         HostPhases.shared.count(.nodeLayouts)
-        if let presenter { presenter.moveOrPlace(self, layOutParts) } else { layOutParts() }
-        // Give a child left alone at depth 0 its depth back once a sublayer joins: Core Animation lays a layer out
-        // whenever its sublayers change, before the next update (CALayer.h `setNeedsLayout`)
+        if Presenter.animationMayBeOpen, let presenter { presenter.moveOrPlace(self, layOutParts) } else { layOutParts() }
         settleAlone()
     }
     private func layOutParts() {

@@ -36,7 +36,12 @@ extension RouteController: RouteSurface {
             self.host?.presenter.session?.log("navigation: route \(self.key) registers \(node.map { "scroller \($0.id)" } ?? "no scroller") on its \(edge) edge")
         }
         if collapseScroll !== top || collapseScrollView !== top?.scrollView {
-            if collapseScroll !== top { log("top", top) }
+            let old = collapseScroll
+            if old !== top {
+                old?.scrollOrigin = 0
+                restingIncomingTop = nil
+                log("top", top)
+            }
             (collapseScroll, collapseScrollView) = (top, top?.scrollView)
             projectContentScrollView(automaticTopScroll, for: .top)
             // UIKit moves a pushed route's large title into the scroller the bar follows only on the bar's next layout
@@ -47,6 +52,7 @@ extension RouteController: RouteSurface {
         // A node that replaced its backend gives the edge its new scroll view
         if contentScrollView(for: .bottom) !== automaticBottomScroll { projectContentScrollView(automaticBottomScroll, for: .bottom) }
         refollowTopEdge()
+        host?.syncScrollOrigin(of: self)
     }
     #endif
 }
@@ -84,6 +90,129 @@ extension NavigationHost: NavigationHosting {
     }
     func padsTop(_ route: any RouteSurface) -> Bool {
         (route as? RouteController).map { padsTop($0) } ?? false
+    }
+
+    func holdsOwnerSample(for route: any RouteSurface) -> Bool {
+        guard let c = route as? RouteController else { return false }
+        if isDeparting(c) || isDismissingModal(c) || c.safeAreaNeedsLayout { return true }
+        // While a stack transition is running, hold if UIKit has not yet flipped the bar to match this route
+        // (an explicit hatch override at rest, when no stack transition runs, samples normally).
+        if stackTransition(for: c) != nil {
+            let nav = c.navigationController ?? c.lastStack
+            let (search, barAbove, _) = barSettlement(for: c, in: nav, departing: false)
+            let barNav = split.flatMap { $0.nested && nav === $0.detail ? $0.list : nil } ?? nav
+            if !search, (barNav?.isNavigationBarHidden ?? true) == barAbove { return true }
+        }
+        return false
+    }
+
+    func syncScrollOrigin(for node: NodeView) {
+        guard presenter.session?.ownerLayout == true else { return }
+        guard let c = controllers.values.first(where: { $0.collapseScroll === node }) else { return }
+        syncScrollOrigin(of: c)
+    }
+
+    /// Whether `sv` is pulled past its resting top (`origin`, or `0` on a transparent/barless route, or
+    /// past its live `adjustedContentInset.top` before `origin` is re-seeded after a configuration change).
+    private static func isStretched(_ sv: UIScrollView, origin: CGFloat, allowZero: Bool) -> Bool {
+        if origin > 0 { return sv.contentOffset.y < -origin - 0.5 }
+        return (allowZero && sv.contentOffset.y < -0.5) || sv.contentOffset.y < -sv.adjustedContentInset.top - 0.5
+    }
+
+    /// Maintains `scrollOrigin` on `c.collapseScroll` under the owner layout (LLP 1123 D9,
+    /// `NavigationCoversIOS` replacement): the resting expanded-title inset, updated at rest at the
+    /// top and held steady across pull-to-refresh stretching and large-title collapse.
+    func syncScrollOrigin(of c: RouteController) {
+        guard presenter.session?.ownerLayout == true, c.surface.window != nil, !c.safeAreaNeedsLayout else { return }
+        let departing = isDeparting(c)
+        let nav = c.navigationController ?? (departing ? c.lastStack : nil)
+        let (search, barAbove, settled) = barSettlement(for: c, in: nav, departing: departing)
+        guard settled, !search, let node = c.collapseScroll, let sv = c.collapseScrollView, sv === node.scrollView else { return }
+        let barless = !barAbove
+        let transparent = RouteGeometry.transparentBar(c.node)
+        let inset = sv.adjustedContentInset.top
+        if c.insetsBarless != barless {
+            c.insetsBarless = barless
+            node.scrollOrigin = 0
+            c.restingIncomingTop = nil
+        }
+        if transparent {
+            node.scrollOrigin = 0
+            return
+        }
+        #if os(tvOS)
+        let inline = true
+        let refreshing = false
+        #else
+        let inline = c.navigationItem.largeTitleDisplayMode != .always || barless
+        let refreshing = sv.refreshControl?.isRefreshing == true
+        #endif
+        guard inset > 0 || barless else { return }
+        if nav?.transitionCoordinator == nil, Self.restsAtTop(sv) {
+            node.scrollOrigin = inset
+        } else if Self.isStretched(sv, origin: node.scrollOrigin, allowZero: barless) || refreshing {
+            // Pulled past its top or refreshing: hold the resting title origin.
+        } else if inline || (node.scrollOrigin == 0 && nav?.transitionCoordinator == nil && sv.contentOffset.y <= -inset + 0.5) {
+            node.scrollOrigin = inset
+        }
+    }
+
+    func filterOwnerUpdate(_ update: inout OwnerUpdateIOS, for route: any RouteSurface, view: UIView, commit: Bool) {
+        guard presenter.session?.ownerLayout == true, let c = route as? RouteController else { return }
+        let departing = isDeparting(c)
+        let nav = c.navigationController ?? (departing ? c.lastStack : nil)
+        let (search, barAbove, settled) = barSettlement(for: c, in: nav, departing: departing)
+        guard let rawTop = update.band?.top, let config = update.configuration else { return }
+        guard let node = c.collapseScroll, let sv = c.collapseScrollView, sv === node.scrollView else {
+            if commit { c.restingIncomingTop = nil }
+            return
+        }
+        guard !search else { return }
+        #if os(iOS)
+        let refreshing = sv.refreshControl?.isRefreshing == true
+        #else
+        let refreshing = false
+        #endif
+        if commit, settled, !c.safeAreaNeedsLayout {
+            // A configuration change while not refreshing invalidates any prior title origin so a stale
+            // portrait/landscape origin cannot misclassify pulls or title expansion in the new configuration.
+            if let prior = c.restingIncomingTop, prior.config != config, !refreshing {
+                node.scrollOrigin = 0
+            }
+            syncScrollOrigin(of: c)
+        }
+        let barless = !barAbove
+        let transparent = RouteGeometry.transparentBar(c.node)
+        let topEffect = update.contributions.reduce(CGFloat(0)) { $0 + $1.effect.top }
+        let incomingTop = max(0, rawTop - topEffect)
+        let stretched = Self.isStretched(sv, origin: node.scrollOrigin, allowZero: barless || transparent)
+        let regionTop = update.barRegions.first.flatMap { $0?.distance }
+        if !stretched && !refreshing {
+            guard commit, settled, !c.safeAreaNeedsLayout else { return }
+            if Self.restsAtTop(sv) || c.restingIncomingTop?.config != config {
+                c.restingIncomingTop = (config, incomingTop, regionTop)
+            } else if let existing = c.restingIncomingTop, existing.config == config {
+                let bestRegion = regionTop.map { r in existing.regionTop.map { max($0, r) } ?? r } ?? existing.regionTop
+                c.restingIncomingTop = (config, max(existing.top, incomingTop), bestRegion)
+            }
+            return
+        }
+        guard let resting = c.restingIncomingTop, resting.config == config, incomingTop > resting.top else {
+            return
+        }
+        let excess = incomingTop - resting.top
+        update.band?.top = resting.top + topEffect
+        if view.insetsLayoutMarginsFromSafeArea, var margins = update.margins {
+            margins.root.top = max(0, margins.root.top - excess)
+            update.margins = margins
+        }
+        if !update.chain.isEmpty, let top = update.chain[0].target.insets?.top {
+            update.chain[0].target.insets?.top = max(0, top - excess)
+        }
+        if var region = update.barRegions.first ?? nil, let restingRegion = resting.regionTop, region.distance > restingRegion {
+            region.distance = restingRegion
+            update.barRegions[0] = region
+        }
     }
     func searchResultsParent(of view: UIView) -> NodeView? {
         #if os(iOS)
@@ -466,6 +595,23 @@ extension NavigationHost: NavigationHosting {
         }
         return nil
     }
+
+    /// The displayed control can sit beside the tab bar, outside `nav.toolbar`.
+    func bottomToolbarControl(_ item: UIBarButtonItem, in nav: UINavigationController) -> (UIView, CGRect)? {
+        guard !nav.isToolbarHidden, !item.isHidden, let window = nav.viewIfLoaded?.window,
+              let frame = item.frame(in: window), !frame.isEmpty,
+              let hit = window.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil),
+              hit.isDescendant(of: nav.tabBarController?.view ?? nav.view),
+              barTop(nav).map({ !hit.isDescendant(of: $0.view) }) == true else { return nil }
+        let control = sequence(first: hit, next: \.superview).first { view in
+            guard view is UIControl else { return false }
+            if let id = view.accessibilityIdentifier, !id.isEmpty { return id == item.accessibilityIdentifier }
+            let rect = view.convert(view.bounds, to: window)
+            return abs(rect.midX - frame.midX) < 1 && abs(rect.midY - frame.midY) < 1
+                && abs(rect.width - frame.width) < 1 && abs(rect.height - frame.height) < 1
+        }
+        return control.map { ($0, window.convert(frame, to: $0)) }
+    }
     #elseif EXACT_AGENT
     func barButtonItem(_ node: NodeView) -> (bar: UINavigationBar, item: UIBarButtonItem, of: UINavigationItem)? { nil }
     #endif
@@ -485,21 +631,9 @@ extension NavigationHost: NavigationHosting {
     /// its overflow menu.
     func barItem(_ node: NodeView) -> Result<(bar: UIView, item: CGRect), BarItemMissing>? {
         #if os(iOS)
-        if let (item, nav) = bottomItem(node.id), let window = nav.viewIfLoaded?.window {
-            guard !item.isHidden,
-                  let frame = item.frame(in: window), !frame.isEmpty,
-                  let hit = window.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil),
-                  hit.isDescendant(of: nav.tabBarController?.view ?? nav.view),
-                  barTop(nav).map({ !hit.isDescendant(of: $0.view) }) == true else { return .failure(BarItemMissing()) }
-            let control = sequence(first: hit, next: \.superview).first { view in
-                guard view is UIControl else { return false }
-                if let id = view.accessibilityIdentifier, !id.isEmpty { return id == item.accessibilityIdentifier }
-                let rect = view.convert(view.bounds, to: window)
-                return abs(rect.midX - frame.midX) < 1 && abs(rect.midY - frame.midY) < 1
-                    && abs(rect.width - frame.width) < 1 && abs(rect.height - frame.height) < 1
-            }
-            guard let control else { return .failure(BarItemMissing()) }
-            return .success((control, window.convert(frame, to: control)))
+        if let (item, nav) = bottomItem(node.id) {
+            guard let (control, frame) = bottomToolbarControl(item, in: nav) else { return .failure(BarItemMissing()) }
+            return .success((control, frame))
         }
         guard let (bar, item, navigationItem) = barButtonItem(node) else { return nil }
         // UIKit gives an item in the menu the button's frame, but none where it places a vertical bar (the iPhone Duo)

@@ -41,6 +41,32 @@ impl NodeInst {
         self.bound(plan, sites, BindingKind::Style, style as u16)
     }
 
+    /// [`Self::bound_style`], or over it what the `@media` rows that matched
+    /// when the node was last styled gave (`emit_media`): the row the node's
+    /// style holds before its kernel node can say.
+    pub(super) fn styled(
+        &self,
+        plan: &Plan,
+        sites: &SiteIndex,
+        style: exact_kernel::StyleId,
+    ) -> Option<Value> {
+        let matched = self
+            .rare
+            .as_ref()
+            .map_or(&[][..], |r| r.media_mask.as_slice());
+        let rules = plan.media_for(self.node).iter().zip(matched);
+        let constants = sites.constants.borrow();
+        let media = (rules.filter(|(_, on)| **on))
+            .flat_map(|(m, _)| m.bindings.iter())
+            .filter(|b| {
+                let row = plan.binding(*b);
+                row.kind == BindingKind::Style && row.id == style as u16
+            })
+            .filter_map(|b| constants.get(&b.0).cloned())
+            .last();
+        media.or_else(|| self.bound_style(plan, sites, style))
+    }
+
     /// The value a prop binding last emitted.
     pub(super) fn bound_prop(
         &self,
@@ -178,7 +204,7 @@ impl NodeInst {
                 }
             }
             Ok(_) => {}
-            Err(bridge::BridgeError::Style(_) | bridge::BridgeError::StyleKind { .. }) => {
+            Err(e @ (bridge::BridgeError::Style(_) | bridge::BridgeError::StyleKind { .. })) => {
                 let style = exact_kernel::StyleId::from_bit(binding.id as u32)
                     .expect("known to the bridge");
                 let mut mask = exact_kernel::StyleMask::default();
@@ -189,7 +215,20 @@ impl NodeInst {
                     written: binding.written,
                 });
                 let name = style.name().replace('_', "-");
-                u.notes.push(super::invalid(self.view, &name, value));
+                let line = super::invalid(self.view, &name, value);
+                if matches!(
+                    e,
+                    bridge::BridgeError::Style(
+                        exact_kernel::StyleValueError::BadAnchorInset { .. }
+                    )
+                ) {
+                    u.notes.push(format!(
+                        "{}: {line}",
+                        exact_kernel::position_try::anchor::BOUND_ANCHOR
+                    ));
+                } else {
+                    u.notes.push(line);
+                }
             }
             Err(e) => return Err(InstanceError::Bridge(e)),
         }

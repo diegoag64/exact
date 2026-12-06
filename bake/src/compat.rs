@@ -48,7 +48,9 @@ pub const GPU_MODULE_ABI: u32 = 1;
 /// admitted secret names before the store snapshot (LLP 1048.000 D9), two-way
 /// sockets (LLP 1016.003), cache-mode tag 12 (LLP 1162 D4), stream
 /// protocol names (LLP 1016.000), preload-name tag 13 (LLP 1162.000 D1),
-/// prefetch tag 14 (D5) and held-mark tag 15 (LLP 1016.000 D9).
+/// prefetch tag 14 (D5), held-mark tag 15 (LLP 1016.000 D9), request and
+/// stream idle deadline tags 19 and 20 (LLP 1016 D4, LLP 1016.000 D11), and
+/// the host's call id on operations 3 and 4 (LLP 1029.000 §3, #3534).
 pub(crate) const RUST_ABI: u32 = exact_logic_abi::ABI;
 /// The domain separator over the canonical inputs.
 const DOMAIN: &str = "exact2 compatibility id v1\n";
@@ -148,6 +150,9 @@ impl Compat {
     }
 }
 
+#[path = "compat_signing.rs"]
+mod signing;
+pub use signing::{appdrop_origin_json, check_appdrop_signing_json};
 #[path = "compat_sources.rs"]
 mod sources;
 pub use sources::{
@@ -155,6 +160,22 @@ pub use sources::{
     compatibility_id_sources_with_entries,
 };
 pub(crate) use sources::{Compiled, Sources};
+
+/// Refuses a plan that runs `scrollBy(x, y)` for a host that does not run it
+/// (LLP 1010 §6.5).
+pub(crate) fn refuse_unrun_commands<'a>(
+    plans: impl IntoIterator<Item = &'a exact_plan::Plan>,
+    platform: &str,
+) -> Result<(), String> {
+    if matches!(platform, "ios" | "macos" | "tvos" | "watchos" | "apple")
+        && plans
+            .into_iter()
+            .any(exact_runner::uses::runs_document_scroll_by)
+    {
+        return Err("`scrollBy(x, y)` is unavailable on Apple hosts".into());
+    }
+    Ok(())
+}
 
 /// `deploy.store.<platform>`, but `"0"` for a Mac App Store build (`EXACT_APPSTORE`,
 /// which `host/apple/build.mjs --appstore` sets): App Review Guideline 2.4.5(vii)
@@ -175,7 +196,7 @@ pub(crate) fn store_level_of(manifest: &Manifest, platform: &str, appstore: bool
 
 pub(crate) fn compatibility_id_inner(
     app_dir: &Path,
-    (platform, target): (&str, &str),
+    (requested_platform, target): (&str, &str),
     manifest: &Manifest,
     grants: Option<&str>,
     rust_grants: Option<&str>,
@@ -191,7 +212,7 @@ pub(crate) fn compatibility_id_inner(
     let platform = if target.contains("android") {
         "android"
     } else {
-        platform
+        requested_platform
     };
     // A receipt that does not say links the executor: it cannot be shown unneeded.
     let host_work =
@@ -295,6 +316,19 @@ pub(crate) fn compatibility_id_inner(
     let out = std::env::var_os("OUT_DIR").map(std::path::PathBuf::from);
     let other = crate::icon_rules::shipped(app_dir, plan, out.as_deref())?;
     let ships = other.as_ref().or(plan);
+    check_composition(
+        app_dir,
+        platform,
+        ships
+            .into_iter()
+            .chain(entries.values().map(|entry| &entry.plan)),
+    )?;
+    refuse_unrun_commands(
+        ships
+            .into_iter()
+            .chain(entries.values().map(|entry| &entry.plan)),
+        requested_platform,
+    )?;
     // From the plan that ships, which the APK's build reads: a TypeScript
     // bake's marks the resources its module answers, which link the host's
     // I/O, and the `app.contract` plan alone does not.
@@ -320,14 +354,17 @@ pub(crate) fn compatibility_id_inner(
     }
     crate::icon_rules::apply(&mut compat, ships, entries)?;
     crate::atom_faces::apply(&mut compat, ships, entries);
+    let shipped = || ships.into_iter().chain(entries.values().map(|e| &e.plan));
+    if shipped().any(exact_runner::viewport::plan_reads_fullscreen) {
+        compat.inputs["viewportFullscreen"] = serde_json::json!(true);
+        compat.id = compatibility_digest(&compat.inputs);
+    }
+    if shipped().any(exact_plan::Plan::needs_extended_event_records) {
+        compat.inputs["eventRecordFields"] = serde_json::json!(true);
+        compat.id = compatibility_digest(&compat.inputs);
+    }
     if !target.contains("watchos") {
-        crate::icon_rules::raster_inputs(
-            app_dir,
-            &mut compat.inputs,
-            ships
-                .into_iter()
-                .chain(entries.values().map(|entry| &entry.plan)),
-        )?;
+        crate::icon_rules::raster_inputs(app_dir, &mut compat.inputs, shipped())?;
         compat.id = compatibility_digest(&compat.inputs);
     }
     if let Some(plan) = plan {
@@ -353,6 +390,30 @@ pub(crate) fn compatibility_id_inner(
         )?;
     }
     Ok(compat)
+}
+
+pub(crate) fn check_composition<'a>(
+    app: &Path,
+    platform: &str,
+    plans: impl IntoIterator<Item = &'a exact_plan::Plan>,
+) -> Result<(), String> {
+    use exact_plan::EventKind::{Compositionend, Compositionstart};
+    if platform != "web" {
+        let names: std::collections::BTreeSet<_> = plans
+            .into_iter()
+            .flat_map(|plan| &plan.handlers)
+            .filter(|handler| matches!(handler.event, Compositionend | Compositionstart))
+            .map(|handler| handler.event.name())
+            .collect();
+        if !names.is_empty() {
+            return Err(format!(
+                "{}: {platform} does not support {}",
+                app.display(),
+                names.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The faced tools compiled into this binary's doors (LLP 1133.023 D8, LLP 1111.000 D1).
@@ -425,7 +486,9 @@ fn localizations(platform: &str, compat: &mut Compat) {
     }
 }
 
-pub(crate) fn compatibility_digest(inputs: &serde_json::Value) -> String {
+/// The compatibility id of an inputs object: 16 bytes of domain-separated
+/// SHA-256 over its canonical JSON, lowercase hex (LLP 1030 D3a).
+pub fn compatibility_digest(inputs: &serde_json::Value) -> String {
     let mut canon = String::new();
     canonical(inputs, &mut canon);
     let mut h = Sha256::new();
@@ -446,6 +509,7 @@ pub(crate) fn commands_digest() -> String {
             "playSounds" => "1:4|5|6",
             "playSound" => "6",
             "sendMIDI" => "3",
+            "scrollBy" => "2|3",
             "scrollIntoView" => "4|7",
             "saveFile" => "3|4",
             _ => "positional",
@@ -512,20 +576,36 @@ pub(crate) fn compatibility_with_trust(
             "the Windows host has no update store; set deploy.store.windows to \"0\"".into(),
         );
     }
-    let keys = if binary_only {
-        Value::Null
-    } else {
-        manifest.keys()?
+    // Validate any declared key table and reject composite roots with any
+    // declared AppDrop origin before deciding whether this platform embeds
+    // keys or which channel it selects; resolve `"appdrop"`'s key id only when
+    // this build actually selects `"appdrop"` (LLP 1026 D11).
+    let declared_keys = manifest.keys()?;
+    let declared_root = match declared_keys {
+        Some(map) => exact_update::TrustRoot::parse_json_object("deploy.signing.keys", map)?,
+        None => exact_update::TrustRoot::empty(),
+    };
+    if signing::declares_appdrop(manifest) {
+        signing::refuse_composite_appdrop(&declared_root)?;
+    }
+    let (keys, trust_root) = match declared_keys {
+        Some(map) if !binary_only => (Value::Object(map.clone()), declared_root),
+        _ => (Value::Null, exact_update::TrustRoot::empty()),
     };
     let (channel, origin) = if binary_only {
         (String::new(), None)
     } else {
-        manifest.channel()?
+        let (channel, raw_origin) = manifest.channel();
+        let origin = match raw_origin.as_deref() {
+            Some("appdrop") => Some(signing::appdrop_origin(manifest, &trust_root)?),
+            _ => raw_origin,
+        };
+        (channel, origin)
     };
     if trust == "production"
         && (store != "0" || origin.is_some())
         && !binary_only
-        && keys.as_object().is_none_or(|keys| keys.is_empty())
+        && trust_root.is_empty()
     {
         return Err("production updater requires deploy.signing.keys with at least one verification key; use EXACT_UPDATE_TRUST=development only for a development artifact".into());
     }
@@ -681,6 +761,8 @@ pub(crate) fn compatibility_with_trust(
             inputs["capabilities"]["defaultMediaArtwork"] = cover.clone();
         }
     }
+    let share_target = manifest.share_target_on(module_platform)?;
+    let raw_share_target = manifest.json.get("share_target").filter(|t| !t.is_null());
     if platform == "android" {
         if let Some(schemes) = manifest.json.pointer("/open_url/schemes") {
             inputs["capabilities"]["openUrlSchemes"] = schemes.clone();
@@ -694,6 +776,9 @@ pub(crate) fn compatibility_with_trust(
         if let Some(locales) = host.get("locales") {
             inputs["androidLocales"] = locales.clone();
         }
+        if raw_share_target.is_some() && share_target.is_none() {
+            inputs["shareTarget"] = Value::Bool(false);
+        }
     }
     // A variant's base identity, which a Rust source naming its own id names
     // (LLP 1030.008 D2); absent otherwise, so no other app's id moves.
@@ -701,9 +786,16 @@ pub(crate) fn compatibility_with_trust(
         inputs["variant"] = variant.clone();
     }
     if matches!(platform, "macos" | "ios") {
-        // A share target's claim is `ExactSharing`'s (LLP 1133.024), which
-        // the composition links for it; an app without one has no key.
-        if let Some(target) = manifest.json.get("share_target").filter(|t| !t.is_null()) {
+        // Absent `shareTarget` keeps origin/main's meaning on every target (none on Apple,
+        // default registration on Android): `hosts` changes compatibility only when it excludes
+        // `ios`/`macos` (dropping `shareTarget`) or `android` (recording `shareTarget: false`),
+        // and leaves `tvos`/`watchos` on their base encoding (LLP 1133.024 D1).
+        let effective = if matches!(module_platform, "ios" | "macos") {
+            share_target
+        } else {
+            raw_share_target
+        };
+        if let Some(target) = effective {
             inputs["shareTarget"] = Value::Bool(true);
             if target.get("claim").and_then(Value::as_str) == Some("acknowledged") {
                 inputs["shareTargetClaim"] = Value::String("acknowledged".into());
@@ -1235,17 +1327,19 @@ fn gpu_surfaces(app_dir: &Path, manifest: &Manifest) -> Result<serde_json::Value
         println!("cargo:rerun-if-changed={}", gate.display());
     }
     let code = r#"
+        import {readFileSync} from 'node:fs';
         import {pathToFileURL} from 'node:url';
         const {shaderFiles,shaderRoots,shaderPreludeFiles} = await import(pathToFileURL(process.argv[1]));
-        const app={dir:process.argv[2],manifest:JSON.parse(process.argv[3])};
+        const app={dir:process.argv[2],manifest:JSON.parse(readFileSync(0,'utf8'))};
         process.stdout.write(JSON.stringify({roots:[...shaderRoots(app),...shaderPreludeFiles(app)],files:[...shaderFiles(app)].map(([name,bytes])=>[name,bytes.toString('utf8')])}));
     "#;
-    let result = crate::bun()
+    let manifest_json = crate::shader_manifest_json(manifest);
+    let mut command = crate::bun();
+    command
         .args(["--input-type=module", "-e", code])
         .arg(gate)
-        .arg(app_dir)
-        .arg(manifest.json.to_string())
-        .output()
+        .arg(app_dir);
+    let result = crate::bun_output_with_stdin(&mut command, manifest_json.as_bytes())
         .map_err(|e| format!("shader inventory: {}", crate::bun_error(e)))?;
     if !result.status.success() {
         return Err(format!(
@@ -1340,8 +1434,18 @@ mod alternate_icons_tests;
 #[path = "compat_file_handlers_tests.rs"]
 mod file_handlers_tests;
 #[cfg(test)]
+#[path = "compat_share_target_tests.rs"]
+mod share_target_tests;
+#[cfg(test)]
+#[path = "compat_viewport_tests.rs"]
+mod viewport_tests;
+#[cfg(test)]
 #[path = "compat_watch_sync_tests.rs"]
 mod watch_sync_tests;
 #[cfg(test)]
 #[path = "compat_windows_tests.rs"]
 mod windows_tests;
+
+#[cfg(test)]
+#[path = "compat_signing_tests.rs"]
+mod signing_tests;

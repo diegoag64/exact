@@ -329,6 +329,8 @@ pub(crate) fn check_component(
         }
         ct.actions.push(params);
     }
+    let names = crate::actions::Names::new(c);
+    super::mutations::type_then_replies(c, &names, &mut ct, sink);
     // Derives, then the slots action writes type, until neither changes: a
     // state `none` or `[]` declares is typed by its first write, and what
     // reads it (a derive, a view head, a handler's or a resource's
@@ -373,7 +375,6 @@ pub(crate) fn check_component(
     // Row initializers have just resolved the lifted child slots. Curried
     // action-prop arguments must see those types too, not the earlier scope.
     let scope = types.component_scope(c, &ct);
-    let names = crate::actions::Names::new(c);
     let mut miscounted = Vec::new();
     sink.keep_unit(refine_params_from_view(
         &c.view,
@@ -508,6 +509,7 @@ pub(crate) fn check_component(
                     shapes,
                     &r.name,
                     p.span,
+                    None,
                 ) {
                     for e in errors {
                         sink.push(e);
@@ -592,7 +594,7 @@ pub(crate) fn check_component(
     // to preserve action invocation diagnostics (LLP 1006 §3).
     let scope = types.component_scope(c, &ct);
     if owners.is_none() {
-        for b in &c.provides {
+        for b in c.provides.iter().chain(&c.exposes) {
             sink.keep(infer(&b.expr, &scope, shapes));
         }
     }
@@ -721,6 +723,7 @@ fn expression_call(c: &Component, name: &str) -> Option<Span> {
         .iter()
         .chain(&c.states)
         .chain(&c.provides)
+        .chain(&c.exposes)
         .find_map(|b| in_expr(&b.expr, name))
         .or_else(|| in_nodes(&c.view, name))
 }
@@ -757,6 +760,8 @@ pub(crate) fn handler_attr(name: &str) -> bool {
             | "paste"
             | "selectionchange"
             | "beforeinput"
+            | "compositionstart"
+            | "compositionend"
             | "beforeunload"
             | "midimessage"
             | "wheel"
@@ -931,7 +936,11 @@ fn refine_params_from_view(
                                             "`{}` expects `{}`, given `{t}`{}{}",
                                             shown(name),
                                             ct.actions[ai][i],
-                                            super::enums::rejection(&ct.actions[ai][i], arg),
+                                            super::enums::rejection(
+                                                &ct.actions[ai][i],
+                                                arg,
+                                                shapes
+                                            ),
                                             super::records::nominal_note(
                                                 &ct.actions[ai][i],
                                                 &t,
@@ -983,6 +992,8 @@ fn refine_params_from_view(
                             }
                             "change"
                             | "input"
+                            | "compositionstart"
+                            | "compositionend"
                             | "key"
                             | "keycapture"
                             | "keyup"
@@ -1263,7 +1274,7 @@ pub(crate) fn state_type(s: &Binding, scope: &Scope, shapes: &Shapes) -> Result<
         id: "type-state-initializer",
         message: format!(
             "{}{}",
-            super::enums::initializer_error(&s.name, &declared, value, &t),
+            super::enums::initializer_error(&s.name, &declared, value, &t, shapes),
             super::records::nominal_note(&declared, &t, shapes)
         ),
         span: value.span(),

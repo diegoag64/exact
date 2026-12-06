@@ -87,6 +87,7 @@ impl Request {
             http: HttpScheduling::Independent { max_response_bytes },
             continuation: None,
             independent_continuation: None,
+            fetch_body_pull: None,
             local: false,
             storage: None,
             surface: None,
@@ -117,6 +118,7 @@ impl Request {
             due_ms: None,
             wake_ms: None,
             fetch: None,
+            call: Default::default(),
         }
     }
 

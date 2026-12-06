@@ -166,6 +166,8 @@ pub struct Uses {
     /// How many times generated code named one of budget.js's: a body
     /// that named none cannot trap.
     pub metered: usize,
+    /// Whether any evaluation in this plan can throw a commit-refusing trap.
+    pub commit_trap: bool,
     /// Module-scope constants, by name: JavaScript built once from the plan
     /// that many sites share (LLP 1071 §7, generated code at scale).
     pub consts: BTreeMap<String, String>,
@@ -362,6 +364,7 @@ pub fn evaluated(f: String, scope: &Scope, before: usize, uses: &mut Uses) -> St
         return f;
     }
     let guard = uses.budget("$E");
+    uses.commit_trap = true;
     let (head, body) = f.split_once("=>").expect("function");
     let body = if body.starts_with('{') {
         body[1..body.len() - 1].to_string()
@@ -693,7 +696,8 @@ impl<'a> TernaryScan<'a> {
                 | Opcode::Command
                 | Opcode::Refresh
                 | Opcode::Return
-                | Opcode::Send => return None,
+                | Opcode::Send
+                | Opcode::CallFn => return None,
             }
             i += 1;
         }
@@ -1196,11 +1200,12 @@ impl Translator<'_> {
                         .to_string();
                     let args = self.popn(x.args[1] as usize)?;
                     self.flush();
-                    // The app's chosen language lands with the action's
-                    // writes (chosen.js, imported by a plan that runs it).
-                    if name == "setLocale" {
-                        self.out
-                            .push_str(&format!("$setLocale({});", args.join(",")));
+                    // The app's chosen language (chosen.js) and a reset (persist.js)
+                    // land with the action's writes, imported by a plan that runs them.
+                    if name == "setLocale" || name == "@forget" {
+                        let f = name.trim_start_matches('@');
+                        self.out.push_str(&format!("${f}({});", args.join(",")));
+                        self.uses.commands.insert(name);
                     } else {
                         self.uses.commands.insert(name.clone());
                         let c = self.uses.rt("C");
@@ -1284,6 +1289,7 @@ impl Translator<'_> {
                     let np = self.uses.budget("NP");
                     self.push(format!("{np}([{}],{})", f.join(","), x.pc))
                 }
+                Opcode::CallFn => return Err("CallFn is not supported".into()),
             }
             i += 1;
         }
@@ -1488,3 +1494,7 @@ mod tests {
         assert!(js.contains("x_join"), "{js}");
     }
 }
+
+#[cfg(test)]
+#[path = "code_tests.rs"]
+mod call_fn_tests;

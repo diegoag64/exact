@@ -29,7 +29,7 @@ pub use hooks::Hooks;
 /// The buffers and the host behind the exports.
 pub struct Bridge<D: DataSource> {
     document_owner: u64,
-    host: Option<Host<D>>,
+    pub(crate) host: Option<Host<D>>,
     region: Option<crate::content_region::ContentRegionRegistration>,
     prepared: Option<PreparedHost<D>>,
     painted: bool,
@@ -63,7 +63,7 @@ pub struct Bridge<D: DataSource> {
     start_on_frame: bool,
     /// The session's app module (LLP 1067.000 Q6): installed into each
     /// activated source's native slot, so it outlives activations.
-    app_module: Option<exact_runner::NativeHandler>,
+    app_module: crate::app_module::Later,
     app_call: Option<exact_runner::NativeCall>,
     binding_observer: Option<exact_runner::Announce>,
     binding_target: Option<(usize, usize)>,
@@ -93,6 +93,9 @@ pub struct Bridge<D: DataSource> {
     /// Whether retiring list rows are rebound to new items, for every boot (`set_row_reuse`).
     row_reuse: bool,
     binary_wire: bool,
+    /// Decoded static embedded plan cached across `plan_launch_viewport_flags`
+    /// and the immediately following `boot_bytes` (consumed once at boot).
+    pub(super) decoded_static_plan: Option<(usize, usize, exact_plan::Plan)>,
     input: Vec<u8>,
     output: Vec<u8>,
 }
@@ -133,7 +136,7 @@ impl<D: DataSource> Bridge<D> {
             no_io_waker: None,
             launch: None,
             start_on_frame: false,
-            app_module: None,
+            app_module: crate::app_module::Later::new(),
             app_call: None,
             binding_observer: None,
             binding_target: None,
@@ -151,6 +154,7 @@ impl<D: DataSource> Bridge<D> {
             native_timers: false,
             row_reuse: false,
             binary_wire: false,
+            decoded_static_plan: None,
             input: Vec::new(),
             output: Vec::new(),
         }
@@ -455,6 +459,7 @@ impl<D: DataSource> Bridge<D> {
         width: f32,
         height: f32,
     ) -> u32 {
+        self.decoded_static_plan = None;
         if let Some(refusal) = self.refuse_analysis() {
             return refusal;
         }
@@ -482,7 +487,8 @@ impl<D: DataSource> Bridge<D> {
             return refusal;
         }
         let Some(delivery) = self.delivery else {
-            return self.boot_bytes(PlanBytes::Static(embedded), data(), hooks, width, height);
+            let plan = self.take_static_plan(embedded);
+            return self.boot_bytes(plan, data(), hooks, width, height);
         };
         let selected = (delivery.selected_plan)();
         if let Some((entry, bytes)) = selected {
@@ -502,11 +508,24 @@ impl<D: DataSource> Bridge<D> {
             match source.and_then(|source| {
                 self.boot_fresh(PlanBytes::Copied(&bytes), source, hooks, width, height)
             }) {
-                Ok(batch) => return self.emit(batch),
+                Ok(batch) => {
+                    self.decoded_static_plan = None;
+                    return self.emit(batch);
+                }
                 Err(e) => (delivery.entry_refused)(&entry, &e),
             }
         }
-        self.boot_bytes(PlanBytes::Static(embedded), data(), hooks, width, height)
+        let plan = self.take_static_plan(embedded);
+        self.boot_bytes(plan, data(), hooks, width, height)
+    }
+
+    fn take_static_plan(&mut self, embedded: &'static [u8]) -> PlanBytes<'static> {
+        if let Some((ptr, n, plan)) = self.decoded_static_plan.take() {
+            if ptr == embedded.as_ptr() as usize && n == embedded.len() {
+                return PlanBytes::Decoded(plan);
+            }
+        }
+        PlanBytes::Static(embedded)
     }
 
     /// What the update store has to say, into this runtime's runner (LLP
@@ -545,7 +564,7 @@ impl<D: DataSource> Bridge<D> {
     fn adopt_app_module(&self) {
         if let Some(host) = &self.host {
             let slot = host.native_slot();
-            slot.host(self.app_module.clone());
+            slot.host(self.app_module.handler());
             slot.host_call(self.app_call.clone());
         }
     }
@@ -896,7 +915,7 @@ impl<D: DataSource> Bridge<D> {
             });
             return self.emit(out);
         }
-        let event = match kind {
+        let mut event = match kind {
             // A press, with the modifiers held as a chord prefix (gallery F20).
             0 => {
                 let Some(event) = Event::press(&payload) else {
@@ -995,7 +1014,10 @@ impl<D: DataSource> Bridge<D> {
             _ => return self.refuse(&format!("unknown event kind {kind}")),
         };
         let out = match self.host.as_mut() {
-            Some(h) => h.dispatch_at(view, event.acted(act), now_ms),
+            Some(h) => {
+                crate::documents::size_event(&mut event, self.document_owner);
+                h.dispatch_at(view, event.acted(act), now_ms)
+            }
             None => not_booted(),
         };
         self.emit(out)
@@ -1439,6 +1461,10 @@ mod canvas_image_tests;
 #[cfg(test)]
 #[path = "abi/launch_layout_tests.rs"]
 mod launch_layout_tests;
+
+#[cfg(test)]
+#[path = "activation_timer_tests.rs"]
+mod activation_timer_tests;
 
 #[path = "abi_collections.rs"]
 mod collections;

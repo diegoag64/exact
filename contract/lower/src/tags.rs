@@ -406,12 +406,12 @@ pub fn attr_valued(name: &str, value: &contract_syntax::Expr) -> Option<AttrTarg
     }
     attr(name)
 }
-/// The style rows an attribute writes: its own, a shorthand's longhands,
-/// none for a prop or a handler.
+/// The style rows an attribute writes: its own, a shorthand's longhands, none for a prop or handler.
 pub fn rows(a: &contract_syntax::Attr) -> Vec<StyleId> {
-    match attr_valued(&a.name, &a.value) {
-        Some(AttrTarget::Styles(ids)) => ids.to_vec(),
-        Some(AttrTarget::Shorthand) => crate::shorthands::rows(&a.name).to_vec(),
+    let name = crate::states::row_name(&a.name);
+    match attr_valued(name, &a.value) {
+        Some(AttrTarget::Styles(ids)) => crate::anchor_inset::rows_or(a, ids),
+        Some(AttrTarget::Shorthand) => crate::shorthands::rows(name).to_vec(),
         Some(AttrTarget::Flex) => vec![StyleId::FlexGrow, StyleId::FlexShrink, StyleId::FlexBasis],
         _ => Vec::new(),
     }
@@ -537,6 +537,8 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "cut" => AttrTarget::Handler("cut"),
         "paste" => AttrTarget::Handler("paste"),
         "beforeinput" => AttrTarget::Handler("beforeinput"),
+        "compositionstart" => AttrTarget::Handler("compositionstart"),
+        "compositionend" => AttrTarget::Handler("compositionend"),
         "selectionchange" => AttrTarget::Handler("selectionchange"),
         "reachstart" => AttrTarget::Handler("reachstart"),
         "intersect" => AttrTarget::Handler("intersect"),
@@ -1461,7 +1463,7 @@ impl crate::Lowerer<'_> {
             tag == "text" && parent_tag.is_some_and(crate::prose::text_container) && href.is_some();
         let block = tag == "link"
             && match self.profile {
-                crate::Profile::Web | crate::Profile::Watch => true,
+                crate::Profile::Web | crate::Profile::WebJs | crate::Profile::Watch => true,
                 crate::Profile::Terminal => false,
             }
             && !has("role")

@@ -51,7 +51,7 @@ export const sections: NavSection[] = [
         path: '/',
         source: 'site/pages/home.md',
         landing: true,
-        description: 'Exact is an agent-native, all-platform app framework from Expo. Built for speed with no compromises on the web, iOS, macOS, Android, Linux, and more.',
+        description: 'Exact is an agent-native, all-platform app framework from Expo. Build fast, native apps for the web, iOS, macOS, Android, Linux, and more.',
       },
     ],
   },
@@ -159,6 +159,7 @@ export const sections: NavSection[] = [
       'drag-out': 'A node a person will lift and drop into another app says so with HTML\'s draggable attribute and declares what the drag carries.',
       'edit-sheet': 'A row that opens its item\'s sheet is a link: a tap, a deep link and Back all arrive at follow.',
       'editable-rows': 'Rows added and removed while editing: each row\'s remove is a red minus-circle and a swipe; Add is the section\'s last row.',
+      'feature-sources': 'Keep each feature\'s data sources in its own TypeScript file as a Pick<Sources, …> table spread into app.ts.',
       'fetch-loading-error': 'A fetched resource with loading, an error and Retry, whose rows belong to the owner that asked for them.',
       'files-and-grants': 'Where an app keeps what it keeps, and the line of app.ts\'s grants that reaches it.',
       foldables: 'A foldable (the iPhone Duo) splits its inner display at the hinge when partially folded.',
@@ -225,6 +226,12 @@ export const sections: NavSection[] = [
     title: 'Reference',
     tab: 'reference',
     pages: [
+      {
+        route: 'controls',
+        path: '/reference/controls',
+        source: 'controls.md',
+        description: 'Native and composed UI control coverage across platforms, machine-readable vocabulary, and shadcn theme import.',
+      },
       {
         route: 'contractGrammar',
         path: '/reference/contract-grammar',
@@ -330,9 +337,9 @@ export const headTitles: Record<string, string> = {
 };
 
 export const tabs: { id: NavTab; title: string; icon: string }[] = [
-  { id: 'home', title: 'Home', icon: 'symbol:home' },
-  { id: 'learn', title: 'Learn', icon: 'symbol:book' },
-  { id: 'reference', title: 'Reference', icon: 'symbol:document' },
+  { id: 'home', title: 'Home', icon: 'symbol:icon.home' },
+  { id: 'learn', title: 'Learn', icon: 'symbol:icon.book' },
+  { id: 'reference', title: 'Reference', icon: 'symbol:icon.file' },
 ];
 
 // The home page's For AI agents rows, in its HTML and its Markdown. Each opens a section of pages/agents.md.

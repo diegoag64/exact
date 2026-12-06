@@ -18,6 +18,7 @@ use exact_web::host::template::{self, Parts};
 
 mod bound;
 pub(crate) mod owner_rows;
+pub(crate) use bound::binding_literal;
 pub use bound::bound_tokens;
 
 /// A canvas's literal bitmap size (LLP 1056 D6 r3) and getContext settings
@@ -158,8 +159,7 @@ pub fn static_tree(
         let mut styled = false;
         for b in node.bindings.iter() {
             let row = plan.binding(b);
-            let code = plan.code(row.expr);
-            match (row.kind, literal(plan, code)) {
+            match (row.kind, binding_literal(plan, &row)) {
                 (BindingKind::Prop, Some(v)) => match bridge::prop_value(row.id, &v) {
                     Ok((prop, value)) => ops.push(Op::SetProp {
                         id: view(i),
@@ -200,12 +200,12 @@ pub fn static_tree(
             }
         }
         // A side its author binds keeps the other of its pair where the sheet
-        // set it, as css.rs keeps both when the author wrote one (`unsaid_side`;
-        // the kernel's `mirror_unsaid` reads the bound row's written bit too).
+        // set it, as css.rs keeps both when the author wrote one (`inline_side`;
+        // the kernel's `inline_relative` reads the bound row's written bit too).
         for row in node.bindings.iter().map(|b| plan.binding(b)) {
             let bound = row.kind == BindingKind::Style
                 && row.written
-                && literal(plan, plan.code(row.expr)).is_none();
+                && binding_literal(plan, &row).is_none();
             if let Some(other) = StyleId::from_bit(row.id as u32)
                 .filter(|_| bound)
                 .and_then(other_side)
@@ -956,11 +956,12 @@ fn one(name: impl Into<String>, unit: impl Into<String>) -> Vec<Write> {
 
 /// A blank's declarations come from the wasm serializer, including companion properties.
 pub(super) fn clear_css(id: StyleId, press: bool, has_press: bool) -> String {
+    use StyleId::{PressOpacity, PressScale, PressTransition, Transition};
     let mut style = exact_kernel::StyleProps::default();
     style.written.set(id);
     if let Some((row, val)) = match (id, press, has_press) {
-        (i, true, _) if i != StyleId::PressScale => Some((StyleId::PressScale, 0.9)),
-        (StyleId::Transition, _, true) => Some((StyleId::PressOpacity, 0.5)),
+        (i, true, _) if i != PressScale => Some((PressScale, 0.9)),
+        (Transition | PressTransition, _, true) => Some((PressOpacity, 0.5)),
         _ => None,
     } {
         let v = exact_kernel::StyleValue::Number(val);
@@ -1313,7 +1314,7 @@ pub fn style_row(id: u16, written: bool) -> Result<(String, String), String> {
         // Said as its binding says who wrote it: a side its author wrote
         // stays that side right to left; one only the sheet binds (a grouped
         // row's inset beside a conditional symbol) is css.rs's logical one
-        // and mirrors (`unsaid_side`, d19cfb141a).
+        // and mirrors (`inline_side`, d19cfb141a).
         if written {
             p.written.set(row);
         }
@@ -1352,6 +1353,8 @@ pub(crate) fn css_property(id: StyleId) -> String {
         StyleId::TextStrokeWidth => return "-webkit-text-stroke-width".into(),
         StyleId::TextStrokeColor => return "-webkit-text-stroke-color".into(),
         StyleId::FontSmoothing => return "-webkit-font-smoothing".into(),
+        StyleId::AnchorTop => return "top".into(),
+        StyleId::AnchorBottom => return "bottom".into(),
         id => id.name(),
     };
     for (prefix, suffix) in [
@@ -1392,7 +1395,7 @@ pub fn style_marker(id: StyleId) -> (String, String) {
     (css_property(id), String::new())
 }
 
-/// The other side of a padding or margin pair (css.rs `unsaid_side`).
+/// The other side of a padding or margin pair (css.rs `inline_side`).
 pub(crate) fn other_side(id: StyleId) -> Option<StyleId> {
     Some(match id {
         StyleId::PaddingLeft => StyleId::PaddingRight,
@@ -1406,7 +1409,7 @@ pub(crate) fn other_side(id: StyleId) -> Option<StyleId> {
 /// Right to left, a side its author binds keeps the sheet's other side
 /// physical in the class (`static_tree`) while it is declared. Absent, neither
 /// side is the author's and the sheet's pair mirrors, as the kernel's
-/// `mirror_unsaid` has it: inline logical sides, which outrank the class's
+/// `inline_relative` has it: inline logical sides, which outrank the class's
 /// physical ones, say the pair as css.rs would. The writes for the bound side
 /// `id`, given its class's `css`; none when the sheet sets no other side.
 pub(crate) fn unset_mirrors(

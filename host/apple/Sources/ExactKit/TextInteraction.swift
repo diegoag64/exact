@@ -179,12 +179,17 @@ extension NodeView {
         // UIKit does not visit a container's children when it is itself an
         // accessibility element. Expose the paragraph plus its link/atom targets.
         // An image in the text is read in its words (LLP 1011.002 D4): no run of its own.
-        isAccessibilityElement = interactiveRuns.isEmpty && !hasReaderAtoms
-        accessibilityTraits.insert(.staticText)
+        let wantElement = interactiveRuns.isEmpty && !hasReaderAtoms
+        if heldAccessibilityElement != wantElement { isAccessibilityElement = wantElement }
+        let currentTraits = heldAccessibilityTraits
+        var nextTraits = currentTraits
+        nextTraits.insert(.staticText)
         // A heading says so, as on the web and macOS (found by `tree --ax` parity, LLP 1080.002).
-        if headingLevel != nil { accessibilityTraits.insert(.header) } else { accessibilityTraits.remove(.header) }
-        accessibilityLabel = label
-        accessibilityValue = spokenValue
+        if headingLevel != nil { nextTraits.insert(.header) } else { nextTraits.remove(.header) }
+        if nextTraits != currentTraits { accessibilityTraits = nextTraits }
+        if extras?.storedAccessibilityLabel != label { accessibilityLabel = label }
+        let value = spokenValue
+        if value != nil || (a11yDirty & A11yDirty.value) != 0 { accessibilityValue = value }
         #endif
     }
     func textAccessibilityChildren() -> [Any]? {
@@ -345,11 +350,11 @@ private final class InlineAccessibility: NSAccessibilityElement, InspectionOwned
 }
 #else
 private final class InlineAccessibility: UIAccessibilityElement, InspectionOwned {
-    weak var owner: NodeView?
+    @NodeRef var owner: NodeView?
     package let id: UInt32
     var inspectionViewId: UInt32? { id } // the run's own view (LLP 1080.002 D5)
     init(owner: NodeView, run: InlineText, text: NSString) {
-        self.owner = owner; id = run.id
+        _owner = NodeRef(wrappedValue: owner); id = run.id
         super.init(accessibilityContainer: owner)
         accessibilityIdentifier = run.props["testId"]
         accessibilityLanguage = owner.presenter?.documentLanguage
@@ -391,8 +396,8 @@ final class ParagraphAccessibility: UIAccessibilityElement, InspectionOwned {
         get { owner?.appendingActions(to: super.accessibilityCustomActions, offeredBy: self) }
         set { super.accessibilityCustomActions = newValue }
     }
-    weak var owner: NodeView?
-    init(owner: NodeView) { self.owner = owner; super.init(accessibilityContainer: owner) }
+    @NodeRef var owner: NodeView?
+    init(owner: NodeView) { _owner = NodeRef(wrappedValue: owner); super.init(accessibilityContainer: owner) }
     #if os(iOS)
     /// A draggable node's drag around the paragraph (D9)
     override var accessibilityDragSourceDescriptors: [UIAccessibilityLocationDescriptor]? {

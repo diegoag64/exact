@@ -26,15 +26,17 @@ use super::element::{
     svg_props_of, tag_of,
 };
 use super::fonts::font_names_for_runner;
+use super::roles::{list_item_role, menu_for_children, virtual_row, RowProjection};
 use super::{layers, Host};
 
 #[path = "document_assets.rs"]
 mod assets;
-pub use assets::nodes::{plan_digest, unnamed_digest, NodeMarks};
+pub use assets::nodes::{kept_as, plan_digest, unnamed_digest, NodeMarks};
 pub use assets::{rewrite_media_asset, NodeTables};
 
 #[path = "document_url.rs"]
 mod document_url;
+use document_url::anchor_href;
 pub use document_url::{frame_app_source, frame_navigable, navigable};
 
 #[path = "document_bars.rs"]
@@ -114,34 +116,53 @@ impl std::error::Error for DocumentError {}
 impl<D: DataSource> Host<D> {
     /// This page's document: [`project`] over the host's runner.
     pub fn document(&self) -> Result<Document, DocumentError> {
-        project(&self.runner)
+        project(&self.runner, self.location())
     }
 }
 
 /// The document of `runner`'s current tree.
-pub fn project<D: DataSource>(runner: &Runner<D>) -> Result<Document, DocumentError> {
-    walk(runner, None, true, None).map(|(document, _)| document)
+pub fn project<D: DataSource>(
+    runner: &Runner<D>,
+    location: &str,
+) -> Result<Document, DocumentError> {
+    project_at(runner, location, false, None)
 }
 
 /// [`project`], with the JavaScript template's conditional text-style fills
 /// (LLP 1115.000 D12.2), so its static styles can become classes at adoption.
-pub fn project_for_js<D: DataSource>(runner: &Runner<D>) -> Result<Document, DocumentError> {
-    project_for_js_with(runner, None)
+pub fn project_for_js<D: DataSource>(
+    runner: &Runner<D>,
+    location: &str,
+) -> Result<Document, DocumentError> {
+    project_for_js_with(runner, location, None)
 }
 
 /// [`project_for_js`], with build-time `data-exact-media` and media asset hash tables.
 pub fn project_for_js_with<D: DataSource>(
     runner: &Runner<D>,
+    location: &str,
     tables: Option<&NodeTables>,
 ) -> Result<Document, DocumentError> {
-    walk(runner, None, false, tables).map(|(document, _)| document)
+    project_at(runner, location, true, tables)
+}
+
+/// Project the kernel tree for a page rendered at `location`.
+pub fn project_at<D: DataSource>(
+    runner: &Runner<D>,
+    location: &str,
+    js_target: bool,
+    tables: Option<&NodeTables>,
+) -> Result<Document, DocumentError> {
+    let tables = tables.filter(|_| js_target);
+    walk(runner, None, !js_target, tables, location).map(|(document, _)| document)
 }
 
 /// [`project`], and what it computed for each view, for the first batch.
 pub(crate) fn project_keeping<D: DataSource>(
     runner: &Runner<D>,
+    location: &str,
 ) -> Result<(Document, Computed), DocumentError> {
-    walk(runner, Some(Computed::new()), true, None).map(|(document, computed)| {
+    walk(runner, Some(Computed::new()), true, None, location).map(|(document, computed)| {
         let mut computed = computed.unwrap_or_default();
         computed.reverse();
         (document, computed)
@@ -252,8 +273,9 @@ impl Source for DocTree {
 
 /// How a document is written beyond its tree: in which form, and to whom
 /// as it goes.
-#[derive(Default)]
 pub struct Writing<'w> {
+    /// The rendered page's path and query.
+    pub location: &'w str,
     /// Use the JS runtime's served row keys.
     pub js_target: bool,
     /// The runtime's form (`host/render` `page::for_runtime`): only a link
@@ -271,6 +293,21 @@ pub struct Writing<'w> {
     pub tables: Option<&'w NodeTables>,
     /// Region anchors and virtualized wrapper keys for the JavaScript runtime.
     pub anchors: Option<exact_runner::Anchors>,
+}
+
+impl<'w> Writing<'w> {
+    /// The runtime document at its rendered address.
+    pub fn at(location: &'w str) -> Self {
+        Self {
+            location,
+            js_target: false,
+            style: None,
+            sink: None,
+            prioritize_image: false,
+            tables: None,
+            anchors: None,
+        }
+    }
 }
 
 /// How an inline style is written in the runtime's form ([`Writing::style`]).
@@ -383,6 +420,7 @@ fn walk<D: DataSource>(
     computed: Option<Computed>,
     bare: bool,
     tables: Option<&NodeTables>,
+    location: &str,
 ) -> Result<(Document, Option<Computed>), DocumentError> {
     let _roles = runner.bind_roles(); // Its own (LLP 1121 stage 5).
     let src = KernelSource {
@@ -415,7 +453,7 @@ fn walk<D: DataSource>(
             prioritize_image: !bare,
             tables,
             anchors: (!bare).then(|| runner.anchors()),
-            ..Default::default()
+            ..Writing::at(location)
         },
     )?;
     let document = Document {
@@ -503,9 +541,10 @@ fn write<S: Source>(
         sink: writing.sink,
         sent: 0,
         controls: Vec::new(),
+        location: exact_route::web_path_query(writing.location),
     };
     for root in roots {
-        walk.element(*root, None, symbol_style, false)?;
+        walk.element(*root, None, symbol_style, false, None, false)?;
     }
     let rest = walk.out[walk.sent..].to_string();
     Ok((
@@ -761,6 +800,7 @@ struct Walk<'r, 'w, S: Source> {
     sent: usize,
     /// [`Document::controls`].
     controls: Vec<ViewId>,
+    location: String,
 }
 
 impl<S: Source> Walk<'_, '_, S> {
@@ -771,6 +811,8 @@ impl<S: Source> Walk<'_, '_, S> {
         up: Option<ViewId>,
         symbol_style: SymbolStyle,
         folded: bool,
+        row: Option<RowProjection>,
+        in_menu: bool,
     ) -> Result<(), DocumentError> {
         let src = self.src;
         let node = src.facts(id).expect("the runner's tree names live views");
@@ -980,6 +1022,7 @@ impl<S: Source> Walk<'_, '_, S> {
                 // `navigates` + `navigableURL`, `frameURL`: a refused link
                 // loses its href; a refused frame shows about:blank.
                 "href" if !navigable(value) => {}
+                "href" if element == "a" => anchor_href(&mut attrs, value, &self.location),
                 "src" if element == "iframe" && frame_app_source(value) => {
                     attrs.push(("data-app-src".into(), Some(value.clone())));
                 }
@@ -1014,6 +1057,14 @@ impl<S: Source> Walk<'_, '_, S> {
         if let (Some(computed), Some(css)) = (self.computed.as_mut(), kept) {
             computed.push((id, tag.into(), props, css));
         }
+        let row = if node.props.str(PropId::ListItemKey).is_some() {
+            above.as_ref().and_then(|owner| {
+                virtual_row(src, &node, owner, in_menu, self.buttons > 0, &mut attrs)
+            })
+        } else {
+            row
+        };
+        let row = row.and_then(|projection| projection.apply(id, &mut attrs));
         // `navigation.project`: routes other than the selected one (and the
         // one under a selected modal) are hidden; every route but the
         // selected one is inert.
@@ -1050,23 +1101,18 @@ impl<S: Source> Walk<'_, '_, S> {
             tables.write(site.0, &node, &mut attrs, &mut style);
         }
         // `attach`: the view id, and a tab stop for an element that hears
-        // focus, blur or keys and is not one already.
-        attrs.push(("data-view".into(), Some(id.to_string())));
+        // focus, blur or keys and is not one already. The node table holds
+        // a template's `data-view` and `data-exact-on`, which these replace:
+        // a repeated attribute is a parse error.
+        let mut own = |name: &str, value: String| {
+            attrs.retain(|(n, _)| n != name);
+            attrs.push((name.into(), Some(value)));
+        };
+        own("data-view", id.to_string());
         if let Some(kinds) = self.handlers.get(&id).filter(|kinds| !kinds.is_empty()) {
             self.controls.push(id);
-            attrs.push((
-                "data-exact-on".into(),
-                Some({
-                    let mut names = String::new();
-                    for (i, kind) in kinds.iter().enumerate() {
-                        if i > 0 {
-                            names.push(' ');
-                        }
-                        names.push_str(kind.name());
-                    }
-                    names
-                }),
-            ));
+            let names: Vec<&str> = kinds.iter().map(|kind| kind.name()).collect();
+            own("data-exact-on", names.join(" "));
         }
         let hears = self.handlers.get(&id).map_or(&[][..], Vec::as_slice);
         // An authored `tabindex` is explicit and wins, a negative one
@@ -1159,24 +1205,14 @@ impl<S: Source> Walk<'_, '_, S> {
         let only = children.len() == 1;
         let list = node.node_type == exact_kernel::NodeType::List
             && node.props.bool(PropId::Virtualized) != Some(true);
+        let child_menu = menu_for_children(&node, tag, in_menu);
         for child in children.iter().copied() {
             self.anchor(|anchors| anchors.before(child));
             let item = if list {
                 src.facts(child)
                     .filter(|c| !c.node_type.is_metadata())
                     .map(|c| {
-                        let role = if node
-                            .props
-                            .str(PropId::AccessibilityRole)
-                            .is_some_and(|r| !role_is(r, "list") && !role_is(r, "directory"))
-                            || c.props
-                                .str(PropId::AccessibilityRole)
-                                .is_some_and(|r| role_is(r, "listitem"))
-                        {
-                            "presentation"
-                        } else {
-                            "listitem"
-                        };
+                        let role = list_item_role(&node, Some(&c));
                         // Top layers do not count as modal-card body rows (navigation.js).
                         let layer = tag_of(&c, self.buttons > 0) == "dialog"
                             || c.props.str(PropId::Popover).is_some();
@@ -1195,7 +1231,7 @@ impl<S: Source> Walk<'_, '_, S> {
                 && src
                     .facts(child)
                     .is_some_and(|c| folds(&c, &node, above.as_ref(), true, handled));
-            self.element(child, Some(id), symbol_style, fold)?;
+            self.element(child, Some(id), symbol_style, fold, row, child_menu)?;
             if item.is_some() {
                 self.out.push_str("</div>");
             }
@@ -1322,7 +1358,7 @@ impl<S: Source> Walk<'_, '_, S> {
                 attrs.push(("style".to_owned(), Some(style)));
             }
             if link {
-                attrs.push(("href".to_owned(), Some(piece.href.clone())));
+                anchor_href(&mut attrs, &piece.href, &self.location);
                 // It leaves the app, as natively: renderMarkup's rule (navigation.js).
                 if super::element::leaves_app(&piece.href) {
                     attrs.push(("target".to_owned(), Some("_blank".to_owned())));
@@ -1453,32 +1489,6 @@ fn escape(out: &mut String, text: &str, attribute: bool) -> Result<(), &'static 
     }
     out.push_str(&text[run..]);
     Ok(())
-}
-
-// Resolve the first concrete ARIA role before supplying item semantics.
-fn role_is(value: &str, wanted: &str) -> bool {
-    let mut words = value
-        .split(['\t', '\n', '\x0c', '\r', ' '])
-        .filter(|r| !r.is_empty());
-    let Some(first) = words.next() else {
-        return false;
-    };
-    if first.eq_ignore_ascii_case(wanted) {
-        return true;
-    }
-    let Some(next) = words.next() else {
-        return false;
-    };
-    let known = |word: &str| {
-        exact_kernel::ARIA_ROLES
-            .iter()
-            .any(|r| r.eq_ignore_ascii_case(word))
-    };
-    !known(first)
-        && std::iter::once(next)
-            .chain(words)
-            .find(|r| known(r))
-            .is_some_and(|r| r.eq_ignore_ascii_case(wanted))
 }
 
 #[cfg(test)]
