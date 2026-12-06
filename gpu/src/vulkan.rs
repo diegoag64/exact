@@ -473,10 +473,85 @@ pub mod usage {
     pub const COPY_DST: u32 = 4;
 }
 
+/// A picture a provider lends to be filled from the CPU, in C layout: a `D2`
+/// image of one layer of the provider's device, made with
+/// `VK_IMAGE_USAGE_TRANSFER_DST_BIT` and `COLOR_ATTACHMENT_BIT`, in
+/// `COLOR_ATTACHMENT_OPTIMAL` and handed back so (a PC VR panel's page,
+/// `gpu/openxr/src/panel.rs`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct PictureTarget {
+    /// The `VkImage`.
+    pub image: u64,
+    /// Its `VkFormat`: one of [`wgpu_format`]'s.
+    pub format: u32,
+    /// Its size, pixels.
+    pub width: u32,
+    #[allow(missing_docs)]
+    pub height: u32,
+}
+
+/// The device a provider made, in C layout, for a host that draws on it too
+/// (`gpu_vulkan_device`): a PC VR host paints the app's page with its own
+/// wgpu wrapper of this device, straight into the panel's swapchain
+/// (`host/painted/src/gpu/shared.rs`). The queue is one: whoever uses the
+/// device does so on the thread that renders this module's frames, never
+/// while the module draws.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VulkanDevice {
+    /// The `VkInstance`, the `VkPhysicalDevice` and the `VkDevice`.
+    pub instance: u64,
+    #[allow(missing_docs)]
+    pub physical: u64,
+    #[allow(missing_docs)]
+    pub device: u64,
+    /// The Vulkan version the instance was made at.
+    pub api_version: u32,
+    /// The device's one queue: its family and its index there.
+    pub queue_family: u32,
+    #[allow(missing_docs)]
+    pub queue_index: u32,
+}
+
+/// `gpu_vulkan_device`: the device a provider made, and the extensions it
+/// was made with as wgpu knows them: the instance's, one a line, an empty
+/// line, then the device's. None where no provider made the device.
+pub fn vulkan_device() -> Option<(VulkanDevice, String)> {
+    PROVIDER.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?;
+    native::with(|m| {
+        let gpu = m.gpu()?;
+        // SAFETY: the device's own HAL, read only for its handles.
+        let device = unsafe { gpu.device.as_hal::<wgpu::hal::api::Vulkan>() }?;
+        let instance = device.shared_instance();
+        let lines = |names: &[&'static std::ffi::CStr]| {
+            let names = names.iter().map(|n| n.to_string_lossy().into_owned());
+            names.collect::<Vec<_>>().join("\n")
+        };
+        let names = format!(
+            "{}\n\n{}",
+            lines(instance.extensions()),
+            lines(device.enabled_device_extensions())
+        );
+        let made = VulkanDevice {
+            instance: instance.raw_instance().handle().as_raw(),
+            physical: device.raw_physical_device().as_raw(),
+            device: device.raw_device().handle().as_raw(),
+            api_version: instance.instance_api_version(),
+            queue_family: device.queue_family_index(),
+            queue_index: device.queue_index(),
+        };
+        Some((made, names))
+    })
+    .flatten()
+}
+
 /// The provider's images as wgpu wraps them, by handle, and the last drawn.
 #[derive(Default)]
 struct Targets {
     msaa_eye: Option<(u32, u32, wgpu::TextureFormat)>,
+    /// The pictures filled from the CPU ([`upload_picture`]), by handle.
+    pictures: Vec<(u64, wgpu::Texture)>,
     wrapped: Vec<(u64, wgpu::Texture)>,
     last: Option<wgpu::Texture>,
 }
@@ -720,6 +795,138 @@ fn release(gpu: Option<&Gpu>, texture: &wgpu::Texture) {
     gpu.queue.submit([encoder.finish()]);
 }
 
+/// `gpu_xr_upload`: `rect` (`[left, top, width, height]`, pixels) of
+/// `target` filled from `pixels`, rows `stride` bytes apart, the first at
+/// the rect's top left: 8-bit RGBA or BGRA as the target's format is,
+/// submitted and the image left in `COLOR_ATTACHMENT_OPTIMAL`. 0 on success,
+/// 1 on failure (`gpu_error`).
+pub fn upload_picture(target: &PictureTarget, rect: [u32; 4], pixels: &[u8], stride: u32) -> u32 {
+    let Some(format) = wgpu_format(target.format) else {
+        native::refuse(&format!("a picture's format {} is not 8-bit RGBA or BGRA", target.format));
+        return 1;
+    };
+    let [left, top, width, height] = rect;
+    let fits = left.checked_add(width).is_some_and(|r| r <= target.width)
+        && top.checked_add(height).is_some_and(|b| b <= target.height)
+        && width > 0
+        && height > 0
+        && stride >= width * 4
+        && (stride as usize) * (height as usize - 1) + width as usize * 4 <= pixels.len();
+    if !fits {
+        native::refuse(&format!(
+            "gpu_xr_upload: {rect:?} of {} bytes, {stride} a row, does not fit a {}x{} picture",
+            pixels.len(),
+            target.width,
+            target.height
+        ));
+        return 1;
+    }
+    let done = native::with(|m| {
+        let gpu = m.gpu().ok_or("no device")?;
+        let texture = TARGETS.with(|t| {
+            let mut t = t.borrow_mut();
+            let same = |(image, texture): &&(u64, wgpu::Texture)| {
+                *image == target.image
+                    && texture.format() == format
+                    && texture.width() == target.width
+                    && texture.height() == target.height
+            };
+            if let Some((_, texture)) = t.pictures.iter().find(same) {
+                return Ok::<_, String>(texture.clone());
+            }
+            let texture = wrap_picture(gpu, target, format)?;
+            t.pictures.retain(|(image, _)| *image != target.image);
+            t.pictures.push((target.image, texture.clone()));
+            Ok(texture)
+        })?;
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: left, y: top, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        // The copy, and the image back in COLOR_ATTACHMENT_OPTIMAL.
+        release(Some(gpu), &texture);
+        Ok::<_, String>(())
+    });
+    match done {
+        Some(Ok(())) => 0,
+        Some(Err(e)) => {
+            native::refuse(&format!("gpu_xr_upload: {e}"));
+            1
+        }
+        None => {
+            native::refuse("GPU module is not loaded");
+            1
+        }
+    }
+}
+
+/// A picture's image as wgpu's: a copy's destination, and a colour target
+/// for the transition back.
+fn wrap_picture(gpu: &Gpu, t: &PictureTarget, format: wgpu::TextureFormat) -> Result<wgpu::Texture, String> {
+    let size = wgpu::Extent3d {
+        width: t.width,
+        height: t.height,
+        depth_or_array_layers: 1,
+    };
+    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST;
+    // SAFETY: the device's own HAL, read only to wrap the image.
+    let device = unsafe { gpu.device.as_hal::<wgpu::hal::api::Vulkan>() }
+        .ok_or("the device is not Vulkan")?;
+    // SAFETY: the provider's image of this device, made as `t` says; it
+    // outlives the wrapper, which never frees it.
+    let hal = unsafe {
+        device.texture_from_raw(
+            vk::Image::from_raw(t.image),
+            &wgpu::hal::TextureDescriptor {
+                label: Some("exact picture"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUses::COLOR_TARGET | wgpu::TextureUses::COPY_DST,
+                memory_flags: wgpu::hal::MemoryFlags::empty(),
+                view_formats: vec![],
+            },
+            Some(Box::new(|| {})),
+            wgpu::hal::vulkan::TextureMemory::External,
+        )
+    };
+    drop(device);
+    // SAFETY: as above; the image arrives in COLOR_ATTACHMENT_OPTIMAL.
+    Ok(unsafe {
+        gpu.device.create_texture_from_hal::<wgpu::hal::api::Vulkan>(
+            hal,
+            &wgpu::TextureDescriptor {
+                label: Some("exact picture"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            },
+            wgpu::TextureUses::COLOR_TARGET,
+        )
+    })
+}
+
 /// `gpu_read_stereo`: layer `layer` of the last stereo target drawn, as
 /// `width * height` RGBA pixels in `out`, waiting for the GPU. 0 on success,
 /// 1 on failure (`gpu_error`).
@@ -818,6 +1025,41 @@ macro_rules! __vulkan_exports {
                 Some(out) => $crate::vulkan::read_stereo(layer, out),
                 None => 1,
             }
+        }
+        /// Fill part of a provider's picture from the CPU. 0 on success.
+        /// # Safety
+        /// `target` is one readable `exact_gpu::vulkan::PictureTarget`,
+        /// `rect` four readable numbers and `pixels` `len` readable bytes.
+        #[no_mangle]
+        pub unsafe extern "C" fn gpu_xr_upload(
+            target: *const $crate::vulkan::PictureTarget,
+            rect: *const u32,
+            pixels: *const u8,
+            len: usize,
+            stride: u32,
+        ) -> u32 {
+            let (Some(target), false, false) = (target.as_ref(), rect.is_null(), pixels.is_null()) else {
+                $crate::native::refuse("gpu_xr_upload: a null argument");
+                return 1;
+            };
+            let rect = *rect.cast::<[u32; 4]>();
+            $crate::vulkan::upload_picture(target, rect, ::std::slice::from_raw_parts(pixels, len), stride)
+        }
+        /// The device a provider made (`exact_gpu::vulkan::VulkanDevice`) in
+        /// `out`, and its extensions' names in gpu_out_ptr; their length, or
+        /// 0 where no provider made the device.
+        /// # Safety
+        /// `out` is null or one writable `exact_gpu::vulkan::VulkanDevice`.
+        #[no_mangle]
+        pub unsafe extern "C" fn gpu_vulkan_device(out: *mut $crate::vulkan::VulkanDevice) -> u32 {
+            let (Some(out), Some((device, names))) = (out.as_mut(), $crate::vulkan::vulkan_device()) else {
+                return 0;
+            };
+            *out = device;
+            let bytes = names.into_bytes();
+            let len = bytes.len() as u32;
+            EXACT_GPU_OUT.with(|out| *out.borrow_mut() = bytes);
+            len
         }
         /// A headset's input for one frame, as numbers. 0 on success.
         /// # Safety

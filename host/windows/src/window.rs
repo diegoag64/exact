@@ -41,6 +41,11 @@ use theme::system_theme;
 struct App<D: DataSource> {
     service_causes: u8,
     headset_frame_active: bool,
+    /// The page on a headset's panels (PC VR), while a panel wants it: the
+    /// window does not draw then, as the page is laid out for the panel.
+    page_panel: Option<exact_painted::PanelPage>,
+    /// When the page's last picture for the panels was painted.
+    page_painted: Option<std::time::Instant>,
     proxy: EventLoopProxy<crate::accessibility::Event>,
     accessibility: Option<crate::accessibility::Access>,
     name: String,
@@ -321,6 +326,8 @@ pub(super) fn run<D: DataSource + Default + 'static, const DEVELOPMENT: bool>(
     let state = App::<D> {
         service_causes: 0,
         headset_frame_active: false,
+        page_panel: None,
+        page_painted: None,
         proxy,
         accessibility: None,
         name: name.to_owned(),

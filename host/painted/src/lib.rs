@@ -131,6 +131,8 @@ pub use exact_runner::OWNER_STACK_BYTES;
 pub use hatches::Hatches;
 pub use host::{Host, HostError};
 pub use presenter::{Dropped, Presenter};
+#[cfg(windows)]
+pub use surfaces::headset::PanelPage;
 
 /// Run `f` inside an atrace section on Android (Perfetto shows it on this
 /// thread); elsewhere just `f`.

@@ -795,7 +795,7 @@ They exist to bisect a picture that is wrong on the headset only:
 
 #### The page on a panel
 
-`page-panel` is an experiment (a Quest only). It shows the app's Contract page,
+`page-panel` is an experiment (a Quest, and PC VR on Windows below). It shows the app's Contract page,
 menus and dialogs included, on a panel, at first an upright one 1.5 m wide and 1.5 m
 ahead of where the app started: a quad layer over the game's frame (`gpu/openxr/src/panel.rs`).
 After each frame Android draws in the app's window, it draws what the panels show of
@@ -804,6 +804,100 @@ It draws them just after the session hands a frame to the runtime (`Immersive.pa
 A picture drawn at another moment can keep the GPU busy when the game's next frame is
 due, and that frame is then late. On a Quest 3, during a wave with the tactical map on a
 panel, five frames a second were late that way. Drawn after each frame, none are.
+
+On Windows (PC VR) there is no Android to draw the page, so the painted host does
+(`gpu/openxr/src/page.rs`, `host/painted/src/surfaces/headset.rs`):
+
+- The panel's pictures are ordinary swapchains (`R8G8B8A8_SRGB`, else
+  `B8G8R8A8_SRGB`), the pointer's filled once from a dot drawn in Rust.
+- Each turn of the window's loop, the host asks the artifact what is wanted
+  (`xr_page`: the page's size, 2560 by 1440 pixels at 2 a CSS pixel, so 1280 by
+  720 CSS pixels as on a Quest, and the part the panels show). It lays the page out
+  at that size, gives it what the controllers did as a finger (`xr_page_points`:
+  the trigger presses, the thumbstick scrolls 600 CSS pixels a second under the
+  pointer), and runs the page's frame.
+- A VR launch paints with vello on the GPU (`EXACT_PAINTER` still overrides). The
+  first time a panel wants the page, the painter moves to the headset's own Vulkan
+  device. The host asks the artifact which device the GPU module draws on
+  (`xr_page_device`, the module's `gpu_vulkan_device`) and makes a second wgpu
+  device over the same `VkDevice` and queue (`host/painted/src/gpu/shared.rs`).
+  Vulkan lets one thread at a time use a queue. The window's thread draws the
+  headset's frames and paints the page in turn, so nothing else is needed.
+- When the page changed, or the panels show another part of it, the host paints it,
+  at most 30 times a second. It asks the artifact for the next image of the page's
+  swapchain (`xr_page_target`), vello renders the frame into its own texture, and one
+  draw copies the part shown into the image (`host/painted/src/gpu/panels.rs`). The
+  host then hands the image back (`xr_page_filled`), and the runtime shows it from
+  the next frame. No pixel passes through the CPU. Every image gets the whole part
+  shown, so it does not matter which comes next. The page is clear where it paints
+  nothing (`Painter::clear_page`).
+- The draw also puts the colour as the compositor blends it. Vello's frame keeps
+  each pixel's colour apart from its alpha, as sRGB values. A compositor takes a
+  layer's colour as premultiplied and blends in linear light. Shown as it is, a glow
+  or a soft edge adds its whole colour whatever its alpha, and comes out as a bright
+  halo. The draw decodes each colour to linear light and multiplies it by its alpha.
+  The sRGB image encodes it again as it stores it. Opaque pixels are unchanged, all
+  256 values of a channel (`a_frame_goes_into_the_headsets_image_on_its_own_device`
+  checks it on a real device).
+- A painter that is not vello on that device still works: one that `EXACT_PAINTER`
+  chose, or vello when the device could not be wrapped. Its frame is read back and
+  handed over (`xr_page_picture`), and the artifact copies the part shown into the
+  image through the GPU module (`gpu_xr_upload`). Vello's read-backs do not wait for
+  the GPU then (`Backend::latent_readback`): a picture is the newest one the GPU has
+  finished, one or two behind. Vello's pixels keep colour apart from alpha, so the
+  layer says so (`XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT`) and the runtime
+  multiplies.
+- While the page is on the panels the window does not draw: the page is laid out for
+  the panels, not the window. Once no panel wants it, the window draws it at its own
+  size again, read back from the same device.
+- `page-shot` writes the 60th picture as `page.png` beside the log, as the
+  compositor would show it over magenta. `page-scale-<k>` paints the page at `k`
+  pixels a CSS pixel (1 to 3) in place of 2. `page-readback` keeps the page on the
+  painter's own device, read back and handed over, to compare.
+
+What a picture costs the window's thread, which is the headset's too. Measured on an
+RTX 4080 SUPER with VDXR and a Quest 3 at 90 Hz, on the menu, whose Play button glows
+(about 26 pictures a second, one every turn the cap allows):
+
+| the page's picture | each picture |
+|---|---|
+| painted on the CPU, 3200 by 1800 | 95 ms |
+| vello on its own device, read back and waited for | 8 to 10 ms, and 1.5 to 2.5 ms to copy |
+| the same, read-backs that do not wait (`page-readback`) | 3.6 ms, and 1.5 ms to copy |
+| vello on the headset's device, drawn into the image | 0.8 ms for the page's walk, and 0.7 ms to render and draw |
+
+Three runs of 47 s, one after another, the head held at one place:
+
+| | frames a second (median) | seconds at 85 or more | `wait_ms` (median) | `worst_ms` (median, largest) |
+|---|---|---|---|---|
+| drawn into the image | 87.3 | 57 % | 8.1 | 27.5, 101.6 |
+| read back (`page-readback`) | 84.0 | 43 % | 4.8 | 30.9, 101.2 |
+| no panels | 80.7 | 41 % | 8.9 | 28.6, 101.8 |
+
+- `wait_ms` is the time the thread has left in each frame. Drawn into the image,
+  the page takes 0.8 ms of it, where read back it took 4.1.
+- The headset lay idle on a desk. Virtual Desktop halves its rate now and then and
+  stalls a frame for up to 100 ms, with or without panels, so the frame rate and
+  `worst_ms` say little about the page.
+- In a level the page changes about once a second, so it costs next to nothing.
+- `what_a_picture_costs_drawn_and_read_back` times the three GPU ways on one device
+  with no headset (`cargo test -p exact-painted --lib gpu::panels -- --ignored
+  --nocapture`). A 2560 by 1440 picture of 300 shapes took 0.5 ms drawn into the
+  image, 4 ms read back and waited for with 1.5 ms to upload, and 6 ms read back
+  without waiting with 1.5 ms to upload (an unoptimized test build).
+
+What the headset shows, from `adb exec-out screencap -p` with Virtual Desktop in
+front (the Quest's own display, the menu's panel about 1300 of its pixels wide):
+
+- The glow round the Play button is a soft fade. Before, `page.png` showed it as a
+  white blob with a hard edge. Rounded corners have no fringe, light or dark.
+- The page's size hardly matters. At 1, 1.5, 2 and 2.5 pixels a CSS pixel the same
+  small text is as sharp, within 6 % by its mean gradient, and what limits it is
+  Virtual Desktop's stream. The page stays at 2, as on a Quest. A hand's panel is
+  nearer the eye and uses more of it.
+- VDXR has no `XR_FB_composition_layer_settings`, so no layer is supersampled.
+  It makes a swapchain with mip levels, but its compositor reads only the first:
+  levels painted red never showed. The page's swapchain has one level.
 
 - A controller pointed at a panel is a finger on the page, and the trigger presses. A dot
   shows where the ray lands. The dot is a quad layer of its own, which the session places

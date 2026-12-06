@@ -19,14 +19,22 @@ use crate::text::{Paragraph, RunPaint, TextEngine};
 mod backdrop;
 mod images;
 mod mask;
+#[cfg(windows)]
+mod panels;
 #[cfg(target_os = "android")]
 mod present;
 mod rows;
+#[cfg(windows)]
+mod shared;
 use crate::paint::GradientPaint;
 use exact_kernel::gradient::Geometry;
 use images::ImageCache;
+#[cfg(windows)]
+pub use panels::{PanelSink, PanelTarget};
 #[cfg(target_os = "android")]
 pub use present::{current_window, set_window};
+#[cfg(windows)]
+pub use shared::Handles;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -83,6 +91,15 @@ pub struct Gpu {
     pub cached: bool,
     /// The last frame's encode, render, and readback, milliseconds.
     pub last_ms: (f64, f64),
+    /// Read-backs that do not wait ([`Backend::latent_readback`]), while on.
+    latent: Option<Latent>,
+    /// The headset's panels the window's frames go to instead of being read
+    /// back (PC VR, `gpu/panels.rs`), while they do.
+    #[cfg(windows)]
+    panels: Option<panels::Panels>,
+    /// The device is the headset's own, wrapped again (`gpu/shared.rs`).
+    #[cfg(windows)]
+    shared: bool,
     /// The window frames are presented to instead of read back (Android).
     #[cfg(target_os = "android")]
     present: Option<present::Presenting>,
@@ -91,6 +108,33 @@ pub struct Gpu {
     #[cfg(target_os = "android")]
     retired: Vec<vello::peniko::ImageData>,
 }
+
+/// Read-backs a frame does not wait for (a PC VR panel's page,
+/// `surfaces/headset.rs`): each frame is copied into a buffer of its own and
+/// mapped without waiting, and the newest one the GPU has finished is the
+/// frame's pixels, one or two frames behind while the GPU is busy.
+#[derive(Default)]
+struct Latent {
+    buffers: Vec<Readback>,
+    /// The order frames are submitted in, and the newest one taken.
+    next: u64,
+    taken: u64,
+    /// The newest pixels taken, given again while nothing newer is done.
+    latest: Option<Pixmap>,
+}
+
+/// One buffer of [`Latent`]: 0 free, 1 copied and mapping, 2 mapped, 3 failed.
+struct Readback {
+    buffer: wgpu::Buffer,
+    state: Arc<std::sync::atomic::AtomicU8>,
+    order: u64,
+    width: u32,
+    height: u32,
+    padded: u32,
+}
+
+/// The read-back buffers [`Latent`] keeps at most.
+const LATENT_BUFFERS: usize = 3;
 
 /// Run a future to completion on this thread (wgpu's requests complete
 /// synchronously on native backends).
@@ -190,6 +234,54 @@ impl Gpu {
         }))
         .map_err(|e| format!("no device: {e}"))?;
         let device_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        #[cfg_attr(not(target_os = "android"), expect(unused_mut))]
+        let mut gpu = Self::on(info, caching, device, queue, device_ms)?;
+        #[cfg(target_os = "android")]
+        {
+            gpu.present = window
+                .map(|(surface, w, h)| {
+                    present::Presenting::new(
+                        surface,
+                        (w, h),
+                        &adapter,
+                        &gpu.device,
+                        &gpu.queue,
+                        &gpu.renderer,
+                    )
+                })
+                .transpose()?;
+        }
+        Ok(gpu)
+    }
+
+    /// The painter on the Vulkan device a headset's runtime made for the
+    /// GPU module (`gpu/shared.rs`): its frames can go to the headset's
+    /// panels with no read-back ([`Backend::panel_sink`]).
+    ///
+    /// # Safety
+    /// [`shared::open`]'s: `handles` names a live instance and device that
+    /// outlive the painter, and the device's queue is used by no other
+    /// thread while the painter paints.
+    #[cfg(windows)]
+    pub unsafe fn shared(handles: &Handles) -> Result<Gpu, String> {
+        let t0 = Instant::now();
+        // SAFETY: the caller's contract.
+        let opened = unsafe { shared::open(handles) }?;
+        let device_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let mut gpu = Self::on(opened.info, opened.caching, opened.device, opened.queue, device_ms)?;
+        gpu.shared = true;
+        Ok(gpu)
+    }
+
+    /// Vello's renderer on `device`, its shaders behind the adapter's
+    /// pipeline cache on disk where it is `caching`.
+    fn on(
+        info: wgpu::AdapterInfo,
+        caching: bool,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        device_ms: f64,
+    ) -> Result<Gpu, String> {
         let t1 = Instant::now();
         let path = if caching {
             wgpu::util::pipeline_cache_key(&info).and_then(|k| cache_path(&k))
@@ -228,12 +320,6 @@ impl Gpu {
         .map_err(|e| format!("vello: {e}"))?;
         let renderer = Arc::new(std::sync::Mutex::new(renderer));
         let shaders_ms = t1.elapsed().as_secs_f64() * 1000.0;
-        #[cfg(target_os = "android")]
-        let present = window
-            .map(|(surface, w, h)| {
-                present::Presenting::new(surface, (w, h), &adapter, &device, &queue, &renderer)
-            })
-            .transpose()?;
         if let (Some(cache), Some(path)) = (cache.as_ref(), path) {
             if let Some(bytes) = cache.get_data() {
                 if data.as_deref() != Some(bytes.as_slice()) {
@@ -272,8 +358,13 @@ impl Gpu {
             shaders_ms,
             cached,
             last_ms: (0.0, 0.0),
+            latent: None,
+            #[cfg(windows)]
+            panels: None,
+            #[cfg(windows)]
+            shared: false,
             #[cfg(target_os = "android")]
-            present,
+            present: None,
             #[cfg(target_os = "android")]
             retired: Vec::new(),
         })
@@ -307,6 +398,9 @@ impl Gpu {
                 .map_err(|e| format!("vello render: {e}"))
         };
         result?;
+        if self.latent.is_some() {
+            return self.latent_readback(width, height, t0);
+        }
         let target = self.target.as_ref().expect("rendered into it");
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
@@ -363,6 +457,89 @@ impl Gpu {
             .ok_or_else(|| "readback: not a pixmap".to_string())
     }
 
+    /// [`Latent`]'s read-back of the frame just rendered: copied into a free
+    /// buffer and mapped, then the newest frame done. The first waits.
+    fn latent_readback(&mut self, width: u32, height: u32, t0: Instant) -> Result<Pixmap, String> {
+        use std::sync::atomic::Ordering;
+        let padded = (width * 4).div_ceil(256) * 256;
+        let device = self.device.clone();
+        let latent = self.latent.as_mut().expect("latent");
+        latent.buffers.retain(|b| b.width == width && b.height == height);
+        let free = latent.buffers.iter().position(|b| b.state.load(Ordering::Acquire) == 0);
+        let index = match free {
+            Some(i) => i,
+            None if latent.buffers.len() < LATENT_BUFFERS => {
+                latent.buffers.push(Readback {
+                    buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("exact latent readback"),
+                        size: (padded * height) as u64,
+                        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                        mapped_at_creation: false,
+                    }),
+                    state: Arc::default(),
+                    order: 0,
+                    width,
+                    height,
+                    padded,
+                });
+                latent.buffers.len() - 1
+            }
+            // Every buffer still in flight: this frame is not read back,
+            // and the newest done stands.
+            None => {
+                let _ = device.poll(wgpu::PollType::Poll);
+                return latent_take(latent).or_else(|| latent.latest.clone()).ok_or_else(|| "readback: none done".into());
+            }
+        };
+        let target = self.target.as_ref().expect("rendered into it");
+        let readback = &mut latent.buffers[index];
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback.buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit([encoder.finish()]);
+        latent.next += 1;
+        readback.order = latent.next;
+        readback.state.store(1, Ordering::Release);
+        let state = readback.state.clone();
+        readback.buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            state.store(if r.is_ok() { 2 } else { 3 }, Ordering::Release);
+        });
+        let encode_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let t1 = Instant::now();
+        // The first frame waits for its pixels: there are none before it.
+        let wait = latent.latest.is_none();
+        let _ = device.poll(if wait {
+            wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            }
+        } else {
+            wgpu::PollType::Poll
+        });
+        let pixels = latent_take(latent).or_else(|| latent.latest.clone());
+        self.last_ms = (encode_ms, t1.elapsed().as_secs_f64() * 1000.0);
+        pixels.ok_or_else(|| "readback: none done".into())
+    }
+
     fn affine(&self, ts: Transform) -> Affine {
         let origin = self.rows.origin();
         Affine::translate((
@@ -402,6 +579,11 @@ impl Gpu {
                 view_formats: &[],
             });
             let view = texture.create_view(&Default::default());
+            // The panels' draw reads the frame's texture, now another.
+            #[cfg(windows)]
+            if let Some(panels) = &mut self.panels {
+                panels.source = None;
+            }
             let padded = (width * 4).div_ceil(256) * 256;
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("exact readback"),
@@ -483,6 +665,30 @@ impl Backend for Gpu {
 
     fn page(&mut self, color: [u8; 4]) {
         self.page = Some(color);
+    }
+
+    fn latent_readback(&mut self, on: bool) {
+        if on != self.latent.is_some() {
+            self.latent = on.then(Latent::default);
+        }
+    }
+
+    fn latent_collect(&mut self) -> Option<Pixmap> {
+        let latent = self.latent.as_mut()?;
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        latent_take(latent)
+    }
+
+    #[cfg(windows)]
+    fn panel_sink(&mut self, sink: Option<PanelSink>) -> bool {
+        // Only a painter on the headset's own device can draw into its images.
+        if !self.shared {
+            return false;
+        }
+        if sink.is_some() != self.panels.is_some() {
+            self.panels = sink.map(panels::Panels::new);
+        }
+        self.panels.is_some()
     }
 
     fn begin(&mut self, width: f32, height: f32, scale: f32) {
@@ -1044,6 +1250,24 @@ impl Backend for Gpu {
         result
     }
 
+    /// While the frames go to a headset's panels, a window's frame is drawn
+    /// there and returns no pixels, and a geometry paint draws nothing. A
+    /// capture is still rendered and read back.
+    #[cfg(windows)]
+    fn finish_for(&mut self, target: crate::paint::FrameTarget) -> Result<Option<Pixmap>, String> {
+        use crate::paint::FrameTarget;
+        if self.panels() && target != FrameTarget::Pixels {
+            if self.image_refused {
+                return Err("GPU image descriptor capacity exceeded".into());
+            }
+            if target == FrameTarget::Window {
+                self.finish_panels()?;
+            }
+            return Ok(None);
+        }
+        self.finish().map(Some)
+    }
+
     fn rows(&self) -> bool {
         true
     }
@@ -1165,4 +1389,38 @@ mod tests {
             live_brush.unwrap()
         );
     }
+}
+
+/// The newest frame [`Latent`] has done since the last taken, its buffer and
+/// every older one freed; None when none is.
+fn latent_take(latent: &mut Latent) -> Option<Pixmap> {
+    use std::sync::atomic::Ordering;
+    let newest = latent
+        .buffers
+        .iter()
+        .filter(|b| b.state.load(Ordering::Acquire) == 2 && b.order > latent.taken)
+        .max_by_key(|b| b.order)?;
+    let (width, height, padded, order) = (newest.width, newest.height, newest.padded, newest.order);
+    let bytes = {
+        let mapped = newest.buffer.slice(..).get_mapped_range().ok()?;
+        let mut bytes = Vec::with_capacity((width * height * 4) as usize);
+        for row in 0..height as usize {
+            let at = row * padded as usize;
+            bytes.extend_from_slice(&mapped[at..at + (width * 4) as usize]);
+        }
+        bytes
+    };
+    latent.taken = order;
+    for b in &latent.buffers {
+        let state = b.state.load(Ordering::Acquire);
+        if (state == 2 && b.order <= order) || state == 3 {
+            if state == 2 {
+                b.buffer.unmap();
+            }
+            b.state.store(0, Ordering::Release);
+        }
+    }
+    let pixmap = IntSize::from_wh(width, height).and_then(|s| Pixmap::from_vec(bytes, s))?;
+    latent.latest = Some(pixmap.clone());
+    Some(pixmap)
 }

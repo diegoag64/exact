@@ -30,6 +30,56 @@ struct Headset {
     state: unsafe extern "C" fn() -> u32,
     #[cfg(windows)]
     status: unsafe extern "C" fn(*mut u8, usize) -> usize,
+    /// The page on the headset's panels (`gpu/openxr/src/page.rs`); None
+    /// from an artifact without them.
+    #[cfg(windows)]
+    page: Option<PageExports>,
+}
+
+/// The artifact's exports for the page on its panels.
+#[cfg(windows)]
+struct PageExports {
+    wanted: unsafe extern "C" fn(*mut i32, *mut f32) -> u32,
+    points: unsafe extern "C" fn(*mut f32, usize) -> usize,
+    picture: unsafe extern "C" fn(*const u8, u32, u32, u32, u32) -> u32,
+    /// The page painted on the headset's own device (`gpu/panels.rs`); None
+    /// from an artifact that only takes pictures.
+    device: Option<DeviceExports>,
+}
+
+/// The artifact's exports for a page painted into its swapchain's images.
+#[cfg(windows)]
+struct DeviceExports {
+    device: unsafe extern "C" fn(*mut u64, *mut u8, usize) -> usize,
+    target: unsafe extern "C" fn(*mut u64) -> u32,
+    filled: unsafe extern "C" fn(u32) -> u32,
+    shot: unsafe extern "C" fn(*const u8, u32, u32, u32),
+}
+
+/// The page a headset's panel wants (PC VR, `docs/quest.md`, "The page on a
+/// panel"): its size, pixels, how many of them a CSS pixel is, and the part
+/// the panels show, if any.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelPage {
+    /// The page's size, pixels.
+    pub size: (u32, u32),
+    /// How many of them a CSS pixel is.
+    pub scale: f32,
+    /// The part the panels show (`[left, top, width, height]`, pixels).
+    pub part: Option<[i32; 4]>,
+}
+
+/// What a controller did on the page since the host last asked: whether it
+/// is on the page, whether its trigger presses, where (the page's pixels),
+/// and how its thumbstick pushes (right and down, each at most 1).
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PanelPoint {
+    on: bool,
+    pressed: bool,
+    at: (f32, f32),
+    push: (f32, f32),
 }
 
 /// None where the APK has no artifact, or its runtime did not answer.
@@ -174,6 +224,41 @@ fn open(module: &Path) -> Result<Option<Headset>, String> {
             return Err(why);
         }
     }
+    // SAFETY: the artifact's declared signatures (gpu/openxr/src/lib.rs); an
+    // artifact from before the page's panels has none of them.
+    #[cfg(windows)]
+    let page = unsafe {
+        match (
+            symbol(&library, b"xr_page"),
+            symbol(&library, b"xr_page_points"),
+            symbol(&library, b"xr_page_picture"),
+        ) {
+            (Ok(wanted), Ok(points), Ok(picture)) => Some(PageExports {
+                wanted: std::mem::transmute::<*const (), unsafe extern "C" fn(*mut i32, *mut f32) -> u32>(wanted),
+                points: std::mem::transmute::<*const (), unsafe extern "C" fn(*mut f32, usize) -> usize>(points),
+                picture: std::mem::transmute::<*const (), unsafe extern "C" fn(*const u8, u32, u32, u32, u32) -> u32>(
+                    picture,
+                ),
+                device: match (
+                    symbol(&library, b"xr_page_device"),
+                    symbol(&library, b"xr_page_target"),
+                    symbol(&library, b"xr_page_filled"),
+                    symbol(&library, b"xr_page_shot"),
+                ) {
+                    (Ok(device), Ok(target), Ok(filled), Ok(shot)) => Some(DeviceExports {
+                        device: std::mem::transmute::<*const (), unsafe extern "C" fn(*mut u64, *mut u8, usize) -> usize>(
+                            device,
+                        ),
+                        target: std::mem::transmute::<*const (), unsafe extern "C" fn(*mut u64) -> u32>(target),
+                        filled: std::mem::transmute::<*const (), unsafe extern "C" fn(u32) -> u32>(filled),
+                        shot: std::mem::transmute::<*const (), unsafe extern "C" fn(*const u8, u32, u32, u32)>(shot),
+                    }),
+                    _ => None,
+                },
+            }),
+            _ => None,
+        }
+    };
     Ok(Some(Headset {
         _library: library,
         render,
@@ -181,7 +266,129 @@ fn open(module: &Path) -> Result<Option<Headset>, String> {
         state,
         #[cfg(windows)]
         status,
+        #[cfg(windows)]
+        page,
     }))
+}
+
+#[cfg(windows)]
+fn page_exports() -> Option<&'static PageExports> {
+    HEADSET.get()?.as_ref()?.page.as_ref()
+}
+
+/// The page a headset's panel wants now, if any.
+#[cfg(windows)]
+pub(crate) fn panel_page() -> Option<PanelPage> {
+    let exports = page_exports()?;
+    let mut out = [0i32; 6];
+    let mut scale = 0f32;
+    // SAFETY: six writable numbers and one.
+    if unsafe { (exports.wanted)(out.as_mut_ptr(), &mut scale) } != 1 {
+        return None;
+    }
+    let [w, h, x, y, pw, ph] = out;
+    if w <= 0 || h <= 0 || !(scale.is_finite() && scale > 0.0) {
+        return None;
+    }
+    Some(PanelPage {
+        size: (w as u32, h as u32),
+        scale,
+        part: (pw > 0 && ph > 0).then_some([x, y, pw, ph]),
+    })
+}
+
+/// What the controllers did on the page since the host last asked, oldest
+/// first.
+#[cfg(windows)]
+pub(crate) fn panel_points() -> Vec<PanelPoint> {
+    let Some(exports) = page_exports() else {
+        return Vec::new();
+    };
+    let mut flat = vec![0f32; 6 * 64];
+    // SAFETY: `flat.len()` writable numbers.
+    let n = unsafe { (exports.points)(flat.as_mut_ptr(), flat.len()) }.min(flat.len());
+    flat[..n - n % 6]
+        .chunks_exact(6)
+        .map(|p| PanelPoint {
+            on: p[0] != 0.0,
+            pressed: p[1] != 0.0,
+            at: (p[2], p[3]),
+            push: (p[4], p[5]),
+        })
+        .collect()
+}
+
+/// The page's new picture to the headset's panels: RGBA as sRGB values,
+/// premultiplied or, where `straight`, each colour apart from its alpha.
+/// Whether the artifact took it (it logs why not).
+#[cfg(windows)]
+pub(crate) fn panel_picture(frame: &tiny_skia::Pixmap, straight: bool) -> bool {
+    let Some(exports) = page_exports() else {
+        return false;
+    };
+    let (w, h) = (frame.width(), frame.height());
+    // SAFETY: `w * 4 * h` readable bytes, the pixmap's own.
+    unsafe { (exports.picture)(frame.data().as_ptr(), w, h, w * 4, u32::from(straight)) == 0 }
+}
+
+#[cfg(windows)]
+fn device_exports() -> Option<&'static DeviceExports> {
+    page_exports()?.device.as_ref()
+}
+
+/// The Vulkan device the page can be painted on, the headset's own
+/// (`xr_page_device`), where the artifact names one.
+#[cfg(windows)]
+fn panel_device() -> Option<crate::gpu::Handles> {
+    let exports = device_exports()?;
+    let mut numbers = [0u64; 6];
+    let mut names = vec![0u8; 4096];
+    // SAFETY: six writable numbers and `names.len()` writable bytes.
+    let len = unsafe { (exports.device)(numbers.as_mut_ptr(), names.as_mut_ptr(), names.len()) };
+    if len == 0 || len > names.len() {
+        return None;
+    }
+    let names = String::from_utf8_lossy(&names[..len]);
+    Some(crate::gpu::Handles::parse(numbers, &names))
+}
+
+/// The page's next image, lent by the artifact until [`panel_filled`]
+/// (`xr_page_target`); None when nothing is to be painted.
+#[cfg(windows)]
+fn panel_target() -> Option<crate::gpu::PanelTarget> {
+    let exports = device_exports()?;
+    let mut out = [0u64; 9];
+    // SAFETY: nine writable numbers.
+    if unsafe { (exports.target)(out.as_mut_ptr()) } != 1 {
+        return None;
+    }
+    let [image, format, width, height, left, top, part_width, part_height, shot] = out;
+    Some(crate::gpu::PanelTarget {
+        image,
+        format: format as u32,
+        size: (width as u32, height as u32),
+        part: [left, top, part_width, part_height].map(|n| n as u32),
+        shot: shot == 1,
+    })
+}
+
+/// The image [`panel_target`] lent, handed back, and whether it was painted.
+#[cfg(windows)]
+fn panel_filled(painted: bool) {
+    if let Some(exports) = device_exports() {
+        // SAFETY: the artifact's export, loaded for the process.
+        unsafe { (exports.filled)(u32::from(painted)) };
+    }
+}
+
+/// A picture the artifact wanted back (`xr_page_shot`).
+#[cfg(windows)]
+fn panel_shot(pixels: &[u8], width: u32, height: u32, stride: u32) {
+    let Some(exports) = device_exports() else { return };
+    if pixels.len() >= stride as usize * height as usize {
+        // SAFETY: `stride * height` readable bytes.
+        unsafe { (exports.shot)(pixels.as_ptr(), width, height, stride) };
+    }
 }
 
 /// # Safety
@@ -362,4 +569,280 @@ impl<D: exact_runner::DataSource> crate::Presenter<D> {
     pub fn headset_focused(&self) -> bool {
         self.surfaces.headset_canvas().is_some() && crate::surfaces::headset::state() == 3
     }
+
+    /// The page on the headset's panels (`docs/quest.md`, "The page on a
+    /// panel"), while a panel wants it: laid out at the panel's size, as a
+    /// Quest lays its window out (1280 by 720 CSS pixels), and what the
+    /// controllers did on it since the last turn given to it as a finger: the
+    /// trigger presses, the thumbstick scrolls what is under it. The window
+    /// loop then runs the page's frame and, when it changed, hands its picture
+    /// over ([`Presenter::headset_page_picture`]). None while no panel wants
+    /// the page.
+    pub fn headset_page(&mut self, now: f64) -> Result<Option<PanelPage>, String> {
+        let Some(page) = panel_page() else {
+            PANEL_INPUT.with(|input| *input.borrow_mut() = PanelInput::default());
+            return Ok(None);
+        };
+        let scale = page.scale;
+        let viewport = (page.size.0 as f32 / scale, page.size.1 as f32 / scale);
+        if self.viewport() != viewport || self.brush.scale != scale {
+            static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+                log(&format!(
+                    "page panel: laid out at {viewport:?} x{scale} (was {:?} x{})",
+                    self.viewport(),
+                    self.brush.scale
+                ));
+            }
+            if let Some(error) = self.person_resized(now, viewport, scale) {
+                return Err(error);
+            }
+        }
+        let points = panel_points();
+        let mut input = PANEL_INPUT.with(|input| *input.borrow());
+        for point in points {
+            let (x, y) = (point.at.0 / scale, point.at.1 / scale);
+            if point.on {
+                input.at = (x, y);
+            }
+            input.push = point.push;
+            let (x, y) = input.at;
+            match (point.pressed, input.pressing) {
+                (true, false) => {
+                    self.pointer_down(x, y, now)?;
+                }
+                (true, true) => {
+                    self.pointer_move(x, y, now)?;
+                }
+                (false, true) if point.on => {
+                    self.pointer_up(x, y, now)?;
+                }
+                (false, true) => self.pointer_cancel(now)?,
+                (false, false) => {}
+            }
+            input.pressing = point.pressed;
+        }
+        // A thumbstick pushed all the way scrolls 600 CSS pixels a second, as
+        // on a Quest, a step each turn (a late turn makes up for at most 50 ms).
+        let (across, down) = input.push;
+        if across != 0.0 || down != 0.0 {
+            let since = input.scrolled_at.map_or(0.0, |at| (now - at).clamp(0.0, 50.0));
+            let far = 600.0 * since as f32 / 1000.0;
+            if far > 0.0 {
+                self.wheel_at(input.at.0, input.at.1, across * far, down * far);
+            }
+            input.scrolled_at = Some(now);
+        } else {
+            input.scrolled_at = None;
+        }
+        PANEL_INPUT.with(|cell| *cell.borrow_mut() = input);
+        Ok(Some(page))
+    }
+
+    /// Paint the page for the headset's panels. A painter on the headset's
+    /// own device draws it into the page's image; any other's frame is read
+    /// back and handed over as a picture. Whether the panels have it.
+    pub fn headset_page_picture(&mut self) -> bool {
+        use crate::paint::FrameTarget;
+        let causes = self.dirty_causes();
+        let started = std::time::Instant::now();
+        // A window's frame is what a painter on the headset's device draws
+        // into the panels' image; any other painter is asked for pixels.
+        let drawn = PANEL_INPUT.with(|input| input.borrow().drawn);
+        let target = if drawn { FrameTarget::Window } else { FrameTarget::Pixels };
+        let frame = self.frame_with_canvas_tick(target, false);
+        let painted = started.elapsed().as_secs_f64() * 1000.0;
+        if !self.last_frame_succeeded() {
+            return false;
+        }
+        let Some(frame) = frame else {
+            // Drawn there by the painter: of the time, vello's render and
+            // the draw into the image.
+            let (render, draw) = self.brush.last_frame_ms().unwrap_or_default();
+            let walk = (painted - render - draw).max(0.0);
+            PANEL_INPUT.with(|input| {
+                let costs = &mut input.borrow_mut().pictures;
+                costs.add(true, walk, render + draw, causes);
+            });
+            return true;
+        };
+        let taken = panel_picture(&frame, self.straight_frames());
+        let handed = started.elapsed().as_secs_f64() * 1000.0 - painted;
+        self.recycle_frame(frame);
+        PANEL_INPUT.with(|input| {
+            let costs = &mut input.borrow_mut().pictures;
+            costs.add(false, painted, handed, causes);
+        });
+        taken
+    }
+
+    /// While a panel wants the page: the window's frames, and the page's
+    /// pictures, clear where the page paints nothing ([`Painter::clear_page`]),
+    /// painted whole the next time it changes. A vello painter moves to the
+    /// headset's own device the first time, where it can, and draws its
+    /// frames into the panels' images from there.
+    pub fn headset_page_clear(&mut self, clear: bool) {
+        if self.brush.clear_page == clear {
+            return;
+        }
+        self.brush.clear_page = clear;
+        let sink = crate::gpu::PanelSink {
+            target: panel_target,
+            filled: panel_filled,
+            shot: panel_shot,
+        };
+        let drawn = clear
+            && (self.brush.panel_sink(Some(sink))
+                || (self.paint_on_headset_device() && self.brush.panel_sink(Some(sink))));
+        if !clear {
+            self.brush.panel_sink(None);
+        }
+        PANEL_INPUT.with(|input| input.borrow_mut().drawn = drawn);
+        // A picture handed over need not wait for the GPU, on the headset's
+        // thread; the window's frames do.
+        self.brush.latent_readback(clear && !drawn);
+        if clear {
+            log(if drawn {
+                "page panel: the painter draws the page into the headset's images"
+            } else {
+                "page panel: the page is painted on another device, read back and handed over"
+            });
+        }
+        self.repaint();
+    }
+
+    /// Move a vello painter to the headset's own Vulkan device
+    /// (`gpu/shared.rs`): there its frames go to the panels with no
+    /// read-back. Whether it moved. A painter someone chose otherwise
+    /// (`EXACT_PAINTER`) stays, and so does this one once the device could
+    /// not be wrapped.
+    fn paint_on_headset_device(&mut self) -> bool {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static REFUSED: AtomicBool = AtomicBool::new(false);
+        if self.brush.backend() != "gpu" || REFUSED.load(Ordering::Relaxed) {
+            return false;
+        }
+        let Some(handles) = panel_device() else {
+            log("page panel: the headset names no device to paint on");
+            REFUSED.store(true, Ordering::Relaxed);
+            return false;
+        };
+        // SAFETY: the headset's instance and device live for the process
+        // (`gpu/src/vulkan.rs`), and this thread alone draws on its queue:
+        // the headset's frames and the page's pictures, in turn.
+        match unsafe { crate::gpu::Gpu::shared(&handles) } {
+            Ok(gpu) => {
+                self.painter = crate::presenter::PainterInfo {
+                    name: "gpu",
+                    adapter: Some(format!("{} ({}, the headset's device)", gpu.adapter, gpu.api)),
+                    api: Some(gpu.api.clone()),
+                    device_ms: gpu.device_ms,
+                    shaders_ms: gpu.shaders_ms,
+                    cached: gpu.cached,
+                };
+                log(&format!(
+                    "page panel: the painter is on the headset's device ({:.0} ms, its shaders {:.0} ms{})",
+                    gpu.device_ms,
+                    gpu.shaders_ms,
+                    if gpu.cached { ", cached" } else { "" }
+                ));
+                self.brush.replace_backend(Box::new(gpu));
+                true
+            }
+            Err(e) => {
+                log(&format!("page panel: the headset's device was not wrapped ({e})"));
+                REFUSED.store(true, Ordering::Relaxed);
+                false
+            }
+        }
+    }
+
+    /// A picture the GPU finished since the last one handed over, to the
+    /// headset's panels, without painting: the last change's own picture,
+    /// which its paint did not wait for. Whether there was one.
+    pub fn headset_page_collect(&mut self) -> bool {
+        let straight = self.straight_frames();
+        match self.brush.latent_collect() {
+            Some(pixels) => panel_picture(&pixels, straight),
+            None => false,
+        }
+    }
+
+    /// Whether the painter's frames keep each colour apart from its alpha:
+    /// vello's do (its `fine.wgsl` stores `rgb / a`). They are the same as
+    /// premultiplied ones wherever the page is opaque, as in a window.
+    fn straight_frames(&self) -> bool {
+        self.brush.backend() == "gpu"
+    }
+}
+
+/// The finger the controllers make on a headset's page, between turns, and
+/// what its pictures cost.
+#[cfg(windows)]
+#[derive(Clone, Copy, Default)]
+struct PanelInput {
+    pictures: PictureCosts,
+    /// The painter draws the page into the headset's images itself
+    /// (`gpu/panels.rs`); else its frames are read back and handed over.
+    drawn: bool,
+    pressing: bool,
+    /// Where it last was on the page, CSS pixels.
+    at: (f32, f32),
+    push: (f32, f32),
+    scrolled_at: Option<f64>,
+}
+
+/// The page's pictures over five seconds, said on standard error: how many,
+/// and the milliseconds they took on the headset's thread. For a picture the
+/// painter drew into the headset's image, the page's walk, then vello's
+/// render and the draw; for one read back, the paint with its read-back,
+/// then handing it over.
+#[cfg(windows)]
+#[derive(Clone, Copy, Default)]
+struct PictureCosts {
+    since: Option<std::time::Instant>,
+    count: u32,
+    drawn: bool,
+    paint: [f64; 2],
+    hand: [f64; 2],
+    /// How often each of `Presenter::dirty_causes` held.
+    causes: [u32; 7],
+}
+
+#[cfg(windows)]
+impl PictureCosts {
+    fn add(&mut self, drawn: bool, paint: f64, hand: f64, causes: u8) {
+        let since = *self.since.get_or_insert_with(std::time::Instant::now);
+        self.drawn = drawn;
+        self.count += 1;
+        for (i, n) in self.causes.iter_mut().enumerate() {
+            *n += u32::from(causes >> i & 1);
+        }
+        self.paint = [self.paint[0] + paint, self.paint[1].max(paint)];
+        self.hand = [self.hand[0] + hand, self.hand[1].max(hand)];
+        if since.elapsed().as_secs_f64() >= 5.0 {
+            let n = f64::from(self.count);
+            let (first, second) = if self.drawn {
+                ("drawn into the headset's images: walk", "render and draw")
+            } else {
+                ("read back: paint", "to the headset")
+            };
+            log(&format!(
+                "page panel: {} pictures in {:.1} s, {first} {:.2} ms (max {:.1}), {second} {:.2} ms (max {:.1}); because of change/picture/capture/readback/hold/press/canvas2d {:?}",
+                self.count,
+                since.elapsed().as_secs_f64(),
+                self.paint[0] / n,
+                self.paint[1],
+                self.hand[0] / n,
+                self.hand[1],
+                self.causes,
+            ));
+            *self = Self::default();
+        }
+    }
+}
+
+#[cfg(windows)]
+thread_local! {
+    static PANEL_INPUT: std::cell::RefCell<PanelInput> = std::cell::RefCell::default();
 }

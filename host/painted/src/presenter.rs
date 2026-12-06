@@ -911,6 +911,24 @@ impl<D: DataSource> Presenter<D> {
             || self.host.runner().canvas_owed(&|_| true)
     }
 
+    /// Which of [`Presenter::dirty`]'s causes hold, as bits, for a
+    /// measurement's log: 1 a change, 2 the picture, 4 a capture, 8 a canvas
+    /// read back, 16 a hold, 32 a press, 64 a 2D canvas's draw.
+    pub fn dirty_causes(&self) -> u8 {
+        [
+            self.dirty,
+            self.picture_dirty,
+            !self.surfaces.captures.is_empty(),
+            self.surfaces.has_pending_readback(self.host.kernel()),
+            self.host.holds_uncarried(),
+            self.host.press_picture_owed(),
+            self.host.runner().canvas_owed(&|_| true),
+        ]
+        .iter()
+        .enumerate()
+        .fold(0, |bits, (i, on)| bits | (u8::from(*on) << i))
+    }
+
     /// Where the pointer is drawn (`None` draws none).
     pub fn set_pointer(&mut self, pointer: Option<(f32, f32)>) {
         if self.pointer != pointer {

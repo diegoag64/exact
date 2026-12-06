@@ -13,11 +13,9 @@
 
 use crate::capture::{Capture, Perf};
 use crate::module::{Module, StereoTarget, USAGE_ALL, WINDOWS};
-#[cfg(target_os = "android")]
 use crate::panel::Panel;
 use crate::passthrough::{self, Passthrough, Room};
 use crate::platform::{self, log};
-#[cfg(target_os = "android")]
 use crate::pointer::Place;
 use crate::pose::{fov_projection, pose_view};
 use openxr as xr;
@@ -98,13 +96,10 @@ pub(crate) struct Headset {
     /// so that its handles go before the session they belong to.
     passthrough: Option<Passthrough>,
     /// The app's page over the frame (the `page-panel` debug switch).
-    #[cfg(target_os = "android")]
     panel: Option<Panel>,
     /// The panel is wanted and not made yet.
-    #[cfg(target_os = "android")]
     panel_wanted: bool,
     /// The panel was given up, which the canvas is yet to hear.
-    #[cfg(target_os = "android")]
     panel_gone: bool,
     instance: xr::Instance,
     system: xr::SystemId,
@@ -199,11 +194,8 @@ impl Headset {
     ) -> Self {
         Self {
             passthrough,
-            #[cfg(target_os = "android")]
             panel: None,
-            #[cfg(target_os = "android")]
             panel_wanted: platform::debug_switch("page-panel"),
-            #[cfg(target_os = "android")]
             panel_gone: false,
             instance,
             system,
@@ -248,7 +240,6 @@ impl Headset {
                     log(false, &format!("session state {state:?}"));
                     // The panel's surface takes pictures only while the
                     // session shows.
-                    #[cfg(target_os = "android")]
                     if let Some(panel) = &mut self.panel {
                         panel.session(matches!(
                             state,
@@ -495,12 +486,15 @@ impl Headset {
     }
 
     /// Make the page's panel where it is wanted.
-    #[cfg(target_os = "android")]
-    fn make_panel(&mut self) {
+    fn make_panel(&mut self, _module: &Module) {
         if !std::mem::take(&mut self.panel_wanted) {
             return;
         }
-        match Panel::new(&self.session) {
+        #[cfg(target_os = "android")]
+        let made = Panel::new(&self.session);
+        #[cfg(windows)]
+        let made = Panel::new(&self.session, _module);
+        match made {
             Ok(panel) => self.panel = Some(panel),
             Err(e) => log(true, &format!("page panel: {e}")),
         }
@@ -957,8 +951,7 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
         return Err(e);
     }
     headset.space().map_err(|e| format!("space: {e}"))?;
-    #[cfg(target_os = "android")]
-    headset.make_panel();
+    headset.make_panel(module);
     let space = headset.space.as_ref().unwrap();
     let (located, mut views) = headset
         .session
@@ -1094,7 +1087,6 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
     if let Some(controls) = headset.controls.as_mut() {
         controls.passthrough(headset.passthrough.is_some());
         let at_ms = headset.last_frame_ms.unwrap_or(now_ms).min(now_ms);
-        #[cfg(target_os = "android")]
         let panel = headset.panel.as_mut();
         let (input, messages) = controls.frame(
             &headset.session,
@@ -1102,7 +1094,6 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
             time,
             platform::files_dir,
             |_input| {
-                #[cfg(target_os = "android")]
                 if let Some(panel) = panel {
                     panel.point(_input);
                 }
@@ -1114,7 +1105,6 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
             delivered = delivered.and(module.message(id, &text, at_ms));
         }
         // Once the canvas has drawn, so that its world is there to hear it.
-        #[cfg(target_os = "android")]
         if headset.frames > 0 {
             let news = match headset.panel.as_mut() {
                 Some(panel) => panel.announce(),
@@ -1136,9 +1126,7 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
     headset.last_frame_ms = Some(now_ms);
     // The panels that stand under the frame, where the hands put them this
     // frame: the canvas leaves their windows clear.
-    #[cfg(target_os = "android")]
     let mut target = target;
-    #[cfg(target_os = "android")]
     if let Some(panel) = headset.panel.as_ref() {
         let windows = panel.windows();
         target.window_count = windows.len().min(WINDOWS) as u32;
@@ -1153,7 +1141,6 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
     // What the frame asked the controllers to feel, played now.
     if let Some(controls) = headset.controls.as_ref() {
         for request in module.xr_haptics(id) {
-            #[cfg(target_os = "android")]
             if match headset.panel.as_mut() {
                 Some(panel) => panel.asked(&request),
                 // A canvas yet to hear that its panel was given up.
@@ -1167,12 +1154,9 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
     // The panels between what the world's last two ticks asked, as far as
     // the frame drew the world between them.
     let between = module.xr_tween(id);
-    #[cfg(target_os = "android")]
     if let Some(panel) = headset.panel.as_mut() {
         panel.tween(between);
     }
-    #[cfg(not(target_os = "android"))]
-    let _ = between;
     if capture.is_some() && drawn.is_ok() {
         let what = fixed.as_deref().unwrap_or("the tracked head");
         headset.capture.take(module, swapchain.size, what);
@@ -1232,12 +1216,10 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
     if !matches!(room, Room::None) || windowed {
         layer = layer.layer_flags(xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA);
     }
-    #[cfg(target_os = "android")]
     if let Some(panel) = headset.panel.as_mut() {
         let (left, right) = (views[0].pose.position, views[1].pose.position);
         panel.seen([left.x + right.x, left.y + right.y, left.z + right.z].map(|sum| sum / 2.0));
     }
-    #[cfg(target_os = "android")]
     let [under, over] = (headset.panel.as_ref())
         .map_or_else(Default::default, |panel| panel.layers(space, windowed));
     // Back to front: the room, the panels under the frame, the frame, and
@@ -1247,12 +1229,10 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
         // SAFETY: a passthrough layer's structure, alive until the frame ends.
         layers.push(unsafe { passthrough::as_layer(under) });
     }
-    #[cfg(target_os = "android")]
     for panel in &under {
         layers.push(panel);
     }
     layers.push(&layer);
-    #[cfg(target_os = "android")]
     for panel in &over {
         layers.push(panel);
     }
@@ -1263,13 +1243,11 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
     let ended = headset.stream.end(time, blend, &layers);
     // The page's next picture, drawn as this frame is handed over: drawn at any
     // moment, it would now and then be on the GPU as a frame is due.
-    #[cfg(target_os = "android")]
     if headset.panel.is_some() {
-        crate::java::page_frame();
+        crate::page::frame();
     }
     // A frame the runtime refuses with the panel is ended again without it:
     // the frame shows, and whether the panel is why is known.
-    #[cfg(target_os = "android")]
     let ended = if let (false, Err(with)) = (under.is_empty() && over.is_empty(), ended) {
         // The frame alone, over the room: opaque where it left windows.
         let mut alone = xr::CompositionLayerProjection::new()
@@ -1348,4 +1326,43 @@ fn frame(headset: &mut Headset, module: &Module, id: u32, host_now_ms: f64) -> R
         .perf
         .frame(wait_ms, cpu_ms, encode_ms, true, Some(mode));
     Ok(())
+}
+
+/// The page's new picture from the Windows host (`xr_page_picture`), into the
+/// panel where there is one.
+#[cfg(windows)]
+pub(crate) fn page_picture(
+    pixels: &[u8],
+    size: (u32, u32),
+    stride: u32,
+    straight: bool,
+) -> Result<(), String> {
+    let module = crate::module::get().ok_or("no GPU module")?;
+    let mut headset = HEADSET.lock().unwrap_or_else(|e| e.into_inner());
+    match headset.as_mut().and_then(|h| h.panel.as_mut()) {
+        Some(panel) => panel.picture(module, pixels, size, stride, straight),
+        None => Ok(()),
+    }
+}
+
+/// The page's next image for the Windows host to paint into
+/// (`xr_page_target`), where a panel shows.
+#[cfg(windows)]
+pub(crate) fn page_target() -> Result<Option<crate::panel::PageTarget>, String> {
+    let mut headset = HEADSET.lock().unwrap_or_else(|e| e.into_inner());
+    match headset.as_mut().and_then(|h| h.panel.as_mut()) {
+        Some(panel) => panel.target(),
+        None => Ok(None),
+    }
+}
+
+/// The Windows host is done with the image [`page_target`] lent it
+/// (`xr_page_filled`), and whether it painted it.
+#[cfg(windows)]
+pub(crate) fn page_filled(painted: bool) -> Result<(), String> {
+    let mut headset = HEADSET.lock().unwrap_or_else(|e| e.into_inner());
+    match headset.as_mut().and_then(|h| h.panel.as_mut()) {
+        Some(panel) => panel.filled(painted),
+        None => Ok(()),
+    }
 }

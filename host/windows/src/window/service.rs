@@ -1,5 +1,6 @@
 //! Service scheduled work and choose the next window wake.
 use super::*;
+use exact_painted::PanelPage;
 use crate::wheel::{Delivery, Delta, Report, Run};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Weak;
@@ -57,14 +58,79 @@ fn is_editor_input(raw: *const std::ffi::c_void) -> bool {
 
 impl<D: DataSource + Default + 'static> App<D> {
     pub(super) fn pause_desktop_in_vr(&self) -> bool {
-        // Desktop paint competes with headset frames on the window thread.
-        self.headset_frame_active
+        // Desktop paint competes with headset frames on the window thread;
+        // and while the page is on the headset's panels it is laid out for
+        // them, not for the window.
+        (self.headset_frame_active
             && self.frames > 0
             && self.pending_show.is_none()
             && self
                 .presenter
                 .as_ref()
-                .is_some_and(Presenter::headset_focused)
+                .is_some_and(Presenter::headset_focused))
+            || self.page_panel.is_some()
+    }
+
+    /// The page on the headset's panels (PC VR, `docs/quest.md`, "The page on
+    /// a panel"): while a panel wants it, the controllers' finger on it, the
+    /// page's turn as a drawn frame has it, and its picture to the panels
+    /// when it changed or they show another part of it. Once no panel wants
+    /// it, the window draws it again at its own size.
+    fn headset_page(&mut self) {
+        let now = self.now();
+        let Some(p) = self.presenter.as_mut() else {
+            return;
+        };
+        match p.headset_page(now) {
+            Err(e) => eprintln!("exact-windows: page panel: {e}"),
+            Ok(None) => {
+                if self.page_panel.take().is_some() {
+                    p.headset_page_clear(false);
+                    self.redraw_pending = true;
+                    if let Some(window) = &self.window {
+                        window.request_redraw();
+                    }
+                }
+            }
+            Ok(Some(page)) => {
+                p.headset_page_clear(true);
+                p.pump(now);
+                p.animation_frame(now);
+                p.run_commands(D::default);
+                p.hatch_turn();
+                p.poll_images();
+                p.sync_surfaces();
+                p.tick(now);
+                let moved = self.page_panel.is_none_or(|was| was.part != page.part);
+                // At most 30 pictures a second: each is painted on this
+                // thread, between the headset's frames, and the runtime
+                // takes each new one in.
+                let due = self
+                    .page_painted
+                    .is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(33));
+                if !(page.part.is_some() && (moved || p.dirty())) {
+                    // A picture read back since: the last change's own.
+                    p.headset_page_collect();
+                }
+                if page.part.is_some() && (moved || p.dirty()) {
+                    if !due {
+                        p.headset_page_collect();
+                        // The part shown now is owed a picture: kept as the
+                        // one before until it has it.
+                        if self.page_panel.is_none() {
+                            self.page_panel = Some(PanelPage { part: None, ..page });
+                        }
+                        return;
+                    }
+                    self.page_painted = Some(std::time::Instant::now());
+                    if !p.headset_page_picture() {
+                        // Asked again at a later turn.
+                        p.repaint();
+                    }
+                }
+                self.page_panel = Some(page);
+            }
+        }
     }
 
     pub(super) fn queue_wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
@@ -340,6 +406,9 @@ impl<D: DataSource + Default + 'static> App<D> {
         // it, whether or not the window shows.
         let headset = self.presenter.as_mut().and_then(|p| p.headset_frame());
         self.headset_frame_active = headset.is_some();
+        if self.headset_frame_active || self.page_panel.is_some() {
+            self.headset_page();
+        }
         let causes = if counters::enabled() {
             std::mem::take(&mut self.service_causes)
         } else {

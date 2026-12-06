@@ -134,6 +134,8 @@ fn direct_window_blinks_without_a_softbuffer_surface() {
     let mut state = App {
         service_causes: 0,
         headset_frame_active: false,
+        page_panel: None,
+        page_painted: None,
         proxy: events.create_proxy(),
         accessibility: None,
         name: "Ink caret regression".into(),
@@ -608,6 +610,8 @@ fn test_app<D: DataSource>(
     App {
         service_causes: 0,
         headset_frame_active: false,
+        page_panel: None,
+        page_painted: None,
         proxy,
         accessibility: None,
         name: "Frame scheduling regression".into(),

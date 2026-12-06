@@ -312,6 +312,10 @@ pub struct Painter {
     /// what the app's `setScheme` last said, else the system's, which the
     /// device's shell or an agent tells the presenter; `light` until one does.
     pub dark: bool,
+    /// Frames are cleared to nothing rather than the page's colour: a
+    /// headset's panel shows the page over the world, as Android's clear
+    /// surface does on a Quest (`surfaces/headset.rs`).
+    pub clear_page: bool,
     /// How the device writes dates, where its shell told it: what a date
     /// control shows (`dates.rs`).
     pub(crate) dates: Option<dates::Dates>,
@@ -500,6 +504,7 @@ impl Painter {
             pixel_grid: backend.pixel_grid(),
             grid_suspended: false,
             dark: false,
+            clear_page: false,
             dates: None,
             backend,
             output: Default::default(),
@@ -680,6 +685,22 @@ impl Painter {
         }
     }
 
+    /// [`Backend::latent_readback`].
+    pub(crate) fn latent_readback(&mut self, on: bool) {
+        self.backend.latent_readback(on);
+    }
+
+    /// [`Backend::latent_collect`].
+    pub(crate) fn latent_collect(&mut self) -> Option<Pixmap> {
+        self.backend.latent_collect()
+    }
+
+    /// [`Backend::panel_sink`].
+    #[cfg(windows)]
+    pub(crate) fn panel_sink(&mut self, sink: Option<crate::gpu::PanelSink>) -> bool {
+        self.backend.panel_sink(sink)
+    }
+
     fn paint_selected_for(
         &mut self,
         scene: &Scene<'_>,
@@ -692,7 +713,11 @@ impl Painter {
         let _trace = exact_ink::device::apple::Trace::new(c"paint walk");
         let started = std::time::Instant::now();
         self.viewport = viewport;
-        let frame_background = page_color(self.dark);
+        let frame_background = if self.clear_page {
+            [0, 0, 0, 0]
+        } else {
+            page_color(self.dark)
+        };
         self.backend.page(frame_background);
         let partial = if let Some(previous) = self.damage.pixels.as_ref().filter(|_| {
             self.output.rotation == exact_ink::Rotation::R0

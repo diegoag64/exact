@@ -51,6 +51,29 @@ pub(crate) struct StereoTarget {
     pub density_height: u32,
 }
 
+/// `exact_gpu::vulkan::PictureTarget`, in its C layout.
+#[repr(C)]
+#[cfg_attr(target_os = "android", allow(dead_code))]
+pub(crate) struct PictureTarget {
+    pub image: u64,
+    pub format: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// `exact_gpu::vulkan::VulkanDevice`, in its C layout.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+#[cfg_attr(target_os = "android", allow(dead_code))]
+pub(crate) struct VulkanDevice {
+    pub instance: u64,
+    pub physical: u64,
+    pub device: u64,
+    pub api_version: u32,
+    pub queue_family: u32,
+    pub queue_index: u32,
+}
+
 /// `exact_gpu::vulkan::WINDOWS`: how many windows a [`StereoTarget`] holds.
 pub(crate) const WINDOWS: usize = 4;
 
@@ -87,6 +110,8 @@ exports! {
     vulkan_provider: "gpu_vulkan_provider" => unsafe extern "C" fn(*const VulkanProvider),
     render_stereo: "gpu_render_stereo" => unsafe extern "C" fn(u32, *const StereoTarget, f64) -> u32,
     read_stereo: "gpu_read_stereo" => unsafe extern "C" fn(u32, *mut u8, usize) -> u32,
+    xr_upload: "gpu_xr_upload" => unsafe extern "C" fn(*const PictureTarget, *const u32, *const u8, usize, u32) -> u32,
+    vulkan_device: "gpu_vulkan_device" => unsafe extern "C" fn(*mut VulkanDevice) -> u32,
     input_xr: "gpu_input_xr" => unsafe extern "C" fn(u32, *const f32, usize, f64) -> u32,
     input: "gpu_input" => unsafe extern "C" fn(u32, *const u8, usize) -> u32,
     lifecycle: "gpu_lifecycle" => unsafe extern "C" fn(u32, u32),
@@ -306,6 +331,33 @@ impl Module {
             1 => Ok(true),
             _ => Err(self.error()),
         }
+    }
+
+    /// `rect` (`[left, top, width, height]`) of `target` filled from
+    /// `pixels`, rows `stride` bytes apart.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    pub(crate) fn xr_upload(
+        &self,
+        target: &PictureTarget,
+        rect: [u32; 4],
+        pixels: &[u8],
+        stride: u32,
+    ) -> Result<(), String> {
+        // SAFETY: one readable target, four readable numbers and `pixels`.
+        match unsafe { (self.xr_upload)(target, rect.as_ptr(), pixels.as_ptr(), pixels.len(), stride) } {
+            0 => Ok(()),
+            _ => Err(self.error()),
+        }
+    }
+
+    /// The device the provider made and its extensions' names
+    /// (`exact_gpu::vulkan::vulkan_device`), for a host that draws on it too.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    pub(crate) fn vulkan_device(&self) -> Option<(VulkanDevice, String)> {
+        let mut device = VulkanDevice::default();
+        // SAFETY: one writable device.
+        let len = unsafe { (self.vulkan_device)(&mut device) };
+        (len != 0).then(|| (device, self.out(len)))
     }
 
     /// Layer `layer` of the last stereo frame, `len` RGBA bytes.

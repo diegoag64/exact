@@ -161,6 +161,13 @@ impl PainterBoot {
         device: Option<&str>,
     ) -> Self {
         let baked = PainterChoice::from_baked(compat);
+        // PC VR paints the page for the headset's panels with vello, which
+        // moves to the headset's own device there and draws into its images
+        // (`surfaces/headset.rs`, `gpu/panels.rs`). The CPU painter took 95 ms
+        // a picture and held the headset's frames to 10 a second.
+        if crate::surfaces::headset::requested() && painter.is_none() {
+            return Self::new(PainterChoice::Gpu, open_backend);
+        }
         if DEVELOPMENT && !exact_runner::delivery::production(compat) {
             return Self::windows_selected(baked.with_override(painter), device);
         }

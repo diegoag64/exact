@@ -160,6 +160,25 @@ pub trait Backend {
     fn needs_geometry_paint(&self) -> bool {
         true
     }
+    /// While `on`, a frame's pixels need not be the frame just painted: the
+    /// backend may hand back the newest one its GPU has finished, a frame or
+    /// two behind, rather than wait ([`Backend::latent_collect`]). A PC VR
+    /// panel's page asks it where the painter cannot draw into the headset's
+    /// images ([`Backend::panel_sink`]); the window never does.
+    fn latent_readback(&mut self, _on: bool) {}
+    /// The newest frame finished since a frame last returned its pixels,
+    /// without painting, while [`Backend::latent_readback`] is on.
+    fn latent_collect(&mut self) -> Option<Pixmap> {
+        None
+    }
+    /// The window's frames go to a headset's panels through `sink`, drawn
+    /// into the page's image with no read-back (PC VR, `gpu/panels.rs`), or
+    /// with None come back as pixels again. Whether they now go to the
+    /// panels: only a painter on the headset's own device can.
+    #[cfg(windows)]
+    fn panel_sink(&mut self, _sink: Option<crate::gpu::PanelSink>) -> bool {
+        false
+    }
     /// The page's own colour, told before each frame begins: what a frame
     /// is cleared to, so an unset background is the platform's surface for
     /// the scheme and never white under a dark one (LLP 1115 D2; LLP

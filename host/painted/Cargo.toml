@@ -121,6 +121,9 @@ fontconfig-parser = "0.5"
 exact-listen = { path = "../listen" }
 
 [target.'cfg(windows)'.dependencies]
+# ash at wgpu-hal's version: a PC VR headset's Vulkan device, wrapped again
+# for the painter (src/gpu/shared.rs), as exact-gpu wraps it.
+ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Controls_RichEdit", "Win32_UI_WindowsAndMessaging", "UI_ViewManagement"] }
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_System_Com", "Win32_Globalization", "Win32_System_SystemServices", "Win32_System_Time"] }
 
