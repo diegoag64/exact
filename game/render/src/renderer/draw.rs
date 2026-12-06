@@ -970,7 +970,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         let (poses, indices) = (&self.models.poses, &self.models.pose_indices);
         let words = &self.attachment_words;
         let bias = if self.immersive {
-            crate::profile::LOD_BIAS
+            crate::profile::lod_bias()
         } else {
             1.
         };

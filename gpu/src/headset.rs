@@ -18,6 +18,15 @@ pub fn debug_switch(name: &str) -> bool {
         .get()
         .is_some_and(|words| words.split_whitespace().any(|w| w == name))
 }
+/// The number after `prefix` in the first debug switch that starts with it
+/// (`lod-bias-` in `lod-bias-1.5`), where it parses: a measurement's value.
+pub fn debug_value(prefix: &str) -> Option<f32> {
+    DEBUG_SWITCHES.get().and_then(|words| {
+        words
+            .split_whitespace()
+            .find_map(|w| w.strip_prefix(prefix)?.parse::<f32>().ok())
+    })
+}
 /// One line to the headset's log (`exact-xr`, logcat) where a debug switch
 /// took effect, so a measurement can confirm what the engine applied
 /// (`docs/quest.md`, "Debug switches"); nothing elsewhere.

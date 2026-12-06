@@ -40,6 +40,14 @@ fn refresh_hz() -> f32 {
     }
 }
 
+/// Each eye's image on a Quest, in times the runtime's recommended size
+/// (1680×1760 on a Quest 3): sharper at a distance, where the compositor's
+/// lens warp would otherwise blur it. 1.2 with foveation is the most that
+/// keeps Hexguard's town at 72 Hz with the head leant in, where the frame is
+/// bound by its pixels (`docs/quest.md`, "Eye size and detail"). A PC's
+/// runtime keeps its own size; `eye-scale-<k>` overrides both.
+const QUEST_EYE_SCALE: f32 = 1.2;
+
 // ---------------------------------------------------------------- what the host hears
 
 /// `xr_state`'s answer (`lib.rs`): 0 no session, 1 made, 2 running, 3
@@ -522,8 +530,9 @@ impl Headset {
                 .split_whitespace()
                 .find_map(|w| w.strip_prefix("eye-scale-")?.parse::<f32>().ok())
                 .filter(|k| (0.25..=1.5).contains(k))
+                .or(cfg!(target_os = "android").then_some(QUEST_EYE_SCALE))
         });
-        if let Some(k) = *scale {
+        if let Some(k) = (*scale).filter(|&k| k != 1.0) {
             size = (
                 (size.0 as f32 * k).round() as u32,
                 (size.1 as f32 * k).round() as u32,

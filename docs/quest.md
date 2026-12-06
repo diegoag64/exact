@@ -97,15 +97,16 @@ draws its canvas as on any other host.
    (over the real room where the canvas drew the frame for it: "Passthrough").
    The world advances to the frame's predicted display time at its own tick
    rate (`Game::HZ`), and the frame draws between its last two ticks.
-4. The swapchain: one colour swapchain at the runtime's recommended size with
-   two array layers (left, right), sRGB (the canvas's own format when the
+4. The swapchain: one colour swapchain at 1.2 times the runtime's recommended
+   size on a Quest (`QUEST_EYE_SCALE`, "Eye size and detail"; a PC's runtime
+   keeps its own) with two array layers (left, right), sRGB (the canvas's own format when the
    runtime offers it, `gpu_vulkan_format`, else `R8G8B8A8_SRGB`, else
    `B8G8R8A8_SRGB`), each image wrapped by the module as a wgpu `D2` texture
    of two layers the first time it is drawn into. No depth swapchain yet.
 5. Foveation: `XR_FB_foveation` (HIGH, dynamic) is applied to the colour
-   swapchain where offered. Under a foveation debug switch, a stereo frame's
-   multiview pass draws under the fragment density map the runtime lends
-   with each image ("Foveation" below, with what it measured: no gain yet).
+   swapchain where offered, and a stereo frame's multiview pass draws under
+   the fragment density map the runtime lends with each image ("Foveation"
+   below, with what it measured).
 6. Each eye's matrices: the view is the inverse of the eye's pose
    (`pose_view`, `gpu/openxr/src/pose.rs`), the projection the asymmetric
    frustum of its field of view with 0–1 depth, near 0.05 m and far 200 m
@@ -167,9 +168,13 @@ driver fills each whole again as the pass ends: a coarse tile's fragments
 are repeated over blocks of two by two pixels or more. Copies of the image
 (the eye capture) and the compositor read it as before.
 
-**Measured on a Quest 3, it gains nothing yet** ("What it costs" below): the
-map itself costs about what the coarser edges save. So it is off unless a
-debug switch turns it on: `foveation` (HIGH, dynamic) or a level below.
+**Measured on a Quest 3, it pays only where the frame is bound by its
+pixels.** In Hexguard's level the map itself costs about what the coarser
+edges save ("What it costs" below). In its town with the head leant in, at
+1.4 times the recommended eye size, it saved 3.6 ms of 19 ("Eye size and
+detail"). It is on where the runtime lends the maps, HIGH and dynamic (the
+runtime lowers the level while the GPU has time to spare); `no-foveation`
+turns it off.
 
 How it reaches a frame:
 
@@ -210,7 +215,7 @@ How it reaches a frame:
 What keeps the path it had: a frame drawn an eye at a time (its passes have
 one view and no map), a PC's runtime (the provider never asks), a phone (no
 provider), a runtime without the extension or that refuses the swapchain, a
-GPU without the features, and a launch without a foveation switch. In all of these the device is
+GPU without the features, and `no-foveation`. In all of these the device is
 made without the extension and no pass changes.
 
 `perf mode=` and `stereo frames draw` end in `+fdm` when the last stereo
@@ -260,7 +265,7 @@ is sky.
 further out on each side and one further down. Under `foveation-flat` the
 capture is the one without foveation: 0.03 % of its pixels differ from a
 capture without foveation from another launch, where two launches without it
-differ in 0.11 %. Under `foveation`, HIGH and dynamic, this light view is
+differ in 0.11 %. With the default, HIGH and dynamic, this light view is
 drawn at full density too (0.15 % of its pixels differ): the runtime lowers
 the level while the GPU has time to spare. The frame keeps its 42 lasting
 framebuffers and 17 render passes from one second to the next.
@@ -316,6 +321,64 @@ subsampled image cannot be copied from. What they would save is not known
 until tried: at best what the map costs now (0.6 to 0.75 ms here, if all of
 it is the driver filling whole images) and a part of the store. The driver's
 CPU time stays.
+
+## Eye size and detail
+
+A Quest's compositor warps each eye's image for its lens, so an image of
+the recommended size (1680×1760 on a Quest 3) loses detail at a distance:
+far tree outlines and the edges of far hexes stair-step. Each eye is
+therefore 1.2 times that size on a Quest (2016×2112, `QUEST_EYE_SCALE` in
+`gpu/openxr/src/session.rs`), drawn with foveation ("Foveation").
+
+Measured in Hexguard, which also draws its models at full detail across the
+whole table (its `COARSE_FROM` and `PROP_COARSE_FROM` were three times
+nearer), development builds. `App` is VrApi's GPU milliseconds a frame,
+`at 545` the same work at 545 MHz (the runtime moves the clock), `stale` late
+frames a second.
+
+Level 1, five archer towers mid-wave, held at `stage 0.9 35 0`, 20 or 30 s
+a run. The level is bound by its geometry, so it takes larger eyes easily:
+
+| eyes | shadow | foveation | App ms at 545 | GPU% | stale/s |
+|---|---|---|---|---|---|
+| 1680×1760, coarse levels sooner | 1024² | off | 6.64 | 0.61 | 0.00 |
+| 2184×2288 | 2048² | off | 9.75, 9.86, 10.28, 10.11 | 0.78–0.79 | 0.13–0.30 |
+| 2352×2464 | 2048² | off | 10.41, 10.38 | 0.82 | 0.20, 0.27 |
+| 2016×2112 | 2048² | dynamic | 8.60 | 0.81 | 0.13 |
+
+The town with every ring bought is bound by its pixels when the head leans
+in. Held at `stage 0.6 45 90` (0.6 m from its centre, 45° down, from the
+side: the dearest view found), 12 to 20 s a run:
+
+| eyes | shadow | foveation | App ms | at 545 | GPU% | stale/s | FPS |
+|---|---|---|---|---|---|---|---|
+| 1680×1760, coarse levels sooner | 1024² | off | 9.30 | 10.92 | 0.79 | 0.00 | 72 |
+| 1680×1760 | 2048² | off | 11.27 | 13.23 | 0.93 | 0.00 | 72 |
+| 2352×2464, coarse levels sooner | 1024² | off | 13.87 | 16.29 | 0.94 | 11.75 | 61 |
+| 2352×2464 | 2048² | off | 16.19 | 19.01 | 0.95 | 21.67 | 53 |
+| 2352×2464 | 2048² | HIGH | 13.14 | 15.43 | 0.94 | 12.50 | 63 |
+| 2352×2464 | 2048² | off, 2x MSAA | 13.24 | 15.55 | 0.94 | 11.92 | 61 |
+| 2352×2464 | none | off | 14.28 | 16.77 | 0.96 | 14.42 | 59 |
+| 2184×2288 | 2048² | dynamic | 12.49 | 14.67 | 0.95 | 7.42 | 69 |
+| 2016×2112 | 2048² | dynamic | 11.31, 11.28, 11.31 | 13.28, 13.24, 12.00 | 0.93 | 0.00, 2.67, 1.00 | 72 |
+| 2016×2112 | 1024² | dynamic | 10.81 | 12.13 | 0.90 | 0.15 | 72 |
+| 1848×1936 | 2048² | dynamic | 10.82 | 12.71 | 0.90 | 0.10 | 72 |
+
+- Frames turn late from about 11.3 ms of the app's GPU time, not 13.9: the
+  compositor takes the rest.
+- At 2016×2112 with a 1024² shadow and foveation the town keeps 72 Hz at
+  every view tried (0.6 to 1.2 m, 20° to 45° down, front and side), with
+  0.0 to 0.35 late frames a second, and has about 0.5 ms to spare at the
+  dearest. The shadow stays 1024² (`profile::SHADOW_RESOLUTION`): 2048² is
+  crisper but takes that margin.
+- The eye captures from the seat show smoother tree outlines, hex edges and
+  villagers at the table's far edge with larger eyes, and the towers' and
+  props' full models at full detail.
+
+`eye-scale-<k>`, `lod-bias-<k>` and `sun-shadow-<n>` ("Debug switches")
+measure other choices without a build. A frame that resized its eyes as its
+GPU time moved (rendering into part of the swapchain's image) would let a
+light view take larger eyes than the town's dearest one; it is not done.
 
 ## Sound
 
@@ -724,9 +787,9 @@ They exist to bisect a picture that is wrong on the headset only:
 | `vk13` | the runtime makes the Vulkan instance at 1.3 rather than 1.1 |
 | `swap-color-only` | the swapchain is made for colour attachment only (no sampled or copy usage; the eye capture then cannot read it) |
 | `no-passthrough` | the session has no passthrough: every frame is opaque and the canvas is told the room cannot be shown |
-| `foveation` | fixed foveation, HIGH and dynamic: the device is made with fragment density maps and the stereo pass draws under the runtime's map ("Foveation"). Without a foveation switch the device has no maps, the swapchain is the plain one and no render pass has a map |
-| `foveation-low`, `foveation-medium`, `foveation-high` | foveation on at that level, held: the runtime does not lower it while the GPU has time to spare |
-| `foveation-flat` | foveation on, but every pass draws under the device's own full-density map: the picture without foveation at the cost of a density attachment |
+| `no-foveation` | no fragment density maps: the device is made without the extension, the swapchain is the plain one and no render pass has a map ("Foveation") |
+| `foveation-low`, `foveation-medium`, `foveation-high` | that foveation level, held: the runtime does not lower it while the GPU has time to spare (without one: HIGH, dynamic) |
+| `foveation-flat` | the maps are lent and the device latched, but every pass draws under the device's own full-density map: the picture without foveation at the cost of a density attachment |
 | `refresh-90` | the session asks for 90 Hz, not 72 |
 | `page-panel` | the app's page shows on a panel in the headset (below) |
 
@@ -840,8 +903,12 @@ comparison. `skip-outlines` takes precedence.
 The `msaa-1` and `msaa-2` debug switches request one or two samples. If
 both are set, `msaa-1` takes precedence. Check the `stereo frames draw`
 line for the chosen sample count. `eye-scale-<k>` makes the
-eye swapchains `k` times the recommended size (0.25 to 1.5; logged as
-`applied: eye-scale …`). `depth-prepass` draws the opaque depth first, inside
+eye swapchains `k` times the recommended size (0.25 to 1.5, in place of the
+Quest's 1.2; logged as `applied: eye-scale …`). `lod-bias-<k>` chooses
+models' levels at `k` times the eye's distance in place of 3, and
+`sun-shadow-<n>` makes the sun's layer `n`² (256 to the game's own size) in
+place of 1024² (logged as `applied: lod-bias …`, `applied: sun-shadow …`).
+`depth-prepass` draws the opaque depth first, inside
 the forward pass, at any sample count (logged as `applied: depth prepass at
 4x`). On the Quest 3 menu it cost +2.4 ms at 4x and +1.1 ms at 1x: the frame is
 bound by geometry per bin, not by overdraw (the game's `artifacts/quest/perf/LOG.md`, phase 4).

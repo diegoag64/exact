@@ -47,11 +47,13 @@
 //! per-eye path's single-layer attachments; a multiview stereo frame's are
 //! two-layer, which wgpu refuses as transient, so they take real memory
 //! (`buffers.rs`, `DirectTargets`) though their contents are discarded. Fixed foveation and the
-//! swapchain's size (Meta's recommended 1680×1760 at 1.0, fewer pixels for
-//! headroom) are the host's.
+//! swapchain's size (on a Quest, 1.2 times Meta's recommended 1680×1760) are
+//! the host's.
 use exact_game::{ShadowBox, XrStage};
 
-/// Width and height of the sun's single shadow layer.
+/// Width and height of the sun's single shadow layer. 2048² is crisper but
+/// cost Hexguard's town 0.5 to 0.9 ms with the head leant in, which its
+/// frame does not have (`docs/quest.md`, "Eye size and detail").
 pub const SHADOW_RESOLUTION: u32 = 1024;
 /// A `ModelLod` level is chosen at this many times the eye's distance.
 pub const LOD_BIAS: f32 = 3.0;
@@ -59,6 +61,31 @@ pub const LOD_BIAS: f32 = 3.0;
 pub const MAX_LIGHTS: usize = 8;
 /// Largest local shadow layer.
 pub const LOCAL_SHADOW_RESOLUTION: u32 = 512;
+
+/// [`LOD_BIAS`], or a measurement's `lod-bias-<k>` (`xr-debug`).
+pub(crate) fn lod_bias() -> f32 {
+    static BIAS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *BIAS.get_or_init(|| match exact_gpu::debug_value("lod-bias-") {
+        Some(k) if k.is_finite() && k > 0.0 => {
+            exact_gpu::debug_applied(&format!("lod-bias {k}"));
+            k
+        }
+        _ => LOD_BIAS,
+    })
+}
+
+/// [`SHADOW_RESOLUTION`], or a measurement's `sun-shadow-<n>` (`xr-debug`,
+/// 256 to 4096).
+fn shadow_resolution() -> u32 {
+    static SIZE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *SIZE.get_or_init(|| match exact_gpu::debug_value("sun-shadow-") {
+        Some(n) if (256.0..=4096.0).contains(&n) => {
+            exact_gpu::debug_applied(&format!("sun-shadow {n}"));
+            n as u32
+        }
+        _ => SHADOW_RESOLUTION,
+    })
+}
 
 /// The sun's shadow box for a stage whose extent is known: the whole scene
 /// about its centre, with a margin for what stands on its edge, and depth
@@ -89,7 +116,7 @@ pub(crate) fn clamp(
         }
         if let Some(shadows) = &mut sun.shadows {
             shadows.cascades = 1;
-            shadows.resolution = shadows.resolution.min(SHADOW_RESOLUTION);
+            shadows.resolution = shadows.resolution.min(shadow_resolution());
             if let Some(fixed) = stage.and_then(shadow_box) {
                 shadows.fixed_box = Some(fixed);
                 // One matrix for both eyes and every frame: what stands

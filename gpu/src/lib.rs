@@ -1496,7 +1496,7 @@ pub use device::{
 pub mod android;
 mod headset;
 pub use headset::{
-    debug_applied, debug_switch, foveate, headset, set_debug_switches, set_headset,
+    debug_applied, debug_switch, debug_value, foveate, headset, set_debug_switches, set_headset,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fixture;

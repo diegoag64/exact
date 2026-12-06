@@ -719,10 +719,22 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> Surface
                 let _ = renderer.culled();
             }
         }
+        // A measurement's `xr-state-every-5s` (`xr-debug`): the state line
+        // again every five seconds after the first, its cull counted for the
+        // second before it.
+        let again = self.xr_frames > xr::XR_STATE_FRAME
+            && exact_gpu::debug_switch("xr-state-every-5s");
+        let until = (360 - (self.xr_frames - xr::XR_STATE_FRAME.min(self.xr_frames)) % 360) % 360;
+        if again && until == 72 {
+            if let Some((renderer, _)) = &mut self.render {
+                renderer.count_culled(true);
+                let _ = renderer.culled();
+            }
+        }
         // Once, three seconds in (assets delivered, the world running): what
         // the headset's world holds, so a state problem shows in the log
         // without a picture.
-        if self.xr_frames == xr::XR_STATE_FRAME {
+        if self.xr_frames == xr::XR_STATE_FRAME || (again && until == 0) {
             eprintln!("{}", self.xr_state_line());
             #[cfg(not(target_arch = "wasm32"))]
             if let Some((renderer, _)) = &self.render {

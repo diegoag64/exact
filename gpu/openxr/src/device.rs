@@ -49,15 +49,6 @@ fn vk_version(major: u32, minor: u32) -> u32 {
     (major << 22) | (minor << 12)
 }
 
-/// The `xr-debug` switches that turn fixed foveation on.
-const FOVEATION_SWITCHES: [&str; 5] = [
-    "foveation",
-    "foveation-low",
-    "foveation-medium",
-    "foveation-high",
-    "foveation-flat",
-];
-
 /// Make the OpenXR instance and find the headset, and the provider the GPU
 /// module makes its device with. An error where there is no loader or no
 /// runtime (the app then draws to its window) or the runtime refused.
@@ -91,14 +82,13 @@ pub(crate) fn open() -> Result<&'static VulkanProvider, String> {
     wanted.fb_foveation = available.fb_foveation;
     wanted.fb_foveation_configuration = available.fb_foveation_configuration;
     wanted.fb_swapchain_update_state = available.fb_swapchain_update_state;
-    // The density maps fixed foveation draws under (`session.rs`, `foveate`),
-    // only behind a debug switch (`xr-debug`): on a Quest 3 they cost about
-    // what they save (`docs/quest.md`, "Foveation").
+    // The density maps fixed foveation draws under (`session.rs`, `foveate`);
+    // `no-foveation` (`xr-debug`) leaves them out, and the device with them.
     wanted.fb_foveation_vulkan = available.fb_foveation_vulkan
         && wanted.fb_foveation
         && wanted.fb_foveation_configuration
         && wanted.fb_swapchain_update_state
-        && FOVEATION_SWITCHES.iter().any(|s| platform::debug_switch(s));
+        && !platform::debug_switch("no-foveation");
     wanted.ext_performance_settings = available.ext_performance_settings;
     // The real room behind the frame, for a game that asks (`passthrough.rs`).
     wanted.fb_passthrough = available.fb_passthrough;
