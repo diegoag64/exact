@@ -43,18 +43,15 @@ pub(super) fn select(
     }
     let dir = row["dir"].as_str().ok_or("declare a bundle directory")?;
     let (options, scale) = options(plan, surface)?;
-    let prefix = url_prefix(row["url_prefix"].as_str().unwrap_or("/"))?;
-    let mut delivery = publish(app, dir, row["wait_for_bundle"] == true, inputs, assets)?;
-    delivery.url.insert_str(0, prefix);
     Ok(Some(Selected {
         site,
         options,
         scale,
-        delivery,
+        delivery: publish(app, dir, row["wait_for_bundle"] == true, inputs, assets)?,
     }))
 }
 
-fn url_prefix(path: &str) -> Result<&str, String> {
+pub(super) fn url_prefix(path: &str) -> Result<&str, String> {
     if path == "/" {
         return Ok("");
     }
@@ -68,7 +65,7 @@ fn url_prefix(path: &str) -> Result<&str, String> {
         })
     });
     if !valid {
-        return Err("invalid url_prefix; fix: use / or a path such as /games/vfx/".into());
+        return Err("invalid url_prefix".into());
     }
     Ok(prefix)
 }

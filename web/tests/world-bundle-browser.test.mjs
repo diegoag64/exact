@@ -126,6 +126,14 @@ component App:
         expect(refused.stdout.toString()).toContain(reason);
       }
       writeFileSync(contract,original);
+      const manifest=join(tmp,'app.json'), config=JSON.parse(readFileSync(manifest,'utf8'));
+      config.web_worlds.world.url_prefix='/games/../';
+      writeFileSync(manifest,JSON.stringify(config));
+      const invalid=build();
+      expect(invalid.exitCode).not.toBe(0);
+      const [finding]=JSON.parse(invalid.stdout.toString()).findings;
+      expect(finding.message).toContain('invalid url_prefix');
+      expect(finding.fixes[0].title).toContain('web_worlds.world.url_prefix');
     }
     let firstMarker;
     const requested=new Promise(resolve=>{firstMarker=resolve;});
