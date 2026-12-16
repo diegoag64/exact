@@ -1234,6 +1234,7 @@ grow = [
   [37, "Select the standalone iOS wall clock for exactTime readers and share the local offset with origin launches (LLP 1027.000.000)."],
   [55, "Yield default route and scroll backgrounds only while UIKit hosts an inspector (LLP 1263.001 D1)."],
   [78, "Read the device time zone and locale on the first standalone iOS exactTime sample (LLP 1027.000.000)."],
+  [53, "Carry the first use of each missing Swift view through Apple admission (LLP 1258.003 D4.3)."],
 ]
 
 [[piece]]

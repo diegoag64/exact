@@ -1010,3 +1010,31 @@ exact-data-seam={path="../../sdk/data/seam"}"#;
     files.push(("rust/answers.json", b"[]"));
     assert_ne!(run("exact check linux", &files).0.exit_code, 0);
 }
+
+#[test]
+fn apple_missing_view_sources_locate_each_used_tag_once() {
+    let source = br#"component App:
+  view:
+    column:
+      demo-reply width=80 height=20
+      demo-marks width=80 height=20
+      demo-reply width=100 height=20
+"#;
+    let manifest = br#"{"name":"View Check","app":{"id":"dev.example.viewcheck","name":"View Check"},"host":{"macos":{"minimumOS":"14.0"}},"modules":["demo-reply","demo-marks","demo-unused"]}"#;
+    for host in ["macos", "ios"] {
+        let (out, _) = run(
+            &format!("exact check {host} app.contract --json"),
+            &[("app.contract", source), ("app.json", manifest)],
+        );
+        assert_eq!(out.findings.len(), 2, "{host}: {:?}", out.findings);
+        for (tag, line) in [("demo-reply", 4), ("demo-marks", 5)] {
+            let finding = out
+                .findings
+                .iter()
+                .find(|f| f.message.contains(tag))
+                .unwrap();
+            assert!(finding.message.contains("modules/apple/*.swift"));
+            assert_eq!(finding.range.as_ref().unwrap().line, line);
+        }
+    }
+}

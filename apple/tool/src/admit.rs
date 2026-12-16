@@ -453,17 +453,21 @@ pub fn check_ios_plan(
     if exact_core_link::plan_uses_native_views(plan)
         || crate::build::native_views::local::has_calls(plan)
     {
-        if let Err(err) = crate::build::native_views::select(plan, app_dir, false, false) {
-            refusals.push(IosAdmissionRefusal {
-                nodes: Vec::new(),
+        if let Err(errors) = crate::build::native_views::local::check(
+            plan,
+            app_dir,
+            exact_module_schema::Target::Ios,
+        ) {
+            refusals.extend(errors.into_iter().map(|error| IosAdmissionRefusal {
+                nodes: error.node.into_iter().collect(),
                 binding: None,
                 key: Some("host.ios.native-views.missing-module".into()),
-                message: err,
+                message: error.message,
                 guidance: Some(
                     "add the Swift provider under `modules/<slug>/ios/` or a legacy view under `modules/apple/`"
                         .into(),
                 ),
-            });
+            }));
         }
     }
 
