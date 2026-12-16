@@ -5,11 +5,13 @@ import {join} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady, webPublisher} from './support/browser.mjs';
 
-test.each(['plain', 'viewport', 'viewport list', 'late'])('a %s page owns the startup, messages and retirement of its bundled game', async kind=>{
+test.each(['plain', 'viewport', 'viewport list', 'late', 'prefixed', 'prefixed late'])('a %s page owns the startup, messages and retirement of its bundled game', async kind=>{
   const tmp=mkdtempSync(join(tmpdir(),'exact-world-'));
   let browser, server;
   try {
-    const bundle=join(tmp,'preview'), late=kind==='late';
+    const bundle=join(tmp,'preview'), late=kind.endsWith('late');
+    const prefix=kind.startsWith('prefixed')?'/games/vfx':'';
+    const entry=prefix?'/scenes/preview/':'/';
     let out=join(tmp,'site');
     mkdirSync(bundle);
     writeFileSync(join(bundle,'bridge.json'),JSON.stringify({
@@ -42,7 +44,7 @@ test.each(['plain', 'viewport', 'viewport list', 'late'])('a %s page owns the st
           }};
       }
     `);
-    writeFileSync(join(tmp,'app.json'),JSON.stringify({name:'World',app:{id:'dev.exact.world',name:'World'},web_shortcuts:{},web_worlds:{world:{dir:'preview',wait_for_bundle:late}}}));
+    writeFileSync(join(tmp,'app.json'),JSON.stringify({name:'World',app:{id:'dev.exact.world',name:'World'},web_shortcuts:{},web_worlds:{world:{dir:'preview',wait_for_bundle:late,url_prefix:prefix||undefined}}}));
     const viewport=kind.startsWith('viewport'), grouped=kind==='viewport list';
     writeFileSync(join(tmp,'app.contract'),`type Display = {
   devicePixelRatio: number,
@@ -128,9 +130,11 @@ component App:
     let firstMarker;
     const requested=new Promise(resolve=>{firstMarker=resolve;});
     server=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
-      const path=new URL(req.url).pathname;
+      const pathname=new URL(req.url).pathname;
+      if(!pathname.startsWith(prefix+'/'))return new Response(null,{status:404});
+      const path=pathname.slice(prefix.length);
       if(path.startsWith('/worlds/ready/'))firstMarker(path);
-      const file=Bun.file(join(out,path==='/'?'index.html':path));
+      const file=Bun.file(join(out,path===entry?'index.html':path));
       if(!await file.exists())return new Response(null,{status:404});
       return new Response(file,{headers:{'Content-Type':path.endsWith('.mjs')?'text/javascript':'text/html'}});
     }});
@@ -142,7 +146,7 @@ component App:
       return result.value;
     };
     const wait=(name,signal)=>fixtureReady({evaluate},name,signal);
-    await browser.cdp.send('Page.navigate',{url:server.url.href},sessionId);
+    await browser.cdp.send('Page.navigate',{url:new URL(prefix+entry,server.url).href},sessionId);
     if(late){
       const marker=await requested;
       expect(JSON.parse(readFileSync(join(out,marker),'utf8'))).toBeNull();

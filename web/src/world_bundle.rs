@@ -43,12 +43,34 @@ pub(super) fn select(
     }
     let dir = row["dir"].as_str().ok_or("declare a bundle directory")?;
     let (options, scale) = options(plan, surface)?;
+    let prefix = url_prefix(row["url_prefix"].as_str().unwrap_or("/"))?;
+    let mut delivery = publish(app, dir, row["wait_for_bundle"] == true, inputs, assets)?;
+    delivery.url.insert_str(0, prefix);
     Ok(Some(Selected {
         site,
         options,
         scale,
-        delivery: publish(app, dir, row["wait_for_bundle"] == true, inputs, assets)?,
+        delivery,
     }))
+}
+
+fn url_prefix(path: &str) -> Result<&str, String> {
+    if path == "/" {
+        return Ok("");
+    }
+    let prefix = path.strip_suffix('/').unwrap_or(path);
+    let valid = prefix.strip_prefix('/').is_some_and(|rest| {
+        rest.split('/').all(|part| {
+            !matches!(part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
+        })
+    });
+    if !valid {
+        return Err("invalid url_prefix; fix: use / or a path such as /games/vfx/".into());
+    }
+    Ok(prefix)
 }
 
 fn options(
@@ -162,6 +184,19 @@ pub(super) fn publish(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn world_prefix_stays_on_origin_and_inside_the_deployment() {
+        assert_eq!(url_prefix("/").unwrap(), "");
+        for path in ["/games/vfx", "/games/vfx/"] {
+            assert_eq!(url_prefix(path).unwrap(), "/games/vfx");
+        }
+        for path in [
+            "", "vfx", "//host", "/a//b", "/.", "/a/..", "/%2e%2e", "/a?b", "/a#b", r"/\host",
+        ] {
+            assert!(url_prefix(path).is_err(), "{path}");
+        }
+    }
 
     #[test]
     fn listed_game_files_share_an_address_and_remain_inside_the_bundle() {
