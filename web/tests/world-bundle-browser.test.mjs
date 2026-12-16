@@ -266,7 +266,9 @@ component App:
     await wait('send refusal', "id('error').textContent.includes('zoom refused')");
     expect(await evaluate("JSON.parse(id('event').textContent)")).toEqual({type:'inputRefused',topic:'zoom',requestId:'retry'});
     expect(await evaluate("[id('failure-code').textContent,id('failure-reason').textContent,window.refusedTopic]")).toEqual(['game.invalid-input','zoom','zoom']);
-    await evaluate("id('start').click()");
+    await evaluate(`const outcomes=[];
+      wrapper.addEventListener('message',event=>outcomes.push(JSON.parse(event.data)));
+      id('start').click()`);
     expect(await evaluate("mounts[1].posts.slice(4)")).toEqual([['zoom',1]]);
     await evaluate("mounts[1].accept()");
     if(kind==='plain'){
@@ -279,8 +281,14 @@ component App:
       expect(await evaluate("mounts[1].posts.slice(4)")).toEqual([['zoom',1],['zoom',0.25],['zoom',0.25]]);
       await evaluate("mounts[1].accept()");
       await wait('retry accepted', "id('event').textContent.includes('inputAccepted')");
-      expect(await evaluate("JSON.parse(id('event').textContent)")).toEqual({type:'inputAccepted',topic:'zoom',requestId:'retry'});
+      expect(await evaluate("outcomes")).toEqual([
+        {type:'inputAccepted',topic:'zoom',requestId:'a'},
+        {type:'inputBlocked',topic:'zoom',requestId:'b',limit:'messages'},
+        {type:'inputReady'},
+        {type:'inputAccepted',topic:'zoom',requestId:'retry'},
+      ]);
     }else{
+      expect(await evaluate("outcomes")).toEqual([]);
       expect(await evaluate("mounts[1].posts.length")).toBe(5);
       expect(await evaluate("JSON.parse(id('event').textContent).type")).toBe('inputRefused');
     }
