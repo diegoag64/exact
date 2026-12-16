@@ -47,7 +47,7 @@ impl crate::Turn<'_> {
                 return Ok(());
             }
             s.layout.edit(id, &mut s.scratch.journal)?.markdown = enabled;
-            if enabled {
+            if enabled || s.layout.paragraph_root(id) != Some(id) {
                 s.layout
                     .sync_paragraph_runs(id, None, &mut s.layout_links.driver)?;
             } else if let Some(driver) = s.layout_links.driver.as_mut() {
@@ -79,6 +79,16 @@ impl LayoutSeam {
         Some(root)
     }
 
+    #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+    fn read_markdown(&self, row: &LayoutRow) -> Result<Vec<OwnedTextRun>, CoreFault> {
+        let style = row.style.get();
+        let read = self.markdown_runs.ok_or(CoreFault::InvalidPlan)?;
+        Ok(row.text.with_str(|text| {
+            let source = crate::style_ir::apply_text_transform(text, style.text_transform());
+            read(&source, &style)
+        }))
+    }
+
     fn collect_descendant_runs(
         &self,
         slot: SlotId,
@@ -96,16 +106,26 @@ impl LayoutSeam {
                     self.collect_descendant_runs(child, para_color, out)?;
                 } else if row.kind == LayoutKind::Text {
                     let style = row.style.get();
+                    let color_rgba = if style.color != para_color {
+                        style.color
+                    } else {
+                        0
+                    };
+                    #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+                    if row.markdown {
+                        let mut runs = self.read_markdown(row)?;
+                        for run in &mut runs {
+                            run.color_rgba = color_rgba;
+                        }
+                        out.append(&mut runs);
+                        cur = next;
+                        continue;
+                    }
                     let size = run_size_points(&style);
                     let weight = match (style.text.weight, style.text.start.weight) {
                         (0, 0) => 400,
                         (0, start) => start,
                         (own, _) => own,
-                    };
-                    let color_rgba = if style.color != para_color {
-                        style.color
-                    } else {
-                        0
                     };
                     let mut text = String::new();
                     row.text.with_str(|s| {
@@ -156,13 +176,7 @@ impl LayoutSeam {
         #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
         if prow.markdown && prow.first.is_none() {
             if let Some(d) = driver.as_mut() {
-                let style = prow.style.get();
-                let read = self.markdown_runs.ok_or(CoreFault::InvalidPlan)?;
-                let runs = prow.text.with_str(|text| {
-                    let source =
-                        crate::style_ir::apply_text_transform(text, style.text_transform());
-                    read(&source, &style)
-                });
+                let runs = self.read_markdown(prow)?;
                 d.set_text_runs(para, Some(runs.into_boxed_slice()))?;
                 self.needs_flush = true;
             }

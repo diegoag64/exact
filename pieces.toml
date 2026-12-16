@@ -3723,6 +3723,7 @@ grow = [
   [2, "Keep the standalone iOS wall clock out of both AppKit archive recipes."],
   [-97, "Use the shared document catalogue in the macOS host (LLP 1231.000)."],
   [6, "Resolve the native Markdown font runs for AppKit display (LLP 1186.005 D1)."],
+  [10, "Apply child Markdown fonts at UTF-16 boundaries in inline paragraphs (LLP 1186.005 D1)."],
 ]
 
 [[piece]]

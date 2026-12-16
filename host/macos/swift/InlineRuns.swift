@@ -49,20 +49,30 @@ struct MacInlineRuns: Hashable {
       guard !source.isEmpty else { continue }
       let row: ExactSceneTextStyle? = snapshot.row(child, .textstyle)
       let style = row.map(snapshotTextStyleExtra)
-      let font = fonts.textFont(host, snapshot, child, row, style)
       let ink: ExactSceneTextColour? = snapshot.row(child, .textcolour)
-      let current = runs.count
-      runs.append(
-        Run(
-          font: font, spacing: style?.spacing ?? 0, decoration: style?.decoration ?? 0,
-          light: ink?.light ?? (link ? 0x0066_CCFF : nil),
-          dark: ink?.dark ?? (link ? 0x409C_FFFF : nil)))
+      let spacing = style?.spacing ?? 0
+      let markdown = macMarkdownRuns(host, snapshot, child, source, spacing, &fonts)
+      var spans = markdown.runs.makeIterator()
+      var remaining = 0
+      var current = runs.count
       let mode = style?.whitespace ?? 0
-      let preserve = macWhitespaceIsPre(mode)
+      let preserve = markdown.joined != nil || macWhitespaceIsPre(mode)
       let keepLines = preserve || macWhitespaceIsPreLine(mode)
       // Keep a collapsed space with the run that supplied it, even when
       // the next non-space character belongs to another run.
       for scalar in source.unicodeScalars {
+        if remaining == 0 {
+          let span = spans.next()
+          remaining = span?.length ?? source.utf16.count
+          current = runs.count
+          let font = span?.font ?? fonts.textFont(host, snapshot, child, row, style)
+          runs.append(
+            Run(
+              font: font, spacing: spacing, decoration: span?.decoration ?? style?.decoration ?? 0,
+              light: ink?.light ?? (link ? 0x0066_CCFF : nil),
+              dark: ink?.dark ?? (link ? 0x409C_FFFF : nil)))
+        }
+        remaining -= scalar.utf16.count
         let byte = scalar.value
         let pair = afterCR && byte == 10
         afterCR = byte == 13

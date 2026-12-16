@@ -231,18 +231,32 @@ extension ExactMacAppDelegate {
       guard let snapshot = host.snapshot, let bar = find("bar"), let title = find("title-0"),
         macCoreOffMain == expectsWorker
       else { fatalError("missing labels or worker") }
-      guard let reply = find("reply"), let view = host.views[reply] as? SceneTextView,
-        let paragraph = view.label, paragraph.text == "Updated and Today"
-      else { fatalError("Markdown reply lost its displayed text") }
-      let attributed = view.readerText(paragraph)
-      let bold = attributed.attribute(.font, at: heavy ? 0 : 12, effectiveRange: nil) as! NSFont
-      let code = attributed.attribute(.font, at: heavy ? 12 : 0, effectiveRange: nil) as! NSFont
-      guard bold.fontDescriptor.symbolicTraits.contains(.bold), code.isFixedPitch,
-        abs(view.frame.width - attributed.size().width) < 2
+      guard let size = find("size"), let sized = host.views[size] as? SceneTextView,
+        let sizeLabel = sized.label, sizeLabel.text == "Size",
+        let face = sized.readerText(sizeLabel).attribute(.font, at: 0, effectiveRange: nil)
+          as? NSFont,
+        face.pointSize == (heavy ? 1 : 13)
       else {
-        fatalError(
-          "Markdown fonts or width differ: \(bold), \(code), \(view.frame.width), \(attributed.size().width)"
-        )
+        fatalError("Markdown lost its text across a zero font size")
+      }
+      for (name, prefix) in [("reply", ""), ("nested", "Prefix ")] {
+        guard let reply = find(name), let view = host.views[reply] as? SceneTextView,
+          let paragraph = view.label, paragraph.text == prefix + "Updated and Today"
+        else { fatalError("Markdown reply lost its displayed text") }
+        let attributed = view.readerText(paragraph)
+        let bold =
+          attributed.attribute(
+            .font, at: prefix.utf16.count + (heavy ? 0 : 12), effectiveRange: nil) as! NSFont
+        let code =
+          attributed.attribute(
+            .font, at: prefix.utf16.count + (heavy ? 12 : 0), effectiveRange: nil) as! NSFont
+        guard bold.fontDescriptor.symbolicTraits.contains(.bold), code.isFixedPitch,
+          abs(view.frame.width - attributed.size().width) < 2
+        else {
+          fatalError(
+            "Markdown fonts or width differ: \(bold), \(code), \(view.frame.width), \(attributed.size().width)"
+          )
+        }
       }
       guard let summary = find("summary"),
         let text = host.views[summary] as? SceneTextView, let label = text.label

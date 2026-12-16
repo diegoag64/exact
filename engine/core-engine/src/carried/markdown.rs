@@ -16,7 +16,8 @@ pub(crate) fn runs(text: &str, style: &ComputedStyle) -> Vec<OwnedTextRun> {
             }
             OwnedTextRun {
                 text: piece.text,
-                size: font.points() * piece.scale,
+                // Match the minimum point size in resolveMacFont.
+                size: (font.points() * piece.scale).max(1.0),
                 weight: if piece.weight == 0 {
                     font.weight
                 } else {
