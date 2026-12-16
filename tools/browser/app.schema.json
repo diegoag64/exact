@@ -473,6 +473,7 @@
         "additionalProperties": false,
         "properties": {
           "dir": { "type": "string", "minLength": 1 },
+          "input_outcomes": { "type": "boolean", "description": "Report acceptance and pre-ready refusal for tagged game sends through the canvas message handler." },
           "wait_for_bundle": { "type": "boolean", "description": "Publish the UI from the declared bridge manifest while its listed runtime files are being built." }
         }
       },

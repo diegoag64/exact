@@ -22,6 +22,7 @@ pub(crate) const CANVAS_STYLE: &str =
 #[derive(Clone, Default)]
 pub(crate) struct Worlds {
     names: BTreeSet<String>,
+    input_outcomes: BTreeSet<String>,
     bundles: BTreeMap<String, bundle::Delivery>,
     options: BTreeMap<usize, String>,
     scales: BTreeMap<String, exact_plan::Code>,
@@ -83,6 +84,9 @@ impl Worlds {
                 let Some(bundle) = selection else {
                     continue;
                 };
+                if row["input_outcomes"] == true {
+                    plan.facts.worlds.input_outcomes.insert(name.clone());
+                }
                 if !bundle.options.is_empty() {
                     plan.facts
                         .worlds
