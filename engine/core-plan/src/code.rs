@@ -653,7 +653,8 @@ mod domain {
             }
             let mut values = Vec::new();
             branch::<SELECT>(p, b, &steps, ret, &mut values, &mut BTreeSet::new(), 0)?;
-            if values.len() < 2 && !allow_identical_arms && !crate::paint::rotates(b) {
+            let single = allow_identical_arms || crate::paint::rotates(b) || super::press_cue(b);
+            if values.len() < 2 && !single {
                 return None;
             }
             return values.into_iter().try_for_each(add);
@@ -1257,10 +1258,14 @@ pub fn has_press_action(plan: &exact_plan::Plan, node: &exact_plan::NodesRow) ->
         })
 }
 
-/// A host needs a press cue if any reachable value can request feedback.
-pub fn active_press_cue(plan: &exact_plan::Plan, binding: &exact_plan::BindingsRow) -> bool {
+fn press_cue(binding: &exact_plan::BindingsRow) -> bool {
     binding.kind == exact_plan::BindingKind::Style
         && binding.id == crate::vocab::StyleId::PressHaptic as u16
+}
+
+/// A host needs a press cue if any reachable value can request feedback.
+pub fn active_press_cue(plan: &exact_plan::Plan, binding: &exact_plan::BindingsRow) -> bool {
+    press_cue(binding)
         && binding_closed_values(plan, binding, |value| {
             (value.as_str() == Some("none")).then_some(())
         })
