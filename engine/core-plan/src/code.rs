@@ -1266,7 +1266,7 @@ fn press_cue(binding: &exact_plan::BindingsRow) -> bool {
 /// A host needs a press cue if any reachable value can request feedback.
 pub fn active_press_cue(plan: &exact_plan::Plan, binding: &exact_plan::BindingsRow) -> bool {
     press_cue(binding)
-        && binding_closed_values(plan, binding, |value| {
+        && domain::values::<{ crate::GUARD_CALLS }>(plan, binding, true, true, |value| {
             (value.as_str() == Some("none")).then_some(())
         })
         .is_none()
