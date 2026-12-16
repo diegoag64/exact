@@ -130,8 +130,11 @@
     /*drag{*/if (event.buttons) return;/*}else{*//*}drag*/
     if (current?.keyboard ? moved && !event.buttons : event.type === 'pointerover') arm(event, false);
   }
-  root.addEventListener('pointerover', hover);
-  root.addEventListener('pointermove', hover);
+  /*background{*/// Below a short body, the browser targets the document element.
+  const pointerRoot = root === document.body ? document.documentElement : root;
+  pointerRoot.addEventListener('pointerover', hover);
+  pointerRoot.addEventListener('pointermove', hover);/*}else{*/root.addEventListener('pointerover', hover);
+  root.addEventListener('pointermove', hover);/*}background*/
   root.addEventListener('pointerout', event => leave(event, false));
   root.addEventListener('focusin', event => arm(event, true));
   root.addEventListener('focusout', event => leave(event, true));

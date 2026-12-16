@@ -222,27 +222,31 @@ export async function pointerPolicies(build, visit) {
       button "A" width=200 height=40 aria-controls="first"
       text "First" id="first" role="tooltip" popover="manual"
       button "B" width=200 height=40
-      view width=600 height=500 testId="background"
+      view width=600 height=120 testId="background"
 `;
   for (const drag of [false, true]) for (const background of [false, true]) {
     const policy = {ignore_drags:drag, dismiss_on_background_move:background};
     await visitHints(build, visit, `pointer-policy-${drag}-${background}`, contract, async (page, tip) => {
       const a = page.getByRole('button', {name:'A'});
       const box = await a.boundingBox();
-      await page.mouse.move(10, 500);
-      for (const visible of [false, true]) {
-        await page.keyboard.press('Tab');
-        if (visible) await page.keyboard.press('Shift+Tab');
-        await page.clock.runFor(visible ? 100 : 50);
-        expect(await tip.count()).toBe(visible ? 1 : 0);
-        if (visible) {
-          await page.getByTestId('background').dispatchEvent('pointerover', {pointerType:'mouse', clientX:20, clientY:500});
-          expect(await tip.count()).toBe(1);
+      expect(await page.evaluate(() => document.elementFromPoint(20, 500) === document.documentElement)).toBe(true);
+      for (const y of [150, 500]) {
+        await page.mouse.move(10, 150);
+        for (const visible of [false, true]) {
+          await page.getByRole('button', {name:'B'}).focus();
+          await page.keyboard.press('Shift+Tab');
+          await page.clock.runFor(visible ? 100 : 50);
+          expect(await tip.count()).toBe(visible ? 1 : 0);
+          if (visible) {
+            const target = y === 500 ? page.locator('html') : page.getByTestId('background');
+            await target.dispatchEvent('pointerover', {pointerType:'mouse', clientX:20, clientY:y});
+            expect(await tip.count()).toBe(1);
+          }
+          await page.mouse.move(visible ? 30 : 20, y);
+          await page.clock.runFor(100);
+          expect(await tip.count()).toBe(background ? 0 : 1);
+          expect(await a.evaluate(n => n === document.activeElement)).toBe(true);
         }
-        await page.mouse.move(visible ? 30 : 20, 500);
-        await page.clock.runFor(100);
-        expect(await tip.count()).toBe(background ? 0 : 1);
-        expect(await a.evaluate(n => n === document.activeElement)).toBe(true);
       }
 
       await page.mouse.down();
