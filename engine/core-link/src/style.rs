@@ -628,16 +628,7 @@ pub fn metric(plan: &Plan, b: &BindingsRow, value: &Value, column: Column) -> Op
     metric_with_roles(plan, b, value, column, DEFAULT_ALLOW_ROLES)
 }
 
-pub(super) const APPKIT: super::Links = super::Links {
-    styles: Some(&super::StyleUnit {
-        metric: Some(appkit_metric),
-        parse: parse_literal_colours,
-        ..super::DYNAMIC_STYLES
-    }),
-    ..super::DYNAMIC_LITERAL_COLOURS
-};
-
-fn appkit_metric(
+pub(super) fn appkit_metric(
     plan: &Plan,
     b: &BindingsRow,
     value: &Value,
