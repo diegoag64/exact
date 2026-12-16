@@ -37,6 +37,11 @@ struct MacInlineRuns: Hashable {
 }
 "#);
     }
+    if selected.markdown_reader {
+        swift.push_str(include_str!("../swift/MarkdownRuns.swift"));
+    } else {
+        swift.push_str("@inline(__always) func macMarkdownRuns(_: SessionView, _: Snapshot, _: UInt32, _: String, _: Float, _: inout MacUpdateFonts) -> MacInlineRuns { MacInlineRuns() }\n");
+    }
     if selected.text_selection && selected.native_hints {
         swift.push_str(include_str!("../swift/SelectableParagraph.swift"));
     } else {

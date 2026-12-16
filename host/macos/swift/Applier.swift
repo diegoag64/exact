@@ -725,7 +725,10 @@ extension SessionView {
       let paint: ExactScenePaint? = snapshot.row(id, .paint)
       let effectiveClamp = macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)
       let rawText = snapshot.text(id)
-      let runs = rawText.isEmpty ? MacInlineRuns(self, snapshot, id, &fonts) : MacInlineRuns()
+      let runs =
+        rawText.isEmpty
+        ? MacInlineRuns(self, snapshot, id, &fonts)
+        : macMarkdownRuns(self, snapshot, id, rawText, clampInfo.spacing, &fonts)
       let isInsideLink: Bool = {
         var at = snapshot.parent(id)
         while at >= 0 {

@@ -290,6 +290,10 @@ impl HostConfig {
         }
         #[cfg(exact_host_appkit)]
         {
+            #[cfg(all(exact_native, not(exact_core_no_std)))]
+            {
+                inputs.markdown_runs = Some(crate::carried::markdown::runs);
+            }
             // Keep cached CoreText advances display independent. Only the
             // layout receipt belongs to this particular window's pixel grid.
             let measure = self.measure.clone();

@@ -18,6 +18,10 @@ mod points;
 use points::{points, GridLines};
 pub use points::{Collapsed, MeasurePoints, OwnedTextRun, PointFrame, TextRequest, TextRunSpan};
 mod runs;
+#[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+pub use runs::run_decorations;
+#[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+pub type MarkdownRuns = fn(&str, &ComputedStyle) -> Vec<OwnedTextRun>;
 mod session;
 pub use driver::{
     DriverStats, LayoutDelta, LayoutDriver, LayoutDriverFactory, LayoutFlush, LayoutInterior,
@@ -473,6 +477,8 @@ impl core::fmt::Debug for Shared {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LayoutRow {
+    #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+    markdown: bool,
     reads_body: bool,
     kind: LayoutKind,
     text: Text,
@@ -591,6 +597,8 @@ impl LayoutRow {
 const KEPT: usize = 8;
 #[derive(Default)]
 pub struct LayoutSeam {
+    #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+    markdown_runs: Option<MarkdownRuns>,
     #[cfg(test)]
     output_reads: core::cell::Cell<usize>,
     #[cfg(test)]
@@ -939,6 +947,8 @@ impl LayoutSeam {
         self.log(id, j)?;
         self.depends(id, false, named, j)?;
         let row = LayoutRow {
+            #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+            markdown: false,
             reads_body: false,
             kind,
             text,

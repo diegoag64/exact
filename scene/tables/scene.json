@@ -3599,6 +3599,26 @@
       ]
     },
     {
+      "name": "MarkdownRuns",
+      "rows": "markdown_runs",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "wire",
+          "str",
+          "Resolved font and decoration runs over the displayed text, in UTF-16 units (LLP 1186.005 D1)."
+        ]
+      ]
+    },
+    {
       "name": "GlyphLines",
       "rows": "glyph_lines",
       "feature": "tier2_text",
@@ -4974,8 +4994,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 117,
-  "admission_version": 118,
+  "native_version": 119,
+  "admission_version": 120,
   "field_traits": {
     "content": [
       [
@@ -5601,8 +5621,8 @@
   },
   "vector_version": 206,
   "typography_vector_version": 207,
-  "native_vector_version": 208,
-  "admission_vector_version": 209,
+  "native_vector_version": 210,
+  "admission_vector_version": 211,
   "vector_kinds": [
     {
       "name": "Svg",

@@ -1901,6 +1901,7 @@ grow = [
   [9, "Generate iOS links for the computed line-clamp fixture so it runs with the selected style reader (LLP 1190 C7)."],
   [202, "Track the open auto menu and resolve button, context and command invokers on the mounted test surface (LLP 1021)."],
   [95, "Dispatch scrollend once on hostless scroll events whose offset changed (LLP 1172.002 E7)."],
+  [84, "Publish the measured Markdown faces and UTF-16 ranges on AppKit (LLP 1186.005 D1)."],
 ]
 
 [[piece]]
@@ -3721,6 +3722,7 @@ grow = [
   [31, "Read current sheet geometry on worker retry and retire covered page measurements (LLP 1263.000 D3)."],
   [2, "Keep the standalone iOS wall clock out of both AppKit archive recipes."],
   [-97, "Use the shared document catalogue in the macOS host (LLP 1231.000)."],
+  [6, "Resolve the native Markdown font runs for AppKit display (LLP 1186.005 D1)."],
 ]
 
 [[piece]]

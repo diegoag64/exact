@@ -1021,7 +1021,10 @@ pub(super) fn pointer_target(
     }
 }
 
-#[cfg(not(exact_core_no_std))]
+#[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
+pub(crate) mod markdown;
+
+#[cfg(all(not(exact_core_no_std), not(all(exact_host_appkit, exact_native))))]
 pub(super) fn markdown_text(text: &str) -> String {
     exact_markdown::pieces(text)
         .into_iter()

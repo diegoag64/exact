@@ -228,6 +228,8 @@ pub type ShaperAttachHook =
 
 /// Inputs consumed when booting a fresh layout session.
 pub struct SessionInputs {
+    #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+    pub markdown_runs: Option<MarkdownRuns>,
     /// Host dimensions before rounding the layout constraints.
     pub viewport_points: Option<[f32; 2]>,
     pub insets: [i32; 4],
@@ -254,6 +256,8 @@ impl From<u64> for SessionInputs {
     fn from(id: u64) -> Self {
         Self {
             id,
+            #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+            markdown_runs: None,
             viewport_points: None,
             insets: [0; 4],
             layout_env: None,
@@ -277,6 +281,8 @@ impl SessionInputs {
     pub fn with_column(id: u64, index: usize) -> Option<Self> {
         Some(Self {
             id,
+            #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+            markdown_runs: None,
             viewport_points: None,
             insets: [0; 4],
             layout_env: None,
@@ -310,6 +316,10 @@ impl SessionInputs {
         let mut result = CoreSession::with_borders(self.id, borders);
         result.layout.link(self.column, styles);
         result.layout.body = self.body;
+        #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+        {
+            result.layout.markdown_runs = self.markdown_runs;
+        }
         result.layout.border_grid = self.border_grid;
         result.layout_links.text.0 = self
             .measure

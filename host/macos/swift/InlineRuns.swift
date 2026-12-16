@@ -17,6 +17,16 @@ struct MacInlineRuns: Hashable {
 
   init() {}
 
+  mutating func append(
+    _ text: String, _ length: Int, _ font: NSFont, _ spacing: Float, _ decoration: UInt32
+  ) {
+    joined = text
+    runs.append(
+      Run(
+        length: length, font: font, spacing: spacing, decoration: decoration, light: nil, dark: nil)
+    )
+  }
+
   @MainActor init(
     _ host: SessionView, _ snapshot: Snapshot, _ id: UInt32, _ fonts: inout MacUpdateFonts
   ) {

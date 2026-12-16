@@ -1323,7 +1323,17 @@ impl<const SELECT: u32> Sites<SELECT> {
                 }
                 #[cfg(not(exact_core_no_std))]
                 if is_markdown {
-                    text = crate::carried::markdown_text(&text);
+                    #[cfg(all(exact_host_appkit, exact_native))]
+                    {
+                        let style = core
+                            .computed_style(row.id)
+                            .ok_or("missing Markdown text style")?;
+                        text = crate::carried::markdown::publish(&text, &style, node, sides);
+                    }
+                    #[cfg(not(all(exact_host_appkit, exact_native)))]
+                    {
+                        text = crate::carried::markdown_text(&text);
+                    }
                 }
                 #[cfg(exact_typography)]
                 if let Some(row) = extended {
