@@ -748,7 +748,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 fires = 0;
                 last_at = Some(at.to_bits());
             }
-            if fires >= timers::FIRE_LIMIT {
+            if fires >= crate::TIMER_FIRE_LIMIT {
                 exhausted = true;
                 break;
             }

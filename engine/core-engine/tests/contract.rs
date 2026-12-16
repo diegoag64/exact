@@ -604,6 +604,9 @@ mod scroll_overflow;
 #[path = "contract/bound_display.rs"]
 mod bound_display;
 
+#[path = "contract/back_guards.rs"]
+mod back_guards;
+
 #[test]
 fn a_refused_resize_runs_the_input_queued_before_it() {
     let plan = hello();

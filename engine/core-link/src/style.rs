@@ -86,6 +86,27 @@ pub(super) fn in_column(
             return None;
         }
         let val = metrics::value(row, column);
+        if column == Column::Mac && id == exact_kernel_style::StyleId::BackgroundColor {
+            // The named Mac surface is a tint over the window or sheet. Its
+            // opaque fallback is for hosts that cannot resolve the name.
+            let surface = match row.name {
+                "grouped-card-fill" => Some((
+                    "-exact-secondary-grouped-background",
+                    "light-dark(#00000008, #ffffff08)",
+                )),
+                "grouped-ground" | "grouped-page-ground" => {
+                    Some(("-exact-grouped-background", "transparent"))
+                }
+                _ => None,
+            };
+            if let Some((role, default)) = surface {
+                let themed = plan
+                    .theme
+                    .iter()
+                    .any(|r| plan.str(r.role).eq_ignore_ascii_case(role));
+                return Some(Value::str(if themed { role } else { default }));
+            }
+        }
         if matches!(val, metrics::MetricValue::Text("unset")) {
             return Some(Value::Option(None));
         }
@@ -605,6 +626,39 @@ fn set(
 /// representable answers for its own literals, one for each column that has one.
 pub fn metric(plan: &Plan, b: &BindingsRow, value: &Value, column: Column) -> Option<Declaration> {
     metric_with_roles(plan, b, value, column, DEFAULT_ALLOW_ROLES)
+}
+
+pub(super) const APPKIT: super::Links = super::Links {
+    styles: Some(&super::StyleUnit {
+        metric: Some(appkit_metric),
+        parse: parse_literal_colours,
+        ..super::DYNAMIC_STYLES
+    }),
+    ..super::DYNAMIC_LITERAL_COLOURS
+};
+
+fn appkit_metric(
+    plan: &Plan,
+    b: &BindingsRow,
+    value: &Value,
+    column: Column,
+) -> Option<Declaration> {
+    // Share layout with the other Apple product. Only implicit grouped
+    // surfaces need the Mac paint metrics in the shared column.
+    let column = match (column, b.written, value.as_str()) {
+        (
+            Column::Web,
+            false,
+            Some(
+                "-exact-grouped-card-fill"
+                | "-exact-grouped-card-radius"
+                | "-exact-grouped-page-ground"
+                | "-exact-grouped-ground",
+            ),
+        ) => Column::Mac,
+        _ => column,
+    };
+    metric_literal_colours(plan, b, value, column)
 }
 
 pub(super) fn metric_literal_colours(

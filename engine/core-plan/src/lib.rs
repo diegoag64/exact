@@ -90,6 +90,9 @@ pub use state::{
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
 
+/// Maximum number of due items a single clock advance may fire.
+pub const TIMER_FIRE_LIMIT: usize = 4096;
+
 /// A single observation of a mounted list, shared by direct and worker presentation.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ListPlacement {

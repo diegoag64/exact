@@ -14,6 +14,8 @@ mod backend;
 mod commands;
 #[cfg(feature = "drag-trial")]
 mod drag;
+#[cfg(feature = "providers")]
+pub mod editor;
 #[cfg(feature = "commands")]
 mod forms;
 mod gesture;
@@ -652,7 +654,7 @@ pub fn run_providers(
     identity: [u8; 32],
     release: &[u8],
     packages: Vec<crate::providers::Package>,
-    factories: &[&[(&str, views::Factory)]],
+    factories: &[views::Bindings],
 ) -> Result<(), String> {
     let provider = api::Provider::Providers;
     let Some((bytes, dev)) = package(provider)? else {
@@ -665,25 +667,25 @@ pub fn run_providers(
     let catalogue = vector::decode(&app)?;
     let release: exact_module_schema::local::Release =
         serde_json::from_slice(release).map_err(|e| e.to_string())?;
-    if release.target != exact_module_schema::Target::Linux
-        || release.surface.artifact_id != app.id
-        || !release.grants.is_empty()
-        || !release.protocol_routes.is_empty()
-        || !release
-            .implementations
-            .keys()
-            .eq(packages.iter().map(|p| &p.schema.package_id))
-    {
-        return Err("Linux package registry and release disagree".into());
+    if release.surface.artifact_id != app.id {
+        return Err("Linux module application identity changed".into());
     }
-    let calls = crate::providers::Services::start(&plan, packages)?;
+    let schemas = packages.iter().map(|p| &p.schema).collect::<Vec<_>>();
+    let grants = exact_module_door::SessionGrants {
+        capabilities: release.linux_capabilities(&schemas)?,
+        ..Default::default()
+    };
+    let mut calls =
+        crate::providers::Services::start(&plan, packages, grants, data_dir(&app).ok().as_deref())?;
     let views = views::Registry::bind(&plan, &calls, factories)?;
+    let editors = editor::Inbox::connect(&mut calls, factories, &views.session);
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify")) {
         return Ok(());
     }
     use api::providers::Transport;
     let options = Options {
         views,
+        editors,
         dev,
         ..Default::default()
     };
@@ -797,6 +799,8 @@ fn show<const MOTION: bool, H: Http + 'static>(
 struct Options {
     #[cfg(feature = "providers")]
     views: views::Registry,
+    #[cfg(feature = "providers")]
+    editors: Option<editor::Inbox>,
     #[cfg(feature = "commands")]
     member: Option<windows::Member>,
     #[cfg(feature = "account")]
@@ -837,6 +841,8 @@ async fn session(
     Options {
         #[cfg(feature = "providers")]
         views,
+        #[cfg(feature = "providers")]
+            editors: presentations,
         #[cfg(feature = "commands")]
         member,
         #[cfg(feature = "account")]
@@ -1110,6 +1116,8 @@ async fn session(
             }
         });
     }
+    #[cfg(feature = "providers")]
+    let mut presentation = Box::pin(editor::serve(presentations, &window, state.card.clone()));
     window.present();
     let receipt_tx = state.input.clone();
     window.frame_clock().unwrap().connect_after_paint(move |_| {
@@ -1127,7 +1135,15 @@ async fn session(
         }
     });
     let mut result = loop {
-        match select(closed.next(), frames.next()).await {
+        let next = select(closed.next(), frames.next());
+        #[cfg(feature = "providers")]
+        let event = match select(next, presentation.as_mut()).await {
+            Either::Left((event, _)) => event,
+            Either::Right(_) => break Ok(()),
+        };
+        #[cfg(not(feature = "providers"))]
+        let event = next.await;
+        match event {
             Either::Left(_) => break Ok(()),
             Either::Right((Some(page), _)) => {
                 if let Err(error) = page.and_then(|frame| state.present(frame)) {
@@ -1137,6 +1153,8 @@ async fn session(
             Either::Right((None, _)) => break Err("desktop worker closed".to_string()),
         }
     };
+    #[cfg(feature = "providers")]
+    drop(presentation);
     let _ = state.input.send(Action::End);
     state.clock.pending.take();
     if drain_on_close {
@@ -1179,7 +1197,12 @@ async fn session(
     result
 }
 
-#[cfg(any(feature = "local", feature = "sends", feature = "origin"))]
+#[cfg(any(
+    feature = "local",
+    feature = "sends",
+    feature = "origin",
+    feature = "providers"
+))]
 pub(crate) fn data_dir(app: &api::App) -> Result<std::path::PathBuf, String> {
     let space = if app.dev { "dev" } else { "apps" };
     Ok(data_root()?.join(space).join(&app.id))
@@ -1190,6 +1213,7 @@ pub(crate) fn data_dir(app: &api::App) -> Result<std::path::PathBuf, String> {
     feature = "sends",
     feature = "origin",
     feature = "world-trial",
+    feature = "providers",
     feature = "documents"
 ))]
 fn data_root() -> Result<std::path::PathBuf, String> {

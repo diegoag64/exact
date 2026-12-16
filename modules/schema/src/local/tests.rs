@@ -445,6 +445,78 @@ fn shared_swift_sources_bind_both_apple_receipts_and_neither_other_host() {
 }
 
 #[test]
+fn seeded_linux_provider_needs_its_own_clipboard_grant() {
+    let app = App::new();
+    let id = "local/board";
+    let source = "module:\n  requires clipboard.write\n  present copy(text: string) -> bool\n";
+    app.file("modules/board/module.contract", source);
+    app.file("modules/board/linux/lib.rs", "");
+    app.file("modules/other/linux/lib.rs", "");
+    app.file(
+        "modules/other/module.contract",
+        "module:\n  present pick() -> bool\n",
+    );
+    let release = || release_for(&app.0, Target::Linux, "test.app", &[id, "local/other"]);
+    app.file("app.json", r#"{"packages":["local/board","local/other"]}"#);
+    assert!(release().unwrap_err().contains("clipboard.write"));
+    app.file(
+        "app.json",
+        r#"{"packages":["local/board","local/other"],"grants":["clipboard.write","media.camera"]}"#,
+    );
+    let receipt = release().unwrap();
+    assert_eq!(receipt.grants.len(), 1);
+    let load_board = || load(&app.0, id, Target::Linux).unwrap();
+    let mut board = load_board();
+    let mut other = load(&app.0, "local/other", Target::Linux).unwrap();
+    assert!(crate::codegen::generate_linux(&board)
+        .unwrap()
+        .contains("WriteText"));
+    let granted = receipt.linux_capabilities(&[&board, &other]).unwrap();
+    assert_eq!(granted, ["clipboard.write".to_string()].into());
+    let mut missing = receipt.clone();
+    missing.grants.clear();
+    assert!(missing.linux_capabilities(&[&board, &other]).is_err());
+    let mut foreign = receipt.clone();
+    let mut extra = foreign.surface.entries.first().unwrap().clone();
+    extra.package_id = "local/foreign".into();
+    foreign.surface.entries.insert(extra);
+    assert!(foreign.linux_capabilities(&[&board, &other]).is_err());
+    std::mem::swap(&mut board.slices[0].grants, &mut other.slices[0].grants);
+    assert!(receipt.linux_capabilities(&[&board, &other]).is_err());
+    for bad in [
+        source.replace("clipboard.write", "clipboard.read"),
+        source.replace("present copy", "async copy"),
+        source.replace("-> bool", "-> string"),
+    ] {
+        app.file("modules/board/module.contract", &bad);
+        assert!(
+            crate::codegen::generate_linux(&load_board()).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn seeded_linux_provider_result_must_be_a_closed_scalar_record() {
+    let app = App::new();
+    app.file("modules/barcode/linux/lib.rs", "");
+    let generate = |field: &str| {
+        app.file("modules/barcode/module.contract", &format!(
+            "type Code = {{\n  value: string,\n  index: {field},\n}}\nmodule:\n  async read() -> Code\n"
+        ));
+        crate::codegen::generate_linux(&load(&app.0, "local/barcode", Target::Linux)?)
+    };
+    generate("number").unwrap();
+    assert!(generate("bytes").is_err());
+    app.file(
+        "modules/barcode/module.contract",
+        "module:\n  present pick() -> string\n",
+    );
+    let schema = load(&app.0, "local/barcode", Target::Linux).unwrap();
+    crate::codegen::generate_linux(&schema).unwrap();
+}
+
+#[test]
 fn seeded_linux_provider_is_one_rooted_source_bound_to_the_release() {
     let app = App::new();
     let id = "local/barcode";

@@ -3,6 +3,7 @@ use super::{Action, Sender, Target};
 use crate::providers::Services;
 pub use gtk4 as gtk;
 use gtk4::prelude::*;
+pub use qrcodegen;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
@@ -13,6 +14,12 @@ use std::sync::{
 
 pub type Props = BTreeMap<String, String>;
 pub type Factory = fn(Events) -> Box<dyn View>;
+
+pub struct Bindings {
+    pub package: &'static str,
+    pub views: &'static [(&'static str, Factory)],
+    pub present: Option<super::editor::Factory>,
+}
 
 pub trait View {
     fn child(&self) -> gtk::Widget;
@@ -56,19 +63,30 @@ struct Route {
     input: Sender<Action>,
     target: Target,
     lease: Arc<Lease>,
+    session: Rc<str>,
 }
 
 #[derive(Clone)]
 pub struct Events(Rc<Route>);
 
 impl Events {
-    fn new(input: Sender<Action>, target: Target, retired: Arc<AtomicBool>) -> Self {
+    pub fn session(&self) -> &str {
+        &self.0.session
+    }
+
+    fn new(
+        input: Sender<Action>,
+        target: Target,
+        retired: Arc<AtomicBool>,
+        session: Rc<str>,
+    ) -> Self {
         let lease = Arc::new(Lease {
             retired,
             mounted: AtomicBool::new(true),
             pending: AtomicUsize::new(0),
         });
         Self(Rc::new(Route {
+            session,
             input,
             target,
             lease,
@@ -98,24 +116,31 @@ impl Events {
 }
 
 #[derive(Default)]
-pub(super) struct Registry(BTreeMap<String, (Factory, Arc<AtomicBool>)>);
+pub(super) struct Registry {
+    factories: BTreeMap<String, (Factory, Arc<AtomicBool>)>,
+    pub session: Rc<str>,
+}
 
 impl Registry {
     pub fn bind(
         plan: &exact_plan::Plan,
         calls: &Services,
-        factories: &[&[(&str, Factory)]],
+        factories: &[Bindings],
     ) -> Result<Self, String> {
         if !cfg!(exact_native) && !plan.views.is_empty() {
             return Err("Linux views require a native scene".into());
         }
-        let mut registry = Self::default();
+        let mut registry = Self {
+            session: gtk::glib::uuid_string_random().as_str().into(),
+            ..Self::default()
+        };
         for row in &plan.views {
             let tag = plan.str(row.tag);
             let retired = calls.retirement(plan.str(row.package))?;
             let mut found = factories
                 .iter()
-                .flat_map(|list| list.iter())
+                .filter(|binding| binding.package == plan.str(row.package))
+                .flat_map(|binding| binding.views)
                 .filter(|(key, _)| *key == tag);
             let (_, open) = found
                 .next()
@@ -123,17 +148,17 @@ impl Registry {
             if found.next().is_some() {
                 return Err(format!("ambiguous Linux view {tag}"));
             }
-            registry.0.insert(tag.into(), (*open, retired));
+            registry.factories.insert(tag.into(), (*open, retired));
         }
         Ok(registry)
     }
 
     pub fn mount(&self, tag: &str, target: Target, input: Sender<Action>) -> Result<Mount, String> {
         let (open, retired) = self
-            .0
+            .factories
             .get(tag)
             .ok_or_else(|| format!("unregistered GTK child {tag}"))?;
-        let events = Events::new(input, target, retired.clone());
+        let events = Events::new(input, target, retired.clone(), self.session.clone());
         let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
         frame.set_overflow(gtk::Overflow::Hidden);
         let mut mount = Mount {
@@ -224,7 +249,7 @@ fn seeded_old_widget_cannot_answer_after_remount() {
         generation: 3,
     };
     let retired = Arc::default();
-    let old = Events::new(tx.clone(), target, Arc::clone(&retired));
+    let old = Events::new(tx.clone(), target, Arc::clone(&retired), "owned".into());
     for _ in 0..33 {
         old.emit("entered", Some("old".into()));
     }
@@ -233,7 +258,7 @@ fn seeded_old_widget_cannot_answer_after_remount() {
     old.0.lease.revoke();
     old.emit("entered", None);
     assert!(rx.try_recv().is_err());
-    let new = Events::new(tx, target, retired.clone());
+    let new = Events::new(tx, target, retired.clone(), "owned".into());
     new.emit("entered", Some("new".into()));
     let Action::Child(_, current) = rx.try_recv().unwrap() else {
         panic!()

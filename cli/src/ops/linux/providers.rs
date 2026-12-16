@@ -20,11 +20,8 @@ impl Sources {
     fn collect(root: &Path, plan: &Plan) -> Result<Self, String> {
         let mut out = Self::default();
         let release = local::inspect(root, plan, Target::Linux)?;
-        if !release.grants.is_empty() || !release.protocol_routes.is_empty() {
-            return Err(
-                "Linux module grants and protocol callbacks require a platform implementation"
-                    .into(),
-            );
+        if !release.protocol_routes.is_empty() {
+            return Err("Linux modules do not support protocol callbacks".into());
         }
         for (index, id) in release.implementations.keys().enumerate() {
             let schema = local::load(root, id, Target::Linux)?;
@@ -73,7 +70,7 @@ impl Sources {
         let mut views = String::new();
         for name in &self.packages {
             main.push_str(&format!("mod {name};\n"));
-            views.push_str(&format!("{name}::api::VIEWS,"));
+            views.push_str(&format!("{name}::api::UI,"));
             packages.push_str(&format!("{name}::package()?,\n"));
         }
         let digest: [u8; 32] = Sha256::digest(data).into();

@@ -932,3 +932,74 @@ component App:
         assert_eq!(label.0.take(), Some((33., larger)), "{outer} / {local}");
     }
 }
+
+#[test]
+fn grouped_headers_inherit_the_host_label_colour() {
+    // UIKit products can share the web metrics. Exercise AppKit's header
+    // role on a plain section without requesting a platform card material.
+    for (column, list, reference) in [
+        (Column::Web, "inset-grouped", "-exact-secondary-label"),
+        (Column::Ios, "inset-grouped", "-exact-secondary-label"),
+        (Column::Mac, "plain", "-exact-label"),
+    ] {
+        let plan = compile(&format!(
+            r#"
+component App:
+  view:
+    column flex=1:
+      list listStyle="{list}" height=420:
+        section:
+          header:
+            text "Heading" testId="heading"
+          row:
+            text "Row"
+        section:
+          header position="sticky" top=0:
+            text "Pinned" testId="pinned"
+          row:
+            text "Row"
+        section:
+          header:
+            text "Override" color="red" testId="override"
+          row:
+            text "Row"
+      text "Reference" color="{reference}" testId="reference"
+      text "Red" color="red" testId="red"
+"#
+        ));
+        let mut inputs = host(Viewport {
+            width: 390.,
+            height: 780.,
+            font: 17.,
+        });
+        inputs.column = if column == Column::Web {
+            Column::Ios
+        } else {
+            column
+        };
+        let mut engine =
+            CoreEngine::product(&plan, 1, inputs, exact_core_link::DYNAMIC.in_column(column))
+                .unwrap_or_else(|err| panic!("{column:?} {err}"));
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let mut ink = |name| {
+            let node = node_id(&mut engine, name);
+            (
+                scene
+                    .row::<exact_scene::TextColour>(node)
+                    .map(|(c, _)| (c.light, c.dark)),
+                scene
+                    .row::<exact_scene::ColourRoles>(node)
+                    .map(|(c, _)| c.text),
+            )
+        };
+        let expected = ink("reference");
+        let red = ink("red");
+        assert!(expected.0.is_some(), "{column:?}");
+        assert_ne!(expected, red);
+        assert_eq!(ink("override"), red);
+        assert_eq!(ink("heading"), expected, "{column:?}");
+        assert_eq!(ink("pinned"), expected, "{column:?}");
+    }
+}

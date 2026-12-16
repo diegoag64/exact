@@ -478,8 +478,11 @@ where
     /// acknowledged when its frame is presented ([`Host::present`]). This is the one place
     /// that runs the engine: what posts input sets `posted` and leaves the turn to it.
     pub fn settle(&mut self) -> Result<(), String> {
-        // Each pass runs what the last one released or posted.
-        for _ in 0..64 {
+        self.settle_from(false)
+    }
+
+    fn settle_from(&mut self, press: bool) -> Result<(), String> {
+        for turn in 0..64 {
             while self.engine.run() != Verdict::Idle {}
             let calls: Vec<exact_engine_api::Call<Capability>> = self.engine.released_calls();
             let work = self.engine.take_work();
@@ -496,7 +499,8 @@ where
             }
             let commands = self.engine.drain_terminal_commands();
             for call in &calls {
-                self.ask(call);
+                // A completion in the next turn cannot reuse the initiating press.
+                self.ask(call, press && turn == 0);
             }
             // What a function answered at once is here already; the rest arrives later.
             let mail = self.mailbox.take();
@@ -639,10 +643,16 @@ where
     }
 
     /// Hand a call to the app's function, with the answer it is to give.
-    fn ask(&mut self, call: &exact_engine_api::Call<Capability>) {
+    fn ask(&mut self, call: &exact_engine_api::Call<Capability>, _activated: bool) {
         self.calls_asked += 1;
         self.asked.insert(self.calls_asked, call.capability.clone());
         let answer = Answer::to(self.calls_asked, self.mailbox.clone());
+        #[cfg(any(test, feature = "providers"))]
+        let answer = {
+            let mut answer = answer;
+            answer.activated = _activated;
+            answer
+        };
         let mut reader = exact_plan::bytes::Reader::new(&call.args);
         match Value::decode(&mut reader) {
             Ok(Value::List(items)) => self.calls.call(&call.source, &items, answer),
@@ -910,7 +920,7 @@ where
             if meta.is_some_and(|m| m.has_press) {
                 self.prevented = false;
                 self.engine.post(Event::Press { node });
-                self.settle()?;
+                self.settle_from(true)?;
                 if self.prevented || self.menu_binding(node).as_ref() != Some(&binding) {
                     return Ok(());
                 }
@@ -937,7 +947,7 @@ where
         self.prevented = false;
         if command.is_none() || meta.is_some_and(|m| m.has_press) {
             self.engine.post(Event::Press { node });
-            self.settle()?;
+            self.settle_from(true)?;
         }
         if let Some((action, id)) = command.filter(|_| !self.prevented && self.enabled(node)) {
             match action.as_str() {

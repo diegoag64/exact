@@ -879,6 +879,10 @@ where
         {
             self.host.image_intrinsics.clear();
             self.calls.reset();
+            #[cfg(all(feature = "development", not(exact_core_product)))]
+            if let Some(dev) = &mut self.inspect.dev {
+                dev.open_menu = None;
+            }
             #[cfg(feature = "app-modules")]
             self.module_samples.clear();
         }

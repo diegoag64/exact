@@ -9,6 +9,9 @@ use exact_engine_api::*;
 use exact_plan::Plan;
 use exact_scene::Snapshot;
 
+#[path = "support/line_clamp.rs"]
+mod line_clamp;
+
 const VIEWPORT: Viewport = Viewport {
     width: 390.,
     height: 844.,
@@ -1449,3 +1452,6 @@ fn optional_display_selects_only_the_option_match() {
         assert_eq!(actual.item(button).unwrap().node.y, y);
     }
 }
+
+#[path = "support/apple_forms.rs"]
+mod apple_forms;

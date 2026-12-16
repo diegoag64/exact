@@ -473,6 +473,7 @@ grow = [
   [7, "Bind the linked presenter to the selected HTTP dependencies (LLP 1231.000)."],
   [6, "Link GTK factories and select native scene rows for view packages (LLP 1231.000)."],
   [25, "Isolate provider builds across in-place SDK upgrades, including preserved timestamps (LLP 1231.000)."],
+  [-3, "Let the module schema check Linux grants (LLP 1231.000)."],
 ]
 
 [[piece]]
@@ -1894,7 +1895,11 @@ grow = [
   [97, "Move the local document rules and AppKit event checks into the shared catalogue (LLP 1231.000)."],
   [50, "Admit image errors and recheck the image source and generation on delivery (LLP 1231.000)."],
   [64, "Round open box percentages to basis points and select the mounted parser for rows that can return them (LLP 1190)."],
+  [85, "Use the same AppKit paint metrics during admission and emission and build the paired form fixtures (LLP 1258.003 D4)."],
   [3, "Let the first wall clock sample supply the device place before exactTime settles (LLP 1027.000.000)."],
+  [31, "Share active navigationBack guard resolution and dispatch with hostless non-product builds."],
+  [9, "Generate iOS links for the computed line-clamp fixture so it runs with the selected style reader (LLP 1190 C7)."],
+  [202, "Track the open auto menu and resolve button, context and command invokers on the mounted test surface (LLP 1021)."],
   [4, "Recognize a single press cue across identical branches and verify UIKit links only that cue (LLP 1172.012)."],
 ]
 
@@ -2952,6 +2957,7 @@ grow = [
   [77, "Reuse the computed style for replacements of explicit inline offset lengths (LLP 1190 C4)."],
   [1, "Distinguish a matching zero inset from fixed padding. LLP 1245.000."],
   [3, "Expose pending and in-flight scene changes for update waits (LLP 1258.003 D3)."],
+  [-2, "Keep the resolved label colour and stop inheritance at the native control in one step (LLP 1190 C10)."],
 ]
 
 [[piece]]
@@ -3384,6 +3390,10 @@ grow = [
   [324, "Mount app-owned GTK children and check each event against its live mount (LLP 1231.000)."],
   [42, "Suspend the covered GTK page without dropping its controls or scroll offsets (LLP 1231.000)."],
   [13, "Restore focus to the surviving GTK editor and preserve the insertion point after a dialog (LLP 1231.000)."],
+  [35, "Return validated module records to the engine in field name order (LLP 1231.000)."],
+  [307, "Reserve and dismiss a GTK editor in the originating session with one typed reply (LLP 1231.000)."],
+  [26, "Check the calling package before writing to the active GTK clipboard (LLP 1231.000)."],
+  [21, "Resolve package storage for Linux workers and expose QR encoding to GTK views (LLP 1231.000)."],
 ]
 
 [[piece]]
