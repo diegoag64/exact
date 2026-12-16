@@ -10,6 +10,8 @@ pub use documents::run as run_documents;
 #[cfg(feature = "script")]
 pub use script::run as run_script;
 mod backend;
+#[cfg(feature = "camera")]
+pub mod camera;
 #[cfg(feature = "commands")]
 mod commands;
 #[cfg(feature = "drag-trial")]
@@ -667,20 +669,18 @@ pub fn run_providers(
     let catalogue = vector::decode(&app)?;
     let release: exact_module_schema::local::Release =
         serde_json::from_slice(release).map_err(|e| e.to_string())?;
-    if release.target != exact_module_schema::Target::Linux
-        || release.surface.artifact_id != app.id
-        || !release.grants.is_empty()
-        || !release.protocol_routes.is_empty()
-        || !release
-            .implementations
-            .keys()
-            .eq(packages.iter().map(|p| &p.schema.package_id))
-    {
-        return Err("Linux package registry and release disagree".into());
+    if release.surface.artifact_id != app.id {
+        return Err("Linux module application identity changed".into());
     }
-    let mut calls = crate::providers::Services::start(&plan, packages)?;
+    let schemas = packages.iter().map(|p| &p.schema).collect::<Vec<_>>();
+    let grants = exact_module_door::SessionGrants {
+        capabilities: release.linux_capabilities(&schemas)?,
+        ..Default::default()
+    };
+    let mut calls =
+        crate::providers::Services::start(&plan, packages, grants, data_dir(&app).ok().as_deref())?;
     let views = views::Registry::bind(&plan, &calls, factories)?;
-    let editors = editor::Inbox::connect(&mut calls, factories, &views.session);
+    let editors = editor::Inbox::connect(&mut calls, factories, &views);
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify")) {
         return Ok(());
     }
@@ -1199,7 +1199,12 @@ async fn session(
     result
 }
 
-#[cfg(any(feature = "local", feature = "sends", feature = "origin"))]
+#[cfg(any(
+    feature = "local",
+    feature = "sends",
+    feature = "origin",
+    feature = "providers"
+))]
 pub(crate) fn data_dir(app: &api::App) -> Result<std::path::PathBuf, String> {
     let space = if app.dev { "dev" } else { "apps" };
     Ok(data_root()?.join(space).join(&app.id))
@@ -1210,6 +1215,7 @@ pub(crate) fn data_dir(app: &api::App) -> Result<std::path::PathBuf, String> {
     feature = "sends",
     feature = "origin",
     feature = "world-trial",
+    feature = "providers",
     feature = "documents"
 ))]
 fn data_root() -> Result<std::path::PathBuf, String> {

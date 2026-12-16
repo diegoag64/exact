@@ -3,6 +3,7 @@ use super::{Action, Sender, Target};
 use crate::providers::Services;
 pub use gtk4 as gtk;
 use gtk4::prelude::*;
+pub use qrcodegen;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
@@ -42,12 +43,22 @@ impl Lease {
 }
 
 pub(super) struct Message {
+    #[cfg(feature = "camera")]
+    source: Option<Arc<AtomicBool>>,
     lease: Arc<Lease>,
     pub value: String,
 }
 
 impl Message {
     pub fn active(&self) -> bool {
+        #[cfg(feature = "camera")]
+        if self
+            .source
+            .as_ref()
+            .is_some_and(|on| !on.load(Ordering::Acquire))
+        {
+            return false;
+        }
         self.lease.active()
     }
 }
@@ -66,11 +77,41 @@ struct Route {
 }
 
 #[derive(Clone)]
-pub struct Events(Rc<Route>);
+pub struct Events {
+    route: Rc<Route>,
+    #[cfg(feature = "camera")]
+    camera: super::camera::Device,
+    #[cfg(feature = "camera")]
+    source: Option<Arc<AtomicBool>>,
+}
+
+#[cfg(feature = "camera")]
+impl Events {
+    pub(super) fn source(mut self, alive: Arc<AtomicBool>) -> Self {
+        self.source = Some(alive);
+        self
+    }
+
+    pub(super) fn active(&self) -> bool {
+        self.route.lease.active()
+            && self
+                .source
+                .as_ref()
+                .is_none_or(|on| on.load(Ordering::Acquire))
+    }
+
+    pub fn camera(
+        &self,
+        mode: super::camera::Mode,
+        receive: impl FnMut(Self, super::camera::Update) + 'static,
+    ) -> super::camera::Stream {
+        self.camera.start(mode, self.clone(), receive)
+    }
+}
 
 impl Events {
     pub fn session(&self) -> &str {
-        &self.0.session
+        &self.route.session
     }
 
     fn new(
@@ -78,22 +119,29 @@ impl Events {
         target: Target,
         retired: Arc<AtomicBool>,
         session: Rc<str>,
+        #[cfg(feature = "camera")] camera: super::camera::Device,
     ) -> Self {
         let lease = Arc::new(Lease {
             retired,
             mounted: AtomicBool::new(true),
             pending: AtomicUsize::new(0),
         });
-        Self(Rc::new(Route {
-            session,
-            input,
-            target,
-            lease,
-        }))
+        Self {
+            route: Rc::new(Route {
+                session,
+                input,
+                target,
+                lease,
+            }),
+            #[cfg(feature = "camera")]
+            camera,
+            #[cfg(feature = "camera")]
+            source: None,
+        }
     }
 
     pub fn emit(&self, name: &str, arg: Option<serde_json::Value>) {
-        let route = &self.0;
+        let route = &self.route;
         let lease = &route.lease;
         if !lease.active()
             || lease
@@ -107,6 +155,8 @@ impl Events {
         }
         let args: Vec<_> = arg.into_iter().collect();
         let message = Message {
+            #[cfg(feature = "camera")]
+            source: self.source.clone(),
             lease: lease.clone(),
             value: serde_json::json!({"exact:event":name,"args":args}).to_string(),
         };
@@ -114,9 +164,18 @@ impl Events {
     }
 }
 
+struct Entry {
+    open: Factory,
+    retired: Arc<AtomicBool>,
+    #[cfg(feature = "camera")]
+    device: super::camera::Device,
+}
+
 #[derive(Default)]
 pub(super) struct Registry {
-    factories: BTreeMap<String, (Factory, Arc<AtomicBool>)>,
+    factories: BTreeMap<String, Entry>,
+    #[cfg(feature = "camera")]
+    pub cameras: BTreeMap<String, super::camera::Device>,
     pub session: Rc<str>,
 }
 
@@ -147,29 +206,46 @@ impl Registry {
             if found.next().is_some() {
                 return Err(format!("ambiguous Linux view {tag}"));
             }
-            registry.factories.insert(tag.into(), (*open, retired));
+            let entry = Entry {
+                open: *open,
+                retired,
+                #[cfg(feature = "camera")]
+                device: registry
+                    .cameras
+                    .entry(plan.str(row.package).to_owned())
+                    .or_default()
+                    .clone(),
+            };
+            registry.factories.insert(tag.into(), entry);
         }
         Ok(registry)
     }
 
     pub fn mount(&self, tag: &str, target: Target, input: Sender<Action>) -> Result<Mount, String> {
-        let (open, retired) = self
+        let entry = self
             .factories
             .get(tag)
             .ok_or_else(|| format!("unregistered GTK child {tag}"))?;
-        let events = Events::new(input, target, retired.clone(), self.session.clone());
+        let events = Events::new(
+            input,
+            target,
+            entry.retired.clone(),
+            self.session.clone(),
+            #[cfg(feature = "camera")]
+            entry.device.clone(),
+        );
         let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
         frame.set_overflow(gtk::Overflow::Hidden);
         let mut mount = Mount {
             tag: tag.to_owned(),
             frame,
             previous: None,
-            lease: events.0.lease.clone(),
+            lease: events.route.lease.clone(),
             view: None,
         };
         if mount.lease.active() {
             match catch_unwind(AssertUnwindSafe(|| {
-                let view = open(events);
+                let view = (entry.open)(events);
                 let widget = view.child();
                 widget.set_hexpand(true);
                 widget.set_vexpand(true);
@@ -248,16 +324,42 @@ fn seeded_old_widget_cannot_answer_after_remount() {
         generation: 3,
     };
     let retired = Arc::default();
-    let old = Events::new(tx.clone(), target, Arc::clone(&retired), "owned".into());
+    let old = Events::new(
+        tx.clone(),
+        target,
+        Arc::clone(&retired),
+        "owned".into(),
+        #[cfg(feature = "camera")]
+        Default::default(),
+    );
     for _ in 0..33 {
         old.emit("entered", Some("old".into()));
     }
     let queued = rx.try_iter().collect::<Vec<_>>();
     assert_eq!(queued.len(), 32);
-    old.0.lease.revoke();
+    old.route.lease.revoke();
     old.emit("entered", None);
     assert!(rx.try_recv().is_err());
-    let new = Events::new(tx, target, retired.clone(), "owned".into());
+    let new = Events::new(
+        tx,
+        target,
+        retired.clone(),
+        "owned".into(),
+        #[cfg(feature = "camera")]
+        Default::default(),
+    );
+    #[cfg(feature = "camera")]
+    {
+        let source = Arc::new(AtomicBool::new(true));
+        let old_feed = new.clone().source(source.clone());
+        old_feed.emit("scanned", Some("stale".into()));
+        source.store(false, Ordering::Release);
+        let Action::Child(_, stale) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert!(!stale.active());
+        assert!(new.active());
+    }
     new.emit("entered", Some("new".into()));
     let Action::Child(_, current) = rx.try_recv().unwrap() else {
         panic!()

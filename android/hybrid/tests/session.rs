@@ -460,6 +460,83 @@ fn apk_contract_build_selects_android_package_admission() {
 }
 
 #[test]
+fn hybrid_link_keeps_the_version_script_path_in_one_argument() {
+    let script = include_str!("../build.sh");
+    let helper = &script[script.find("run_locked_cdylib_build() {").unwrap()..];
+    let helper = &helper[..helper.find("\n}").unwrap() + 2];
+    let flags = &script[script
+        .find("rustflags=\"--cfg exact_android_canvas")
+        .unwrap()..script.find("\nlink_extra_flags=").unwrap()];
+    let builds = script
+        .split("\n    (\n")
+        .filter_map(|block| block.split_once("\n    )"))
+        .filter(|(block, _)| block.contains("run_locked_cdylib_build "))
+        .map(|(block, _)| block.replace("cargo build ", "python3 probe.py "))
+        .collect::<Vec<_>>();
+    assert_eq!(builds.len(), 3);
+    let probe = format!(
+        r#"set -e
+{helper}
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+cd -P "$stage"
+stage=$PWD
+root="$stage/Project SDK, copy"
+storage="$root/target/android"
+mkdir -p "$storage" unstripped
+has_native_views=0
+has_local_calls=0
+{flags}
+set -u
+android_lock="$storage/android.lock"
+world_lock="$storage/world.lock"
+pkg=test
+clang=clang
+ar_bin=ar
+links=""
+cat >probe.py <<'PY'
+import json, os, sys
+from pathlib import Path
+encoded = os.environ.get("CARGO_ENCODED_RUSTFLAGS")
+flags = encoded.split("\x1f") if encoded is not None else os.environ["RUSTFLAGS"].split()
+maps = [f for f in flags if "--version-script" in f]
+if "--profile" in sys.argv:
+    path = Path.cwd() / "Project SDK, copy/target/android/jni.map"
+    arg = f"link-arg=--version-script={{path}}"
+    if maps != [arg] or flags[-4:] != ["-C", "link-arg=-Xlinker", "-C", arg]:
+        sys.exit(f"incorrect JNI map arguments: {{maps!r}}")
+    web = sys.argv[sys.argv.index("--profile")+1] == "web"
+    if (("panic=immediate-abort" in flags) != web or ("-Zunstable-options" in flags) != web
+            or "exact_native" not in flags):
+        sys.exit(f"incorrect Android flags: {{flags!r}}")
+elif maps or "exact_baked_shaders" not in flags or "link-arg=-Wl,-z,max-page-size=16384" not in flags:
+    sys.exit(f"incorrect surface flags: {{flags!r}}")
+Path("library.so").touch()
+print(json.dumps(dict(reason="compiler-artifact", target=dict(crate_types=["cdylib"]), filenames=["library.so"])))
+PY
+profile=web
+({})
+export CARGO_ENCODED_RUSTFLAGS="--cfg=inherited"
+profile=release
+({})
+({})
+"#,
+        builds[0], builds[1], builds[2]
+    );
+    let out = std::process::Command::new("/bin/sh")
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .args(["-c", &probe])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
 fn hybrid_build_script_handles_relative_out_paths_and_isolates_rustflags() {
     use std::process::Command;
 

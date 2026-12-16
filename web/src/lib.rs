@@ -1411,9 +1411,10 @@ fn prepare_inner(
     if census.refusals.is_empty() {
         census.finish(&plan, base_live || census.live_style)?;
     }
+    let mut ranges = provenance::NodeRanges::new(map);
     let mut warnings: Vec<_> = readonly_sites
         .into_iter()
-        .map(|site| control::readonly_diagnostic(site, map, &app))
+        .map(|site| control::readonly_diagnostic(ranges.range(site, &app).ok()))
         .collect();
     warnings.extend(type_warning);
     if census.emitted_live && (options.development || routes::enabled(&plan)) {

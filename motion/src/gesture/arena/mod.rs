@@ -242,7 +242,7 @@ struct SequenceEdge {
 /// Session-scoped gesture recognizer arena and unified contact table (`LLP 1215.000`).
 #[derive(Debug, Clone, Default)]
 pub struct GestureArena {
-    next_gesture_id: u32,
+    pub(super) next_gesture_id: u32,
     next_generation: u64,
     last_time_s: f64,
     contacts: BTreeMap<u32, ActiveContact>,

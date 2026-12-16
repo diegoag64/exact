@@ -242,9 +242,18 @@ fn stamp(
     })
 }
 
-fn debian_dependencies(app: &api::App, plan: &exact_plan::Plan) -> String {
+fn debian_dependencies(app: &api::App, plan: &exact_plan::Plan, camera: bool) -> String {
     use exact_plan::{BindingKind, Opcode, StrId};
     let mut packages = vec!["libgtk-4-1 (>= 4.14)", "libc6 (>= 2.39)"];
+    if camera {
+        packages.extend([
+            "xdg-desktop-portal",
+            "gstreamer1.0-pipewire",
+            "gstreamer1.0-plugins-base",
+            "gstreamer1.0-plugins-good",
+            "gstreamer1.0-plugins-bad",
+        ]);
+    }
     let world = app.world;
     if app.provider(plan) == api::Provider::Account {
         packages.extend(["libsecret-1-0", "desktop-file-utils", "libglib2.0-bin"]);
@@ -372,7 +381,8 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         return Err("set a unique app id in app.json before making a Debian package".into());
     }
     let provider = app.provider(&plan);
-    let depends = debian_dependencies(&app, &plan);
+    let camera = provider == api::Provider::Providers && providers::camera(&r.cwd, &plan, &app)?;
+    let depends = debian_dependencies(&app, &plan, camera);
     let mut result = json!({
         "target": "linux",
         "release": release,

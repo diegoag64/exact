@@ -10,7 +10,7 @@ import { fixtureReady } from './support/browser.mjs';
 import { once } from './support/differential.mjs';
 
 import { intrinsicWidths, tooltipContent, tooltipFixture } from './support/tooltip-content.mjs';
-import { dialogHints, followingHints, pointerHints, shortcutHints } from './support/shortcut-hints.mjs';
+import { dialogHints, followingHints, pointerHints, pointerPolicies, shortcutHints } from './support/shortcut-hints.mjs';
 import { componentPercent, functionIcons } from './support/component-values.mjs';
 import { registerPublications } from './support/publications.mjs';
 import { appShortcuts } from './support/app-shortcuts.mjs';
@@ -496,6 +496,7 @@ for (const engine of ['chromium', 'firefox']) for (const dev of [false, true]) {
   }, 15000);
 }
 
+test('tooltip drag and background policies work independently', () => pointerPolicies(build, visit));
 test('opt-in tooltips follow focused controls and center small pointer targets', () => followingHints(build, visit));
 for (const engine of ['chromium', 'firefox']) {
   test(`pointer movement inside a button takes over a keyboard tooltip once in ${engine}`, async () => {

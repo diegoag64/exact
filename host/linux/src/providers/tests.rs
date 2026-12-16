@@ -51,12 +51,14 @@ component App:
     )
 }
 
-struct Meter;
+struct Meter(std::path::PathBuf);
 impl Service for Meter {
     fn invoke(&mut self, ctx: &Context, operation: &str, args: &Fields) -> Result<Json, String> {
         assert_eq!(operation, "read");
         assert_eq!(ctx.call.session_id, 1);
         assert!(!ctx.cancelled());
+        assert_eq!(ctx.data_dir()?, self.0.join("modules/meter"));
+        assert!(!ctx.data_dir()?.exists());
         let name = args["value"].as_str().unwrap();
         Ok(format!("{} {name}", args["count"].as_f64().unwrap()).into())
     }
@@ -65,12 +67,16 @@ impl Service for Meter {
 #[test]
 fn seeded_call_delivers_the_qualified_export_and_its_sorted_record() {
     let (plan, schema) = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path().to_owned();
     let calls = Services::start(
         &plan,
         vec![Package {
             schema,
-            open: Box::new(|| Box::new(Meter)),
+            open: Box::new(move || Box::new(Meter(root))),
         }],
+        SessionGrants::default(),
+        Some(data.path()),
     )
     .unwrap();
     let mut host = crate::Host::boot(plan, "/", calls, (), (480, 360)).unwrap();
@@ -132,6 +138,48 @@ fn presentation() -> (Plan, ModuleSchema) {
 }
 
 #[test]
+fn seeded_clipboard_write_needs_a_grant_and_a_foreground_press() {
+    let build = |grants| {
+        let (plan, mut schema) = presentation();
+        schema.slices[0]
+            .grants
+            .push(exact_module_schema::GrantSpec::Capability {
+                name: "clipboard.write".into(),
+            });
+        schema.operations[0].result = exact_module_schema::TypeRef::Bool;
+        Driver::with_grants(plan, schema, grants)
+    };
+    let mut denied = build(SessionGrants::default());
+    denied.services.foreground.store(true, Ordering::Release);
+    denied.press(1);
+    assert!(denied.reply(1).unwrap_err().contains("GrantDenied"));
+
+    let mut grants = SessionGrants::default();
+    grants.allow_capability("clipboard.write");
+    let mut driver = build(grants);
+    let (tx, rx) = mpsc::channel();
+    driver
+        .services
+        .connect(Box::new(move |notice| tx.send(notice).is_ok()));
+    driver.press(1);
+    assert!(driver.reply(1).unwrap_err().contains("ForegroundRequired"));
+    driver.services.foreground.store(true, Ordering::Release);
+    driver.send(2, "automatic");
+    assert!(driver
+        .reply(2)
+        .unwrap_err()
+        .contains("UserActivationRequired"));
+    driver.press(3);
+    let Notice::Open(request) = rx.recv_timeout(LIMIT).unwrap() else {
+        panic!()
+    };
+    assert_eq!(request.package, "local/meter");
+    assert_eq!(request.access, LinuxAccess::ClipboardWrite);
+    request.finish(Ok(true.into()));
+    assert_eq!(driver.reply(3).unwrap(), Value::Bool(true));
+}
+
+#[test]
 fn seeded_presentations_require_a_press_and_reserve_until_dismissal() {
     let (plan, schema) = presentation();
     let mut driver = Driver::with_schema(plan, schema);
@@ -186,6 +234,8 @@ fn seeded_press_reaches_the_editor_and_its_answer_returns_to_contract() {
             schema,
             open: Box::new(|| panic!("presentations must not start a worker")),
         }],
+        SessionGrants::default(),
+        None,
     )
     .unwrap();
     let (tx, rx) = mpsc::channel();
@@ -250,13 +300,17 @@ impl Driver {
     }
 
     fn with_schema(plan: Plan, schema: ModuleSchema) -> Self {
+        Self::with_grants(plan, schema, SessionGrants::default())
+    }
+
+    fn with_grants(plan: Plan, schema: ModuleSchema, grants: SessionGrants) -> Self {
         let (entered, events) = mpsc::channel();
         let (send, release) = mpsc::channel();
         let package = Package {
             schema,
             open: Box::new(move || Box::new(Held { entered, release })),
         };
-        let services = Services::start(&plan, vec![package]).unwrap();
+        let services = Services::start(&plan, vec![package], grants, None).unwrap();
         let source = services.exports.keys().next().unwrap().clone();
         let mail = Arc::new(Mailbox::default());
         let (notify, ready) = mpsc::channel();

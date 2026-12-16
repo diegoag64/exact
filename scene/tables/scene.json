@@ -1694,6 +1694,14 @@
     {
       "name": "Site",
       "rows": "sites",
+      "native_fields": [
+        [
+          "grouped_edges",
+          "u32",
+          [0, 7],
+          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author."
+        ]
+      ],
       "key": [
         "node"
       ],
@@ -4974,8 +4982,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 117,
-  "admission_version": 118,
+  "native_version": 119,
+  "admission_version": 120,
   "field_traits": {
     "content": [
       [
@@ -5601,8 +5609,8 @@
   },
   "vector_version": 206,
   "typography_vector_version": 207,
-  "native_vector_version": 208,
-  "admission_vector_version": 209,
+  "native_vector_version": 210,
+  "admission_vector_version": 211,
   "vector_kinds": [
     {
       "name": "Svg",

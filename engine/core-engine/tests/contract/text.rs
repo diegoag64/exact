@@ -504,3 +504,36 @@ fn date_input_keeps_accepted_verdict_when_change_is_refused_or_skipped() {
         Some(&Value::str("readonly 2026-12-10"))
     );
 }
+
+#[cfg(exact_select_control)]
+#[test]
+fn native_popup_follows_the_host_font_within_authored_heights() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      select font-size="1rem" align-self="flex-start" min-height=44 aria-label="Size":
+        option "Tall" value="t"
+      select font-size="1rem" height=40 aria-label="Fixed":
+        option "Tall" value="t"
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.set_native_button_sizing(true);
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    for (step, font) in [16., 52., 16.].into_iter().enumerate() {
+        if step > 0 {
+            assert_eq!(
+                engine.resize(exact_engine_api::Viewport { font, ..VIEWPORT }),
+                Verdict::Accepted
+            );
+        }
+        let ack = received(&mut engine, &mut scene);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        let controls = &scene.item(scene.tables().roots[0]).unwrap().children;
+        assert_eq!(scene.item(controls[0]).unwrap().node.height, font.max(44.));
+        assert_eq!(scene.item(controls[1]).unwrap().node.height, 40.);
+    }
+}

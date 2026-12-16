@@ -1,5 +1,6 @@
 //! A plan supplies each subject's compiled rule set. One immutable program can
 //! be shared by all instances of a row template.
+const INHERITS_COLOR: u16 = 1;
 const INHERITS_INSET_VISIBILITY: u16 = 1 << 12;
 
 mod compute;
@@ -890,8 +891,8 @@ impl TextPresentation {
         // A label paints the resolved colour, including a grouped header's
         // default. Only a native control needs to supply its own ink.
         if stopped(P::COLOR) {
-            self.presence &= !2;
-            *inherits &= !1;
+            self.presence &= !(2 | 16 | 32);
+            *inherits &= !INHERITS_COLOR;
         }
         if unauthored(P::FONT_SIZE, true) {
             self.presence &= !1;
@@ -1382,7 +1383,7 @@ impl ComputedStyle {
         match (p, v) {
             (P::COLOR, _) => {
                 self.text.presence |= 2;
-                self.inherits &= !1;
+                self.inherits &= !INHERITS_COLOR;
             }
             (P::TEXT_ALIGN, _) => self.inherits &= !16,
             (P::WEIGHT, _) => self.inherits &= !32,

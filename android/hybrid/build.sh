@@ -91,7 +91,7 @@ host_tool() (
 )
 android_recipe() {
     # The version script's contents matter. Its absolute producer path does not.
-    python3 -I - "$stage" "$1" "$links" "$profile" "${rustflags% -C link-arg=-Wl,--version-script=*}" "$cargo_feature_flags" <<'PYEOF'
+    python3 -I - "$stage" "$1" "$links" "$profile" "$rustflags" "$cargo_feature_flags" <<'PYEOF'
 from hashlib import sha256
 from pathlib import Path
 import sys
@@ -153,7 +153,12 @@ run_locked_cdylib_build() {
     python3 - "$@" <<'PYEOF'
 import fcntl, json, os, shutil, subprocess, sys
 from pathlib import Path
-lock_path, dest_so, links, *cmd = sys.argv[1:]
+lock_path, dest_so, links, version_script, *cmd = sys.argv[1:]
+# Cargo splits RUSTFLAGS at spaces. Clang splits -Wl arguments at commas.
+flags = os.environ.pop("RUSTFLAGS").split()
+if version_script:
+    flags.extend(["-C", "link-arg=-Xlinker", "-C", f"link-arg=--version-script={version_script}"])
+os.environ["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
 os.makedirs(os.path.dirname(lock_path), exist_ok=True)
 with open(lock_path, "w") as lf:
     fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
@@ -485,7 +490,6 @@ fi
 if [ -n "$play_input" ]; then
     rustflags="$rustflags -C link-arg=-Wl,--build-id=sha1"
 fi
-rustflags="$rustflags -C link-arg=-Wl,--version-script=$jni_map_file"
 # Admit every plan at build time (P13), including the generic engine.
 link_extra_flags=""
 if [ "$use_core" = 1 ] && [ "$profile" = host-dev ] && [ "$has_native_views$has_local_calls" != "00" ]; then
@@ -564,7 +568,7 @@ elif [ "$profile" = "web" ] && [ -n "$sysroot" ] && [ -d "$sysroot/lib/rustlib/s
             CC_aarch64_linux_android="$clang" \
             AR_aarch64_linux_android="$ar_bin" \
             RUSTFLAGS="$rustflags -Zunstable-options -C panic=immediate-abort"
-        run_locked_cdylib_build "$android_lock" "$stage/unstripped/libexact_android.so" "$links" \
+        run_locked_cdylib_build "$android_lock" "$stage/unstripped/libexact_android.so" "$links" "$jni_map_file" \
             cargo build --manifest-path "$root/Cargo.toml" --profile "$profile" \
             --config "profile.${profile}.strip=false" -p exact-android $cargo_feature_flags \
             --target aarch64-linux-android --message-format=json-render-diagnostics \
@@ -577,7 +581,7 @@ else
             CC_aarch64_linux_android="$clang" \
             AR_aarch64_linux_android="$ar_bin" \
             RUSTFLAGS="$rustflags"
-        run_locked_cdylib_build "$android_lock" "$stage/unstripped/libexact_android.so" "$links" \
+        run_locked_cdylib_build "$android_lock" "$stage/unstripped/libexact_android.so" "$links" "$jni_map_file" \
             cargo build --manifest-path "$root/Cargo.toml" --profile "$profile" \
             --config "profile.${profile}.strip=false" -p exact-android $cargo_feature_flags \
             --target aarch64-linux-android --message-format=json-render-diagnostics
@@ -643,7 +647,7 @@ if [ -n "$world_game" ]; then
         export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$clang"
         export CC_aarch64_linux_android="$clang"
         export RUSTFLAGS="--cfg exact_baked_shaders -C link-arg=-Wl,-z,max-page-size=16384"
-        run_locked_cdylib_build "$world_lock" "$stage/unstripped/libexact_surface.so" "" \
+        run_locked_cdylib_build "$world_lock" "$stage/unstripped/libexact_surface.so" "" "" \
             cargo build --offline --manifest-path "$stage/world-table/Cargo.toml" \
             --release --target aarch64-linux-android \
             --message-format=json-render-diagnostics \

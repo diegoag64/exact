@@ -187,6 +187,15 @@ const DYNAMIC_LITERAL_COLOURS: Links = Links {
     ..DYNAMIC
 };
 
+const APPKIT_LITERAL_COLOURS: Links = Links {
+    styles: Some(&StyleUnit {
+        metric: Some(style::appkit_metric),
+        parse: style::parse_literal_colours,
+        ..DYNAMIC_STYLES
+    }),
+    ..DYNAMIC_LITERAL_COLOURS
+};
+
 /// The regions of a delivered list and their resources, found in the plan as it runs: the
 /// links of a product name its plan's own.
 fn delivered(p: &Plan) -> impl Iterator<Item = (u32, u32)> {
@@ -499,7 +508,7 @@ fn emit_for_with_sites(
     let style_links = if terminal_surface {
         terminal()
     } else if literal_colours && host == AdmissionHost::AppKit {
-        style::APPKIT
+        APPKIT_LITERAL_COLOURS
     } else if literal_colours {
         DYNAMIC_LITERAL_COLOURS
     } else {

@@ -930,6 +930,8 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
     assert!(res.build_record_path.is_file());
 
     let plist = fs::read_to_string(res.bundle_path.join("Info.plist")).unwrap();
+    assert!(plist
+        .contains("<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>"));
     assert!(
         plist.contains("<key>CFBundleIdentifier</key><string>com.example.alder.preview</string>")
     );
@@ -1012,6 +1014,10 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
         fs::read(sim_res.bundle_path.join("vectors.bin")).unwrap(),
         0u32.to_le_bytes()
     );
+    let plist = fs::read_to_string(sim_res.bundle_path.join("Info.plist")).unwrap();
+    assert!(plist.contains(
+        "<key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>"
+    ));
     assert!(!fs::read_to_string(&sim_res.entitlements_path)
         .unwrap()
         .contains("get-task-allow"));

@@ -935,6 +935,12 @@ impl<const SELECT: u32> Sites<SELECT> {
             .binary_search_by_key(&site.declaration, |(declaration, _)| *declaration)
             .map(|index| self.presentation[index].1)
             .unwrap_or_default();
+        #[cfg(all(exact_native, exact_host_appkit))]
+        if presentation.grouped_edges != 0 {
+            let mut record = exact_scene::Site::new(node, site.declaration);
+            record.grouped_edges = presentation.grouped_edges;
+            side(sides, record);
+        }
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
             sides,

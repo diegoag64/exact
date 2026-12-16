@@ -731,6 +731,51 @@ fn seeded_linux_theme_icons_require_the_svg_loader() {
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn seeded_linux_only_links_capture_for_a_selected_camera_provider() {
+    let app = br#"use { enable, lens-finder } from "local/lens"
+component App:
+  mutation access as shape bool
+  action ask:
+    send access = enable()
+  view:
+    column:
+      button("Enable", press=ask)
+      lens-finder(active=true, width=144, height=144)
+"#;
+    for camera in [false, true] {
+        let grant = if camera {
+            "  requires media.camera\n"
+        } else {
+            ""
+        };
+        let module = format!("module:\n{grant}  present enable() -> bool\n  view lens-finder:\n    prop active: boolean\n");
+        let files: Files = &[
+            ("app.contract", app),
+            ("app.json",br#"{"app":{"id":"test.lens","name":"Lens"},"packages":["local/lens"],"grants":["media.camera"]}"#),
+            ("modules/lens/module.contract",module.as_bytes()),
+            ("modules/lens/linux/lib.rs", b""),
+        ];
+        let (preview, dir) = run("exact build linux --plan", files);
+        assert_eq!(
+            preview.verdict,
+            exact_op::Verdict::Pass,
+            "{:?}",
+            preview.findings
+        );
+        let deps = preview.result["host"]["debian_depends"].as_str().unwrap();
+        for package in [
+            "xdg-desktop-portal",
+            "gstreamer1.0-pipewire",
+            "gstreamer1.0-plugins-bad",
+        ] {
+            assert_eq!(deps.contains(package), camera, "{deps}");
+        }
+        assert!(!dir.0.join("target/exact-linux").exists());
+    }
+}
+
 #[test]
 fn seeded_linux_regions_report_the_private_provider_and_artifact_limit() {
     let files: Files = &[

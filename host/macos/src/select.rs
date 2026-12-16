@@ -26,6 +26,7 @@ pub struct SelectedPlan {
     pub scroll: bool,
     pub virtual_lists: bool,
     pub pinned_headers: bool,
+    pub grouped_rows: bool,
     pub viewport: bool,
     pub opening_cover: bool,
     pub window_page: bool,
@@ -655,6 +656,10 @@ pub(crate) fn select_with_modules(
         snap,
         scroll_indicators: selection::scroll_indicators(plan),
         pinned_headers: scroll && selection::pinned_headers(plan),
+        grouped_rows: plan
+            .bindings
+            .iter()
+            .any(|b| exact_core_plan::presentation::grouped_row(&b)),
         scroll,
         virtual_lists,
         viewport,
@@ -835,6 +840,7 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         scroll: true,
         virtual_lists: true,
         pinned_headers: true,
+        grouped_rows: true,
         viewport: true,
         opening_cover: false,
         window_page: true,

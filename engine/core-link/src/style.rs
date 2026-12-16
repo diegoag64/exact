@@ -628,23 +628,14 @@ pub fn metric(plan: &Plan, b: &BindingsRow, value: &Value, column: Column) -> Op
     metric_with_roles(plan, b, value, column, DEFAULT_ALLOW_ROLES)
 }
 
-pub(super) const APPKIT: super::Links = super::Links {
-    styles: Some(&super::StyleUnit {
-        metric: Some(appkit_metric),
-        parse: parse_literal_colours,
-        ..super::DYNAMIC_STYLES
-    }),
-    ..super::DYNAMIC_LITERAL_COLOURS
-};
-
-fn appkit_metric(
+pub(super) fn appkit_metric(
     plan: &Plan,
     b: &BindingsRow,
     value: &Value,
     column: Column,
 ) -> Option<Declaration> {
-    // Share layout with the other Apple product. Only implicit grouped
-    // surfaces need the Mac paint metrics in the shared column.
+    // A grouped card uses the Mac surface and the gap between rows.
+    // Its list still shares the other Apple layout metrics.
     let column = match (column, b.written, value.as_str()) {
         (
             Column::Web,
@@ -652,6 +643,12 @@ fn appkit_metric(
             Some(
                 "-exact-grouped-card-fill"
                 | "-exact-grouped-card-radius"
+                | "-exact-grouped-separator-gap"
+                | "-exact-grouped-card-inset"
+                | "-exact-grouped-row-inset"
+                | "-exact-grouped-row-padding-end"
+                | "-exact-grouped-row-padding-block"
+                | "-exact-grouped-row-min-height"
                 | "-exact-grouped-page-ground"
                 | "-exact-grouped-ground",
             ),

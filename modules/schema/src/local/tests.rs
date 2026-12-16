@@ -445,6 +445,97 @@ fn shared_swift_sources_bind_both_apple_receipts_and_neither_other_host() {
 }
 
 #[test]
+fn seeded_linux_provider_needs_its_own_clipboard_grant() {
+    let app = App::new();
+    let id = "local/board";
+    let source = "module:\n  requires clipboard.write\n  present copy(text: string) -> bool\n";
+    app.file("modules/board/module.contract", source);
+    app.file("modules/board/linux/lib.rs", "");
+    app.file("modules/other/linux/lib.rs", "");
+    app.file(
+        "modules/other/module.contract",
+        "module:\n  present pick() -> bool\n",
+    );
+    let release = || release_for(&app.0, Target::Linux, "test.app", &[id, "local/other"]);
+    app.file("app.json", r#"{"packages":["local/board","local/other"]}"#);
+    assert!(release().unwrap_err().contains("clipboard.write"));
+    app.file(
+        "app.json",
+        r#"{"packages":["local/board","local/other"],"grants":["clipboard.write","media.camera"]}"#,
+    );
+    let receipt = release().unwrap();
+    assert_eq!(receipt.grants.len(), 1);
+    let load_board = || load(&app.0, id, Target::Linux).unwrap();
+    let mut board = load_board();
+    let mut other = load(&app.0, "local/other", Target::Linux).unwrap();
+    assert!(crate::codegen::generate_linux(&board)
+        .unwrap()
+        .contains("WriteText"));
+    let granted = receipt.linux_capabilities(&[&board, &other]).unwrap();
+    assert_eq!(granted, ["clipboard.write".to_string()].into());
+    let mut missing = receipt.clone();
+    missing.grants.clear();
+    assert!(missing.linux_capabilities(&[&board, &other]).is_err());
+    let mut foreign = receipt.clone();
+    let mut extra = foreign.surface.entries.first().unwrap().clone();
+    extra.package_id = "local/foreign".into();
+    foreign.surface.entries.insert(extra);
+    assert!(foreign.linux_capabilities(&[&board, &other]).is_err());
+    std::mem::swap(&mut board.slices[0].grants, &mut other.slices[0].grants);
+    assert!(receipt.linux_capabilities(&[&board, &other]).is_err());
+    for bad in [
+        source.replace("clipboard.write", "clipboard.read"),
+        source.replace("present copy", "async copy"),
+        source.replace("-> bool", "-> string"),
+    ] {
+        app.file("modules/board/module.contract", &bad);
+        assert!(
+            crate::codegen::generate_linux(&load_board()).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn seeded_linux_provider_camera_needs_a_press_and_its_own_grant() {
+    let app = App::new();
+    let id = "local/lens";
+    let source = "module:\n  requires media.camera\n  present allow() -> bool\n  view lens-finder:\n    event scanned(value: string)\n";
+    app.file("modules/lens/module.contract", source);
+    app.file("modules/lens/linux/lib.rs", "");
+    let release = || release_for(&app.0, Target::Linux, "test.lens", &[id]);
+    app.file(
+        "app.json",
+        r#"{"packages":["local/lens"],"grants":["clipboard.write"]}"#,
+    );
+    assert!(release().is_err());
+    app.file(
+        "app.json",
+        r#"{"packages":["local/lens"],"grants":["media.camera"]}"#,
+    );
+    let receipt = release().unwrap();
+    let mut schema = load(&app.0, id, Target::Linux).unwrap();
+    assert_eq!(
+        receipt.linux_capabilities(&[&schema]).unwrap(),
+        ["media.camera".to_string()].into()
+    );
+    let binding = crate::codegen::generate_linux(&schema).unwrap();
+    assert!(binding.contains("RequestCamera<bool>"));
+    assert!(binding.contains("pub fn camera("));
+    schema.operations[0].requires_user_activation = false;
+    assert!(crate::codegen::generate_linux(&schema).is_err());
+    schema.operations[0].requires_user_activation = true;
+    schema.operations[0].requires_foreground = false;
+    assert!(crate::codegen::generate_linux(&schema).is_err());
+    schema.operations[0].requires_foreground = true;
+    let mut missing = schema.clone();
+    missing.views.clear();
+    assert!(crate::codegen::generate_linux(&missing).is_err());
+    schema.operations[0].affinity = ExecutionAffinity::Pool;
+    assert!(crate::codegen::generate_linux(&schema).is_err());
+}
+
+#[test]
 fn seeded_linux_provider_result_must_be_a_closed_scalar_record() {
     let app = App::new();
     app.file("modules/barcode/linux/lib.rs", "");

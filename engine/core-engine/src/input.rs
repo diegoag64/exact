@@ -358,6 +358,15 @@ where
                     };
                     (kind, Some(value))
                 } else {
+                    #[cfg(all(
+                        feature = "development",
+                        not(exact_core_no_std),
+                        not(exact_core_product)
+                    ))]
+                    let session = match self.authored_menu_press(id, writes) {
+                        Some(verdict) => return verdict,
+                        None => self.session.as_ref().expect("mounted target"),
+                    };
                     if session.handler(id, Press).is_none() {
                         let href_and_target = session.reader().get(id).and_then(|row| {
                             let target = carried::target_prop(&row.properties)?;
@@ -406,7 +415,7 @@ where
                 motion,
                 position,
             } => {
-                let result = self.scroll(*node, *motion, None, writes);
+                let result = self.scroll_event(*node, *motion, writes);
                 *position = result.ok().flatten();
                 result.map_or_else(|v| v, |_| Verdict::Accepted)
             }
@@ -778,7 +787,7 @@ where
             #[allow(unreachable_patterns)]
             Event::Native { .. } => Verdict::Dropped,
             #[cfg(exact_native)]
-            Event::Submit { .. } => Verdict::AppRefused,
+            Event::Submit { target } => self.submit_field(*target, writes),
         }
     }
 

@@ -352,6 +352,11 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
     if let Some(sdk) = &opts.sdk {
         w.bool_entry("LSRequiresIPhoneOS", true);
         w.nl();
+        match sdk.platform_name.as_str() {
+            "iphoneos" => w.str_array("CFBundleSupportedPlatforms", &["iPhoneOS"]),
+            "iphonesimulator" => w.str_array("CFBundleSupportedPlatforms", &["iPhoneSimulator"]),
+            _ => {}
+        }
         for (k, v) in [
             ("DTSDKName", &sdk.name),
             ("DTSDKBuild", &sdk.build),

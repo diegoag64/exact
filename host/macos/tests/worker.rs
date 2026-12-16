@@ -409,6 +409,34 @@ fn only_authored_mac_focus_rings_select_the_override() {
 }
 
 #[test]
+fn only_marked_grouped_rows_link_appkit_lines() {
+    let config = MacosAppConfig::defaults_for("Lines");
+    for (src, expected) in [
+        (
+            "component App:\n  view:\n    column:\n      text \"Body\"\n",
+            &[][..],
+        ),
+        (
+            include_str!("mail/headers.contract"),
+            &[1, 1, 7, 1, 1, 1, 1, 1][..],
+        ),
+    ] {
+        let plan = contract::compile(src).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        let (_, swift) = emit_links(&selected);
+        assert_eq!(swift.contains("site.grouped_edges"), !expected.is_empty());
+        let policies = exact_core_plan::presentation::resolve(&plan);
+        let edges: Vec<_> = policies
+            .iter()
+            .map(|(_, row)| row.grouped_edges)
+            .filter(|bits| *bits != 0)
+            .collect();
+        assert_eq!(edges, expected);
+        exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission).unwrap();
+    }
+}
+
+#[test]
 fn only_grouped_header_candidates_link_appkit_pinning() {
     for (position, selected) in [
         ("", false),

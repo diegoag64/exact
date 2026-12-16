@@ -124,7 +124,7 @@ pub(crate) fn binding(b: &exact_plan::BindingsRow) -> u8 {
 
 fn binding_for(b: &exact_plan::BindingsRow, reader: impl FnOnce(u16) -> u8) -> u8 {
     #[cfg(not(exact_core_no_std))]
-    if crate::presentation::resolves_policy(b) {
+    if crate::presentation::resolves_policy(b) || crate::presentation::grouped_row(b) {
         return PRESENTATION;
     }
     use exact_schema::StyleId;

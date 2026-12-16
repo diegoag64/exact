@@ -382,6 +382,26 @@ def badge(cli, folder):
     print("Badge crop, cancel, reset and relaunch passed")
 
 
+def stocktake(cli, folder):
+    root = folder / "stocktake"
+    shutil.copytree("apps/stocktake", root, ignore=shutil.ignore_patterns("target", ".exact"))
+    executable = build_provider(cli, root)
+    with window(executable) as (_, get, _, _):
+        get("Scan label", spi.ROLE_PUSH_BUTTON)
+        get("Product code LIME-42", spi.ROLE_IMAGE)
+        assert get("Try LIME-42").queryAction().doAction(0)
+        get("Total units · 1")
+    with window(executable) as (_, get, _, _):
+        assert get("All counts").queryAction().doAction(0)
+        get("LIME-42  ·  1")
+    path = folder / "exact/apps/dev.exact.stocktake/modules/stock/stock-v1"
+    path.write_text("damaged\n")
+    with window(executable) as (_, get, _, _):
+        assert get("Try LIME-42").queryAction().doAction(0)
+        get("Use 1–48 letters, digits, dots, underscores or dashes.")
+        assert path.read_text() == "damaged\n"
+
+
 def shop(cli, folder, check_product=check_photo):
     searches = []
     project = Path("apps/shop")
@@ -464,4 +484,5 @@ if __name__ == "__main__":
         studio(sys.argv[2])
         if len(sys.argv) > 3:
             badge(sys.argv[3], Path(data))
+            stocktake(sys.argv[3], Path(data))
             shop(sys.argv[3], Path(data))
