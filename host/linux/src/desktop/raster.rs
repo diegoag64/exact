@@ -277,24 +277,11 @@ impl Photo {
                 }
                 return;
             };
-            let (w, h) = (w as f64, h as f64);
             let (iw, ih) = image.dimensions();
             let (iw, ih) = (f64::from(iw), f64::from(ih));
-            let (x, y) = (w / iw, h / ih);
-            let uniform = match fit {
-                2 => x.min(y),
-                3 => x.max(y),
-                4 => 1.,
-                5 => 1f64.min(x).min(y),
-                _ => 0.,
-            };
-            let (x, y) = if uniform > 0. {
-                (uniform, uniform)
-            } else {
-                (x, y)
-            };
-            cr.translate((w - iw * x) / 2., (h - ih * y) / 2.);
-            cr.scale(x, y);
+            let [left, top, width, height] = crate::frame::image_box(fit, w, h, iw, ih);
+            cr.translate(left, top);
+            cr.scale(width / iw, height / ih);
             cr.rectangle(0., 0., iw, ih);
             cr.clip();
             if let Some(image) = &pixbuf {

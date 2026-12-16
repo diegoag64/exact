@@ -19,11 +19,9 @@ enum WindowTarget {
 struct ScrollOutcome {
     position: ScrollPosition,
     #[cfg(not(exact_native))]
-    moved: bool,
-    #[cfg(not(exact_native))]
     prior_action: bool,
     #[cfg(not(exact_native))]
-    generation: u32,
+    scrollend_generation: Option<u32>,
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
@@ -200,14 +198,13 @@ where
         };
         #[cfg(not(exact_native))]
         if const { SELECT & exact_core_plan::SCROLL_ACTIONS != 0 } {
-            if outcome.moved {
+            if let Some(generation) = outcome.scrollend_generation {
                 let kind = exact_plan::EventKind::Scrollend;
                 let target = self
                     .session
                     .as_ref()
                     .and_then(|session| {
-                        let id =
-                            session.shown_target(&self.view.numbers, node, outcome.generation)?;
+                        let id = session.shown_target(&self.view.numbers, node, generation)?;
                         let reader = session.reader();
                         if self.view.slot_inert(&reader, id) {
                             return None;
@@ -282,19 +279,23 @@ where
         }
         let session = self.session.as_ref().ok_or(Verdict::Ended)?;
         #[cfg(not(exact_native))]
-        let generation = if const { SELECT & exact_core_plan::SCROLL_ACTIONS != 0 } {
+        // Handlers are site-static per mounted generation, so skip reader lookups without scrollend.
+        let scrollend_generation = if const { SELECT & exact_core_plan::SCROLL_ACTIONS != 0 }
+            && session
+                .handler(id, exact_plan::EventKind::Scrollend)
+                .is_some()
+        {
             let style_reader = session.style_reader();
-            let reader = style_reader.reader();
-            let row = reader.get(id).ok_or(Verdict::AppRefused)?;
-            if const { SELECT & exact_core_plan::WINDOWS != 0 } {
+            let row = style_reader.reader().get(id).ok_or(Verdict::AppRefused)?;
+            Some(if const { SELECT & exact_core_plan::WINDOWS != 0 } {
                 style_reader
                     .list_generation(id)
                     .unwrap_or(row.mount_generation)
             } else {
                 row.mount_generation
-            }
+            })
         } else {
-            0
+            None
         };
         #[cfg(test)]
         if self.tests.seed == Seed::ChildWalk {
@@ -408,11 +409,9 @@ where
                 return Ok(position.map(|position| ScrollOutcome {
                     position,
                     #[cfg(not(exact_native))]
-                    moved,
-                    #[cfg(not(exact_native))]
                     prior_action,
                     #[cfg(not(exact_native))]
-                    generation,
+                    scrollend_generation: scrollend_generation.filter(|_| moved),
                 }));
             }
         }
@@ -470,11 +469,9 @@ where
         Ok(Some(ScrollOutcome {
             position,
             #[cfg(not(exact_native))]
-            moved: previous != position.offset,
-            #[cfg(not(exact_native))]
             prior_action,
             #[cfg(not(exact_native))]
-            generation,
+            scrollend_generation: scrollend_generation.filter(|_| previous != position.offset),
         }))
     }
 

@@ -1,6 +1,34 @@
 use super::{finding, finding_sites, run, Files};
 
 #[test]
+fn android_refuses_element_reveals_and_file_inputs_but_keeps_list_seeks() {
+    let source = br#"component App
+  action next
+    scrollIntoView("end")
+    scrollIntoView("feed", 19)
+  view
+    column
+      button "Next" press=next
+      input type="file" aria-label="Attach"
+      text "End" id="end"
+      list id="feed" virtualized=true estimated-item-height=36 height=180
+        for i in range(20) key=i
+          text `Item ${i}`
+"#;
+    for command in [
+        "exact check android",
+        "exact build android --profile app-drop --plan",
+    ] {
+        let (out, _) = run(command, &[("app.contract", source)]);
+        assert_eq!(
+            finding_sites(&out, "command.scrollIntoView"),
+            [("app.contract", 3)]
+        );
+        assert_eq!(finding_sites(&out, "input.file"), [("app.contract", 8)]);
+    }
+}
+
+#[test]
 fn android_check_locates_rotation_outside_the_canvas_presenter() {
     let source = br#"component App:
   view:

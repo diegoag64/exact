@@ -139,9 +139,7 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
     plist.usage_descriptions.extend(packages.purposes.clone());
     plist.authentication_schemes = packages.callbacks.iter().cloned().collect();
     for scheme in packages.url_schemes() {
-        if !plist.url_schemes.contains(&scheme) {
-            plist.url_schemes.push(scheme);
-        }
+        plist.add_url_scheme(&scheme);
     }
     let work = bundle
         .parent()

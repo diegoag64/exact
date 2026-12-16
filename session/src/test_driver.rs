@@ -5,7 +5,9 @@ use crate::test_faults::Faults;
 use crate::{Carrying, Hosts, Started};
 use contract_syntax::{LayoutOperand, StateComparison, Step, TapForm, TestDecl};
 use exact_engine_api::{Answered, Event, Question, Verdict};
+use exact_plan::{Plan, SlotsId, Value};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 pub use crate::origin::observed::start_observed_module_collection;
 pub use crate::test_faults::{Failure, Hit};
@@ -133,6 +135,37 @@ pub fn run<T>(
     run_case(app, carrying, test, mode, None, read)
 }
 
+// One store per authored test. A fresh engine reads it before dependent initializers run.
+#[derive(Default)]
+pub(super) struct Settings(Mutex<std::collections::HashMap<String, String>>);
+
+impl exact_core_plan::RootSettings for Settings {
+    fn load(&self, plan: &Plan, id: SlotsId) -> Option<Value> {
+        let row = plan.slot(id);
+        let values = self.0.lock().unwrap();
+        exact_plan_observe::decode(plan, row.ty, values.get(plan.str(row.name))?.as_bytes())
+    }
+
+    fn save(&self, plan: &Plan, id: SlotsId, value: &Value) {
+        let mut text = String::new();
+        exact_plan_observe::encode(value, &mut text);
+        if text.len() <= exact_plan_observe::PERSIST_LIMIT {
+            let name = plan.str(plan.slot(id).name).to_owned();
+            self.0.lock().unwrap().insert(name, text);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Case {
+    pub(super) faults: Faults,
+    pub(super) settings: Option<Arc<Settings>>,
+}
+
+pub(super) fn reloads(test: &TestDecl) -> bool {
+    test.steps.iter().any(|s| matches!(s, Step::Reload { .. }))
+}
+
 pub(crate) fn run_case<T>(
     app: &Path,
     carrying: Carrying,
@@ -148,27 +181,55 @@ pub(crate) fn run_case<T>(
         ));
     }
     let dir = Dir::fresh()?;
-    let faults = Faults::default();
-    let started = crate::start_chosen(
-        &dir.0,
-        app,
-        (Hosts::default(), suite, Some(faults.clone()), None, mode),
-        carrying,
-        crate::app_calls,
-    )?;
-    let Started::New(handle) = started else {
-        return Err("a session already answered at a fresh test directory".into());
+    let case = Case {
+        faults: Faults::default(),
+        settings: reloads(test).then(Arc::default),
     };
-    let result = (|| {
-        let mut client = Client::connect(&dir.0).map_err(|error| error.to_string())?;
-        let result = drive(&mut client, test, faults, app);
-        read(&mut client, result)
-    })();
-    let closing = crate::close(&dir.0).map_err(|refusal| refusal.message);
-    if closing.is_ok() {
+    let mut warnings = Vec::new();
+    let mut close = |handle: crate::Handle| -> Result<(), String> {
+        let ended = crate::close(&dir.0).map_err(|refusal| refusal.message)?;
         handle.join();
-    }
-    crate::after_close(result, closing)
+        warnings.extend(crate::after_close(Ok(()), Ok(ended))?.1);
+        Ok(())
+    };
+    let mut handle = None;
+    let mut launch = || {
+        if let Some(previous) = handle.take() {
+            close(previous)?;
+        }
+        let started = crate::start_chosen(
+            &dir.0,
+            app,
+            (Hosts::default(), suite, Some(case.clone()), None, mode),
+            carrying.clone(),
+            crate::app_calls,
+        )?;
+        let Started::New(session) = started else {
+            return Err("a session already answered at a fresh test directory".into());
+        };
+        match Client::connect(&dir.0) {
+            Ok(client) => {
+                handle = Some(session);
+                Ok(client)
+            }
+            Err(error) => {
+                close(session)?;
+                Err(error.to_string())
+            }
+        }
+    };
+    let mut client = launch()?;
+    let faults = &case.faults;
+    let mut assertions = Vec::new();
+    let steps = run_lines(&mut client, test, faults, app, &mut assertions, launch);
+    let Some(handle) = handle else {
+        return Err(steps.expect_err("only a failed reload leaves no live session"));
+    };
+    let result = read(&mut client, report(faults, assertions, steps.err()));
+    let closed = close(handle);
+    let value = result?;
+    closed?;
+    Ok((value, warnings))
 }
 
 fn authored_test_ids(app: &Path) -> Vec<String> {
@@ -224,9 +285,7 @@ fn did_you_mean(target: &str, known: &[String]) -> String {
         .unwrap_or_default()
 }
 
-fn drive(client: &mut Client, test: &TestDecl, faults: Faults, app: &Path) -> TestResult {
-    let mut assertions = Vec::new();
-    let refused = run_lines(client, test, &faults, app, &mut assertions).err();
+fn report(faults: &Faults, assertions: Vec<String>, refused: Option<String>) -> TestResult {
     let mut table = faults.lock();
     let mut failures = table.unmet();
     failures.append(&mut table.errors);
@@ -289,6 +348,7 @@ fn run_lines(
     faults: &Faults,
     app: &Path,
     assertions: &mut Vec<String>,
+    mut restart: impl FnMut() -> Result<Client, String>,
 ) -> Result<(), String> {
     let (launch, steps) = test.steps.split_at(
         test.steps
@@ -297,11 +357,12 @@ fn run_lines(
             .count(),
     );
     let mut location = "/";
+    let mut viewport = None;
     for step in launch {
         match step {
             Step::At { location: at, .. } => location = at,
             Step::BeforeData { .. } => {}
-            Step::Size { width, height, .. } => resize(client, *width, *height)?,
+            Step::Size { width, height, .. } => viewport = Some((*width, *height)),
             _ if faults.lock().arm(step) => {}
             _ => {
                 return Err(format!(
@@ -311,7 +372,13 @@ fn run_lines(
             }
         }
     }
-    open(client, location)?;
+    let open_at_size = |client: &Client, size| {
+        if let Some((width, height)) = size {
+            resize(client, width, height)?;
+        }
+        open(client, location)
+    };
+    open_at_size(client, viewport)?;
     let has_request_assertions = steps.iter().any(|step| {
         matches!(
             step,
@@ -319,14 +386,19 @@ fn run_lines(
         )
     });
     let mut observed_hits = 0;
-    let mut take_requests =
-        |client: &mut Client| take_work_requests(client, faults, &mut observed_hits);
     let known_ids = std::cell::LazyCell::new(|| authored_test_ids(app));
     for step in steps {
         if faults.lock().arm(step) {
             continue;
         }
+        let mut take_requests =
+            |client: &mut Client| take_work_requests(client, faults, &mut observed_hits);
         match step {
+            Step::Reload { .. } => {
+                *client = restart()?;
+                observed_hits = faults.lock().hits.len();
+                open_at_size(client, viewport)?;
+            }
             Step::ExpectTree {
                 target, present, ..
             } => {
@@ -334,6 +406,23 @@ fn run_lines(
                 if *present != node.is_some() {
                     let verb = if *present { "have" } else { "omit" };
                     assertions.push(format!("expected tree to {verb} {target:?}"));
+                }
+            }
+            Step::ExpectDisabled {
+                target, disabled, ..
+            } => {
+                let question = Question::Disabled {
+                    test_id: target.clone(),
+                };
+                let Answer::Answered(Answered::Disabled(actual)) =
+                    call(client, Op::Sync(question))?
+                else {
+                    return Err(format!("could not read the disabled state of {target:?}"));
+                };
+                let actual = actual.ok_or_else(|| format!("no node has test ID {target:?}"))?;
+                if actual != *disabled {
+                    let expected = if *disabled { "disabled" } else { "enabled" };
+                    assertions.push(format!("expected {expected} {target:?}"));
                 }
             }
             Step::ExpectState {
@@ -498,6 +587,9 @@ fn run_lines(
                         .unwrap_or_default();
                     return Err(format!("{err}{hint}"));
                 }
+                if let Step::Resize { width, height, .. } = step {
+                    viewport = Some((*width, *height));
+                }
             }
         }
     }
@@ -515,6 +607,22 @@ fn find(client: &Client, target: &str) -> Result<Option<u32>, String> {
     match call(client, Op::Sync(question))? {
         Answer::Answered(Answered::Node(node)) => Ok(node),
         _ => Err(format!("could not read the test witness {target:?}")),
+    }
+}
+
+/// The control a press names by its accessible name, where no node has that test ID: the
+/// one pressable control so named. With several, the press would have to choose among them.
+fn named(client: &Client, target: &str) -> Result<u32, String> {
+    let Answer::Named(read) = call(client, Op::Named(target.into()))? else {
+        return Err(format!("could not read the controls named {target:?}"));
+    };
+    match read?.as_slice() {
+        [] => Err(format!("the Contract test found no control {target:?}")),
+        [node] => Ok(*node),
+        several => Err(format!(
+            "the Contract test found {} controls named {target:?}; give the one to press a testId",
+            several.len()
+        )),
     }
 }
 
@@ -554,8 +662,10 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
             modifiers,
             ..
         } if modifiers.is_empty() => {
-            let node = find(client, target)?
-                .ok_or_else(|| format!("the Contract test found no control {target:?}"))?;
+            let node = match find(client, target)? {
+                Some(node) => node,
+                None => named(client, target)?,
+            };
             Event::Press { node }
         }
         Step::Type {

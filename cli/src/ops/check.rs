@@ -215,6 +215,7 @@ pub(super) fn check_source(
     let mut overall_ok = report.ok;
     let mut regions = None;
 
+    let mut ranges = std::collections::BTreeMap::new();
     for item in &report.diagnostics {
         let err = &item.error;
         let id = diag_id_for(err);
@@ -225,45 +226,43 @@ pub(super) fn check_source(
             err.message.clone()
         };
         let mut diag = Diagnostic::new(id, message.clone());
+        let file = err.file.as_deref().unwrap_or(Path::new(&report.file));
+        let key = file.to_string_lossy();
+        let rel_file = rel_display(&request.cwd, &key);
         if let Some(info) = &item.hole {
             diag = diag.expected(info.expected.clone()).actual("?");
-        } else if is_generic {
-            diag = diag.actual(format!("[{}]", err.id));
-        }
-
-        let file_key = err
-            .file
-            .as_deref()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| report.file.clone());
-        let rel_file = rel_display(&request.cwd, &file_key);
-        if let Some(info) = &item.hole {
             let mut h = contract::edits::hole_info_json(info);
             h["file"] = json!(rel_file);
             h["line"] = json!(err.span.line);
             h["col"] = json!(err.span.col);
             h["end_col"] = json!(err.span.end_col);
             holes.push(h);
+        } else if is_generic {
+            diag = diag.actual(format!("[{}]", err.id));
         }
-        if let Some(src_text) = report.files.get(&file_key) {
-            if let Some((start, end)) = contract::edits::span_byte_range(src_text, err.span) {
-                diag = diag.range(Range::in_text(&rel_file, src_text, start, end));
+        if let Some(src_text) = report.files.get(key.as_ref()) {
+            let index = || contract::edits::span_ranges(src_text);
+            if let Some((start, end)) = ranges.entry(key).or_insert_with(index)(err.span) {
+                let prefix = src_text[..start].rsplit('\n').next().unwrap();
+                diag = diag.range(Range {
+                    file: rel_file.clone(),
+                    start,
+                    end,
+                    line: err.span.line as usize,
+                    column: prefix.chars().count() + 1,
+                });
             }
         }
 
-        if item.fixes.is_empty() {
-            if !is_generic {
-                diag = diag.fix(Fix::command(
-                    format!("Explain `{}`", id.name),
-                    Applicability::None,
-                    ["exact", "explain", id.name],
-                ));
-            }
-        } else {
-            for fix in &item.fixes {
-                diag = diag.fix(to_diag_fix(&request.cwd, fix));
-            }
+        if item.fixes.is_empty() && !is_generic {
+            diag = diag.fix(Fix::command(
+                format!("Explain `{}`", id.name),
+                Applicability::None,
+                ["exact", "explain", id.name],
+            ));
         }
+        diag.fixes
+            .extend(item.fixes.iter().map(|fix| to_diag_fix(&request.cwd, fix)));
         text_lines.push(format!("{rel_file}:{}: {message}", err.span.line));
         findings.push(diag);
     }
@@ -380,6 +379,25 @@ pub(super) fn check_source(
                 }
             }
         } else if host == "android" {
+            if exact_core_plan::any_command(&plan, admit::element_reveal) {
+                refuse(
+                    "Android does not support `scrollIntoView(id)` for elements.".into(),
+                    Some("command.scrollIntoView".into()),
+                    None,
+                    Default::default(),
+                );
+            }
+            let files: std::collections::BTreeSet<_> = exact_core_plan::file_inputs(&plan)
+                .map(exact_core_plan::AdmissionSite::Node)
+                .collect();
+            if !files.is_empty() {
+                refuse(
+                    "Android has no document picker for `input type=\"file\"`.".into(),
+                    Some("input.file".into()),
+                    None,
+                    files,
+                );
+            }
             if let Err(message) =
                 exact_core_link::app_clipboard_writer(&plan, &app_dir.join("app.json"))
             {

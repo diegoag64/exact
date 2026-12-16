@@ -676,9 +676,13 @@ fn build_mobile(
             "ipa",
             "Supply a prepared device archive with --store-input and its approved digest with --expect.",
         ),
+        (ReleasePlatform::Ios, DistributionProfile::AppDrop) => (
+            "ipa",
+            "An iOS release requires a per-app catalogue link. Check preview support with exact build ios --profile app-drop --plan --json. If a native binary is required, follow the ios-payload and appdrop steps in toolchain/guides/store.md on a Mac.",
+        ),
         (ReleasePlatform::Ios, _) => (
             "ipa",
-            "Building an iOS release from source for this profile requires a per-app catalogue link. For an AppDrop preview use exact build ios --profile app-drop without --release.",
+            "Building an iOS release from source for this profile requires a per-app catalogue link.",
         ),
         (_, DistributionProfile::Play) => (
             "aab",

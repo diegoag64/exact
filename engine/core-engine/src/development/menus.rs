@@ -83,6 +83,12 @@ impl<'a> Surface<'a> {
         }
     }
 
+    // An authored test holds the menu closed until a tap it tracks opens it.
+    fn closed(&self, open: Option<(SlotId, u32)>) -> bool {
+        self.menu
+            .is_some_and(|menu| Some(menu) != open && !self.has_other_invoker(menu.0))
+    }
+
     // Authored taps track popovertarget openings. Allow direct item presses
     // when a context gesture or popover command can also open this menu.
     fn has_other_invoker(&self, menu: SlotId) -> bool {
@@ -126,6 +132,19 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    /// Whether the node is on a surface a person can press now: the open dialog when one
+    /// is open, else outside every dialog, and in no menu an authored test holds closed.
+    pub(super) fn on_open_surface(&self, reader: &ReaderProjection, id: SlotId) -> bool {
+        let session = self.session.as_ref();
+        let modal = session
+            .and_then(|session| session.open_modals())
+            .and_then(|stack| stack.last())
+            .map(String::as_str);
+        let from = Surface::at(reader, id, modal);
+        let dev = self.inspect.dev.as_ref().filter(|dev| dev.authored);
+        from.active() && !dev.is_some_and(|dev| from.closed(dev.open_menu))
+    }
+
     pub(crate) fn authored_menu_press(
         &mut self,
         id: SlotId,
@@ -146,10 +165,8 @@ where
             .and_then(|stack| stack.last())
             .map(String::as_str);
         let from = Surface::at(&reader, id, modal);
-        if let Some(menu) = from.menu {
-            if Some(menu) != dev.open_menu && !from.has_other_invoker(menu.0) {
-                return Some(Verdict::Dropped);
-            }
+        if from.closed(dev.open_menu) {
+            return Some(Verdict::Dropped);
         }
         let columns = button.properties.carried();
         let invocation = columns.as_ref().and_then(|set| {

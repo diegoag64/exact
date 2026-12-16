@@ -1042,12 +1042,16 @@ fn button_plan(attributes: &str) -> exact_plan::Plan {
 fn button_metrics_admit_supported_uikit_faces() {
     use exact_core_plan::{AdmissionHost, StyleColumn};
     let dir = tempfile::tempdir().unwrap();
-    let glass = button_plan(r#"buttonStyle="glass" -exact-control-size="regular""#);
-    let errors = crate::admit_ios_plan(&glass, dir.path(), false).unwrap_err();
-    assert!(
-        errors.iter().any(|e| e.message.contains("minimumOS")),
-        "{errors:?}"
-    );
+    for style in ["glass", "prominent-glass", "clear-glass"] {
+        let glass = button_plan(&format!(
+            r#"buttonStyle="{style}" -exact-control-size="regular""#
+        ));
+        let errors = crate::admit_ios_plan(&glass, dir.path(), false).unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.message.contains("minimumOS")),
+            "{style}: {errors:?}"
+        );
+    }
     std::fs::write(
         dir.path().join("app.json"),
         r#"{"app":{"id":"org.exact.buttons","name":"Buttons"},"host":{"ios":{"minimumOS":"26.0"}}}"#,
@@ -1058,6 +1062,8 @@ fn button_metrics_admit_supported_uikit_faces() {
         ("bordered", 6),
         ("bordered-prominent", 8),
         ("glass", 9),
+        ("prominent-glass", 10),
+        ("clear-glass", 11),
     ] {
         for (size, code) in [("small", 1), ("regular", 2), ("large", 3)] {
             let plan = button_plan(&format!(
@@ -1085,6 +1091,30 @@ fn button_metrics_admit_supported_uikit_faces() {
             }
         }
     }
+    let add = contract::compile(
+        r##"component App:
+  state count = 0
+  action add:
+    count = count + 1
+  view:
+    button press=add buttonStyle="prominent-glass" -exact-control-size="large" accent-color="#245c46":
+      text "Add a little"
+"##,
+    )
+    .unwrap();
+    crate::admit_ios_plan(&add, dir.path(), false).unwrap();
+    let mut registry = String::new();
+    button_metrics::emit(
+        &add,
+        false,
+        &mut Vec::new(),
+        &mut String::new(),
+        &mut registry,
+    );
+    assert!(
+        registry.contains(r#"ButtonFace(style: 10, size: 3): ["Add", "a", "little"]"#),
+        "{registry}"
+    );
     let custom = button_plan(r#"font-size=20 -exact-control-size="large""#);
     let errors = crate::admit_ios_plan(&custom, dir.path(), false).unwrap_err();
     assert!(errors
@@ -1120,6 +1150,7 @@ fn button_metrics_refuse_unqualified_faces_at_check_and_link() {
         r#"button "Go" -exact-control-size="mini""#,
         r#"button "Go" -exact-control-size="giant""#,
         r#"button "Go" buttonStyle="filled" -exact-control-size="small""#,
+        r#"button "Go" buttonStyle="prominent-clear-glass" -exact-control-size="small""#,
         r#"button "Go" buttonStyle=(active ? "plain" : "tinted") -exact-control-size="small""#,
         r#"button "Go" appearance="none" -exact-control-size="small""#,
         r#"text "Go" -exact-control-size="small""#,
@@ -1299,5 +1330,34 @@ fn button_metrics_leave_hello_links_sources_and_archive_recipe_unchanged() {
             );
             assert_eq!(own.links.unwrap(), registered_links(&hello, Own::Core));
         }
+    }
+}
+
+#[test]
+fn standalone_uikit_links_root_settings_only_for_persisted_slots() {
+    for (marker, expected) in [(" persist", true), ("", false)] {
+        let plan = contract::compile(&format!(
+            "component App\n  state size = 12{marker}\n  view\n    text `Size ${{size}}`\n"
+        ))
+        .unwrap();
+        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        own.register(
+            &plan,
+            None,
+            false,
+            false,
+            false,
+            false,
+            &mut String::new(),
+            &mut String::new(),
+        )
+        .unwrap();
+        let archive = own.ios_plan(false, ("rust", "aarch64-apple-ios", "session"), false);
+        let args = core_archive_recipe("out", &archive, Some("links.rs")).unwrap();
+        assert_eq!(
+            args.iter().any(|a| a.contains("exact_root_settings")),
+            expected
+        );
+        assert_eq!(archive.uses_no_std(), !expected);
     }
 }

@@ -67,10 +67,7 @@ impl Runtime {
     }
 
     fn unavailable(message: &str) -> Reply {
-        Reply::Called(Err(CallFailure {
-            kind: CallFailureKind::Unavailable,
-            message: message.to_owned(),
-        }))
+        Reply::Called(Err(CallFailure::new(CallFailureKind::Unavailable, message)))
     }
 
     #[cfg(exact_mac_store)]

@@ -6,7 +6,7 @@
 use exact_core::layout_seam::Constraints;
 use exact_core_plan::{
     Admission, Declaration, Direction, GridLink, Links, Session, StyleColumn, StyleUnit,
-    StyleValue, ROUTES,
+    StyleValue, COMPONENTS, HIDDEN_TEXT, ROUTES,
 };
 use exact_plan::{Plan, Value};
 use std::{collections::BTreeSet, fmt::Write};
@@ -136,13 +136,13 @@ pub const DYNAMIC: Links = Links {
         | exact_core_plan::TABS
         | exact_core_plan::PAINT_ORDER
         | exact_core_plan::VIEWPORT_MINIMA
-        | exact_core_plan::HIDDEN_TEXT
+        | HIDDEN_TEXT
         | exact_core_plan::TIMERS
         | exact_core_plan::CENTERED_CAPTION
         | exact_core_plan::IMAGES
         | exact_core_plan::DECODE_COMPONENTS
         | exact_core_plan::PAGINATED
-        | exact_core_plan::COMPONENTS
+        | COMPONENTS
         | exact_core_plan::ROOT_FONT
         | exact_core_plan::HOST_COMMANDS,
     style_column: None,
@@ -152,7 +152,7 @@ pub const DYNAMIC: Links = Links {
     styles: Some(&DYNAMIC_STYLES),
     routes: Some(ROUTES),
     regions: Some(exact_core_plan::delivering(
-        exact_core_plan::tab_regions_with::<{ IMAGE_ROWS | exact_core_plan::COMPONENTS }>()
+        exact_core_plan::tab_regions_with::<{ IMAGE_ROWS | COMPONENTS | HIDDEN_TEXT }>()
             .with_descriptions(),
         |program, p, region, scope, kept| {
             exact_core_plan::delivered_tabs(program, p, region, scope, kept, |p, region| {
@@ -185,6 +185,15 @@ const DYNAMIC_LITERAL_COLOURS: Links = Links {
         ..DYNAMIC_STYLES
     }),
     ..DYNAMIC
+};
+
+const APPKIT_LITERAL_COLOURS: Links = Links {
+    styles: Some(&StyleUnit {
+        metric: Some(style::appkit_metric),
+        parse: style::parse_literal_colours,
+        ..DYNAMIC_STYLES
+    }),
+    ..DYNAMIC_LITERAL_COLOURS
 };
 
 /// The regions of a delivered list and their resources, found in the plan as it runs: the
@@ -499,7 +508,7 @@ fn emit_for_with_sites(
     let style_links = if terminal_surface {
         terminal()
     } else if literal_colours && host == AdmissionHost::AppKit {
-        style::APPKIT
+        APPKIT_LITERAL_COLOURS
     } else if literal_colours {
         DYNAMIC_LITERAL_COLOURS
     } else {
@@ -567,11 +576,14 @@ fn emit_for_with_sites(
     let choices = style_choices(p);
     let has_components = !p.component_defs.is_empty();
     let mut rows = unread | (choices & exact_core_plan::GUARD_CALLS);
+    if exact_core_plan::visibility::selected(&admission.used) {
+        rows |= HIDDEN_TEXT;
+    }
     if with_images && admission.used.contains_key("node.Image") {
         rows |= exact_core_plan::IMAGES;
     }
     if has_components {
-        rows |= exact_core_plan::COMPONENTS;
+        rows |= COMPONENTS;
     }
     // The keyed regions that match at the places of a fetched list, and the resources they
     // read, are named here, in the decoder and the occurrences: a plan that has none selects
@@ -792,9 +804,6 @@ fn emit_for_with_sites(
         .contains_key(exact_core_plan::POSITIONED_VIEWPORT_GEOMETRY)
     {
         property_mask |= exact_core_plan::VIEWPORT_MINIMA;
-    }
-    if exact_core_plan::visibility::selected(&admission.used) {
-        property_mask |= exact_core_plan::HIDDEN_TEXT;
     }
     if !p.timers.is_empty() {
         property_mask |= exact_core_plan::TIMERS;

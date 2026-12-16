@@ -5,11 +5,12 @@
 //! declared source signatures, and [`IbexEngine`] with zero process-wide mutable state and
 //! zero compile-time/Oxc dependencies.
 
-use crate::{verify_ibc_bytes, IbexEngine};
+use crate::{verify_ibc_bytes, CachedEntry, IbexEngine};
 use exact_engine_api::{Call, CallFailure, CallFailureKind, Reply};
 use exact_js_api::{BytecodeFormat, CallSignature, CompiledModule, EngineConfig, RuntimeFault};
 use exact_js_value::PlanShapes;
 use exact_plan::{Plan, TypesId};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
@@ -28,6 +29,10 @@ pub struct IbexAppCarrier {
     bytecode: CompiledModule,
     sources: BTreeMap<String, SourceSpec>,
     engine: IbexEngine,
+    /// What local calls keep of the module between them: its realm template, or the decision
+    /// to evaluate it for each call. `engine` keeps its own, because a local call's realm has
+    /// the turn host's capability slot and a synchronous call's has none.
+    local_cache: Cell<Option<CachedEntry>>,
     retire_replacements: usize,
 }
 
@@ -88,6 +93,7 @@ impl IbexAppCarrier {
             bytecode,
             sources,
             engine,
+            local_cache: Cell::new(None),
             retire_replacements: 0,
         })
     }
@@ -129,7 +135,10 @@ impl IbexAppCarrier {
     }
 
     /// Mutably borrow the underlying [`IbexEngine`] (e.g. to configure clock or diagnostics).
+    /// Local calls open their engines with this one's configuration, which the borrower may
+    /// replace, so what they kept of the module is dropped.
     pub fn engine_mut(&mut self) -> &mut IbexEngine {
+        self.local_cache.set(None);
         &mut self.engine
     }
 
@@ -230,10 +239,10 @@ impl IbexCarrierWorker {
     /// Execute one app call on the carrier worker thread.
     pub fn call(&self, source: String, args: Vec<u8>) -> Reply {
         let closed = || {
-            Reply::Called(Err(CallFailure {
-                kind: CallFailureKind::Unavailable,
-                message: "ibex carrier worker closed".into(),
-            }))
+            Reply::Called(Err(CallFailure::new(
+                CallFailureKind::Unavailable,
+                "ibex carrier worker closed",
+            )))
         };
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         match self.send.as_ref() {

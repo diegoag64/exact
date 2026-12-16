@@ -679,10 +679,7 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
             Some(row) => value(&self.plan, row.ty),
             None => Err(format!("the plan declares no source `{source}`")),
         };
-        let failure = |message| CallFailure {
-            kind: CallFailureKind::Unavailable,
-            message,
-        };
+        let failure = |message: String| CallFailure::new(CallFailureKind::Unavailable, message);
         Reply::Called(value.map(|v| v.to_bytes()).map_err(failure))
     }
 

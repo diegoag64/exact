@@ -1036,8 +1036,7 @@ component Example:
 
         let (status, _, root_html) = http_get(port, "/");
         assert_eq!(status, 200);
-        assert!(root_html.contains("/__exact_dev/version"));
-        assert!(root_html.contains(&version1));
+        assert!(root_html.contains(&format!("/__exact_dev/version?{version1}")));
 
         let (status, _, item_html) = http_get(port, "/items/42");
         assert_eq!(status, 200);
@@ -1085,10 +1084,10 @@ component Example:
         let (status, _, err_body) = http_get(server.port(), "/");
         assert_eq!(status, 500);
         assert!(err_body.contains("Exact dev: build failed"));
-        assert!(err_body.contains("/__exact_dev/version"));
-        assert!(err_body.contains(&fail.revision));
+        assert!(err_body.contains(&format!("/__exact_dev/version?{}", fail.revision)));
 
-        let (_, _, ver_fail) = http_get(server.port(), "/__exact_dev/version");
+        let previous = format!("/__exact_dev/version?{}", ok1.revision);
+        let (_, _, ver_fail) = http_get(server.port(), &previous);
         assert_eq!(ver_fail, fail.revision);
 
         // Repair the file and verify the server recovers with a third revision.
@@ -1099,8 +1098,7 @@ component Example:
 
         let (status, _, ok_body) = http_get(server.port(), "/");
         assert_eq!(status, 200);
-        assert!(ok_body.contains("/__exact_dev/version"));
-        assert!(ok_body.contains(&ok2.revision));
+        assert!(ok_body.contains(&format!("/__exact_dev/version?{}", ok2.revision)));
 
         server.shutdown();
         let _ = fs::remove_dir_all(&dir);

@@ -100,6 +100,8 @@ Measure a grouped form twice, once on the window and once in an attached sheet. 
 
 Check the overlay on a coloured ground. At the same point, a background of sRGB (51, 133, 222) gave (49, 129, 215) in light appearance and (57, 137, 223) in dark appearance. Both values held in the two windows with ordinary and increased contrast. Sample the card separately from the separator. The latter reached 20/255 opacity over the clear background.
 
+All 16 captures showed three lines for four visible rows. The card spanned x = 20 through 389. The lines spanned x = 30 through 379 at y = 110, 175 and 240. A line occupies one point between rows in this sample. The pixels immediately above and below each line matched the card. A black or white overlay of 12/255 over the tinted card predicts every line sample within one byte per channel. Applying 20/255 over the card would count the card twice.
+
 The fill belongs to the section. An explicit list colour belongs to the list and an unpainted pinned header borrows it. Test the header’s position and the layer’s fill through a change of appearance with an inset applied. A matching opaque colour cannot establish ownership. LLP 1258.003 D4 governs the selection.
 
 ## Confidence and exit criteria

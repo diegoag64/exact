@@ -556,7 +556,7 @@ where
                     not(exact_core_no_std),
                     not(exact_core_product)
                 ))]
-                if self.inspect.dev.is_some() {
+                if Self::dev_turn(&mut self.inspect, session, &mut self.view, &self.admitted) {
                     dev_turns.push((turn_pos, index, handler_name, old_slots, write_pcs));
                 }
                 #[cfg(not(exact_core_no_std))]
@@ -1120,7 +1120,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 Err(WorkFailure::new(code, &message, ""))
             }
             (false, Reply::Called(Err(error))) => {
-                Err(WorkFailure::new("error", &error.message, ""))
+                Err(WorkFailure::new(error.failure_code(), &error.message, ""))
             }
             (false, Reply::Called(Ok(bytes))) => {
                 let ty = session

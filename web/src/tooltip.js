@@ -89,6 +89,7 @@
   }/*}else{*//*}follow*/
   function arm(event, keyboard) {
     const anchor = event.target.closest?.('[aria-controls],[aria-describedby]');
+    /*background{*/if (!keyboard && !anchor && current?.keyboard && event.target.getClientRects().length) return dismiss();/*}else{*//*}background*/
     if (!anchor || keyboard && !anchor.matches(':focus-visible')) return;
     if (current?.anchor === anchor && current.keyboard === keyboard) return;
     if (!keyboard && !current && event.relatedTarget?.closest?.('[aria-controls],[aria-describedby]') === anchor) return;
@@ -126,10 +127,14 @@
     pointerX = event.clientX;
     pointerY = event.clientY;
     // Layout can fire pointerover under a still pointer. After dismissal, wait for a new entry.
+    /*drag{*/if (event.buttons) return;/*}else{*//*}drag*/
     if (current?.keyboard ? moved && !event.buttons : event.type === 'pointerover') arm(event, false);
   }
-  root.addEventListener('pointerover', hover);
-  root.addEventListener('pointermove', hover);
+  /*background{*/// Below a short body, the browser targets the document element.
+  const pointerRoot = root === document.body ? document.documentElement : root;
+  pointerRoot.addEventListener('pointerover', hover);
+  pointerRoot.addEventListener('pointermove', hover);/*}else{*/root.addEventListener('pointerover', hover);
+  root.addEventListener('pointermove', hover);/*}background*/
   root.addEventListener('pointerout', event => leave(event, false));
   root.addEventListener('focusin', event => arm(event, true));
   root.addEventListener('focusout', event => leave(event, true));

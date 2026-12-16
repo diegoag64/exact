@@ -44,7 +44,7 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("value.style.rotate_axis", ROTATION_HINT),
         ("value.style.rotate", ROTATION_HINT),
         ("value.style.transform_origin", SCALE_ORIGIN_HINT),
-        ("value.style.control_size", "choose among small, regular and large on a native plain, bordered, bordered-prominent or glass button"),
+        ("value.style.control_size", "choose among small, regular and large on a native plain, bordered, bordered-prominent, glass, prominent-glass or clear-glass button"),
         ("value.style.field_sizing", "use literal `field-sizing=\"content\"` on a textarea with `value` and an `input` handler that updates it, or use fixed sizing"),
         ("value.style.resize", "use literal `resize=\"none\"` on a textarea or omit `resize` to leave sizing to layout"),
         ("style.backdrop_filter", "use `backgroundMaterial=\"thin\"` (or `\"regular\"` / `\"thick\"` / `\"ultra-thin\"`) for a system material or its translucent fallback"),
@@ -1032,9 +1032,7 @@ fn check_uikit_nodes(
                 let presented = |role: exact_scene::Role| {
                     if matches!(
                         role,
-                        exact_scene::Role::Combobox
-                            | exact_scene::Role::Slider
-                            | exact_scene::Role::Switch
+                        exact_scene::Role::Combobox | exact_scene::Role::Slider
                     ) {
                         native_role == Some(role)
                     } else {

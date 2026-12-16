@@ -22,6 +22,7 @@ pub struct Packages {
     pub(super) routes: BTreeMap<String, String>,
     pub callbacks: BTreeSet<String>,
     pub(super) installed_abi: bool,
+    pub(super) resident: bool,
     pub views: bool,
     pub calls: bool,
 }

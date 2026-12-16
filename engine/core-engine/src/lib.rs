@@ -412,27 +412,27 @@ where
         host: HostInputs,
         links: Links,
     ) -> Result<Self, String> {
-        let shared = plan.into_plan();
-        let links = Links {
-            // Explicit product metrics can differ from the host's typography.
-            style_column: links.style_column.or(Some(host.column)),
-            ..links
-        };
+        Self::product_with(plan.into_plan(), id, host, links, Admitted::new)
+    }
+
+    fn product_with(
+        shared: exact_core_plan::PlanRef,
+        id: u64,
+        host: HostInputs,
+        mut links: Links,
+        admit: impl FnOnce(exact_core_plan::PlanRef, Links) -> Result<Admitted<DATA, SELECT>, String>,
+    ) -> Result<Self, String> {
+        // Explicit product metrics can differ from the host's typography.
+        links.style_column.get_or_insert(host.column);
         let column = exact_core_plan::vocab::column_index(host.column);
         // A product without a router (`ROUTES` false) links no location check either.
-        let routes = if ROUTES {
-            links.routes.map(routing::checked)
-        } else {
-            None
-        };
-        let links = Links { routes, ..links };
+        links.routes = links.routes.filter(|_| ROUTES).map(routing::checked);
         let sample = sample(host.viewport)
             .map_err(LayoutRefusalKey::key)?
             .ok_or("use a representable viewport and body font")?;
         Self::build_shell(
-            shared,
+            admit(shared, links)?,
             id,
-            links,
             |used| {
                 let points = (DATA && used.contains_key("resource.exactViewport"))
                     .then_some([host.viewport.width, host.viewport.height]);
@@ -443,14 +443,13 @@ where
     }
 
     pub(crate) fn build_shell(
-        shared: exact_core_plan::PlanRef,
+        admitted: Admitted<DATA, SELECT>,
         id: u64,
-        links: Links,
         make_window: impl FnOnce(&alloc::collections::BTreeMap<String, usize>) -> WindowState,
         host: HostConfig,
     ) -> Result<Self, String> {
+        let (shared, links) = admitted.selection();
         let plan = &*shared;
-        let admitted = Admitted::<DATA, SELECT>::new(shared.clone(), links)?;
         let used = admitted.used();
         // The location table refuses a routes table it cannot open, as the current engine's
         // constructor does; a product without a router links neither.
@@ -1133,6 +1132,11 @@ where
                 .map(|id| session.reader().number(id).ok_or(Verdict::AppRefused))
                 .transpose()
                 .map(Answered::Node),
+            Question::Disabled { test_id } => Ok(Answered::Disabled(
+                session
+                    .target(&test_id)
+                    .map(|id| self.view.slot_disabled(&session.reader(), id)),
+            )),
             Question::Text { node } => self.texts(node).map(Answered::Texts),
             #[cfg(not(exact_core_no_std))]
             Question::Sources => {

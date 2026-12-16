@@ -1163,10 +1163,7 @@ pub fn called(
         .iter()
         .find(|row| plan.str(row.name) == source)
         .unwrap();
-    let failure = |message| CallFailure {
-        kind: CallFailureKind::Unavailable,
-        message,
-    };
+    let failure = |message: String| CallFailure::new(CallFailureKind::Unavailable, message);
     Reply::Called(value(plan, row.ty).map(|v| v.to_bytes()).map_err(failure))
 }
 
