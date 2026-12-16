@@ -367,6 +367,7 @@ grow = [
   [11, "Distinguish pointer movement from layout changes while a keyboard tooltip is active (LLP 1172.011 E3)."],
   [53, "Share the enclosing row cache across nested scalar text and check the scope of its reads (LLP 1172.011 E4)."],
   [7, "Expose typed preparation alongside the shared app data types (LLP 1231.000)."],
+  [-5, "Use the shared press cue check to omit web feedback when every branch selects none (LLP 1172.011)."],
 ]
 
 [[piece]]

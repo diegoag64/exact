@@ -115,6 +115,20 @@ fn a_press_cue_selects_feedback_only_when_a_control_can_play_it() {
 "#;
     let html = publish_one("mounted-press-cue", late, false);
     assert!(html.contains("navigator.vibrate"));
+    for cue in ["none", "selection"] {
+        let source = format!(
+            r#"component App:
+  state on = false
+  action toggle:
+    on = !on
+  view:
+    button "Toggle" press=toggle -exact-press-haptic=(on ? "{cue}" : "none")
+"#
+        );
+        let html = publish_one("conditional-press-cue", &source, false);
+        assert_eq!(html.contains("navigator.vibrate"), cue != "none");
+        assert_eq!(html.contains(" data-exact-press-haptic="), cue != "none");
+    }
     for node in [
         r#"text "Hello" -exact-press-haptic="selection""#,
         r#"button "Quiet" -exact-press-haptic="none""#,

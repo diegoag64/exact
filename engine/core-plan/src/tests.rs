@@ -547,7 +547,7 @@ component App:
                 ))
             ));
         }
-        if host == AdmissionHost::Portable {
+        if matches!(host, AdmissionHost::Portable | AdmissionHost::Gtk) {
             for key in [
                 "style.layout_transition",
                 "style.rotate",
@@ -586,7 +586,7 @@ component App:
         } else {
             assert!(matches!(lookup("style.resize"), Some(Lower::Metadata)));
         }
-        if !apple {
+        if !apple && host != AdmissionHost::Gtk {
             for edge in ["top", "right", "bottom", "left"] {
                 assert!(expected.remove(&format!("style.scroll_margin_{edge}")));
                 assert!(expected.remove(&format!("style.scroll_padding_{edge}")));
