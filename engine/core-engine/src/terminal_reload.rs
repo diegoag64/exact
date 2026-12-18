@@ -4,7 +4,7 @@
 //! and zero bytes to non-terminal mobile and web builds (P9).
 
 use super::*;
-use exact_core_plan::{CarryReport, PlanRef, TerminalCarry};
+use exact_core_plan::{CarryReport, TerminalCarry};
 use exact_plan::Value;
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
@@ -99,9 +99,8 @@ where
 
     fn construct_terminal_sibling(&self, plan: Plan, id: u64) -> Result<Self, String> {
         Self::build_shell(
-            PlanRef::new(plan),
+            Admitted::new(plan, self.links)?,
             id,
-            self.links,
             |_| self.window.sibling(),
             self.host.sibling(),
         )

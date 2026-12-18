@@ -30,7 +30,7 @@ pub struct Adapter {
 pub const FIELDBOOK: Adapter = Adapter {
     name: "fieldbook",
     version: 1,
-    digest: "60dd0fe190d00a460151e542e443889406edeebe2ea38ae10c415f40899db51f",
+    digest: "08136be8a01a740690010b52fc56c26abc8af30d863be40c0487a289560ad63a",
     schema: "397c79a489b8a863d45dd609e32d24519ffd4d7c50ea1e6eb032b79df41b8663",
     sources: &[
         "listNotes",

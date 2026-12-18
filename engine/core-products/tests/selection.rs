@@ -9,6 +9,8 @@ use exact_engine_api::*;
 use exact_plan::Plan;
 use exact_scene::Snapshot;
 
+#[path = "support/indexed.rs"]
+mod indexed;
 #[path = "support/line_clamp.rs"]
 mod line_clamp;
 
@@ -125,6 +127,37 @@ fn fractional_percent_widths_reach_mounted_rows_in_a_generated_product() {
     );
     assert_ne!(LINKS.selection() & MOUNTED_STYLE, 0);
     assert_eq!(STATIC_ROWS.selection() & MOUNTED_STYLE, 0);
+}
+
+#[test]
+fn fractional_percent_meter_beside_conditional_width_loop_works_in_generated_product() {
+    const L: Links = include!(concat!(
+        env!("OUT_DIR"),
+        "/fractional-percent-conditional.with.rs"
+    ));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/fractional-percent-conditional.plan"
+    )))
+    .unwrap();
+    let mut engine = CoreEngine::<
+        { L.data.is_some() },
+        { edits(&L) },
+        { routes(&L) },
+        { L.selection() },
+    >::product(&plan, 7, measured(), L)
+    .unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    drain_scene(&mut engine, &mut scene);
+    for (button, expected) in [("half", 150.), ("thirds", 200.01), ("five", 249.99)] {
+        let node = find(&mut engine, button);
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted, "{button}");
+        drain_scene(&mut engine, &mut scene);
+        let width = scene.item(find(&mut engine, "bar")).unwrap().node.width;
+        assert!((width - expected).abs() <= 1. / 64., "{button}: {width}");
+    }
 }
 
 #[test]
@@ -1219,6 +1252,15 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
             | exact_core_plan::CENTERED_CAPTION
             | exact_core_plan::GUARD_CALLS
     );
+    // The same bit selects the regional reader in a product with keyed rows.
+    bits = 0;
+    pair!(
+        "hidden-scroll-text",
+        HIDDEN_TEXT,
+        "style.visibility",
+        "regions.arm-bindings"; [48., 0., 48.]
+    );
+    assert_eq!(bits, HIDDEN_TEXT);
     pair!("bound-block", 0, "style.value-unlinked"; [28., 0., 28.]);
     pair!("block-slot", 0, "style.value-unlinked"; [0., 24., 0.]);
     pair!("block-option", 0, "style.value-unlinked"; [24., 0., 24.]);

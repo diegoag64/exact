@@ -67,6 +67,12 @@ fn step_json(step: &Step, s: &mut String) {
             form,
             modifiers,
             ..
+        }
+        | Step::TapRefusal {
+            target,
+            form,
+            modifiers,
+            ..
         } => {
             s.push_str("{\"op\":\"tap\",\"target\":");
             q(target, s);
@@ -102,6 +108,9 @@ fn step_json(step: &Step, s: &mut String) {
             if !modifiers.is_empty() {
                 s.push_str(",\"modifiers\":");
                 q(modifiers, s);
+            }
+            if matches!(step, Step::TapRefusal { .. }) {
+                s.push_str(",\"expectRefusal\":true");
             }
         }
         Step::Drag {
@@ -199,12 +208,21 @@ fn step_json(step: &Step, s: &mut String) {
             text,
             append,
             ..
+        }
+        | Step::TypeRefusal {
+            target,
+            text,
+            append,
+            ..
         } => {
             s.push_str("{\"op\":\"type\",\"target\":");
             q(target, s);
             s.push_str(",\"text\":");
             q(text, s);
             s.push_str(&format!(",\"append\":{append}"));
+            if matches!(step, Step::TypeRefusal { .. }) {
+                s.push_str(",\"expectRefusal\":true");
+            }
         }
         Step::Reload { .. } => s.push_str("{\"op\":\"reload\""),
         Step::Close { .. } => s.push_str("{\"op\":\"close\""),
@@ -294,6 +312,13 @@ fn step_json(step: &Step, s: &mut String) {
         }
         Step::Fold { degrees, .. } => {
             s.push_str(&format!("{{\"op\":\"fold\",\"degrees\":{degrees}"));
+        }
+        Step::KeyboardHeight { points, .. } => {
+            s.push_str("{\"op\":\"keyboard-height\",");
+            match points {
+                Some(value) => s.push_str(&format!("\"points\":{value}")),
+                None => s.push_str("\"clear\":true"),
+            }
         }
         Step::AwaitKeyboard { overlap, .. } => {
             s.push_str(&format!(
@@ -412,6 +437,26 @@ fn step_json(step: &Step, s: &mut String) {
             }
             if let Some(tolerance) = tolerance {
                 s.push_str(&format!(",\"tolerance\":{tolerance}"));
+            }
+        }
+        Step::ExpectDrag {
+            target,
+            present,
+            kind,
+            value,
+            name,
+            ..
+        } => {
+            s.push_str(r#"{"op":"expect-drag","target":"#);
+            q(target, s);
+            s.push_str(&format!(r#","present":{present}"#));
+            for (key, part) in [("kind", kind), ("value", value), ("name", name)] {
+                if let Some(part) = part {
+                    s.push(',');
+                    q(key, s);
+                    s.push(':');
+                    q(part, s);
+                }
             }
         }
         Step::ExpectText { target, value, .. } => {
@@ -720,6 +765,11 @@ fn state_literal(value: &Expr, s: &mut String) {
         Expr::Number(n, _) => s.push_str(&format!("{n}")),
         Expr::Str(t, _) => q(t, s),
         Expr::Bool(b, _) => s.push_str(&format!("{b}")),
+        Expr::Some(inner, _) => {
+            s.push_str("{\"some\":");
+            state_literal(inner, s);
+            s.push('}');
+        }
         Expr::List(items, _) => {
             s.push('[');
             for (i, item) in items.iter().enumerate() {

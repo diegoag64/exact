@@ -55,7 +55,7 @@ impl<D: DataSource> Adapter<D> {
     pub fn answer(&mut self, source: &str, args: &[u8]) -> Reply {
         let failed = |kind, why: &dyn std::fmt::Display| {
             let message = format!("{source}: {why}");
-            Reply::Called(Err(CallFailure { kind, message }))
+            Reply::Called(Err(CallFailure::new(kind, message)))
         };
         let args = match Value::from_bytes(args) {
             Ok(Value::List(args)) => args,

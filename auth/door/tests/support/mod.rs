@@ -112,6 +112,7 @@ pub struct Hooked {
     pub inner: FileStore,
     hook: Mutex<Option<(String, Hook)>>,
     leasing: Mutex<Option<(usize, Hook)>>,
+    pub leases: AtomicUsize,
     busy: AtomicUsize,
     fail: Mutex<Option<(&'static str, Fail)>>,
     unconfirmed: AtomicBool,
@@ -138,6 +139,7 @@ impl Hooked {
             inner: FileStore::open(dir),
             hook: Mutex::default(),
             leasing: Mutex::default(),
+            leases: AtomicUsize::new(0),
             busy: AtomicUsize::new(0),
             fail: Mutex::default(),
             unconfirmed: AtomicBool::new(false),
@@ -187,6 +189,7 @@ impl Hooked {
     }
 
     fn leasing(&self) -> Result<(), SecretError> {
+        self.leases.fetch_add(1, Ordering::Relaxed);
         let mut held = self.leasing.lock().unwrap();
         let hook = match held.take() {
             Some((0, hook)) => Some(hook),
@@ -1163,10 +1166,7 @@ pub fn called(
         .iter()
         .find(|row| plan.str(row.name) == source)
         .unwrap();
-    let failure = |message| CallFailure {
-        kind: CallFailureKind::Unavailable,
-        message,
-    };
+    let failure = |message: String| CallFailure::new(CallFailureKind::Unavailable, message);
     Reply::Called(value(plan, row.ty).map(|v| v.to_bytes()).map_err(failure))
 }
 

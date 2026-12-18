@@ -1,5 +1,7 @@
 import AppKit
 
+typealias MacMarkdownSpan = (length: Int, font: NSFont, decoration: UInt32)
+
 // Child views can still show the preceding revision. Resolve the runs once
 // from the paragraph's snapshot and carry their ranges with its bitmap key.
 struct MacInlineRuns: Hashable {
@@ -17,20 +19,14 @@ struct MacInlineRuns: Hashable {
 
   init() {}
 
-  mutating func append(
-    _ text: String, _ length: Int, _ font: NSFont, _ spacing: Float, _ decoration: UInt32
-  ) {
-    joined = text
-    runs.append(
-      Run(
-        length: length, font: font, spacing: spacing, decoration: decoration, light: nil, dark: nil)
-    )
-  }
-
   @MainActor init(
-    _ host: SessionView, _ snapshot: Snapshot, _ id: UInt32, _ fonts: inout MacUpdateFonts
+    _ host: SessionView, _ snapshot: Snapshot, _ id: UInt32, _ text: String,
+    _ fonts: inout MacUpdateFonts
   ) {
-    let children = snapshot.children(id)
+    let standalone = !text.isEmpty
+    let direct = standalone ? macMarkdownRuns(host, snapshot, id, text, &fonts) : []
+    if standalone && direct.isEmpty { return }
+    let children = standalone ? [id] : snapshot.children(id)
     guard !children.isEmpty else { return }
     var content = ""
     var separator: Int?
@@ -40,30 +36,30 @@ struct MacInlineRuns: Hashable {
     while let (child, parentLink) = stack.popLast() {
       guard let node = snapshot.node(child), node.kind == SceneKind.text.rawValue else { continue }
       let link = parentLink || snapshot.role(child) == .link
-      let nested = snapshot.children(child)
+      let nested = standalone ? [] : snapshot.children(child)
       if !nested.isEmpty {
         for key in nested.reversed() { stack.append((key, link)) }
         continue
       }
-      let source = snapshot.text(child)
+      let source = standalone ? text : snapshot.text(child)
       guard !source.isEmpty else { continue }
       let row: ExactSceneTextStyle? = snapshot.row(child, .textstyle)
       let style = row.map(snapshotTextStyleExtra)
       let ink: ExactSceneTextColour? = snapshot.row(child, .textcolour)
       let spacing = style?.spacing ?? 0
-      let markdown = macMarkdownRuns(host, snapshot, child, source, spacing, &fonts)
-      var spans = markdown.runs.makeIterator()
+      let markdown = standalone ? direct : macMarkdownRuns(host, snapshot, child, source, &fonts)
+      var spans = markdown.makeIterator()
       var remaining = 0
       var current = runs.count
       let mode = style?.whitespace ?? 0
-      let preserve = markdown.joined != nil || macWhitespaceIsPre(mode)
+      let preserve = macWhitespaceIsPre(mode)
       let keepLines = preserve || macWhitespaceIsPreLine(mode)
       // Keep a collapsed space with the run that supplied it, even when
       // the next non-space character belongs to another run.
       for scalar in source.unicodeScalars {
         if remaining == 0 {
           let span = spans.next()
-          remaining = span?.length ?? source.utf16.count
+          remaining = span?.length ?? Int.max
           current = runs.count
           let font = span?.font ?? fonts.textFont(host, snapshot, child, row, style)
           runs.append(

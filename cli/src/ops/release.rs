@@ -676,9 +676,13 @@ fn build_mobile(
             "ipa",
             "Supply a prepared device archive with --store-input and its approved digest with --expect.",
         ),
+        (ReleasePlatform::Ios, DistributionProfile::AppDrop) => (
+            "ipa",
+            "An iOS release requires a per-app catalogue link. Check preview support with exact build ios --profile app-drop --plan --json. If a native binary is required, follow the ios-payload and appdrop steps in toolchain/guides/store.md on a Mac.",
+        ),
         (ReleasePlatform::Ios, _) => (
             "ipa",
-            "Building an iOS release from source for this profile requires a per-app catalogue link. For an AppDrop preview use exact build ios --profile app-drop without --release.",
+            "Building an iOS release from source for this profile requires a per-app catalogue link.",
         ),
         (_, DistributionProfile::Play) => (
             "aab",
@@ -950,17 +954,14 @@ fn macos_build_refusal(cwd: &Path, failure: exact_macos::build::PresentationFail
         plan: &failure.plan,
         map: &failure.map,
         cwd,
-        target: "app.contract",
         host: "macos",
     };
-    let mut lines = Vec::new();
     let mut out = Outcome::default();
     for r in failure.refusals {
         let ranges = admit::refusal_ranges(&ctx, r.key.as_deref(), &r.sites);
-        let finding = admit::host_finding(&ctx, r.message, r.key, r.guidance, ranges, &mut lines);
+        let finding = admit::host_finding(r.message, r.key, r.guidance, ranges);
         out.findings.push(finding.fix(check_source_fix("macos")));
     }
-    out.text = lines.join("\n");
     out
 }
 
@@ -1307,7 +1308,13 @@ pub fn push(request: &Request) -> Outcome {
         }
         _ => return refuse("Use --check alone, or --stage with --expect and --out.".into()),
     };
-    match exact_delivery::prepare::compare(&bootstrap, &recovery, &candidate, stage) {
+    match exact_delivery::prepare::compare_with_linux(
+        &bootstrap,
+        &recovery,
+        &candidate,
+        stage,
+        exact_linux_api::delivery::package::compare,
+    ) {
         Ok(receipt) => {
             let state = if receipt.release.is_some() {
                 "staged"

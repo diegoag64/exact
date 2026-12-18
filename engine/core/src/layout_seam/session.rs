@@ -228,7 +228,7 @@ pub type ShaperAttachHook =
 
 /// Inputs consumed when booting a fresh layout session.
 pub struct SessionInputs {
-    #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+    #[cfg(exact_mac_markdown)]
     pub markdown_runs: Option<MarkdownRuns>,
     /// Host dimensions before rounding the layout constraints.
     pub viewport_points: Option<[f32; 2]>,
@@ -256,7 +256,7 @@ impl From<u64> for SessionInputs {
     fn from(id: u64) -> Self {
         Self {
             id,
-            #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+            #[cfg(exact_mac_markdown)]
             markdown_runs: None,
             viewport_points: None,
             insets: [0; 4],
@@ -281,7 +281,7 @@ impl SessionInputs {
     pub fn with_column(id: u64, index: usize) -> Option<Self> {
         Some(Self {
             id,
-            #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+            #[cfg(exact_mac_markdown)]
             markdown_runs: None,
             viewport_points: None,
             insets: [0; 4],
@@ -316,7 +316,7 @@ impl SessionInputs {
         let mut result = CoreSession::with_borders(self.id, borders);
         result.layout.link(self.column, styles);
         result.layout.body = self.body;
-        #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+        #[cfg(exact_mac_markdown)]
         {
             result.layout.markdown_runs = self.markdown_runs;
         }
@@ -664,6 +664,16 @@ impl Turn<'_> {
             Ok(())
         })
     }
+    /// The source stays available for bindings when a label switches markup.
+    #[cfg(not(exact_mac_markdown))]
+    pub fn set_markdown(&mut self, id: SlotId, enabled: bool) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            if let Some(driver) = s.layout_links.driver.as_mut() {
+                s.layout.needs_flush |= driver.set_markdown(id, enabled)?;
+            }
+            Ok(())
+        })
+    }
     /// Attach or clear multi-run styled spans on a Tier-1 text leaf (LLP 1186.005 D1).
     pub fn set_text_runs(
         &mut self,
@@ -741,6 +751,21 @@ impl Turn<'_> {
             Ok(())
         })
     }
+    pub fn set_view_regions(
+        &mut self,
+        id: SlotId,
+        generation: u32,
+        bands: Option<[[i32; 4]; 4]>,
+    ) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            if let Some(driver) = s.layout_links.driver.as_mut() {
+                driver.set_view_regions(id, generation, bands);
+                s.layout.needs_flush = true;
+            }
+            Ok(())
+        })
+    }
+
     pub fn set_owner(
         &mut self,
         id: SlotId,

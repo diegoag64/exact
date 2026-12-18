@@ -25,15 +25,6 @@ pub(super) fn publish<const SELECT: u32>(
         if SELECT & crate::CARRIED == 0 {
             return Err(CoreFault::InvalidPlan);
         }
-        #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
-        if column == exact_schema::PropId::Markup as u16 {
-            turn.set_markdown(
-                id,
-                value
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| s.eq_ignore_ascii_case("markdown")),
-            )?;
-        }
         let link = columns.ok_or(CoreFault::InvalidPlan)?;
         return (link.publish)(link.store, turn, id, column, kind, value).map(drop);
     }

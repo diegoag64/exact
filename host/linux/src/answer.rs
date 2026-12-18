@@ -129,7 +129,7 @@ impl Answer {
     }
 
     pub(crate) fn fail_or(self, value: Result<Vec<u8>, String>, kind: CallFailureKind) {
-        self.complete(value.map_err(|message| CallFailure { kind, message }));
+        self.complete(value.map_err(|message| CallFailure::new(kind, message)));
     }
 
     pub(crate) fn complete(mut self, reply: Result<Vec<u8>, CallFailure>) {
@@ -143,7 +143,7 @@ impl Drop for Answer {
         if !self.given {
             let message = "the function dropped its answer without giving one".to_string();
             let kind = CallFailureKind::Unavailable;
-            let failure = CallFailure { kind, message };
+            let failure = CallFailure::new(kind, message);
             self.mailbox.put(Mail::Called(self.call, Err(failure)));
         }
     }

@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn seeded_manifest_id_survives_directory_changes_and_rejects_invalid_names() {
+    let action = BuildAction::LinkSimulatorApp;
+    assert!(Selected::of(&action).is_core());
+    let manifest = |id: &str| contract::Manifest {
+        id: id.into(),
+        json: serde_json::json!({"app":{"id":id}}),
+        ..Default::default()
+    };
+    for id in ["notes", "org.example_bad", "org..notes"] {
+        assert!(
+            publication::manifest_id(&action, &manifest(id)).is_err(),
+            "{id}"
+        );
+    }
+    let app = manifest("org.example.notes");
+    for directory in ["checkout", "copy"] {
+        let recipe = (directory, "-core", "release");
+        let id = publication::manifest_id(&action, &app).unwrap();
+        let name = publication::identifier(id, recipe, None, None);
+        assert_eq!(name, "org.example.notes");
+        let isolated = publication::manifest_id(&BuildAction::LinkOwn(Own::Core), &app).unwrap();
+        assert_eq!(
+            publication::identifier(isolated, recipe, None, None),
+            format!("org.exact.skeleton.{directory}-core.release")
+        );
+    }
+}
+
+#[test]
 fn core_products_admit_session_transport_shown_and_inputs_and_refuse_companions() {
     for development in [false, true] {
         for catalogue in [
@@ -334,6 +363,7 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         "exact_canvas_images",
         "exact_bound_path",
         "exact_file_input",
+        "exact_arrangement",
         "exact_date_input",
         "exact_wall_clock",
     ] {
@@ -733,7 +763,7 @@ fn worlds_with_gestures_preserve_world_cfg_and_canvas_link_guard() {
     // Seeded (W1): a Canvas/World executable missing `exact_snapshot_admits_canvas`
     // must fail verification, and a non-canvas executable carrying it must fail too.
     let seeded_missing = publication::verify_executable_markers(
-        "T _exact_snapshot_create\n",
+        &crate::selection::SymbolIndex::parse("T _exact_snapshot_create\n").unwrap(),
         b"",
         publication::MarkerExpectations {
             flavor: "release",
@@ -757,7 +787,7 @@ fn worlds_with_gestures_preserve_world_cfg_and_canvas_link_guard() {
         "seeded non-canvas archive for a world build must be refused"
     );
     let seeded_leaked = publication::verify_executable_markers(
-        "T _exact_snapshot_admits_canvas\n",
+        &crate::selection::SymbolIndex::parse("T _exact_snapshot_admits_canvas\n").unwrap(),
         b"",
         publication::MarkerExpectations {
             flavor: "release",
@@ -832,27 +862,22 @@ fn only_nested_text_selects_paragraph_presentation() {
 
 #[test]
 fn ios_products_bake_appearance_pairs_and_preserve_transparent_ink() {
-    let plan = contract::compile(
-        r#"component App:
+    let source = r#"component App:
   view:
     column:
       text "Continent" color="-exact-secondary-label"
       text "Invisible" color="transparent"
-"#,
-    )
-    .unwrap();
+"#;
+    let plan = contract::compile(source).unwrap();
+    let zero = contract::compile(&source.replace("transparent", "#00000000")).unwrap();
     crate::admit_ios_plan(&plan, &root().join("apps/hello"), false).unwrap();
+    let pair = format!("ColorPair({:?})", [0x3c3c4399_u32, 0xebebf599]);
     for own in [Own::Core, Own::Tier2] {
         let links = registered_links(&plan, own);
-        let arm = |value: &str| links.lines().find(|line| line.contains(value)).unwrap();
-        let subtitle = arm("\"-exact-secondary-label\"");
-        let pair = [0x3c3c4399_u32, 0xebebf599];
-        assert!(
-            subtitle.contains(&format!("ColorPair({pair:?})")),
-            "{subtitle}"
-        );
-        let transparent = arm("\"transparent\"");
-        assert!(transparent.contains("Set(Color(0))"), "{transparent}");
+        assert!(links
+            .lines()
+            .any(|arm| arm.contains("\"-exact-secondary-label\"") && arm.contains(&pair)));
+        assert_eq!(links, registered_links(&zero, own));
     }
 }
 
@@ -1042,12 +1067,16 @@ fn button_plan(attributes: &str) -> exact_plan::Plan {
 fn button_metrics_admit_supported_uikit_faces() {
     use exact_core_plan::{AdmissionHost, StyleColumn};
     let dir = tempfile::tempdir().unwrap();
-    let glass = button_plan(r#"buttonStyle="glass" -exact-control-size="regular""#);
-    let errors = crate::admit_ios_plan(&glass, dir.path(), false).unwrap_err();
-    assert!(
-        errors.iter().any(|e| e.message.contains("minimumOS")),
-        "{errors:?}"
-    );
+    for style in ["glass", "prominent-glass", "clear-glass"] {
+        let glass = button_plan(&format!(
+            r#"buttonStyle="{style}" -exact-control-size="regular""#
+        ));
+        let errors = crate::admit_ios_plan(&glass, dir.path(), false).unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.message.contains("minimumOS")),
+            "{style}: {errors:?}"
+        );
+    }
     std::fs::write(
         dir.path().join("app.json"),
         r#"{"app":{"id":"org.exact.buttons","name":"Buttons"},"host":{"ios":{"minimumOS":"26.0"}}}"#,
@@ -1058,6 +1087,8 @@ fn button_metrics_admit_supported_uikit_faces() {
         ("bordered", 6),
         ("bordered-prominent", 8),
         ("glass", 9),
+        ("prominent-glass", 10),
+        ("clear-glass", 11),
     ] {
         for (size, code) in [("small", 1), ("regular", 2), ("large", 3)] {
             let plan = button_plan(&format!(
@@ -1085,6 +1116,30 @@ fn button_metrics_admit_supported_uikit_faces() {
             }
         }
     }
+    let add = contract::compile(
+        r##"component App:
+  state count = 0
+  action add:
+    count = count + 1
+  view:
+    button press=add buttonStyle="prominent-glass" -exact-control-size="large" accent-color="#245c46":
+      text "Add a little"
+"##,
+    )
+    .unwrap();
+    crate::admit_ios_plan(&add, dir.path(), false).unwrap();
+    let mut registry = String::new();
+    button_metrics::emit(
+        &add,
+        false,
+        &mut Vec::new(),
+        &mut String::new(),
+        &mut registry,
+    );
+    assert!(
+        registry.contains(r#"ButtonFace(style: 10, size: 3): ["Add", "a", "little"]"#),
+        "{registry}"
+    );
     let custom = button_plan(r#"font-size=20 -exact-control-size="large""#);
     let errors = crate::admit_ios_plan(&custom, dir.path(), false).unwrap_err();
     assert!(errors
@@ -1120,6 +1175,7 @@ fn button_metrics_refuse_unqualified_faces_at_check_and_link() {
         r#"button "Go" -exact-control-size="mini""#,
         r#"button "Go" -exact-control-size="giant""#,
         r#"button "Go" buttonStyle="filled" -exact-control-size="small""#,
+        r#"button "Go" buttonStyle="prominent-clear-glass" -exact-control-size="small""#,
         r#"button "Go" buttonStyle=(active ? "plain" : "tinted") -exact-control-size="small""#,
         r#"button "Go" appearance="none" -exact-control-size="small""#,
         r#"text "Go" -exact-control-size="small""#,
@@ -1298,6 +1354,72 @@ fn button_metrics_leave_hello_links_sources_and_archive_recipe_unchanged() {
                 core_archive_recipe("out", &before, Some("links.rs")).unwrap()
             );
             assert_eq!(own.links.unwrap(), registered_links(&hello, Own::Core));
+        }
+    }
+}
+
+#[test]
+fn standalone_uikit_links_root_settings_only_for_persisted_slots() {
+    for (marker, expected) in [(" persist", true), ("", false)] {
+        let plan = contract::compile(&format!(
+            "component App\n  state size = 12{marker}\n  view\n    text `Size ${{size}}`\n"
+        ))
+        .unwrap();
+        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        own.register(
+            &plan,
+            None,
+            false,
+            false,
+            false,
+            false,
+            &mut String::new(),
+            &mut String::new(),
+        )
+        .unwrap();
+        let archive = own.ios_plan(false, ("rust", "aarch64-apple-ios", "session"), false);
+        let args = core_archive_recipe("out", &archive, Some("links.rs")).unwrap();
+        assert_eq!(
+            args.iter().any(|a| a.contains("exact_root_settings")),
+            expected
+        );
+        assert_eq!(archive.uses_no_std(), !expected);
+    }
+}
+
+#[test]
+fn inline_control_geometry_is_selected_only_for_interactive_paragraphs() {
+    for (body, expected) in [
+        (
+            "    text:\n      text \"go\" href=\"https://example.com/\"",
+            true,
+        ),
+        (
+            "    text:\n      text \"go\" press=go role=\"button\"",
+            true,
+        ),
+        ("    text \"Hello\"", false),
+        ("    text:\n      text \"plain\"", false),
+        ("    text \"go\" href=\"https://example.com/\"", false),
+        (
+            "    column:\n      text:\n        text \"plain\"\n      text \"go\" href=\"https://example.com/\"",
+            false,
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state count = 0\n  action go:\n    count = count + 1\n  view:\n{body}\n"
+        ))
+        .unwrap();
+        for reloadable in [false, true] {
+            let mut sources = Vec::new();
+            swift_link::text_sources(&mut sources, true, true, &plan, reloadable);
+            for name in ["InlineControls.swift", "TextSelectionLayout.swift"] {
+                assert_eq!(
+                    sources.iter().filter(|path| path.ends_with(name)).count(),
+                    usize::from(expected || reloadable),
+                    "{name} for {body}"
+                );
+            }
         }
     }
 }

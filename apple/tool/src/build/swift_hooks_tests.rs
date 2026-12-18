@@ -88,7 +88,8 @@ fn row_recycle_hooks_are_void_without_lists_and_stub_only_unselected_features() 
     SwiftHooks::default().emit(&mut plain);
     assert!(plain.contains("typealias RowRecyclePlan = Void"));
     assert!(plain.contains("func prepareRowRecycle("));
-    assert!(!plain.contains("func rowRecycleShapeFlags("));
+    assert!(plain.contains("func viewShapeFlags("));
+    assert!(!plain.contains("SceneFlag.nativeHover"));
 
     let mut list = String::new();
     SwiftHooks {
@@ -156,7 +157,7 @@ fn ibex_carrier_hooks_are_empty_stubs_until_opted_in() {
     assert!(super::GESTURE_BRIDGE_C_HEADER.contains(
         "bool exact_gesture_reorder_sync_snapshot(void *, const void *, ExactReorderVisit, double, void *, ExactReorderListQuery, ExactReorderHandleEmit);"
     ));
-    let (image_header, image_swift) = crate::build::images::image_api().unwrap();
+    let (image_header, image_swift) = crate::build::images::image_api(false).unwrap();
     assert!(image_header.contains(
         "void exact_images_snapshot_visit_reorders(const void *, void *, ExactReorderRowEmit);"
     ));
@@ -294,29 +295,6 @@ fn gesture_bridge_hooks_are_empty_stubs_until_opted_in() {
 }
 
 #[test]
-fn tier2_hooks_keep_standalone_glyph_text_interactive_and_control_labels_non_interactive() {
-    let mut plain = String::new();
-    SwiftHooks::default().emit(&mut plain);
-    assert!(
-        plain.contains(
-            "@inline(__always) func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel }"
-        ),
-        "{plain}"
-    );
-
-    let mut tier2 = String::new();
-    SwiftHooks {
-        tier2_text: true,
-        ..SwiftHooks::default()
-    }
-    .emit(&mut tier2);
-    assert!(tier2.contains("guard view is GlyphTextView else { return false }"));
-    assert!(tier2.contains("if ancestor is UIControl { return true }"));
-    assert!(tier2.contains("if ancestor === self { return false }"));
-    assert!(!tier2.contains("view is UILabel || view is GlyphTextView"));
-}
-
-#[test]
 fn sdui_hooks_are_void_without_surfaces_and_bind_session_bridge_when_selected() {
     let mut plain = String::new();
     SwiftHooks::default().emit(&mut plain);
@@ -357,36 +335,6 @@ fn fold_source_matches_the_selected_sdk() {
         std::fs::write(&path, bad).unwrap();
         assert!(select().is_err(), "{bad}");
     }
-}
-
-#[test]
-fn fold_env_hooks_are_absent_by_default_and_emitted_when_selected_1245() {
-    let mut plain = String::new();
-    SwiftHooks::default().emit(&mut plain);
-    assert!(
-        !plain.contains("FoldHost"),
-        "P9: default Links.swift must not mention FoldHost"
-    );
-    assert!(!plain.contains("sendViewportSample"));
-    assert!(!plain.contains("prepareFoldHost"));
-    assert!(!plain.contains("closeFoldHost"));
-
-    let mut wired = String::new();
-    SwiftHooks {
-        viewport: true,
-        fold_env: true,
-        ..SwiftHooks::default()
-    }
-    .emit(&mut wired);
-    assert!(
-        wired.contains("func prepareFoldHost(_ view: SessionView) { FoldHost.ensure(on: view) }")
-    );
-    assert!(wired.contains("func foldSampleNeedsReport(_ view: SessionView) -> Bool"));
-    assert!(wired.contains("func sendViewportSample(_ view: SessionView"));
-    assert!(wired.contains("func engineSplitColumnFrames(_ view: SessionView"));
-    assert!(
-        wired.contains("func closeFoldHost(_ view: SessionView) { FoldHost.detach(from: view) }")
-    );
 }
 
 #[test]
@@ -439,26 +387,24 @@ fn fold_env_selection_omits_hello_and_selects_fold_regions_and_splits_1245() {
     .unwrap();
     assert!(crate::selection::fold_env(&split_plan));
 
-    let plain_viewport_pointer = contract::compile(
-        "type Viewport = {\n  pointer: string,\n}\ncomponent App:\n  resource vp = exactViewport() as shape Viewport\n  view:\n    text vp.pointer\n",
-    )
-    .unwrap();
-    assert!(!crate::selection::fold_env(&plain_viewport_pointer));
-    assert!(!crate::selection::viewport_preferences(
-        &plain_viewport_pointer
-    ));
-    for (name, ty) in [
-        ("prefersReducedMotion", "bool"),
-        ("prefersReducedTransparency", "bool"),
-        ("prefersContrast", "string"),
-        ("prefersColorScheme", "string"),
+    for (name, ty, selected) in [
+        ("pointer", "string", false),
+        ("prefersReducedMotion", "bool", true),
+        ("prefersReducedTransparency", "bool", true),
+        ("prefersContrast", "string", true),
+        ("prefersColorScheme", "string", true),
+        ("screenReader", "string", true),
     ] {
         let source = format!(
             "type V = {{ {name}: {ty} }}\ncomponent App:\n  resource v = exactViewport() as shape V\n  view:\n    text `${{v.{name}}}`\n"
         );
         let plan = contract::compile(&source).unwrap();
-        assert!(crate::selection::viewport_preferences(&plan), "{name}");
-        assert!(crate::selection::fold_env(&plan), "{name}");
+        assert_eq!(
+            crate::selection::viewport_preferences(&plan),
+            selected,
+            "{name}"
+        );
+        assert_eq!(crate::selection::fold_env(&plan), selected, "{name}");
     }
 }
 
@@ -556,6 +502,36 @@ fn modal_sheet_layout_hook_is_emitted_only_for_sheet_products() {
 }
 
 #[test]
+fn nearby_photos_require_the_image_session_and_list_reports() {
+    for (images, row_recycle, image_companion, expected) in [
+        (true, true, false, false),
+        (true, true, true, true),
+        (true, false, true, false),
+        (false, true, true, false),
+    ] {
+        let mut out = String::new();
+        SwiftHooks {
+            images,
+            row_recycle,
+            image_companion,
+            ..Default::default()
+        }
+        .emit(&mut out);
+        for name in [
+            "startNearbyImagesHook(",
+            "renewNearbyImagesHook(",
+            "exact_images_ahead(",
+        ] {
+            assert_eq!(
+                out.contains(name),
+                expected,
+                "{name} for {image_companion:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn scroll_image_rebalance_hook_emits_for_images_and_appearance_only() {
     let mut plain = String::new();
     SwiftHooks::default().emit(&mut plain);
@@ -650,17 +626,14 @@ component App
             "{attribute}"
         );
         assert!(!out.contains("refreshUnpublishedPadding"), "{attribute}");
-        assert_eq!(out.contains("scheduleOwnerReport"), enabled, "{attribute}");
-        assert_eq!(
-            out.contains("view.applyReportedInsets(within: owner)"),
-            enabled,
-            "{attribute}"
-        );
-        assert_eq!(
-            out.contains("exact_session_scroll_terms"),
-            enabled,
-            "{attribute}"
-        );
+        for hook in [
+            "scheduleOwnerReport",
+            "refreshMountedOwners",
+            "view.applyReportedInsets(within: owner)",
+            "exact_session_scroll_terms",
+        ] {
+            assert_eq!(out.contains(hook), enabled, "{attribute} selects {hook}");
+        }
         assert_eq!(out.contains("keepsViewportHeight"), keeps, "{attribute}");
     }
 }
@@ -852,6 +825,7 @@ fn fit_sheet_keeps_owner_and_refreshes_its_measurement_only_on_selected_routes()
     output.clear();
     hooks.emit(&mut output);
     assert!(output.contains("paintFitSheet") && output.contains("applyFitSheetGround"));
+    assert!(output.contains("entry.presentation != ScenePresentation.fullscreen.rawValue"));
     hooks.route_detents.pop();
     output.clear();
     hooks.emit(&mut output);
@@ -1168,7 +1142,11 @@ fn scroll_indicator_settings_select_the_native_writer() {
 
 #[test]
 fn plain_scroll_selects_reports_only_with_a_listener() {
-    for attr in ["", " scroll=moved", " scrollend=settled"] {
+    for (attr, base) in [
+        ("", "UIScrollView"),
+        (" scroll=moved", "ReportingScroll"),
+        (" scrollend=settled", "CompletionScroll"),
+    ] {
         let plan = contract::compile(&format!(
             r#"component App
   state seen = 0
@@ -1190,10 +1168,8 @@ fn plain_scroll_selects_reports_only_with_a_listener() {
             ..Default::default()
         }
         .emit(&mut out);
-        assert_eq!(
-            out.contains("typealias PlatformScroll = CompletionScroll"),
-            attr.contains("scrollend")
-        );
+        let expected = format!("typealias PlatformScroll = {base}");
+        assert!(out.contains(&expected), "{attr}");
     }
 }
 
@@ -1465,4 +1441,35 @@ fn the_launch_hooks_open_a_session_only_through_the_part_the_reference_app_omits
     let reference = hooks.replace(super::OPEN_APP_SESSION, "");
     assert!(reference.contains("func prepareAppTransport"));
     assert!(!reference.contains("exact_session_"), "{reference}");
+}
+
+#[test]
+fn viewport_scroll_keeps_the_selected_gesture_base() {
+    for (scroll, viewport, touch) in [
+        (false, true, false),
+        (true, false, true),
+        (true, true, true),
+        (true, true, false),
+    ] {
+        let mut links = String::new();
+        SwiftHooks {
+            scroll,
+            viewport,
+            scroll_touch: touch,
+            ..Default::default()
+        }
+        .emit(&mut links);
+        let base = if touch {
+            "SceneTapScroll"
+        } else {
+            "UIScrollView"
+        };
+        let active = scroll && viewport;
+        assert_eq!(links.contains("typealias ViewportScrollBase"), active);
+        if active {
+            assert!(links.contains(&format!("typealias ViewportScrollBase = {base}")));
+        }
+        let expected = if active { "ViewportScroll" } else { base };
+        assert!(links.contains(&format!("typealias PlatformScroll = {expected}")));
+    }
 }

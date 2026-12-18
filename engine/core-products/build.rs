@@ -1,4 +1,4 @@
-use std::{env, fs, path::PathBuf};
+use std::{env, fmt::Write, fs, path::PathBuf};
 
 #[path = "tests/support/selection_cases.rs"]
 mod selection_cases;
@@ -48,16 +48,17 @@ fn main() {
         fs::write(output.join(format!("apple-form-{name}.rs")), links).unwrap();
     }
 
-    let hello_source = "../../apps/hello/app.contract";
-    println!("cargo:rerun-if-changed={hello_source}");
-    let plan = contract::compile(include_str!("../../apps/hello/app.contract")).unwrap();
-    fs::write(output.join("hello.plan"), plan.encode()).unwrap();
-    fs::write(
-        output.join("hello.links.rs"),
-        exact_core_link::emit(&plan).unwrap(),
-    )
-    .unwrap();
+    let mut source = String::from("component App:\n  state n = 0\n  action pick(v: number):\n    n = v\n  view:\n    column:\n");
+    for i in (0..320).rev().chain([42, 42]) {
+        writeln!(source, "      button \"Pick\" press=pick({i})").unwrap();
+    }
+    let plan = contract::compile(&source).unwrap();
+    fs::write(output.join("indexed.plan"), plan.encode()).unwrap();
+    let links = exact_core_link::emit(&plan).unwrap();
+    fs::write(output.join("indexed.links.rs"), links).unwrap();
+
     for (name, source) in [
+        ("hello", "../../apps/hello/app.contract"),
         (
             "opacity-only",
             "../core-engine/tests/fixtures/opacity-only.contract",

@@ -4,6 +4,10 @@ use exact_core::style_ir::ComputedStyle;
 
 pub(crate) fn runs(text: &str, style: &ComputedStyle) -> Vec<OwnedTextRun> {
     let font = font_size(LayoutKind::Text, style);
+    let typography = style.typography();
+    let authored = exact_schema::WhiteSpace::from_wire(typography.whitespace).unwrap_or_default();
+    let whitespace = crate::viewport::text_white_space(false, true, authored) as u8;
+    let decorations = run_decorations(style);
     exact_markdown::pieces(text)
         .into_iter()
         .map(|piece| {
@@ -25,9 +29,9 @@ pub(crate) fn runs(text: &str, style: &ComputedStyle) -> Vec<OwnedTextRun> {
                 },
                 face,
                 leading: font.leading(),
-                whitespace: exact_schema::WhiteSpace::Pre as u8,
-                letter_spacing: f32::from_bits(style.typography().spacing),
-                decorations: run_decorations(style) | if piece.strike { 2 } else { 0 },
+                whitespace,
+                letter_spacing: f32::from_bits(typography.spacing),
+                decorations: decorations | if piece.strike { 2 } else { 0 },
                 color_rgba: 0,
             }
         })
@@ -36,28 +40,46 @@ pub(crate) fn runs(text: &str, style: &ComputedStyle) -> Vec<OwnedTextRun> {
 
 pub(crate) fn publish(
     source: &str,
-    style: &ComputedStyle,
+    core: &exact_core::CoreSession,
+    id: exact_core::SlotId,
     node: u32,
     sides: &mut exact_scene::Sides,
-) -> String {
-    use std::fmt::Write;
-    let mut text = String::new();
-    let mut wire = String::from("[");
+) -> Result<String, &'static str> {
+    use exact_scene::MarkdownRun as Span;
+    let style = core
+        .computed_style(id)
+        .ok_or("missing Markdown text style")?;
     let hyphens = crate::viewport::paragraph_hyphens(style.typography().hyphens);
-    for run in runs(source, style) {
+    let mut text = String::new();
+    let mut wire = Vec::new();
+    for run in runs(source, &style) {
         let shown = hyphens.shown(run.text.into());
         if shown.is_empty() {
             continue;
         }
-        if !text.is_empty() {
-            wire.push(',');
+        let length = u32::try_from(shown.encode_utf16().count())
+            .map_err(|_| "shorten the Markdown text to fit a scene range")?;
+        let mut bytes = [0; Span::LAYOUT_SIZE];
+        for (offset, value) in [
+            (Span::OFFSET_LENGTH, length),
+            (Span::OFFSET_SIZE, run.size.to_bits()),
+            (Span::OFFSET_WEIGHT, run.weight.into()),
+            (Span::OFFSET_FAMILY, run.face.family.into()),
+            (Span::OFFSET_SLANT, run.face.slant.into()),
+            (Span::OFFSET_NUMERIC, run.face.numeric.into()),
+            (Span::OFFSET_DECORATION, run.decorations.into()),
+        ] {
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
-        write!(wire, r#"{{"length":{},"size":{},"weight":{},"family":{},"slant":{},"numeric":{},"decoration":{}}}"#,
-            shown.encode_utf16().count(), run.size, run.weight, run.face.family, run.face.slant,
-            run.face.numeric, run.decorations).unwrap();
+        wire.extend_from_slice(&bytes);
         text.push_str(&shown);
     }
-    wire.push(']');
-    crate::publication::insert(sides, exact_scene::MarkdownRuns::new(node), wire);
-    text
+    if !wire.is_empty() {
+        crate::publication::insert(
+            sides,
+            exact_scene::MarkdownRuns::new(node),
+            exact_scene::exgl::encode_base64(&wire),
+        );
+    }
+    Ok(text)
 }

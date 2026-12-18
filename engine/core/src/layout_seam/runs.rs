@@ -36,7 +36,7 @@ pub fn run_decorations(style: &ComputedStyle) -> u8 {
     }
 }
 
-#[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+#[cfg(exact_mac_markdown)]
 impl crate::Turn<'_> {
     pub fn set_markdown(&mut self, id: SlotId, enabled: bool) -> Result<(), CoreFault> {
         self.stage(|s| {
@@ -79,7 +79,7 @@ impl LayoutSeam {
         Some(root)
     }
 
-    #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+    #[cfg(exact_mac_markdown)]
     fn read_markdown(&self, row: &LayoutRow) -> Result<Vec<OwnedTextRun>, CoreFault> {
         let style = row.style.get();
         let read = self.markdown_runs.ok_or(CoreFault::InvalidPlan)?;
@@ -111,7 +111,7 @@ impl LayoutSeam {
                     } else {
                         0
                     };
-                    #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+                    #[cfg(exact_mac_markdown)]
                     if row.markdown {
                         let mut runs = self.read_markdown(row)?;
                         for run in &mut runs {
@@ -173,7 +173,7 @@ impl LayoutSeam {
         let Some(prow) = self.rows.get(para) else {
             return Ok(());
         };
-        #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+        #[cfg(exact_mac_markdown)]
         if prow.markdown && prow.first.is_none() {
             if let Some(d) = driver.as_mut() {
                 let runs = self.read_markdown(prow)?;
