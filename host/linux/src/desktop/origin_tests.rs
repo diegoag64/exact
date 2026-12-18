@@ -54,6 +54,7 @@ fn device(
     let (frames, mut pages) = unbounded();
     let (input, events) = mpsc::channel();
     let channels = worker::Channels {
+        scale: 1,
         drain_on_close: true,
         system: Default::default(),
         entry,

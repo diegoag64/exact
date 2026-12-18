@@ -142,6 +142,25 @@ impl Images {
         (checked.digest == digest).then_some(checked.image)
     }
 
+    pub fn has_initial(&self) -> bool {
+        self.first
+            .as_ref()
+            .is_some_and(|slots| slots.values().any(|slot| slot.get().is_some()))
+    }
+
+    pub fn take_initial_fit(&mut self, path: &str, w: u32, h: u32) -> Option<Raster> {
+        let image = &self.first.as_ref()?.get(path)?.get()?.image;
+        if w == 0
+            || h == 0
+            || w > image.width / 4
+            || h > image.height / 4
+            || w * image.height != h * image.width
+        {
+            return None;
+        }
+        self.take_initial(path)
+    }
+
     pub fn finish_initial(&mut self) {
         self.first = None;
     }

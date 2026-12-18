@@ -3669,6 +3669,7 @@ grow = [
   [16, "Keep rows between an exposed edge and a distant Windows text edit when the last word wraps (LLP 1197 D2)."],
   [2, "Keep the insertion point in a shorter Windows field while preserving a scrolled reading position (LLP 1197 D2)."],
   [4, "Use Windows edit history for a wrapped emoji paragraph that fits below the worker threshold (LLP 1197 D2)."],
+  [1, "Check Windows run and glyph limits together for text and strikethroughs (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3709,6 +3710,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [106, "Prepare a fixed reduction while waiting for allocation, then validate the paint and keep the original for resizing (LLP 1231.000 D3)."],
   [3, "Take checked pixels once for a first frame and release unused buffers (LLP 1231.000 D3)."],
   [30, "Post native controls through the collection engine with their displayed identity (LLP 1231.000 D22)."],
   [6, "Collect account work once per Linux turn and wake after synchronous dispatch failures (LLP 1231.000 D23)."],
@@ -3909,6 +3911,7 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [17, "Offer checked pixels for an exact proportional reduction at most one quarter of each side (LLP 1231.000 D3)."],
   [49, "Keep checked large PNGs for fixed first-frame sources and verify the file digest before reuse (LLP 1231.000 D3)."],
   [9, "Select versioned collection presenters for native controls and keep file grants separate (LLP 1231.000 D15)."],
   [56, "Distinguish collection menu properties from controls and window requests (LLP 1231.000 D15)."],
@@ -3978,6 +3981,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [4, "Preserve the scene frame when AppKit lays out a material backdrop (LLP 1253.000 D7)."],
   [-2, "Use the pane size comparison for AppKit placement and inspector scroll recovery (LLP 1263.001 D1)."],
   [14, "Apply a primary AppKit scroll inset with its replacement document padding (LLP 1252 D3)."],
   [29, "Keep the editing responder and selection with a live inspector when it changes windows (LLP 1263.001 D1)."],
