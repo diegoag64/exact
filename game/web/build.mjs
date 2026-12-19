@@ -1,7 +1,7 @@
 import { assertBunVersion } from './bun-pin.mjs';
 import assert from 'node:assert/strict';
 import { copyFile as copyDisk, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, statfs, writeFile as writeDisk } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
+import path, { basename, dirname, join, posix, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { inspectWasm } from '../../gpu/ring/tests/wasm-bytes.mjs';
@@ -11,7 +11,7 @@ import { placeStart } from './head.mjs';
 import { publication } from './plain.mjs';
 import { assertNoDevelopment } from './development-scan.mjs';
 import { checkContent, commandsFrom } from '../dev/content.mjs';
-import { declaredAsset, outputName, pageHeaders, placeOf, seedHeld, withPageContent } from '../dev/place.mjs';
+import { localName, pageHeaders, placeOf, seedHeld, withPageContent } from '../dev/place.mjs';
 
 assertBunVersion();
 const { rolldown } = await import('./bundler-pin.mjs');
@@ -500,10 +500,13 @@ export function assertCompilerLinks(bytes, { game, kind, sidecar = {}, heard = f
   if (!heard && !WebAssembly.Module.exports(new WebAssembly.Module(bytes)).some(e => e.name === 'messages_attach')) assertNoDeliveryQueue(game.name, names);
   assertTierLinks(game, links.rows);
 }
-export function servedFile(root, pathname, path = { resolve, relative, isAbsolute, sep }) {
-  const file = path.resolve(root, '.' + (pathname === '/' ? '/index.html' : pathname));
-  const within = path.relative(root, file);
-  return within && within !== '..' && !within.startsWith(`..${path.sep}`) && !path.isAbsolute(within) ? file : null;
+export function declaredAsset(root, name, paths = path) {
+  const file = typeof name === 'string' && localName(root, paths.join(root, name), paths);
+  return file && file.replaceAll(paths.sep, '/') === name ? file : null;
+}
+export function servedFile(root, pathname, paths = path) {
+  const file = paths.resolve(root, '.' + (pathname === '/' ? '/index.html' : pathname));
+  return localName(root, file, paths) ? file : null;
 }
 export async function assertFreeSpace(destination, read = statfs, path = destination) {
   let disk;
@@ -531,8 +534,7 @@ export function serve(port, root, seen = () => {}) {
 }
 /** Refuses protected output directories; all paths must already be canonical, and any .git entry counts. */
 export function assertOutputDirectory(dist, tree, home, hasGit) {
-  const within = relative(dist, tree);
-  const containsTree = !within || (within !== '..' && !within.startsWith(`..${sep}`) && !isAbsolute(within));
+  const containsTree = localName(dist, tree) !== null;
   assert(!containsTree && dist !== home && dirname(dist) !== dist && !hasGit, `protected delivery directory ${dist}; fix: choose a dedicated page output directory outside these protected locations`);
 }
 
@@ -542,8 +544,8 @@ export const runtimeCeilings = {
   shipped: 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9 + 7 + 3 + 6 + 2 + 49 + 24 + 2 + 68 + 20 + 30 + 17 + 3 + 6 + 72 + 2 + 256 + 19 + 12 + 4 + 73 + 8 + 1 + 12 + 7 + 14,
 };
 export const readSource = async file => (await readFile(file, 'utf8')).replaceAll('\r\n', '\n');
-export const countsTowardRuntimeBudget = file =>
-  !/^examples\/|(^|\/)(dist(?:-kept)?|target|tests)\/|^check.mjs$|(^|\/)page\.mjs$/.test(file.replaceAll(sep, '/'));
+export const countsTowardRuntimeBudget = (file, paths = path) =>
+  !/^examples\/|(^|\/)(dist(?:-kept)?|target|tests)\/|^check\.mjs$|(^|\/)page\.mjs$/.test(file.replaceAll(paths.sep, '/'));
 
 export async function build(argv = process.argv) {
   const game = await selectGame(argv), place = placeOf(game, RECORD);
@@ -554,9 +556,8 @@ export async function build(argv = process.argv) {
 async function buildPage(argv, game, place) {
   let dist = resolve(process.env.GAME_WEB_DIST ?? game.dist);
   const written = new Set();
-  const output = path => outputName(dist, path);
-  const writeFile = async (path, bytes) => { await writeDisk(path, bytes); const name = output(path); if (name) written.add(name); };
-  const copyFile = async (from, to) => { await mkdir(dirname(to), { recursive: true }); await copyDisk(from, to); const name = output(to); if (name) written.add(name); };
+  const writeFile = async (path, bytes) => { await writeDisk(path, bytes); const name = localName(dist, path); if (name) written.add(name); };
+  const copyFile = async (from, to) => { await mkdir(dirname(to), { recursive: true }); await copyDisk(from, to); const name = localName(dist, to); if (name) written.add(name); };
   const development = argv.includes('--development'), seeded = argv.includes('--seed');
   const seed = seeded ? argv[argv.indexOf('--seed') + 1] : '';
   if (seeded) {
