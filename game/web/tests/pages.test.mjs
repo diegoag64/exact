@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { describe, test } from 'bun:test';
 import { assertTierLinks, CEILING, EMBED, games, pageSeams, readPage } from '../pages.mjs';
-import { NIGHTLY, countsTowardRuntimeBudget, refusalSources, selectGame, selectToolchain } from '../build.mjs';
-import { appended } from '../../dev/place.mjs';
+import { NIGHTLY, countsTowardRuntimeBudget, readSource, stripRingFixture, refusalSources, selectGame, selectToolchain } from '../build.mjs';
+import { appended, declaredAsset, outputName } from '../../dev/place.mjs';
 import { deviceSeams } from '../device-seams.mjs';
 import { BUILDS as IDENTITY_BUILDS, differences, main as identityMain } from './identity.mjs';
 import { pageBuild } from './page.mjs';
@@ -43,8 +43,29 @@ describe('the build reads every game from its description', () => {
     }
   });
 
+  test('nested page assets keep the same native names as the delivery audit', () => {
+    for (const paths of [posix, win32]) {
+      const root = paths.resolve('dist'), file = paths.join('web', 'page.mjs');
+      assert.equal(declaredAsset(root, 'web/page.mjs', paths), file);
+      assert.equal(outputName(root, paths.join(root, file), paths), file);
+      for (const name of ['../outside', 'web/../page.mjs', '/page.mjs', 'web//page.mjs'])
+        assert.equal(declaredAsset(root, name, paths), null, name);
+    }
+  });
+
+  test('source markers survive a CRLF checkout', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'web-source-'));
+    try {
+      const file = join(dir, 'ring.mjs'), ring = await readFile('gpu/ring/ring.mjs', 'utf8');
+      await writeFile(file, ring.replace(/\r?\n/g, '\r\n'));
+      assert.equal(stripRingFixture(await readSource(file)), stripRingFixture(ring.replaceAll('\r\n', '\n')));
+    } finally {
+      await rm(dir, { recursive: true });
+    }
+  });
+
   test('standalone examples own their source and shared runtime additions count by default', () => {
-    for (const file of ['examples/canvas2d/src/main.rs', 'examples/another/host.mjs', 'examples/canvas2d/offline.test.mjs']) {
+    for (const file of [join('tests', 'pages.test.mjs'), join('examples', 'game.rs'), 'examples/canvas2d/src/main.rs', 'examples/another/host.mjs', 'examples/canvas2d/offline.test.mjs']) {
       assert.equal(countsTowardRuntimeBudget(file), false, file);
     }
     for (const file of ['src/devices.rs', 'device-seams.mjs', 'new-runtime/reader.mjs', 'src/examples/parser.rs']) {

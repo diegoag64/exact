@@ -3,9 +3,20 @@
 import { standaloneCargo } from './line.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import path, { isAbsolute, join, resolve } from 'node:path';
 
 export const pageHeaders = file => ({ 'Content-Type': file.type.split(';', 1)[0] });
+
+/** Keep native names for the directory audit. Only the page declaration uses URL separators. */
+export function outputName(root, file, paths = path) {
+  const name = paths.relative(root, paths.resolve(file));
+  return name && name !== '..' && !name.startsWith('..' + paths.sep) && !paths.isAbsolute(name) ? name : null;
+}
+
+export function declaredAsset(root, name, paths = path) {
+  const file = typeof name === 'string' && outputName(root, paths.join(root, name), paths);
+  return file && file.split(paths.sep).join('/') === name ? file : null;
+}
 
 /** The page reads its checker outputs after the checker has released the bake lock.
  * Keep them and the generated constants together until the build has consumed them. */

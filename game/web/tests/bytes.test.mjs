@@ -196,6 +196,7 @@ describe('delivery byte table', () => {
   test('refuses zero, duplicate, or indexed browser session call drivers', () => {
     const driver = '_RNvMs_CskIaAloGgHFN_18exact_game_sessionNtB4_7Session11call_driver';
     const single = '<exact_game_session::Session<()>>::call_driver';
+    assertOneCallDriver(demangle([driver, 'other']));
     assert.throws(() => assertOneCallDriver(demangle([driver]), true), /single-view Session call driver/);
     assert.throws(() => assertOneCallDriver(['<exact_game_session::Session<exact_game_session::views::IndexedViews>>::call_driver'], true), /single-view Session call driver/);
     assertOneCallDriver([single], true);
