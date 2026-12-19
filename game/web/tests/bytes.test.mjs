@@ -746,6 +746,14 @@ describe('game selection and allowances', () => {
   });
 });
 
+test('the delivery attributes a bundled page check using LF source bytes', async () => {
+  const { dir, dist, check } = await selectGame(['--game', 'lantern-field']);
+  const source = await readFile(join(dir, check.module), 'utf8');
+  const { sourceModules } = JSON.parse(await readFile(join(dist, 'bytes.json'), 'utf8'));
+  const row = sourceModules['host.mjs'].find(row => row.file === 'browser-check.mjs');
+  assert.equal(row.raw, Buffer.byteLength(source.replaceAll('\r\n', '\n')));
+});
+
 test('both delivery wasms hold no name the sidecar owns but those listed, and a seeded name is refused', async () => {
   const fixture = await readFile('game/web/dist/fixture.wasm');
   const names = JSON.parse(await readFile('game/web/dist/names.json', 'utf8'));

@@ -709,7 +709,7 @@ async function buildPage(argv, game, place) {
   if (gated) for (const name of soundFiles) baseSources[`./${name}`] = soundSeed(name, await readSource(`game/web/${name}`), seed);
   const html = startEarly(await readFile(game.html ? join(game.dir, game.html) : 'game/web/index.html', 'utf8'));
   const checkModule = game.check?.module && `./${basename(game.check.module)}`;
-  if (checkModule) baseSources[checkModule] = await readFile(join(game.dir, game.check.module), 'utf8');
+  if (checkModule) baseSources[checkModule] = await readSource(join(game.dir, game.check.module));
   baseSources['./host.mjs'] = baseSources['./host.mjs'].replace('/* BRIDGE_IMPORTS */', bridge ? bridgeImports(shapes) : '');
   if (bridge) {
     baseSources['./worker-wire.mjs'] = wireMode(baseSources['./wire.mjs'], false);
