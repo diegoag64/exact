@@ -1,3 +1,5 @@
+include!("preflight.rs");
+
 mod activity;
 mod build;
 mod delivery;
