@@ -1282,6 +1282,8 @@ impl Session {
                     Command::Reveal(id, Offset(bits)) => [id, 2, bits, 0, 0, 0],
                     Command::Focus(id) => [id, 3, 0, 0, 0, 0],
                     Command::Blur => [0, 4, 0, 0, 0, 0],
+                    #[cfg(exact_field_commands)]
+                    Command::BlurField(id) => [id, 4, 0, 0, 0, 0],
                     _ => unreachable!("only list and field commands enter this tail"),
                 };
                 buf.extend(words.into_iter().flat_map(u32::to_le_bytes));

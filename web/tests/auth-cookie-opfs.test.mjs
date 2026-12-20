@@ -1,4 +1,6 @@
 // Cookie sessions and account partitions (LLP 1172.009 E5, E11, E15).
+import {READING, LEAVING, publishFixture, accountRefusals} from './auth-cookie/fixtures.mjs';
+import {sourceCases} from './auth-cookie/sources.mjs';
 import {typescriptCases} from './auth-cookie/typescript.mjs';
 import {signOutCases} from './auth-cookie/sign-out.mjs';
 import {publicClient} from "./auth-cookie/public.mjs";
@@ -7,7 +9,7 @@ import {login, session, withLogin} from './auth-cookie/login.mjs';
 import assert from 'node:assert/strict';
 import {afterAll, beforeAll, test} from 'bun:test';
 import {createHash} from 'node:crypto';
-import {mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {policyOf} from './route-loading/publication-host.mjs';
 import {staticPublication} from '../serve/static-publication.mjs';
@@ -30,29 +32,6 @@ const CHANNEL = `exact-auth:${APP}:${ISSUER}`;
 let work, publisher, server, patience = 10000;
 // The tabs a case opened, whose page errors a failure reports.
 let tabs = [];
-
-const READING = `type Account = { state: string, subject: string, error: string }
-component Reader:
-  resource account = exactAccount() as shape Account
-  view:
-    column:
-      text account.state testId="state"
-      text account.subject testId="subject"
-`;
-// Large enough for lazy activation and the release build's queue-free sends.
-// Even a page without a session reader must check before the first press.
-const LEAVING = `routes nav:
-  home "/" render=build
-  leaving "/leaving" render=build
-type AuthOutcome = { ok: bool, code: string, message: string, retryable: bool }
-component Leaver:
-  mutation signOutAttempt as shape AuthOutcome
-  action signOut:
-    send signOutAttempt = exactSignOut()
-  view:
-    column:
-      button "Sign out" press=signOut testId="sign-out"
-${'      text "Row"\n'.repeat(48)}`;
 
 // The backend for the page: sessions by cookie, a JSON or redirect sign-in or one continuing
 // at `location`, a profile and a greeting, and a sign-out and profile whose answers the test may
@@ -148,6 +127,7 @@ async function serve(request) {
   if (path === '/logout') return current ? Response.redirect(url.origin)
     : new Response(request.headers.get('referer') ?? 'No referrer');
   if (path === '/authorize') return new Response('Continue');
+  if (path === '/whoami') return new Response(call.subject);
   if (path === '/auth/session') return session(current);
   if (path.startsWith('/auth/') || path.startsWith('/api/')) {
     const accept = user => {
@@ -200,20 +180,8 @@ function held() {
   return {promise, release};
 }
 
-// Match the declared sources to the server origin so the browser sends the session cookie.
-function publish(name, source, manifest, development = false, typescript) {
-  const app = join(work, name + '-app');
-  mkdirSync(app);
-  if (typescript) writeFileSync(join(app, 'app.ts'), typescript);
-  writeFileSync(join(app, 'app.contract'), source.replaceAll('http://127.0.0.1:8787', server.url.origin));
-  writeFileSync(join(app, 'app.json'), JSON.stringify(manifest));
-  const out = join(work, name);
-  const args = [publisher, '--static-web', 'build', app, '--out', out, '--json'];
-  if (development) args.push('--dev');
-  const run = Bun.spawnSync(args, {cwd: root});
-  assert.equal(run.exitCode, 0, run.stdout.toString() + run.stderr.toString());
-  writeFileSync(out + '.json', run.stdout);
-  return out;
+function publish(...args) {
+  return publishFixture({root, work, publisher, origin: server.url.origin}, ...args);
 }
 
 // Read a published document through its envelope.
@@ -278,6 +246,7 @@ async function openTab(context, violations, path = '/', before = async () => {})
 const text = (tab, id) => tab.getByTestId(id).textContent();
 const until = (tab, expected, id = 'state') => tab.waitForFunction(
   ([id, text]) => document.querySelector(`[data-testid="${id}"]`)?.textContent === text, [id, expected], {timeout: patience});
+accountRefusals(test, () => ({root, work, publisher, origin: server.url.origin}), MANIFEST);
 test("static public client uses a worker without an account server", () => publicClient({publish, served, MANIFEST, until}), 60000);
 test('static routed page uses a separate cookie backend', () => staticSite({publish, served, MANIFEST, until}), 60000);
 const HANDLE = "[...document.querySelectorAll('*')].find(n => n.exactAccount)?.exactAccount";
@@ -1315,8 +1284,16 @@ const routedCases = new Set([changing, routed, ...Object.values(generationCases)
 routedCases.delete(plainRedirect);
 routedCases.delete(plainSignOut);
 const cases = {
+  ...sourceCases({channel: CHANNEL, backend, install, openTab, pressed, text, until, held,
+    site: (mode, name, source, app) => {
+      const manifest = {...MANIFEST};
+      if (name === 'standalone') {
+        manifest.web_settings = {version: 1, slots: {other: {scope: 'window', from: [{key: 'old-draft'}]}}};
+      } else if (name !== 'pure') manifest.modules = ['app-sources'];
+      return staticPublication(publish(name + mode, source, manifest, mode === 'development', app));
+    }}),
   ...typescriptCases({backend, install, openTab, pressed, text, until,
-    publishPage: (mode, source, app) => served(publish('greetings-' + mode, source, MANIFEST, mode === 'development', app))}),
+    publishPage: (mode, source, app, name = 'greetings') => served(publish(name + mode, source, MANIFEST, mode === 'development', app))}),
   ...generationCases,
   ...logout.plain,
   'blocks writes and fresh tabs throughout a routed login change': changing,

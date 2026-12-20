@@ -1099,9 +1099,9 @@ class ExactActivity : PageActivity() {
                         val sheet = ::dialogHost.isInitialized && dialogHost.hasOpenDialog()
                         val canvas = if (sheet) dialogHost.topCanvas() else canvasView
                         if (FIELD_COMMANDS) {
-                            commands.applyFieldCommands({ run, last -> canvas?.revealRows(run, last) }) { id ->
+                            commands.applyFieldCommands({ run, last -> canvas?.revealRows(run, last) }) { id, blur ->
                                 val fields = if (sheet) dialogHost.topFields() else fieldHost
-                                fields?.applyFieldCommand(id)
+                                fields?.applyFieldCommand(id, blur)
                             }
                         } else {
                             canvas?.revealRows(commands, true)

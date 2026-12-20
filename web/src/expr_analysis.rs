@@ -71,10 +71,6 @@ pub(crate) fn navigation_hints(
     carried: u32,
     hints: &mut BTreeSet<String>,
 ) -> bool {
-    let scope = Scope {
-        alternatives: true,
-        ..Scope::default()
-    };
     let mut navigation = Navigation {
         carried,
         hints,
@@ -84,7 +80,7 @@ pub(crate) fn navigation_hints(
     let result = lower_checked(
         plan,
         code,
-        &scope,
+        &Scope::default().probe(),
         Some(&mut errors),
         &mut false,
         Some(&mut navigation),

@@ -472,6 +472,7 @@ pub(crate) fn script(
         mutations: !plan.mutations.is_empty(),
         direct,
         app_mutations,
+        account: crate::admission::auth::declared(plan),
         modules: !plan.modules.is_empty(),
     };
     if transport.mutations {
