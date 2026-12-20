@@ -125,8 +125,12 @@ fn seeded_relink_keeps_program_and_rejects_stale_payloads() {
     let app = |text: &str| {
         compile_android_plan_bytes(&format!("component App:\n  view:\n    text \"{text}\"\n"))
     };
-    let grid =
-        include_str!("../../../../../engine/core-link/tests/fixtures/products/grid.contract");
+    let grid = r#"component App:
+  view:
+    view display="grid" width=101 height=18:
+      view width=80 height=5
+      view width=70 height=5
+"#;
     let flex = compile_android_plan_bytes(&grid.replace("grid", "flex"));
     let stage = build_zip(&[(HYBRID_PLAN, &flex, 0)], false);
     let changed = exact_plan::Plan::decode(&compile_android_plan_bytes(grid)).unwrap();

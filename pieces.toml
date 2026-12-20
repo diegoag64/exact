@@ -3565,7 +3565,7 @@ seeded = "cargo test -p exact-android-tool --lib seeded_"
 interface = "android/tool/src/lib.rs"
 ceiling = 1250
 grow = [
-  [96, "Check a Windows resource edit against the staged Android plan and link a fresh manifest and assets with AAPT2 (LLP 1209.002 D1)."],
+  [85, "Check the staged Android plan and package the current manifest and assets on Windows (LLP 1209.002 D1)."],
   [13, "Verify Windows host packs against the current Android plan and its palette before publishing the APK (LLP 1209.002 D1)."],
   [70, "Stage the browser account provider and write only the fields requested by the app. (LLP 1172.009 E5)"],
   [1, "Verify the launch bridge when a plan reads installed version fields (LLP 1172.014 E8)."],
