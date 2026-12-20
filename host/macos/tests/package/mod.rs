@@ -448,10 +448,13 @@ fn seeded_probe_settings_stay_in_the_selected_directory() {
         .unwrap()
         .path();
     assert_eq!(fs::read(&slot).unwrap(), b"1");
-    for (size, text) in [(16384, "Count 1"), (16385, "Count 0")] {
-        fs::write(&slot, format!("{:<size$}", 1)).unwrap();
-        in_dir("A", false, Ok(text));
-    }
+    let mut value = vec![b'1'];
+    value.resize(256 * 1024, b' ');
+    fs::write(&slot, &value).unwrap();
+    in_dir("A", false, Ok("Count 1"));
+    value.push(b' ');
+    fs::write(&slot, value).unwrap();
+    in_dir("A", false, Ok("Count 0"));
     fs::remove_file(&slot).unwrap();
     std::os::unix::fs::symlink(root.join("app.json"), &slot).unwrap();
     in_dir("A", true, Err("read"));

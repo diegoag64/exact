@@ -1219,11 +1219,15 @@ pub(crate) fn verify_hybrid_with(
             }
         }
     } else {
+        let reveals = exact_core_link::plan_uses_element_scroll(&decoded_plan);
         let leaked = dex_classes.iter().find(|c| {
-            let belongs = |family: &&str| {
-                c.strip_prefix(*family)
-                    .is_some_and(|s| s.is_empty() || s.starts_with('$'))
-            };
+            let outer = c.split_once('$').map_or(c.as_str(), |(name, _)| name);
+            if matches!(
+                outer,
+                "exact.android.SceneOverflowIndex" | "exact.android.SceneOverflowKt"
+            ) {
+                return !reveals;
+            }
             // Call-only Kotlin libraries share the module API with native views.
             let shared = [
                 NATIVE_VIEW_MODULE_CLASS,
@@ -1236,7 +1240,7 @@ pub(crate) fn verify_hybrid_with(
                 "exact.android.ExactNativeFactory",
                 "exact.android.ExactNativeApiKt",
             ];
-            (!uses_calls && shared.iter().any(belongs))
+            (!uses_calls && shared.contains(&outer))
                 || [
                     NATIVE_VIEW_HOST_CLASS,
                     NATIVE_VIEW_CONTAINER_CLASS,
@@ -1253,12 +1257,11 @@ pub(crate) fn verify_hybrid_with(
                     "exact.android.NativeAffine2D",
                     "exact.android.NativeContainerAxMode",
                     "exact.android.BackdropClipOutScratch",
-                    "exact.android.SceneOverflowIndex",
+                    "exact.android.SceneOverflowStubKt",
                     "exact.android.OcclusionSyncCache",
                     "exact.android.OcclusionSyncCacheKt",
                 ]
-                .iter()
-                .any(belongs)
+                .contains(&outer)
         });
         if let Some(leaked) = leaked {
             return Err(format!(

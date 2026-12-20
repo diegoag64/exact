@@ -254,17 +254,6 @@ pub(crate) fn minimal_plan_bytes() -> &'static [u8] {
 #[test]
 fn hybrid_verify_accepts_plain_and_asset_backed_world_apks() {
     let so = elf(PAGE);
-    let dex_plain = minimal_dex("Lexact/android/ExactActivity;");
-    let plain_apk = build_zip(
-        &[
-            ("AndroidManifest.xml", b"manifest", 0),
-            ("resources.arsc", b"res", 0),
-            ("classes.dex", &dex_plain, 0),
-            ("assets/app.plan", minimal_plan_bytes(), 0),
-            ("lib/arm64-v8a/libexact_android.so", &so, 0),
-        ],
-        true,
-    );
     let opts = HybridVerifyOptions {
         unstripped_android: Some("android.so".into()),
         ..Default::default()
@@ -275,13 +264,27 @@ fn hybrid_verify_accepts_plain_and_asset_backed_world_apks() {
         min_sdk: 29,
         allow_cleartext: false,
     };
-    let sizes = verify_hybrid_with(
-        &plain_apk,
-        &opts,
-        &exp,
-        &MockTools::plain("com.exact.hello", false),
-    )
-    .expect("valid 5-entry plain hybrid APK must pass");
+    let tools = MockTools::plain(&exp.package, false);
+    let verify = |descriptor, plan: &[u8]| {
+        let apk = build_zip(
+            &[
+                ("AndroidManifest.xml", b"manifest", 0),
+                ("resources.arsc", b"res", 0),
+                ("classes.dex", &minimal_dex(descriptor), 0),
+                ("assets/app.plan", plan, 0),
+                ("lib/arm64-v8a/libexact_android.so", &so, 0),
+            ],
+            true,
+        );
+        verify_hybrid_with(&apk, &opts, &exp, &tools)
+    };
+    let overflow = "Lexact/android/SceneOverflowIndex$Child;";
+    assert!(verify(overflow, minimal_plan_bytes())
+        .unwrap_err()
+        .contains("SceneOverflowIndex"));
+    let reveal = include_str!("../../../engine/core-engine/tests/fixtures/nested-reveal.contract");
+    verify(overflow, &compile_android_plan_bytes(reveal)).unwrap();
+    let sizes = verify("Lexact/android/ExactActivity;", minimal_plan_bytes()).unwrap();
     assert_eq!(sizes.surface_library, 0);
     assert_eq!(sizes.shaders, 0);
     assert_eq!(sizes.android_library, so.len() as u64);

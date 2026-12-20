@@ -572,14 +572,13 @@ impl Links {
                         || (support::WHEEL_ROWS && support::APPKIT_WHEEL_EVENTS.contains(&key))))
                         .then_some(Lower::Metadata)
                 })
-                .or_else(|| {
-                    (selected & HOST_COMMANDS != 0
-                        && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
-                            || (apple && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.selectText" | "command.setRangeText" | "command.setSelectionRange"))
-                            || (url_opener(host, apple, preview) && key == "command.openURL")
-                            || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
-                    .then_some(Lower::Metadata)
-                })
+                .or_else(|| metadata(selected & HOST_COMMANDS != 0 && match key {
+                    "command.share" => matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit),
+                    "command.scrollIntoView" => apple || host == AdmissionHost::AndroidCanvas,
+                    "command.scrollBy" | "command.selectText" | "command.setRangeText" | "command.setSelectionRange" => apple,
+                    "command.openURL" => url_opener(host, apple, preview),
+                    _ => appkit && key.strip_prefix("command.").is_some_and(appkit_command),
+                }))
                 .or_else(|| metadata(selected & ROOT_FONT != 0 && key == support::ROOT_FONT_KEY))
                 .or_else(|| metadata(self.decoder.tables.timer_delays && selected & TIMERS != 0 && key == "table.timer_delays"))
                 .or_else(|| metadata(key == "table.refusals" && self.decoder.tables.refusals))

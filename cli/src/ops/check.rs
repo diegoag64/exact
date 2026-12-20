@@ -611,14 +611,6 @@ pub(super) fn check_source(
                     issue.sites,
                 );
             }
-            if exact_core_plan::any_command(&plan, admit::element_reveal) {
-                refuse(
-                    "Android does not support `scrollIntoView(id)` for elements.".into(),
-                    Some("command.scrollIntoView".into()),
-                    None,
-                    Default::default(),
-                );
-            }
             if exact_core_link::plan_uses_vectors(&plan) {
                 let (_, issues) = exact_vector::lower::lower_catalogue(
                     &plan,
