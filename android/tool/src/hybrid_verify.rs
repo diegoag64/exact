@@ -1222,46 +1222,38 @@ pub(crate) fn verify_hybrid_with(
         let reveals = exact_core_link::plan_uses_element_scroll(&decoded_plan);
         let leaked = dex_classes.iter().find(|c| {
             let outer = c.split_once('$').map_or(c.as_str(), |(name, _)| name);
-            if matches!(
-                outer,
-                "exact.android.SceneOverflowIndex" | "exact.android.SceneOverflowKt"
-            ) {
-                return !reveals;
+            match outer {
+                "exact.android.SceneOverflowIndex" | "exact.android.SceneOverflowKt" => !reveals,
+                // Call-only Kotlin libraries share the module API with native views.
+                NATIVE_VIEW_MODULE_CLASS
+                | NATIVE_VIEW_INSTANCE_CLASS
+                | NATIVE_VIEW_EVENTS_CLASS
+                | "exact.android.ExactModuleEntry"
+                | "exact.android.ExactModuleContext"
+                | "exact.android.ExactTicket"
+                | "exact.android.ExactFrameTick"
+                | "exact.android.ExactNativeFactory"
+                | "exact.android.ExactNativeApiKt" => !uses_calls,
+                NATIVE_VIEW_HOST_CLASS
+                | NATIVE_VIEW_CONTAINER_CLASS
+                | NATIVE_VIEW_ENTRY_CLASS
+                | "exact.android.ExactNativeViewHostStubKt"
+                | "exact.android.ExactNativeViewHostKt"
+                | "exact.android.ExactNativeViewWireKt"
+                | "exact.android.NativeViewGeometryKt"
+                | "exact.android.NativeViewBackdropKt"
+                | "exact.android.NativeViewSpec"
+                | "exact.android.SharedNativeModuleState"
+                | "exact.android.NativeViewProjection"
+                | "exact.android.ParsedNativeViewTail"
+                | "exact.android.NativeAffine2D"
+                | "exact.android.NativeContainerAxMode"
+                | "exact.android.BackdropClipOutScratch"
+                | "exact.android.SceneOverflowStubKt"
+                | "exact.android.OcclusionSyncCache"
+                | "exact.android.OcclusionSyncCacheKt" => true,
+                _ => false,
             }
-            // Call-only Kotlin libraries share the module API with native views.
-            let shared = [
-                NATIVE_VIEW_MODULE_CLASS,
-                NATIVE_VIEW_INSTANCE_CLASS,
-                NATIVE_VIEW_EVENTS_CLASS,
-                "exact.android.ExactModuleEntry",
-                "exact.android.ExactModuleContext",
-                "exact.android.ExactTicket",
-                "exact.android.ExactFrameTick",
-                "exact.android.ExactNativeFactory",
-                "exact.android.ExactNativeApiKt",
-            ];
-            (!uses_calls && shared.contains(&outer))
-                || [
-                    NATIVE_VIEW_HOST_CLASS,
-                    NATIVE_VIEW_CONTAINER_CLASS,
-                    NATIVE_VIEW_ENTRY_CLASS,
-                    "exact.android.ExactNativeViewHostStubKt",
-                    "exact.android.ExactNativeViewHostKt",
-                    "exact.android.ExactNativeViewWireKt",
-                    "exact.android.NativeViewGeometryKt",
-                    "exact.android.NativeViewBackdropKt",
-                    "exact.android.NativeViewSpec",
-                    "exact.android.SharedNativeModuleState",
-                    "exact.android.NativeViewProjection",
-                    "exact.android.ParsedNativeViewTail",
-                    "exact.android.NativeAffine2D",
-                    "exact.android.NativeContainerAxMode",
-                    "exact.android.BackdropClipOutScratch",
-                    "exact.android.SceneOverflowStubKt",
-                    "exact.android.OcclusionSyncCache",
-                    "exact.android.OcclusionSyncCacheKt",
-                ]
-                .contains(&outer)
         });
         if let Some(leaked) = leaked {
             return Err(format!(
