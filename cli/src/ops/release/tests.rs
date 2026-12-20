@@ -134,3 +134,28 @@ fn seeded_development_publication() {
     }
     assert!(fixture.wait().unwrap().success() && published);
 }
+
+#[cfg(windows)]
+#[test]
+fn android_images_keep_nested_paths_and_skip_private_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("assets");
+    let dest = tmp.path().join("out");
+    for name in [
+        "icons/test.PNG",
+        "icons/private.txt",
+        ".cache/debug.png",
+        ".hidden.jpg",
+    ] {
+        let path = src.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"current").unwrap();
+    }
+    android::copy_images(&src, &dest).unwrap();
+    assert_eq!(
+        std::fs::read(dest.join("icons/test.PNG")).unwrap(),
+        b"current"
+    );
+    assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(dest.join("icons")).unwrap().count(), 1);
+}

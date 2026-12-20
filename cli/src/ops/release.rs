@@ -1,6 +1,8 @@
 //! Release distribution, setup, offline symbolication, and exact2 migration CLI handlers
 //! (`LLP 1209.002` D1–D3, `LLP 1209.004` D1–D2, `LLP 1209.008` D1/D4).
 
+#[cfg(windows)]
+mod android;
 #[path = "sets.rs"]
 mod sets;
 #[path = "store.rs"]
@@ -547,6 +549,11 @@ fn build_target(request: &Request) -> Outcome {
         return usage(reason);
     }
     let host_str = request.host.unwrap_or("web");
+    if request.flag("link-resources")
+        && (host_str != "android" || request.string("host-pack").is_none())
+    {
+        return usage("--link-resources requires android --host-pack STAGE.");
+    }
     if contract::Manifest::declares_data_actor(&request.cwd) {
         let mut target = request.clone();
         target.host = Some(host_str);
@@ -712,6 +719,16 @@ fn build_mobile(
     let plan = request.flag("plan");
     let mut blockers = Vec::new();
     let mode = plan_host(platform, stage.as_deref());
+    #[cfg(windows)]
+    if plan && mode.is_ok() && request.flag("link-resources") {
+        if let Some(dir) = &stage {
+            if let Err(reason) = android::compile(&request.cwd, true)
+                .and_then(|p| exact_android_tool::check_resource_plan(dir, &p))
+            {
+                blockers.push(reason);
+            }
+        }
+    }
     let mut root = stage;
     if !local_apk {
         let missing = match (platform, profile) {
@@ -841,13 +858,12 @@ fn build_android(
     let apk = staged.path().join("app.apk");
     #[cfg(windows)]
     {
-        let source = app.join("app.contract");
-        let Ok(contract::PortCompiled::Ordinary(plan, _)) =
-            contract::compile_path_ported_for_target(&source, "android")
-        else {
-            return Err("Android host packs require a plain Contract app.".into());
-        };
-        exact_android_tool::package_hybrid_to(&root, app, &apk, Some(&plan))?;
+        let relink = request.flag("link-resources");
+        let plan = android::compile(app, relink)?;
+        let assets = relink
+            .then(|| android::stage(app, staged.path(), &plan))
+            .transpose()?;
+        exact_android_tool::package_hybrid_to(&root, app, &apk, Some(&plan), assets.as_deref())?;
     }
     #[cfg(unix)]
     {

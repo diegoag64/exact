@@ -895,6 +895,17 @@ fn android_host_pack_refuses_unsupported_inputs_before_packaging() {
             "{json}"
         );
     };
+    for host in ["android", "web", "ios"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .current_dir(app.path())
+            .args(["build", host, "--link-resources", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        assert!(String::from_utf8(result.stdout)
+            .unwrap()
+            .contains("requires android --host-pack"));
+    }
     for option in ["--store-input", "--expect"] {
         refuse(&[option, "input"], "store exports");
     }
@@ -972,7 +983,32 @@ fn windows_android_host_pack_preserves_last_apk_on_stale_plan() {
         .as_str()
         .unwrap()
         .contains("app.plan"));
-    assert_eq!(std::fs::read(path).unwrap(), apk);
+    assert_eq!(std::fs::read(&path).unwrap(), apk);
+    assert_eq!(
+        build(&["--plan", "--link-resources"], 0)["result"]["state"],
+        "prepared"
+    );
+    build(&["--link-resources"], 0);
+    let rebuilt = std::fs::read(&path).unwrap();
+    assert!(rebuilt.windows(7).any(|bytes| bytes == b"Changed"));
+    std::fs::write(
+        app.join("app.contract"),
+        source.replace("    text ", "    column:\n      text "),
+    )
+    .unwrap();
+    assert_eq!(
+        build(&["--plan", "--link-resources"], 0)["result"]["state"],
+        "blocked"
+    );
+    let changed = build(&["--link-resources"], 1);
+    assert!(
+        changed["findings"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Restage"),
+        "{changed}"
+    );
+    assert_eq!(std::fs::read(path).unwrap(), rebuilt);
 }
 
 /// Lays out what the Android builder resolves, as executables that fail if run.

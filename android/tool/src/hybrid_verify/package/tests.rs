@@ -52,6 +52,7 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
         fs::write(stage.join(name), [42; 4096]).unwrap();
     }
     let dir = tempfile::tempdir_in(&stage).unwrap();
+    fs::write(dir.path().join("unsigned.apk"), &original).unwrap();
     assemble(&sdk, &stage, dir.path()).unwrap();
     let apk = dir.path().join("aligned.apk");
     let list = Command::new(&sdk.zip)
@@ -79,7 +80,7 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
     let signed = stage.join("signed.apk");
     fs::write(&signed, b"last good build").unwrap();
     fs::write(stage.join("app.json"), b"{").unwrap();
-    let error = package(&sdk, &stage, &stage, &signed, None).unwrap_err();
+    let error = package(&sdk, &stage, &stage, &signed, None, None).unwrap_err();
     assert!(error.contains("app.json"), "{error}");
     assert_eq!(fs::read(&signed).unwrap(), b"last good build");
     // Updating an archive can retain old code, even if the staged files have changed.
@@ -93,7 +94,7 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
             .status()
             .unwrap()
             .success());
-        let error = package(&sdk, &stage, &stage, &signed, None).unwrap_err();
+        let error = package(&sdk, &stage, &stage, &signed, None, None).unwrap_err();
         assert!(
             error.contains("unsigned.apk") && error.contains(entry),
             "{error}"
@@ -106,8 +107,33 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
         stage.join("dex/classes3.dex"),
     )
     .unwrap();
-    let error = package(&sdk, &stage, &stage, &signed, None).unwrap_err();
+    let error = package(&sdk, &stage, &stage, &signed, None, None).unwrap_err();
     assert!(error.contains("contiguous"), "{error}");
     assert_eq!(fs::read(signed).unwrap(), b"last good build");
     assert_eq!(fs::read(stage.join("unsigned.apk")).unwrap(), original);
+}
+
+#[cfg(unix)]
+#[test]
+fn seeded_relink_keeps_program_and_rejects_stale_payloads() {
+    use crate::hybrid_verify_tests::{build_zip, compile_android_plan_bytes};
+    let app = |text: &str| {
+        compile_android_plan_bytes(&format!("component App:\n  view:\n    text \"{text}\"\n"))
+    };
+    let bytes = app("Before");
+    let before = (HYBRID_PLAN, bytes.as_slice(), 0);
+    let after = exact_plan::Plan::decode(&app("After")).unwrap();
+    let clean = build_zip(&[before], false);
+    check_plan(&clean, &after).unwrap();
+    for extra in [
+        "classes.dex",
+        "lib/arm64-v8a/other.so",
+        "assets/app.ibc",
+        HYBRID_PLAN,
+    ] {
+        assert!(check_plan(&build_zip(&[before, (extra, b"old", 0)], false), &after).is_err());
+    }
+    let other =
+        compile_android_plan_bytes("component App:\n  view:\n    column:\n      text \"After\"\n");
+    assert!(check_plan(&clean, &exact_plan::Plan::decode(&other).unwrap()).is_err());
 }

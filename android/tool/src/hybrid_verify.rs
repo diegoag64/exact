@@ -639,6 +639,14 @@ fn valid_bundled_asset_rel(name: &str) -> Option<&str> {
     Some(rel)
 }
 
+#[cfg(windows)]
+pub fn bundled_image(name: &str) -> bool {
+    is_bundled_asset(
+        &format!("{BUNDLED_ASSET_PREFIX}{name}"),
+        &BUNDLED_IMAGE_EXTS,
+    )
+}
+
 fn is_bundled_asset(name: &str, extensions: &[&str]) -> bool {
     let Some(rel) = valid_bundled_asset_rel(name) else {
         return false;
@@ -652,7 +660,7 @@ mod package;
 
 /// Sign a plain hybrid stage with a fresh test key and publish only after verification.
 #[cfg(windows)]
-pub use package::{package_hybrid, package_hybrid_to};
+pub use package::{check_resource_plan, package_hybrid, package_hybrid_to};
 
 fn order_dex<T>(dex: &mut [(usize, T)]) -> Result<()> {
     dex.sort_by_key(|item| item.0);
