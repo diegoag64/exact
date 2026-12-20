@@ -32,16 +32,16 @@ fn package(
         "create APK staging directory",
     )?;
     let dir = scratch.path();
-    if let Some(assets) = assets {
+    if assets.is_some() {
         let plan = plan.ok_or("Missing Android plan")?;
-        link(sdk, stage, app, dir, plan, assets)?;
+        link(sdk, stage, app, dir, plan)?;
     } else {
         io(
             fs::copy(stage.join("unsigned.apk"), dir.join("unsigned.apk")),
             "copy linked resources",
         )?;
     }
-    assemble(sdk, stage, dir)?;
+    assemble(sdk, stage, dir, assets)?;
     let key = dir.join("development.p12");
     development_key(sdk, &key, "365")?;
     let apk = sign_aligned(sdk, dir, &key)?;
@@ -56,7 +56,7 @@ fn package(
     Ok(sizes)
 }
 
-fn assemble(sdk: &Sdk, stage: &Path, dir: &Path) -> Result<()> {
+fn assemble(sdk: &Sdk, stage: &Path, dir: &Path, assets: Option<&Path>) -> Result<()> {
     io(stage_payload(stage, dir), "stage hybrid APK inputs")?;
     // aapt -u keeps extra entries and can skip replacements based on timestamps.
     let aapt = || sdk.command(&sdk.zip);
@@ -73,12 +73,13 @@ fn assemble(sdk: &Sdk, stage: &Path, dir: &Path) -> Result<()> {
     }
     let library = dir.join("payload").join(HYBRID_LIB);
     crate::build::strip_library(sdk, &dir.join("host.so"), &library)?;
-    // Only package mode honors -0 for memory-mapped libraries.
+    // Windows AAPT2 -A writes backslashes in nested asset names. Package mode uses slashes.
     run(
         aapt()
             .current_dir(dir)
-            .args(["package", "-u", "-0", "dex", "-0", "so"])
-            .args(["-F", "unsigned.apk", "payload"]),
+            .args(["package", "-u", "-0", "dex", "-0", "so", "-0", "plan"])
+            .args(["-F", "unsigned.apk", "payload"])
+            .args(assets),
         "store DEX and libraries",
     )?;
     check_hybrid_entries(&dir.join("unsigned.apk"))?;
@@ -107,14 +108,7 @@ fn stage_payload(stage: &Path, dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn link(
-    sdk: &Sdk,
-    stage: &Path,
-    app: &Path,
-    dir: &Path,
-    plan: &exact_plan::Plan,
-    assets: &Path,
-) -> Result<()> {
+fn link(sdk: &Sdk, stage: &Path, app: &Path, dir: &Path, plan: &exact_plan::Plan) -> Result<()> {
     check_resource_plan(stage, plan)?;
     let opts = HybridVerifyOptions {
         app_dir: Some(app.into()),
@@ -140,9 +134,7 @@ fn link(
             .current_dir(dir)
             .args(["link", "-I"])
             .arg(&sdk.jar)
-            .args(["--manifest", "AndroidManifest.xml", "-A"])
-            .arg(assets)
-            .args(["-0", ".plan", "-o", "unsigned.apk"]),
+            .args(["--manifest", "AndroidManifest.xml", "-o", "unsigned.apk"]),
         "link Android resources",
     )
     .map(drop)

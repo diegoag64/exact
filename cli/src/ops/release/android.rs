@@ -39,15 +39,16 @@ fn admit(app: &Path, plan: &exact_plan::Plan) -> Result<(), String> {
 }
 
 pub(super) fn stage(app: &Path, dir: &Path, plan: &exact_plan::Plan) -> Result<PathBuf, String> {
-    let assets = dir.join("assets");
-    fs::create_dir(&assets).map_err(|e| e.to_string())?;
+    let payload = dir.join("resources");
+    let assets = payload.join("assets");
+    fs::create_dir_all(&assets).map_err(|e| e.to_string())?;
     fs::write(assets.join("app.plan"), plan.encode()).map_err(|e| e.to_string())?;
     let input = app.join("assets");
     if link::plan_uses_images(plan) && input.try_exists().map_err(|e| e.to_string())? {
         copy_images(&input, &assets.join("app_assets"))
             .map_err(|e| format!("Stage Android images: {e}"))?;
     }
-    Ok(assets)
+    Ok(payload)
 }
 
 pub(super) fn copy_images(src: &Path, dest: &Path) -> std::io::Result<()> {
