@@ -168,13 +168,9 @@ fn check_plan(bytes: &[u8], plan: &exact_plan::Plan) -> Result<()> {
         index += length;
         match item.name {
             HYBRID_PLAN if !found && item.method == 0 => {
-                use exact_core_plan::presentation::literals::interface;
+                use exact_core_plan::presentation::literals::text_interface;
                 let old = exact_plan::Plan::decode(item.data).map_err(|e| e.to_string())?;
-                // Keep code and linked styles fixed even when the presentation interface permits edits.
-                if old.code != plan.code
-                    || interface(&old)? != interface(plan)?
-                    || exact_core_link::linked_styles(&old) != exact_core_link::linked_styles(plan)
-                {
+                if old.code != plan.code || text_interface(&old)? != text_interface(plan)? {
                     return Err("Restage the Android host after a plan change.".into());
                 }
                 found = true;

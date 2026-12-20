@@ -52,8 +52,9 @@ pub(super) fn stage(app: &Path, dir: &Path, plan: &exact_plan::Plan) -> Result<P
 
 pub(super) fn copy_images(src: &Path, dest: &Path) -> std::io::Result<()> {
     // Junctions and other reparse points can also lead outside the app.
+    const HIDDEN: u32 = 0x2;
     const REPARSE_POINT: u32 = 0x400;
-    if src.symlink_metadata()?.file_attributes() & REPARSE_POINT != 0 {
+    if src.symlink_metadata()?.file_attributes() & (HIDDEN | REPARSE_POINT) != 0 {
         return Ok(());
     }
     for item in fs::read_dir(src)? {
@@ -64,7 +65,7 @@ pub(super) fn copy_images(src: &Path, dest: &Path) -> std::io::Result<()> {
             .to_str()
             .ok_or(std::io::ErrorKind::InvalidData)?;
         let meta = path.symlink_metadata()?;
-        if name.starts_with('.') || meta.file_attributes() & REPARSE_POINT != 0 {
+        if name.starts_with('.') || meta.file_attributes() & (HIDDEN | REPARSE_POINT) != 0 {
             continue;
         }
         if meta.is_dir() {
