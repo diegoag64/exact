@@ -283,7 +283,10 @@ fn hybrid_verify_accepts_plain_and_asset_backed_world_apks() {
         .unwrap_err()
         .contains("SceneOverflowIndex"));
     let reveal = include_str!("../../../engine/core-engine/tests/fixtures/nested-reveal.contract");
-    verify(overflow, &compile_android_plan_bytes(reveal)).unwrap();
+    let reveal = compile_android_plan_bytes(reveal);
+    verify("Lexact/android/SceneOverflowIndex;", &reveal).unwrap();
+    let missing = verify("Lexact/android/ExactActivity;", &reveal).unwrap_err();
+    assert!(missing.contains("SceneOverflowIndex"), "{missing}");
     let sizes = verify("Lexact/android/ExactActivity;", minimal_plan_bytes()).unwrap();
     assert_eq!(sizes.surface_library, 0);
     assert_eq!(sizes.shaders, 0);

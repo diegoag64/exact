@@ -1219,11 +1219,17 @@ pub(crate) fn verify_hybrid_with(
             }
         }
     } else {
+        const OVERFLOW_INDEX: &str = "exact.android.SceneOverflowIndex";
         let reveals = exact_core_link::plan_uses_element_scroll(&decoded_plan);
+        if reveals && !dex_classes.contains(OVERFLOW_INDEX) {
+            return Err(format!(
+                "Element scrolling requires DEX class {OVERFLOW_INDEX}"
+            ));
+        }
         let leaked = dex_classes.iter().find(|c| {
             let outer = c.split_once('$').map_or(c.as_str(), |(name, _)| name);
             match outer {
-                "exact.android.SceneOverflowIndex" | "exact.android.SceneOverflowKt" => !reveals,
+                OVERFLOW_INDEX | "exact.android.SceneOverflowKt" => !reveals,
                 // Call-only Kotlin libraries share the module API with native views.
                 NATIVE_VIEW_MODULE_CLASS
                 | NATIVE_VIEW_INSTANCE_CLASS
