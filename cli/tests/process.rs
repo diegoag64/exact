@@ -2,7 +2,6 @@
 //! verb, `--json` prints one envelope on stdout, and a refusal for a
 //! terminal goes to stderr (LLP 1172.010 E6).
 
-#[cfg(unix)]
 #[path = "support/android.rs"]
 mod android;
 
@@ -757,7 +756,7 @@ fn web_check_uses_the_selected_entry_and_unsaved_source() {
 #[test]
 fn android_setup_and_build_use_the_selected_sdk_platform() {
     let scratch = tempfile::tempdir().unwrap();
-    let sdk = scratch.path().join("sdk");
+    let sdk = scratch.path().join("Android SDK");
     std::fs::create_dir(&sdk).unwrap();
     let command = |args: &[&str]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_exact"));
@@ -766,7 +765,6 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
             .env_remove("EXACT_TOOLCHAIN_ROOT")
             .env("ANDROID_HOME", &sdk)
             .args(args);
-        #[cfg(unix)]
         android::configure(&mut command, scratch.path());
         command
     };
@@ -821,8 +819,15 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
     let platform = sdk.join("platforms/android-36");
     std::fs::create_dir_all(&platform).unwrap();
     std::fs::write(platform.join("android.jar"), []).unwrap();
-    #[cfg(unix)]
-    android_builder_prerequisites(scratch.path(), &sdk, &run);
+    let tools = android::install(scratch.path(), &sdk);
+    let installed = command(&["setup", "--check", "--json"])
+        .env("EXACT_TOOLCHAIN_ROOT", scratch.path())
+        .output()
+        .unwrap();
+    assert!(installed.status.success());
+    let setup: serde_json::Value = serde_json::from_slice(&installed.stdout).unwrap();
+    assert_eq!(setup["result"]["targets"]["android"]["ready"], true);
+    android_builder_prerequisites(scratch.path(), &tools, &run);
     assert_eq!(
         run(&["setup", "--check"]).1["result"]["targets"]["android"]["ready"],
         true
@@ -839,25 +844,25 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
     prepared();
     std::fs::rename(platform, sdk.join("platforms/android-37")).unwrap();
     prepared();
-    #[cfg(unix)]
     assert!(!scratch.path().join("jdk/invoked").exists());
 }
 
 /// Lays out what the Android builder resolves, as executables that fail if run.
 /// With one piece missing at a time, setup names it with its fix, and a build
 /// refuses before it compiles anything.
-#[cfg(unix)]
 fn android_builder_prerequisites(
     root: &std::path::Path,
-    sdk: &std::path::Path,
+    tools: &[(std::path::PathBuf, &str)],
     run: &dyn Fn(&[&str]) -> (i32, serde_json::Value),
 ) {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let pin: toml::Value = toml::from_str(include_str!("../../rust-toolchain.toml")).unwrap();
     let channel = pin["toolchain"]["channel"].as_str().unwrap();
-    let tools = android::install(root, sdk);
     let arch = std::env::consts::ARCH;
-    let host = if cfg!(target_os = "macos") {
+    let host = if cfg!(windows) {
+        "pc-windows-msvc"
+    } else if cfg!(target_os = "macos") {
         "apple-darwin"
     } else {
         "unknown-linux-gnu"
@@ -893,10 +898,16 @@ fn android_builder_prerequisites(
     std::fs::create_dir_all(android_std.parent().unwrap()).unwrap();
     std::fs::write(android_std, "").unwrap();
     for (path, fix) in tools {
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        #[cfg(windows)]
+        std::fs::rename(path, path.with_extension("off")).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let remedy = remedy();
-        assert!(remedy.contains(fix), "{remedy}");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(remedy.contains(*fix), "{remedy}");
+        #[cfg(windows)]
+        std::fs::rename(path.with_extension("off"), path).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 }
 
