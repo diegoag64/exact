@@ -820,13 +820,21 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
     std::fs::create_dir_all(&platform).unwrap();
     std::fs::write(platform.join("android.jar"), []).unwrap();
     let tools = android::install(scratch.path(), &sdk);
-    let installed = command(&["setup", "--check", "--json"])
-        .env("EXACT_TOOLCHAIN_ROOT", scratch.path())
-        .output()
-        .unwrap();
-    assert!(installed.status.success());
-    let setup: serde_json::Value = serde_json::from_slice(&installed.stdout).unwrap();
-    assert_eq!(setup["result"]["targets"]["android"]["ready"], true);
+    let installed = |bin: &str| {
+        let output = command(&["setup", "--check", "--json"])
+            .env("EXACT_TOOLCHAIN_ROOT", scratch.path())
+            .env("PATH", scratch.path().join(bin))
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let mut setup: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        setup["result"]["targets"]["android"].take()
+    };
+    let missing_zip = installed("empty");
+    assert_eq!(missing_zip["ready"], false, "{missing_zip}");
+    let remedy = missing_zip["remedy"].as_str().unwrap();
+    assert!(remedy.contains("install zip"), "{remedy}");
+    assert_eq!(installed("bin")["ready"], true);
     android_builder_prerequisites(scratch.path(), &tools, &run);
     assert_eq!(
         run(&["setup", "--check"]).1["result"]["targets"]["android"]["ready"],
@@ -868,7 +876,6 @@ fn android_builder_prerequisites(
         "unknown-linux-gnu"
     };
     let toolchain = root.join(format!("rustup/toolchains/{channel}-{arch}-{host}"));
-    android::executable(&root.join("bin/cargo"));
     for name in ["cargo", "rustc"] {
         android::executable(&toolchain.join("bin").join(name));
     }
@@ -879,6 +886,9 @@ fn android_builder_prerequisites(
         assert_eq!(android["ready"], false, "{android}");
         android["remedy"].as_str().unwrap().to_owned()
     };
+    let cargo = remedy();
+    assert!(cargo.contains("install cargo"), "{cargo}");
+    android::executable(&root.join("bin/cargo"));
     let target = format!("rustup target add --toolchain {channel} aarch64-linux-android");
     let missing = remedy();
     assert!(missing.contains(&target), "{missing}");
