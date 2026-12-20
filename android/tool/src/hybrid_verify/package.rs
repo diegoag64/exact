@@ -44,9 +44,8 @@ fn package(
     assemble(sdk, stage, dir, assets)?;
     let key = dir.join("development.p12");
     development_key(sdk, &key, "365")?;
-    let apk = sign_aligned(sdk, dir, &key)?;
     let opts = HybridVerifyOptions {
-        apk,
+        apk: sign_aligned(sdk, dir, &key)?,
         app_dir: Some(app.into()),
         unstripped_android: Some(dir.join("host.so")),
         ..HybridVerifyOptions::for_host_pack(plan)
@@ -78,6 +77,8 @@ fn assemble(sdk: &Sdk, stage: &Path, dir: &Path, assets: Option<&Path>) -> Resul
         aapt()
             .current_dir(dir)
             .args(["package", "-u", "-0", "dex", "-0", "so", "-0", "plan"])
+            // Staging already filtered the assets. AAPT defaults also drop _* and CVS directories.
+            .args(["--ignore-assets", "!.git"])
             .args(["-F", "unsigned.apk", "payload"])
             .args(assets),
         "store DEX and libraries",

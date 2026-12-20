@@ -54,9 +54,12 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
     let dir = tempfile::tempdir_in(&stage).unwrap();
     fs::write(dir.path().join("unsigned.apk"), &original).unwrap();
     let resources = stage.join("resources");
-    let image = "assets/app_assets/icons/card.png";
-    fs::create_dir_all(resources.join(image).parent().unwrap()).unwrap();
-    fs::write(resources.join(image), b"replacement").unwrap();
+    let images = ["icons", "_shared", "CVS"].map(|dir| format!("assets/app_assets/{dir}/card.png"));
+    for image in &images {
+        let path = resources.join(image);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"replacement").unwrap();
+    }
     assemble(&sdk, &stage, dir.path(), Some(&resources)).unwrap();
     let apk = dir.path().join("aligned.apk");
     let list = Command::new(&sdk.zip)
@@ -74,7 +77,12 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
             "{entries}"
         );
     }
-    assert!(entries.contains(image), "{entries}");
+    for image in images {
+        assert!(
+            entries.lines().any(|line| line.ends_with(&image)),
+            "missing {image} in {entries}"
+        );
+    }
     assert!(!entries.contains("private.so") && !entries.contains("debug.txt"));
     assert!(Command::new(&sdk.zipalign)
         .args(["-c", "-P", "16", "4"])
