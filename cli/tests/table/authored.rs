@@ -1,30 +1,28 @@
 use super::{finding, finding_sites, run, Files};
 
 #[test]
-fn android_refuses_element_reveals_and_file_inputs_but_keeps_list_seeks() {
-    let source = br#"component App
-  action next
-    scrollIntoView("end")
-    scrollIntoView("feed", 19)
-  view
-    column
-      button "Next" press=next
-      input type="file" aria-label="Attach"
-      text "End" id="end"
-      list id="feed" virtualized=true estimated-item-height=36 height=180
-        for i in range(20) key=i
-          text `Item ${i}`
-"#;
+fn android_accepts_both_reveals_and_still_locates_an_unsupported_file_input() {
+    let plain = include_str!("../../../engine/core-engine/tests/fixtures/nested-reveal.contract");
+    let mixed = include_str!("../../../semantics/corpus/actions/scroll-into-view.contract");
+    let file = format!("{plain}      input type=\"file\" aria-label=\"Attach\"\n");
+    let grants = br#"{"app":{"id":"example.scroll","name":"Scroll"},"grants":["clipboard.write"]}"#;
     for command in [
         "exact check android",
         "exact build android --profile app-drop --plan",
     ] {
-        let (out, _) = run(command, &[("app.contract", source)]);
+        for app in [plain, mixed] {
+            let (out, _) = run(
+                command,
+                &[("app.contract", app.as_bytes()), ("app.json", grants)],
+            );
+            assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        }
+        let (out, _) = run(command, &[("app.contract", file.as_bytes())]);
+        assert!(finding(&out, "command.scrollIntoView").is_none());
         assert_eq!(
-            finding_sites(&out, "command.scrollIntoView"),
-            [("app.contract", 3)]
+            finding_sites(&out, "input.file"),
+            [("app.contract", plain.lines().count() + 1)]
         );
-        assert_eq!(finding_sites(&out, "input.file"), [("app.contract", 8)]);
     }
 }
 

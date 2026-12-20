@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn android_host_pack_requires_plain_contract_during_admission() {
+    let views = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../android/hybrid/tests/fixtures/native-views-demo");
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        "component App:\n  resource greeting = greet() as shape string else empty()\n  view:\n    text greeting\n",
+    )
+    .unwrap();
+    for (root, reason) in [
+        (app.path(), "app sources"),
+        (views.as_path(), "native views"),
+    ] {
+        let mut args = ["build", "android", "--plan"].map(String::from).to_vec();
+        let check = |args: &[String]| {
+            let (_, request) = crate::parse::parse(&crate::grammar(), args, root).unwrap();
+            crate::ops::check::check_source(&request, "app.contract", false, None).findings
+        };
+        let ordinary = check(&args);
+        assert!(ordinary.is_empty(), "{ordinary:?}");
+        args.extend(["--host-pack".into(), "stage".into()]);
+        let packed = check(&args);
+        assert!(
+            packed.iter().any(|d| d.message.contains(reason)),
+            "{reason}: {packed:?}"
+        );
+    }
+}
+
+#[test]
 fn migration_locates_only_child_tasks_that_need_a_root_timer() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -96,6 +126,53 @@ fn macos_sdk_accepts_a_versioned_xcode_bundle_or_its_developer_directory() {
     assert!(!has_macos_sdk(&bundle));
     std::fs::create_dir(sdks.join("MacOSX.sdk")).unwrap();
     assert!(has_macos_sdk(&bundle) && has_macos_sdk(&developer));
+}
+
+#[test]
+fn xcode_selection_reason_fits_its_source_and_the_installed_xcode() {
+    use DeveloperSource::*;
+    let tools = Path::new("/Library/Developer/CommandLineTools");
+    for source in [Environment, XcodeSelect] {
+        for xcode_ready in [true, false] {
+            let text = xcode_selection_reason(tools, source, xcode_ready);
+            assert!(text.contains(&format!("selects {tools:?}.")), "{text}");
+            // DEVELOPER_DIR overrides any xcode-select choice for the process.
+            assert_eq!(text.contains("sudo xcode-select -s"), source == XcodeSelect);
+            assert_eq!(text.contains(XCODE), xcode_ready, "{text}");
+            assert_eq!(text.contains("Install Xcode"), !xcode_ready, "{text}");
+        }
+    }
+    let text = xcode_selection_reason(Path::new(XCODE), Default, false);
+    assert!(text.contains("none is selected and \"/Applications/Xcode.app\" has no macOS SDK"));
+    assert!(
+        text.contains("Install Xcode if this Mac has none"),
+        "{text}"
+    );
+    let text = xcode_selection_reason(Path::new("/tmp/a\nb"), Environment, true);
+    assert!(
+        !text.contains('\n') && text.contains(r#""/tmp/a\nb""#),
+        "{text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn developer_dir_follows_the_variable_then_the_xcode_select_link() {
+    use DeveloperSource::*;
+    let tmp = tempfile::tempdir().unwrap();
+    let (link, tools) = (tmp.path().join("link"), tmp.path().join("CommandLineTools"));
+    let chosen = |variable: Option<&str>| select_developer_dir(variable.map(Into::into), &link);
+    assert_eq!(chosen(None), (XCODE.into(), Default));
+    // A dangling link still names the directory it selects.
+    std::os::unix::fs::symlink(&tools, &link).unwrap();
+    for variable in [None, Some("")] {
+        let (dir, source) = chosen(variable);
+        assert_eq!((dir.as_path(), source), (link.as_path(), XcodeSelect));
+        assert_eq!(shown_developer_dir(dir, source), tools);
+    }
+    let (dir, source) = chosen(Some(link.to_str().unwrap()));
+    assert_eq!(source, Environment);
+    assert_eq!(shown_developer_dir(dir, source), link);
 }
 
 pub(super) fn development_driver(cwd: &Path) -> impl Fn() -> std::process::Command + 'static {

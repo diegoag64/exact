@@ -4,6 +4,9 @@ use exact_engine_api::{SafeAreaInsets, DEFAULT_VIEWPORT};
 #[cfg(any(exact_list_reveals, exact_field_commands))]
 mod wire;
 
+#[cfg(any(exact_android_canvas, not(exact_list_reveals)))]
+const NESTED: &str =
+    include_str!("../../../engine/core-engine/tests/fixtures/nested-reveal.contract");
 const CHAPTERS: &str = r#"component App:
   state selected = "none"
   action jump:
@@ -30,36 +33,24 @@ const CHAPTERS: &str = r#"component App:
 
 #[cfg(all(exact_native, exact_android_canvas))]
 #[test]
-fn only_a_keyed_seek_selects_the_android_list_presenter() {
+fn android_selects_the_presenters_its_actions_use() {
+    let browse = r#"component App:
+  view:
+    column:
+      input id="query" aria-label="Search"
+      text "scrollIntoView"
+      list virtualized=true estimated-item-height=250 height=350:
+        for i in range(6) key=i:
+          text i.toString()
+"#;
     for (app, reveals, fields) in [
+        (NESTED, true, false),
         (CHAPTERS, true, false),
         (SEARCH, false, true),
-        (
-            r#"component App:
-  view:
-    input id="query" aria-label="Search"
-"#,
-            false,
-            false,
-        ),
-        (
-            r#"component App:
-  view:
-    list virtualized=true estimated-item-height=250 height=350:
-      for i in range(6) key=i:
-        text i.toString()
-"#,
-            false,
-            false,
-        ),
-        (
-            "component App:\n  view:\n    text \"Hello\"\n",
-            false,
-            false,
-        ),
+        (browse, false, false),
     ] {
         let plan = contract::compile(app).unwrap();
-        assert_eq!(exact_core_plan::list_seek_required(&plan), reveals);
+        assert_eq!(exact_core_link::plan_uses_element_scroll(&plan), reveals);
         assert_eq!(exact_core_link::plan_uses_field_commands(&plan), fields);
         let source = exact_core_link::emit(&plan).unwrap();
         let mask: u32 = source
@@ -77,10 +68,12 @@ fn only_a_keyed_seek_selects_the_android_list_presenter() {
             reveals || fields
         );
     }
-}
-
-fn boot() -> Result<Session, String> {
-    boot_app(CHAPTERS)
+    let relative = NESTED.replace(
+        r#"scrollIntoView("item", block="nearest")"#,
+        r#"scrollBy("outer", 0, 16)"#,
+    );
+    let error = exact_core_link::emit(&contract::compile(&relative).unwrap()).unwrap_err();
+    assert!(error.contains("command.scrollBy"), "{error}");
 }
 
 fn boot_app(source: &str) -> Result<Session, String> {
@@ -97,39 +90,44 @@ fn boot_plan(plan: &exact_plan::Plan) -> Result<Session, String> {
     )
 }
 
+#[cfg(exact_list_reveals)]
+fn mount(source: &str) -> (Session, wire::Mirror) {
+    let mut session = boot_app(source).unwrap();
+    let mut scene = wire::Mirror::default();
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    (session, scene)
+}
+
+#[cfg(all(exact_android_canvas, exact_list_reveals))]
 #[test]
-fn the_list_presenter_does_not_admit_element_reveals() {
-    let mixed = CHAPTERS.replace(r#"selected = "five""#, "scrollIntoView(\"chapters\")");
-    let elements = CHAPTERS
-        .lines()
-        .map(|line| {
-            if line.contains(r#"scrollIntoView("chapters","#) {
-                r#"    scrollIntoView("chapters")"#
-            } else {
-                line
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    for app in [&mixed, &elements] {
-        let message = boot_app(app).err().expect("unsupported element reveal");
-        assert!(message.contains("only keyed scrollIntoView"), "{message}");
-        #[cfg(all(exact_native, exact_android_canvas))]
-        {
-            let plan = contract::compile(app).unwrap();
-            let message = exact_core_link::emit(&plan)
-                .err()
-                .expect("unsupported product reveal");
-            assert!(message.contains("only keyed scrollIntoView"), "{message}");
-        }
-    }
+fn a_press_reveals_an_offscreen_element_in_a_plain_scroll() {
+    let (mut session, mut scene) = mount(NESTED);
+    let port = scene.by_test_id("across").unwrap();
+    let target = scene.by_test_id("leaf").unwrap();
+    assert!(!scene.nodes[&port].windowed);
+    let [left, _, width, _] = scene.absolute(port);
+    assert!(scene.absolute(target)[0] >= left + width);
+
+    press(&mut session, &scene, "jump");
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(
+        scene.reveals,
+        [
+            [target, 0, 0, 10 * 64, 0, 0],
+            [port, 0, 0, 5 * 64, 0, 0],
+            [target, 1, 1, 2, 0, 0]
+        ]
+    );
+    assert!(session.take_delta().is_none());
 }
 
 #[cfg(not(exact_list_reveals))]
 #[test]
-fn an_unlinked_host_refuses_a_seek_before_it_can_paint_a_spacer() {
-    let message = boot().err().expect("unlinked list reveal");
-    assert!(message.contains("exact_list_reveals"), "{message}");
+fn an_unlinked_host_refuses_both_reveals_before_first_paint() {
+    for source in [NESTED, CHAPTERS] {
+        let message = boot_app(source).err().expect("unlinked reveal");
+        assert!(message.contains("exact_list_reveals"), "{message}");
+    }
 }
 
 #[cfg(any(exact_list_reveals, exact_field_commands))]
@@ -141,9 +139,7 @@ fn press(session: &mut Session, scene: &wire::Mirror, name: &str) {
 #[cfg(exact_list_reveals)]
 #[test]
 fn each_reveal_names_a_row_in_its_own_frame_even_without_a_scene_change() {
-    let mut session = boot().unwrap();
-    let mut scene = wire::Mirror::default();
-    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    let (mut session, mut scene) = mount(CHAPTERS);
     assert!(scene.reveals.is_empty());
     let list = scene.by_test_id("chapters").unwrap();
     for (action, key, top, mode) in [
@@ -191,6 +187,7 @@ fn the_canvas_receives_scroll_padding_only_for_aligned_reveals() {
     let mut scene = wire::Mirror::default();
     scene.apply(&session.take_and_acknowledge_delta().unwrap());
     let list = scene.by_test_id("chapters").unwrap();
+    assert!(scene.nodes[&list].windowed);
     press(&mut session, &scene, "instant");
     scene.apply(&session.take_and_acknowledge_delta().unwrap());
     let &[insets, [row, 1, 0, 3, 0, 0]] = scene.reveals.as_slice() else {
@@ -229,9 +226,7 @@ fn the_first_scroll_report_keeps_the_revealed_chapter_at_the_start() {
             text chapter testId=chapter
 "#
         );
-        let mut session = boot_app(&source).unwrap();
-        let mut scene = wire::Mirror::default();
-        scene.apply(&session.take_and_acknowledge_delta().unwrap());
+        let (mut session, mut scene) = mount(&source);
         // Placement measures two 240-point viewports before the first frame.
         // Without it the list opens with the five authored rows.
         let mounted = if cfg!(exact_android_placement) {
@@ -267,9 +262,7 @@ fn the_first_scroll_report_keeps_the_revealed_chapter_at_the_start() {
 #[cfg(exact_list_reveals)]
 #[test]
 fn a_refused_mounted_row_command_is_not_replayed_on_recovery() {
-    let mut session = boot().unwrap();
-    let mut scene = wire::Mirror::default();
-    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    let (mut session, mut scene) = mount(CHAPTERS);
     press(&mut session, &scene, "instant");
     scene.apply(&session.take_and_acknowledge_delta().unwrap());
     press(&mut session, &scene, "restore");

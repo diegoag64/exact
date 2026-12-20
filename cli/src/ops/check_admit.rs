@@ -238,10 +238,6 @@ pub(super) fn host_finding(
     diag
 }
 
-pub(super) fn element_reveal(name: &str, argc: u64) -> bool {
-    name == "scrollIntoView" && argc == 4
-}
-
 pub(super) fn refusal_ranges(
     ctx: &AdmissionContext<'_>,
     key: Option<&str>,
@@ -342,9 +338,6 @@ fn ranges_for_key(
             ins.op == Opcode::Command
                 && match name {
                     "openURL.reply" => called == "openURL" && ins.args[1] == 2,
-                    "scrollIntoView" if ctx.host == "android" => {
-                        element_reveal(called, ins.args[1])
-                    }
                     _ => called == name,
                 }
         };

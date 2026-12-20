@@ -38,6 +38,7 @@ internal fun testListReveals(emptyScene: () -> ByteBuffer) {
     requireThrows("truncated reveal") { commands(intArrayOf(2, 1, 0)) }
     requireThrows("invalid offset") { commands(intArrayOf(2, 2, Float.NaN.toBits(), 0, 0, 0)) }
     testListRevealScrollWrites()
+    testSmoothRevealStart()
 }
 
 private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
@@ -153,13 +154,13 @@ private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
     // A vertical row can also reveal its list inside a horizontal strip.
     list.x = 450f
     outer.contentWidth = 1200f
-    outer.reportsScrollX = true
+    outer.scrollFlags = 2
     val offsets = mutableListOf<Float>()
     scene.revealRows(commands(arrayOf(align(0))), false, 0, {}, 0, {}) { owner, x, y, _ ->
         if (owner.moveScroll(x, y)) offsets.add(owner.reportOffset)
     }
     requireHybridEquals(listOf(1015f, 450f), offsets, "each owner reports its own axis")
-    outer.reportsScrollX = false
+    outer.scrollFlags = 0
     outer.flags = FLAG_SCROLLS or FLAG_COVERED
     check(end() == null)
     outer.flags = FLAG_SCROLLS
@@ -191,11 +192,11 @@ private fun testListRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) {
     requireHybridEquals(0, pending.nextDeferred(deferred, list.generation, false, 1, defer = false), "settle clears its own drag")
     requireHybridEquals(3, pending.nextDeferred(1, list.generation, false, 3, defer = true), "another deferred report queues the old owner")
     check(scene.takePendingScroll(pending, 0) === list)
-    outer.reportsScrollX = true
+    outer.scrollFlags = 2
     pending.nextDeferred(3, outer.generation, true, 1, defer = true)
     check(scene.takePendingScroll(pending, 0) === outer)
     pending.nextDeferred(3, outer.generation, true, 1, defer = true)
-    outer.reportsScrollX = false
+    outer.scrollFlags = 0
     check(scene.takePendingScroll(pending, 0) == null && pending.isEmpty())
     fun checkHiddenOwner() {
         pending[1] = list.generation to false
@@ -282,8 +283,9 @@ private fun testSheetRevealMoves(commands: (Array<out IntArray>) -> ByteBuffer) 
     requireHybridEquals(2, moves.size, "a reveal from another canvas leaves the sheet alone")
 }
 
-private fun testListRevealScrollWrites() {
+internal class ScrollFrames {
     val scene = SceneState()
+
     fun publish(
         revision: Long, geometry: Int, left: Float? = null, top: Float? = null,
         whole: Boolean = revision == 1L, generation: Int = 1,
@@ -297,11 +299,15 @@ private fun testListRevealScrollWrites() {
         buf.putFloat(0f).putFloat(0f).putFloat(240f).putFloat(120f).put(geometry.toByte())
         if (left != null) buf.putFloat(left)
         if (top != null) buf.putFloat(top)
+        // Both axes can move. The action receives just the authored axis.
         buf.putFloat(720f).putFloat(600f).putFloat(Float.POSITIVE_INFINITY).putFloat(Float.NEGATIVE_INFINITY)
         repeat(4) { buf.putInt(0) }
         scene.applyDelta(buf.array().copyOf(buf.position()))
         return checkNotNull(scene.nodes[1])
     }
+}
+
+private fun testListRevealScrollWrites() = with(ScrollFrames()) {
     fun takeWrite(root: Int = 0): Float? {
         val pending = scene.queueScrollWrites(null, root) ?: return null
         return scene.takePendingScroll(pending, root)?.reportOffset
@@ -362,4 +368,17 @@ private fun testListRevealScrollWrites() {
     publish(11, 8, top = 120f)
     publish(12, 10, top = 120f)
     check(takeWrite() == null) { "a pending top must not report the untouched left" }
+}
+
+private fun testSmoothRevealStart() = with(ScrollFrames()) {
+    val scroller = android.widget.OverScroller(null)
+    fun start(revision: Long, geometry: Int): Pair<Float, Float> {
+        val port = publish(revision, geometry)
+        port.moveScroll(40f, 440f)
+        startListScroll(scroller, port, 400f, 20f, 2f)
+        requireHybridEquals(800 to 40, scroller.finalX to scroller.finalY, "same landing in device pixels")
+        return port.scrollX to port.scrollY
+    }
+    requireHybridEquals(340f to 50f, start(1, 128), "approach within the new row window")
+    requireHybridEquals(40f to 440f, start(2, 0), "plain scroller starts where the reader left it")
 }

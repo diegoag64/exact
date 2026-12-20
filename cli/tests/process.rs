@@ -4,6 +4,8 @@
 
 #[path = "support/android.rs"]
 mod android;
+#[path = "process/android_host_pack.rs"]
+mod android_host_pack;
 
 use std::process::Command;
 
@@ -868,147 +870,52 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
         assert_eq!(status, 0);
         assert_eq!(build["result"]["build_mode"], "local-android-sdk");
         assert_eq!(build["result"]["state"], "prepared");
+        build
     };
     prepared();
     std::fs::rename(platform, sdk.join("platforms/android-37")).unwrap();
-    prepared();
+    assert_eq!(prepared()["findings"], serde_json::json!([]));
+    #[cfg(unix)]
+    assert!(direct_build_warnings(scratch.path()).is_empty());
+
+    std::fs::write(scratch.path().join("delivery.json"), "{}").unwrap();
+    let plan = prepared();
+    let [warning] = plan["findings"].as_array().unwrap().as_slice() else {
+        panic!("expected one warning: {plan}");
+    };
+    assert_eq!(warning["id"], "check.warning");
+    assert_eq!(warning["actual"], "delivery.json");
+    let message = warning["message"].as_str().unwrap();
+    assert!(message.contains("signed updates") && message.contains("app.md"));
+
+    let (status, refused) = run(&["build", "android", "--strict"]);
+    assert_eq!(status, 1, "{refused}");
+    assert_eq!(refused["findings"], plan["findings"]);
+    assert_eq!(refused["artifacts"], serde_json::json!([]));
+    assert!(!scratch.path().join(".exact").exists());
     assert!(!scratch.path().join("jdk/invoked").exists());
+    #[cfg(unix)]
+    assert_eq!(direct_build_warnings(scratch.path()), [message]);
 }
 
-#[test]
-fn android_host_pack_refuses_unsupported_inputs_before_packaging() {
-    let app = tempfile::tempdir().unwrap();
-    let refuse = |args: &[&str], reason: &str| {
-        let output = Command::new(env!("CARGO_BIN_EXE_exact"))
-            .current_dir(app.path())
-            .args(["build", "android", "--json", "--host-pack", "missing"])
-            .args(args)
-            .output()
-            .unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(output.status.code(), Some(2), "{json}");
-        assert!(
-            json["findings"][0]["message"]
-                .as_str()
-                .unwrap()
-                .contains(reason),
-            "{json}"
-        );
-    };
-    for host in ["android", "web", "ios"] {
-        let result = Command::new(env!("CARGO_BIN_EXE_exact"))
-            .current_dir(app.path())
-            .args(["build", host, "--link-resources", "--json"])
-            .output()
-            .unwrap();
-        assert_eq!(result.status.code(), Some(2));
-        assert!(String::from_utf8(result.stdout)
-            .unwrap()
-            .contains("requires android --host-pack"));
-    }
-    for option in ["--store-input", "--expect"] {
-        refuse(&[option, "input"], "store exports");
-    }
-    if cfg!(windows) {
-        refuse(&["--profile", "app-drop"], "direct profile");
-        refuse(&["--release"], "development build");
-        std::fs::write(
-            app.path().join("app.contract"),
-            include_str!("../../apps/hello/app.contract"),
-        )
+#[cfg(unix)]
+fn direct_build_warnings(app: &std::path::Path) -> Vec<String> {
+    // Use a file as the output directory to stop before any compiler runs.
+    let direct = Command::new("sh")
+        .arg("../android/hybrid/build.sh")
+        .arg(app)
+        .args(["--pkg", "com.exact.test", "--name", "Test"])
+        .arg("--out")
+        .arg(app.join("app.contract/probe.apk"))
+        .output()
         .unwrap();
-        let manifest = app.path().join("app.json");
-        std::fs::write(&manifest, include_bytes!("../../apps/plant-life/app.json")).unwrap();
-        refuse(&["--plan"], "embedded worlds");
-        refuse(&[], "embedded worlds");
-        std::fs::write(manifest, "{}").unwrap();
-        std::fs::write(app.path().join("app.ts"), "").unwrap();
-        refuse(&[], "TypeScript");
-    } else {
-        refuse(&[], "Windows development build");
-    }
-}
-
-#[cfg(windows)]
-#[test]
-#[ignore = "requires the Android SDK, JDK and EXACT_ANDROID_HELLO_STAGE"]
-fn windows_android_host_pack_preserves_last_apk_on_stale_plan() {
-    let pack = std::env::var_os("EXACT_ANDROID_HELLO_STAGE").unwrap();
-    let tmp = tempfile::tempdir().unwrap();
-    let app = tmp.path();
-    let source = include_str!("../../apps/hello/app.contract");
-    std::fs::write(
-        app.join("app.json"),
-        include_bytes!("../../apps/hello/app.json"),
-    )
-    .unwrap();
-    std::fs::write(app.join("app.contract"), source).unwrap();
-    let build = |args: &[&str], exit| {
-        let output = Command::new(env!("CARGO_BIN_EXE_exact"))
-            .current_dir(app)
-            .env_remove("EXACT_TOOLCHAIN_ROOT")
-            .env(
-                "PATH",
-                std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32"),
-            )
-            .args(["build", "android", "--json", "--host-pack"])
-            .arg(&pack)
-            .args(["--out", "APK output"])
-            .args(args)
-            .output()
-            .unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(output.status.code(), Some(exit), "{json}");
-        json
-    };
-    let out = app.join("APK output");
-    assert_eq!(build(&["--plan"], 0)["result"]["state"], "prepared");
-    assert!(!out.exists());
-    let result = build(&[], 0);
-    let path = out.join("app.apk");
-    let apk = std::fs::read(&path).unwrap();
-    assert_eq!(
-        result["artifacts"][0]["revision"],
-        exact_toolchain::digest(&apk)
-    );
-    assert_eq!(result["result"]["signing"], "local-test");
-    std::fs::write(
-        app.join("app.contract"),
-        source.replace("Hello world", "Changed"),
-    )
-    .unwrap();
-    let refused = build(&[], 1);
-    assert_eq!(refused["findings"][0]["id"], "build.android-refused");
-    assert!(refused["findings"][0]["message"]
-        .as_str()
+    assert!(!direct.status.success());
+    String::from_utf8(direct.stderr)
         .unwrap()
-        .contains("app.plan"));
-    assert_eq!(std::fs::read(&path).unwrap(), apk);
-    assert_eq!(
-        build(&["--plan", "--link-resources"], 0)["result"]["state"],
-        "prepared"
-    );
-    build(&["--link-resources"], 0);
-    let rebuilt = std::fs::read(&path).unwrap();
-    assert!(rebuilt.windows(7).any(|bytes| bytes == b"Changed"));
-    std::fs::write(
-        app.join("app.contract"),
-        source.replace("    text ", "    column:\n      text "),
-    )
-    .unwrap();
-    assert_eq!(
-        build(&["--plan", "--link-resources"], 0)["result"]["state"],
-        "blocked"
-    );
-    let changed = build(&["--link-resources"], 1);
-    assert!(
-        changed["findings"][0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("Restage"),
-        "{changed}"
-    );
-    assert_eq!(std::fs::read(path).unwrap(), rebuilt);
+        .lines()
+        .filter_map(|line| line.strip_prefix("warning: "))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Lays out what the Android builder resolves, as executables that fail if run.
@@ -1462,4 +1369,41 @@ fn native_checks_and_authored_tests_bundle_single_file_settings() {
             .unwrap();
         assert!(out.status.success(), "{args:?}: {out:?}");
     }
+}
+
+#[test]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn macos_refusal_names_the_developer_directory_without_the_sdk() {
+    let scratch = tempfile::tempdir().unwrap();
+    let tools = scratch.path().join("CommandLineTools");
+    std::fs::create_dir(&tools).unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .current_dir(scratch.path())
+            .env("DEVELOPER_DIR", &tools)
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap(),
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        )
+    };
+    let (status, setup) = run(&["setup", "--check"]);
+    assert_eq!(status, 0);
+    let remedy = setup["result"]["targets"]["macos"]["remedy"]
+        .as_str()
+        .unwrap();
+    let selected = format!("DEVELOPER_DIR selects {tools:?}.");
+    assert!(remedy.contains(&selected), "{remedy}");
+    let (status, build) = run(&["build", "macos", "--release", "--unsigned"]);
+    assert_eq!(status, 3);
+    assert_eq!(build["findings"][0]["actual"], "setup.xcode-not-selected");
+    assert_eq!(build["findings"][0]["message"], remedy);
+
+    let sdk = tools.join("Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk");
+    std::fs::create_dir_all(sdk).unwrap();
+    let (_, setup) = run(&["setup", "--check"]);
+    assert_eq!(setup["result"]["targets"]["macos"]["ready"], true);
 }
