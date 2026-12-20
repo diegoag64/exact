@@ -38,18 +38,83 @@ fn has_macos_sdk(developer: &Path) -> bool {
     developer.join(sdk).is_dir() || developer.join("Contents/Developer").join(sdk).is_dir()
 }
 
+const XCODE: &str = "/Applications/Xcode.app";
+const XCODE_SELECT_LINK: &str = "/var/db/xcode_select_link";
+
+/// What chose the developer directory. A non-empty `DEVELOPER_DIR` overrides
+/// the `xcode-select` choice, as it does for `xcrun`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeveloperSource {
+    Environment,
+    XcodeSelect,
+    Default,
+}
+
+fn developer_dir() -> (PathBuf, DeveloperSource) {
+    select_developer_dir(
+        std::env::var_os("DEVELOPER_DIR"),
+        Path::new(XCODE_SELECT_LINK),
+    )
+}
+
+fn select_developer_dir(
+    variable: Option<std::ffi::OsString>,
+    link: &Path,
+) -> (PathBuf, DeveloperSource) {
+    match variable.filter(|dir| !dir.is_empty()) {
+        Some(dir) => (dir.into(), DeveloperSource::Environment),
+        None if link.is_symlink() => (link.into(), DeveloperSource::XcodeSelect),
+        None => (XCODE.into(), DeveloperSource::Default),
+    }
+}
+
+/// Names the xcode-select link by its target, as `xcode-select -p` does.
+fn shown_developer_dir(dir: PathBuf, source: DeveloperSource) -> PathBuf {
+    match source {
+        DeveloperSource::XcodeSelect => std::fs::read_link(&dir).unwrap_or(dir),
+        _ => dir,
+    }
+}
+
+/// Explains a missing macOS SDK on an Apple silicon Mac by the directory that
+/// was checked and what selected it. Setup prints it on one line, so the
+/// directory is quoted with its control characters escaped.
+fn xcode_selection_reason(dir: &Path, source: DeveloperSource, xcode_ready: bool) -> String {
+    let found = match source {
+        DeveloperSource::Environment => format!("DEVELOPER_DIR selects {dir:?}"),
+        DeveloperSource::XcodeSelect => format!("xcode-select selects {dir:?}"),
+        DeveloperSource::Default => format!("none is selected and {dir:?} has no macOS SDK"),
+    };
+    let fix = match (source, xcode_ready) {
+        (DeveloperSource::Environment, true) => {
+            format!("Set DEVELOPER_DIR={XCODE}/Contents/Developer.")
+        }
+        (DeveloperSource::Environment, false) => "Install Xcode if this Mac has none, then set DEVELOPER_DIR=<Xcode.app>/Contents/Developer.".to_owned(),
+        (_, true) => format!(
+            "Run with DEVELOPER_DIR={XCODE}/Contents/Developer, or select Xcode for every process with sudo xcode-select -s {XCODE}."
+        ),
+        (_, false) => "Install Xcode if this Mac has none, then run with DEVELOPER_DIR=<Xcode.app>/Contents/Developer or select it with sudo xcode-select -s <Xcode.app>.".to_owned(),
+    };
+    format!("macOS builds need an Xcode developer directory with the macOS SDK, but {found}. {fix}")
+}
+
+/// The matrix gives every host that cannot build macOS one refusal. On an
+/// Apple silicon Mac the cause is the developer directory, so name it.
+fn xcode_not_selected(refusal: exact_toolchain_api::Refusal) -> exact_toolchain_api::Refusal {
+    if TARGET != Target::MacArm64.tag() || refusal.code != "setup.macos-requires-xcode" {
+        return refusal;
+    }
+    let (dir, source) = developer_dir();
+    let shown = shown_developer_dir(dir, source);
+    let reason = xcode_selection_reason(&shown, source, has_macos_sdk(Path::new(XCODE)));
+    exact_toolchain_api::Refusal::new("setup.xcode-not-selected", reason)
+}
+
 fn detect_host_env(target: ReleasePlatform) -> HostEnvironment {
     let has_xcode = cfg!(target_os = "macos")
         && match target {
-            ReleasePlatform::Macos => {
-                let selected = Path::new("/var/db/xcode_select_link");
-                match std::env::var_os("DEVELOPER_DIR").filter(|dir| !dir.is_empty()) {
-                    Some(dir) => has_macos_sdk(Path::new(&dir)),
-                    None if selected.is_symlink() => has_macos_sdk(selected),
-                    None => has_macos_sdk(Path::new("/Applications/Xcode.app")),
-                }
-            }
-            ReleasePlatform::Ios => Path::new("/Applications/Xcode.app").exists(),
+            ReleasePlatform::Macos => has_macos_sdk(&developer_dir().0),
+            ReleasePlatform::Ios => Path::new(XCODE).exists(),
             _ => false,
         };
     let has_android_sdk = target == ReleasePlatform::Android
@@ -75,7 +140,8 @@ fn plan_host(
     platform: ReleasePlatform,
     stage: Option<&Path>,
 ) -> exact_toolchain_api::Result<HostBuildMode> {
-    let mode = plan_host_target(current_target(), platform, detect_host_env(platform))?;
+    let mode = plan_host_target(current_target(), platform, detect_host_env(platform))
+        .map_err(xcode_not_selected)?;
     if platform == ReleasePlatform::Android {
         let from_source = stage.is_none() && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none();
         let unavailable =
@@ -678,7 +744,16 @@ fn build_mobile(
             return host_unavailable(e);
         }
     }
-    let check = super::check::check_source(request, "app.contract", false, None);
+    let mut check = super::check::check_source(request, "app.contract", false, None);
+    if !ios && request.cwd.join("delivery.json").is_file() {
+        check.findings.push(
+            Diagnostic::new(
+                ids::CHECK_WARNING,
+                "The Android hybrid builder omits delivery.json, so this build cannot receive signed updates. See toolchain/guides/app.md.",
+            )
+            .actual("delivery.json"),
+        );
+    }
     if exact_op::Verdict::of(&check.findings, request.flag("strict")) != exact_op::Verdict::Pass {
         return Outcome::refused(check.findings);
     }
@@ -1027,8 +1102,7 @@ fn build_macos(
         );
     }
     let host_target = current_target();
-    let env = detect_host_env(ReleasePlatform::Macos);
-    let mode = match plan_host_target(host_target, ReleasePlatform::Macos, env) {
+    let mode = match plan_host(ReleasePlatform::Macos, None) {
         Ok(m) => Some(m),
         Err(_) if plan_only => None,
         Err(e) => {
