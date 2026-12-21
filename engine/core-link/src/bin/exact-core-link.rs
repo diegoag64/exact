@@ -41,7 +41,7 @@ fn main() {
                 "--has-fonts" => exact_core_link::plan_uses_custom_fonts(&plan),
                 "--has-font-typography" => exact_core_link::plan_uses_android_typography(&plan),
                 "--material-sp" => {
-                    answers.push(exact_core_link::material_sp(&plan));
+                    answers.push(material_sp(&plan));
                     continue;
                 }
                 "--has-color-scheme" => exact_core_link::plan_uses_color_scheme(&plan),
@@ -120,11 +120,15 @@ fn read_plan(input: &str) -> exact_plan::Plan {
     exact_plan::Plan::decode(&bytes).unwrap_or_else(|e| fail(format_args!("decode {input}: {e}")))
 }
 
+fn material_sp(plan: &exact_plan::Plan) -> String {
+    exact_core_link::material_sp(plan).unwrap_or_else(|| "0".into())
+}
+
 #[test]
 fn only_named_text_selects_material_samples() {
     let samples = |node| {
         let source = format!("component App:\n  state flag = true\n  view:\n    {node}\n");
-        exact_core_link::material_sp(&contract::compile(&source).unwrap())
+        material_sp(&contract::compile(&source).unwrap())
     };
     for node in [
         r#"text "a""#,
