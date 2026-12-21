@@ -231,7 +231,9 @@ fn seeded_host_pack_selects_complete_dex_or_windows_jars() {
 #[ignore = "requires ANDROID_HOME, JAVA_HOME and Android build tools"]
 fn windows_prepares_dex_from_host_jars_in_private_storage() {
     let tmp = tempfile::tempdir().unwrap();
-    let stage = tmp.path().join("host pack");
+    // The Windows Java launcher can replace characters outside the system code page.
+    let home = tmp.path().join("Zoë 東京");
+    let stage = home.join("host pack");
     let sdk = Sdk::for_verification(None).unwrap();
     prepare_stage(&sdk, &stage);
     for (jar, class) in [
@@ -262,9 +264,9 @@ fn windows_prepares_dex_from_host_jars_in_private_storage() {
     }
     let assemble_stage = |dir: &Path| {
         fs::copy(stage.join("unsigned.apk"), dir.join("unsigned.apk")).unwrap();
-        assemble(&sdk, &stage, dir, None)
+        assemble(&sdk, &stage, &tool_path(dir)?, None)
     };
-    let scratch = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir_in(&home).unwrap();
     assert!(assemble_stage(scratch.path()).unwrap());
     let bytes = fs::read(scratch.path().join("payload/classes.dex")).unwrap();
     assert!(bytes.starts_with(b"dex\n"));
@@ -280,6 +282,12 @@ fn windows_prepares_dex_from_host_jars_in_private_storage() {
     for name in [b"LActivity;".as_slice(), b"LRuntime;"] {
         assert!(bytes.windows(name.len()).any(|w| w == name));
     }
+    let output = home.join("app.apk");
+    fs::write(&output, b"last good build").unwrap();
+    fs::write(stage.join("app.json"), b"{").unwrap();
+    let error = package_hybrid_to(&stage, &stage, &output, None, None).unwrap_err();
+    assert!(error.contains("app.json"), "{error}");
+    assert_eq!(fs::read(output).unwrap(), b"last good build");
     assert!(!stage.join("dex").exists());
     fs::create_dir(stage.join("dex")).unwrap();
     let incomplete = tempfile::tempdir().unwrap();

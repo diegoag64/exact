@@ -390,28 +390,6 @@ fn check_dynamic_colour_symbols(expect_dynamic_colours: bool, symbols: &str) -> 
     Ok(())
 }
 
-fn no_surface_driver_symbols(symbols: &str) -> Result<()> {
-    if symbols.trim().is_empty() {
-        return Err(
-            "surface symbol table is empty; build libexact_surface.so with strip=false before stripping".into(),
-        );
-    }
-    let filtered: String = symbols
-        .lines()
-        .filter(|line| {
-            !line
-                .split_whitespace()
-                .last()
-                .is_some_and(|sym| SURFACE_DEV_GUARDS.contains(&sym))
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    if filtered.trim().is_empty() {
-        return Ok(());
-    }
-    verify::no_driver(&filtered)
-}
-
 /// Refuse any `naga` translator symbol in demangled or mangled `llvm-nm` output (`LLP 1224.000` D3).
 pub(crate) fn no_naga_symbols(symbols: &str) -> Result<()> {
     if symbols.trim().is_empty() {
@@ -675,7 +653,12 @@ pub(crate) fn verify_hybrid_with(
     if let Some(world) = &expected.world {
         if let Some(unstripped_surface) = &options.unstripped_surface {
             let symbols = tools.unstripped_symbols(SURFACE_LIB, unstripped_surface)?;
-            no_surface_driver_symbols(&symbols)?;
+            for line in symbols.lines() {
+                let name = line.split_whitespace().last();
+                if name.is_some_and(|name| !SURFACE_DEV_GUARDS.contains(&name)) {
+                    verify::no_driver(line)?;
+                }
+            }
             no_naga_symbols(&symbols)?;
             check_surface_world_isolation(&world.spec.package, &world.dependencies, &symbols)?;
         }
@@ -1083,16 +1066,6 @@ pub(crate) fn verify_hybrid_with(
     check_platform_needed(HYBRID_LIB, &android_dyn)?;
     let android_dynsym = tools.dynamic_symbols(HYBRID_LIB, android_lib.unwrap())?;
     check_dynamic_colour_symbols(options.expect_dynamic_colours, &android_dynsym)?;
-    let (mut shipped_has_nv_capability, mut shipped_leaked_nv_symbol) = (false, None::<&str>);
-    for (ty, sym) in android_dynsym.lines().filter_map(parse_nm_symbol_line) {
-        if sym == NATIVE_VIEW_CAPABILITY_SYMBOL {
-            shipped_leaked_nv_symbol.get_or_insert(sym);
-            shipped_has_nv_capability |= matches!(ty, 'T' | 'W');
-        } else if sym.starts_with("Java_exact_android_ExactNativeViewHost_") {
-            shipped_leaked_nv_symbol.get_or_insert(sym);
-        }
-    }
-
     // Strict fail-closed DEX class-definition P9 isolation / presence checks.
     let defined = |class: &&str| dex_classes.contains(*class);
     if options.expect_dynamic_colours {
@@ -1135,13 +1108,15 @@ pub(crate) fn verify_hybrid_with(
         "exact.android.ExactModuleEntry",
         NATIVE_VIEW_ENTRY_CLASS,
     ];
+    let mut symbols = android_dynsym.lines().filter_map(parse_nm_symbol_line);
     if uses_native_views {
         for required in nv_required_classes {
             if !dex_classes.contains(required) {
                 return Err(format!("native-view APK DEX is missing {required}"));
             }
         }
-        if !shipped_has_nv_capability {
+        if !symbols.any(|(ty, sym)| sym == NATIVE_VIEW_CAPABILITY_SYMBOL && matches!(ty, 'T' | 'W'))
+        {
             return Err(format!(
                 "native-view {HYBRID_LIB} is missing dynamic export {NATIVE_VIEW_CAPABILITY_SYMBOL}; rebuild with --cfg exact_native_views"
             ));
@@ -1194,7 +1169,9 @@ pub(crate) fn verify_hybrid_with(
                 "non-native-view APK DEX leaked {leaked} (violates P9 zero-native-view isolation)"
             ));
         }
-        if let Some(leaked_sym) = shipped_leaked_nv_symbol {
+        if let Some((_, leaked_sym)) =
+            symbols.find(|(_, sym)| sym.starts_with("Java_exact_android_ExactNativeViewHost_"))
+        {
             return Err(format!(
                 "non-native-view {HYBRID_LIB} leaked dynamic symbol {leaked_sym} (violates P9 zero-native-view isolation)"
             ));

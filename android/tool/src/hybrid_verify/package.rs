@@ -1,6 +1,7 @@
 use super::*;
 use crate::activity::{manifest_link, write_manifest};
 use crate::build::{align, development_key, io, sign_aligned};
+use crate::sdk::tool_path;
 use exact_core_plan::presentation::literals::text_interface;
 use exact_plan::Plan;
 
@@ -20,7 +21,7 @@ pub fn package_hybrid_to(
     let sdk = &Sdk::for_verification(None)?;
     let parent = output.parent().ok_or("Missing APK output directory")?;
     let scratch = io(tempfile::tempdir_in(parent), "create APK staging directory")?;
-    let dir = scratch.path();
+    let dir = &tool_path(scratch.path())?;
     if assets.is_some() {
         let plan = plan.ok_or("Missing Android plan")?;
         link(sdk, stage, app, dir, plan)?;
@@ -55,14 +56,10 @@ fn assemble(sdk: &Sdk, stage: &Path, dir: &Path, assets: Option<&Path>) -> Resul
     io(fs::copy(host, dir.join("host.so")), step)?;
     if from_host_jars {
         let stage = io(std::path::absolute(stage), "resolve host JAR paths")?;
-        let min_api = HYBRID_MIN_SDK.to_string();
+        let jars = tool_path(&stage)?;
         run(
-            sdk.command(&sdk.d8)
-                .current_dir(dir)
-                .args(["--release", "--min-api", &min_api, "--lib"])
-                .arg(&sdk.jar)
-                .args(["--output", "payload"])
-                .args(crate::HOST_JARS.map(|name| stage.join(name))),
+            sdk.dex(dir, HYBRID_MIN_SDK, "payload")
+                .args(crate::HOST_JARS.map(|name| jars.join(name))),
             "compile Android host DEX",
         )?;
     } else {
@@ -94,7 +91,7 @@ fn assemble(sdk: &Sdk, stage: &Path, dir: &Path, assets: Option<&Path>) -> Resul
             // Staging already filtered the assets. AAPT defaults also drop _* and CVS directories.
             .args(["--ignore-assets", "!.git"])
             .args(["-F", "unsigned.apk", "payload"])
-            .args(assets),
+            .args(assets.map(tool_path).transpose()?),
         "store DEX and libraries",
     )?;
     check_hybrid_entries(&dir.join("unsigned.apk"))?;

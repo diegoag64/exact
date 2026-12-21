@@ -79,6 +79,7 @@ impl Sdk {
         }
         // Java 21 cannot load JARs through the Windows \\?\ prefix added by canonicalize.
         let sdk = std::path::absolute(&sdk).map_err(|e| format!("resolve Android SDK: {e}"))?;
+        let sdk = tool_path(&sdk)?;
         let jar = resolve_platform_jar(&sdk, allow_newer_platform)?;
         let tools = sdk.join("build-tools").join(BUILD_TOOLS);
         let build_tools = format!("run sdkmanager 'build-tools;{BUILD_TOOLS}'");
@@ -123,6 +124,15 @@ impl Sdk {
         })
     }
 
+    pub fn dex(&self, dir: &Path, api: u32, output: &str) -> Command {
+        let mut cmd = self.command(&self.d8);
+        cmd.current_dir(dir)
+            .args(["--release", "--min-api", &api.to_string(), "--lib"])
+            .arg(&self.jar)
+            .args(["--output", output]);
+        cmd
+    }
+
     pub fn dynamic_exports(&self, library: &Path, step: &str) -> Result<String> {
         run(
             self.command(&self.nm)
@@ -159,6 +169,29 @@ impl Sdk {
         command.env("PATH", &self.child_path);
         command
     }
+}
+
+// Java 21 loses characters outside the system code page in arguments. AAPT can
+// silently omit the payload even when only its working directory has such a name.
+pub(crate) fn tool_path(path: &Path) -> Result<PathBuf> {
+    #[cfg(windows)]
+    if !path.as_os_str().is_ascii() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut buf = vec![0; 32768];
+        // The input is terminated and the output capacity is in UTF-16 code units.
+        let len = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) }
+            as usize;
+        if len == 0 || len >= buf.len() || !buf[..len].iter().all(|&c| c < 128) {
+            return Err(format!(
+                "Use an ASCII directory for Android tools. No short path for {}.",
+                path.display()
+            ));
+        }
+        return Ok(OsString::from_wide(&buf[..len]).into());
+    }
+    Ok(path.into())
 }
 
 #[cfg(windows)]

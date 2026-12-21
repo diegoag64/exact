@@ -138,15 +138,10 @@ pub(crate) fn compile_classes(
         "compile the Java Activity",
     )?;
     run(
-        sdk.command(&sdk.d8)
-            .current_dir(stage)
-            .args(["--release", "--min-api", &min_api.to_string(), "--lib"])
-            .arg(&sdk.jar)
-            .args(["--output", "."])
-            .args(&classes),
+        sdk.dex(stage, min_api, ".").args(classes),
         "compile classes.dex",
-    )?;
-    Ok(())
+    )
+    .map(drop)
 }
 
 pub(crate) fn write_manifest(stage: &Path, manifest: &str) -> Result<()> {
