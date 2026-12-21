@@ -717,14 +717,10 @@ fn build_mobile(
         if !cfg!(windows) || release || profile != DistributionProfile::Direct {
             return usage("Use an Android host pack only for a Windows development build with the direct profile.");
         }
-        if request.cwd.join("app.ts").exists() {
-            return usage("Android host packs do not support TypeScript builds.");
+        if let Err(reason) = exact_android_tool::check_plain_app(&request.cwd) {
+            return usage(reason);
         }
-        match exact_android_tool::parse_app_worlds(&request.cwd) {
-            Ok(None) => Some(request.cwd.join(dir)),
-            Ok(Some(_)) => return usage("Android host packs do not support embedded worlds."),
-            Err(error) => return usage(error),
-        }
+        Some(request.cwd.join(dir))
     } else {
         None
     };
@@ -788,25 +784,15 @@ fn build_mobile(
     let plan = request.flag("plan");
     let mut blockers = Vec::new();
     let mode = plan_host(platform, stage.as_deref());
-    #[cfg(windows)]
-    if plan && mode.is_ok() && request.flag("link-resources") {
-        if let Some(dir) = &stage {
-            if let Err(reason) = android::compile(&request.cwd, true)
-                .and_then(|p| exact_android_tool::check_resource_plan(dir, &p))
-            {
-                blockers.push(reason);
-            }
-        }
-    }
     let mut root = stage;
     #[cfg(windows)]
-    if local_apk && root.is_none() && mode.is_ok() {
+    if local_apk && mode.is_ok() {
         if release || profile != DistributionProfile::Direct {
             blockers.push("Windows source builds require the direct development profile.".into());
-        } else if !plan {
-            root = Some(request.cwd.clone());
-        } else if let Err(reason) = android::source_plan(&request.cwd) {
-            blockers.push(reason);
+        } else if plan && (root.is_none() || request.flag("link-resources")) {
+            if let Err(reason) = android::compile(&request.cwd, root.as_deref(), true) {
+                blockers.push(reason);
+            }
         }
     }
     if !local_apk {
@@ -835,7 +821,7 @@ fn build_mobile(
             None
         }
     };
-    if let Some(root) = root.filter(|_| blockers.is_empty() && !plan) {
+    if !plan && blockers.is_empty() {
         return build_android(request, root, release, profile, json!(mode), check.findings)
             .unwrap_or_else(|message| {
                 Outcome::refused(vec![Diagnostic::new(ids::BUILD_ANDROID_REFUSED, message)
@@ -921,7 +907,7 @@ fn installed_builder(
 
 fn build_android(
     request: &Request,
-    root: PathBuf,
+    root: Option<PathBuf>,
     release: bool,
     profile: DistributionProfile,
     mode: serde_json::Value,
@@ -931,40 +917,27 @@ fn build_android(
     if !app.join("app.contract").is_file() {
         return Err("Run exact build android in an app directory with app.contract.".into());
     }
+    let root = root.as_deref();
     #[cfg(windows)]
-    let plan = if request.string("host-pack").is_none() {
-        android::source_plan(app)?
-    } else {
-        android::compile(app, request.flag("link-resources"))?
-    };
+    let relink = root.is_none() || request.flag("link-resources");
+    #[cfg(windows)]
+    let plan = android::compile(app, root, relink)?;
     let out = app.join(request.string("out").unwrap_or(".exact/build/android"));
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let staged = tempfile::tempdir_in(&out).map_err(|e| e.to_string())?;
     let apk = staged.path().join("app.apk");
     #[cfg(windows)]
     {
-        if request.string("host-pack").is_none() {
-            let assets = android::stage(app, staged.path(), &plan)?;
-            exact_android_tool::build_source_apk(app, &apk, &plan, &assets)?;
-        } else {
-            let relink = request.flag("link-resources");
-            let assets = relink
-                .then(|| android::stage(app, staged.path(), &plan))
-                .transpose()?;
-            exact_android_tool::package_hybrid_to(
-                &root,
-                app,
-                &apk,
-                Some(&plan),
-                assets.as_deref(),
-            )?;
-        }
+        let assets = relink
+            .then(|| android::stage(app, staged.path(), &plan))
+            .transpose()?;
+        exact_android_tool::package_hybrid_to(root, app, &apk, Some(&plan), assets.as_deref())?;
     }
     #[cfg(unix)]
     {
         let flavor = if release { "release" } else { "host-dev" };
         let built = std::process::Command::new("sh")
-            .current_dir(&root)
+            .current_dir(root.ok_or("Missing Android builder directory")?)
             .arg("android/hybrid/build.sh")
             .arg(app)
             .arg("--out")

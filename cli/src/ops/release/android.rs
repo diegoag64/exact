@@ -1,57 +1,27 @@
 //! Stage only inputs the plain Windows Android host can consume.
 use exact_core_link as link;
+use exact_plan::Plan;
 use std::fs;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-pub(super) fn compile(app: &Path, relink: bool) -> Result<exact_plan::Plan, String> {
+pub(super) fn compile(app: &Path, pack: Option<&Path>, relink: bool) -> Result<Plan, String> {
     let source = app.join("app.contract");
     let Ok(contract::PortCompiled::Ordinary(plan, _)) =
         contract::compile_path_ported_for_target(&source, "android")
     else {
-        return Err("Android host packs require a plain Contract app.".into());
+        return Err("The Windows Android builder requires a plain Contract app.".into());
     };
-    if relink {
-        admit(app, &plan)?;
+    if !relink {
+        return Ok(plan);
     }
-    Ok(plan)
-}
-
-pub(super) fn source_plan(app: &Path) -> Result<exact_plan::Plan, String> {
-    use exact_core_plan::presentation::literals::text_interface;
-    if app.join("app.ts").try_exists().map_err(|e| e.to_string())?
-        || exact_android_tool::parse_app_worlds(app)?.is_some()
-    {
-        return Err(
-            "Windows source builds require a plain Contract app without TypeScript or worlds."
-                .into(),
-        );
+    if pack.is_none() {
+        exact_android_tool::check_plain_app(app)?;
     }
-    let plan = compile(app, true)?;
-    // Rebuilding the CLI after editing apps/hello must not widen the fixed host interface.
-    let reference = tempfile::tempdir().map_err(|e| e.to_string())?;
-    fs::write(
-        reference.path().join("app.contract"),
-        "component Hello:\n  view:\n    text \"Hello world\"\n",
-    )
-    .map_err(|e| e.to_string())?;
-    fs::write(
-        reference.path().join("app.json"),
-        r#"{"app":{"id":"com.exact.hello","name":"Hello"}}"#,
-    )
-    .map_err(|e| e.to_string())?;
-    let hello = compile(reference.path(), false)?;
-    if plan.code != hello.code || text_interface(&plan)? != text_interface(&hello)? {
-        return Err("Windows source builds support Hello with literal text edits. Supply --host-pack STAGE for another app.".into());
-    }
-    Ok(plan)
-}
-
-fn admit(app: &Path, plan: &exact_plan::Plan) -> Result<(), String> {
-    if link::plan_uses_custom_fonts(plan)
-        || link::plan_uses_vectors(plan)
-        || link::plan_uses_video(plan)
-        || link::plan_uses_native_views(plan)
+    if link::plan_uses_custom_fonts(&plan)
+        || link::plan_uses_vectors(&plan)
+        || link::plan_uses_video(&plan)
+        || link::plan_uses_native_views(&plan)
         || plan.account_call().is_some()
         || !plan.package_extensions().is_empty()
     {
@@ -61,14 +31,15 @@ fn admit(app: &Path, plan: &exact_plan::Plan) -> Result<(), String> {
     }
     let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
     let providers = scratch.path().join("providers");
-    exact_android_tool::stage_android_native_views(plan, app, &providers)?;
+    exact_android_tool::stage_android_native_views(&plan, app, &providers)?;
     if providers.exists() {
         return Err("Android resource linking does not support generated host providers.".into());
     }
-    Ok(())
+    exact_android_tool::check_resource_plan(pack, &plan)?;
+    Ok(plan)
 }
 
-pub(super) fn stage(app: &Path, dir: &Path, plan: &exact_plan::Plan) -> Result<PathBuf, String> {
+pub(super) fn stage(app: &Path, dir: &Path, plan: &Plan) -> Result<PathBuf, String> {
     let payload = dir.join("resources");
     let assets = payload.join("assets");
     fs::create_dir_all(&assets).map_err(|e| e.to_string())?;

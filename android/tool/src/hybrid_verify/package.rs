@@ -6,65 +6,33 @@ use exact_core_plan::presentation::literals::text_interface;
 use exact_plan::Plan;
 
 #[cfg(windows)]
-pub(super) mod source;
-
-#[cfg(windows)]
 pub fn package_hybrid(stage: &Path, app: &Path) -> Result<HybridSizes> {
-    package_hybrid_to(stage, app, &stage.join("signed.apk"), None, None)
+    package_hybrid_to(Some(stage), app, &stage.join("signed.apk"), None, None)
 }
 
-/// Relink only when the caller provides fresh assets and the matching Contract plan.
+/// Without a pack, build the host for the checked Hello plan from this checkout.
 pub fn package_hybrid_to(
-    stage: &Path,
-    app: &Path,
-    output: &Path,
-    plan: Option<&Plan>,
-    assets: Option<&Path>,
-) -> Result<HybridSizes> {
-    package(Some(stage), app, output, plan, assets)
-}
-
-#[cfg(windows)]
-pub fn build_source_apk(
-    app: &Path,
-    output: &Path,
-    plan: &Plan,
-    assets: &Path,
-) -> Result<HybridSizes> {
-    package(None, app, output, Some(plan), Some(assets))
-}
-
-fn package(
     stage: Option<&Path>,
     app: &Path,
     output: &Path,
     plan: Option<&Plan>,
     assets: Option<&Path>,
 ) -> Result<HybridSizes> {
-    let sdk = &Sdk::for_verification(None)?;
+    let (ref sdk, _) = crate::hybrid_sdk(stage.is_none())?;
     let parent = output.parent().ok_or("Missing APK output directory")?;
     let scratch = io(tempfile::tempdir_in(parent), "create APK staging directory")?;
     let dir = &tool_path(scratch.path())?;
     if assets.is_some() {
-        let plan = plan.ok_or("Missing Android plan")?;
-        if let Some(pack) = stage {
-            check_resource_plan(pack, plan)?;
-        }
+        check_resource_plan(stage, plan.ok_or("Missing Android plan")?)?;
         link(sdk, app, dir)?;
-        #[cfg(windows)]
-        if stage.is_none() {
-            source::compile(dir, plan)?;
-        }
     } else {
+        let pack = stage.ok_or("Missing Android stage")?;
         io(
-            fs::copy(
-                stage.ok_or("Missing Android stage")?.join("unsigned.apk"),
-                dir.join("unsigned.apk"),
-            ),
+            fs::copy(pack.join("unsigned.apk"), dir.join("unsigned.apk")),
             "copy linked resources",
         )?;
     }
-    let from_host_jars = assemble(sdk, stage.unwrap_or(dir), dir, assets)?;
+    let from_host_jars = assemble(sdk, stage, dir, assets)?;
     let key = dir.join("development.p12");
     development_key(sdk, &key, "365")?;
     let opts = HybridVerifyOptions {
@@ -80,29 +48,19 @@ fn package(
 }
 
 /// Return whether D8 compiled the payload so verification can check unshrunk classes.
-fn assemble(sdk: &Sdk, stage: &Path, dir: &Path, assets: Option<&Path>) -> Result<bool> {
-    use crate::HostCode;
-    let code = crate::host_code(stage)?;
-    let from_host_jars = !matches!(code, HostCode::Dex);
+fn assemble(sdk: &Sdk, stage: Option<&Path>, dir: &Path, assets: Option<&Path>) -> Result<bool> {
     let payload = dir.join("payload");
-    let step = "stage hybrid APK inputs";
-    io(fs::create_dir(&payload), step)?;
-    let host = stage.join(crate::STAGED_HOST);
-    io(fs::copy(host, dir.join("host.so")), step)?;
-    if from_host_jars {
-        let stage = io(std::path::absolute(stage), "resolve host JAR paths")?;
-        let stage = tool_path(&stage)?;
-        let jars = if let HostCode::Kotlin(lib) = code {
-            compile_kotlin(sdk, &stage.join("kotlin"), dir, &tool_path(&lib)?)?
-        } else {
-            crate::HOST_JARS.map(|name| stage.join(name))
-        };
+    io(fs::create_dir(&payload), "stage hybrid APK inputs")?;
+    let jars = crate::windows_host::prepare(sdk, stage, dir, assets)?;
+    let from_host_jars = jars.is_some();
+    if let Some(jars) = jars {
         run(
             sdk.dex(dir, HYBRID_MIN_SDK, "payload").args(jars),
             "compile Android host DEX",
         )?;
     } else {
-        io(copy_dex(&stage.join("dex"), &payload), step)?;
+        let pack = stage.ok_or("Missing Android DEX stage")?;
+        io(copy_dex(&pack.join("dex"), &payload), "stage Android DEX")?;
     }
     // aapt -u keeps extra entries and can skip replacements based on timestamps.
     #[cfg(windows)]
@@ -136,70 +94,6 @@ fn assemble(sdk: &Sdk, stage: &Path, dir: &Path, assets: Option<&Path>) -> Resul
     check_hybrid_entries(&dir.join("unsigned.apk"))?;
     align(sdk, dir)?;
     Ok(from_host_jars)
-}
-
-fn compile_kotlin(sdk: &Sdk, src: &Path, dir: &Path, lib: &Path) -> Result<[PathBuf; 2]> {
-    let mut sources = Vec::new();
-    let stub = src.join("Tier2HostStub.kt").is_file();
-    for entry in io(fs::read_dir(src), "list Kotlin sources")? {
-        let file = io(entry, "read Kotlin source")?.path();
-        if file.extension().is_some_and(|ext| ext == "kt")
-            && !(stub && file.ends_with("Tier2Shaper.kt"))
-            && file.is_file()
-        {
-            sources.push(file);
-        }
-    }
-    sources.sort();
-    let runtime = lib.join("kotlin-stdlib.jar");
-    let cp = std::env::join_paths([&sdk.jar, &runtime]).map_err(|e| e.to_string())?;
-    let compiler = std::env::join_paths([lib.join("*")]).map_err(|e| e.to_string())?;
-    run(
-        sdk.command(&sdk.javac.with_file_name("java.exe"))
-            .current_dir(dir)
-            .arg("-cp")
-            .arg(compiler)
-            .args([
-                "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
-                "-jvm-target",
-                "17",
-                "-no-stdlib",
-                "-no-reflect",
-                "-classpath",
-            ])
-            .arg(cp)
-            .args(["-d", "classes"])
-            .args(sources),
-        "compile Android host Kotlin",
-    )?;
-    // Match the compile-only facades removed by the hybrid builder before D8.
-    let classes = dir.join("classes/exact/android");
-    let omit = |name: &str| -> Result<()> {
-        let file = classes.join(format!("{name}.class"));
-        if file.is_file() {
-            io(fs::remove_file(file), "remove Kotlin stub")?;
-        }
-        Ok(())
-    };
-    for name in "ImageEvents images/ImageResults Settings ScrollSnap orientation/ScreenActivity power/WakeActivity
-                 OpenUrl ExactGradients ExactPickerHost FieldCommands SceneOverflow ListReveals Placement
-                 ExactLocalCalls ExactWallClock ExactPage ExactNativeViewHost GrowingField".split_whitespace() {
-        omit(&format!("{name}StubKt"))?;
-    }
-    if src.join("PlacementStub.kt").is_file() {
-        omit("PlacementStub")?;
-        omit("PlacementNative")?;
-    }
-    if src.join("FieldCommandsStub.kt").is_file() && src.join("ListRevealsStub.kt").is_file() {
-        omit("SceneCommandsKt")?;
-    }
-    run(
-        sdk.command(&sdk.javac.with_file_name("jar.exe"))
-            .current_dir(dir)
-            .args(["cf", "app-classes.jar", "-C", "classes", "."]),
-        "archive Android host classes",
-    )?;
-    Ok(["app-classes.jar".into(), runtime])
 }
 
 fn copy_dex(source: &Path, payload: &Path) -> std::io::Result<()> {
@@ -238,7 +132,14 @@ fn link(sdk: &Sdk, app: &Path, dir: &Path) -> Result<()> {
     run(&mut manifest_link(sdk, dir), "link Android resources").map(drop)
 }
 
-pub fn check_resource_plan(stage: &Path, plan: &Plan) -> Result<()> {
+pub fn check_resource_plan(stage: Option<&Path>, plan: &Plan) -> Result<()> {
+    let Some(stage) = stage else {
+        // Keep the host interface fixed even when the checkout's Hello sample changes.
+        let mut hello = contract::compile("component Hello:\n  view:\n    text \"Hello world\"\n")
+            .map_err(|e| e.to_string())?;
+        hello.app_id = crate::Product::Hello.package().into();
+        return check_interface(&hello, plan, "Windows source builds support Hello with literal text edits. Supply --host-pack STAGE for another app.");
+    };
     let archive = stage.join("unsigned.apk");
     let bytes = io(fs::read(archive), "read Android host pack")?;
     check_plan(&bytes, plan)
@@ -258,8 +159,12 @@ fn check_plan(bytes: &[u8], plan: &Plan) -> Result<()> {
     }
     let bytes = stored.ok_or("Missing stored app.plan in Android host pack.")?;
     let old = Plan::decode(bytes).map_err(|e| e.to_string())?;
-    if old.code != plan.code || text_interface(&old)? != text_interface(plan)? {
-        return Err("Restage the Android host after a plan change.".into());
+    check_interface(&old, plan, "Restage the Android host after a plan change.")
+}
+
+fn check_interface(old: &Plan, plan: &Plan, remedy: &str) -> Result<()> {
+    if old.code != plan.code || text_interface(old)? != text_interface(plan)? {
+        return Err(remedy.into());
     }
     Ok(())
 }

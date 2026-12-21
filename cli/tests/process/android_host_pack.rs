@@ -328,12 +328,18 @@ pub(super) fn check_source_build(
     let original = std::fs::read(&manifest).unwrap();
     let mut app: serde_json::Value = serde_json::from_slice(&original).unwrap();
     app["worlds"] = serde_json::json!({"world": "exact-game-plant-life"});
-    for (name, contents) in [("app.ts", String::new()), ("app.json", app.to_string())] {
+    for (name, contents, reason) in [
+        ("app.ts", String::new(), "TypeScript"),
+        ("app.json", app.to_string(), "embedded worlds"),
+    ] {
         std::fs::write(root.join(name), contents).unwrap();
         let blocked = run(&["build", "android", "--plan"]).1;
         assert_eq!(blocked["result"]["state"], "blocked", "{blocked}");
         assert!(
-            blocked.to_string().contains("TypeScript or worlds"),
+            blocked["result"]["blockers"][0]
+                .as_str()
+                .unwrap()
+                .contains(reason),
             "{blocked}"
         );
         std::fs::remove_file(root.join(name)).unwrap();

@@ -1,6 +1,10 @@
 use std::path::Path;
 
 mod sdk;
+#[path = "../../hybrid/compile/windows.rs"]
+mod windows_host;
+pub use windows_host::{check_plain_app, check_stage};
+
 const MIN_SDK: u32 = 31;
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -10,68 +14,7 @@ pub fn hybrid_preflight(from_source: bool) -> Result<()> {
     let _tools = hybrid_sdk(from_source)?;
     #[cfg(windows)]
     if let (sdk, Some(root)) = &_tools {
-        hybrid_verify::check_source(root, sdk)?;
-    }
-    Ok(())
-}
-
-const STAGED_HOST: &str = "unstripped/libexact_android.so";
-
-const HOST_JARS: [&str; 2] = ["app-classes.jar", "kotlin-stdlib.jar"];
-
-enum HostCode {
-    Dex,
-    Jars,
-    Kotlin(std::path::PathBuf),
-}
-
-fn host_code(dir: &Path) -> Result<HostCode> {
-    let absent = |name: &str| {
-        dir.join(name)
-            .symlink_metadata()
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-    };
-    // Never fall back to another input when a higher priority set is incomplete.
-    if !cfg!(windows) || !absent("dex") {
-        return Ok(HostCode::Dex);
-    }
-    if !absent(HOST_JARS[0]) || !absent(HOST_JARS[1]) || absent("kotlin") {
-        return Ok(HostCode::Jars);
-    }
-    kotlin_lib(&dir.join("kotlin")).map(HostCode::Kotlin)
-}
-
-fn kotlin_lib(dir: &Path) -> Result<std::path::PathBuf> {
-    if !dir.join("ExactActivity.kt").is_file() {
-        return Err("Missing kotlin/ExactActivity.kt in the Android host pack.".into());
-    }
-    let lib = std::env::var_os("KOTLIN_HOME")
-        .map(std::path::PathBuf::from)
-        .filter(|home| home.is_absolute())
-        .map(|home| home.join("lib"))
-        .filter(|lib| {
-            ["kotlin-compiler.jar", "kotlin-stdlib.jar"]
-                .iter()
-                .all(|jar| lib.join(jar).is_file())
-        })
-        .ok_or("Set KOTLIN_HOME to the absolute path of a Kotlin compiler distribution.")?;
-    if !sdk::java_home()?.join("bin/jar.exe").is_file() {
-        return Err("Set JAVA_HOME to a JDK with bin/jar.exe.".into());
-    }
-    Ok(lib)
-}
-
-/// Inspect a trusted stage without invoking any tools or opening an output.
-pub fn check_stage(dir: &Path) -> Result<()> {
-    let code: &[&str] = match host_code(dir)? {
-        HostCode::Dex => &["dex/classes.dex"],
-        HostCode::Jars => &HOST_JARS,
-        HostCode::Kotlin(_) => &[],
-    };
-    for file in ["unsigned.apk"].iter().chain(code).chain([&STAGED_HOST]) {
-        if !dir.join(file).is_file() {
-            return Err(format!("Missing {file} in the Android host pack."));
-        }
+        windows_host::check_source(root, sdk)?;
     }
     Ok(())
 }

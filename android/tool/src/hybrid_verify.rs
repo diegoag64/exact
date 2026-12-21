@@ -66,7 +66,7 @@ const NATIVE_VIEW_ENTRY_CLASS: &str = "exact.android.app.GeneratedExactModuleEnt
 const NATIVE_VIEW_CAPABILITY_SYMBOL: &str =
     "Java_exact_android_ExactNativeViewHost_nativeCapability";
 const HYBRID_ACTIVITY: &str = "exact.android.ExactActivity";
-const HYBRID_MIN_SDK: u32 = 29;
+pub(crate) const HYBRID_MIN_SDK: u32 = 29;
 const WORLD_MIN_SDK: u32 = 33;
 
 // In-tree worlds whose symbols reveal a second world in the surface library.
@@ -547,11 +547,9 @@ fn valid_asset_path(rel: &str, extensions: &[&str]) -> bool {
 #[cfg(any(windows, test))]
 mod package;
 
-#[cfg(windows)]
-pub(crate) use package::source::check as check_source;
 /// Sign a plain hybrid stage with a fresh test key and publish only after verification.
 #[cfg(windows)]
-pub use package::{build_source_apk, check_resource_plan, package_hybrid, package_hybrid_to};
+pub use package::{check_resource_plan, package_hybrid, package_hybrid_to};
 
 // Video and font payloads have independent per-entry and total budgets in MiB.
 fn check_media(item: &verify::Entry, video: &mut u64, font: &mut u64) -> Result<()> {

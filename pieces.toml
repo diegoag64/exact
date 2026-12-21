@@ -3567,6 +3567,7 @@ seeded = "cargo test -p exact-android-tool --lib seeded_"
 interface = "android/tool/src/lib.rs"
 ceiling = 1250
 grow = [
+  [-244, "Keep Windows source compilation with the hybrid host and share APK packaging (LLP 1209.002 D1)."],
   [144, "Build the Hello Rust host and Android resources from a Windows source checkout (LLP 1209.002 D1)."],
   [100, "Compile staged Android Kotlin sources with the matching runtime on Windows (LLP 1209.002 D1)."],
   [-84, "Share ZIP validation, manifest linking and verifier argument parsing (LLP 1224.000 D3)."],

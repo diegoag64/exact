@@ -224,7 +224,7 @@ fn android_relink_refuses_video_and_generated_activity() {
             format!("component App:\n  view:\n    {node}\n"),
         )
         .unwrap();
-        let err = android::compile(app, true).err().unwrap();
+        let err = android::compile(app, Some(app), true).err().unwrap();
         assert!(err.contains(reason), "{err}");
     };
     let hello = include_str!("../../../../apps/hello/app.json");
