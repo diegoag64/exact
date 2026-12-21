@@ -16,6 +16,10 @@ pub enum Format {
     Strike,
     Task,
     ToggleTask,
+    Heading(u8),
+    Bullet,
+    Ordered,
+    Quote,
 }
 
 #[cfg(windows)]
@@ -380,6 +384,10 @@ impl Markdown {
             Format::Strike => md::Command::Strike,
             Format::Task => md::Command::Task,
             Format::ToggleTask => md::Command::ToggleTask,
+            Format::Heading(level) => md::Command::Heading(level),
+            Format::Bullet => md::Command::Bullet,
+            Format::Ordered => md::Command::Ordered,
+            Format::Quote => md::Command::Quote,
         };
         let local = md::Range::new((at.start - base) as u32, (at.end - base) as u32);
         let edit = md::edit(&source, local, command);

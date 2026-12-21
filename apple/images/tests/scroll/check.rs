@@ -133,7 +133,7 @@ impl Host {
         unsafe { &mut *self.0.cast::<ImageSession>() }
     }
 
-    fn publish(&mut self) {
+    fn take(&mut self) -> Acknowledgement {
         let raw = unsafe { exact_images_take(self.0) };
         assert!(!raw.is_null(), "expected a new publication");
         let revision = unsafe { Box::from_raw(raw.cast::<Revision>()) };
@@ -141,12 +141,16 @@ impl Host {
         assert!(!shown.is_null());
         unsafe { captured::exact_shown_identity_release(shown) };
         let h = revision.header;
-        assert!(unsafe {
-            exact_images_acknowledge(
-                self.0,
-                &Acknowledgement::new(h.session, h.revision, h.generation),
-            )
-        });
+        Acknowledgement::new(h.session, h.revision, h.generation)
+    }
+
+    fn acknowledge(&mut self, ack: Acknowledgement) {
+        assert!(unsafe { exact_images_acknowledge(self.0, &ack) });
+    }
+
+    fn publish(&mut self) {
+        let ack = self.take();
+        self.acknowledge(ack);
     }
 
     fn target(&mut self, name: &str) -> Target {
@@ -204,6 +208,42 @@ impl Host {
         };
         text
     }
+}
+
+#[test]
+fn scroll_completion_follows_the_acknowledged_frame_until_replacement() {
+    let src = r#"component App:
+  state count = 0
+  action settled:
+    count = count + 1
+  view:
+    column width="100%":
+      image "symbol:star" width=16 height=16
+      text `Count: ${count}` testId="count"
+      scroll height=100 testId="list" scrollend=settled:
+        view height=600 flex-shrink=0
+"#;
+    let mut host = Host::open(&contract::compile(src).unwrap().encode());
+    let list = host.target("list");
+    let count = host.target("count");
+    let finish = |host: &Host, offset| {
+        assert!(unsafe { SCROLL_ENTRY(host.0, SESSION, &list, offset, 500., true) });
+    };
+    finish(&host, 65.);
+    assert_eq!(host.edges(count), ["Count: 1"]);
+    let ack = host.take();
+    assert_ne!(list.revision, ack.revision);
+    finish(&host, 95.);
+    assert_eq!(host.edges(count), ["Count: 2"]);
+    assert_eq!(host.turns().last().unwrap().verdict, Verdict::Accepted);
+    host.acknowledge(ack);
+    finish(&host, 120.);
+    assert!(dropped(host.turns().last().unwrap(), list));
+    let next = host.take();
+    finish(&host, 150.);
+    assert!(dropped(host.turns().last().unwrap(), list));
+    host.acknowledge(next);
+    assert_eq!(host.edges(count), ["Count: 2"]);
 }
 
 #[test]

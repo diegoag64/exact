@@ -3,6 +3,8 @@ use super::*;
 
 pub(super) enum Aim {
     Element(Aimed, String),
+    #[cfg(feature = "range-text")]
+    Replace(String, Box<crate::TextReplacement>),
     #[cfg(feature = "list-seek")]
     Row(Vec<Value>),
 }
@@ -107,6 +109,14 @@ where
     }
 
     pub(super) fn command(&mut self, name: &str, arguments: &[Value]) {
+        #[cfg(feature = "range-text")]
+        if self.native_aim.is_none() && name == "setRangeText" {
+            use exact_core_engine::EditorCommand;
+            if let Some((id, EditorCommand::Replace(edit))) = EditorCommand::read(name, arguments) {
+                self.aimed.push(Aim::Replace(id, edit));
+            }
+            return;
+        }
         #[cfg(feature = "commands")]
         if let Some((id, edit)) = exact_core_engine::EditorCommand::read(name, arguments) {
             self.aimed.push(Aim::Element(Aimed::Edit(edit), id));
@@ -163,10 +173,25 @@ where
         self.seek = Some(Box::new(seek));
     }
 
+    /// A single native input consumes the last replacement for the presented scene.
+    #[cfg(feature = "range-text")]
+    pub fn take_replacement(&mut self) -> Option<(u32, Box<crate::TextReplacement>)> {
+        self.replacement.take()
+    }
+
     pub(super) fn apply_aims(&mut self) {
         for aim in std::mem::take(&mut self.aimed) {
             let (name, target) = match aim {
                 Aim::Element(name, target) => (name, target),
+                #[cfg(feature = "range-text")]
+                Aim::Replace(id, edit) => {
+                    self.replacement = editor_node(&self.companion, &id)
+                        .filter(|&node| {
+                            self.enabled(node) && self.editable(node) && !self.inert(node)
+                        })
+                        .map(|node| (node, edit));
+                    continue;
+                }
                 #[cfg(feature = "list-seek")]
                 Aim::Row(args) => {
                     self.seek_row(&args);
@@ -438,6 +463,8 @@ where
         self.editor = None;
         self.blur = None;
         self.scroll.clear();
+        #[cfg(feature = "follow-end")]
+        self.follow.clear();
         self.typed.clear();
         self.menus.dismiss(0);
         self.focus = None;
@@ -478,6 +505,10 @@ where
 
     /// Present and give the caller the pixels of the frame this one replaced.
     pub fn present_recycling(&mut self, painted: Painted) -> Result<Vec<u32>, String> {
+        #[cfg(feature = "follow-end")]
+        if self.unshown.is_some() {
+            self.observe_followers(&painted);
+        }
         let previous = self.presented.replace(painted);
         let held = std::mem::take(&mut self.awaiting_display);
         self.stale &= held;

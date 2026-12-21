@@ -99,6 +99,10 @@ Without one of the two, a reviewer refuses the change.
 
 ## Authoring and verification
 
+- **Refusing unnamed dialogs on non-web hosts** (LLP 1172.024 V11).
+  Web admission checks `dialog` elements and literal `dialog` and `alertdialog`
+  roles (LLP 1172.011 E6). Extend the check to each other host once its
+  accessibility tree confirms which attributes and alert titles supply a name.
 - **Compile-time selection of `page.platform` branches** ([LLP 1258.003 D4](../llp/1258.003-button-sizing-layered-shadows-and-admission-parity.rfc.md)).
   Both arms remain subject to target admission in the beta. Reopen selection
   after beta once every reader shares one resolved tree, both arms pass the
@@ -111,6 +115,8 @@ Without one of the two, a reviewer refuses the change.
   multi-executor spine of LLP 1201 over engines that do not ship, and properties that only an
   unlinked substrate reads wait until every seeded real-world defect class fails closed on the
   shipped paths (D7).
+
+- **Android linked expression records** (LLP 1172.014 E2, E7). The beta waiver covers only the iOS release producer and its build-specific update check.
 
 ## Packages
 
@@ -272,6 +278,18 @@ Without one of the two, a reviewer refuses the change.
 - **Optional layout pan cancellation** (owner waiver, LLP 1215.003 D1). A sheet can restore its
   last settled position when a recognized layout drag is interrupted.
 
+- **Web exit animations and layout transitions** (LLP 1172.012 E4). Under
+  the owner’s delegation, the panel issued a beta waiver pending owner
+  ratification. During the beta, the web publisher accepts
+  `-exact-exit-animation` and `-exact-layout-transition` on ordinary
+  elements. The web does not play these declarations. A node with an exit is
+  removed at once and a layout change is immediate. The declarations keep
+  their layout consequences as on every host. A node with either effect is a
+  containing block for absolutely positioned descendants. For example, a
+  default button with a layout transition or a color-changing exit is drawn
+  by Exact instead of by the platform. Only the motion is missing. The waiver
+  closes when web playback lands.
+
 - **Web dialog backdrop colors** (LLP 1207 D8, LLP 1172.011 E6). The panel
   granted this waiver on 2026-12-19, pending owner ratification. A dialog
   editor can use the panel’s typed colors in `::backdrop`, inline or in a
@@ -279,8 +297,9 @@ Without one of the two, a reviewer refuses the change.
   backdrop painting remains deferred.
 
 - **Sites sharing a web origin** (LLP 1172.011 E6). The panel granted a beta
-  waiver on 2026-12-19 pending owner ratification. It covers only root-relative
-  links under `web_routes.external_paths`. Local query rules stay unchanged.
+  waiver on 2026-12-19 and extended it on 2026-12-20 pending owner
+  ratification. It covers root-relative links under `web_routes.external_paths`
+  or matching `web_routes.external_exact`. Local query rules stay unchanged.
 
 - **Web editor controls** (owner waiver, LLP 1172.011). The web host may draw authored keyboard
   outlines on native checkboxes, ranges and selects, position opt-in tooltips on resize and

@@ -1,6 +1,10 @@
 use std::path::Path;
 
 mod sdk;
+#[cfg(any(windows, test))]
+#[path = "../../hybrid/compile/windows.rs"]
+pub mod windows_host;
+
 const MIN_SDK: u32 = 31;
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -10,7 +14,17 @@ pub fn hybrid_preflight(from_source: bool) -> Result<()> {
     let _tools = hybrid_sdk(from_source)?;
     #[cfg(windows)]
     if let (sdk, Some(root)) = &_tools {
-        hybrid_verify::check_source(root, sdk)?;
+        windows_host::check_source(root, sdk)?;
+    }
+    Ok(())
+}
+
+pub fn check_plain_app(app: &Path) -> Result<()> {
+    if app.join("app.ts").try_exists().map_err(|e| e.to_string())? {
+        return Err("Windows Android builds do not support TypeScript.".into());
+    }
+    if crate::parse_app_worlds(app)?.is_some() {
+        return Err("Windows Android builds do not support embedded worlds.".into());
     }
     Ok(())
 }
@@ -43,7 +57,7 @@ fn host_code(dir: &Path) -> Result<HostCode> {
 
 fn kotlin_lib(dir: &Path) -> Result<std::path::PathBuf> {
     if !dir.join("ExactActivity.kt").is_file() {
-        return Err("Missing kotlin/ExactActivity.kt in the Android host pack.".into());
+        return Err(format!("Missing ExactActivity.kt in {}.", dir.display()));
     }
     let lib = std::env::var_os("KOTLIN_HOME")
         .map(std::path::PathBuf::from)
@@ -55,9 +69,7 @@ fn kotlin_lib(dir: &Path) -> Result<std::path::PathBuf> {
                 .all(|jar| lib.join(jar).is_file())
         })
         .ok_or("Set KOTLIN_HOME to the absolute path of a Kotlin compiler distribution.")?;
-    if !sdk::java_home()?.join("bin/jar.exe").is_file() {
-        return Err("Set JAVA_HOME to a JDK with bin/jar.exe.".into());
-    }
+    sdk::executable(sdk::java_home()?.join("bin/jar"), "set JAVA_HOME to a JDK")?;
     Ok(lib)
 }
 
@@ -66,7 +78,7 @@ pub fn check_stage(dir: &Path) -> Result<()> {
     let code: &[&str] = match host_code(dir)? {
         HostCode::Dex => &["dex/classes.dex"],
         HostCode::Jars => &HOST_JARS,
-        HostCode::Kotlin(_) => &[],
+        HostCode::Kotlin(_lib) => &[],
     };
     for file in ["unsigned.apk"].iter().chain(code).chain([&STAGED_HOST]) {
         if !dir.join(file).is_file() {

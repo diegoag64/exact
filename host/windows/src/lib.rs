@@ -121,6 +121,14 @@ const LINKS: Links = Links {
     ..exact_core_link::dynamic(StyleColumn::Neutral)
 };
 
+#[cfg(any(feature = "range-text", feature = "text-export"))]
+const fn display_tables() -> exact_core_plan::native_tables::NativeTables {
+    let tables = exact_core_plan::native_tables::NativeTables::DYNAMIC;
+    #[cfg(feature = "range-text")]
+    let tables = tables.with_range_text();
+    tables
+}
+
 /// Read the selected regular file once, including a bound on concurrent growth.
 #[cfg(any(feature = "script-file", feature = "player"))]
 pub fn snapshot(path: &std::path::Path, limit: u64, too_large: &str) -> Result<Vec<u8>, String> {
@@ -200,6 +208,10 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// Requires MEDIA_KEYS. Other apps can observe playback status.
     #[cfg(feature = "player")]
     const SYSTEM_PLAYBACK: bool = false;
+    /// Also allow system track changes while minimized. The audio map
+    /// must contain the queue and the view must handle both shortcuts.
+    #[cfg(feature = "player")]
+    const SYSTEM_TRACKS: bool = false;
     #[cfg(feature = "player")]
     fn audio(&self) -> Option<&AudioFiles> {
         None
@@ -312,6 +324,12 @@ impl LocalGet {
         }
         let manifest: serde_json::Value =
             serde_json::from_str(&self.manifest).map_err(|e| format!("app.json: {e}"))?;
+        if manifest.get("event_streams").is_some() {
+            return Err("event_streams requires the web publisher".into());
+        }
+        if manifest.get("ndjson_posts").is_some() && !cfg!(feature = "local-stream") {
+            return Err("enable local-stream for ndjson_posts".into());
+        }
         let grant = format!("net.fetch {origin}");
         if !manifest["grants"]
             .as_array()
@@ -327,6 +345,8 @@ impl LocalGet {
 /// no application functions, network, picture loader or native editor.
 pub struct Program {
     app: Arc<ExactApp>,
+    #[cfg(feature = "local-stream")]
+    stream: Option<display::PostStream>,
     #[cfg(windows)]
     caption: bool,
     links: Links,
@@ -393,6 +413,17 @@ impl Program {
         #[cfg(not(feature = "copy-text"))]
         let writer = false;
         let links = links.with_clipboard_writer(writer);
+        #[cfg(feature = "range-text")]
+        let links = if C::SINGLE_INPUT
+            && exact_core_plan::any_command(&plan, |name, _| name == "setRangeText")
+        {
+            Links {
+                native: Some(&const { display_tables() }),
+                ..links
+            }
+        } else {
+            links
+        };
         #[cfg(feature = "player")]
         let mut audio = _calls.audio().is_some();
         #[cfg(feature = "player")]
@@ -423,7 +454,6 @@ impl Program {
         let links = if C::TEXT_EXPORT
             && exact_core_plan::any_command(&plan, |name, n| name == "saveFile" && n == 4)
         {
-            use exact_core_plan::native_tables::NativeTables;
             let manifest: serde_json::Value = serde_json::from_str(output_manifest.unwrap_or("{}"))
                 .map_err(|e| format!("app.json: {e}"))?;
             if !manifest["grants"]
@@ -434,11 +464,11 @@ impl Program {
                     "saveFile with text requires the fs.write doc:/ grant in app.json".into(),
                 );
             }
-            let tables = &const { NativeTables::DYNAMIC.with_text_export() };
+            let tables = &const { display_tables().with_text_export() };
             #[cfg(feature = "player")]
             let tables = if audio {
                 &const {
-                    NativeTables::DESKTOP_AUDIO
+                    exact_core_plan::native_tables::NativeTables::DESKTOP_AUDIO
                         .with_media_time(C::MEDIA_TIME)
                         .with_media_seek(C::MEDIA_SEEK)
                         .with_text_export()
@@ -466,7 +496,13 @@ impl Program {
         for node in plan.nodes.iter() {
             use NodeType::*;
             match NodeType::from_wire(node.node_type) {
-                Some(View | Text | ScrollView | List | Pressable | Control) => (),
+                #[cfg(feature = "follow-end")]
+                Some(ScrollView) => {
+                    exact_core_plan::lists::plain_follow_end(&plan, &node)?;
+                }
+                #[cfg(not(feature = "follow-end"))]
+                Some(ScrollView) => (),
+                Some(View | Text | List | Pressable | Control) => (),
                 Some(Image) if pictures => (),
                 Some(Head) => {
                     if caption
@@ -519,6 +555,8 @@ impl Program {
         exact_core_plan::any_command(&plan, |name, arity| match (name, arity) {
             ("focus", 1) | ("preventDefault", 0) | ("scrollIntoView", 4) => false,
             ("scrollIntoView", 7) if cfg!(feature = "list-seek") => false,
+            #[cfg(feature = "range-text")]
+            ("setRangeText", 2 | 4 | 5) if C::SINGLE_INPUT => false,
             ("copyText", 1) if writer => false,
             #[cfg(feature = "player")]
             ("fastSeek", 2) if C::MEDIA_SEEK && C::MEDIA_TIME => false,
@@ -540,9 +578,17 @@ impl Program {
         }) {
             return Err("Windows preview does not support link targets".into());
         }
-        admission.require_supported()?;
+        exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
+        let app = ExactApp::new(plan);
+        #[cfg(feature = "local-stream")]
+        let stream = match _calls.local_get() {
+            Some(local) => display::PostStream::from_manifest(app.plan(), &local.manifest)?,
+            None => None,
+        };
         Ok(Self {
-            app: ExactApp::new(plan),
+            app,
+            #[cfg(feature = "local-stream")]
+            stream,
             #[cfg(windows)]
             caption,
             links,
@@ -596,6 +642,8 @@ pub struct Targets {
 
 pub struct Message {
     input: Input,
+    #[cfg(all(windows, feature = "player"))]
+    navigation: Option<std::sync::Weak<()>>,
     #[cfg(feature = "fields")]
     field: Option<field::Event>,
     #[cfg(all(windows, feature = "copy-text"))]
@@ -612,6 +660,8 @@ impl Targets {
     pub fn capture(&self, input: Input) -> Message {
         Message {
             input,
+            #[cfg(all(windows, feature = "player"))]
+            navigation: None,
             #[cfg(feature = "fields")]
             field: None,
             #[cfg(all(windows, feature = "copy-text"))]
@@ -645,6 +695,10 @@ impl Viewport {
     fn accept(&self, message: &Message) -> Option<Input> {
         if !Arc::ptr_eq(&message.window.version, &self.targets.version) {
             return None;
+        }
+        #[cfg(all(windows, feature = "player"))]
+        if let Some(ticket) = &message.navigation {
+            ticket.upgrade()?;
         }
         let current = self.targets.version.load(Ordering::Acquire);
         Some(match message.input {
@@ -789,6 +843,22 @@ impl<C: Sources> Display<C> {
             #[cfg(feature = "loopback")]
             if !program.app.plan().fetches.is_empty() {
                 host.loopback_with(program.app.plan())?;
+                #[cfg(feature = "local-stream")]
+                if let Some(stream) = &program.stream {
+                    host.stream_with(stream.clone(), |_thread| {
+                        // Socket shutdown can leave a synchronous receive waiting for the peer.
+                        #[cfg(windows)]
+                        {
+                            use std::os::windows::io::AsRawHandle;
+                            // SAFETY: the dedicated reader owns this thread until its handle drops.
+                            unsafe {
+                                windows_sys::Win32::System::IO::CancelSynchronousIo(
+                                    _thread.as_raw_handle(),
+                                );
+                            }
+                        }
+                    })?;
+                }
             }
             host.wake_with(Box::new(move || {
                 if let Some(wake) = notify.upgrade() {
@@ -797,6 +867,12 @@ impl<C: Sources> Display<C> {
             }));
             // An answer can arrive between boot and installing the mailbox wake.
             host.settle()?;
+            host
+        };
+        #[cfg(feature = "follow-end")]
+        let host = {
+            let mut host = host;
+            host.scroll_scale(dpi as f32 / 96.);
             host
         };
         Ok(Self {
@@ -1013,6 +1089,8 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
             if view.is_none() && size != pixels {
                 return Err("scaled input needs a window viewport".into());
             }
+            #[cfg(feature = "follow-end")]
+            host.scroll_scale(pixels.1 as f32 / size.1 as f32);
             if size != host.size() {
                 host.resize(size)?;
             }

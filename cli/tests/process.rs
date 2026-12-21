@@ -1156,8 +1156,8 @@ fn web_check_uses_the_entire_unsaved_buffer_set() {
     )
     .unwrap();
     let root = "use Reader from \"./reader.contract\"\ncomponent Workspace:\n  state opened = false\n  action select:\n    opened = true\n  action display:\n    showModal(\"reader\")\n  task reveal when opened:\n    after(1, display)\n  view:\n    column:\n      button \"Open\" press=select\n      Reader()\n";
-    let child = "component Reader:\n  view:\n    dialog id=\"reader\":\n      text \"Hello\"\n";
-    let guarded = "\ncomponent Reader:\n  view:\n    column:\n      if true:\n        dialog id=\"reader\":\n          text \"A page\"\n";
+    let child = "component Reader:\n  view:\n    dialog id=\"reader\" aria-label=\"Reader\":\n      text \"Hello\"\n";
+    let guarded = "\ncomponent Reader:\n  view:\n    column:\n      if true:\n        dialog id=\"reader\" aria-label=\"Reader\":\n          text \"A page\"\n";
     fs::write(
         dir.path().join("app.contract"),
         "component App:\n  view:\n    text \"disk\"\n",

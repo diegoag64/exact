@@ -1,6 +1,8 @@
 //! Only live bindings and admitted action bodies enter the activation closure.
 #[path = "events.rs"]
 pub(crate) mod events;
+use crate::control_emission::choose;
+use crate::diagnostic::reject_if;
 use crate::events::Template;
 use crate::lowering::{lower, parameters, Expr, Stage};
 use crate::plan::Plan;
@@ -219,6 +221,15 @@ pub(crate) fn form(plan: &Plan) -> bool {
     })
 }
 
+fn record_binding(plan: &Plan, node: u32, prop: PropId, census: &mut crate::census::Census) {
+    for id in plan.node(NodesId(node)).bindings.iter() {
+        let binding = plan.binding(id);
+        if binding.kind == BindingKind::Prop && binding.id == prop as u16 {
+            census.record(format!("binding {}", id.0), "script");
+        }
+    }
+}
+
 impl Active {
     pub fn node(
         &mut self,
@@ -256,7 +267,7 @@ impl Active {
                     *slot = Some(literal);
                 }
             }
-            match self.binding(plan, &binding) {
+            match self.binding(plan, &node, &binding) {
                 Ok(Some((PropId::Src, _))) if node.node_type != NodeType::WebView as u8 => {
                     census.refuse(&owner, "active src outside a preview frame");
                 }
@@ -302,6 +313,7 @@ impl Active {
     fn binding(
         &mut self,
         plan: &Plan,
+        node: &exact_plan::NodesRow,
         binding: &exact_plan::BindingsRow,
     ) -> Result<Option<(PropId, Expr)>, String> {
         // Static expressions are rendered by the runner.
@@ -312,9 +324,7 @@ impl Active {
         };
         let mut slots = BTreeSet::new();
         body.value.slots(&mut slots);
-        if !body.writes.is_empty() {
-            return Err("a binding writes state".into());
-        }
+        reject_if(!body.writes.is_empty(), "a binding writes state")?;
         if slots.is_empty() {
             return Ok(None);
         }
@@ -323,16 +333,22 @@ impl Active {
             | PropId::Value
             | PropId::ImageSource
             | PropId::Src
+            | PropId::AccessibilityLabel
+            | PropId::Title
             | PropId::AccessibilityInvalid
             | PropId::Refreshing
             | PropId::AccessibilityPressed),
         ) = (binding.kind == BindingKind::Prop)
             .then(|| PropId::from_wire(binding.id))
             .flatten()
+            .filter(|id| {
+                !matches!(id, PropId::AccessibilityLabel | PropId::Title)
+                    || crate::projection::props::dialog(plan, node)
+            })
         else {
             return Err(
                 "active binding beyond text, input value, image or preview source, \
-                 refreshing, aria-invalid, or aria-pressed"
+                 refreshing, dialog aria-label or title, aria-invalid, or aria-pressed"
                     .into(),
             );
         };
@@ -606,11 +622,7 @@ impl Active {
                 continue;
             }
             if control_node {
-                let slot = if handler.event == EventKind::Change {
-                    "_change"
-                } else {
-                    "_input"
-                };
+                let slot = choose(handler.event == EventKind::Change, "_change", "_input");
                 js.push_str(&format!("n{node}.{slot}=e=>{{e.stopPropagation();"));
             } else if extended {
                 let row = events::admit(handler.event).expect("admitted event");
@@ -779,39 +791,33 @@ impl Active {
                 .collect();
             for ((node, prop), value) in updates {
                 value.helpers(&mut helpers);
+                let value = value.js();
                 if *prop == PropId::Value && settling_text && node == delivery_node {
                     // The input door repairs its own element when this callback returns.
-                    js.push_str(&format!("n{node}.model=String({});", value.js()));
+                    js.push_str(&format!("n{node}.model=String({value});"));
                 } else if *prop == PropId::Value {
                     js.push_str(&format!(
-                            "{{const v=String({});if(n{node}.model!==v)controlPublish(n{node},v,false);}}",
-                            value.js()
+                            "{{const v=String({value});if(n{node}.model!==v)controlPublish(n{node},v,false);}}"
                         ));
                 } else if *prop == PropId::ImageSource {
                     js.push_str(&format!(
-                            "if(n{node}.getAttribute('src')!=={})n{node}.setAttribute('src',$image({}));",
-                            value.js(),value.js()
+                            "if(n{node}.getAttribute('src')!=={value})n{node}.setAttribute('src',$image({value}));"
                         ));
                 } else if let Disposition::Attribute(name, _, _) = disposition(*prop) {
                     // The plan already converts Boolean ARIA states to their string tokens.
                     attribute_writer =
                         "function attr(n,k,v){if(n.getAttribute(k)!==v)n.setAttribute(k,v)}";
-                    js.push_str(&format!("attr(n{node},'{name}',{});", value.js()));
+                    js.push_str(&format!("attr(n{node},'{name}',{value});"));
                 } else if compact_form {
                     text_writer = "function text(n,v){if(n.data!==v)n.data=v}";
-                    js.push_str(&format!("text(n{node}.firstChild,{});", value.js()));
+                    js.push_str(&format!("text(n{node}.firstChild,{value});"));
                 } else {
                     if input {
-                        js.push_str(&format!("if(n{node}.firstChild.data!=={})", value.js()));
+                        js.push_str(&format!("if(n{node}.firstChild.data!=={value})"));
                     }
-                    js.push_str(&format!("n{node}.firstChild.data={};", value.js()));
+                    js.push_str(&format!("n{node}.firstChild.data={value};"));
                 }
-                for id in plan.node(NodesId(*node)).bindings.iter() {
-                    let binding = plan.binding(id);
-                    if binding.kind == BindingKind::Prop && binding.id == *prop as u16 {
-                        census.record(format!("binding {}", id.0), "script");
-                    }
-                }
+                record_binding(plan, *node, *prop, census);
             }
             js.push_str(if extended { "}});" } else { "};" });
             if cold.press && single.is_none() && handler.event == EventKind::Press {
@@ -839,12 +845,7 @@ impl Active {
                     js.push_str(&format!("controlEditor(n{node});"));
                 }
                 let init = if let Some(value) = self.bindings.get(&(*node, PropId::Value)) {
-                    for id in plan.node(NodesId(*node)).bindings.iter() {
-                        let binding = plan.binding(id);
-                        if binding.kind == BindingKind::Prop && binding.id == PropId::Value as u16 {
-                            census.record(format!("binding {}", id.0), "script");
-                        }
-                    }
+                    record_binding(plan, *node, PropId::Value, census);
                     value.helpers(&mut helpers);
                     Some(format!("String({})", value.js()))
                 } else {

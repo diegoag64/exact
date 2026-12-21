@@ -335,7 +335,11 @@ impl CoreImageScene {
         t: exact_core_scene::Target,
     ) -> Result<bool, String> {
         let shown = self.producer.snapshot();
+        // UIKit may flush a callback from the acknowledged frame before confirming its replacement.
+        let pending_base =
+            self.producer.taken && t.revision != 0 && t.revision == shown.header.base;
         if !(t.revision == shown.header.revision
+            || pending_base
             || ALLOW_OLD && t.revision != 0 && t.revision < shown.header.revision)
             || shown.inert(t.node)
             || !shown.item(t.node).is_some_and(|item| {

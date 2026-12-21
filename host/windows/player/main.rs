@@ -23,9 +23,7 @@ struct Playlist {
 
 impl Playlist {
     fn open(paths: &[PathBuf]) -> Result<Self, String> {
-        if !(1..=MAX_TRACKS).contains(&paths.len()) {
-            return Err("Choose between 1 and 32 media files.".into());
-        }
+        let paths = selected_tracks(paths)?;
         let prefix = getrandom::u64().map_err(|e| e.to_string())?;
         let mut remaining = MAX_BYTES;
         let mut rows = Vec::new();
@@ -62,6 +60,60 @@ impl Playlist {
     }
 }
 
+// Playlist text can reorder a grant. It never becomes a path.
+fn selected_tracks(paths: &[PathBuf]) -> Result<Vec<&std::path::Path>, String> {
+    let mut media = Vec::new();
+    let mut list = None;
+    for path in paths {
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("m3u8"))
+        {
+            if list.replace(path).is_some() {
+                return Err("Choose only one .m3u8 playlist with its media files.".into());
+            }
+        } else {
+            if media.len() == MAX_TRACKS {
+                return Err("Choose at most 32 media files.".into());
+            }
+            media.push(path.as_path());
+        }
+    }
+    if media.is_empty() {
+        return Err("Choose media files. For a playlist, select it with all its tracks.".into());
+    }
+    let Some(list) = list else { return Ok(media) };
+    let bytes = exact_windows::snapshot(list, 65536, "Choose a playlist up to 64 KiB.")?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "Save the playlist in UTF-8.")?;
+    let mut ordered = Vec::new();
+    let mut names = Vec::new();
+    for line in text.strip_prefix('\u{feff}').unwrap_or(text).lines() {
+        if line.is_empty()
+            || line.trim() != line
+            || line.encode_utf16().count() > 255
+            || line
+                .chars()
+                .any(|c| c.is_control() || r#"<>:"/\|?*#%"#.contains(c) || c == '\u{feff}')
+        {
+            return Err("Use one filename per line without folders, URLs or directives.".into());
+        }
+        let key = line.to_uppercase();
+        if names.contains(&key) {
+            return Err("Use each filename only once in a playlist.".into());
+        }
+        names.push(key);
+        let index = media
+            .iter()
+            .position(|path| path.file_name().and_then(|name| name.to_str()) == Some(line))
+            .ok_or("Select every track in the playlist with its exact filename.")?;
+        ordered.push(media.swap_remove(index));
+    }
+    if !media.is_empty() {
+        return Err("Select only the tracks listed in the playlist.".into());
+    }
+    Ok(ordered)
+}
+
 impl Sources for Playlist {
     const NAMES: &'static [&'static str] = &["playlist"];
     const MEDIA_KEYS: bool = true;
@@ -69,6 +121,7 @@ impl Sources for Playlist {
     const MEDIA_TIME: bool = true;
     const MEDIA_SEEK: bool = true;
     const SYSTEM_PLAYBACK: bool = true;
+    const SYSTEM_TRACKS: bool = true;
 
     fn audio(&self) -> Option<&AudioFiles> {
         Some(&self.files)
@@ -98,8 +151,8 @@ fn launch() -> Result<(), String> {
     let mut paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if paths.is_empty() {
         paths = exact_windows::choose(
-            "Open your playlist",
-            Some(("Media files", "*.wav;*.mp3;*.mp4")),
+            "Select media files and an optional playlist",
+            Some(("Tracks and playlists", "*.wav;*.mp3;*.mp4;*.m3u8")),
         )
         .map_err(|e| e.to_string())?;
         if paths.is_empty() {
