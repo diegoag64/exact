@@ -7,7 +7,12 @@ pub type Result<T> = std::result::Result<T, String>;
 /// Check the hybrid APK verifier's tools. A source build also needs the
 /// workspace's pinned Rust toolchain and Android target.
 pub fn hybrid_preflight(from_source: bool) -> Result<()> {
-    hybrid_sdk(from_source).map(drop)
+    let _tools = hybrid_sdk(from_source)?;
+    #[cfg(windows)]
+    if let (sdk, Some(root)) = &_tools {
+        hybrid_verify::check_source(root, sdk)?;
+    }
+    Ok(())
 }
 
 const STAGED_HOST: &str = "unstripped/libexact_android.so";
@@ -33,7 +38,11 @@ fn host_code(dir: &Path) -> Result<HostCode> {
     if !absent(HOST_JARS[0]) || !absent(HOST_JARS[1]) || absent("kotlin") {
         return Ok(HostCode::Jars);
     }
-    if !dir.join("kotlin/ExactActivity.kt").is_file() {
+    kotlin_lib(&dir.join("kotlin")).map(HostCode::Kotlin)
+}
+
+fn kotlin_lib(dir: &Path) -> Result<std::path::PathBuf> {
+    if !dir.join("ExactActivity.kt").is_file() {
         return Err("Missing kotlin/ExactActivity.kt in the Android host pack.".into());
     }
     let lib = std::env::var_os("KOTLIN_HOME")
@@ -46,7 +55,10 @@ fn host_code(dir: &Path) -> Result<HostCode> {
                 .all(|jar| lib.join(jar).is_file())
         })
         .ok_or("Set KOTLIN_HOME to the absolute path of a Kotlin compiler distribution.")?;
-    Ok(HostCode::Kotlin(lib))
+    if !sdk::java_home()?.join("bin/jar.exe").is_file() {
+        return Err("Set JAVA_HOME to a JDK with bin/jar.exe.".into());
+    }
+    Ok(lib)
 }
 
 /// Inspect a trusted stage without invoking any tools or opening an output.
@@ -54,12 +66,7 @@ pub fn check_stage(dir: &Path) -> Result<()> {
     let code: &[&str] = match host_code(dir)? {
         HostCode::Dex => &["dex/classes.dex"],
         HostCode::Jars => &HOST_JARS,
-        HostCode::Kotlin(_lib) => {
-            if !sdk::java_home()?.join("bin/jar.exe").is_file() {
-                return Err("Set JAVA_HOME to a JDK with bin/jar.exe.".into());
-            }
-            &[]
-        }
+        HostCode::Kotlin(_) => &[],
     };
     for file in ["unsigned.apk"].iter().chain(code).chain([&STAGED_HOST]) {
         if !dir.join(file).is_file() {

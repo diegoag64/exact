@@ -148,8 +148,8 @@ fn plan_host(
         exact_android_tool::hybrid_preflight(from_source).map_err(unavailable)?;
         if let Some(dir) = stage {
             exact_android_tool::check_stage(dir).map_err(unavailable)?;
-        } else if cfg!(windows) {
-            return Err(unavailable("Prepare Android inputs on macOS or Linux. On Windows use exact build android --host-pack STAGE with trusted staged inputs.".into()));
+        } else if cfg!(windows) && !from_source {
+            return Err(unavailable("Use exact build android --host-pack STAGE with trusted staged inputs or build Hello from a Windows source checkout.".into()));
         }
     }
     Ok(mode)
@@ -798,6 +798,16 @@ fn build_mobile(
         }
     }
     let mut root = stage;
+    #[cfg(windows)]
+    if local_apk && root.is_none() && mode.is_ok() {
+        if release || profile != DistributionProfile::Direct {
+            blockers.push("Windows source builds require the direct development profile.".into());
+        } else if !plan {
+            root = Some(request.cwd.clone());
+        } else if let Err(reason) = android::source_plan(&request.cwd) {
+            blockers.push(reason);
+        }
+    }
     if !local_apk {
         let missing = match (platform, profile) {
             (ReleasePlatform::Ios, DistributionProfile::AppStore) => "Supply a prepared device archive with --store-input and its approved digest with --expect.",
@@ -926,12 +936,24 @@ fn build_android(
     let apk = staged.path().join("app.apk");
     #[cfg(windows)]
     {
-        let relink = request.flag("link-resources");
-        let plan = android::compile(app, relink)?;
-        let assets = relink
-            .then(|| android::stage(app, staged.path(), &plan))
-            .transpose()?;
-        exact_android_tool::package_hybrid_to(&root, app, &apk, Some(&plan), assets.as_deref())?;
+        if request.string("host-pack").is_none() {
+            let plan = android::source_plan(app)?;
+            let assets = android::stage(app, staged.path(), &plan)?;
+            exact_android_tool::build_source_apk(app, &apk, &plan, &assets)?;
+        } else {
+            let relink = request.flag("link-resources");
+            let plan = android::compile(app, relink)?;
+            let assets = relink
+                .then(|| android::stage(app, staged.path(), &plan))
+                .transpose()?;
+            exact_android_tool::package_hybrid_to(
+                &root,
+                app,
+                &apk,
+                Some(&plan),
+                assets.as_deref(),
+            )?;
+        }
     }
     #[cfg(unix)]
     {

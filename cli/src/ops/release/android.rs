@@ -17,6 +17,35 @@ pub(super) fn compile(app: &Path, relink: bool) -> Result<exact_plan::Plan, Stri
     Ok(plan)
 }
 
+pub(super) fn source_plan(app: &Path) -> Result<exact_plan::Plan, String> {
+    use exact_core_plan::presentation::literals::text_interface;
+    if app.join("app.ts").try_exists().map_err(|e| e.to_string())?
+        || exact_android_tool::parse_app_worlds(app)?.is_some()
+    {
+        return Err(
+            "Windows source builds require a plain Contract app without TypeScript or worlds."
+                .into(),
+        );
+    }
+    let plan = compile(app, true)?;
+    let reference = tempfile::tempdir().map_err(|e| e.to_string())?;
+    fs::write(
+        reference.path().join("app.contract"),
+        include_bytes!("../../../../apps/hello/app.contract"),
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        reference.path().join("app.json"),
+        include_bytes!("../../../../apps/hello/app.json"),
+    )
+    .map_err(|e| e.to_string())?;
+    let hello = compile(reference.path(), false)?;
+    if plan.code != hello.code || text_interface(&plan)? != text_interface(&hello)? {
+        return Err("Windows source builds support Hello with literal text edits. Supply --host-pack STAGE for another app.".into());
+    }
+    Ok(plan)
+}
+
 fn admit(app: &Path, plan: &exact_plan::Plan) -> Result<(), String> {
     if link::plan_uses_custom_fonts(plan)
         || link::plan_uses_vectors(plan)

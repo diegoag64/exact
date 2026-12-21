@@ -6,6 +6,9 @@ use exact_core_plan::presentation::literals::text_interface;
 use exact_plan::Plan;
 
 #[cfg(windows)]
+pub(super) mod source;
+
+#[cfg(windows)]
 pub fn package_hybrid(stage: &Path, app: &Path) -> Result<HybridSizes> {
     package_hybrid_to(stage, app, &stage.join("signed.apk"), None, None)
 }
@@ -18,20 +21,50 @@ pub fn package_hybrid_to(
     plan: Option<&Plan>,
     assets: Option<&Path>,
 ) -> Result<HybridSizes> {
+    package(Some(stage), app, output, plan, assets)
+}
+
+#[cfg(windows)]
+pub fn build_source_apk(
+    app: &Path,
+    output: &Path,
+    plan: &Plan,
+    assets: &Path,
+) -> Result<HybridSizes> {
+    package(None, app, output, Some(plan), Some(assets))
+}
+
+fn package(
+    stage: Option<&Path>,
+    app: &Path,
+    output: &Path,
+    plan: Option<&Plan>,
+    assets: Option<&Path>,
+) -> Result<HybridSizes> {
     let sdk = &Sdk::for_verification(None)?;
     let parent = output.parent().ok_or("Missing APK output directory")?;
     let scratch = io(tempfile::tempdir_in(parent), "create APK staging directory")?;
     let dir = &tool_path(scratch.path())?;
     if assets.is_some() {
         let plan = plan.ok_or("Missing Android plan")?;
-        link(sdk, stage, app, dir, plan)?;
+        if let Some(pack) = stage {
+            check_resource_plan(pack, plan)?;
+        }
+        link(sdk, app, dir)?;
+        #[cfg(windows)]
+        if stage.is_none() {
+            source::compile(dir, plan)?;
+        }
     } else {
         io(
-            fs::copy(stage.join("unsigned.apk"), dir.join("unsigned.apk")),
+            fs::copy(
+                stage.ok_or("Missing Android stage")?.join("unsigned.apk"),
+                dir.join("unsigned.apk"),
+            ),
             "copy linked resources",
         )?;
     }
-    let from_host_jars = assemble(sdk, stage, dir, assets)?;
+    let from_host_jars = assemble(sdk, stage.unwrap_or(dir), dir, assets)?;
     let key = dir.join("development.p12");
     development_key(sdk, &key, "365")?;
     let opts = HybridVerifyOptions {
@@ -187,8 +220,7 @@ fn copy_dex(source: &Path, payload: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn link(sdk: &Sdk, stage: &Path, app: &Path, dir: &Path, plan: &Plan) -> Result<()> {
-    check_resource_plan(stage, plan)?;
+fn link(sdk: &Sdk, app: &Path, dir: &Path) -> Result<()> {
     let opts = HybridVerifyOptions {
         app_dir: Some(app.into()),
         ..Default::default()

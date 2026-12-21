@@ -226,3 +226,104 @@ fn kotlin_plan_requires_a_complete_compiler_and_jdk() {
         fs::rename(hidden, file).unwrap();
     }
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires Windows Android SDK, JDK, Kotlin, pinned Rust target and offline Cargo dependencies"]
+fn windows_builds_hello_without_a_pack() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    std::fs::write(
+        app.join("app.json"),
+        include_bytes!("../../../apps/hello/app.json"),
+    )
+    .unwrap();
+    let source = app.join("app.contract");
+    let hello = include_str!("../../../apps/hello/app.contract");
+    std::fs::write(&source, hello.replace("Hello world", "Native Windows")).unwrap();
+    let build = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .current_dir(app)
+            .env_remove("EXACT_TOOLCHAIN_ROOT")
+            .args(["build", "android", "--json", "--out", "test output"])
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let result = build();
+    assert_eq!(result["verdict"], "pass", "{result}");
+    let path = app.join("test output/app.apk");
+    let apk = std::fs::read(&path).unwrap();
+    assert_eq!(
+        result["artifacts"][0]["revision"],
+        exact_toolchain::digest(&apk)
+    );
+    assert!(apk.windows(14).any(|bytes| bytes == b"Native Windows"));
+    std::fs::write(
+        source,
+        hello.replace("    text ", "    column:\n      text "),
+    )
+    .unwrap();
+    let refused = build();
+    assert_eq!(
+        refused["findings"][0]["id"], "build.android-refused",
+        "{refused}"
+    );
+    assert_eq!(std::fs::read(path).unwrap(), apk);
+    assert_eq!(
+        std::fs::read_dir(app.join("test output")).unwrap().count(),
+        1
+    );
+}
+
+pub(super) fn check_source_build(
+    root: &std::path::Path,
+    sdk: &std::path::Path,
+    run: &dyn Fn(&[&str]) -> (i32, serde_json::Value),
+) {
+    let lib = root.join("kotlinc/lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    for jar in ["kotlin-compiler.jar", "kotlin-stdlib.jar"] {
+        std::fs::write(lib.join(jar), []).unwrap();
+    }
+    super::android::executable(&root.join("jdk/bin/jar"));
+    std::fs::write(
+        root.join("app.json"),
+        include_bytes!("../../../apps/hello/app.json"),
+    )
+    .unwrap();
+    let clang = sdk.join("ndk/27.1.12297006/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android29-clang.cmd");
+    std::fs::write(&clang, []).unwrap();
+    let hello = include_str!("../../../apps/hello/app.contract");
+    let source = root.join("app.contract");
+    std::fs::write(&source, hello.replace("Hello world", "Windows")).unwrap();
+    let plan = run(&["build", "android", "--plan"]).1;
+    assert_eq!(plan["result"]["state"], "prepared", "{plan}");
+    assert_eq!(
+        run(&["setup", "--check"]).1["result"]["targets"]["android"]["ready"],
+        true
+    );
+    for args in [&["--release"][..], &["--profile", "app-drop"]] {
+        let mut command = vec!["build", "android", "--plan"];
+        command.extend_from_slice(args);
+        assert_eq!(run(&command).1["result"]["state"], "blocked");
+    }
+    std::fs::write(
+        &source,
+        hello.replace("    text ", "    column:\n      text "),
+    )
+    .unwrap();
+    assert_eq!(
+        run(&["build", "android", "--plan"]).1["result"]["state"],
+        "blocked"
+    );
+    std::fs::write(&source, hello).unwrap();
+    std::fs::remove_file(clang).unwrap();
+    let missing = run(&["setup", "--check"]).1;
+    let reason = missing["result"]["targets"]["android"]["remedy"]
+        .as_str()
+        .unwrap();
+    assert!(reason.contains("android29-clang"), "{reason}");
+    super::assert_android_blocked(run, reason);
+    assert!(!root.join(".exact").exists());
+}

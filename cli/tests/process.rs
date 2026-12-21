@@ -810,6 +810,7 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
             .current_dir(scratch.path())
             .env_remove("EXACT_TOOLCHAIN_ROOT")
             .env("ANDROID_HOME", &sdk)
+            .env("KOTLIN_HOME", scratch.path().join("kotlinc"))
             .args(args);
         android::configure(&mut command, scratch.path());
         command
@@ -883,11 +884,7 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
     if cfg!(windows) {
         assert!(remedy.contains("--host-pack"), "{remedy}");
         assert_eq!(installed("bin"), empty_path);
-        assert_eq!(
-            run(&["setup", "--check"]).1["result"]["targets"]["android"],
-            empty_path
-        );
-        assert_android_blocked(&run, remedy);
+        android_host_pack::check_source_build(scratch.path(), &sdk, &run);
         let (status, plan) = run(&["build", "android", "--host-pack", "missing", "--plan"]);
         assert_eq!(status, 0, "{plan}");
         assert_eq!(plan["result"]["state"], "blocked");
