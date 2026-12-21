@@ -78,7 +78,7 @@ pub fn check_stage(dir: &Path) -> Result<()> {
     let code: &[&str] = match host_code(dir)? {
         HostCode::Dex => &["dex/classes.dex"],
         HostCode::Jars => &HOST_JARS,
-        HostCode::Kotlin(_) => &[],
+        HostCode::Kotlin(_lib) => &[],
     };
     for file in ["unsigned.apk"].iter().chain(code).chain([&STAGED_HOST]) {
         if !dir.join(file).is_file() {
