@@ -1,5 +1,7 @@
 use super::*;
 use crate::build::{align, development_key, io, sign_aligned};
+use exact_core_plan::presentation::literals::text_interface;
+use exact_plan::Plan;
 
 #[cfg(windows)]
 pub fn package_hybrid(stage: &Path, app: &Path) -> Result<HybridSizes> {
@@ -12,7 +14,7 @@ pub fn package_hybrid_to(
     stage: &Path,
     app: &Path,
     output: &Path,
-    plan: Option<&exact_plan::Plan>,
+    plan: Option<&Plan>,
     assets: Option<&Path>,
 ) -> Result<HybridSizes> {
     let sdk = Sdk::for_verification(None)?;
@@ -24,7 +26,7 @@ fn package(
     stage: &Path,
     app: &Path,
     output: &Path,
-    plan: Option<&exact_plan::Plan>,
+    plan: Option<&Plan>,
     assets: Option<&Path>,
 ) -> Result<HybridSizes> {
     let scratch = io(
@@ -109,23 +111,21 @@ fn stage_payload(stage: &Path, dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn link(sdk: &Sdk, stage: &Path, app: &Path, dir: &Path, plan: &exact_plan::Plan) -> Result<()> {
+fn link(sdk: &Sdk, stage: &Path, app: &Path, dir: &Path, plan: &Plan) -> Result<()> {
     check_resource_plan(stage, plan)?;
     let opts = HybridVerifyOptions {
         app_dir: Some(app.into()),
         ..Default::default()
     };
     let package = resolve_expectations(&opts)?.package;
-    let label = contract::Manifest::read(app)?.name;
+    let label = contract::Manifest::read(app)?
+        .name
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;");
     let xml = include_str!("../../../hybrid/app/src/main/AndroidManifest.xml")
         .replace("EXACT_PACKAGE", &package)
-        .replace(
-            "EXACT_APP_NAME",
-            &label
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('"', "&quot;"),
-        );
+        .replace("EXACT_APP_NAME", &label);
     io(
         fs::write(dir.join("AndroidManifest.xml"), xml),
         "write Android manifest",
@@ -141,7 +141,7 @@ fn link(sdk: &Sdk, stage: &Path, app: &Path, dir: &Path, plan: &exact_plan::Plan
     .map(drop)
 }
 
-pub fn check_resource_plan(stage: &Path, plan: &exact_plan::Plan) -> Result<()> {
+pub fn check_resource_plan(stage: &Path, plan: &Plan) -> Result<()> {
     let bytes = io(
         fs::read(stage.join("unsigned.apk")),
         "read Android host pack",
@@ -149,33 +149,33 @@ pub fn check_resource_plan(stage: &Path, plan: &exact_plan::Plan) -> Result<()> 
     check_plan(&bytes, plan)
 }
 
-fn check_plan(bytes: &[u8], plan: &exact_plan::Plan) -> Result<()> {
+fn check_plan(bytes: &[u8], plan: &Plan) -> Result<()> {
     let (end, mut index, count) = verify::zip_directory(Cursor::new(bytes)).ok_or(INVALID_ZIP)?;
-    let mut found = false;
+    let payload_end = index;
+    let mut stored = None;
     for _ in 0..count {
         let row = bytes
             .get(index..end)
             .filter(|r| r.len() >= 46 && r.starts_with(b"PK\x01\x02"))
             .ok_or(INVALID_ZIP)?;
-        let (item, length) = entry(bytes, end, row).ok_or(INVALID_ZIP)?;
+        let (item, length) = entry(bytes, payload_end, row).ok_or(INVALID_ZIP)?;
         index += length;
         match item.name {
-            HYBRID_PLAN if !found && item.method == 0 => {
-                use exact_core_plan::presentation::literals::text_interface;
-                let old = exact_plan::Plan::decode(item.data).map_err(|e| e.to_string())?;
-                if old.code != plan.code || text_interface(&old)? != text_interface(plan)? {
-                    return Err("Restage the Android host after a plan change.".into());
-                }
-                found = true;
-            }
-            "AndroidManifest.xml" | "resources.arsc" => {}
+            HYBRID_PLAN if stored.is_none() && item.method == 0 => stored = Some(item.data),
+            "AndroidManifest.xml" | "resources.arsc" | HYBRID_ADMISSION => {}
             name if is_bundled_asset(name, &BUNDLED_IMAGE_EXTS) => {}
             name => return Err(format!("Cannot relink Android host entry {name}")),
         }
     }
-    found
-        .then_some(())
-        .ok_or("Missing stored app.plan in Android host pack.".into())
+    if index != end {
+        return Err(INVALID_ZIP.into());
+    }
+    let bytes = stored.ok_or("Missing stored app.plan in Android host pack.")?;
+    let old = Plan::decode(bytes).map_err(|e| e.to_string())?;
+    if old.code != plan.code || text_interface(&old)? != text_interface(plan)? {
+        return Err("Restage the Android host after a plan change.".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

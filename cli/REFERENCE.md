@@ -4823,10 +4823,10 @@ Flags:
   --release                   Package a release.
   --plan                      List host and blockers offline.
   --unsigned                  Unsigned .app.
-  --link-resources            Relink Android --host-pack assets on Windows.
-  --allow-unpinned-host-pack  Allow another iOS commit. Check ABI and digest.
-  --export-host-pack          Save macOS Core and manifest in MacHostPack.
-  --dmg                       Create a UDZO macOS image.
+  --link-resources            Relink Android --host-pack labels and images on Windows.
+  --allow-unpinned-host-pack  Allow another iOS host commit. ABI and digest checks still apply.
+  --export-host-pack          Save this macOS Core archive and manifest in MacHostPack.
+  --dmg                       Package a macOS release as a UDZO image.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, network, spawns.
 Progress: events. Cancellation: per-file.

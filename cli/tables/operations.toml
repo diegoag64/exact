@@ -2348,10 +2348,10 @@ flags = [
   { name = "release", help = "Package a release." },
   { name = "plan", help = "List host and blockers offline." },
   { name = "unsigned", help = "Unsigned .app." },
-  { name = "link-resources", help = "Relink Android --host-pack assets on Windows." },
-  { name = "allow-unpinned-host-pack", help = "Allow another iOS commit. Check ABI and digest." },
-  { name = "export-host-pack", help = "Save macOS Core and manifest in MacHostPack." },
-  { name = "dmg", help = "Create a UDZO macOS image." },
+  { name = "link-resources", help = "Relink Android --host-pack labels and images on Windows." },
+  { name = "allow-unpinned-host-pack", help = "Allow another iOS host commit. ABI and digest checks still apply." },
+  { name = "export-host-pack", help = "Save this macOS Core archive and manifest in MacHostPack." },
+  { name = "dmg", help = "Package a macOS release as a UDZO image." },
 ]
 args = [
   { name = "store-input", type = "string", required = false, help = "Play module or App Store archive directory." },
