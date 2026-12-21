@@ -28,15 +28,16 @@ pub(super) fn source_plan(app: &Path) -> Result<exact_plan::Plan, String> {
         );
     }
     let plan = compile(app, true)?;
+    // Rebuilding the CLI after editing apps/hello must not widen the fixed host interface.
     let reference = tempfile::tempdir().map_err(|e| e.to_string())?;
     fs::write(
         reference.path().join("app.contract"),
-        include_bytes!("../../../../apps/hello/app.contract"),
+        "component Hello:\n  view:\n    text \"Hello world\"\n",
     )
     .map_err(|e| e.to_string())?;
     fs::write(
         reference.path().join("app.json"),
-        include_bytes!("../../../../apps/hello/app.json"),
+        r#"{"app":{"id":"com.exact.hello","name":"Hello"}}"#,
     )
     .map_err(|e| e.to_string())?;
     let hello = compile(reference.path(), false)?;

@@ -930,6 +930,12 @@ fn build_android(
     if !app.join("app.contract").is_file() {
         return Err("Run exact build android in an app directory with app.contract.".into());
     }
+    #[cfg(windows)]
+    let plan = if request.string("host-pack").is_none() {
+        android::source_plan(app)?
+    } else {
+        android::compile(app, request.flag("link-resources"))?
+    };
     let out = app.join(request.string("out").unwrap_or(".exact/build/android"));
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let staged = tempfile::tempdir_in(&out).map_err(|e| e.to_string())?;
@@ -937,12 +943,10 @@ fn build_android(
     #[cfg(windows)]
     {
         if request.string("host-pack").is_none() {
-            let plan = android::source_plan(app)?;
             let assets = android::stage(app, staged.path(), &plan)?;
             exact_android_tool::build_source_apk(app, &apk, &plan, &assets)?;
         } else {
             let relink = request.flag("link-resources");
-            let plan = android::compile(app, relink)?;
             let assets = relink
                 .then(|| android::stage(app, staged.path(), &plan))
                 .transpose()?;

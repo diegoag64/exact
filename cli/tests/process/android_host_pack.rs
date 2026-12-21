@@ -274,6 +274,13 @@ fn windows_builds_hello_without_a_pack() {
         std::fs::read_dir(app.join("test output")).unwrap().count(),
         1
     );
+    if let Some(output) = std::env::var_os("EXACT_ANDROID_TEST_APK") {
+        use std::io::Write;
+        std::fs::File::create_new(output)
+            .unwrap()
+            .write_all(&apk)
+            .unwrap();
+    }
 }
 
 pub(super) fn check_source_build(
@@ -294,7 +301,7 @@ pub(super) fn check_source_build(
     .unwrap();
     let clang = sdk.join("ndk/27.1.12297006/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android29-clang.cmd");
     std::fs::write(&clang, []).unwrap();
-    let hello = include_str!("../../../apps/hello/app.contract");
+    let hello = "component Hello:\n  view:\n    text \"Hello world\"\n";
     let source = root.join("app.contract");
     std::fs::write(&source, hello.replace("Hello world", "Windows")).unwrap();
     let plan = run(&["build", "android", "--plan"]).1;
@@ -303,6 +310,35 @@ pub(super) fn check_source_build(
         run(&["setup", "--check"]).1["result"]["targets"]["android"]["ready"],
         true
     );
+    for (tool, remedy) in [
+        (lib.join("kotlin-compiler.jar"), "KOTLIN_HOME"),
+        (lib.join("kotlin-stdlib.jar"), "KOTLIN_HOME"),
+        (root.join("jdk/bin/jar.exe"), "JAVA_HOME"),
+    ] {
+        std::fs::remove_file(&tool).unwrap();
+        let setup = run(&["setup", "--check"]).1;
+        let android = &setup["result"]["targets"]["android"];
+        assert_eq!(android["ready"], false, "{setup}");
+        let reason = android["remedy"].as_str().unwrap();
+        assert!(reason.contains(remedy), "{reason}");
+        super::assert_android_blocked(run, reason);
+        std::fs::write(tool, []).unwrap();
+    }
+    let manifest = root.join("app.json");
+    let original = std::fs::read(&manifest).unwrap();
+    let mut app: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    app["worlds"] = serde_json::json!({"world": "exact-game-plant-life"});
+    for (name, contents) in [("app.ts", String::new()), ("app.json", app.to_string())] {
+        std::fs::write(root.join(name), contents).unwrap();
+        let blocked = run(&["build", "android", "--plan"]).1;
+        assert_eq!(blocked["result"]["state"], "blocked", "{blocked}");
+        assert!(
+            blocked.to_string().contains("TypeScript or worlds"),
+            "{blocked}"
+        );
+        std::fs::remove_file(root.join(name)).unwrap();
+    }
+    std::fs::write(manifest, original).unwrap();
     for args in [&["--release"][..], &["--profile", "app-drop"]] {
         let mut command = vec!["build", "android", "--plan"];
         command.extend_from_slice(args);
@@ -317,6 +353,12 @@ pub(super) fn check_source_build(
         run(&["build", "android", "--plan"]).1["result"]["state"],
         "blocked"
     );
+    let refused = run(&["build", "android", "--out", "new output"]).1;
+    assert!(
+        refused.to_string().contains("build.android-refused"),
+        "{refused}"
+    );
+    assert!(!root.join("new output").exists());
     std::fs::write(&source, hello).unwrap();
     std::fs::remove_file(clang).unwrap();
     let missing = run(&["setup", "--check"]).1;
