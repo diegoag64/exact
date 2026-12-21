@@ -1,5 +1,7 @@
 //! Stage only inputs the plain Windows Android host can consume.
 use exact_core_link as link;
+use exact_core_plan::BindingKey;
+use exact_schema::PropId;
 use std::fs;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -18,8 +20,7 @@ pub(super) fn compile(app: &Path, relink: bool) -> Result<exact_plan::Plan, Stri
 }
 
 pub(super) fn source_plan(app: &Path) -> Result<exact_plan::Plan, String> {
-    use exact_core_plan::BindingKey;
-    use exact_schema::{NodeType, PropId, StyleId::*};
+    use exact_schema::{NodeType, StyleId::*};
     if app.join("app.ts").try_exists().map_err(|e| e.to_string())?
         || exact_android_tool::parse_app_worlds(app)?.is_some()
     {
@@ -29,26 +30,11 @@ pub(super) fn source_plan(app: &Path) -> Result<exact_plan::Plan, String> {
         );
     }
     let plan = compile(app, true)?;
-    let mut images = std::collections::BTreeSet::new();
-    let assets = app.join("assets");
-    if link::plan_uses_images(&plan) && assets.is_dir() {
-        visit_images(&assets, &mut |file| {
-            images.insert(
-                file.strip_prefix(&assets)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-            );
-            Ok(())
-        })
-        .map_err(|e| format!("Inspect Android images: {e}"))?;
-    }
     let supported = |b: exact_plan::BindingsRow| {
         if b.is_prop(PropId::ImageSource) {
             return b
                 .direct_text(&plan)
-                .and_then(|src| src.strip_prefix("assets/"))
-                .is_some_and(|name| images.contains(name));
+                .is_some_and(|src| src.starts_with("assets/"));
         }
         if b.is_prop(PropId::Text) {
             return b.direct_text(&plan).is_some();
@@ -110,6 +96,29 @@ fn admit(app: &Path, plan: &exact_plan::Plan) -> Result<(), String> {
         return Err(
             "Android resource linking requires a plain Contract app with text or images.".into(),
         );
+    }
+    let mut required: std::collections::BTreeSet<_> = plan
+        .bindings
+        .iter()
+        .filter(|b| b.is_prop(PropId::ImageSource))
+        .filter_map(|b| b.direct_text(plan))
+        .filter(|src| src.starts_with("assets/"))
+        .collect();
+    let assets = app.join("assets");
+    if !required.is_empty() && assets.is_dir() {
+        visit_images(&assets, &mut |file| {
+            let path = file
+                .strip_prefix(app)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            required.remove(path.as_str());
+            Ok(())
+        })
+        .map_err(|e| format!("Inspect Android images: {e}"))?;
+    }
+    if let Some(path) = required.first() {
+        return Err(format!("Expected a nonempty bundled image at {path}."));
     }
     let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
     let providers = scratch.path().join("providers");

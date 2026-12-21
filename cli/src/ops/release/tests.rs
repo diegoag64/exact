@@ -347,6 +347,34 @@ fn android_source_selects_image_implementations_only_for_bundled_images() {
 
 #[cfg(windows)]
 #[test]
+fn android_relink_requires_nonempty_referenced_images() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    std::fs::write(
+        app.join("app.json"),
+        include_bytes!("../../../../apps/hello/app.json"),
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        "component App:\n  view:\n    image \"assets/card.png\" width=96 height=48\n",
+    )
+    .unwrap();
+    let assets = app.join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    let image = assets.join("card.png");
+    std::fs::write(assets.join("unused.png"), []).unwrap();
+    std::fs::write(&image, b"fixture").unwrap();
+    android::compile(app, true).unwrap();
+    std::fs::write(&image, []).unwrap();
+    assert!(android::compile(app, false).is_ok());
+    assert!(
+        matches!(android::compile(app, true), Err(reason) if reason.contains("assets/card.png"))
+    );
+}
+
+#[cfg(windows)]
+#[test]
 fn android_source_refuses_inline_paragraphs() {
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path();
