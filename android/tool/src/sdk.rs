@@ -123,6 +123,22 @@ impl Sdk {
         })
     }
 
+    pub fn dynamic_exports(&self, library: &Path, step: &str) -> Result<String> {
+        run(
+            self.command(&self.nm)
+                .args(["--dynamic", "--defined-only", "--format=posix"])
+                .arg(library),
+            step,
+        )
+    }
+
+    pub fn dynamic_section(&self, library: &Path, step: &str) -> Result<String> {
+        run(
+            self.command(&self.readelf).arg("--dynamic").arg(library),
+            step,
+        )
+    }
+
     pub fn command(&self, executable: &Path) -> Command {
         // Pass paths directly to Java. The SDK batch files reinterpret command arguments.
         let mut command =

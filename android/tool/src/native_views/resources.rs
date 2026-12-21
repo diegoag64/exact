@@ -174,22 +174,17 @@ pub(crate) struct Receipt {
 impl Receipt {
     fn preview(bytes: &[u8], release: &[u8]) -> Result<Self> {
         let invalid = "invalid compiled Android resources";
-        let (end, mut index, count) = verify::directory_in_range(bytes, 2, 512).ok_or(invalid)?;
-        let payload = index;
+        let dir = verify::directory_in_range(bytes, 2, 512).ok_or(invalid)?;
         let mut receipt = Self {
             modules: digest(release),
             ..Self::default()
         };
-        for _ in 0..count {
-            let central = &bytes[index..end];
-            if central.len() < 46 || !central.starts_with(b"PK\x01\x02") {
-                return Err(invalid.into());
-            }
-            let (item, length) = verify::entry(bytes, payload, central).ok_or(invalid)?;
+        // The compiler preview reads the declared entries only.
+        for item in dir.entries(bytes, None, invalid).take(dir.count) {
+            let item = item?;
             if item.name != "AndroidManifest.xml" {
                 receipt.record(&item)?;
             }
-            index += length;
         }
         Ok(receipt)
     }

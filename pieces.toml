@@ -396,6 +396,7 @@ seeded = "cargo test -p exact-governs --test pieces seeded_"
 interface = "cli/op/src/lib.rs"
 ceiling = 7750
 grow = [
+  [-46, "Fit Windows Android resource staging within the existing CLI budget (LLP 1209.002 D1)."],
   [46, "Stage Windows Android resources and check host compatibility before packaging (LLP 1209.002 D1)."],
   [41, "Check each configured app target and collect its diagnostics before verification (LLP 1258.003 D4.2)."],
   [6, "Compile checked TypeScript for signed-in Linux collections (LLP 1231.000 D25)."],
@@ -3566,7 +3567,7 @@ seeded = "cargo test -p exact-android-tool --lib seeded_"
 interface = "android/tool/src/lib.rs"
 ceiling = 1250
 grow = [
-  [33, "Compile trusted host classes and the Kotlin runtime to DEX in private storage on Windows (LLP 1209.002 D1)."],
+  [-84, "Share ZIP validation, manifest linking and verifier argument parsing (LLP 1224.000 D3)."],
   [84, "Check the staged Android plan and package the current manifest and assets on Windows (LLP 1209.002 D1)."],
   [70, "Stage the browser account provider and write only the fields requested by the app. (LLP 1172.009 E5)"],
   [1, "Verify the launch bridge when a plan reads installed version fields (LLP 1172.014 E8)."],

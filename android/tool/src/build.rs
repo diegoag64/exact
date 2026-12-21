@@ -233,12 +233,7 @@ fn prepare_hello(
     verify::no_driver(&linked_symbols(sdk, &linked)?)?;
     let library = stage.join(LIBRARY);
     strip_library(sdk, &linked, &library)?;
-    let exports = run(
-        sdk.command(&sdk.nm)
-            .args(["--dynamic", "--defined-only", "--format=posix"])
-            .arg(&library),
-        "read stripped release exports",
-    )?;
+    let exports = sdk.dynamic_exports(&library, "read stripped release exports")?;
     verify::exports(&exports, delivery)?;
     Ok(())
 }

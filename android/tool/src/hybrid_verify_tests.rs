@@ -1458,3 +1458,47 @@ fn seeded_hybrid_verify_admits_uncompressed_fonts_and_refuses_compressed_or_empt
 mod dynamic_colour_tests;
 #[path = "hybrid_verify_path_tests.rs"]
 mod project_path_tests;
+
+#[test]
+fn hybrid_entry_diagnostics() {
+    let expected = plant_life_expectation();
+    let tools = MockTools::world(&expected.package, false);
+    let refusal = |name, data: &[u8], method, descriptor| {
+        let entry = (name, data, method);
+        let apk = crate::tests::zip(&[entry; 4], true, descriptor);
+        verify_hybrid_with(&apk, &HybridVerifyOptions::default(), &expected, &tools).unwrap_err()
+    };
+    let manifest = "AndroidManifest.xml";
+    assert_eq!(
+        refusal(manifest, b"xml", 0, Some(manifest)),
+        "hybrid APK ZIP data descriptors are unsupported; rebuild with the SDK pipeline"
+    );
+    for (name, error) in [
+        (
+            "resources.arsc",
+            "resources.arsc must be stored uncompressed",
+        ),
+        (
+            "assets/ExactResources.json",
+            "ExactResources.json must be uncompressed",
+        ),
+        (
+            "assets/world.name",
+            "assets/world.name must be stored uncompressed",
+        ),
+        (
+            "assets/ExactModules.json",
+            "assets/ExactModules.json must be nonempty and stored uncompressed",
+        ),
+    ] {
+        assert_eq!(refusal(name, b"data", 8, None), error);
+    }
+    assert_eq!(
+        refusal("assets/ExactModules.json", b"", 0, None),
+        "assets/ExactModules.json must be nonempty and stored uncompressed"
+    );
+    assert_eq!(
+        refusal("assets/launch.exls", b"", 0, None),
+        "assets/launch.exls is empty (violates P9)"
+    );
+}

@@ -5,9 +5,7 @@
 use crate::activity::compile_classes;
 use crate::build::{cargo, development_key, io, output_directory, resolve, sign_with};
 use crate::sdk::{run, Sdk, RUST_TARGET};
-use crate::verify::{
-    attribute, directory, elf, entry, half, inspect, launchable, native_extraction, signature,
-};
+use crate::verify::{attribute, directory, elf, inspect, launchable, native_extraction};
 use crate::{Result, PAGE};
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -321,20 +319,12 @@ impl Tools for Signed<'_> {
 
     fn links(&self, library: &[u8]) -> Result<(String, String)> {
         let library = self.extract(LIBRARY, library)?;
-        let exports = run(
-            self.sdk
-                .command(&self.sdk.nm)
-                .args(["--dynamic", "--defined-only", "--format=posix"])
-                .arg(&library),
-            "read libexact_surface.so exports",
-        )?;
-        let dynamic = run(
-            self.sdk
-                .command(&self.sdk.readelf)
-                .arg("--dynamic")
-                .arg(&library),
-            "read libexact_surface.so dynamic section",
-        )?;
+        let exports = self
+            .sdk
+            .dynamic_exports(&library, "read libexact_surface.so exports")?;
+        let dynamic = self
+            .sdk
+            .dynamic_section(&library, "read libexact_surface.so dynamic section")?;
         Ok((exports, dynamic))
     }
 
@@ -456,26 +446,19 @@ type Measured<'a> = (GameSizes, &'a [u8], [&'a [u8]; 2]);
 
 fn measure(bytes: &[u8]) -> Result<Measured<'_>> {
     let invalid = "game APK ZIP directory is malformed; rebuild the game APK";
-    let (end, mut index, count) = directory(bytes).ok_or(invalid)?;
-    let block = signature(bytes, index)
+    let dir = directory(bytes).ok_or(invalid)?;
+    let block = dir
+        .signature(bytes)
         .ok_or("game APK signature block is missing or malformed; sign it with apksigner")?;
-    let payload_end = index - block;
     let mut sizes = GameSizes {
         apk: bytes.len() as u64,
         signature: block as u64,
         ..GameSizes::default()
     };
-    let mut seen = Vec::with_capacity(count);
+    let mut seen = Vec::with_capacity(dir.count);
     let (mut library, mut shaders): (&[u8], [&[u8]; 2]) = (&[], [&[]; 2]);
-    for _ in 0..count {
-        let central = bytes
-            .get(index..end)
-            .filter(|row| {
-                row.len() >= 46 && row.starts_with(b"PK\x01\x02") && half(row, 8) & 8 == 0
-            })
-            .ok_or(invalid)?;
-        let (entry, length) = entry(bytes, payload_end, central).ok_or(invalid)?;
-        index += length;
+    for entry in dir.entries(bytes, Some((block, invalid)), invalid) {
+        let entry = entry?;
         if seen.contains(&entry.name) {
             return Err(format!("duplicate game APK entry {}", entry.name));
         }
@@ -509,9 +492,6 @@ fn measure(bytes: &[u8]) -> Result<Measured<'_>> {
                 ))
             }
         }
-    }
-    if index != end {
-        return Err(invalid.into());
     }
     let required = [
         &[

@@ -29,8 +29,7 @@ fn history_fixture(prices: bool) {
                 .find(|f| f["file"] == "index.html")
                 .unwrap();
             println!("HISTORY_FIXTURE_BYTES={page}");
-            let cost = serde_json::json!({"raw":page["raw"],"brotli":page["brotli"]});
-            super::check_cost("history", &limits["history_restoration"], &cost);
+            super::check_cost("history", &limits["history_restoration"], page);
         }
     }
     std::fs::write(

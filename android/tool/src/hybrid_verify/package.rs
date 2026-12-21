@@ -1,4 +1,5 @@
 use super::*;
+use crate::activity::{manifest_link, write_manifest};
 use crate::build::{align, development_key, io, sign_aligned};
 use exact_core_plan::presentation::literals::text_interface;
 use exact_plan::Plan;
@@ -133,19 +134,8 @@ fn link(sdk: &Sdk, stage: &Path, app: &Path, dir: &Path, plan: &Plan) -> Result<
     let xml = include_str!("../../../hybrid/app/src/main/AndroidManifest.xml")
         .replace("EXACT_PACKAGE", &package)
         .replace("EXACT_APP_NAME", &label);
-    io(
-        fs::write(dir.join("AndroidManifest.xml"), xml),
-        "write Android manifest",
-    )?;
-    run(
-        sdk.command(&sdk.aapt2)
-            .current_dir(dir)
-            .args(["link", "-I"])
-            .arg(&sdk.jar)
-            .args(["--manifest", "AndroidManifest.xml", "-o", "unsigned.apk"]),
-        "link Android resources",
-    )
-    .map(drop)
+    write_manifest(dir, &xml)?;
+    run(&mut manifest_link(sdk, dir), "link Android resources").map(drop)
 }
 
 pub fn check_resource_plan(stage: &Path, plan: &Plan) -> Result<()> {
@@ -155,25 +145,16 @@ pub fn check_resource_plan(stage: &Path, plan: &Plan) -> Result<()> {
 }
 
 fn check_plan(bytes: &[u8], plan: &Plan) -> Result<()> {
-    let (end, mut index, count) = verify::zip_directory(Cursor::new(bytes)).ok_or(INVALID_ZIP)?;
-    let payload_end = index;
+    let dir = verify::zip_directory(Cursor::new(bytes)).ok_or(INVALID_ZIP)?;
     let mut stored = None;
-    for _ in 0..count {
-        let row = bytes
-            .get(index..end)
-            .filter(|r| r.len() >= 46 && r.starts_with(b"PK\x01\x02"))
-            .ok_or(INVALID_ZIP)?;
-        let (item, length) = entry(bytes, payload_end, row).ok_or(INVALID_ZIP)?;
-        index += length;
+    for item in dir.entries(bytes, None, INVALID_ZIP) {
+        let item = item?;
         match item.name {
             HYBRID_PLAN if stored.is_none() && item.method == 0 => stored = Some(item.data),
             "AndroidManifest.xml" | "resources.arsc" | HYBRID_ADMISSION => {}
             name if is_bundled_asset(name, &BUNDLED_IMAGE_EXTS) => {}
             name => return Err(format!("Cannot relink Android host entry {name}")),
         }
-    }
-    if index != end {
-        return Err(INVALID_ZIP.into());
     }
     let bytes = stored.ok_or("Missing stored app.plan in Android host pack.")?;
     let old = Plan::decode(bytes).map_err(|e| e.to_string())?;

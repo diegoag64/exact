@@ -65,6 +65,13 @@ fn align_hybrid_stores_only_selected_payloads_and_rejects_dex_gaps() {
     )
     .unwrap();
     let plan = Plan::decode(bytes).unwrap();
+    let jar = std::mem::replace(&mut sdk.jar, stage.join("missing.jar"));
+    let error = link(&sdk, &stage, &stage, dir.path(), &plan).unwrap_err();
+    assert!(
+        error.starts_with("link Android resources failed"),
+        "{error}"
+    );
+    sdk.jar = jar;
     link(&sdk, &stage, &stage, dir.path(), &plan).unwrap();
     let resources = stage.join("resources");
     let images = ["icons", "_shared", "CVS"].map(|dir| format!("assets/app_assets/{dir}/card.png"));
