@@ -90,6 +90,7 @@ pub(super) fn source_plan(app: &Path) -> Result<exact_plan::Plan, String> {
         || plan.root_settings_required()
         || exact_core_plan::wakelock_required(&plan)
         || link::plan_uses_colour_roles(&plan)
+        || link::plan_uses_paragraphs(&plan)
         || link::plan_needs_tier2_text(&plan)
         || link::plan_uses_gradient(&plan)
     {
@@ -164,7 +165,7 @@ fn visit_images(
         }
         if meta.is_dir() {
             visit_images(&path, visit)?;
-        } else if meta.is_file() && exact_android_tool::bundled_image(name) {
+        } else if meta.is_file() && meta.len() > 0 && exact_android_tool::bundled_image(name) {
             visit(&path)?;
         }
     }

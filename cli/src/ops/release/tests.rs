@@ -331,7 +331,9 @@ fn android_source_selects_image_implementations_only_for_bundled_images() {
         }
         assert!(!kotlin.join("ImageEvents.kt").exists());
     }
+    std::fs::write(app.join("assets/empty.png"), []).unwrap();
     for src in [
+        "assets/empty.png",
         "assets/missing.png",
         "assets/CARD.png",
         "https://example.com/card.png",
@@ -341,4 +343,27 @@ fn android_source_selects_image_implementations_only_for_bundled_images() {
             "{src}"
         );
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn android_source_refuses_inline_paragraphs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    std::fs::write(
+        app.join("app.json"),
+        include_bytes!("../../../../apps/hello/app.json"),
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        r##"component App:
+  view:
+    text:
+      text "Hello "
+      text "world" color="#123456"
+"##,
+    )
+    .unwrap();
+    assert!(android::source_plan(app).is_err());
 }
