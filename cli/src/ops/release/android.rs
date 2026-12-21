@@ -18,7 +18,8 @@ pub(super) fn compile(app: &Path, relink: bool) -> Result<exact_plan::Plan, Stri
 }
 
 pub(super) fn source_plan(app: &Path) -> Result<exact_plan::Plan, String> {
-    use exact_core_plan::presentation::literals::text_interface;
+    use exact_core_plan::BindingKey;
+    use exact_schema::{NodeType, PropId, StyleId::*};
     if app.join("app.ts").try_exists().map_err(|e| e.to_string())?
         || exact_android_tool::parse_app_worlds(app)?.is_some()
     {
@@ -28,21 +29,71 @@ pub(super) fn source_plan(app: &Path) -> Result<exact_plan::Plan, String> {
         );
     }
     let plan = compile(app, true)?;
-    // Rebuilding the CLI after editing apps/hello must not widen the fixed host interface.
-    let reference = tempfile::tempdir().map_err(|e| e.to_string())?;
-    fs::write(
-        reference.path().join("app.contract"),
-        "component Hello:\n  view:\n    text \"Hello world\"\n",
-    )
-    .map_err(|e| e.to_string())?;
-    fs::write(
-        reference.path().join("app.json"),
-        r#"{"app":{"id":"com.exact.hello","name":"Hello"}}"#,
-    )
-    .map_err(|e| e.to_string())?;
-    let hello = compile(reference.path(), false)?;
-    if plan.code != hello.code || text_interface(&plan)? != text_interface(&hello)? {
-        return Err("Windows source builds support Hello with literal text edits. Supply --host-pack STAGE for another app.".into());
+    let mut images = std::collections::BTreeSet::new();
+    let assets = app.join("assets");
+    if link::plan_uses_images(&plan) && assets.is_dir() {
+        visit_images(&assets, &mut |file| {
+            images.insert(
+                file.strip_prefix(&assets)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+            Ok(())
+        })
+        .map_err(|e| format!("Inspect Android images: {e}"))?;
+    }
+    let supported = |b: exact_plan::BindingsRow| {
+        if b.is_prop(PropId::ImageSource) {
+            return b
+                .direct_text(&plan)
+                .and_then(|src| src.strip_prefix("assets/"))
+                .is_some_and(|name| images.contains(name));
+        }
+        if b.is_prop(PropId::Text) {
+            return b.direct_text(&plan).is_some();
+        }
+        matches!(
+            b.style_id(),
+            Some(
+                Width
+                    | Height
+                    | PaddingTop
+                    | PaddingRight
+                    | PaddingBottom
+                    | PaddingLeft
+                    | Display
+                    | FlexDirection
+                    | AlignItems
+                    | JustifyContent
+                    | RowGap
+                    | ColumnGap
+                    | TextColor
+                    | BackgroundColor
+            )
+        ) && exact_core_plan::literal_value(&plan, &b).is_some()
+    };
+    if !plan.nodes.iter().all(|n| {
+        matches!(
+            NodeType::from_wire(n.node_type),
+            Some(NodeType::View | NodeType::Text | NodeType::Image)
+        )
+    }) || !plan.bindings.iter().all(supported)
+        || !plan.handlers.is_empty()
+        || !plan.actions.is_empty()
+        || !plan.slots.is_empty()
+        || !plan.resources.is_empty()
+        || !plan.routes.is_empty()
+        || !plan.timers.is_empty()
+        || !plan.sources.is_empty()
+        || !plan.keyframes.is_empty()
+        || plan.root_settings_required()
+        || exact_core_plan::wakelock_required(&plan)
+        || link::plan_uses_colour_roles(&plan)
+        || link::plan_needs_tier2_text(&plan)
+        || link::plan_uses_gradient(&plan)
+    {
+        return Err("Windows source builds support static views, text and bundled images. Supply --host-pack STAGE for another app.".into());
     }
     Ok(plan)
 }
@@ -82,6 +133,18 @@ pub(super) fn stage(app: &Path, dir: &Path, plan: &exact_plan::Plan) -> Result<P
 }
 
 pub(super) fn copy_images(src: &Path, dest: &Path) -> std::io::Result<()> {
+    visit_images(src, &mut |file| {
+        let output = dest.join(file.strip_prefix(src).unwrap());
+        fs::create_dir_all(output.parent().unwrap())?;
+        fs::copy(file, output)?;
+        Ok(())
+    })
+}
+
+fn visit_images(
+    src: &Path,
+    visit: &mut impl FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     // Junctions and other reparse points can also lead outside the app.
     const HIDDEN: u32 = 0x2;
     const REPARSE_POINT: u32 = 0x400;
@@ -100,11 +163,36 @@ pub(super) fn copy_images(src: &Path, dest: &Path) -> std::io::Result<()> {
             continue;
         }
         if meta.is_dir() {
-            copy_images(&path, &dest.join(name))?;
+            visit_images(&path, visit)?;
         } else if meta.is_file() && exact_android_tool::bundled_image(name) {
-            fs::create_dir_all(dest)?;
-            fs::copy(&path, dest.join(name))?;
+            visit(&path)?;
         }
+    }
+    Ok(())
+}
+
+pub(super) fn stage_kotlin(dir: &Path, plan: &exact_plan::Plan) -> std::io::Result<()> {
+    let hybrid = Path::new(env!("CARGO_MANIFEST_DIR")).join("../android/hybrid");
+    let root = hybrid.join("app/src/main/java/exact/android");
+    let out = dir.join("kotlin");
+    fs::create_dir(&out)?;
+    let copy = |path: &Path| fs::copy(path, out.join(path.file_name().unwrap()));
+    let images = link::plan_uses_images(plan);
+    for entry in fs::read_dir(&root)? {
+        let path = entry?.path();
+        if images && (path.ends_with("ExactSymbolStub.kt") || path.ends_with("ImageStoreStub.kt")) {
+            continue;
+        }
+        if path.extension().is_some_and(|ext| ext == "kt") && path.is_file() {
+            copy(&path)?;
+        }
+    }
+    if images {
+        copy(&root.join("symbols/ExactSymbolRenderer.kt"))?;
+        for name in ["AppFiles.kt", "ImageDiskCache.kt", "ImageStore.kt"] {
+            copy(&root.join("images").join(name))?;
+        }
+        copy(&hybrid.join("compile/ImageResultsStub.kt"))?;
     }
     Ok(())
 }

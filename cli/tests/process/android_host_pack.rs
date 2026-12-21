@@ -261,7 +261,10 @@ fn windows_builds_hello_without_a_pack() {
     assert!(apk.windows(14).any(|bytes| bytes == b"Native Windows"));
     std::fs::write(
         source,
-        hello.replace("    text ", "    column:\n      text "),
+        hello.replace(
+            "    text ",
+            "    column background-color=\"Canvas\":\n      text ",
+        ),
     )
     .unwrap();
     let refused = build();
@@ -344,9 +347,27 @@ pub(super) fn check_source_build(
         command.extend_from_slice(args);
         assert_eq!(run(&command).1["result"]["state"], "blocked");
     }
+    let card = r##"component Hello:
+  view:
+    column display="flex" padding=8:
+      text "Card" color="#123456"
+      image "assets/sample.png" width=96 height=96
+"##;
+    std::fs::create_dir_all(root.join("assets")).unwrap();
+    std::fs::write(
+        root.join("assets/sample.png"),
+        include_bytes!("../../../apps/apple-images/assets/sample.png"),
+    )
+    .unwrap();
+    std::fs::write(&source, card).unwrap();
+    let plan = run(&["build", "android", "--plan"]).1;
+    assert_eq!(plan["result"]["state"], "prepared", "{plan}");
     std::fs::write(
         &source,
-        hello.replace("    text ", "    column:\n      text "),
+        hello.replace(
+            "    text ",
+            "    column background-color=\"Canvas\":\n      text ",
+        ),
     )
     .unwrap();
     assert_eq!(

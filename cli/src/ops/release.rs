@@ -149,7 +149,7 @@ fn plan_host(
         if let Some(dir) = stage {
             exact_android_tool::check_stage(dir).map_err(unavailable)?;
         } else if cfg!(windows) && !from_source {
-            return Err(unavailable("Use exact build android --host-pack STAGE with trusted staged inputs or build Hello from a Windows source checkout.".into()));
+            return Err(unavailable("Use exact build android --host-pack STAGE with trusted staged inputs or build a static app from a Windows source checkout.".into()));
         }
     }
     Ok(mode)
@@ -944,7 +944,9 @@ fn build_android(
     {
         if request.string("host-pack").is_none() {
             let assets = android::stage(app, staged.path(), &plan)?;
-            exact_android_tool::build_source_apk(app, &apk, &plan, &assets)?;
+            android::stage_kotlin(staged.path(), &plan)
+                .map_err(|e| format!("Stage Android Kotlin: {e}"))?;
+            exact_android_tool::build_source_apk(staged.path(), app, &apk, &plan, &assets)?;
         } else {
             let relink = request.flag("link-resources");
             let assets = relink

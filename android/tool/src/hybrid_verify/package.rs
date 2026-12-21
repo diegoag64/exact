@@ -21,21 +21,26 @@ pub fn package_hybrid_to(
     plan: Option<&Plan>,
     assets: Option<&Path>,
 ) -> Result<HybridSizes> {
-    package(Some(stage), app, output, plan, assets)
+    if assets.is_some() {
+        check_resource_plan(stage, plan.ok_or("Missing Android plan")?)?;
+    }
+    package(stage, app, output, plan, assets)
 }
 
 #[cfg(windows)]
 pub fn build_source_apk(
+    stage: &Path,
     app: &Path,
     output: &Path,
     plan: &Plan,
     assets: &Path,
 ) -> Result<HybridSizes> {
-    package(None, app, output, Some(plan), Some(assets))
+    source::compile(&tool_path(stage)?, plan)?;
+    package(stage, app, output, Some(plan), Some(assets))
 }
 
 fn package(
-    stage: Option<&Path>,
+    stage: &Path,
     app: &Path,
     output: &Path,
     plan: Option<&Plan>,
@@ -46,25 +51,14 @@ fn package(
     let scratch = io(tempfile::tempdir_in(parent), "create APK staging directory")?;
     let dir = &tool_path(scratch.path())?;
     if assets.is_some() {
-        let plan = plan.ok_or("Missing Android plan")?;
-        if let Some(pack) = stage {
-            check_resource_plan(pack, plan)?;
-        }
         link(sdk, app, dir)?;
-        #[cfg(windows)]
-        if stage.is_none() {
-            source::compile(dir, plan)?;
-        }
     } else {
         io(
-            fs::copy(
-                stage.ok_or("Missing Android stage")?.join("unsigned.apk"),
-                dir.join("unsigned.apk"),
-            ),
+            fs::copy(stage.join("unsigned.apk"), dir.join("unsigned.apk")),
             "copy linked resources",
         )?;
     }
-    let from_host_jars = assemble(sdk, stage.unwrap_or(dir), dir, assets)?;
+    let from_host_jars = assemble(sdk, stage, dir, assets)?;
     let key = dir.join("development.p12");
     development_key(sdk, &key, "365")?;
     let opts = HybridVerifyOptions {

@@ -30,13 +30,10 @@ pub(super) fn compile(dir: &Path, plan: &Plan) -> Result<()> {
     let sdk = &Sdk::for_verification(Some(&root))?;
     check(&root, sdk)?;
     let step = "prepare Android source inputs";
-    let kotlin = dir.join("kotlin");
-    io(fs::create_dir(&kotlin), step)?;
-    for entry in io(fs::read_dir(root.join(KOTLIN)), step)? {
-        let file = io(entry, step)?;
-        if file.path().extension().is_some_and(|ext| ext == "kt") && file.path().is_file() {
-            io(fs::copy(file.path(), kotlin.join(file.file_name())), step)?;
-        }
+    let images = exact_core_link::plan_uses_images(plan);
+    let mut flags = BASE.to_vec();
+    if images {
+        flags.extend(["--cfg=exact_typography", "--cfg=exact_canvas_images"]);
     }
     let input = dir.join("app.plan");
     let links = dir.join("core-links.rs");
@@ -66,13 +63,13 @@ pub(super) fn compile(dir: &Path, plan: &Plan) -> Result<()> {
     };
     run(
         command("run", "exact-core-link")
-            .env("CARGO_ENCODED_RUSTFLAGS", BASE.join("\x1f"))
+            .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))
             .arg("--")
             .arg(input)
-            .arg(&links),
+            .arg(&links)
+            .args(images.then_some("--images")),
         "generate Android core links",
     )?;
-    let mut flags = BASE.to_vec();
     flags.extend([
         "--cfg=exact_core_product",
         "-Cforce-unwind-tables=no",

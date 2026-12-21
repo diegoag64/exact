@@ -291,3 +291,54 @@ fn android_images_keep_nested_paths_and_skip_private_files() {
     assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 1);
     assert_eq!(std::fs::read_dir(dest.join("icons")).unwrap().count(), 1);
 }
+
+#[cfg(windows)]
+#[test]
+fn android_source_selects_image_implementations_only_for_bundled_images() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    std::fs::write(
+        app.join("app.json"),
+        include_bytes!("../../../../apps/hello/app.json"),
+    )
+    .unwrap();
+    std::fs::create_dir(app.join("assets")).unwrap();
+    std::fs::write(app.join("assets/card.png"), b"fixture").unwrap();
+    let plan = |node: &str| {
+        std::fs::write(
+            app.join("app.contract"),
+            format!("component App:\n  view:\n    column:\n      {node}\n"),
+        )
+        .unwrap();
+        android::source_plan(app)
+    };
+    for (node, images) in [
+        (r#"text "Card""#, false),
+        (r#"image "assets/card.png" width=96 height=96"#, true),
+    ] {
+        let stage = tempfile::tempdir().unwrap();
+        android::stage_kotlin(stage.path(), &plan(node).unwrap()).unwrap();
+        let kotlin = stage.path().join("kotlin");
+        for file in [
+            "ImageStore.kt",
+            "ExactSymbolRenderer.kt",
+            "ImageResultsStub.kt",
+        ] {
+            assert_eq!(kotlin.join(file).exists(), images, "{file}");
+        }
+        for file in ["ImageStoreStub.kt", "ExactSymbolStub.kt"] {
+            assert_eq!(kotlin.join(file).exists(), !images, "{file}");
+        }
+        assert!(!kotlin.join("ImageEvents.kt").exists());
+    }
+    for src in [
+        "assets/missing.png",
+        "assets/CARD.png",
+        "https://example.com/card.png",
+    ] {
+        assert!(
+            plan(&format!(r#"image "{src}" width=96 height=96"#)).is_err(),
+            "{src}"
+        );
+    }
+}
