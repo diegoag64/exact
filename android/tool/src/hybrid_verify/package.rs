@@ -49,9 +49,10 @@ pub fn package_hybrid_to(
 fn assemble(sdk: &Sdk, stage: &Path, dir: &Path, assets: Option<&Path>) -> Result<bool> {
     let from_host_jars = crate::use_host_jars(stage);
     let payload = dir.join("payload");
-    io(fs::create_dir(&payload), "create APK payload")?;
+    let step = "stage hybrid APK inputs";
+    io(fs::create_dir(&payload), step)?;
     let host = stage.join(crate::STAGED_HOST);
-    io(fs::copy(host, dir.join("host.so")), "stage Android host")?;
+    io(fs::copy(host, dir.join("host.so")), step)?;
     if from_host_jars {
         let stage = io(std::path::absolute(stage), "resolve host JAR paths")?;
         let min_api = HYBRID_MIN_SDK.to_string();
@@ -65,7 +66,7 @@ fn assemble(sdk: &Sdk, stage: &Path, dir: &Path, assets: Option<&Path>) -> Resul
             "compile Android host DEX",
         )?;
     } else {
-        io(copy_dex(&stage.join("dex"), &payload), "stage prebuilt DEX")?;
+        io(copy_dex(&stage.join("dex"), &payload), step)?;
     }
     // aapt -u keeps extra entries and can skip replacements based on timestamps.
     #[cfg(windows)]

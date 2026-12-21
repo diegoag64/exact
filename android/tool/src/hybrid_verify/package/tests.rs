@@ -193,6 +193,10 @@ fn seeded_relink_keeps_program_and_rejects_stale_payloads() {
 fn seeded_host_pack_selects_complete_dex_or_windows_jars() {
     let tmp = tempfile::tempdir().unwrap();
     let stage = tmp.path();
+    assert_eq!(
+        crate::check_stage(stage).unwrap_err(),
+        "Missing unsigned.apk in the Android host pack."
+    );
     fs::create_dir(stage.join("unstripped")).unwrap();
     for name in ["unsigned.apk", crate::STAGED_HOST] {
         fs::write(stage.join(name), b"fixture").unwrap();
@@ -207,6 +211,12 @@ fn seeded_host_pack_selects_complete_dex_or_windows_jars() {
     fs::write(&app, b"classes").unwrap();
     assert_eq!(crate::check_stage(stage).is_ok(), cfg!(windows));
     fs::create_dir(stage.join("dex")).unwrap();
+    fs::remove_file(stage.join(crate::STAGED_HOST)).unwrap();
+    assert_eq!(
+        crate::check_stage(stage).unwrap_err(),
+        "Missing dex/classes.dex in the Android host pack."
+    );
+    fs::write(stage.join(crate::STAGED_HOST), b"fixture").unwrap();
     assert!(crate::check_stage(stage).is_err());
     fs::write(stage.join("dex/classes.dex"), b"prebuilt").unwrap();
     crate::check_stage(stage).unwrap();
@@ -276,6 +286,20 @@ fn windows_prepares_dex_from_host_jars_in_private_storage() {
     let error = assemble_stage(incomplete.path()).unwrap_err();
     assert!(error.contains("contiguous"), "{error}");
     fs::remove_dir(stage.join("dex")).unwrap();
+    // A dangling junction must not select the JARs either.
+    let target = stage.join("gone");
+    fs::create_dir(&target).unwrap();
+    let link = stage.join("dex");
+    assert!(Command::new("cmd.exe")
+        .current_dir(&stage)
+        .args(["/d", "/c", "mklink", "/J", "dex", "gone"])
+        .status()
+        .unwrap()
+        .success());
+    fs::remove_dir(target).unwrap();
+    assert!(!crate::use_host_jars(&stage));
+    assert!(crate::check_stage(&stage).is_err());
+    fs::remove_dir(link).unwrap();
     fs::write(stage.join("app-classes.jar"), b"not a jar").unwrap();
     let other = tempfile::tempdir().unwrap();
     let error = assemble_stage(other.path()).unwrap_err();
