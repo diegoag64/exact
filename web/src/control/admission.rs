@@ -211,20 +211,13 @@ fn control(plan: &Plan, site: usize, node: &NodesRow) -> Option<Option<Kind>> {
     if node.node_type != NodeType::Control as u8 {
         return None;
     }
-    match literal_type(plan, site) {
+    match props::direct(plan, site, PropId::Type) {
         Some("button") => None,
         Some("checkbox" | "switch" | "range" | "select" | "date" | "time") => {
             Some(Some(Kind::Choice))
         }
         _ => Some(None),
     }
-}
-
-/// The literal `type` of a native control, read from the plan without lowering: lowering
-/// asks for the verdict.
-fn literal_type<'a>(plan: &'a Plan, site: usize) -> Option<&'a str> {
-    let binding = props::binding(plan, site, PropId::Type)?;
-    crate::plan::literal_string(plan, binding.expr)
 }
 
 fn model(plan: &Plan, site: usize) -> Vec<exact_plan::BindingsRow> {
@@ -241,7 +234,7 @@ fn bound_slot(plan: &Plan, site: usize, binding: &exact_plan::BindingsRow) -> Op
         return Some(slot);
     }
     // A numeric range binds its HTML value through the scalar string conversion.
-    if literal_type(plan, site) != Some("range") {
+    if props::direct(plan, site, PropId::Type) != Some("range") {
         return None;
     }
     let code = active::walk(plan, vec![binding.expr]);

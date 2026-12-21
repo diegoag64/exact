@@ -199,9 +199,7 @@ impl Model {
             go.send(()).map_err(|_| "worker exited before launch")?;
             self.waker.wake_by_ref();
         }
-        let passive = std::mem::take(&mut self.passive_scroll)
-            && self.ack.is_none()
-            && self.focused.is_none();
+        let passive = std::mem::take(&mut self.passive_scroll) && self.ack.is_none();
         if let Some(id) = self.ack.take() {
             self.input
                 .send(Action::Presented(id))

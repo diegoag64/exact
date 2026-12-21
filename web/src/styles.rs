@@ -511,6 +511,7 @@ pub(crate) fn node_styles(
 /// Collected from cold elements and live templates for one publication.
 #[derive(Default)]
 pub(crate) struct LayoutDefaults {
+    pub(crate) markdown: crate::markup::Markers,
     heading: bool,
     button: bool,
     rule: bool,
@@ -545,25 +546,33 @@ impl LayoutDefaults {
     }
 
     pub fn css(&self) -> String {
-        let heading = if self.heading {
-            ":where([data-exact-layout=h]){margin-block:0}"
+        let mut css = String::new();
+        if self.heading {
+            css.push_str(":where([data-exact-layout=h]){margin-block:0}");
+        }
+        if self.button {
+            css.push_str(":where([data-exact-layout=b]){box-sizing:content-box}");
+        }
+        if self.rule {
+            css.push_str(":where([data-exact-layout=r]){width:100%}");
+        }
+        if self.markdown.outside {
+            css.push_str("[data-exact-layout=m]>li::marker{font-variant-numeric:inherit;color:color-mix(in srgb,currentColor 62%,transparent)}");
+        }
+        // An outside marker stays at the margin when the line is centred.
+        // Hang one marker on the line, sharing the item's existing counter.
+        if self.markdown.inside {
+            css.push_str(
+            "[data-exact-layout=i]{text-indent:-40px}\
+             [data-exact-layout=i]::marker{content:none}\
+             [data-exact-layout=i]>span:first-child{display:inline-block;text-align:end;width:40px;white-space:pre;text-indent:0;opacity:.62}\
+             [data-exact-layout=i]>span>[role=none]{display:inline list-item;counter-increment:list-item 0;list-style-position:inside}\
+             [data-exact-layout=i]>span>[role=none]::marker{font-variant-numeric:inherit}");
+        }
+        if css.is_empty() {
+            css
         } else {
-            ""
-        };
-        let button = if self.button {
-            ":where([data-exact-layout=b]){box-sizing:content-box}"
-        } else {
-            ""
-        };
-        let rule = if self.rule {
-            ":where([data-exact-layout=r]){width:100%}"
-        } else {
-            ""
-        };
-        if self.heading || self.button || self.rule {
-            format!("@layer{{{heading}{button}{rule}}}")
-        } else {
-            String::new()
+            format!("@layer{{{css}}}")
         }
     }
 }

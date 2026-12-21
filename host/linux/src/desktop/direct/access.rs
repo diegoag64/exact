@@ -210,9 +210,7 @@ impl Bridge {
                 if let Some(data) = c.port.as_ref().and_then(|p| p.program.as_ref()) {
                     let h = data.height;
                     let top = model.top(c.target);
-                    let start = (top / h) as usize;
-                    let end = (((top + p.rect.h + h - 1) / h) as usize).min(data.rows.len());
-                    for i in start..end {
+                    for i in data.visible(top, p.rect.h) {
                         let mut node = Node::new(Role::Button);
                         node.set_label(data.rows[i].name().to_owned());
                         node.add_action(Request::Focus);

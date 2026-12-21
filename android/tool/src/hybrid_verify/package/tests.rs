@@ -249,7 +249,7 @@ fn seeded_host_pack_selects_complete_dex_or_windows_jars() {
         "Missing unsigned.apk in the Android host pack."
     );
     fs::create_dir(stage.join("unstripped")).unwrap();
-    for name in ["unsigned.apk", crate::windows_host::STAGED_HOST] {
+    for name in ["unsigned.apk", crate::STAGED_HOST] {
         fs::write(stage.join(name), b"fixture").unwrap();
     }
     fs::create_dir(stage.join("kotlin")).unwrap();
@@ -282,18 +282,18 @@ fn seeded_host_pack_selects_complete_dex_or_windows_jars() {
     fs::write(&app, b"classes").unwrap();
     assert_eq!(crate::check_stage(stage).is_ok(), cfg!(windows));
     fs::create_dir(stage.join("dex")).unwrap();
-    fs::remove_file(stage.join(crate::windows_host::STAGED_HOST)).unwrap();
+    fs::remove_file(stage.join(crate::STAGED_HOST)).unwrap();
     assert_eq!(
         crate::check_stage(stage).unwrap_err(),
         "Missing dex/classes.dex in the Android host pack."
     );
-    fs::write(stage.join(crate::windows_host::STAGED_HOST), b"fixture").unwrap();
+    fs::write(stage.join(crate::STAGED_HOST), b"fixture").unwrap();
     assert!(crate::check_stage(stage).is_err());
     fs::write(stage.join("dex/classes.dex"), b"prebuilt").unwrap();
     crate::check_stage(stage).unwrap();
     assert!(matches!(
-        crate::windows_host::host_code(stage).unwrap(),
-        crate::windows_host::HostCode::Dex
+        crate::host_code(stage).unwrap(),
+        crate::HostCode::Dex
     ));
     fs::remove_file(&app).unwrap();
     fs::remove_file(&runtime).unwrap();
@@ -380,8 +380,8 @@ fn windows_prepares_dex_from_host_jars_in_private_storage() {
         .success());
     fs::remove_dir(target).unwrap();
     assert!(matches!(
-        crate::windows_host::host_code(&stage).unwrap(),
-        crate::windows_host::HostCode::Dex
+        crate::host_code(&stage).unwrap(),
+        crate::HostCode::Dex
     ));
     assert!(crate::check_stage(&stage).is_err());
     fs::remove_dir(link).unwrap();
@@ -389,6 +389,42 @@ fn windows_prepares_dex_from_host_jars_in_private_storage() {
     let other = tempfile::tempdir().unwrap();
     let error = assemble_stage(other.path()).unwrap_err();
     assert!(error.contains("compile Android host DEX"), "{error}");
+}
+
+#[test]
+fn seeded_kotlin_omissions_match_the_plain_hybrid_builder() {
+    let build = include_str!("../../../../hybrid/build.sh")
+        .replace('\r', "")
+        .replace("\\\n", " ");
+    let expected: HashSet<_> = build
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("rm -f "))
+        .flat_map(|args| args.split('"'))
+        .filter_map(|arg| {
+            arg.strip_prefix("$stage/classes/exact/android/")?
+                .strip_suffix(".class")
+        })
+        .collect();
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path();
+    let field = src.join("FieldCommandsStub.kt");
+    let list = src.join("ListRevealsStub.kt");
+    let placement = src.join("PlacementStub.kt");
+    for file in [&field, &list, &placement] {
+        fs::write(file, []).unwrap();
+    }
+    let omitted = || compile_only_classes(src).collect::<HashSet<_>>();
+    assert_eq!(omitted(), expected);
+
+    fs::remove_file(placement).unwrap();
+    let plain = omitted();
+    assert!(!plain.contains("PlacementNative"));
+    assert!(!plain.contains("PlacementStub"));
+    for file in [field, list] {
+        fs::remove_file(&file).unwrap();
+        assert!(!omitted().contains("SceneCommandsKt"));
+        fs::write(file, []).unwrap();
+    }
 }
 
 #[cfg(windows)]

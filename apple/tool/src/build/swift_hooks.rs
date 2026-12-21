@@ -236,7 +236,7 @@ impl SwiftHooks {
         self.menu_interactions |= dynamic_core;
     }
 
-    fn live_routes(&self) -> bool {
+    pub(super) fn live_routes(&self) -> bool {
         self.window_host && self.owner.reloadable
     }
 

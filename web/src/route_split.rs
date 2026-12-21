@@ -13,11 +13,6 @@ pub(crate) fn pane(plan: &Plan, site: usize) -> bool {
         && !props::has_prop(plan, site, PropId::NavigationBack)
 }
 
-fn literal<'a>(plan: &'a Plan, site: usize, property: PropId) -> Option<&'a str> {
-    let binding = props::binding(plan, site, property)?;
-    literal_value(plan, binding.expr)
-}
-
 pub(crate) fn default_binding(
     plan: &exact_plan::Plan,
     prop: PropId,
@@ -41,7 +36,7 @@ pub(crate) fn width(plan: &Plan, site: usize) -> Option<f64> {
     if !pane(plan, site) {
         return None;
     }
-    let width = literal(plan, site, PropId::NavigationSplit)?
+    let width = props::direct(plan, site, PropId::NavigationSplit)?
         .trim()
         .parse::<f64>()
         .ok()?;
@@ -82,7 +77,7 @@ pub(crate) fn bound(plan: &Plan) -> bool {
 }
 
 pub(crate) fn is_placeholder(plan: &Plan, site: usize) -> bool {
-    literal(plan, site, PropId::NavigationSplit) == Some("placeholder")
+    props::direct(plan, site, PropId::NavigationSplit) == Some("placeholder")
 }
 
 pub(crate) fn push_placeholder_attr(
@@ -158,7 +153,7 @@ pub(crate) fn owns_property(plan: &Plan, site: usize, property: PropId) -> bool 
         && (width(plan, site).is_some()
             || bound_width(plan, site)
             || is_placeholder(plan, site)
-            || pane(plan, site) && literal(plan, site, property) == Some("none"))
+            || pane(plan, site) && props::direct(plan, site, property) == Some("none"))
 }
 
 /// True when `site` is a route pane carrying a `navigationPresentation` binding (literal or

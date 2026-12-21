@@ -961,6 +961,7 @@ fn build_at(
                     companion,
                     accessible: hooks.accessibility,
                     navigation,
+                    live_routes: hooks.live_routes(),
                     dialog_sheet,
                     core_in_app: navigation && own.is_core(),
                     styled: text_styles,

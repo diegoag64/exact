@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 pub struct Row {
     pub caption: String,
+    pub basic_latin: bool,
     original: Option<Box<str>>,
     pub fill: u32,
 }
@@ -36,6 +37,23 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Rows touching at least one pixel of the given vertical viewport.
+    pub fn visible(&self, top: i32, viewport: i32) -> std::ops::Range<usize> {
+        if viewport <= 0 {
+            return 0..0;
+        }
+        let row = self.height as usize;
+        let start = top.max(0) as usize;
+        let end = top.saturating_add(viewport).max(0) as usize;
+        (start / row).min(self.rows.len())..end.div_ceil(row).min(self.rows.len())
+    }
+
+    /// A focused row entering or leaving the viewport needs an immediate update.
+    pub fn stays_offscreen(&self, index: usize, from: i32, to: i32, viewport: i32) -> bool {
+        !self.visible(from, viewport).contains(&index)
+            && !self.visible(to, viewport).contains(&index)
+    }
+
     pub fn fill(&self, index: usize) -> u32 {
         match self.selected {
             Some((at, fill)) if at == index => fill,
@@ -476,14 +494,10 @@ fn expand<'a>(
         let item = item?;
         let mut name = String::new();
         for part in template {
-            let digits;
-            let text = match part {
-                Part::Text(s) => s.as_ref(),
+            let text: &str = match part {
+                Part::Text(s) => s,
                 Part::Item => item,
-                Part::Index => {
-                    digits = rows.len().to_string();
-                    &digits
-                }
+                Part::Index => &rows.len().to_string(),
             };
             bytes = bytes.checked_sub(text.len())?;
             name.push_str(text);
@@ -495,6 +509,11 @@ fn expand<'a>(
             return None;
         }
         rows.push(Row {
+            basic_latin: caption.len() <= 256
+                && caption
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b' ')
+                && caption.bytes().any(|b| b.is_ascii_alphabetic()),
             original: (name != caption).then(|| name.into_boxed_str()),
             caption,
             fill: fixed.or_else(|| color(item))?,

@@ -426,13 +426,23 @@ impl Model {
         let Some(port) = &c.port else { return };
         let maximum = (port.extent.1 - c.rect.h).max(0) as f64;
         let offset = offset.clamp(0., maximum);
+        let from = self.top(t);
         if self.offsets.insert(t, offset) == Some(offset) {
             return;
         }
         self.held = None;
         self.pending = None;
-        if !self.dirty {
-            self.passive_scroll = port.program.is_some();
+        if !self.dirty || self.passive_scroll {
+            self.passive_scroll = port
+                .program
+                .as_ref()
+                .is_some_and(|data| match self.focused {
+                    None => true,
+                    Some(Hit::Row(owner, i)) if owner == t => {
+                        data.stays_offscreen(i, from, self.top(t), c.rect.h)
+                    }
+                    _ => false,
+                });
         }
         self.dirty = true;
         if port.program.is_none() {
