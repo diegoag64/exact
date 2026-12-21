@@ -15,6 +15,7 @@ Verbs:
   ops              Print the operation table and each operation's schemas.
   explain          Explain a diagnostic id, with a failing and a repaired example.
   fix              Apply the machine-applicable fixes in a file of records.
+  cache            Inspect and prune native development products.
   governs          Print the LLPs, properties, decisions and checks that govern a path.
   open             Open a URL in the app's session, starting the session if none runs.
   press            Press the node with a test id, as one turn.
@@ -113,7 +114,7 @@ Run `exact --static-web build APP --out DIRECTORY` to publish a site. See the [w
 - [Requests, records and checkpoints](#requests-records-and-checkpoints): [`requests`](#requests), [`answer`](#answer), [`record`](#record), [`why`](#why), [`checkpoint`](#checkpoint), [`reopen`](#reopen), [`leases`](#leases), [`handles`](#handles)
 - [Studio scenarios](#studio-scenarios): [`studio declare`](#studio-declare), [`studio select`](#studio-select), [`studio deselect`](#studio-deselect), [`studio input`](#studio-input), [`studio edit`](#studio-edit), [`studio tick`](#studio-tick), [`studio show`](#studio-show)
 - [Test and verify](#test-and-verify): [`test`](#test), [`verify`](#verify)
-- [Build and release](#build-and-release): [`build`](#build), [`release`](#release), [`keys`](#keys), [`sign`](#sign), [`push`](#push), [`symbolicate`](#symbolicate)
+- [Build and release](#build-and-release): [`build`](#build), [`cache`](#cache), [`release`](#release), [`keys`](#keys), [`sign`](#sign), [`push`](#push), [`symbolicate`](#symbolicate)
 
 ## Help and feedback
 
@@ -5049,6 +5050,60 @@ Its result, when it passes:
     "permits_native_code_ota",
     "privacy_manifest",
     "symbol_archive"
+  ],
+  "type": "object"
+}
+```
+
+### `cache`
+
+```text
+exact cache: Inspect and prune native development products.
+
+Usage: exact cache [action]
+
+Stats reports stored products and bytes. Verify checks each digest. Prune
+removes all stored products. Compiler workspaces and app bundles remain.
+Set EXACT_CACHE_TRACE=1 when building. Why shows the most recent traced lookup.
+
+Hosts: none; it takes no host.
+Target: <action>, optional. stats (default), why, verify or prune.
+Global flags: --json, --strict, --help.
+Side effects: writes-files.
+Progress: none. Cancellation: per-file.
+Refusals: the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "bytes": {
+      "type": "integer"
+    },
+    "invalid": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "last_trace": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "products": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "products",
+    "bytes",
+    "invalid"
   ],
   "type": "object"
 }

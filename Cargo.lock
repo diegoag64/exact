@@ -1821,6 +1821,7 @@ dependencies = [
  "exact-kernel-style",
  "exact-loader",
  "exact-module-schema",
+ "exact-native-cache",
  "exact-op",
  "exact-origin-state",
  "exact-partition-writer",
@@ -1997,6 +1998,7 @@ dependencies = [
  "exact-location",
  "exact-macos",
  "exact-module-schema",
+ "exact-native-cache",
  "exact-op",
  "exact-plan",
  "exact-schema",
@@ -2856,6 +2858,7 @@ dependencies = [
  "exact-js-ibex-compile",
  "exact-js-prelude",
  "exact-module-schema",
+ "exact-native-cache",
  "exact-plan",
  "oxc_allocator",
  "oxc_ast",
@@ -3177,6 +3180,7 @@ dependencies = [
  "exact-js-ibex",
  "exact-js-ibex-compile",
  "exact-js-ts-build",
+ "exact-native-cache",
  "exact-origin-start",
  "exact-pkg-webview",
  "exact-plan",
@@ -3286,6 +3290,16 @@ dependencies = [
  "exact-color",
  "exact-num",
  "libm",
+]
+
+[[package]]
+name = "exact-native-cache"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

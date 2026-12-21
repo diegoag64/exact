@@ -1523,3 +1523,4 @@
 {"command":"cargo test --locked -p contract --test all behavior::control_names","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"env RUSTFLAGS='--cfg exact_native --cfg exact_canvas_field_events' cargo test -p exact-core-plan -p exact-core-engine --test census --test all -- --exact app_and_declared_fixture_plans oracle::oracle::native_field_handlers_and_missing_handlers_match_lean_dispatch","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"env RUSTFLAGS='--cfg exact_native --cfg exact_canvas_field_events' cargo test --release -p exact-core-engine --test all -- --exact oracle::oracle::native_field_handlers_and_missing_handlers_match_lean_dispatch","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-native-cache","seconds":0.146,"build_seconds":0.0,"evidence":"apportioned"}

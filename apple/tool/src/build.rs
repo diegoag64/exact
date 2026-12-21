@@ -454,10 +454,14 @@ fn build_at(
         BuildAction::OriginLinkSeed { out, .. } => out.to_path_buf(),
         _ => out,
     };
-    let swift_cache_root = matrix.as_deref().unwrap_or(&out);
+    let simulator_dev = simulator && development && !compile_only && resident.is_none();
+    let output = simulator_dev
+        .then(|| publication::Output::claim(&out))
+        .transpose()?;
+    let (mut cache, mut jobs) = (matrix, None);
     let shared_host = resident.is_some() || reference || own.is_shared_host();
-    let (names, bundle, executable) =
-        publication::ProductNames::prepare(&out, &manifest, shared_host)?;
+    let (names, bundle, executable, stage) =
+        publication::ProductNames::prepare(&out, &manifest, shared_host, output.as_ref())?;
     let app_target = (resident.is_none() && !reference).then_some(&manifest);
     let (triple, minimum_os) = swift_link::deployment_target(simulator, app_target)?;
     let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
@@ -1321,6 +1325,11 @@ fn build_at(
             &["Applier", "ApplierTake", "ApplierApply", "Snapshot"],
         );
         sources.push(root().join("apple/scene/SceneReads.swift"));
+        if simulator_dev && own.packages.selected() && !own.packages.can_reuse_host() && !hooks.sdui
+        {
+            cache = out.parent().map(Path::to_owned);
+            jobs = own.packages.simulator_jobs(&out, &manifest.id)?;
+        }
         if transport {
             let carrier_prefix = if worker_engine {
                 Some("exact_worker_")
@@ -1329,7 +1338,8 @@ fn build_at(
             };
             transport::select(
                 &plan,
-                &out,
+                cache.as_deref().unwrap_or(&out),
+                jobs.as_ref().map_or(&out, |j| &j.transport),
                 &sdk,
                 &triple,
                 development,
@@ -1356,7 +1366,7 @@ fn build_at(
         }
     };
     publication::add_launch_sources(&mut sources, &out, options, launch_marks, audit_launch)?;
-    swift_link::compile_and_link(
+    let result = swift_link::compile_and_link(
         &swift_link::SwiftLinkInputs {
             flags,
             shared_host,
@@ -1373,7 +1383,9 @@ fn build_at(
             sdk: &sdk,
             triple: &triple,
             minimum_os: &minimum_os,
-            swift_cache_root,
+            swift_cache_root: cache.as_deref().unwrap_or(&out),
+            combined_simulator: simulator_dev && cache.is_some(),
+            jobs: jobs.as_ref(),
             archive_root: &archive_root,
             options,
             platform,
@@ -1402,7 +1414,12 @@ fn build_at(
         },
         sources,
         action,
-    )
+    )?;
+    if let (Some(stage), Some(_)) = (stage, &result) {
+        let record = stage.path().join("product.json");
+        exact_native_cache::publish(stage, &[(&bundle, &out), (&record, &out)], |_| Ok(()))?;
+    }
+    Ok(result)
 }
 
 #[path = "../../transport/build.rs"]

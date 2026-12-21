@@ -310,6 +310,8 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub sdk: &'a str,
     pub triple: &'a str,
     pub minimum_os: &'a str,
+    pub combined_simulator: bool,
+    pub jobs: Option<&'a SimulatorJobs>,
     pub swift_cache_root: &'a Path,
     pub archive_root: &'a Path,
     pub options: Options,
@@ -337,6 +339,15 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub session_archive: Option<SessionArchive>,
     pub catalogue: &'a str,
     pub piece: &'static str,
+}
+
+pub(super) use exact_native_cache::swift::{incremental_jobs, SimulatorJobs};
+
+fn diagnostic(jobs: &SimulatorJobs, mut error: Failure) -> Failure {
+    if let Failure::Internal(text) = &mut error {
+        jobs.restore_paths(text);
+    }
+    error
 }
 
 pub(super) fn optimized_module(name: &str, version: &str, sdk: &str, triple: &str) -> Vec<String> {
@@ -435,10 +446,10 @@ pub(super) fn compile_and_link(
         &mut sources,
     );
     sdui::attach(&root(), hooks.sdui, &mut bridge, &mut sources);
-    fs::write(ctx.out.join("Bridge.h"), bridge).map_err(|e| e.to_string())?;
+    let packages = &ctx.own.packages;
     let names = ctx
         .names
-        .with_resolved_module(|name| ctx.own.packages.has_module(name));
+        .with_resolved_module(|name| packages.has_module(name));
     let mut args = strings(&["--sdk", ctx.sdk_name]);
     args.extend(optimized_module(&names.module, "5", ctx.sdk, ctx.triple));
     args.push("-import-objc-header".into());
@@ -448,8 +459,8 @@ pub(super) fn compile_and_link(
         && !hooks.sdui
         && ctx.resident.is_none()
         && ctx.canvas_product.is_none()
-        && ctx.own.packages.can_reuse_host();
-    source_paths(&mut args, ctx.out, ctx.sdk);
+        && packages.can_reuse_host();
+    source_paths(&mut args, ctx.swift_cache_root, ctx.sdk);
     let mut link = Vec::new();
     if separate {
         link.extend(strings(&[
@@ -461,13 +472,19 @@ pub(super) fn compile_and_link(
             "-target",
             ctx.triple,
         ]));
-        paths::link_paths(&mut link);
+    }
+    paths::link_paths(if separate { &mut link } else { &mut args });
+    let combined = simulator && !separate && !ctx.compile_only;
+    let incremental = if combined && ctx.combined_simulator {
+        let help = run("xcrun", &strings(&["swiftc", "-help-hidden"]))?;
+        help.split_whitespace()
+            .any(|f| f == "-enable-incremental-file-hashing")
     } else {
-        paths::link_paths(&mut args);
-        if simulator && ctx.own.is_core() && !ctx.compile_only {
+        if combined && ctx.own.is_core() {
             args.extend(native_views::reuse::cache_flags(ctx.out)?);
         }
-    }
+        false
+    };
     let clipboard = ctx.own.config.clipboard_writer;
     let mut attach = |adapter: clipboard::Adapter| {
         adapter.attach(
@@ -502,13 +519,14 @@ pub(super) fn compile_and_link(
         has_exact_modules: ctx.own.config.clipboard_writer || ctx.own.background_tasks,
     };
     if separate {
-        link.extend(
-            ctx.own
-                .packages
-                .attach_development(&package_build, &mut sources)?,
-        );
+        link.extend(packages.attach_development(&package_build, &mut sources)?);
     } else {
-        args.extend(ctx.own.packages.attach(&package_build, &mut sources)?);
+        args.extend(packages.attach(&package_build, &mut sources)?);
+    }
+    if let Some(jobs) = ctx.jobs {
+        if sources.contains(&jobs.transport.join("libExactTransport.a")) {
+            args.extend(["-I".into(), jobs.transport.display().to_string()]);
+        }
     }
     for directory in [ctx.out.to_path_buf(), root().join("apple/include")] {
         args.extend(["-I".into(), directory.display().to_string()]);
@@ -528,13 +546,24 @@ pub(super) fn compile_and_link(
             args.extend(strings(&["-D", "CANVAS_DEVELOPMENT"]));
         }
     }
+    // Scope feature macros to the bridge so the host and its libraries
+    // can import the same Clang SDK modules.
     let per_app = ordinary_resident.is_none();
-    if hooks.images && per_app {
-        args.extend(strings(SWIFT_IMAGES));
+    if per_app {
+        for (enabled, flag) in [
+            (hooks.images, SWIFT_IMAGES),
+            (hooks.vectors, SWIFT_VECTORS),
+            (hooks.native_hints, SWIFT_NATIVE_HINTS),
+            (ctx.flags.scene_admission, SWIFT_SCENE_ADMISSION),
+        ] {
+            if enabled && incremental {
+                bridge.insert_str(0, &format!("#define {} 1\n", &flag[1][2..]));
+            } else if enabled {
+                args.extend(strings(flag));
+            }
+        }
     }
-    if hooks.vectors && per_app {
-        args.extend(strings(SWIFT_VECTORS));
-    }
+    fs::write(ctx.out.join("Bridge.h"), bridge).map_err(|e| e.to_string())?;
     if hooks.vectors || hooks.sdui {
         let archive = vectors::swift(
             ctx.out,
@@ -549,12 +578,6 @@ pub(super) fn compile_and_link(
             linker.push(archive.display().to_string());
         }
         args.extend(["-I".into(), ctx.out.display().to_string()]);
-    }
-    if hooks.native_hints && per_app {
-        args.extend(strings(SWIFT_NATIVE_HINTS));
-    }
-    if ctx.flags.scene_admission && per_app {
-        args.extend(strings(SWIFT_SCENE_ADMISSION));
     }
     if ctx.flags.field_change && per_app {
         args.extend(strings(&["-D", "FIELD_CHANGE"]));
@@ -677,6 +700,7 @@ pub(super) fn compile_and_link(
     }
     prebuilt::status_observation(simulator, ctx.app, ctx.app_dir, &mut sources, &mut args);
     seed_patches::stage_development_sources(development, &mut sources, ctx.out)?;
+    let start = args.len();
     if separate {
         let (swift, libraries): (Vec<_>, Vec<_>) = sources
             .into_iter()
@@ -704,7 +728,8 @@ pub(super) fn compile_and_link(
         run_swift(&args, ctx.swift_cache_root)?;
         return Ok(None);
     }
-    link_and_finalize(ctx, &package_build, &names, args, action)
+    let jobs = incremental.then_some(start..args.len());
+    link_and_finalize(ctx, &package_build, &names, args, action, jobs)
 }
 
 /// Compile the macOS host object and retain its DWARF for dsymutil.
@@ -832,6 +857,7 @@ fn link_and_finalize(
     names: &publication::ProductNames,
     mut args: Vec<String>,
     action: BuildAction<'_>,
+    incremental: Option<std::ops::Range<usize>>,
 ) -> Result<Option<Product>> {
     let Options {
         simulator,
@@ -975,12 +1001,20 @@ fn link_and_finalize(
     if let BuildAction::OriginLinkSeed { edit, .. } = &action {
         edit(&mut args)?;
     }
+    if let Some(sources) = incremental {
+        let dir = ctx.jobs.map_or(ctx.out, |jobs| jobs.remap(&mut args));
+        incremental_jobs(dir, ctx.out, sources, &mut args)?;
+    }
     world::link_swift_product(
         &mut args,
-        ctx.out,
+        ctx.swift_cache_root,
         ctx.executable,
         !ctx.app_worlds.is_empty(),
-    )?;
+    )
+    .map_err(|error| match ctx.jobs {
+        Some(jobs) => diagnostic(jobs, error),
+        None => error,
+    })?;
     sections.remove()?;
     if let Some(path) = symbols_out {
         fs::rename(dsym_path(ctx.executable), path)
