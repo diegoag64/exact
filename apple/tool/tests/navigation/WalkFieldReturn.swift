@@ -337,10 +337,35 @@ extension FrameObserver {
     return ["Unavailable"]
   }
 
+  @MainActor func walkOffset(_ value: String, _ scroll: UIScrollView) -> CGFloat? {
+    guard value == "end" else { return Double(value).map { CGFloat($0) } }
+    let inset = scroll.adjustedContentInset
+    return max(-inset.top, scroll.contentSize.height + inset.bottom - scroll.bounds.height)
+  }
+
   @MainActor func readWalkFields(
     _ h: SessionView, _ window: UIWindow, _ steps: [[String: String]],
     into reading: inout [String: Any]
   ) throws {
+    if steps.first?["check-toolbar"] != nil,
+      let nav = h.navigation.values.first(where: {
+        $0.viewIfLoaded?.window === window && !$0.view.isHidden
+      })
+    {
+      reading["toolbarHidden"] = nav.isToolbarHidden
+      reading["tools"] = nav.topViewController?.toolbarItems?.map { $0.title ?? "" }
+    }
+    if steps.first?["check-search"] != nil,
+      let nav = h.navigation.values.first(where: {
+        $0.viewIfLoaded?.window === window && !$0.view.isHidden
+      }),
+      let search = nav.topViewController?.navigationItem.searchController
+    {
+      let field = search.searchBar.searchTextField
+      if field.window === window {
+        reading["searchField"] = rect(field.convert(field.bounds, to: window))
+      }
+    }
     if steps.first?["check-controllers"] != nil,
       let page = h.navigation.values.first?.topViewController
     {

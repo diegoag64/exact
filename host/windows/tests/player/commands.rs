@@ -356,3 +356,84 @@ fn seeded_automation_seek_expires_across_equal_duration_tracks_and_return() {
     assert!(watch.set_value(before, 2.).is_none());
     assert_eq!(timeline().range.value, 0.);
 }
+
+#[test]
+fn seeded_stop_at_end_follows_the_load_once_even_on_repeat() {
+    let root = tempfile::tempdir().unwrap();
+    let mut paths = songs(root.path(), 3);
+    paths[1].set_extension("mp4");
+    std::fs::write(&paths[1], [0; 8]).unwrap();
+    let queue = Playlist::open(&paths).unwrap();
+    let mut app = Display::with_calls(plan().unwrap(), queue, (640, 480), 96, || {}).unwrap();
+    let show = |frame, _| Ok(frame);
+    let track =
+        |app: &Display<Playlist>| app.host.companion().audio.values().next().unwrap().clone();
+    let end = |app: &mut Display<Playlist>| {
+        app.host
+            .audio_event(&track(app), AudioEvent::Ended)
+            .unwrap();
+        app.dispatch(Input::Tick, show).unwrap();
+    };
+    let buttons = app.targets().watch_buttons();
+    app.dispatch(Input::Expose, show).unwrap();
+    click(&mut app, "stop-at-end");
+    click(&mut app, "next");
+    click(&mut app, "toggle");
+    let video = track(&app);
+    end(&mut app);
+    let last = track(&app);
+    assert_ne!(last.source, video.source);
+    assert!(!last.paused);
+    click(&mut app, "repeat");
+    click(&mut app, "stop-at-end");
+    click(&mut app, "move-2");
+    click(&mut app, "first-2");
+    click(&mut app, "move-0");
+    assert_eq!(track(&app), last);
+    let badge = |app: &Display<Playlist>, row| app.host.text(&format!("badge-{row}"));
+    assert_eq!(badge(&app, 0).as_deref(), Some("Stops here"));
+    assert_eq!(badge(&app, 1).unwrap_or_default(), "");
+    end(&mut app);
+    assert!(track(&app).paused);
+    assert_eq!(track(&app).source, last.source);
+    assert_eq!(app.host.text("status").as_deref(), Some("Finished"));
+    assert_eq!(badge(&app, 0).as_deref(), Some("Finished"));
+    click(&mut app, "toggle");
+    assert_eq!(badge(&app, 1).as_deref(), Some("Up next"));
+    end(&mut app);
+    assert!(!track(&app).paused);
+    assert_ne!(track(&app).source, last.source);
+    click(&mut app, "next");
+    assert_eq!(track(&app).source, video.source);
+    click(&mut app, "expand");
+    click(&mut app, "repeat");
+    let shortcut = Held {
+        control: true,
+        shift: true,
+        ..Held::default()
+    };
+    app.dispatch(Input::Stroke("r", shortcut, false), show)
+        .unwrap();
+    app.dispatch(Input::Stroke("r", shortcut, true), show)
+        .unwrap();
+    end(&mut app);
+    assert!(track(&app).paused);
+    assert_eq!(track(&app).source, video.source);
+    click(&mut app, "toggle");
+    click(&mut app, "stop-at-end");
+    click(&mut app, "stop-at-end");
+    click(&mut app, "expand");
+    assert_eq!(badge(&app, 2).as_deref(), Some("Repeating"));
+    let replay = track(&app);
+    let stop = buttons
+        .current()
+        .iter()
+        .find(|b| b.name == "Stop after this track")
+        .unwrap()
+        .id;
+    end(&mut app);
+    assert!(buttons.invoke(stop).is_none());
+    assert!(!track(&app).paused);
+    assert_ne!(track(&app), replay);
+    assert_eq!(track(&app).source, video.source);
+}
