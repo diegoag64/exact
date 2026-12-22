@@ -178,6 +178,10 @@ unsafe fn exercise(desktop: &HSTRING) -> Result<()> {
         "press=review",
         r#"-exact-menu="file" aria-keyshortcuts="Mod+S" press=review"#,
     );
+    let menu = menu.replace(
+        "reviewed = guests",
+        r#"reviewed = reviewed == "" ? "7" : """#,
+    );
     let menu = format!(
         r#"{menu}
         button "Copy draft" -exact-menu="edit" aria-keyshortcuts="Control+C" press=review
@@ -259,7 +263,33 @@ unsafe fn exercise(desktop: &HSTRING) -> Result<()> {
     init();
     command(GetMenuItemID(edit, 0));
     assert_eq!(value.CurrentValue()?.to_string(), "test");
+    let sample = sampler(root)?;
+    let heading = || sample(root, 22, 18);
+    let draft = until("draft heading", || {
+        let ink = heading();
+        ink.iter().any(|p| *p != ink[0]).then_some(ink)
+    });
     command(GetMenuItemID(file, 0));
+    until("File command shows review", || {
+        (heading() != draft).then_some(())
+    });
+
+    // Share only the private desktop's input queue. No system keystrokes.
+    focused(root, input);
+    let current = GetCurrentThreadId();
+    let target = GetWindowThreadProcessId(root, None);
+    AttachThreadInput(current, target, true).ok()?;
+    let mut keys = [0; 256];
+    GetKeyboardState(&mut keys)?;
+    let saved = keys;
+    keys[VK_CONTROL.0 as usize] = 0x80;
+    SetKeyboardState(&keys)?;
+    key(root, input, WM_KEYDOWN, VK_C, 1)?;
+    until("Ctrl+C override restores draft", || {
+        (heading() == draft).then_some(())
+    });
+    SetKeyboardState(&saved)?;
+    AttachThreadInput(current, target, false).ok()?;
     close("menu form", app, root, true)?;
 
     fs::write(&fixture.0, encode(include_str!("../../journal.contract"))).unwrap();

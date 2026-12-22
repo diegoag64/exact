@@ -566,6 +566,15 @@ fn seeded_menu_only_app_routes_standard_placements() {
       button "Save" -exact-menu="file" aria-keyshortcuts="Mod+S" press=save
       text (saved == 0 ? "Draft" : "Saved")
 "#;
+    let styled = format!(
+        r##"{source}      button "Page" press=save background-color="#123456"
+"##
+    );
+    let bytes = contract::compile(&styled).unwrap().encode();
+    assert!(matches!(
+        AppPlan::decode(&bytes, "/").unwrap(),
+        AppPlan::Display(_)
+    ));
     for dest in ["app", "file", "edit", "view", "help", "about"] {
         let bytes = contract::compile(&source.replace("file", dest))
             .unwrap()

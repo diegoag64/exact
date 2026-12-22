@@ -6061,6 +6061,7 @@ as well as [local light overrides and transparent labels](../host/windows/form/t
 The private [Windows form runner](../host/windows/form/src/desktop/button.rs)
 uses a [native menu bar](https://learn.microsoft.com/en-us/windows/win32/menurc/using-menus)
 for fixed plans with declared menu buttons, including plans without fields.
+Fieldless plans outside the form runner?s supported subset keep their existing display buttons.
 The window owns the bar, keyboard navigation and accessible menu items.
 Keep buttons in declaration order within File (including `app`), Edit,
 View and Help (including `about`). Omit empty menus. The button keeps its

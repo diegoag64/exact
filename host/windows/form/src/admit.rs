@@ -1,10 +1,10 @@
 //! A field owns its value while mounted. Check every branch before launch.
 use exact_core_plan::{
-    direct,
+    native_tables::literal_string,
     vocab::{NodeType, PropId, StyleId},
     Links, StyleColumn,
 };
-use exact_plan::{BindingKind, EventKind, NodesRow, Opcode, Plan};
+use exact_plan::{BindingKind, EventKind, NodesRow, Plan};
 use std::collections::BTreeSet;
 
 pub(super) const LINKS: Links = Links {
@@ -33,15 +33,19 @@ pub enum AppPlan {
 
 impl AppPlan {
     pub fn decode(bytes: &[u8], url: &str) -> Result<Self, String> {
-        let plan = decode_plan(bytes)?;
+        let mut plan = decode_plan(bytes)?;
         // Inspect inactive branches too. A rejected form cannot fall
         // through to a display with no editor.
         let editor = |n: NodesRow| n.node_type == NodeType::TextInput as u8;
-        if plan.nodes.iter().any(editor) || has_menu(&plan) {
-            FormPlan::admit(plan, Entry::App(url)).map(|form| Self::Form(Box::new(form)))
-        } else {
-            exact_windows::Program::admit(plan, url).map(Self::Display)
+        let fields = plan.nodes.iter().any(editor);
+        if fields || has_menu(&plan) {
+            match FormPlan::admit(plan, Entry::App(url)) {
+                Ok(form) => return Ok(Self::Form(Box::new(form))),
+                Err(error) if fields => return Err(error),
+                Err(_) => plan = decode_plan(bytes)?,
+            }
         }
+        exact_windows::Program::admit(plan, url).map(Self::Display)
     }
 }
 
@@ -53,7 +57,6 @@ fn decode_plan(bytes: &[u8]) -> Result<Plan, String> {
 const GROUPS: [&str; 6] = ["file", "app", "edit", "view", "help", "about"];
 
 pub(super) fn has_menu(plan: &Plan) -> bool {
-    use exact_core_plan::native_tables::literal_string;
     plan.regions.is_empty()
         && plan.bindings.iter().any(|b| {
             b.kind == BindingKind::Prop
@@ -147,9 +150,7 @@ impl FormPlan {
         let mut captions = BTreeSet::new();
         let mut computed_inputs = Vec::new();
         for node in plan.nodes.iter() {
-            if node.node_type == NodeType::TextInput as u8 {
-                fields += 1;
-            }
+            fields += usize::from(node.node_type == NodeType::TextInput as u8);
             if let Some(parent) = node
                 .parent
                 .filter(|&p| plan.node(p).node_type == NodeType::Control as u8)
@@ -200,8 +201,7 @@ fn plain_caption(plan: &Plan, node: NodesRow) -> bool {
     let b = plan.binding(node.bindings.iter().next().unwrap());
     b.kind == BindingKind::Prop
         && b.id == PropId::Text as u16
-        && direct(plan.code(b.expr), Opcode::Str)
-            .map(|i| plan.str(exact_plan::StrId(i)))
+        && literal_string(plan, b.expr)
             .is_some_and(|s| !s.trim().is_empty() && !s.contains(['\0', '\n', '\r']))
 }
 
@@ -211,15 +211,14 @@ fn button_action(plan: &Plan, node: NodesRow) -> Result<exact_plan::ActionsId, S
     let mut key = None;
     for id in node.bindings.iter() {
         let b = plan.binding(id);
-        let code = plan.code(b.expr);
-        let literal = direct(code, Opcode::Str).map(|i| plan.str(exact_plan::StrId(i)));
+        let literal = literal_string(plan, b.expr);
         if b.kind == BindingKind::Style {
             let is = |style: StyleId| b.id == style as u16;
             if (is(StyleId::Appearance) && literal == Some("auto"))
                 || (is(StyleId::Display) && literal == Some("flex"))
                 || (is(StyleId::BoxSizing) && literal == Some("border-box"))
                 || ((is(StyleId::Width) || is(StyleId::Height))
-                    && exact_plan::is_literal(plan, code))
+                    && exact_plan::is_literal(plan, plan.code(b.expr)))
             {
                 continue;
             }
