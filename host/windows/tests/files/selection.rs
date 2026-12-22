@@ -134,6 +134,21 @@ fn seeded_return_to_the_same_photo_group_restores_pixels() {
 }
 
 #[test]
+fn seeded_wic_photos_fail_as_pictures_when_the_stream_is_invalid() {
+    let (root, mut app, _, wait) = listing(&["a.AVIF".into(), "b.heic".into()]);
+    fs::write(root.path().join("a.AVIF"), b"\0\0\0\x10ftypavif\0\0\0\0").unwrap();
+    press(&mut app, "photos");
+    settle(&mut app, &wait);
+    for tile in ["tile-0", "tile-1"] {
+        assert!(app.host.find(tile).is_some());
+    }
+    press(&mut app, "tile-0");
+    press(&mut app, "preview");
+    settle(&mut app, &wait);
+    assert!(app.host.find("preview-error").is_some());
+}
+
+#[test]
 fn seeded_large_local_photo_keeps_the_camera_orientation_and_the_embedded_limit() {
     use image::{codecs::jpeg::JpegEncoder, ExtendedColorType, ImageEncoder};
     let mut jpeg = Vec::new();

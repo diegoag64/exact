@@ -100,13 +100,10 @@ impl Folder {
         if !root.metadata().map_err(|e| e.to_string())?.is_dir() {
             return Err("Choose a folder.".into());
         }
+        let name = path.file_name().unwrap_or(path.as_os_str());
         Ok(Self {
             root: Arc::new(root),
-            name: path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned(),
+            name: name.to_string_lossy().into_owned(),
             grants: GrantSet::parse("fs.read doc:/1").map_err(|e| e.to_string())?,
             ids: HashMap::new(),
             files: HashMap::new(),
@@ -133,13 +130,12 @@ impl Folder {
         contents: bool,
         descending: bool,
     ) -> Result<(&str, Vec<String>), String> {
-        let relative = if id.is_empty() {
-            ""
-        } else {
-            self.ids
+        let relative = match id {
+            "" => "",
+            _ => self
+                .ids
                 .get(id)
-                .ok_or("Choose a folder from the current page.")?
-                .as_str()
+                .ok_or("Choose a folder from the current page.")?,
         };
         let FsResult::Names(mut names) = self.query(FsOp::ReadDir, relative, None)? else {
             return Err("Expected directory names.".into());
@@ -169,7 +165,7 @@ impl Folder {
     fn read(
         &mut self,
         id: &str,
-        page: usize,
+        mut page: usize,
         term: &str,
         contents: bool,
         descending: bool,
@@ -177,14 +173,11 @@ impl Folder {
     ) -> Result<Page, String> {
         let (relative, names) = self.names(id, term, contents, descending)?;
         let needle = contents.then(|| term.to_lowercase());
-        let page = if reveal.is_empty() {
-            page
-        } else {
-            names
-                .iter()
-                .position(|name| name == reveal)
-                .map_or(page, |i| i / PAGE)
-        };
+        if !reveal.is_empty() {
+            if let Some(index) = names.iter().position(|name| name == reveal) {
+                page = index / PAGE;
+            }
+        }
         let total = names.len();
         let page = page.min(total.saturating_sub(1) / PAGE);
         let start = page * PAGE;
@@ -350,16 +343,12 @@ fn first_hit(text: &str, needle: &str) -> Option<(usize, String)> {
         }
         // Lowercasing can expand a character. Count the original characters
         // before the hit so the excerpt preserves the spelling in the file.
-        let mut before = lower[..at].chars().count();
+        let before = lower[..at].chars().count();
         let offset = line
             .chars()
-            .take_while(|c| {
-                let length = c.to_lowercase().len();
-                if before < length {
-                    return false;
-                }
-                before -= length;
-                true
+            .scan(before, |left, c| {
+                *left = left.checked_sub(c.to_lowercase().len())?;
+                Some(())
             })
             .count()
             .saturating_sub(16);

@@ -535,7 +535,7 @@ impl Program {
                 .ok_or("Windows preview has no HTTP carrier")?
                 .admit(&plan, _calls.local_post())?;
         }
-        let links = if C::NAMES.is_empty() && offline {
+        let mut links = if C::NAMES.is_empty() && offline {
             LINKS
         } else if pictures {
             exact_core_link::dynamic_images(StyleColumn::Neutral)
@@ -554,9 +554,9 @@ impl Program {
         };
         #[cfg(not(feature = "copy-text"))]
         let writer = false;
-        let links = links.with_clipboard_writer(writer);
+        links = links.with_clipboard_writer(writer);
         #[cfg(feature = "before-unload")]
-        let guarded = {
+        let _guarded = {
             let event = exact_plan::EventKind::Beforeunload;
             let mut listeners = exact_core_plan::native_tables::listeners(&plan, event);
             if let Some((_, node)) = listeners.next() {
@@ -570,33 +570,22 @@ impl Program {
                         "Windows needs one beforeunload listener on a permanent root view".into(),
                     );
                 }
+                links.native = Some(&const { display_tables() });
                 true
             } else {
                 false
             }
         };
-        #[cfg(all(not(feature = "before-unload"), feature = "range-text"))]
-        let guarded = false;
         #[cfg(feature = "range-text")]
-        let range =
-            C::INPUTS != 0 && exact_core_plan::any_command(&plan, |name, _| name == "setRangeText");
-        #[cfg(all(not(feature = "range-text"), feature = "before-unload"))]
-        let range = false;
-        #[cfg(any(feature = "range-text", feature = "before-unload"))]
-        let links = if guarded || range {
-            Links {
-                native: Some(&const { display_tables() }),
-                ..links
-            }
-        } else {
-            links
-        };
+        if C::INPUTS != 0 && exact_core_plan::any_command(&plan, |name, _| name == "setRangeText") {
+            links.native = Some(&const { display_tables() });
+        }
         #[cfg(feature = "player")]
         let mut audio = _calls.media().is_some();
         #[cfg(feature = "player")]
         let mut video = C::VIDEO && audio && !pictures;
         #[cfg(feature = "text-export")]
-        let links = if C::TEXT_EXPORT
+        if C::TEXT_EXPORT
             && exact_core_plan::any_command(&plan, |name, n| name == "saveFile" && n == 4)
         {
             let manifest: serde_json::Value = serde_json::from_str(output_manifest.unwrap_or("{}"))
@@ -609,26 +598,16 @@ impl Program {
                     "saveFile with text requires the fs.write doc:/ grant in app.json".into(),
                 );
             }
-            Links {
-                native: Some(&const { display_tables().with_text_export() }),
-                ..links
-            }
-        } else {
-            links
-        };
+            links.native = Some(&const { display_tables().with_text_export() });
+        }
         #[cfg(feature = "player")]
-        let links = if audio {
-            Links {
-                native: Some(if video {
-                    &const { media_tables::<C>(NativeTables::DESKTOP_VIDEO) }
-                } else {
-                    &const { media_tables::<C>(NativeTables::DESKTOP_AUDIO) }
-                }),
-                ..links
-            }
-        } else {
-            links
-        };
+        if audio {
+            links.native = Some(if video {
+                &const { media_tables::<C>(NativeTables::DESKTOP_VIDEO) }
+            } else {
+                &const { media_tables::<C>(NativeTables::DESKTOP_AUDIO) }
+            });
+        }
         let admission = if C::NAMES.is_empty() && offline {
             links.admit_selected::<false>(&plan)?
         } else {
@@ -742,7 +721,7 @@ impl Program {
         Ok(Self {
             app,
             #[cfg(all(windows, feature = "before-unload"))]
-            guarded,
+            guarded: _guarded,
             #[cfg(feature = "local-stream")]
             stream,
             #[cfg(windows)]

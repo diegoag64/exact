@@ -1463,10 +1463,13 @@ pointer. Filtering, changing pages and Refresh clear the range.
 While editing the filter, Ctrl+A and Ctrl+C act on its text.
 
 Select a file and choose **Preview** to read UTF-8 text up to 12 KiB
-or see a still PNG, JPEG or WebP. Choose an image up to 8 MiB,
-8,192 pixels per side and 4,194,304 pixels in total. Files also
-accepts sequential JPEGs up to 16,777,216 pixels in grayscale or
-RGB. The dimensions above the preview include rotation and describe
+or see a still PNG, JPEG, WebP, HEIC or AVIF. HEIC and AVIF require
+the corresponding Windows codecs. If one is missing, the thumbnail
+stays blank and the preview shows an error. Choose an image up to
+8 MiB and 8,192 pixels per side. The total limit is 4,194,304 pixels
+for PNG, WebP and progressive JPEG, or 16,777,216 pixels for HEIC,
+AVIF and sequential grayscale or RGB JPEG.
+The dimensions above the preview include rotation and describe
 the original image.
 Select the file with the arrows and press Enter. Press Enter again
 or Escape to close the preview. Choose **Clear** to deselect the file.

@@ -1,12 +1,14 @@
 use display::Picture;
+use exact_linux_api::Raster;
 use exact_plan::Value;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct Pending {
     preview: Option<(String, Picture)>,
     owner: Option<u64>,
-    thumbnails: Vec<(String, Picture)>,
+    thumbnails: HashMap<String, Picture>,
 }
 
 /// A window's serial worker publishes one preview and a separate group of
@@ -15,15 +17,15 @@ struct Pending {
 pub struct PicturePreview {
     pending: Arc<Mutex<Pending>>,
     #[cfg(feature = "local-photos")]
-    reduce_jpeg: bool,
+    local: bool,
 }
 
 impl PicturePreview {
-    /// Allow reduced decoding of large sequential JPEGs from local file grants.
+    /// Allow local photo codecs only for files read through a grant.
     #[cfg(feature = "local-photos")]
     pub fn local_files() -> Self {
         Self {
-            reduce_jpeg: true,
+            local: true,
             ..Self::default()
         }
     }
@@ -47,15 +49,12 @@ impl PicturePreview {
         let bytes = STANDARD
             .decode(encoded)
             .map_err(|_| "Invalid base64 image")?;
-        #[cfg(feature = "local-photos")]
-        if self.reduce_jpeg {
-            return Self {
-                pending: self.pending.clone(),
-                reduce_jpeg: false,
-            }
-            .record(&bytes);
+        Self {
+            pending: self.pending.clone(),
+            #[cfg(feature = "local-photos")]
+            local: false,
         }
-        self.record(&bytes)
+        .record(&bytes)
     }
 
     /// Decode authorized bytes on a serial worker. Return the opaque image
@@ -68,34 +67,32 @@ impl PicturePreview {
     }
 
     fn key() -> Result<String, String> {
-        Ok(format!(
-            "{:016x}",
-            getrandom::u64().map_err(|e| e.to_string())?
-        ))
+        let id = getrandom::u64().map_err(|e| e.to_string())?;
+        Ok(format!("{id:016x}"))
     }
 
     fn decode(&self, bytes: &[u8], limit: u16) -> Result<(Picture, u32, u32), String> {
         let (raster, width, height) = match exact_linux_api::raster(bytes) {
-            Ok(r) => {
-                let (width, height) = (r.width, r.height);
-                (r, width, height)
+            Ok(r @ Raster { width, height, .. }) => (r, width, height),
+            #[cfg(all(windows, feature = "local-photos"))]
+            Err(_)
+                if self.local
+                    && bytes.len() <= 8 << 20
+                    && matches!(bytes.get(4..12), Some(b"ftypheic" | b"ftypavif")) =>
+            {
+                wic(bytes, limit)
+                    .map_err(|e| format!("Windows could not decode HEIC or AVIF. {e}"))?
             }
             #[cfg(feature = "local-photos")]
-            Err(error) if self.reduce_jpeg => {
-                exact_linux_api::Raster::reduced_jpeg(bytes, limit).ok_or(error)?
-            }
+            Err(error) if self.local => Raster::reduced_jpeg(bytes, limit).ok_or(error)?,
             Err(error) => return Err(error),
         };
-        let limit = u32::from(limit);
         let (w, h) = (raster.width, raster.height);
-        let image = image::RgbaImage::from_raw(w, h, raster.rgba).ok_or("Invalid raster")?;
-        let edge = w.max(h);
-        let image = if edge > limit {
-            let fit = |n: u32| ((n * limit + edge / 2) / edge).max(1);
-            image::imageops::thumbnail(&image, fit(w), fit(h))
-        } else {
-            image
-        };
+        let mut image = image::RgbaImage::from_raw(w, h, raster.rgba).ok_or("Invalid raster")?;
+        if w.max(h) > u32::from(limit) {
+            let (w, h) = fit(w, h, limit);
+            image = image::imageops::thumbnail(&image, w, h);
+        }
         let picture = Picture {
             width: image.width(),
             height: image.height(),
@@ -140,18 +137,16 @@ impl PicturePreview {
                 .ok_or("Retired thumbnails")
         };
         let mut sources = Vec::new();
-        let mut pictures = Vec::new();
+        let mut pictures = HashMap::new();
         for id in ids {
             drop(current()?);
-            let source = match read(id).and_then(|bytes| self.decode(&bytes, 192)) {
-                Ok((picture, ..)) => {
-                    let source = Self::key()?;
-                    pictures.push((source.clone(), picture));
-                    source
-                }
-                Err(_) => String::new(),
-            };
-            sources.push(source.into());
+            if let Ok((picture, ..)) = read(id).and_then(|bytes| self.decode(&bytes, 192)) {
+                let source = Self::key()?;
+                pictures.insert(source.clone(), picture);
+                sources.push(source.into());
+            } else {
+                sources.push("".into());
+            }
         }
         current()?.thumbnails = pictures;
         Ok(Value::list(sources))
@@ -159,17 +154,57 @@ impl PicturePreview {
 
     pub(crate) fn take(&self, source: &str) -> Option<Picture> {
         let mut pending = self.pending.lock().unwrap();
-        if pending
-            .preview
-            .as_ref()
-            .is_some_and(|(key, _)| key == source)
-        {
-            return pending.preview.take().map(|(_, picture)| picture);
+        if let Some((_, picture)) = pending.preview.take_if(|(key, _)| key == source) {
+            return Some(picture);
         }
-        let index = pending
-            .thumbnails
-            .iter()
-            .position(|(key, _)| key == source)?;
-        Some(pending.thumbnails.swap_remove(index).1)
+        pending.thumbnails.remove(source)
+    }
+}
+
+#[cfg(all(test, windows, feature = "local-photos"))]
+#[path = "../tests/files/wic.rs"]
+mod tests;
+
+fn fit(w: u32, h: u32, limit: u16) -> (u32, u32) {
+    let edge = w.max(h);
+    let target = edge.min(u32::from(limit));
+    let scale = |n: u32| ((n * target + edge / 2) / edge).max(1);
+    (scale(w), scale(h))
+}
+
+#[cfg(all(windows, feature = "local-photos"))]
+fn wic(bytes: &[u8], limit: u16) -> windows::core::Result<(Raster, u32, u32)> {
+    use windows::Win32::{Foundation::E_INVALIDARG, Graphics::Imaging::*, System::Com::*};
+    // The stream borrows the authorized bytes until the scaler has copied the pixels.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let result = (|| {
+            let factory: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let stream = factory.CreateStream()?;
+            stream.InitializeFromMemory(bytes)?;
+            let decoder = factory.CreateDecoder(&GUID_ContainerFormatHeif, std::ptr::null())?;
+            decoder.Initialize(&stream, WICDecodeMetadataCacheOnDemand)?;
+            let frame = decoder.GetFrame(0)?;
+            let (mut w, mut h) = (0, 0);
+            frame.GetSize(&mut w, &mut h)?;
+            if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) || w * h > 1 << 24 {
+                return Err(E_INVALIDARG.into());
+            }
+            let (width, height) = fit(w, h, limit);
+            let scaler = factory.CreateBitmapScaler()?;
+            scaler.Initialize(&frame, width, height, WICBitmapInterpolationModeFant)?;
+            let source = WICConvertBitmapSource(&GUID_WICPixelFormat32bppRGBA, &scaler)?;
+            let mut rgba = vec![0; (width * height * 4) as usize];
+            source.CopyPixels(std::ptr::null(), width * 4, &mut rgba)?;
+            let raster = Raster {
+                width,
+                height,
+                rgba,
+            };
+            Ok((raster, w, h))
+        })();
+        CoUninitialize();
+        result
     }
 }
