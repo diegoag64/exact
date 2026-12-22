@@ -88,6 +88,9 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   [Check](../host/windows/tests/window/transfer.rs) the grant, plan,
   pressed target, gesture threshold, cancellation, stale presentation,
   repeated reads and import by a Windows rich edit control.
+  The optional [native text receiver](../host/windows/src/field/control/receive.rs)
+  handles an editor insertion under D2. It grants no access to files
+  and enables no Contract drop handler.
 - **TypeScript calls.** Link the [application worker](../host/linux/src/worker.rs)
   only when selected. Reuse LLP 1231.000 D25 and LLP 1208. Verify the
   bundled bytecode against the plan and its native source partition
@@ -254,6 +257,13 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   reader, F3 and Shift+F3 wrap through matching lines without another
   read. A new preview starts at the first match. In either view,
   if none remain, say so and keep the text readable.
+  Keep text search in source view to preserve line numbers. In an
+  expanded Markdown file outside text search, start with source and
+  let Ctrl+R switch between it and a single Markdown label. Retire
+  the old command and return focus to the reader. Links stay inactive.
+  [Copy and drag](../host/windows/tests/files/selection.rs) always
+  offer the opened source, including markup. Switching views cannot
+  read the file again.
   [Check](../host/windows/tests/files/selection.rs) a moved match,
   a file that changes while open and a match at the 12 KiB limit.
   Key the results by the lowercase search term. Start a new set
@@ -841,6 +851,10 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     Ignore auto-repeat. Use the engine's form edit path for the step
     and for ordered input and change. [Check a scaled track](../host/windows/tests/window/slider.rs)
     across capture loss, a changed revision and a disabled control.
+    For an absolute adjustment require a settled, visible, enabled
+    control and no held press. Reject invalid values before dispatch.
+    Keep keyboard focus and let the same form edit snap to the step.
+    Report committed values and keyboard increments during a drag.
   - A timed presenter may opt into `Sources::MEDIA_SEEK`. Route each
     committed `fastSeek(id, seconds)` to the unique media element in
     the action's input frame. Require finite seconds, the matching
@@ -1033,13 +1047,16 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     branches without reading their cells. Leave literal cells such
     as `25%` as text. [Check precedence and skipped references](../host/windows/tests/sheet/conditions.rs).
   - Group [expenses](../apps/sheet/Expenses.tsv) with
-    `COUNTIF(keys, criterion)` and `SUMIF(keys, criterion, amounts)`.
-    With no amounts, sum the matching keys. Require equal rectangles.
-    Accept a cell, decimal or quoted label with doubled quotes. Trim
-    text, compare decimals numerically and compare other labels in
-    uppercase. Reject a leading comparison operator or any `*`, `?`
-    or `~` in a criterion. Visit keys in row order. Read only matching
-    amounts, counting all reads against the existing budget. Preserve
+    `COUNTIF(keys, criterion)`, `SUMIF(keys, criterion, amounts)` and
+    `AVERAGEIF(keys, criterion, amounts)`. Use keys for omitted amounts.
+    Require equal rectangles. Sum and average only numeric matches.
+    An empty average gives `#DIV/0!`. Accept a cell, decimal or quoted
+    label with doubled quotes. Trim text and compare labels in uppercase.
+    Compare decimals numerically. In [Tables](../apps/sheet/Tables.tsv),
+    `">=3"` selects parties of three or more. All six IF comparison
+    operators require a decimal operand and skip nonnumeric keys.
+    Reject wildcards (`*`, `?` and `~`). Visit keys in row order. Read
+    only matching amounts, counting reads against the budget. Preserve
     forward dependencies and skip inactive IF branches. Fill shifts
     references outside quotes. [Check a last-row refund, fill to
     another group, undo, reopening and a quoted address in a 1,024-row
@@ -1653,6 +1670,32 @@ text service lock, composition or stale geometry gives no position.
 [Check both edges of an emoji and a right-to-left letter](../host/windows/form/tests/desktop/device.rs)
 with a separate selection. Invalidate the geometry and require
 another paint before the next hit.
+
+With `field-drop`, [register](https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-registerdragdrop)
+only a writable, nonprivate multiline field. Revoke the registration
+before destroying the child. Keep the callback on the window thread
+and hold weak references to the field and host. During a primary
+drag ask only for availability. Show the system copy cursor and a
+temporary insertion bar without changing the focus or selection.
+Cancel feedback on leave, refusal, repaint or teardown.
+
+On [release](https://learn.microsoft.com/en-us/windows/win32/api/oleidl/nf-oleidl-idroptarget-drop),
+require a copy at the marked position on the frontmost field. Read
+one `CF_UNICODETEXT` global block. Share the clipboard decoder without
+opening the clipboard. Stop within 131,073 UTF-16 units including the
+terminator. Allow up to 64 KiB of nonempty UTF-8 after normalizing
+line endings to LF. Reject malformed text. The provider can stall
+the window during synchronous retrieval. Hold no borrow across
+retrieval or [medium release](https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-releasestgmedium).
+Both can dispatch another call.
+
+Recheck the mounted field, host permission, focus, presentation,
+edit target, screen marker and offset after both calls. Reject
+pending input, undelivered edits and nested or repeated drops.
+Insert at an empty range as one undoable edit. Deliver it through
+the usual input queue before requesting focus. [Check the selection,
+undo, redo, clipboard and reentrant calls](../host/windows/tests/field/receive.rs)
+on a private desktop.
 
 On Windows 11 x64, double the prefix from 32,768 through 1,048,576
 units at 96, 120, 144 and 192 DPI. For 13 samples including accents,
@@ -6470,6 +6513,42 @@ The [provider](../host/windows/src/win32/access.rs) queues focus and
 [Invoke](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-implementinginvoke)
 on the window's input channel. Check the presentation version on delivery.
 
+In a watched window with timed playback, [let queued input run before
+an optional clock update](../host/windows/tests/player/turn.rs). Check
+for pending input and claim the update under the same lock that guards
+the provider's version check and nonblocking send. Refuse new commands
+while draining input for a due update and until the display processes
+the update, even for an unchanged frame. Release the lock before calling
+the app or presenting. Completion and failure still take priority.
+Never retarget a command to a new presentation.
+
+With `slider` and `RANGE_CONTROLS`, include named horizontal sliders
+in the same snapshot. Keep `Watch::current` and invocation exclusive
+to buttons. Read committed values and keyboard increments through
+`Watch::sliders`. Queue one `set_value` at a time per window. Release
+the reservation on delivery or cancellation. Refuse a drag in progress,
+a disabled target or an invalid number. Only invocation may accept a
+picker result. Slider focus shows keyboard focus. An adjustment leaves
+focus alone.
+
+[Player](../apps/player/app.contract) keeps its volume control across
+tracks. Key the timeline by playback session. A saved reference must
+expire on replacement, replay or failure. [Check the same duration
+twice](../host/windows/tests/player/commands.rs), including a return to
+the original track. At the upper limit, seek to the final playable
+second. Keep the end position for completion.
+
+Expose a horizontal [Slider](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-supportslidercontroltype)
+with [RangeValue](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-implementingrangevalue).
+Keep Invoke on buttons. Reject a disabled, retired or busy target and
+an invalid number at the provider. Successful SetValue queues a single
+adjustment. It grants no clipboard access. A client can request focus
+separately, including through [automatic focus](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomation2-put_autosetfocus).
+Publish changes to limits, increments and values after presentation.
+Release the snapshot lock before raising events. [Read the result](../host/windows/tests/desktop/player.rs)
+through the same provider and require the event to carry the snapped
+value. Reject a later write through a closed window.
+
 [Invoke Speed](../host/windows/tests/desktop/player.rs) from another
 process. Require the new name on the original element, unchanged playback
 and refusal after close. Scroll to the last track and back. Reject
@@ -6529,6 +6608,13 @@ launching Notes. This keeps the host and both plans together through
 a portable upgrade or rollback. [Check the embedded editor and reject
 a stale schema](../host/windows/form/tests/document.rs).
 
+The [form](../host/windows/form/src/desktop.rs) can opt into D2 text
+drops on the single document field. Refuse while closing, installing
+a frame, showing the picker, outline or search dialog, or waiting
+to deliver queued input. Reserve three bytes of the 16 MiB file
+limit for a possible UTF-8 signature. The insertion uses normal
+autosave and conflict recovery.
+
 The general Windows form runner with `documents` can still load a
 companion plan named after the executable. [Accept](../host/windows/form/src/files.rs)
 up to eight distinct Markdown paths from the launch arguments or the
@@ -6576,6 +6662,31 @@ single child on the document worker under the 16 MiB editor limit,
 including the signature. State the limit beside the results. Retain
 the handle through both identity and content checks below. Start
 at the top of the file.
+
+In a names-only listing, **Find in text** reviews a literal phrase
+and the scope of a search through saved Markdown. Search all listed
+names in order, including names outside the current filter. Only a
+fresh **Search folder** press authorizes the first pass. Bind that
+command to the reviewed input. Trim in Contract. Start a new search
+at the beginning even when requested from results.
+
+Check at most 1,024 names per pass. Count every attempted open.
+Use the same directory handle, cancellation between opens and 16 KiB
+snapshot bound as for a small group. Count failures and oversized
+files as skipped. Apply the whole-string lowercase mapping used by
+Contract to the phrase and the body without its signature. Keep a
+snapshot only for a literal body match. Drop other handles before
+the next open. Stop at 32 matching notes. Return positions and
+excerpts through the existing Contract preview and editor checks.
+
+Keep the confirmed phrase fixed over results. Report the covered
+range, total names, skips and number of matches for this pass.
+Offer **Continue** if names remain, even after an empty pass.
+It drops this group and authorizes one pass starting at the next
+name. Keep that position with the directory in the worker. Allow
+**All names** without another enumeration. [Check an edited phrase,
+a late invocation, 1,024 skips and the first match after a full
+group](../host/windows/form/tests/desktop/collection.rs).
 
 When 1 to 32 names match, offer to search inside those notes.
 Filtering alone opens no files. The [Contract](../apps/notes/document/search.contract)

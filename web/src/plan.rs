@@ -2,7 +2,7 @@
 //! lowered reads them, so each is computed once per plan, not once per read.
 
 use exact_core_engine::{
-    project_static_snapshot_indexed, DevStyleSnapshot, IndexTables, PlanIndex,
+    style_snapshot::project_document, DevStyleSnapshot, IndexTables, PlanIndex,
 };
 use exact_core_route::{RouteTables, Routes};
 use exact_kernel_style::{PropId, StyleId};
@@ -38,20 +38,11 @@ pub(crate) fn descendants(
 }
 
 pub(crate) fn first_prop(plan: &RawPlan, node: &NodesRow, id: PropId) -> Option<BindingsRow> {
-    first_binding(plan, node, BindingKind::Prop, id as u16)
+    bindings(plan, node).find(|b| b.kind == BindingKind::Prop && b.id == id as u16)
 }
 
 pub(crate) fn first_style(plan: &RawPlan, node: &NodesRow, id: StyleId) -> Option<BindingsRow> {
-    first_binding(plan, node, BindingKind::Style, id as u16)
-}
-
-fn first_binding(
-    plan: &RawPlan,
-    node: &NodesRow,
-    kind: BindingKind,
-    id: u16,
-) -> Option<BindingsRow> {
-    bindings(plan, node).find(|b| b.kind == kind && b.id == id)
+    bindings(plan, node).find(|b| b.kind == BindingKind::Style && b.id == id as u16)
 }
 
 pub(crate) fn has_prop(mut rows: impl Iterator<Item = BindingsRow>, id: PropId) -> bool {
@@ -214,7 +205,6 @@ pub(crate) struct ViewIndex {
     pub(crate) url_prelude: [OnceLock<String>; 2],
     pub(crate) has_navigate_handler: OnceLock<bool>,
     pub(crate) has_href: OnceLock<bool>,
-    pub(crate) route_input: OnceLock<bool>,
     pub(crate) route_hash: OnceLock<String>,
     pub(crate) unowned_scope: OnceLock<String>,
     pub(crate) native_route: OnceLock<crate::native_route::Invariants>,
@@ -359,6 +349,7 @@ pub(crate) struct Facts {
     pub(crate) keyed_resources: OnceCell<bool>,
     pub(crate) bound_split: OnceCell<bool>,
     pub(crate) joined: OnceCell<bool>,
+    pub(crate) keyed_stack: OnceCell<bool>,
     pub(crate) has_tabpanel: OnceCell<bool>,
     pub(crate) covering_css: OnceCell<String>,
     pub(crate) route_ops: OnceCell<crate::routes::Operations>,
@@ -370,6 +361,8 @@ pub(crate) struct Facts {
     pub(crate) wake_door: OnceCell<String>,
     /// Single-session transactional route-template splitting.
     pub(crate) tx_split: bool,
+    /// The opening address can select a different view from the published one.
+    pub(crate) variable_address: bool,
     /// Whether the document's patch can read a row that only says "leave this subtree alone".
     pub(crate) keeps_static: Cell<bool>,
     /// Unified release single-session optimization predicate.
@@ -477,6 +470,7 @@ impl Facts {
         target.authored_tab_keys = self.authored_tab_keys.clone();
         target.cold_region = self.cold_region.clone();
         target.tx_split = self.tx_split;
+        target.variable_address = self.variable_address;
         target.release_single_session = self.release_single_session;
         target.tx_constant_derives = self.tx_constant_derives.clone();
     }
@@ -779,6 +773,14 @@ impl<'p> Plan<'p> {
     }
 
     pub(crate) fn boot(&self, url: &str) -> Result<DevStyleSnapshot, Box<exact_diag::Diagnostic>> {
+        self.boot_document(url, false)
+    }
+
+    pub(crate) fn boot_document(
+        &self,
+        url: &str,
+        ordinals: bool,
+    ) -> Result<DevStyleSnapshot, Box<exact_diag::Diagnostic>> {
         let fresh = RouterCache::default();
         let cache = self.router_cache.unwrap_or(&fresh);
         let index = &self.facts.snapshot_index;
@@ -802,7 +804,7 @@ impl<'p> Plan<'p> {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         let index = index.get_or_init(|| self.new_index());
-        project_static_snapshot_indexed(index, url, routes, &[]).map_err(unsupported)
+        project_document(index, url, routes, &[], ordinals).map_err(unsupported)
     }
 
     fn new_index(&self) -> Rc<PlanIndex> {
