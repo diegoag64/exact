@@ -535,6 +535,19 @@ fn windows_remote_ios_requires_a_worker() {
     );
     assert_eq!(plan["result"]["build_mode"], "remote-prebuilt-ios-host");
     assert_eq!(plan["result"]["state"], "blocked");
+    let signed = run(host, "build ios");
+    assert_eq!(
+        signed["findings"][0]["message"],
+        plan["result"]["blockers"][0]
+    );
+    let release = run("", "build ios --release --plan");
+    assert!(
+        release["result"]["blockers"]
+            .as_array()
+            .unwrap()
+            .contains(&plan["result"]["blockers"][0]),
+        "{release}"
+    );
     let refused = run(host, "build ios --unsigned");
     assert_eq!(refused["findings"][0]["id"], "build.host-unavailable");
     assert_eq!(
@@ -886,10 +899,17 @@ fn seeded_device_requires_external_signing_before_publication() {
         assert_eq!(output.status.code(), Some(3), "{envelope}");
         assert_eq!(finding["id"], "build.signing-unavailable");
         let why = finding["message"].as_str().unwrap();
-        assert!(
-            why.contains("--unsigned") && why.contains("externally"),
-            "{why}"
-        );
+        if cfg!(windows) {
+            assert!(
+                why.contains("macOS with Xcode") && !why.contains("--unsigned"),
+                "{why}"
+            );
+        } else {
+            assert!(
+                why.contains("--unsigned") && why.contains("externally"),
+                "{why}"
+            );
+        }
         assert!(fs::read_dir(out.path()).unwrap().next().is_none());
     }
 }

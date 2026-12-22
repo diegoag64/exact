@@ -1,5 +1,5 @@
 //! Release distribution, setup, offline symbolication, and exact2 migration CLI handlers
-//! (`LLP 1209.002` D1â€“D3, `LLP 1209.004` D1â€“D2, `LLP 1209.008` D1/D4).
+//! (`LLP 1209.002` D1–D3, `LLP 1209.004` D1–D2, `LLP 1209.008` D1/D4).
 
 #[cfg(windows)]
 use exact_android_tool::windows_host as android;
@@ -133,10 +133,12 @@ fn plan_host(
     stage: Option<&Path>,
     app: Option<&Path>,
 ) -> exact_toolchain_api::Result<HostBuildMode> {
-    if cfg!(windows) && platform == ReleasePlatform::Ios && app.is_none() {
+    let env = detect_host_env(platform);
+    let remote_plan = app.is_some() && env.has_remote_ios_host;
+    if cfg!(windows) && platform == ReleasePlatform::Ios && !remote_plan {
         return Err(Refusal::new("setup.remote-ios-required", WINDOWS_IOS));
     }
-    let mode = plan_host_target(current_target(), platform, detect_host_env(platform))
+    let mode = plan_host_target(current_target(), platform, env)
         .map_err(|refusal| xcode_not_selected(platform, refusal))?;
     if platform == ReleasePlatform::Android {
         let core = std::env::var_os("EXACT_TOOLCHAIN_ROOT").map(PathBuf::from);
@@ -198,7 +200,7 @@ pub fn setup(request: &Request) -> Outcome {
                 json!({ "ready": true, "mode": mode, "remedy": null })
             }
             Err(reason) => {
-                lines.push(format!("  {name} unavailable â€” {reason}"));
+                lines.push(format!("  {name} unavailable — {reason}"));
                 json!({ "ready": false, "mode": null, "remedy": reason })
             }
         };
@@ -346,6 +348,10 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
     };
     let unsigned = request.flag("unsigned");
     let device_signing = request.string("sign-identity").is_some();
+    if cfg!(windows) && !planning && (device_signing || (sdk == SdkTarget::Device && !unsigned)) {
+        let missing = Diagnostic::new(ids::BUILD_SIGNING_UNAVAILABLE, WINDOWS_IOS);
+        return Outcome::refused(vec![missing.lost("No iOS app bundle was produced.")]);
+    }
     if device_signing && !cfg!(target_os = "macos") {
         return Outcome::refused(vec![signing_unavailable(current_target().tag())]);
     }
