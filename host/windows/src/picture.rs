@@ -78,7 +78,7 @@ impl PicturePreview {
             Err(error) if self.local => match bytes.get(4..12) {
                 #[cfg(windows)]
                 Some(b"ftypheic" | b"ftypheix" | b"ftypmif1" | b"ftypavif")
-                    if bytes.len() <= 8 << 20 =>
+                    if bytes.len() <= 8 << 20 && !bytes.starts_with(&[0xff, 0xd8]) =>
                 {
                     wic(bytes, limit).map_err(|e| format!("Windows HEIF decoding failed: {e}"))?
                 }
