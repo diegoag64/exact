@@ -374,6 +374,262 @@ fn seeded_sizes_round_once_after_summing_only_a_complete_file_range() {
     assert_eq!(app.host.text("range-size").as_deref(), Some("2.9 KiB"));
 }
 
+fn click_row(app: &mut Display<DirectoryCalls>, row: usize, held: Held) {
+    let (x, y) = point(app, &format!("open-{row}"));
+    for event in [Input::Down(x, y), Input::MouseUp(x, y, held)] {
+        app.dispatch(event, |frame, _| Ok(frame)).unwrap();
+    }
+}
+
+#[test]
+fn seeded_shift_click_extends_from_the_first_filtered_row_even_in_reverse() {
+    let names = ["A", "B1", "B2", "B3", "C"].map(String::from);
+    let (_root, mut app, receive, _wait) = listing(&names);
+    let show = |frame, _| Ok(frame);
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "B").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), show).unwrap();
+    let shift = Held {
+        shift: true,
+        ..Held::default()
+    };
+    let mut pick = |row, expected: &str| {
+        click_row(&mut app, row, shift);
+        key(
+            &mut app,
+            "c",
+            Held {
+                control: true,
+                ..Held::default()
+            },
+        );
+        assert_eq!(receive.try_recv().unwrap(), expected);
+    };
+    pick(3, "B3");
+    pick(1, "B1\nB2\nB3");
+    pick(2, "B2\nB3");
+    pick(3, "B3");
+    press(&mut app, "open-1");
+    key(&mut app, "ArrowDown", shift);
+    press(&mut app, "copy-range");
+    assert_eq!(receive.try_recv().unwrap(), "B1\nB2");
+}
+
+#[test]
+fn seeded_local_button_keys_leave_the_next_arrow_for_its_own_frame() {
+    struct App;
+    impl Calls for App {
+        fn call(&mut self, source: &str, args: &[Value], answer: Answer) {
+            ().call(source, args, answer);
+        }
+    }
+    impl Sources for App {
+        const NAMES: &'static [&'static str] = &[];
+        const ROOT_ARROWS: bool = true;
+        const BUTTON_KEYS: bool = true;
+    }
+    let source = r#"component App:
+  state count = 0
+  action move(step: number, key: string):
+    if key == "ArrowDown":
+      count = count + step
+      preventDefault()
+  action other(step: number, key: string):
+    count = 0
+  view:
+    column keydown=move(1):
+      button "Local" keydown=move(10) testId="local"
+      button "Root" testId="root"
+      text count testId="count"
+"#;
+    let open = |text: &str| {
+        Display::with_calls(contract::compile(text).unwrap(), App, (320, 240), 96, || {})
+    };
+    for invalid in [
+        source.replace("move(10)", "other(10)"),
+        source.replace("button \"Local\"", "box"),
+    ] {
+        assert!(open(&invalid).err().unwrap().contains("permanent root"));
+    }
+    let mut app = open(source).unwrap();
+    let show = |f, _| Ok(f);
+    app.dispatch(Input::Expose, show).unwrap();
+    for (target, expected, paired) in [("local", "10", false), ("root", "12", true)] {
+        app.dispatch(Input::Stroke("Tab", Held::default(), false), show)
+            .unwrap();
+        assert_eq!(app.host.focus().unwrap(), app.host.find(target).unwrap());
+        let targets = app.targets();
+        let down = || targets.capture(Input::Stroke("ArrowDown", Held::default(), false));
+        let mut queued = Some(down());
+        let first = app.sample(down(), &mut None, || queued.take()).unwrap();
+        assert_eq!(queued.is_none(), paired);
+        app.deliver(first, show).unwrap();
+        assert_eq!(app.host.text("count").as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn seeded_control_arrows_reveal_a_row_without_changing_the_copied_names() {
+    let names: Vec<_> = (0..PAGE).map(|i| format!("item-{i:03}")).collect();
+    let (_root, mut app, receive, _) = listing(&names);
+    let plain = Held::default();
+    let ctrl = Held {
+        control: true,
+        ..plain
+    };
+    key(&mut app, "Home", plain);
+    key(&mut app, "ArrowDown", ctrl);
+    key(&mut app, "ArrowDown", ctrl);
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "item-000");
+    assert_eq!(app.host.focus(), Some(app.host.find("open-2").unwrap()));
+    key(&mut app, " ", ctrl);
+    app.dispatch(Input::Stroke(" ", ctrl, true), |f, _| Ok(f))
+        .unwrap();
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "item-000\nitem-002");
+    for row in [0, 2] {
+        assert_eq!(app.host.text(&format!("check-{row}")).as_deref(), Some("✓"));
+    }
+    assert!(app.host.find("check-1").is_none());
+    key(&mut app, "ArrowUp", ctrl);
+    key(&mut app, " ", ctrl);
+    key(&mut app, "ArrowDown", ctrl);
+    key(&mut app, " ", ctrl);
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "item-000\nitem-001");
+    key(&mut app, "End", plain);
+    key(&mut app, " ", ctrl);
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "item-127");
+    for _ in 0..12 {
+        key(&mut app, "ArrowUp", ctrl);
+    }
+    key(&mut app, " ", ctrl);
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "item-115\nitem-127");
+    assert_eq!(app.host.focus(), Some(app.host.find("open-115").unwrap()));
+    key(&mut app, "Tab", plain);
+    assert_eq!(app.host.focus(), Some(app.host.find("open-116").unwrap()));
+    key(&mut app, " ", ctrl);
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "item-115\nitem-116\nitem-127");
+}
+
+#[test]
+fn seeded_control_arrow_reaches_the_selected_neighbour_after_scrolling_away() {
+    let names: Vec<_> = (0..PAGE).map(|i| format!("item-{i:03}")).collect();
+    let (_root, mut app, receive, _) = listing(&names);
+    let ctrl = Held {
+        control: true,
+        ..Held::default()
+    };
+    key(&mut app, "End", Held::default());
+    app.dispatch(Input::Wheel(120, 126, -8000.), |frame, _| Ok(frame))
+        .unwrap();
+    assert!(app.host.find("open-126").is_none());
+    key(&mut app, "ArrowUp", ctrl);
+    assert_eq!(
+        app.host.focus().unwrap(),
+        app.host.find("open-126").unwrap()
+    );
+    key(&mut app, " ", ctrl);
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "item-126\nitem-127");
+}
+
+#[test]
+fn seeded_ctrl_click_toggles_a_middle_file_without_opening_the_folder() {
+    let (root, mut app, receive, wait) = listing(&["b".into(), "c".into(), "d".into()]);
+    fs::create_dir(root.path().join("a")).unwrap();
+    fs::write(root.path().join("c"), "skip").unwrap();
+    press(&mut app, "refresh");
+    settle(&mut app, &wait);
+    let ctrl = Held {
+        control: true,
+        ..Held::default()
+    };
+    let toggle = |app: &mut Display<DirectoryCalls>, index| {
+        click_row(app, index, ctrl);
+        assert!(receive.try_recv().is_err());
+    };
+    press(&mut app, "open-3");
+    toggle(&mut app, 1);
+    let count = app.host.focus().unwrap();
+    assert_eq!(
+        app.host.snapshot().name(count).unwrap(),
+        "2 selected on this page, 0 B"
+    );
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "b\nd");
+    assert_eq!(app.host.text("range-size").as_deref(), Some("0 B"));
+    toggle(&mut app, 0);
+    assert!(app.host.find("range-size").is_none());
+    let old = app.targets().capture(Input::Stroke("c", ctrl, false));
+    toggle(&mut app, 2);
+    app.deliver(old, |frame, _| Ok(frame)).unwrap();
+    assert!(receive.try_recv().is_err());
+    press(&mut app, "copy-range");
+    assert_eq!(receive.try_recv().unwrap(), "a\nb\nc\nd");
+    toggle(&mut app, 0);
+    assert_eq!(app.host.text("range-size").as_deref(), Some("4 B"));
+    toggle(&mut app, 2);
+    toggle(&mut app, 1);
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "d");
+    toggle(&mut app, 3);
+    key(&mut app, "c", ctrl);
+    assert!(receive.try_recv().is_err());
+}
+
+#[test]
+fn seeded_filter_burst_forgets_individual_picks_and_a_stale_copy() {
+    let names = ["a", "b", "c", "d"].map(String::from);
+    let (_root, mut app, receive, _wait) = listing(&names);
+    let ctrl = Held {
+        control: true,
+        ..Held::default()
+    };
+    let shift = Held {
+        shift: true,
+        ..Held::default()
+    };
+    press(&mut app, "open-3");
+    click_row(&mut app, 1, ctrl);
+    click_row(
+        &mut app,
+        0,
+        Held {
+            shift: true,
+            ..ctrl
+        },
+    );
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "a\nb\nd");
+    key(&mut app, "ArrowDown", shift);
+    key(&mut app, "c", ctrl);
+    assert_eq!(receive.try_recv().unwrap(), "b");
+    click_row(&mut app, 3, ctrl);
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let targets = app.targets();
+    let first = targets.edit(draft.replace(0..0, "d").unwrap().unwrap());
+    let mut second = Some(targets.edit(draft.replace(0..1, "").unwrap().unwrap()));
+    let old = targets.capture(Input::Stroke("c", ctrl, false));
+    let mut pending = None;
+    let batch = app.sample(first, &mut pending, || second.take()).unwrap();
+    assert!(pending.is_none() && second.is_none());
+    for message in [batch, old] {
+        app.deliver(message, |frame, _| Ok(frame)).unwrap();
+    }
+    assert_eq!(app.input_face().unwrap().0.field, face.field);
+    assert_eq!(app.host.field_text(face.field.node), "");
+    assert!(app.host.find("range-count").is_none());
+    key(&mut app, "c", ctrl);
+    assert!(receive.try_recv().is_err());
+}
+
 #[test]
 fn seeded_range_copy_refuses_an_oversize_selection_without_truncating() {
     let names: Vec<_> = (0..PAGE)

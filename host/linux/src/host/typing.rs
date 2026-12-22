@@ -123,6 +123,15 @@ where
     #[cfg(feature = "paired-arrows")]
     fn arrow_owner(&self, name: &str, grid: Option<&str>) -> Option<(u32, u32, u64)> {
         let node = self.live_focus()?;
+        if grid.is_none() {
+            let mut at = node;
+            while let Some(parent) = self.snapshot.parent(at) {
+                if self.companion.nodes.get(&at).is_some_and(|m| m.has_key) {
+                    return None;
+                }
+                at = parent;
+            }
+        }
         self.arrow_target(name, grid, node)
     }
 
@@ -447,7 +456,10 @@ where
         let field = |host: &Self| host.live_focus().filter(|&focus| host.editable(focus));
         let typed = field(self).is_some() && name != "Escape" && !(held.control || held.meta);
         let modifier = matches!(name, "Shift" | "Control" | "Alt" | "Meta");
+        // Reordering checks the displayed frame before we request a focus repaint.
+        let reveal = !modifier && !std::mem::replace(&mut self.ring, true);
         if self.heard(name, held, repeat, typed)? || modifier {
+            self.stale |= reveal;
             return Ok(self.after());
         }
         #[cfg(feature = "reorder-steps")]
@@ -459,15 +471,11 @@ where
             && matches!(name, "ArrowUp" | "ArrowDown")
         {
             if let Some((list, generation, step)) = self.move_row(name == "ArrowDown") {
-                self.ring = true;
                 self.gesture(list, generation, step)?;
                 return Ok(self.after());
             }
         }
-        // A key shows where the focus is, wherever a pointer left it unshown.
-        if !std::mem::replace(&mut self.ring, true) {
-            self.stale = true;
-        }
+        self.stale |= reveal;
         if name == "Tab" && held.types() {
             self.tab(held.shift);
         } else if back || name == "Escape" {

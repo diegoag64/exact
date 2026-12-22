@@ -233,6 +233,9 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// through the same data. No step may replace the navigation scope.
     #[cfg(feature = "paired-arrows")]
     const ROOT_ARROWS: bool = false;
+    /// With ROOT_ARROWS, let focused buttons bind the root key action for individual dispatch.
+    #[cfg(feature = "paired-arrows")]
+    const BUTTON_KEYS: bool = false;
     /// A permanent root handles plain Left and Right synchronously.
     /// Each step must preserve focus and the navigation scope.
     #[cfg(feature = "paired-arrows")]
@@ -727,6 +730,8 @@ pub enum Input {
     #[cfg(feature = "slider")]
     Drag(i32),
     Up(i32, i32),
+    /// Primary release with the modifiers from the window message.
+    MouseUp(i32, i32, Held),
     /// Secondary press at a client point, or on the focused control.
     Context(Option<(i32, i32)>),
     Cancel,
@@ -847,6 +852,7 @@ impl Viewport {
             Input::Wheel(..) if message.version >= self.wheel_since => message.input,
             Input::Down(..)
             | Input::Up(..)
+            | Input::MouseUp(..)
             | Input::Context(..)
             | Input::Wheel(..)
             | Input::Stroke(..)
@@ -1258,6 +1264,10 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
         Input::Up(px, py) => {
             let (x, y) = position(host, view.as_deref(), px, py);
             host.pointer_up(x, y)?;
+        }
+        Input::MouseUp(px, py, held) => {
+            let (x, y) = position(host, view.as_deref(), px, py);
+            host.pointer_up_with(x, y, held)?;
         }
         Input::Context(at) => {
             let at = at.map(|(x, y)| position(host, view.as_deref(), x, y));
