@@ -113,17 +113,17 @@ pub(super) fn export(
     };
     let output = (|| -> std::io::Result<_> {
         let mut cmd = Command::new("python3");
-        cmd.current_dir(&request.cwd).args(["-I", "-B", "-c"]);
-        // Load only the two shipped modules, even when the app has files of the same name.
-        let scripts;
+        cmd.current_dir(&request.cwd).args(["-I", "-B"]);
+        // The embedded publisher exceeds the Windows command line limit.
+        let scripts = tempfile::tempdir()?;
+        let publisher = scripts.path().join("mobile_release.py");
+        std::fs::write(&publisher, PUBLISHER)?;
         if eas.is_some() {
-            scripts = tempfile::tempdir()?;
-            std::fs::write(scripts.path().join("mobile_release.py"), PUBLISHER)?;
             std::fs::write(scripts.path().join("expo_handoff.py"), HANDOFF)?;
-            cmd.arg("import sys; sys.path.insert(0, sys.argv.pop(1)); import expo_handoff; expo_handoff.cli()")
+            cmd.arg("-c").arg("import sys; sys.path.insert(0, sys.argv.pop(1)); import expo_handoff; expo_handoff.cli()")
                 .arg(scripts.path());
         } else {
-            cmd.arg(PUBLISHER);
+            cmd.arg(publisher);
         }
         cmd.arg(host).arg(root).arg(&approval).args([
             out,
@@ -134,12 +134,10 @@ pub(super) fn export(
             cmd.arg(policy)
                 .arg(if replay { "handoff" } else { "worker" });
         } else {
-            cmd.arg(if inspect {
-                "inspect"
-            } else if plan {
-                "plan"
-            } else {
-                "export"
+            cmd.arg(match (inspect, plan) {
+                (true, _) => "inspect",
+                (_, true) => "plan",
+                _ => "export",
             });
         }
         cmd.output()
