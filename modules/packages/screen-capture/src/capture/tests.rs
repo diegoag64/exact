@@ -58,6 +58,8 @@ fn seeded_mixed_dpi_starts_every_display_before_readback() {
     )
     .unwrap();
     assert_eq!(stills.len(), 2);
+    assert_eq!(stills[0].desktop_edge(2.0, 2.0), Some((-3, 2)));
+    assert_eq!(stills[1].desktop_edge(2.0, 2.0), Some((2, 2)));
     assert_eq!(stills[0].bgra[0], 144);
     assert_eq!(stills[1].bgra[0], 96);
     assert_eq!(stills[1].bounds.crop(stills[0].bounds), None);
