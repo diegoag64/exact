@@ -6396,29 +6396,38 @@ as well as [local light overrides and transparent labels](../host/windows/form/t
 #### Global Print Screen in a packaged window
 
 The Windows carrier trial links `global-shortcuts` for a trusted
-embedding. Set `Sources::COMMAND_BUTTONS`, supply the `device.global-shortcuts`
-grant in `Sources::MANIFEST` and set `Sources::GLOBAL_SHORTCUT` to
-`PrintScreen` or `Control+Shift+PrintScreen`. Put that token in one named
-button's `aria-keyshortcuts`. A loose plan or a focused shortcut alone
-cannot reserve a key. The general package import and generated selection
-remain open under LLP 1172.008.000.
+embedding. Set `Sources::COMMAND_BUTTONS`, supply the
+`device.global-shortcuts` grant in the packaged manifest and set
+`Sources::GLOBAL_SHORTCUT` to `PrintScreen` or
+`Control+Shift+PrintScreen`. Put that token in one named button's
+`aria-keyshortcuts`. Before creating a window, refuse a missing grant, an
+unsupported chord, hidden commands and a plan in which no button can ever
+carry the token. A loose plan or a focused shortcut alone cannot reserve a
+key. The general package import and generated selection remain open under
+LLP 1172.008.000.
 
 Before showing the window, call
 [RegisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey)
-with `MOD_NOREPEAT`. Return the chord and Windows error on refusal.
+with `MOD_NOREPEAT`. Return the chord and the Windows error on refusal.
 Allow bare Print Screen only when the current user's
-`PrintScreenKeyForSnippingEnabled` setting explicitly disables screen capture.
-Otherwise suggest Control+Shift+PrintScreen. Never change the system binding. Release the registration on the owning
-thread before detaching the window.
+`PrintScreenKeyForSnippingEnabled` setting explicitly disables screen
+capture. Otherwise suggest Control+Shift+PrintScreen. Never change the
+system binding. Release the registration on the owning thread before
+detaching the window.
 
-Check the window, identifier and chord on `WM_HOTKEY`. Invoke exactly
-one enabled, unambiguous presented command through the versioned button
-queue, without activating the window or granting clipboard authority.
-The [private desktop test](../host/windows/tests/desktop/hotkey.rs)
-checks permitted chords with posted messages, rejects a reserved key, a missing grant,
-wrong identifier, wrong modifiers, disabled and duplicate commands, and
-checks contention and reuse with the modified chord. Physical delivery
-with another application in front needs attended qualification.
+Check the window, identifier and chord on `WM_HOTKEY`. Send the one
+presented button that carries the token through the same path as a UI
+Automation command. That path refuses a disabled button or window and an
+open menu, and delivers a buffered edit first. Do nothing when two buttons
+carry the token. The key does not activate the window. As with UI
+Automation, the action can write the clipboard only while the window
+already has focus.
+
+The [admission test](../host/windows/tests/window/hotkey.rs) runs on every
+build host. The [desktop tests](../host/windows/tests/desktop/hotkey.rs)
+check the registration, routing, contention and release on a private
+desktop. One sends Control+Shift+PrintScreen as keyboard input to a hidden
+window and checks that holding the chord runs its command once.
 
 Use [TextScaleFactor](https://learn.microsoft.com/en-us/uwp/api/windows.ui.viewmanagement.uisettings.textscalefactor)
 for form editors. Subscribe to [size changes](https://learn.microsoft.com/en-us/uwp/api/windows.ui.viewmanagement.uisettings.textscalefactorchanged)

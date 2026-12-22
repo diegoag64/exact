@@ -32,21 +32,32 @@ impl<const M: bool, const G: bool> Sources for App<M, G> {
 }
 
 fn run<const M: bool, const G: bool>() -> Result<(), String> {
-    let source = r#"component App:
+    // Each registration must pick its own name. The other one would add 100.
+    let (key, other) = if M {
+        ("Control+Shift+PrintScreen", "PrintScreen")
+    } else {
+        ("PrintScreen", "Control+Shift+PrintScreen")
+    };
+    let source = format!(
+        r#"component App:
   state count = 0
   action add:
     count = count + 1
   action step:
     count = count + 10
+  action wrong:
+    count = count + 100
   view:
     column:
-      head title=`Count ${count}`
-      button "Add" press=add aria-keyshortcuts="PrintScreen Control+Shift+PrintScreen" disabled=(count == 11)
+      head title=`Count ${{count}}`
+      button "Add" press=add aria-keyshortcuts="{key} F7" disabled=(count == 11)
+      button "Wrong" press=wrong aria-keyshortcuts="{other}"
       button "Step" press=step aria-keyshortcuts="F5"
       if count == 21:
-        button "Other" press=add aria-keyshortcuts="PrintScreen Control+Shift+PrintScreen"
-"#;
-    run_with_calls(contract::compile(source).unwrap(), App::<M, G>)
+        button "Other" press=add aria-keyshortcuts="{key}"
+"#
+    );
+    run_with_calls(contract::compile(&source).unwrap(), App::<M, G>)
 }
 
 fn wait<T>(mut check: impl FnMut() -> Option<T>) -> T {
@@ -110,6 +121,12 @@ fn background<const MODIFIED: bool>() {
         post(WM_HOTKEY, 1, chord);
         post(WM_KEYDOWN, VK_F5.into(), 0);
         shown(w!("Count 31"));
+        // A modal dialog disables its owner. The key must not reach past it.
+        EnableWindow(hwnd, 0);
+        post(WM_HOTKEY, 1, chord);
+        post(WM_KEYDOWN, VK_F5.into(), 0);
+        shown(w!("Count 41"));
+        EnableWindow(hwnd, 1);
         assert_eq!(IsWindowVisible(hwnd), 0);
         post(WM_CLOSE, 0, 0);
         wait(|| worker.is_finished().then_some(()));
@@ -148,5 +165,59 @@ fn seeded_global_print_screen_belongs_to_one_background_window() {
         let conflict = refusal::<true, true>();
         assert_ne!(UnregisterHotKey(std::ptr::null_mut(), 2), 0);
         assert!(conflict.contains("Control+Shift+PrintScreen"), "{conflict}");
+    }
+}
+
+unsafe fn send(vk: u16, flags: u32) {
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    assert_eq!(SendInput(1, &input, std::mem::size_of::<INPUT>() as i32), 1);
+}
+
+/// Releases the keys even when the test fails.
+struct Keys;
+
+impl Drop for Keys {
+    fn drop(&mut self) {
+        for vk in [VK_SNAPSHOT, VK_SHIFT, VK_CONTROL] {
+            unsafe { send(vk, KEYEVENTF_KEYUP) };
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a signed-in, unlocked desktop and sends Control+Shift+PrintScreen"]
+fn seeded_a_held_global_chord_runs_its_command_once_behind_other_windows() {
+    let worker = launch::<true, true>();
+    unsafe {
+        let hwnd = wait(|| {
+            let window = FindWindowW(w!("ExactWindow"), w!("Count 0"));
+            (!window.is_null()).then_some(window)
+        });
+        ShowWindowAsync(hwnd, SW_HIDE);
+        wait(|| (IsWindowVisible(hwnd) == 0 && GetForegroundWindow() != hwnd).then_some(()));
+        let keys = Keys;
+        for vk in [VK_CONTROL, VK_SHIFT, VK_SNAPSHOT] {
+            send(vk, 0);
+        }
+        let shown = |title| wait(|| (FindWindowW(w!("ExactWindow"), title) == hwnd).then_some(()));
+        shown(w!("Count 1"));
+        // A second down without an up is a held key. Give Windows time to post
+        // any repeat ahead of F5, now that the first press has been presented.
+        send(VK_SNAPSHOT, 0);
+        std::thread::sleep(Duration::from_millis(200));
+        drop(keys);
+        assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, VK_F5.into(), 0), 0);
+        shown(w!("Count 11"));
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        worker.join().unwrap().unwrap();
     }
 }

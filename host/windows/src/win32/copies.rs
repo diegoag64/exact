@@ -75,13 +75,8 @@ impl Pending {
         match extension(name) {
             None => return false,
             #[cfg(feature = "player")]
-            Some("m3u8") => {
-                let Some(names) = &self.playlist else {
-                    return false;
-                };
-                if names.order(text).is_none() {
-                    return false;
-                }
+            Some("m3u8") if self.playlist.as_ref().and_then(|n| n.order(text)).is_none() => {
+                return false;
             }
             _ => {}
         }

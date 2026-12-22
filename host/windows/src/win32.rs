@@ -24,6 +24,8 @@ pub(super) mod access;
 pub(crate) mod attention;
 #[cfg(feature = "before-unload")]
 mod closing;
+#[cfg(feature = "global-shortcuts")]
+mod hotkey;
 mod keys;
 #[cfg(feature = "text-drag")]
 use crate::clipboard;
@@ -44,28 +46,6 @@ pub(crate) mod entry;
 mod theme;
 #[cfg(feature = "system-theme")]
 pub use theme::app_dark_mode;
-
-#[cfg(feature = "global-shortcuts")]
-const SHORTCUT_ID: i32 = 1;
-
-#[cfg(feature = "global-shortcuts")]
-fn print_screen_released() -> bool {
-    use windows_sys::Win32::System::Registry::*;
-    // A successful registration alone cannot rule out Windows screen capture.
-    let mut enabled = 1u32;
-    let result = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!("Control Panel\\Keyboard"),
-            w!("PrintScreenKeyForSnippingEnabled"),
-            RRF_RT_REG_DWORD,
-            null_mut(),
-            (&raw mut enabled).cast(),
-            &mut 4,
-        )
-    };
-    result == ERROR_SUCCESS && enabled == 0
-}
 
 const STOPPED: u32 = WM_APP + 1;
 const CAPTION: u32 = WM_APP + 4;
@@ -91,6 +71,8 @@ fn error(operation: &str) -> String {
 
 #[cfg(feature = "warp")]
 mod composition;
+#[cfg(any(feature = "warp", feature = "player"))]
+mod device;
 #[cfg(feature = "quads")]
 mod quads;
 #[cfg(feature = "warp")]
@@ -277,7 +259,7 @@ pub(super) type Drag = std::sync::Arc<std::sync::Mutex<Option<i32>>>;
 
 struct Port {
     #[cfg(feature = "global-shortcuts")]
-    hotkey: Option<(crate::buttons::Watch, &'static str, LPARAM)>,
+    hotkey: Option<hotkey::Hotkey>,
     #[cfg(feature = "text-drag")]
     outgoing: Option<outgoing::Window>,
     #[cfg(feature = "button-access")]
@@ -301,10 +283,6 @@ struct Port {
 
 impl Drop for Port {
     fn drop(&mut self) {
-        #[cfg(feature = "global-shortcuts")]
-        if self.hotkey.is_some() {
-            unsafe { UnregisterHotKey(self.hwnd, SHORTCUT_ID) };
-        }
         unsafe { SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0) };
         #[cfg(feature = "button-access")]
         drop(self.access.take());
@@ -384,39 +362,15 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     });
     #[cfg(feature = "before-unload")]
     let (guard, decisions) = closing::pair(app.program.guarded);
-    #[cfg(feature = "button-access")]
-    let access = access::provider::<C>();
-    #[cfg(feature = "global-shortcuts")]
-    let hotkey = if let Some(key) = C::GLOBAL_SHORTCUT {
-        let manifest = serde_json::from_str(C::MANIFEST.unwrap_or("{}"))
-            .map_err(|e| format!("app.json: {e}"))?;
-        crate::require_grant(&manifest, "device.global-shortcuts")?;
-        let modifiers = match key {
-            "PrintScreen" if print_screen_released() => 0,
-            "PrintScreen" => return Err("Windows may reserve PrintScreen for screen capture. Use Control+Shift+PrintScreen.".into()),
-            "Control+Shift+PrintScreen" => MOD_CONTROL | MOD_SHIFT,
-            _ => return Err("Use PrintScreen or Control+Shift+PrintScreen".into()),
-        };
-        if access.is_none() {
-            return Err("Enable COMMAND_BUTTONS with at most one input".into());
-        }
-        let flags = MOD_NOREPEAT | modifiers;
-        if RegisterHotKey(hwnd, SHORTCUT_ID, flags, VK_SNAPSHOT.into()) == 0 {
-            let reason = format!("Cannot register {key}. Release it or choose another shortcut");
-            return Err(error(&reason));
-        }
-        let chord = (VK_SNAPSHOT as isize) << 16 | modifiers as isize;
-        Some((targets.watch_buttons(), key, chord))
-    } else {
-        None
-    };
     let port = Box::new(Port {
         #[cfg(feature = "global-shortcuts")]
-        hotkey,
+        hotkey: C::GLOBAL_SHORTCUT
+            .map(|key| hotkey::Hotkey::register(hwnd, key, &targets))
+            .transpose()?,
         #[cfg(feature = "text-drag")]
         outgoing: C::DRAG_TEXT.then(outgoing::Window::default),
         #[cfg(feature = "button-access")]
-        access,
+        access: access::provider::<C>(),
         #[cfg(feature = "slider")]
         drag: Default::default(),
         #[cfg(feature = "before-unload")]
@@ -591,10 +545,8 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     if message == CAPTION {
         if let Some(slot) = &(*sender).targets.caption {
             let title = slot.lock().unwrap().take();
-            if let Some(title) = title {
-                if SetWindowTextW(hwnd, title.as_ptr()) == 0 {
-                    PostQuitMessage(1);
-                }
+            if title.is_some_and(|title| SetWindowTextW(hwnd, title.as_ptr()) == 0) {
+                PostQuitMessage(1);
             }
         }
         return 0;
@@ -686,16 +638,6 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     let x = lparam as i16 as i32;
     let y = (lparam >> 16) as i16 as i32;
     match message {
-        #[cfg(feature = "global-shortcuts")]
-        WM_HOTKEY if hwnd == (*sender).hwnd && wparam == SHORTCUT_ID as usize => {
-            if let Some((watch, key, _)) = (*sender).hotkey.as_ref().filter(|h| h.2 == lparam) {
-                if let Ok(event) = watch.request(crate::buttons::Action::Invoke, |b| {
-                    b.shortcuts.split_ascii_whitespace().any(|k| k == *key)
-                }) {
-                    send(event);
-                }
-            }
-        }
         WM_CLOSE => post(Input::Close),
         WM_QUERYENDSESSION => return 1,
         #[cfg(feature = "before-unload")]
@@ -781,12 +723,8 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
         WM_MOUSEWHEEL => {
             let mut point = POINT { x, y };
             if ScreenToClient(hwnd, &mut point) != 0 {
-                let delta = (wparam >> 16) as i16 as f32;
-                post(Input::Wheel(
-                    point.x,
-                    point.y,
-                    -delta * 48.0 / WHEEL_DELTA as f32,
-                ));
+                let turn = -((wparam >> 16) as i16 as f32) * 48.0 / WHEEL_DELTA as f32;
+                post(Input::Wheel(point.x, point.y, turn));
             }
         }
         #[cfg(feature = "player")]
@@ -802,8 +740,7 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             {
                 return 1;
             }
-            let event = targets.capture(Input::Stroke(key, Held::default(), false));
-            send(event);
+            send(targets.capture(Input::Stroke(key, Held::default(), false)));
             return 1;
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
@@ -1106,19 +1043,14 @@ fn engine<C: crate::Sources>(
             input = if let Some(event) = pending.take() {
                 event
             } else {
-                match deadline.into_iter().chain(sample).min() {
-                    Some(at) => {
-                        let wait = at.saturating_sub(clock);
-                        match rx.recv_timeout(wait) {
-                            Ok(event) => event,
-                            Err(RecvTimeoutError::Timeout) => targets.capture(Input::Tick),
-                            Err(RecvTimeoutError::Disconnected) => break,
-                        }
-                    }
-                    None => match rx.recv() {
-                        Ok(event) => event,
-                        Err(_) => break,
-                    },
+                let next = match deadline.into_iter().chain(sample).min() {
+                    Some(at) => rx.recv_timeout(at.saturating_sub(clock)),
+                    None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                };
+                match next {
+                    Ok(event) => event,
+                    Err(RecvTimeoutError::Timeout) => targets.capture(Input::Tick),
+                    Err(RecvTimeoutError::Disconnected) => break,
                 }
             };
             // Neither a continuous input stream nor a timer faster than

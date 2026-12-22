@@ -18,6 +18,9 @@ fn boot() -> Display {
     .unwrap()
 }
 
+#[cfg(feature = "global-shortcuts")]
+#[path = "window/hotkey.rs"]
+mod hotkey;
 #[path = "window/pointer.rs"]
 mod pointer;
 
@@ -472,6 +475,17 @@ fn seeded_failed_scale_only_present_can_be_retried() {
 #[cfg(windows)]
 mod desktop;
 
+fn dispatch_reusing(
+    host: &mut exact_windows::Host,
+    input: exact_windows::Input,
+    spare: &mut Vec<u32>,
+    mut show: impl FnMut(Frame) -> Result<Frame, String>,
+) -> Result<bool, String> {
+    exact_windows::dispatch_layers(host, input, spare, None, |frame, quads| {
+        show(frame).map(|frame| (frame, quads))
+    })
+}
+
 #[test]
 fn seeded_route_opens_at_its_url_and_uses_the_app_router() {
     let plan = contract::compile(include_str!(
@@ -722,7 +736,6 @@ fn seeded_dark_quads_remain_dark_on_resize_and_expose() {
 
 #[test]
 fn seeded_dirty_spare_and_failed_resize_preserve_the_displayed_frame() {
-    use exact_windows::dispatch_reusing;
     let mut host = boot().host;
     let mut spare = vec![0x1234_5678; 320 * 240];
     let initial = spare.as_ptr();
@@ -753,7 +766,6 @@ fn seeded_dirty_spare_and_failed_resize_preserve_the_displayed_frame() {
 
 #[test]
 fn seeded_large_spare_is_released_when_the_window_shrinks() {
-    use exact_windows::dispatch_reusing;
     let mut host = boot().host;
     let mut spare = Vec::new();
     dispatch_reusing(&mut host, Size(2048, 1025), &mut spare, Ok).unwrap();

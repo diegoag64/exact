@@ -857,11 +857,7 @@ impl Control {
             let count = (msg.lParam.0 as u16).max(1);
             // The high surrogate already cost one unit. Each extra
             // copy completed by the low surrogate needs both halves.
-            let width = if (0xdc00..=0xdfff).contains(&unit) {
-                2
-            } else {
-                1
-            };
+            let width = 1 + usize::from((0xdc00..=0xdfff).contains(&unit));
             let units = 1 + usize::from(count - 1) * width;
             if units > remaining && remaining != MAX_UNITS {
                 break Some(msg);

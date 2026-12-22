@@ -7,7 +7,8 @@ pub use display::{AudioEvent, AudioTrack};
 /// An off-thread interpreter for packaged TypeScript functions.
 #[cfg(feature = "script")]
 pub type Script = display::worker::Worker<false>;
-use exact_core_plan::{app_source_names, vocab::NodeType, Links, StyleColumn};
+use exact_core_plan::vocab::{NodeType, PropId};
+use exact_core_plan::{app_source_names, node_bindings, BindingKey, Links, StyleColumn};
 use exact_plan::Plan;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -52,8 +53,16 @@ impl From<std::path::PathBuf> for DocumentChoice {
     }
 }
 
+#[cfg(all(windows, feature = "system-theme"))]
+pub use win32::app_dark_mode;
+#[cfg(all(windows, feature = "quads"))]
+pub use win32::run_animated;
+#[cfg(all(windows, feature = "file-picker"))]
+pub use win32::run_desktop;
+#[cfg(all(windows, feature = "picker-result"))]
+pub use win32::run_picker;
 #[cfg(windows)]
-pub use win32::*;
+pub use win32::{run, run_program, run_with_calls, with_window};
 
 #[cfg(all(windows, feature = "directwrite"))]
 mod labels;
@@ -348,7 +357,7 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// The packaged application's app.json, supplied by the embedding.
     #[cfg(any(feature = "copy-text", feature = "global-shortcuts"))]
     const MANIFEST: Option<&'static str> = None;
-    #[cfg(feature = "copy-text")]
+    #[cfg(any(feature = "copy-text", feature = "global-shortcuts"))]
     fn output_manifest(&self) -> Option<&str> {
         Self::MANIFEST
     }
@@ -543,8 +552,10 @@ impl Program {
         } else {
             exact_core_link::dynamic(StyleColumn::Neutral)
         };
-        #[cfg(feature = "copy-text")]
+        #[cfg(any(feature = "copy-text", feature = "global-shortcuts"))]
         let output_manifest = _calls.output_manifest();
+        #[cfg(feature = "global-shortcuts")]
+        buttons::check_shortcut::<C>(&plan, output_manifest)?;
         #[cfg(feature = "copy-text")]
         let writer = match output_manifest {
             Some(json) if exact_core_plan::clipboard_writer_required(&plan) => {
@@ -597,7 +608,8 @@ impl Program {
         {
             let manifest: serde_json::Value = serde_json::from_str(output_manifest.unwrap_or("{}"))
                 .map_err(|e| format!("app.json: {e}"))?;
-            require_grant(&manifest, "fs.write doc:/")?;
+            require_grant(&manifest, "fs.write doc:/")
+                .map_err(|e| format!("saveFile with text: {e}"))?;
             links.native = Some(&const { display_tables().with_text_export() });
         }
         #[cfg(feature = "player")]
@@ -643,11 +655,7 @@ impl Program {
                                 && parent.node_type == View as u8
                         })
                         || node.bindings.len != 1
-                        || !node.bindings.iter().all(|id| {
-                            let b = plan.binding(id);
-                            b.kind == exact_plan::BindingKind::Prop
-                                && b.id == exact_core_plan::vocab::PropId::HeadTitle as u16
-                        })
+                        || !node_bindings(&plan, &node).all(|b| b.is_prop(PropId::HeadTitle))
                     {
                         return Err(
                             "put one permanent head with only a title under the root view".into(),
@@ -705,10 +713,7 @@ impl Program {
                 "Windows preview cannot execute the host command {command}"
             ));
         }
-        if plan.bindings.iter().any(|binding| {
-            binding.kind == exact_plan::BindingKind::Prop
-                && binding.id == exact_core_plan::vocab::PropId::Target as u16
-        }) {
+        if plan.bindings.iter().any(|b| b.is_prop(PropId::Target)) {
             return Err("Windows preview does not support link targets".into());
         }
         exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
@@ -917,30 +922,20 @@ impl<C: Sources> Display<C> {
             .unwrap_or_else(|| Box::new(display::font::Measurer));
         #[cfg(not(all(windows, feature = "directwrite")))]
         let platform = Box::new(display::font::Measurer);
-        let host = if C::NAMES.is_empty() && program.app.plan().fetches.is_empty() {
-            Host::boot_window_measured(
-                &program.app,
-                (id, &program.url),
-                (calls, ()),
-                size,
-                program.links,
-                wake,
-                platform,
-            )?
-        } else {
-            let wake = Arc::new(wake);
-            let notify = Arc::downgrade(&wake);
-            #[cfg(feature = "picture-preview")]
-            let pictures = calls.preview().cloned();
-            let mut host = Host::boot_window_measured(
-                &program.app,
-                (id, &program.url),
-                (calls, ()),
-                size,
-                program.links,
-                move || wake(),
-                platform,
-            )?;
+        let wake = Arc::new(wake);
+        let notify = Arc::downgrade(&wake);
+        #[cfg(feature = "picture-preview")]
+        let pictures = calls.preview().cloned();
+        let mut host = Host::boot_window_measured(
+            &program.app,
+            (id, &program.url),
+            (calls, ()),
+            size,
+            program.links,
+            move || wake(),
+            platform,
+        )?;
+        if !C::NAMES.is_empty() || !program.app.plan().fetches.is_empty() {
             #[cfg(feature = "picture-preview")]
             if let Some(preview) = pictures {
                 host.smooth_pictures_with(Box::new(move |key| preview.take(key)));
@@ -976,10 +971,7 @@ impl<C: Sources> Display<C> {
             }));
             // An answer can arrive between boot and installing the mailbox wake.
             host.settle()?;
-            host
-        };
-        #[cfg(any(feature = "fields", feature = "follow-end"))]
-        let mut host = host;
+        }
         #[cfg(feature = "follow-end")]
         host.scroll_scale(dpi as f32 / 96.);
         Ok(Self {
@@ -1090,27 +1082,8 @@ impl<C: Sources> Display<C> {
     }
 }
 
-pub fn dispatch(
-    host: &mut Host,
-    input: Input,
-    show: impl FnMut(Frame) -> Result<Frame, String>,
-) -> Result<bool, String> {
-    dispatch_reusing(host, input, &mut Vec::new(), show)
-}
-
-/// Reuse at most one retired allocation per engine, up to eight MiB.
-pub fn dispatch_reusing(
-    host: &mut Host,
-    input: Input,
-    spare: &mut Vec<u32>,
-    mut show: impl FnMut(Frame) -> Result<Frame, String>,
-) -> Result<bool, String> {
-    dispatch_layers(host, input, spare, None, |frame, quads| {
-        show(frame).map(|frame| (frame, quads))
-    })
-}
-
 /// Retain the commands belonging to the displayed frame across expose events.
+/// Reuse at most one retired allocation per engine, up to eight MiB.
 pub fn dispatch_layers(
     host: &mut Host,
     input: Input,
@@ -1333,7 +1306,9 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
         } else {
             None
         };
-        let (mut painted, text) = match (effects, view.as_deref_mut()) {
+        #[cfg_attr(not(all(windows, feature = "directwrite")), allow(unused_mut))]
+        let mut text = TextLayer::default();
+        let mut painted = match (effects, view.as_deref_mut()) {
             #[cfg(all(windows, feature = "directwrite"))]
             (
                 effects,
@@ -1352,22 +1327,16 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
                 );
                 let pending = std::mem::take(&mut labels.pending);
                 labels.check()?;
-                (
-                    painted,
-                    TextLayer {
-                        labels: (!pending.is_empty()).then(|| pending.into()),
-                    },
-                )
+                text.labels = (!pending.is_empty()).then(|| pending.into());
+                painted
             }
-            (Some(effects), _) => (
-                host.stage_layers::<HARDWARE>(pixels, &mut commands, |id| effects.get(id)),
-                TextLayer::default(),
-            ),
-            (None, _) if batch.is_some() => (
-                host.stage_static_layers::<HARDWARE>(pixels, &mut commands),
-                TextLayer::default(),
-            ),
-            (None, _) => (host.stage_in(pixels, |_, _, _| false), TextLayer::default()),
+            (Some(effects), _) => {
+                host.stage_layers::<HARDWARE>(pixels, &mut commands, |id| effects.get(id))
+            }
+            (None, _) if batch.is_some() => {
+                host.stage_static_layers::<HARDWARE>(pixels, &mut commands)
+            }
+            (None, _) => host.stage_in(pixels, |_, _, _| false),
         };
         #[cfg(feature = "fields")]
         let mounted = |node| {

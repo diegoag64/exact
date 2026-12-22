@@ -1,5 +1,7 @@
 //! UI Automation queries the last presentation on the window's STA.
 use super::{Message, Port, Sender};
+#[cfg(feature = "global-shortcuts")]
+use crate::buttons::names;
 use crate::buttons::{Action, Button, Denied, Id, Items, Watch};
 use std::{cell::RefCell, ptr::null_mut};
 use windows::Win32::{
@@ -45,11 +47,7 @@ impl Provider {
 }
 
 pub(super) fn provider<C: crate::Sources>() -> Option<Provider> {
-    #[cfg(feature = "fields")]
-    if C::INPUTS > 1 {
-        return None;
-    }
-    C::COMMAND_BUTTONS.then(|| Provider(RefCell::new(Weak::new())))
+    crate::buttons::exposed::<C>().then(|| Provider(RefCell::new(Weak::new())))
 }
 
 pub(super) fn handle(port: &Port, message: u32, w: usize, l: isize) -> Option<isize> {
@@ -59,13 +57,7 @@ pub(super) fn handle(port: &Port, message: u32, w: usize, l: isize) -> Option<is
             let root = if let Some(root) = provider.root() {
                 root.to_interface()
             } else {
-                let watch = port.targets.watch_buttons();
-                let root = ComObject::new(Root {
-                    hwnd: HWND(port.hwnd),
-                    watch,
-                    tx: RefCell::new(Some(port.tx.clone())),
-                    previous: Default::default(),
-                });
+                let root = Root::new(port);
                 let simple = root.to_interface::<IRawElementProviderSimple>();
                 provider.0.replace(simple.downgrade().ok()?);
                 root.watch.notify(port.hwnd as usize);
@@ -88,6 +80,18 @@ pub(super) fn handle(port: &Port, message: u32, w: usize, l: isize) -> Option<is
             Some(port.controls().all(|field| {
                 field.store().edit_target().is_some() && unsafe { field.finish_input(port) }.is_ok()
             }) as isize)
+        }
+        #[cfg(feature = "global-shortcuts")]
+        WM_HOTKEY => {
+            let key = port.hotkey.as_ref()?.pressed(w, l)?;
+            let root = Root::new(port);
+            let buttons = root.watch.current();
+            let mut named = buttons.iter().filter(|b| names(&b.shortcuts, key));
+            if let (Some(&Button { id, .. }), None) = (named.next(), named.next()) {
+                // A command refused here leaves nothing to report to the key.
+                let _ = command(&root, id).send(Action::Invoke);
+            }
+            Some(0)
         }
         UPDATED | WM_SETFOCUS => {
             if let Some(root) = provider.root() {
@@ -155,6 +159,11 @@ struct Range {
     command: ComObject<Command>,
 }
 
+fn command(root: &ComObject<Root>, id: Id) -> ComObject<Command> {
+    let root = root.clone();
+    ComObject::new(Command { root, id })
+}
+
 fn retired() -> Error {
     HRESULT(UIA_E_ELEMENTNOTAVAILABLE as i32).into()
 }
@@ -164,6 +173,15 @@ fn options() -> ProviderOptions {
 }
 
 impl Root {
+    fn new(port: &Port) -> ComObject<Self> {
+        ComObject::new(Self {
+            hwnd: HWND(port.hwnd),
+            watch: port.targets.watch_buttons(),
+            tx: RefCell::new(Some(port.tx.clone())),
+            previous: Default::default(),
+        })
+    }
+
     fn live(&self) -> Result<()> {
         self.tx.borrow().is_some().then_some(()).ok_or_else(retired)
     }
@@ -185,11 +203,7 @@ impl Root {
 impl Root_Impl {
     fn item(&self, button: Option<&Button>) -> Result<IRawElementProviderFragment> {
         let id = button.ok_or_else(Error::empty)?.id;
-        Ok(ComObject::new(Command {
-            root: self.to_object(),
-            id,
-        })
-        .to_interface())
+        Ok(command(&self.to_object(), id).to_interface())
     }
 }
 
@@ -285,7 +299,7 @@ impl Command {
         let event = self
             .root
             .watch
-            .request(action, |b| b.id == self.id)
+            .request(self.id, action)
             .map_err(|e| match e {
                 Denied::Retired => retired(),
                 Denied::Disabled => HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into(),
@@ -478,11 +492,7 @@ impl IRawElementProviderFragment_Impl for Command_Impl {
             .and_then(|index| buttons.get(index))
             .ok_or_else(Error::empty)?
             .id;
-        Ok(ComObject::new(Command {
-            root: self.root.clone(),
-            id,
-        })
-        .to_interface())
+        Ok(command(&self.root, id).to_interface())
     }
 
     fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
@@ -568,11 +578,10 @@ impl Provider {
             if !active && unchanged && last == Some(b) {
                 continue;
             }
-            let element = ComObject::new(Command {
-                root: root.clone(),
-                id: b.id,
-            })
-            .to_interface::<IRawElementProviderSimple>();
+            let element = command(root, b.id).to_interface::<IRawElementProviderSimple>();
+            let raise = |property, from: VARIANT, to: VARIANT| unsafe {
+                let _ = UiaRaiseAutomationPropertyChangedEvent(&element, property, &from, &to);
+            };
             unsafe {
                 if b.focused && root.active() && (active || !last.is_some_and(|p| p.focused)) {
                     let _ = UiaRaiseAutomationEvent(&element, UIA_AutomationFocusChangedEventId);
@@ -596,29 +605,19 @@ impl Provider {
                             (UIA_RangeValueValuePropertyId, a.value, z.value),
                         ] {
                             if from != to {
-                                let _ = UiaRaiseAutomationPropertyChangedEvent(
-                                    &element,
-                                    property,
-                                    &from.into(),
-                                    &to.into(),
-                                );
+                                raise(property, from.into(), to.into());
                             }
                         }
                     }
                     if old.name != b.name {
-                        let _ = UiaRaiseAutomationPropertyChangedEvent(
-                            &element,
-                            UIA_NamePropertyId,
-                            &BSTR::from(&old.name[..]).into(),
-                            &BSTR::from(&b.name[..]).into(),
-                        );
+                        let [from, to] = [old, b].map(|b| BSTR::from(&b.name[..]).into());
+                        raise(UIA_NamePropertyId, from, to);
                     }
                     if old.enabled != b.enabled {
-                        let _ = UiaRaiseAutomationPropertyChangedEvent(
-                            &element,
+                        raise(
                             UIA_IsEnabledPropertyId,
-                            &old.enabled.into(),
-                            &b.enabled.into(),
+                            old.enabled.into(),
+                            b.enabled.into(),
                         );
                     }
                 }
