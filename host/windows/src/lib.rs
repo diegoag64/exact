@@ -8,12 +8,11 @@ pub use display::{AudioEvent, AudioTrack};
 #[cfg(feature = "script")]
 pub type Script = display::worker::Worker<false>;
 use exact_core_plan::{app_source_names, vocab::NodeType, Links, StyleColumn};
+#[cfg(all(windows, feature = "screen-capture"))]
+pub use exact_pkg_screen_capture as screen_capture;
 use exact_plan::Plan;
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc,
-};
-use std::{collections::HashMap, time::Duration};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 #[cfg(all(windows, feature = "file-picker"))]
 #[path = "win32/choose.rs"]
