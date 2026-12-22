@@ -366,23 +366,41 @@ pub fn check_installed(root: &Path, app: Option<&Path>) -> Result<()> {
             "Select a host with the app's minimum SDK. This Android host requires API {api}."
         ));
     }
-    compile_for(app, Some(&root.join("android")), true, true).map(drop)
-        .map_err(|e| format!("{e} The installed host fits Hello with a different app ID or label text. For a different plan, use --host-pack STAGE."))
+    compile_for(app, Some(&root.join("android")), true, true)
+        .map(drop)
+        .map_err(|e| {
+            format!("{e} Select a toolchain with a matching Android host or use --host-pack STAGE.")
+        })
 }
 
 pub fn compile(app: &Path, pack: Option<&Path>, relink: bool) -> Result<Plan> {
-    compile_for(app, pack, relink, false)
+    compile_for(app, pack, relink, false).map(|(plan, _)| plan)
 }
 
-fn compile_for(app: &Path, pack: Option<&Path>, relink: bool, installed: bool) -> Result<Plan> {
+fn compile_for(
+    app: &Path,
+    pack: Option<&Path>,
+    relink: bool,
+    installed: bool,
+) -> Result<(Plan, Option<PathBuf>)> {
     let source = app.join("app.contract");
     let Ok(contract::PortCompiled::Ordinary(plan, _)) =
         contract::compile_path_ported_for_target(&source, "android")
     else {
         return Err("The Windows Android builder requires a plain Contract app.".into());
     };
+    let pack = pack.map(|root| {
+        // The directory selects a candidate. Compatibility still requires the full plan check.
+        if installed && link::plan_uses_images(&plan) {
+            root.join("card")
+        } else if installed && !plan.handlers.is_empty() {
+            root.join("counter")
+        } else {
+            root.to_owned()
+        }
+    });
     if pack.is_some() && !relink {
-        return Ok(plan);
+        return Ok((plan, pack));
     }
     if pack.is_none() {
         crate::check_plain_app(app)?;
@@ -404,9 +422,9 @@ fn compile_for(app: &Path, pack: Option<&Path>, relink: bool, installed: bool) -
     if providers.exists() {
         return Err("Android resource linking does not support generated host providers.".into());
     }
-    crate::hybrid_verify::package::check_resources(pack, &plan, installed)?;
+    crate::hybrid_verify::package::check_resources(pack.as_deref(), &plan, installed)?;
     images(app, &plan, None)?;
-    Ok(plan)
+    Ok((plan, pack))
 }
 
 /// Validate before the CLI creates the output directory. Keep the checked plan
@@ -420,12 +438,19 @@ pub fn prepare<'a>(
 ) -> Result<impl FnOnce(&Path) -> Result<()> + 'a> {
     let installed = pack.is_some() && !explicit;
     let relink = !explicit || link_resources;
-    let plan = compile_for(app, pack, relink, installed)?;
+    let (plan, pack) = compile_for(app, pack, relink, installed)?;
+    if installed
+        && pack
+            .as_ref()
+            .is_some_and(|dir| !dir.join("dex/classes.dex").is_file())
+    {
+        return Err("Missing installed Android DEX. Reinstall the Android builder.".into());
+    }
     Ok(move |apk: &Path| {
         let dir = apk.parent().ok_or("Missing APK output directory")?;
         let assets = relink.then(|| stage(app, dir, &plan)).transpose()?;
         crate::hybrid_verify::package::package(
-            pack,
+            pack.as_deref(),
             app,
             apk,
             Some(&plan),
