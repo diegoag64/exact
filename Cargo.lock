@@ -2868,6 +2868,7 @@ dependencies = [
  "exact-module-schema",
  "exact-native-cache",
  "exact-plan",
+ "exact-toolchain",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",

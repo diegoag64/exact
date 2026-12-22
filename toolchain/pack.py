@@ -410,6 +410,22 @@ def stage_mac_hosts(part, directory, executable):
         index.append(recipe)
     (part / "macos/index.json").write_text(json.dumps(sorted(index)))
 
+def stage_windows_typescript(tools, part):
+    lib = tools / "node_modules/@typescript/typescript-win32-x64/lib"
+    bundler = tools / "bin/esbuild.exe"
+    for path in (bundler, lib / "tsc.exe", lib / "lib.d.ts"):
+        if not path.is_file():
+            raise SystemExit(f"toolchain.typescript-missing: stage {path}")
+    (part / "bin").mkdir(parents=True)
+    (part / "lib").mkdir()
+    shutil.copyfile(bundler, part / "bin/esbuild.exe")
+    for path in [lib / "tsc.exe", *lib.glob("lib*.d.ts")]:
+        shutil.copyfile(path, part / "lib" / path.name)
+    for name in ("LICENSE", "NOTICE.txt"):
+        if (lib.parent / name).is_file():
+            shutil.copyfile(lib.parent / name, part / name)
+
+
 def stage_windows_android(core, builder, executable, kit):
     """Build the host and its reference plan together, from the core's Hello example."""
     if kit != "hello":
@@ -545,6 +561,9 @@ def pack_staged(origin, stage, commit, core_target, executable, built_bootstrap,
             raise SystemExit("toolchain.not-reproducible: two packs of the same prepared tree differ")
         return first
     inputs = {"javascript": javascript, "browser": browser, "web-motion": motion}
+    if core_target == WINDOWS_X64 and (tools := os.environ.get("EXACT_TOOLCHAIN_TS_TOOLS")):
+        inputs["typescript"] = stage / "typescript"
+        stage_windows_typescript(Path(tools), inputs["typescript"])
     if kit := os.environ.get("EXACT_ANDROID_KIT"):
         inputs["android-builder"] = stage / "android-builder"
         if core_target == WINDOWS_X64:

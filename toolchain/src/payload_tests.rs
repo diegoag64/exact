@@ -112,6 +112,7 @@ fn seeded_windows_pack_requires_verified_exe_entries() {
     for (component, entry) in [
         (Component::Core, "bin/exact.exe"),
         (Component::Javascript, "bin/bun.exe"),
+        (Component::Typescript, "bin/esbuild.exe"),
         (Component::ManagedRust, "rust/bin/rustc.exe"),
         (Component::WebBake, "libexec/exact-web-bake.exe"),
     ] {
@@ -120,6 +121,15 @@ fn seeded_windows_pack_requires_verified_exe_entries() {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file.with_file_name("runtime.dll"), dll).unwrap();
         fs::write(&file, pe).unwrap();
+        if component == Component::Typescript {
+            assert_eq!(pack().unwrap_err().code, "toolchain.manifest-mismatch");
+            fs::create_dir_all(stage.join("lib")).unwrap();
+            fs::write(stage.join("lib/lib.d.ts"), b"types").unwrap();
+            let checker = stage.join("lib/tsc.exe");
+            fs::write(&checker, dll).unwrap();
+            assert_eq!(pack().unwrap_err().code, "toolchain.payload-invalid");
+            fs::write(checker, pe).unwrap();
+        }
         if component == Component::ManagedRust {
             for command in [
                 file.with_file_name("cargo.exe"),

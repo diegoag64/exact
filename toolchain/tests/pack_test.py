@@ -20,6 +20,27 @@ pack = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pack)
 
 class PackHost(unittest.TestCase):
+    def test_windows_typescript_stages_only_native_tools_and_declarations(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tools = root / "tools"
+            lib = tools / "node_modules/@typescript/typescript-win32-x64/lib"
+            lib.mkdir(parents=True)
+            (tools / "bin").mkdir()
+            (tools / "bin/esbuild.exe").write_bytes(b"bundler")
+            (lib / "tsc.exe").write_bytes(b"checker")
+            (lib / "extra.exe").write_bytes(b"unused")
+            with self.assertRaisesRegex(SystemExit, "lib.d.ts"):
+                pack.stage_windows_typescript(tools, root / "missing")
+            (lib / "lib.d.ts").write_bytes(b"types")
+            (lib / "lib.dom.d.ts").write_bytes(b"dom")
+            out = root / "part"
+            pack.stage_windows_typescript(tools, out)
+            self.assertEqual({p.relative_to(out).as_posix(): p.read_bytes()
+                              for p in out.rglob("*") if p.is_file()},
+                             {"bin/esbuild.exe": b"bundler", "lib/tsc.exe": b"checker",
+                              "lib/lib.d.ts": b"types", "lib/lib.dom.d.ts": b"dom"})
+
     def test_windows_android_part_matches_the_core(self):
         import zipfile
 

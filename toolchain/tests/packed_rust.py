@@ -87,12 +87,24 @@ def check_web_parts(root, origin, cache, record, env, publish):
 
     motion = record["parts"]["web-motion"]
     installed = cache / motion["hash"]
+    tools = record["parts"].get("typescript")
     for name in ("hello", "shop"):
         site = root / (name + "-site")
         result = publish(sample(name), site, env)
         assert result.returncode == 0 and (site / "index.html").is_file(), result
         assert not installed.exists() and not (site / "motion.wasm").exists()
         assert "part=web-motion " not in result.stderr, result
+        if tools:
+            assert (cache / tools["hash"]).exists() == (name == "shop")
+            assert ("part=typescript " in result.stderr) == (name == "shop")
+
+    if tools:
+        (origin / (tools["hash"] + ".tar.gz")).unlink()
+        result = publish(root / "shop", root / "shop-warm", env)
+        assert result.returncode == 0 and "part=typescript fetched_bytes=0 " in result.stderr, result
+        (cache / tools["hash"] / "bin/esbuild.exe").write_bytes(b"damaged")
+        result = publish(root / "shop", root / "shop-damaged", env)
+        assert result.returncode != 0 and "toolchain.manifest-mismatch" in result.stdout, result
 
     app = sample("apple-gestures")
     archive = origin / (motion["hash"] + ".tar.gz")
@@ -145,7 +157,10 @@ def check_pack(origin, anchor=None):
             source = origin
             origin = root / "origin"
             origin.mkdir()
-            for part in [record] + [record["parts"][k] for k in ("managed-rust", "web-bake", "web-motion")]:
+            names = ["managed-rust", "web-bake", "web-motion"]
+            if "typescript" in record["parts"]:
+                names.append("typescript")
+            for part in [record] + [record["parts"][k] for k in names]:
                 assert len(part["hash"]) == 64 and set(part["hash"]) <= set("0123456789abcdef")
                 archive = part["hash"] + ".tar.gz"
                 shutil.copyfile(source / archive, origin / archive)

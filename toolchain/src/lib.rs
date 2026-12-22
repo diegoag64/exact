@@ -342,6 +342,7 @@ pub fn component_entry(component: Component, target: &str) -> &'static str {
     match component {
         Component::Core if windows => "bin/exact.exe",
         Component::Javascript if windows => "bin/bun.exe",
+        Component::Typescript => "bin/esbuild.exe",
         Component::ManagedRust if windows => "rust/bin/rustc.exe",
         Component::Core => "bin/exact",
         Component::Javascript => "bin/bun",
@@ -360,6 +361,7 @@ pub fn component_entry(component: Component, target: &str) -> &'static str {
     }
 }
 pub(crate) const ALLOWED_PARTS: &[&str] = &[
+    "typescript",
     "javascript",
     "browser",
     "web-motion",
@@ -413,6 +415,8 @@ fn validate_manifest_structure(m: &Manifest) -> Result<()> {
             && !m
                 .files
                 .contains_key("lib/wasm32-unknown-unknown/libexact_plan.rlib"))
+        || (m.component == Component::Typescript
+            && (!m.files.contains_key("lib/tsc.exe") || !m.files.contains_key("lib/lib.d.ts")))
         || m.files.keys().any(|p| p.starts_with("bin/exact-"))
         || (m.component != Component::Core && !m.parts.is_empty())
         || m.parts.iter().any(|(name, part)| {

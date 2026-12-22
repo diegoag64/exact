@@ -7,6 +7,7 @@ pub const AIRGAPPED_ORIGIN: &str = "EXACT_TOOLCHAIN_AIRGAPPED_ORIGIN";
 
 pub fn parts_for(usage: Use) -> &'static [&'static str] {
     match usage {
+        Use::Typescript => &["typescript"],
         Use::Hostless | Use::WebBuild => &[],
         Use::WebMotion => &["web-motion"],
         Use::WebBake => &["managed-rust", "web-bake"],
@@ -130,7 +131,7 @@ pub fn install_parts(
 pub fn part_directories(f: &Fetch, core: &Manifest) -> BTreeMap<String, PathBuf> {
     core.parts
         .iter()
-        .filter(|(name, _)| !matches!(name.as_str(), "web-motion" | "web-bake"))
+        .filter(|(name, _)| !matches!(name.as_str(), "web-motion" | "web-bake" | "typescript"))
         .filter(|(name, _)| f.target != Target::WindowsX64.tag() || *name != "android-builder")
         .map(|(name, p)| (name.clone(), f.cache.join(&p.sha256)))
         .filter(|(_, directory)| {

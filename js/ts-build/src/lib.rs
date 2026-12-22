@@ -53,6 +53,21 @@ impl Tools {
         if let Some(dir) = var(TOOLS_DIR_ENV) {
             return Self::resolve_in(Path::new(&dir));
         }
+        #[cfg(all(windows, feature = "exact-toolchain"))]
+        if let Some(root) = env::var_os("EXACT_TOOLCHAIN_ROOT") {
+            use exact_toolchain::{install_core_parts, manifest, Use};
+            let root = Path::new(&root);
+            let failure = |error: exact_toolchain::Refusal| {
+                BuildError::new("contract-ts-tools-missing", error.to_string())
+            };
+            let core = manifest(root).map_err(failure)?;
+            if core.parts.contains_key("typescript") {
+                let app = env::current_dir()?;
+                let parts =
+                    install_core_parts(root, &core, Use::Typescript, &app).map_err(failure)?;
+                return Self::resolve_in(&parts["typescript"].directory);
+            }
+        }
         let rel = Path::new("exact/ts-tools").join(TOOLS_CACHE_SUBDIR);
         let dir = var("XDG_CACHE_HOME")
             .map(|d| PathBuf::from(d).join(&rel))
