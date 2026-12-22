@@ -27,7 +27,9 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   call `Consent::request` with the session's grants. Require `native.module`
   for `screen-capture` with `captureScreens` and ask for one capture of all
   displays. Drop unused consent on session teardown. The action consumes
-  consent, checks the current grants and samples the physical pointer.
+  consent and checks the current grants. The worker samples the physical
+  pointer after enumerating displays. Refuse a pointer outside the captured
+  displays or a layout change during capture.
   Start Windows Graphics Capture on every monitor before reading back
   any still. The first frames can have different timestamps. Publish the
   overlay only after the worker returns a complete set on unchanged bounds

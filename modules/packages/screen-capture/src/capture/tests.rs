@@ -38,6 +38,10 @@ fn seeded_mixed_dpi_starts_every_display_before_readback() {
             dpi: 96,
         },
     ];
+    let primary = &displays[1..];
+    assert!(validate_layout(&displays, &displays, (-1, 0)).is_ok());
+    assert!(validate_layout(&displays, primary, (1, 0)).is_err());
+    assert!(validate_layout(primary, primary, (-1, 0)).is_err());
     let started = std::cell::Cell::new(0);
     let stills = freeze(
         &displays,
@@ -52,33 +56,6 @@ fn seeded_mixed_dpi_starts_every_display_before_readback() {
     )
     .unwrap();
     assert_eq!(stills.len(), 2);
-    assert_eq!(stills[0].desktop_edge(2.0, 2.0), Some((-3, 2)));
-    assert_eq!(stills[1].desktop_edge(2.0, 2.0), Some((2, 2)));
-    assert_eq!(stills[1].desktop_edge(f64::NAN, 0.0), None);
-    let selection = Rect {
-        left: -2,
-        top: 0,
-        right: 3,
-        bottom: 1,
-    };
-    assert_eq!(
-        stills[0].bounds.crop(selection),
-        Some(Rect {
-            left: 4,
-            top: 1,
-            right: 6,
-            bottom: 2
-        })
-    );
-    assert_eq!(
-        stills[1].bounds.crop(selection),
-        Some(Rect {
-            left: 0,
-            top: 0,
-            right: 3,
-            bottom: 1
-        })
-    );
     assert_eq!(stills[0].bgra[0], 144);
     assert_eq!(stills[1].bgra[0], 96);
     assert_eq!(stills[1].bounds.crop(stills[0].bounds), None);

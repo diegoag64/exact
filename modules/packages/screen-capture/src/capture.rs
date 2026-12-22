@@ -56,12 +56,10 @@ impl Consent {
     /// Call on the capture action. Present the overlay only after the worker succeeds.
     pub fn capture(self, current: &GrantSet) -> Result<JoinHandle<Result<Snapshot>>> {
         grant(current)?;
-        let mut pointer = POINT::default();
-        unsafe { GetPhysicalCursorPos(&mut pointer)? };
         thread::Builder::new()
             .spawn(move || {
                 unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
-                let result = desktop((pointer.x, pointer.y));
+                let result = desktop();
                 unsafe { RoUninitialize() };
                 result
             })
@@ -128,7 +126,7 @@ fn monitors() -> Result<Vec<Monitor>> {
     Ok(list)
 }
 
-fn desktop(pointer: (i32, i32)) -> Result<Snapshot> {
+fn desktop() -> Result<Snapshot> {
     // This worker exits after one request. Never change the UI thread's DPI context.
     if unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
         .0
@@ -141,6 +139,9 @@ fn desktop(pointer: (i32, i32)) -> Result<Snapshot> {
         ));
     }
     let monitors_before = monitors()?;
+    let mut cursor = POINT::default();
+    unsafe { GetPhysicalCursorPos(&mut cursor)? };
+    let pointer = (cursor.x, cursor.y);
     let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
     let device = frame::device()?;
     let displays = freeze(
@@ -151,10 +152,19 @@ fn desktop(pointer: (i32, i32)) -> Result<Snapshot> {
         },
         frame::Pending::read,
     )?;
-    if monitors_before != monitors()? {
+    validate_layout(&monitors_before, &monitors()?, pointer)?;
+    Ok(Snapshot { pointer, displays })
+}
+
+fn validate_layout(before: &[Monitor], after: &[Monitor], pointer: (i32, i32)) -> Result<()> {
+    if before != after
+        || !after
+            .iter()
+            .any(|m| m.bounds.pixel(pointer.0, pointer.1).is_some())
+    {
         return Err(Error::new(E_FAIL, "Display layout changed. Retry capture"));
     }
-    Ok(Snapshot { pointer, displays })
+    Ok(())
 }
 
 fn freeze<T>(
