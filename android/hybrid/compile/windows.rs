@@ -429,7 +429,6 @@ fn compile_for(
 
 /// Validate before the CLI creates the output directory. Keep the checked plan
 /// for staging and the final APK comparison.
-#[cfg(windows)]
 pub fn prepare<'a>(
     app: &'a Path,
     pack: Option<&'a Path>,

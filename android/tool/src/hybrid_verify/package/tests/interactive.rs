@@ -105,6 +105,8 @@ fn seeded_installed_counter_and_card_require_matching_recipes() {
     write_app(&app, CARD);
     let source = app.join("app.contract");
     let check = || android::check_installed(core, Some(&app));
+    let hosts = core.join("android");
+    let prepare = || android::prepare(&app, Some(&hosts), false, false);
     let card = include_str!("../../../../../../toolchain/android/card.contract");
     for (name, body, changed) in [
         (
@@ -118,8 +120,15 @@ fn seeded_installed_counter_and_card_require_matching_recipes() {
         assert!(check().is_err());
         store(name, android::compile(&app, None, true).unwrap());
         check().unwrap();
+        assert!(prepare().err().unwrap().contains("DEX"));
+        let dex = hosts.join(name).join("dex");
+        fs::create_dir(&dex).unwrap();
+        fs::write(dex.join("classes.dex"), b"dex").unwrap();
+        assert!(prepare().is_ok());
+        assert!(android::prepare(&app, Some(&hosts), true, true).is_err());
         fs::write(&source, changed).unwrap();
-        assert!(check().is_err());
+        assert!(check().unwrap_err().contains("Restage"));
+        assert!(prepare().err().unwrap().contains("Restage"));
     }
     write_app(&app, CARD);
     check().unwrap();
