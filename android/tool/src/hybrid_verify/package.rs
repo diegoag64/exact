@@ -282,7 +282,7 @@ pub fn check_resource_plan(stage: Option<&Path>, plan: &Plan) -> Result<()> {
 
 pub(crate) fn check_resources(stage: Option<&Path>, plan: &Plan, installed: bool) -> Result<()> {
     let Some(stage) = stage else {
-        return exact_core_link::check_android_source_plan(plan);
+        return crate::windows_host::check_source_plan(plan);
     };
     let archive = stage.join("unsigned.apk");
     let bytes = io(fs::read(archive), "read Android host pack")?;
