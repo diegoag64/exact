@@ -55,11 +55,19 @@ impl Consent {
 
     /// Call on the capture action. Present the overlay only after the worker succeeds.
     pub fn capture(self, current: &GrantSet) -> Result<JoinHandle<Result<Snapshot>>> {
+        self.start(current, desktop)
+    }
+
+    fn start(
+        self,
+        current: &GrantSet,
+        worker: fn() -> Result<Snapshot>,
+    ) -> Result<JoinHandle<Result<Snapshot>>> {
         grant(current)?;
         thread::Builder::new()
             .spawn(move || {
                 unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
-                let result = desktop();
+                let result = worker();
                 unsafe { RoUninitialize() };
                 result
             })

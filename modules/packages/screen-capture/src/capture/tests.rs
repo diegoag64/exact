@@ -11,7 +11,9 @@ fn seeded_missing_grant_never_prompts_and_decline_never_authorizes() {
     assert!(Consent::authorize(&grants("record"), || panic!("unexpected prompt")).is_err());
     let allowed = grants("captureScreens");
     assert!(Consent::authorize(&allowed, || false).is_err());
-    assert!(Consent::authorize(&allowed, || true).is_ok());
+    let consent = Consent::authorize(&allowed, || true).unwrap();
+    let revoked = consent.start(&grants("record"), || panic!("unexpected capture"));
+    assert_eq!(revoked.err().unwrap().code(), E_ACCESSDENIED);
 }
 
 #[test]
