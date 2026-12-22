@@ -27,6 +27,10 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       max(0, contentSize.width + inset.left + inset.right - bounds.width)
     }
 
+    #if FIELD
+      private(set) var animatedReveal = CGRect.null
+    #endif
+
     // During a fold UITextField can still request its old width. UIKit
     // will animate past the document edge even after the new frame fits.
     override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
@@ -38,6 +42,9 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         target.origin.x = 0
         target.size.width = width
       }
+      #if FIELD
+        animatedReveal = animated ? rect : .null
+      #endif
       super.scrollRectToVisible(target, animated: animated)
     }
 
@@ -649,7 +656,6 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         let reported = scrollTermsHook(self, revision, id)
         if usesScrollTerms(self) && reported == nil { return }
         let terms = reported ?? ExactScrollTerms()
-        var overlap = terms.overlap
         let old = scrollInsets.applied[id] ?? .init()
         let policy = scrollPolicyHook(self, id)
         let modeChanged = policy?.mode != old.policy?.mode
@@ -673,7 +679,10 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         var returning =
           updatePolicy || modeChanged
           ? setScrollPolicy(scroll, id, route, positions[id], policy?.mode, modeChanged) : nil
+        var overlap = terms.overlap
         #if NAV_CHROME
+          // Before the first sheet report this is the presenting window's overlap.
+          if scroll.window == nil, awaitingSheetBounds(route) { overlap = .init() }
           // A sheet can report its insets before it has received its width.
           // Only the attached column can recover travel from clearance alone.
           let attached =
@@ -826,18 +835,23 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         var position =
           scrollInsets.beforeWindowChange.removeValue(forKey: id) ?? returning ?? positions[id]
           ?? .init(scroll)
+        // Measure before applying the inset. Pinning the footer to the
+        // new edge can push the editor past UIKit’s reveal target.
+        let reveal =
+          next.keyboard
+          ? prepareEditorReveal(
+            self, scroll, old.keyboard ? CGFloat(old.keyboardDepth) : nil, CGFloat(bottom))
+          : nil
+        if position.bottom, reveal != nil, next.keyboardDepth > old.keyboardDepth {
+          position.offset.y = scroll.contentOffset.y
+          position.bottom = false
+        }
+        defer { reveal?() }
         scrollInsets.applied[id] = next == .init() ? nil : next
         next.replace(old, on: scroll)
         after = scroll.adjustedContentInset
         if after.left != before.left || after.right != before.right || marginChanged {
           refitScrollWidth(self, scroll, id)
-        }
-        // The docked keyboard can settle before this port receives its new inset.
-        defer {
-          if next.keyboard {
-            revealEditor(
-              self, scroll, old.keyboard ? CGFloat(old.keyboardDepth) : nil, CGFloat(bottom))
-          }
         }
         guard next.content != old.content || padding != old.padding else { return }
         let rebase = returning != nil
@@ -945,10 +959,9 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       let never = cover && !hasScrollInsetBar(route)
       let policy = authored ?? (never ? .never : .automatic)
       let mount = scrollInsets.mounted[id]
-      let created = mount == true
-      let write = created || scroll.contentInsetAdjustmentBehavior != policy
+      let write = mount == true || scroll.contentInsetAdjustmentBehavior != policy
       // A route can change its leading clearance even with the same policy.
-      let rebase = mount == false || (write && !created && (changed || policy == .automatic))
+      let rebase = mount == false || (mount == nil && write && (changed || policy == .automatic))
       let previous = rebase ? (saved ?? .init(scroll)) : nil
       guard write else { return previous }
       scroll.contentInsetAdjustmentBehavior = policy
@@ -962,13 +975,13 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       let live = ViewportScrollInsets.Position(scroll)
       let lost = prior.offset.y + prior.leading.y - live.offset.y - live.leading.y
       if prior.bottom ? !live.bottom : lost > scroll.halfPixel {
-        restoreScrollOrigin(scroll, prior, rebase: true)
+        restoreScrollOrigin(scroll, prior, rebase: true, keepingX: live.offset.x)
       }
     }
     private func restoreScrollOrigin(
       _ scroll: UIScrollView, _ position: ViewportScrollInsets.Position,
       rebase: Bool, shift: CGPoint = .zero, searchY: CGFloat? = nil,
-      beforeExchange: UIEdgeInsets? = nil
+      beforeExchange: UIEdgeInsets? = nil, keepingX: CGFloat? = nil
     ) {
       // Leave active scrolling to UIKit, including elastic offsets.
       guard scroll.canRestoreReader else { return }
@@ -991,9 +1004,10 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       }
       let origin = position.bottom ? searchY : nil
       let restored = CGPoint(
-        x: resolve(
-          offset.x + shift.x, position.left, position.right,
-          -after.left, scroll.contentSize.width + after.right - scroll.bounds.width),
+        x: keepingX
+          ?? resolve(
+            offset.x + shift.x, position.left, position.right,
+            -after.left, scroll.contentSize.width + after.right - scroll.bounds.width),
         y: resolve(
           (origin ?? offset.y) + shift.y, position.top,
           position.bottom && origin == nil,
@@ -1144,7 +1158,9 @@ private func sendViewportSample<T: UIView>(
 @inline(__always) func refreshScrollTerms<T: UIView>(_: T, within: UIView? = nil) {}
 private func usesScrollTerms(_: some UIView) -> Bool { false }
 private func scrollTermsHook(_: some UIView, _: UInt64, _: UInt32) -> ExactScrollTerms? { nil }
-private func revealEditor(_: some UIView, _: UIScrollView, _: CGFloat?, _: CGFloat) {}
+private func prepareEditorReveal(_: some UIView, _: UIScrollView, _: CGFloat?, _: CGFloat) -> (
+  () -> Void
+)? { nil }
 private func takeSearchOrigin(_: some UIView, _: UInt32, _: UIScrollView) -> CGFloat? { nil }
 private func setHeaderCredit(_: some UIScrollView, _: CGFloat) {}
 @inline(__always) func usesScrollPadding<T: UIView>(_: T) -> Bool { false }

@@ -94,7 +94,7 @@ pub(super) fn text_sources(
     typography: bool,
     plan: &exact_plan::Plan,
     reloadable: bool,
-) -> bool {
+) -> (bool, bool) {
     if text_styles {
         let sizing = swift(typography, "TextMeasureTypography", "TextMeasureLabel");
         sources.group("swift", &["TextStyle", "TextMeasurement", sizing]);
@@ -114,25 +114,28 @@ pub(super) fn text_sources(
             "swift/TextBox",
         );
     }
+    let inline = reloadable || exact_core_link::plan_uses_inline_controls(plan);
     let mut cache = Default::default();
     let mounts = exact_core_plan::Mounts::new(plan, &mut cache);
     let text = exact_schema::NodeType::Text as u8;
-    let controls = reloadable
-        || plan.nodes.iter().filter(|n| n.node_type == text).any(|n| {
-            exact_core_plan::has_press_action(plan, &n)
+    let standalone = reloadable
+        || plan.nodes.iter().any(|node| {
+            node.node_type == text
+                && exact_core_plan::has_press_action(plan, &node)
                 && mounts
-                    .ancestors(&n)
+                    .ancestors(&node)
                     .iter()
-                    .any(|&id| plan.node(id).node_type == text)
+                    .all(|&id| plan.node(id).node_type != text)
         });
-    if controls {
+    sources.swift(standalone, "controls/TextControl");
+    if inline {
         sources.push(root().join("apple/selection/InlineControls.swift"));
         let layout = root().join("apple/swift/TextSelectionLayout.swift");
         if !sources.contains(&layout) {
             sources.push(layout);
         }
     }
-    controls
+    (inline, standalone)
 }
 
 pub(super) const REFRESH_HOOKS: &str = "\
@@ -814,9 +817,7 @@ fn macos_release_link_flags(unsigned: bool, inputs: &[PathBuf]) -> Result<Vec<St
 // Let Swift resolve conditional compilation and visibility. Only public C
 // functions can be app hooks. The two AppKit callbacks belong to the host.
 fn macos_swift_exports(inputs: &[PathBuf]) -> Result<std::collections::BTreeSet<String>> {
-    if inputs.is_empty() {
-        return Ok(Default::default());
-    }
+    return_if!(inputs.is_empty() => Ok(Default::default()));
     let mut args = strings(&["-gUm"]);
     args.extend(inputs.iter().map(|p| p.display().to_string()));
     let symbols = run("/usr/bin/nm", &args)?;
@@ -827,12 +828,10 @@ fn macos_swift_exports(inputs: &[PathBuf]) -> Result<std::collections::BTreeSet<
             // nm can print attributes such as [no dead strip] before the name.
             let symbol = definition.split_whitespace().next_back()?;
             let name = symbol.strip_prefix('_')?;
-            if matches!(
+            return_if!(matches!(
                 name,
                 "main" | "exact_mac_bundled_plan" | "exact_mac_probe_failure"
-            ) {
-                return None;
-            }
+            ) => None);
             let valid = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
                 && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
             valid.then(|| symbol.to_owned())

@@ -146,6 +146,10 @@ impl SwiftHooks {
             };
             let _ = writeln!(faces, "{case} {call}");
         }
+        if self.text_controls {
+            types.push_str("  case SceneKind.text.rawValue: return node.flags & SceneFlag.pressable != 0 ? TextControl.self : nil\n");
+            faces.push_str("  case SceneKind.text.rawValue: (view.views[id] as? TextControl)?.apply(view, id)\n");
+        }
         if self.field {
             types.push_str("  case SceneKind.field.rawValue:\n");
             let base = swift(self.growing_textarea, "GrowingTextArea", "SceneTextArea");
@@ -192,9 +196,7 @@ impl SwiftHooks {
   }}
 }}");
         }
-        if pickers.is_empty() {
-            return;
-        }
+        return_if!(pickers.is_empty());
         let picker = pickers.join(" || ");
         let _ = writeln!(out, "@MainActor @inline(__always) func isSystemPicker(_ view: SessionView, _ child: UIView) -> Bool {{ {picker} }}");
     }

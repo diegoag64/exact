@@ -1,8 +1,35 @@
-use super::{emit_for_with_sites, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
+use super::{link_product, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
 use exact_core_plan::{AdmissionSite, BindingKey};
 use exact_kernel_style::StyleId;
 use exact_plan::{BindingsId, BindingsRow, EventKind::Scrolldragstart, Plan};
 use std::{collections::BTreeSet, fmt::Write};
+
+// The Android build uses the general emitters. Its compiled configuration
+// selects the canvas tables. An explicit terminal or Apple target takes precedence.
+pub(super) fn emit_current(
+    p: &Plan,
+    images: bool,
+    tier2: bool,
+    development: bool,
+) -> Result<String, String> {
+    let canvas = (cfg!(exact_native)
+        && AdmissionHost::CURRENT.presenter() == AdmissionHost::AndroidCanvas)
+        .then_some(NativeTarget {
+            host: AdmissionHost::CURRENT,
+            scene_admission: None,
+        });
+    let images = images || exact_core_plan::IMAGE_NODES;
+    emit_for(p, false, images, tier2, canvas, false, development).map(|(src, _)| src)
+}
+
+/// Generate canvas links on a build host without Android configuration flags.
+pub fn emit_android(p: &Plan) -> Result<String, String> {
+    let canvas = NativeTarget {
+        host: AdmissionHost::AndroidCanvas,
+        scene_admission: None,
+    };
+    emit_for(p, false, false, false, Some(canvas), false, false).map(|(src, _)| src)
+}
 
 /// Emit product-scoped links for a target native archive whose `exact_native` /
 /// `exact_scene_admission` cfgs are known at build time (independent of the host tool's cfgs).
@@ -20,26 +47,17 @@ pub fn emit_native(
 /// for target archives compiled with `--cfg exact_no_scene_colours` (`LLP 1252` D2.2).
 pub fn emit_native_with_colours(
     p: &Plan,
-    with_images: bool,
+    images: bool,
     tier2: bool,
     native: bool,
-    scene_admission: bool,
-    literal_colours: bool,
+    scene: bool,
+    colours: bool,
 ) -> Result<String, String> {
-    let native_cfg = native.then_some(NativeTarget {
-        scene_admission: Some(scene_admission),
+    let target = native.then_some(NativeTarget {
+        scene_admission: Some(scene),
         host: AdmissionHost::Portable,
     });
-    emit_for(
-        p,
-        false,
-        with_images,
-        tier2,
-        native_cfg,
-        literal_colours,
-        false,
-    )
-    .map(|(src, _)| src)
+    emit_for(p, false, images, tier2, target, colours, false).map(|(src, _)| src)
 }
 
 #[derive(Clone, Copy)]
@@ -73,35 +91,36 @@ apple_emitter!(emit_uikit_development, UIKit, true);
 apple_emitter!(emit_appkit, AppKit, false);
 apple_emitter!(emit_appkit_development, AppKit, true);
 
+/// Check AppKit product admission without formatting Rust link source.
+pub fn admit_appkit(p: &Plan, images: bool, native: bool, scene: bool) -> Result<(), String> {
+    let target = Some(NativeTarget {
+        scene_admission: native.then_some(scene),
+        host: AdmissionHost::AppKit,
+    });
+    link_product::<false>(p, false, images, false, target, true, true, &mut Vec::new()).map(drop)
+}
+
 /// Return the generated links and their property mask for archive selection.
 pub fn emit_apple_with_sites(
     p: &Plan,
-    with_images: bool,
+    images: bool,
     tier2: bool,
     host: AdmissionHost,
     scene_admission: Option<bool>,
-    development: bool,
-    paint_gaps: &mut Vec<AdmissionSite>,
+    dev: bool,
+    gaps: &mut Vec<AdmissionSite>,
 ) -> Result<(String, u32), String> {
-    emit_for_with_sites(
-        p,
-        false,
-        with_images,
-        tier2,
-        Some(NativeTarget {
-            scene_admission,
-            host,
-        }),
-        true,
-        development,
-        paint_gaps,
-    )
-    .map(|(src, _, mask)| (src, mask))
+    let target = Some(NativeTarget {
+        host,
+        scene_admission,
+    });
+    link_product::<true>(p, false, images, tier2, target, true, dev, gaps)
+        .map(|(src, _, mask)| (src, mask))
 }
 
 /// Android supplies its native selection via the tool's own build configuration.
 pub fn emit_module_development(p: &Plan, images: bool, tier2: bool) -> Result<String, String> {
-    super::emit_current(p, images, tier2, true)
+    emit_current(p, images, tier2, true)
 }
 
 /// Select the reader for replacement plans before compiling the product.
@@ -344,24 +363,16 @@ pub(super) fn admit_product(
 
 pub(super) fn emit_for(
     p: &Plan,
-    terminal: bool,
+    term: bool,
     images: bool,
     tier2: bool,
     target: Option<NativeTarget>,
-    literal_colours: bool,
-    development: bool,
+    colours: bool,
+    dev: bool,
 ) -> Result<(String, bool), String> {
-    emit_for_with_sites(
-        p,
-        terminal,
-        images,
-        tier2,
-        target,
-        literal_colours,
-        development,
-        &mut Vec::new(),
-    )
-    .map(|(src, data, _)| (src, data))
+    let mut sites = Vec::new();
+    link_product::<true>(p, term, images, tier2, target, colours, dev, &mut sites)
+        .map(|(src, data, _)| (src, data))
 }
 
 pub(super) fn supports_open_paint(
@@ -534,7 +545,7 @@ pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
     Ok(())
 }
 
-pub struct AndroidPresenterRefusal {
+pub struct PresenterRefusal {
     pub key: String,
     pub message: String,
     pub repair: String,
@@ -569,7 +580,7 @@ const REFRESH_REPAIR: &str =
     "Remove `refresh` and `refreshing`. Use a button to run the refresh action.";
 
 /// Android check and the APK linker must reject the same missing presenters.
-pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPresenterRefusal> {
+pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRefusal> {
     use exact_core_plan::{binding_closed_values, presentation::transition_text};
     use exact_motion::{Property, Transitions};
     use std::collections::BTreeMap;
@@ -591,6 +602,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPrese
     for site in super::refresh_sites(p) {
         record(Gap::PullToRefresh, site);
     }
+    let mut border_pattern = super::predicates::border_pattern(p);
     // The canvas receives final translations, rotations and opacity, and the width and colour of each edge.
     for (index, b) in p.bindings.iter().enumerate() {
         if b.kind != exact_plan::BindingKind::Style {
@@ -610,7 +622,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPrese
             if known.is_none() {
                 record(Gap::OpenTransition, site);
             }
-        } else if super::predicates::border_pattern(p, &b) {
+        } else if border_pattern(b) {
             record(Gap::BorderPattern, site);
         }
     }
@@ -645,7 +657,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPrese
                 REFRESH_REPAIR.into(),
             ),
         };
-        AndroidPresenterRefusal { key, message, repair, sites }
+        PresenterRefusal { key, message, repair, sites }
     })
 }
 

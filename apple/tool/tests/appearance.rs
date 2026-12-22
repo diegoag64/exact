@@ -1,4 +1,6 @@
 //! Authored alpha, inherited pointer gates, disabled ink and content-position snapping.
+#[path = "appearance/bounds_clip.rs"]
+mod bounds_clip;
 #[path = "hourly/mod.rs"]
 mod hourly;
 #[path = "appearance/solid_direct_corner_radius.rs"]
@@ -413,6 +415,8 @@ final class Snapshot {
     func children(_ id: UInt32) -> [UInt32] { childrenMap[id] ?? [] }
     func role(_ id: UInt32) -> SceneRole { .none }
     func name(_ id: UInt32) -> String { "" }
+    var link: UInt32?
+    var styledPress = false
     var reader: ExactSceneText?
     var readerText = "One mountain"
     func text(_ id: UInt32) -> String { id == reader?.node ? readerText : "" }
@@ -426,6 +430,8 @@ final class Snapshot {
         nodesMap[id].map { NativeTarget(target: ExactSceneTarget(revision: 1, node: id, generation: $0.generation)) }
     }
     func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+        if table == .href, id == link { return ExactSceneHref() as? T }
+        if table == .pressfeedback, styledPress { return ExactScenePressFeedback() as? T }
         if table == .text, id == reader?.node { return reader as? T }
         if table == .lineargradient, id == gradient?.node { return gradient as? T }
         if table == .effect { return effects[id] as? T }
@@ -521,7 +527,7 @@ final class SessionView: UIView {
     func controlFace(_ id: UInt32) { buttonFace(id) }
     func textStyle(_ id: UInt32) -> ExactSceneTextStyle? { nil }
     func platformFont(_ id: UInt32) -> UIFont { .preferredFont(forTextStyle: .body) }
-    func styleText(_ label: UILabel, _ id: UInt32) {}
+    func applyLabel(_ label: UILabel, _ id: UInt32) {}
     func packedControlColour(_ light: UInt32, _ dark: UInt32) -> UIColor { packedColour(light, dark) }
     @discardableResult func nativeInput(_ target: NativeTarget, _ event: SceneNativeEvent, value: String = "") -> Bool { true }
 
@@ -581,6 +587,40 @@ final class SessionView: UIView {
         check(window.hitTest(overlap, with: nil) === rearControl, "front scroller hides overflowing control behind it")
         check(window.hitTest(background, with: nil) === front, "unoccupied front scroller loses its touch surface")
         front.addSubview(frontControl)
+        if fault == "baseline" {
+            let layer = frontControl.layer
+            func feedback() -> CABasicAnimation? { layer.animation(forKey: "exact.link") as? CABasicAnimation }
+            s.link = 34
+            frontControl.alpha = 0.8
+            hrefFace(34)
+            frontControl.isHighlighted = true
+            let dim = feedback()
+            check(dim?.isAdditive == true && abs((dim?.fromValue as? Float ?? 0) + 0.28) < 0.001,
+                  "a pressed link did not dim relative to its opacity")
+            frontControl.isHighlighted = false
+            check(feedback()?.duration == 0.2 && layer.opacity == 0.8
+                  && (feedback()?.beginTime ?? 0) >= (dim?.beginTime ?? 0) + 0.099,
+                  "a quick tap lost its release or changed the model opacity")
+            frontControl.isHighlighted = true
+            frontControl.cancelTracking(with: nil)
+            frontControl.isHighlighted = false
+            check(feedback() == nil, "a cancelled link stayed dim")
+            frontControl.isHighlighted = true
+            s.styledPress = true
+            hrefFace(34)
+            check(feedback() == nil, "authored feedback inherited a held dim")
+            frontControl.isHighlighted = false
+            frontControl.isHighlighted = true
+            check(feedback() == nil, "link dim took over authored press feedback")
+            frontControl.isHighlighted = false
+            s.styledPress = false
+            s.link = nil
+            hrefFace(34)
+            frontControl.isHighlighted = true
+            check(feedback() == nil, "reused control inherited a link's dim")
+            frontControl.isHighlighted = false
+            frontControl.alpha = 1
+        }
         check(window.hitTest(overlap, with: nil) === frontControl, "front scroller's control loses to the control behind it")
         frontControl.removeFromSuperview()
 
@@ -606,7 +646,7 @@ final class SessionView: UIView {
         check(window.hitTest(overlap, with: HoverEvent()) === front, "front scroller with hover yields to rear control")
     }
 
-    private func mountControls(in content: SceneContent, base: UInt32, s: Snapshot) -> (SceneButton, UITextField, LinkTextControl, SceneButton, UILabel, SceneBox, SceneButton) {
+    private func mountControls(in content: SceneContent, base: UInt32, s: Snapshot) -> (SceneButton, UITextField, TextControl, SceneButton, UILabel, SceneBox, SceneButton) {
         let btn = SceneButton(type: .system)
         btn.host = self; btn.tag = Int(base + 1)
         btn.frame = CGRect(x: 20, y: 120, width: 200, height: 44)
@@ -623,7 +663,7 @@ final class SessionView: UIView {
         content.addSubview(field)
         applyNativeAppearance(base + 2)
 
-        let link = LinkTextControl(frame: CGRect(x: 20, y: 240, width: 200, height: 44))
+        let link = TextControl(frame: CGRect(x: 20, y: 240, width: 200, height: 44))
         link.tag = Int(base + 3)
         link.label.text = "Hidden Link"
         s.add(base + 3, parent: Int64(base), kind: .text, flags: SceneFlag.pressable, frame: link.frame, opacity: 0, interactive: 1)
@@ -1032,7 +1072,9 @@ final class SessionView: UIView {
         checkParagraph(s, check)
         checkGradient(s, check)
         if fault == "baseline" {
-            GestureInput().checkLift(check)
+            let rect = CGRect(x: 0, y: 0, width: 8, height: 8)
+            let host = SessionView(frame: rect, identity: 1, exactApp: nil, isPrimary: true, rooted: true)
+            GestureInput().checkLift(in: host, check)
             checkVoice(s, check)
         }
         checkScalePivot(s, check)
@@ -1129,7 +1171,7 @@ final class SessionView: UIView {
               "route opacity=0 UITextField unhittable: got \(String(describing: hitRouteField))")
         let hitRouteLink = window.hitTest(center(of: rLink, in: window), with: nil)
         check(hitRouteLink === rLink || hitRouteLink?.isDescendant(of: rLink) == true,
-              "route opacity=0 LinkTextControl unhittable: got \(String(describing: hitRouteLink))")
+              "route opacity=0 TextControl unhittable: got \(String(describing: hitRouteLink))")
         let hitRouteUnder = window.hitTest(center(of: rHover, in: window), with: nil)
         check(hitRouteUnder === rUnder || hitRouteUnder?.isDescendant(of: rUnder) == true,
               "route hover UILabel swallowed touch instead of hitting button behind: got \(String(describing: hitRouteUnder))")
@@ -1233,7 +1275,7 @@ final class SessionView: UIView {
                   "sheet opacity=0 UITextField unhittable: got \(String(describing: hitSheetField))")
             let hitSheetLink = window.hitTest(self.center(of: sLink, in: window), with: nil)
             check(hitSheetLink === sLink || hitSheetLink?.isDescendant(of: sLink) == true,
-                  "sheet opacity=0 LinkTextControl unhittable: got \(String(describing: hitSheetLink))")
+                  "sheet opacity=0 TextControl unhittable: got \(String(describing: hitSheetLink))")
             let hitSheetUnder = window.hitTest(self.center(of: sHover, in: window), with: nil)
             check(hitSheetUnder === sUnder || hitSheetUnder?.isDescendant(of: sUnder) == true,
                   "sheet hover UILabel swallowed touch instead of hitting button behind: got \(String(describing: hitSheetUnder))")
@@ -1387,6 +1429,8 @@ final class SessionView: UIView {
             source("glass/ButtonConfiguration.swift"),
             source("swift/Button.swift"),
             source("swift/Href.swift"),
+            source("controls/LinkFeedbackControl.swift"),
+            source("controls/TextControl.swift"),
             source("transform/TransitionTiming.swift"),
             source("transform/TransformHost.swift"),
             source("transform/LayoutPan.swift"),

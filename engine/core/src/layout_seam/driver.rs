@@ -51,6 +51,10 @@ pub struct OwnerBlock {
     pub reserved: u8,
     /// Physical left and right system minimums, independent of the safe band.
     pub minimum_margins: Option<[i32; 2]>,
+    /// Opening gap before the first headerless grouped card, in layout units.
+    pub first_section_top: i32,
+    /// The route's named title scroller. Without one, follow the first child at each level.
+    pub title_scroll: Option<SlotId>,
     /// A local list margin lets the list consume the distance to the controller edge.
     pub grouped_card_floor: Option<i32>,
     /// Physical regions for this allocation, in the document region order.
@@ -58,23 +62,55 @@ pub struct OwnerBlock {
 }
 
 impl OwnerBlock {
-    /// Safe edges and a docked keyboard can cover the same bottom band.
-    pub fn clearance(&self) -> [i32; 4] {
-        let mut edges = core::array::from_fn(|i| {
-            if self.reserved & (1 << i) != 0 {
-                self.band[i]
-            } else {
-                0
-            }
-        });
-        if self.reserved & 16 != 0 {
-            let keys = self
-                .keyboard
-                .unwrap_or_default()
-                .min(self.size.height - edges[0]);
-            edges[2] = edges[2].max(keys);
+    pub fn with_title_scroll(mut self, scroll: Option<SlotId>) -> Self {
+        self.title_scroll = scroll.filter(|_| self.first_section_top == 0);
+        self
+    }
+
+    pub const GROUPED_GAP: i32 = 35 * 64;
+
+    /// Only the title scroller omits the ordinary grouped section gap (LLP 1263 R115).
+    pub fn section_top(&self, port: SlotId, automatic: bool) -> i32 {
+        if self.first_section_top == 0 && !self.title_scroll.map_or(automatic, |id| id == port) {
+            Self::GROUPED_GAP
+        } else {
+            self.first_section_top
         }
-        edges
+    }
+
+    /// The same bottom band can be reserved by the safe area and the keyboard.
+    pub fn reserved_depth(&self, edge: usize, ignored: u16) -> i32 {
+        self.depth(edge, ignored, self.keyboard.unwrap_or_default())
+    }
+
+    fn depth(&self, edge: usize, ignored: u16, keyboard: i32) -> i32 {
+        let bits = u16::from(self.reserved) & !ignored;
+        let safe = if bits & (1 << edge) != 0 {
+            self.band[edge]
+        } else {
+            0
+        };
+        if edge == 2 && bits & 16 != 0 {
+            safe.max(keyboard)
+        } else {
+            safe
+        }
+    }
+
+    pub fn clearance(&self) -> [i32; 4] {
+        // A docked keyboard can cover the remaining height of a short pane.
+        let height = self.size.height - self.reserved_depth(0, 0);
+        let keyboard = self.keyboard.unwrap_or_default().min(height);
+        core::array::from_fn(|i| self.depth(i, 0, keyboard))
+    }
+
+    pub fn gaps(&self, x: i64, y: i64, width: i64, height: i64) -> [i64; 4] {
+        [
+            y,
+            i64::from(self.size.width) - x - width,
+            i64::from(self.size.height) - y - height,
+            x,
+        ]
     }
 
     /// A box reaching beyond the allocation observes at most the full band.
@@ -90,12 +126,7 @@ impl OwnerBlock {
         width: i64,
         height: i64,
     ) -> [i32; 4] {
-        let gaps = [
-            y,
-            i64::from(self.size.width) - x - width,
-            i64::from(self.size.height) - y - height,
-            x,
-        ];
+        let gaps = self.gaps(x, y, width, height);
         for (depth, gap) in band.iter_mut().zip(gaps) {
             *depth = (i64::from(*depth) - gap.max(0)).max(0) as i32;
         }
@@ -140,9 +171,37 @@ pub enum LayoutRefusalKey {
     /// A font size outside its range, or an `em` length past the coordinates.
     FontRange,
     ReverseScroll,
+    #[cfg(exact_layout_diagnostics)]
+    UnstableInsets,
 }
 impl LayoutRefusalKey {
-    const KEYS: [(Self, &'static str); 15] = [
+    // Mobile release builds keep the same rollback without linking the diagnostic.
+    #[cfg(exact_layout_diagnostics)]
+    pub const UNSTABLE_INSETS: CoreFault = CoreFault::LayoutRefused(Self::UnstableInsets);
+    #[cfg(not(exact_layout_diagnostics))]
+    pub const UNSTABLE_INSETS: CoreFault = CoreFault::InvalidPlan;
+
+    /// What the author does about the refusal.
+    pub fn fix(self) -> &'static str {
+        match self {
+            Self::GridTrackLimit => "limit the grid to 4,096 tracks per axis",
+            Self::ReverseScroll => "put the reversed row or column inside the scroll container",
+            #[cfg(exact_layout_diagnostics)]
+            Self::UnstableInsets => "Layout did not settle. If a local inset moves the box that reads it, use the inset as padding on a stationary parent.",
+            Self::FontRange => "keep each font size at or under 3,355,443 points",
+            _ => "repair the plan or launch URL, or regenerate its evaluator links",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        Self::KEYS[self as usize].1
+    }
+    /// The refusal a key names.
+    pub fn named(key: &str) -> Option<Self> {
+        Self::KEYS.iter().find(|&&(_, s)| s == key).map(|&(k, _)| k)
+    }
+
+    const KEYS: &'static [(Self, &'static str)] = &[
         (Self::GridTrackLimit, "layout.grid-track-limit"),
         (Self::WritingMode, "layout.writing-mode"),
         (
@@ -161,23 +220,9 @@ impl LayoutRefusalKey {
         (Self::Node, "layout.node"),
         (Self::FontRange, "layout.font-range"),
         (Self::ReverseScroll, "layout.reverse-scroll"),
+        #[cfg(exact_layout_diagnostics)]
+        (Self::UnstableInsets, "layout.unstable-insets"),
     ];
-    pub fn key(self) -> &'static str {
-        Self::KEYS[self as usize].1
-    }
-    /// What the author does about the refusal.
-    pub fn fix(self) -> &'static str {
-        match self {
-            Self::GridTrackLimit => "limit the grid to 4,096 tracks per axis",
-            Self::ReverseScroll => "put the reversed row or column inside the scroll container",
-            Self::FontRange => "keep each font size at or under 3,355,443 points",
-            _ => "repair the plan or launch URL, or regenerate its evaluator links",
-        }
-    }
-    /// The refusal a key names.
-    pub fn named(key: &str) -> Option<Self> {
-        Self::KEYS.iter().find(|&&(_, s)| s == key).map(|&(k, _)| k)
-    }
 }
 
 /// Scrollport and scrollable extent in 1/64 px units from the solver's `ScrollGeometry`.
