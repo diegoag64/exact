@@ -254,6 +254,8 @@ unsafe fn client_size(hwnd: HWND) -> Result<(u32, u32), String> {
 pub(super) type Drag = std::sync::Arc<std::sync::Mutex<Option<i32>>>;
 
 struct Port {
+    #[cfg(feature = "global-shortcuts")]
+    hotkey: Option<(crate::buttons::Watch, &'static str, LPARAM)>,
     #[cfg(feature = "text-drag")]
     outgoing: Option<outgoing::Window>,
     #[cfg(feature = "button-access")]
@@ -277,6 +279,10 @@ struct Port {
 
 impl Drop for Port {
     fn drop(&mut self) {
+        #[cfg(feature = "global-shortcuts")]
+        if self.hotkey.is_some() {
+            unsafe { UnregisterHotKey(self.hwnd, 1) };
+        }
         unsafe { SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0) };
         #[cfg(feature = "button-access")]
         drop(self.access.take());
@@ -307,16 +313,13 @@ unsafe fn initial_size(hwnd: HWND) -> Result<(), String> {
     if AdjustWindowRectExForDpi(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0, dpi) == 0 {
         return Err(error("AdjustWindowRectExForDpi"));
     }
-    if SetWindowPos(
-        hwnd,
-        null_mut(),
-        0,
-        0,
-        rect.right - rect.left,
-        rect.bottom - rect.top,
-        SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
-    ) == 0
-    {
+    place(hwnd, rect, SWP_NOMOVE)
+}
+
+unsafe fn place(hwnd: HWND, r: RECT, flags: u32) -> Result<(), String> {
+    let flags = flags | SWP_NOZORDER | SWP_NOACTIVATE;
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if SetWindowPos(hwnd, null_mut(), r.left, r.top, w, h, flags) == 0 {
         return Err(error("SetWindowPos"));
     }
     Ok(())
@@ -335,16 +338,11 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
             .media()
             .filter(|_| C::SYSTEM_PLAYBACK && C::MEDIA_KEYS)
             .map(|files| {
-                std::sync::Arc::new(
-                    playback::Status::new(
-                        C::SYSTEM_TRACKS,
-                        match files {
-                            crate::MediaFiles::Snapshots(items) => items.len(),
-                            crate::MediaFiles::Selected(items) => items.len(),
-                        },
-                    )
-                    .into(),
-                )
+                let count = match files {
+                    crate::MediaFiles::Snapshots(items) => items.len(),
+                    crate::MediaFiles::Selected(items) => items.len(),
+                };
+                std::sync::Arc::new(playback::Status::new(C::SYSTEM_TRACKS, count).into())
             }),
         caption: app.program.caption.then(Default::default),
         #[cfg(feature = "post-attention")]
@@ -364,11 +362,38 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     });
     #[cfg(feature = "before-unload")]
     let (guard, decisions) = closing::pair(app.program.guarded);
+    #[cfg(feature = "button-access")]
+    let access = access::provider::<C>();
+    #[cfg(feature = "global-shortcuts")]
+    let hotkey = if let Some(key) = C::GLOBAL_SHORTCUT {
+        let manifest = serde_json::from_str(C::MANIFEST.unwrap_or("{}"))
+            .map_err(|e| format!("app.json: {e}"))?;
+        crate::require_grant(&manifest, "device.global-shortcuts")?;
+        let modifiers = match key {
+            "PrintScreen" => 0,
+            "Control+Shift+PrintScreen" => MOD_CONTROL | MOD_SHIFT,
+            _ => return Err("Use PrintScreen or Control+Shift+PrintScreen".into()),
+        };
+        access
+            .as_ref()
+            .ok_or("Enable COMMAND_BUTTONS with at most one input")?;
+        if RegisterHotKey(hwnd, 1, MOD_NOREPEAT | modifiers, VK_SNAPSHOT.into()) == 0 {
+            let reason =
+                format!("Cannot register {key}. Release it or disable the global shortcut");
+            return Err(error(&reason));
+        }
+        let chord = (VK_SNAPSHOT as isize) << 16 | modifiers as isize;
+        Some((targets.watch_buttons(), key, chord))
+    } else {
+        None
+    };
     let port = Box::new(Port {
+        #[cfg(feature = "global-shortcuts")]
+        hotkey,
         #[cfg(feature = "text-drag")]
         outgoing: C::DRAG_TEXT.then(outgoing::Window::default),
         #[cfg(feature = "button-access")]
-        access: access::provider::<C>(),
+        access,
         #[cfg(feature = "slider")]
         drag: Default::default(),
         #[cfg(feature = "before-unload")]
@@ -560,6 +585,12 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
         });
     }
     let tx = (*sender).tx.clone();
+    // Losing an up or cancel can leave a different control armed.
+    let send = |event| {
+        if let Err(TrySendError::Full(_)) = tx.try_send(event) {
+            PostQuitMessage(2);
+        }
+    };
     let targets = (*sender).targets.clone();
     #[cfg(feature = "player")]
     if matches!(message, WM_SIZE | WM_CLOSE) || message == WM_ENDSESSION && wparam != 0 {
@@ -578,9 +609,7 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             if foreground() {
                 event.press = Some(targets.copies.lock().unwrap().interval());
             }
-            if let Err(TrySendError::Full(_)) = tx.try_send(event) {
-                PostQuitMessage(2);
-            }
+            send(event);
         }
         return 0;
     }
@@ -629,14 +658,21 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             }
             event
         };
-        // Losing an up or cancel can leave a different control armed.
-        if let Err(TrySendError::Full(_)) = tx.try_send(event) {
-            PostQuitMessage(2);
-        }
+        send(event);
     };
     let x = lparam as i16 as i32;
     let y = (lparam >> 16) as i16 as i32;
     match message {
+        #[cfg(feature = "global-shortcuts")]
+        WM_HOTKEY if hwnd == (*sender).hwnd && wparam == 1 => {
+            if let Some((watch, key, _)) = (*sender).hotkey.as_ref().filter(|h| h.2 == lparam) {
+                if let Some(event) = watch.request(false, |b| {
+                    b.shortcuts.split_ascii_whitespace().any(|k| k == *key)
+                }) {
+                    send(event);
+                }
+            }
+        }
         WM_CLOSE => post(Input::Close),
         WM_QUERYENDSESSION => return 1,
         #[cfg(feature = "before-unload")]
@@ -657,21 +693,9 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
         }
         WM_SIZE if wparam == SIZE_MINIMIZED as usize => post(Input::Size(0, 0)),
         WM_SIZE | WM_DPICHANGED => {
-            if message == WM_DPICHANGED {
-                let r = *(lparam as *const RECT);
-                if SetWindowPos(
-                    hwnd,
-                    null_mut(),
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                ) == 0
-                {
-                    PostQuitMessage(1);
-                    return 0;
-                }
+            if message == WM_DPICHANGED && place(hwnd, *(lparam as *const RECT), 0).is_err() {
+                PostQuitMessage(1);
+                return 0;
             }
             // A DPI change need not resize the client. A nested WM_SIZE
             // may report the same extent and DPI, which dispatch ignores.
@@ -756,9 +780,7 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                 return 1;
             }
             let event = targets.capture(Input::Stroke(key, Held::default(), false));
-            if let Err(TrySendError::Full(_)) = tx.try_send(event) {
-                PostQuitMessage(2);
-            }
+            send(event);
             return 1;
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {

@@ -17,7 +17,9 @@ use windows_sys::{
 
 #[cfg(feature = "files")]
 mod files;
-#[cfg(any(feature = "player", feature = "files"))]
+#[cfg(feature = "global-shortcuts")]
+mod hotkey;
+#[cfg(any(feature = "player", feature = "files", feature = "global-shortcuts"))]
 mod isolated;
 #[cfg(feature = "player")]
 mod player;

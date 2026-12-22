@@ -52,16 +52,8 @@ impl From<std::path::PathBuf> for DocumentChoice {
     }
 }
 
-#[cfg(all(windows, feature = "system-theme"))]
-pub use win32::app_dark_mode;
-#[cfg(all(windows, feature = "quads"))]
-pub use win32::run_animated;
-#[cfg(all(windows, feature = "file-picker"))]
-pub use win32::run_desktop;
-#[cfg(all(windows, feature = "picker-result"))]
-pub use win32::run_picker;
 #[cfg(windows)]
-pub use win32::{run, run_program, run_with_calls, with_window};
+pub use win32::*;
 
 #[cfg(all(windows, feature = "directwrite"))]
 mod labels;
@@ -248,6 +240,9 @@ pub enum MediaFiles {
 
 /// The packaged application supplies both the provider and its allowed sources.
 pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
+    /// Reserve PrintScreen or Control+Shift+PrintScreen for one presented command.
+    #[cfg(feature = "global-shortcuts")]
+    const GLOBAL_SHORTCUT: Option<&'static str> = None;
     /// Expose visible command buttons outside scrolling content.
     #[cfg(feature = "button-access")]
     const COMMAND_BUTTONS: bool = false;
@@ -348,7 +343,7 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     #[cfg(feature = "text-drag")]
     const DRAG_TEXT: bool = false;
     /// The packaged application's app.json, supplied by the embedding.
-    #[cfg(feature = "copy-text")]
+    #[cfg(any(feature = "copy-text", feature = "global-shortcuts"))]
     const MANIFEST: Option<&'static str> = None;
     #[cfg(feature = "copy-text")]
     fn output_manifest(&self) -> Option<&str> {
@@ -461,15 +456,21 @@ impl LocalGet {
         if manifest.get("ndjson_posts").is_some() && !cfg!(feature = "local-stream") {
             return Err("enable local-stream for ndjson_posts".into());
         }
-        let grant = format!("net.fetch {origin}");
-        if !manifest["grants"]
-            .as_array()
-            .is_some_and(|grants| grants.iter().any(|g| g == &grant))
-        {
-            return Err(format!("add {grant} to app.json"));
-        }
-        Ok(())
+        require_grant(&manifest, &format!("net.fetch {origin}"))
     }
+}
+
+#[cfg(any(
+    feature = "loopback",
+    feature = "global-shortcuts",
+    feature = "text-export"
+))]
+fn require_grant(manifest: &serde_json::Value, grant: &str) -> Result<(), String> {
+    let grants = manifest["grants"].as_array();
+    grants
+        .filter(|rows| rows.iter().any(|g| g == grant))
+        .map(|_| ())
+        .ok_or_else(|| format!("add {grant} to app.json"))
 }
 
 /// Only checked plans can reach CreateWindowExW. The loose-plan runner has
@@ -532,7 +533,7 @@ impl Program {
                 .ok_or("Windows preview has no HTTP carrier")?
                 .admit(&plan, _calls.local_post())?;
         }
-        let links = if C::NAMES.is_empty() && offline {
+        let mut links = if C::NAMES.is_empty() && offline {
             LINKS
         } else if pictures {
             exact_core_link::dynamic_images(StyleColumn::Neutral)
@@ -551,7 +552,7 @@ impl Program {
         };
         #[cfg(not(feature = "copy-text"))]
         let writer = false;
-        let links = links.with_clipboard_writer(writer);
+        links = links.with_clipboard_writer(writer);
         #[cfg(feature = "before-unload")]
         let guarded = {
             let event = exact_plan::EventKind::Beforeunload;
@@ -580,52 +581,30 @@ impl Program {
         #[cfg(all(not(feature = "range-text"), feature = "before-unload"))]
         let range = false;
         #[cfg(any(feature = "range-text", feature = "before-unload"))]
-        let links = if guarded || range {
-            Links {
-                native: Some(&const { display_tables() }),
-                ..links
-            }
-        } else {
-            links
-        };
+        if guarded || range {
+            links.native = Some(&const { display_tables() });
+        }
         #[cfg(feature = "player")]
         let mut audio = _calls.media().is_some();
         #[cfg(feature = "player")]
         let mut video = C::VIDEO && audio && !pictures;
         #[cfg(feature = "text-export")]
-        let links = if C::TEXT_EXPORT
+        if C::TEXT_EXPORT
             && exact_core_plan::any_command(&plan, |name, n| name == "saveFile" && n == 4)
         {
             let manifest: serde_json::Value = serde_json::from_str(output_manifest.unwrap_or("{}"))
                 .map_err(|e| format!("app.json: {e}"))?;
-            if !manifest["grants"]
-                .as_array()
-                .is_some_and(|grants| grants.iter().any(|g| g == "fs.write doc:/"))
-            {
-                return Err(
-                    "saveFile with text requires the fs.write doc:/ grant in app.json".into(),
-                );
-            }
-            Links {
-                native: Some(&const { display_tables().with_text_export() }),
-                ..links
-            }
-        } else {
-            links
-        };
+            require_grant(&manifest, "fs.write doc:/")?;
+            links.native = Some(&const { display_tables().with_text_export() });
+        }
         #[cfg(feature = "player")]
-        let links = if audio {
-            Links {
-                native: Some(if video {
-                    &const { media_tables::<C>(NativeTables::DESKTOP_VIDEO) }
-                } else {
-                    &const { media_tables::<C>(NativeTables::DESKTOP_AUDIO) }
-                }),
-                ..links
-            }
-        } else {
-            links
-        };
+        if audio {
+            links.native = Some(if video {
+                &const { media_tables::<C>(NativeTables::DESKTOP_VIDEO) }
+            } else {
+                &const { media_tables::<C>(NativeTables::DESKTOP_AUDIO) }
+            });
+        }
         let admission = if C::NAMES.is_empty() && offline {
             links.admit_selected::<false>(&plan)?
         } else {

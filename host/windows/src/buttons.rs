@@ -65,21 +65,22 @@ impl Watch {
     }
 
     pub fn invoke(&self, id: Id) -> Option<Message> {
-        self.request(id, false)
+        self.request(false, |b| b.id == id)
     }
 
     pub fn focus(&self, id: Id) -> Option<Message> {
-        self.request(id, true)
+        self.request(true, |b| b.id == id)
     }
 
-    fn request(&self, id: Id, focus: bool) -> Option<Message> {
+    pub(super) fn request(&self, focus: bool, pick: impl Fn(&Button) -> bool) -> Option<Message> {
         let shown = self.shown.lock().unwrap();
+        let mut matching = shown.buttons.iter().filter(|b| pick(b));
+        let button = matching.next()?;
         let mut message = self.targets.capture(Input::Tick);
-        if message.version != shown.version
-            || !shown.buttons.iter().any(|b| b.id == id && b.enabled)
-        {
+        if !button.enabled || message.version != shown.version || matching.next().is_some() {
             return None;
         }
+        let id = button.id;
         message.button = Some(Request { id, focus });
         Some(message)
     }

@@ -1,0 +1,133 @@
+use super::isolated;
+
+use exact_windows::{run_with_calls, Answer, Calls, Sources};
+use std::time::{Duration, Instant};
+use windows::Win32::System::{StationsAndDesktops::*, Threading::GetCurrentThreadId};
+use windows_sys::{
+    core::w,
+    Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+struct App<const MODIFIED: bool, const GRANTED: bool>;
+
+impl<const M: bool, const G: bool> Calls for App<M, G> {
+    fn call(&mut self, _: &str, _: &[exact_plan::Value], _: Answer) {
+        unreachable!()
+    }
+}
+
+impl<const M: bool, const G: bool> Sources for App<M, G> {
+    const NAMES: &'static [&'static str] = &[];
+    const COMMAND_BUTTONS: bool = true;
+    const MANIFEST: Option<&'static str> = if G {
+        Some(r#"{"grants":["device.global-shortcuts"]}"#)
+    } else {
+        None
+    };
+    const GLOBAL_SHORTCUT: Option<&'static str> = Some(if M {
+        "Control+Shift+PrintScreen"
+    } else {
+        "PrintScreen"
+    });
+}
+
+fn run<const M: bool, const G: bool>() -> Result<(), String> {
+    let source = r#"component App:
+  state count = 0
+  action add:
+    count = count + 1
+  action step:
+    count = count + 10
+  view:
+    column:
+      head title=`Count ${count}`
+      button "Add" press=add aria-keyshortcuts="PrintScreen Control+Shift+PrintScreen" disabled=(count == 11)
+      button "Step" press=step aria-keyshortcuts="F5"
+      if count == 21:
+        button "Other" press=add aria-keyshortcuts="PrintScreen Control+Shift+PrintScreen"
+"#;
+    run_with_calls(contract::compile(source).unwrap(), App::<M, G>)
+}
+
+fn wait<T>(mut check: impl FnMut() -> Option<T>) -> T {
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(value) = check() {
+            return value;
+        }
+        assert!(Instant::now() < until, "private window did not settle");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+const MODIFIERS: u32 = MOD_CONTROL | MOD_SHIFT;
+
+unsafe fn reserve() -> bool {
+    RegisterHotKey(std::ptr::null_mut(), 2, MODIFIERS, VK_SNAPSHOT.into()) != 0
+}
+
+fn launch<const M: bool, const G: bool>() -> std::thread::JoinHandle<Result<(), String>> {
+    unsafe {
+        let owner = GetCurrentThreadId();
+        std::thread::spawn(move || {
+            SetThreadDesktop(GetThreadDesktop(owner).unwrap()).unwrap();
+            run::<M, G>()
+        })
+    }
+}
+
+fn refusal<const M: bool, const G: bool>() -> String {
+    let worker = launch::<M, G>();
+    wait(|| worker.is_finished().then_some(()));
+    worker.join().unwrap().unwrap_err()
+}
+
+fn background<const MODIFIED: bool>() {
+    let worker = launch::<MODIFIED, true>();
+    unsafe {
+        let hwnd = wait(|| {
+            let window = FindWindowW(w!("ExactWindow"), w!("Count 0"));
+            (!window.is_null()).then_some(window)
+        });
+        if MODIFIED {
+            assert!(!reserve());
+        }
+        ShowWindowAsync(hwnd, SW_HIDE);
+        wait(|| (IsWindowVisible(hwnd) == 0 && GetForegroundWindow() != hwnd).then_some(()));
+        let chord = (VK_SNAPSHOT as isize) << 16 | if MODIFIED { MODIFIERS as isize } else { 0 };
+        let post = |msg, id, key| assert_ne!(PostMessageW(hwnd, msg, id, key), 0);
+        let shown = |title| wait(|| (FindWindowW(w!("ExactWindow"), title) == hwnd).then_some(()));
+        post(WM_HOTKEY, 2, chord);
+        post(WM_HOTKEY, 1, chord | MOD_ALT as isize);
+        // The next ordinary shortcut is a barrier for both rejected messages.
+        post(WM_KEYDOWN, VK_F5.into(), 0);
+        shown(w!("Count 10"));
+        post(WM_HOTKEY, 1, chord);
+        shown(w!("Count 11"));
+        post(WM_HOTKEY, 1, chord);
+        post(WM_KEYDOWN, VK_F5.into(), 0);
+        shown(w!("Count 21"));
+        post(WM_HOTKEY, 1, chord);
+        post(WM_KEYDOWN, VK_F5.into(), 0);
+        shown(w!("Count 31"));
+        assert_eq!(IsWindowVisible(hwnd), 0);
+        post(WM_CLOSE, 0, 0);
+        wait(|| worker.is_finished().then_some(()));
+        worker.join().unwrap().unwrap();
+    }
+}
+
+#[test]
+fn seeded_global_print_screen_belongs_to_one_background_window() {
+    let _desktop = isolated::enter().unwrap();
+    let missing = refusal::<false, false>();
+    assert!(missing.contains("device.global-shortcuts"), "{missing}");
+    background::<false>();
+    background::<true>();
+    unsafe {
+        assert!(reserve());
+        let conflict = refusal::<true, true>();
+        assert_ne!(UnregisterHotKey(std::ptr::null_mut(), 2), 0);
+        assert!(conflict.contains("Control+Shift+PrintScreen"), "{conflict}");
+    }
+}
