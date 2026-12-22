@@ -13,7 +13,7 @@ pub(super) unsafe fn control_key(msg: &MSG) -> bool {
 }
 
 impl Window {
-    pub(super) unsafe fn attach_menu(&self, items: Vec<MenuItem>, revision: u64) -> Result<()> {
+    pub(super) unsafe fn attach_menu(&self, items: Menu, revision: u64) -> Result<()> {
         if items.len() > 0xf000 - FIRST {
             return Err(E_INVALIDARG.into());
         }
@@ -128,7 +128,6 @@ impl Window {
 pub(super) struct PushButton<T = ButtonId> {
     pub hwnd: HWND,
     pub id: T,
-
     pub(super) area: Cell<RECT>,
     font: Cell<HFONT>,
     typography: Cell<Option<(u32, f32)>>,
@@ -155,7 +154,6 @@ impl<T> PushButton<T> {
         Ok(Self {
             hwnd,
             id,
-
             area: Cell::default(),
             font: Cell::default(),
             typography: Cell::default(),
@@ -184,7 +182,7 @@ impl<T> PushButton<T> {
         let pad = (8. * view.scale()).ceil() as i32;
         let width = area.right - area.left - pad;
         let room = area.bottom - area.top - pad;
-        let text = HSTRING::from(caption);
+        let text = HSTRING::from(if height > base { caption } else { "" });
         loop {
             face.lfHeight = if height > base { -height } else { original };
             let font = CreateFontIndirectW(&face);
@@ -261,11 +259,8 @@ impl<T> Drop for PushButton<T> {
 
 impl Window {
     pub(super) fn button(&self, hwnd: HWND) -> Option<Rc<PushButton>> {
-        self.children()
-            .buttons
-            .iter()
-            .find(|b| b.hwnd == hwnd)
-            .cloned()
+        let children = self.children.borrow();
+        children.buttons.iter().find(|b| b.hwnd == hwnd).cloned()
     }
 
     pub(super) unsafe fn command(&self, w: WPARAM, l: LPARAM) -> Result<()> {

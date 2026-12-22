@@ -25,6 +25,14 @@ pub struct ButtonId {
     pub node: u32,
 }
 
+fn button_id(session: u64, node: u32, generation: u32) -> ButtonId {
+    ButtonId {
+        session,
+        generation,
+        node,
+    }
+}
+
 pub struct Button {
     pub id: ButtonId,
     pub index: usize,
@@ -60,10 +68,10 @@ impl Label {
 }
 
 /// Displayed button, destination, accessible caption and optional Control key.
-pub type MenuItem = (ButtonId, String, String, Option<u8>);
+pub type Menu = Arc<[(ButtonId, String, String, Option<u8>)]>;
 
 pub struct Page {
-    pub menu: Vec<MenuItem>,
+    pub menu: Option<Menu>,
     pub painted: Painted,
     pub content_height: i32,
     pub fields: Vec<Face>,
@@ -99,7 +107,7 @@ pub struct Form {
     fields: Vec<Mount>,
     buttons: Vec<(ButtonId, usize, u64)>,
     conditional: bool,
-    has_menu: bool,
+    menu: Option<Menu>,
     mounted: Option<u64>,
     shown: Option<u64>,
     desired: ((u32, u32), f32),
@@ -123,6 +131,18 @@ impl FormPlan {
         for name in self.computed_inputs {
             admit::check_input(host.root_string(&name).ok_or("expected a string state")?)?;
         }
+        // Fixed forms admit only literal placements, captions and shortcuts.
+        let menu = has_menu.then(|| {
+            let session = host.snapshot().header.session;
+            host.commands(admit::shortcut)
+                .into_iter()
+                .filter(|c| !c.placement.is_empty())
+                .map(|c| {
+                    let id = button_id(session, c.node, c.generation);
+                    (id, c.placement, c.title, c.keys.first().copied())
+                })
+                .collect()
+        });
         let mut form = Form {
             host,
             #[cfg(feature = "documents")]
@@ -132,7 +152,7 @@ impl FormPlan {
             fields: Vec::new(),
             buttons: Vec::new(),
             conditional,
-            has_menu,
+            menu,
             mounted: None,
             shown: None,
             desired: (size, 1.),
@@ -163,11 +183,7 @@ impl Form {
         for node in snap.reading_order() {
             let row = snap.item(node).unwrap().node;
             if Kind::of(row.kind) == Some(Kind::Button) {
-                let id = ButtonId {
-                    session: header.session,
-                    generation: row.generation,
-                    node,
-                };
+                let id = button_id(header.session, node, row.generation);
                 let since = self
                     .buttons
                     .iter()
@@ -386,11 +402,11 @@ impl Form {
         let mut painted = self.host.stage_with(|node, kind, area| {
             match kind {
                 Kind::Button => buttons.push(Button {
-                    id: ButtonId {
-                        session: snap.header.session,
-                        generation: snap.item(node).unwrap().node.generation,
+                    id: button_id(
+                        snap.header.session,
                         node,
-                    },
+                        snap.item(node).unwrap().node.generation,
+                    ),
                     index: fields.len() + buttons.len(),
                     area,
                     caption: snap.name(node).unwrap_or_default(),
@@ -457,24 +473,17 @@ impl Form {
         {
             return Err("the form changed its controls".into());
         }
-        let mut menu = Vec::new();
-        if self.has_menu {
-            let commands = self.host.commands(admit::shortcut);
-            let mut placed = commands
-                .into_iter()
-                .filter(|c| !c.placement.is_empty())
-                .peekable();
+        if let Some(menu) = &self.menu {
+            // Both lists follow the same button order checked above.
+            let mut placed = menu.iter().peekable();
             buttons.retain_mut(|b| {
-                b.index -= menu.len();
-                let Some(c) = placed.next_if(|c| c.node == b.id.node) else {
-                    return true;
-                };
-                menu.push((b.id, c.placement, c.title, c.keys.first().copied()));
-                false
+                b.index -= menu.len() - placed.len();
+                placed.next_if(|item| item.0 == b.id).is_none()
             });
+            let mut placed = menu.iter().peekable();
             painted
                 .controls
-                .retain(|c| !menu.iter().any(|m| m.0.node == c.node));
+                .retain(|c| placed.next_if(|item| item.0.node == c.node).is_none());
         }
         let (width, height) = self.size();
         let window = Rect {
@@ -522,7 +531,7 @@ impl Form {
             }
         }
         Ok(Page {
-            menu,
+            menu: self.menu.clone(),
             content_height,
             painted,
             fields,

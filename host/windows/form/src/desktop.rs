@@ -17,7 +17,7 @@ use button::PushButton;
 use display::Rect;
 use exact_windows::field::{wheel_lines, Control, FieldHost};
 use exact_windows_editor::{tsf::Contrast, Edit};
-use exact_windows_form::{Button, Face, FormPlan, MenuItem, Page};
+use exact_windows_form::{Button, Face, FormPlan, Menu, Page};
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
@@ -155,7 +155,7 @@ struct PaintReply {
     requested: bool,
     fields: Vec<Face>,
     buttons: Vec<Button>,
-    menu: Vec<MenuItem>,
+    menu: Option<Menu>,
     revision: u64,
     view: Option<Viewport>,
 }
@@ -296,7 +296,7 @@ enum Shutdown {
 }
 
 struct Window {
-    menu: std::cell::OnceCell<(Vec<MenuItem>, u64)>,
+    menu: std::cell::OnceCell<(Menu, u64)>,
     edit_target: Cell<Option<(HWND, exact_windows_editor::tsf::EditTarget)>>,
     hwnd: HWND,
     #[cfg(feature = "documents")]
@@ -549,11 +549,8 @@ impl Window {
     }
 
     fn field(&self, hwnd: HWND) -> Option<Rc<Control>> {
-        self.children()
-            .fields
-            .iter()
-            .find(|c| c.hwnd == hwnd)
-            .cloned()
+        let children = self.children.borrow();
+        children.fields.iter().find(|c| c.hwnd == hwnd).cloned()
     }
 
     unsafe fn move_to(&self, offset: i32) -> Result<()> {
@@ -638,8 +635,8 @@ impl Window {
         if !current {
             return Ok(());
         }
-        if !page.menu.is_empty() && self.menu.get().is_none() {
-            self.attach_menu(page.menu, page.revision)?;
+        if let (Some(menu), None) = (&page.menu, self.menu.get()) {
+            self.attach_menu(menu.clone(), page.revision)?;
             return self.request_paint();
         }
         let mut bar = scroll_info(self.hwnd);

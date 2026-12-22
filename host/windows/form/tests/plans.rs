@@ -566,24 +566,20 @@ fn seeded_menu_only_app_routes_standard_placements() {
       button "Save" -exact-menu="file" aria-keyshortcuts="Mod+S" press=save
       text (saved == 0 ? "Draft" : "Saved")
 "#;
-    for style in [r##"background-color="#123456""##, "width=10 height=36"] {
-        let mixed = format!(
-            r#"{source}      button "Page" press=save {style}
-"#
-        );
+    for mixed in [
+        format!(r##"{source}      button "Page" press=save background-color="#123456""##),
+        format!(r#"{source}      button "Page" press=save width=10 height=36"#),
+        format!(r#"{source}      button "Page" press=save"#),
+        source.replace("column:", r#"scroll width="100%" height="100%":"#),
+    ] {
         let bytes = contract::compile(&mixed).unwrap().encode();
-        match AppPlan::decode(&bytes, "/").unwrap() {
-            AppPlan::Display(plan) => {
-                let mut display =
-                    exact_windows::Display::open(&plan, (640, 480), 96, || {}).unwrap();
-                display
-                    .dispatch(exact_windows::Input::Expose, |f, _| Ok(f))
-                    .unwrap();
-            }
-            AppPlan::Form(plan) => {
-                plan.open((640, 480)).unwrap().stage().unwrap();
-            }
-        }
+        let AppPlan::Display(plan) = AppPlan::decode(&bytes, "/").unwrap() else {
+            panic!("expected the display runner for {mixed}")
+        };
+        let mut display = exact_windows::Display::open(&plan, (640, 480), 96, || {}).unwrap();
+        display
+            .dispatch(exact_windows::Input::Expose, |f, _| Ok(f))
+            .unwrap();
     }
     for dest in ["app", "file", "edit", "view", "help", "about"] {
         let bytes = contract::compile(&source.replace("file", dest))
@@ -595,7 +591,7 @@ fn seeded_menu_only_app_routes_standard_placements() {
         let mut form = plan.open((640, 480)).unwrap();
         let page = form.stage().unwrap();
         assert!(page.buttons.is_empty());
-        let (id, group, label, key) = &page.menu[0];
+        let (id, group, label, key) = &page.menu.as_ref().unwrap()[0];
         assert_eq!(
             (group.as_str(), label.as_str(), *key),
             (dest, "Save", Some(b'S'))
@@ -620,7 +616,7 @@ fn seeded_menu_press_reads_the_draft() {
     let mut form = load(&src).unwrap();
     let page = form.stage().unwrap();
     assert!(page.buttons.is_empty());
-    let [(id, group, label, key)] = &page.menu[..] else {
+    let Some([(id, group, label, key)]) = page.menu.as_deref() else {
         panic!("expected one command")
     };
     assert_eq!(
@@ -634,6 +630,10 @@ fn seeded_menu_press_reads_the_draft() {
     form.present(page.painted).unwrap();
     form.edit(doc.replace(0..0, "4").unwrap().unwrap()).unwrap();
     let pending = form.stage().unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        page.menu.as_ref().unwrap(),
+        pending.menu.as_ref().unwrap()
+    ));
     form.press(*id, shown).unwrap();
     assert!(form.present(pending.painted).unwrap());
     assert!(form
@@ -642,6 +642,33 @@ fn seeded_menu_press_reads_the_draft() {
         .labels
         .iter()
         .any(|l| l.text == "Reviewing party of 4"));
+}
+
+#[test]
+fn seeded_nested_menu_keeps_the_first_shortcut_and_page_order() {
+    let src = include_str!("../contact.contract").replace(
+        r#"button "Review" press=review"#,
+        r#"column:
+          button "First" -exact-menu="app" aria-keyshortcuts="Ctrl+s" press=review
+        button "Review" press=review width="6rem" height="1.875rem"
+        button "Last" -exact-menu="file" aria-keyshortcuts="Mod+S" press=review"#,
+    );
+    let page = load(&src).unwrap().stage().unwrap();
+    let Some([first, last]) = page.menu.as_deref() else {
+        panic!("expected two menu commands")
+    };
+    assert_eq!((first.2.as_str(), first.3), ("First", Some(b'S')));
+    assert_eq!((last.2.as_str(), last.3), ("Last", None));
+    let [button] = &page.buttons[..] else {
+        panic!("expected one page button")
+    };
+    assert_eq!((button.caption.as_str(), button.index), ("Review", 4));
+    assert_eq!(page.painted.controls.len(), 5);
+    assert_eq!(page.painted.controls[4].node, button.id.node);
+    assert!(!page
+        .labels
+        .iter()
+        .any(|l| matches!(l.text.as_str(), "First" | "Last")));
 }
 
 #[test]
@@ -685,6 +712,11 @@ fn seeded_buttons_require_a_fixed_caption_and_a_local_action() {
         ("reviewed = guests", "guests = amount", "live field"),
         ("press=review", "press=count(\"2\")", "without arguments"),
         ("press=review", "disabled=true press=review", "button"),
+        (
+            "press=review",
+            r#"-exact-menu="file" aria-keyshortcuts="Mod+Shift+S" press=review"#,
+            "Mod+letter",
+        ),
         ("\"Review\" press", "guests press", "caption"),
         ("width=\"6rem\"", "width=10", "inside the window"),
         (
@@ -948,6 +980,11 @@ fn seeded_conditional_admission_checks_inactive_controls() {
             "distinct",
         ),
         ("nav = back(nav)", "reminder = destination", "live field"),
+        (
+            r#"button "Hide reminder""#,
+            r#"button "Hide reminder" -exact-menu="view""#,
+            "plain button",
+        ),
         (
             "button \"Hide reminder\"",
             "for name in [\"one\", \"two\"] key=name:\n          button \"Hide reminder\"",
