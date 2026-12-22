@@ -304,7 +304,7 @@ impl Form {
         let node = field.field.node;
         if self.document.is_some()
             || self.shown.is_some()
-            || self.conditional
+            || self.regions_at.is_some()
             || !self.buttons.is_empty()
             || !field.multiline
             || field.read_only

@@ -6303,7 +6303,7 @@ as well as [local light overrides and transparent labels](../host/windows/form/t
 3. **Pay for what you use (P9):** Tray icon, global shortcuts, WebView2 hosting, and heavy text-editor services link only when the app's **generated reachability set** (plan, data code, and declared update envelope; `LLP 1172.006` E8, `LLP 1172.014` E7) reaches them.
 4. **Incremental scene-fed UI Automation:** UI Automation updates derive from `exact3`'s scene change receipts, item-keyed identities (`LLP 1172.015` E3, E6, E7), the window-thread live editing store (`D2`), and the displayed scroll offset (`D4`). Conformance is checked semantically against a hand-built Fluent screen and ARIA-AT (internal scene layout nodes and UIA elements are not 1:1). Whether M3 Windows keeps `accesskit-windows` directly (dropping `accesskit_winit`) or writes a direct on-demand UIA provider over `Snapshot` is Open Question 1.
 
-The private [Windows form runner](../host/windows/form/src/desktop/button.rs)
+With `apps`, the private [Windows form runner](../host/windows/form/src/desktop/button.rs)
 uses a [native menu bar](https://learn.microsoft.com/en-us/windows/win32/menurc/using-menus)
 for fixed plans with declared menu buttons, including plans without fields.
 Without fields, use the bar only when every button has a menu placement
@@ -6315,8 +6315,10 @@ The window owns the bar, keyboard navigation and accessible menu items.
 Keep buttons in declaration order within File (including `app`), Edit,
 View and Help (including `about`). Omit empty menus. The button keeps its
 layout box but has no child window, tab stop or separate page caption.
-Accept one Control or Mod letter per command. The first claimant owns the
-chord and replaces the corresponding built-in Edit command.
+Accept one Control or Mod letter per command. Offer the key to the focused
+editor first. The first declared claimant owns the remaining shortcut and
+replaces the corresponding built-in item in the Edit menu. Without `apps`,
+refuse declared menus and omit their commands and native bar from the build.
 
 Send app commands through the displayed button queue after flushing the
 focused editor. For Undo, Redo, Cut, Copy, Paste and Select All, share the

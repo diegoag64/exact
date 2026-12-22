@@ -16,8 +16,10 @@ use crate::delivery::{Event, Queue, Viewport, TURN};
 use button::PushButton;
 use display::Rect;
 use exact_windows::field::{wheel_lines, Control, FieldHost};
-use exact_windows_editor::{tsf::Contrast, Edit};
-use exact_windows_form::{Button, Face, FormPlan, Menu, Page};
+use exact_windows_editor::{tsf::Contrast, Edit, Field};
+#[cfg(feature = "apps")]
+use exact_windows_form::Menu;
+use exact_windows_form::{Button, Face, FormPlan, Page};
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
@@ -155,6 +157,7 @@ struct PaintReply {
     requested: bool,
     fields: Vec<Face>,
     buttons: Vec<Button>,
+    #[cfg(feature = "apps")]
     menu: Option<Menu>,
     revision: u64,
     view: Option<Viewport>,
@@ -188,15 +191,11 @@ fn engine(
                             #[cfg(feature = "documents")]
                             saves.changed();
                         }
-                        Event::Submit(field, displayed, revision)
-                            if form.accepts_field(field, displayed) =>
-                        {
-                            form.submit(field, displayed, revision)?
+                        Event::Submit(id, rev, edit) if form.accepts_field(id, rev) => {
+                            form.submit(id, rev, edit)?
                         }
-                        Event::Press(button, displayed)
-                            if form.accepts_button(button, displayed) =>
-                        {
-                            form.press(button, displayed)?
+                        Event::Press(id, rev) if form.accepts_button(id, rev) => {
+                            form.press(id, rev)?
                         }
                         Event::Edit(_) | Event::Press(..) | Event::Submit(..) => (),
                         Event::Back => form.back()?,
@@ -239,20 +238,19 @@ fn engine(
             // Retire the engine revision at its original size. Only a
             // copied page may advance the fields on the window thread.
             let stale = form.present(page.painted)?;
-            if published
-                .send(PaintReply {
-                    #[cfg(feature = "documents")]
-                    notice: saves.notice.take(),
-                    requested,
-                    content_height: page.content_height,
-                    fields: page.fields,
-                    buttons: page.buttons,
-                    menu: page.menu,
-                    revision: page.revision,
-                    view: displayed,
-                })
-                .is_err()
-            {
+            let reply = PaintReply {
+                #[cfg(feature = "documents")]
+                notice: saves.notice.take(),
+                requested,
+                content_height: page.content_height,
+                fields: page.fields,
+                buttons: page.buttons,
+                #[cfg(feature = "apps")]
+                menu: page.menu,
+                revision: page.revision,
+                view: displayed,
+            };
+            if published.send(reply).is_err() {
                 break;
             }
             unsafe {
@@ -296,7 +294,9 @@ enum Shutdown {
 }
 
 struct Window {
+    #[cfg(feature = "apps")]
     menu: std::cell::OnceCell<(Menu, u64)>,
+    #[cfg(any(feature = "apps", feature = "documents"))]
     edit_target: Cell<Option<(HWND, exact_windows_editor::tsf::EditTarget)>>,
     hwnd: HWND,
     #[cfg(feature = "documents")]
@@ -330,15 +330,9 @@ struct Window {
 }
 
 unsafe fn position(hwnd: HWND, r: RECT, flags: SET_WINDOW_POS_FLAGS) -> Result<()> {
-    SetWindowPos(
-        hwnd,
-        None,
-        r.left,
-        r.top,
-        r.right - r.left,
-        r.bottom - r.top,
-        SWP_NOZORDER | SWP_NOACTIVATE | flags,
-    )
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE | flags;
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    SetWindowPos(hwnd, None, r.left, r.top, w, h, flags)
 }
 
 impl FieldHost for Window {
@@ -350,18 +344,14 @@ impl FieldHost for Window {
         self.post(Event::Edit(edit))
     }
 
-    fn submit(
-        &self,
-        field: exact_windows_editor::Field,
-        displayed: u64,
-        revision: u64,
-    ) -> Result<()> {
+    fn submit(&self, field: Field, displayed: u64, revision: u64) -> Result<()> {
         self.post(Event::Submit(field, displayed, revision))
     }
 
     unsafe fn focused(&self, hwnd: HWND) -> Result<()> {
         #[cfg(feature = "format-bar")]
         self.clear_tool_target();
+        #[cfg(any(feature = "apps", feature = "documents"))]
         self.edit_target.take();
         self.last.set(hwnd);
         self.reveal()
@@ -432,7 +422,9 @@ impl Window {
         Self {
             hwnd,
             routed,
+            #[cfg(feature = "apps")]
             menu: Default::default(),
+            #[cfg(any(feature = "apps", feature = "documents"))]
             edit_target: Cell::default(),
             #[cfg(feature = "documents")]
             document,
@@ -514,7 +506,7 @@ impl Window {
     }
 
     unsafe fn back_key(&self, msg: &MSG) -> Result<bool> {
-        if !self.routed {
+        if !cfg!(feature = "apps") || !self.routed {
             return Ok(false);
         }
         match (msg.message, VIRTUAL_KEY(msg.wParam.0 as u16)) {
@@ -635,6 +627,7 @@ impl Window {
         if !current {
             return Ok(());
         }
+        #[cfg(feature = "apps")]
         if let (Some(menu), None) = (&page.menu, self.menu.get()) {
             self.attach_menu(menu.clone(), page.revision)?;
             return self.request_paint();
@@ -801,11 +794,8 @@ impl Window {
 
     unsafe fn change_text_size(&self, scale: f32) -> Result<()> {
         if (1.0..=2.25).contains(&scale) && Viewport::read(self.hwnd)?.text_scale != scale {
-            SetPropW(
-                self.hwnd,
-                TEXT_SCALE,
-                Some(HANDLE(scale.to_bits() as usize as _)),
-            )?;
+            let bits = HANDLE(scale.to_bits() as usize as _);
+            SetPropW(self.hwnd, TEXT_SCALE, Some(bits))?;
             let dpi = GetDpiForWindow(self.hwnd);
             for field in &self.children().fields {
                 field.fit_text(scale, dpi, field.area.get())?;
@@ -871,6 +861,7 @@ impl Window {
             WM_COMMAND if self.document && l.0 == 0 && w.0 <= u16::MAX as usize => {
                 self.document_command(VIRTUAL_KEY(w.0 as u16))?;
             }
+            #[cfg(feature = "apps")]
             WM_INITMENUPOPUP
                 if self.menu.get().is_some()
                     && l.0 >> 16 == 0
@@ -879,6 +870,7 @@ impl Window {
             {
                 self.prepare_edit(HMENU(w.0 as _))?
             }
+            #[cfg(feature = "apps")]
             WM_COMMAND if self.menu.get().is_some() && l.0 == 0 => self.menu_command(w.0)?,
             WM_COMMAND => self.command(w, l)?,
             WM_VSCROLL if l.0 == 0 => self.scroll(SCROLLBAR_COMMAND(w.0 as u16 as i32))?,
@@ -905,7 +897,8 @@ impl Window {
                     h: 446,
                     ..Default::default()
                 });
-                let menu = !GetMenu(hwnd).is_invalid();
+                let menu = cfg!(any(feature = "apps", feature = "documents"))
+                    && !GetMenu(hwnd).is_invalid();
                 let style = WS_OVERLAPPEDWINDOW;
                 AdjustWindowRectExForDpi(&mut r, style, menu, Default::default(), view.dpi)?;
                 (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT {
@@ -1107,9 +1100,6 @@ unsafe fn pump<T>(window: &Window, worker: &thread::JoinHandle<T>) -> Result<()>
         if window.outline_key(&msg)? {
             continue;
         }
-        if window.menu_key(&msg)? {
-            continue;
-        }
         if let Some(field) = window.field(msg.hwnd) {
             if window.field_key(&field, &msg)? {
                 continue;
@@ -1125,6 +1115,10 @@ unsafe fn pump<T>(window: &Window, worker: &thread::JoinHandle<T>) -> Result<()>
                 continue;
             }
         } else if window.button_key(&msg)? {
+            continue;
+        }
+        #[cfg(feature = "apps")]
+        if window.menu_key(&msg)? {
             continue;
         }
         if window.page_key(&msg)? || window.back_key(&msg)? {

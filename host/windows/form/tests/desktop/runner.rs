@@ -153,7 +153,7 @@ unsafe fn exercise(desktop: &HSTRING) -> Result<()> {
     );
     let menu = format!(
         r#"{menu}
-        button "Copy draft" -exact-menu="edit" aria-keyshortcuts="Control+C" press=review
+        button "Review again" -exact-menu="edit" aria-keyshortcuts="Control+Y" press=review
         button "Zoom" -exact-menu="view" press=review
         button "About" -exact-menu="about" press=review
 "#
@@ -190,7 +190,7 @@ unsafe fn exercise(desktop: &HSTRING) -> Result<()> {
     let file = GetSubMenu(bar, 0);
     let edit = GetSubMenu(bar, 1);
     assert_eq!(GetMenuItemCount(Some(edit)), 6);
-    assert_eq!(GetMenuState(edit, WM_COPY, MF_BYCOMMAND), u32::MAX);
+    assert_ne!(GetMenuState(edit, WM_COPY, MF_BYCOMMAND), u32::MAX);
     let mut text = [0; 80];
     let n = GetMenuStringW(file, 0, Some(&mut text), MF_BYPOSITION);
     assert_eq!(
@@ -253,8 +253,12 @@ unsafe fn exercise(desktop: &HSTRING) -> Result<()> {
     let saved = keys;
     keys[VK_CONTROL.0 as usize] = 0x80;
     SetKeyboardState(&keys)?;
-    key(root, input, WM_KEYDOWN, VK_C, 1)?;
-    until("Ctrl+C override restores draft", || {
+    key(root, input, WM_KEYDOWN, VK_Y, 1)?;
+    until("Ctrl+Y redoes the focused edit", || {
+        (value.CurrentValue().ok()?.to_string() == "new").then_some(())
+    });
+    key(root, input, WM_KEYDOWN, VK_S, 1)?;
+    until("Ctrl+S restores draft", || {
         (heading() == draft).then_some(())
     });
     SetKeyboardState(&saved)?;

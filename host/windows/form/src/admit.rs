@@ -10,12 +10,12 @@ use std::collections::BTreeSet;
 pub(super) const LINKS: Links = Links {
     data: None,
     fetches: None,
-    regions: if cfg!(feature = "apps") {
+    regions: if APPS {
         exact_core_link::dynamic(StyleColumn::Neutral).regions
     } else {
         None
     },
-    routes: if cfg!(feature = "apps") {
+    routes: if APPS {
         Some(exact_core_plan::ROUTES)
     } else {
         None
@@ -54,10 +54,11 @@ fn decode_plan(bytes: &[u8]) -> Result<Plan, String> {
         .map_err(|e| format!("rebuild with contract build --target windows: {e:?}"))
 }
 
+const APPS: bool = cfg!(feature = "apps");
 const GROUPS: [&str; 6] = ["file", "app", "edit", "view", "help", "about"];
 
 pub(super) fn has_menu(plan: &Plan) -> bool {
-    plan.regions.is_empty()
+    APPS && plan.regions.is_empty()
         && exact_core_plan::native_tables::node_has(plan, NodeType::Control, PropId::MenuPlacement)
 }
 
@@ -106,7 +107,7 @@ impl FormPlan {
             return Err("use a form without embedded components".into());
         }
         if !plan.regions.is_empty() {
-            if !cfg!(feature = "apps") || !matches!(entry, Entry::App(_)) {
+            if !APPS || !matches!(entry, Entry::App(_)) {
                 return Err("use a fixed form or enable apps for conditional regions".into());
             }
             if plan
@@ -119,7 +120,7 @@ impl FormPlan {
         }
         let embedded = matches!(entry, Entry::Profile);
         let url = match entry {
-            Entry::App(url) if cfg!(feature = "apps") && plan.router.is_some() => Some(url.into()),
+            Entry::App(url) if APPS && plan.router.is_some() => Some(url.into()),
             _ if plan.router.is_some() || !plan.routes.is_empty() => {
                 return Err("open a routed form with the apps feature".into());
             }
@@ -139,13 +140,14 @@ impl FormPlan {
         {
             return Err("use local state without services, commands, timers or persistence".into());
         }
+        let markdown = cfg!(feature = "markdown");
         let mut slots = BTreeSet::new();
         let mut actions = BTreeSet::new();
         let mut fields = 0;
         let mut menu_only = true;
         let mut buttons = 0;
         let mut captions = BTreeSet::new();
-        let mut computed_inputs = Vec::new();
+        let mut inputs = Vec::new();
         for node in plan.nodes.iter() {
             menu_only &= node.node_type != NodeType::ScrollView as u8;
             fields += usize::from(node.node_type == NodeType::TextInput as u8);
@@ -161,14 +163,9 @@ impl FormPlan {
                 actions.insert(action);
                 menu_only &= placed;
                 buttons += 1;
-            } else if let Some(slot) = field_slot(
-                &plan,
-                node,
-                embedded,
-                cfg!(feature = "markdown"),
-                &mut actions,
-                &mut computed_inputs,
-            )? {
+            } else if let Some(slot) =
+                field_slot(&plan, node, embedded, markdown, &mut actions, &mut inputs)?
+            {
                 if !slots.insert(slot) {
                     return Err("use a distinct state slot for each field".into());
                 }
@@ -188,7 +185,7 @@ impl FormPlan {
             plan,
             fields,
             buttons,
-            computed_inputs,
+            computed_inputs: inputs,
         })
     }
 }
@@ -227,6 +224,9 @@ fn button_action(plan: &Plan, node: NodesRow) -> Result<(exact_plan::ActionsId, 
         match PropId::from_wire(b.id) {
             Some(PropId::Type) if literal == Some("button") => button = true,
             Some(PropId::AccessibilityRole) if literal == Some("button") => (),
+            Some(PropId::MenuPlacement | PropId::AccessibilityKeyShortcuts) if !APPS => {
+                return Err("enable apps for fixed form menus".into());
+            }
             Some(PropId::MenuPlacement) if plan.regions.is_empty() => placement = Some(literal),
             Some(PropId::AccessibilityKeyShortcuts) => key = Some(literal.and_then(shortcut)),
             Some(PropId::Id | PropId::TestId) if literal.is_some() => (),

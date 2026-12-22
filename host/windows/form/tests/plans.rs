@@ -555,6 +555,7 @@ fn seeded_enter_reads_the_draft_between_edits_while_paint_waits() {
         .any(|l| l.text == "Reviewing party of 5"));
 }
 
+#[cfg(feature = "apps")]
 #[test]
 fn seeded_menu_only_app_routes_standard_placements() {
     let source = r#"component App:
@@ -607,6 +608,7 @@ fn seeded_menu_only_app_routes_standard_placements() {
     }
 }
 
+#[cfg(feature = "apps")]
 #[test]
 fn seeded_menu_press_reads_the_draft() {
     let src = include_str!("../contact.contract").replace(
@@ -644,6 +646,18 @@ fn seeded_menu_press_reads_the_draft() {
         .any(|l| l.text == "Reviewing party of 4"));
 }
 
+#[cfg(not(feature = "apps"))]
+#[test]
+fn seeded_menu_requires_the_app_runner() {
+    let source = include_str!("../contact.contract")
+        .replace("press=review", r#"-exact-menu="file" press=review"#);
+    assert_eq!(
+        load(&source).err().as_deref(),
+        Some("enable apps for fixed form menus")
+    );
+}
+
+#[cfg(feature = "apps")]
 #[test]
 fn seeded_nested_menu_keeps_the_first_shortcut_and_page_order() {
     let src = include_str!("../contact.contract").replace(
@@ -715,7 +729,11 @@ fn seeded_buttons_require_a_fixed_caption_and_a_local_action() {
         (
             "press=review",
             r#"-exact-menu="file" aria-keyshortcuts="Mod+Shift+S" press=review"#,
-            "Mod+letter",
+            if cfg!(feature = "apps") {
+                "Mod+letter"
+            } else {
+                "enable apps"
+            },
         ),
         ("\"Review\" press", "guests press", "caption"),
         ("width=\"6rem\"", "width=10", "inside the window"),

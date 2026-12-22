@@ -517,6 +517,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
             content_height: page.content_height,
             fields: page.fields,
             buttons: page.buttons,
+            #[cfg(feature = "apps")]
             menu: page.menu,
             revision: page.revision,
             view,
@@ -848,6 +849,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
             content_height: page.content_height,
             fields: page.fields,
             buttons: page.buttons,
+            #[cfg(feature = "apps")]
             menu: page.menu,
             revision: displayed,
             view: Some(view),

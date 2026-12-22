@@ -1,19 +1,24 @@
 //! Keep one native button for the lifetime of each fixed press target.
 use super::*;
 use exact_windows_form::ButtonId;
-use windows_core::{Owned, HSTRING};
+use windows_core::HSTRING;
 
 // Keep application IDs separate from field commands and the system menu.
+#[cfg(feature = "apps")]
 const FIRST: usize = 0x1000;
 
+#[cfg(any(feature = "apps", feature = "documents"))]
 pub(super) unsafe fn control_key(msg: &MSG) -> bool {
     msg.message == WM_KEYDOWN
         && GetKeyState(VK_CONTROL.0.into()) < 0
         && GetKeyState(VK_MENU.0.into()) >= 0
 }
 
+#[cfg(any(feature = "apps", feature = "documents"))]
 impl Window {
+    #[cfg(feature = "apps")]
     pub(super) unsafe fn attach_menu(&self, items: Menu, revision: u64) -> Result<()> {
+        use windows_core::Owned;
         if items.len() > 0xf000 - FIRST {
             return Err(E_INVALIDARG.into());
         }
@@ -65,10 +70,9 @@ impl Window {
         };
         #[cfg(feature = "documents")]
         if self.document {
-            let enabled = if let Some(f) = active {
-                !f.store().is_read_only() && f.store().markdown()?.is_some()
-            } else {
-                false
+            let enabled = match active {
+                Some(f) => !f.store().is_read_only() && f.store().markdown()?.is_some(),
+                None => false,
             };
             for (id, _) in Control::markdown_commands() {
                 let _ = EnableMenuItem(popup, id, if enabled { MF_ENABLED } else { MF_GRAYED });
@@ -81,6 +85,7 @@ impl Window {
         Ok(())
     }
 
+    #[cfg(feature = "apps")]
     pub(super) unsafe fn menu_command(&self, id: usize) -> Result<()> {
         let (items, displayed) = self.menu.get().unwrap();
         if self.closing() {
@@ -108,6 +113,7 @@ impl Window {
         Ok(())
     }
 
+    #[cfg(feature = "apps")]
     pub(super) unsafe fn menu_key(&self, msg: &MSG) -> Result<bool> {
         let Some((items, _)) = self.menu.get() else {
             return Ok(false);

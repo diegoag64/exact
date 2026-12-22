@@ -1,9 +1,9 @@
-check = "cargo test -p exact-windows-form --features documents"
-measured_ms = 921
-budget_ms = 1900
-readings_ms = [921, 848, 874, 876, 858]
+check = "cargo test -p exact-windows-form --features apps,documents"
+measured_ms = 1244
+budget_ms = 2500
+readings_ms = [1244, 1200, 1216, 1176, 1179]
 
 gate = true
 package = "exact-windows-form"
 paths = ["host/windows", "host/linux/src", "apps/notes/document"]
-reason = "Reopen a Markdown note, refuse conflicting saves and check both field policies. Reject stale, foreign and repeated edits and keep password ink out of the background painter."
+reason = "Check fixed menu commands, shortcut ownership and draft delivery. Reopen a Markdown note, refuse conflicting saves and check both field policies. Reject stale, foreign and repeated edits and keep password ink out of the background painter."
