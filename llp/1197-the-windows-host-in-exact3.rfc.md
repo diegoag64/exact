@@ -6625,6 +6625,15 @@ UTF-16 caret position against the original notes.
 
 ### D6. Windows delivery, per-user packaging, unified CRT policy, Windows 10 floor, and durable-storage gate
 
+For a development build of [Hello](../apps/hello/app.contract), embed
+the compiled plan and Windows compatibility manifest in one executable.
+Before replacing the previous build, ask the executable to admit its plan
+and compare the returned bytes with a fresh compilation of the input.
+A failed compilation, mismatch or locked destination leaves the previous
+executable in place. Check the package alone on a clean machine by opening
+it from an unrelated directory and reading ?Hello world? in the window.
+This unsigned build has no installer, update store or release qualification.
+
 The private [Notes document](../apps/notes/document/app.contract) uses
 one fixed textarea. Build the [Notes executable](../host/windows/form/src/notes.rs)
 with its editor and search plans. Check both with the same admission

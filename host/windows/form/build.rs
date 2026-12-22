@@ -4,7 +4,7 @@ mod build_input;
 mod manifest;
 
 fn main() {
-    manifest::main();
+    manifest::embed("../Exact.manifest");
     bake("profile", "host/windows/form/app");
     #[cfg(feature = "note-search")]
     bake("search", "apps/notes/document/search");

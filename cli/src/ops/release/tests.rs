@@ -184,3 +184,57 @@ fn seeded_development_publication() {
     }
     assert!(fixture.wait().unwrap().success() && published);
 }
+
+#[test]
+fn seeded_windows_publication_keeps_the_last_verified_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path();
+    let exe = out.join("Hello.exe");
+    let publish =
+        |bytes: &[u8], admitted: &[u8]| windows::publish_exe(out, bytes, b"current", admitted);
+    std::fs::write(&exe, b"previous").unwrap();
+    assert!(publish(b"candidate", b"stale").is_err());
+    assert_eq!(std::fs::read(&exe).unwrap(), b"previous");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = std::fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&exe)
+            .unwrap();
+        assert!(publish(b"candidate", b"current").is_err());
+        drop(held);
+        assert_eq!(std::fs::read(&exe).unwrap(), b"previous");
+    }
+    let artifact = publish(b"candidate", b"current").unwrap();
+    assert_eq!(artifact.revision, exact_toolchain::digest(b"candidate"));
+    assert_eq!(std::fs::read(&exe).unwrap(), b"candidate");
+    assert_eq!(out.read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn seeded_windows_inputs_reject_another_app_and_unsupported_resources() {
+    let root = tempfile::tempdir().unwrap();
+    let app = root.path().join("apps/hello");
+    let host = root.path().join("host/windows");
+    std::fs::create_dir_all(&host).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(host.join("hello.rs"), "").unwrap();
+    let input = |path: &Path| windows::input(root.path(), path);
+    assert!(input(root.path()).is_err());
+    let manifest = include_str!("../../../../apps/hello/app.json");
+    std::fs::write(app.join("app.json"), manifest).unwrap();
+    let source = app.join("app.contract");
+    std::fs::write(&source, "invalid").unwrap();
+    assert!(input(&app).unwrap_err().contains("app.contract:"));
+    std::fs::write(source, include_str!("../../../../apps/hello/app.contract")).unwrap();
+    assert!(!input(&app).unwrap().is_empty());
+    let mut store: serde_json::Value = serde_json::from_str(manifest).unwrap();
+    store["deploy"]["store"]["windows"] = json!("1");
+    std::fs::write(app.join("app.json"), store.to_string()).unwrap();
+    assert!(input(&app).unwrap_err().contains("app.json"));
+    std::fs::write(app.join("app.json"), manifest).unwrap();
+    std::fs::write(app.join("app.ts"), "").unwrap();
+    assert!(input(&app).is_err());
+}
