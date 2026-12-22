@@ -1,4 +1,4 @@
-use super::{emit_for_with_sites, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
+use super::{link_product, Admission, AdmissionHost, StyleColumn, DYNAMIC_LITERAL_COLOURS};
 use exact_core_plan::{AdmissionSite, BindingKey};
 use exact_kernel_style::StyleId;
 use exact_plan::{BindingsId, BindingsRow, EventKind::Scrolldragstart, Plan};
@@ -70,8 +70,7 @@ pub fn admit_appkit(p: &Plan, images: bool, native: bool, scene: bool) -> Result
         scene_admission: native.then_some(scene),
         host: AdmissionHost::AppKit,
     });
-    emit_for_with_sites::<false>(p, false, images, false, target, true, true, &mut Vec::new())
-        .map(drop)
+    link_product::<false>(p, false, images, false, target, true, true, &mut Vec::new()).map(drop)
 }
 
 /// Return the generated links and their property mask for archive selection.
@@ -80,15 +79,15 @@ pub fn emit_apple_with_sites(
     images: bool,
     tier2: bool,
     host: AdmissionHost,
-    scene: Option<bool>,
+    scene_admission: Option<bool>,
     dev: bool,
     gaps: &mut Vec<AdmissionSite>,
 ) -> Result<(String, u32), String> {
     let target = Some(NativeTarget {
-        scene_admission: scene,
         host,
+        scene_admission,
     });
-    emit_for_with_sites::<true>(p, false, images, tier2, target, true, dev, gaps)
+    link_product::<true>(p, false, images, tier2, target, true, dev, gaps)
         .map(|(src, _, mask)| (src, mask))
 }
 
@@ -344,17 +343,9 @@ pub(super) fn emit_for(
     colours: bool,
     dev: bool,
 ) -> Result<(String, bool), String> {
-    emit_for_with_sites::<true>(
-        p,
-        term,
-        images,
-        tier2,
-        target,
-        colours,
-        dev,
-        &mut Vec::new(),
-    )
-    .map(|(src, data, _)| (src, data))
+    let mut sites = Vec::new();
+    link_product::<true>(p, term, images, tier2, target, colours, dev, &mut sites)
+        .map(|(src, data, _)| (src, data))
 }
 
 pub(super) fn supports_open_paint(

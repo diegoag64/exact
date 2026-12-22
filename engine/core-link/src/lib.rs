@@ -490,7 +490,7 @@ fn selected(enabled: bool, link: &str) -> &str {
     }
 }
 
-fn emit_for_with_sites<const EMIT: bool>(
+fn link_product<const EMIT: bool>(
     p: &Plan,
     terminal_surface: bool,
     with_images: bool,

@@ -27,11 +27,6 @@ pub fn target_links(host: &str, plan: &Plan) -> (Links, AdmissionHost) {
 }
 
 impl SourceMap {
-    /// Whether this source map recorded any plain layout boxes that request scrolling.
-    pub fn has_scroll_boxes(&self) -> bool {
-        !self.parts().0.scroll_boxes.is_empty()
-    }
-
     /// Try each box in plan order. When an inspector reports only counts,
     /// two substitutions can trade one refusal for another.
     pub fn select_scroll_views<E: Eq>(&self, plan: &mut Plan, inspect: impl Fn(&Plan) -> E) {
