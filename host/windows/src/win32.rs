@@ -695,9 +695,7 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
         #[cfg(feature = "global-shortcuts")]
         WM_HOTKEY if hwnd == (*sender).hwnd && wparam == SHORTCUT_ID as usize => {
             if let Some((watch, key, _)) = (*sender).hotkey.as_ref().filter(|h| h.2 == lparam) {
-                if let Ok(event) = watch.request(crate::buttons::Action::Invoke, |b| {
-                    b.shortcuts.split_ascii_whitespace().any(|k| k == *key)
-                }) {
+                if let Some(event) = watch.shortcut(key) {
                     send(event);
                 }
             }

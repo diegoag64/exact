@@ -12,8 +12,26 @@ fn seeded_missing_grant_never_prompts_and_decline_never_authorizes() {
     let allowed = grants("captureScreens");
     assert!(Consent::authorize(&allowed, || false).is_err());
     let consent = Consent::authorize(&allowed, || true).unwrap();
-    let revoked = consent.start(&grants("record"), || panic!("unexpected capture"));
+    let revoked = consent.start(
+        &grants("record"),
+        || panic!("unexpected capture"),
+        |_| panic!("unexpected delivery"),
+    );
     assert_eq!(revoked.err().unwrap().code(), E_ACCESSDENIED);
+
+    let consent = Consent::authorize(&allowed, || true).unwrap();
+    let caller = thread::current().id();
+    let worker = consent
+        .start(
+            &allowed,
+            || Err(Error::from(E_FAIL)),
+            move |result| {
+                assert_ne!(caller, thread::current().id());
+                result.err().unwrap().code()
+            },
+        )
+        .unwrap();
+    assert_eq!(worker.join().unwrap(), E_FAIL);
 }
 
 #[test]

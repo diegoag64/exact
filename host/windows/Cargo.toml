@@ -46,7 +46,15 @@ path = "sheet/main.rs"
 required-features = ["sheet"]
 bench = false
 
+[[bin]]
+name = "exact-koma"
+bench = false
+path = "../../apps/koma/main.rs"
+required-features = ["koma"]
+
 [features]
+plain-app = ["dep:contract"]
+koma = ["global-shortcuts", "screen-capture", "dep:exact-grants", "plain-app"]
 global-shortcuts = ["button-access", "dep:serde_json", "windows-sys/Win32_System_Registry"]
 screen-capture = ["dep:exact-pkg-screen-capture"]
 follow-end = ["display/follow-end"]
@@ -111,7 +119,7 @@ player = [
     "windows-sys/Win32_System_SystemServices",
     "display/desktop-audio",
     "directwrite",
-    "dep:contract",
+    "plain-app",
     "dep:getrandom",
     "windows/Win32_Storage_FileSystem",
     "windows/Win32_System_WinRT",
@@ -182,7 +190,7 @@ files = [
     "list-seek",
     "copy-text",
     "directwrite",
-    "dep:contract",
+    "plain-app",
     "dep:exact-fs",
     "dep:exact-grants",
     "windows/Win32_Storage_FileSystem",

@@ -3,7 +3,7 @@
 #[path = "src/win32/compiler.rs"]
 mod compiler;
 
-#[cfg(any(feature = "files", feature = "player", feature = "script-file"))]
+#[cfg(any(feature = "plain-app", feature = "script-file"))]
 mod build_input;
 mod manifest;
 
@@ -18,11 +18,12 @@ fn main() {
     script("chat", ["conversationText", "embeddedPicture"], ["history"]);
     #[cfg(feature = "files")]
     plain("files", "files/app");
+    #[cfg(feature = "koma")]
+    plain("koma", "koma/app");
     #[cfg(feature = "player")]
-    {
-        plain("player", "player/app");
-        plain("review", "player/review");
-    }
+    plain("player", "player/app");
+    #[cfg(feature = "player")]
+    plain("review", "player/review");
     println!("cargo:rustc-check-cfg=cfg(exact_baked_quads)");
     println!("cargo:rerun-if-changed=src/win32/quads.hlsl");
     #[cfg(all(windows, feature = "quads"))]
@@ -35,7 +36,7 @@ fn main() {
     }
 }
 
-#[cfg(any(feature = "files", feature = "player"))]
+#[cfg(feature = "plain-app")]
 fn plain(name: &str, source: &str) {
     let path = format!("../../apps/{source}.contract");
     println!("cargo:rerun-if-changed={path}");

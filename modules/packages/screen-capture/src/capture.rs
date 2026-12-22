@@ -55,21 +55,33 @@ impl Consent {
 
     /// Call on the capture action. Present the overlay only after the worker succeeds.
     pub fn capture(self, current: &GrantSet) -> Result<JoinHandle<Result<Snapshot>>> {
-        self.start(current, desktop)
+        self.capture_with(current, std::convert::identity)
     }
 
-    fn start(
+    /// Deliver on the capture worker so the application can post its answer without waiting.
+    pub fn capture_with<T: Send + 'static>(
+        self,
+        current: &GrantSet,
+        deliver: impl FnOnce(Result<Snapshot>) -> T + Send + 'static,
+    ) -> Result<JoinHandle<T>> {
+        self.start(current, desktop, deliver)
+    }
+
+    fn start<T: Send + 'static>(
         self,
         current: &GrantSet,
         worker: fn() -> Result<Snapshot>,
-    ) -> Result<JoinHandle<Result<Snapshot>>> {
+        deliver: impl FnOnce(Result<Snapshot>) -> T + Send + 'static,
+    ) -> Result<JoinHandle<T>> {
         grant(current)?;
         thread::Builder::new()
             .spawn(move || {
-                unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
-                let result = worker();
-                unsafe { RoUninitialize() };
-                result
+                let result = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.and_then(|()| {
+                    let result = worker();
+                    unsafe { RoUninitialize() };
+                    result
+                });
+                deliver(result)
             })
             .map_err(|_| Error::new(E_FAIL, "Could not start the screen capture worker"))
     }

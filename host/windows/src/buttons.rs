@@ -103,13 +103,8 @@ pub struct Watch {
 impl Targets {
     /// Request the commands at the next presentation. Send Expose for an idle window.
     pub fn watch_buttons(&self) -> Watch {
-        let mut slot = self
-            .buttons
-            .0
-            .get_or_init(Default::default)
-            .shown
-            .lock()
-            .unwrap();
+        let readers = self.buttons.0.get_or_init(Default::default);
+        let mut slot = readers.shown.lock().unwrap();
         let shown = slot.upgrade().unwrap_or_default();
         *slot = Arc::downgrade(&shown);
         Watch {
@@ -180,6 +175,15 @@ impl Watch {
 
     pub fn invoke(&self, id: Id) -> Option<Message> {
         self.request(Action::Invoke, |b| b.id == id).ok()
+    }
+
+    /// Queue a unique, enabled shortcut from the current presentation.
+    #[cfg(feature = "global-shortcuts")]
+    pub fn shortcut(&self, key: &str) -> Option<Message> {
+        self.request(Action::Invoke, |b| {
+            b.shortcuts.split_ascii_whitespace().any(|k| k == key)
+        })
+        .ok()
     }
 
     pub fn focus(&self, id: Id) -> Option<Message> {
