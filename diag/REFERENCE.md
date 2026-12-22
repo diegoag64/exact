@@ -2090,7 +2090,7 @@ Release iOS builds require per-app catalogue linking. finding, error; emitted by
 Prebuilt iOS development hosts (`ios-dev-host`, `ios-sim-host`) serve
 development-flavor builds only. Every `--release` build across all five
 distribution profiles uses per-app dead-stripped catalogue linking on macOS
-with Xcode or a configured remote iOS host.
+with Xcode. On Windows, EXACT_REMOTE_IOS_HOST affects planning only.
 
 Failing input:
   --- app.contract

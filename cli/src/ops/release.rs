@@ -350,7 +350,8 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
     let device_signing = request.string("sign-identity").is_some();
     if cfg!(windows) && !planning && (device_signing || (sdk == SdkTarget::Device && !unsigned)) {
         let missing = Diagnostic::new(ids::BUILD_SIGNING_UNAVAILABLE, WINDOWS_IOS);
-        return Outcome::refused(vec![missing.lost("No iOS app bundle was produced.")]);
+        let fix = Fix::command("Inspect the iOS plan", Applicability::None, plan);
+        return Outcome::refused(vec![missing.fix(fix)]);
     }
     if device_signing && !cfg!(target_os = "macos") {
         return Outcome::refused(vec![signing_unavailable(current_target().tag())]);
@@ -803,7 +804,7 @@ fn build_mobile(
         let missing = match (platform, profile) {
             (ReleasePlatform::Ios, DistributionProfile::AppStore) => "Supply a prepared device archive from a Mac with --store-input and its approved digest with --expect.",
             (ReleasePlatform::Ios, DistributionProfile::AppDrop) => "An iOS release requires a per-app catalogue link. Check preview support with exact build ios --profile app-drop --plan --json. If a native binary is required, follow the ios-payload and appdrop steps in toolchain/guides/store.md on a Mac.",
-            (ReleasePlatform::Ios, _) => "Building an iOS release from source for this profile requires a per-app catalogue link.",
+            (ReleasePlatform::Ios, _) => "Building an iOS release from source for this profile requires a per-app catalogue link on macOS with Xcode.",
             (_, DistributionProfile::Play) => "Supply a Play module with --store-input and --expect.",
             _ => "The Android APK packager is unavailable.",
         };

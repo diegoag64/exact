@@ -554,9 +554,14 @@ fn windows_remote_ios_requires_a_worker() {
         refused["findings"][0]["message"],
         plan["result"]["blockers"][0]
     );
-    assert_eq!(
-        run(host, "build ios --release --plan")["result"]["state"],
-        "blocked"
+    let direct = run(host, "build ios --release --profile direct --plan");
+    assert_eq!(direct["result"]["state"], "blocked");
+    assert!(
+        direct["result"]["blockers"][0]
+            .as_str()
+            .unwrap()
+            .contains("macOS with Xcode"),
+        "{direct}"
     );
 }
 
