@@ -61,11 +61,11 @@ impl Tools {
                 BuildError::new("contract-ts-tools-missing", error.to_string())
             };
             let core = manifest(root).map_err(failure)?;
-            if core.parts.contains_key("typescript") {
+            if core.parts.contains_key("javascript") {
                 let app = env::current_dir()?;
                 let parts =
                     install_core_parts(root, &core, Use::Typescript, &app).map_err(failure)?;
-                return Self::resolve_in(&parts["typescript"].directory);
+                return Self::resolve_in(&parts["javascript"].directory);
             }
         }
         let rel = Path::new("exact/ts-tools").join(TOOLS_CACHE_SUBDIR);

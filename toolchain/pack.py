@@ -416,7 +416,7 @@ def stage_windows_typescript(tools, part):
     for path in (bundler, lib / "tsc.exe", lib / "lib.d.ts"):
         if not path.is_file():
             raise SystemExit(f"toolchain.typescript-missing: stage {path}")
-    (part / "bin").mkdir(parents=True)
+    (part / "bin").mkdir(parents=True, exist_ok=True)
     (part / "lib").mkdir()
     shutil.copyfile(bundler, part / "bin/esbuild.exe")
     for path in [lib / "tsc.exe", *lib.glob("lib*.d.ts")]:
@@ -542,6 +542,8 @@ def pack_staged(origin, stage, commit, core_target, executable, built_bootstrap,
     (core / "docs").mkdir()
     shutil.copyfile(ROOT / "cli/REFERENCE.md", core / "docs/REFERENCE.md")
     if core_target == WINDOWS_X64:
+        if tools := os.environ.get("EXACT_TOOLCHAIN_TS_TOOLS"):
+            stage_windows_typescript(Path(tools), javascript)
         for name, root in (("core", core), ("javascript", javascript)):
             try:
                 command(str(bootstrap), "verify-payload", name, target, str(root))
@@ -561,9 +563,6 @@ def pack_staged(origin, stage, commit, core_target, executable, built_bootstrap,
             raise SystemExit("toolchain.not-reproducible: two packs of the same prepared tree differ")
         return first
     inputs = {"javascript": javascript, "browser": browser, "web-motion": motion}
-    if core_target == WINDOWS_X64 and (tools := os.environ.get("EXACT_TOOLCHAIN_TS_TOOLS")):
-        inputs["typescript"] = stage / "typescript"
-        stage_windows_typescript(Path(tools), inputs["typescript"])
     if kit := os.environ.get("EXACT_ANDROID_KIT"):
         inputs["android-builder"] = stage / "android-builder"
         if core_target == WINDOWS_X64:

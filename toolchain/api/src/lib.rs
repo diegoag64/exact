@@ -127,7 +127,6 @@ pub struct Manifest {
 pub enum Component {
     Core,
     Javascript,
-    Typescript,
     Browser,
     WebMotion,
     WebBake,
@@ -146,7 +145,6 @@ impl Component {
         match name {
             "core" => Some(Self::Core),
             "javascript" => Some(Self::Javascript),
-            "typescript" => Some(Self::Typescript),
             "browser" => Some(Self::Browser),
             "web-motion" => Some(Self::WebMotion),
             "web-bake" => Some(Self::WebBake),
@@ -166,7 +164,6 @@ impl Component {
     pub fn validate_pack_target(self, target: &str) -> Result<ArtifactTarget> {
         let parsed = ArtifactTarget::parse(target)?;
         let valid = match self {
-            Self::Typescript => parsed == ArtifactTarget::Host(Target::WindowsX64),
             Self::AndroidBuilder => matches!(parsed, ArtifactTarget::Host(_)),
             Self::MacosHost => parsed == ArtifactTarget::Host(Target::MacArm64),
             Self::Core | Self::Javascript | Self::WebBake | Self::ManagedRust => {

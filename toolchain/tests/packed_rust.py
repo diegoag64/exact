@@ -87,21 +87,22 @@ def check_web_parts(root, origin, cache, record, env, publish):
 
     motion = record["parts"]["web-motion"]
     installed = cache / motion["hash"]
-    tools = record["parts"].get("typescript")
+    tools = record["parts"]["javascript"] if os.name == "nt" else None
     for name in ("hello", "shop"):
         site = root / (name + "-site")
         result = publish(sample(name), site, env)
         assert result.returncode == 0 and (site / "index.html").is_file(), result
         assert not installed.exists() and not (site / "motion.wasm").exists()
         assert "part=web-motion " not in result.stderr, result
+        assert "part=browser " not in result.stderr
         if tools:
             assert (cache / tools["hash"]).exists() == (name == "shop")
-            assert ("part=typescript " in result.stderr) == (name == "shop")
+            assert ("part=javascript " in result.stderr) == (name == "shop")
 
     if tools:
         (origin / (tools["hash"] + ".tar.gz")).unlink()
         result = publish(root / "shop", root / "shop-warm", env)
-        assert result.returncode == 0 and "part=typescript fetched_bytes=0 " in result.stderr, result
+        assert result.returncode == 0 and "part=javascript fetched_bytes=0 " in result.stderr, result
         (cache / tools["hash"] / "bin/esbuild.exe").write_bytes(b"damaged")
         result = publish(root / "shop", root / "shop-damaged", env)
         assert result.returncode != 0 and "toolchain.manifest-mismatch" in result.stdout, result
@@ -134,7 +135,7 @@ def check_web_parts(root, origin, cache, record, env, publish):
         assert (site / "motion.wasm").read_bytes() == (installed / "motion.wasm").read_bytes()
 
 
-def check_pack(origin, anchor=None):
+def check_pack(origin, anchor=None, previous=None):
     raw = (origin / "pack.json").read_bytes()
     record = json.loads(raw)
     head, tree = subprocess.check_output(
@@ -154,12 +155,16 @@ def check_pack(origin, anchor=None):
 
         if anchor:
             check_catalog(release, origin, anchor, env, raw, record)
+            if previous:
+                assert previous.read_bytes() != release.read_bytes()
+                check_catalog(previous, origin, anchor, env, raw, record)
+                release = previous
             source = origin
             origin = root / "origin"
             origin.mkdir()
             names = ["managed-rust", "web-bake", "web-motion"]
-            if "typescript" in record["parts"]:
-                names.append("typescript")
+            if os.name == "nt":
+                names.append("javascript")
             for part in [record] + [record["parts"][k] for k in names]:
                 assert len(part["hash"]) == 64 and set(part["hash"]) <= set("0123456789abcdef")
                 archive = part["hash"] + ".tar.gz"
@@ -182,9 +187,9 @@ def check_pack(origin, anchor=None):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3) or not __debug__:
-        raise SystemExit("usage: python -B toolchain/tests/packed_rust.py ORIGIN [ANCHOR] (assertions required)")
+    if len(sys.argv) not in (2, 3, 4) or not __debug__:
+        raise SystemExit("usage: python -B toolchain/tests/packed_rust.py ORIGIN [ANCHOR [PREVIOUS_BOOTSTRAP]] (assertions required)")
     check_pack(*(Path(arg).resolve() for arg in sys.argv[1:]))
     print("PASS packed Rust: cold, warm, relocated and edited publications")
-    if len(sys.argv) == 3:
+    if len(sys.argv) >= 3:
         print("PASS signed catalog, web parts, archive refusals and offline reuse")
