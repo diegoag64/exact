@@ -35,14 +35,11 @@ pub(crate) fn run(plan: &Plan, parse: &mut dyn FnMut()) {
 
 pub(crate) fn bind(plan: &Plan) -> theme::ThemeScope {
     ACTIVE.with_borrow_mut(|active| {
+        let build = || super::plan_theme_table(plan);
         if let Some(batch) = active.as_mut().filter(|b| std::ptr::eq(b.plan, plan)) {
-            theme::bind(
-                batch
-                    .table
-                    .get_or_insert_with(|| super::plan_theme_table(plan)),
-            )
+            theme::bind(batch.table.get_or_insert_with(build))
         } else {
-            theme::bind(&super::plan_theme_table(plan))
+            theme::bind(&build())
         }
     })
 }
