@@ -17,6 +17,8 @@ mod android_url;
 #[cfg(test)]
 mod android_url_tests;
 pub use android_url::android_open_url;
+mod appkit;
+pub use appkit::appkit_presenter_refusals;
 mod development;
 mod fonts;
 mod grid;
@@ -30,8 +32,8 @@ pub use native::{
     app_clipboard_writer, check_android_commands, check_android_source_plan, clipboard_writer,
     emit_appkit, emit_appkit_development, emit_apple_with_sites, emit_module_development,
     emit_native, emit_native_with_colours, emit_uikit, emit_uikit_development, enable_plan_updates,
-    uikit_filter_repair, uikit_paint_repair, AndroidPresenterRefusal, UIKIT_FILTER_REPAIR,
-    UIKIT_PAINT_REPAIR,
+    uikit_filter_repair, uikit_paint_repair, PresenterRefusal,
+    PresenterRefusal as AndroidPresenterRefusal, UIKIT_FILTER_REPAIR, UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod post_stream;
@@ -803,7 +805,8 @@ fn link_product<const EMIT: bool>(
         plan::HOST_COMMANDS,
         plan_uses_host_commands(p)
             || (android || apple) && (plan_uses_element_scroll(p) || has("command.openURL"))
-            || apple && has("command.share"),
+            || apple && has("command.share")
+            || host == AdmissionHost::AppKit && has("command.saveFile.text"),
     );
     select(plan::ROOT_FONT, plan::sets_root_font(used));
     let failures = !p.mutation_failures.is_empty();

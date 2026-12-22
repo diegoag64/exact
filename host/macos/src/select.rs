@@ -114,6 +114,8 @@ selection_flags! {
         mac_reader: false,
         selection_events: true,
         mac_replacements: false,
+        mac_text_export: false,
+        mac_export_check: false,
         markdown_runs: true,
         geometry_observers: true,
         host_requires_std: true,
@@ -136,6 +138,7 @@ selection_flags! {
         key_routes: false,
         file_picker: false,
         file_cancel: false,
+        slider_text: false,
         bound_path: true,
         date_picker: true,
         select_control: true,
@@ -221,7 +224,7 @@ selection_flags! {
         shortcuts: true from selection::native_property(plan, &[PropId::AccessibilityKeyShortcuts]),
         menu_shortcuts: true,
         opening_keys: false,
-        ordered_keys: false,
+        ordered_keys: false => "macOrderedKeys",
         prepare_editor: false,
         select_text: true,
         field_selection: true,
@@ -258,7 +261,7 @@ selection_flags! {
         pointer: true,
         wheel: true,
         history_swipe: true,
-        mouse_press: true from plan.takes_mouse_record(),
+        mouse_press: true => "macMouseValues" from plan.takes_mouse_record(),
         field_keys: true,
         editor_keys: true,
         key_capture: true,
@@ -299,11 +302,7 @@ impl SelectedPlan {
     }
 
     pub(crate) fn session_prefix(&self) -> &'static str {
-        if self.worker_engine {
-            "exact_worker_"
-        } else {
-            self.captured.map_or("exact_session_", |c| c.prefix())
-        }
+        CapturedInputs::session_prefix(self.captured, self.worker_engine)
     }
 
     pub(crate) fn has_window_registry(&self) -> bool {
@@ -370,8 +369,9 @@ pub(crate) fn select_with_modules(
     let mut s = SelectedPlan::from_plan(plan);
     s.typography = selection::typography(plan) || exact_core_link::plan_uses_font_typography(plan);
     let images = selection::native(plan, "Image") || s.vectors;
-    s.host_commands =
-        exact_core_link::plan_uses_host_commands(plan) || s.reveal || s.share || s.open_url;
+    let mac_text_export = exact_core_plan::text_export_required(plan);
+    let effects = s.reveal || s.share || s.open_url || mac_text_export;
+    s.host_commands = effects || exact_core_link::plan_uses_host_commands(plan);
     s.multi_window = exact_core_link::plan_uses_open_window(plan)
         || !plan.route_windows.is_empty()
         || plan_uses_window_links(plan);
@@ -439,7 +439,8 @@ pub(crate) fn select_with_modules(
     let geometry_observers = handles(&[Resize, Intersect]);
     let native_input =
         s.refresh || s.hover || s.pointer || s.mouse_press || s.field_keys || geometry_observers;
-    let shown = selection_input
+    let shown = mac_text_export
+        || selection_input
         || s.native_views
         || s.dialogs
         || s.form_controls
@@ -510,6 +511,8 @@ pub(crate) fn select_with_modules(
         literal_colours: true,
         debug_info: release,
         appkit_host: true,
+        mac_text_export,
+        mac_export_check: mac_text_export || exact_core_plan::declares_text_export(plan),
         markdown_runs: markdown_reader,
         selection_events: selection_input,
         geometry_observers,

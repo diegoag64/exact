@@ -367,6 +367,7 @@ pub(super) struct SwiftHooks {
     pub menu_interactions: bool,
     pub select_control: bool,
     pub slider: bool,
+    pub slider_text: bool,
     pub switch_control: bool,
     pub file_picker: bool,
     pub file_cancel: bool,
@@ -600,7 +601,9 @@ impl SwiftHooks {
         );
         self.emit_scroll_base(out, scroll);
         swift_sources! { out;
-            !self.scroll_touch => ["typealias SceneControlBase = UIControl\n"];
+            self.scroll_touch && !self.hrefs => ["typealias LinkFeedbackControl = UIControl\n"];
+            !self.scroll_touch && self.hrefs => ["typealias SceneControlBase = LinkFeedbackControl\n"];
+            !self.scroll_touch && !self.hrefs => ["typealias SceneControlBase = UIControl\n"];
             !self.scroll_touch && self.button => ["typealias SceneButtonBase = UIButton\n"];
             !self.row_recycle => ["typealias RowRecyclePlan = Void\ntypealias RecycledViews = Void\n"];
             self.sdui => ["typealias ExactSduiHostRef = ExactSduiSessionBridge\n"]

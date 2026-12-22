@@ -518,7 +518,7 @@ pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
     Ok(())
 }
 
-pub struct AndroidPresenterRefusal {
+pub struct PresenterRefusal {
     pub key: String,
     pub message: String,
     pub repair: String,
@@ -553,7 +553,7 @@ const REFRESH_REPAIR: &str =
     "Remove `refresh` and `refreshing`. Use a button to run the refresh action.";
 
 /// Android check and the APK linker must reject the same missing presenters.
-pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPresenterRefusal> {
+pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRefusal> {
     use exact_core_plan::{binding_closed_values, presentation::transition_text};
     use exact_motion::{Property, Transitions};
     use std::collections::BTreeMap;
@@ -629,7 +629,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPrese
                 REFRESH_REPAIR.into(),
             ),
         };
-        AndroidPresenterRefusal { key, message, repair, sites }
+        PresenterRefusal { key, message, repair, sites }
     })
 }
 

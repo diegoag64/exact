@@ -32,7 +32,7 @@ pub(super) enum Input {
     PointerUp(f32, f32),
     PointerLeave,
     PointerMove(f32, f32),
-    Wheel(f32, f32, f32),
+    Scroll(f32, f32, f32, bool),
     TouchDown(i32, f32, f32),
     TouchMove(i32, f32, f32),
     TouchUp(i32),
@@ -222,21 +222,16 @@ pub(super) fn run(
                     pressed = false;
                     host.press(x, y, false);
                 }
-                Input::Wheel(x, y, dy) => {
-                    host.wheel(x, y, dy);
+                Input::Scroll(x, y, dy, finger) => {
+                    host.scroll_by(x, y, dy, finger);
                     state.output.urgent = host.dirty;
                 }
                 Input::PointerLeave => {
                     host.held = None;
                     host.thumb = None;
                 }
-                Input::PointerMove(x, y) => {
-                    if host.thumb.is_some() {
-                        host.drag_thumb(y);
-                    } else if host.held.is_some() {
-                        host.point_field(x, true);
-                    }
-                }
+                Input::PointerMove(_, y) if host.thumb.is_some() => host.drag_thumb(y),
+                Input::PointerMove(x, _) if host.held.is_some() => host.point_field(x, true),
                 Input::KeyDown(code, _serial) => {
                     #[cfg(feature = "wayland-fields")]
                     if let Some(c) = &mut state.output.clipboard {
@@ -278,7 +273,7 @@ pub(super) fn run(
                     let (_, _, old) = host.touch.replace((id, x, y)).unwrap();
                     if (y - old).abs() > 1. || host.held.is_none() {
                         host.held = None;
-                        host.wheel(x, y, old - y);
+                        host.scroll_by(x, y, old - y, true);
                     }
                 }
                 Input::TouchUp(id) if host.touch.is_some_and(|t| t.0 == id) => {
@@ -310,6 +305,7 @@ pub(super) fn run(
     }
 }
 impl Input {
+    const AXIS: fn(f32, f32, f32, bool) -> Self = Self::Scroll;
     const KEY_DOWN: fn(u32, u32) -> Self = Self::KeyDown;
     const RESIZE: Option<fn(u32, u32) -> Self> = Some(Self::Resize);
     const KEY_UP: Option<fn(u32) -> Self> = None;

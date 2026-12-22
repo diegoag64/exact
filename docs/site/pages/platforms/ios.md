@@ -106,7 +106,7 @@ To package the app for phones, the App Store or EAS Submit, follow [Export a mob
 
 ## Export a prepared file
 
-`exact check ios` and `exact check macos` both refuse `saveFile` and `showSaveFilePicker`. Contract recognizes `saveFile("export", "app:/data/prepared.zip", "Vocabulary.zip")` as a request to copy an existing file. `showSaveFilePicker` asks only for a destination. Neither command opens a panel or sends a completion event on these hosts. The iOS [file input](../controls.md#which-control-each-host-draws) imports files.
+`exact check ios` and `exact check macos` both refuse `saveFile("export", "app:/data/prepared.zip", "Vocabulary.zip")`, which requests a copy of an existing file, and `showSaveFilePicker`, which asks only for a destination. iOS also refuses the [text form of `saveFile` available on macOS](macos.md#export-a-text-file). The iOS [file input](../controls.md#which-control-each-host-draws) imports files.
 
 For **Save As**, let an [app-owned module](../../../@main/modules/AUTHORING.md#choose-the-public-interface) keep the prepared ZIP and present the picker. Run `exact module new deck` in the app directory and replace `modules/deck/module.contract` with this declaration.
 

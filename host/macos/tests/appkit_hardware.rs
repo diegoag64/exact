@@ -208,7 +208,7 @@ fn build_floor_app(out_dir: &Path) -> (PathBuf, PathBuf) {
             ws.join("apple/include").to_str().unwrap(),
             "-framework",
             "AppKit",
-            ws.join("host/macos/bench/floor.swift").to_str().unwrap(),
+            ws.join("host/macos/tests/floor.swift").to_str().unwrap(),
             clock_o.to_str().unwrap(),
             "-o",
             exec.to_str().unwrap(),
@@ -488,25 +488,7 @@ fn slice1b_verifies_tier2_exgl_fields_and_virtualized_list_work_laws() {
     fs::create_dir_all(&bench_dir).unwrap();
     fs::write(
         bench_dir.join("app.contract"),
-        r##"component ListBench:
-  state cursor = 0
-  state batch = 0
-  action nextRow:
-    cursor = cursor + 1
-  action swapDataset:
-    batch = batch + 1
-  view:
-    column width="100%" height="100%" gap=4:
-      row gap=8:
-        button press=nextRow testId="next":
-          text `Cursor ${cursor}`
-        button press=swapDataset testId="swap":
-          text `Batch ${batch}`
-      list virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=36 testId="rows":
-        for i in range(1000) key=(batch * 10000 + i):
-          row height=36 padding=6 background-color=(i == cursor ? "#dceaff" : "#ffffff"):
-            text `Batch ${batch} Row ${i} — subject line` font-size=13 color="#111111"
-"##,
+        include_str!("package/ListBench.contract"),
     )
     .unwrap();
     let bench = build_app(&bench_dir, &release_in(out_root.join("list-bench-build")))
@@ -528,13 +510,16 @@ fn slice1b_verifies_tier2_exgl_fields_and_virtualized_list_work_laws() {
         Some(0),
         "40 cursor moves + scrolling + dataset swap must perform 0 key-view-loop rebuilds (W10)"
     );
+    assert_eq!(bench_probe["script"]["timing"], "host", "{bench_probe}");
+
+    package::check_worker_bursts(&bench.executable, &out_root);
     let median_ms = bench_probe["script"]["median_ms"].as_f64().unwrap_or(999.0);
     let p95_ms = bench_probe["script"]["p95_ms"].as_f64().unwrap_or(999.0);
     let quiet_hits = bench_probe["scroll_quiet_hits"].as_u64().unwrap_or(0);
     let recycled = bench_probe["recycled_views"].as_u64().unwrap_or(0);
     assert!(
         median_ms < 16.0,
-        "1000-row list turn median {median_ms:.3} ms exceeded 16 ms budget"
+        "1000-row list steps took a median of {median_ms:.3} ms on the main thread, over the 16 ms budget"
     );
     assert!(
         quiet_hits >= 1,
@@ -1334,6 +1319,9 @@ fn build_window_fixture(
         compile.arg(path);
     }
     let mut links = work.join("Links.swift");
+    if name == "TextExport" {
+        links = export::isolated_panel(&links, &root);
+    }
     if name == "ListHeaders" {
         let source = fs::read_to_string(&links).unwrap();
         let counted = source
@@ -1468,6 +1456,7 @@ fn run_window<'a>(home: &tempfile::TempDir, name: &str, args: impl IntoIterator<
 #[path = "mail/field_input.rs"]
 mod field_input;
 
+mod export;
 mod mail;
 
 #[path = "reader/mod.rs"]

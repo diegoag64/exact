@@ -450,6 +450,9 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   failure and late replies against the displayed pixels.
   Reject unsupported content before displaying the thread. Keep
   selection, full-message search and reply filtering in Contract.
+  Intersect these filters with **With images** by counting attachments.
+  Include messages with no caption. Decode only on request. Keep the
+  search field in place when showing the surrounding messages.
   Key the results pane by query so the first match stays visible
   on a new search and after clearing the field. Retain the original
   message number and body for each match. Count nonoverlapping
@@ -691,6 +694,13 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     load, clock and pause state through level changes. Leave the system
     mixer alone. [Check](../host/windows/tests/player/turn.rs) a mute
     during opening and late validation of a replaced video.
+  - Desktop presenters opt into `playbackRate` independently of volume
+    with `NativeTables::with_media_rate`. Pass the authored speed for
+    audio and video through the display companion, bounded to 0.25–4
+    like foreground audio. Omit absent rates and use 1 for a nonfinite
+    value. A speed change alone must reach the presenter. Preserve the
+    node, generation, source and paused state. [Check a rate change
+    without a repaint](../engine/core-engine/src/terminal_companion/tests/carried.rs).
   - A presenter with `Sources::MEDIA_TIME` can also admit `timeupdate`
     and `durationchange` on the selected media elements. Register for
     position and duration changes on the playback session before setting

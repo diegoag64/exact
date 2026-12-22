@@ -23,10 +23,11 @@ pub(crate) fn any_instruction(plan: &Plan, mut pred: impl FnMut(Instruction) -> 
 fn action_command(
     plan: &exact_plan::Plan,
     id: exact_plan::ActionsId,
-    matches: impl Fn(&str) -> bool,
+    matches: impl Fn(&str, u64) -> bool,
 ) -> bool {
-    Scan::instructions(&plan.read_code_at(plan.action(id).body).0)
-        .any(|ins| ins.op == Opcode::Command && matches(plan.str(StrId(ins.args[0] as u32))))
+    Scan::instructions(&plan.read_code_at(plan.action(id).body).0).any(|ins| {
+        ins.op == Opcode::Command && matches(plan.str(StrId(ins.args[0] as u32)), ins.args[1])
+    })
 }
 
 #[path = "code_wheel.rs"]
@@ -38,7 +39,7 @@ pub(crate) fn non_key_stop(plan: &exact_plan::Plan) -> bool {
     use exact_plan::EventKind::{Key, Keycapture};
     plan.handlers.iter().any(|h| {
         !matches!(h.event, Key | Keycapture)
-            && action_command(plan, h.action, |name| name == "stopPropagation")
+            && action_command(plan, h.action, |name, _| name == "stopPropagation")
     })
 }
 
@@ -54,7 +55,7 @@ pub fn bubbling_keys(
         .filter(|h| {
             let params = plan.action(h.action).params;
             params.len > h.args.len + 1
-                || action_command(plan, h.action, |name| {
+                || action_command(plan, h.action, |name, _| {
                     matches!(name, "stopPropagation" | "preventDefault")
                 })
         })
@@ -79,6 +80,26 @@ pub fn native_action_entries(
         .chain(plan.mutations.iter().filter_map(|m| m.then))
         .chain(plan.mutation_failures.iter().map(|m| m.action))
         .filter(move |action| seen.insert(*action))
+}
+
+fn text_export(name: &str, n: u64) -> bool {
+    name == "saveFile" && n == 4
+}
+
+fn has_save_file(plan: &Plan) -> bool {
+    plan.strings.iter().any(|s| s == "saveFile") && plan.module_named("saveFile").is_none()
+}
+
+/// Only a callable text overload needs a native save panel.
+pub fn text_export_required(plan: &Plan) -> bool {
+    has_save_file(plan)
+        && native_action_entries(plan).any(|action| action_command(plan, action, text_export))
+}
+
+/// The archive must also recognize an unused declaration when it checks the bundled plan.
+#[cfg(not(exact_core_no_std))]
+pub fn declares_text_export(plan: &Plan) -> bool {
+    has_save_file(plan) && crate::any_command(plan, text_export)
 }
 
 /// The native writer implements only the SDK's unit effect taking { text: string }.
@@ -127,7 +148,7 @@ fn clipboard_required_for<const PACKAGES: bool>(plan: &exact_plan::Plan) -> bool
         return false;
     }
     native_action_entries(plan).any(|action| {
-        action_command(plan, action, |name| {
+        action_command(plan, action, |name, _| {
             clipboard_command_for::<PACKAGES>(plan, name)
         })
     })

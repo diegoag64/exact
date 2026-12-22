@@ -24,9 +24,8 @@ final class GestureShadow: CALayer {
     var raw: GestureInput? { self }
     // Gesture transaction
     // Reorder overlay
-    func checkLift(_ check: (Bool, String) -> Void) {
-        let rect = CGRect(x: 0, y: 0, width: 8, height: 8)
-        let host = SessionView(frame: rect, identity: 1, exactApp: nil, isPrimary: true, rooted: true)
+    func checkLift(in host: SessionView, _ check: (Bool, String) -> Void) {
+        let rect = host.bounds
         host.backgroundColor = .blue
         host.snapshot?.parents = [3: 2, 2: 1]
         let row = UIView(frame: rect)

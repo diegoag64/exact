@@ -85,6 +85,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     });
     let writer = links.property_mask & CLIPBOARD_WRITER != 0;
     let mut required = None;
+    let mut export = None;
     let mut admits_clipboard = |site| {
         (preview || host.supports_clipboard())
             && links
@@ -100,10 +101,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 return;
             }
             let key = catalog::qualified(prefix, value);
-            site(
-                AdmissionSite::ModuleSource(p.sources[row.source.0 as usize].name),
-                &key,
-            );
+            let source = p.sources[row.source.0 as usize].name;
+            site(AdmissionSite::ModuleSource(source), &key);
             record(&key, 1);
         });
     }
@@ -150,9 +149,10 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     _ if copy && (!writer || controls()) => {}
                     _ if copy => record("command.copyText", count),
                     _ if controls() && name != support::ROOT_FONT_COMMAND => {}
-                    #[cfg(feature = "text-export")]
-                    ("saveFile", 4) if p.module_named(name).is_none() => {
-                        record("command.saveFile.text", count)
+                    ("saveFile", 4) if host.splits_text_export(p) => {
+                        if host.counts_text_export(p, &mut export) {
+                            record("command.saveFile.text", count)
+                        }
                     }
                     ("openURL", 2) if one_way_url => record("command.openURL.reply", count),
                     ("setSelectionRange", 4) if commands && uikit => {

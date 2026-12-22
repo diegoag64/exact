@@ -10,7 +10,7 @@ use std::fmt::Write;
 pub(crate) const PICKER_VALUE: &str = include_str!("../../../apple/scene/PickerValue.swift");
 
 pub(crate) fn emit_selection(selected: &SelectedPlan, swift: &mut String) {
-    swift.push_str("@MainActor struct MacEditorData {\n");
+    swift.push_str("@MainActor struct MacEditorData {\n  let textExport = MacTextExport()\n");
     swift_sources!(swift; selected.editor_keys => ["  weak var delivered: NSEvent?\n"]
         else "  var delivered: NSEvent? { nil }\n");
     swift_sources!(swift; selected.field_selection || selected.document_selection => [
@@ -75,7 +75,16 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
         swift.push_str("@inline(__always) func afterClipboardWrites(_: SessionView, _ close: () -> Void) { close() }\n");
         swift.push_str("@inline(__always) func drainClipboardWrites(_: SessionView) {}\n@inline(__always) func closeClipboardWriter(_: SessionView) {}\n");
     }
-    swift_sources!(swift; selected.mouse_press => ["let macMouseActivation: UInt32? = SceneNativeEvent.activate.rawValue\n"]
+    let export = selected.archive_plan.mac_text_export;
+    swift_sources!(swift; export => [include_str!("../swift/TextExport.swift")] else r#"
+struct MacTextExport {
+  @inline(__always) func activation(_ host: SessionView) -> UInt64 { 0 }
+}
+struct MacExportCommand {
+  @inline(__always) mutating func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) -> Bool { false }
+}
+"#);
+    swift_sources!(swift; selected.mouse_press || export => ["let macMouseActivation: UInt32? = SceneNativeEvent.activate.rawValue\n"]
         else "let macMouseActivation: UInt32? = nil\n");
     emit_window_page(selected, header, swift);
     emit_video_and_world_links(selected, swift);
@@ -898,7 +907,7 @@ extension ExactWindow {
   @inline(__always) func postKey(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot, _ event: NSEvent, composing: Bool = false) -> Bool {
     postAppNativeEvent(session, target, 6, macKeyboardPayload(event, composing: composing), snapshot)
   }
-  @inline(__always) func post(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool {
+  @inline(__always) func post(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot, _ activation: UInt64 = 0) -> Bool {
     postAppPress(session, target, snapshot)
   }
 }

@@ -565,7 +565,14 @@ messages in 1 MiB, with up to 16,384 UTF-16 units per message.
 Tool calls and separate reasoning fields are unsupported.
 
 A message can include an [images array](https://docs.ollama.com/capabilities/vision)
-of up to eight base64 strings. Choose **View image** or press Right
+of up to eight base64 strings. If the file contains attachments,
+choose **With images** to see just those messages. Leave search
+empty to include images without captions. Combine this filter
+with **Replies only** or type part of a caption. **Show in chat**
+opens the surrounding conversation. **Back to results** returns
+to the filtered message.
+
+Choose **View image** or press Right
 outside the search field. Use Left and Right to move between images.
 Escape returns to the text. Open still PNG, JPEG or WebP images up to
 4 megapixels. The reader never follows a path or URL from the file.
