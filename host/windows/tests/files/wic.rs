@@ -28,7 +28,13 @@ unsafe fn pixel(bytes: &[u8]) -> windows::core::Result<()> {
 fn seeded_wic_samples_local_photos_before_publication() {
     let local = PicturePreview::local_files();
     // Solid red, encoded from a 1152 by 576 color source.
+    let mut heix = *include_bytes!("red.heic");
+    heix[8..12].copy_from_slice(b"heix");
+    let mut mif1 = heix;
+    mif1[8..12].copy_from_slice(b"mif1");
     for (format, bytes) in [
+        ("HEIX", heix.as_slice()),
+        ("MIF1", mif1.as_slice()),
         ("HEIC", include_bytes!("red.heic").as_slice()),
         ("AVIF", include_bytes!("red.avif").as_slice()),
     ] {
@@ -73,5 +79,14 @@ fn seeded_wic_samples_local_photos_before_publication() {
                 picture.width, picture.height
             );
         }
+    }
+}
+
+#[test]
+fn seeded_wic_frame_limits_before_scaling() {
+    assert_eq!(fit(8192, 2048, 192), Some((192, 48)));
+    assert_eq!(fit(4096, 4096, 1024), Some((1024, 1024)));
+    for (w, h) in [(0, 1), (1, 0), (8193, 1), (1, 8193), (4096, 4097)] {
+        assert_eq!(fit(w, h, 192), None);
     }
 }

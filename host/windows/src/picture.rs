@@ -74,23 +74,22 @@ impl PicturePreview {
     fn decode(&self, bytes: &[u8], limit: u16) -> Result<(Picture, u32, u32), String> {
         let (raster, width, height) = match exact_linux_api::raster(bytes) {
             Ok(r @ Raster { width, height, .. }) => (r, width, height),
-            #[cfg(all(windows, feature = "local-photos"))]
-            Err(_)
-                if self.local
-                    && bytes.len() <= 8 << 20
-                    && matches!(bytes.get(4..12), Some(b"ftypheic" | b"ftypavif")) =>
-            {
-                wic(bytes, limit)
-                    .map_err(|e| format!("Windows could not decode HEIC or AVIF. {e}"))?
-            }
             #[cfg(feature = "local-photos")]
-            Err(error) if self.local => Raster::reduced_jpeg(bytes, limit).ok_or(error)?,
+            Err(error) if self.local => match bytes.get(4..12) {
+                #[cfg(windows)]
+                Some(b"ftypheic" | b"ftypheix" | b"ftypmif1" | b"ftypavif")
+                    if bytes.len() <= 8 << 20 =>
+                {
+                    wic(bytes, limit).map_err(|e| format!("Windows HEIF decoding failed: {e}"))?
+                }
+                _ => Raster::reduced_jpeg(bytes, limit).ok_or(error)?,
+            },
             Err(error) => return Err(error),
         };
         let (w, h) = (raster.width, raster.height);
         let mut image = image::RgbaImage::from_raw(w, h, raster.rgba).ok_or("Invalid raster")?;
         if w.max(h) > u32::from(limit) {
-            let (w, h) = fit(w, h, limit);
+            let (w, h) = fit(w, h, limit).ok_or("Invalid raster dimensions")?;
             image = image::imageops::thumbnail(&image, w, h);
         }
         let picture = Picture {
@@ -165,11 +164,14 @@ impl PicturePreview {
 #[path = "../tests/files/wic.rs"]
 mod tests;
 
-fn fit(w: u32, h: u32, limit: u16) -> (u32, u32) {
+fn fit(w: u32, h: u32, limit: u16) -> Option<(u32, u32)> {
+    if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) || w * h > 1 << 24 {
+        return None;
+    }
     let edge = w.max(h);
     let target = edge.min(u32::from(limit));
     let scale = |n: u32| ((n * target + edge / 2) / edge).max(1);
-    (scale(w), scale(h))
+    Some((scale(w), scale(h)))
 }
 
 #[cfg(all(windows, feature = "local-photos"))]
@@ -188,10 +190,7 @@ fn wic(bytes: &[u8], limit: u16) -> windows::core::Result<(Raster, u32, u32)> {
             let frame = decoder.GetFrame(0)?;
             let (mut w, mut h) = (0, 0);
             frame.GetSize(&mut w, &mut h)?;
-            if !(1..=8192).contains(&w) || !(1..=8192).contains(&h) || w * h > 1 << 24 {
-                return Err(E_INVALIDARG.into());
-            }
-            let (width, height) = fit(w, h, limit);
+            let (width, height) = fit(w, h, limit).ok_or(E_INVALIDARG)?;
             let scaler = factory.CreateBitmapScaler()?;
             scaler.Initialize(&frame, width, height, WICBitmapInterpolationModeFant)?;
             let source = WICConvertBitmapSource(&GUID_WICPixelFormat32bppRGBA, &scaler)?;
