@@ -78,10 +78,11 @@ fn seeded_source_negative_rows() {
 #[test]
 fn seeded_source_nested_keys() {
     let dir = tempfile::tempdir().unwrap();
-    let nested = EDITOR.replace(
+    let nested = EDITOR.replace("\r\n", "\n").replace(
         "for row in rows key=row:\n        ",
         "for outer in rows key=outer:\n        for row in rows key=row:\n          ",
     );
+    assert!(nested.contains("for outer in rows key=outer:"));
     write_contract(dir.path(), &nested);
     android::compile(dir.path(), None, true).unwrap();
     write_contract(dir.path(), &nested.replace("key=row", "key=outer"));
