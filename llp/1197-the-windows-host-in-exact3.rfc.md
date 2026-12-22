@@ -6326,15 +6326,16 @@ remain open under LLP 1172.008.000.
 Before showing the window, call
 [RegisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey)
 with `MOD_NOREPEAT`. Return the chord and Windows error on refusal.
-Windows can reserve Print Screen or give it special foreground behavior.
-Do not change the system binding. Release the registration on the owning
+Allow bare Print Screen only when the current user's
+`PrintScreenKeyForSnippingEnabled` setting explicitly disables screen capture.
+Otherwise suggest Control+Shift+PrintScreen. Never change the system binding. Release the registration on the owning
 thread before detaching the window.
 
 Check the window, identifier and chord on `WM_HOTKEY`. Invoke exactly
 one enabled, unambiguous presented command through the versioned button
 queue, without activating the window or granting clipboard authority.
 The [private desktop test](../host/windows/tests/desktop/hotkey.rs)
-checks both chords with posted messages, rejects a missing grant,
+checks permitted chords with posted messages, rejects a reserved key, a missing grant,
 wrong identifier, wrong modifiers, disabled and duplicate commands, and
 checks contention and reuse with the modified chord. Physical delivery
 with another application in front needs attended qualification.

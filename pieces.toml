@@ -3997,6 +3997,7 @@ grow = [
   [18, "Identify the authored Contract, manifest and TypeScript inputs in Windows build errors (LLP 1197 D1)."],
   [3, "Expose the shortcuts on visible commands through Windows UI Automation (LLP 1197 D5)."],
   [396, "Offer a frozen text snapshot from a held mouse press over OLE in packaged windows (LLP 1197 D1, LLP 1263.003 D1)."],
+  [19, "Refuse bare Print Screen when Windows may own screen capture before registering the window shortcut (LLP 1197 D5)."],
 ]
 
 [[piece]]

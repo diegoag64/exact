@@ -118,11 +118,30 @@ fn background<const MODIFIED: bool>() {
 }
 
 #[test]
+#[ignore = "requires a Windows session for private desktop hotkey registration"]
 fn seeded_global_print_screen_belongs_to_one_background_window() {
     let _desktop = isolated::enter().unwrap();
     let missing = refusal::<false, false>();
     assert!(missing.contains("device.global-shortcuts"), "{missing}");
-    background::<false>();
+    use windows_sys::Win32::System::Registry::*;
+    let mut enabled = 1u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Control Panel\\Keyboard"),
+            w!("PrintScreenKeyForSnippingEnabled"),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&raw mut enabled).cast(),
+            &mut 4,
+        )
+    };
+    if status == 0 && enabled == 0 {
+        background::<false>();
+    } else {
+        let reserved = refusal::<false, true>();
+        assert!(reserved.contains("screen capture"), "{reserved}");
+    }
     background::<true>();
     unsafe {
         assert!(reserve());

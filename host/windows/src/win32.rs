@@ -45,6 +45,28 @@ mod theme;
 #[cfg(feature = "system-theme")]
 pub use theme::app_dark_mode;
 
+#[cfg(feature = "global-shortcuts")]
+const SHORTCUT_ID: i32 = 1;
+
+#[cfg(feature = "global-shortcuts")]
+fn print_screen_released() -> bool {
+    use windows_sys::Win32::System::Registry::*;
+    // A successful registration alone cannot rule out Windows screen capture.
+    let mut enabled = 1u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Control Panel\\Keyboard"),
+            w!("PrintScreenKeyForSnippingEnabled"),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&raw mut enabled).cast(),
+            &mut 4,
+        )
+    };
+    result == ERROR_SUCCESS && enabled == 0
+}
+
 const STOPPED: u32 = WM_APP + 1;
 const CAPTION: u32 = WM_APP + 4;
 #[cfg(feature = "post-attention")]
@@ -281,7 +303,7 @@ impl Drop for Port {
     fn drop(&mut self) {
         #[cfg(feature = "global-shortcuts")]
         if self.hotkey.is_some() {
-            unsafe { UnregisterHotKey(self.hwnd, 1) };
+            unsafe { UnregisterHotKey(self.hwnd, SHORTCUT_ID) };
         }
         unsafe { SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0) };
         #[cfg(feature = "button-access")]
@@ -370,16 +392,17 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
             .map_err(|e| format!("app.json: {e}"))?;
         crate::require_grant(&manifest, "device.global-shortcuts")?;
         let modifiers = match key {
-            "PrintScreen" => 0,
+            "PrintScreen" if print_screen_released() => 0,
+            "PrintScreen" => return Err("Windows may reserve PrintScreen for screen capture. Use Control+Shift+PrintScreen.".into()),
             "Control+Shift+PrintScreen" => MOD_CONTROL | MOD_SHIFT,
             _ => return Err("Use PrintScreen or Control+Shift+PrintScreen".into()),
         };
-        access
-            .as_ref()
-            .ok_or("Enable COMMAND_BUTTONS with at most one input")?;
-        if RegisterHotKey(hwnd, 1, MOD_NOREPEAT | modifiers, VK_SNAPSHOT.into()) == 0 {
-            let reason =
-                format!("Cannot register {key}. Release it or disable the global shortcut");
+        if access.is_none() {
+            return Err("Enable COMMAND_BUTTONS with at most one input".into());
+        }
+        let flags = MOD_NOREPEAT | modifiers;
+        if RegisterHotKey(hwnd, SHORTCUT_ID, flags, VK_SNAPSHOT.into()) == 0 {
+            let reason = format!("Cannot register {key}. Release it or choose another shortcut");
             return Err(error(&reason));
         }
         let chord = (VK_SNAPSHOT as isize) << 16 | modifiers as isize;
@@ -664,7 +687,7 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     let y = (lparam >> 16) as i16 as i32;
     match message {
         #[cfg(feature = "global-shortcuts")]
-        WM_HOTKEY if hwnd == (*sender).hwnd && wparam == 1 => {
+        WM_HOTKEY if hwnd == (*sender).hwnd && wparam == SHORTCUT_ID as usize => {
             if let Some((watch, key, _)) = (*sender).hotkey.as_ref().filter(|h| h.2 == lparam) {
                 if let Some(event) = watch.request(false, |b| {
                     b.shortcuts.split_ascii_whitespace().any(|k| k == *key)
