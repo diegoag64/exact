@@ -26,7 +26,7 @@ use layout::driver;
 pub use layout::layout_link;
 mod native;
 pub use native::{
-    admit_ios, admit_ios_account, admit_ios_with_sites, android_presenter_refusals,
+    admit_appkit, admit_ios, admit_ios_account, admit_ios_with_sites, android_presenter_refusals,
     app_clipboard_writer, check_android_commands, check_android_static_plan, clipboard_writer,
     emit_appkit, emit_appkit_development, emit_apple_with_sites, emit_module_development,
     emit_native, emit_native_with_colours, emit_uikit, emit_uikit_development, enable_plan_updates,
@@ -490,7 +490,7 @@ fn selected(enabled: bool, link: &str) -> &str {
     }
 }
 
-fn emit_for_with_sites(
+fn emit_for_with_sites<const EMIT: bool>(
     p: &Plan,
     terminal_surface: bool,
     with_images: bool,
@@ -500,6 +500,7 @@ fn emit_for_with_sites(
     module_development: bool,
     sites: &mut Vec<AdmissionSite>,
 ) -> Result<(String, bool, u32), String> {
+    let _batch = style::theme_batch::enter(p);
     let target = native_target.map_or(AdmissionHost::CURRENT, |t| t.host);
     let host = target.presenter();
     // Admission and product emission must ask the same metric reader.
@@ -532,6 +533,9 @@ fn emit_for_with_sites(
     native::require_presenters(p, native_target)?;
     let session = exact_core_plan::needs_session(p, used, base_links.opcodes);
     let mut out = native::body_links(p, session, module_development)?;
+    if !EMIT {
+        return Ok((out, false, 0));
+    }
     let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
     let sheet_headers =
         host == AdmissionHost::UIKit && exact_core_plan::native_tables::needs_sheet_headers(p);
@@ -858,7 +862,17 @@ fn style_entries(
 ) -> Option<(String, bool)> {
     use exact_kernel_style::StyleId;
     use paint::PaintField as F;
+    let _batch = style::theme_batch::enter(p);
     let styles = base_links.styles?;
+    let rect_dims = std::cell::LazyCell::new(|| {
+        p.nodes
+            .iter()
+            .filter(|n| n.node_type == exact_kernel_style::NodeType::SvgRect as u8)
+            .flat_map(|n| n.bindings.iter().map(|id| p.binding(id)))
+            .filter(|r| r.kind == exact_plan::BindingKind::Style)
+            .map(|r| (r.id, r.expr.offset, r.expr.len))
+            .collect::<BTreeSet<_>>()
+    });
     let parse_fn = styles.parse;
     let metric = styles.metric?;
     let metric_cols: &[StyleColumn] = if terminal_surface {
@@ -1159,7 +1173,9 @@ fn style_entries(
                 continue;
             }
         }
-        if exact_core_plan::native_tables::rectangle_dimension(p, &b) {
+        if matches!(id, StyleId::Width | StyleId::Height)
+            && rect_dims.contains(&(b.id, b.expr.offset, b.expr.len))
+        {
             painted_edges.insert(b.id);
             open_edge = true;
         }

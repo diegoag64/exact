@@ -994,3 +994,40 @@ fn dialog_owner_does_not_require_a_router_or_programmatic_commands() {
         assert!(!links.contains("func attachRoute("));
     }
 }
+
+#[test]
+fn admit_appkit_matches_emit_appkit_and_tracks_svg_rect_dimensions() {
+    let gradient = contract::compile(
+        r##"component App:
+  view:
+    view width=80 height=40 background-image="linear-gradient(#ff0000, #0000ff)"
+"##,
+    )
+    .unwrap();
+    for native in [false, true] {
+        assert_eq!(
+            exact_core_link::admit_appkit(&gradient, false, native, false),
+            exact_core_link::emit_appkit(&gradient, false, false, native, false).map(drop)
+        );
+    }
+    assert!(exact_core_link::admit_appkit(&gradient, false, false, false).is_err());
+    let svg = contract::compile(
+        r##"component App:
+  state wide = false
+  view:
+    svg width=100 height=40 viewBox="0 0 100 40":
+      rect x=0 y=0 width=(wide ? 80 : 40) height=(wide ? 30 : 20) fill="#336699"
+"##,
+    )
+    .unwrap();
+    let emitted = exact_core_link::emit_appkit(&svg, true, false, true, false).unwrap();
+    assert!(exact_core_link::admit_appkit(&svg, true, true, false).is_ok());
+    let (w, h) = (
+        exact_schema::StyleId::Width as u16,
+        exact_schema::StyleId::Height as u16,
+    );
+    assert!(
+        emitted.contains(&format!("bound_edges: &[{w}, {h}]"))
+            || emitted.contains(&format!("bound_edges: &[{h}, {w}]"))
+    );
+}

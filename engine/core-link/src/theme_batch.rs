@@ -13,16 +13,23 @@ thread_local! {
     static ACTIVE: RefCell<Option<Batch>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn run(plan: &Plan, parse: &mut dyn FnMut()) {
-    struct Restore(Option<Batch>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            ACTIVE.replace(self.0.take());
-        }
+pub(crate) struct Guard(Option<Batch>);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        ACTIVE.replace(self.0.take());
     }
+}
+
+pub(crate) fn enter(plan: &Plan) -> Option<Guard> {
     // Admission can call back into another plan. The pointer is only compared
     // while this borrow is live, and is never dereferenced.
-    let _restore = Restore(ACTIVE.replace(Some(Batch { plan, table: None })));
+    (!ACTIVE.with_borrow(|active| active.as_ref().is_some_and(|b| std::ptr::eq(b.plan, plan))))
+        .then(|| Guard(ACTIVE.replace(Some(Batch { plan, table: None }))))
+}
+
+pub(crate) fn run(plan: &Plan, parse: &mut dyn FnMut()) {
+    let _guard = enter(plan);
     parse();
 }
 

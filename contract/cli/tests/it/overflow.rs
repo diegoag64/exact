@@ -170,3 +170,101 @@ fn an_existing_refusal_does_not_hide_a_new_one_or_block_other_boxes() {
     assert_eq!(plan.node(NodesId(2)).node_type, NodeType::View as u8);
     assert_eq!(plan.node(NodesId(3)).node_type, NodeType::ScrollView as u8);
 }
+
+#[test]
+fn many_admitted_scroll_boxes_are_checked_in_one_batch() {
+    use std::cell::Cell;
+    use std::fmt::Write;
+
+    let mut source = String::from("component App:\n  view:\n    column:\n");
+    for i in 0..32 {
+        writeln!(
+            source,
+            "      column testId=\"box-{i}\" height=40 overflow-y=\"auto\":\n        view height=80"
+        )
+        .unwrap();
+    }
+    let (mut plan, map) =
+        contract::compile_path_source_mapped(std::path::Path::new("app.contract"), &source)
+            .unwrap();
+    let calls = Cell::new(0usize);
+    map.select_native_scroll_views(&mut plan, "macos", |_, _| {
+        calls.set(calls.get() + 1);
+    });
+    assert_eq!(calls.get(), 2);
+    let promoted = plan
+        .nodes
+        .iter()
+        .filter(|n| n.node_type == NodeType::ScrollView as u8)
+        .count();
+    assert_eq!(promoted, 32);
+}
+
+#[test]
+fn batch_scroll_selection_matches_sequential_with_mixed_refusals() {
+    let source = r#"component App:
+  state on = true
+  view:
+    column:
+      column height=40 overflow-y="auto":
+        view height=80
+      column height=40 overflow-y="auto" flex-direction="column-reverse":
+        view height=80
+      row width=60 overflow-x="auto":
+        view width=120
+      column height=40 overflow-y="auto" background-image="linear-gradient(#ff0000, #0000ff)":
+        view height=80
+      view display=(on ? "block" : "none") overflow="auto":
+        view overflow="auto"
+      column height=40 overflow-y="auto":
+        list listStyle="none" height=40:
+          view height=80
+      view width=120 height=(on ? 80 : 40) overflow-y="auto":
+        view position="relative" top=(on ? "50%" : "25%") height=90
+      column height=40 overflow-y="auto":
+        column height=20 overflow-y="auto":
+          view height=40
+"#;
+    for host in ["ios", "macos", "android"] {
+        let (mut batched, map) =
+            contract::compile_path_source_mapped(std::path::Path::new("app.contract"), source)
+                .unwrap();
+        let mut sequential = batched.clone();
+        let mut probe = batched.clone();
+        map.select_native_scroll_views(&mut batched, host, |_, _| ());
+        let inspect = |p: &Plan| {
+            let (links, target) = contract::target_links(host, p);
+            let mut sites = Vec::new();
+            let missing = links
+                .admit_on(target, p, |id, key| sites.push((id, key.to_owned())))
+                .map(|a| a.missing);
+            let android = (host == "android").then(|| {
+                exact_core_link::android_presenter_refusals(p)
+                    .map(|r| (r.key, r.message, r.sites))
+                    .collect::<Vec<_>>()
+            });
+            (missing, sites, android)
+        };
+        map.select_scroll_views(&mut probe, |_| false);
+        let candidates: Vec<usize> = probe
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, n)| (n.node_type == NodeType::ScrollView as u8).then_some(idx))
+            .collect();
+        let original = inspect(&sequential);
+        for idx in candidates {
+            sequential.nodes.to_mut()[idx].node_type = NodeType::ScrollView as u8;
+            if inspect(&sequential) != original {
+                sequential.nodes.to_mut()[idx].node_type = NodeType::View as u8;
+            }
+        }
+        let batch_kinds: Vec<u8> = batched.nodes.iter().map(|n| n.node_type).collect();
+        let seq_kinds: Vec<u8> = sequential.nodes.iter().map(|n| n.node_type).collect();
+        assert_eq!(batch_kinds, seq_kinds, "{host}");
+        assert!(
+            batch_kinds.contains(&(NodeType::ScrollView as u8)),
+            "{host}"
+        );
+    }
+}

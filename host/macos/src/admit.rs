@@ -14,8 +14,48 @@ use std::path::Path;
 
 /// Check the complete AppKit presentation, including uses outside the candidate subtree.
 pub fn select_scroll_views(plan: &mut Plan, map: &contract::SourceMap) {
+    if !map.has_scroll_boxes() {
+        return;
+    }
+    let app_dir = map.compiled_app_root();
+    let Ok(config) = MacosAppConfig::load(app_dir) else {
+        map.select_native_scroll_views(plan, "macos", |_, _| ());
+        return;
+    };
+    let static_checks = check_macos_static(plan, app_dir, Some(map), &config, false);
+    let context = static_checks.is_ok().then(|| {
+        let (_, has_motion_refusal) = plan_refusals(plan, app_dir, false);
+        let selected = select_for_plan(plan, &config, false);
+        (
+            selected.archive_plan.images,
+            selected.native_hints || has_motion_refusal,
+            selected.scene_admission,
+            exact_core_plan::lists::uses_window(plan),
+        )
+    });
     map.select_native_scroll_views(plan, "macos", |p, linked| {
-        check_macos_plan(p, map.compiled_app_root(), Some(map), false, linked)
+        if let Err(message) = config.validate_workspace(p) {
+            return Err(vec![plain_refusal(message, None)]);
+        }
+        if let Err(refusals) = &static_checks {
+            return Err(refusals.clone());
+        }
+        let mut dynamic = Vec::new();
+        if let (true, Some((images, base_native_hints, scene_admission, uses_window))) =
+            (linked, context)
+        {
+            if uses_window {
+                let has_scroll = exact_apple_tool::selection::native(p, "Scroll");
+                dynamic.extend(check_list_placement(p, has_scroll).err());
+            }
+            let native_hints = base_native_hints || exact_core_link::plan_uses_refresh(p);
+            if let Err(err) =
+                exact_core_link::admit_appkit(p, images, native_hints, scene_admission)
+            {
+                dynamic.push(link_refusal(err));
+            }
+        }
+        Ok(dynamic)
     });
 }
 
@@ -328,6 +368,38 @@ pub(super) fn plan_refusals(
     (out, has_motion)
 }
 
+fn plain_refusal(message: String, node: Option<exact_plan::NodesId>) -> MacosAdmissionRefusal {
+    MacosAdmissionRefusal {
+        sites: node.into_iter().map(AdmissionSite::Node).collect(),
+        message,
+        ..Default::default()
+    }
+}
+
+fn check_macos_static(
+    plan: &Plan,
+    app_dir: &Path,
+    map: Option<&contract::SourceMap>,
+    config: &MacosAppConfig,
+    is_origin: bool,
+) -> Result<(), Vec<MacosAdmissionRefusal>> {
+    let general = |message| vec![plain_refusal(message, None)];
+    crate::resources::plan(app_dir).map_err(general)?;
+    crate::launch::sources(app_dir, &config.launch).map_err(general)?;
+    crate::reader::documents(plan, app_dir, is_origin).map_err(general)?;
+    exact_apple_tool::build::native_views::local::check_macos(plan, app_dir).map_err(|errors| {
+        errors
+            .into_iter()
+            .map(|e| plain_refusal(e.message, e.node))
+            .collect::<Vec<_>>()
+    })?;
+    crate::calls::compile_mapped(plan, app_dir, map, config, is_origin, false).map_err(general)?;
+    if config.store {
+        crate::calls::store_package(app_dir, config, false).map_err(general)?;
+    }
+    Ok(())
+}
+
 /// Check AppKit presentation even when shared engine diagnostics already explain a link refusal.
 pub fn check_macos_plan(
     plan: &Plan,
@@ -336,40 +408,22 @@ pub fn check_macos_plan(
     is_origin: bool,
     check_links: bool,
 ) -> Result<(), Vec<MacosAdmissionRefusal>> {
-    let refusal = |message, node: Option<_>| MacosAdmissionRefusal {
-        sites: node.into_iter().map(AdmissionSite::Node).collect(),
-        message,
-        ..Default::default()
-    };
-    let general = |message| vec![refusal(message, None)];
+    let general = |message| vec![plain_refusal(message, None)];
     let config = MacosAppConfig::load(app_dir).map_err(general)?;
     config.validate_workspace(plan).map_err(general)?;
-    crate::resources::plan(app_dir).map_err(general)?;
-    crate::launch::sources(app_dir, &config.launch).map_err(general)?;
-    crate::reader::documents(plan, app_dir, is_origin).map_err(general)?;
-    exact_apple_tool::build::native_views::local::check_macos(plan, app_dir).map_err(|errors| {
-        errors
-            .into_iter()
-            .map(|e| refusal(e.message, e.node))
-            .collect::<Vec<_>>()
-    })?;
-    crate::calls::compile_mapped(plan, app_dir, map, &config, is_origin, false).map_err(general)?;
-    if config.store {
-        crate::calls::store_package(app_dir, &config, false).map_err(general)?;
-    }
+    check_macos_static(plan, app_dir, map, &config, is_origin)?;
     let (mut refusals, has_motion_refusal) = plan_refusals(plan, app_dir, is_origin);
     if check_links && !is_origin {
         let selected = select_for_plan(plan, &config, false);
         let linked = crate::links_optional::list_placement_prefix(&selected).is_some();
         refusals.extend(check_list_placement(plan, linked).err());
-        if let Err(err) = exact_core_link::emit_appkit(
+        if let Err(err) = exact_core_link::admit_appkit(
             plan,
             selected.archive_plan.images,
-            selected.archive_plan.tier2,
             selected.native_hints || has_motion_refusal,
             selected.scene_admission,
         ) {
-            refusals.push(link_refusal(err.to_string()));
+            refusals.push(link_refusal(err));
         }
     }
     refusals.is_empty().then_some(()).ok_or(refusals)

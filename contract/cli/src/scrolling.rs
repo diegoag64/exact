@@ -27,6 +27,11 @@ pub fn target_links(host: &str, plan: &Plan) -> (Links, AdmissionHost) {
 }
 
 impl SourceMap {
+    /// Whether this source map recorded any plain layout boxes that request scrolling.
+    pub fn has_scroll_boxes(&self) -> bool {
+        !self.parts().0.scroll_boxes.is_empty()
+    }
+
     /// Only the node kind changes. Compare whole-plan findings after each substitution
     /// because an affected list or positioned child can be the site of the refusal.
     /// Each accepted change preserves the original findings, including their sites.
@@ -36,13 +41,7 @@ impl SourceMap {
             return;
         }
         let original = inspect(plan);
-        for id in ids {
-            let index = id.0 as usize;
-            plan.nodes.to_mut()[index].node_type = NodeType::ScrollView as u8;
-            if inspect(plan) != original {
-                plan.nodes.to_mut()[index].node_type = NodeType::View as u8;
-            }
-        }
+        admit_scroll_batch(plan, ids, &original, &inspect);
     }
 
     /// Run engine admission and the target's presentation checks together.
@@ -52,8 +51,11 @@ impl SourceMap {
         host: &str,
         presenter: impl Fn(&Plan, bool) -> E,
     ) {
+        if !self.has_scroll_boxes() {
+            return;
+        }
+        let (links, target) = target_links(host, plan);
         self.select_scroll_views(plan, |p| {
-            let (links, target) = target_links(host, p);
             let mut sites = Vec::new();
             let missing = links
                 .admit_on(target, p, |id, key| sites.push((id, key.to_owned())))
@@ -66,5 +68,35 @@ impl SourceMap {
             });
             (missing, sites, android, presenter(p, linked))
         });
+    }
+}
+
+fn admit_scroll_batch<E: Eq>(
+    plan: &mut Plan,
+    ids: &[exact_plan::NodesId],
+    original: &E,
+    inspect: &impl Fn(&Plan) -> E,
+) {
+    if ids.is_empty() {
+        return;
+    }
+    set_node_types(plan, ids, NodeType::ScrollView);
+    if inspect(plan) == *original {
+        return;
+    }
+    if ids.len() == 1 {
+        set_node_types(plan, ids, NodeType::View);
+        return;
+    }
+    let (left, right) = ids.split_at(ids.len() / 2);
+    set_node_types(plan, ids, NodeType::View);
+    admit_scroll_batch(plan, left, original, inspect);
+    admit_scroll_batch(plan, right, original, inspect);
+}
+
+fn set_node_types(plan: &mut Plan, ids: &[exact_plan::NodesId], kind: NodeType) {
+    let nodes = plan.nodes.to_mut();
+    for id in ids {
+        nodes[id.0 as usize].node_type = kind as u8;
     }
 }
