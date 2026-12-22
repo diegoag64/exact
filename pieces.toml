@@ -4011,6 +4011,7 @@ grow = [
   [147, "Publish visible slider values and deliver validated adjustments through the window command queue (LLP 1197 D5)."],
   [148, "Expose Windows slider ranges, edits and value changes to UI Automation (LLP 1197 D5)."],
   [57, "Keep optional playback clock updates from expiring queued Windows accessibility commands (LLP 1197 D5)."],
+  [19, "Refuse bare Print Screen when Windows may own screen capture before registering the window shortcut (LLP 1197 D5)."],
 ]
 
 [[piece]]

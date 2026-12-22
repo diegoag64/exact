@@ -285,7 +285,7 @@ impl Command {
         let event = self
             .root
             .watch
-            .request(self.id, action)
+            .request(action, |b| b.id == self.id)
             .map_err(|e| match e {
                 Denied::Retired => retired(),
                 Denied::Disabled => HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into(),

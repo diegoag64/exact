@@ -174,30 +174,31 @@ impl Watch {
     /// Reserve a single queued adjustment until delivery or cancellation.
     #[cfg(feature = "slider")]
     pub fn set_value(&self, id: Id, value: f64) -> Option<Message> {
-        self.request(id, Action::Adjust(value, Arc::new(()))).ok()
+        let action = Action::Adjust(value, Arc::new(()));
+        self.request(action, |b| b.id == id).ok()
     }
 
     pub fn invoke(&self, id: Id) -> Option<Message> {
-        self.request(id, Action::Invoke).ok()
+        self.request(Action::Invoke, |b| b.id == id).ok()
     }
 
     pub fn focus(&self, id: Id) -> Option<Message> {
-        self.request(id, Action::Focus).ok()
+        self.request(Action::Focus, |b| b.id == id).ok()
     }
 
-    pub(super) fn request(&self, id: Id, action: Action) -> Result<Message, Denied> {
+    pub(super) fn request(
+        &self,
+        action: Action,
+        pick: impl Fn(&Button) -> bool,
+    ) -> Result<Message, Denied> {
         let shown = self.shown.lock().unwrap();
+        let mut matches = shown.items.controls.iter().filter(|b| pick(b));
+        let &Button { id, enabled, .. } = matches.next().ok_or(Denied::Retired)?;
         let mut message = self.targets.capture(Input::Tick);
-        if message.version != shown.version {
+        if message.version != shown.version || matches.next().is_some() {
             return Err(Denied::Retired);
         }
-        let item = shown
-            .items
-            .controls
-            .iter()
-            .find(|b| b.id == id)
-            .ok_or(Denied::Retired)?;
-        if !item.enabled {
+        if !enabled {
             return Err(Denied::Disabled);
         }
         #[cfg(feature = "slider")]
