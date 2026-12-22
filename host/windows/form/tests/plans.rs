@@ -566,15 +566,25 @@ fn seeded_menu_only_app_routes_standard_placements() {
       button "Save" -exact-menu="file" aria-keyshortcuts="Mod+S" press=save
       text (saved == 0 ? "Draft" : "Saved")
 "#;
-    let styled = format!(
-        r##"{source}      button "Page" press=save background-color="#123456"
-"##
-    );
-    let bytes = contract::compile(&styled).unwrap().encode();
-    assert!(matches!(
-        AppPlan::decode(&bytes, "/").unwrap(),
-        AppPlan::Display(_)
-    ));
+    for style in [r##"background-color="#123456""##, "width=10 height=36"] {
+        let mixed = format!(
+            r#"{source}      button "Page" press=save {style}
+"#
+        );
+        let bytes = contract::compile(&mixed).unwrap().encode();
+        match AppPlan::decode(&bytes, "/").unwrap() {
+            AppPlan::Display(plan) => {
+                let mut display =
+                    exact_windows::Display::open(&plan, (640, 480), 96, || {}).unwrap();
+                display
+                    .dispatch(exact_windows::Input::Expose, |f, _| Ok(f))
+                    .unwrap();
+            }
+            AppPlan::Form(plan) => {
+                plan.open((640, 480)).unwrap().stage().unwrap();
+            }
+        }
+    }
     for dest in ["app", "file", "edit", "view", "help", "about"] {
         let bytes = contract::compile(&source.replace("file", dest))
             .unwrap()

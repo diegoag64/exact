@@ -58,11 +58,7 @@ const GROUPS: [&str; 6] = ["file", "app", "edit", "view", "help", "about"];
 
 pub(super) fn has_menu(plan: &Plan) -> bool {
     plan.regions.is_empty()
-        && plan.bindings.iter().any(|b| {
-            b.kind == BindingKind::Prop
-                && b.id == PropId::MenuPlacement as u16
-                && literal_string(plan, b.expr).is_some_and(|s| GROUPS.contains(&s))
-        })
+        && exact_core_plan::native_tables::node_has(plan, NodeType::Control, PropId::MenuPlacement)
 }
 
 pub(super) fn shortcut(s: &str) -> Option<u8> {
@@ -146,10 +142,12 @@ impl FormPlan {
         let mut slots = BTreeSet::new();
         let mut actions = BTreeSet::new();
         let mut fields = 0;
+        let mut menu_only = true;
         let mut buttons = 0;
         let mut captions = BTreeSet::new();
         let mut computed_inputs = Vec::new();
         for node in plan.nodes.iter() {
+            menu_only &= node.node_type != NodeType::ScrollView as u8;
             fields += usize::from(node.node_type == NodeType::TextInput as u8);
             if let Some(parent) = node
                 .parent
@@ -159,7 +157,9 @@ impl FormPlan {
                     return Err("give each button one constant text caption".into());
                 }
             } else if node.node_type == NodeType::Control as u8 && !embedded {
-                actions.insert(button_action(&plan, node)?);
+                let (action, placed) = button_action(&plan, node)?;
+                actions.insert(action);
+                menu_only &= placed;
                 buttons += 1;
             } else if let Some(slot) = field_slot(
                 &plan,
@@ -174,7 +174,7 @@ impl FormPlan {
                 }
             }
         }
-        if fields == 0 && !has_menu(&plan) {
+        if fields == 0 && (buttons == 0 || !menu_only) {
             return Err("include an input or textarea in the form".into());
         }
         if captions.len() != buttons {
@@ -205,7 +205,7 @@ fn plain_caption(plan: &Plan, node: NodesRow) -> bool {
             .is_some_and(|s| !s.trim().is_empty() && !s.contains(['\0', '\n', '\r']))
 }
 
-fn button_action(plan: &Plan, node: NodesRow) -> Result<exact_plan::ActionsId, String> {
+fn button_action(plan: &Plan, node: NodesRow) -> Result<(exact_plan::ActionsId, bool), String> {
     let mut button = false;
     let mut placement = None;
     let mut key = None;
@@ -248,5 +248,5 @@ fn button_action(plan: &Plan, node: NodesRow) -> Result<exact_plan::ActionsId, S
     {
         return Err("use a button press action without arguments".into());
     }
-    Ok(handler.action)
+    Ok((handler.action, placement.is_some()))
 }
