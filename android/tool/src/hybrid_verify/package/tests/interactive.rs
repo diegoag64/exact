@@ -66,17 +66,7 @@ fn seeded_source_counter() {
     }
 }
 
-const EDITOR: &str = r##"component Editor:
-  state draft = ""
-  state rows = ["One", "Two"]
-  action edit(value: string):
-    draft = value
-  view:
-    column padding=24 gap=12 background-color="#ffffff":
-      input value=draft input=edit placeholder="Name" aria-label="Name" testId="name" width=280 height=60
-      for row in rows key=row:
-        text `${row}: ${draft}` color="#101010" font-size=24
-"##;
+const EDITOR: &str = include_str!("../../../../../../toolchain/android/editor.contract");
 
 #[test]
 fn seeded_source_negative_rows() {
@@ -119,10 +109,11 @@ fn seeded_source_editor() {
     )
     .unwrap();
     let field = session.target("name").unwrap();
-    for value in ["Ada", "Bea"] {
+    for value in ["Ada", "Bea", ""] {
         session
             .dispatch(field, EventKind::Input, Some(exact_plan::Value::str(value)))
             .unwrap();
+        assert_eq!(session.target("status").is_some(), !value.is_empty());
         let reader = session.reader();
         let texts: Vec<_> = (0..)
             .map_while(|i| reader.node_at(i))
@@ -172,7 +163,7 @@ fn seeded_conditional_inline_background() {
 }
 
 #[test]
-fn seeded_installed_counter_and_card_require_matching_recipes() {
+fn seeded_installed_plain_hosts_require_matching_recipes() {
     let dir = tempfile::tempdir().unwrap();
     let core = dir.path();
     let app = core.join("app");
@@ -200,6 +191,7 @@ fn seeded_installed_counter_and_card_require_matching_recipes() {
             COUNTER,
             COUNTER.replace("count + 1", "count + 2"),
         ),
+        ("editor", EDITOR, EDITOR.replace("draft !=", "draft ==")),
         ("card", card, card.replace("padding=8", "padding=9")),
     ] {
         fs::write(&source, body).unwrap();
@@ -216,6 +208,12 @@ fn seeded_installed_counter_and_card_require_matching_recipes() {
         assert!(check().unwrap_err().contains("Restage"));
         assert!(prepare().err().unwrap().contains("Restage"));
     }
+    fs::write(&source, EDITOR.replace("Editing", "Typing")).unwrap();
+    check().unwrap();
+    assert!(prepare().is_ok());
+    fs::write(&source, EDITOR.replace("One", "Other")).unwrap();
+    assert!(check().unwrap_err().contains("Restage"));
+    assert!(prepare().err().unwrap().contains("Restage"));
     write_app(&app, CARD);
     check().unwrap();
     fs::remove_file(image).unwrap();
