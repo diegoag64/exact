@@ -36,11 +36,8 @@ impl AppPlan {
         let plan = decode_plan(bytes)?;
         // Inspect inactive branches too. A rejected form cannot fall
         // through to a display with no editor.
-        if plan
-            .nodes
-            .iter()
-            .any(|node| node.node_type == NodeType::TextInput as u8)
-        {
+        let editor = |n: NodesRow| n.node_type == NodeType::TextInput as u8;
+        if plan.nodes.iter().any(editor) || has_menu(&plan) {
             FormPlan::admit(plan, Entry::App(url)).map(|form| Self::Form(Box::new(form)))
         } else {
             exact_windows::Program::admit(plan, url).map(Self::Display)
@@ -51,6 +48,25 @@ impl AppPlan {
 fn decode_plan(bytes: &[u8]) -> Result<Plan, String> {
     Plan::decode_admitted::<{ LINKS.admitted_tables_mask() }>(bytes)
         .map_err(|e| format!("rebuild with contract build --target windows: {e:?}"))
+}
+
+const GROUPS: [&str; 6] = ["file", "app", "edit", "view", "help", "about"];
+
+pub(super) fn has_menu(plan: &Plan) -> bool {
+    use exact_core_plan::native_tables::literal_string;
+    plan.regions.is_empty()
+        && plan.bindings.iter().any(|b| {
+            b.kind == BindingKind::Prop
+                && b.id == PropId::MenuPlacement as u16
+                && literal_string(plan, b.expr).is_some_and(|s| GROUPS.contains(&s))
+        })
+}
+
+pub(super) fn shortcut(s: &str) -> Option<u8> {
+    let (modifier, key) = s.split_once('+')?;
+    let [k] = key.as_bytes() else { return None };
+    (matches!(modifier, "Mod" | "Ctrl" | "Control") && k.is_ascii_alphabetic())
+        .then(|| k.to_ascii_uppercase())
 }
 
 enum Entry<'a> {
@@ -69,10 +85,8 @@ pub struct FormPlan {
 
 impl FormPlan {
     pub fn profile() -> Result<Self, String> {
-        Self::admit(
-            decode_plan(include_bytes!(concat!(env!("OUT_DIR"), "/profile.plan")))?,
-            Entry::Profile,
-        )
+        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/profile.plan"));
+        Self::admit(decode_plan(bytes)?, Entry::Profile)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
@@ -85,10 +99,7 @@ impl FormPlan {
 
     #[cfg(feature = "documents")]
     pub fn uses_markdown(&self) -> bool {
-        self.plan
-            .bindings
-            .iter()
-            .any(|binding| binding.kind == BindingKind::Prop && binding.id == PropId::Markup as u16)
+        exact_core_plan::native_tables::node_has(&self.plan, NodeType::TextInput, PropId::Markup)
     }
 
     fn admit(plan: Plan, entry: Entry<'_>) -> Result<Self, String> {
@@ -162,7 +173,7 @@ impl FormPlan {
                 }
             }
         }
-        if fields == 0 {
+        if fields == 0 && !has_menu(&plan) {
             return Err("include an input or textarea in the form".into());
         }
         if captions.len() != buttons {
@@ -196,6 +207,8 @@ fn plain_caption(plan: &Plan, node: NodesRow) -> bool {
 
 fn button_action(plan: &Plan, node: NodesRow) -> Result<exact_plan::ActionsId, String> {
     let mut button = false;
+    let mut placement = None;
+    let mut key = None;
     for id in node.bindings.iter() {
         let b = plan.binding(id);
         let code = plan.code(b.expr);
@@ -215,9 +228,16 @@ fn button_action(plan: &Plan, node: NodesRow) -> Result<exact_plan::ActionsId, S
         match PropId::from_wire(b.id) {
             Some(PropId::Type) if literal == Some("button") => button = true,
             Some(PropId::AccessibilityRole) if literal == Some("button") => (),
+            Some(PropId::MenuPlacement) if plan.regions.is_empty() => placement = Some(literal),
+            Some(PropId::AccessibilityKeyShortcuts) => key = Some(literal.and_then(shortcut)),
             Some(PropId::Id | PropId::TestId) if literal.is_some() => (),
             _ => return Err("use a plain button with its caption as the accessible name".into()),
         }
+    }
+    if (placement.is_some() || key.is_some())
+        && (!GROUPS.contains(&placement.flatten().unwrap_or_default()) || key == Some(None))
+    {
+        return Err("use a standard Windows menu button with an optional Mod+letter".into());
     }
     if !button || node.handlers.len != 1 {
         return Err("use a button with one press action".into());

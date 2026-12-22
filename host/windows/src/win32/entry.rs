@@ -57,25 +57,21 @@ pub(super) fn publish<C: crate::Sources>(
     let unchanged = true;
     let notify = {
         let mut pending = display.view.targets.field.lock().unwrap();
-        let colors = faces
-            .each_ref()
-            .map(|face| face.as_ref().and_then(|f| f.colors));
+        let colors = faces.each_ref().map(|f| f.as_ref()?.colors);
         let key = (version, focused, colors);
         if unchanged && pending.last == Some(key) {
             return Ok(());
         }
         pending.last = Some(key);
-        pending
-            .next
-            .replace(Placement {
-                faces,
-                version,
-                focused,
-                height: size.1 as i32,
-                #[cfg(feature = "range-text")]
-                replacement,
-            })
-            .is_none()
+        let placement = Placement {
+            faces,
+            version,
+            focused,
+            height: size.1 as i32,
+            #[cfg(feature = "range-text")]
+            replacement,
+        };
+        pending.next.replace(placement).is_none()
     };
     if notify {
         unsafe { PostMessageW(Some(HWND(handle as _)), INSTALL, WPARAM(0), LPARAM(0)) }
@@ -101,6 +97,22 @@ impl Face {
     }
 }
 
+impl Control {
+    pub unsafe fn register(proc: WNDPROC) -> Result<()> {
+        let class = WNDCLASSW {
+            style: CS_DBLCLKS,
+            hInstance: GetModuleHandleW(None)?.into(),
+            hCursor: LoadCursorW(None, IDC_IBEAM)?,
+            lpszClassName: w!("ExactField"),
+            lpfnWndProc: proc,
+            ..Default::default()
+        };
+        (RegisterClassW(&class) != 0)
+            .then_some(())
+            .ok_or_else(Error::from_thread)
+    }
+}
+
 impl Port {
     fn post_field(&self, message: Message) -> Result<()> {
         self.tx
@@ -113,25 +125,13 @@ impl Port {
     }
 
     fn sender(&self, hwnd: HWND) -> Result<Field> {
-        self.controls()
-            .find(|c| c.hwnd == hwnd)
-            .map(|c| c.id)
-            .ok_or_else(|| E_UNEXPECTED.into())
+        let sender = self.controls().find(|c| c.hwnd == hwnd);
+        Ok(sender.ok_or(E_UNEXPECTED)?.id)
     }
 
     unsafe fn attach(&self, index: usize, face: &Face, version: u64) -> Result<()> {
         if index == 0 {
-            let class = WNDCLASSW {
-                style: CS_DBLCLKS,
-                hInstance: GetModuleHandleW(None)?.into(),
-                hCursor: LoadCursorW(None, IDC_IBEAM)?,
-                lpszClassName: w!("ExactField"),
-                lpfnWndProc: Some(child),
-                ..Default::default()
-            };
-            if RegisterClassW(&class) == 0 {
-                return Err(Error::from_thread());
-            }
+            Control::register(Some(child))?;
         }
         let field = Control::new(HWND(self.hwnd), face, version, Line::interactive)?;
         let hwnd = field.hwnd;
@@ -245,10 +245,8 @@ impl FieldHost for Port {
     fn edit(&self, edit: Edit) -> Result<()> {
         #[cfg(feature = "before-unload")]
         if let Some(guard) = &self.guard {
-            let index = self
-                .controls()
-                .position(|c| c.id == edit.field)
-                .ok_or(E_UNEXPECTED)?;
+            let index = self.controls().position(|c| c.id == edit.field);
+            let index = index.ok_or(E_UNEXPECTED)?;
             guard.revisions[index].set(edit.revision);
         }
         self.post_field(self.targets.edit(edit))
@@ -331,15 +329,8 @@ impl Control {
         self.fit_text(1., GetDpiForWindow(hwnd), r)?;
         let clipped = self.line.set_vertical_clip(r, height);
         if self.area.replace(r) != r {
-            SetWindowPos(
-                hwnd,
-                None,
-                area.x,
-                area.y,
-                area.w,
-                area.h,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            )?;
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            SetWindowPos(hwnd, None, area.x, area.y, area.w, area.h, flags)?;
         }
         if clipped || recolor {
             self.invalidate(WM_SIZE)?;

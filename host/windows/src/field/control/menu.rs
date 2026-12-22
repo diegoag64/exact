@@ -76,12 +76,30 @@ unsafe fn suggestions(store: &Store) -> Result<Vec<String>> {
     Ok(words)
 }
 
-unsafe fn build(
-    store: &Store,
-    private: bool,
-    reconvert: bool,
-    words: &[String],
-) -> Result<Owned<HMENU>> {
+impl Control {
+    pub unsafe fn edit_items(field: Option<&Self>) -> [(u32, PCWSTR, u8, bool); 6] {
+        let store = field.map(Self::store);
+        let public = field.is_some_and(|f| f.private.is_none());
+        let selected = store.as_ref().is_some_and(|s| !s.selection().is_empty());
+        let writable = store.as_ref().is_some_and(|s| !s.is_read_only());
+        let cut = public && writable && selected;
+        let paste = writable && clipboard::has_text();
+        let select = store.as_ref().is_some_and(|s| s.can_select_all());
+        let (undo, redo) = store.as_ref().map_or((false, false), |s| s.history_steps());
+        [
+            (WM_UNDO, w!("&Undo\tCtrl+Z"), b'Z', public && undo),
+            (REDO, w!("&Redo\tCtrl+Y"), b'Y', public && redo),
+            (WM_CUT, w!("Cu&t\tCtrl+X"), b'X', cut),
+            (WM_COPY, w!("&Copy\tCtrl+C"), b'C', public && selected),
+            (WM_PASTE, w!("&Paste\tCtrl+V"), b'V', paste),
+            (SELECT_ALL, w!("Select &All\tCtrl+A"), b'A', select),
+        ]
+    }
+}
+
+unsafe fn build(field: &Control, reconvert: bool, words: &[String]) -> Result<Owned<HMENU>> {
+    let store = field.store();
+    let private = field.private.is_some();
     let menu = Owned::new(CreatePopupMenu()?);
     let add = |id: u32, label, enabled| {
         let flags = if enabled { MF_ENABLED } else { MF_GRAYED };
@@ -98,25 +116,19 @@ unsafe fn build(
         if !words.is_empty() {
             separator()?;
         }
-        let (undo, redo) = store.history_steps();
-        add(WM_UNDO, w!("&Undo\tCtrl+Z"), undo)?;
-        add(REDO, w!("&Redo\tCtrl+Y"), redo)?;
-        separator()?;
-        add(WM_CUT, w!("Cu&t\tCtrl+X"), writable && selected)?;
-        add(WM_COPY, w!("&Copy\tCtrl+C"), selected)?;
     }
-    add(
-        WM_PASTE,
-        w!("&Paste\tCtrl+V"),
-        writable && clipboard::has_text(),
-    )?;
-    add(WM_CLEAR, w!("&Delete\tDel"), writable && selected)?;
-    separator()?;
-    add(
-        SELECT_ALL,
-        w!("Select &All\tCtrl+A"),
-        store.can_select_all(),
-    )?;
+    for (id, label, _, enabled) in Control::edit_items(Some(field)) {
+        if private && !matches!(id, WM_PASTE | SELECT_ALL) {
+            continue;
+        }
+        if id == SELECT_ALL {
+            add(WM_CLEAR, w!("&Delete\tDel"), writable && selected)?;
+        }
+        if id == SELECT_ALL || id == WM_CUT {
+            separator()?;
+        }
+        add(id, label, enabled)?;
+    }
     if !private && reconvert {
         separator()?;
         add(RECONVERT, w!("Reco&nvert"), true)?;
@@ -145,18 +157,16 @@ impl Control {
     /// Frequent commands with short, literal captions for native buttons.
     #[cfg(feature = "field-markdown")]
     pub fn markdown_buttons() -> impl Iterator<Item = (u32, &'static str)> {
-        STYLES
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, (style, _))| {
-                let label = match style {
-                    Format::Bold => "Bold",
-                    Format::Italic => "Italic",
-                    Format::Code => "Code",
-                    _ => return None,
-                };
-                Some((FORMAT + i as u32, label))
-            })
+        let styles = STYLES.into_iter().enumerate();
+        styles.filter_map(|(i, (style, _))| {
+            let id = FORMAT + i as u32;
+            match style {
+                Format::Bold => Some((id, "Bold")),
+                Format::Italic => Some((id, "Italic")),
+                Format::Code => Some((id, "Code")),
+                _ => None,
+            }
+        })
     }
 
     #[cfg(feature = "field-markdown")]
@@ -257,13 +267,12 @@ impl Control {
         if !current() {
             return Ok(());
         }
-        let private = self.private.is_some();
-        let words = if self.spellcheck && !private && !store.is_read_only() {
+        let words = if self.spellcheck && self.private.is_none() && !store.is_read_only() {
             suggestions(&store).unwrap_or_default()
         } else {
             Vec::new()
         };
-        let menu = build(&store, private, reconvert, &words)?;
+        let menu = build(self, reconvert, &words)?;
         if !current() {
             return Ok(());
         }

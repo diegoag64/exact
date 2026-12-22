@@ -1,40 +1,147 @@
 //! Keep one native button for the lifetime of each fixed press target.
 use super::*;
 use exact_windows_form::ButtonId;
-use windows_core::PCWSTR;
+use windows_core::{Owned, HSTRING};
+
+// Keep application IDs separate from field commands and the system menu.
+const FIRST: usize = 0x1000;
+
+pub(super) unsafe fn control_key(msg: &MSG) -> bool {
+    msg.message == WM_KEYDOWN
+        && GetKeyState(VK_CONTROL.0.into()) < 0
+        && GetKeyState(VK_MENU.0.into()) >= 0
+}
+
+impl Window {
+    pub(super) unsafe fn attach_menu(&self, items: Vec<MenuItem>, revision: u64) -> Result<()> {
+        if items.len() > 0xf000 - FIRST {
+            return Err(E_INVALIDARG.into());
+        }
+        let bar = Owned::new(CreateMenu()?);
+        for (title, names) in [
+            (w!("&File"), ["file", "app"]),
+            (w!("&Edit"), ["edit", ""]),
+            (w!("&View"), ["view", ""]),
+            (w!("&Help"), ["help", "about"]),
+        ] {
+            let popup = Owned::new(CreatePopupMenu()?);
+            if names[0] == "edit" {
+                for (id, label, key, _) in Control::edit_items(None) {
+                    if !items.iter().any(|item| item.3 == Some(key)) {
+                        AppendMenuW(*popup, MF_GRAYED, id as usize, label)?;
+                    }
+                }
+            }
+            for (i, (_, group, caption, key)) in items.iter().enumerate() {
+                if names.contains(&group.as_str()) {
+                    let mut text = caption.replace('&', "&&");
+                    if let Some(k) = key {
+                        text.push_str(&format!("\tCtrl+{}", char::from(*k)));
+                    }
+                    let label = HSTRING::from(format!("&{text}"));
+                    AppendMenuW(*popup, MF_STRING, FIRST + i, &label)?;
+                }
+            }
+            if GetMenuItemCount(Some(*popup)) > 0 {
+                AppendMenuW(*bar, MF_POPUP, popup.0 as usize, title)?;
+                std::mem::forget(popup);
+            }
+        }
+        SetMenu(self.hwnd, Some(*bar))?;
+        std::mem::forget(bar);
+        self.menu.set((items, revision)).map_err(|_| E_FAIL.into())
+    }
+
+    pub(super) unsafe fn prepare_edit(&self, popup: HMENU) -> Result<()> {
+        self.edit_target.take();
+        let field = self.field(GetFocus());
+        let active = match field.as_deref() {
+            Some(f) if !self.closing() && f.prepare_command(self)? => {
+                self.edit_target
+                    .set(f.store().edit_target().map(|t| (f.hwnd, t)));
+                Some(f)
+            }
+            _ => None,
+        };
+        #[cfg(feature = "documents")]
+        if self.document {
+            let enabled = if let Some(f) = active {
+                !f.store().is_read_only() && f.store().markdown()?.is_some()
+            } else {
+                false
+            };
+            for (id, _) in Control::markdown_commands() {
+                let _ = EnableMenuItem(popup, id, if enabled { MF_ENABLED } else { MF_GRAYED });
+            }
+            return Ok(());
+        }
+        for (id, _, _, enabled) in Control::edit_items(active) {
+            let _ = EnableMenuItem(popup, id, if enabled { MF_ENABLED } else { MF_GRAYED });
+        }
+        Ok(())
+    }
+
+    pub(super) unsafe fn menu_command(&self, id: usize) -> Result<()> {
+        let (items, displayed) = self.menu.get().unwrap();
+        if self.closing() {
+            return Ok(());
+        }
+        // Opening a popup can pump field input before WM_COMMAND arrives.
+        let captured = self.edit_target.take();
+        if let Some(item) = items.get(id.wrapping_sub(FIRST)) {
+            return self.post_action(Event::Press(item.0, *displayed));
+        }
+        if let (Some(f), Some((hwnd, target))) = (self.field(GetFocus()), captured) {
+            if f.hwnd == hwnd
+                && f.store().edit_target().as_ref() == Some(&target)
+                && GetMenuState(GetMenu(self.hwnd), id as u32, MF_BYCOMMAND)
+                    & (MF_GRAYED | MF_DISABLED).0
+                    == 0
+            {
+                f.menu_with(self, LPARAM(-1), |_, _| {
+                    (f.store().edit_target() == Some(target))
+                        .then_some(id as u32)
+                        .unwrap_or(0)
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) unsafe fn menu_key(&self, msg: &MSG) -> Result<bool> {
+        let Some((items, _)) = self.menu.get() else {
+            return Ok(false);
+        };
+        if control_key(msg) && msg.hwnd == GetFocus() && GetKeyState(VK_SHIFT.0.into()) >= 0 {
+            let key = u8::try_from(msg.wParam.0).ok();
+            if let Some(i) = items.iter().position(|i| key.is_some() && i.3 == key) {
+                if msg.lParam.0 & (1 << 30) == 0 {
+                    self.menu_command(FIRST + i)?;
+                }
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
 
 pub(super) struct PushButton<T = ButtonId> {
     pub hwnd: HWND,
     pub id: T,
-    displayed: Cell<u64>,
+
     pub(super) area: Cell<RECT>,
     font: Cell<HFONT>,
     typography: Cell<Option<(u32, f32)>>,
 }
 
-impl PushButton {
-    pub unsafe fn new(parent: HWND, button: &Button) -> Result<Self> {
-        Self::labeled(parent, &button.caption, button.id)
-    }
-
-    pub unsafe fn install(&self, view: Viewport, face: &Button, displayed: u64) -> Result<()> {
-        self.displayed.set(displayed);
-        self.fit(view, &face.caption, view.physical(face.area))
-    }
-}
-
 impl<T> PushButton<T> {
     pub(super) unsafe fn labeled(parent: HWND, caption: &str, id: T) -> Result<Self> {
         // Escape ampersands so Windows displays the authored text literally.
-        let caption: Vec<_> = caption
-            .replace('&', "&&")
-            .encode_utf16()
-            .chain([0])
-            .collect();
+        let caption = HSTRING::from(caption.replace('&', "&&"));
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("BUTTON"),
-            PCWSTR(caption.as_ptr()),
+            &caption,
             WS_CHILD | WS_TABSTOP | WINDOW_STYLE(BS_NOTIFY as u32),
             0,
             0,
@@ -48,7 +155,7 @@ impl<T> PushButton<T> {
         Ok(Self {
             hwnd,
             id,
-            displayed: Cell::default(),
+
             area: Cell::default(),
             font: Cell::default(),
             typography: Cell::default(),
@@ -64,31 +171,20 @@ impl<T> PushButton<T> {
             cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
             ..Default::default()
         };
-        SystemParametersInfoForDpi(
-            SPI_GETNONCLIENTMETRICS.0,
-            metrics.cbSize,
-            Some((&raw mut metrics).cast()),
-            0,
-            view.dpi,
-        )?;
+        let query = SPI_GETNONCLIENTMETRICS.0;
+        let data = Some((&raw mut metrics).cast());
+        SystemParametersInfoForDpi(query, metrics.cbSize, data, 0, view.dpi)?;
         let mut face = metrics.lfMessageFont;
         // The system font may already be enlarged. Apply the preference once
         // to a 9 pt caption, keeping the user's system font as the floor.
         let original = face.lfHeight;
         let base = original.abs();
-        let mut height = if view.text_scale > 1. {
-            (12. * view.scale() * view.text_scale).round() as i32
-        } else {
-            base
-        };
+        let scaled = (12. * view.scale() * view.text_scale).round() as i32;
+        let mut height = if view.text_scale > 1. { scaled } else { base };
         let pad = (8. * view.scale()).ceil() as i32;
         let width = area.right - area.left - pad;
         let room = area.bottom - area.top - pad;
-        let text: Vec<_> = if height > base {
-            caption.encode_utf16().collect()
-        } else {
-            Vec::new()
-        };
+        let text = HSTRING::from(caption);
         loop {
             face.lfHeight = if height > base { -height } else { original };
             let font = CreateFontIndirectW(&face);
@@ -127,12 +223,8 @@ impl<T> PushButton<T> {
 
     unsafe fn set_font(&self, font: HFONT) {
         let old = self.font.replace(font);
-        SendMessageW(
-            self.hwnd,
-            WM_SETFONT,
-            Some(WPARAM(font.0 as usize)),
-            Some(LPARAM(1)),
-        );
+        let handle = WPARAM(font.0 as usize);
+        SendMessageW(self.hwnd, WM_SETFONT, Some(handle), Some(LPARAM(1)));
         if !old.is_invalid() {
             let _ = DeleteObject(old.into());
         }
@@ -149,7 +241,7 @@ impl<T> PushButton<T> {
             self.set_font(font);
         }
         if self.area.replace(r) != r {
-            place(self.hwnd, r)?;
+            position(self.hwnd, r, SWP_SHOWWINDOW)?;
         }
         Ok(())
     }
@@ -169,8 +261,7 @@ impl<T> Drop for PushButton<T> {
 
 impl Window {
     pub(super) fn button(&self, hwnd: HWND) -> Option<Rc<PushButton>> {
-        self.children
-            .borrow()
+        self.children()
             .buttons
             .iter()
             .find(|b| b.hwnd == hwnd)
@@ -187,10 +278,7 @@ impl Window {
         };
         // These children all have ID zero. Only the sending HWND selects an action.
         if w.0 == BN_CLICKED as usize {
-            self.post(Event::Press {
-                button: button.id,
-                displayed: button.displayed.get(),
-            })?;
+            self.post(Event::Press(button.id, self.revision.get()))?;
         } else if w.0 == (BN_SETFOCUS as usize) << 16 {
             self.last.set(button.hwnd);
             self.reveal()?;

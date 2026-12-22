@@ -59,7 +59,11 @@ impl Label {
     }
 }
 
+/// Displayed button, destination, accessible caption and optional Control key.
+pub type MenuItem = (ButtonId, String, String, Option<u8>);
+
 pub struct Page {
+    pub menu: Vec<MenuItem>,
     pub painted: Painted,
     pub content_height: i32,
     pub fields: Vec<Face>,
@@ -95,6 +99,7 @@ pub struct Form {
     fields: Vec<Mount>,
     buttons: Vec<(ButtonId, usize, u64)>,
     conditional: bool,
+    has_menu: bool,
     mounted: Option<u64>,
     shown: Option<u64>,
     desired: ((u32, u32), f32),
@@ -105,18 +110,13 @@ impl FormPlan {
     pub fn open(self, size: (u32, u32)) -> Result<Form, String> {
         let url = self.url.as_deref().unwrap_or("/");
         let conditional = !self.plan.regions.is_empty();
+        let has_menu = admit::has_menu(&self.plan);
         #[cfg(windows)]
         let measure = exact_windows::LabelMeasurer::new().map_err(|e| e.to_string())?;
         #[cfg(windows)]
-        let host = FormHost::boot_measured(
-            self.plan,
-            url,
-            (),
-            (),
-            size,
-            admit::LINKS,
-            Box::new(measure.clone()),
-        )?;
+        let metrics = Box::new(measure.clone());
+        #[cfg(windows)]
+        let host = FormHost::boot_measured(self.plan, url, (), (), size, admit::LINKS, metrics)?;
         #[cfg(not(windows))]
         let host = FormHost::boot_product(self.plan, url, (), (), size, admit::LINKS)?;
         // The engine has evaluated every root slot, even for fields in hidden branches.
@@ -132,6 +132,7 @@ impl FormPlan {
             fields: Vec::new(),
             buttons: Vec::new(),
             conditional,
+            has_menu,
             mounted: None,
             shown: None,
             desired: (size, 1.),
@@ -382,7 +383,7 @@ impl Form {
         let mut labels = Vec::new();
         let mut buttons = Vec::new();
         let mut mounts = self.fields.iter();
-        let painted = self.host.stage_with(|node, kind, area| {
+        let mut painted = self.host.stage_with(|node, kind, area| {
             match kind {
                 Kind::Button => buttons.push(Button {
                     id: ButtonId {
@@ -418,15 +419,10 @@ impl Form {
                         // Only pre-wrap opts into paragraphs. Live summaries keep one line.
                         let wrap = display::paint::white_space(meta)
                             == exact_scene::text::WhiteSpace::PreWrap;
-                        let weight = if wrap {
-                            meta.and_then(|m| m.paragraph)
-                                .map(|p| p.weight)
-                                .filter(|w| *w != 0)
-                                .unwrap_or(400)
-                        } else if size >= 18. {
-                            600
-                        } else {
-                            400
+                        let weight = match (wrap, meta.and_then(|m| m.paragraph)) {
+                            (true, Some(p)) if p.weight != 0 => p.weight,
+                            (false, _) if size >= 18. => 600,
+                            _ => 400,
                         };
                         labels.push(Label {
                             weight,
@@ -461,12 +457,30 @@ impl Form {
         {
             return Err("the form changed its controls".into());
         }
+        let mut menu = Vec::new();
+        if self.has_menu {
+            let commands = self.host.commands(admit::shortcut);
+            let mut placed = commands
+                .into_iter()
+                .filter(|c| !c.placement.is_empty())
+                .peekable();
+            buttons.retain_mut(|b| {
+                b.index -= menu.len();
+                let Some(c) = placed.next_if(|c| c.node == b.id.node) else {
+                    return true;
+                };
+                menu.push((b.id, c.placement, c.title, c.keys.first().copied()));
+                false
+            });
+            painted
+                .controls
+                .retain(|c| !menu.iter().any(|m| m.0.node == c.node));
+        }
         let (width, height) = self.size();
         let window = Rect {
-            x: 0,
-            y: 0,
             w: width as i32,
             h: height as i32,
+            ..Default::default()
         };
         let (content_height, offset) = match painted.scrollers.as_slice() {
             [] => (window.h, 0),
@@ -508,6 +522,7 @@ impl Form {
             }
         }
         Ok(Page {
+            menu,
             content_height,
             painted,
             fields,

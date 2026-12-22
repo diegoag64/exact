@@ -17,7 +17,7 @@ use button::PushButton;
 use display::Rect;
 use exact_windows::field::{wheel_lines, Control, FieldHost};
 use exact_windows_editor::{tsf::Contrast, Edit};
-use exact_windows_form::{Button, Face, FormPlan, Page};
+use exact_windows_form::{Button, Face, FormPlan, MenuItem, Page};
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
@@ -54,12 +54,8 @@ impl FormSettings {
         // on the owner thread even if several changes arrive together.
         let handle = hwnd.0 as usize;
         let changed = TypedEventHandler::new(move |_, _| unsafe {
-            PostMessageW(
-                Some(HWND(handle as _)),
-                SETTINGS_CHANGED,
-                WPARAM(0),
-                LPARAM(0),
-            )
+            let owner = HWND(handle as _);
+            PostMessageW(Some(owner), SETTINGS_CHANGED, WPARAM(0), LPARAM(0))
         });
         Ok(Self {
             scale: source.TextScaleFactorChanged(&changed).ok(),
@@ -86,12 +82,8 @@ unsafe fn contrast() -> Result<Option<Contrast>> {
         cbSize: size_of::<HIGHCONTRASTW>() as u32,
         ..Default::default()
     };
-    SystemParametersInfoW(
-        SPI_GETHIGHCONTRAST,
-        state.cbSize,
-        Some((&raw mut state).cast()),
-        Default::default(),
-    )?;
+    let data = Some((&raw mut state).cast());
+    SystemParametersInfoW(SPI_GETHIGHCONTRAST, state.cbSize, data, Default::default())?;
     Ok(state
         .dwFlags
         .contains(HCF_HIGHCONTRASTON)
@@ -163,6 +155,7 @@ struct PaintReply {
     requested: bool,
     fields: Vec<Face>,
     buttons: Vec<Button>,
+    menu: Vec<MenuItem>,
     revision: u64,
     view: Option<Viewport>,
 }
@@ -195,19 +188,17 @@ fn engine(
                             #[cfg(feature = "documents")]
                             saves.changed();
                         }
-                        Event::Submit {
-                            field,
-                            displayed,
-                            revision,
-                        } if form.accepts_field(field, displayed) => {
+                        Event::Submit(field, displayed, revision)
+                            if form.accepts_field(field, displayed) =>
+                        {
                             form.submit(field, displayed, revision)?
                         }
-                        Event::Press { button, displayed }
+                        Event::Press(button, displayed)
                             if form.accepts_button(button, displayed) =>
                         {
                             form.press(button, displayed)?
                         }
-                        Event::Edit(_) | Event::Press { .. } | Event::Submit { .. } => (),
+                        Event::Edit(_) | Event::Press(..) | Event::Submit(..) => (),
                         Event::Back => form.back()?,
                         Event::Paint(size) => pending = Some(size),
                         #[cfg(feature = "documents")]
@@ -256,6 +247,7 @@ fn engine(
                     content_height: page.content_height,
                     fields: page.fields,
                     buttons: page.buttons,
+                    menu: page.menu,
                     revision: page.revision,
                     view: displayed,
                 })
@@ -304,6 +296,8 @@ enum Shutdown {
 }
 
 struct Window {
+    menu: std::cell::OnceCell<(Vec<MenuItem>, u64)>,
+    edit_target: Cell<Option<(HWND, exact_windows_editor::tsf::EditTarget)>>,
     hwnd: HWND,
     #[cfg(feature = "documents")]
     document: bool,
@@ -313,14 +307,13 @@ struct Window {
     initial_caret: Cell<Option<usize>>,
     #[cfg(feature = "documents")]
     outline: RefCell<Option<Rc<outline::Browser>>>,
-    #[cfg(feature = "documents")]
-    format_target: Cell<Option<exact_windows_editor::tsf::EditTarget>>,
     #[cfg(feature = "format-bar")]
     toolbar: std::cell::OnceCell<toolbar::Bar>,
     #[cfg(feature = "documents")]
     find: std::cell::OnceCell<Box<find::Find>>,
     settings: Option<FormSettings>,
     shown: Cell<Option<Viewport>>,
+    revision: Cell<u64>,
     wheel: Cell<i32>,
     routed: bool,
     outbox: RefCell<Queue>,
@@ -336,7 +329,7 @@ struct Window {
     redraw: Cell<Redraw>,
 }
 
-unsafe fn place(hwnd: HWND, r: RECT) -> Result<()> {
+unsafe fn position(hwnd: HWND, r: RECT, flags: SET_WINDOW_POS_FLAGS) -> Result<()> {
     SetWindowPos(
         hwnd,
         None,
@@ -344,7 +337,7 @@ unsafe fn place(hwnd: HWND, r: RECT) -> Result<()> {
         r.top,
         r.right - r.left,
         r.bottom - r.top,
-        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        SWP_NOZORDER | SWP_NOACTIVATE | flags,
     )
 }
 
@@ -363,18 +356,13 @@ impl FieldHost for Window {
         displayed: u64,
         revision: u64,
     ) -> Result<()> {
-        self.post(Event::Submit {
-            field,
-            displayed,
-            revision,
-        })
+        self.post(Event::Submit(field, displayed, revision))
     }
 
     unsafe fn focused(&self, hwnd: HWND) -> Result<()> {
         #[cfg(feature = "format-bar")]
         self.clear_tool_target();
-        #[cfg(feature = "documents")]
-        self.format_target.set(None);
+        self.edit_target.take();
         self.last.set(hwnd);
         self.reveal()
     }
@@ -424,14 +412,10 @@ impl FieldHost for Window {
     #[cfg(feature = "documents")]
     unsafe fn find(&self, control: &Control, open: bool, back: bool, repeat: bool) -> Result<bool> {
         if !repeat && control.prepare_command(self)? {
-            let action = if open {
-                find::Action::Find
-            } else {
-                find::Action::Repeat(back)
-            };
-            self.find
-                .get_or_init(Default::default)
-                .start(self, control, action)?;
+            use find::Action::{Find, Repeat};
+            let action = if open { Find } else { Repeat(back) };
+            let dialog = self.find.get_or_init(Default::default);
+            dialog.start(self, control, action)?;
         }
         Ok(true)
     }
@@ -448,6 +432,8 @@ impl Window {
         Self {
             hwnd,
             routed,
+            menu: Default::default(),
+            edit_target: Cell::default(),
             #[cfg(feature = "documents")]
             document,
             #[cfg(feature = "documents")]
@@ -456,14 +442,13 @@ impl Window {
             initial_caret: Cell::default(),
             #[cfg(feature = "documents")]
             outline: RefCell::default(),
-            #[cfg(feature = "documents")]
-            format_target: Cell::default(),
             #[cfg(feature = "format-bar")]
             toolbar: Default::default(),
             #[cfg(feature = "documents")]
             find: Default::default(),
             settings: FormSettings::watch(hwnd).ok(),
             shown: Cell::default(),
+            revision: Cell::default(),
             wheel: Cell::default(),
             outbox: RefCell::new(queue),
             received,
@@ -510,10 +495,20 @@ impl Window {
 
     fn post(&self, event: Event) -> Result<()> {
         if self.shutdown.get() != Shutdown::Sent {
-            self.outbox
-                .borrow_mut()
-                .post(event)
-                .map_err(|msg| Error::new(E_FAIL, msg))?;
+            let mut queue = self.outbox.borrow_mut();
+            queue.post(event).map_err(|msg| Error::new(E_FAIL, msg))?;
+        }
+        Ok(())
+    }
+
+    unsafe fn post_action(&self, event: Event) -> Result<()> {
+        if let Some(field) = self.field(GetFocus()) {
+            if !field.prepare_command(self)? {
+                return Ok(());
+            }
+        }
+        if !self.closing() {
+            self.post(event)?;
         }
         Ok(())
     }
@@ -528,14 +523,10 @@ impl Window {
             _ => return Ok(false),
         }
         if msg.hwnd == GetFocus() && msg.lParam.0 & (1 << 30) == 0 {
-            if let Some(field) = self.field(msg.hwnd) {
-                if !field.prepare_command(self)? {
-                    return Ok(true);
-                }
-            } else if msg.hwnd != self.hwnd && self.button(msg.hwnd).is_none() {
+            if msg.hwnd != self.hwnd && !self.children().order.contains(&msg.hwnd) {
                 return Ok(false);
             }
-            self.post(Event::Back)?;
+            self.post_action(Event::Back)?;
         }
         Ok(true)
     }
@@ -558,8 +549,7 @@ impl Window {
     }
 
     fn field(&self, hwnd: HWND) -> Option<Rc<Control>> {
-        self.children
-            .borrow()
+        self.children()
             .fields
             .iter()
             .find(|c| c.hwnd == hwnd)
@@ -629,18 +619,9 @@ impl Window {
         Ok(())
     }
 
-    #[cfg(test)]
-    unsafe fn activate(&self, index: usize) {
-        if let Some(control) = self.children().fields.get(index) {
-            let _ = SetFocus(Some(control.hwnd));
-        }
-    }
-
     unsafe fn apply(&self, page: PaintReply) -> Result<()> {
-        self.outbox
-            .borrow_mut()
-            .ready()
-            .map_err(|msg| Error::new(E_FAIL, msg))?;
+        let ready = self.outbox.borrow_mut().ready();
+        ready.map_err(|msg| Error::new(E_FAIL, msg))?;
         #[cfg(feature = "documents")]
         if let Some(notice) = &page.notice {
             notice.show(self)?;
@@ -656,6 +637,10 @@ impl Window {
         }
         if !current {
             return Ok(());
+        }
+        if !page.menu.is_empty() && self.menu.get().is_none() {
+            self.attach_menu(page.menu, page.revision)?;
+            return self.request_paint();
         }
         let mut bar = scroll_info(self.hwnd);
         let height = view.size().1;
@@ -674,16 +659,10 @@ impl Window {
             }
         }
         let old = self.children();
-        let changed = old
-            .fields
-            .iter()
-            .map(|f| f.id)
-            .ne(page.fields.iter().map(|f| f.field))
-            || old
-                .buttons
-                .iter()
-                .map(|b| b.id)
-                .ne(page.buttons.iter().map(|b| b.id));
+        let fields = old.fields.iter().map(|f| f.id);
+        let buttons = old.buttons.iter().map(|b| b.id);
+        let changed = fields.ne(page.fields.iter().map(|f| f.field))
+            || buttons.ne(page.buttons.iter().map(|b| b.id));
         let mut focus = None;
         if changed {
             let next = self.reconcile(&old, &page)?;
@@ -698,13 +677,8 @@ impl Window {
                 // Finish the old binding while its window still receives focus messages.
                 let _ = SetFocus(None);
                 let index = old.order.iter().position(|&hwnd| hwnd == active).unwrap();
-                focus = Some(
-                    next.order
-                        .get(index)
-                        .or(next.order.last())
-                        .copied()
-                        .unwrap_or(self.hwnd),
-                );
+                let replacement = next.order.get(index).or(next.order.last());
+                focus = Some(replacement.copied().unwrap_or(self.hwnd));
             }
             if retired.contains(&self.last.get()) {
                 self.last.set(HWND::default());
@@ -718,6 +692,7 @@ impl Window {
                 DestroyWindow(hwnd)?;
             }
         }
+        self.revision.set(page.revision);
         let previous = self.shown.replace(Some(view));
         let children = self.children();
         for (field, face) in children.fields.iter().zip(page.fields) {
@@ -734,7 +709,7 @@ impl Window {
             let clipped = field.line.set_vertical_clip(r, view.pixels.1);
             if field.area.replace(r) != r {
                 SetWindowLongPtrW(field.hwnd, GWLP_USERDATA, self as *const Self as isize);
-                place(field.hwnd, r)?;
+                position(field.hwnd, r, SWP_SHOWWINDOW)?;
             } else if clipped {
                 // Resizing the page need not move the field.
                 field.invalidate(WM_SIZE)?;
@@ -747,21 +722,14 @@ impl Window {
             }
         }
         for (button, face) in children.buttons.iter().zip(page.buttons) {
-            button.install(view, &face, page.revision)?;
+            button.fit(view, &face.caption, view.physical(face.area))?;
         }
         if changed {
             // Tab and accessibility follow sibling order, including an insertion
             // between two controls that kept their original windows.
             for &hwnd in children.order.iter().rev() {
-                SetWindowPos(
-                    hwnd,
-                    Some(HWND_TOP),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
-                )?;
+                let flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE;
+                SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, flags)?;
             }
             if let Some(target) = focus {
                 let _ = SetFocus(Some(target));
@@ -785,7 +753,7 @@ impl Window {
             if let Some(button) = actions.next_if(|b| b.index == index) {
                 let child = match old.buttons.iter().find(|b| b.id == button.id) {
                     Some(b) => b.clone(),
-                    None => Rc::new(PushButton::new(self.hwnd, button)?),
+                    None => Rc::new(PushButton::labeled(self.hwnd, &button.caption, button.id)?),
                 };
                 next.order.push(child.hwnd);
                 next.buttons.push(child);
@@ -897,23 +865,32 @@ impl Window {
                 self.request_close();
             }
             #[cfg(feature = "documents")]
-            WM_INITMENUPOPUP if self.document && l.0 == 1 => {
-                self.prepare_format(HMENU(w.0 as _))?;
+            WM_INITMENUPOPUP
+                if self.document && l.0 == 1 && GetSubMenu(GetMenu(hwnd), 1).0 as usize == w.0 =>
+            {
+                self.prepare_edit(HMENU(w.0 as _))?;
             }
             #[cfg(feature = "documents")]
             WM_COMMAND if self.document && l.0 == 0 && w.0 <= u16::MAX as usize => {
                 self.document_command(VIRTUAL_KEY(w.0 as u16))?;
             }
+            WM_INITMENUPOPUP
+                if self.menu.get().is_some()
+                    && l.0 >> 16 == 0
+                    && w.0 != 0
+                    && GetSubMenu(GetMenu(hwnd), l.0 as i32).0 as usize == w.0 =>
+            {
+                self.prepare_edit(HMENU(w.0 as _))?
+            }
+            WM_COMMAND if self.menu.get().is_some() && l.0 == 0 => self.menu_command(w.0)?,
             WM_COMMAND => self.command(w, l)?,
             WM_VSCROLL if l.0 == 0 => self.scroll(SCROLLBAR_COMMAND(w.0 as u16 as i32))?,
             WM_MOUSEWHEEL => {
                 let bar = scroll_info(hwnd);
                 let page = bar.nPage as i32;
                 let lines = wheel_lines(&self.wheel, w, (page + 21) / 22)?;
-                self.move_to(
-                    bar.nPos
-                        .saturating_add(lines.saturating_mul(22).clamp(-page, page)),
-                )?;
+                let delta = lines.saturating_mul(22).clamp(-page, page);
+                self.move_to(bar.nPos.saturating_add(delta))?;
             }
             #[cfg(feature = "format-bar")]
             WM_ACTIVATE if w.0 as u16 == WA_INACTIVE as u16 => {
@@ -927,18 +904,13 @@ impl Window {
             WM_GETMINMAXINFO => {
                 let view = Viewport::read(hwnd)?;
                 let mut r = view.physical(Rect {
-                    x: 0,
-                    y: 0,
                     w: 420,
                     h: 446,
+                    ..Default::default()
                 });
-                AdjustWindowRectExForDpi(
-                    &mut r,
-                    WS_OVERLAPPEDWINDOW,
-                    false,
-                    WINDOW_EX_STYLE::default(),
-                    view.dpi,
-                )?;
+                let menu = !GetMenu(hwnd).is_invalid();
+                let style = WS_OVERLAPPEDWINDOW;
+                AdjustWindowRectExForDpi(&mut r, style, menu, Default::default(), view.dpi)?;
                 (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT {
                     x: r.right - r.left,
                     y: r.bottom - r.top,
@@ -997,15 +969,7 @@ impl Window {
                     field.invalidate(msg)?;
                 }
                 let r = *(l.0 as *const RECT);
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                )?;
+                position(hwnd, r, SET_WINDOW_POS_FLAGS::default())?;
                 self.request_paint()?;
             }
             WM_SIZE if w.0 != SIZE_MINIMIZED as usize => self.request_paint()?,
@@ -1061,10 +1025,7 @@ unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         Ok(Ok(result)) => result,
         failure => {
             if let Ok(Err(error)) = failure {
-                eprintln!(
-                    "Failed to process window message {msg:#x} ({:?})",
-                    error.code()
-                );
+                eprintln!("Failed to process window message {msg:#x} ({error})");
             }
             PostQuitMessage(1);
             LRESULT(0)
@@ -1093,18 +1054,7 @@ unsafe fn mount(window: &Window, _plan: &FormPlan) -> Result<()> {
                 .map_err(|_| Error::from(E_FAIL))?;
         }
     }
-    let instance = GetModuleHandleW(None)?;
-    let class = WNDCLASSW {
-        style: CS_DBLCLKS,
-        hInstance: instance.into(),
-        hCursor: LoadCursorW(None, IDC_IBEAM)?,
-        lpfnWndProc: Some(dispatch),
-        lpszClassName: w!("ExactField"),
-        ..Default::default()
-    };
-    if RegisterClassW(&class) == 0 {
-        return Err(Error::from_thread());
-    }
+    Control::register(Some(dispatch))?;
     SetWindowTextW(window.hwnd, w!("Exact   ·   Form preview"))?;
     SetWindowLongPtrW(window.hwnd, GWLP_USERDATA, window as *const _ as isize);
     window.refresh_settings()
@@ -1124,12 +1074,9 @@ unsafe fn pump<T>(window: &Window, worker: &thread::JoinHandle<T>) -> Result<()>
         } else {
             // A full message queue can refuse the engine's last PostMessage.
             // Keep processing READY while the worker drains the edit backlog.
-            let ready = MsgWaitForMultipleObjectsEx(
-                Some(&[handle]),
-                u32::MAX,
-                QS_ALLINPUT,
-                MWMO_INPUTAVAILABLE,
-            );
+            let handles = Some(&[handle][..]);
+            let ready =
+                MsgWaitForMultipleObjectsEx(handles, u32::MAX, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             if ready == WAIT_OBJECT_0 {
                 return Ok(());
             }
@@ -1141,11 +1088,9 @@ unsafe fn pump<T>(window: &Window, worker: &thread::JoinHandle<T>) -> Result<()>
             }
         }
         if msg.message == WM_QUIT {
-            return if msg.wParam.0 == 0 {
-                Ok(())
-            } else {
-                Err(E_FAIL.into())
-            };
+            return (msg.wParam.0 == 0)
+                .then_some(())
+                .ok_or_else(|| E_FAIL.into());
         }
         // PeekMessage can dispatch a sent close before returning a posted key.
         if window.closing() && (msg.hwnd == window.hwnd || IsChild(window.hwnd, msg.hwnd).as_bool())
@@ -1163,6 +1108,9 @@ unsafe fn pump<T>(window: &Window, worker: &thread::JoinHandle<T>) -> Result<()>
         }
         #[cfg(feature = "documents")]
         if window.outline_key(&msg)? {
+            continue;
+        }
+        if window.menu_key(&msg)? {
             continue;
         }
         if let Some(field) = window.field(msg.hwnd) {

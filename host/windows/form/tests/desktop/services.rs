@@ -5,6 +5,14 @@ mod held;
 #[path = "reflow.rs"]
 mod reflow;
 use super::*;
+
+impl Window {
+    unsafe fn activate(&self, index: usize) {
+        if let Some(control) = self.children().fields.get(index) {
+            let _ = SetFocus(Some(control.hwnd));
+        }
+    }
+}
 use exact_windows_form::Form;
 use std::mem::ManuallyDrop;
 use windows::Win32::{System::Com::*, UI::TextServices::*};
@@ -509,6 +517,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
             content_height: page.content_height,
             fields: page.fields,
             buttons: page.buttons,
+            menu: page.menu,
             revision: page.revision,
             view,
             requested,
@@ -839,6 +848,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
             content_height: page.content_height,
             fields: page.fields,
             buttons: page.buttons,
+            menu: page.menu,
             revision: displayed,
             view: Some(view),
             requested: false,

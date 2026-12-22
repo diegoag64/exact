@@ -556,6 +556,76 @@ fn seeded_enter_reads_the_draft_between_edits_while_paint_waits() {
 }
 
 #[test]
+fn seeded_menu_only_app_routes_standard_placements() {
+    let source = r#"component App:
+  state saved = 0
+  action save:
+    saved = saved + 1
+  view:
+    column:
+      button "Save" -exact-menu="file" aria-keyshortcuts="Mod+S" press=save
+      text (saved == 0 ? "Draft" : "Saved")
+"#;
+    for dest in ["app", "file", "edit", "view", "help", "about"] {
+        let bytes = contract::compile(&source.replace("file", dest))
+            .unwrap()
+            .encode();
+        let AppPlan::Form(plan) = AppPlan::decode(&bytes, "/").unwrap() else {
+            panic!("no menu")
+        };
+        let mut form = plan.open((640, 480)).unwrap();
+        let page = form.stage().unwrap();
+        assert!(page.buttons.is_empty());
+        let (id, group, label, key) = &page.menu[0];
+        assert_eq!(
+            (group.as_str(), label.as_str(), *key),
+            (dest, "Save", Some(b'S'))
+        );
+        form.present(page.painted).unwrap();
+        form.press(*id, page.revision).unwrap();
+        assert!(form
+            .stage()
+            .unwrap()
+            .labels
+            .iter()
+            .any(|l| l.text == "Saved"));
+    }
+}
+
+#[test]
+fn seeded_menu_press_reads_the_draft() {
+    let src = include_str!("../contact.contract").replace(
+        "press=review",
+        r#"-exact-menu="file" aria-keyshortcuts="Mod+S" press=review"#,
+    );
+    let mut form = load(&src).unwrap();
+    let page = form.stage().unwrap();
+    assert!(page.buttons.is_empty());
+    let [(id, group, label, key)] = &page.menu[..] else {
+        panic!("expected one command")
+    };
+    assert_eq!(
+        (group.as_str(), label.as_str(), *key),
+        ("file", "Review", Some(b'S'))
+    );
+    assert!(page.painted.controls.iter().all(|c| c.node != id.node));
+    let shown = page.revision;
+    let mut doc = Document::new(page.fields[2].field, shown, "").unwrap();
+    assert!(form.press(*id, shown).is_err());
+    form.present(page.painted).unwrap();
+    form.edit(doc.replace(0..0, "4").unwrap().unwrap()).unwrap();
+    let pending = form.stage().unwrap();
+    form.press(*id, shown).unwrap();
+    assert!(form.present(pending.painted).unwrap());
+    assert!(form
+        .stage()
+        .unwrap()
+        .labels
+        .iter()
+        .any(|l| l.text == "Reviewing party of 4"));
+}
+
+#[test]
 fn seeded_button_reads_the_draft_but_cannot_replace_it() {
     let src = include_str!("../contact.contract");
     let mut form = load(src).unwrap();

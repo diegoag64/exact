@@ -624,16 +624,12 @@ pub(super) unsafe fn check_submit(
         for event in events.try_iter() {
             match event {
                 Event::Edit(edit) => form.edit(edit).unwrap(),
-                Event::Submit {
-                    field,
-                    displayed,
-                    revision,
-                } => {
+                Event::Submit(field, displayed, revision) => {
                     form.submit(field, displayed, revision).unwrap();
                     count += 1;
                 }
                 Event::Paint(_) => (),
-                Event::Press { button, displayed } => {
+                Event::Press(button, displayed) => {
                     form.press(button, displayed).unwrap();
                     count += 1;
                 }
