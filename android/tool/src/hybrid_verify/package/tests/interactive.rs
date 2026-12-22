@@ -146,6 +146,7 @@ fn seeded_source_editor() {
         EDITOR.replace("input value", "input type=\"password\" value"),
         EDITOR.replace("value=draft", "value=\"fixed\""),
         EDITOR.replace("key=row", "key=draft"),
+        EDITOR.replace("key=row", "key=`${row}:${draft}`"),
         EDITOR.replace("input=edit", "change=edit"),
     ] {
         write_contract(app, &seed);
