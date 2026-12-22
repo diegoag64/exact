@@ -21,6 +21,22 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 `exact3`'s Windows UI host owns its Win32 window class, `CreateWindowExW`, `WndProc`, and message loop directly over `windows` / `windows-sys`. (`exact3`'s standalone `game/native` harness stays governed by `LLP 1183`.)
 
 - **Admission.** Derive capabilities from the selected links. Inspect the entire validated plan, including inactive routes, conditional bodies, application calls and the declared update envelope. Check at bake and again before creating a window or replacing a revision. Name the unsupported feature. Include the [shared repair advice](../engine/core-plan/src/admission_support.rs) for unsupported list layouts in a display plan. The loose-plan preview checks at load and has no update channel.
+- **Display stills.** The optional `screen-capture` link exposes
+  [the Windows provider](../modules/packages/screen-capture/src/capture.rs)
+  to Rust hosts under LLP 1172.008.000. Before arming a capture action,
+  call `Consent::request` with the session's grants. Require `native.module`
+  for `screen-capture` with `captureScreens` and ask for one capture of all
+  displays. Drop unused consent on session teardown. The action consumes
+  consent, checks the current grants and samples the physical pointer.
+  Start Windows Graphics Capture on every monitor before reading back
+  any still. The first frames can have different timestamps. Publish the
+  overlay only after the worker returns a complete set on unchanged bounds
+  and DPI. Discard the result if the requesting session has ended.
+  Convert local 96-DPI drag endpoints with each display's `desktop_edge`,
+  then clip the ordered physical rectangle with each display's `crop`.
+  [Check](../modules/packages/screen-capture/src/capture/tests.rs) a
+  negative origin at 144 DPI beside a 96-DPI display. Verify native pixels
+  with an owned window. Monitor qualification remains attended.
 - **Build diagnostics.** Name the authored input relative to the workspace.
   Preserve the compiler's location, diagnostic code and message. For a
   [missing binding](../host/windows/tests/loopback.rs), point to the name
