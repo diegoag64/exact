@@ -391,6 +391,38 @@ fn build_source_fixture(body: &str, export: &str) {
 }
 
 #[test]
+fn seeded_installed_recipe_checks_the_app_before_fetching_the_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = dir.path();
+    let example = core.join("examples/hello");
+    let recipe = core.join("android");
+    let app = core.join("my-app");
+    for path in [&example, &recipe, &app] {
+        fs::create_dir_all(path).unwrap();
+    }
+    let plan = hello_plan(&example, r#"text "Hello world""#).encode();
+    let archive = crate::hybrid_fixture::build_zip(&[(HYBRID_PLAN, &plan, 0)], false);
+    fs::write(recipe.join("unsigned.apk"), archive).unwrap();
+    android::check_installed(core, None).unwrap();
+
+    write_app(&app, r#"text "Installed""#);
+    let config = app.join("app.json");
+    let mut manifest = serde_json::json!({"app":{"id":"com.example.myapp","name":"My app"}});
+    fs::write(&config, manifest.to_string()).unwrap();
+    let check = || android::check_installed(core, Some(&app));
+    check().unwrap();
+    assert!(android::compile(&app, Some(&recipe), true)
+        .err()
+        .unwrap()
+        .contains("Restage"));
+    manifest["host"]["android"]["minSdkVersion"] = 31.into();
+    fs::write(&config, manifest.to_string()).unwrap();
+    assert!(check().unwrap_err().contains("requires API 29"));
+    write_app(&app, r#"text "Installed" font-size=24"#);
+    assert!(check().unwrap_err().contains("Restage"));
+}
+
+#[test]
 fn seeded_relink_keeps_program_and_rejects_stale_payloads() {
     use crate::hybrid_fixture::{build_zip, compile_android_plan_bytes};
     let app = |text: &str| {
@@ -405,7 +437,7 @@ fn seeded_relink_keeps_program_and_rejects_stale_payloads() {
     let flex = compile_android_plan_bytes(&grid.replace("grid", "flex"));
     let stage = build_zip(&[(HYBRID_PLAN, &flex, 0)], false);
     let changed = Plan::decode(&compile_android_plan_bytes(grid)).unwrap();
-    assert!(check_plan(&stage, &changed)
+    assert!(check_plan(&stage, &changed, false)
         .unwrap_err()
         .contains("Restage"));
     let bytes = app("Before");
@@ -415,20 +447,29 @@ fn seeded_relink_keeps_program_and_rejects_stale_payloads() {
     let mut undercounted = build_zip(&[before, ("classes.dex", b"old", 0)], false);
     let counts = undercounted.len() - 14;
     undercounted[counts..counts + 4].copy_from_slice(&[1, 0, 1, 0]);
-    assert_eq!(check_plan(&undercounted, &after).unwrap_err(), INVALID_ZIP);
+    assert_eq!(
+        check_plan(&undercounted, &after, false).unwrap_err(),
+        INVALID_ZIP
+    );
     let clean = build_zip(&[before, (HYBRID_ADMISSION, b"{}", 0)], false);
-    check_plan(&clean, &after).unwrap();
+    check_plan(&clean, &after, false).unwrap();
+    assert!(check_plan(&stage, &changed, true).is_err());
     for extra in [
         "classes.dex",
         "lib/arm64-v8a/other.so",
         "assets/app.ibc",
         HYBRID_PLAN,
     ] {
-        assert!(check_plan(&build_zip(&[before, (extra, b"old", 0)], false), &after).is_err());
+        assert!(check_plan(
+            &build_zip(&[before, (extra, b"old", 0)], false),
+            &after,
+            false
+        )
+        .is_err());
     }
     let other =
         compile_android_plan_bytes("component App:\n  view:\n    column:\n      text \"After\"\n");
-    assert!(check_plan(&clean, &Plan::decode(&other).unwrap()).is_err());
+    assert!(check_plan(&clean, &Plan::decode(&other).unwrap(), false).is_err());
 }
 
 #[test]

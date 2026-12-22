@@ -1407,7 +1407,7 @@ fn arrangement_options_apply_to_the_navigation_item_and_its_own_scrollers() {
 }
 
 #[test]
-fn one_time_code_removes_pad_accessory_on_reused_fields() {
+fn pad_accessory_follows_return_hint_and_one_time_code_on_reused_fields() {
     let root = repo_root();
     let source = fs::read_to_string(root.join("apple/swift/FieldSubmit.swift")).unwrap();
     let start = source.find("  func updateFieldAccessory(").unwrap();
@@ -1422,28 +1422,46 @@ fn one_time_code_removes_pad_accessory_on_reused_fields() {
         ),
     )
     .unwrap();
+    let title = root.join("apple/swift/FieldNext.swift");
     let probe = root.join("apple/tool/tests/fields/PadAccessory.swift");
     let bin = tmp.path().join("pad-accessory");
-    compile_swift(&[&method, &probe], &[], &bin);
+    compile_swift(&[&method, &title, &probe], &[], &bin);
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator available");
         return;
     };
-    let out = run_on_sim(&sim, &bin);
-    assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("accessory-ok"),
-        "{out:?}"
-    );
-
+    let check = |language: &str, next: &str, expected: &str| {
+        let out = Command::new("xcrun")
+            .args(["simctl", "spawn", &sim.udid])
+            .arg(&bin)
+            .args(["-AppleLanguages", language, next])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains(expected),
+            "{language}: {out:?}"
+        );
+    };
+    check("(en)", "Next", "accessory-ok");
+    check("(fr-CA)", "Suivant", "accessory-ok");
     let original = fs::read_to_string(&method).unwrap();
-    let seeded = original.replace("field.textContentType != .oneTimeCode, ", "");
-    assert_ne!(original, seeded);
-    fs::write(&method, seeded).unwrap();
-    compile_swift(&[&method, &probe], &[], &bin);
-    let out = run_on_sim(&sim, &bin);
-    assert!(
-        out.status.success()
-            && String::from_utf8_lossy(&out.stdout).contains("unexpected OTP toolbar"),
-        "{out:?}"
-    );
+    for (from, to, failure) in [
+        (
+            "field.textContentType != .oneTimeCode, ",
+            "",
+            "unexpected OTP toolbar",
+        ),
+        (
+            "field.returnKeyType == .next",
+            "false",
+            "missing localized Next",
+        ),
+        ("item.title != title", "false", "missing focused Done"),
+    ] {
+        let seeded = original.replace(from, to);
+        assert_ne!(original, seeded);
+        fs::write(&method, seeded).unwrap();
+        compile_swift(&[&method, &title, &probe], &[], &bin);
+        check("(fr)", "Suivant", failure);
+    }
 }

@@ -3859,6 +3859,7 @@ seeded = "cargo test -p exact-windows seeded_"
 interface = "host/windows/src/lib.rs"
 ceiling = 500
 grow = [
+  [63, "Set the window's playback speed after media opens and report acceptance or refusal for the current request (LLP 1197 D1)."],
   [30, "Check button bindings to the root arrow action and opt Files into individual keys on focused rows (LLP 1197 D1)."],
   [1, "Allow an empty list to clear a transient selection after the input assignment (LLP 1197 D2)."],
   [17, "Carry primary release modifiers through the displayed scale, cancellation and foreground checks (LLP 1197 D1)."],

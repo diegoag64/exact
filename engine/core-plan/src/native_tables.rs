@@ -620,6 +620,17 @@ impl NativeTables {
         self
     }
 
+    #[cfg(feature = "desktop-audio")]
+    pub(crate) fn media_target_error(&self, event: exact_plan::EventKind) -> Option<&'static str> {
+        use exact_plan::EventKind::*;
+        match event {
+            Ended => Some("handlers.ended-target"),
+            Timeupdate | Durationchange if self.media_time => Some("handlers.media-time-target"),
+            Ratechange if self.media_rate => Some("handlers.media-rate-target"),
+            _ => None,
+        }
+    }
+
     /// A picker for one text snapshot. This never admits a file source.
     #[cfg(feature = "text-export")]
     pub const fn with_text_export(mut self) -> Self {
@@ -1387,9 +1398,8 @@ pub(crate) fn desktop_media(plan: &Plan, n: &exact_plan::NodesRow, tables: &Nati
                 }
         })
         && n.handlers.iter().all(|id| match plan.handler(id).event {
-            Ended | Error => true,
-            Timeupdate | Durationchange => tables.media_time,
-            _ => false,
+            Error => true,
+            event => tables.media_target_error(event).is_some(),
         })
 }
 

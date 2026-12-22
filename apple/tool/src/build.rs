@@ -1104,6 +1104,12 @@ fn build_at(
             &mut registry,
         );
         if hooks.field {
+            if field_submit {
+                crate::swift_sources! { registry;
+                    enabled(selection::next_on_pad) => [include_str!("../../swift/FieldNext.swift")]
+                        else "let nextFieldTitle: String? = nil\n";
+                }
+            }
             captured_inputs::emit_field_entries(
                 &mut sources,
                 &mut header,

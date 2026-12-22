@@ -754,6 +754,7 @@ fn seeded_desktop_audio_requires_its_own_presenter() {
         native: Some(&const { native_tables::NativeTables::DESKTOP_VIDEO.with_media_volume(true) }),
         ..DYNAMIC
     };
+    assert!(!admits(speed, r#"button "Go" ratechange=finish"#));
     for leaf in [audio, &video] {
         let quiet = format!("{leaf} volume=0.25 muted=paused");
         assert!(!admits(movies, &quiet));
@@ -762,6 +763,9 @@ fn seeded_desktop_audio_requires_its_own_presenter() {
         let fast = format!("{leaf} playbackRate=1.5");
         assert!(!admits(adjustable, &fast));
         assert!(admits(speed, &fast));
+        let reported = format!("{fast} ratechange=finish");
+        assert!(admits(speed, &reported));
+        assert!(!admits(adjustable, &reported));
         assert!(!admits(speed, &quiet));
     }
     let timed = Links {

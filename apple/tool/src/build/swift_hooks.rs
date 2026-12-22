@@ -41,32 +41,19 @@ trait SwiftSource {
 
 impl SwiftSource for String {
     fn when(&mut self, selected: bool, source: &str) {
-        if selected {
-            self.push_str(source);
-        }
+        self.push_str(swift(selected, source, ""));
     }
 
     fn method(&mut self, attribute: &str, signature: &str, body: &str) {
-        write!(self, "  {attribute}func {signature} ").unwrap();
-        if body.is_empty() {
-            self.push_str("{}\n");
-        } else if body.starts_with('\n') {
-            writeln!(self, "{{{body}}}").unwrap();
-        } else {
-            writeln!(self, "{{ {body} }}").unwrap();
-        }
+        let pad = swift(body.is_empty() || body.starts_with('\n'), "", " ");
+        writeln!(self, "  {attribute}func {signature} {{{pad}{body}{pad}}}").unwrap();
     }
 
     fn suite_hook(&mut self, signature: &str, lines: impl Iterator<Item = &'static str>) {
-        let mut selected = lines.peekable();
-        if selected.peek().is_none() {
-            return self.method("@inline(__always) ", signature, "");
-        }
-        writeln!(self, "  func {signature} {{").unwrap();
-        for statement in selected {
-            writeln!(self, "    {statement}").unwrap();
-        }
-        self.push_str("  }\n");
+        let mut body: String = lines.flat_map(|line| ["\n    ", line]).collect();
+        let empty = body.is_empty();
+        body.when(!empty, "\n  ");
+        self.method(swift(empty, "@inline(__always) ", ""), signature, &body);
     }
 }
 
@@ -616,11 +603,8 @@ impl SwiftHooks {
             (true, false) => "buttonFace(id)",
             _ => "",
         };
-        writeln!(
-            out,
-            "  @inline(__always) func controlFace(_ id: UInt32) {{ {field} {button} }}"
-        )
-        .unwrap();
+        let face = format!("{field} {button}");
+        out.method("@inline(__always) ", "controlFace(_ id: UInt32)", &face);
         if !self.text_styles {
             // NSString compares UTF-16 code units literally and keeps the UTF-8 iterator out of Hello.
             *out += r#"  @inline(__always) func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }
@@ -639,13 +623,11 @@ impl SwiftHooks {
         }
         super::world::emit_view_hooks(out, self);
         let menu_interactions = self.uses_menu_interactions();
+        let controls = self.inline_controls;
         if self.tier2_text {
             out.push_str("  func tier2TextViewType(_ id: UInt32) -> UIView.Type? { (snapshot?.row(id, .glyphlines) as ExactSceneGlyphLines?) != nil ? GlyphTextView.self : nil }\n");
             out.push_str("  func isNonInteractiveTextView(_ view: UIView) -> Bool {\n");
-            out.when(
-                self.inline_controls,
-                "    if view is InlineLabel { return false }\n",
-            );
+            out.when(controls, "    if view is InlineLabel { return false }\n");
             let interactive = swift(menu_interactions, "!hasMenuInteraction(view)", "true");
             writeln!(out, "    if view is UILabel {{ return {interactive} }}").unwrap();
             out.push_str("    guard view is GlyphTextView else { return false }\n");
@@ -659,11 +641,8 @@ impl SwiftHooks {
             out.push_str("  }\n");
         } else {
             out.push_str("  @inline(__always) func tier2TextViewType(_ id: UInt32) -> UIView.Type? { nil }\n");
-            let (attribute, inline) = if self.inline_controls {
-                ("", " && !(view is InlineLabel)")
-            } else {
-                ("@inline(__always) ", "")
-            };
+            let attribute = swift(controls, "", "@inline(__always) ");
+            let inline = swift(controls, " && !(view is InlineLabel)", "");
             let menu = swift(menu_interactions, " && !hasMenuInteraction(view)", "");
             writeln!(out, "  {attribute}func isNonInteractiveTextView(_ view: UIView) -> Bool {{ view is UILabel{inline}{menu} }}").unwrap();
         }
@@ -723,17 +702,12 @@ impl SwiftHooks {
     }
 
     fn emit_feature_hooks(&self, out: &mut String) {
-        if self.vectors {
-            out.push_str("  @inline(__always) func addVectorTouched(_ touched: inout Set<UInt32>, _ revision: Revision, _ snapshot: Snapshot) {\n");
-            out.push_str("    touched.formUnion(vectorRoots(revision.vectors.map { $0.node }))\n");
-            out.when(self.vector_acceptance, "    if seeded(\"vector-extra-work\") { touched.formUnion(vectorRoots(snapshot.all)) }\n");
-            out.push_str("  }\n");
-        } else {
-            out.push_str("  @inline(__always) func loadVectorsIfNeeded() throws {}\n");
-            out.push_str("  @inline(__always) func vectorFace(_ id: UInt32) {}\n");
-            out.push_str("  @inline(__always) func addVectorTouched(_ touched: inout Set<UInt32>, _ revision: Revision, _ snapshot: Snapshot) {}\n");
-        }
-        methods! { out;
+        methods! { out, "@inline(__always) ";
+            self.vectors, "loadVectorsIfNeeded() throws";
+            self.vectors, "vectorFace(_ id: UInt32)";
+            self.vectors, "addVectorTouched(_ touched: inout Set<UInt32>, _ revision: Revision, _ snapshot: Snapshot)" =>
+                &format!("\n    touched.formUnion(vectorRoots(revision.vectors.map {{ $0.node }}))\n{}  ",
+                    swift(self.vector_acceptance, "    if seeded(\"vector-extra-work\") { touched.formUnion(vectorRoots(snapshot.all)) }\n", ""));
             self.vector_acceptance, "vectorAccessibilitySeed(_ view: UIView)";
             self.hrefs, "hrefFace(_ id: UInt32)";
         }
@@ -743,6 +717,8 @@ impl SwiftHooks {
             self.images, "refreshImages()";
             self.hover, "updateHover(_ view: UIView, _ node: ExactSceneNode)";
             self.visual_effects, "applyNativeAppearances(_ touched: Set<UInt32>, _ gates: Set<UInt32>)";
+            self.shortcuts, "updateShortcutMenu(_ revision: Revision, _ whole: Bool, _ generations: [UInt32])" =>
+                "if whole || !generations.isEmpty || revision.tableMask & (1 << SceneTable.shortcut.rawValue) != 0, usesShortcutMenu { UIMenuSystem.main.setNeedsRebuild() }";
             self.document_head, "presentDocumentTitle()";
             self.document_head, "updateDocumentTitle(contextChanged: Bool, revision: Revision)";
             self.accessibility, "presentAccess(_ view: UIView, _ id: UInt32, inert: @autoclosure () -> Bool? = nil)";

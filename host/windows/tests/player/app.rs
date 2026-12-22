@@ -101,6 +101,71 @@ fn seeded_expand_keeps_the_paused_picture_and_restores_the_playing_row() {
 }
 
 #[test]
+fn seeded_speed_follows_the_queue_without_playing_or_seeking() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = ["Voice.wav", "Film.mp4"].map(|name| root.path().join(name));
+    for path in &paths {
+        std::fs::write(path, [0; 8]).unwrap();
+    }
+    let queue = Playlist::open(&paths).unwrap();
+    let mut app = Display::with_calls(plan().unwrap(), queue, (640, 480), 96, || {}).unwrap();
+    app.dispatch(Input::Expose, |frame, _| Ok(frame)).unwrap();
+    let setting = |app: &Display<Playlist>| {
+        let companion = app.host.companion();
+        let track = companion.audio.values().next().unwrap();
+        (track.clone(), companion.audio_rate[&track.node])
+    };
+    assert!(app.host.find("speed").is_some());
+    let (track, rate) = setting(&app);
+    assert!(track.paused);
+    assert_eq!(rate, 1.);
+    click(&mut app, "speed");
+    assert_eq!(setting(&app), (track, 1.25));
+    click(&mut app, "play-1");
+    let (clip, rate) = setting(&app);
+    assert_eq!(rate, 1.25);
+    assert!(!clip.paused);
+    app.host
+        .audio_event(&clip, AudioEvent::TimeUpdate(19.))
+        .unwrap();
+    app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+    click(&mut app, "expand");
+    for speed in [1.5, 2., 0.75, 1., 1.25] {
+        click(&mut app, "speed");
+        assert_eq!(setting(&app), (clip.clone(), speed));
+    }
+    app.host
+        .audio_event(&clip, AudioEvent::RateChanged)
+        .unwrap();
+    app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+    let shortcut = |shift| {
+        Input::Stroke(
+            "k",
+            Held {
+                control: true,
+                shift,
+                ..Held::default()
+            },
+            false,
+        )
+    };
+    app.dispatch(shortcut(false), |f, _| Ok(f)).unwrap();
+    assert_eq!(setting(&app), (clip.clone(), 1.5));
+    app.host
+        .audio_event(&clip, AudioEvent::RateRefused)
+        .unwrap();
+    app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+    assert_eq!(setting(&app), (clip.clone(), 1.25));
+    assert_eq!(app.host.text("time").as_deref(), Some("0:19 / –:––"));
+    click(&mut app, "expand");
+    click(&mut app, "play-0");
+    let (audio, rate) = setting(&app);
+    assert_eq!(rate, 1.5);
+    app.dispatch(shortcut(true), |f, _| Ok(f)).unwrap();
+    assert_eq!(setting(&app), (audio, 1.));
+}
+
+#[test]
 fn seeded_volume_survives_mute_and_track_changes_without_seeking() {
     let root = tempfile::tempdir().unwrap();
     let paths = ["Night.wav", "Day.mp4"].map(|name| root.path().join(name));

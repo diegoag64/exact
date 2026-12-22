@@ -324,7 +324,27 @@ pub(crate) fn compile_rust(
     io(fs::rename(lib, dir.join("host.so")), step)
 }
 
+/// Check the installed recipe without fetching the builder. Setup checks Hello itself.
+pub fn check_installed(root: &Path, app: Option<&Path>) -> Result<()> {
+    let example = root.join("examples/hello");
+    let app = app.unwrap_or(&example);
+    crate::check_plain_app(app)?;
+    let sdk = |dir: &Path| crate::minimum_sdk(&contract::Manifest::read(dir)?.json, false);
+    let api = sdk(&example)?;
+    if sdk(app)? != api {
+        return Err(format!(
+            "Select a host with the app's minimum SDK. This Android host requires API {api}."
+        ));
+    }
+    compile_for(app, Some(&root.join("android")), true, true).map(drop)
+        .map_err(|e| format!("{e} The installed host fits Hello with a different app ID or label text. For a different plan, use --host-pack STAGE."))
+}
+
 pub fn compile(app: &Path, pack: Option<&Path>, relink: bool) -> Result<Plan> {
+    compile_for(app, pack, relink, false)
+}
+
+fn compile_for(app: &Path, pack: Option<&Path>, relink: bool, installed: bool) -> Result<Plan> {
     let source = app.join("app.contract");
     let Ok(contract::PortCompiled::Ordinary(plan, _)) =
         contract::compile_path_ported_for_target(&source, "android")
@@ -354,9 +374,36 @@ pub fn compile(app: &Path, pack: Option<&Path>, relink: bool) -> Result<Plan> {
     if providers.exists() {
         return Err("Android resource linking does not support generated host providers.".into());
     }
-    crate::hybrid_verify::check_resource_plan(pack, &plan)?;
+    crate::hybrid_verify::package::check_resources(pack, &plan, installed)?;
     images(app, &plan, None)?;
     Ok(plan)
+}
+
+/// Validate before the CLI creates the output directory. Keep the checked plan
+/// for staging and the final APK comparison.
+#[cfg(windows)]
+pub fn prepare<'a>(
+    app: &'a Path,
+    pack: Option<&'a Path>,
+    explicit: bool,
+    link_resources: bool,
+) -> Result<impl FnOnce(&Path) -> Result<()> + 'a> {
+    let installed = pack.is_some() && !explicit;
+    let relink = !explicit || link_resources;
+    let plan = compile_for(app, pack, relink, installed)?;
+    Ok(move |apk: &Path| {
+        let dir = apk.parent().ok_or("Missing APK output directory")?;
+        let assets = relink.then(|| stage(app, dir, &plan)).transpose()?;
+        crate::hybrid_verify::package::package(
+            pack,
+            app,
+            apk,
+            Some(&plan),
+            assets.as_deref(),
+            installed,
+        )
+        .map(drop)
+    })
 }
 
 pub fn stage(app: &Path, dir: &Path, plan: &Plan) -> Result<PathBuf> {

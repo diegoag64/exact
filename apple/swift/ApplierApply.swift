@@ -1,8 +1,6 @@
 import UIKit
 
 extension SessionView {
-  private func collectAutofocus<T>(_ node: T, replacing old: T?, into ids: inout [UInt32]) {}
-
   @discardableResult
   func apply(_ revision: Revision) throws -> [UInt32] {
     #if REPORTS
@@ -311,6 +309,8 @@ extension SessionView {
         removedEntries, replacing: whole ? oldEntries : [], with: snapshot,
         animated: prevAnim && !whole)
     #endif
+    // UIKit validates visibility and order when the menu opens. Only its bindings need rebuilding.
+    updateShortcutMenu(revision, whole, generations)
     retainDepartingDialogLayers(self, replaced: generations, animated: prevAnim && !whole)
     defer { clearDepartingLayers() }
     var touched = Set(revision.presented)
@@ -1316,6 +1316,8 @@ extension SessionView {
     #endif
     return target
   }
+
+  private func collectAutofocus<T>(_ node: T, replacing old: T?, into ids: inout [UInt32]) {}
 }
 private func prepareRowRasterApply(
   _: some UIView, _: Snapshot, _: inout Set<UInt32>, _: inout Set<UInt32>, _: inout [UInt32],

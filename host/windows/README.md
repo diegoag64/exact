@@ -204,6 +204,11 @@ move one percentage point at a time. Choose **Mute** or press Ctrl+M
 to silence playback. While muted, adjust the slider to choose how loud
 the next unmute will be. Both settings carry over to the next track.
 
+Choose **Speed** or press Ctrl+K to cycle through 1.25×, 1.5×,
+2×, 0.75× and 1×. Press Ctrl+Shift+K for normal speed. Each window
+keeps your choice across tracks. If the decoder declines a speed,
+**Kept** shows the previous speed for that track.
+
 Choose **Repeat off** or press Ctrl+R to cycle through **Repeat all**,
 **Repeat one** and **Repeat off**. Repeat all returns to the first
 track after the last. Repeat one replays the current track until
@@ -252,6 +257,14 @@ a percentage slider can supply the level even while paused.
 ```text
 audio track.id paused=paused volume=(level / 100) muted=muted ended=finish error=reject
 ```
+
+Set `Sources::MEDIA_RATE` to bind `playbackRate` on audio or video.
+Use 1 for normal speed. The host clamps the ratio to 0.25–4. The
+decoder can support a smaller range. After opening a track, the host
+applies the latest request before playing. A confirmed speed sends
+`ratechange` with no arguments. If the decoder declines, `error` receives
+`"playbackRate"` and the track remains playable. Keep this case separate
+from a failed track.
 
 To read directly from local files, implement `Sources::media` and return
 `MediaFiles::Selected` with private IDs mapped to

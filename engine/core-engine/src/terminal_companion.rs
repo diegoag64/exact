@@ -228,6 +228,8 @@ pub struct AudioTrack {
 pub enum AudioEvent {
     Ended,
     Error,
+    RateChanged,
+    RateRefused,
     TimeUpdate(f64),
     DurationChange(f64),
 }
@@ -574,6 +576,14 @@ where
             return Ok(());
         }
         match event {
+            AudioEvent::RateChanged => {
+                self.companion_event(track.node, EventKind::Ratechange, None)
+            }
+            AudioEvent::RateRefused => self.companion_event(
+                track.node,
+                EventKind::Error,
+                Some(Value::str("playbackRate")),
+            ),
             AudioEvent::Ended => self.companion_event(track.node, EventKind::Ended, None),
             AudioEvent::Error => {
                 self.companion_event(track.node, EventKind::Error, Some(Value::str("error")))

@@ -701,6 +701,14 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     value. A speed change alone must reach the presenter. Preserve the
     node, generation, source and paused state. [Check a rate change
     without a repaint](../engine/core-engine/src/terminal_companion/tests/carried.rs).
+  - With `Sources::MEDIA_RATE`, wait for `MediaOpened` before setting
+    [PlaybackRate](https://learn.microsoft.com/en-us/uwp/api/windows.media.playback.mediaplaybacksession.playbackrate)
+    on the session. Apply the latest ratio before the first play.
+    Report `ratechange` without arguments after the session confirms it,
+    or `error("playbackRate")` if it refuses. Keep the track playable
+    and preserve pending seeks. Discard replies for a superseded request
+    or load. Let Player carry the preference to the next track and
+    restore normal speed on Ctrl+Shift+K.
   - A presenter with `Sources::MEDIA_TIME` can also admit `timeupdate`
     and `durationchange` on the selected media elements. Register for
     position and duration changes on the playback session before setting

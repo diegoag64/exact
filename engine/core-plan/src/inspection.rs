@@ -856,9 +856,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let has_submit = lookup("handlers.event.submit").is_some();
     let has_error = lookup("handlers.event.error").is_some();
     #[cfg(feature = "desktop-audio")]
-    let audio = host == AdmissionHost::Portable && links.native.is_some_and(|t| t.desktop_audio);
-    #[cfg(feature = "desktop-audio")]
-    let timed = audio && links.native.is_some_and(|t| t.media_time);
+    let media = links
+        .native
+        .filter(|t| host == AdmissionHost::Portable && t.desktop_audio);
     let has_drag_start = lookup("handlers.event.scrolldragstart").is_some();
     let has_refresh = lookup("handlers.event.refresh").is_some();
     #[cfg(not(exact_core_no_std))]
@@ -958,17 +958,14 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         arm_nodes += usize::from(n.arm.is_some());
         surface_nodes += usize::from(n.surface.is_some());
         #[cfg(feature = "desktop-audio")]
-        let listening = audio
-            && name == Some("Video")
-            && links
-                .native
-                .is_some_and(|t| native_tables::desktop_media(p, &n, t));
+        let listening =
+            name == Some("Video") && media.is_some_and(|t| native_tables::desktop_media(p, &n, t));
         #[cfg(not(feature = "desktop-audio"))]
         let listening = false;
         if name == Some("Video") && !listening {
             let sound = native_tables::is_audio(p, &n);
             #[cfg(feature = "desktop-audio")]
-            if audio && !sound {
+            if media.is_some() && !sound {
                 a.count_str("node.UnsupportedVideo", 1, true);
             }
             if sound && (host != UIKit || !native_tables::foreground_audio(p, &n)) {
@@ -1038,13 +1035,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     Some("handlers.submit-target")
                 }
                 #[cfg(feature = "desktop-audio")]
-                E::Ended if audio && !listening => Some("handlers.ended-target"),
-                #[cfg(feature = "desktop-audio")]
-                E::Timeupdate | E::Durationchange if timed && !listening => {
-                    Some("handlers.media-time-target")
-                }
-                #[cfg(feature = "desktop-audio")]
-                E::Error if audio && !listening && links.property_mask & IMAGE_ERRORS == 0 => {
+                E::Error
+                    if media.is_some() && !listening && links.property_mask & IMAGE_ERRORS == 0 =>
+                {
                     Some("handlers.error-target")
                 }
                 E::Error if has_error && name != Some("Image") && !listening => {
@@ -1056,6 +1049,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 E::Refresh if has_refresh && !is_refresh_owner(n.node_type) => {
                     Some("handlers.refresh-target")
                 }
+                #[cfg(feature = "desktop-audio")]
+                event if !listening => media.and_then(|t| t.media_target_error(event)),
                 _ => None,
             } {
                 a.count_str(key, 1, true);

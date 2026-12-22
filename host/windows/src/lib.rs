@@ -146,18 +146,16 @@ const fn display_tables() -> exact_core_plan::native_tables::NativeTables {
 }
 
 #[cfg(feature = "player")]
-const fn media_tables<C: Sources>(video: bool) -> exact_core_plan::native_tables::NativeTables {
-    use exact_core_plan::native_tables::NativeTables;
-    let tables = if video {
-        NativeTables::DESKTOP_VIDEO
-    } else {
-        NativeTables::DESKTOP_AUDIO
-    };
+use exact_core_plan::native_tables::NativeTables;
+
+#[cfg(feature = "player")]
+const fn media_tables<C: Sources>(tables: NativeTables) -> NativeTables {
     #[cfg(feature = "before-unload")]
     let tables = tables.with_before_unload();
     let tables = tables
         .with_media_time(C::MEDIA_TIME)
         .with_media_seek(C::MEDIA_SEEK)
+        .with_media_rate(C::MEDIA_RATE)
         .with_media_volume(C::MEDIA_VOLUME);
     if C::TEXT_EXPORT {
         tables.with_text_export()
@@ -294,6 +292,9 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// Apply volume and muted to this window's current audio or video.
     #[cfg(feature = "player")]
     const MEDIA_VOLUME: bool = false;
+    /// Apply playbackRate once the selected audio or video opens.
+    #[cfg(feature = "player")]
+    const MEDIA_RATE: bool = false;
     /// Publish play and pause for this window in the system media panel.
     /// Requires MEDIA_KEYS. Other apps can observe playback status.
     #[cfg(feature = "player")]
@@ -586,9 +587,9 @@ impl Program {
         let links = if audio {
             Links {
                 native: Some(if video {
-                    &const { media_tables::<C>(true) }
+                    &const { media_tables::<C>(NativeTables::DESKTOP_VIDEO) }
                 } else {
-                    &const { media_tables::<C>(false) }
+                    &const { media_tables::<C>(NativeTables::DESKTOP_AUDIO) }
                 }),
                 ..links
             }
