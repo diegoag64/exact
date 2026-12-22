@@ -31,11 +31,13 @@ class PackHost(unittest.TestCase):
             (lib / "tsc.exe").write_bytes(b"checker")
             (lib / "extra.exe").write_bytes(b"unused")
             with self.assertRaisesRegex(SystemExit, "lib.d.ts"):
-                pack.stage_windows_typescript(tools, root / "missing")
+                pack.stage_windows_typescript(tools, root / "missing", root)
+            self.assertFalse((root / "typescript.part").exists())
             (lib / "lib.d.ts").write_bytes(b"types")
             (lib / "lib.dom.d.ts").write_bytes(b"dom")
             out = root / "part"
-            pack.stage_windows_typescript(tools, out)
+            pack.stage_windows_typescript(tools, out, root)
+            self.assertEqual((root / "typescript.part").read_bytes(), b"javascript")
             self.assertEqual({p.relative_to(out).as_posix(): p.read_bytes()
                               for p in out.rglob("*") if p.is_file()},
                              {"bin/esbuild.exe": b"bundler", "lib/tsc.exe": b"checker",

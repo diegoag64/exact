@@ -894,3 +894,44 @@ fn seeded_build_ignores_unreferenced_assets_and_unimported_broken_sources() {
         "{err}"
     );
 }
+
+#[cfg(all(windows, feature = "exact-toolchain"))]
+#[test]
+fn seeded_bun_only_core_keeps_the_local_typescript_cache() {
+    if let Some(cache) = env::var_os("EXACT_TEST_BUN_ONLY_CACHE") {
+        assert_eq!(
+            Tools::resolve().unwrap(),
+            Tools::resolve_in(Path::new(&cache)).unwrap()
+        );
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let cache = root
+        .path()
+        .join("exact/ts-tools")
+        .join(exact_js_ts_build::TOOLS_CACHE_SUBDIR);
+    for name in ["bin/esbuild.exe", "lib/tsc.exe"] {
+        let path = cache.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"tool").unwrap();
+    }
+    let core = serde_json::json!({
+        "version": 2, "commit": "a".repeat(40), "component": "core",
+        "target": "x86_64-pc-windows-msvc",
+        "files": {"bin/exact.exe": {"sha256": "b".repeat(64), "bytes": 1, "executable": true}},
+        "parts": {"javascript": {"sha256": "c".repeat(64), "archive_bytes": 1}}
+    });
+    fs::write(root.path().join("manifest.json"), core.to_string()).unwrap();
+    assert!(std::process::Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "seeded_bun_only_core_keeps_the_local_typescript_cache"
+        ])
+        .env_remove(TOOLS_DIR_ENV)
+        .env("EXACT_TOOLCHAIN_ROOT", root.path())
+        .env("XDG_CACHE_HOME", root.path())
+        .env("EXACT_TEST_BUN_ONLY_CACHE", cache)
+        .status()
+        .unwrap()
+        .success());
+}

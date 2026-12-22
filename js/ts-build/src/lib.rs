@@ -61,7 +61,7 @@ impl Tools {
                 BuildError::new("contract-ts-tools-missing", error.to_string())
             };
             let core = manifest(root).map_err(failure)?;
-            if core.parts.contains_key("javascript") {
+            if core.files.contains_key("typescript.part") {
                 let app = env::current_dir()?;
                 let parts =
                     install_core_parts(root, &core, Use::Typescript, &app).map_err(failure)?;
