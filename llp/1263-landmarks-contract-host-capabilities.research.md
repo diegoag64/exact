@@ -1070,6 +1070,20 @@ Repeat without scrolling away. Both controls reached the same edges. On one retu
 
 Exercise that sequence with a 690-point document and a 564-point list. The 230-point inset leaves 334 points visible. A field ending at 644 needs an offset of 310. Clamping to the document end leaves 356. Repeat at 356 and while the animation is still at 150. Require 310 for a reveal aimed at the field and the unchanged offset for a request 32 points to its right. Repeat with the field already on the clear lower edge and the keyboard docked throughout. Require 310 again. Leave 356 alone if the field had a 12-point gap or the list was disabled. In the separate inset test, repeat after a 1,900-point document shrinks to 1,500. The old end offset of 1,056 must give way to the live offset before revealing the field.
 
+### R134. What covers the detail as the inspector returns to its column?
+
+Record the inner display as the Duo simulator opens from 466 to 951 points on iOS 27.2. Open Info on Mount Fuji and fold the inspector into a sheet first. Repeat with the field from R133 focused. In three release recordings, an empty sheet covered the detail for 159 milliseconds with the keyboard closed and 160 and 155 milliseconds while editing. A separate trace showed the navigation stack already empty while its presentation container remained in the window for another 278 milliseconds.
+
+Check the outgoing container when the inspector takes the page, before waiting for the split transition to finish. Leaving that container visible failed the check on both the SE and Duo simulators. With the dismissing surface hidden, all three repeat recordings showed the detail as soon as the inner display lit up. Both edits kept 44 points of clearance and accepted another digit without a tap.
+
+### R135. Which page owns a fold during search over Map?
+
+On the Duo simulator with iOS 27.2, open Map, show badges and type `e` in the sidebar. Fold from 951 points to 466, then reopen. With the selected visit on top, the fold lost the field, keyboard and results. Keeping the list visible alone still left the input gate on Map. Projecting the search source for input and keeping the primary in the split let the field accept `u` while folded and `r` on reopening without another tap. The field measured 362 and 587 points respectively. Alps began 40⅓ points below the list origin in each size.
+
+Test both orders of the bounds and entry changes. UIKit can still own the secondary after its parent disappears. Restoring Map on that outgoing stack can give two navigation bars the same item. Moving the primary out of the collapsed split can lose the keyboard or turn the return to the source into Back.
+
+In separate release runs, tapping Alps while folded opened its detail and reopening kept it in front. Closing search while folded returned to Map with badges open. The map filled the window after reopening. Its button stayed 29 points from the safe right edge and 16 from the safe bottom edge in both sizes.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

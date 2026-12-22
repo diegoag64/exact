@@ -5,9 +5,7 @@ use crate::sdk::{self, run, Sdk, RUST_TARGET};
 use crate::Result;
 use exact_core_link as link;
 use exact_core_plan::{vocab::PropId, BindingKey};
-use exact_plan::{
-    bytecode, BindingsRow, Code, EventKind, Opcode, Plan, RegionKind, SlotsId, Stdlib, TypeKind,
-};
+use exact_plan::Plan;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -19,8 +17,11 @@ pub(crate) struct Features {
     images: bool,
     image_sizes: bool,
     paragraphs: bool,
+    inline_controls: bool,
     decoration: bool,
+    rounded_clips: bool,
     gradients: bool,
+    child_order: bool,
     tier2: bool,
     colours: bool,
     material: Option<String>,
@@ -74,7 +75,10 @@ impl Features {
             image_sizes,
             tier2,
             gradients: link::plan_uses_gradient(plan),
+            rounded_clips: link::plan_uses_android_rounded_clips(plan),
+            child_order: crate::needs_child_order(plan),
             paragraphs: link::plan_uses_paragraphs(plan),
+            inline_controls: link::plan_uses_inline_controls(plan),
             decoration,
             colours,
             material,
@@ -106,6 +110,14 @@ impl Features {
         } else if src.join("Tier2HostStub.kt").is_file() {
             sources.retain(|p| !p.ends_with("Tier2Shaper.kt"));
         }
+        if self.rounded_clips {
+            sources.retain(|p| !p.ends_with("RoundedClipsStub.kt"));
+            sources.push(src.join("scroll/RoundedClips.kt"));
+        }
+        if self.child_order {
+            sources.retain(|p| !p.ends_with("ChildOrderStub.kt"));
+            sources.push(src.join("order/ChildOrder.kt"));
+        }
         if self.gradients {
             sources.retain(|p| !p.ends_with("ExactGradientsStub.kt"));
             sources.push(src.join("gradients/ExactGradients.kt"));
@@ -117,6 +129,14 @@ impl Features {
         if self.paragraphs {
             sources.retain(|p| !p.ends_with("ParagraphStub.kt"));
             sources.push(src.join("paragraph/Paragraph.kt"));
+        }
+        if self.inline_controls {
+            sources.retain(|p| !p.ends_with("InlineControlsStub.kt"));
+            sources.push(src.join("paragraph/InlineControls.kt"));
+        }
+        if self.inline_controls || self.rounded_clips {
+            sources.retain(|p| !p.ends_with("VirtualHitTestStub.kt"));
+            sources.push(src.join("geometry/VirtualHitTest.kt"));
         }
         if self.decoration {
             sources.retain(|p| !p.ends_with("TextDecorationStub.kt"));
@@ -152,6 +172,7 @@ impl Features {
 
 pub(crate) fn check_host_api<'a>(
     entries: impl Iterator<Item = Result<crate::verify::Entry<'a>>>,
+    exports: &str,
     min_sdk: u32,
     from_jars: bool,
 ) -> Result<()> {
@@ -175,6 +196,7 @@ pub(crate) fn check_host_api<'a>(
     for &(_, bytes) in &dex {
         crate::game::collect_dex_classes(bytes, &mut classes)?;
     }
+    crate::plan::check_child_order(&classes, exports)?;
     check_host_dex(&classes, &dex, min_sdk, from_jars)
 }
 
@@ -322,6 +344,9 @@ pub(crate) fn compile_rust(
     if features.colours {
         flags.push("--cfg=exact_dynamic_colours");
     }
+    if features.child_order {
+        flags.push("--cfg=exact_android_child_order");
+    }
     if features.gradients {
         flags.push("--cfg=exact_gradients");
     }
@@ -356,192 +381,6 @@ pub(crate) fn compile_rust(
     io(fs::rename(lib, dir.join("host.so")), step)
 }
 
-#[derive(PartialEq)]
-enum Body {
-    Initializer,
-    Read,
-    Action,
-}
-
-fn supports(plan: &Plan, code: Code, body: Body) -> bool {
-    use Opcode::*;
-    let mut reads = false;
-    for step in bytecode::instructions_of(plan.code_at(code)) {
-        let Ok(step) = step else { return false };
-        match step.op {
-            Number | Bool | Str | Return => {}
-            List | Neg if body == Body::Initializer => {}
-            LoadParam if body == Body::Action => {}
-            LoadItem if body == Body::Read => reads = true,
-            LoadSlot if body != Body::Initializer => reads = true,
-            Add | Sub | Eq | Ne | Lt | Le | Gt | Ge | Not | Concat => {}
-            Call if step.args[0] == Stdlib::ToString as u64 => {}
-            StoreSlot if body == Body::Action => {}
-            _ => return false,
-        }
-    }
-    body != Body::Read || reads
-}
-
-fn local_read(plan: &Plan, code: Code) -> bool {
-    supports(plan, code, Body::Read)
-}
-
-fn slot_read(plan: &Plan, code: Code, kind: TypeKind) -> bool {
-    exact_core_plan::direct(&plan.code_at(code), Opcode::LoadSlot)
-        .is_some_and(|id| plan.type_(plan.slot(SlotsId(id)).ty).kind == kind)
-}
-
-fn supports_interactions(plan: &Plan) -> bool {
-    plan.slots.iter().all(|s| {
-        !s.persist && !s.late && s.owner.is_none() && supports(plan, s.init, Body::Initializer)
-    }) && plan.actions.iter().all(|a| {
-        a.params.len <= 1
-            && a.params
-                .iter()
-                .all(|id| plan.type_(plan.param(id).ty).kind == TypeKind::String)
-            && !a.writes.is_empty()
-            && supports(plan, a.body, Body::Action)
-    }) && plan.handlers.iter().all(|h| {
-        let params = plan.action(h.action).params;
-        h.args.is_empty()
-            && match h.event {
-                EventKind::Press => params.is_empty(),
-                EventKind::Input => params.len == 1,
-                _ => false,
-            }
-    }) && plan.regions.iter().all(|r| match r.kind {
-        RegionKind::When => local_read(plan, r.subject),
-        RegionKind::Each => {
-            slot_read(plan, r.subject, TypeKind::List)
-                && bytecode::instructions_of(plan.code_at(r.key))
-                    .map(|step| step.ok().map(|s| (s.op, s.args[0])))
-                    .eq([Some((Opcode::LoadItem, 0)), Some((Opcode::Return, 0))])
-        }
-        _ => false,
-    })
-}
-
-/// Admission for the Android source host (LLP 1209.002 D1).
-pub(crate) fn check_source_plan(plan: &Plan) -> Result<()> {
-    use exact_core_plan::vocab::{NodeType, StyleId::*};
-
-    let paragraphs = link::plan_uses_paragraphs(plan);
-    if plan.nodes.iter().any(|node| {
-        node.node_type != NodeType::View as u8
-            && exact_core_plan::node_bindings(plan, &node).any(|b| b.is_style(BackgroundImage))
-    }) {
-        return Err("Set background-image on a view containing the text or image.".into());
-    }
-    let run_binding = |b: BindingsRow| {
-        b.is_prop(PropId::Text)
-            || b.is_prop(PropId::FontShorthand)
-            || matches!(
-                b.style_id(),
-                Some(
-                    FontSize
-                        | FontWeight
-                        | FontStyle
-                        | FontFamily
-                        | FontVariantNumeric
-                        | LetterSpacing
-                        | TextColor
-                )
-            )
-    };
-    // Android measures and paints each run as a span with no layout box of its own.
-    let text = |id| plan.node(id).node_type == NodeType::Text as u8;
-    if exact_core_plan::mount_parents(plan).any(text)
-        || plan.nodes.iter().any(|node| {
-            node.parent.is_some_and(text)
-                && (node.node_type != NodeType::Text as u8
-                    || !exact_core_plan::node_bindings(plan, &node).all(run_binding))
-        })
-    {
-        return Err("An inline text run supports text, color, font styles and letter spacing. Set padding and background-color on the paragraph. Place images outside it.".into());
-    }
-    let supported = |b: BindingsRow, button: bool, field: bool| {
-        if field {
-            if b.is_prop(PropId::Value) {
-                return slot_read(plan, b.expr, TypeKind::String);
-            }
-            if b.is_prop(PropId::Placeholder) || b.is_prop(PropId::AccessibilityLabel) {
-                return b.direct_text(plan).is_some();
-            }
-            if b.is_prop(PropId::Type) {
-                return b.direct_text(plan) == Some("text");
-            }
-        }
-        if button
-            && !b.written
-            && (b.is_prop(PropId::Type)
-                || b.is_prop(PropId::AccessibilityRole)
-                || b.is_style(Appearance)
-                || b.is_style(BoxSizing))
-        {
-            return b.direct_text(plan).is_some();
-        }
-        if b.is_prop(PropId::TestId) {
-            return b.direct_text(plan).is_some();
-        }
-        if b.is_prop(PropId::ImageSource) {
-            return b
-                .direct_text(plan)
-                .is_some_and(|src| src.starts_with("assets/"));
-        }
-        if b.is_prop(PropId::Text) {
-            return b.direct_text(plan).is_some() || local_read(plan, b.expr);
-        }
-        let style = match b.style_id() {
-            Some(Width | Height | PaddingTop | PaddingRight | PaddingBottom | PaddingLeft) => true,
-            Some(Display | FlexDirection | AlignItems | JustifyContent) => true,
-            Some(RowGap | ColumnGap) => true,
-            Some(AccentColor | ColorScheme | BackgroundColor) => true,
-            Some(BackgroundImage) => true,
-            Some(
-                LineHeight | LineClamp | WhiteSpace | TextAlign | TextWrapStyle | OverflowWrap,
-            ) => !paragraphs,
-            _ => run_binding(b),
-        };
-        style
-            && exact_core_plan::literal_value(plan, &b).is_some_and(|value| {
-                !b.is_style(BackgroundImage) || link::parse_style(plan, &b, &value).is_some()
-            })
-    };
-    if !plan.nodes.iter().all(|n| {
-        let button = exact_core_plan::button_box(plan, &n) || exact_core_plan::button(plan, &n);
-        let input = exact_core_plan::handles(plan, &n, EventKind::Input);
-        let field = n.node_type == NodeType::TextInput as u8
-            && n.handlers.len == 1
-            && input
-            && exact_core_plan::node_bindings(plan, &n).any(|b| b.is_prop(PropId::Value));
-        ((button && !input)
-            || field
-            || (n.handlers.is_empty()
-                && matches!(
-                    NodeType::from_wire(n.node_type),
-                    Some(NodeType::View | NodeType::Text | NodeType::Image)
-                )))
-            && exact_core_plan::node_bindings(plan, &n).all(|b| supported(b, button, field))
-    }) || !plan.looks.iter().all(|look| {
-        look.bindings
-            .iter()
-            .all(|id| supported(plan.binding(id), false, false))
-    }) || !supports_interactions(plan)
-        || !plan.resources.is_empty()
-        || !plan.routes.is_empty()
-        || !plan.timers.is_empty()
-        || !plan.sources.is_empty()
-        || !plan.keyframes.is_empty()
-        || plan.root_settings_required()
-        || exact_core_plan::wakelock_required(plan)
-        || (paragraphs && link::plan_needs_tier2_text(plan))
-    {
-        return Err("Windows source builds support views, text, bundled images, buttons, keyed rows and text inputs with local state. Supply --host-pack STAGE for another app.".into());
-    }
-    Ok(())
-}
-
 /// Check the installed recipe without fetching the builder. Setup checks Hello itself.
 pub fn check_installed(root: &Path, app: Option<&Path>) -> Result<()> {
     let example = root.join("examples/hello");
@@ -554,23 +393,41 @@ pub fn check_installed(root: &Path, app: Option<&Path>) -> Result<()> {
             "Select a host with the app's minimum SDK. This Android host requires API {api}."
         ));
     }
-    compile_for(app, Some(&root.join("android")), true, true).map(drop)
-        .map_err(|e| format!("{e} The installed host fits Hello with a different app ID or label text. For a different plan, use --host-pack STAGE."))
+    compile_for(app, Some(&root.join("android")), true, true)
+        .map(drop)
+        .map_err(|e| {
+            format!("{e} Select a toolchain with a matching Android host or use --host-pack STAGE.")
+        })
 }
 
 pub fn compile(app: &Path, pack: Option<&Path>, relink: bool) -> Result<Plan> {
-    compile_for(app, pack, relink, false)
+    compile_for(app, pack, relink, false).map(|(plan, _)| plan)
 }
 
-fn compile_for(app: &Path, pack: Option<&Path>, relink: bool, installed: bool) -> Result<Plan> {
+fn compile_for(
+    app: &Path,
+    pack: Option<&Path>,
+    relink: bool,
+    installed: bool,
+) -> Result<(Plan, Option<PathBuf>)> {
     let source = app.join("app.contract");
     let Ok(contract::PortCompiled::Ordinary(plan, _)) =
         contract::compile_path_ported_for_target(&source, "android")
     else {
         return Err("The Windows Android builder requires a plain Contract app.".into());
     };
+    let pack = pack.map(|root| {
+        // The directory selects a candidate. Compatibility still requires the full plan check.
+        if installed && link::plan_uses_images(&plan) {
+            root.join("card")
+        } else if installed && !plan.handlers.is_empty() {
+            root.join("counter")
+        } else {
+            root.to_owned()
+        }
+    });
     if pack.is_some() && !relink {
-        return Ok(plan);
+        return Ok((plan, pack));
     }
     if pack.is_none() {
         crate::check_plain_app(app)?;
@@ -592,14 +449,13 @@ fn compile_for(app: &Path, pack: Option<&Path>, relink: bool, installed: bool) -
     if providers.exists() {
         return Err("Android resource linking does not support generated host providers.".into());
     }
-    crate::hybrid_verify::package::check_resources(pack, &plan, installed)?;
+    crate::hybrid_verify::package::check_resources(pack.as_deref(), &plan, installed)?;
     images(app, &plan, None)?;
-    Ok(plan)
+    Ok((plan, pack))
 }
 
 /// Validate before the CLI creates the output directory. Keep the checked plan
 /// for staging and the final APK comparison.
-#[cfg(windows)]
 pub fn prepare<'a>(
     app: &'a Path,
     pack: Option<&'a Path>,
@@ -608,12 +464,19 @@ pub fn prepare<'a>(
 ) -> Result<impl FnOnce(&Path) -> Result<()> + 'a> {
     let installed = pack.is_some() && !explicit;
     let relink = !explicit || link_resources;
-    let plan = compile_for(app, pack, relink, installed)?;
+    let (plan, pack) = compile_for(app, pack, relink, installed)?;
+    if installed
+        && pack
+            .as_ref()
+            .is_some_and(|dir| !dir.join("dex/classes.dex").is_file())
+    {
+        return Err("Missing installed Android DEX. Reinstall the Android builder.".into());
+    }
     Ok(move |apk: &Path| {
         let dir = apk.parent().ok_or("Missing APK output directory")?;
         let assets = relink.then(|| stage(app, dir, &plan)).transpose()?;
         crate::hybrid_verify::package::package(
-            pack,
+            pack.as_deref(),
             app,
             apk,
             Some(&plan),
