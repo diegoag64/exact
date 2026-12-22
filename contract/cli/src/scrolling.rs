@@ -32,30 +32,38 @@ impl SourceMap {
         !self.parts().0.scroll_boxes.is_empty()
     }
 
-    /// Only the node kind changes. Compare whole-plan findings after each substitution
-    /// because an affected list or positioned child can be the site of the refusal.
-    /// Each accepted change preserves the original findings, including their sites.
+    /// Try each box in plan order. When an inspector reports only counts,
+    /// two substitutions can trade one refusal for another.
     pub fn select_scroll_views<E: Eq>(&self, plan: &mut Plan, inspect: impl Fn(&Plan) -> E) {
         let ids = &self.parts().0.scroll_boxes;
         if ids.is_empty() {
             return;
         }
         let original = inspect(plan);
-        admit_scroll_batch(plan, ids, &original, &inspect);
+        for id in ids {
+            let index = id.0 as usize;
+            plan.nodes.to_mut()[index].node_type = NodeType::ScrollView as u8;
+            if inspect(plan) != original {
+                plan.nodes.to_mut()[index].node_type = NodeType::View as u8;
+            }
+        }
     }
 
-    /// Run engine admission and the target's presentation checks together.
+    /// Compare whole-plan findings and sites, including those on dependent lists
+    /// and positioned children. Use `select_scroll_views` if a later substitution
+    /// can hide an earlier presenter refusal.
     pub fn select_native_scroll_views<E: Eq>(
         &self,
         plan: &mut Plan,
         host: &str,
         presenter: impl Fn(&Plan, bool) -> E,
     ) {
-        if !self.has_scroll_boxes() {
+        let ids = &self.parts().0.scroll_boxes;
+        if ids.is_empty() {
             return;
         }
         let (links, target) = target_links(host, plan);
-        self.select_scroll_views(plan, |p| {
+        let inspect = |p: &Plan| {
             let mut sites = Vec::new();
             let missing = links
                 .admit_on(target, p, |id, key| sites.push((id, key.to_owned())))
@@ -67,7 +75,9 @@ impl SourceMap {
                     .collect::<Vec<_>>()
             });
             (missing, sites, android, presenter(p, linked))
-        });
+        };
+        let original = inspect(plan);
+        admit_scroll_batch(plan, ids, &original, &inspect);
     }
 }
 
@@ -77,19 +87,15 @@ fn admit_scroll_batch<E: Eq>(
     original: &E,
     inspect: &impl Fn(&Plan) -> E,
 ) {
-    if ids.is_empty() {
-        return;
-    }
     set_node_types(plan, ids, NodeType::ScrollView);
     if inspect(plan) == *original {
         return;
     }
+    set_node_types(plan, ids, NodeType::View);
     if ids.len() == 1 {
-        set_node_types(plan, ids, NodeType::View);
         return;
     }
     let (left, right) = ids.split_at(ids.len() / 2);
-    set_node_types(plan, ids, NodeType::View);
     admit_scroll_batch(plan, left, original, inspect);
     admit_scroll_batch(plan, right, original, inspect);
 }

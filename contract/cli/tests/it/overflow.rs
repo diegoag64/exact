@@ -230,9 +230,8 @@ fn batch_scroll_selection_matches_sequential_with_mixed_refusals() {
             contract::compile_path_source_mapped(std::path::Path::new("app.contract"), source)
                 .unwrap();
         let mut sequential = batched.clone();
-        let mut probe = batched.clone();
         map.select_native_scroll_views(&mut batched, host, |_, _| ());
-        let inspect = |p: &Plan| {
+        map.select_scroll_views(&mut sequential, |p| {
             let (links, target) = contract::target_links(host, p);
             let mut sites = Vec::new();
             let missing = links
@@ -244,21 +243,7 @@ fn batch_scroll_selection_matches_sequential_with_mixed_refusals() {
                     .collect::<Vec<_>>()
             });
             (missing, sites, android)
-        };
-        map.select_scroll_views(&mut probe, |_| false);
-        let candidates: Vec<usize> = probe
-            .nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, n)| (n.node_type == NodeType::ScrollView as u8).then_some(idx))
-            .collect();
-        let original = inspect(&sequential);
-        for idx in candidates {
-            sequential.nodes.to_mut()[idx].node_type = NodeType::ScrollView as u8;
-            if inspect(&sequential) != original {
-                sequential.nodes.to_mut()[idx].node_type = NodeType::View as u8;
-            }
-        }
+        });
         let batch_kinds: Vec<u8> = batched.nodes.iter().map(|n| n.node_type).collect();
         let seq_kinds: Vec<u8> = sequential.nodes.iter().map(|n| n.node_type).collect();
         assert_eq!(batch_kinds, seq_kinds, "{host}");
@@ -266,5 +251,48 @@ fn batch_scroll_selection_matches_sequential_with_mixed_refusals() {
             batch_kinds.contains(&(NodeType::ScrollView as u8)),
             "{host}"
         );
+    }
+}
+
+#[test]
+fn equal_refusal_counts_can_refer_to_different_scroll_boxes() {
+    let source = r#"component App:
+  state on = true
+  view:
+    column:
+      view display="flex" flex-direction="row" width=100 height=40 flex-shrink=0 overflow-x=(on ? "auto" : "scroll") overflow-y="hidden":
+        view width=240 height=20 flex-shrink=0
+      view display=(on ? "block" : "none") overflow="auto":
+        view height=20
+"#;
+    let (mut plan, map) =
+        contract::compile_path_source_mapped(std::path::Path::new("app.contract"), source).unwrap();
+    let links = exact_core_plan::Links {
+        native: Some(&exact_core_plan::native_tables::NativeTables::GTK),
+        ..exact_core_link::dynamic_images(exact_core_plan::StyleColumn::Neutral)
+    };
+    // A scroll view admits the first box's bound overflow but refuses the
+    // second box's bound display. Linux reports one computed style either way.
+    let missing = |p: &Plan| links.admit(p).unwrap().missing;
+    assert!(!missing(&plan).is_empty());
+    let mut both = plan.clone();
+    both.nodes.to_mut()[1].node_type = NodeType::ScrollView as u8;
+    assert!(missing(&both).is_empty());
+    both.nodes.to_mut()[3].node_type = NodeType::ScrollView as u8;
+    assert_eq!(missing(&both), missing(&plan));
+    map.select_scroll_views(&mut plan, missing);
+    for id in [1, 3] {
+        assert_eq!(plan.node(NodesId(id)).node_type, NodeType::View as u8);
+    }
+    for host in ["ios", "macos", "android"] {
+        let mut batched = plan.clone();
+        map.select_native_scroll_views(&mut batched, host, |_, _| ());
+        for id in [1, 3] {
+            assert_eq!(
+                batched.node(NodesId(id)).node_type,
+                NodeType::View as u8,
+                "{host}"
+            );
+        }
     }
 }
