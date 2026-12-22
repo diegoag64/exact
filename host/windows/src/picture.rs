@@ -17,7 +17,7 @@ struct Pending {
 pub struct PicturePreview {
     pending: Arc<Mutex<Pending>>,
     #[cfg(feature = "local-photos")]
-    local: bool,
+    granted_file: bool,
 }
 
 impl PicturePreview {
@@ -25,7 +25,7 @@ impl PicturePreview {
     #[cfg(feature = "local-photos")]
     pub fn local_files() -> Self {
         Self {
-            local: true,
+            granted_file: true,
             ..Self::default()
         }
     }
@@ -52,7 +52,7 @@ impl PicturePreview {
         Self {
             pending: self.pending.clone(),
             #[cfg(feature = "local-photos")]
-            local: false,
+            granted_file: false,
         }
         .record(&bytes)
     }
@@ -75,7 +75,7 @@ impl PicturePreview {
         let (raster, width, height) = match exact_linux_api::raster(bytes) {
             Ok(r @ Raster { width, height, .. }) => (r, width, height),
             #[cfg(feature = "local-photos")]
-            Err(error) if self.local => match bytes.get(4..12) {
+            Err(error) if self.granted_file => match bytes.get(4..12) {
                 #[cfg(windows)]
                 Some(b"ftypheic" | b"ftypheix" | b"ftypmif1" | b"ftypavif")
                     if bytes.len() <= 8 << 20 && !bytes.starts_with(&[0xff, 0xd8]) =>
