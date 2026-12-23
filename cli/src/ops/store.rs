@@ -4,8 +4,9 @@
 use super::{usage, Diagnostic, DistributionProfile, Outcome, ReleasePlatform, Request};
 use exact_diag::ids;
 use serde_json::{json, Value};
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const HANDOFF: &str = include_str!("../../../toolchain/expo_handoff.py");
 const PUBLISHER: &str = include_str!("../../../toolchain/mobile_release.py");
@@ -111,19 +112,27 @@ pub(super) fn export(
         )
         .lost("No store package was published.")])
     };
+    if cfg!(windows) && host == "ios" && !inspect && !plan {
+        return refuse(
+            "Export the iOS archive on macOS with Xcode. Windows can check it with --plan.".into(),
+        );
+    }
     let output = (|| -> std::io::Result<_> {
         let mut cmd = Command::new("python3");
         cmd.current_dir(&request.cwd).args(["-I", "-B"]);
-        // The embedded publisher exceeds the Windows command line limit.
-        let scripts = tempfile::tempdir()?;
-        let publisher = scripts.path().join("mobile_release.py");
-        std::fs::write(&publisher, PUBLISHER)?;
+        // Load only the two shipped modules, even when the app has files of the same name.
+        let scripts;
+        // The publisher is longer than a Windows command line, so Python reads it from stdin.
+        let mut script = PUBLISHER;
         if eas.is_some() {
+            script = "";
+            scripts = tempfile::tempdir()?;
+            std::fs::write(scripts.path().join("mobile_release.py"), PUBLISHER)?;
             std::fs::write(scripts.path().join("expo_handoff.py"), HANDOFF)?;
             cmd.arg("-c").arg("import sys; sys.path.insert(0, sys.argv.pop(1)); import expo_handoff; expo_handoff.cli()")
                 .arg(scripts.path());
         } else {
-            cmd.arg(publisher);
+            cmd.arg("-");
         }
         cmd.arg(host).arg(root).arg(&approval).args([
             out,
@@ -140,7 +149,14 @@ pub(super) fn export(
                 _ => "export",
             });
         }
-        cmd.output()
+        let piped = Stdio::piped;
+        let mut child = cmd.stdin(piped()).stdout(piped()).stderr(piped()).spawn()?;
+        // A Python that exits early reports its own reason on stderr.
+        let _ = child
+            .stdin
+            .take()
+            .map(|mut to| to.write_all(script.as_bytes()));
+        child.wait_with_output()
     })();
     let output = match output {
         Ok(out) if out.status.success() => out,

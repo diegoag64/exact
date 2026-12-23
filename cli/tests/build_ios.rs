@@ -565,9 +565,8 @@ fn windows_remote_ios_requires_a_worker() {
     );
 }
 
-#[cfg(windows)]
 #[test]
-fn windows_remote_ios_checks_the_approved_archive_offline() {
+fn seeded_an_approved_ios_archive_is_checked_offline() {
     let dir = TempDir::new().unwrap();
     let app = dir.path().join("shop");
     fs::create_dir(&app).unwrap();
@@ -604,30 +603,27 @@ print(release.seal(root, meta))
         .unwrap();
     assert!(worker.status.success(), "{worker:?}");
     let digest = String::from_utf8(worker.stdout).unwrap();
-    let plan = |approval: &str| {
+    // The source inventory covers this directory, so the publisher must leave no file in it.
+    let scratch = app.join("tmp");
+    fs::create_dir(&scratch).unwrap();
+    let run = |mode: &[&str], approval: &str| {
         let output = Command::new(exact_bin())
             .current_dir(&app)
             .env_remove("EXACT_TOOLCHAIN_ROOT")
+            .env_remove("EXACT_WORKER_PUBLIC_KEY")
+            .env_remove("EXACT_WORKER_SIGNATURE")
             .env("EXACT_REMOTE_IOS_HOST", "unprobed.invalid")
-            .args([
-                "build",
-                "ios",
-                "--release",
-                "--profile",
-                "app-store",
-                "--plan",
-                "--json",
-                "--store-input",
-                "../ios",
-                "--expect",
-                approval,
-            ])
+            .envs(["TMPDIR", "TEMP", "TMP"].map(|name| (name, &scratch)))
+            .args(["build", "ios", "--release", "--profile", "app-store"])
+            .args(mode)
+            .args(["--json", "--store-input", "../ios", "--expect", approval])
             .output()
             .unwrap();
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["artifacts"], serde_json::json!([]));
         report
     };
+    let plan = |approval: &str| run(&["--plan"], approval);
     let approved = plan(digest.trim());
     assert_eq!(approved["result"]["state"], "prepared", "{approved}");
     assert_eq!(approved["result"]["signed"], false);
@@ -644,6 +640,12 @@ print(release.seal(root, meta))
         );
     };
     refusal(&"0".repeat(64), "worker approval mismatch");
+    if cfg!(windows) {
+        let export = run(&["--out", "../export"], digest.trim());
+        let reason = export["findings"][0]["message"].as_str().unwrap();
+        assert!(reason.contains("macOS with Xcode"), "{export}");
+        assert!(!dir.path().join("export").exists());
+    }
     fs::write(
         app.join("app.contract"),
         "component Shop\n  view\n    text \"Changed\"\n",

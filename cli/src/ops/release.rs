@@ -156,6 +156,14 @@ fn plan_host(
     Ok(mode)
 }
 
+/// Windows can plan an iOS development build. It never starts one.
+fn block_ios(plan: &mut Outcome) {
+    plan.result["state"] = json!("blocked");
+    plan.result["blockers"] = json!([WINDOWS_IOS]);
+    let text = format!("\nBuild blocked. {WINDOWS_IOS}");
+    plan.text.push_str(&text);
+}
+
 fn host_unavailable(refusal: Refusal) -> Outcome {
     Outcome::refused(vec![Diagnostic::new(
         ids::BUILD_HOST_UNAVAILABLE,
@@ -361,6 +369,9 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
             "Use --sign-identity and --provisioning-profile for local development on macOS or pass --unsigned and sign externally.".into(),
         )]);
     }
+    if cfg!(windows) && !planning {
+        return host_unavailable(Refusal::new("setup.remote-ios-required", WINDOWS_IOS));
+    }
     let allow_unpinned = request.flag("allow-unpinned-host-pack");
     let host_target = current_target();
     let env = detect_host_env(ReleasePlatform::Ios);
@@ -457,18 +468,11 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
             summary,
         );
         if cfg!(windows) && !release {
-            outcome.result["state"] = json!("blocked");
-            outcome.result["blockers"] = json!([WINDOWS_IOS]);
-            outcome
-                .text
-                .push_str(&format!("\nBuild blocked. {WINDOWS_IOS}"));
+            block_ios(&mut outcome);
         }
         return outcome;
     }
 
-    if cfg!(windows) {
-        return host_unavailable(Refusal::new("setup.remote-ios-required", WINDOWS_IOS));
-    }
     if !classification.stampable && !module_link {
         let detail = classification
             .native_reasons
@@ -633,8 +637,14 @@ fn build_target(request: &Request) -> Outcome {
             return Outcome::refused(checked.findings);
         }
         if host_str == "ios" {
+            if cfg!(windows) && !request.flag("plan") {
+                return host_unavailable(Refusal::new("setup.remote-ios-required", WINDOWS_IOS));
+            }
             let mut result = exact_apple_tool::build::actor::link(request)
                 .unwrap_or_else(exact_apple_tool::Failure::outcome);
+            if cfg!(windows) && result.result["state"] == "prepared" {
+                block_ios(&mut result);
+            }
             result.findings.extend(checked.findings);
             return result;
         }

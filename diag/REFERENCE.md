@@ -2141,8 +2141,9 @@ It has no machine-applicable fix: its fixes are steps to complete.
 Code signing is unavailable on this host. environment, error; emitted by cli.
 
 ```text
-For iOS devices, pass `--unsigned` and sign a copy externally with a
-provisioning profile and the inputs in `product.json`.
+For iOS devices, pass `--unsigned` on macOS or Linux and sign a copy
+externally with a provisioning profile and the inputs in `product.json`.
+Windows builds no iOS bundle. Use a Mac with Xcode.
 For Simulator, macOS uses `/usr/bin/codesign`. On Linux set
 `EXACT_IOS_SIGNER` to the path of `rcodesign` or install it on `PATH`.
 
