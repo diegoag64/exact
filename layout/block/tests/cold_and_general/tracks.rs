@@ -215,3 +215,108 @@ fn rows_do_not_shrink_to_a_height_from_an_automatic_flex_column() {
         );
     }
 }
+
+/// The given height of a wrapping column breaks its lines, whose widths add up.
+#[test]
+fn a_track_holds_every_line_of_a_wrapping_column() {
+    let mut grid = style(Display::Grid);
+    grid.grid.columns = vec![GridTrackSize::Auto, GridTrackSize::Fr(1.)];
+    let mut column = style(Display::Flex);
+    column.flex_direction = FlexDirection::Column;
+    column.flex_wrap = FlexWrap::Wrap;
+    column.size[1] = px(88.);
+    let item = |width, height| {
+        let mut item = style(Display::Block);
+        item.size = [px(width), px(height)];
+        node(item, vec![])
+    };
+    let column = node(column, vec![item(35., 80.), item(100., 16.)]);
+    assert_root(
+        node(grid, vec![column, node(style(Display::Block), vec![])]),
+        |f| f.children[1].x,
+        units(135),
+    );
+}
+
+/// The rows of a grid shrink to its `max-height` in a column of definite height, also when
+/// the column wraps and stretches the grid to another width than its content's.
+#[test]
+fn rows_shrink_to_a_height_in_a_column_that_stretches_the_grid() {
+    let mut item = style(Display::Block);
+    item.min_size[1] = px(28.);
+    item.max_size[0] = px(100.);
+    let mut grid = style(Display::Grid);
+    grid.grid.columns = vec![GridTrackSize::Auto];
+    grid.max_size[1] = px(6.);
+    let mut wide = style(Display::Block);
+    wide.size = [px(150.), px(10.)];
+    wide.padding[1] = LengthValue::Percent(0.1);
+    let mut column = style(Display::Flex);
+    column.flex_direction = FlexDirection::Column;
+    column.flex_wrap = FlexWrap::Wrap;
+    let column = node(
+        column,
+        vec![node(wide, vec![]), node(grid, vec![text(item)])],
+    );
+    assert_boxes(
+        node(style(Display::Flex), vec![column]),
+        &[
+            [0., 0., 320., 16.],
+            [0., 0., 150., 16.],
+            [0., 0., 165., 10.],
+            [0., 10., 165., 6.],
+            [0., 0., 100., 28.],
+        ],
+    );
+}
+
+/// The least width of a row is the sum of its items' in either direction.
+#[test]
+fn a_reversed_row_widens_a_flexible_track() {
+    let mut grid = style(Display::Grid);
+    grid.size[0] = px(30.);
+    grid.grid.columns = vec![GridTrackSize::Fr(1.)];
+    let mut row = style(Display::Flex);
+    row.flex_direction = FlexDirection::RowReverse;
+    let item = || {
+        let mut item = style(Display::Block);
+        item.size = [px(20.), px(10.)];
+        item.flex_shrink = 0.;
+        node(item, vec![])
+    };
+    assert_boxes(
+        node(grid, vec![node(row, vec![item(), item()])]),
+        &[
+            [0., 0., 30., 10.],
+            [0., 0., 40., 10.],
+            [20., 0., 20., 10.],
+            [0., 0., 20., 10.],
+        ],
+    );
+}
+
+/// An item's percentage height is a part of its row, which only a fixed row gives while
+/// the columns are sized. The height of the grid gives none.
+#[test]
+fn a_columns_item_reads_its_height_from_a_fixed_row() {
+    for (rows, [width, height]) in [
+        (vec![], [40., 20.]),
+        (vec![GridTrackSize::Length(px(10.))], [20., 10.]),
+    ] {
+        let mut grid = style(Display::Grid);
+        grid.size[1] = px(10.);
+        grid.justify_content = JustifyContent::Start;
+        grid.grid.rows = rows;
+        let mut full = style(Display::Block);
+        full.size[1] = LengthValue::Percent(1.);
+        let item = node(full.clone(), vec![image(full)]);
+        assert_boxes(
+            node(grid, vec![item]),
+            &[
+                [0., 0., 320., 10.],
+                [0., 0., width, height],
+                [0., 0., width, height],
+            ],
+        );
+    }
+}
