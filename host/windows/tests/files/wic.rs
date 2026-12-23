@@ -87,24 +87,50 @@ fn seeded_wic_samples_local_photos_before_publication() {
 }
 
 #[test]
-fn seeded_wic_turns_a_photo_the_way_its_camera_was_held() {
+fn seeded_wic_turns_and_mirrors_a_photo_as_its_file_says() {
     // Stored 128 by 64, red on the left and blue on the right, with an `irot`
-    // box that turns it a quarter clockwise. Red belongs at the top.
+    // box. An `imir` box has the same length, so a copy of the file can ask for
+    // any turn, counted in quarters anticlockwise, or for either mirror.
+    let red = |p: &[u8]| p[0] > 200 && p[2] < 60;
+    let blue = |p: &[u8]| p[2] > 200 && p[0] < 60;
     for (format, bytes) in [
-        ("HEIC", include_bytes!("turned.heic").as_slice()),
-        ("AVIF", include_bytes!("turned.avif").as_slice()),
+        ("HEIC", include_bytes!("halves.heic").as_slice()),
+        ("AVIF", include_bytes!("halves.avif").as_slice()),
     ] {
         if let Err(error) = available(bytes) {
             eprintln!("{format} unavailable on this host: {error}");
             continue;
         }
-        let (raster, w, h) = decode(bytes, 32).unwrap();
-        assert_eq!((w, h), (64, 128), "{format}");
-        assert_eq!((raster.width, raster.height), (16, 32), "{format}");
-        let [top, bottom] = [&raster.rgba[..4], &raster.rgba[raster.rgba.len() - 4..]];
-        assert!(top[0] > 200 && top[2] < 60, "{format} {top:?}");
-        assert!(bottom[2] > 200 && bottom[0] < 60, "{format} {bottom:?}");
-        eprintln!("{format} decoded upright");
+        let at = bytes.windows(4).position(|w| w == b"irot").unwrap();
+        let with = |kind: &[u8; 4], value| {
+            let mut file = bytes.to_vec();
+            file[at..at + 4].copy_from_slice(kind);
+            file[at + 4] = value;
+            let (raster, w, h) = decode(&file, 32).unwrap();
+            let last = raster.rgba.len() - 4;
+            let ends = [raster.rgba[..4].to_vec(), raster.rgba[last..].to_vec()];
+            ((raster.width, raster.height), (w, h), ends)
+        };
+        for (kind, value, wide, red_first) in [
+            (b"irot", 0, true, true),
+            (b"irot", 1, false, false),
+            (b"irot", 2, true, false),
+            (b"irot", 3, false, true),
+            (b"imir", 0, true, true),
+            (b"imir", 1, true, false),
+        ] {
+            let (shown, size, [first, last]) = with(kind, value);
+            let case = format!("{format} {} {value}", kind.escape_ascii());
+            assert_eq!(size, if wide { (128, 64) } else { (64, 128) }, "{case}");
+            assert_eq!(shown, if wide { (32, 16) } else { (16, 32) }, "{case}");
+            let [first, last] = if red_first {
+                [first, last]
+            } else {
+                [last, first]
+            };
+            assert!(red(&first) && blue(&last), "{case} {first:?} {last:?}");
+        }
+        eprintln!("{format} turned and mirrored");
     }
 }
 
