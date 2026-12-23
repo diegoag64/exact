@@ -1,18 +1,8 @@
 use super::*;
 
-fn dispatch_reusing(
-    host: &mut exact_windows::Host,
-    input: exact_windows::Input,
-    spare: &mut Vec<u32>,
-    mut show: impl FnMut(Frame) -> Result<Frame, String>,
-) -> Result<bool, String> {
-    exact_windows::dispatch_layers(host, input, spare, None, |frame, quads| {
-        show(frame).map(|frame| (frame, quads))
-    })
-}
-
 #[test]
 fn seeded_dirty_spare_and_failed_resize_preserve_the_displayed_frame() {
+    use exact_windows::dispatch_reusing;
     let mut host = boot().host;
     let mut spare = vec![0x1234_5678; 320 * 240];
     let initial = spare.as_ptr();
@@ -43,6 +33,7 @@ fn seeded_dirty_spare_and_failed_resize_preserve_the_displayed_frame() {
 
 #[test]
 fn seeded_large_spare_is_released_when_the_window_shrinks() {
+    use exact_windows::dispatch_reusing;
     let mut host = boot().host;
     let mut spare = Vec::new();
     dispatch_reusing(&mut host, Size(2048, 1025), &mut spare, Ok).unwrap();

@@ -27,6 +27,8 @@ mod closing;
 #[cfg(feature = "global-shortcuts")]
 mod hotkey;
 mod keys;
+#[cfg(feature = "full-screen")]
+mod screen;
 #[cfg(feature = "text-drag")]
 use crate::clipboard;
 #[cfg(feature = "text-drag")]
@@ -71,8 +73,6 @@ fn error(operation: &str) -> String {
 
 #[cfg(feature = "warp")]
 mod composition;
-#[cfg(any(feature = "warp", feature = "player"))]
-mod device;
 #[cfg(feature = "quads")]
 mod quads;
 #[cfg(feature = "warp")]
@@ -103,6 +103,17 @@ pub fn run(plan: Plan) -> Result<(), String> {
 
 pub fn run_program(program: Program) -> Result<(), String> {
     launch(product(program, ()))
+}
+
+/// Launch a loose plan. It can show one input when the `fields` feature is on.
+pub fn run_preview(bytes: &[u8], url: &str) -> Result<(), String> {
+    let plan = crate::preview::decode(bytes)?;
+    #[cfg(feature = "fields")]
+    if crate::preview::has_input(&plan) {
+        let program = Program::checked(plan, url, &crate::Preview)?;
+        return launch(product(program, crate::Preview));
+    }
+    run_program(Program::admit(plan, url)?)
 }
 
 /// Launch the plan built into a product with the provider for this window.
@@ -260,6 +271,8 @@ pub(super) type Drag = std::sync::Arc<std::sync::Mutex<Option<i32>>>;
 struct Port {
     #[cfg(feature = "global-shortcuts")]
     hotkey: Option<hotkey::Hotkey>,
+    #[cfg(feature = "full-screen")]
+    screen: Option<screen::Screen>,
     #[cfg(feature = "text-drag")]
     outgoing: Option<outgoing::Window>,
     #[cfg(feature = "button-access")]
@@ -275,7 +288,7 @@ struct Port {
     #[cfg(feature = "fields")]
     find_keys: bool,
     #[cfg(feature = "fields")]
-    children: [std::cell::OnceCell<crate::field::Control>; crate::field::LIMIT],
+    children: entry::Children,
     hwnd: HWND,
     targets: Targets,
     tx: Sender<Message>,
@@ -287,14 +300,8 @@ impl Drop for Port {
         #[cfg(feature = "button-access")]
         drop(self.access.take());
         #[cfg(feature = "fields")]
-        if self.children[0].get().is_some() {
-            unsafe {
-                for control in self.controls() {
-                    SetWindowLongPtrW(control.hwnd.0, GWLP_USERDATA, 0);
-                    DestroyWindow(control.hwnd.0);
-                }
-                UnregisterClassW(w!("ExactField"), GetModuleHandleW(null()));
-            }
+        unsafe {
+            self.close_fields();
         }
     }
 }
@@ -313,13 +320,16 @@ unsafe fn initial_size(hwnd: HWND) -> Result<(), String> {
     if AdjustWindowRectExForDpi(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0, dpi) == 0 {
         return Err(error("AdjustWindowRectExForDpi"));
     }
-    place(hwnd, rect, SWP_NOMOVE)
-}
-
-unsafe fn place(hwnd: HWND, r: RECT, flags: u32) -> Result<(), String> {
-    let flags = flags | SWP_NOZORDER | SWP_NOACTIVATE;
-    let (w, h) = (r.right - r.left, r.bottom - r.top);
-    if SetWindowPos(hwnd, null_mut(), r.left, r.top, w, h, flags) == 0 {
+    if SetWindowPos(
+        hwnd,
+        null_mut(),
+        0,
+        0,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+        SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
+    ) == 0
+    {
         return Err(error("SetWindowPos"));
     }
     Ok(())
@@ -338,11 +348,16 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
             .media()
             .filter(|_| C::SYSTEM_PLAYBACK && C::MEDIA_KEYS)
             .map(|files| {
-                let count = match files {
-                    crate::MediaFiles::Snapshots(items) => items.len(),
-                    crate::MediaFiles::Selected(items) => items.len(),
-                };
-                std::sync::Arc::new(playback::Status::new(C::SYSTEM_TRACKS, count).into())
+                std::sync::Arc::new(
+                    playback::Status::new(
+                        C::SYSTEM_TRACKS,
+                        match files {
+                            crate::MediaFiles::Snapshots(items) => items.len(),
+                            crate::MediaFiles::Selected(items) => items.len(),
+                        },
+                    )
+                    .into(),
+                )
             }),
         caption: app.program.caption.then(Default::default),
         #[cfg(feature = "post-attention")]
@@ -367,6 +382,8 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         hotkey: C::GLOBAL_SHORTCUT
             .map(|key| hotkey::Hotkey::register(hwnd, key, &targets))
             .transpose()?,
+        #[cfg(feature = "full-screen")]
+        screen: C::FULL_SCREEN.then(screen::Screen::default),
         #[cfg(feature = "text-drag")]
         outgoing: C::DRAG_TEXT.then(outgoing::Window::default),
         #[cfg(feature = "button-access")]
@@ -545,8 +562,10 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     if message == CAPTION {
         if let Some(slot) = &(*sender).targets.caption {
             let title = slot.lock().unwrap().take();
-            if title.is_some_and(|title| SetWindowTextW(hwnd, title.as_ptr()) == 0) {
-                PostQuitMessage(1);
+            if let Some(title) = title {
+                if SetWindowTextW(hwnd, title.as_ptr()) == 0 {
+                    PostQuitMessage(1);
+                }
             }
         }
         return 0;
@@ -560,12 +579,6 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
         });
     }
     let tx = (*sender).tx.clone();
-    // Losing an up or cancel can leave a different control armed.
-    let send = |event| {
-        if let Err(TrySendError::Full(_)) = tx.try_send(event) {
-            PostQuitMessage(2);
-        }
-    };
     let targets = (*sender).targets.clone();
     #[cfg(feature = "player")]
     if matches!(message, WM_SIZE | WM_CLOSE) || message == WM_ENDSESSION && wparam != 0 {
@@ -584,7 +597,9 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             if foreground() {
                 event.press = Some(targets.copies.lock().unwrap().interval());
             }
-            send(event);
+            if let Err(TrySendError::Full(_)) = tx.try_send(event) {
+                PostQuitMessage(2);
+            }
         }
         return 0;
     }
@@ -633,7 +648,10 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             }
             event
         };
-        send(event);
+        // Losing an up or cancel can leave a different control armed.
+        if let Err(TrySendError::Full(_)) = tx.try_send(event) {
+            PostQuitMessage(2);
+        }
     };
     let x = lparam as i16 as i32;
     let y = (lparam >> 16) as i16 as i32;
@@ -658,9 +676,21 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
         }
         WM_SIZE if wparam == SIZE_MINIMIZED as usize => post(Input::Size(0, 0)),
         WM_SIZE | WM_DPICHANGED => {
-            if message == WM_DPICHANGED && place(hwnd, *(lparam as *const RECT), 0).is_err() {
-                PostQuitMessage(1);
-                return 0;
+            if message == WM_DPICHANGED {
+                let r = *(lparam as *const RECT);
+                if SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                ) == 0
+                {
+                    PostQuitMessage(1);
+                    return 0;
+                }
             }
             // A DPI change need not resize the client. A nested WM_SIZE
             // may report the same extent and DPI, which dispatch ignores.
@@ -723,8 +753,12 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
         WM_MOUSEWHEEL => {
             let mut point = POINT { x, y };
             if ScreenToClient(hwnd, &mut point) != 0 {
-                let turn = -((wparam >> 16) as i16 as f32) * 48.0 / WHEEL_DELTA as f32;
-                post(Input::Wheel(point.x, point.y, turn));
+                let delta = (wparam >> 16) as i16 as f32;
+                post(Input::Wheel(
+                    point.x,
+                    point.y,
+                    -delta * 48.0 / WHEEL_DELTA as f32,
+                ));
             }
         }
         #[cfg(feature = "player")]
@@ -740,15 +774,27 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             {
                 return 1;
             }
-            send(targets.capture(Input::Stroke(key, Held::default(), false)));
+            let event = targets.capture(Input::Stroke(key, Held::default(), false));
+            if let Err(TrySendError::Full(_)) = tx.try_send(event) {
+                PostQuitMessage(2);
+            }
             return 1;
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let held = modifiers();
+            let repeat = lparam & (1 << 30) != 0;
+            #[cfg(feature = "full-screen")]
+            if message == WM_KEYDOWN && held == Held::default() && hwnd == (*sender).hwnd {
+                if let Some(screen) = &(*sender).screen {
+                    if screen.key(hwnd, wparam as u16, repeat) {
+                        return 0;
+                    }
+                }
+            }
             let Some(name) = keys::name(message, wparam as u16, held) else {
                 return DefWindowProcW(hwnd, message, wparam, lparam);
             };
-            post(Input::Stroke(name, held, lparam & (1 << 30) != 0));
+            post(Input::Stroke(name, held, repeat));
         }
         _ => return DefWindowProcW(hwnd, message, wparam, lparam),
     }
@@ -1043,14 +1089,19 @@ fn engine<C: crate::Sources>(
             input = if let Some(event) = pending.take() {
                 event
             } else {
-                let next = match deadline.into_iter().chain(sample).min() {
-                    Some(at) => rx.recv_timeout(at.saturating_sub(clock)),
-                    None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                };
-                match next {
-                    Ok(event) => event,
-                    Err(RecvTimeoutError::Timeout) => targets.capture(Input::Tick),
-                    Err(RecvTimeoutError::Disconnected) => break,
+                match deadline.into_iter().chain(sample).min() {
+                    Some(at) => {
+                        let wait = at.saturating_sub(clock);
+                        match rx.recv_timeout(wait) {
+                            Ok(event) => event,
+                            Err(RecvTimeoutError::Timeout) => targets.capture(Input::Tick),
+                            Err(RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    None => match rx.recv() {
+                        Ok(event) => event,
+                        Err(_) => break,
+                    },
                 }
             };
             // Neither a continuous input stream nor a timer faster than

@@ -2,7 +2,6 @@
 use super::*;
 use display::{frame::Grid, paint::Control, Rect};
 use exact_scene::{flag, state, Authored, Role};
-use std::iter::successors;
 use std::sync::{Mutex, Weak};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,8 +110,10 @@ pub(super) fn check_shortcut<C: Sources>(
     manifest: Option<&str>,
 ) -> Result<(), String> {
     use exact_core_plan::{
-        button, closed_words, handles, vocab::PropId::AccessibilityKeyShortcuts,
+        button, closed_words, handles, node_bindings, vocab::PropId::AccessibilityKeyShortcuts,
+        BindingKey,
     };
+    use std::iter::successors;
     let Some(key) = C::GLOBAL_SHORTCUT else {
         return Ok(());
     };
@@ -344,13 +345,20 @@ impl Request {
 }
 
 fn eligible<C: Sources>(scene: &exact_scene::Snapshot, node: u32) -> bool {
-    successors(Some(node), |id| scene.parent(*id)).all(|id| {
-        let authored = scene.row::<Authored>(id);
-        authored.is_none_or(|(r, _)| r.state & state::HIDDEN == 0)
-            && scene
+    let mut at = Some(node);
+    while let Some(id) = at {
+        if scene
+            .row::<Authored>(id)
+            .is_some_and(|(r, _)| r.state & state::HIDDEN != 0)
+            || scene
                 .item(id)
-                .is_some_and(|row| C::SCROLL_BUTTONS || row.node.flags & flag::SCROLLS == 0)
-    })
+                .is_none_or(|row| !C::SCROLL_BUTTONS && row.node.flags & flag::SCROLLS != 0)
+        {
+            return false;
+        }
+        at = scene.parent(id);
+    }
+    true
 }
 
 impl Viewport {

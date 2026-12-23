@@ -5,6 +5,9 @@ mod close;
 #[cfg(feature = "sheet")]
 #[path = "window/fields.rs"]
 mod fields;
+#[cfg(feature = "global-shortcuts")]
+#[path = "window/hotkey.rs"]
+mod hotkey;
 #[path = "window/slider.rs"]
 mod slider;
 #[path = "window/spare.rs"]
@@ -20,9 +23,6 @@ fn boot() -> Display {
     .unwrap()
 }
 
-#[cfg(feature = "global-shortcuts")]
-#[path = "window/hotkey.rs"]
-mod hotkey;
 #[path = "window/pointer.rs"]
 mod pointer;
 
@@ -278,7 +278,7 @@ component App:
 "#,
     )
     .unwrap();
-    refused(plan, "text services");
+    refused(plan, "no text field");
 }
 
 fn refused(plan: exact_plan::Plan, reason: &str) {
@@ -396,7 +396,7 @@ component App:
             "component App:\n  view:\n    image \"cover.png\" aria-label=\"Cover\"\n",
         )
         .unwrap(),
-        "Image",
+        "picture",
     );
 }
 
@@ -1141,7 +1141,7 @@ mod entry {
     }
 
     #[test]
-    fn seeded_persistent_input_rejects_other_writers_and_unstable_mounts() {
+    fn seeded_input_rejects_other_writers_and_invalid_limits() {
         let input = SOURCE.lines().find(|s| s.contains("input value")).unwrap();
         for invalid in [
             SOURCE.replace("input value", "textarea value").replace(
@@ -1160,10 +1160,9 @@ mod entry {
                 )
                 .replace("query = value", "query = value\n    row = 0"),
             SOURCE.replace("maxlength=80", "maxlength=4097"),
-            SOURCE.replace("maxlength=80", ""),
+            SOURCE.replace("maxlength=80", "maxlength=0"),
             SOURCE.replace("input=update", "readonly=true"),
             SOURCE.replace(input, &format!("{input}\n{input}")),
-            SOURCE.replace(input, &format!("      if query == \"\":\n  {input}")),
             SOURCE
                 .replace("  view:", "  action reset:\n    query = \"\"\n  view:")
                 .replace(

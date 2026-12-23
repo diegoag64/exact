@@ -236,6 +236,10 @@ fn seeded_a_held_global_chord_runs_its_command_once_behind_other_windows() {
         let hwnd = wait(|| titled(w!("Count 0")));
         ShowWindowAsync(hwnd, SW_HIDE);
         wait(|| (IsWindowVisible(hwnd) == 0 && GetForegroundWindow() != hwnd).then_some(()));
+        assert_ne!(
+            RegisterHotKey(std::ptr::null_mut(), 3, MODIFIERS, VK_F24.into()),
+            0
+        );
         let keys = Keys;
         for vk in [VK_CONTROL, VK_SHIFT, VK_SNAPSHOT] {
             send(vk, 0);
@@ -243,10 +247,6 @@ fn seeded_a_held_global_chord_runs_its_command_once_behind_other_windows() {
         shown(hwnd, "Count 1");
         // A second down without an up is a held key. Windows handles input in
         // order, so F24 arriving here proves any repeat is already posted.
-        assert_ne!(
-            RegisterHotKey(std::ptr::null_mut(), 3, MODIFIERS, VK_F24.into()),
-            0
-        );
         send(VK_SNAPSHOT, 0);
         send(VK_F24, 0);
         send(VK_F24, KEYEVENTF_KEYUP);

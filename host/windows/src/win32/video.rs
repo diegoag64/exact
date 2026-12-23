@@ -9,6 +9,7 @@ use windows::{
     Graphics::DirectX::Direct3D11::IDirect3DSurface,
     Media::Playback::MediaPlayer,
     Win32::{
+        Foundation::HMODULE,
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::*,
@@ -94,7 +95,24 @@ struct Readback {
 
 impl Readback {
     fn open((width, height): (u32, u32)) -> Result<Self> {
-        let (device, context) = crate::win32::device::open(D3D_DRIVER_TYPE_HARDWARE)?;
+        let mut device = None;
+        let mut context = None;
+        // SAFETY: use the default adapter and request both interface outputs.
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )?;
+        }
+        let device = device.ok_or_else(Error::empty)?;
+        let context = context.ok_or_else(Error::empty)?;
         // SAFETY: MediaPlayer and the copy callback share this device.
         unsafe {
             let _ = context

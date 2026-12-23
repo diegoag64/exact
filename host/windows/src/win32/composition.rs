@@ -3,7 +3,7 @@ use super::{retained, Frame, Quad, TextLayer};
 use windows::{
     core::{Interface, Result},
     Win32::{
-        Foundation::HWND,
+        Foundation::{HMODULE, HWND},
         Graphics::{
             Direct2D::Common::D2D_RECT_F,
             Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP},
@@ -69,12 +69,28 @@ struct Surface {
 impl Surface {
     fn open(handle: usize, size: (u32, u32), premultiplied: bool) -> Result<Self> {
         let hwnd = HWND(handle as _);
-        let (device, context) = super::device::open(if cfg!(feature = "quads") {
-            D3D_DRIVER_TYPE_HARDWARE
-        } else {
-            D3D_DRIVER_TYPE_WARP
-        })?;
+        let mut device = None;
+        let mut context = None;
         unsafe {
+            D3D11CreateDevice(
+                None,
+                if cfg!(feature = "quads") {
+                    D3D_DRIVER_TYPE_HARDWARE
+                } else {
+                    D3D_DRIVER_TYPE_WARP
+                },
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )?;
+            let device = device
+                .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?;
+            let context = context
+                .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?;
             let dxgi: IDXGIDevice1 = device.cast()?;
             dxgi.SetMaximumFrameLatency(1)?;
             let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;

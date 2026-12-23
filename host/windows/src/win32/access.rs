@@ -152,10 +152,6 @@ struct Range {
     command: ComObject<Command>,
 }
 
-fn command(root: ComObject<Root>, id: Id) -> ComObject<Command> {
-    ComObject::new(Command { root, id })
-}
-
 fn retired() -> Error {
     HRESULT(UIA_E_ELEMENTNOTAVAILABLE as i32).into()
 }
@@ -249,7 +245,11 @@ impl Root {
 impl Root_Impl {
     fn item(&self, button: Option<&Button>) -> Result<IRawElementProviderFragment> {
         let id = button.ok_or_else(Error::empty)?.id;
-        Ok(command(self.to_object(), id).to_interface())
+        Ok(ComObject::new(Command {
+            root: self.to_object(),
+            id,
+        })
+        .to_interface())
     }
 }
 
@@ -485,7 +485,11 @@ impl IRawElementProviderFragment_Impl for Command_Impl {
             .and_then(|index| buttons.get(index))
             .ok_or_else(Error::empty)?
             .id;
-        Ok(command(self.root.clone(), id).to_interface())
+        Ok(ComObject::new(Command {
+            root: self.root.clone(),
+            id,
+        })
+        .to_interface())
     }
 
     fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
@@ -571,10 +575,11 @@ impl Provider {
             if !active && unchanged && last == Some(b) {
                 continue;
             }
-            let element = command(root.clone(), b.id).to_interface::<IRawElementProviderSimple>();
-            let raise = |property, from: VARIANT, to: VARIANT| unsafe {
-                let _ = UiaRaiseAutomationPropertyChangedEvent(&element, property, &from, &to);
-            };
+            let element = ComObject::new(Command {
+                root: root.clone(),
+                id: b.id,
+            })
+            .to_interface::<IRawElementProviderSimple>();
             unsafe {
                 if b.focused && root.active() && (active || !last.is_some_and(|p| p.focused)) {
                     let _ = UiaRaiseAutomationEvent(&element, UIA_AutomationFocusChangedEventId);
@@ -598,19 +603,29 @@ impl Provider {
                             (UIA_RangeValueValuePropertyId, a.value, z.value),
                         ] {
                             if from != to {
-                                raise(property, from.into(), to.into());
+                                let _ = UiaRaiseAutomationPropertyChangedEvent(
+                                    &element,
+                                    property,
+                                    &from.into(),
+                                    &to.into(),
+                                );
                             }
                         }
                     }
                     if old.name != b.name {
-                        let [from, to] = [old, b].map(|b| BSTR::from(&b.name[..]).into());
-                        raise(UIA_NamePropertyId, from, to);
+                        let _ = UiaRaiseAutomationPropertyChangedEvent(
+                            &element,
+                            UIA_NamePropertyId,
+                            &BSTR::from(&old.name[..]).into(),
+                            &BSTR::from(&b.name[..]).into(),
+                        );
                     }
                     if old.enabled != b.enabled {
-                        raise(
+                        let _ = UiaRaiseAutomationPropertyChangedEvent(
+                            &element,
                             UIA_IsEnabledPropertyId,
-                            old.enabled.into(),
-                            b.enabled.into(),
+                            &old.enabled.into(),
+                            &b.enabled.into(),
                         );
                     }
                 }
