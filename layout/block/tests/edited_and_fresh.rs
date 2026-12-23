@@ -91,14 +91,21 @@ enum Edit {
 
 type Boxes = Vec<(NodeKey, LayoutPoint, LayoutSize, LayoutRect)>;
 
-fn boxes(job: &LayoutSession, id: FragmentId, at: LayoutPoint, out: &mut Boxes) {
+fn boxes(
+    job: &LayoutSession,
+    id: FragmentId,
+    at: LayoutPoint,
+    out: &mut Boxes,
+    placed: &mut Vec<(NodeKey, FragmentId)>,
+) {
     let id = job.published_child(id);
     let children: Vec<_> = job.arena().with(id, |f| {
         out.push((f.node, at, f.size, f.overflow));
+        placed.push((f.node, id));
         f.children.iter().copied().collect()
     });
     for child in children {
-        boxes(job, child.fragment, child.offset, out);
+        boxes(job, child.fragment, child.offset, out, placed);
     }
 }
 
@@ -191,9 +198,19 @@ fn turns(space: &ConstraintSpace, root: &Node, edits: &[Edit], how: Lay) -> (Vec
         } else {
             while !job.commit_txn(&mut Budget::new(u32::MAX)) {}
         }
-        let mut now = vec![];
+        let (mut now, mut placed) = (vec![], vec![]);
         let accepted = job.accepted_fragment(all[0]).unwrap();
-        boxes(&job, accepted, LayoutPoint::default(), &mut now);
+        boxes(
+            &job,
+            accepted,
+            LayoutPoint::default(),
+            &mut now,
+            &mut placed,
+        );
+        // The deepest boxes first, so that those above are looked for.
+        for (node, id) in placed.into_iter().rev() {
+            assert_eq!(job.accepted_fragment(node), Some(id), "{node:?}");
+        }
         out.push(now);
     }
     (out, work)
@@ -593,6 +610,54 @@ fn a_wrapping_column_wider_than_its_maximum_is_laid_out_at_it() {
         &[
             Edit::Style(1, column()),
             Edit::Style(3, style(Display::Block)),
+        ],
+    );
+}
+
+/// A flex box that an earlier run left to the general solver is checked again in a resize,
+/// though its parent's other checks are kept: it holds a text the cold path cannot place.
+#[test]
+fn a_resize_checks_a_box_that_an_earlier_run_did_not_look_into() {
+    let positioned = BoxStyle {
+        position: Position::Absolute,
+        inset: [px(0.), px(-5.), px(0.), px(10.)],
+        align_self: AlignSelf::Center,
+        ..style(Display::Block)
+    };
+    let around = BoxStyle {
+        position: Position::Relative,
+        ..style(Display::Flex)
+    };
+    let growing = BoxStyle {
+        flex_grow: 2.,
+        min_size: [px(0.), LengthValue::Auto],
+        ..style(Display::Block)
+    };
+    let padded = BoxStyle {
+        padding: [px(0.), px(0.), px(0.), px(2.)],
+        ..style(Display::Block)
+    };
+    let root = |width| sized(px(width), LengthValue::Auto);
+    let inside = node(
+        around,
+        vec![node(style(Display::None), vec![]), text(positioned, 2)],
+    );
+    let row = vec![
+        node(padded, vec![]),
+        node(growing, vec![node(style(Display::None), vec![inside])]),
+    ];
+    assert_fresh(
+        node(
+            root(300.),
+            vec![node(
+                style(Display::Block),
+                vec![node(style(Display::Flex), row)],
+            )],
+        ),
+        &[
+            Edit::Style(5, style(Display::Flex)),
+            Edit::Style(3, style(Display::None)),
+            Edit::Style(0, root(500.)),
         ],
     );
 }
@@ -1277,6 +1342,44 @@ fn a_growing_item_whose_content_no_longer_fits_takes_its_height() {
         node(style(Display::Block), vec![node(around, inside)]),
         &edits,
     );
+}
+
+/// The outer block answers from the layout it kept, so the box inside it is not asked again.
+#[test]
+fn a_box_has_the_layout_of_its_width_after_a_resize_back() {
+    let half = || node(sized(LengthValue::Percent(0.5), px(10.)), vec![]);
+    let tree = node(wide_column(400.), vec![block(vec![half()])]);
+    let edits = [420., 440., 300., 440.].map(|width| Edit::Style(0, wide_column(width)));
+    assert_fresh(tree, &edits);
+}
+
+/// The root places the positioned box, which is found there from below.
+#[test]
+fn a_positioned_box_is_found_in_the_layout_that_placed_it() {
+    let root = |width| BoxStyle {
+        position: Position::Relative,
+        ..wide_column(width)
+    };
+    let half = |display| BoxStyle {
+        display,
+        position: Position::Absolute,
+        ..sized(LengthValue::Percent(0.5), px(10.))
+    };
+    let inside = vec![node(sized(px(7.), px(7.)), vec![])];
+    let around = vec![
+        hidden(vec![block(vec![])]),
+        node(half(Display::Block), inside),
+        block(vec![]),
+    ];
+    let tree = node(root(400.), vec![block(vec![block(around)])]);
+    let edits = [
+        Edit::Style(0, root(300.)),
+        Edit::Style(5, half(Display::None)),
+        Edit::Style(0, root(400.)),
+        Edit::Style(5, half(Display::Block)),
+        Edit::Style(0, root(300.)),
+    ];
+    assert_fresh(tree, &edits);
 }
 
 /// A row laid out again at its own height stretches a box to it, which then has a width by

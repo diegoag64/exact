@@ -36,6 +36,7 @@ impl LayoutJob {
             leaf_memos: _, // Non-owning epoch-keyed host-leaf memo hints.
             accepted_roots,
             patched_live,
+            placed: _, // Read again from the accepted layout.
             patched_above,
             txn,
             bookmarks: _, // Non-owning solver cache hints, stamped by the accepted fragment.

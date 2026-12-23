@@ -1028,11 +1028,14 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
     check(abs(port.scrollY) < 1f)
     port.height = 200f
     row.y = port.height
-    scene.revision++
-    fields.sync(false)
-    layout()
-    check(edit.parent === content && edit.isFocused && abs(edit.bottom - px(180)) <= 1) {
-        "Expected 20 dp below the editor at offset ${port.scrollY}"
+    for (height in listOf(32f, 48f)) {
+        scene.nodes.getValue(2).height = height
+        scene.revision++
+        fields.sync(false)
+        layout()
+        check(edit.parent === content && edit.isFocused && abs(edit.bottom - px(180)) <= 1) {
+            "Expected 20 dp below the ${height} dp editor at offset ${port.scrollY}"
+        }
     }
     drag(32)
     check(abs(port.scrollY - 76f) < 1f) { "Focus overrode a later drag" }

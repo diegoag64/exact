@@ -583,6 +583,7 @@ impl LayoutJob {
 
     /// Before the turn's edit of a box below a root.
     fn begin_edit(&mut self) {
+        self.state.placed.get_mut().clear();
         self.asking().apply_waiting();
         self.ensure_txn_turn();
     }
@@ -749,6 +750,7 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_style");
+        self.state.placed.get_mut().clear();
         if self.state.deferred.waiting.iter().all(|r| r.root != key) {
             self.asking().apply_waiting();
         }
@@ -1260,47 +1262,63 @@ impl LayoutJob {
 
     /// Read the currently accepted fragment for `node` (works for both layout roots and
     /// short-circuited subtrees). Public for tests.
+    ///
+    /// What is recorded of the box can be of another layout: one that its parent tried, or one
+    /// from before the parent answered from an earlier layout. So it is found in the layout of
+    /// the box above it, and kept with those above until the next operation: reading many
+    /// boxes takes a step for each, whatever their depth.
+    /// A box moved or given another `position` in the open turn can have none until its layout.
     pub fn accepted_fragment(&self, node: NodeKey) -> Option<FragmentId> {
-        let recorded = |key: &NodeKey| {
-            self.state
-                .caches
-                .observation(key)
-                .and_then(|o| o.accepted())
-        };
-        if let Some(fragment) = self.state.deferred.placed(node).or_else(|| recorded(&node)) {
-            return Some(fragment);
-        }
         if !self.tree.contains(node) {
             return None;
         }
-        // A first layout records no observation below its root (LLP 1186.006 D1). The box is
-        // found in the layout of its nearest ancestor that has one: from there, down the
-        // child lists to the fragment that names it. A positioned box is placed by its
-        // containing block, which can be above its parent, so each child list is searched
-        // for the deepest box still on the path.
-        let mut path = alloc::vec![node];
-        let mut fragment = loop {
-            let parent = self.tree.parent(*path.last()?)?;
-            if let Some(fragment) = recorded(&parent) {
-                break fragment;
+        let mut placed = self.state.placed.borrow_mut();
+        let (mut path, mut at) = (alloc::vec![], node);
+        while !placed.contains_key(&at) {
+            if let Some(root) = self.state.accepted_roots.get(&at) {
+                placed.insert(at, Some(root.2));
+                break;
             }
-            path.push(parent);
-        };
-        let arena = self.arena();
-        while !path.is_empty() {
-            let (at, child) = arena.with(fragment, |f| {
-                f.children
-                    .iter()
-                    .filter_map(|placed| {
-                        let child = self.published_child(placed.fragment);
-                        let named = arena.with(child, |c| c.node);
-                        path.iter().position(|&n| n == named).map(|at| (at, child))
-                    })
-                    .min_by_key(|&(at, _)| at)
-            })?;
-            path.truncate(at);
-            fragment = child;
+            path.push(at);
+            at = self.tree.parent(at)?;
         }
-        Some(fragment)
+        for &next in path.iter().rev() {
+            let found = self.placed_above(next, &placed);
+            placed.insert(next, found);
+        }
+        placed[&node]
+    }
+
+    /// Finds `node` in the layout of the nearest box above it that has one, or, if it is
+    /// positioned, of any box above it: its containing block places it.
+    fn placed_above(
+        &self,
+        node: NodeKey,
+        placed: &crate::no_std_collections::HashMap<NodeKey, Option<FragmentId>>,
+    ) -> Option<FragmentId> {
+        let arena = self.arena();
+        let position = self.tree.style(node).position;
+        let mut index = self.tree.child_index(node);
+        let mut above = self.tree.parent(node);
+        while let Some(at) = above {
+            if let Some(&Some(fragment)) = placed.get(&at) {
+                let found = arena.with(fragment, |f| {
+                    let is = |placed: &PlacedChild| {
+                        let child = self.published_child(placed.fragment);
+                        arena.with(child, |c| c.node == node).then_some(child)
+                    };
+                    // Hidden boxes before it are not in the list.
+                    let before = |i| (0..=i).rev().filter_map(|i| f.children.get(i));
+                    let near = index.and_then(|i| before(i).find_map(is));
+                    near.or_else(|| f.children.iter().find_map(is))
+                });
+                if found.is_some() || !matches!(position, Position::Absolute | Position::Fixed) {
+                    return found;
+                }
+            }
+            index = None;
+            above = self.tree.parent(at);
+        }
+        None
     }
 }
