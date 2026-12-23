@@ -702,7 +702,7 @@ impl Window {
         }
         #[cfg(feature = "apps")]
         if let (Some(menu), None) = (&page.menu, self.menu.get()) {
-            self.attach_menu(menu.clone(), page.revision)?;
+            self.attach_menu(menu.clone(), !page.fields.is_empty())?;
             // The bar takes its height from the page.
             return self.request_paint();
         }
@@ -799,6 +799,10 @@ impl Window {
         }
         for (button, face) in children.buttons.iter().zip(page.buttons) {
             button.install(view, &face, page.revision)?;
+        }
+        #[cfg(feature = "apps")]
+        if let Some(menu) = self.menu.get() {
+            menu.displayed.set(page.revision);
         }
         if changed {
             #[cfg(feature = "field-drop")]

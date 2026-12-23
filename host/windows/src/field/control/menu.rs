@@ -81,39 +81,43 @@ unsafe fn suggestions(store: &Store) -> Result<Vec<String>> {
 }
 
 impl Control {
-    /// The standard edit commands with their keys, and whether `field` accepts each one now.
-    pub unsafe fn edit_items(field: Option<&Self>) -> [(u32, PCWSTR, u8, bool); 6] {
-        let store = field.map(Self::store);
-        let store = store.as_ref();
-        let public = field.is_some_and(|f| f.private.is_none());
+    pub fn is_private(&self) -> bool {
+        self.private.is_some()
+    }
+
+    /// The edit commands of a menu with their keys, and whether the field accepts each one now.
+    pub unsafe fn edit_items(store: Option<&Store>, private: bool) -> [(u32, PCWSTR, u8, bool); 7] {
         let selected = store.is_some_and(|s| !s.selection().is_empty());
         let writable = store.is_some_and(|s| !s.is_read_only());
-        let (undo, redo) = store.map_or((false, false), |s| s.history_steps());
-        let cut = public && writable && selected;
+        let public = store.filter(|_| !private);
+        let (undo, redo) = public.map_or((false, false), |s| s.history_steps());
+        let copy = public.is_some() && selected;
         let paste = writable && clipboard::has_text();
         let all = store.is_some_and(|s| s.can_select_all());
         [
-            (WM_UNDO, w!("&Undo\tCtrl+Z"), b'Z', public && undo),
-            (REDO, w!("&Redo\tCtrl+Y"), b'Y', public && redo),
-            (WM_CUT, w!("Cu&t\tCtrl+X"), b'X', cut),
-            (WM_COPY, w!("&Copy\tCtrl+C"), b'C', public && selected),
+            (WM_UNDO, w!("&Undo\tCtrl+Z"), b'Z', undo),
+            (REDO, w!("&Redo\tCtrl+Y"), b'Y', redo),
+            (WM_CUT, w!("Cu&t\tCtrl+X"), b'X', copy && writable),
+            (WM_COPY, w!("&Copy\tCtrl+C"), b'C', copy),
             (WM_PASTE, w!("&Paste\tCtrl+V"), b'V', paste),
+            (WM_CLEAR, w!("&Delete\tDel"), 0, writable && selected),
             (SELECT_ALL, w!("Select &All\tCtrl+A"), b'A', all),
         ]
     }
 }
 
-unsafe fn build(field: &Control, reconvert: bool, words: &[String]) -> Result<Owned<HMENU>> {
-    let store = field.store();
-    let private = field.private.is_some();
+unsafe fn build(
+    store: &Store,
+    private: bool,
+    reconvert: bool,
+    words: &[String],
+) -> Result<Owned<HMENU>> {
     let menu = Owned::new(CreatePopupMenu()?);
     let add = |id: u32, label, enabled| {
         let flags = if enabled { MF_ENABLED } else { MF_GRAYED };
         AppendMenuW(*menu, flags, id as usize, label)
     };
     let separator = || AppendMenuW(*menu, MF_SEPARATOR, 0, None);
-    let selected = !store.selection().is_empty();
-    let writable = !store.is_read_only();
     if !private {
         for (i, word) in words.iter().enumerate() {
             let label: Vec<_> = word.replace('&', "&&").encode_utf16().chain([0]).collect();
@@ -123,24 +127,19 @@ unsafe fn build(field: &Control, reconvert: bool, words: &[String]) -> Result<Ow
             separator()?;
         }
     }
-    for (id, label, _, enabled) in Control::edit_items(Some(field)) {
-        if private && !matches!(id, WM_PASTE | SELECT_ALL) {
-            continue;
-        }
-        if id == SELECT_ALL {
-            add(WM_CLEAR, w!("&Delete\tDel"), writable && selected)?;
-        }
-        if matches!(id, WM_CUT | SELECT_ALL) {
+    let first = if private { 4 } else { 0 };
+    for (id, label, _, enabled) in &Control::edit_items(Some(store), private)[first..] {
+        if matches!(*id, WM_CUT | SELECT_ALL) {
             separator()?;
         }
-        add(id, label, enabled)?;
+        add(*id, *label, *enabled)?;
     }
     if !private && reconvert {
         separator()?;
         add(RECONVERT, w!("Reco&nvert"), true)?;
     }
     #[cfg(feature = "field-markdown")]
-    if !private && writable && store.markdown()?.is_some() {
+    if !private && !store.is_read_only() && store.markdown()?.is_some() {
         separator()?;
         for (id, label) in Control::markdown_commands().take(STYLES.len()) {
             add(id, label, !store.is_composing())?;
@@ -278,7 +277,7 @@ impl Control {
         } else {
             Vec::new()
         };
-        let menu = build(self, reconvert, &words)?;
+        let menu = build(&store, private, reconvert, &words)?;
         if !current() {
             return Ok(());
         }

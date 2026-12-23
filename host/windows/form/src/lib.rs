@@ -122,8 +122,6 @@ impl FormPlan {
     pub fn open(self, size: (u32, u32)) -> Result<Form, String> {
         let url = self.url.as_deref().unwrap_or("/");
         let conditional = !self.plan.regions.is_empty();
-        #[cfg(feature = "apps")]
-        let has_menu = admit::has_menu(&self.plan);
         #[cfg(windows)]
         let measure = exact_windows::LabelMeasurer::new().map_err(|e| e.to_string())?;
         #[cfg(windows)]
@@ -145,7 +143,7 @@ impl FormPlan {
         // Admission allows only literal placements, captions and shortcuts,
         // so the commands of the first frame stay right.
         #[cfg(feature = "apps")]
-        let menu = has_menu.then(|| {
+        let menu = self.menu.then(|| {
             let session = host.snapshot().header.session;
             let placed = host.commands(admit::shortcut).into_iter();
             placed
@@ -179,7 +177,9 @@ impl FormPlan {
             text_scale: 1.,
         };
         form.refresh()?;
-        if !conditional && (form.fields.len() != self.fields || form.buttons.len() != self.buttons)
+        let listed = form.listed().count();
+        if !conditional
+            && (form.fields.len() != self.fields || form.buttons.len() + listed != self.buttons)
         {
             return Err("make every field and button visible at startup".into());
         }
@@ -188,6 +188,17 @@ impl FormPlan {
 }
 
 impl Form {
+    /// The buttons that the window lists in its menu bar.
+    fn listed(&self) -> impl Iterator<Item = ButtonId> + '_ {
+        #[cfg(feature = "apps")]
+        return self
+            .menu
+            .iter()
+            .flat_map(|menu| menu.iter().map(|item| item.id));
+        #[cfg(not(feature = "apps"))]
+        std::iter::empty()
+    }
+
     fn refresh(&mut self) -> Result<(), String> {
         let host = &self.host;
         let snap = host.snapshot();
@@ -208,6 +219,9 @@ impl Form {
                     generation: row.generation,
                     node,
                 };
+                if self.listed().any(|listed| listed == id) {
+                    continue;
+                }
                 let since = self
                     .buttons
                     .iter()
@@ -322,10 +336,11 @@ impl Form {
 
     pub fn accepts_button(&self, id: ButtonId, displayed: u64) -> bool {
         self.shown.is_some_and(|shown| displayed <= shown)
-            && self
-                .buttons
-                .iter()
-                .any(|&(button, _, since)| button == id && since <= displayed)
+            && (self.listed().any(|listed| listed == id)
+                || self
+                    .buttons
+                    .iter()
+                    .any(|&(button, _, since)| button == id && since <= displayed))
             && (!self.conditional || self.host.live_generation(id.node) == Some(id.generation))
     }
 
@@ -425,6 +440,7 @@ impl Form {
         let mut mounts = self.fields.iter();
         let painted = self.host.stage_with(|node, kind, area| {
             match kind {
+                Kind::Button if self.listed().any(|id| id.node == node) => (),
                 Kind::Button => buttons.push(Button {
                     id: ButtonId {
                         session: snap.header.session,
@@ -483,6 +499,15 @@ impl Form {
             }
             true
         });
+        #[cfg(feature = "apps")]
+        let painted = {
+            let mut painted = painted;
+            if self.menu.is_some() {
+                let listed = |node| self.listed().any(|id| id.node == node);
+                painted.controls.retain(|control| !listed(control.node));
+            }
+            painted
+        };
         if fields.len() != self.fields.len()
             || fields.iter().zip(&self.fields).any(|(f, m)| {
                 f.field != m.field
@@ -501,23 +526,6 @@ impl Form {
             || painted.controls.len() != fields.len() + buttons.len()
         {
             return Err("the form changed its controls".into());
-        }
-        #[cfg(feature = "apps")]
-        let mut painted = painted;
-        #[cfg(feature = "apps")]
-        if let Some(menu) = &self.menu {
-            // The menu lists its buttons in the order checked above.
-            let mut placed = menu.iter().peekable();
-            buttons.retain_mut(|button| {
-                button.index -= menu.len() - placed.len();
-                placed.next_if(|item| item.id == button.id).is_none()
-            });
-            let mut placed = menu.iter().peekable();
-            painted.controls.retain(|control| {
-                placed
-                    .next_if(|item| item.id.node == control.node)
-                    .is_none()
-            });
         }
         let (width, height) = self.size();
         let window = Rect {

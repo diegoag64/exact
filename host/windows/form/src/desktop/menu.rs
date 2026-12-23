@@ -3,7 +3,7 @@
 use super::*;
 use exact_windows_editor::tsf::EditTarget;
 use exact_windows_form::Menu;
-use windows_core::{Owned, HSTRING};
+use windows_core::{Owned, HSTRING, PCWSTR};
 
 // Application commands stay between the field commands and the system menu.
 const FIRST: usize = 0x1000;
@@ -11,9 +11,18 @@ const END: usize = 0xf000;
 
 pub(super) struct Bar {
     items: Menu,
-    displayed: u64,
+    pub(super) displayed: Cell<u64>,
     /// The focused field and its selection when a menu opened.
     target: Cell<Option<(HWND, EditTarget)>>,
+}
+
+/// The Delete command of a field's own menu has no key, so the bar leaves it out.
+unsafe fn edit_items(field: Option<&Control>) -> impl Iterator<Item = (u32, PCWSTR, u8, bool)> {
+    let store = field.map(Control::store);
+    let private = field.is_some_and(Control::is_private);
+    Control::edit_items(store.as_ref().map(|s| s.get()), private)
+        .into_iter()
+        .filter(|item| item.0 != WM_CLEAR)
 }
 
 impl Bar {
@@ -23,7 +32,7 @@ impl Bar {
 }
 
 impl Window {
-    pub(super) unsafe fn attach_menu(&self, items: Menu, displayed: u64) -> Result<()> {
+    pub(super) unsafe fn attach_menu(&self, items: Menu, edits: bool) -> Result<()> {
         if items.len() > END - FIRST {
             return Err(E_INVALIDARG.into());
         }
@@ -35,8 +44,8 @@ impl Window {
             (w!("&Help"), ["help", "about"]),
         ] {
             let popup = Owned::new(CreatePopupMenu()?);
-            if placements[0] == "edit" {
-                for (id, label, key, _) in Control::edit_items(None) {
+            if placements[0] == "edit" && edits {
+                for (id, label, key, _) in edit_items(None) {
                     // A command that claims the key replaces the standard item.
                     if !items.iter().any(|item| item.key == Some(key)) {
                         AppendMenuW(*popup, MF_GRAYED, id as usize, label)?;
@@ -63,7 +72,7 @@ impl Window {
         std::mem::forget(bar);
         let attached = Bar {
             items,
-            displayed,
+            displayed: Cell::default(),
             target: Cell::default(),
         };
         self.menu.set(attached).map_err(|_| E_FAIL.into())
@@ -86,7 +95,7 @@ impl Window {
         };
         bar.target
             .set(field.and_then(|f| Some((f.hwnd, f.store().edit_target()?))));
-        for (id, _, _, enabled) in Control::edit_items(field) {
+        for (id, _, _, enabled) in edit_items(field) {
             let state = if enabled { MF_ENABLED } else { MF_GRAYED };
             let _ = EnableMenuItem(popup, id, MF_BYCOMMAND | state);
         }
@@ -108,7 +117,7 @@ impl Window {
             }
             return self.post(Event::Press {
                 button: item.id,
-                displayed: bar.displayed,
+                displayed: bar.displayed.get(),
             });
         }
         let (Some(field), Some((hwnd, target))) = (field, target) else {
@@ -136,6 +145,8 @@ impl Window {
             || !down(VK_CONTROL)
             || down(VK_MENU)
             || down(VK_SHIFT)
+            || down(VK_LWIN)
+            || down(VK_RWIN)
         {
             return Ok(false);
         }

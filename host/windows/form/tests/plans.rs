@@ -572,6 +572,8 @@ fn seeded_menu_only_app_routes_standard_placements() {
         format!(r#"{source}      button "Page" press=save width=10 height=36"#),
         format!(r#"{source}      button "Page" press=save"#),
         source.replace("column:", r#"scroll width="100%" height="100%":"#),
+        // The labels of a form do not fade.
+        source.replace("column:", "column opacity=0:"),
     ] {
         let bytes = contract::compile(&mixed).unwrap().encode();
         let AppPlan::Display(plan) = AppPlan::decode(&bytes, "/").unwrap() else {
@@ -606,6 +608,27 @@ fn seeded_menu_only_app_routes_standard_placements() {
             .iter()
             .any(|l| l.text == "Saved"));
     }
+}
+
+#[cfg(feature = "apps")]
+#[test]
+fn seeded_menu_keeps_source_order_when_paint_order_differs() {
+    let source = r#"component App:
+  state saved = 0
+  action save:
+    saved = saved + 1
+  view:
+    row:
+      column position="relative" z-index=2:
+        button "First" -exact-menu="file" press=save
+      column:
+        button "Second" -exact-menu="file" press=save
+        text "Draft"
+"#;
+    let page = load(source).unwrap().stage().unwrap();
+    let titles = page.menu.as_ref().unwrap().iter().map(|m| &m.title[..]);
+    assert!(titles.eq(["First", "Second"]));
+    assert!(page.buttons.is_empty() && page.painted.controls.is_empty());
 }
 
 #[cfg(feature = "apps")]

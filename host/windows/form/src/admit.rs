@@ -34,7 +34,7 @@ pub enum AppPlan {
 
 impl AppPlan {
     pub fn decode(bytes: &[u8], url: &str) -> Result<Self, String> {
-        let mut plan = decode_plan(bytes)?;
+        let plan = decode_plan(bytes)?;
         // Inspect inactive branches too. A rejected form cannot fall
         // through to a display with no editor.
         let fields = plan
@@ -42,10 +42,11 @@ impl AppPlan {
             .iter()
             .any(|node| node.node_type == NodeType::TextInput as u8);
         if fields || has_menu(&plan) {
-            match FormPlan::admit(plan, Entry::App(url)) {
-                Ok(form) => return Ok(Self::Form(Box::new(form))),
+            match FormPlan::check(&plan, Entry::App(url)) {
+                Ok(form) => return Ok(Self::Form(Box::new(form(plan)))),
                 Err(error) if fields => return Err(error),
-                Err(_) => plan = decode_plan(bytes)?,
+                // Without a field the page still opens on the display.
+                Err(_) => (),
             }
         }
         exact_windows::Program::admit(plan, url).map(Self::Display)
@@ -59,7 +60,7 @@ fn decode_plan(bytes: &[u8]) -> Result<Plan, String> {
 
 const MENUS: [&str; 6] = ["file", "app", "edit", "view", "help", "about"];
 
-pub(super) fn has_menu(plan: &Plan) -> bool {
+fn has_menu(plan: &Plan) -> bool {
     cfg!(feature = "apps")
         && plan.regions.is_empty()
         && node_has(plan, NodeType::Control, PropId::MenuPlacement)
@@ -87,6 +88,8 @@ pub struct FormPlan {
     pub(super) fields: usize,
     pub(super) buttons: usize,
     pub(super) computed_inputs: Vec<String>,
+    #[cfg(feature = "apps")]
+    pub(super) menu: bool,
 }
 
 impl FormPlan {
@@ -114,6 +117,10 @@ impl FormPlan {
     }
 
     fn admit(plan: Plan, entry: Entry<'_>) -> Result<Self, String> {
+        Self::check(&plan, entry).map(|form| form(plan))
+    }
+
+    fn check(plan: &Plan, entry: Entry<'_>) -> Result<impl FnOnce(Plan) -> Self, String> {
         if !plan.component_uses.is_empty() || !plan.surfaces.is_empty() {
             return Err("use a form without embedded components".into());
         }
@@ -147,7 +154,7 @@ impl FormPlan {
             || !plan.timers.is_empty()
             || !plan.sequences.is_empty()
             || plan.slots.iter().any(|s| s.persist)
-            || exact_core_plan::any_command(&plan, |_, _| true)
+            || exact_core_plan::any_command(plan, |_, _| true)
         {
             return Err("use local state without services, commands, timers or persistence".into());
         }
@@ -155,29 +162,27 @@ impl FormPlan {
         let mut actions = BTreeSet::new();
         let mut fields = 0;
         let mut buttons = 0;
-        // Without a field, only a page that keeps every button in the menu is a form.
-        let mut menu_only = true;
+        let mut listed = 0;
         let mut captions = BTreeSet::new();
         let mut computed_inputs = Vec::new();
         for node in plan.nodes.iter() {
             if node.node_type == NodeType::TextInput as u8 {
                 fields += 1;
             }
-            menu_only &= node.node_type != NodeType::ScrollView as u8;
             if let Some(parent) = node
                 .parent
                 .filter(|&p| plan.node(p).node_type == NodeType::Control as u8)
             {
-                if !captions.insert(parent) || !plain_caption(&plan, node) {
+                if !captions.insert(parent) || !plain_caption(plan, node) {
                     return Err("give each button one constant text caption".into());
                 }
             } else if node.node_type == NodeType::Control as u8 && !embedded {
-                let (action, in_menu) = button_action(&plan, node)?;
+                let (action, in_menu) = button_action(plan, node)?;
                 actions.insert(action);
                 buttons += 1;
-                menu_only &= in_menu;
+                listed += usize::from(in_menu);
             } else if let Some(slot) = field_slot(
-                &plan,
+                plan,
                 node,
                 embedded,
                 cfg!(feature = "markdown"),
@@ -189,21 +194,33 @@ impl FormPlan {
                 }
             }
         }
-        if fields == 0 && (buttons == 0 || !menu_only) {
+        // Without a field, only a page that keeps every button in the menu is a form. The
+        // display scrolls and fades, which the labels of a form do not.
+        let display_only = |node: NodesRow| {
+            node.node_type == NodeType::ScrollView as u8
+                || node.bindings.iter().any(|id| {
+                    let b = plan.binding(id);
+                    b.kind == BindingKind::Style && b.id == StyleId::Opacity as u16
+                })
+        };
+        if fields == 0 && (buttons == 0 || listed != buttons || plan.nodes.iter().any(display_only))
+        {
             return Err("include an input or textarea in the form".into());
         }
         if captions.len() != buttons {
             return Err("give each button one constant text caption".into());
         }
         // An earlier action can write the slot of a later field.
-        check_writers(&plan, actions, &slots)?;
-        LINKS.admit_selected::<false>(&plan)?.require_supported()?;
-        Ok(Self {
+        check_writers(plan, actions, &slots)?;
+        LINKS.admit_selected::<false>(plan)?.require_supported()?;
+        Ok(move |plan| Self {
             url,
             plan,
             fields,
             buttons,
             computed_inputs,
+            #[cfg(feature = "apps")]
+            menu: listed != 0,
         })
     }
 }
