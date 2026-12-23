@@ -516,6 +516,7 @@ grow = [
   [11, "Link the artwork compositor separately from the button projector (LLP 1231.000 D30)."],
   [3, "Check Android URL commands against the APK builder’s product and reply rules (LLP 1247.000 D2)."],
   [25, "The command line refuses an iOS build or store export that Windows cannot finish before it downloads a host, and names the offline check of the same archive."],
+  [169, "Exact build windows packs Hello and its plan into one executable and lets it admit the plan before it replaces the previous one."],
 ]
 
 [[piece]]
@@ -4040,6 +4041,7 @@ grow = [
   [66, "Files opens HEIC and AVIF photos through the decoder installed in Windows, with a size limit before any pixel is copied."],
   [156, "One optional system-wide shortcut: which button may own it, its registration with Windows and its route to that button's command (LLP 1197 D5)."],
   [21, "The window and the fixed form copy a CPU frame through one function that checks its size first."],
+  [11, "Exact build windows packs Hello and its plan into one executable and lets it admit the plan before it replaces the previous one."],
 ]
 
 [[piece]]
