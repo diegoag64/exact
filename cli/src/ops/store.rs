@@ -2,7 +2,7 @@
 //! script so an installed CLI never searches the app for executable tooling.
 
 use super::{usage, Diagnostic, DistributionProfile, Outcome, ReleasePlatform, Request};
-use exact_diag::ids;
+use exact_diag::{ids, Applicability, Fix};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::Path;
@@ -101,17 +101,19 @@ pub(super) fn export(
     if !inspect && !plan && out.trim().is_empty() {
         return usage("Supply a fresh --out directory for local export.");
     }
-    let refuse = |message: String| {
-        Outcome::refused(vec![Diagnostic::new(
-            ids::BUILD_PRODUCER_UNAVAILABLE,
-            message,
-        )
-        .lost("No store package was published.")])
+    let unpublished = |message: String| {
+        Diagnostic::new(ids::BUILD_PRODUCER_UNAVAILABLE, message)
+            .lost("No store package was published.")
     };
-    if cfg!(windows) && host == "ios" && !inspect && !plan && !replay {
-        return refuse(
-            "Export the iOS archive on macOS with Xcode. To check it on Windows, run exact build ios --release --profile app-store --plan with the same --store-input and --expect.".into(),
-        );
+    let refuse = |message: String| Outcome::refused(vec![unpublished(message)]);
+    if let (true, "ios", Some(input), false) = (cfg!(windows), host, worker, inspect || plan) {
+        let mut argv = vec!["exact", "build", "ios", "--release", "--plan"];
+        argv.extend(["--profile", profile.as_str(), "--store-input", input]);
+        argv.extend(["--expect", &approval]);
+        let title = "Check the approved archive on Windows without exporting it";
+        let needs_mac = unpublished("Export the iOS archive on macOS with Xcode.".into());
+        let check = Fix::command(title, Applicability::None, argv);
+        return Outcome::refused(vec![needs_mac.fix(check)]);
     }
     let check = super::super::check::check_source(request, "app.contract", false, None);
     if exact_op::Verdict::of(&check.findings, request.flag("strict")) != exact_op::Verdict::Pass {

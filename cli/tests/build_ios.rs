@@ -648,6 +648,13 @@ print(release.seal(root, meta))
         fs::write(app.join("app.contract"), source).unwrap();
         let reason = export["findings"][0]["message"].as_str().unwrap();
         assert!(reason.contains("macOS with Xcode"), "{export}");
+        // The suggested command is the offline check of this archive.
+        let next = export["findings"][0]["fixes"][0]["action"]["argv"]
+            .as_array()
+            .unwrap();
+        let next: Vec<_> = next.iter().map(|arg| arg.as_str().unwrap()).collect();
+        assert!(next.contains(&"--plan"), "{export}");
+        assert!(next.ends_with(&["--store-input", "../ios", "--expect", digest.trim()]));
         assert!(!dir.path().join("export").exists());
     }
     fs::write(
