@@ -2,6 +2,7 @@
 use super::*;
 use display::{frame::Grid, paint::Control, Rect};
 use exact_scene::{flag, state, Authored, Role};
+use std::iter::successors;
 use std::sync::{Mutex, Weak};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,7 +96,6 @@ impl Slot {
 }
 
 /// Whether this window lets another process or a global shortcut reach its commands.
-#[cfg(any(windows, feature = "global-shortcuts"))]
 pub(super) fn exposed<C: Sources>() -> bool {
     #[cfg(feature = "fields")]
     if C::INPUTS > 1 {
@@ -110,7 +110,9 @@ pub(super) fn check_shortcut<C: Sources>(
     plan: &exact_plan::Plan,
     manifest: Option<&str>,
 ) -> Result<(), String> {
-    use exact_core_plan::{closed_words, vocab::PropId::AccessibilityKeyShortcuts, BindingKey};
+    use exact_core_plan::{
+        button, closed_words, handles, vocab::PropId::AccessibilityKeyShortcuts,
+    };
     let Some(key) = C::GLOBAL_SHORTCUT else {
         return Ok(());
     };
@@ -123,11 +125,18 @@ pub(super) fn check_shortcut<C: Sources>(
     if !exposed::<C>() {
         return Err("GLOBAL_SHORTCUT requires COMMAND_BUTTONS and at most one input".into());
     }
+    let runs = |node: &exact_plan::NodesRow| {
+        (node.node_type == NodeType::Pressable as u8 || button(plan, node))
+            && handles(plan, node, exact_plan::EventKind::Press)
+            && successors(Some(*node), |n| n.parent.map(|p| plan.node(p)))
+                .all(|n| C::SCROLL_BUTTONS || n.node_type != NodeType::ScrollView as u8)
+    };
     let mut named = false;
-    let mut bindings = plan.bindings.iter();
-    let known = bindings.all(|b| {
-        let mut word = |s: &str| named |= names(s, key);
-        !b.is_prop(AccessibilityKeyShortcuts) || closed_words(plan, &b, &mut word)
+    let known = plan.nodes.iter().filter(runs).all(|node| {
+        node_bindings(plan, &node).all(|b| {
+            let word = |s: &str| named |= names(s, key);
+            !b.is_prop(AccessibilityKeyShortcuts) || closed_words(plan, &b, word)
+        })
     });
     if known && !named {
         return Err(format!("Name {key} in one button's aria-keyshortcuts"));
@@ -231,18 +240,35 @@ impl Watch {
         self.request(id, Action::Focus).ok()
     }
 
+    /// Run the one presented button that names `key`.
+    #[cfg(all(windows, feature = "global-shortcuts"))]
+    pub(super) fn shortcut(&self, key: &str) -> Result<Message, Denied> {
+        self.submit(
+            |buttons| {
+                let mut named = buttons.iter().filter(|b| names(&b.shortcuts, key));
+                named.next().filter(|_| named.next().is_none())
+            },
+            Action::Invoke,
+        )
+    }
+
     pub(super) fn request(&self, id: Id, action: Action) -> Result<Message, Denied> {
+        self.submit(|buttons| buttons.iter().find(|b| b.id == id), action)
+    }
+
+    /// Choose the button in the same presentation the message carries.
+    fn submit(
+        &self,
+        choose: impl FnOnce(&[Button]) -> Option<&Button>,
+        action: Action,
+    ) -> Result<Message, Denied> {
         let shown = self.shown.lock().unwrap();
         let mut message = self.targets.capture(Input::Tick);
         if message.version != shown.version {
             return Err(Denied::Retired);
         }
-        let item = shown
-            .items
-            .controls
-            .iter()
-            .find(|b| b.id == id)
-            .ok_or(Denied::Retired)?;
+        let item = choose(&shown.items.controls).ok_or(Denied::Retired)?;
+        let id = item.id;
         if !item.enabled {
             return Err(Denied::Disabled);
         }
@@ -318,29 +344,18 @@ impl Request {
 }
 
 fn eligible<C: Sources>(scene: &exact_scene::Snapshot, node: u32) -> bool {
-    let mut at = Some(node);
-    while let Some(id) = at {
-        if scene
-            .row::<Authored>(id)
-            .is_some_and(|(r, _)| r.state & state::HIDDEN != 0)
-            || scene
+    successors(Some(node), |id| scene.parent(*id)).all(|id| {
+        let authored = scene.row::<Authored>(id);
+        authored.is_none_or(|(r, _)| r.state & state::HIDDEN == 0)
+            && scene
                 .item(id)
-                .is_none_or(|row| !C::SCROLL_BUTTONS && row.node.flags & flag::SCROLLS != 0)
-        {
-            return false;
-        }
-        at = scene.parent(id);
-    }
-    true
+                .is_some_and(|row| C::SCROLL_BUTTONS || row.node.flags & flag::SCROLLS == 0)
+    })
 }
 
 impl Viewport {
     pub(super) fn publish_buttons<C: Sources>(&self, host: &Host<C>, controls: &[Control]) {
-        if !C::COMMAND_BUTTONS || self.shown.0 == 0 || self.shown.1 == 0 {
-            return;
-        }
-        #[cfg(feature = "fields")]
-        if C::INPUTS > 1 {
+        if !exposed::<C>() || self.shown.0 == 0 || self.shown.1 == 0 {
             return;
         }
         let Some(slot) = self

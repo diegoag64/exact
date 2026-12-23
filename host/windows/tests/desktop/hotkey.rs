@@ -2,10 +2,16 @@ use super::isolated;
 
 use exact_windows::{run_with_calls, Answer, Calls, Sources};
 use std::time::{Duration, Instant};
-use windows::Win32::System::{StationsAndDesktops::*, Threading::GetCurrentThreadId};
+use windows::Win32::System::{
+    StationsAndDesktops::*,
+    Threading::{GetCurrentProcessId, GetCurrentThreadId},
+};
 use windows_sys::{
     core::w,
-    Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    Win32::{
+        Foundation::HWND,
+        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
 };
 
 struct App<const MODIFIED: bool, const GRANTED: bool>;
@@ -60,6 +66,7 @@ fn run<const M: bool, const G: bool>() -> Result<(), String> {
     run_with_calls(contract::compile(&source).unwrap(), App::<M, G>)
 }
 
+#[track_caller]
 fn wait<T>(mut check: impl FnMut() -> Option<T>) -> T {
     let until = Instant::now() + Duration::from_secs(15);
     loop {
@@ -72,6 +79,38 @@ fn wait<T>(mut check: impl FnMut() -> Option<T>) -> T {
 }
 
 const MODIFIERS: u32 = MOD_CONTROL | MOD_SHIFT;
+
+/// This process's window with `title`, never another Exact window.
+unsafe fn titled(title: *const u16) -> Option<HWND> {
+    let mut hwnd = std::ptr::null_mut();
+    loop {
+        hwnd = FindWindowExW(std::ptr::null_mut(), hwnd, w!("ExactWindow"), title);
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut owner = 0;
+        GetWindowThreadProcessId(hwnd, &mut owner);
+        if owner == GetCurrentProcessId() {
+            return Some(hwnd);
+        }
+    }
+}
+
+/// Wait until the window's title shows `expected`.
+#[track_caller]
+unsafe fn shown(hwnd: HWND, expected: &str) {
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        let mut text = [0; 32];
+        let n = GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32) as usize;
+        let title = String::from_utf16_lossy(&text[..n]);
+        if title == expected {
+            return;
+        }
+        assert!(Instant::now() < until, "expected {expected}, found {title}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
 
 unsafe fn reserve() -> bool {
     RegisterHotKey(std::ptr::null_mut(), 2, MODIFIERS, VK_SNAPSHOT.into()) != 0
@@ -96,10 +135,7 @@ fn refusal<const M: bool, const G: bool>() -> String {
 fn background<const MODIFIED: bool>() {
     let worker = launch::<MODIFIED, true>();
     unsafe {
-        let hwnd = wait(|| {
-            let window = FindWindowW(w!("ExactWindow"), w!("Count 0"));
-            (!window.is_null()).then_some(window)
-        });
+        let hwnd = wait(|| titled(w!("Count 0")));
         if MODIFIED {
             assert!(!reserve());
         }
@@ -107,25 +143,24 @@ fn background<const MODIFIED: bool>() {
         wait(|| (IsWindowVisible(hwnd) == 0 && GetForegroundWindow() != hwnd).then_some(()));
         let chord = (VK_SNAPSHOT as isize) << 16 | if MODIFIED { MODIFIERS as isize } else { 0 };
         let post = |msg, id, key| assert_ne!(PostMessageW(hwnd, msg, id, key), 0);
-        let shown = |title| wait(|| (FindWindowW(w!("ExactWindow"), title) == hwnd).then_some(()));
         post(WM_HOTKEY, 2, chord);
         post(WM_HOTKEY, 1, chord | MOD_ALT as isize);
         // The next ordinary shortcut is a barrier for both rejected messages.
         post(WM_KEYDOWN, VK_F5.into(), 0);
-        shown(w!("Count 10"));
+        shown(hwnd, "Count 10");
         post(WM_HOTKEY, 1, chord);
-        shown(w!("Count 11"));
-        post(WM_HOTKEY, 1, chord);
-        post(WM_KEYDOWN, VK_F5.into(), 0);
-        shown(w!("Count 21"));
+        shown(hwnd, "Count 11");
         post(WM_HOTKEY, 1, chord);
         post(WM_KEYDOWN, VK_F5.into(), 0);
-        shown(w!("Count 31"));
+        shown(hwnd, "Count 21");
+        post(WM_HOTKEY, 1, chord);
+        post(WM_KEYDOWN, VK_F5.into(), 0);
+        shown(hwnd, "Count 31");
         // A modal dialog disables its owner. The key must not reach past it.
         EnableWindow(hwnd, 0);
         post(WM_HOTKEY, 1, chord);
         post(WM_KEYDOWN, VK_F5.into(), 0);
-        shown(w!("Count 41"));
+        shown(hwnd, "Count 41");
         EnableWindow(hwnd, 1);
         assert_eq!(IsWindowVisible(hwnd), 0);
         post(WM_CLOSE, 0, 0);
@@ -198,25 +233,32 @@ impl Drop for Keys {
 fn seeded_a_held_global_chord_runs_its_command_once_behind_other_windows() {
     let worker = launch::<true, true>();
     unsafe {
-        let hwnd = wait(|| {
-            let window = FindWindowW(w!("ExactWindow"), w!("Count 0"));
-            (!window.is_null()).then_some(window)
-        });
+        let hwnd = wait(|| titled(w!("Count 0")));
         ShowWindowAsync(hwnd, SW_HIDE);
         wait(|| (IsWindowVisible(hwnd) == 0 && GetForegroundWindow() != hwnd).then_some(()));
         let keys = Keys;
         for vk in [VK_CONTROL, VK_SHIFT, VK_SNAPSHOT] {
             send(vk, 0);
         }
-        let shown = |title| wait(|| (FindWindowW(w!("ExactWindow"), title) == hwnd).then_some(()));
-        shown(w!("Count 1"));
-        // A second down without an up is a held key. Give Windows time to post
-        // any repeat ahead of F5, now that the first press has been presented.
+        shown(hwnd, "Count 1");
+        // A second down without an up is a held key. Windows handles input in
+        // order, so F24 arriving here proves any repeat is already posted.
+        assert_ne!(
+            RegisterHotKey(std::ptr::null_mut(), 3, MODIFIERS, VK_F24.into()),
+            0
+        );
         send(VK_SNAPSHOT, 0);
-        std::thread::sleep(Duration::from_millis(200));
+        send(VK_F24, 0);
+        send(VK_F24, KEYEVENTF_KEYUP);
+        let mut barrier = MSG::default();
+        wait(|| {
+            let found = PeekMessageW(&mut barrier, std::ptr::null_mut(), WM_HOTKEY, WM_HOTKEY, 1);
+            (found != 0).then_some(())
+        });
+        UnregisterHotKey(std::ptr::null_mut(), 3);
         drop(keys);
         assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, VK_F5.into(), 0), 0);
-        shown(w!("Count 11"));
+        shown(hwnd, "Count 11");
         PostMessageW(hwnd, WM_CLOSE, 0, 0);
         worker.join().unwrap().unwrap();
     }

@@ -1,7 +1,5 @@
 //! UI Automation queries the last presentation on the window's STA.
 use super::{Message, Port, Sender};
-#[cfg(feature = "global-shortcuts")]
-use crate::buttons::names;
 use crate::buttons::{Action, Button, Denied, Id, Items, Watch};
 use std::{cell::RefCell, ptr::null_mut};
 use windows::Win32::{
@@ -84,13 +82,8 @@ pub(super) fn handle(port: &Port, message: u32, w: usize, l: isize) -> Option<is
         #[cfg(feature = "global-shortcuts")]
         WM_HOTKEY => {
             let key = port.hotkey.as_ref()?.pressed(w, l)?;
-            let root = Root::new(port);
-            let buttons = root.watch.current();
-            let mut named = buttons.iter().filter(|b| names(&b.shortcuts, key));
-            if let (Some(&Button { id, .. }), None) = (named.next(), named.next()) {
-                // A command refused here leaves nothing to report to the key.
-                let _ = command(&root, id).send(Action::Invoke);
-            }
+            // A command refused here leaves nothing to report to the key.
+            let _ = Root::new(port).send(|watch| watch.shortcut(key));
             Some(0)
         }
         UPDATED | WM_SETFOCUS => {
@@ -159,8 +152,7 @@ struct Range {
     command: ComObject<Command>,
 }
 
-fn command(root: &ComObject<Root>, id: Id) -> ComObject<Command> {
-    let root = root.clone();
+fn command(root: ComObject<Root>, id: Id) -> ComObject<Command> {
     ComObject::new(Command { root, id })
 }
 
@@ -198,12 +190,66 @@ impl Root {
         }
         Ok(point)
     }
+
+    /// Submit one command from another process or the window's reserved key.
+    fn send(
+        &self,
+        request: impl FnOnce(&Watch) -> std::result::Result<Message, Denied>,
+    ) -> Result<()> {
+        self.live()?;
+        #[cfg_attr(not(feature = "copy-text"), allow(unused_mut))]
+        let mut event = request(&self.watch).map_err(|e| match e {
+            Denied::Retired => retired(),
+            Denied::Disabled => HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into(),
+            #[cfg(feature = "slider")]
+            Denied::Invalid => windows::Win32::Foundation::E_INVALIDARG.into(),
+            #[cfg(feature = "slider")]
+            Denied::Busy => HRESULT(UIA_E_INVALIDOPERATION as i32).into(),
+        })?;
+        let hwnd = self.hwnd.0;
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let thread = unsafe { GetWindowThreadProcessId(hwnd, null_mut()) };
+        if thread == 0
+            || unsafe { GetGUIThreadInfo(thread, &mut info) } == 0
+            || info.flags & GUI_INMENUMODE != 0
+            || unsafe { IsWindowEnabled(hwnd) } == 0
+        {
+            return Err(HRESULT(UIA_E_INVALIDOPERATION as i32).into());
+        }
+        #[cfg(feature = "fields")]
+        if unsafe { SendMessageW(hwnd, PREPARE, 0, 0) } == 0 {
+            return Err(HRESULT(UIA_E_INVALIDOPERATION as i32).into());
+        }
+        #[cfg(feature = "copy-text")]
+        if event.button.as_ref().is_some_and(|b| b.invokes())
+            && self.active()
+            && unsafe { IsWindowVisible(hwnd) } != 0
+        {
+            event.press = Some(event.window.copies.lock().unwrap().interval());
+        }
+        let channel = self.tx.borrow();
+        let tx = channel.as_ref().ok_or_else(retired)?;
+        let busy = HRESULT(UIA_E_INVALIDOPERATION as i32);
+        #[cfg(feature = "player")]
+        if let Some(gate) = self.watch.targets.buttons.media() {
+            return gate
+                .submit(event.version, &self.watch.targets.version, || {
+                    tx.try_send(event).is_ok()
+                })
+                .then_some(())
+                .ok_or_else(|| busy.into());
+        }
+        tx.try_send(event).map_err(|_| busy.into())
+    }
 }
 
 impl Root_Impl {
     fn item(&self, button: Option<&Button>) -> Result<IRawElementProviderFragment> {
         let id = button.ok_or_else(Error::empty)?.id;
-        Ok(command(&self.to_object(), id).to_interface())
+        Ok(command(self.to_object(), id).to_interface())
     }
 }
 
@@ -295,60 +341,7 @@ impl Command {
     }
 
     fn send(&self, action: Action) -> Result<()> {
-        self.root.live()?;
-        let event = self
-            .root
-            .watch
-            .request(self.id, action)
-            .map_err(|e| match e {
-                Denied::Retired => retired(),
-                Denied::Disabled => HRESULT(UIA_E_ELEMENTNOTENABLED as i32).into(),
-                #[cfg(feature = "slider")]
-                Denied::Invalid => windows::Win32::Foundation::E_INVALIDARG.into(),
-                #[cfg(feature = "slider")]
-                Denied::Busy => HRESULT(UIA_E_INVALIDOPERATION as i32).into(),
-            })?;
-        let hwnd = self.root.hwnd.0;
-        let mut info = GUITHREADINFO {
-            cbSize: size_of::<GUITHREADINFO>() as u32,
-            ..Default::default()
-        };
-        let thread = unsafe { GetWindowThreadProcessId(hwnd, null_mut()) };
-        if thread == 0
-            || unsafe { GetGUIThreadInfo(thread, &mut info) } == 0
-            || info.flags & GUI_INMENUMODE != 0
-            || unsafe { IsWindowEnabled(hwnd) } == 0
-        {
-            return Err(HRESULT(UIA_E_INVALIDOPERATION as i32).into());
-        }
-        #[cfg(feature = "fields")]
-        if unsafe { SendMessageW(hwnd, PREPARE, 0, 0) } == 0 {
-            return Err(HRESULT(UIA_E_INVALIDOPERATION as i32).into());
-        }
-        #[cfg(feature = "copy-text")]
-        let event = {
-            let mut event = event;
-            if event.button.as_ref().is_some_and(|b| b.invokes())
-                && self.root.active()
-                && unsafe { IsWindowVisible(self.root.hwnd.0) } != 0
-            {
-                event.press = Some(event.window.copies.lock().unwrap().interval());
-            }
-            event
-        };
-        let channel = self.root.tx.borrow();
-        let tx = channel.as_ref().ok_or_else(retired)?;
-        let busy = HRESULT(UIA_E_INVALIDOPERATION as i32);
-        #[cfg(feature = "player")]
-        if let Some(gate) = self.root.watch.targets.buttons.media() {
-            return gate
-                .submit(event.version, &self.root.watch.targets.version, || {
-                    tx.try_send(event).is_ok()
-                })
-                .then_some(())
-                .ok_or_else(|| busy.into());
-        }
-        tx.try_send(event).map_err(|_| busy.into())
+        self.root.send(|watch| watch.request(self.id, action))
     }
 }
 
@@ -492,7 +485,7 @@ impl IRawElementProviderFragment_Impl for Command_Impl {
             .and_then(|index| buttons.get(index))
             .ok_or_else(Error::empty)?
             .id;
-        Ok(command(&self.root, id).to_interface())
+        Ok(command(self.root.clone(), id).to_interface())
     }
 
     fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
@@ -578,7 +571,7 @@ impl Provider {
             if !active && unchanged && last == Some(b) {
                 continue;
             }
-            let element = command(root, b.id).to_interface::<IRawElementProviderSimple>();
+            let element = command(root.clone(), b.id).to_interface::<IRawElementProviderSimple>();
             let raise = |property, from: VARIANT, to: VARIANT| unsafe {
                 let _ = UiaRaiseAutomationPropertyChangedEvent(&element, property, &from, &to);
             };

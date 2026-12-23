@@ -411,7 +411,7 @@ impl Sources for LocalForm {
     const SINGLE_INPUT: bool = true;
     #[cfg(feature = "text-export")]
     const TEXT_EXPORT: bool = true;
-    #[cfg(feature = "copy-text")]
+    #[cfg(any(feature = "copy-text", feature = "global-shortcuts"))]
     fn output_manifest(&self) -> Option<&str> {
         Some(&self.read.manifest)
     }
@@ -856,6 +856,8 @@ pub struct Display<C: Sources = ()> {
     view: Viewport,
     spare: Vec<u32>,
     batch: Vec<Quad>,
+    // An answer wakes the window only while its display is alive.
+    _notify: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 fn layout((w, h): (u32, u32), dpi: u32) -> Result<(u32, u32), String> {
@@ -875,7 +877,7 @@ impl Display {
         program: &Program,
         pixels: (u32, u32),
         dpi: u32,
-        wake: impl Fn() + Send + Sync + 'static,
+        wake: impl Fn() + Clone + Send + Sync + 'static,
     ) -> Result<Self, String> {
         Self::start(program, (), pixels, dpi, Targets::default(), wake)
     }
@@ -888,7 +890,7 @@ impl<C: Sources> Display<C> {
         calls: C,
         pixels: (u32, u32),
         dpi: u32,
-        wake: impl Fn() + Send + Sync + 'static,
+        wake: impl Fn() + Clone + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let program = Program::checked(plan, "/", &calls)?;
         let targets = Targets {
@@ -905,7 +907,7 @@ impl<C: Sources> Display<C> {
         pixels: (u32, u32),
         dpi: u32,
         targets: Targets,
-        wake: impl Fn() + Send + Sync + 'static,
+        wake: impl Fn() + Clone + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let size = layout(pixels, dpi)?;
         let id = program.next.fetch_add(1, Ordering::Relaxed);
@@ -922,20 +924,20 @@ impl<C: Sources> Display<C> {
             .unwrap_or_else(|| Box::new(display::font::Measurer));
         #[cfg(not(all(windows, feature = "directwrite")))]
         let platform = Box::new(display::font::Measurer);
-        let wake = Arc::new(wake);
-        let notify = Arc::downgrade(&wake);
+        let calls_out = !C::NAMES.is_empty() || !program.app.plan().fetches.is_empty();
+        let notify = calls_out.then(|| Arc::new(wake.clone()) as Arc<dyn Fn() + Send + Sync>);
         #[cfg(feature = "picture-preview")]
-        let pictures = calls.preview().cloned();
+        let pictures = calls.preview().filter(|_| calls_out).cloned();
         let mut host = Host::boot_window_measured(
             &program.app,
             (id, &program.url),
             (calls, ()),
             size,
             program.links,
-            move || wake(),
+            wake,
             platform,
         )?;
-        if !C::NAMES.is_empty() || !program.app.plan().fetches.is_empty() {
+        if let Some(notify) = notify.as_ref().map(Arc::downgrade) {
             #[cfg(feature = "picture-preview")]
             if let Some(preview) = pictures {
                 host.smooth_pictures_with(Box::new(move |key| preview.take(key)));
@@ -964,11 +966,7 @@ impl<C: Sources> Display<C> {
                     })?;
                 }
             }
-            host.wake_with(Box::new(move || {
-                if let Some(wake) = notify.upgrade() {
-                    wake();
-                }
-            }));
+            host.wake_with(Box::new(move || notify.upgrade().map_or((), |wake| wake())));
             // An answer can arrive between boot and installing the mailbox wake.
             host.settle()?;
         }
@@ -992,6 +990,7 @@ impl<C: Sources> Display<C> {
             host,
             spare: Vec::new(),
             batch: Vec::new(),
+            _notify: notify,
         })
     }
 
