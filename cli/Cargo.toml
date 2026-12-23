@@ -41,7 +41,7 @@ exact-apple-tool = { path = "../apple/tool" }
 exact-core-eval = { path = "../engine/core-eval" }
 exact-core-link = { path = "../engine/core-link" }
 exact-core-plan = { path = "../engine/core-plan" }
-exact-js-ts-build = { path = "../js/ts-build", features = ["exact-toolchain"] }
+exact-js-ts-build = { path = "../js/ts-build" }
 exact-macos = { path = "../host/macos" }
 exact-plan = { path = "../plan" }
 exact-schema = { path = "../kernel/schema" }

@@ -190,7 +190,20 @@ impl Component {
     pub fn accepts_host_target(self, archive_target: &str, host_target: &str) -> Result<()> {
         let host = Target::parse(host_target)?;
         let parsed = self.validate_pack_target(archive_target)?;
-        if matches!(parsed, ArtifactTarget::Host(target) if target != host) {
+        let allowed = match self {
+            Self::AndroidBuilder | Self::MacosHost => parsed == ArtifactTarget::Host(host),
+            Self::Core | Self::Javascript | Self::WebBake | Self::ManagedRust => {
+                parsed == ArtifactTarget::Host(host)
+            }
+            Self::Browser => parsed == ArtifactTarget::Any || parsed == ArtifactTarget::Host(host),
+            Self::IosHost | Self::IosDevHost => parsed == ArtifactTarget::IosArm64,
+            Self::IosSimHost => parsed == ArtifactTarget::IosSimArm64,
+            Self::AndroidHost => parsed == ArtifactTarget::AndroidArm64,
+            Self::WebMotion | Self::GameEngine | Self::DebugSymbols => {
+                parsed == ArtifactTarget::Any
+            }
+        };
+        if !allowed {
             return Err(Refusal::with_remedy(
                 "toolchain.manifest-mismatch",
                 format!(

@@ -23,36 +23,26 @@ class PackHost(unittest.TestCase):
     def test_windows_typescript_stages_only_native_tools_and_declarations(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            tools = root / "tools"
-            lib = tools / "node_modules/@typescript/typescript-win32-x64/lib"
-            lib.mkdir(parents=True)
-            (tools / "bin").mkdir()
-            (tools / "bin/esbuild.exe").write_bytes(b"bundler")
-            (lib / "tsc.exe").write_bytes(b"checker")
-            (lib / "extra.exe").write_bytes(b"unused")
-            def types(name, text=""):
-                (lib / name).write_text(text, encoding="utf-8")
-
-            for name in ("lib.d.ts", "lib.es2021.string.d.ts", "lib.es2022.array.d.ts",
-                         "lib.es2022.object.d.ts", "lib.es2022.string.d.ts",
-                         "lib.es2023.array.d.ts", "lib.dom.d.ts", "lib.unused.d.ts"):
-                types(name)
-            for name, text in (("lib.es2020.d.ts", '/// <reference lib="es5" />'),
-                               ("lib.es5.d.ts", '/// <reference lib="decorators" />'),
-                               ("lib.decorators.d.ts", "")):
-                with self.assertRaisesRegex(SystemExit, name):
-                    pack.stage_windows_typescript(tools, root / "missing", root)
-                self.assertFalse((root / "typescript.part").exists())
-                types(name, text)
-            (lib.parent / "LICENSE").write_text("terms")
+            package = root / "tools/node_modules/@typescript/typescript-win32-x64"
+            sources = {root / "tools/bin/esbuild.exe": "bin/esbuild.exe"}
+            for name in ("lib/tsc.exe", "lib/lib.d.ts", "LICENSE", "NOTICE.txt"):
+                sources[package / name] = "lib/" + Path(name).name
+            for path in sources:
+                with self.assertRaisesRegex(SystemExit, path.name):
+                    pack.stage_windows_typescript(root / "tools", root / "missing", root)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(path.name)
+            self.assertFalse((root / "missing").exists() or (root / "typescript.part").exists())
+            for name in ("lib.es5.d.ts", "lib.webworker.d.ts"):
+                sources[package / "lib" / name] = "lib/" + name
+                (package / "lib" / name).write_text(name)
+            (package / "lib/extra.exe").write_text("unused")
             out = root / "part"
-            pack.stage_windows_typescript(tools, out, root)
+            pack.stage_windows_typescript(root / "tools", out, root)
             self.assertEqual((root / "typescript.part").read_bytes(), b"javascript")
-            staged = {p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()}
-            declared = {f"lib/{p.name}" for p in lib.glob("*.d.ts")} - {"lib/lib.unused.d.ts"}
-            self.assertEqual(staged, declared | {"bin/esbuild.exe", "lib/tsc.exe", "lib/LICENSE"})
-            self.assertEqual((out / "bin/esbuild.exe").read_bytes(), b"bundler")
-            self.assertEqual((out / "lib/tsc.exe").read_bytes(), b"checker")
+            staged = {p.relative_to(out).as_posix(): p.read_text() for p in out.rglob("*.*")}
+            staged["lib/LICENSE"] = (out / "lib/LICENSE").read_text()
+            self.assertEqual(staged, {name: path.name for path, name in sources.items()})
 
     def test_windows_android_part_matches_the_core(self):
         import zipfile

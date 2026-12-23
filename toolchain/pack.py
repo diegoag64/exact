@@ -414,24 +414,16 @@ def stage_windows_typescript(tools, part, core):
     package = tools / "node_modules/@typescript/typescript-win32-x64"
     lib = package / "lib"
     bundler = tools / "bin/esbuild.exe"
-    # The libraries js/ts-build/src/check.rs names, then each library those reference.
-    libraries = ["es2020", "es2021.string", "es2022.array", "es2022.object",
-                 "es2022.string", "es2023.array", "dom"]
-    files = [bundler, lib / "tsc.exe", lib / "lib.d.ts"]
-    files += [lib / f"lib.{name}.d.ts" for name in libraries]
-    for path in files:
+    files = [lib / "tsc.exe", lib / "lib.d.ts", package / "LICENSE", package / "NOTICE.txt"]
+    for path in [bundler, *files]:
         if not path.is_file():
             raise SystemExit(f"toolchain.typescript-missing: stage {path}")
-        if path.name.endswith(".d.ts"):
-            named = re.findall(r'<reference lib="([^"]+)"', path.read_text(encoding="utf-8"))
-            more = [lib / f"lib.{name}.d.ts" for name in named]
-            files += [path for path in more if path not in files]
     (part / "bin").mkdir(parents=True, exist_ok=True)
     (part / "lib").mkdir()
     shutil.copyfile(bundler, part / "bin/esbuild.exe")
-    for path in [*files[1:], package / "LICENSE", package / "NOTICE.txt"]:
-        if path.is_file():
-            shutil.copyfile(path, part / "lib" / path.name)
+    # An app can name any standard library in a reference of its own.
+    for path in [*files, *lib.glob("lib.*.d.ts")]:
+        shutil.copyfile(path, part / "lib" / path.name)
     (core / "typescript.part").write_bytes(b"javascript")
 
 

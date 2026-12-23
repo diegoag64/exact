@@ -899,46 +899,112 @@ fn seeded_build_ignores_unreferenced_assets_and_unimported_broken_sources() {
 #[cfg(feature = "exact-toolchain")]
 #[test]
 fn seeded_only_a_core_with_typescript_tools_replaces_the_local_cache() {
-    if let Some(cache) = env::var_os("EXACT_TEST_TOOLS_CACHE") {
-        let root = env::var_os("EXACT_TOOLCHAIN_ROOT").unwrap();
-        let local = Tools::resolve_in(Path::new(&cache)).unwrap();
-        assert_eq!(Tools::resolve().unwrap(), local);
-        // The marked core pins an archive that nothing can supply.
-        fs::write(Path::new(&root).join("typescript.part"), "javascript").unwrap();
-        let refused = Tools::resolve().unwrap_err();
-        assert!(refused.code().starts_with("toolchain."), "{refused:?}");
+    use exact_toolchain::{component_entry, pack_component, Component, Fetch, Pack, Part, TARGET};
+    const CHILD: &str = "EXACT_TEST_EXPECTED_TOOLS";
+    let resolve = |root: &Path| Tools::resolve_for(&root.join("app"));
+    if let Some(expected) = env::var_os(CHILD) {
+        let found = resolve(&env::current_dir().unwrap());
+        if expected.is_empty() {
+            let refused = found.unwrap_err();
+            assert!(refused.code().starts_with("toolchain."), "{refused:?}");
+        } else {
+            let expected = Tools::resolve_in(Path::new(&expected)).unwrap();
+            assert_eq!(found.unwrap(), expected);
+        }
         return;
     }
-    let root = tempfile::tempdir().unwrap();
-    let core = root.path().join("core");
-    let cache = root
-        .path()
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    // Windows checks that a packed command is an executable image.
+    let image = match env::var_os("SystemRoot") {
+        Some(system) => fs::read(Path::new(&system).join("System32/where.exe")).unwrap(),
+        None => b"tool".to_vec(),
+    };
+    let write = |file: &Path, bytes: &[u8]| {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    };
+    let tools = |dir: &Path| {
+        for name in ["bin/esbuild", "lib/tsc"] {
+            write(
+                &dir.join(name).with_extension(env::consts::EXE_EXTENSION),
+                &image,
+            );
+        }
+    };
+    let local = root
         .join("exact/ts-tools")
         .join(exact_js_ts_build::TOOLS_CACHE_SUBDIR);
-    for name in ["bin/esbuild", "lib/tsc"] {
-        let path = cache.join(name).with_extension(env::consts::EXE_EXTENSION);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"tool").unwrap();
-    }
-    fs::create_dir(&core).unwrap();
-    let manifest = serde_json::json!({
-        "version": 2, "commit": "a".repeat(40), "component": "core",
-        "target": exact_toolchain::TARGET,
-        "files": {"bin/exact": {"sha256": "b".repeat(64), "bytes": 1, "executable": true}},
-        "parts": {"javascript": {"sha256": "c".repeat(64), "archive_bytes": 1}}
-    });
-    fs::write(core.join("manifest.json"), manifest.to_string()).unwrap();
-    assert!(std::process::Command::new(env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "seeded_only_a_core_with_typescript_tools_replaces_the_local_cache"
-        ])
-        .env_remove(TOOLS_DIR_ENV)
-        .env_remove("EXACT_TOOLCHAIN_ORIGIN")
-        .env("EXACT_TOOLCHAIN_ROOT", core)
-        .env("XDG_CACHE_HOME", root.path())
-        .env("EXACT_TEST_TOOLS_CACHE", cache)
-        .status()
-        .unwrap()
-        .success());
+    tools(&local);
+    let origin = root.join("origin");
+    let pack = |name: &str, component, parts| {
+        let directory = root.join(name);
+        write(&directory.join(component_entry(component, TARGET)), &image);
+        let request = Pack {
+            directory,
+            commit: "a".repeat(40),
+            target: TARGET.into(),
+            origin: origin.clone(),
+        };
+        pack_component(&request, component, parts).unwrap()
+    };
+    tools(&root.join("javascript"));
+    let part = pack("javascript", Component::Javascript, Default::default());
+    let cache = root.join("cache");
+    let core = |name: &str| {
+        let pin = Part {
+            sha256: part.hash.clone(),
+            archive_bytes: part.archive_bytes,
+        };
+        let core = pack(name, Component::Core, [("javascript".into(), pin)].into());
+        let fetch = Fetch {
+            hash: core.hash,
+            origin: origin.to_str().unwrap().into(),
+            cache: cache.clone(),
+            target: TARGET.into(),
+        };
+        exact_toolchain::install(&fetch, &root.join("app"))
+            .unwrap()
+            .directory
+    };
+    fs::create_dir(root.join("app")).unwrap();
+    let plain = core("plain");
+    write(&root.join("marked/typescript.part"), b"javascript");
+    let marked = core("marked");
+    let managed = cache.join(&part.hash);
+    let expect = |core: &Path, chosen: &str, tools: &str| {
+        let status = std::process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "seeded_only_a_core_with_typescript_tools_replaces_the_local_cache",
+            ])
+            .current_dir(&root)
+            .env_remove("EXACT_TOOLCHAIN_APP")
+            .env(TOOLS_DIR_ENV, chosen)
+            .env("EXACT_TOOLCHAIN_ROOT", core)
+            .env("EXACT_TOOLCHAIN_ORIGIN", &origin)
+            .env("XDG_CACHE_HOME", &root)
+            .env(CHILD, tools)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{} {chosen:?} {tools:?}", core.display());
+    };
+    let [usable, installed] = [&local, &managed].map(|dir| dir.to_str().unwrap());
+    expect(&plain, "", usable);
+    assert!(!managed.exists());
+    expect(&marked, usable, usable);
+    assert!(!managed.exists(), "an explicit directory comes first");
+    expect(&marked, "", installed);
+    fs::remove_dir_all(&origin).unwrap();
+    expect(&marked, "", installed);
+    let checker = managed
+        .join("lib/tsc")
+        .with_extension(env::consts::EXE_EXTENSION);
+    fs::remove_file(checker).unwrap();
+    expect(&marked, "", "");
 }

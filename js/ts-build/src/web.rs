@@ -141,7 +141,7 @@ pub fn bundle_app_sources(
     cache: Option<&mut AppBundleCache>,
     mut observe: impl FnMut(&Path),
 ) -> Result<Files, BuildError> {
-    let tools = Tools::resolve()?;
+    let tools = Tools::resolve_for(app)?;
     let mut types = contract_dts.to_owned();
     crate::define::declare_settings(&mut types, settings);
     types.push_str(include_str!("web-storage.d.ts"));

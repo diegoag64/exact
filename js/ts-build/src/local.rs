@@ -138,7 +138,7 @@ pub fn bundle_local_esm(
     modules: &[&str],
     maps: Option<&mut Vec<crate::SourceMap>>,
 ) -> Result<String, BuildError> {
-    let tools = crate::Tools::resolve()?;
+    let tools = crate::Tools::resolve_for(req.app_dir)?;
     let mut snapshot = crate::snapshot::copy(req)?;
     let stage = crate::web::check_snapshot(&tools, req, &mut snapshot, None)?;
     // Only bundle the modules the browser compiler has admitted and linked.

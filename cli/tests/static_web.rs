@@ -353,17 +353,24 @@ fn seeded_damaged_managed_typescript_stops_publication_and_check() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/data");
-    let (app, core) = (root.join("app"), root.join("core"));
-    std::fs::create_dir(&app).unwrap();
-    std::fs::create_dir(&core).unwrap();
+    let (app, core, origin) = (
+        root.join("app"),
+        root.join("cache/core"),
+        root.join("origin"),
+    );
+    for directory in [&app, &core, &origin] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
     for name in ["app.contract", "app.json", "app.ts"] {
         std::fs::copy(fixture.join(name), app.join(name)).unwrap();
     }
     // The core carries TypeScript tools in an archive that nothing can supply.
+    let entry =
+        exact_toolchain::component_entry(exact_toolchain::Component::Core, exact_toolchain::TARGET);
     let manifest = serde_json::json!({
         "version": 2, "commit": "a".repeat(40), "component": "core",
         "target": exact_toolchain::TARGET,
-        "files": {"bin/exact": {"sha256": "b".repeat(64), "bytes": 1, "executable": true}},
+        "files": {(entry): {"sha256": "b".repeat(64), "bytes": 1, "executable": true}},
         "parts": {"javascript": {"sha256": "c".repeat(64), "archive_bytes": 1}}
     });
     std::fs::write(core.join("manifest.json"), manifest.to_string()).unwrap();
@@ -374,7 +381,8 @@ fn seeded_damaged_managed_typescript_stops_publication_and_check() {
             .args(args)
             .arg("--json")
             .env_remove("EXACT_TS_TOOLS_DIR")
-            .env_remove("EXACT_TOOLCHAIN_ORIGIN")
+            .env_remove("EXACT_TOOLCHAIN_APP")
+            .env("EXACT_TOOLCHAIN_ORIGIN", &origin)
             .env("EXACT_TOOLCHAIN_ROOT", &core)
             .env("XDG_CACHE_HOME", root)
             .env("HOME", root)
@@ -382,20 +390,17 @@ fn seeded_damaged_managed_typescript_stops_publication_and_check() {
             .output()
             .unwrap();
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        (output.status.success(), report["findings"][0]["id"].clone())
+        (output.status.code(), report["findings"][0]["id"].clone())
     };
     let site = out.to_str().unwrap();
     let publish = ["--static-web", "build", ".", "--out", site];
     // Without the marker, a machine with no tools keeps its warning.
-    let skipped = (true, serde_json::json!("web.ts-check-skipped"));
+    let skipped = (Some(0), serde_json::json!("web.ts-check-skipped"));
     assert_eq!(run(&["check", "web"]), skipped);
     std::fs::write(core.join("typescript.part"), "javascript").unwrap();
     for args in [&publish[..], &["check", "web"]] {
-        let (passed, id) = run(args);
-        assert!(
-            !passed && id.as_str().unwrap().starts_with("toolchain."),
-            "{id}"
-        );
+        let refused = serde_json::json!("toolchain.archive-unavailable");
+        assert_eq!(run(args), (Some(3), refused), "the machine, not the app");
     }
     assert!(!out.exists());
 }

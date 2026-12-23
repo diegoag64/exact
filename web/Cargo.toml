@@ -6,7 +6,7 @@ license.workspace = true
 description = "Static Contract routes as documents and scoped fragments"
 
 [features]
-packed-toolchain = ["dep:exact-toolchain"]
+packed-toolchain = ["dep:exact-toolchain", "exact-js-ts-build/exact-toolchain"]
 
 [dependencies]
 exact-toolchain = { path = "../toolchain", optional = true }

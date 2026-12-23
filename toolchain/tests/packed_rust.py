@@ -90,9 +90,9 @@ def check_web_parts(root, origin, cache, record, env, publish):
     installed = cache / motion["hash"]
     marked = (cache / record["hash"] / "typescript.part").is_file()
     tools = record["parts"]["javascript"] if marked else None
-    # Shop bundles its modules. The data fixture type-checks app.ts.
+    # Shop bundles its modules and the data fixture type-checks app.ts, so both need the tools.
     typed = ["shop", "web-fixture/data"] if tools else []
-    for name in ("hello", *(typed or ["shop"])):
+    for name in ("hello", *typed):
         site = root / (name.replace("/", "-") + "-site")
         result = publish(sample(name), site, env)
         assert result.returncode == 0 and (site / "index.html").is_file(), result

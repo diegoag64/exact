@@ -29,7 +29,7 @@ fn product(
     actor: bool,
     map: Option<&mut String>,
 ) -> Result<Product, BuildError> {
-    let tools = Tools::resolve()?;
+    let tools = Tools::resolve_for(req.app_dir)?;
     let mut roots = req.dep_root.is_none().then(snapshot::PackageRoots::default);
     let snapshot = match &mut roots {
         Some(roots) => snapshot::copy_hoisted(req, roots)?,

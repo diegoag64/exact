@@ -51,6 +51,13 @@ impl Tools {
     }
 
     pub fn resolve() -> Result<Self, BuildError> {
+        Self::resolve_for(Path::new("."))
+    }
+
+    /// The tools for a build of `app`, which records the part it took from a packed toolchain.
+    pub fn resolve_for(app: &Path) -> Result<Self, BuildError> {
+        #[cfg(not(feature = "exact-toolchain"))]
+        let _ = app;
         let var = |k| env::var(k).ok().filter(|v| !v.is_empty());
         if let Some(dir) = var(TOOLS_DIR_ENV) {
             return Self::resolve_in(Path::new(&dir));
@@ -59,7 +66,7 @@ impl Tools {
         if let Some(root) = env::var_os("EXACT_TOOLCHAIN_ROOT").map(PathBuf::from) {
             // A core that carries these tools uses them alone, or refuses.
             if root.join("typescript.part").is_file() {
-                return Self::managed(&root);
+                return Self::managed(&root, app);
             }
         }
         let rel = Path::new("exact/ts-tools").join(TOOLS_CACHE_SUBDIR);
@@ -76,12 +83,11 @@ impl Tools {
     }
 
     #[cfg(feature = "exact-toolchain")]
-    fn managed(root: &Path) -> Result<Self, BuildError> {
+    fn managed(root: &Path, app: &Path) -> Result<Self, BuildError> {
         use exact_toolchain::{install_core_parts, manifest, Refusal, Use};
         let refused = |error: Refusal| BuildError::new(error.code, error.to_string());
         let core = manifest(root).map_err(refused)?;
-        let app = env::current_dir()?;
-        let parts = install_core_parts(root, &core, Use::Typescript, &app).map_err(refused)?;
+        let parts = install_core_parts(root, &core, Use::Typescript, app).map_err(refused)?;
         Self::resolve_in(&parts["javascript"].directory)
             .map_err(|error| BuildError::new("toolchain.part-mismatch", error.message))
     }
@@ -342,7 +348,7 @@ pub fn build_with_hoisted_packages(req: &BuildRequest<'_>) -> Result<BuiltBundle
 /// Resolve hoisted packages unless the caller selected a dependency root.
 pub fn build_app(req: &BuildRequest<'_>, env: &PublicEnv) -> Result<BuiltBundle, BuildError> {
     build_snapshot(
-        &Tools::resolve()?,
+        &Tools::resolve_for(req.app_dir)?,
         req,
         env,
         &|command| command.output(),
@@ -419,7 +425,7 @@ fn build_staged(
 }
 
 pub fn build_with_default_tools(req: &BuildRequest<'_>) -> Result<BuiltBundle, BuildError> {
-    build(&Tools::resolve()?, req)
+    build(&Tools::resolve_for(req.app_dir)?, req)
 }
 
 /// Compile an admitted [`BuiltBundle`] into verified `ibex3` `.ibc` bytecode (`LLP 1208` S1).

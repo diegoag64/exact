@@ -1,4 +1,4 @@
-check = "cargo test -p exact-js-ts-build"
+check = "cargo test -p exact-js-ts-build --features exact-toolchain"
 measured_ms = 758
 budget_ms = 1600
 readings_ms = [752, 758, 701, 703, 716]
