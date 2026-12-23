@@ -162,11 +162,13 @@ fn options() -> ProviderOptions {
 
 impl Root {
     fn new(port: &Port) -> ComObject<Self> {
+        let watch = port.targets.watch_buttons();
         ComObject::new(Self {
             hwnd: HWND(port.hwnd),
-            watch: port.targets.watch_buttons(),
+            // A shortcut may already watch these buttons. The next change is compared with them.
+            previous: RefCell::new(watch.items()),
+            watch,
             tx: RefCell::new(Some(port.tx.clone())),
-            previous: Default::default(),
         })
     }
 

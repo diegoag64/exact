@@ -99,14 +99,18 @@ fn seeded_a_global_shortcut_needs_a_grant_and_a_command_before_a_window() {
     let inert = r#"      button "Add" aria-keyshortcuts="PrintScreen""#;
     let radio = r#"      button "Add" press=add role="radio" aria-keyshortcuts="PrintScreen""#;
     let link = r#"      link "Add" press=add aria-keyshortcuts="PrintScreen""#;
-    for view in [inert, radio, link] {
+    let unfocused =
+        r#"      row role="button" press=add aria-label="Add" aria-keyshortcuts="PrintScreen""#;
+    for view in [inert, radio, link, unfocused] {
         let other = open::<GRANTED>(view).err().unwrap();
         assert!(other.contains("aria-keyshortcuts"), "{other}");
     }
-    open::<GRANTED>(
-        r#"      row role="button" tabindex=0 press=add aria-label="Add" aria-keyshortcuts="PrintScreen""#,
-    )
-    .unwrap();
+    for role in ["button", "Button", "button link"] {
+        open::<GRANTED>(&format!(
+            r#"      row role="{role}" tabindex=0 press=add aria-label="Add" aria-keyshortcuts="PrintScreen""#
+        ))
+        .unwrap();
+    }
     #[cfg(feature = "fields")]
     {
         let inputs = refusal::<TWO_INPUTS>(named);

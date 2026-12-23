@@ -2,9 +2,14 @@ use super::isolated;
 
 use exact_windows::{run_with_calls, Answer, Calls, Sources};
 use std::time::{Duration, Instant};
-use windows::Win32::System::{
-    StationsAndDesktops::*,
-    Threading::{GetCurrentProcessId, GetCurrentThreadId},
+use windows::Win32::{
+    System::{
+        Com::*,
+        StationsAndDesktops::*,
+        Threading::{GetCurrentProcessId, GetCurrentThreadId},
+        Variant::VARIANT,
+    },
+    UI::Accessibility::*,
 };
 use windows_sys::{
     core::w,
@@ -206,6 +211,66 @@ fn seeded_global_print_screen_belongs_to_one_background_window() {
         let conflict = refusal::<true, true>();
         release();
         assert!(conflict.contains("Control+Shift+PrintScreen"), "{conflict}");
+    }
+}
+
+#[windows_core::implement(IUIAutomationPropertyChangedEventHandler)]
+struct Enabled(std::sync::mpsc::Sender<bool>);
+
+impl IUIAutomationPropertyChangedEventHandler_Impl for Enabled_Impl {
+    fn HandlePropertyChangedEvent(
+        &self,
+        _: windows_core::Ref<IUIAutomationElement>,
+        _: UIA_PROPERTY_ID,
+        value: &VARIANT,
+    ) -> windows_core::Result<()> {
+        let _ = self.0.send(bool::try_from(value)?);
+        Ok(())
+    }
+}
+
+/// The shortcut already watches the buttons when a reader arrives.
+#[test]
+#[ignore = "requires a signed-in Windows session for UI Automation"]
+fn seeded_a_reader_hears_the_first_change_in_a_window_with_a_shortcut() {
+    let _desktop = isolated::enter().unwrap();
+    let worker = launch::<true, true>();
+    unsafe {
+        let hwnd = wait(|| titled(w!("Count 0")));
+        assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, VK_F5.into(), 0), 0);
+        shown(hwnd, "Count 10");
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+        let client: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let window = windows::Win32::Foundation::HWND(hwnd);
+        let root = client.ElementFromHandle(window).unwrap();
+        let name = windows_core::BSTR::from("Add").into();
+        let named = client.CreatePropertyCondition(UIA_NamePropertyId, &name);
+        let named = named.unwrap();
+        let add = wait(|| root.FindFirst(TreeScope_Children, &named).ok());
+        let (tx, changes) = std::sync::mpsc::channel();
+        let handler: IUIAutomationPropertyChangedEventHandler = Enabled(tx).into();
+        client
+            .AddPropertyChangedEventHandlerNativeArray(
+                &add,
+                TreeScope_Element,
+                None,
+                &handler,
+                &[UIA_IsEnabledPropertyId],
+            )
+            .unwrap();
+        let chord = (VK_SNAPSHOT as isize) << 16 | MODIFIERS as isize;
+        assert_ne!(PostMessageW(hwnd, WM_HOTKEY, 1, chord), 0);
+        shown(hwnd, "Count 11");
+        let change = changes.recv_timeout(Duration::from_secs(8));
+        client
+            .RemovePropertyChangedEventHandler(&add, &handler)
+            .unwrap();
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        worker.join().unwrap().unwrap();
+        assert_eq!(change, Ok(false));
+        drop((add, root, client));
+        CoUninitialize();
     }
 }
 

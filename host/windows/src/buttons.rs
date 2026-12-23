@@ -110,7 +110,7 @@ pub(super) fn check_shortcut<C: Sources>(
     manifest: Option<&str>,
 ) -> Result<(), String> {
     use exact_core_plan::{
-        button, closed_words, enclosing_row, handles, node_bindings,
+        binds_focus_or_link, button, closed_words, enclosing_row, handles, node_bindings,
         vocab::PropId::{AccessibilityKeyShortcuts, AccessibilityRole},
         BindingKey,
     };
@@ -130,12 +130,18 @@ pub(super) fn check_shortcut<C: Sources>(
     // Follow what `publish_buttons` lists. A component's own body can mount
     // elsewhere, so look no further than its root.
     let runs = |node: &exact_plan::NodesRow| {
+        let native = node.node_type == NodeType::Pressable as u8 || button(plan, node);
         let command = match node_bindings(plan, node).find(|b| b.is_prop(AccessibilityRole)) {
             Some(role) => {
                 let mut named = false;
-                !closed_words(plan, &role, |s| named |= s == "button") || named
+                let button = |s: &str| {
+                    let mut words = s.split_ascii_whitespace();
+                    named |= words.any(|word| word.eq_ignore_ascii_case("button"));
+                };
+                let possible = !closed_words(plan, &role, button) || named;
+                possible && (native || binds_focus_or_link(plan, node))
             }
-            None => node.node_type == NodeType::Pressable as u8 || button(plan, node),
+            None => native,
         };
         let scrolls = |n: exact_plan::NodesRow| {
             NodeType::from_wire(n.node_type).is_some_and(NodeType::scrolls_by_default)
