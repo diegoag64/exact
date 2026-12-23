@@ -55,9 +55,8 @@ fn seeded_delivery_may_end_its_own_capture_and_hears_a_failure() {
             // This waits forever if the worker still holds the lock that teardown takes.
             drop(handle.recv().unwrap());
             send.send(result.is_err()).unwrap();
-            Ok(())
         };
-        hand.send(consent.start(&grants, worker, deliver).unwrap())
+        hand.send(consent.tell(&grants, worker, deliver).unwrap())
             .unwrap();
         assert_eq!(delivered.recv_timeout(Duration::from_secs(10)), Ok(fails));
     }

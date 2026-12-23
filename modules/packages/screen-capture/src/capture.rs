@@ -73,6 +73,7 @@ impl<T> Capture<T> {
     }
 
     /// Wait for the worker. Present the overlay only after this succeeds.
+    /// After `capture_with` it succeeds once `deliver` returned, whatever the result was.
     pub fn join(mut self) -> Result<T> {
         let worker = self.worker.take().expect("a capture is joined once");
         worker
@@ -122,7 +123,16 @@ impl Consent {
         current: &GrantSet,
         deliver: impl FnOnce(Result<Snapshot>) + Send + 'static,
     ) -> Result<Capture<()>> {
-        self.start(current, desktop, move |result| {
+        self.tell(current, desktop, deliver)
+    }
+
+    fn tell(
+        self,
+        current: &GrantSet,
+        worker: impl FnOnce(&Request) -> Result<Snapshot> + Send + 'static,
+        deliver: impl FnOnce(Result<Snapshot>) + Send + 'static,
+    ) -> Result<Capture<()>> {
+        self.start(current, worker, move |result| {
             deliver(result);
             Ok(())
         })
