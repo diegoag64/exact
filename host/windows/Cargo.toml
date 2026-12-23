@@ -7,7 +7,6 @@ description = "Win32 carrier trial over the shared CPU painter"
 publish = false
 
 [lib]
-test = false
 bench = false
 
 [[bin]]

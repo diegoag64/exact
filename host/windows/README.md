@@ -1751,7 +1751,8 @@ At the original size it copies pixels directly.
 For user-selected local files, enable `local-photos` and construct
 the preview with `PicturePreview::local_files()`. Large sequential
 JPEGs can then decode at a reduced size for the preview and each
-thumbnail. Keep reads on the directory worker. Embedded images
+thumbnail, and HEIC and AVIF stills decode with the installed Windows
+codecs. Keep reads on the directory worker. Embedded images
 and `PicturePreview::default()` keep the ordinary pixel limit.
 
 For groups of up to four thumbnails, call `begin_thumbnails` with

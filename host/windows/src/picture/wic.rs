@@ -24,14 +24,17 @@ fn target((w, h): (u32, u32), limit: u16) -> Option<(u32, u32)> {
         .then(|| super::scaled((w, h), limit))
 }
 
-/// The scaled pixels and the size of the frame before scaling.
+/// The scaled pixels and the upright size of the frame before scaling.
 pub(super) fn decode(bytes: &[u8], limit: u16) -> Result<(Raster, u32, u32)> {
-    // SAFETY: every interface is released before the matching CoUninitialize,
-    // and the stream borrows `bytes` only until then.
+    // SAFETY: `frame` releases every interface before CoUninitialize, and its
+    // stream borrows `bytes` only until then. A thread already in another
+    // apartment can use the codecs from there.
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let entered = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         let result = frame(bytes, limit);
-        CoUninitialize();
+        if entered {
+            CoUninitialize();
+        }
         result
     }
 }
