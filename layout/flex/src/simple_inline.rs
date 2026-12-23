@@ -1133,6 +1133,11 @@ fn solve_simple_flex_items(
                 );
             }
             proved &= child_proof != HeightProof::Unproved;
+            // A height given to the row later gives such a box its width.
+            if a == 0 && it.has_ratio() && it.stretch() && !it.basis_definite() {
+                cold_path();
+                proved = false;
+            }
             if can_bookmark {
                 cold_path();
                 can_bookmark = patch::flex_item_bookmark_ok(

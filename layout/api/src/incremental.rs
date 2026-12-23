@@ -259,6 +259,8 @@ pub(crate) struct TxnState {
     scratch_queued: NodeMarks,
     /// Transient partial multi-question prefix matches during one revalidation pass.
     pub(crate) pending_obs: crate::no_std_collections::HashMap<NodeKey, (Epoch, u64, u8)>,
+    /// The last run before the turn.
+    pub(crate) run_before: u64,
 }
 
 pub(crate) enum Retiring {
@@ -379,6 +381,7 @@ impl LayoutJob {
             self.writes = alloc::collections::VecDeque::new();
         }
         self.state.txn.clear();
+        self.state.txn.run_before = self.state.pass_serial;
         self.tree.clear_shared_dependencies();
         if let Some(table) = &mut self.tree.leaves {
             table.clear_saved(KEPT);
@@ -590,6 +593,7 @@ impl LayoutJob {
         finished!(self, "begin_txn", "layout");
         self.cancel();
         self.settle();
+        self.state.txn.run_before = self.state.pass_serial;
         self.state.txn.active = true;
         self.state.txn.turn_begun = false;
         self.state.txn.flushed_since_turn = false;

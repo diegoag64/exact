@@ -369,8 +369,8 @@ impl<'a> ColdContext<'a> {
             .caches
             .observation(&node)
             .filter(|o| o.accepted() == self.prev)
-            .and_then(ObservedNode::last_run)
-            .filter(|&s| joins.is_none_or(|run| run == s))
+            .map(|o| o.run_serial)
+            .filter(|&s| s != 0 && (joins.is_none_or(|run| run == s)))
     }
 
     /// Whether the child's observation from the container's last run records all that `obs`
@@ -669,6 +669,7 @@ impl<T: LayoutTree> Asking<'_, T> {
                 epoch: parent_epoch,
                 run: joins.unwrap_or(rec.parent_run),
                 joined: joins.is_some(),
+                earlier: joins.is_some_and(|run| run <= self.state.txn.run_before),
                 measuring: false,
             });
             let child_run = rec.child_run.map(|run| shared.with(run).unwrap_or(run));
@@ -767,6 +768,7 @@ impl<T: LayoutTree> Asking<'_, T> {
                 epoch: self.tree.epoch(rec.parent),
                 run: joins.unwrap_or(rec.parent_run),
                 joined: joins.is_some(),
+                earlier: joins.is_some_and(|run| run <= self.state.txn.run_before),
                 measuring: false,
             };
             if let Some(joins) = self.state.joins(rec.child, &caller) {

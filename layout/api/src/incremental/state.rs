@@ -210,6 +210,7 @@ fn txn_text(txn: &TxnState, out: &mut String) {
         scratch_heap,
         scratch_queued,
         pending_obs: _,
+        run_before: _,
     } = txn;
     let _ = writeln!(
         out,

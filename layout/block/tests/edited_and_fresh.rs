@@ -1066,6 +1066,29 @@ fn a_text_that_wraps_shows_after_a_turn_that_asked_for_widths() {
     }
 }
 
+/// The second edit asks the 60px box for its own height again and for no more, as the row has not
+/// changed. The third asks it for the row's height alone, and the row above still holds the other.
+#[test]
+fn a_text_that_wraps_shows_in_a_box_last_asked_for_its_row_s_height() {
+    let port = |width, above, words| {
+        let size = [px(width), LengthValue::Auto];
+        node(BoxStyle { size, ..above }, vec![text(padded(0.), words)])
+    };
+    let line = || flex(FlexDirection::Row);
+    let items = node(
+        style(Display::None),
+        vec![port(60., line(), 1), port(90., line(), 3)],
+    );
+    let first = block(vec![port(90., style(Display::Block), 1)]);
+    let edits = [
+        Edit::Style(5, line()),
+        Edit::Text(9, 1),
+        Edit::Text(4, 3),
+        Edit::Text(7, 3),
+    ];
+    assert_fresh(block(vec![row(vec![first, items])]), &edits);
+}
+
 /// The boundary held two levels below a block that is placed again as it stands.
 #[test]
 fn a_contained_edit_shows_in_a_box_that_is_placed_again() {
@@ -1253,5 +1276,32 @@ fn a_growing_item_whose_content_no_longer_fits_takes_its_height() {
     assert_fresh(
         node(style(Display::Block), vec![node(around, inside)]),
         &edits,
+    );
+}
+
+/// A row laid out again at its own height stretches a box to it, which then has a width by
+/// its ratio. Chromium's box of ratio 2 is 40 by 20 before and after the edit.
+#[test]
+fn a_ratio_box_keeps_its_width_when_a_limit_beside_its_row_changes() {
+    let ratio = |ratio| BoxStyle {
+        aspect_ratio: ratio,
+        ..style(Display::Block)
+    };
+    let row = node(
+        style(Display::Flex),
+        vec![
+            node(sized(LengthValue::Auto, px(20.)), vec![]),
+            node(ratio(Some(AspectRatio::new(2., 1.))), vec![]),
+        ],
+    );
+    let first = ratio(Some(AspectRatio::new(3., 2.)));
+    let limited = BoxStyle {
+        max_size: [px(30.), LengthValue::Auto],
+        ..first.clone()
+    };
+    let item = node(column(), vec![node(first, vec![]), row]);
+    assert_fresh(
+        node(style(Display::Flex), vec![item]),
+        &[Edit::Style(2, limited)],
     );
 }
