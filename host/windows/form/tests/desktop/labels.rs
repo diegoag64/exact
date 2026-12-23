@@ -24,10 +24,12 @@ fn seeded_color_label_keeps_the_card_and_clips_to_one_line() -> Result<()> {
                 w: 108,
                 h: 48,
             },
+            width: 108,
             text: "🟩".into(),
             size: 28.,
             weight: 600,
             wrap: false,
+            break_words: false,
             color: 0x122c37ff,
         };
         let area = view.physical(item.area);
@@ -80,7 +82,7 @@ fn seeded_color_label_keeps_the_card_and_clips_to_one_line() -> Result<()> {
             assert_eq!(GetPixel(dc, area.right, y), paper);
         }
         item.area.x = -15;
-        item.area.w = 512;
+        (item.area.w, item.width) = (512, 512);
         let _ = compare(&item)?;
         let size = target.GetPixelSize();
         assert_eq!(size.width, 200);
@@ -139,9 +141,18 @@ fn seeded_contrast_replaces_the_page_and_visible_label_colors() -> Result<()> {
 
 #[test]
 fn seeded_reservation_wraps_the_heading_and_notice_at_large_text_sizes() -> Result<()> {
-    let bytes = contract::compile(include_str!("../../contact.contract"))
-        .unwrap()
-        .encode();
+    let source = include_str!("../../contact.contract");
+    check_reservation(source)?;
+    let long = source.replace(
+        r#""Dinner reservation""#,
+        r#""WWWWWWWWWW" overflow-wrap="break-word""#,
+    );
+    assert_ne!(source, long);
+    check_reservation(&long)
+}
+
+fn check_reservation(source: &str) -> Result<()> {
+    let bytes = contract::compile(source).unwrap().encode();
     let mut form = exact_windows_form::FormPlan::decode(&bytes)
         .unwrap()
         .open((403, 446))
@@ -181,8 +192,13 @@ fn seeded_reservation_wraps_the_heading_and_notice_at_large_text_sizes() -> Resu
                 item.size,
                 w!(""),
             )?;
+            format.SetWordWrapping(if item.text == "WWWWWWWWWW" {
+                DWRITE_WORD_WRAPPING_EMERGENCY_BREAK
+            } else {
+                DWRITE_WORD_WRAPPING_WHOLE_WORD
+            })?;
             let chars: Vec<_> = item.text.encode_utf16().collect();
-            let layout = factory.CreateTextLayout(&chars, &format, item.area.w as f32, 4096.)?;
+            let layout = factory.CreateTextLayout(&chars, &format, item.width as f32, 4096.)?;
             let mut metrics = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut metrics)?;
             assert!(item.wrap);

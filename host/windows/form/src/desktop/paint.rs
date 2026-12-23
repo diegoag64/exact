@@ -52,7 +52,7 @@ unsafe fn label(
     let rect = D2D_RECT_F {
         left,
         top,
-        right: left + label.area.w as f32,
+        right: left + label.width as f32,
         bottom: top + label.area.h as f32,
     };
     // No-wrap still honors explicit line breaks. Keep summaries on one line.
