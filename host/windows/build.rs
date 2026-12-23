@@ -8,7 +8,7 @@ mod build_input;
 mod manifest;
 
 fn main() {
-    manifest::embed("Exact.manifest");
+    manifest::main();
     println!("cargo:rustc-check-cfg=cfg(exact_markdown_labels)");
     #[cfg(feature = "sheet")]
     script("sheet", ["tableText"], ["calculate", "sortRows"]);
@@ -54,7 +54,6 @@ fn script<const N: usize, const E: usize>(name: &str, native: [&str; N], exports
     use std::{fs, path::Path};
     println!("cargo:rerun-if-changed={dir}");
     println!("cargo:rerun-if-env-changed=EXACT_TS_TOOLS_DIR");
-    let input = Path::new(&dir);
     let path = format!("{dir}/app.contract");
     let plan = std::sync::Arc::new(bake(name, &path));
     #[cfg(feature = "local-chat")]
@@ -70,7 +69,7 @@ fn script<const N: usize, const E: usize>(name: &str, native: [&str; N], exports
         contract::typescript_exporting(&plan, None, &native.map(String::from)),
     );
     let exports = exports.map(String::from);
-    let code = app_bytecode(input, &types, &exports, BuildMode::Release)
+    let code = app_bytecode(Path::new(&dir), &types, &exports, BuildMode::Release)
         .unwrap_or_else(|problem| build_input::fail(format_args!("apps/{name}/{problem}")));
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     fs::write(out.join(format!("{name}.ibc")), code).expect("write bytecode");

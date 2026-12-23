@@ -238,3 +238,22 @@ fn seeded_windows_inputs_reject_another_app_and_unsupported_resources() {
     std::fs::write(app.join("app.ts"), "").unwrap();
     assert!(input(&app).is_err());
 }
+
+#[test]
+#[cfg(windows)]
+fn seeded_windows_verifier_keeps_the_admission_remedy() {
+    use std::os::windows::process::ExitStatusExt;
+    use std::process::{ExitStatus, Output};
+
+    let refusal = |stderr: &str| {
+        windows::verified_plan(Output {
+            status: ExitStatus::from_raw(7),
+            stdout: Vec::new(),
+            stderr: stderr.as_bytes().to_vec(),
+        })
+        .unwrap_err()
+    };
+    let remedy = "put one permanent head with only a title under the root view";
+    assert!(refusal(&format!("Error: \"{remedy}\"\r\n")).contains(remedy));
+    assert!(refusal(" \r\n").contains('7'));
+}

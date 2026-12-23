@@ -60,14 +60,7 @@ pub(super) fn build(request: &Request, profile: DistributionProfile) -> Outcome 
         }),
         "Windows Hello development build (unsigned).",
     );
-    let refuse = |message| {
-        package_refusal(
-            "windows",
-            profile,
-            release,
-            Diagnostic::new(ids::BUILD_PRODUCER_UNAVAILABLE, message),
-        )
-    };
+    let finding = |message| Diagnostic::new(ids::BUILD_PRODUCER_UNAVAILABLE, message);
     if request.flag("plan") {
         outcome.result["state"] = if blockers.is_empty() {
             json!("prepared")
@@ -78,7 +71,7 @@ pub(super) fn build(request: &Request, profile: DistributionProfile) -> Outcome 
         return outcome;
     }
     let Some(plan) = plan.filter(|_| blockers.is_empty()) else {
-        return refuse(blockers.join(" "));
+        return package_refusal("windows", profile, release, finding(blockers.join(" ")));
     };
     let out = request
         .cwd
@@ -90,7 +83,13 @@ pub(super) fn build(request: &Request, profile: DistributionProfile) -> Outcome 
             outcome.artifacts.push(artifact);
             outcome
         }
-        Err(e) => refuse(e),
+        Err(e) => Outcome::refused(vec![finding(e)
+            .lost("No new Windows executable was published.")
+            .fix(Fix::command(
+                "Rebuild after correcting the error",
+                Applicability::None,
+                request.argv.clone(),
+            ))]),
     }
 }
 
@@ -142,17 +141,25 @@ fn package(root: &Path, app: &Path, out: &Path, plan: &[u8]) -> Result<exact_op:
         .current_dir(stage.path())
         .output()
         .map_err(|e| format!("Cannot run Hello: {e}"))?;
-    if !check.status.success() {
-        return Err(format!(
-            "Hello could not load its embedded plan ({}).",
-            check.status
-        ));
-    }
+    let admitted = verified_plan(check)?;
     if input(root, app)? != plan {
         return Err("app.contract changed while building Hello. Rebuild it.".into());
     }
-    publish_exe(out, &bytes, plan, &check.stdout)
+    publish_exe(out, &bytes, plan, &admitted)
         .map_err(|e| format!("Cannot publish Hello.exe in {}: {e}", out.display()))
+}
+
+pub(super) fn verified_plan(check: std::process::Output) -> Result<Vec<u8>, String> {
+    if !check.status.success() {
+        let diagnostic = String::from_utf8_lossy(&check.stderr);
+        let reason = diagnostic.trim();
+        return Err(if reason.is_empty() {
+            format!("Hello could not load its embedded plan ({}).", check.status)
+        } else {
+            format!("Hello rejected app.contract: {reason}")
+        });
+    }
+    Ok(check.stdout)
 }
 
 pub(super) fn publish_exe(

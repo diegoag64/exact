@@ -6629,9 +6629,10 @@ For a development build of [Hello](../apps/hello/app.contract), embed
 the compiled plan and Windows compatibility manifest in one executable.
 Before replacing the previous build, ask the executable to admit its plan
 and compare the returned bytes with a fresh compilation of the input.
-A failed compilation, mismatch or locked destination leaves the previous
-executable in place. Check the package alone on a clean machine by opening
-it from an unrelated directory and reading ?Hello world? in the window.
+Report the host's admission error when a compiled plan cannot run.
+A failed compilation, refusal, mismatch or locked destination leaves the
+previous executable in place. On a clean machine, open the executable
+alone from an unrelated directory and read "Hello world" in the window.
 This unsigned build has no installer, update store or release qualification.
 
 The private [Notes document](../apps/notes/document/app.contract) uses
