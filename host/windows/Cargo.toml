@@ -258,6 +258,7 @@ contract = { path = "../../contract/cli" }
 tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]
+exact-grants = { path = "../../grants" }
 exact-windows-editor = { path = "editor" }
 exact-windows-password = { path = "password" }
 windows-core = "0.62.2"

@@ -1,4 +1,4 @@
-use super::Rect;
+use super::{Rect, Request};
 use std::{
     sync::mpsc::{sync_channel, Receiver},
     time::Duration,
@@ -58,6 +58,7 @@ impl Pending {
         device: &IDirect3DDevice,
         item: GraphicsCaptureItem,
         bounds: Rect,
+        request: &Request,
     ) -> Result<Self> {
         let size = item.Size()?;
         if size.Width <= 0
@@ -91,7 +92,7 @@ impl Pending {
                 },
             ))?;
         pending.session.SetIsCursorCaptureEnabled(false)?;
-        pending.session.StartCapture()?;
+        request.step(|| pending.session.StartCapture())?;
         Ok(pending)
     }
 

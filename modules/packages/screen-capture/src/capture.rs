@@ -1,6 +1,9 @@
 use super::{Rect, Snapshot, Still};
 use exact_grants::{GrantSet, Operation};
-use std::thread::{self, JoinHandle};
+use std::{
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    thread::{self, JoinHandle},
+};
 use windows::{
     core::{factory, w, Error, Result, BOOL},
     Graphics::Capture::{GraphicsCaptureItem, GraphicsCaptureSession},
@@ -31,7 +34,60 @@ fn grant(grants: &GrantSet) -> Result<()> {
     }
 }
 
-/// Keep in the requesting session until its next capture action or teardown.
+/// Whether the requesting session has ended the capture. Teardown and each step take the
+/// same lock, so no step begins after the teardown returns.
+#[derive(Clone, Default)]
+struct Request(Arc<Mutex<bool>>);
+
+impl Request {
+    fn ended(&self) -> MutexGuard<'_, bool> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Run a step that reads the desktop, unless the session has ended.
+    fn step<T>(&self, step: impl FnOnce() -> Result<T>) -> Result<T> {
+        let ended = self.ended();
+        if *ended {
+            return Err(Error::new(E_ABORT, "The capture request ended"));
+        }
+        step()
+    }
+
+    /// Give up a finished snapshot when the session ended meanwhile.
+    fn run(&self, worker: impl FnOnce(&Self) -> Result<Snapshot>) -> Result<Snapshot> {
+        let snapshot = worker(self)?;
+        self.step(|| Ok(snapshot))
+    }
+}
+
+/// A capture in progress. Keep it in the requesting session. Dropping it ends the request:
+/// no display starts after the drop returns, and no picture comes back.
+pub struct Capture {
+    request: Request,
+    worker: Option<JoinHandle<Result<Snapshot>>>,
+}
+
+impl Capture {
+    pub fn is_finished(&self) -> bool {
+        self.worker.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    /// Wait for the worker. Present the overlay only after this succeeds.
+    pub fn join(mut self) -> Result<Snapshot> {
+        let worker = self.worker.take().expect("a capture is joined once");
+        worker
+            .join()
+            .unwrap_or_else(|_| Err(Error::new(E_FAIL, "The screen capture worker stopped")))
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        *self.request.ended() = true;
+    }
+}
+
+/// Covers one capture. Keep in the requesting session until its next capture action or teardown.
 pub struct Consent(());
 
 impl Consent {
@@ -53,30 +109,31 @@ impl Consent {
             .ok_or_else(|| Error::new(E_ACCESSDENIED, "Screen capture declined"))
     }
 
-    /// Call on the capture action. Present the overlay only after the worker succeeds.
-    /// `wanted` answers on the worker whether the requesting session still lives.
-    pub fn capture(
-        self,
-        current: &GrantSet,
-        wanted: impl Fn() -> bool + Send + 'static,
-    ) -> Result<JoinHandle<Result<Snapshot>>> {
-        self.start(current, move || desktop(&wanted))
+    /// Call on the capture action.
+    pub fn capture(self, current: &GrantSet) -> Result<Capture> {
+        self.start(current, desktop)
     }
 
     fn start(
         self,
         current: &GrantSet,
-        worker: impl FnOnce() -> Result<Snapshot> + Send + 'static,
-    ) -> Result<JoinHandle<Result<Snapshot>>> {
+        worker: impl FnOnce(&Request) -> Result<Snapshot> + Send + 'static,
+    ) -> Result<Capture> {
         grant(current)?;
-        thread::Builder::new()
+        let request = Request::default();
+        let running = request.clone();
+        let worker = thread::Builder::new()
             .spawn(move || {
                 unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
-                let result = worker();
+                let result = running.run(worker);
                 unsafe { RoUninitialize() };
                 result
             })
-            .map_err(|_| Error::new(E_FAIL, "Could not start the screen capture worker"))
+            .map_err(|_| Error::new(E_FAIL, "Could not start the screen capture worker"))?;
+        Ok(Capture {
+            request,
+            worker: Some(worker),
+        })
     }
 }
 
@@ -139,7 +196,7 @@ fn monitors() -> Result<Vec<Monitor>> {
     Ok(list)
 }
 
-fn desktop(wanted: &dyn Fn() -> bool) -> Result<Snapshot> {
+fn desktop(request: &Request) -> Result<Snapshot> {
     // This worker exits after one request. Never change the UI thread's DPI context.
     if unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
         .0
@@ -153,16 +210,15 @@ fn desktop(wanted: &dyn Fn() -> bool) -> Result<Snapshot> {
     }
     let monitors_before = monitors()?;
     let mut cursor = POINT::default();
-    unsafe { GetPhysicalCursorPos(&mut cursor)? };
+    request.step(|| unsafe { GetPhysicalCursorPos(&mut cursor) })?;
     let pointer = (cursor.x, cursor.y);
     let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
     let device = frame::device()?;
     let displays = freeze(
         &monitors_before,
-        wanted,
         |monitor| {
             let item = unsafe { interop.CreateForMonitor(monitor.handle)? };
-            frame::Pending::start(&device, item, monitor.bounds)
+            frame::Pending::start(&device, item, monitor.bounds, request)
         },
         frame::Pending::read,
     )?;
@@ -183,18 +239,10 @@ fn validate_layout(before: &[Monitor], after: &[Monitor], pointer: (i32, i32)) -
 
 fn freeze<T>(
     monitors: &[Monitor],
-    wanted: &dyn Fn() -> bool,
-    mut start: impl FnMut(&Monitor) -> Result<T>,
+    start: impl FnMut(&Monitor) -> Result<T>,
     mut read: impl FnMut(T) -> Result<Vec<u8>>,
 ) -> Result<Vec<Still>> {
-    let pending = monitors
-        .iter()
-        .map(|monitor| {
-            wanted()
-                .then(|| start(monitor))
-                .unwrap_or_else(|| Err(Error::new(E_ABORT, "The capture request ended")))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let pending = monitors.iter().map(start).collect::<Result<Vec<_>>>()?;
     monitors
         .iter()
         .zip(pending)

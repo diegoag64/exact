@@ -12,8 +12,82 @@ fn seeded_missing_grant_never_prompts_and_decline_never_authorizes() {
     let allowed = grants("captureScreens");
     assert!(Consent::authorize(&allowed, || false).is_err());
     let consent = Consent::authorize(&allowed, || true).unwrap();
-    let revoked = consent.start(&grants("record"), || panic!("unexpected capture"));
+    let revoked = consent.start(&grants("record"), |_| panic!("unexpected capture"));
     assert_eq!(revoked.err().unwrap().code(), E_ACCESSDENIED);
+    let consent = Consent::authorize(&allowed, || true).unwrap();
+    let capture = consent.start(&allowed, |_| Ok(empty())).unwrap();
+    assert!(capture.join().is_ok());
+}
+
+// Consent covers one capture. This does not compile once `Consent` is `Clone` or `Copy`.
+const _: fn() = || {
+    trait Reusable<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> Reusable<()> for T {}
+    impl<T: ?Sized + Clone> Reusable<u8> for T {}
+    let _ = <Consent as Reusable<_>>::check;
+};
+
+fn empty() -> Snapshot {
+    Snapshot {
+        pointer: (0, 0),
+        displays: Vec::new(),
+    }
+}
+
+#[test]
+fn seeded_teardown_waits_for_a_start_under_way_and_allows_no_other() {
+    use std::{sync::mpsc::channel, time::Duration};
+    let request = Request::default();
+    let session = Capture {
+        request: request.clone(),
+        worker: None,
+    };
+    let (checked, starting) = channel();
+    let (release, held) = channel::<()>();
+    let worker = thread::spawn({
+        let request = request.clone();
+        move || {
+            request.step(|| {
+                checked.send(()).unwrap();
+                held.recv().unwrap();
+                Ok(())
+            })
+        }
+    });
+    // The worker has seen a live session and has not started its capture yet.
+    starting.recv().unwrap();
+    let (ended, teardown) = channel();
+    let closing = thread::spawn(move || {
+        drop(session);
+        ended.send(()).unwrap();
+    });
+    let early = teardown.recv_timeout(Duration::from_millis(100));
+    assert!(
+        early.is_err(),
+        "the session ended before the capture started"
+    );
+    release.send(()).unwrap();
+    assert!(worker.join().unwrap().is_ok());
+    closing.join().unwrap();
+    let late = request.step(|| -> Result<()> { panic!("capture after teardown") });
+    assert_eq!(late.err().unwrap().code(), E_ABORT);
+}
+
+#[test]
+fn seeded_a_session_that_ends_during_a_capture_gets_no_picture() {
+    let request = Request::default();
+    let session = Capture {
+        request: request.clone(),
+        worker: None,
+    };
+    let result = request.run(|request| {
+        request.step(|| Ok(()))?;
+        drop(session);
+        Ok(empty())
+    });
+    assert_eq!(result.err().unwrap().code(), E_ABORT);
 }
 
 #[test]
@@ -63,12 +137,7 @@ fn seeded_mixed_dpi_starts_every_display_before_readback() {
         started.set(started.get() + 1);
         Ok(m.dpi)
     };
-    let ended = freeze(&displays, &|| started.get() == 0, start, |_| {
-        panic!("unexpected readback")
-    });
-    assert_eq!(ended.err().unwrap().code(), E_ABORT);
-    assert_eq!(started.replace(0), 1);
-    let stills = freeze(&displays, &|| true, start, |dpi| {
+    let stills = freeze(&displays, start, |dpi| {
         assert_eq!(started.get(), 2);
         Ok(vec![dpi as u8; if dpi == 144 { 72 } else { 32 }])
     })
@@ -81,7 +150,6 @@ fn seeded_mixed_dpi_starts_every_display_before_readback() {
     assert_eq!(stills[1].bounds.crop(stills[0].bounds), None);
     assert!(freeze(
         &displays,
-        &|| true,
         |m| Ok(m.dpi),
         |dpi| {
             if dpi == 96 {
@@ -148,7 +216,13 @@ fn owned_window_still() -> Result<()> {
                     right: size.Width,
                     bottom: size.Height,
                 };
-                let bytes = frame::Pending::start(&frame::device()?, item, bounds)?.read()?;
+                let device = frame::device()?;
+                let request = Request::default();
+                let pending = frame::Pending::start(&device, item.clone(), bounds, &request)?;
+                let bytes = pending.read()?;
+                *request.ended() = true;
+                let late = frame::Pending::start(&device, item, bounds, &request);
+                assert_eq!(late.err().unwrap().code(), E_ABORT);
                 Ok((bytes, size))
             })();
             DestroyWindow(window)?;
