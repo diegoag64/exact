@@ -641,7 +641,11 @@ print(release.seal(root, meta))
     };
     refusal(&"0".repeat(64), "worker approval mismatch");
     if cfg!(windows) {
+        // An app that no longer compiles shows that the refusal comes first.
+        let source = fs::read(app.join("app.contract")).unwrap();
+        fs::write(app.join("app.contract"), "component").unwrap();
         let export = run(&["--out", "../export"], digest.trim());
+        fs::write(app.join("app.contract"), source).unwrap();
         let reason = export["findings"][0]["message"].as_str().unwrap();
         assert!(reason.contains("macOS with Xcode"), "{export}");
         assert!(!dir.path().join("export").exists());

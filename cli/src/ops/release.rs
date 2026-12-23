@@ -629,7 +629,10 @@ fn build_target(request: &Request) -> Outcome {
         return usage("--link-resources requires android --host-pack STAGE.");
     }
     if contract::Manifest::declares_data_actor(&request.cwd) {
-        if cfg!(windows) && host_str == "ios" && !request.flag("plan") {
+        // A release of this app is refused on every host, so the source check reports it.
+        let development =
+            !request.flag("release") && request.string("profile").unwrap_or("direct") == "direct";
+        if cfg!(windows) && host_str == "ios" && development && !request.flag("plan") {
             return host_unavailable(Refusal::new("setup.remote-ios-required", WINDOWS_IOS));
         }
         let mut target = request.clone();

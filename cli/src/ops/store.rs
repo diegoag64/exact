@@ -101,10 +101,6 @@ pub(super) fn export(
     if !inspect && !plan && out.trim().is_empty() {
         return usage("Supply a fresh --out directory for local export.");
     }
-    let check = super::super::check::check_source(request, "app.contract", false, None);
-    if exact_op::Verdict::of(&check.findings, request.flag("strict")) != exact_op::Verdict::Pass {
-        return Outcome::refused(check.findings);
-    }
     let refuse = |message: String| {
         Outcome::refused(vec![Diagnostic::new(
             ids::BUILD_PRODUCER_UNAVAILABLE,
@@ -114,8 +110,12 @@ pub(super) fn export(
     };
     if cfg!(windows) && host == "ios" && !inspect && !plan && !replay {
         return refuse(
-            "Export the iOS archive on macOS with Xcode. Windows can check it with exact build ios --release --profile app-store --plan.".into(),
+            "Export the iOS archive on macOS with Xcode. To check it on Windows, run exact build ios --release --profile app-store --plan with the same --store-input and --expect.".into(),
         );
+    }
+    let check = super::super::check::check_source(request, "app.contract", false, None);
+    if exact_op::Verdict::of(&check.findings, request.flag("strict")) != exact_op::Verdict::Pass {
+        return Outcome::refused(check.findings);
     }
     let output = (|| -> std::io::Result<_> {
         let mut cmd = Command::new("python3");

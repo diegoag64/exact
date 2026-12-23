@@ -209,6 +209,8 @@ fn seeded_data_actor_admission() {
         // A module that cannot compile shows that no TypeScript tool ran first.
         write("app.ts", "export function invalid(");
         let built = run(&["build", "ios"]);
+        let release = run(&["build", "ios", "--release"]);
+        assert!(release.findings[0].message.contains("physical iPhone"));
         assert_eq!(built.findings[0].id, "build.host-unavailable");
         assert_eq!(built.findings[0].message, plan.result["blockers"][0]);
         assert!(!dir.join(".exact").exists());
