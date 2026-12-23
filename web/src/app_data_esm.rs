@@ -1,6 +1,6 @@
 //! Publish named TypeScript sources as browser ES modules (LLP 1208 D1/D5).
 use crate::control_emission::{choose, optional, pick};
-use crate::diagnostic::reject_if;
+use crate::diagnostic::{reject_if, Refused};
 use crate::events::Template;
 use crate::{plan::Plan, resource::quote};
 use exact_js_ts_build::{GrantedCapabilities, MapWriter};
@@ -202,7 +202,7 @@ pub(crate) fn prepare(
         let allocator = oxc_allocator::Allocator::default();
         let parsed = oxc_parser::Parser::new(&allocator, source, SourceType::ts()).parse();
         if let Some(error) = parsed.diagnostics.first() {
-            return Err(format!("{name} failed to parse: {error}"));
+            return Err(format!("{name} failed to parse: {error}").into());
         }
         if modules.is_empty() {
             exact_js_ts_build::app_grant_export(&parsed.program, &mut grants)
@@ -274,7 +274,8 @@ pub(crate) fn prepare(
                 return Err(format!(
                     "{} does not export `{name}`",
                     files[index].strip_prefix(root).unwrap().display()
-                ));
+                )
+                .into());
             }
         }
     }

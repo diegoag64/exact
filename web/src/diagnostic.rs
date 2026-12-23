@@ -92,6 +92,7 @@ pub(crate) fn input_error(fix: &str) -> impl FnOnce(String) -> Box<Diagnostic> +
 
 /// Why the app's modules were refused. Tools that a packed toolchain carries but
 /// cannot install are a problem of the machine, whichever module needed them first.
+#[derive(Debug)]
 pub(crate) enum Refused {
     App(String),
     Tools(BuildError),

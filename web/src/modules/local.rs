@@ -46,10 +46,7 @@ pub(super) fn bundle(
         .output()
         .map_err(|e| format!("{pkg}: {e}"))?;
     if !result.status.success() {
-        return Err(format!(
-            "{file}: {}",
-            String::from_utf8_lossy(&result.stderr)
-        ));
+        return Err(format!("{file}: {}", String::from_utf8_lossy(&result.stderr)).into());
     }
     let meta: Value = serde_json::from_slice(&fs::read(meta).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
@@ -60,14 +57,14 @@ pub(super) fn bundle(
     {
         let path = app.join(name).canonicalize().map_err(|e| e.to_string())?;
         if !path.starts_with(&app) {
-            return Err(format!("{file}: dependency {name} is outside the app"));
+            return Err(format!("{file}: dependency {name} is outside the app").into());
         }
     }
     let outputs = meta["outputs"]
         .as_object()
         .ok_or("missing provider output")?;
     if outputs.len() != 1 {
-        return Err(format!("{file}: package styles and assets separately"));
+        return Err(format!("{file}: package styles and assets separately").into());
     }
     let out = outputs.values().next().unwrap();
     let exports = out["exports"]
@@ -83,15 +80,14 @@ pub(super) fn bundle(
             .chain(schema.published_values.iter().map(|op| &op.name))
         {
             if !has(name) {
-                return Err(format!(
-                    "{file}: missing export {} or implementation(context)",
-                    name
-                ));
+                return Err(
+                    format!("{file}: missing export {} or implementation(context)", name).into(),
+                );
             }
         }
     }
     if !schema.views.is_empty() && !has("roster") {
-        return Err(format!("{file}: export a roster for the declared views"));
+        return Err(format!("{file}: export a roster for the declared views").into());
     }
     for view in &schema.views {
         if let Some(row) = views.get_mut(&local::view_tag(pkg, &view.name)) {
@@ -104,14 +100,10 @@ pub(super) fn bundle(
     if !parsed.module_record.requested_modules.is_empty()
         || !parsed.module_record.dynamic_imports.is_empty()
     {
-        return Err(format!(
-            "{file}: use static paths to bundle every imported dependency"
-        ));
+        return Err(format!("{file}: use static paths to bundle every imported dependency").into());
     }
     if has("__exact") {
-        return Err(format!(
-            "{file}: __exact is reserved for generated bindings"
-        ));
+        return Err(format!("{file}: __exact is reserved for generated bindings").into());
     }
     let fields = |fields: &[exact_module_schema::FieldDecl]| {
         fields
