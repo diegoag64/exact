@@ -38,6 +38,31 @@ fn seeded_missing_grant_never_prompts_and_only_yes_authorizes() {
     assert_eq!(capture.join().unwrap(), empty().pointer);
 }
 
+#[test]
+fn seeded_delivery_may_end_its_own_capture_and_hears_a_failure() {
+    use std::{sync::mpsc::channel, time::Duration};
+    let policy = r#"{"version":1,"app":[{"cap":"native.module","module":"screen-capture","ops":["captureScreens"]}],"packages":{}}"#;
+    let grants = AppGrantPolicy::parse_json(policy).unwrap().app;
+    for fails in [false, true] {
+        let (hand, handle) = channel::<Capture<()>>();
+        let (send, delivered) = channel();
+        let consent = Consent::authorize(&grants, || IDYES).unwrap();
+        let worker = move |_: &Request| match fails {
+            true => Err(Error::new(E_FAIL, "Display disconnected")),
+            false => Ok(empty()),
+        };
+        let deliver = move |result: Result<Snapshot>| {
+            // This waits forever if the worker still holds the lock that teardown takes.
+            drop(handle.recv().unwrap());
+            send.send(result.is_err()).unwrap();
+            Ok(())
+        };
+        hand.send(consent.start(&grants, worker, deliver).unwrap())
+            .unwrap();
+        assert_eq!(delivered.recv_timeout(Duration::from_secs(10)), Ok(fails));
+    }
+}
+
 // Consent covers one capture, so a capture uses it up.
 const _: fn(Consent, &GrantSet) -> Result<Capture> = Consent::capture;
 

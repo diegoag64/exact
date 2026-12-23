@@ -24,27 +24,20 @@ pub fn run() -> Result<(), String> {
     let grants = AppGrantPolicy::parse_json(include_str!("../../../apps/koma/grants.json"))?.app;
     let consent = Consent::request(&grants).map_err(|e| e.to_string())?;
     let app = App::new(move |reply| {
-        let worker = reply.clone();
-        match consent.capture_with(&grants, move |result| {
-            worker.finish(result.map_err(|e| e.to_string()));
-        }) {
-            Ok(handle) => Some(handle),
-            Err(error) => {
-                reply.finish(Err(error.to_string()));
-                None
-            }
-        }
+        let capture = consent.capture_with(&grants, reply.deliver());
+        capture.map_err(|e| e.to_string())
     });
     run_with_calls(plan, app)
 }
 
-struct App {
-    start: Option<Box<dyn FnOnce(Reply) -> Option<Capture<()>> + Send + UnwindSafe>>,
-    request: Option<(u64, Arc<Request>, Option<AssertUnwindSafe<Capture<()>>>)>,
+/// Dropping the handle `H` ends its capture.
+struct App<H = Capture<()>> {
+    start: Option<Box<dyn FnOnce(Reply) -> Result<H, String> + Send + UnwindSafe>>,
+    request: Option<(u64, Option<AssertUnwindSafe<H>>, Arc<Request>)>,
 }
 
-impl App {
-    fn new(start: impl FnOnce(Reply) -> Option<Capture<()>> + Send + UnwindSafe + 'static) -> Self {
+impl<H> App<H> {
+    fn new(start: impl FnOnce(Reply) -> Result<H, String> + Send + UnwindSafe + 'static) -> Self {
         Self {
             start: Some(Box::new(start)),
             request: None,
@@ -52,14 +45,14 @@ impl App {
     }
 }
 
-impl Sources for App {
+impl<H: Send + 'static> Sources for App<H> {
     const NAMES: &'static [&'static str] = &["captureScreens"];
     const COMMAND_BUTTONS: bool = true;
     const GLOBAL_SHORTCUT: Option<&'static str> = Some("Control+Shift+PrintScreen");
     const MANIFEST: Option<&'static str> = Some(include_str!("../../../apps/koma/app.json"));
 }
 
-impl Calls for App {
+impl<H: Send + 'static> Calls for App<H> {
     fn cancellable() -> bool {
         true
     }
@@ -83,8 +76,9 @@ impl Calls for App {
             snapshot: OnceLock::new(),
         });
         let reply = Reply(Arc::downgrade(&request));
+        let handle = start(reply.clone()).map_err(|e| reply.finish(Err(e))).ok();
         // The session only drops the handle. It never reads a worker result after unwinding.
-        self.request = Some((key, request, start(reply).map(AssertUnwindSafe)));
+        self.request = Some((key, handle.map(AssertUnwindSafe), request));
     }
 }
 
@@ -97,6 +91,13 @@ struct Request {
 struct Reply(Weak<Request>);
 
 impl Reply {
+    /// The worker's end of the request.
+    fn deliver(self) -> impl FnOnce(windows_core::Result<Snapshot>) + Send {
+        move |result| {
+            self.finish(result.map_err(|e| e.to_string()));
+        }
+    }
+
     fn finish(self, result: Result<Snapshot, String>) -> bool {
         let Some(request) = self.0.upgrade() else {
             return false;

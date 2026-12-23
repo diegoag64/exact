@@ -61,7 +61,7 @@ impl Request {
 }
 
 /// A capture in progress. Keep it in the requesting session. Dropping it ends the request:
-/// no display starts after the drop returns, and no picture comes back.
+/// no display starts after the drop returns, and `join` gives no picture.
 pub struct Capture<T = Snapshot> {
     request: Request,
     worker: Option<JoinHandle<Result<T>>>,
@@ -116,6 +116,7 @@ impl Consent {
     }
 
     /// Deliver the result on the worker thread. Keep the handle until the call retires.
+    /// `deliver` can be running when the handle drops, so let it hold its session weakly.
     pub fn capture_with(
         self,
         current: &GrantSet,
