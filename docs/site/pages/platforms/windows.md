@@ -16,7 +16,7 @@ exact dev windows --once
 exact dev windows
 ```
 
-Setup checks for a Windows x64 MSVC build of the CLI, the checkout and Rust tools on `PATH`. The first preview builds the runner. Use `--once` to compile and validate the plan without opening a window.
+Setup looks for the checkout and for `cargo.exe` and `rustc.exe` on `PATH`. It does not look for the C++ build tools or the Windows SDK. The first preview builds the runner and needs both. Use `--once` to compile and validate the plan without opening a window.
 
 When an edit changes the plan and the runner accepts it, the window restarts with fresh state. If compilation or validation fails, the terminal shows the error and the current window stays open. When you restore the previous plan, the terminal confirms the preview is up to date and the window keeps its state. Close the window to stop watching.
 

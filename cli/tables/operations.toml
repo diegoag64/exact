@@ -2296,7 +2296,8 @@ output = '''
 verb = "setup"
 summary = "Check host prerequisites."
 description = """
-Checks SDKs, installed hosts and Windows source tools. Skips signing."""
+Checks SDKs and installed hosts. Skips signing. For Windows it finds the
+checkout and the Rust tools, not the C++ linker or the Windows SDK."""
 handler = "crate::ops::release::setup"
 hosts = []
 flags = [{ name = "check", help = "Verify readiness without installing packs." }]

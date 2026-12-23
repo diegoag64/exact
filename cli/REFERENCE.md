@@ -914,7 +914,8 @@ exact setup: Check host prerequisites.
 
 Usage: exact setup [--check]
 
-Checks SDKs, installed hosts and Windows source tools. Skips signing.
+Checks SDKs and installed hosts. Skips signing. For Windows it finds the
+checkout and the Rust tools, not the C++ linker or the Windows SDK.
 
 Hosts: none; it takes no host.
 Target: none.

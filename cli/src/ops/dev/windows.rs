@@ -46,11 +46,37 @@ fn reload(
 
 struct Window(Child);
 
+impl Window {
+    fn closed(&mut self) -> Result<Option<ExitStatus>, String> {
+        self.0.try_wait().map_err(|e| e.to_string())
+    }
+}
+
 impl Drop for Window {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// Build after each edit. Once the window closes, report no build and start no other.
+fn pass(
+    inputs: &mut InputWatch,
+    window: &mut Window,
+    mut build: impl FnMut(&mut InputWatch, &mut Window) -> Result<(), String>,
+    mut report: impl FnMut(Option<String>),
+) -> Result<Option<ExitStatus>, String> {
+    let mut end = window.closed().transpose();
+    inputs.rebuild(false, |watch| {
+        if end.is_none() {
+            let result = build(watch, window);
+            end = window.closed().transpose();
+            if end.is_none() {
+                report(result.err());
+            }
+        }
+    });
+    end.transpose()
 }
 
 fn develop(r: &Request) -> Result<u64, String> {
@@ -103,25 +129,24 @@ fn develop(r: &Request) -> Result<u64, String> {
     let mut previous = None;
     loop {
         thread::sleep(Duration::from_millis(180));
-        if let Some(status) = window.0.try_wait().map_err(|e| e.to_string())? {
+        let build = |watch: &mut InputWatch, window: &mut Window| {
+            reload(&mut current, compile(watch), |next| {
+                let file = check(next, count)?;
+                if window.closed()?.is_none() {
+                    *window = launch(&file)?;
+                    count += 1;
+                }
+                Ok(())
+            })
+        };
+        let report = |error| report(&mut previous, error, |e| eprintln!("{e}"));
+        if let Some(status) = pass(&mut inputs, &mut window, build, report)? {
             return if status.success() {
                 Ok(count)
             } else {
                 Err(format!("Windows preview exited {status}"))
             };
         }
-        inputs.rebuild(false, |watch| {
-            let result = reload(&mut current, compile(watch), |next| {
-                let file = check(next, count)?;
-                if window.0.try_wait().map_err(|e| e.to_string())?.is_some() {
-                    return Ok(());
-                }
-                window = launch(&file)?;
-                count += 1;
-                Ok(())
-            });
-            report(&mut previous, result.err(), |e| eprintln!("{e}"));
-        });
     }
 }
 
