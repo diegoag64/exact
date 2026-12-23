@@ -295,7 +295,7 @@ used	opcode.Ne	371
 used	opcode.Neg	174
 used	opcode.None	736
 used	opcode.Not	838
-used	opcode.Number	13445
+used	opcode.Number	13446
 used	opcode.PendingMoreResource	2
 used	opcode.PendingMutation	22
 used	opcode.PendingResource	94
@@ -304,7 +304,7 @@ used	opcode.Record	326
 used	opcode.Refresh	28
 used	opcode.Rem	16
 used	opcode.RetryResource	2
-used	opcode.Return	37446
+used	opcode.Return	37447
 used	opcode.Send	67
 used	opcode.Some	129
 used	opcode.StoreSlot	2148
@@ -591,7 +591,7 @@ used	style.overflow_x	129
 used	style.overflow_y	133
 used	style.padding_bottom	518
 used	style.padding_left	582
-used	style.padding_right	582
+used	style.padding_right	583
 used	style.padding_top	529
 used	style.placeholder_color	1
 used	style.pointer_events	37
@@ -638,7 +638,7 @@ used	table.actions	779
 used	table.activity_slots	16
 used	table.args	853
 used	table.arms	1812
-used	table.bindings	32323
+used	table.bindings	32324
 used	table.component_def_frames	6
 used	table.component_defs	19
 used	table.component_use_actions	9
