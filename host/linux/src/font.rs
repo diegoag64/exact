@@ -69,7 +69,7 @@ pub(crate) fn each_line(
     emit: &mut dyn FnMut(&str, u32) -> bool,
 ) -> bool {
     let limit = limit.filter(|_| !matches!(white_space, WhiteSpace::Nowrap | WhiteSpace::Pre));
-    let break_words = cfg!(feature = "bitmap-wrap") && break_words && limit.is_some();
+    let break_words = BREAKS_WORDS && break_words && limit.is_some();
     let cap = limit.unwrap_or(u32::MAX);
     ParagraphFacts::lines(text, white_space).all(|part| {
         #[cfg(feature = "bitmap-wrap")]
@@ -124,9 +124,12 @@ pub(crate) fn each_line(
 /// The measurement layout asks for, answered from the same breaker the painter uses.
 pub struct Measurer;
 
+/// Whether this build links the grapheme tables that breaking a word needs.
+pub const BREAKS_WORDS: bool = cfg!(feature = "bitmap-wrap");
+
 /// A bitmap build without grapheme tables admits only labels that keep their words whole.
 pub fn platform(plan: &exact_plan::Plan) -> Result<Box<dyn StyledPlatform>, String> {
-    if !cfg!(feature = "bitmap-wrap") {
+    if !BREAKS_WORDS {
         check_whole_words(plan)?;
     }
     Ok(Box::new(Measurer))

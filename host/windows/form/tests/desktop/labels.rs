@@ -91,6 +91,65 @@ fn seeded_color_label_keeps_the_card_and_clips_to_one_line() -> Result<()> {
 }
 
 #[test]
+fn seeded_fractional_label_breaks_at_its_width_and_fills_its_box() -> Result<()> {
+    unsafe {
+        let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let interop = factory.GetGdiInterop()?;
+        let surface = interop.CreateBitmapRenderTarget(None, 160, 300)?;
+        let dc = surface.GetMemoryDC();
+        let target = Line::software_target()?;
+        let view = Viewport {
+            dark: false,
+            text_scale: 1.,
+            offset: 0,
+            pixels: (160, 300),
+            dpi: 96,
+            contrast: None,
+        };
+        let pixels = |item: &Label, columns: std::ops::Range<i32>| -> Result<Vec<COLORREF>> {
+            PatBlt(dc, 0, 0, 160, 300, WHITENESS).ok()?;
+            label(dc, item, view, &factory, &target)?;
+            Ok((0..300)
+                .flat_map(|y| columns.clone().map(move |x| GetPixel(dc, x, y)))
+                .collect())
+        };
+        // One of these widths fits a letter less than the snapped box, which is a pixel wider.
+        for width in 56..96 {
+            let source = include_str!("../../letter.contract")
+                .replace("Weekend plans", &"W".repeat(12))
+                .replace(r#" height="2rem""#, "")
+                .replace(
+                    "text subject",
+                    &format!(
+                        r#"text subject width={width}.25 margin="0px 0px 0px 0.25px" white-space="pre-wrap" overflow-wrap="break-word""#
+                    ),
+                );
+            let plan = contract::compile(&source).unwrap();
+            let form = FormPlan::decode(&plan.encode()).unwrap();
+            let mut page = form.open((640, 480)).unwrap().stage().unwrap();
+            let mut item = page.labels.swap_remove(1);
+            assert_eq!((item.area.w, item.width as i32), (width + 1, width));
+            let columns = item.area.x..item.area.x + width;
+            let lines = pixels(&item, columns.clone())?;
+            item.area.w = width;
+            assert!(
+                pixels(&item, columns)? == lines,
+                "broken at the box, {width}"
+            );
+
+            // A word that does not fit runs through the last column of the box.
+            item.area.w = width + 1;
+            item.text = "\u{2588}".repeat(12);
+            item.break_words = false;
+            let last = item.area.x + width;
+            let ink = pixels(&item, last..last + 1)?;
+            assert!(ink.iter().any(|p| p.0 != 0xffffff), "clipped to {width}");
+        }
+        Ok(())
+    }
+}
+
+#[test]
 fn seeded_contrast_replaces_the_page_and_visible_label_colors() -> Result<()> {
     unsafe {
         let colors = Contrast {

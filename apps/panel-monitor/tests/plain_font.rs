@@ -1,6 +1,7 @@
 //! This app leaves out `bitmap-wrap`. The host's own tests select it, so check here what a
-//! build without the grapheme tables opens.
-use exact_linux::Host;
+//! build without the grapheme tables opens. One Cargo command that tests both packages links
+//! the tables here too.
+use exact_linux::{font::BREAKS_WORDS, Host};
 
 fn open(content: &str) -> Result<(), String> {
     let source = format!(
@@ -26,7 +27,11 @@ fn seeded_a_textarea_opens_and_a_label_that_breaks_words_is_refused() {
         r#"text note overflow-wrap="anywhere""#,
         r#"text note overflow-wrap=(note == "" ? "normal" : "break-word")"#,
     ] {
-        let reason = open(refused).unwrap_err();
-        assert!(reason.contains("--features bitmap-wrap"), "{reason}");
+        match open(refused) {
+            Ok(()) => assert!(BREAKS_WORDS, "opened {refused}"),
+            Err(reason) => {
+                assert!(!BREAKS_WORDS && reason.contains("--features bitmap-wrap"));
+            }
+        }
     }
 }

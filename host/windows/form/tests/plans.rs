@@ -265,7 +265,7 @@ fn check_label(
     use windows::Win32::Graphics::DirectWrite::*;
     let format = label.style().format(factory)?;
     let chars: Vec<_> = label.text.encode_utf16().collect();
-    let width = label.area.w as f32;
+    let width = label.width as f32;
     let mut metrics = DWRITE_TEXT_METRICS::default();
     unsafe {
         factory
