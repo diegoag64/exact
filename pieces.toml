@@ -2299,6 +2299,7 @@ grow = [
   [11, "An app on iPhone, iPad or the Mac can set and change a video's speed, volume and time while it plays, and Play starts from the time it asked for."],
   [17, "Resolve computed px terms added to a fixed length or percentage in offsets and sizes on native products."],
   [273, "Android apps can keep a drag on its original control across sheet movement and finish it once when a dialog covers that control."],
+  [111, "Host/macos: 167 lines hand files and pictures pasted into a text field to the app's paste handler, copy them off the main thread, keep one field's pastes in order, and offer the Paste command for them."],
 ]
 
 [[piece]]
@@ -4813,6 +4814,7 @@ grow = [
   [63, "69 lines pack an app's own template icons into its build and draw them, in their tint, wherever an image, button, toolbar item or menu bar item names a symbol."],
   [34, "Play scale keyframes on AppKit about the centre of the placed view, and start an exit from the scale on screen (LLP 1252 D3)."],
   [26, "An app on iPhone, iPad or the Mac can set and change a video's speed, volume and time while it plays, and Play starts from the time it asked for."],
+  [209, "167 lines hand files and pictures pasted into a text field to the app's paste handler, copy them off the main thread, keep one field's pastes in order, and offer the Paste command for them."],
 ]
 
 [[piece]]
