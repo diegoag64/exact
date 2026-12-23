@@ -975,7 +975,9 @@ impl Window {
                 self.prepare_menu(HMENU(w.0 as _), l.0 as i32)?;
             }
             #[cfg(feature = "apps")]
-            WM_COMMAND if self.menu.get().is_some() && l.0 == 0 => self.menu_command(w.0)?,
+            WM_COMMAND if self.menu.get().is_some() && l.0 == 0 && w.0 <= u16::MAX as usize => {
+                self.menu_command(w.0)?;
+            }
             #[cfg(feature = "documents")]
             WM_INITMENUPOPUP if self.document && l.0 == 1 => {
                 self.prepare_format(HMENU(w.0 as _))?;

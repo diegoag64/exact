@@ -1314,3 +1314,37 @@ pub(super) unsafe fn check_split(window: &Window, events: &Receiver<Event>) -> R
     assert!(next_edit().is_none());
     Ok(())
 }
+
+#[cfg(feature = "apps")]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_menu_command_follows_text_typed_behind_a_queued_key() -> Result<()> {
+    let source = include_str!("../../letter.contract")
+        .replace("  view:", "  action clear:\n    body = \"\"\n  view:")
+        + "\n      button \"Clear\" -exact-menu=\"file\" press=clear\n";
+    reflow::run(&source, Trial::Menu)
+}
+
+#[cfg(feature = "apps")]
+pub(super) unsafe fn check_menu(window: &Window, events: &Receiver<Event>) -> Result<()> {
+    window.activate(1);
+    let note = &window.children().fields[1];
+    let draft = "one two ".repeat(4096);
+    note.transfer_with(window, WM_PASTE, |_| Ok(Some(draft)))?;
+    // Home waits for the pasted text's layout, and X waits for Home.
+    reflow::press_key(window, note, VK_HOME, false, false, 1)?;
+    note.handle(window, WM_CHAR, WPARAM('X' as usize), LPARAM(1))?;
+    assert!(!note.store().value()?.contains('X'), "nothing was queued");
+    let command = GetMenuItemID(GetSubMenu(GetMenu(window.hwnd), 0), 0);
+    let choose = |id: usize| window.handle(window.hwnd, WM_COMMAND, WPARAM(id), LPARAM(0));
+    // The high word marks an accelerator, not this menu item.
+    choose(command as usize | 1 << 16)?;
+    let mut input = events.try_iter().filter(|e| !matches!(e, Event::Paint(_)));
+    assert!(matches!(input.next(), Some(Event::Edit(edit)) if edit.inserted.len() > 1));
+    assert!(input.next().is_none());
+    choose(command as usize)?;
+    assert!(matches!(input.next(), Some(Event::Edit(edit)) if edit.inserted == "X"));
+    assert!(matches!(input.next(), Some(Event::Press { .. })));
+    assert!(input.next().is_none());
+    Ok(())
+}
