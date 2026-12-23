@@ -30,18 +30,29 @@ class PackHost(unittest.TestCase):
             (tools / "bin/esbuild.exe").write_bytes(b"bundler")
             (lib / "tsc.exe").write_bytes(b"checker")
             (lib / "extra.exe").write_bytes(b"unused")
-            with self.assertRaisesRegex(SystemExit, "lib.d.ts"):
-                pack.stage_windows_typescript(tools, root / "missing", root)
-            self.assertFalse((root / "typescript.part").exists())
-            (lib / "lib.d.ts").write_bytes(b"types")
-            (lib / "lib.dom.d.ts").write_bytes(b"dom")
+            def types(name, text=""):
+                (lib / name).write_text(text, encoding="utf-8")
+
+            for name in ("lib.d.ts", "lib.es2021.string.d.ts", "lib.es2022.array.d.ts",
+                         "lib.es2022.object.d.ts", "lib.es2022.string.d.ts",
+                         "lib.es2023.array.d.ts", "lib.dom.d.ts", "lib.unused.d.ts"):
+                types(name)
+            for name, text in (("lib.es2020.d.ts", '/// <reference lib="es5" />'),
+                               ("lib.es5.d.ts", '/// <reference lib="decorators" />'),
+                               ("lib.decorators.d.ts", "")):
+                with self.assertRaisesRegex(SystemExit, name):
+                    pack.stage_windows_typescript(tools, root / "missing", root)
+                self.assertFalse((root / "typescript.part").exists())
+                types(name, text)
+            (lib.parent / "LICENSE").write_text("terms")
             out = root / "part"
             pack.stage_windows_typescript(tools, out, root)
             self.assertEqual((root / "typescript.part").read_bytes(), b"javascript")
-            self.assertEqual({p.relative_to(out).as_posix(): p.read_bytes()
-                              for p in out.rglob("*") if p.is_file()},
-                             {"bin/esbuild.exe": b"bundler", "lib/tsc.exe": b"checker",
-                              "lib/lib.d.ts": b"types", "lib/lib.dom.d.ts": b"dom"})
+            staged = {p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()}
+            declared = {f"lib/{p.name}" for p in lib.glob("*.d.ts")} - {"lib/lib.unused.d.ts"}
+            self.assertEqual(staged, declared | {"bin/esbuild.exe", "lib/tsc.exe", "lib/LICENSE"})
+            self.assertEqual((out / "bin/esbuild.exe").read_bytes(), b"bundler")
+            self.assertEqual((out / "lib/tsc.exe").read_bytes(), b"checker")
 
     def test_windows_android_part_matches_the_core(self):
         import zipfile

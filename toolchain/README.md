@@ -51,7 +51,12 @@ The archive never accepts another Exact executable or a supplied link.
 The core manifest pins optional parts by SHA-256 and compressed size. `javascript` contains Bun, used by the browser session driver. `browser`
 contains the session helper, its relative module imports, app schema and wire-format table.
 `exact open web` requires both parts. Static building measures Brotli inside
-Exact and fetches no parts; hostless hello also needs neither.
+Exact, and hostless hello needs neither part. `exact --static-web build` and
+`exact check web` install a part when the app uses what it carries: `web-motion`
+for motion, `managed-rust` and `web-bake` for Rust app data and, from a core that
+contains `typescript.part`, `javascript` for TypeScript.
+Windows x64 packs contain that file when `EXACT_TOOLCHAIN_TS_TOOLS` named the
+TypeScript tools at pack time. Other cores use the tools in the local cache.
 A part absent from the core manifest, or not required by the requested use, is
 refused before fetching. A wrong hash, size, component or revision is refused
 before its code runs. Fetches are printed as stages on stderr. A browser is not

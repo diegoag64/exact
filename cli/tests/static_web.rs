@@ -347,3 +347,55 @@ fn exact_build_web_writes_site_and_artifacts_and_refuses_missing_app() {
         .unwrap();
     assert_ne!(refused.status.code(), Some(0), "missing app must refuse");
 }
+
+#[test]
+fn seeded_damaged_managed_typescript_stops_publication_and_check() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture/data");
+    let (app, core) = (root.join("app"), root.join("core"));
+    std::fs::create_dir(&app).unwrap();
+    std::fs::create_dir(&core).unwrap();
+    for name in ["app.contract", "app.json", "app.ts"] {
+        std::fs::copy(fixture.join(name), app.join(name)).unwrap();
+    }
+    // The core carries TypeScript tools in an archive that nothing can supply.
+    let manifest = serde_json::json!({
+        "version": 2, "commit": "a".repeat(40), "component": "core",
+        "target": exact_toolchain::TARGET,
+        "files": {"bin/exact": {"sha256": "b".repeat(64), "bytes": 1, "executable": true}},
+        "parts": {"javascript": {"sha256": "c".repeat(64), "archive_bytes": 1}}
+    });
+    std::fs::write(core.join("manifest.json"), manifest.to_string()).unwrap();
+    let out = root.join("site");
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .current_dir(&app)
+            .args(args)
+            .arg("--json")
+            .env_remove("EXACT_TS_TOOLS_DIR")
+            .env_remove("EXACT_TOOLCHAIN_ORIGIN")
+            .env("EXACT_TOOLCHAIN_ROOT", &core)
+            .env("XDG_CACHE_HOME", root)
+            .env("HOME", root)
+            .env("USERPROFILE", root)
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.success(), report["findings"][0]["id"].clone())
+    };
+    let site = out.to_str().unwrap();
+    let publish = ["--static-web", "build", ".", "--out", site];
+    // Without the marker, a machine with no tools keeps its warning.
+    let skipped = (true, serde_json::json!("web.ts-check-skipped"));
+    assert_eq!(run(&["check", "web"]), skipped);
+    std::fs::write(core.join("typescript.part"), "javascript").unwrap();
+    for args in [&publish[..], &["check", "web"]] {
+        let (passed, id) = run(args);
+        assert!(
+            !passed && id.as_str().unwrap().starts_with("toolchain."),
+            "{id}"
+        );
+    }
+    assert!(!out.exists());
+}

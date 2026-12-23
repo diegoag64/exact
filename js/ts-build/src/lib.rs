@@ -29,6 +29,8 @@ use std::process::{Command, Output as ProcessOutput};
 use std::{env, fmt, fs};
 
 pub const TOOLS_DIR_ENV: &str = "EXACT_TS_TOOLS_DIR";
+/// The refusal of a machine without these tools. Any other means they are damaged or cannot be installed.
+pub const TOOLS_MISSING: &str = "contract-ts-tools-missing";
 pub const TOOLS_CACHE_SUBDIR: &str = "esbuild-0.28.2-tsc-7.0.2";
 pub const TARGET_ECMASCRIPT_EDITION: &str = "es2020";
 pub const BUNDLE_FILENAME: &str = "app.bundle.mjs";
@@ -53,19 +55,11 @@ impl Tools {
         if let Some(dir) = var(TOOLS_DIR_ENV) {
             return Self::resolve_in(Path::new(&dir));
         }
-        #[cfg(all(windows, feature = "exact-toolchain"))]
-        if let Some(root) = env::var_os("EXACT_TOOLCHAIN_ROOT") {
-            use exact_toolchain::{install_core_parts, manifest, Use};
-            let root = Path::new(&root);
-            let failure = |error: exact_toolchain::Refusal| {
-                BuildError::new("contract-ts-tools-missing", error.to_string())
-            };
-            let core = manifest(root).map_err(failure)?;
-            if core.files.contains_key("typescript.part") {
-                let app = env::current_dir()?;
-                let parts =
-                    install_core_parts(root, &core, Use::Typescript, &app).map_err(failure)?;
-                return Self::resolve_in(&parts["javascript"].directory);
+        #[cfg(feature = "exact-toolchain")]
+        if let Some(root) = env::var_os("EXACT_TOOLCHAIN_ROOT").map(PathBuf::from) {
+            // A core that carries these tools uses them alone, or refuses.
+            if root.join("typescript.part").is_file() {
+                return Self::managed(&root);
             }
         }
         let rel = Path::new("exact/ts-tools").join(TOOLS_CACHE_SUBDIR);
@@ -79,6 +73,17 @@ impl Tools {
             })
             .ok_or_else(|| missing_tools("no cache directory"))?;
         Self::resolve_in(&dir)
+    }
+
+    #[cfg(feature = "exact-toolchain")]
+    fn managed(root: &Path) -> Result<Self, BuildError> {
+        use exact_toolchain::{install_core_parts, manifest, Refusal, Use};
+        let refused = |error: Refusal| BuildError::new(error.code, error.to_string());
+        let core = manifest(root).map_err(refused)?;
+        let app = env::current_dir()?;
+        let parts = install_core_parts(root, &core, Use::Typescript, &app).map_err(refused)?;
+        Self::resolve_in(&parts["javascript"].directory)
+            .map_err(|error| BuildError::new("toolchain.part-mismatch", error.message))
     }
 
     /// The native checker the build runs and digests.
@@ -130,7 +135,7 @@ fn platform_checker() -> PathBuf {
 
 fn missing_tools(reason: &str) -> BuildError {
     BuildError::new(
-        "contract-ts-tools-missing",
+        TOOLS_MISSING,
         format!("{reason}; set `{TOOLS_DIR_ENV}` to the TypeScript tools directory"),
     )
 }

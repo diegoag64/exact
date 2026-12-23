@@ -2,7 +2,7 @@
 use super::{esm::Inputs, source_names};
 use crate::diagnostic::input_error;
 use exact_diag::{Class, Diagnostic, Id, Range, Severity};
-use exact_js_ts_build::{check_collected, Tools};
+use exact_js_ts_build::{check_collected, BuildError, Tools, TOOLS_MISSING};
 
 pub(crate) const SKIPPED: Id = Id {
     name: "web.ts-check-skipped",
@@ -22,6 +22,16 @@ pub(crate) fn signatures(
     Ok((declarations.text, source_names(plan)))
 }
 
+fn failed(error: BuildError) -> Diagnostic {
+    let id = Id {
+        name: error.code,
+        title: "The app.ts module failed TypeScript checking",
+        class: Class::Finding,
+        severity: Severity::Error,
+    };
+    Diagnostic::new(id, error.message)
+}
+
 pub(crate) fn check(
     plan: &exact_plan::Plan,
     map: &contract::SourceMap,
@@ -29,24 +39,18 @@ pub(crate) fn check(
 ) -> Result<Option<Diagnostic>, Box<Diagnostic>> {
     let tools = match Tools::resolve() {
         Ok(tools) => tools,
-        Err(error) => {
+        Err(error) if error.code == TOOLS_MISSING => {
             return Ok(Some(Diagnostic::new(SKIPPED, format!(
                 "TypeScript checking of app.ts and its Contract source signatures was skipped. {error}"
             ))))
         }
+        Err(error) => return Err(Box::new(failed(error))),
     };
     let (text, names) = signatures(plan, map).map_err(input_error("Check the Contract sources"))?;
-    check_collected(&tools, inputs, &text, &names).map_err(|error| {
-        let mut diagnostic = Diagnostic::new(
-            Id {
-                name: error.code,
-                title: "The app.ts module failed TypeScript checking",
-                class: Class::Finding,
-                severity: Severity::Error,
-            },
-            error.message,
-        );
-        if let Some(at) = error.location {
+    check_collected(&tools, inputs, &text, &names).map_err(|mut error| {
+        let location = error.location.take();
+        let mut diagnostic = failed(error);
+        if let Some(at) = location {
             let name = at.file.to_string_lossy().replace('\\', "/");
             if let Some(text) = inputs
                 .get(&name)

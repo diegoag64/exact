@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -87,25 +88,43 @@ def check_web_parts(root, origin, cache, record, env, publish):
 
     motion = record["parts"]["web-motion"]
     installed = cache / motion["hash"]
-    tools = record["parts"]["javascript"] if os.name == "nt" else None
-    for name in ("hello", "shop"):
-        site = root / (name + "-site")
+    marked = (cache / record["hash"] / "typescript.part").is_file()
+    tools = record["parts"]["javascript"] if marked else None
+    # Shop bundles its modules. The data fixture type-checks app.ts.
+    typed = ["shop", "web-fixture/data"] if tools else []
+    for name in ("hello", *(typed or ["shop"])):
+        site = root / (name.replace("/", "-") + "-site")
         result = publish(sample(name), site, env)
         assert result.returncode == 0 and (site / "index.html").is_file(), result
         assert not installed.exists() and not (site / "motion.wasm").exists()
         assert "part=web-motion " not in result.stderr, result
         assert "part=browser " not in result.stderr
         if tools:
-            assert (cache / tools["hash"]).exists() == (name == "shop")
-            assert ("part=javascript " in result.stderr) == (name == "shop")
+            assert (cache / tools["hash"]).exists() == (name != "hello")
+            assert ("part=javascript " in result.stderr) == (name != "hello")
+            assert "web.ts-check-skipped" not in result.stdout, result
 
     if tools:
         (origin / (tools["hash"] + ".tar.gz")).unlink()
-        result = publish(root / "shop", root / "shop-warm", env)
-        assert result.returncode == 0 and "part=javascript fetched_bytes=0 " in result.stderr, result
-        (cache / tools["hash"] / "bin/esbuild.exe").write_bytes(b"damaged")
-        result = publish(root / "shop", root / "shop-damaged", env)
-        assert result.returncode != 0 and "toolchain.manifest-mismatch" in result.stdout, result
+        managed = cache / tools["hash"]
+        source = (CHECKOUT / "js/ts-build/src/lib.rs").read_text(encoding="utf-8")
+        subdir = re.search(r'TOOLS_CACHE_SUBDIR: &str = "([^"]+)"', source)[1]
+        # A usable local cache must never stand in for the managed tools.
+        local = root / "local/exact/ts-tools" / subdir
+        shutil.copytree(managed, local)
+        env = dict(env, XDG_CACHE_HOME=str(root / "local"))
+        for name in typed:
+            slug = name.replace("/", "-")
+            result = publish(root / name, root / (slug + "-warm"), env)
+            assert result.returncode == 0 and "part=javascript fetched_bytes=0 " in result.stderr, result
+            cold, warm = (root / (slug + end) / "index.html" for end in ("-site", "-warm"))
+            assert cold.read_bytes() == warm.read_bytes()
+        (managed / "bin/esbuild.exe").write_bytes(b"damaged")
+        for name in typed:
+            site = root / (name.replace("/", "-") + "-damaged")
+            result = publish(root / name, site, env)
+            assert result.returncode != 0 and "toolchain.manifest-mismatch" in result.stdout, result
+            assert not (site / "index.html").exists()
 
     app = sample("apple-gestures")
     archive = origin / (motion["hash"] + ".tar.gz")
@@ -162,9 +181,7 @@ def check_pack(origin, anchor=None, previous=None):
             source = origin
             origin = root / "origin"
             origin.mkdir()
-            names = ["managed-rust", "web-bake", "web-motion"]
-            if os.name == "nt":
-                names.append("javascript")
+            names = ("managed-rust", "web-bake", "web-motion", "javascript")
             for part in [record] + [record["parts"][k] for k in names]:
                 assert len(part["hash"]) == 64 and set(part["hash"]) <= set("0123456789abcdef")
                 archive = part["hash"] + ".tar.gz"

@@ -895,42 +895,49 @@ fn seeded_build_ignores_unreferenced_assets_and_unimported_broken_sources() {
     );
 }
 
-#[cfg(all(windows, feature = "exact-toolchain"))]
+/// Runs in a child, because the resolver reads the process environment.
+#[cfg(feature = "exact-toolchain")]
 #[test]
-fn seeded_bun_only_core_keeps_the_local_typescript_cache() {
-    if let Some(cache) = env::var_os("EXACT_TEST_BUN_ONLY_CACHE") {
-        assert_eq!(
-            Tools::resolve().unwrap(),
-            Tools::resolve_in(Path::new(&cache)).unwrap()
-        );
+fn seeded_only_a_core_with_typescript_tools_replaces_the_local_cache() {
+    if let Some(cache) = env::var_os("EXACT_TEST_TOOLS_CACHE") {
+        let root = env::var_os("EXACT_TOOLCHAIN_ROOT").unwrap();
+        let local = Tools::resolve_in(Path::new(&cache)).unwrap();
+        assert_eq!(Tools::resolve().unwrap(), local);
+        // The marked core pins an archive that nothing can supply.
+        fs::write(Path::new(&root).join("typescript.part"), "javascript").unwrap();
+        let refused = Tools::resolve().unwrap_err();
+        assert!(refused.code().starts_with("toolchain."), "{refused:?}");
         return;
     }
     let root = tempfile::tempdir().unwrap();
+    let core = root.path().join("core");
     let cache = root
         .path()
         .join("exact/ts-tools")
         .join(exact_js_ts_build::TOOLS_CACHE_SUBDIR);
-    for name in ["bin/esbuild.exe", "lib/tsc.exe"] {
-        let path = cache.join(name);
+    for name in ["bin/esbuild", "lib/tsc"] {
+        let path = cache.join(name).with_extension(env::consts::EXE_EXTENSION);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, b"tool").unwrap();
     }
-    let core = serde_json::json!({
+    fs::create_dir(&core).unwrap();
+    let manifest = serde_json::json!({
         "version": 2, "commit": "a".repeat(40), "component": "core",
-        "target": "x86_64-pc-windows-msvc",
-        "files": {"bin/exact.exe": {"sha256": "b".repeat(64), "bytes": 1, "executable": true}},
+        "target": exact_toolchain::TARGET,
+        "files": {"bin/exact": {"sha256": "b".repeat(64), "bytes": 1, "executable": true}},
         "parts": {"javascript": {"sha256": "c".repeat(64), "archive_bytes": 1}}
     });
-    fs::write(root.path().join("manifest.json"), core.to_string()).unwrap();
+    fs::write(core.join("manifest.json"), manifest.to_string()).unwrap();
     assert!(std::process::Command::new(env::current_exe().unwrap())
         .args([
             "--exact",
-            "seeded_bun_only_core_keeps_the_local_typescript_cache"
+            "seeded_only_a_core_with_typescript_tools_replaces_the_local_cache"
         ])
         .env_remove(TOOLS_DIR_ENV)
-        .env("EXACT_TOOLCHAIN_ROOT", root.path())
+        .env_remove("EXACT_TOOLCHAIN_ORIGIN")
+        .env("EXACT_TOOLCHAIN_ROOT", core)
         .env("XDG_CACHE_HOME", root.path())
-        .env("EXACT_TEST_BUN_ONLY_CACHE", cache)
+        .env("EXACT_TEST_TOOLS_CACHE", cache)
         .status()
         .unwrap()
         .success());
