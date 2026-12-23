@@ -28,6 +28,13 @@ impl ScrollUpdates {
     }
 }
 
+fn pressable(role: exact_scene::Role, name: &str) -> Node {
+    match role {
+        exact_scene::Role::Link => named(Role::Link, name),
+        _ => named(Role::Button, name),
+    }
+}
+
 fn named(role: Role, name: &str) -> Node {
     let mut node = Node::new(role);
     if role == Role::Label {
@@ -36,7 +43,7 @@ fn named(role: Role, name: &str) -> Node {
         node.set_label(name);
         node.add_action(Request::Focus);
     }
-    if role == Role::Button {
+    if matches!(role, Role::Button | Role::Link) {
         node.add_action(Request::Click);
     }
     node
@@ -268,7 +275,7 @@ impl Bridge {
                     let h = data.height;
                     let top = model.top(c.target);
                     for i in data.visible(top, p.rect.h) {
-                        let mut node = named(Role::Button, data.rows[i].name());
+                        let mut node = named(Role::Button, data.rows.at(i).name());
                         node.set_position_in_set(i + 1);
                         node.set_size_of_set(data.rows.len());
                         let r = Rect::new(p.rect.x, p.rect.y + i as i32 * h - top, p.rect.w, h);
@@ -283,7 +290,7 @@ impl Bridge {
                         field.set_value(model.field_value(c));
                         field
                     }
-                    Kind::Button | Kind::Pressable => named(Role::Button, name),
+                    Kind::Button | Kind::Pressable => pressable(c.role, name),
                     Kind::Text => named(Role::Label, name),
                     _ => continue,
                 };

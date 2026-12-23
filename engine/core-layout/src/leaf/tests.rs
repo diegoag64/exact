@@ -603,6 +603,7 @@ fn leaf_edits_leave_other_slots_alone_and_roll_back_across_flushes() {
     driver.set_covered(label, true).unwrap();
     driver.flush_sync(&source, &mut |_| Ok(())).unwrap();
     while !driver.commit() {}
+    driver.settle();
     let before = driver.state_text();
     let references = |d: &crate::CoreLayoutDriver| {
         (
@@ -733,12 +734,13 @@ fn a_text_replacement_matching_the_only_offer_avoids_a_solve() {
         let before = session.layout_output(text).unwrap();
         session.turn(|turn| turn.set_text(text, "second")).unwrap();
         assert_eq!(session.layout_output(text).unwrap(), before);
-        assert_eq!(session.layout_counters().host_measurements, 1);
-        assert_eq!(
-            session.layout_counters().solver_work,
-            0,
-            "matched text repeated its solve"
-        );
+        // A release build counts nothing.
+        #[cfg(debug_assertions)]
+        {
+            let work = session.layout_counters();
+            assert_eq!(work.host_measurements, 1);
+            assert_eq!(work.solver_work, 0, "matched text repeated its solve");
+        }
         assert!(session
             .turn(|turn| turn.set_text(text, "refuse once"))
             .is_err());
@@ -759,6 +761,7 @@ fn a_text_replacement_matching_the_only_offer_avoids_a_solve() {
         // The fresh source has a single offer again. A baseline change alone
         // needs a new fragment, even at the same width and height.
         session.turn(|turn| turn.set_text(text, "normal")).unwrap();
+        #[cfg(debug_assertions)]
         assert!(session.layout_counters().solver_work > 0);
         assert_eq!(session.layout_output(text).unwrap().baseline, 14 * 64);
         session.turn(|turn| turn.set_text(text, "taller")).unwrap();
@@ -788,21 +791,32 @@ fn a_text_replacement_matching_the_only_offer_avoids_a_solve() {
             })
             .unwrap();
         session.turn(|turn| turn.set_text(text, "hidden")).unwrap();
+        #[cfg(debug_assertions)]
         assert_eq!(session.layout_counters().host_measurements, 0);
     }
 }
 
 #[test]
-fn a_second_width_or_intrinsic_answer_disqualifies_a_text_offer() {
+fn a_second_width_an_intrinsic_answer_or_a_line_past_the_box_disqualifies_a_text_offer() {
     let u = |n| LayoutUnit::from_raw(n * 64);
-    for second in [Some(u(90)), None] {
-        let leaf = CoreLeaf::new(
+    let leaf = || {
+        CoreLeaf::new(
             LayoutKind::Text,
             DriverText::from_owned("a b c".into()),
             font_size(LayoutKind::Text, &ComputedStyle::default()),
             Default::default(),
             Default::default(),
-        );
+        )
+    };
+    let wide = leaf();
+    wide.measure([Some(u(10)), None]).unwrap();
+    assert!(wide.text_offer(None).unwrap().is_some());
+    let (width, mut line) = wide.at_width.get().unwrap();
+    line.width = width + 2;
+    wide.at_width.set(Some((width, line)));
+    assert!(wide.text_offer(None).unwrap().is_none());
+    for second in [Some(u(90)), None] {
+        let leaf = leaf();
         assert!(leaf.text_offer(None).unwrap().is_none());
         let width = Some(u(100));
         let natural = leaf.measure([width, None]).unwrap();
@@ -842,6 +856,7 @@ fn text_offers_cannot_alias_saved_rows_across_flushes() {
     }
     driver.flush_sync(&source, &mut |_| Ok(())).unwrap();
     while !driver.commit() {}
+    driver.settle();
     let post = |driver: &mut crate::CoreLayoutDriver, id, text: &str| {
         let (_, key) = driver.solver_box(id).unwrap();
         let leaf = CoreLeaf::new(

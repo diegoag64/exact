@@ -4,6 +4,7 @@ import android.view.accessibility.AccessibilityNodeProvider
 import kotlin.math.cos
 import kotlin.math.sin
 
+internal const val TRANSFORM_HIT_TEST = true
 private const val AX_PAINTED_OVERLAY_SENTINEL = Int.MIN_VALUE + 2
 
 internal fun hitVirtualAtWithTransforms(
@@ -132,7 +133,7 @@ private fun hitVirtualNode(
     if (column != null && (nx < 0f || ny < 0f || nx > column.colW || ny > maxOf(h, localClipBottom))) {
         return hostId
     }
-    val clipped = !node.isScrollable && node.clipEnabled &&
+    val clipped = ROUNDED_CLIPS && scene.outsideRoundedClip(node, nx, ny, h) || !node.isScrollable && node.clipEnabled &&
         (nx < node.clipX || ny < node.clipY || nx > node.clipX + node.clipW || ny > node.clipY + node.clipH)
     val childX = if (node.isScrollable) nx + node.scrollX else nx
     val scrollY = if (node.isScrollable) scene.shownScrollY(node) else 0f

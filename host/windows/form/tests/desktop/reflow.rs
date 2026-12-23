@@ -161,11 +161,11 @@ pub(super) unsafe fn check_scroll(
         let full = face.area;
         for (w, h) in [(60, full.h), (full.w, 26)] {
             face.area = Rect { w, h, ..full };
-            children.buttons[0].fit(top, &face.caption, top.physical(face.area))?;
+            children.buttons[0].install(top, &face, page.revision)?;
             let fitted = font_height();
             assert!(fitted >= normal && (normal == large || fitted < large));
             face.area = full;
-            children.buttons[0].fit(top, &face.caption, top.physical(face.area))?;
+            children.buttons[0].install(top, &face, page.revision)?;
             assert_eq!(font_height(), large);
         }
         for pair in children.order.windows(2) {

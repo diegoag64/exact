@@ -205,7 +205,7 @@ pub(super) unsafe fn typing(
                 assert!(!repaint && next == view);
                 repaint = true;
             }
-            Event::Press(..) | Event::Submit(..) => panic!("typing submitted the form"),
+            Event::Press { .. } | Event::Submit { .. } => panic!("typing submitted the form"),
             _ => panic!("unexpected form action during local echo"),
         }
     }

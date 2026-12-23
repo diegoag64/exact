@@ -38,14 +38,23 @@ fn seeded_held_engine_preserves_the_tail_through_close() {
     assert!(matches!(events.try_recv(), Ok(Event::Edit(e)) if e == edit(0)));
     let last = edit(total - 1);
     queue
-        .post(Event::Submit(last.field, last.displayed, last.revision))
+        .post(Event::Submit {
+            field: last.field,
+            displayed: last.displayed,
+            revision: last.revision,
+        })
         .unwrap();
     let button = exact_windows_form::ButtonId {
         session: 1,
         generation: 9,
         node: 3,
     };
-    queue.post(Event::Press(button, last.displayed)).unwrap();
+    queue
+        .post(Event::Press {
+            button,
+            displayed: last.displayed,
+        })
+        .unwrap();
     queue.post(Event::Back).unwrap();
     queue.post(Event::Paint(view)).unwrap();
     #[cfg(feature = "documents")]
@@ -61,11 +70,11 @@ fn seeded_held_engine_preserves_the_tail_through_close() {
         );
     }
     assert!(
-        matches!(events.try_recv(), Ok(Event::Submit(field, displayed, revision))
+        matches!(events.try_recv(), Ok(Event::Submit {field, displayed, revision})
         if (field, displayed, revision) == (last.field, last.displayed, last.revision))
     );
     assert!(
-        matches!(events.try_recv(), Ok(Event::Press(b, displayed)) if b == button && displayed == last.displayed)
+        matches!(events.try_recv(), Ok(Event::Press {button: b, displayed}) if b == button && displayed == last.displayed)
     );
     assert!(matches!(events.try_recv(), Ok(Event::Back)));
     assert!(matches!(events.try_recv(), Ok(Event::Paint(v)) if v == view));
@@ -89,11 +98,17 @@ fn seeded_partial_drain_charges_only_unsent_text_and_reserves_close() {
         e.inserted.push('x');
         Event::Edit(e)
     };
+    #[cfg(feature = "field-drop")]
+    assert!(queue.accepts_drop());
     queue.post(large()).unwrap();
     queue.ready().unwrap();
+    #[cfg(feature = "field-drop")]
+    assert!(!queue.accepts_drop());
     assert!(queue.post(Event::Edit(edit(0))).is_err());
     events.try_recv().unwrap();
     queue.ready().unwrap();
+    #[cfg(feature = "field-drop")]
+    assert!(queue.accepts_drop());
     queue.post(large()).unwrap();
     queue.post(Event::Close).unwrap();
     drop(events);
@@ -111,6 +126,8 @@ fn seeded_backlog_stops_before_the_close_slot() {
     }
     assert!(queue.post(Event::Edit(edit(0))).is_err());
     queue.post(Event::Close).unwrap();
+    #[cfg(feature = "field-drop")]
+    assert!(!queue.accepts_drop());
     assert_eq!(events.try_iter().count(), EVENT_CAPACITY);
     queue.ready().unwrap();
     assert_eq!(events.try_iter().count(), TURN);

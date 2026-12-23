@@ -310,8 +310,7 @@ pub struct Document<'a> {
     pub calls: usize,
     pub ahem: AhemLoad,
     pub inline_call: bool,
-    /// The script creates this contiguous subtree or list of siblings in preorder.
-    pub constructed: std::ops::Range<usize>,
+    pub constructed: mutations::construct::Construction,
     html: Cow<'a, Html>,
 }
 
@@ -487,7 +486,7 @@ fn tag(element: ElementRef<'_>, markers: &mut BTreeSet<String>) -> Result<(), St
             | ("img", "src" | "width" | "height" | "alt")
             | ("canvas" | "div", "width" | "height")
             | ("a", "href")
-            | ("body", "onload")
+            | ("body" | "img", "onload")
             | ("script", "src" | "type")
             | ("style", "media" | "type")
             | ("link", "rel" | "href" | "media" | "type")
@@ -622,6 +621,37 @@ fn redundant_tag(html: &Html, source: &str) -> bool {
     })
 }
 
+// HTML §13.2.6.4.7 copies missing attributes onto the implied body.
+// Moving its start tag must preserve the entire tree, including whitespace.
+fn implied_body_load(html: &Html, source: &str) -> bool {
+    static PARAGRAPH: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)<p[\t\n\x0c\r >]").unwrap());
+    // A quoted handler can hold the character that ends a tag.
+    static BODY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?ix) <body [\t\n\x0c\r\x20]+ onload [\t\n\x0c\r\x20]* = [\t\n\x0c\r\x20]*
+            (?: "[^"]*" | '[^']*' | [^\t\n\x0c\r\x20"'<=>`]+ ) [\t\n\x0c\r\x20]* >"#,
+        )
+        .unwrap()
+    });
+    let (Some(first), Some(tag)) = (PARAGRAPH.find(source), BODY.find(source)) else {
+        return false;
+    };
+    if tag.start() < first.start() {
+        return false;
+    }
+    let explicit = Html::parse_document(&format!(
+        "{}{}{}{}",
+        &source[..first.start()],
+        tag.as_str(),
+        &source[first.start()..tag.start()],
+        &source[tag.end()..]
+    ));
+    explicit.errors.is_empty()
+        && explicit.quirks_mode == html.quirks_mode
+        && preorder(&explicit).eq(preorder(html))
+}
+
 fn implied_row_starts(html: &Html, source: &str) -> bool {
     // HTML §13.2.6.4 inserts a row when a cell starts in a table body.
     // The second parse checks the insertion. Selectors use the original DOM.
@@ -705,6 +735,14 @@ impl<'a> Document<'a> {
         })
     }
 
+    pub fn loading_image(&self) -> Option<usize> {
+        // A style edit would rebuild the box from markup that still lacks src.
+        match self.actions.as_slice() {
+            [ScriptAction::LoadImage { index, .. }, ScriptAction::Check { .. }] => Some(*index),
+            _ => None,
+        }
+    }
+
     pub fn harness_log(&self) -> Option<usize> {
         self.elements
             .iter()
@@ -733,7 +771,7 @@ impl<'a> Document<'a> {
             calls: 0,
             ahem: AhemLoad::Unavailable,
             inline_call: false,
-            constructed: 0..0,
+            constructed: Default::default(),
             html: Cow::Borrowed(html),
         };
         let mut stack = vec![(html.root_element(), 1)];
@@ -781,7 +819,11 @@ impl<'a> Document<'a> {
                 script_characters(value)?;
                 match parse_script(value) {
                     Ok((when, found, is_setup)) => {
-                        if found.is_empty() || is_setup || when.installs_load_handler() {
+                        if name == "img"
+                            || found.is_empty()
+                            || is_setup
+                            || when.installs_load_handler()
+                        {
                             return Err("script event handler".into());
                         }
                         let handler = if when.waits_for_fonts() {
@@ -796,7 +838,12 @@ impl<'a> Document<'a> {
                             if onload_fn.is_some() {
                                 return Err("script event handler".into());
                             }
-                            onload_fn = Some(fn_call);
+                            let image = if name == "img" {
+                                Some(element.attr("id").ok_or("script event handler")?)
+                            } else {
+                                None
+                            };
+                            onload_fn = Some((fn_call, image));
                         } else {
                             return Err(e);
                         }
@@ -884,6 +931,7 @@ impl<'a> Document<'a> {
             0 => (),
             1 if quirks => (),
             1 if redundant_tag(html, source) => (),
+            1 if implied_body_load(html, source) => (),
             n if n == HARNESS.len() && harness_after_head(html, source) => (),
             _ if implied_row_starts(html, source) => (),
             _ => return Err("HTML parse error".into()),
@@ -903,10 +951,10 @@ impl<'a> Document<'a> {
             }
             _ => None,
         };
-        if let Some((tree, selectors, range)) = constructed {
+        if let Some((tree, selectors, construction)) = constructed {
             result.push(tree.root_element(), None);
             result.html = Cow::Owned(tree);
-            result.constructed = range;
+            result.constructed = construction;
             inline_time = Some(When::Here);
             calls.push(Call {
                 selectors,
@@ -935,8 +983,14 @@ impl<'a> Document<'a> {
                 {
                     return Err("script".into());
                 }
-                result.inline_call = true;
-                let parsed = mutations::flex::before_load(&source, &result)
+                let image = if !font_sheet {
+                    mutations::image::before_load(&source, &result)
+                } else {
+                    None
+                };
+                result.inline_call = image.is_none();
+                let parsed = image
+                    .or_else(|| mutations::flex::before_load(&source, &result))
                     .or_else(|| match found.as_slice() {
                         [Call {
                             selectors,
@@ -946,7 +1000,19 @@ impl<'a> Document<'a> {
                     })
                     .ok_or("script")?;
                 (When::Load, parsed)
-            } else if let Some(handler) = onload_fn {
+            } else if let Some((handler, Some(id))) = onload_fn {
+                if !in_body
+                    || last_layout_input != Some(script_index)
+                    || setup
+                    || style_change_loaded
+                    || font_sheet
+                {
+                    return Err("script".into());
+                }
+                let parsed =
+                    mutations::image::on_load(&source, &result, id, &handler).ok_or("script")?;
+                (When::Load, parsed)
+            } else if let Some((handler, None)) = onload_fn {
                 let parsed =
                     mutations::parse_script(body, Some(&handler), style_change_loaded, &result)?;
                 let when = if handler.waits_fonts {

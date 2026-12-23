@@ -3,7 +3,7 @@ use crate::control_emission::{choose, pick};
 use crate::events::Template;
 use crate::{active, plan::Plan};
 use exact_plan::{bytecode::Instruction, Opcode, Operand, Stdlib};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Drawing arguments participate in binding dependencies. The delivery and
 /// cold patch predicates below still keep the drawing hooks in the runtime.
@@ -83,9 +83,26 @@ pub(crate) fn has_cold_interactive_handlers(plan: &Plan) -> bool {
     })
 }
 
+// Use the complete alternative so pruning leaves specialized definitions intact.
+fn definition(signature: &str) -> &'static str {
+    let source = include_str!("mutation.js");
+    let start = source.find(signature).expect("mutation helper");
+    source[start..]
+        .split_once("/*}else{*/")
+        .expect("end of mutation helper")
+        .0
+}
+
+fn decoders(plan: &Plan) -> [(&'static str, bool); 2] {
+    [
+        ("scalar", plan.facts.scalar_decoder.get()),
+        ("array", plan.facts.array_decoder.get()),
+    ]
+}
+
 /// Prune dead empty-resource loops and unused queue/parallel mutation branches inside the
 /// single transactional runtime (matching LLP 1172.011 E16).
-pub(crate) fn prune_dead_mutation_runtime(
+pub(crate) fn prune_runtime(
     plan: &Plan,
     development: bool,
     delivery: bool,
@@ -112,16 +129,6 @@ pub(crate) fn prune_dead_mutation_runtime(
     }
     let newest_only = newest_only_no_resources(plan, development);
 
-    // Remove whole functions before their call sites. Use the complete alternative
-    // from the template so a specialized definition in the runtime stays intact.
-    let definition = |signature: &str| {
-        let source = include_str!("mutation.js");
-        let start = source.find(signature).expect("mutation helper");
-        source[start..]
-            .split_once("/*}else{*/")
-            .expect("end of mutation helper")
-            .0
-    };
     for dead in [
         definition("function reconcile("),
         "function gates(){const before=resources.map(r=>r.enabled);let changed;do{changed=false;for(const r of resources){const enabled=r.gate();if(enabled!==r.enabled){r.enabled=enabled;r.pending=enabled;r.failed=false;r.failure=null;changed=true;}}}while(changed);resources.forEach((r,index)=>{if(!r.enabled){r.pending=false;r.failed=false;r.failure=null;r.active=null;}else if(r.enabled!==before[index]||forced.has(index)){r.pending=true;r.failed=false;r.failure=null;r.active={resource:index,request:r.request(),forced:forced.has(index)||before[index]===false};}});forced.clear();}",
@@ -217,13 +224,10 @@ pub(crate) fn prune_dead_mutation_runtime(
         }
     }
 
-    // Drop decoders with no calls outside their own declaration.
-    for (call, signature) in [
-        ("scalar(", "function scalar("),
-        ("array(", "function array("),
-    ] {
-        if runtime.matches(call).nth(1).is_none() {
-            runtime = runtime.replace(definition(signature), "");
+    // The mutation table can be a decoder's only caller.
+    for (name, used) in decoders(plan) {
+        if !used {
+            runtime = runtime.replace(definition(&format!("function {name}(")), "");
         }
     }
     runtime
@@ -311,38 +315,36 @@ pub(crate) fn cold_rows(plan: &Plan, census: &crate::census::Census) -> bool {
 
 /// The transactional cold patch skips binding the original readers and references.
 pub(crate) fn cold_patch_eligible(plan: &Plan, census: &crate::census::Census) -> bool {
-    let scope_ok = plan.facts.tx_split || !census.split_regions && fast_scopes(plan);
-    // A parameter shell or a path shared by several queries can open
-    // with different row values from the ones in its static markup.
-    let reads_url = !census.literal_regions
-        && plan
-            .facts
-            .cold_region
-            .as_ref()
-            .is_some_and(|cold| cold.has_url);
-    scope_ok
-        && !reads_url
+    let facts = &plan.facts;
+    (facts.tx_split || !census.split_regions && fast_scopes(plan))
+        && (census.literal_regions || facts.cold_region.as_ref().is_none_or(|cold| !cold.has_url))
         && !crate::projection::nodes::scoped_ids(plan)
         && !crate::web_persist::has_persisted_slots(plan)
         && !crate::leaf_updates::enabled(plan)
 }
 
+/// Whether a cold `tx_split` document can leave out the rows of its static subtrees.
+/// The cold patch is the only one that reads such a row. Any other patch needs the full rows,
+/// so this must hold before the view is printed. A template in `regions/<hash>.js` builds its
+/// nodes and always needs the full rows.
+pub(crate) fn keeps_static(plan: &Plan, census: &crate::census::Census) -> bool {
+    plan.facts.tx_split
+        && !census.development
+        && !census.region_template
+        && plan.resources.is_empty()
+        && !crate::list_window::enabled(plan)
+        && !crate::resource::range_rows::own_patch(plan)
+        && cold_rows(plan, census)
+        && cold_patch_eligible(plan, census)
+        && plan.view_nodes().all(|(id, _)| {
+            crate::mode::attached_children(plan, exact_plan::NodesId(id as u32)).is_empty()
+        })
+}
+
 /// True when node `id` in a cold `tx_split` document is a maximal static-pure subtree whose
 /// entire ancestry from the cold route root is unconditionally mounted.
-/// Never fires inside `regions/<hash>.js` sibling/constructible templates (`region_template`).
-pub(crate) fn is_unconditional_static_keep(
-    plan: &Plan,
-    id: usize,
-    development: bool,
-    region_template: bool,
-) -> bool {
-    // Windowed lists hydrate through the ordinary patcher, which needs full rows.
-    if !plan.facts.tx_split
-        || development
-        || region_template
-        || !plan.resources.is_empty()
-        || crate::list_window::enabled(plan)
-    {
+pub(crate) fn is_unconditional_static_keep(plan: &Plan, id: usize) -> bool {
+    if !plan.facts.keeps_static.get() {
         return false;
     }
     let node = plan.node(exact_plan::NodesId(id as u32));
@@ -548,20 +550,16 @@ function routeShape(v){{return Object.defineProperties(v,{{stack:{{get(){{return
         String::new()
     };
     let restore_router = choose(expanded, "routeShape(start.router)", "start.router");
-    let url_encode = if plan
+    let parameters = plan
         .routes
         .iter()
-        .any(|r| plan.str(r.pattern).contains(':'))
-    {
-        include_str!("route-url-encode.js").trim()
-    } else {
-        ""
-    };
+        .any(|r| plan.str(r.pattern).contains(':'));
+    let url_encode = pick(parameters, include_str!("route-url-encode.js").trim());
     Ok(format!(
         "{scope_key}{url_encode}{tabs_helpers}\
 const navigation=globalThis.navigation||{{currentEntry:{{key:'0',index:0,getState:()=>history.state}},entries(){{return[this.currentEntry]}},updateCurrentEntry(o){{history.replaceState(o.state,'')}},addEventListener(t,f){{t=='currententrychange'&&addEventListener('popstate',()=>f({{navigationType:'traverse'}}))}},removeEventListener(){{}},traverseTo(){{}}}};\
 const historyEntry=()=>navigation.currentEntry;\
-let record,writing,published,traversing,publishing=0{revision},navMod,navLoad,routeMove,routeCommitFn,routeScrollRestore;\
+let record,writing,published,traversing,publishing=0{revision},navMod,navLoad,routeMove,routeCommitFn;\
 let routeHref=r=>{{{external}if(typeof r!='string'||/\\p{{Cc}}/u.test(r)||(r=r.replace(/^ +| +$/g,''),/^[/\\\\]{{2}}|^(?!(?:https?|mailto|tel):)[^/?#\\\\:]*:/i.test(r)))throw Error('Unsafe href');return /^[/\\\\]/.test(r)?r.replace(/^[^?]*/,p=>p.replace(/\\\\/g,'/')):r;}};\
 const current=()=>record??=readRecord();\
 function readRecord(){{const s=historyEntry().getState();if(!s)return {{}};if(typeof s.scope==='string'&&s.scope.startsWith(scopeKey))return s;const {{scope,router,visitState,focus,focusVisit,focusFrame,scroll,kept,...host}}=s;return host;}}\
@@ -698,7 +696,7 @@ pub(crate) fn cold_nav_intercept(plan: &Plan) -> Result<String, String> {
     let external = crate::routes::external_guard(plan, "a");
     Ok(format!(
         "function routeInput(raw,owner){{{action}turn(()=>{{nav=routeMove('go',nav,raw)}});}}\
-function regionRunLink(event,url,a){{{owner_expr}const guess=regionUrlMap[url.pathname];return (async()=>{{const seq=++regionNavSeq;traversing='link';try{{const [nm]=await Promise.all([loadNav(),guess?regionLoad(guess):null]);event.signal.throwIfAborted();if(seq!==regionNavSeq)return;await nm.handleLink(event,url,owner,seq);}}catch(error){{if(!event.signal.aborted)location.assign(event.destination.url);}}finally{{traversing=false;routeScrollRestore?.(false);}}}})();}}\
+function regionRunLink(event,url,a){{{owner_expr}const guess=regionUrlMap[url.pathname];return (async()=>{{const seq=++regionNavSeq;traversing='link';try{{const [nm]=await Promise.all([loadNav(),guess?regionLoad(guess):null]);event.signal.throwIfAborted();if(seq!==regionNavSeq)return;await nm.handleLink(event,url,owner,seq);}}catch(error){{if(!event.signal.aborted)location.assign(event.destination.url);}}finally{{traversing=false;}}}})();}}\
 function regionEntryChange(e){{if(navMod)return navMod.onEntryChange(e);if(writing){{writing=false;return;}}record=null;if(e.navigationType!=='traverse')return;const seq=++regionNavSeq,guess=regionUrlMap[location.pathname];Promise.all([loadNav(),guess?regionLoad(guess):null]).then(([nm])=>{{if(seq===regionNavSeq&&!hidden)nm.onEntryChange(e);}},()=>{{if(seq===regionNavSeq&&!hidden)location.reload();}});}}\
 navigation.addEventListener('navigate',event=>{{if(publishing||!r.isConnected||!event.canIntercept||event.hashChange||event.downloadRequest!==null||!['push','replace'].includes(event.navigationType))return;\
 const a=event.sourceElement?.closest('a');if(a?.matches('{native}'))return;\
@@ -781,14 +779,6 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
     // Use local `_routeMove` inside `onEntryChange` and elsewhere in nav module.
     tail_part = tail_part.replace("routeMove(", "_routeMove(");
 
-    let scroll_assign = pick(
-        tail_part.contains("function routeScrollRestore("),
-        "routeScrollRestore=_routeScrollRestore;",
-    );
-    if !scroll_assign.is_empty() {
-        tail_part = tail_part.replace("routeScrollRestore(", "_routeScrollRestore(");
-    }
-
     let href_code = crate::routes::href_helper(plan)?.replacen(
         "function routeHref(",
         "function _routeHref(",
@@ -797,7 +787,7 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
 
     Ok(format!(
         "(()=>{{{codec_part}{local_decls}{move_part}{write_record_part}{stamp_part}{tail_part}{href_code}\
-routeMove=_routeMove;routeHref=_routeHref;routeCommitFn=_routeCommit;{scroll_assign}\
+routeMove=_routeMove;routeHref=_routeHref;routeCommitFn=_routeCommit;\
 return {{async handleLink(event,url,owner,seq){{let destination;try{{destination=routeURL(url.pathname+url.search).url;}}catch(error){{event.preventDefault?.();routeInput(url.pathname+url.search,owner);return;}}const target=routeURL(destination).row.name;await regionLoad(target);event.signal.throwIfAborted();if(seq!==regionNavSeq)return;routeInput(destination,owner);}},onEntryChange}};}})()"
     ))
 }
@@ -833,8 +823,7 @@ pub(crate) fn literal_url_map_json(plan: &Plan) -> String {
 pub(crate) fn prune_constant_record_fields(
     plan: &Plan,
     runner: &exact_core_engine::DevStyleSnapshot,
-    folded: &mut std::collections::BTreeMap<u32, String>,
-    js_value: fn(&exact_plan::Value) -> Option<String>,
+    folded: &mut BTreeMap<u32, String>,
 ) {
     if !plan.facts.tx_split || plan.facts.route_arms.is_none() || folded.is_empty() {
         return;
@@ -858,13 +847,9 @@ pub(crate) fn prune_constant_record_fields(
     }
 
     let mut seen_derives = BTreeSet::new();
-    let mut used_fields: std::collections::BTreeMap<u32, BTreeSet<usize>> =
-        std::collections::BTreeMap::new();
+    let mut used_fields = BTreeMap::<u32, BTreeSet<usize>>::new();
     let mut escaped = BTreeSet::new();
-    let mut cursor = 0usize;
-    while cursor < queue.len() {
-        let code = queue[cursor];
-        cursor += 1;
+    while let Some(code) = queue.pop() {
         let Ok(ops) = crate::plan::decode(plan, code) else {
             return;
         };
@@ -873,61 +858,44 @@ pub(crate) fn prune_constant_record_fields(
                 continue;
             }
             let did = ins.args[0] as u32;
-            if folded.contains_key(&did) {
-                match ops.get(idx + 1) {
-                    Some(next) if next.op == Opcode::Field => {
-                        used_fields
-                            .entry(did)
-                            .or_default()
-                            .insert(next.args[0] as usize);
-                    }
-                    _ => {
-                        escaped.insert(did);
-                    }
+            if !folded.contains_key(&did) {
+                if seen_derives.insert(did) {
+                    queue.extend(plan.derives.get(did as usize).map(|d| d.body));
                 }
-            } else if seen_derives.insert(did) {
-                if let Some(d) = plan.derives.get(did as usize) {
-                    queue.push(d.body);
-                }
+            } else if let Some(next) = ops.get(idx + 1).filter(|op| op.op == Opcode::Field) {
+                let field = next.args[0] as usize;
+                used_fields.entry(did).or_default().insert(field);
+            } else {
+                escaped.insert(did);
             }
         }
     }
 
-    let ids: Vec<u32> = folded.keys().copied().collect();
-    for did in ids {
+    use crate::resource::js_value;
+    use exact_plan::Value;
+    for (did, used) in used_fields {
         if escaped.contains(&did) {
             continue;
         }
-        let Some(used) = used_fields.get(&did) else {
-            continue;
-        };
-        if used.is_empty() {
-            continue;
-        }
         let name = plan.str(plan.derives[did as usize].name);
-        let Some(exact_plan::Value::Record(fields)) = runner.derive(name) else {
+        let Some(Value::Record(fields)) = runner.derive(name) else {
             continue;
         };
-        if fields.len() < 2 || used.len() >= fields.len() {
+        if used.len() >= fields.len() {
             continue;
         }
-        let pruned = exact_plan::Value::Record(
-            fields
-                .iter()
-                .enumerate()
-                .map(|(i, v)| {
-                    if used.contains(&i) {
-                        v.clone()
-                    } else {
-                        exact_plan::Value::Number(0.0)
-                    }
-                })
-                .collect(),
-        );
-        if let Some(lit) = js_value(&pruned) {
-            if folded.get(&did).is_some_and(|prev| lit.len() < prev.len()) {
-                folded.insert(did, lit);
+        let fields = fields.iter().enumerate().map(|(i, value)| {
+            if used.contains(&i) {
+                value.clone()
+            } else {
+                Value::Number(0.0)
             }
+        });
+        let literal = folded.get_mut(&did).unwrap();
+        if let Some(shorter) =
+            js_value(&Value::Record(fields.collect())).filter(|s| s.len() < literal.len())
+        {
+            *literal = shorter;
         }
     }
 }
@@ -1087,6 +1055,7 @@ pub(crate) fn emit_source_tables(
 pub(crate) fn emit_sibling_mutation_registration(
     plan: &Plan,
     census: &mut crate::census::Census,
+    common: &BTreeSet<String>,
 ) -> Result<String, String> {
     if !newest_only_no_resources(plan, false) || plan.mutations.len() <= 1 {
         return Ok(String::new());
@@ -1107,11 +1076,18 @@ pub(crate) fn emit_sibling_mutation_registration(
         let then_fn = mutation_handler(plan, census, m);
         muts.push(format!("[{m},v=>{dec},{then_fn}]"));
     }
-    Ok(format!(
+    let mut registration = format!(
         "regionRegisterMutations([{}],[{}]);",
         srcs.join(","),
         muts.join(",")
-    ))
+    );
+    // A route can open from any document, including one with no mutation handlers.
+    for (name, used) in decoders(plan) {
+        if used && !common.contains(name) {
+            registration.push_str(definition(&format!("function {name}(")));
+        }
+    }
+    Ok(registration)
 }
 
 #[cfg(test)]

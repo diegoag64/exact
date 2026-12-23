@@ -408,6 +408,8 @@ Open a sheet in a visible `WKWebView` and read all four `exactViewport()` edges 
 
 On Duo, UIKit reported 2⅔ points at the top of the web view. CSS supplied 2.6666667461395264 pixels. Reading the laid out box returned 2.65625. Using the box to observe changes and reading the CSS input directly preserved the CSS value (LLP 1263.000 D2).
 
+In Chromium 159, mount Duo Lab’s Native Views web provider in a 951 × 320 viewport. Hold its 375 × 160 frame at (250, 80), entirely inside the safe region. Override the document’s top, right, bottom and left insets with 11, 84, 34 and 0 CSS pixels, then move the 84 pixels from right to left. The embedded page’s computed padding and readout followed all four document edges. Its bounds and time origin stayed fixed. A page’s `env()` reading can therefore be nonzero even when the frame has no local overlap. Measure the containing box separately for local clearance (LLP 1263.000 D2).
+
 ### R60. A local AppKit reader under an obstruction
 
 In a 130-point reader with a 40-point bottom safe area, WebKit reported no obscured content and a fixed footer ended at 130. Passing the reader’s inset to WebKit moved the footer to 90 without changing the frame. Placing the frame ten points above a window edge with 50 points of clearance gave the same result. After a width change, reducing the overlap from 40 to 20 gave a 20-point difference between `100lvh` and `100svh`.
@@ -1075,6 +1077,14 @@ Exercise that sequence with a 690-point document and a 564-point list. The 230-p
 Record the inner display as the Duo simulator opens from 466 to 951 points on iOS 27.2. Open Info on Mount Fuji and fold the inspector into a sheet first. Repeat with the field from R133 focused. In three release recordings, an empty sheet covered the detail for 159 milliseconds with the keyboard closed and 160 and 155 milliseconds while editing. A separate trace showed the navigation stack already empty while its presentation container remained in the window for another 278 milliseconds.
 
 Check the outgoing container when the inspector takes the page, before waiting for the split transition to finish. Leaving that container visible failed the check on both the SE and Duo simulators. With the dismissing surface hidden, all three repeat recordings showed the detail as soon as the inner display lit up. Both edits kept 44 points of clearance and accepted another digit without a tap.
+
+### R135. Which page owns a fold during search over Map?
+
+On the Duo simulator with iOS 27.2, open Map, show badges and type `e` in the sidebar. Fold from 951 points to 466, then reopen. With the selected visit on top, the fold lost the field, keyboard and results. Keeping the list visible alone still left the input gate on Map. Projecting the search source for input and keeping the primary in the split let the field accept `u` while folded and `r` on reopening without another tap. The field measured 362 and 587 points respectively. Alps began 40⅓ points below the list origin in each size.
+
+Test both orders of the bounds and entry changes. UIKit can still own the secondary after its parent disappears. Restoring Map on that outgoing stack can give two navigation bars the same item. Moving the primary out of the collapsed split can lose the keyboard or turn the return to the source into Back.
+
+In separate release runs, tapping Alps while folded opened its detail and reopening kept it in front. Closing search while folded returned to Map with badges open. The map filled the window after reopening. Its button stayed 29 points from the safe right edge and 16 from the safe bottom edge in both sizes.
 
 ## Confidence and exit criteria
 

@@ -68,8 +68,32 @@ pub(super) unsafe fn jump(field: &Control, at: usize) -> Result<()> {
 }
 
 impl Window {
+    pub(super) unsafe fn prepare_format(&self, popup: HMENU) -> Result<()> {
+        self.format_target.set(None);
+        if popup.is_invalid() || popup != GetSubMenu(GetMenu(self.hwnd), 1) {
+            return Ok(());
+        }
+        let mut enabled = MF_GRAYED;
+        if let Some(field) = self.field(GetFocus()) {
+            if !self.closing() && field.prepare_command(self)? {
+                let store = field.store();
+                if !store.is_read_only() && store.markdown()?.is_some() {
+                    self.format_target.set(store.edit_target());
+                    enabled = MF_ENABLED;
+                }
+            }
+        }
+        for (id, _) in Control::markdown_commands() {
+            let _ = EnableMenuItem(popup, id, MF_BYCOMMAND | enabled);
+        }
+        Ok(())
+    }
+
     pub(super) unsafe fn document_key(&self, msg: &MSG) -> Result<bool> {
-        if !button::control_key(msg) {
+        if msg.message != WM_KEYDOWN
+            || GetKeyState(VK_CONTROL.0.into()) >= 0
+            || GetKeyState(VK_MENU.0.into()) < 0
+        {
             return Ok(false);
         }
         let key = VIRTUAL_KEY(msg.wParam.0 as u16);
@@ -89,7 +113,7 @@ impl Window {
     }
 
     pub(super) unsafe fn document_command(&self, key: VIRTUAL_KEY) -> Result<()> {
-        let target = self.edit_target.take();
+        let target = self.format_target.take();
         if self.closing() || self.picker.active() {
             return Ok(());
         }
@@ -124,8 +148,11 @@ impl Window {
             jump(&field, at)?;
         } else if key == VK_H {
             if field.prepare_command(self)? && !self.closing() {
-                let dialog = self.find.get_or_init(Default::default);
-                dialog.start(self, &field, find::Action::Replace)?;
+                self.find.get_or_init(Default::default).start(
+                    self,
+                    &field,
+                    find::Action::Replace,
+                )?;
             }
         } else if (matches!(key, VK_N | VK_O)
             || cfg!(feature = "note-search") && matches!(key, FIND_NOTES | OPEN_FOLDER))
@@ -142,9 +169,14 @@ impl Window {
                 _ => None,
             };
             if let Err(error) = crate::files::open_window(arg.map(AsRef::as_ref)) {
-                self.warn(w!("Could not open the file picker"), &error.to_string());
+                MessageBoxW(
+                    Some(self.hwnd),
+                    &HSTRING::from(error.to_string()),
+                    w!("Could not open the file picker"),
+                    MB_OK | MB_ICONWARNING,
+                );
             }
-        } else if let Some((_, target)) = target.filter(|(hwnd, _)| *hwnd == field.hwnd) {
+        } else if let Some(target) = target {
             field.finish_input(self)?;
             field.format_selection(self, key.0.into(), target)?;
         }
@@ -176,19 +208,23 @@ impl Picker {
                 Ok(Some(path)) if !window.closing() => return window.post(Event::SaveAs(path)),
                 Ok(_) => (),
                 Err(error) => {
-                    window.warn(w!("Could not choose a file"), &error);
+                    MessageBoxW(
+                        Some(window.hwnd),
+                        &HSTRING::from(error),
+                        w!("Could not choose a file"),
+                        MB_OK | MB_ICONWARNING,
+                    );
                 }
             }
         }
         self.active.set(false);
         if let Some(error) = self.deferred.take() {
-            window.warn(w!("Could not save"), &error);
+            Notice::warn(window, &error);
         }
         Ok(())
     }
 }
 
-#[derive(Default)]
 pub(super) struct Saves {
     name: Option<String>,
     deadline: Option<Instant>,
@@ -213,7 +249,12 @@ impl Saves {
         form: &mut Form,
         file: Option<crate::files::Document>,
     ) -> std::result::Result<Self, String> {
-        let mut saves = Self::default();
+        let mut saves = Self {
+            name: None,
+            deadline: None,
+            failed: false,
+            notice: None,
+        };
         if let Some(file) = file {
             use crate::files::Document;
             let path = match file {
@@ -251,6 +292,10 @@ impl Saves {
             self.deadline = Some(Instant::now() + Duration::from_millis(400));
             self.report(None, Kind::Save);
         }
+    }
+
+    pub fn expedite(&mut self) {
+        self.deadline = self.deadline.map(|_| Instant::now());
     }
 
     pub fn wait(&self) -> Option<Duration> {
@@ -321,14 +366,16 @@ impl Saves {
     }
 }
 
-impl Window {
-    unsafe fn warn(&self, title: windows_core::PCWSTR, error: &str) {
-        let message = HSTRING::from(error);
-        MessageBoxW(Some(self.hwnd), &message, title, MB_OK | MB_ICONWARNING);
-    }
-}
-
 impl Notice {
+    unsafe fn warn(window: &Window, error: &str) {
+        MessageBoxW(
+            Some(window.hwnd),
+            &HSTRING::from(error),
+            w!("Could not save"),
+            MB_OK | MB_ICONWARNING,
+        );
+    }
+
     pub unsafe fn show(&self, window: &Window) -> Result<()> {
         SetWindowTextW(window.hwnd, &HSTRING::from(self.title.as_str()))?;
         // The modal picker pumps messages. Keep the latest save result until
@@ -338,7 +385,7 @@ impl Notice {
             window.picker.deferred.take();
             if !retry {
                 if let Some(error) = &self.error {
-                    window.warn(w!("Could not save"), error);
+                    Self::warn(window, error);
                 }
                 return Ok(());
             }
@@ -349,21 +396,30 @@ impl Notice {
         let Some(error) = &self.error else {
             return Ok(());
         };
-        let close = matches!(self.kind, Kind::Close);
-        let message = if close {
+        if matches!(self.kind, Kind::Close) {
             window.shutdown.set(Shutdown::Open);
-            format!("{error}\n\nChoose No to keep editing.\n\nDiscard unsaved edits and close?")
-        } else if !window.closing() {
-            format!("{error}\n\nSave under a new name and continue editing the new file?")
-        } else {
-            return Ok(());
-        };
-        let flags = MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING;
-        let text = HSTRING::from(message);
-        if MessageBoxW(Some(window.hwnd), &text, w!("Could not save"), flags) == IDYES {
-            if close {
+            let message = format!(
+                "{error}\n\nChoose No to keep editing.\n\nDiscard unsaved edits and close?"
+            );
+            if MessageBoxW(
+                Some(window.hwnd),
+                &HSTRING::from(message),
+                w!("Could not save"),
+                MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+            ) == IDYES
+            {
                 PostQuitMessage(0);
-            } else {
+            }
+        } else if !window.closing() {
+            let message =
+                format!("{error}\n\nSave under a new name and continue editing the new file?");
+            if MessageBoxW(
+                Some(window.hwnd),
+                &HSTRING::from(message),
+                w!("Could not save"),
+                MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+            ) == IDYES
+            {
                 window.picker.choose(window, None)?;
             }
         }

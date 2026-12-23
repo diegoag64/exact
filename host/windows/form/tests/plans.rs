@@ -592,13 +592,13 @@ fn seeded_menu_only_app_routes_standard_placements() {
         let mut form = plan.open((640, 480)).unwrap();
         let page = form.stage().unwrap();
         assert!(page.buttons.is_empty());
-        let (id, group, label, key) = &page.menu.as_ref().unwrap()[0];
+        let item = &page.menu.as_ref().unwrap()[0];
         assert_eq!(
-            (group.as_str(), label.as_str(), *key),
+            (item.placement.as_str(), item.title.as_str(), item.key),
             (dest, "Save", Some(b'S'))
         );
         form.present(page.painted).unwrap();
-        form.press(*id, page.revision).unwrap();
+        form.press(item.id, page.revision).unwrap();
         assert!(form
             .stage()
             .unwrap()
@@ -618,17 +618,17 @@ fn seeded_menu_press_reads_the_draft() {
     let mut form = load(&src).unwrap();
     let page = form.stage().unwrap();
     assert!(page.buttons.is_empty());
-    let Some([(id, group, label, key)]) = page.menu.as_deref() else {
+    let Some([item]) = page.menu.as_deref() else {
         panic!("expected one command")
     };
     assert_eq!(
-        (group.as_str(), label.as_str(), *key),
+        (item.placement.as_str(), item.title.as_str(), item.key),
         ("file", "Review", Some(b'S'))
     );
-    assert!(page.painted.controls.iter().all(|c| c.node != id.node));
+    assert!(page.painted.controls.iter().all(|c| c.node != item.id.node));
     let shown = page.revision;
     let mut doc = Document::new(page.fields[2].field, shown, "").unwrap();
-    assert!(form.press(*id, shown).is_err());
+    assert!(form.press(item.id, shown).is_err());
     form.present(page.painted).unwrap();
     form.edit(doc.replace(0..0, "4").unwrap().unwrap()).unwrap();
     let pending = form.stage().unwrap();
@@ -636,7 +636,7 @@ fn seeded_menu_press_reads_the_draft() {
         page.menu.as_ref().unwrap(),
         pending.menu.as_ref().unwrap()
     ));
-    form.press(*id, shown).unwrap();
+    form.press(item.id, shown).unwrap();
     assert!(form.present(pending.painted).unwrap());
     assert!(form
         .stage()
@@ -671,8 +671,8 @@ fn seeded_nested_menu_keeps_the_first_shortcut_and_page_order() {
     let Some([first, last]) = page.menu.as_deref() else {
         panic!("expected two menu commands")
     };
-    assert_eq!((first.2.as_str(), first.3), ("First", Some(b'S')));
-    assert_eq!((last.2.as_str(), last.3), ("Last", None));
+    assert_eq!((first.title.as_str(), first.key), ("First", Some(b'S')));
+    assert_eq!((last.title.as_str(), last.key), ("Last", None));
     let [button] = &page.buttons[..] else {
         panic!("expected one page button")
     };
@@ -803,7 +803,7 @@ fn seeded_one_runner_checks_every_plan_before_launch() {
     let profile = compile(include_str!("../app.contract"));
     assert!(AppPlan::decode(&profile, "/").is_err_and(|e| e.contains("plain text")));
     let image = compile("component Cover:\n  view:\n    image \"book.png\" aria-label=\"Book\"\n");
-    assert!(AppPlan::decode(&image, "/").is_err_and(|e| e.contains("Image")));
+    assert!(AppPlan::decode(&image, "/").is_err_and(|e| e.contains("picture")));
     let inactive = compile(
         r#"routes nav:
   home "/":

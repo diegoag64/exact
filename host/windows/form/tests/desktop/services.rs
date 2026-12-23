@@ -5,14 +5,6 @@ mod held;
 #[path = "reflow.rs"]
 mod reflow;
 use super::*;
-
-impl Window {
-    unsafe fn activate(&self, index: usize) {
-        if let Some(control) = self.children().fields.get(index) {
-            let _ = SetFocus(Some(control.hwnd));
-        }
-    }
-}
 use exact_windows_form::Form;
 use std::mem::ManuallyDrop;
 use windows::Win32::{System::Com::*, UI::TextServices::*};

@@ -20,12 +20,21 @@ pub(crate) struct Viewport {
 
 pub(crate) enum Event {
     Edit(Edit),
-    Submit(exact_windows_editor::Field, u64, u64),
-    Press(exact_windows_form::ButtonId, u64),
+    Submit {
+        field: exact_windows_editor::Field,
+        displayed: u64,
+        revision: u64,
+    },
+    Press {
+        button: exact_windows_form::ButtonId,
+        displayed: u64,
+    },
     Back,
     Paint(Viewport),
     #[cfg(feature = "documents")]
     Save,
+    #[cfg(feature = "documents")]
+    Deactivate,
     #[cfg(feature = "documents")]
     SaveAs(std::path::PathBuf),
     Close,
@@ -59,6 +68,12 @@ impl Queue {
             },
             rx,
         )
+    }
+
+    #[cfg(feature = "field-drop")]
+    pub fn accepts_drop(&self) -> bool {
+        // A bounded insert fits in an empty backlog even if the channel is full.
+        self.waiting.is_empty()
     }
 
     fn offer(&self, event: Event) -> Result<Option<Event>, &'static str> {

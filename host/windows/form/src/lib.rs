@@ -25,14 +25,6 @@ pub struct ButtonId {
     pub node: u32,
 }
 
-fn button_id(session: u64, node: u32, generation: u32) -> ButtonId {
-    ButtonId {
-        session,
-        generation,
-        node,
-    }
-}
-
 pub struct Button {
     pub id: ButtonId,
     pub index: usize,
@@ -67,8 +59,18 @@ impl Label {
     }
 }
 
-/// Displayed button, destination, accessible caption and optional Control key.
-pub type Menu = Arc<[(ButtonId, String, String, Option<u8>)]>;
+/// A button that the window lists in its menu bar instead of on the page.
+#[cfg(feature = "apps")]
+pub struct MenuItem {
+    pub id: ButtonId,
+    pub placement: String,
+    pub title: String,
+    /// The letter that runs the command together with Control.
+    pub key: Option<u8>,
+}
+
+#[cfg(feature = "apps")]
+pub type Menu = Arc<[MenuItem]>;
 
 pub struct Page {
     #[cfg(feature = "apps")]
@@ -109,7 +111,8 @@ pub struct Form {
     buttons: Vec<(ButtonId, usize, u64)>,
     #[cfg(feature = "apps")]
     menu: Option<Menu>,
-    regions_at: Option<u64>,
+    conditional: bool,
+    mounted: Option<u64>,
     shown: Option<u64>,
     desired: ((u32, u32), f32),
     text_scale: f32,
@@ -124,25 +127,38 @@ impl FormPlan {
         #[cfg(windows)]
         let measure = exact_windows::LabelMeasurer::new().map_err(|e| e.to_string())?;
         #[cfg(windows)]
-        let metrics = Box::new(measure.clone());
-        #[cfg(windows)]
-        let host = FormHost::boot_measured(self.plan, url, (), (), size, admit::LINKS, metrics)?;
+        let host = FormHost::boot_measured(
+            self.plan,
+            url,
+            (),
+            (),
+            size,
+            admit::LINKS,
+            Box::new(measure.clone()),
+        )?;
         #[cfg(not(windows))]
         let host = FormHost::boot_product(self.plan, url, (), (), size, admit::LINKS)?;
         // The engine has evaluated every root slot, even for fields in hidden branches.
         for name in self.computed_inputs {
             admit::check_input(host.root_string(&name).ok_or("expected a string state")?)?;
         }
-        // Fixed forms admit only literal placements, captions and shortcuts.
+        // Admission allows only literal placements, captions and shortcuts,
+        // so the commands of the first frame stay right.
         #[cfg(feature = "apps")]
         let menu = has_menu.then(|| {
             let session = host.snapshot().header.session;
-            host.commands(admit::shortcut)
-                .into_iter()
-                .filter(|c| !c.placement.is_empty())
-                .map(|c| {
-                    let id = button_id(session, c.node, c.generation);
-                    (id, c.placement, c.title, c.keys.first().copied())
+            let placed = host.commands(admit::shortcut).into_iter();
+            placed
+                .filter(|command| !command.placement.is_empty())
+                .map(|command| MenuItem {
+                    id: ButtonId {
+                        session,
+                        generation: command.generation,
+                        node: command.node,
+                    },
+                    placement: command.placement,
+                    title: command.title,
+                    key: command.keys.first().copied(),
                 })
                 .collect()
         });
@@ -156,12 +172,13 @@ impl FormPlan {
             buttons: Vec::new(),
             #[cfg(feature = "apps")]
             menu,
-            regions_at: None,
+            conditional,
+            mounted: None,
             shown: None,
             desired: (size, 1.),
             text_scale: 1.,
         };
-        form.mount(conditional)?;
+        form.refresh()?;
         if !conditional && (form.fields.len() != self.fields || form.buttons.len() != self.buttons)
         {
             return Err("make every field and button visible at startup".into());
@@ -171,29 +188,31 @@ impl FormPlan {
 }
 
 impl Form {
-    fn conditional(&self) -> bool {
-        cfg!(feature = "apps") && self.regions_at.is_some()
-    }
-
     fn refresh(&mut self) -> Result<(), String> {
-        if self.conditional() && self.regions_at != Some(self.host.snapshot().header.revision) {
-            self.mount(true)?;
-        }
-        Ok(())
-    }
-
-    fn mount(&mut self, conditional: bool) -> Result<(), String> {
         let host = &self.host;
         let snap = host.snapshot();
         let header = &snap.header;
+        if self
+            .mounted
+            .is_some_and(|revision| !self.conditional || revision == header.revision)
+        {
+            return Ok(());
+        }
         let mut fields = Vec::new();
         let mut buttons = Vec::new();
         for node in snap.reading_order() {
             let row = snap.item(node).unwrap().node;
             if Kind::of(row.kind) == Some(Kind::Button) {
-                let id = button_id(header.session, node, row.generation);
-                let prior = self.buttons.iter().find(|b| b.0 == id);
-                let since = prior.map_or(header.revision, |b| b.2);
+                let id = ButtonId {
+                    session: header.session,
+                    generation: row.generation,
+                    node,
+                };
+                let since = self
+                    .buttons
+                    .iter()
+                    .find(|b| b.0 == id)
+                    .map_or(header.revision, |b| b.2);
                 buttons.push((id, fields.len() + buttons.len(), since));
             }
             if Kind::of(row.kind) != Some(Kind::Field) {
@@ -210,10 +229,13 @@ impl Form {
             }
             let meta = &host.companion().nodes[&node];
             let secure = meta.secure;
-            let prefs = meta.preferences.as_ref();
-            let read_only = prefs.is_some_and(|p| p.read_only);
-            let mode = prefs.and_then(|p| p.input_mode.as_deref());
-            let keyboard = mode.map(Keyboard::parse).transpose()?;
+            let read_only = meta.preferences.as_ref().is_some_and(|p| p.read_only);
+            let keyboard = meta
+                .preferences
+                .as_ref()
+                .and_then(|prefs| prefs.input_mode.as_deref())
+                .map(Keyboard::parse)
+                .transpose()?;
             if secure && meta.placeholder.is_some() {
                 return Err("omit the placeholder on password fields".into());
             }
@@ -246,7 +268,7 @@ impl Form {
         }
         self.fields = fields;
         self.buttons = buttons;
-        self.regions_at = conditional.then_some(header.revision);
+        self.mounted = Some(header.revision);
         Ok(())
     }
 
@@ -294,7 +316,7 @@ impl Form {
                 .fields
                 .iter()
                 .any(|m| m.field == field && m.since <= displayed)
-            && (!self.conditional()
+            && (!self.conditional
                 || self.host.live_generation(field.node).map(u64::from) == Some(field.generation))
     }
 
@@ -304,7 +326,7 @@ impl Form {
                 .buttons
                 .iter()
                 .any(|&(button, _, since)| button == id && since <= displayed)
-            && (!self.conditional() || self.host.live_generation(id.node) == Some(id.generation))
+            && (!self.conditional || self.host.live_generation(id.node) == Some(id.generation))
     }
 
     pub fn back(&mut self) -> Result<(), String> {
@@ -401,11 +423,14 @@ impl Form {
         let mut labels = Vec::new();
         let mut buttons = Vec::new();
         let mut mounts = self.fields.iter();
-        let session = snap.header.session;
         let painted = self.host.stage_with(|node, kind, area| {
             match kind {
                 Kind::Button => buttons.push(Button {
-                    id: button_id(session, node, snap.item(node).unwrap().node.generation),
+                    id: ButtonId {
+                        session: snap.header.session,
+                        generation: snap.item(node).unwrap().node.generation,
+                        node,
+                    },
                     index: fields.len() + buttons.len(),
                     area,
                     caption: snap.name(node).unwrap_or_default(),
@@ -430,14 +455,19 @@ impl Form {
                         let color = palette
                             .text_ink(snap, node)
                             .unwrap_or_else(|| palette.pick([0x000000ff, 0xffffffff]));
-                        let meta = self.host.companion().nodes.get(&node);
+                        let meta = self.host.companion().node(node);
                         // Only pre-wrap opts into paragraphs. Live summaries keep one line.
                         let wrap = display::paint::white_space(meta)
                             == exact_scene::text::WhiteSpace::PreWrap;
-                        let weight = match (wrap, meta.and_then(|m| m.paragraph)) {
-                            (true, Some(p)) if p.weight != 0 => p.weight,
-                            (false, _) if size >= 18. => 600,
-                            _ => 400,
+                        let weight = if wrap {
+                            meta.and_then(|m| m.paragraph)
+                                .map(|p| p.weight)
+                                .filter(|w| *w != 0)
+                                .unwrap_or(400)
+                        } else if size >= 18. {
+                            600
+                        } else {
+                            400
                         };
                         labels.push(Label {
                             weight,
@@ -476,22 +506,25 @@ impl Form {
         let mut painted = painted;
         #[cfg(feature = "apps")]
         if let Some(menu) = &self.menu {
-            // Both lists follow the same button order checked above.
+            // The menu lists its buttons in the order checked above.
             let mut placed = menu.iter().peekable();
-            buttons.retain_mut(|b| {
-                b.index -= menu.len() - placed.len();
-                placed.next_if(|item| item.0 == b.id).is_none()
+            buttons.retain_mut(|button| {
+                button.index -= menu.len() - placed.len();
+                placed.next_if(|item| item.id == button.id).is_none()
             });
             let mut placed = menu.iter().peekable();
-            painted
-                .controls
-                .retain(|c| placed.next_if(|item| item.0.node == c.node).is_none());
+            painted.controls.retain(|control| {
+                placed
+                    .next_if(|item| item.id.node == control.node)
+                    .is_none()
+            });
         }
         let (width, height) = self.size();
         let window = Rect {
+            x: 0,
+            y: 0,
             w: width as i32,
             h: height as i32,
-            ..Default::default()
         };
         let (content_height, offset) = match painted.scrollers.as_slice() {
             [] => (window.h, 0),

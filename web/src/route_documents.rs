@@ -118,7 +118,8 @@ pub(crate) fn project(
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
         let starting = timed();
-        let runner = plan.boot(url);
+        let ordinals = shared.tx_split && (pattern_shell || url_inputs::needed(plan));
+        let runner = plan.boot_document(url, ordinals);
         crate::finish_edit(
             starting,
             "boot route",
@@ -251,6 +252,8 @@ pub(crate) fn project(
                 let mut tx_doc = None;
                 if split {
                     projection_plan.facts.tx_split = true;
+                    projection_plan.facts.variable_address = shared.shells.contains(file)
+                        || crate::url_inputs::in_view(&projection_plan);
                     let arms = route_arms.as_ref().unwrap();
                     let (derives, has_reactive_each, has_cold_handlers) =
                         split_facts.get(arms).cloned().unwrap_or_else(|| {
@@ -408,11 +411,8 @@ pub(crate) fn project(
         }
         layout_css.push_str(html_css(pointer, HtmlCss::StyleElement).as_ref());
         layout_css.push_str(html_css(&page.part_style, HtmlCss::StyleElement).as_ref());
-        let sheets = if census.embed.is_none() && census.fragment.is_none() {
-            routes::split::sheet_style(plan)
-        } else {
-            ""
-        };
+        let whole = census.embed.is_none() && census.fragment.is_none();
+        let sheets = pick(whole, routes::split::sheet_style(plan));
         layout_css.push_str(sheets);
         layout_css.push_str(html_css(&page.animation_style, HtmlCss::StyleElement).as_ref());
         layout_css.push_str(html_css(&page.grouped_style, HtmlCss::StyleElement).as_ref());
@@ -468,7 +468,7 @@ pub(crate) fn project(
         } else {
             if page.boot.split.is_some() || page.boot.cold {
                 page.boot.cold &= viewport.is_empty();
-                page.boot.launch = !page.request_head.html.is_empty();
+                page.boot.launch = page.request_head.external;
                 census.boots.insert(file.clone(), page.boot);
             }
             output::open_document(

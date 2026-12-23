@@ -70,6 +70,7 @@ css/css-align/abspos/table-align-self-stretch.html	pass	8	1
 css/css-align/abspos/table-justify-self-stretch.html	pass	8	1
 css/css-align/baseline-rules/synthesized-baseline-inline-block-001.html	pass	3	1
 css/css-align/blocks/align-content-block-float-001.html	pass	4	1
+css/css-align/blocks/justify-self-block-in-inline.html	pass	2	1
 css/css-align/blocks/justify-self-htb-ltr-htb.html	pass	16	1
 css/css-align/blocks/justify-self-htb-ltr-vlr.html	pass	16	1
 css/css-align/blocks/justify-self-htb-ltr-vrl.html	pass	16	1
@@ -258,6 +259,7 @@ css/css-flexbox/percentage-size.html	pass	8	1
 css/css-flexbox/position-relative-percentage-top-001.html	pass	1	1
 css/css-flexbox/quirks-auto-block-size-with-percentage-item.html	pass	1	1
 css/css-flexbox/relayout-align-items.html	pass	2	1
+css/css-flexbox/relayout-image-load.html	pass	1	1
 css/css-flexbox/relayout-input.html	pass	2	1
 css/css-flexbox/stretch-after-sibling-size-change.html	pass	1	1
 css/css-flexbox/stretched-child-shrink-on-relayout.html	pass	6	1
@@ -576,12 +578,14 @@ css/css-sizing/intrinsic-size-fallback-video.html	pass	4	1
 css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html	pass	3	1
 css/css-sizing/keyword-sizes-for-intrinsic-contributions-002.html	pass	8	1
 css/css-sizing/min-max-width-contribution-box-sizing.html	pass	4	1
+css/css-sizing/percentage-height-replaced-content-in-auto-cb.html	pass	1	1
 css/css-sizing/percentage-min-width.html	pass	1	1
 css/css-sizing/replaced-keyword-max-width-contribution.html	pass	3	1
 css/css-sizing/replaced-min-width-greater-than-max-width.html	pass	1	1
 css/css-sizing/stretch/aspect-ratio-1.html	pass	4	1
 css/css-sizing/stretch/auto-margins-1.html	pass	2	1
 css/css-sizing/stretch/block-height-005.html	pass	4	1
+css/css-sizing/stretch/block-height-011.html	pass	8	1
 css/css-sizing/stretch/content-contribution-001.html	pass	5	1
 css/css-sizing/stretch/flex-basis-1.html	pass	5	1
 css/css-sizing/stretch/flex-item-height-001.html	pass	2	1

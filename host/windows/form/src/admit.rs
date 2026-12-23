@@ -1,21 +1,22 @@
 //! A field owns its value while mounted. Check every branch before launch.
 use exact_core_plan::{
-    native_tables::literal_string,
+    direct,
+    native_tables::node_has,
     vocab::{NodeType, PropId, StyleId},
     Links, StyleColumn,
 };
-use exact_plan::{BindingKind, EventKind, NodesRow, Plan};
+use exact_plan::{BindingKind, EventKind, NodesRow, Opcode, Plan};
 use std::collections::BTreeSet;
 
 pub(super) const LINKS: Links = Links {
     data: None,
     fetches: None,
-    regions: if APPS {
+    regions: if cfg!(feature = "apps") {
         exact_core_link::dynamic(StyleColumn::Neutral).regions
     } else {
         None
     },
-    routes: if APPS {
+    routes: if cfg!(feature = "apps") {
         Some(exact_core_plan::ROUTES)
     } else {
         None
@@ -36,8 +37,10 @@ impl AppPlan {
         let mut plan = decode_plan(bytes)?;
         // Inspect inactive branches too. A rejected form cannot fall
         // through to a display with no editor.
-        let editor = |n: NodesRow| n.node_type == NodeType::TextInput as u8;
-        let fields = plan.nodes.iter().any(editor);
+        let fields = plan
+            .nodes
+            .iter()
+            .any(|node| node.node_type == NodeType::TextInput as u8);
         if fields || has_menu(&plan) {
             match FormPlan::admit(plan, Entry::App(url)) {
                 Ok(form) => return Ok(Self::Form(Box::new(form))),
@@ -54,19 +57,22 @@ fn decode_plan(bytes: &[u8]) -> Result<Plan, String> {
         .map_err(|e| format!("rebuild with contract build --target windows: {e:?}"))
 }
 
-const APPS: bool = cfg!(feature = "apps");
-const GROUPS: [&str; 6] = ["file", "app", "edit", "view", "help", "about"];
+const MENUS: [&str; 6] = ["file", "app", "edit", "view", "help", "about"];
 
 pub(super) fn has_menu(plan: &Plan) -> bool {
-    APPS && plan.regions.is_empty()
-        && exact_core_plan::native_tables::node_has(plan, NodeType::Control, PropId::MenuPlacement)
+    cfg!(feature = "apps")
+        && plan.regions.is_empty()
+        && node_has(plan, NodeType::Control, PropId::MenuPlacement)
 }
 
-pub(super) fn shortcut(s: &str) -> Option<u8> {
-    let (modifier, key) = s.split_once('+')?;
-    let [k] = key.as_bytes() else { return None };
-    (matches!(modifier, "Mod" | "Ctrl" | "Control") && k.is_ascii_alphabetic())
-        .then(|| k.to_ascii_uppercase())
+/// The letter of a `Mod+S` shortcut. Windows spells `Mod` as Control.
+pub(super) fn shortcut(chord: &str) -> Option<u8> {
+    let (modifier, key) = chord.split_once('+')?;
+    let [letter] = key.as_bytes() else {
+        return None;
+    };
+    (matches!(modifier, "Mod" | "Ctrl" | "Control") && letter.is_ascii_alphabetic())
+        .then(|| letter.to_ascii_uppercase())
 }
 
 enum Entry<'a> {
@@ -85,8 +91,10 @@ pub struct FormPlan {
 
 impl FormPlan {
     pub fn profile() -> Result<Self, String> {
-        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/profile.plan"));
-        Self::admit(decode_plan(bytes)?, Entry::Profile)
+        Self::admit(
+            decode_plan(include_bytes!(concat!(env!("OUT_DIR"), "/profile.plan")))?,
+            Entry::Profile,
+        )
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
@@ -99,7 +107,10 @@ impl FormPlan {
 
     #[cfg(feature = "documents")]
     pub fn uses_markdown(&self) -> bool {
-        exact_core_plan::native_tables::node_has(&self.plan, NodeType::TextInput, PropId::Markup)
+        self.plan
+            .bindings
+            .iter()
+            .any(|binding| binding.kind == BindingKind::Prop && binding.id == PropId::Markup as u16)
     }
 
     fn admit(plan: Plan, entry: Entry<'_>) -> Result<Self, String> {
@@ -107,7 +118,7 @@ impl FormPlan {
             return Err("use a form without embedded components".into());
         }
         if !plan.regions.is_empty() {
-            if !APPS || !matches!(entry, Entry::App(_)) {
+            if !cfg!(feature = "apps") || !matches!(entry, Entry::App(_)) {
                 return Err("use a fixed form or enable apps for conditional regions".into());
             }
             if plan
@@ -120,7 +131,7 @@ impl FormPlan {
         }
         let embedded = matches!(entry, Entry::Profile);
         let url = match entry {
-            Entry::App(url) if APPS && plan.router.is_some() => Some(url.into()),
+            Entry::App(url) if cfg!(feature = "apps") && plan.router.is_some() => Some(url.into()),
             _ if plan.router.is_some() || !plan.routes.is_empty() => {
                 return Err("open a routed form with the apps feature".into());
             }
@@ -140,17 +151,19 @@ impl FormPlan {
         {
             return Err("use local state without services, commands, timers or persistence".into());
         }
-        let markdown = cfg!(feature = "markdown");
         let mut slots = BTreeSet::new();
         let mut actions = BTreeSet::new();
         let mut fields = 0;
-        let mut menu_only = true;
         let mut buttons = 0;
+        // Without a field, only a page that keeps every button in the menu is a form.
+        let mut menu_only = true;
         let mut captions = BTreeSet::new();
-        let mut inputs = Vec::new();
+        let mut computed_inputs = Vec::new();
         for node in plan.nodes.iter() {
+            if node.node_type == NodeType::TextInput as u8 {
+                fields += 1;
+            }
             menu_only &= node.node_type != NodeType::ScrollView as u8;
-            fields += usize::from(node.node_type == NodeType::TextInput as u8);
             if let Some(parent) = node
                 .parent
                 .filter(|&p| plan.node(p).node_type == NodeType::Control as u8)
@@ -159,13 +172,18 @@ impl FormPlan {
                     return Err("give each button one constant text caption".into());
                 }
             } else if node.node_type == NodeType::Control as u8 && !embedded {
-                let (action, placed) = button_action(&plan, node)?;
+                let (action, in_menu) = button_action(&plan, node)?;
                 actions.insert(action);
-                menu_only &= placed;
                 buttons += 1;
-            } else if let Some(slot) =
-                field_slot(&plan, node, embedded, markdown, &mut actions, &mut inputs)?
-            {
+                menu_only &= in_menu;
+            } else if let Some(slot) = field_slot(
+                &plan,
+                node,
+                embedded,
+                cfg!(feature = "markdown"),
+                &mut actions,
+                &mut computed_inputs,
+            )? {
                 if !slots.insert(slot) {
                     return Err("use a distinct state slot for each field".into());
                 }
@@ -185,7 +203,7 @@ impl FormPlan {
             plan,
             fields,
             buttons,
-            computed_inputs: inputs,
+            computed_inputs,
         })
     }
 }
@@ -198,24 +216,27 @@ fn plain_caption(plan: &Plan, node: NodesRow) -> bool {
     let b = plan.binding(node.bindings.iter().next().unwrap());
     b.kind == BindingKind::Prop
         && b.id == PropId::Text as u16
-        && literal_string(plan, b.expr)
+        && direct(plan.code(b.expr), Opcode::Str)
+            .map(|i| plan.str(exact_plan::StrId(i)))
             .is_some_and(|s| !s.trim().is_empty() && !s.contains(['\0', '\n', '\r']))
 }
 
+/// The press action of a button, and whether the button belongs in the menu bar.
 fn button_action(plan: &Plan, node: NodesRow) -> Result<(exact_plan::ActionsId, bool), String> {
     let mut button = false;
     let mut placement = None;
     let mut key = None;
     for id in node.bindings.iter() {
         let b = plan.binding(id);
-        let literal = literal_string(plan, b.expr);
+        let code = plan.code(b.expr);
+        let literal = direct(code, Opcode::Str).map(|i| plan.str(exact_plan::StrId(i)));
         if b.kind == BindingKind::Style {
             let is = |style: StyleId| b.id == style as u16;
             if (is(StyleId::Appearance) && literal == Some("auto"))
                 || (is(StyleId::Display) && literal == Some("flex"))
                 || (is(StyleId::BoxSizing) && literal == Some("border-box"))
                 || ((is(StyleId::Width) || is(StyleId::Height))
-                    && exact_plan::is_literal(plan, plan.code(b.expr)))
+                    && exact_plan::is_literal(plan, code))
             {
                 continue;
             }
@@ -224,7 +245,9 @@ fn button_action(plan: &Plan, node: NodesRow) -> Result<(exact_plan::ActionsId, 
         match PropId::from_wire(b.id) {
             Some(PropId::Type) if literal == Some("button") => button = true,
             Some(PropId::AccessibilityRole) if literal == Some("button") => (),
-            Some(PropId::MenuPlacement | PropId::AccessibilityKeyShortcuts) if !APPS => {
+            Some(PropId::MenuPlacement | PropId::AccessibilityKeyShortcuts)
+                if !cfg!(feature = "apps") =>
+            {
                 return Err("enable apps for fixed form menus".into());
             }
             Some(PropId::MenuPlacement) if plan.regions.is_empty() => placement = Some(literal),
@@ -233,9 +256,10 @@ fn button_action(plan: &Plan, node: NodesRow) -> Result<(exact_plan::ActionsId, 
             _ => return Err("use a plain button with its caption as the accessible name".into()),
         }
     }
-    if (placement.is_some() || key.is_some())
-        && (!GROUPS.contains(&placement.flatten().unwrap_or_default()) || key == Some(None))
-    {
+    let menu = placement
+        .flatten()
+        .is_some_and(|name| MENUS.contains(&name));
+    if (placement.is_some() || key.is_some()) && (!menu || key == Some(None)) {
         return Err("use a standard Windows menu button with an optional Mod+letter".into());
     }
     if !button || node.handlers.len != 1 {
@@ -248,5 +272,5 @@ fn button_action(plan: &Plan, node: NodesRow) -> Result<(exact_plan::ActionsId, 
     {
         return Err("use a button press action without arguments".into());
     }
-    Ok((handler.action, placement.is_some()))
+    Ok((handler.action, menu))
 }
