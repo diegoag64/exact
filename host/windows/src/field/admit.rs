@@ -152,11 +152,11 @@ fn inspect(
                 multiline = plan.str(exact_plan::StrId(id)) == "textarea";
             }
             Some(AccessibilityLabel) if display => {
-                labelled = direct(code, Opcode::Str)
+                labelled = direct(plan.read_code(code).0, Opcode::Str)
                     .is_some_and(|id| !plan.str(exact_plan::StrId(id)).trim().is_empty());
             }
             Some(Maxlength) if display && exact_plan::is_literal(plan, code) => {
-                max = match exact_plan::bytecode::instructions(code).next() {
+                max = match exact_plan::bytecode::instructions(plan.read_code(code).0).next() {
                     Some(Ok(op))
                         if op.op == Opcode::Number && (1. ..=4096.).contains(&op.number) =>
                     {

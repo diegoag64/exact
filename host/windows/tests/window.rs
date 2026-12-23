@@ -1147,6 +1147,16 @@ mod entry {
             exact_windows::Program::preview(&contract::compile(source).unwrap().encode(), "/")
         };
         preview(SOURCE).unwrap();
+        let named = SOURCE
+            .replace(
+                "      input value",
+                "      let caption = \"Filter\"\n      let limit = 80\n      input value",
+            )
+            .replace(
+                "aria-label=\"Filter\" maxlength=80",
+                "aria-label=caption maxlength=limit",
+            );
+        preview(&named).unwrap();
         for invalid in [
             SOURCE.replace("maxlength=80", "maxlength=0"),
             SOURCE.replace("maxlength=80", "maxlength=5000"),
