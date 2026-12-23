@@ -17,7 +17,7 @@ pub struct LinkSelection {
     pub accessible: bool,
     pub navigation: bool,
     pub live_routes: bool,
-    pub dialog_sheet: bool,
+    pub dialog_owner: bool,
     pub core_in_app: bool,
     pub styled: bool,
     pub worker: bool,
@@ -95,7 +95,7 @@ impl CapturedInputs {
             session
         };
         let navigation = links.navigation;
-        let controller = navigation || links.dialog_sheet;
+        let controller = navigation || links.dialog_owner;
         let inspect = links.inspect || links.development;
         // Workers accept posted input. Viewport and decision queries are synchronous.
         let posted = links.native && self.shown;
@@ -126,6 +126,7 @@ impl CapturedInputs {
             (navigation, session, "set_webpage_origin", "void", bytes_in),
             (navigation, session, "set_dual_screen", "void", "void *, bool"),
             (navigation, session, "set_fold_geometry", "void", "void *, bool, uint32_t, uint32_t"),
+            (navigation && direct, session, "set_search_selection", "int32_t", "void *, uint64_t, ExactContentOwnerId, bool"),
             (navigation, session, "attach_inspector", "int32_t", "void *, uint64_t, ExactContentOwnerId, bool"),
             (navigation, session, "set_sheet_interaction", "int32_t", "void *, uint64_t, ExactContentOwnerId, bool"),
             (controller, session, "update_owner", "int32_t", owner),

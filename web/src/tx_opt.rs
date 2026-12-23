@@ -3,7 +3,7 @@ use crate::control_emission::{choose, pick};
 use crate::events::Template;
 use crate::{active, plan::Plan};
 use exact_plan::{bytecode::Instruction, Opcode, Operand, Stdlib};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Drawing arguments participate in binding dependencies. The delivery and
 /// cold patch predicates below still keep the drawing hooks in the runtime.
@@ -311,17 +311,9 @@ pub(crate) fn cold_rows(plan: &Plan, census: &crate::census::Census) -> bool {
 
 /// The transactional cold patch skips binding the original readers and references.
 pub(crate) fn cold_patch_eligible(plan: &Plan, census: &crate::census::Census) -> bool {
-    let scope_ok = plan.facts.tx_split || !census.split_regions && fast_scopes(plan);
-    // A parameter shell or a path shared by several queries can open
-    // with different row values from the ones in its static markup.
-    let reads_url = !census.literal_regions
-        && plan
-            .facts
-            .cold_region
-            .as_ref()
-            .is_some_and(|cold| cold.has_url);
-    scope_ok
-        && !reads_url
+    let facts = &plan.facts;
+    (facts.tx_split || !census.split_regions && fast_scopes(plan))
+        && (census.literal_regions || facts.cold_region.as_ref().is_none_or(|cold| !cold.has_url))
         && !crate::projection::nodes::scoped_ids(plan)
         && !crate::web_persist::has_persisted_slots(plan)
         && !crate::leaf_updates::enabled(plan)
@@ -567,7 +559,7 @@ function routeShape(v){{return Object.defineProperties(v,{{stack:{{get(){{return
         "{scope_key}{url_encode}{tabs_helpers}\
 const navigation=globalThis.navigation||{{currentEntry:{{key:'0',index:0,getState:()=>history.state}},entries(){{return[this.currentEntry]}},updateCurrentEntry(o){{history.replaceState(o.state,'')}},addEventListener(t,f){{t=='currententrychange'&&addEventListener('popstate',()=>f({{navigationType:'traverse'}}))}},removeEventListener(){{}},traverseTo(){{}}}};\
 const historyEntry=()=>navigation.currentEntry;\
-let record,writing,published,traversing,publishing=0{revision},navMod,navLoad,routeMove,routeCommitFn,routeScrollRestore;\
+let record,writing,published,traversing,publishing=0{revision},navMod,navLoad,routeMove,routeCommitFn;\
 let routeHref=r=>{{{external}if(typeof r!='string'||/\\p{{Cc}}/u.test(r)||(r=r.replace(/^ +| +$/g,''),/^[/\\\\]{{2}}|^(?!(?:https?|mailto|tel):)[^/?#\\\\:]*:/i.test(r)))throw Error('Unsafe href');return /^[/\\\\]/.test(r)?r.replace(/^[^?]*/,p=>p.replace(/\\\\/g,'/')):r;}};\
 const current=()=>record??=readRecord();\
 function readRecord(){{const s=historyEntry().getState();if(!s)return {{}};if(typeof s.scope==='string'&&s.scope.startsWith(scopeKey))return s;const {{scope,router,visitState,focus,focusVisit,focusFrame,scroll,kept,...host}}=s;return host;}}\
@@ -704,7 +696,7 @@ pub(crate) fn cold_nav_intercept(plan: &Plan) -> Result<String, String> {
     let external = crate::routes::external_guard(plan, "a");
     Ok(format!(
         "function routeInput(raw,owner){{{action}turn(()=>{{nav=routeMove('go',nav,raw)}});}}\
-function regionRunLink(event,url,a){{{owner_expr}const guess=regionUrlMap[url.pathname];return (async()=>{{const seq=++regionNavSeq;traversing='link';try{{const [nm]=await Promise.all([loadNav(),guess?regionLoad(guess):null]);event.signal.throwIfAborted();if(seq!==regionNavSeq)return;await nm.handleLink(event,url,owner,seq);}}catch(error){{if(!event.signal.aborted)location.assign(event.destination.url);}}finally{{traversing=false;routeScrollRestore?.(false);}}}})();}}\
+function regionRunLink(event,url,a){{{owner_expr}const guess=regionUrlMap[url.pathname];return (async()=>{{const seq=++regionNavSeq;traversing='link';try{{const [nm]=await Promise.all([loadNav(),guess?regionLoad(guess):null]);event.signal.throwIfAborted();if(seq!==regionNavSeq)return;await nm.handleLink(event,url,owner,seq);}}catch(error){{if(!event.signal.aborted)location.assign(event.destination.url);}}finally{{traversing=false;}}}})();}}\
 function regionEntryChange(e){{if(navMod)return navMod.onEntryChange(e);if(writing){{writing=false;return;}}record=null;if(e.navigationType!=='traverse')return;const seq=++regionNavSeq,guess=regionUrlMap[location.pathname];Promise.all([loadNav(),guess?regionLoad(guess):null]).then(([nm])=>{{if(seq===regionNavSeq&&!hidden)nm.onEntryChange(e);}},()=>{{if(seq===regionNavSeq&&!hidden)location.reload();}});}}\
 navigation.addEventListener('navigate',event=>{{if(publishing||!r.isConnected||!event.canIntercept||event.hashChange||event.downloadRequest!==null||!['push','replace'].includes(event.navigationType))return;\
 const a=event.sourceElement?.closest('a');if(a?.matches('{native}'))return;\
@@ -787,14 +779,6 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
     // Use local `_routeMove` inside `onEntryChange` and elsewhere in nav module.
     tail_part = tail_part.replace("routeMove(", "_routeMove(");
 
-    let scroll_assign = pick(
-        tail_part.contains("function routeScrollRestore("),
-        "routeScrollRestore=_routeScrollRestore;",
-    );
-    if !scroll_assign.is_empty() {
-        tail_part = tail_part.replace("routeScrollRestore(", "_routeScrollRestore(");
-    }
-
     let href_code = crate::routes::href_helper(plan)?.replacen(
         "function routeHref(",
         "function _routeHref(",
@@ -803,7 +787,7 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
 
     Ok(format!(
         "(()=>{{{codec_part}{local_decls}{move_part}{write_record_part}{stamp_part}{tail_part}{href_code}\
-routeMove=_routeMove;routeHref=_routeHref;routeCommitFn=_routeCommit;{scroll_assign}\
+routeMove=_routeMove;routeHref=_routeHref;routeCommitFn=_routeCommit;\
 return {{async handleLink(event,url,owner,seq){{let destination;try{{destination=routeURL(url.pathname+url.search).url;}}catch(error){{event.preventDefault?.();routeInput(url.pathname+url.search,owner);return;}}const target=routeURL(destination).row.name;await regionLoad(target);event.signal.throwIfAborted();if(seq!==regionNavSeq)return;routeInput(destination,owner);}},onEntryChange}};}})()"
     ))
 }
@@ -839,8 +823,7 @@ pub(crate) fn literal_url_map_json(plan: &Plan) -> String {
 pub(crate) fn prune_constant_record_fields(
     plan: &Plan,
     runner: &exact_core_engine::DevStyleSnapshot,
-    folded: &mut std::collections::BTreeMap<u32, String>,
-    js_value: fn(&exact_plan::Value) -> Option<String>,
+    folded: &mut BTreeMap<u32, String>,
 ) {
     if !plan.facts.tx_split || plan.facts.route_arms.is_none() || folded.is_empty() {
         return;
@@ -864,13 +847,9 @@ pub(crate) fn prune_constant_record_fields(
     }
 
     let mut seen_derives = BTreeSet::new();
-    let mut used_fields: std::collections::BTreeMap<u32, BTreeSet<usize>> =
-        std::collections::BTreeMap::new();
+    let mut used_fields = BTreeMap::<u32, BTreeSet<usize>>::new();
     let mut escaped = BTreeSet::new();
-    let mut cursor = 0usize;
-    while cursor < queue.len() {
-        let code = queue[cursor];
-        cursor += 1;
+    while let Some(code) = queue.pop() {
         let Ok(ops) = crate::plan::decode(plan, code) else {
             return;
         };
@@ -879,61 +858,44 @@ pub(crate) fn prune_constant_record_fields(
                 continue;
             }
             let did = ins.args[0] as u32;
-            if folded.contains_key(&did) {
-                match ops.get(idx + 1) {
-                    Some(next) if next.op == Opcode::Field => {
-                        used_fields
-                            .entry(did)
-                            .or_default()
-                            .insert(next.args[0] as usize);
-                    }
-                    _ => {
-                        escaped.insert(did);
-                    }
+            if !folded.contains_key(&did) {
+                if seen_derives.insert(did) {
+                    queue.extend(plan.derives.get(did as usize).map(|d| d.body));
                 }
-            } else if seen_derives.insert(did) {
-                if let Some(d) = plan.derives.get(did as usize) {
-                    queue.push(d.body);
-                }
+            } else if let Some(next) = ops.get(idx + 1).filter(|op| op.op == Opcode::Field) {
+                let field = next.args[0] as usize;
+                used_fields.entry(did).or_default().insert(field);
+            } else {
+                escaped.insert(did);
             }
         }
     }
 
-    let ids: Vec<u32> = folded.keys().copied().collect();
-    for did in ids {
+    use crate::resource::js_value;
+    use exact_plan::Value;
+    for (did, used) in used_fields {
         if escaped.contains(&did) {
             continue;
         }
-        let Some(used) = used_fields.get(&did) else {
-            continue;
-        };
-        if used.is_empty() {
-            continue;
-        }
         let name = plan.str(plan.derives[did as usize].name);
-        let Some(exact_plan::Value::Record(fields)) = runner.derive(name) else {
+        let Some(Value::Record(fields)) = runner.derive(name) else {
             continue;
         };
-        if fields.len() < 2 || used.len() >= fields.len() {
+        if used.len() >= fields.len() {
             continue;
         }
-        let pruned = exact_plan::Value::Record(
-            fields
-                .iter()
-                .enumerate()
-                .map(|(i, v)| {
-                    if used.contains(&i) {
-                        v.clone()
-                    } else {
-                        exact_plan::Value::Number(0.0)
-                    }
-                })
-                .collect(),
-        );
-        if let Some(lit) = js_value(&pruned) {
-            if folded.get(&did).is_some_and(|prev| lit.len() < prev.len()) {
-                folded.insert(did, lit);
+        let fields = fields.iter().enumerate().map(|(i, value)| {
+            if used.contains(&i) {
+                value.clone()
+            } else {
+                Value::Number(0.0)
             }
+        });
+        let literal = folded.get_mut(&did).unwrap();
+        if let Some(shorter) =
+            js_value(&Value::Record(fields.collect())).filter(|s| s.len() < literal.len())
+        {
+            *literal = shorter;
         }
     }
 }

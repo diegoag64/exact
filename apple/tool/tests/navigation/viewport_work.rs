@@ -159,7 +159,8 @@ fn system_bars_follow_the_visible_route_and_presentation() -> Result<()> {
     let result = check_bars(&mut device, "system-bars", &plain)
         .and_then(|_| check_bars(&mut device, "system-bars-scoped", scoped));
     device.delete()?;
-    result
+    result?;
+    duo_status_bar::toggle_follows_the_controller_guide()
 }
 
 fn follows_guide(tops: &[[f64; 2]], end: f64) -> bool {
@@ -616,7 +617,11 @@ fn moving_edge_applies_bar_settings_and_moves_the_first_row_once() -> Result<()>
             "step {i} row {row} {port:?}"
         );
     }
-    Ok(())
+    duo_navigation::titles_follow_the_controller()?;
+    duo_navigation::toolbar_follows_the_controller()?;
+    duo_navigation::vertical_bar_follows_the_controller()?;
+    duo_navigation::strips_follow_the_controller()?;
+    duo_navigation::regions_follow_the_controller()
 }
 
 #[test]
@@ -980,6 +985,15 @@ fn duo_form_sheet_follows_the_window_edge() -> Result<()> {
     Ok(())
 }
 
+#[path = "duo_navigation.rs"]
+mod duo_navigation;
+
+#[path = "duo_status_bar.rs"]
+mod duo_status_bar;
+
+#[path = "fitted_sheet.rs"]
+mod fitted_sheet;
+
 #[path = "compact_sheet.rs"]
 mod compact_sheet;
 
@@ -1088,7 +1102,7 @@ fn duo_sheet_detents_follow_the_live_presentation() -> Result<()> {
             expect("sheet-detents-taps", if index < 2 { "0" } else { "1" });
         }
     }
-    Ok(())
+    fitted_sheet::tracks_content()
 }
 
 #[test]
@@ -1114,41 +1128,8 @@ fn duo_sheet_buttons_move_the_same_controller() -> Result<()> {
         assert_eq!(states.len(), 5);
         check_scroll_transitions(&states);
         for (i, s) in states.iter().enumerate() {
-            let check_regions = |prefix: &str, source: &str| {
-                let expected: Vec<String> = serde_json::from_value(s[source].clone()).unwrap();
-                let labels = s["labels"].as_array().unwrap();
-                let count = if expected == ["Unavailable"] {
-                    "Unavailable".to_owned()
-                } else {
-                    expected.len().to_string()
-                };
-                assert!(
-                    labels
-                        .iter()
-                        .any(|label| label["testId"] == format!("{prefix}-regions")
-                            && label["text"] == format!("Reserved regions {count}")),
-                    "{name} {i} {source}"
-                );
-                let mut actual: Vec<_> = labels
-                    .iter()
-                    .filter(|l| {
-                        l["testId"]
-                            .as_str()
-                            .is_some_and(|id| id.starts_with(&format!("{prefix}-region-")))
-                    })
-                    .map(|l| {
-                        let words: Vec<_> =
-                            l["text"].as_str().unwrap().split_whitespace().collect();
-                        format!("{} {}", words[0], words[2])
-                    })
-                    .collect();
-                actual.sort();
-                if expected == ["Unavailable"] {
-                    assert!(actual.is_empty());
-                } else {
-                    assert_eq!(actual, expected, "{name} {i} {source}");
-                }
-            };
+            let check_regions =
+                |prefix, source| duo_navigation::check_regions(s, name, i, prefix, source);
             check_regions("page", "pageRegions");
             if (1..=3).contains(&i) {
                 check_regions(scroll.strip_suffix("-scroll").unwrap(), "sheetRegions");
@@ -1262,6 +1243,39 @@ fn duo_presentations(name: &str, route: &str, steps: &[super::Value]) -> Result<
         &[],
         |device, shot, record, i, _| {
             let step = steps.get(i);
+            if let Some(which) = step.and_then(|s| s["check-reach"].as_str()) {
+                return duo_navigation::reach::capture(
+                    device,
+                    &product.identifier,
+                    record,
+                    i,
+                    shot,
+                    which == "access",
+                );
+            }
+            if step.is_some_and(|s| s["check-photo"].is_string()) {
+                let [x, y, w, h]: Frame = serde_json::from_value(
+                    record["walk"][i]["artLayout"]["sa-extend-picture"].clone(),
+                )
+                .unwrap();
+                let source = format!(
+                    r#"import XCTest
+final class Observe: XCTestCase {{
+  @MainActor func testDuoPhoto() {{
+    let app = XCUIApplication(bundleIdentifier: "{}")
+    let image = app.images["Alpine water"]
+    XCTAssertTrue(image.waitForExistence(timeout: 5))
+    XCTAssertEqual(image.frame.minX, {x}, accuracy: 0.5)
+    XCTAssertEqual(image.frame.minY, {y}, accuracy: 0.5)
+    XCTAssertEqual(image.frame.width, {w}, accuracy: 0.5)
+    XCTAssertEqual(image.frame.height, {h}, accuracy: 0.5)
+  }}
+}}"#,
+                    product.identifier
+                );
+                drag_ui::run_xctest(device, "testDuoPhoto", &source)?;
+                return device.screenshot(shot).map(Some);
+            }
             if step.is_some_and(|s| s["sheet-note"].is_string()) {
                 let before = device.screenshot(shot)?;
                 compact_sheet::type_note(device, &product.identifier)?;

@@ -72,7 +72,13 @@ pub(crate) fn inert_patch(plan: &Plan, control_end: bool, split: bool) -> (&'sta
     } else {
         ("", "!!row.inert")
     };
-    let patch = format!("if(row.inert!==undefined){{const inert={expr};if(node.inert!==inert){{node.inert=inert;{tab}{snap}{end}}}}}");
+    // The split commit owns visible lists. Making one inert mid-patch can
+    // flush layout before the detail regains its width and clamp its scroll.
+    let outside_list = pick(
+        split && !plan.route_splits.is_empty(),
+        "&&!routeSplitPanes.includes(node)",
+    );
+    let patch = format!("if(row.inert!==undefined{outside_list}){{const inert={expr};if(node.inert!==inert){{node.inert=inert;{tab}{snap}{end}}}}}");
     (guard, patch)
 }
 
@@ -169,9 +175,9 @@ pub(crate) fn open_document(
     let (markup, scripts) = if launch.is_empty() {
         (page.html.as_str(), "")
     } else {
-        // Projection appends these two fields after the rendered markup.
+        // The launch starts before the data and scripts that follow the markup.
         page.html
-            .split_at(page.html.len() - page.shape_data.len() - page.activation.len())
+            .split_at(page.html.len() - page.tail - page.activation.len())
     };
     let css = crate::sanitize::escape_inline_style(css);
     let preconnect = &page.request_head.preconnect;
