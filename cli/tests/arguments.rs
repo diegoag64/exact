@@ -420,7 +420,9 @@ fn seeded_windows_dev_requires_source_tools() {
     assert_ne!(code, 0);
     assert_eq!(report["findings"][0]["id"], "dev.refused");
     let (_, setup) = installed(&["setup", "--check"]);
-    assert_eq!(setup["result"]["targets"]["windows"]["ready"], false);
+    let windows = &setup["result"]["targets"]["windows"];
+    assert_eq!(windows["ready"], false);
+    assert_eq!(windows["remedy"], report["findings"][0]["message"]);
     for flag in ["--pick", "--lan", "--port=0", "--sim=test"] {
         let (_, invalid) = installed(&["dev", "windows", flag]);
         assert!(

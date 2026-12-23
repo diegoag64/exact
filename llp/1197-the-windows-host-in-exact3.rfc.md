@@ -125,7 +125,8 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   use. Decode them with the [static decoder](../host/linux/api/src/images.rs)
   and bound the longer side to 1,024 pixels. Give pictures workers of
   their own, since a full queue refuses a data read. Request a source
-  once while it stays mounted. Keep 32 MiB of decoded pictures for
+  once while it stays mounted. A completed picture wakes the window
+  even when the app has no data reads. Keep 32 MiB of decoded pictures for
   sources that return, and wait ten seconds before retrying a failure.
   A window's own picture provider takes precedence. [Check](../host/windows/tests/web_pictures.rs)
   the wake, a return, a broken file and a refused address.

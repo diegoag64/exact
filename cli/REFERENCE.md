@@ -914,7 +914,7 @@ exact setup: Check host prerequisites.
 
 Usage: exact setup [--check]
 
-Checks SDKs and installed hosts, including Linux presenters. Signing is unprobed.
+Checks SDKs, installed hosts and Windows source tools. Skips signing.
 
 Hosts: none; it takes no host.
 Target: none.
@@ -1158,11 +1158,12 @@ exact dev: Preview the app with live reload and platform shortcuts.
 
 Usage: exact dev [host] [--port <integer>] [--sim <string>] [--pick] [--no-interactive] [--once] [--lan]
 
-Watch the current app. Web uses loopback HTTP. Terminal keys: w web,
-i iOS, Shift+I simulator picker, m macOS, r rebuild, l logs, q quit.
-On macOS press w to start web. Linux isolates development data.
-Linux and Windows restart the window on valid edits. Windows needs
-a source checkout.
+Watch the app and reload on edits. Web defaults to loopback HTTP.
+Press w for web, i for iOS Simulator, Shift+I to pick a simulator,
+m for macOS, r to rebuild, l for logs or q to quit. On macOS press
+w to start web. Linux and Windows restart the window on valid edits.
+Linux isolates development data. Windows needs a CLI built from
+source on Windows x64 with MSVC. Close the window to stop.
 
 Hosts: web, ios, macos, linux, windows; optional (with none, serves the app interactively).
 Target: none.
@@ -1242,7 +1243,7 @@ Its result, when it passes:
       ]
     },
     "url": {
-      "description": "Loopback URL served by `exact dev`, or null under `--once`.",
+      "description": "Web URL, or null without a server.",
       "type": [
         "string",
         "null"

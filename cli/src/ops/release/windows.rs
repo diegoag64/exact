@@ -95,6 +95,25 @@ pub(super) fn build(request: &Request, profile: DistributionProfile) -> Outcome 
     }
 }
 
+pub(crate) fn checkout() -> Result<PathBuf, String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    if !cfg!(all(windows, target_arch = "x86_64", target_env = "msvc")) {
+        return Err("Use a source build of exact on Windows x64 with MSVC.".into());
+    }
+    if std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_some()
+        || !root.join("host/windows/Cargo.toml").is_file()
+    {
+        return Err("Use exact built from a Windows source checkout.".into());
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for tool in ["cargo.exe", "rustc.exe"] {
+        if !std::env::split_paths(&path).any(|dir| dir.join(tool).is_file()) {
+            return Err(format!("Install Rust for x64 MSVC and put {tool} on PATH."));
+        }
+    }
+    Ok(root)
+}
+
 pub(crate) fn compile_host(
     root: &Path,
     bin: &str,

@@ -6,7 +6,7 @@ mod interactive_tests;
 mod server;
 mod terminal;
 pub(super) mod watch;
-pub(super) mod windows;
+mod windows;
 
 use exact_apple_tool::{
     build::resident::{Publication, Resident},

@@ -2163,11 +2163,12 @@ output = '''
 verb = "dev"
 summary = "Preview the app with live reload and platform shortcuts."
 description = """
-Watch the current app. Web uses loopback HTTP. Terminal keys: w web,
-i iOS, Shift+I simulator picker, m macOS, r rebuild, l logs, q quit.
-On macOS press w to start web. Linux isolates development data.
-Linux and Windows restart the window on valid edits. Windows needs
-a source checkout."""
+Watch the app and reload on edits. Web defaults to loopback HTTP.
+Press w for web, i for iOS Simulator, Shift+I to pick a simulator,
+m for macOS, r to rebuild, l for logs or q to quit. On macOS press
+w to start web. Linux and Windows restart the window on valid edits.
+Linux isolates development data. Windows needs a CLI built from
+source on Windows x64 with MSVC. Close the window to stop."""
 handler = "crate::ops::dev::run"
 hosts = ["web", "ios", "macos", "linux", "windows"]
 without_host = "serves the app interactively"
@@ -2191,7 +2192,7 @@ output = '''
   "additionalProperties": false,
   "required": ["url", "host", "rebuilds", "simulator", "interactive"],
   "properties": {
-    "url": { "type": ["string", "null"], "description": "Loopback URL served by `exact dev`, or null under `--once`." },
+    "url": { "type": ["string", "null"], "description": "Web URL, or null without a server." },
     "host": { "enum": ["web", "ios", "macos", "linux", "windows", null], "description": "Requested host." },
     "product_path": { "type": ["string", "null"], "description": "Movable Linux executable under --once." },
     "rebuilds": { "type": "integer", "minimum": 0, "description": "Number of builds completed." },
@@ -2295,7 +2296,7 @@ output = '''
 verb = "setup"
 summary = "Check host prerequisites."
 description = """
-Checks SDKs and installed hosts, including Linux presenters. Signing is unprobed."""
+Checks SDKs, installed hosts and Windows source tools. Skips signing."""
 handler = "crate::ops::release::setup"
 hosts = []
 flags = [{ name = "check", help = "Verify readiness without installing packs." }]

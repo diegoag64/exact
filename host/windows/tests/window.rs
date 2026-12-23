@@ -1140,7 +1140,6 @@ mod entry {
         assert_eq!(display.host.field_text(face.field.node), "青\t3\n茶\n🦊\t4");
     }
 
-    #[cfg(windows)]
     #[test]
     fn seeded_preview_checks_field_limits_before_launch() {
         let preview = |source: &str| {

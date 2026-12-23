@@ -4,18 +4,11 @@ The Windows preview opens a compiled Contract plan in one resizable Win32 window
 
 ## Install the tools
 
-On Windows x64, install [Git](https://git-scm.com), [rustup](https://rustup.rs/), [Bun](https://bun.com/) and the [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/). Follow [Install Exact](../start.md#install-exact), then install the Contract compiler and the Windows runner from the clone.
-
-```sh
-cargo install --locked --path contract/cli
-cargo install --locked --path host/windows --features directwrite,web-pictures,fields
-```
-
-This installs `contract` and `exact-windows` beside `exact`. The `web-pictures` feature loads data and pictures over HTTP, `fields` shows a text field and `directwrite` draws text with Windows fonts. For data without pictures, use `reads` in place of `web-pictures`. Leave out a feature your app does not use. The CLI built from a source checkout builds its own preview runner.
+On Windows x64, install [Git](https://git-scm.com), [rustup](https://rustup.rs/), [Bun](https://bun.com/) and the [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/). Include the Windows SDK. Follow [Install Exact](../start.md#install-exact) to build `exact` from source, then run `cargo fetch --locked` in the checkout. Keep the checkout so the CLI can build the preview runner offline.
 
 ## Preview edits
 
-Run `cargo fetch --locked` in the checkout. With the CLI built from that checkout, run these commands in the directory containing `app.contract`.
+In the directory containing `app.contract`, run the following commands.
 
 ```powershell
 exact setup --check
@@ -23,9 +16,9 @@ exact dev windows --once
 exact dev windows
 ```
 
-Setup checks the Windows x64 MSVC host, checkout and Rust tools on PATH. The first preview builds the runner offline and needs the Visual Studio C++ tools and Windows SDK. Use `--once` to compile and validate the plan without opening a window.
+Setup checks for a Windows x64 MSVC build of the CLI, the checkout and Rust tools on `PATH`. The first preview builds the runner. Use `--once` to compile and validate the plan without opening a window.
 
-A valid change restarts the window and resets in-memory state. If compilation or host validation fails, the terminal shows the error and the current window stays open. Close the window to stop watching. The preview includes DirectWrite, HTTP reads, web pictures and one input. Use a dedicated host for TypeScript or collections.
+When an edit changes the plan and the runner accepts it, the window restarts with fresh state. If compilation or validation fails, the terminal shows the error and the current window stays open. Close the window to stop watching.
 
 ## Build Hello from source
 
@@ -45,6 +38,15 @@ Copy just `Hello.exe` to try it elsewhere. This unsigned development build suppo
 
 ## Run the app
 
+To run a plan directly, install the compiler and runner from the checkout. Skip this step for `exact dev windows`, which builds its own runner with the same features.
+
+```sh
+cargo install --locked --path contract/cli
+cargo install --locked --path host/windows --features directwrite,web-pictures,fields
+```
+
+`directwrite` draws text with Windows fonts, `web-pictures` loads data and pictures over HTTP and `fields` enables one text field. For data without pictures, substitute `reads` for `web-pictures`.
+
 In the app's directory, compile `app.contract` to a plan for Windows and open it.
 
 ```sh
@@ -52,18 +54,18 @@ contract build app.contract --target windows -o app.plan
 exact-windows app.plan
 ```
 
-When running a plan directly, recompile it and reopen the window after each change. To open a route other than `/`, pass its path after the plan, as in `exact-windows app.plan /items/a`. Alt+Left returns to the previous route.
+Use `exact-windows --check app.plan` to validate a compiled plan. Recompile it and reopen the window after each change. To open a route other than `/`, pass its path after the plan, as in `exact-windows app.plan /items/a`. Alt+Left returns to the previous route.
 
 ## What the preview runs
 
-This section covers the plain runner, `exact-windows app.plan`. For images, files, sound and TypeScript, [build an app with its own Windows host](#build-an-app-with-its-own-windows-host).
+These limits apply to `exact dev windows` and the runner built above. For packaged images, files, sound, collections or TypeScript, [build an app with its own Windows host](#build-an-app-with-its-own-windows-host).
 
 `exact-windows` checks the whole plan, including controls behind conditions and routes not yet opened, before it opens a window. It refuses a plan that uses something the preview lacks and shows the reason.
 
 - **Runs:** views, text, scroll views, lists, buttons, checkboxes, routes and navigation history. An action can call `focus(id)`, `scrollIntoView(id)` and `preventDefault()`. Scrolling to a list row by key requires a host built with the `list-seek` feature. Without `directwrite`, text uses a bitmap font that lacks many symbols.
 - **Data over HTTP:** a `source` or `resource` can load with `GET` over HTTPS, or over HTTP from `127.0.0.1` or `[::1]`. Requests with a body or custom headers, and paths relative to your own server, are refused.
 - **Pictures over HTTP:** an `image` can show a PNG, JPEG or static WebP of up to 8 MiB and 4 megapixels, from the same kinds of address. A picture that fails to load leaves its space empty.
-- **One text field:** declare a single `input` or `textarea` with an `aria-label`. It holds up to 4,096 characters, or fewer with `maxlength`. It can sit in a tab or behind an `if`, outside lists and scroll views. Its text survives a tab change when the state it is bound to does. Its cursor position and undo history start again.
+- **One text field:** declare a single `input` or `textarea` with an `aria-label`. It holds up to 4,096 UTF-16 code units, or fewer with `maxlength`. It can sit in a tab or behind an `if`, outside lists and scroll views. Its text survives a tab change when the state it is bound to does. Its cursor position and undo history start again.
 - **Not yet:** a second text field, sliders, pictures packaged with the app, TypeScript functions, native modules, links with a `target`, resources such as `exactTime()` and `exactViewport()`, and every other host command, such as `copyText` and `openURL`.
 - **Data:** the app keeps its state in memory. Closing the window discards it.
 

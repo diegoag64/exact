@@ -82,8 +82,8 @@ fn inspect(
         _ => return Err("use only views, text labels, text fields and plain buttons".into()),
     };
     let display = field && matches!(surface, Surface::Display);
-    let mut max = 4096;
-    let mut labelled = false;
+    let mut max = None;
+    let mut label = "";
     let mut value = None;
     let mut read_only = None;
     let mut multiline = false;
@@ -152,17 +152,16 @@ fn inspect(
                 multiline = plan.str(exact_plan::StrId(id)) == "textarea";
             }
             Some(AccessibilityLabel) if display => {
-                labelled = direct(plan.read_code(code).0, Opcode::Str)
-                    .is_some_and(|id| !plan.str(exact_plan::StrId(id)).trim().is_empty());
+                let id = direct(plan.read_code(code).0, Opcode::Str)
+                    .ok_or("use a constant aria-label")?;
+                label = plan.str(exact_plan::StrId(id));
             }
             Some(Maxlength) if display && exact_plan::is_literal(plan, code) => {
                 max = match exact_plan::bytecode::instructions(plan.read_code(code).0).next() {
-                    Some(Ok(op))
-                        if op.op == Opcode::Number && (1. ..=4096.).contains(&op.number) =>
-                    {
-                        op.number as usize
+                    Some(Ok(op)) if op.op == Opcode::Number && op.number.fract() == 0. => {
+                        Some(op.number as u32)
                     }
-                    _ => return Err("set maxlength between 1 and 4096 on the input".into()),
+                    _ => return Err("use a whole number for maxlength".into()),
                 };
             }
             Some(AccessibilityLabel | TestId | Id | SemanticTag | Maxlength)
@@ -208,11 +207,8 @@ fn inspect(
             if !multiline {
                 check_input(initial)?;
             }
-            if display && !labelled {
-                return Err("label the input with aria-label".into());
-            }
-            if display && (initial.contains(['\0', '\r']) || initial.encode_utf16().count() > max) {
-                return Err("use an editable field within maxlength and LF line endings".into());
+            if display {
+                display_limit(label, max, initial)?;
             }
         }
         None if !multiline || matches!(surface, Surface::Display) => {
@@ -348,6 +344,20 @@ fn scroll_only(plan: &Plan, action: exact_plan::ActionsId) -> bool {
         }
     }
     false
+}
+
+pub(super) fn display_limit(label: &str, max: Option<u32>, initial: &str) -> Result<u32, String> {
+    let max = max.unwrap_or(4096);
+    if !(1..=4096).contains(&max) {
+        return Err("set maxlength between 1 and 4096 on the input".into());
+    }
+    if initial.contains(['\0', '\r']) || initial.encode_utf16().count() > max as usize {
+        return Err("use an editable field within maxlength and LF line endings".into());
+    }
+    if label.trim().is_empty() {
+        return Err("label the input with aria-label".into());
+    }
+    Ok(max)
 }
 
 pub(crate) fn inputs(plan: &Plan, count: usize, find_keys: bool) -> Result<(), String> {

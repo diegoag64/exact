@@ -8,7 +8,7 @@ Start with `exact dev` on the web. You can keep the same app directory for other
 | [iOS](ios.md) | A Mac with Apple silicon and Xcode | `exact dev ios` | Most mature |
 | [macOS](macos.md) | A Mac with Apple silicon and Xcode | `exact dev macos` | Most mature, in active bring-up |
 | [Android](android.md) | A Mac or Linux computer with the Android SDK | Rebuild and reinstall | Ready to try |
-| [Windows](windows.md) | Windows x64 with the Visual Studio C++ build tools | `exact-windows app.plan` | Ready to try, as a preview |
+| [Windows](windows.md) | Windows x64 with the Visual Studio C++ build tools | `exact dev windows` | Ready to try, as a preview |
 | [Terminal](terminal.md) | A Mac or Linux computer | `exact tui dev` | Ready to try |
 | [Linux](linux.md) | Linux x86-64 with GTK 4 | `exact dev linux` | Alpha |
 
@@ -28,7 +28,7 @@ exact check android
 exact check linux
 ```
 
-Windows and the terminal have no `exact check` host. `exact-windows` checks a plan before it opens a window, and `exact tui build` refuses styles a terminal cannot draw.
+Windows and the terminal have no `exact check` host. On Windows, `exact dev windows --once` checks the plan without opening a window. `exact tui build` refuses styles a terminal cannot draw.
 
 ## Not in the beta
 

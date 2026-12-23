@@ -5,7 +5,7 @@
 fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let (path, url) = match args.as_slice() {
-        [path] => (path, Some("/")),
+        [path] if path != "--check" => (path, Some("/")),
         [flag, path] if flag == "--check" => (path, None),
         [path, url] => (path, Some(url.to_str().ok_or("expected a Unicode URL")?)),
         _ => return Err("usage: exact-windows <app.plan> [url] or --check <app.plan>".into()),

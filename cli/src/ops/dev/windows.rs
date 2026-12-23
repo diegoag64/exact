@@ -1,24 +1,6 @@
 //! Windows loose-plan preview from a source checkout (LLP 1197 D1).
+use super::super::release::windows::{checkout, compile_host};
 use super::*;
-
-pub(crate) fn checkout() -> Result<PathBuf, String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    if !cfg!(all(windows, target_arch = "x86_64", target_env = "msvc")) {
-        return Err("Run exact dev windows on Windows x64 with MSVC.".into());
-    }
-    if std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_some()
-        || !root.join("host/windows/Cargo.toml").is_file()
-    {
-        return Err("Use exact built from a Windows source checkout.".into());
-    }
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    for tool in ["cargo.exe", "rustc.exe"] {
-        if !std::env::split_paths(&path).any(|dir| dir.join(tool).is_file()) {
-            return Err(format!("Install Rust for x64 MSVC and put {tool} on PATH."));
-        }
-    }
-    Ok(root)
-}
 
 pub(super) fn run(r: &Request) -> Outcome {
     match develop(r) {
@@ -30,20 +12,14 @@ pub(super) fn run(r: &Request) -> Outcome {
     }
 }
 
-fn develop(r: &Request) -> Result<u64, String> {
-    if r.flag("lan") || r.flag("pick") || r.integer("port").is_some() || r.string("sim").is_some() {
-        return Err("Omit --lan, --port, --pick and --sim for the Windows preview.".into());
-    }
-    let root = checkout()?;
-    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let mut inputs = InputWatch::new(&r.cwd);
+fn compiler(app: &Path) -> impl FnMut(&mut InputWatch) -> Result<Vec<u8>, String> + '_ {
     let mut session = contract::CompileSession::new();
-    let mut compile = |watch: &mut InputWatch| {
-        if r.cwd.join("app.ts").exists() {
+    move |watch| {
+        if app.join("app.ts").exists() {
             return Err("Use a dedicated Windows host for app.ts.".to_owned());
         }
         let (result, paths) = session.observe_source_paths(|cx| {
-            cx.compile_path_ported_for_target(&r.cwd.join("app.contract"), "windows")
+            cx.compile_path_ported_for_target(&app.join("app.contract"), "windows")
         });
         watch.observe(SourceTarget::Native, paths, result.is_ok());
         match result.map_err(|errors| contract::format_compile_errors(&errors))? {
@@ -52,9 +28,32 @@ fn develop(r: &Request) -> Result<u64, String> {
                 Err("Use a dedicated Windows host for collections.".into())
             }
         }
-    };
+    }
+}
+
+fn reload(
+    current: &mut Vec<u8>,
+    candidate: Result<Vec<u8>, String>,
+    replace: impl FnOnce(&[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    let next = candidate?;
+    if next != *current {
+        replace(&next)?;
+        *current = next;
+    }
+    Ok(())
+}
+
+fn develop(r: &Request) -> Result<u64, String> {
+    if r.flag("lan") || r.flag("pick") || r.integer("port").is_some() || r.string("sim").is_some() {
+        return Err("Omit --lan, --port, --pick and --sim for the Windows preview.".into());
+    }
+    let root = checkout()?;
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let mut inputs = InputWatch::new(&r.cwd);
+    let mut compile = compiler(&r.cwd);
     let mut current = compile(&mut inputs)?;
-    let exe = super::super::release::windows::compile_host(
+    let exe = compile_host(
         &root,
         "exact-windows",
         "directwrite,fields,web-pictures",
@@ -102,12 +101,8 @@ fn develop(r: &Request) -> Result<u64, String> {
             };
         }
         inputs.rebuild(false, |watch| {
-            let mut reload = || -> Result<(), String> {
-                let next = compile(watch)?;
-                if next == current {
-                    return Ok(());
-                }
-                let file = check(&next, count)?;
+            let result = reload(&mut current, compile(watch), |next| {
+                let file = check(next, count)?;
                 if child.try_wait().map_err(|e| e.to_string())?.is_some() {
                     return Ok(());
                 }
@@ -115,11 +110,10 @@ fn develop(r: &Request) -> Result<u64, String> {
                 let _ = child.kill();
                 let _ = child.wait();
                 child = replacement;
-                current = next;
                 count += 1;
                 Ok(())
-            };
-            report(&mut previous, reload().err(), |e| eprintln!("{e}"));
+            });
+            report(&mut previous, result.err(), |e| eprintln!("{e}"));
         });
     }
 }

@@ -388,10 +388,10 @@ fn require_grant(manifest: &serde_json::Value, grant: &str) -> Result<(), String
     Ok(())
 }
 
-/// Only checked plans can reach CreateWindowExW. The loose-plan runner has
-/// no application functions, network, picture loader or native editor.
+/// Only checked plans can reach CreateWindowExW.
 pub struct Program {
     app: Arc<ExactApp>,
+    needs_wake: bool,
     #[cfg(all(windows, feature = "before-unload"))]
     guarded: bool,
     #[cfg(feature = "local-stream")]
@@ -441,7 +441,8 @@ impl Program {
                 _ => reads::admit(&plan)?,
             }
         }
-        let links = if C::NAMES.is_empty() && offline {
+        let needs_wake = !C::NAMES.is_empty() || !offline;
+        let links = if !needs_wake {
             LINKS
         } else if pictures {
             exact_core_link::dynamic_images(StyleColumn::Neutral)
@@ -537,7 +538,7 @@ impl Program {
         } else {
             links
         };
-        let admission = if C::NAMES.is_empty() && offline {
+        let admission = if !needs_wake {
             links.admit_selected::<false>(&plan)?
         } else {
             links.admit_selected::<true>(&plan)?
@@ -653,6 +654,7 @@ impl Program {
         };
         Ok(Self {
             app,
+            needs_wake,
             #[cfg(all(windows, feature = "before-unload"))]
             guarded,
             #[cfg(feature = "local-stream")]
@@ -850,7 +852,7 @@ impl<C: Sources> Display<C> {
         };
         #[cfg(not(all(windows, feature = "directwrite")))]
         let platform = display::font::platform(program.app.plan())?;
-        let host = if C::NAMES.is_empty() && reads::offline(program.app.plan(), &calls) {
+        let host = if !program.needs_wake {
             Host::boot_window_measured(
                 &program.app,
                 (id, &program.url),

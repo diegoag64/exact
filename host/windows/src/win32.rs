@@ -104,18 +104,6 @@ pub fn run_program(program: Program) -> Result<(), String> {
     launch(product(program, ()))
 }
 
-impl Program {
-    /// Use the same admission for a development check and a window.
-    pub fn preview(bytes: &[u8], url: &str) -> Result<Self, String> {
-        let plan = crate::preview::decode(bytes)?;
-        #[cfg(feature = "fields")]
-        if crate::preview::has_input(&plan) {
-            return Self::checked(plan, url, &crate::Preview);
-        }
-        Self::admit(plan, url)
-    }
-}
-
 /// Launch a loose plan. It can show one input when the `fields` feature is on.
 pub fn run_preview(bytes: &[u8], url: &str) -> Result<(), String> {
     let program = Program::preview(bytes, url)?;
@@ -423,9 +411,7 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         windows::Win32::UI::Shell::DragAcceptFiles(windows::Win32::Foundation::HWND(hwnd), true);
     }
     // A late answer must not keep the input channel connected after close.
-    let notify = cfg!(feature = "system-theme")
-        || !C::NAMES.is_empty()
-        || !app.program.app.plan().fetches.is_empty();
+    let notify = cfg!(feature = "system-theme") || app.program.needs_wake;
     #[cfg(feature = "player")]
     let notify = notify || app.calls.media().is_some();
     let notifier = notify.then(|| std::sync::Arc::new(port.tx.clone()));

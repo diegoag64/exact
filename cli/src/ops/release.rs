@@ -178,7 +178,21 @@ fn host_unavailable(refusal: Refusal) -> Outcome {
     ))])
 }
 
-/// `exact setup [--check]`: verifies developer host triple and Web/iOS/Android build readiness.
+fn readiness(platform: ReleasePlatform) -> Result<HostBuildMode, String> {
+    if platform == ReleasePlatform::Windows {
+        windows::checkout()?;
+    }
+    let mode = plan_host(platform, None, None).map_err(|e| e.reason)?;
+    if platform == ReleasePlatform::Linux {
+        use exact_linux_api::Provider::*;
+        for kind in [Plain, Local, Reads] {
+            super::linux::probe(kind)?;
+        }
+    }
+    Ok(mode)
+}
+
+/// `exact setup [--check]` reports the prerequisites available for each target.
 pub fn setup(request: &Request) -> Outcome {
     let host = current_target();
     let mut targets = serde_json::Map::new();
@@ -191,21 +205,7 @@ pub fn setup(request: &Request) -> Outcome {
         ("windows", ReleasePlatform::Windows),
         ("android", ReleasePlatform::Android),
     ] {
-        let readiness = plan_host(platform, None, None)
-            .map_err(|e| e.reason)
-            .and_then(|mode| {
-                if platform == ReleasePlatform::Windows {
-                    super::dev::windows::checkout()?;
-                }
-                if platform == ReleasePlatform::Linux {
-                    use exact_linux_api::Provider::*;
-                    for kind in [Plain, Local, Reads] {
-                        super::linux::probe(kind)?;
-                    }
-                }
-                Ok(mode)
-            });
-        let row = match readiness {
+        let row = match readiness(platform) {
             Ok(mode) => {
                 let mode = json!(mode);
                 let tag = mode.as_str().expect("string build mode");
