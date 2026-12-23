@@ -1,5 +1,5 @@
-use super::*;
-use windows::Win32::{Graphics::Imaging::*, System::Com::*};
+use super::{super::PicturePreview, *};
+use exact_plan::Value;
 
 // Probe the installed codec independently, without the preview's format
 // selection or scaler. Some installations can read headers but not pixels.
@@ -24,6 +24,15 @@ unsafe fn pixel(bytes: &[u8]) -> windows::core::Result<()> {
     source.CopyPixels(&rect, 4, &mut [0; 4])
 }
 
+fn available(bytes: &[u8]) -> windows::core::Result<()> {
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+        let result = pixel(bytes);
+        CoUninitialize();
+        result
+    }
+}
+
 #[test]
 fn seeded_wic_samples_local_photos_before_publication() {
     let local = PicturePreview::local_files();
@@ -38,12 +47,7 @@ fn seeded_wic_samples_local_photos_before_publication() {
         ("HEIC", include_bytes!("red.heic").as_slice()),
         ("AVIF", include_bytes!("red.avif").as_slice()),
     ] {
-        let available = unsafe {
-            CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
-            let result = pixel(bytes);
-            CoUninitialize();
-            result
-        };
+        let available = available(bytes);
         assert!(PicturePreview::default().publish(bytes).is_err());
         assert!(local.publish(&bytes[..32]).is_err());
         local.begin_thumbnails(1);
@@ -83,9 +87,33 @@ fn seeded_wic_samples_local_photos_before_publication() {
 }
 
 #[test]
+fn seeded_wic_turns_a_photo_the_way_its_camera_was_held() {
+    // Stored 128 by 64, red on the left and blue on the right, with an `irot`
+    // box that turns it a quarter clockwise. Red belongs at the top.
+    for (format, bytes) in [
+        ("HEIC", include_bytes!("turned.heic").as_slice()),
+        ("AVIF", include_bytes!("turned.avif").as_slice()),
+    ] {
+        if let Err(error) = available(bytes) {
+            eprintln!("{format} unavailable on this host: {error}");
+            continue;
+        }
+        let (raster, w, h) = decode(bytes, 32).unwrap();
+        assert_eq!((w, h), (64, 128), "{format}");
+        assert_eq!((raster.width, raster.height), (16, 32), "{format}");
+        let [top, bottom] = [&raster.rgba[..4], &raster.rgba[raster.rgba.len() - 4..]];
+        assert!(top[0] > 200 && top[2] < 60, "{format} {top:?}");
+        assert!(bottom[2] > 200 && bottom[0] < 60, "{format} {bottom:?}");
+        eprintln!("{format} decoded upright");
+    }
+}
+
+#[test]
 fn seeded_wic_frame_limits_before_scaling() {
+    let fit = |w, h, limit| target((w, h), limit);
     assert_eq!(fit(8192, 2048, 192), Some((192, 48)));
     assert_eq!(fit(4096, 4096, 1024), Some((1024, 1024)));
+    assert_eq!(fit(100, 50, 192), Some((100, 50)));
     for (w, h) in [(0, 1), (1, 0), (8193, 1), (1, 8193), (4096, 4097)] {
         assert_eq!(fit(w, h, 192), None);
     }
