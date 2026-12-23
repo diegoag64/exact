@@ -511,6 +511,8 @@ object PlainStubParityTest {
     }
     fs::remove_file(stub_classes.join("exact/android/FieldCommandsStubKt.class")).unwrap();
     let android = stub_classes.join("exact/android");
+    fs::remove_file(android.join("StatusBarStubKt.class")).unwrap();
+    fs::remove_file(android.join("BoxShadowStubKt.class")).unwrap();
     fs::remove_file(android.join("CaretStubKt.class")).unwrap();
     fs::remove_file(android.join("RoundedClipsStubKt.class")).unwrap();
     fs::remove_file(android.join("SceneCommandsKt.class")).unwrap();
@@ -538,6 +540,8 @@ object PlainStubParityTest {
                 "nativeCursorFilter",
                 "caretColor",
                 "ExactGradientsStubKt",
+                "StatusBarStubKt",
+                "BoxShadowStubKt",
                 "FieldCommandsStubKt",
                 "ListRevealsStubKt",
                 "MaterialBackdropStubKt",
@@ -571,6 +575,9 @@ object PlainStubParityTest {
             "CaretBinding.class",
             "CaretHint.class",
             "GestureController$ScaleSlot.class",
+            "StatusHost.class",
+            "StatusProjection.class",
+            "ShadowHost.class",
             "ChildOrder.class",
             "MaterialBackdrop.class",
             "GrowingEditText.class",
