@@ -95,7 +95,12 @@ pub(super) fn build(request: &Request, profile: DistributionProfile) -> Outcome 
     }
 }
 
-fn package(root: &Path, app: &Path, out: &Path, plan: &[u8]) -> Result<exact_op::Artifact, String> {
+pub(crate) fn compile_host(
+    root: &Path,
+    bin: &str,
+    features: &str,
+    extra: &[&str],
+) -> Result<PathBuf, String> {
     let build = Command::new("cargo")
         .current_dir(root)
         .args([
@@ -105,35 +110,46 @@ fn package(root: &Path, app: &Path, out: &Path, plan: &[u8]) -> Result<exact_op:
             "-p",
             "exact-windows",
             "--features",
-            "hello",
+            features,
             "--bin",
-            "exact-hello",
+            bin,
             "--message-format=json-render-diagnostics",
+        ])
+        .args(extra)
+        .output()
+        .map_err(|e| format!("Cannot start Cargo: {e}"))?;
+    if !build.status.success() {
+        return Err(format!(
+            "Cannot build {bin} offline. Check MSVC and run cargo fetch --locked in the checkout: {}",
+            String::from_utf8_lossy(&build.stderr)
+        ));
+    }
+    build
+        .stdout
+        .split(|&b| b == b'\n')
+        .find_map(|line| {
+            let row: serde_json::Value = serde_json::from_slice(line).ok()?;
+            if row["reason"] != "compiler-artifact" || row["target"]["name"] != bin {
+                return None;
+            }
+            row["executable"].as_str().map(PathBuf::from)
+        })
+        .ok_or_else(|| format!("Cargo did not report {bin}."))
+}
+
+fn package(root: &Path, app: &Path, out: &Path, plan: &[u8]) -> Result<exact_op::Artifact, String> {
+    let exe = compile_host(
+        root,
+        "exact-hello",
+        "hello",
+        &[
             "--",
             // Keep VC support local and use the system Universal CRT (LLP 1197 D6).
             "-Ctarget-feature=+crt-static",
             "-Clink-arg=/NODEFAULTLIB:libucrt.lib",
             "-Clink-arg=/DEFAULTLIB:ucrt.lib",
-        ])
-        .output()
-        .map_err(|e| format!("Cannot start Cargo: {e}"))?;
-    if !build.status.success() {
-        return Err(format!(
-            "Cannot build Hello: {}",
-            String::from_utf8_lossy(&build.stderr)
-        ));
-    }
-    let exe = build
-        .stdout
-        .split(|&b| b == b'\n')
-        .find_map(|line| {
-            let row: serde_json::Value = serde_json::from_slice(line).ok()?;
-            if row["reason"] != "compiler-artifact" || row["target"]["name"] != "exact-hello" {
-                return None;
-            }
-            row["executable"].as_str().map(PathBuf::from)
-        })
-        .ok_or("Cargo did not report the Hello executable.")?;
+        ],
+    )?;
     let bytes = fs::read(exe).map_err(|e| format!("Cannot read Hello: {e}"))?;
     let stage = tempfile::tempdir().map_err(|e| e.to_string())?;
     let candidate = stage.path().join("Hello.exe");

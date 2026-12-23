@@ -1,6 +1,6 @@
 # Run an app on Windows
 
-The Windows preview opens a compiled Contract plan in one resizable Win32 window. It uses the same engine as the other platforms and draws with Exact's CPU painter. Compile the app to a plan and open it with `exact-windows`. There is no `exact dev windows` yet.
+The Windows preview opens a compiled Contract plan in one resizable Win32 window. It uses the same engine as the other platforms and draws with Exact's CPU painter. Use `exact dev windows` to watch Contract edits or open a compiled plan with `exact-windows`.
 
 ## Install the tools
 
@@ -11,7 +11,21 @@ cargo install --locked --path contract/cli
 cargo install --locked --path host/windows --features directwrite,web-pictures,fields
 ```
 
-This installs `contract` and `exact-windows` beside `exact`. The `web-pictures` feature loads data and pictures over HTTP, `fields` shows a text field and `directwrite` draws text with Windows fonts. For data without pictures, use `reads` in place of `web-pictures`. Leave out a feature your app does not use. `exact setup` does not check Windows.
+This installs `contract` and `exact-windows` beside `exact`. The `web-pictures` feature loads data and pictures over HTTP, `fields` shows a text field and `directwrite` draws text with Windows fonts. For data without pictures, use `reads` in place of `web-pictures`. Leave out a feature your app does not use. The CLI built from a source checkout builds its own preview runner.
+
+## Preview edits
+
+Run `cargo fetch --locked` in the checkout. With the CLI built from that checkout, run these commands in the directory containing `app.contract`.
+
+```powershell
+exact setup --check
+exact dev windows --once
+exact dev windows
+```
+
+Setup checks the Windows x64 MSVC host, checkout and Rust tools on PATH. The first preview builds the runner offline and needs the Visual Studio C++ tools and Windows SDK. Use `--once` to compile and validate the plan without opening a window.
+
+A valid change restarts the window and resets in-memory state. If compilation or host validation fails, the terminal shows the error and the current window stays open. Close the window to stop watching. The preview includes DirectWrite, HTTP reads, web pictures and one input. Use a dedicated host for TypeScript or collections.
 
 ## Build Hello from source
 
@@ -38,7 +52,7 @@ contract build app.contract --target windows -o app.plan
 exact-windows app.plan
 ```
 
-Compile the plan again after each change: the preview does not reload. To open a route other than `/`, pass its path after the plan, as in `exact-windows app.plan /items/a`. Alt+Left returns to the previous route.
+When running a plan directly, recompile it and reopen the window after each change. To open a route other than `/`, pass its path after the plan, as in `exact-windows app.plan /items/a`. Alt+Left returns to the previous route.
 
 ## What the preview runs
 

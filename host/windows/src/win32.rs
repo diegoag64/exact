@@ -104,15 +104,26 @@ pub fn run_program(program: Program) -> Result<(), String> {
     launch(product(program, ()))
 }
 
+impl Program {
+    /// Use the same admission for a development check and a window.
+    pub fn preview(bytes: &[u8], url: &str) -> Result<Self, String> {
+        let plan = crate::preview::decode(bytes)?;
+        #[cfg(feature = "fields")]
+        if crate::preview::has_input(&plan) {
+            return Self::checked(plan, url, &crate::Preview);
+        }
+        Self::admit(plan, url)
+    }
+}
+
 /// Launch a loose plan. It can show one input when the `fields` feature is on.
 pub fn run_preview(bytes: &[u8], url: &str) -> Result<(), String> {
-    let plan = crate::preview::decode(bytes)?;
+    let program = Program::preview(bytes, url)?;
     #[cfg(feature = "fields")]
-    if crate::preview::has_input(&plan) {
-        let program = Program::checked(plan, url, &crate::Preview)?;
+    if crate::preview::has_input(program.app().plan()) {
         return launch(product(program, crate::Preview));
     }
-    run_program(Program::admit(plan, url)?)
+    run_program(program)
 }
 
 /// Launch the plan built into a product with the provider for this window.

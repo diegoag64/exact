@@ -42,6 +42,8 @@ This RFC adds `exact dev` to `cli/tables/operations.toml` and separates human in
 
 In `cli/tables/operations.toml`, `without_host` makes the host optional and describes what the verb does when the host is omitted. Session verbs use `engine = true` to default to the session's engine. A row can set only one of these fields.
 
+On a Windows x64 MSVC source checkout, `exact dev windows` compiles the Windows plan and asks the loose-plan runner to admit it without opening a window (LLP 1197 D1). `--once` stops there. The watcher tracks the app and compiler lookups. It restarts the window on a changed, admitted plan. Compiler and admission errors keep the last window. Closing the window ends the session.
+
 For `dev`, the table drives all four uses of the optional host.
 
 - `OpSpec::usage()` prints `exact dev [host] ...`.

@@ -173,10 +173,10 @@ fn unavailable_inputs_remain_watched_until_each_target_retires_them() {
     let hidden = root.join(".shared.contract");
     let mut inputs = InputWatch::new(&root);
     inputs.observe(SourceTarget::Web, vec![hidden.clone()], false);
-    inputs.observe(SourceTarget::Macos, vec![hidden.clone()], true);
+    inputs.observe(SourceTarget::Native, vec![hidden.clone()], true);
     inputs.rebuild(false, |_| {});
     inputs.observe(SourceTarget::Web, Vec::new(), false);
-    inputs.observe(SourceTarget::Macos, Vec::new(), true);
+    inputs.observe(SourceTarget::Native, Vec::new(), true);
     fs::write(&hidden, "repaired").unwrap();
     let mut builds = 0;
     inputs.rebuild(false, |_| builds += 1);

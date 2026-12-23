@@ -6,6 +6,7 @@ mod interactive_tests;
 mod server;
 mod terminal;
 pub(super) mod watch;
+pub(super) mod windows;
 
 use exact_apple_tool::{
     build::resident::{Publication, Resident},
@@ -44,6 +45,9 @@ pub fn run(request: &Request) -> Outcome {
     }
 
     let host = request.host;
+    if host == Some("windows") {
+        return windows::run(request);
+    }
     if host == Some("linux") {
         return super::linux::dev(request);
     }
@@ -548,7 +552,7 @@ impl MacosRunner {
             Some(next_gen),
             Some(&mut paths),
         );
-        inputs.observe(SourceTarget::Macos, paths, product.is_ok());
+        inputs.observe(SourceTarget::Native, paths, product.is_ok());
         let product = product?;
         let child = match Command::new(&product.executable)
             .stdout(Stdio::null())

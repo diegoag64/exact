@@ -52,16 +52,8 @@ impl From<std::path::PathBuf> for DocumentChoice {
     }
 }
 
-#[cfg(all(windows, feature = "system-theme"))]
-pub use win32::app_dark_mode;
-#[cfg(all(windows, feature = "quads"))]
-pub use win32::run_animated;
-#[cfg(all(windows, feature = "file-picker"))]
-pub use win32::run_desktop;
-#[cfg(all(windows, feature = "picker-result"))]
-pub use win32::run_picker;
 #[cfg(windows)]
-pub use win32::{draw_frame, run, run_preview, run_program, run_with_calls, with_window};
+pub use win32::*;
 
 #[cfg(all(windows, feature = "directwrite"))]
 mod labels;

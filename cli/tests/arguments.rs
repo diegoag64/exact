@@ -413,3 +413,50 @@ fn source_web_builds_explain_relative_paths_without_a_session() {
         assert_eq!(result["findings"][0]["id"], "cli.host-unsupported");
     }
 }
+
+#[test]
+fn seeded_windows_dev_requires_source_tools() {
+    let (code, report) = installed(&["dev", "windows", "--once"]);
+    assert_ne!(code, 0);
+    assert_eq!(report["findings"][0]["id"], "dev.refused");
+    let (_, setup) = installed(&["setup", "--check"]);
+    assert_eq!(setup["result"]["targets"]["windows"]["ready"], false);
+    for flag in ["--pick", "--lan", "--port=0", "--sim=test"] {
+        let (_, invalid) = installed(&["dev", "windows", flag]);
+        assert!(
+            invalid["findings"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Omit"),
+            "{invalid}"
+        );
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+#[ignore = "builds the native Windows preview with Cargo"]
+fn windows_dev_checks_the_plan_without_opening_a_window() {
+    let app = tempfile::tempdir().unwrap();
+    let run = |body: &str, success: bool| {
+        std::fs::write(app.path().join("app.contract"), body).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .current_dir(app.path())
+            .env_remove("EXACT_TOOLCHAIN_ROOT")
+            .args(["dev", "windows", "--once", "--json"])
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.success(), success, "{report}");
+        report
+    };
+    let hello = "component Hello:\n  view:\n    column:\n      text \"Hello\"\n";
+    assert_eq!(run(hello, true)["result"]["rebuilds"], 1);
+    let invalid = format!("{hello}      head title=\"one\"\n      head title=\"two\"\n");
+    assert!(run(&invalid, false)["findings"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("one permanent head"));
+    assert_eq!(run("broken", false)["findings"][0]["id"], "dev.refused");
+    assert_eq!(app.path().read_dir().unwrap().count(), 1);
+}

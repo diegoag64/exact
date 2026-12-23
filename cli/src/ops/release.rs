@@ -9,7 +9,7 @@ mod installed;
 mod sets;
 #[path = "store.rs"]
 mod store;
-mod windows;
+pub(super) mod windows;
 pub use store::publish;
 
 use super::check_admit::{self as admit, check_source_fix, source_finding};
@@ -188,11 +188,15 @@ pub fn setup(request: &Request) -> Outcome {
         ("ios", ReleasePlatform::Ios),
         ("macos", ReleasePlatform::Macos),
         ("linux", ReleasePlatform::Linux),
+        ("windows", ReleasePlatform::Windows),
         ("android", ReleasePlatform::Android),
     ] {
         let readiness = plan_host(platform, None, None)
             .map_err(|e| e.reason)
             .and_then(|mode| {
+                if platform == ReleasePlatform::Windows {
+                    super::dev::windows::checkout()?;
+                }
                 if platform == ReleasePlatform::Linux {
                     use exact_linux_api::Provider::*;
                     for kind in [Plain, Local, Reads] {

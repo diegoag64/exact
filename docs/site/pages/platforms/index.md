@@ -12,7 +12,7 @@ Start with `exact dev` on the web. You can keep the same app directory for other
 | [Terminal](terminal.md) | A Mac or Linux computer | `exact tui dev` | Ready to try |
 | [Linux](linux.md) | Linux x86-64 with GTK 4 | `exact dev linux` | Alpha |
 
-`exact setup` checks the main build tools for the web, iOS, macOS, Linux and Android. It does not check Windows or the terminal.
+`exact setup` checks the main build tools for the web, iOS, macOS, Linux, Windows and Android. It does not check the terminal.
 
 ## Check a platform without its tools
 

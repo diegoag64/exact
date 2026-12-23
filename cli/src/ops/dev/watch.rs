@@ -21,14 +21,14 @@ struct Snapshot {
 
 pub enum SourceTarget {
     Web,
-    Macos,
+    Native,
 }
 
 pub struct InputWatch {
     root: PathBuf,
     surface_path: PathBuf,
     web: BTreeSet<PathBuf>,
-    macos: BTreeSet<PathBuf>,
+    native: BTreeSet<PathBuf>,
     seen: Snapshot,
     scratch: Snapshot,
     ts_imports: Option<Vec<(PathBuf, Option<Stamp>)>>,
@@ -63,7 +63,7 @@ impl InputWatch {
             root,
             surface_path,
             web: BTreeSet::new(),
-            macos: BTreeSet::new(),
+            native: BTreeSet::new(),
             ts_imports: None,
         }
     }
@@ -83,7 +83,7 @@ impl InputWatch {
     pub fn observe(&mut self, target: SourceTarget, paths: Vec<PathBuf>, complete: bool) {
         let observed = match target {
             SourceTarget::Web => &mut self.web,
-            SourceTarget::Macos => &mut self.macos,
+            SourceTarget::Native => &mut self.native,
         };
         if complete {
             observed.clear();
@@ -97,13 +97,13 @@ impl InputWatch {
         // edge has no pre-build stamp, so the next capture reconciles it once.
         self.seen
             .imports
-            .retain(|(p, _)| self.web.contains(p) || self.macos.contains(p));
+            .retain(|(p, _)| self.web.contains(p) || self.native.contains(p));
     }
 
     pub fn rebuild(&mut self, mut manual: bool, mut build: impl FnMut(&mut Self)) {
         loop {
             self.scratch
-                .capture_into(&self.root, &self.surface_path, self.web.union(&self.macos));
+                .capture_into(&self.root, &self.surface_path, self.web.union(&self.native));
             if !manual
                 && self.scratch == self.seen
                 && self

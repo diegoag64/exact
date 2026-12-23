@@ -1150,14 +1150,13 @@ exact dev: Preview the app with live reload and platform shortcuts.
 
 Usage: exact dev [host] [--port <integer>] [--sim <string>] [--pick] [--no-interactive] [--once] [--lan]
 
-Watches the app in the current directory and reloads it on edits. The web
-preview uses loopback HTTP by default. In a terminal, press w for web, i
-for iOS Simulator, Shift+I to pick a simulator, m for macOS, r to rebuild,
-l for logs or q to quit. The macOS host starts the web server only when
-you press w. Linux restarts the native window on valid edits and keeps
-development data separate.
+Watch the current app. Web uses loopback HTTP. Terminal keys: w web,
+i iOS, Shift+I simulator picker, m macOS, r rebuild, l logs, q quit.
+On macOS press w to start web. Linux isolates development data.
+Linux and Windows restart the window on valid edits. Windows needs
+a source checkout.
 
-Hosts: web, ios, macos, linux; optional (with none, serves the app interactively).
+Hosts: web, ios, macos, linux, windows; optional (with none, serves the app interactively).
 Target: none.
 Arguments:
   --port <integer>  optional. HTTP port. Use 0 for an ephemeral port or omit the flag to scan 8765..=8864.
@@ -1181,12 +1180,13 @@ Its result, when it passes:
   "additionalProperties": false,
   "properties": {
     "host": {
-      "description": "Requested immediate launch host, or null.",
+      "description": "Requested host.",
       "enum": [
         "web",
         "ios",
         "macos",
         "linux",
+        "windows",
         null
       ]
     },
