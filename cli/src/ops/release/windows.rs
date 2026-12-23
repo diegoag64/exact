@@ -22,8 +22,11 @@ pub(super) fn input(root: &Path, app: &Path) -> Result<Vec<u8>, String> {
     {
         return Err("Use the plain Hello app.json without a Windows store or TypeScript.".into());
     }
-    let source =
-        fs::read_to_string(app.join("app.contract")).map_err(|e| format!("app.contract: {e}"))?;
+    let entry = app.join("app.contract");
+    let source = fs::read_to_string(&entry).map_err(|e| format!("app.contract: {e}"))?;
+    // Refuse what `contract build --target windows` refuses. The host compiles the source alone.
+    contract::compile_path_ported_for_target(&entry, "windows")
+        .map_err(|e| format!("app.contract:{}", e[0]))?;
     contract::compile(&source)
         .map(|p| p.encode())
         .map_err(|e| format!("app.contract:{e}"))

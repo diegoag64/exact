@@ -228,6 +228,10 @@ fn seeded_windows_inputs_reject_another_app_and_unsupported_resources() {
     let source = app.join("app.contract");
     std::fs::write(&source, "invalid").unwrap();
     assert!(input(&app).unwrap_err().contains("app.contract:"));
+    let clicks = "component Hello:\n  state n = 0\n  action add(e: MouseEvent):\n    n = e.detail\n  view:\n    button aria-label=\"Add\" press=add:\n      text `${n}`\n";
+    std::fs::write(&source, clicks).unwrap();
+    contract::compile(clicks).unwrap();
+    assert!(input(&app).unwrap_err().contains("mouse-detail-target"));
     std::fs::write(source, include_str!("../../../../apps/hello/app.contract")).unwrap();
     assert!(!input(&app).unwrap().is_empty());
     let mut store: serde_json::Value = serde_json::from_str(manifest).unwrap();

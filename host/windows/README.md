@@ -23,7 +23,7 @@ exact build windows
 Copy just `Hello.exe` to run it elsewhere. It contains the compiled plan.
 Use `--out DIR` to choose another output directory. The executable is
 unsigned and for local development only. A blocked plan lists prerequisites
-and writes nothing. Installed toolchains and release builds remain blocked.
+and builds nothing. Installed toolchains and release builds remain blocked.
 
 For a plain preview of another app with the Contract compiler and
 the Windows runner, run these commands in your app directory.
