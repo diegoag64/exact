@@ -32,7 +32,7 @@ impl Bar {
 }
 
 impl Window {
-    pub(super) unsafe fn attach_menu(&self, items: Menu, edits: bool) -> Result<()> {
+    pub(super) unsafe fn attach_menu(&self, items: Menu, edits: bool, shown: u64) -> Result<()> {
         if items.len() > END - FIRST {
             return Err(E_INVALIDARG.into());
         }
@@ -67,15 +67,17 @@ impl Window {
                 std::mem::forget(popup);
             }
         }
+        // Attaching the bar sends messages that already ask for it.
+        let attached = Bar {
+            items,
+            displayed: Cell::new(shown),
+            target: Cell::default(),
+        };
+        self.menu.set(attached).map_err(|_| Error::from(E_FAIL))?;
         SetMenu(self.hwnd, Some(*bar))?;
         // The window destroys its own bar and the popups in it.
         std::mem::forget(bar);
-        let attached = Bar {
-            items,
-            displayed: Cell::default(),
-            target: Cell::default(),
-        };
-        self.menu.set(attached).map_err(|_| E_FAIL.into())
+        Ok(())
     }
 
     /// Show which edit commands the focused field accepts now.

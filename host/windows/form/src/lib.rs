@@ -76,6 +76,27 @@ pub struct MenuItem {
 #[cfg(feature = "apps")]
 pub type Menu = Arc<[MenuItem]>;
 
+#[cfg(feature = "apps")]
+struct Listed {
+    menu: Menu,
+    nodes: std::collections::BTreeSet<u32>,
+}
+
+#[cfg(feature = "apps")]
+impl Listed {
+    /// Leave these buttons out of the page and number the others again.
+    fn leave_out<B>(&self, buttons: &mut Vec<B>, parts: impl Fn(&mut B) -> (u32, &mut usize)) {
+        let mut listed = 0;
+        buttons.retain_mut(|button| {
+            let (node, index) = parts(button);
+            *index -= listed;
+            let stays = !self.nodes.contains(&node);
+            listed += usize::from(!stays);
+            stays
+        });
+    }
+}
+
 pub struct Page {
     #[cfg(feature = "apps")]
     pub menu: Option<Menu>,
@@ -162,7 +183,7 @@ pub struct Form {
     fields: Vec<Mount>,
     buttons: Vec<(ButtonId, usize, u64)>,
     #[cfg(feature = "apps")]
-    menu: Option<Menu>,
+    listed: Option<Listed>,
     conditional: bool,
     mounted: Option<u64>,
     shown: Option<u64>,
@@ -189,10 +210,10 @@ impl FormPlan {
         // Admission allows only literal placements, captions and shortcuts,
         // so the commands of the first frame stay right.
         #[cfg(feature = "apps")]
-        let menu = self.menu.then(|| {
+        let listed = self.menu.then(|| {
             let session = host.snapshot().header.session;
             let placed = host.commands(admit::shortcut).into_iter();
-            placed
+            let menu: Menu = placed
                 .filter(|command| !command.placement.is_empty())
                 .map(|command| MenuItem {
                     id: ButtonId {
@@ -204,7 +225,9 @@ impl FormPlan {
                     title: command.title,
                     key: command.keys.first().copied(),
                 })
-                .collect()
+                .collect();
+            let nodes = menu.iter().map(|item| item.id.node).collect();
+            Listed { menu, nodes }
         });
         let mut form = Form {
             host,
@@ -215,7 +238,7 @@ impl FormPlan {
             fields: Vec::new(),
             buttons: Vec::new(),
             #[cfg(feature = "apps")]
-            menu,
+            listed,
             conditional,
             mounted: None,
             shown: None,
@@ -238,9 +261,9 @@ impl Form {
     fn listed(&self) -> impl Iterator<Item = ButtonId> + '_ {
         #[cfg(feature = "apps")]
         return self
-            .menu
+            .listed
             .iter()
-            .flat_map(|menu| menu.iter().map(|item| item.id));
+            .flat_map(|listed| listed.menu.iter().map(|item| item.id));
         #[cfg(not(feature = "apps"))]
         std::iter::empty()
     }
@@ -265,9 +288,6 @@ impl Form {
                     generation: row.generation,
                     node,
                 };
-                if self.listed().any(|listed| listed == id) {
-                    continue;
-                }
                 let since = self
                     .buttons
                     .iter()
@@ -326,6 +346,10 @@ impl Form {
                 initial: Arc::from(value),
             });
         }
+        #[cfg(feature = "apps")]
+        if let Some(listed) = &self.listed {
+            listed.leave_out(&mut buttons, |(id, index, _)| (id.node, index));
+        }
         self.fields = fields;
         self.buttons = buttons;
         self.mounted = Some(header.revision);
@@ -382,11 +406,11 @@ impl Form {
 
     pub fn accepts_button(&self, id: ButtonId, displayed: u64) -> bool {
         self.shown.is_some_and(|shown| displayed <= shown)
-            && (self.listed().any(|listed| listed == id)
-                || self
-                    .buttons
-                    .iter()
-                    .any(|&(button, _, since)| button == id && since <= displayed))
+            && (self
+                .buttons
+                .iter()
+                .any(|&(button, _, since)| button == id && since <= displayed)
+                || self.listed().any(|listed| listed == id))
             && (!self.conditional || self.host.live_generation(id.node) == Some(id.generation))
     }
 
@@ -486,7 +510,6 @@ impl Form {
         let mut mounts = self.fields.iter();
         let controls = |node, kind, area| {
             match kind {
-                Kind::Button if self.listed().any(|id| id.node == node) => (),
                 Kind::Button => buttons.push(Button {
                     id: ButtonId {
                         session: snap.header.session,
@@ -552,9 +575,10 @@ impl Form {
         #[cfg(feature = "apps")]
         let painted = {
             let mut painted = painted;
-            if self.menu.is_some() {
-                let listed = |node| self.listed().any(|id| id.node == node);
-                painted.controls.retain(|control| !listed(control.node));
+            if let Some(listed) = &self.listed {
+                listed.leave_out(&mut buttons, |b| (b.id.node, &mut b.index));
+                let controls = &mut painted.controls;
+                controls.retain(|control| !listed.nodes.contains(&control.node));
             }
             painted
         };
@@ -625,7 +649,7 @@ impl Form {
         }
         Ok(Page {
             #[cfg(feature = "apps")]
-            menu: self.menu.clone(),
+            menu: self.listed.as_ref().map(|listed| listed.menu.clone()),
             content_height,
             painted,
             fields,

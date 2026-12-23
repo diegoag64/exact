@@ -203,7 +203,11 @@ impl FormPlan {
                     b.kind == BindingKind::Style && b.id == StyleId::Opacity as u16
                 })
         };
-        if fields == 0 && (buttons == 0 || listed != buttons || plan.nodes.iter().any(display_only))
+        if fields == 0
+            && (buttons == 0
+                || listed != buttons
+                || !plan.keyframes.is_empty()
+                || plan.nodes.iter().any(display_only))
         {
             return Err("include an input or textarea in the form".into());
         }

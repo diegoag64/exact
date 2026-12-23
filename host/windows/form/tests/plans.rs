@@ -643,6 +643,12 @@ fn seeded_menu_only_app_routes_standard_placements() {
         source.replace("column:", r#"scroll width="100%" height="100%":"#),
         // The labels of a form do not fade.
         source.replace("column:", "column opacity=0:"),
+        source
+            .replace(
+                "component App:",
+                "keyframes fade:\n  0% opacity=0\n  100% opacity=1\ncomponent App:",
+            )
+            .replace("column:", r#"column animation="fade 1s":"#),
     ] {
         let bytes = contract::compile(&mixed).unwrap().encode();
         let AppPlan::Display(plan) = AppPlan::decode(&bytes, "/").unwrap() else {

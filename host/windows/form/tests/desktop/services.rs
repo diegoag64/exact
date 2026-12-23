@@ -534,7 +534,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
             return actions::check_save(&window, &events, &mut form, saves.unwrap(), path)
         }
         #[cfg(feature = "apps")]
-        Trial::Menu => return actions::check_menu(&window, &events),
+        Trial::Menu => return actions::check_menu(&window, &mut form, &events, reply),
         Trial::Spelling => return reflow::check_spelling(&window, &events),
         Trial::Scroll => return reflow::check_scroll(&window, &mut form, &events, reply),
         #[cfg(feature = "gpu-fields")]

@@ -309,6 +309,21 @@ fn seeded_rejects_invalid_text_and_ambiguous_forms_before_writing() {
         .bind_document(&folder.path().join("letter.md"))
         .is_err());
     assert!(!folder.path().join("letter.md").exists());
+
+    // A note whose button would replace the document's menus.
+    #[cfg(feature = "apps")]
+    {
+        let button = r#"button "Mark" -exact-menu="file" press=mark
+      textarea "#;
+        let mark = "  state marked = false\n  action mark:\n    marked = true\n  view:";
+        let source = NOTE.replace("textarea ", button).replace("  view:", mark);
+        let mut note = form(&source);
+        assert!(note.stage().unwrap().menu.is_some());
+        let path = folder.path().join("marked.md");
+        let error = note.bind_document(&path).unwrap_err();
+        assert!(error.starts_with("Open a fixed document"), "{error}");
+        assert!(!path.exists());
+    }
 }
 
 #[cfg(feature = "note-search")]

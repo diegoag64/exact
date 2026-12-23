@@ -6590,10 +6590,11 @@ With `apps`, the private [Windows form runner](../host/windows/form/src/desktop/
 uses a [native menu bar](https://learn.microsoft.com/en-us/windows/win32/menurc/using-menus)
 for fixed plans with declared menu buttons, including plans without fields.
 Without fields, use the bar only when every button has a menu placement
-and the page has no scroll area. Other fieldless plans keep their display
-buttons. Resolve the fixed commands once when the form opens. Each frame
-shares that list and removes placed controls in one pass through the
-painted controls.
+and the page has no scroll area, opacity or keyframes, and leave the
+standard editing commands out of it. Other fieldless plans keep their
+display buttons. A document window has its own menus, so refuse a document
+with menu buttons. Resolve the fixed commands once when the form opens.
+Each frame shares that list and leaves the placed controls out of the page.
 The window owns the bar, keyboard navigation and accessible menu items.
 Keep buttons in declaration order within File (including `app`), Edit,
 View and Help (including `about`). Omit empty menus. The button keeps its
