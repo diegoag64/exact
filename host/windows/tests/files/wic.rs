@@ -181,3 +181,24 @@ fn seeded_wic_refuses_a_large_frame_before_reading_its_pixels() {
     let refused = decode(bytes, 192).map(|_| ()).unwrap_err();
     assert_eq!(refused.code(), E_INVALIDARG);
 }
+
+#[test]
+fn seeded_wic_decodes_in_the_apartment_of_its_caller() {
+    let bytes = include_bytes!("quarters.heic").as_slice();
+    if let Err(error) = available(bytes) {
+        eprintln!("HEIC unavailable on this host: {error}");
+        return;
+    }
+    // Test threads are reused, so give the apartment one of its own.
+    let caller = std::thread::spawn(move || unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+        let first = decode(bytes, 32).map(|(raster, ..)| raster.width);
+        let second = decode(bytes, 32).map(|(raster, ..)| raster.width);
+        // Still inside the apartment: another model is refused.
+        let kept = CoInitializeEx(None, COINIT_MULTITHREADED);
+        CoUninitialize();
+        (first.unwrap(), second.unwrap(), kept)
+    });
+    let changed = windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    assert_eq!(caller.join().unwrap(), (16, 16, changed));
+}

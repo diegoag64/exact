@@ -523,7 +523,7 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   of at most 192 pixels for thumbnails or 1,024 for previews. Preserve
   the source dimensions. A missing codec leaves an empty thumbnail and
   a preview error. [Check both sizes and formats](../host/windows/tests/files/wic.rs)
-  with `cargo test -p exact-windows --features files --lib seeded_wic`.
+  with `cargo test -p exact-windows --features files,embedded-pictures --lib seeded_wic`.
   Use the [static decoder](../host/linux/api/src/images.rs) for PNG,
   JPEG and WebP with its dimension, pixel and format limits. For local pictures
   above 4,194,304 pixels, Files can also request a reduced JPEG
