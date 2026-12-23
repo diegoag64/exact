@@ -2601,6 +2601,7 @@ grow = [
   [112, "Prepare reproducible typed answers under the bounded interpreter (LLP 1231.000 D26)."],
   [5, "Compile packed Windows web modules against the evaluator's Wasm sysroot and check the compiler argument."],
   [4, "Carry a changed border pattern through the painted display list without altering solid paint rows."],
+  [7, "The core names the archive that carries its native TypeScript tools, so an app with TypeScript installs them on demand."],
 ]
 
 [[piece]]
