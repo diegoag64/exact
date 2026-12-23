@@ -112,9 +112,9 @@ pub(super) fn export(
         )
         .lost("No store package was published.")])
     };
-    if cfg!(windows) && host == "ios" && !inspect && !plan {
+    if cfg!(windows) && host == "ios" && !inspect && !plan && !replay {
         return refuse(
-            "Export the iOS archive on macOS with Xcode. Windows can check it with --plan.".into(),
+            "Export the iOS archive on macOS with Xcode. Windows can check it with exact build ios --release --profile app-store --plan.".into(),
         );
     }
     let output = (|| -> std::io::Result<_> {

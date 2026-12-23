@@ -357,7 +357,8 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
     let unsigned = request.flag("unsigned");
     let device_signing = request.string("sign-identity").is_some();
     if cfg!(windows) && !planning && (device_signing || (sdk == SdkTarget::Device && !unsigned)) {
-        let missing = Diagnostic::new(ids::BUILD_SIGNING_UNAVAILABLE, WINDOWS_IOS);
+        let missing = Diagnostic::new(ids::BUILD_SIGNING_UNAVAILABLE, WINDOWS_IOS)
+            .lost("No iOS app bundle was produced.");
         let fix = Fix::command("Inspect the iOS plan", Applicability::None, plan);
         return Outcome::refused(vec![missing.fix(fix)]);
     }
@@ -628,6 +629,9 @@ fn build_target(request: &Request) -> Outcome {
         return usage("--link-resources requires android --host-pack STAGE.");
     }
     if contract::Manifest::declares_data_actor(&request.cwd) {
+        if cfg!(windows) && host_str == "ios" && !request.flag("plan") {
+            return host_unavailable(Refusal::new("setup.remote-ios-required", WINDOWS_IOS));
+        }
         let mut target = request.clone();
         target.host = Some(host_str);
         let checked = super::check::check_source(&target, "app.contract", false, None);
@@ -637,9 +641,6 @@ fn build_target(request: &Request) -> Outcome {
             return Outcome::refused(checked.findings);
         }
         if host_str == "ios" {
-            if cfg!(windows) && !request.flag("plan") {
-                return host_unavailable(Refusal::new("setup.remote-ios-required", WINDOWS_IOS));
-            }
             let mut result = exact_apple_tool::build::actor::link(request)
                 .unwrap_or_else(exact_apple_tool::Failure::outcome);
             if cfg!(windows) && result.result["state"] == "prepared" {

@@ -2103,7 +2103,7 @@ Failing input:
 
 Its record:
   error[build.release-requires-catalogue-link] finding: Release iOS builds require per-app catalogue linking
-    Building an iOS release from source for this profile requires a per-app catalogue link.
+    Building an iOS release from source for this profile requires a per-app catalogue link on macOS with Xcode.
     lost      No package or symbol archive was produced.
     fix       Inspect the build plan: exact build ios --plan --json --release --profile direct [a step to complete]
     doc       diag/REFERENCE.md#build.release-requires-catalogue-link
