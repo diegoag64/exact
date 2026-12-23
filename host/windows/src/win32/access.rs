@@ -83,7 +83,7 @@ pub(super) fn handle(port: &Port, message: u32, w: usize, l: isize) -> Option<is
         WM_HOTKEY => {
             let key = port.hotkey.as_ref()?.pressed(w, l)?;
             // A command refused here leaves nothing to report to the key.
-            let _ = Root::new(port).send(|watch| watch.shortcut(key));
+            let _ = Root::new(port).send(|watch| watch.shortcut(key).ok_or(Denied::Retired));
             Some(0)
         }
         UPDATED | WM_SETFOCUS => {

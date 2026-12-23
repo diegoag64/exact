@@ -112,8 +112,12 @@ unsafe fn shown(hwnd: HWND, expected: &str) {
     }
 }
 
-unsafe fn reserve() -> bool {
-    RegisterHotKey(std::ptr::null_mut(), 2, MODIFIERS, VK_SNAPSHOT.into()) != 0
+unsafe fn reserve(modifiers: u32) -> bool {
+    RegisterHotKey(std::ptr::null_mut(), 2, modifiers, VK_SNAPSHOT.into()) != 0
+}
+
+unsafe fn release() {
+    assert_ne!(UnregisterHotKey(std::ptr::null_mut(), 2), 0);
 }
 
 fn launch<const M: bool, const G: bool>() -> std::thread::JoinHandle<Result<(), String>> {
@@ -133,15 +137,14 @@ fn refusal<const M: bool, const G: bool>() -> String {
 }
 
 fn background<const MODIFIED: bool>() {
+    let modifiers = if MODIFIED { MODIFIERS } else { 0 };
     let worker = launch::<MODIFIED, true>();
     unsafe {
         let hwnd = wait(|| titled(w!("Count 0")));
-        if MODIFIED {
-            assert!(!reserve());
-        }
+        assert!(!reserve(modifiers), "the window holds its chord");
         ShowWindowAsync(hwnd, SW_HIDE);
         wait(|| (IsWindowVisible(hwnd) == 0 && GetForegroundWindow() != hwnd).then_some(()));
-        let chord = (VK_SNAPSHOT as isize) << 16 | if MODIFIED { MODIFIERS as isize } else { 0 };
+        let chord = (VK_SNAPSHOT as isize) << 16 | modifiers as isize;
         let post = |msg, id, key| assert_ne!(PostMessageW(hwnd, msg, id, key), 0);
         post(WM_HOTKEY, 2, chord);
         post(WM_HOTKEY, 1, chord | MOD_ALT as isize);
@@ -157,6 +160,7 @@ fn background<const MODIFIED: bool>() {
         post(WM_KEYDOWN, VK_F5.into(), 0);
         shown(hwnd, "Count 31");
         // A modal dialog disables its owner. The key must not reach past it.
+        // F5 still counts, because a posted key message skips that check.
         EnableWindow(hwnd, 0);
         post(WM_HOTKEY, 1, chord);
         post(WM_KEYDOWN, VK_F5.into(), 0);
@@ -166,6 +170,8 @@ fn background<const MODIFIED: bool>() {
         post(WM_CLOSE, 0, 0);
         wait(|| worker.is_finished().then_some(()));
         worker.join().unwrap().unwrap();
+        assert!(reserve(modifiers), "a closed window frees its chord");
+        release();
     }
 }
 
@@ -196,9 +202,9 @@ fn seeded_global_print_screen_belongs_to_one_background_window() {
     }
     background::<true>();
     unsafe {
-        assert!(reserve());
+        assert!(reserve(MODIFIERS));
         let conflict = refusal::<true, true>();
-        assert_ne!(UnregisterHotKey(std::ptr::null_mut(), 2), 0);
+        release();
         assert!(conflict.contains("Control+Shift+PrintScreen"), "{conflict}");
     }
 }

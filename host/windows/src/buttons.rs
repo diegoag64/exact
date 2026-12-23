@@ -110,7 +110,8 @@ pub(super) fn check_shortcut<C: Sources>(
     manifest: Option<&str>,
 ) -> Result<(), String> {
     use exact_core_plan::{
-        button, closed_words, handles, node_bindings, vocab::PropId::AccessibilityKeyShortcuts,
+        button, closed_words, enclosing_row, handles, node_bindings,
+        vocab::PropId::{AccessibilityKeyShortcuts, AccessibilityRole},
         BindingKey,
     };
     use std::iter::successors;
@@ -126,11 +127,26 @@ pub(super) fn check_shortcut<C: Sources>(
     if !exposed::<C>() {
         return Err("GLOBAL_SHORTCUT requires COMMAND_BUTTONS and at most one input".into());
     }
+    // Follow what `publish_buttons` lists. A component's own body can mount
+    // elsewhere, so look no further than its root.
     let runs = |node: &exact_plan::NodesRow| {
-        (node.node_type == NodeType::Pressable as u8 || button(plan, node))
+        let command = match node_bindings(plan, node).find(|b| b.is_prop(AccessibilityRole)) {
+            Some(role) => {
+                let mut named = false;
+                !closed_words(plan, &role, |s| named |= s == "button") || named
+            }
+            None => node.node_type == NodeType::Pressable as u8 || button(plan, node),
+        };
+        let scrolls = |n: exact_plan::NodesRow| {
+            NodeType::from_wire(n.node_type).is_some_and(NodeType::scrolls_by_default)
+        };
+        command
             && handles(plan, node, exact_plan::EventKind::Press)
-            && successors(Some(*node), |n| n.parent.map(|p| plan.node(p)))
-                .all(|n| C::SCROLL_BUTTONS || n.node_type != NodeType::ScrollView as u8)
+            && (C::SCROLL_BUTTONS
+                || !successors(Some(*node), |n| {
+                    enclosing_row(plan, n).map(|p| plan.node(p))
+                })
+                .any(scrolls))
     };
     let mut named = false;
     let known = plan.nodes.iter().filter(runs).all(|node| {
@@ -242,25 +258,26 @@ impl Watch {
     }
 
     /// Run the one presented button that names `key`.
-    #[cfg(all(windows, feature = "global-shortcuts"))]
-    pub(super) fn shortcut(&self, key: &str) -> Result<Message, Denied> {
-        self.submit(
-            |buttons| {
-                let mut named = buttons.iter().filter(|b| names(&b.shortcuts, key));
-                named.next().filter(|_| named.next().is_none())
-            },
-            Action::Invoke,
-        )
+    #[cfg(feature = "global-shortcuts")]
+    pub fn shortcut(&self, key: &str) -> Option<Message> {
+        let only = |items: &Items| {
+            let named = items.controls.iter().filter(|b| names(&b.shortcuts, key));
+            #[cfg(feature = "slider")]
+            let named = named.filter(|b| items.range(b.id).is_none());
+            let mut named = named.map(|b| b.id);
+            named.next().filter(|_| named.next().is_none())
+        };
+        self.submit(only, Action::Invoke).ok()
     }
 
     pub(super) fn request(&self, id: Id, action: Action) -> Result<Message, Denied> {
-        self.submit(|buttons| buttons.iter().find(|b| b.id == id), action)
+        self.submit(|_| Some(id), action)
     }
 
     /// Choose the button in the same presentation the message carries.
     fn submit(
         &self,
-        choose: impl FnOnce(&[Button]) -> Option<&Button>,
+        choose: impl FnOnce(&Items) -> Option<Id>,
         action: Action,
     ) -> Result<Message, Denied> {
         let shown = self.shown.lock().unwrap();
@@ -268,8 +285,9 @@ impl Watch {
         if message.version != shown.version {
             return Err(Denied::Retired);
         }
-        let item = choose(&shown.items.controls).ok_or(Denied::Retired)?;
-        let id = item.id;
+        let id = choose(&shown.items).ok_or(Denied::Retired)?;
+        let mut items = shown.items.controls.iter();
+        let item = items.find(|b| b.id == id).ok_or(Denied::Retired)?;
         if !item.enabled {
             return Err(Denied::Disabled);
         }

@@ -6576,8 +6576,9 @@ embedding. Set `Sources::COMMAND_BUTTONS`, supply the
 `Control+Shift+PrintScreen`. Put that token in one named button's
 `aria-keyshortcuts`. Before creating a window, refuse a missing grant, an
 unsupported chord, hidden commands and a plan in which no button can ever
-carry the token. A loose plan or a focused shortcut alone cannot reserve a
-key. The general package import and generated selection remain open under
+carry the token. A button inside a scroll region or a list counts only with
+`Sources::SCROLL_BUTTONS`. A loose plan or a focused shortcut alone cannot
+reserve a key. The general package import and generated selection remain open under
 LLP 1172.008.000.
 
 Before showing the window, call
@@ -6597,7 +6598,7 @@ carry the token. The key does not activate the window. As with UI
 Automation, the action can write the clipboard only while the window
 already has focus.
 
-The [admission test](../host/windows/tests/window/hotkey.rs) runs on every
+The [admission and selection tests](../host/windows/tests/window/hotkey.rs) run on every
 build host. The [desktop tests](../host/windows/tests/desktop/hotkey.rs)
 check the registration, routing, contention and release on a private
 desktop. One sends Control+Shift+PrintScreen as keyboard input to a hidden
