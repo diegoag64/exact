@@ -24,6 +24,8 @@ pub(super) mod access;
 pub(crate) mod attention;
 #[cfg(feature = "before-unload")]
 mod closing;
+#[cfg(feature = "global-shortcuts")]
+mod hotkey;
 mod keys;
 #[cfg(feature = "full-screen")]
 mod screen;
@@ -46,28 +48,6 @@ pub(crate) mod entry;
 mod theme;
 #[cfg(feature = "system-theme")]
 pub use theme::app_dark_mode;
-
-#[cfg(feature = "global-shortcuts")]
-const SHORTCUT_ID: i32 = 1;
-
-#[cfg(feature = "global-shortcuts")]
-fn print_screen_released() -> bool {
-    use windows_sys::Win32::System::Registry::*;
-    // A successful registration alone cannot rule out Windows screen capture.
-    let mut enabled = 1u32;
-    let result = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!("Control Panel\\Keyboard"),
-            w!("PrintScreenKeyForSnippingEnabled"),
-            RRF_RT_REG_DWORD,
-            null_mut(),
-            (&raw mut enabled).cast(),
-            &mut 4,
-        )
-    };
-    result == ERROR_SUCCESS && enabled == 0
-}
 
 const STOPPED: u32 = WM_APP + 1;
 const CAPTION: u32 = WM_APP + 4;
@@ -95,7 +75,6 @@ fn error(operation: &str) -> String {
 mod composition;
 #[cfg(feature = "quads")]
 mod quads;
-#[cfg(feature = "warp")]
 mod retained;
 
 #[cfg(feature = "warp")]
@@ -123,6 +102,17 @@ pub fn run(plan: Plan) -> Result<(), String> {
 
 pub fn run_program(program: Program) -> Result<(), String> {
     launch(product(program, ()))
+}
+
+/// Launch a loose plan. It can show one input when the `fields` feature is on.
+pub fn run_preview(bytes: &[u8], url: &str) -> Result<(), String> {
+    let plan = crate::preview::decode(bytes)?;
+    #[cfg(feature = "fields")]
+    if crate::preview::has_input(&plan) {
+        let program = Program::checked(plan, url, &crate::Preview)?;
+        return launch(product(program, crate::Preview));
+    }
+    run_program(Program::admit(plan, url)?)
 }
 
 /// Launch the plan built into a product with the provider for this window.
@@ -161,13 +151,9 @@ pub fn run_picker<C: crate::Sources>(
 
 #[cfg(feature = "quads")]
 pub fn run_animated(plan: Plan, animation: Animation) -> Result<(), String> {
-    launch(App {
-        program: Program::admit(plan, "/")?,
-        calls: (),
-        animation: Some(animation),
-        #[cfg(feature = "picker-result")]
-        choice: None,
-    })
+    let mut app = product(Program::admit(plan, "/")?, ());
+    app.animation = Some(animation);
+    launch(app)
 }
 
 fn launch<C: crate::Sources>(app: App<C>) -> Result<(), String> {
@@ -278,10 +264,10 @@ unsafe fn client_size(hwnd: HWND) -> Result<(u32, u32), String> {
 pub(super) type Drag = std::sync::Arc<std::sync::Mutex<Option<i32>>>;
 
 struct Port {
+    #[cfg(feature = "global-shortcuts")]
+    hotkey: Option<hotkey::Hotkey>,
     #[cfg(feature = "full-screen")]
     screen: Option<screen::Screen>,
-    #[cfg(feature = "global-shortcuts")]
-    hotkey: Option<(crate::buttons::Watch, &'static str, LPARAM)>,
     #[cfg(feature = "text-drag")]
     outgoing: Option<outgoing::Window>,
     #[cfg(feature = "button-access")]
@@ -297,7 +283,7 @@ struct Port {
     #[cfg(feature = "fields")]
     find_keys: bool,
     #[cfg(feature = "fields")]
-    children: [std::cell::OnceCell<crate::field::Control>; crate::field::LIMIT],
+    children: entry::Children,
     hwnd: HWND,
     targets: Targets,
     tx: Sender<Message>,
@@ -305,22 +291,15 @@ struct Port {
 
 impl Drop for Port {
     fn drop(&mut self) {
+        // Free the chord first, while the window can still answer it.
         #[cfg(feature = "global-shortcuts")]
-        if self.hotkey.is_some() {
-            unsafe { UnregisterHotKey(self.hwnd, SHORTCUT_ID) };
-        }
+        drop(self.hotkey.take());
         unsafe { SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0) };
         #[cfg(feature = "button-access")]
         drop(self.access.take());
         #[cfg(feature = "fields")]
-        if self.children[0].get().is_some() {
-            unsafe {
-                for control in self.controls() {
-                    SetWindowLongPtrW(control.hwnd.0, GWLP_USERDATA, 0);
-                    DestroyWindow(control.hwnd.0);
-                }
-                UnregisterClassW(w!("ExactField"), GetModuleHandleW(null()));
-            }
+        unsafe {
+            self.close_fields();
         }
     }
 }
@@ -339,13 +318,16 @@ unsafe fn initial_size(hwnd: HWND) -> Result<(), String> {
     if AdjustWindowRectExForDpi(&mut rect, WS_OVERLAPPEDWINDOW, 0, 0, dpi) == 0 {
         return Err(error("AdjustWindowRectExForDpi"));
     }
-    place(hwnd, rect, SWP_NOMOVE)
-}
-
-unsafe fn place(hwnd: HWND, r: RECT, flags: u32) -> Result<(), String> {
-    let flags = flags | SWP_NOZORDER | SWP_NOACTIVATE;
-    let (w, h) = (r.right - r.left, r.bottom - r.top);
-    if SetWindowPos(hwnd, null_mut(), r.left, r.top, w, h, flags) == 0 {
+    if SetWindowPos(
+        hwnd,
+        null_mut(),
+        0,
+        0,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+        SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
+    ) == 0
+    {
         return Err(error("SetWindowPos"));
     }
     Ok(())
@@ -364,11 +346,16 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
             .media()
             .filter(|_| C::SYSTEM_PLAYBACK && C::MEDIA_KEYS)
             .map(|files| {
-                let count = match files {
-                    crate::MediaFiles::Snapshots(items) => items.len(),
-                    crate::MediaFiles::Selected(items) => items.len(),
-                };
-                std::sync::Arc::new(playback::Status::new(C::SYSTEM_TRACKS, count).into())
+                std::sync::Arc::new(
+                    playback::Status::new(
+                        C::SYSTEM_TRACKS,
+                        match files {
+                            crate::MediaFiles::Snapshots(items) => items.len(),
+                            crate::MediaFiles::Selected(items) => items.len(),
+                        },
+                    )
+                    .into(),
+                )
             }),
         caption: app.program.caption.then(Default::default),
         #[cfg(feature = "post-attention")]
@@ -388,41 +375,17 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     });
     #[cfg(feature = "before-unload")]
     let (guard, decisions) = closing::pair(app.program.guarded);
-    #[cfg(feature = "button-access")]
-    let access = access::provider::<C>();
-    #[cfg(feature = "global-shortcuts")]
-    let hotkey = if let Some(key) = C::GLOBAL_SHORTCUT {
-        let manifest = serde_json::from_str(C::MANIFEST.unwrap_or("{}"))
-            .map_err(|e| format!("app.json: {e}"))?;
-        crate::require_grant(&manifest, "device.global-shortcuts")?;
-        let modifiers = match key {
-            "PrintScreen" if print_screen_released() => 0,
-            "PrintScreen" => return Err("Windows may reserve PrintScreen for screen capture. Use Control+Shift+PrintScreen.".into()),
-            "Control+Shift+PrintScreen" => MOD_CONTROL | MOD_SHIFT,
-            _ => return Err("Use PrintScreen or Control+Shift+PrintScreen".into()),
-        };
-        if access.is_none() {
-            return Err("Enable COMMAND_BUTTONS with at most one input".into());
-        }
-        let flags = MOD_NOREPEAT | modifiers;
-        if RegisterHotKey(hwnd, SHORTCUT_ID, flags, VK_SNAPSHOT.into()) == 0 {
-            let reason = format!("Cannot register {key}. Release it or choose another shortcut");
-            return Err(error(&reason));
-        }
-        let chord = (VK_SNAPSHOT as isize) << 16 | modifiers as isize;
-        Some((targets.watch_buttons(), key, chord))
-    } else {
-        None
-    };
     let port = Box::new(Port {
+        #[cfg(feature = "global-shortcuts")]
+        hotkey: C::GLOBAL_SHORTCUT
+            .map(|key| hotkey::Hotkey::register(hwnd, key, &targets))
+            .transpose()?,
         #[cfg(feature = "full-screen")]
         screen: C::FULL_SCREEN.then(screen::Screen::default),
-        #[cfg(feature = "global-shortcuts")]
-        hotkey,
         #[cfg(feature = "text-drag")]
         outgoing: C::DRAG_TEXT.then(outgoing::Window::default),
         #[cfg(feature = "button-access")]
-        access,
+        access: access::provider::<C>(),
         #[cfg(feature = "slider")]
         drag: Default::default(),
         #[cfg(feature = "before-unload")]
@@ -614,12 +577,6 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
         });
     }
     let tx = (*sender).tx.clone();
-    // Losing an up or cancel can leave a different control armed.
-    let send = |event| {
-        if let Err(TrySendError::Full(_)) = tx.try_send(event) {
-            PostQuitMessage(2);
-        }
-    };
     let targets = (*sender).targets.clone();
     #[cfg(feature = "player")]
     if matches!(message, WM_SIZE | WM_CLOSE) || message == WM_ENDSESSION && wparam != 0 {
@@ -638,7 +595,9 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             if foreground() {
                 event.press = Some(targets.copies.lock().unwrap().interval());
             }
-            send(event);
+            if let Err(TrySendError::Full(_)) = tx.try_send(event) {
+                PostQuitMessage(2);
+            }
         }
         return 0;
     }
@@ -687,19 +646,14 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             }
             event
         };
-        send(event);
+        // Losing an up or cancel can leave a different control armed.
+        if let Err(TrySendError::Full(_)) = tx.try_send(event) {
+            PostQuitMessage(2);
+        }
     };
     let x = lparam as i16 as i32;
     let y = (lparam >> 16) as i16 as i32;
     match message {
-        #[cfg(feature = "global-shortcuts")]
-        WM_HOTKEY if hwnd == (*sender).hwnd && wparam == SHORTCUT_ID as usize => {
-            if let Some((watch, key, _)) = (*sender).hotkey.as_ref().filter(|h| h.2 == lparam) {
-                if let Some(event) = watch.shortcut(key) {
-                    send(event);
-                }
-            }
-        }
         WM_CLOSE => post(Input::Close),
         WM_QUERYENDSESSION => return 1,
         #[cfg(feature = "before-unload")]
@@ -720,9 +674,21 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
         }
         WM_SIZE if wparam == SIZE_MINIMIZED as usize => post(Input::Size(0, 0)),
         WM_SIZE | WM_DPICHANGED => {
-            if message == WM_DPICHANGED && place(hwnd, *(lparam as *const RECT), 0).is_err() {
-                PostQuitMessage(1);
-                return 0;
+            if message == WM_DPICHANGED {
+                let r = *(lparam as *const RECT);
+                if SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                ) == 0
+                {
+                    PostQuitMessage(1);
+                    return 0;
+                }
             }
             // A DPI change need not resize the client. A nested WM_SIZE
             // may report the same extent and DPI, which dispatch ignores.
@@ -807,7 +773,9 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                 return 1;
             }
             let event = targets.capture(Input::Stroke(key, Held::default(), false));
-            send(event);
+            if let Err(TrySendError::Full(_)) = tx.try_send(event) {
+                PostQuitMessage(2);
+            }
             return 1;
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
@@ -1142,41 +1110,61 @@ fn engine<C: crate::Sources>(
     })
 }
 
-// The shared painter stores opaque 0xFFRRGGBB pixels. A negative height
-// selects top-down rows, so the DIB needs no conversion or row reversal.
 #[cfg(not(feature = "warp"))]
-fn blit(hwnd: HWND, frame: &Frame, (w, h): (u32, u32)) -> Result<(), String> {
+fn blit(hwnd: HWND, frame: &Frame, pixels: (u32, u32)) -> Result<(), String> {
+    unsafe {
+        let dc = GetDC(hwnd);
+        if dc.is_null() {
+            return Err(error("GetDC"));
+        }
+        let painted = draw_frame(dc, frame, pixels);
+        ReleaseDC(hwnd, dc);
+        if !painted? && IsIconic(hwnd) == 0 {
+            return Err("could not display the window frame".into());
+        }
+    }
+    Ok(())
+}
+
+/// Copy a full CPU frame to the origin of a window or memory DC. GDI
+/// applies the destination clip. A false result means it copied no rows.
+///
+/// # Safety
+/// The caller owns a live DC on this thread for the duration of the call.
+pub unsafe fn draw_frame(dc: HDC, frame: &Frame, pixels: (u32, u32)) -> Result<bool, String> {
+    retained::pitch(frame.width, frame.height, frame.pixels.len())?;
+    let (w, h) = (pixels.0 as i32, pixels.1 as i32);
+    if w <= 0 || h <= 0 {
+        return Err("invalid destination extent".into());
+    }
+    // Negative height selects top-down rows. Opaque 0xFFRRGGBB needs no conversion.
     let mut info = BITMAPINFO::default();
     info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
     info.bmiHeader.biWidth = frame.width as i32;
     info.bmiHeader.biHeight = -(frame.height as i32);
     info.bmiHeader.biPlanes = 1;
     info.bmiHeader.biBitCount = 32;
-    unsafe {
-        let dc = GetDC(hwnd);
-        if dc.is_null() {
-            return Err(error("GetDC"));
-        }
-        let mode = SetStretchBltMode(dc, COLORONCOLOR);
-        let rows = StretchDIBits(
-            dc,
-            0,
-            0,
-            w as i32,
-            h as i32,
-            0,
-            0,
-            frame.width as i32,
-            frame.height as i32,
-            frame.pixels.as_ptr().cast(),
-            &info,
-            DIB_RGB_COLORS,
-            SRCCOPY,
-        );
-        ReleaseDC(hwnd, dc);
-        if mode == 0 || (rows <= 0 && IsIconic(hwnd) == 0) {
-            return Err("could not display the window frame".into());
-        }
+    let previous = SetStretchBltMode(dc, COLORONCOLOR);
+    if previous == 0 {
+        return Err(error("SetStretchBltMode"));
     }
-    Ok(())
+    let rows = StretchDIBits(
+        dc,
+        0,
+        0,
+        w,
+        h,
+        0,
+        0,
+        frame.width as i32,
+        frame.height as i32,
+        frame.pixels.as_ptr().cast(),
+        &info,
+        DIB_RGB_COLORS,
+        SRCCOPY,
+    );
+    if SetStretchBltMode(dc, previous) == 0 {
+        return Err(error("restore stretch mode"));
+    }
+    Ok(rows > 0)
 }

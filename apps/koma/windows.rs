@@ -2,11 +2,11 @@ use exact_grants::policy::AppGrantPolicy;
 use exact_plan::{Plan, Value};
 use exact_windows::{
     run_with_calls,
-    screen_capture::{Consent, Snapshot},
+    screen_capture::{Capture, Consent, Snapshot},
     Answer, Calls, Sources,
 };
 use std::{
-    panic::UnwindSafe,
+    panic::{AssertUnwindSafe, UnwindSafe},
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 
@@ -25,22 +25,26 @@ pub fn run() -> Result<(), String> {
     let consent = Consent::request(&grants).map_err(|e| e.to_string())?;
     let app = App::new(move |reply| {
         let worker = reply.clone();
-        if let Err(error) = consent.capture_with(&grants, move |result| {
+        match consent.capture_with(&grants, move |result| {
             worker.finish(result.map_err(|e| e.to_string()));
         }) {
-            reply.finish(Err(error.to_string()));
+            Ok(handle) => Some(handle),
+            Err(error) => {
+                reply.finish(Err(error.to_string()));
+                None
+            }
         }
     });
     run_with_calls(plan, app)
 }
 
 struct App {
-    start: Option<Box<dyn FnOnce(Reply) + Send + UnwindSafe>>,
-    request: Option<(u64, Arc<Request>)>,
+    start: Option<Box<dyn FnOnce(Reply) -> Option<Capture<()>> + Send + UnwindSafe>>,
+    request: Option<(u64, Arc<Request>, Option<AssertUnwindSafe<Capture<()>>>)>,
 }
 
 impl App {
-    fn new(start: impl FnOnce(Reply) + Send + UnwindSafe + 'static) -> Self {
+    fn new(start: impl FnOnce(Reply) -> Option<Capture<()>> + Send + UnwindSafe + 'static) -> Self {
         Self {
             start: Some(Box::new(start)),
             request: None,
@@ -79,8 +83,8 @@ impl Calls for App {
             snapshot: OnceLock::new(),
         });
         let reply = Reply(Arc::downgrade(&request));
-        self.request = Some((key, request));
-        start(reply);
+        // The session only drops the handle. It never reads a worker result after unwinding.
+        self.request = Some((key, request, start(reply).map(AssertUnwindSafe)));
     }
 }
 

@@ -3,7 +3,7 @@
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
-pub use capture::Consent;
+pub use capture::{Capture, Consent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {

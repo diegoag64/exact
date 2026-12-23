@@ -58,6 +58,7 @@ fn seeded_capture_failure_leaves_no_snapshot_and_spends_consent() {
         let slot = reply.0.upgrade().unwrap();
         assert!(reply.finish(Err("Display disconnected".into())));
         assert!(slot.snapshot.get().is_none());
+        None
     });
     let mut display = Display::with_calls(plan().unwrap(), app, (640, 480), 96, || {}).unwrap();
     let buttons = display.targets().watch_buttons();
@@ -77,7 +78,10 @@ fn seeded_capture_failure_leaves_no_snapshot_and_spends_consent() {
 fn seeded_shortcut_captures_once_and_retires_with_its_window() {
     for close in [true, false] {
         let (send, recv) = mpsc::channel();
-        let app = App::new(move |reply| send.send(reply).unwrap());
+        let app = App::new(move |reply| {
+            send.send(reply).unwrap();
+            None
+        });
         let mut display = Display::with_calls(plan().unwrap(), app, (640, 480), 96, || {}).unwrap();
         let buttons = display.targets().watch_buttons();
         let show = |f, _| Ok(f);

@@ -172,6 +172,7 @@ selection_flags! {
         geometry_observers: true [input] from handles(plan, &[Resize, Intersect]),
         host_requires_std: true,
         paint_order: true,
+        positions: false,
         ibex_carrier: false from (!config.store || !config.store_sources.is_empty())
             && exact_core_plan::has_app_sources(plan),
         app_http: false,
@@ -239,6 +240,7 @@ selection_flags! {
         window_content_insets: true,
         screen_insets: true,
         native_chain: true from selection::native_chain(plan),
+        auxiliary_areas: true from exact_core_plan::geometry_auxiliary(plan),
         opening_cover: false,
         window_page: true from plan.resources.iter()
             .any(|row| exact_core_plan::host_facts::reads_window(plan, row, None)),
@@ -254,6 +256,7 @@ selection_flags! {
         recipient_fields: true from node_has(plan, NodeType::TextInput, PropId::Multiple),
         markdown_editor: true [hint, standard_library] from selection::markdown_editor(plan),
         textarea: true from selection::textarea(plan),
+        editor_padding: true [hint] derived(base.textarea && selection::inset_readers::inset_readers(plan).scroll_credit),
         growing_textarea: true [hint] from selection::growing_textarea(plan),
         form_controls: true [shown] from plan_uses_form_controls(plan),
         tab_strips: true from plan_uses_segments(plan, "tablist", "tab", AccessibilitySelected),
@@ -262,6 +265,7 @@ selection_flags! {
             AccessibilityChecked, AccessibilityPressed, AccessibilitySelected,
         ]),
         vectors: true from selection::native(plan, "Svg"),
+        template_icons: true from exact_apple_stamp::vectors::has_templates(plan),
         vector_metrics: true derived(base.vectors && exact_core_plan::native_tables::bound_vector_metrics(plan)),
         transport: true from !plan.fetches.is_empty(),
         clock: true from selection::clock(plan),
@@ -310,6 +314,7 @@ selection_flags! {
         page_zoom: true from uses_page_zoom(plan),
         nav_chrome: true [hint] => "macosHasNavChrome" from selection::navigation_chrome(plan),
         navigation_scroll: true,
+        hidden_bars: true from selection::hidden_bars(plan),
         header_search: true derived(base.nav_chrome && base.field && selection::header_search(plan)),
         hrefs: true [shown] => "macosHasHrefs" from selection::hrefs(plan),
         drag_links: true from selection::drag_links(plan),
@@ -331,6 +336,7 @@ selection_flags! {
         pointer: true [input],
         wheel: true from handles(plan, &[Wheel]),
         history_swipe: true from handles(plan, &[Historyswipe]),
+        field_paste: true [shown] derived(base.field && handles(plan, &[Paste])),
         mouse_press: true [input] => "macMouseValues" from plan.takes_mouse_record(),
         field_keys: true [input] derived(base.key_capture || handles(plan, &[Key, Focus, Blur, Focusin, Focusout])),
         editor_keys: true,
@@ -454,7 +460,12 @@ pub(crate) fn select_with_modules(
     s.dialog_sheets = s.dialogs && selection::dialog_sheet(plan);
     s.prompt_fields = s.dialogs && s.field && selection::prompt_fields(plan);
     (s.layout_transitions, s.transitions, s.transform) = selection::appkit::motion(plan);
-    (s.window_content_insets, s.screen_insets) = selection::appkit_window_insets(plan);
+    s.native_chain |= s.auxiliary_areas;
+    (s.window_content_insets, s.screen_insets) = if s.auxiliary_areas {
+        (true, true)
+    } else {
+        selection::appkit_window_insets(plan)
+    };
     s.viewport = s.page_zoom
         || s.system_scheme
         || s.window_content_insets

@@ -1,4 +1,4 @@
-check = "cargo.exe test --locked --release -p exact-pkg-screen-capture -p exact-windows --features exact-windows/koma --lib --bin exact-koma -- --include-ignored --test-threads=1"
+check = "cargo.exe test --locked --release -p exact-pkg-screen-capture -p exact-windows --features exact-windows/koma --bin exact-koma --lib --test screen_capture -- --include-ignored --test-threads=1"
 
 builds = "Run Windows Cargo from the Linux subsystem on a Windows host with hardware graphics."
 exclusive = ["build-directory", "windows-desktop"]
@@ -14,4 +14,4 @@ requires = [
     "rustc.exe -vV | grep -q 'host: .*windows-msvc'",
 ]
 
-reason = "Check Koma shortcut delivery, one-use consent and display mapping, then capture only a window created by the test on the dedicated GPU desktop."
+reason = "Check Koma button and shortcut delivery, one-use consent, teardown during a capture and display mapping, refuse a host without the grant, then capture only a window created by the test on the dedicated GPU desktop."
