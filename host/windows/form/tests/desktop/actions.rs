@@ -1326,7 +1326,17 @@ const FILE_BUTTON: &str = r#"
 fn seeded_menu_command_follows_text_typed_behind_a_queued_key() -> Result<()> {
     let finish = "  state done = false\n  action finish:\n    done = true\n  view:";
     let source = include_str!("../../letter.contract").replace("  view:", finish);
-    reflow::run(&(source + FILE_BUTTON), Trial::Menu)
+    run_app(&source)
+}
+
+#[cfg(feature = "apps")]
+fn run_app(source: &str) -> Result<()> {
+    let plan = contract::compile(&format!("{source}{FILE_BUTTON}")).unwrap();
+    let app = exact_windows_form::AppPlan::decode(&plan.encode(), "/").unwrap();
+    let exact_windows_form::AppPlan::Form(plan) = app else {
+        panic!("expected a form")
+    };
+    reflow::run_plan(*plan, Trial::Menu)
 }
 
 #[cfg(feature = "apps")]
@@ -1340,7 +1350,7 @@ fn seeded_menu_without_fields_has_no_edit_commands() -> Result<()> {
   view:
     column:
       text (done ? "Finished" : "Open")"#;
-    reflow::run(&format!("{source}{FILE_BUTTON}"), Trial::Menu)
+    run_app(source)
 }
 
 #[cfg(feature = "apps")]
@@ -1393,6 +1403,19 @@ pub(super) unsafe fn check_menu(
     choose(command as usize)?;
     assert!(matches!(input.next(), Some(Event::Edit(edit)) if edit.inserted == "X"));
     assert!(matches!(input.next(), Some(Event::Press { .. })));
+    assert!(input.next().is_none());
+
+    // An accelerator leaves the open Edit menu its field and selection.
+    let selected = note.store().selection();
+    let edit = GetSubMenu(bar, 1);
+    let opened = WPARAM(edit.0 as usize);
+    window.handle(window.hwnd, WM_INITMENUPOPUP, opened, LPARAM(1))?;
+    choose(command as usize | 1 << 16)?;
+    assert_eq!(note.store().selection(), selected);
+    // Undo, Redo, Cut, Copy, Paste, Select All.
+    choose(GetMenuItemID(edit, 5) as usize)?;
+    let units = note.store().value()?.encode_utf16().count();
+    assert_eq!(note.store().selection(), 0..units);
     assert!(input.next().is_none());
 
     // Windows owns every chord that holds one of its keys.

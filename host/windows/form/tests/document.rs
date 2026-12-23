@@ -313,11 +313,17 @@ fn seeded_rejects_invalid_text_and_ambiguous_forms_before_writing() {
     // A note whose button would replace the document's menus.
     #[cfg(feature = "apps")]
     {
+        use exact_windows_form::AppPlan;
         let button = r#"button "Mark" -exact-menu="file" press=mark
       textarea "#;
         let mark = "  state marked = false\n  action mark:\n    marked = true\n  view:";
         let source = NOTE.replace("textarea ", button).replace("  view:", mark);
-        let mut note = form(&source);
+        let bytes = contract::compile(&source).unwrap().encode();
+        assert!(FormPlan::decode(&bytes).is_err_and(|e| e.contains("apps runner")));
+        let AppPlan::Form(note) = AppPlan::decode(&bytes, "/").unwrap() else {
+            panic!("expected a form")
+        };
+        let mut note = note.open((420, 446)).unwrap();
         assert!(note.stage().unwrap().menu.is_some());
         let path = folder.path().join("marked.md");
         let error = note.bind_document(&path).unwrap_err();

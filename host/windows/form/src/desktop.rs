@@ -703,11 +703,8 @@ impl Window {
         #[cfg(feature = "apps")]
         if let (Some(menu), None) = (&page.menu, self.menu.get()) {
             self.attach_menu(menu.clone(), !page.fields.is_empty(), page.revision)?;
-            // The bar takes its height from the page, which usually requests the next frame.
-            if matches!(self.redraw.get(), Redraw::Idle) {
-                self.request_paint()?;
-            }
-            return Ok(());
+            // The bar takes its height from the page.
+            return self.request_paint();
         }
         let mut bar = scroll_info(self.hwnd);
         let height = view.size().1;
@@ -978,7 +975,7 @@ impl Window {
                 self.prepare_menu(HMENU(w.0 as _), l.0 as i32)?;
             }
             #[cfg(feature = "apps")]
-            WM_COMMAND if self.menu.get().is_some() && l.0 == 0 => {
+            WM_COMMAND if self.menu.get().is_some() && l.0 == 0 && w.0 <= u16::MAX as usize => {
                 self.menu_command(w.0)?;
             }
             #[cfg(feature = "documents")]

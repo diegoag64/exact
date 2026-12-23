@@ -298,7 +298,6 @@ impl Form {
     }
 
     fn start_document(&mut self, source: Source<'_>) -> Result<(), String> {
-        // A document window has its own menus.
         let listed = self.listed().next().is_some();
         let [field] = self.fields.as_mut_slice() else {
             return Err("Give the document one editable textarea.".into());

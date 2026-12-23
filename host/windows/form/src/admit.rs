@@ -124,8 +124,9 @@ impl FormPlan {
         if !plan.component_uses.is_empty() || !plan.surfaces.is_empty() {
             return Err("use a form without embedded components".into());
         }
+        let apps = cfg!(feature = "apps") && matches!(entry, Entry::App(_));
         if !plan.regions.is_empty() {
-            if !cfg!(feature = "apps") || !matches!(entry, Entry::App(_)) {
+            if !apps {
                 return Err("use a fixed form or enable apps for conditional regions".into());
             }
             if plan
@@ -177,7 +178,7 @@ impl FormPlan {
                     return Err("give each button one constant text caption".into());
                 }
             } else if node.node_type == NodeType::Control as u8 && !embedded {
-                let (action, in_menu) = button_action(plan, node)?;
+                let (action, in_menu) = button_action(plan, node, apps)?;
                 actions.insert(action);
                 buttons += 1;
                 listed += usize::from(in_menu);
@@ -243,7 +244,11 @@ fn plain_caption(plan: &Plan, node: NodesRow) -> bool {
 }
 
 /// The press action of a button, and whether the button belongs in the menu bar.
-fn button_action(plan: &Plan, node: NodesRow) -> Result<(exact_plan::ActionsId, bool), String> {
+fn button_action(
+    plan: &Plan,
+    node: NodesRow,
+    apps: bool,
+) -> Result<(exact_plan::ActionsId, bool), String> {
     let mut button = false;
     let mut placement = None;
     let mut key = None;
@@ -266,10 +271,9 @@ fn button_action(plan: &Plan, node: NodesRow) -> Result<(exact_plan::ActionsId, 
         match PropId::from_wire(b.id) {
             Some(PropId::Type) if literal == Some("button") => button = true,
             Some(PropId::AccessibilityRole) if literal == Some("button") => (),
-            Some(PropId::MenuPlacement | PropId::AccessibilityKeyShortcuts)
-                if !cfg!(feature = "apps") =>
-            {
-                return Err("enable apps for fixed form menus".into());
+            // A document window has its own menus.
+            Some(PropId::MenuPlacement | PropId::AccessibilityKeyShortcuts) if !apps => {
+                return Err("use the apps runner for fixed form menus".into());
             }
             Some(PropId::MenuPlacement) if plan.regions.is_empty() => placement = Some(literal),
             Some(PropId::AccessibilityKeyShortcuts) => key = Some(literal.and_then(shortcut)),

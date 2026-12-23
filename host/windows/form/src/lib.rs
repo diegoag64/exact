@@ -82,21 +82,6 @@ struct Listed {
     nodes: std::collections::BTreeSet<u32>,
 }
 
-#[cfg(feature = "apps")]
-impl Listed {
-    /// Leave these buttons out of the page and number the others again.
-    fn leave_out<B>(&self, buttons: &mut Vec<B>, parts: impl Fn(&mut B) -> (u32, &mut usize)) {
-        let mut listed = 0;
-        buttons.retain_mut(|button| {
-            let (node, index) = parts(button);
-            *index -= listed;
-            let stays = !self.nodes.contains(&node);
-            listed += usize::from(!stays);
-            stays
-        });
-    }
-}
-
 pub struct Page {
     #[cfg(feature = "apps")]
     pub menu: Option<Menu>,
@@ -183,7 +168,7 @@ pub struct Form {
     fields: Vec<Mount>,
     buttons: Vec<(ButtonId, usize, u64)>,
     #[cfg(feature = "apps")]
-    listed: Option<Listed>,
+    listed: Option<Box<Listed>>,
     conditional: bool,
     mounted: Option<u64>,
     shown: Option<u64>,
@@ -227,7 +212,7 @@ impl FormPlan {
                 })
                 .collect();
             let nodes = menu.iter().map(|item| item.id.node).collect();
-            Listed { menu, nodes }
+            Box::new(Listed { menu, nodes })
         });
         let mut form = Form {
             host,
@@ -268,6 +253,17 @@ impl Form {
         std::iter::empty()
     }
 
+    /// Whether this button is in the menu bar and not on the page.
+    fn in_menu(&self, _node: u32) -> bool {
+        #[cfg(feature = "apps")]
+        return self
+            .listed
+            .as_ref()
+            .is_some_and(|listed| listed.nodes.contains(&_node));
+        #[cfg(not(feature = "apps"))]
+        false
+    }
+
     fn refresh(&mut self) -> Result<(), String> {
         let host = &self.host;
         let snap = host.snapshot();
@@ -282,7 +278,7 @@ impl Form {
         let mut buttons = Vec::new();
         for node in snap.reading_order() {
             let row = snap.item(node).unwrap().node;
-            if Kind::of(row.kind) == Some(Kind::Button) {
+            if Kind::of(row.kind) == Some(Kind::Button) && !self.in_menu(node) {
                 let id = ButtonId {
                     session: header.session,
                     generation: row.generation,
@@ -345,10 +341,6 @@ impl Form {
                 keyboard,
                 initial: Arc::from(value),
             });
-        }
-        #[cfg(feature = "apps")]
-        if let Some(listed) = &self.listed {
-            listed.leave_out(&mut buttons, |(id, index, _)| (id.node, index));
         }
         self.fields = fields;
         self.buttons = buttons;
@@ -510,6 +502,7 @@ impl Form {
         let mut mounts = self.fields.iter();
         let controls = |node, kind, area| {
             match kind {
+                Kind::Button if self.in_menu(node) => (),
                 Kind::Button => buttons.push(Button {
                     id: ButtonId {
                         session: snap.header.session,
@@ -576,7 +569,6 @@ impl Form {
         let painted = {
             let mut painted = painted;
             if let Some(listed) = &self.listed {
-                listed.leave_out(&mut buttons, |b| (b.id.node, &mut b.index));
                 let controls = &mut painted.controls;
                 controls.retain(|control| !listed.nodes.contains(&control.node));
             }

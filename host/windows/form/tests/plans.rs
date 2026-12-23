@@ -8,6 +8,15 @@ fn load(src: &str) -> Result<Form, String> {
     FormPlan::decode(&bytes)?.open((640, 480))
 }
 
+#[cfg(feature = "apps")]
+fn load_app(src: &str) -> Result<Form, String> {
+    let bytes = contract::compile(src).unwrap().encode();
+    match AppPlan::decode(&bytes, "/")? {
+        AppPlan::Form(plan) => plan.open((640, 480)),
+        AppPlan::Display(_) => panic!("expected a form"),
+    }
+}
+
 #[test]
 fn seeded_markdown_is_scoped_to_editable_textareas() {
     let src = LETTER.replace("textarea value", r#"textarea markup="markdown" value"#);
@@ -700,7 +709,7 @@ fn seeded_menu_keeps_source_order_when_paint_order_differs() {
         button "Second" -exact-menu="file" press=save
         text "Draft"
 "#;
-    let page = load(source).unwrap().stage().unwrap();
+    let page = load_app(source).unwrap().stage().unwrap();
     let titles = page.menu.as_ref().unwrap().iter().map(|m| &m.title[..]);
     assert!(titles.eq(["First", "Second"]));
     assert!(page.buttons.is_empty() && page.painted.controls.is_empty());
@@ -713,7 +722,9 @@ fn seeded_menu_press_reads_the_draft() {
         "press=review",
         r#"-exact-menu="file" aria-keyshortcuts="Mod+S" press=review"#,
     );
-    let mut form = load(&src).unwrap();
+    let chord = src.replace("Mod+S", "Mod+Shift+S");
+    assert!(load_app(&chord).is_err_and(|e| e.contains("Mod+letter")));
+    let mut form = load_app(&src).unwrap();
     let page = form.stage().unwrap();
     assert!(page.buttons.is_empty());
     let Some([item]) = page.menu.as_deref() else {
@@ -744,17 +755,6 @@ fn seeded_menu_press_reads_the_draft() {
         .any(|l| l.text == "Reviewing party of 4"));
 }
 
-#[cfg(not(feature = "apps"))]
-#[test]
-fn seeded_menu_requires_the_app_runner() {
-    let source = include_str!("../contact.contract")
-        .replace("press=review", r#"-exact-menu="file" press=review"#);
-    assert_eq!(
-        load(&source).err().as_deref(),
-        Some("enable apps for fixed form menus")
-    );
-}
-
 #[cfg(feature = "apps")]
 #[test]
 fn seeded_nested_menu_keeps_the_first_shortcut_and_page_order() {
@@ -765,7 +765,7 @@ fn seeded_nested_menu_keeps_the_first_shortcut_and_page_order() {
         button "Review" press=review width="6rem" height="1.875rem"
         button "Last" -exact-menu="file" aria-keyshortcuts="Mod+S" press=review"#,
     );
-    let page = load(&src).unwrap().stage().unwrap();
+    let page = load_app(&src).unwrap().stage().unwrap();
     let Some([first, last]) = page.menu.as_deref() else {
         panic!("expected two menu commands")
     };
@@ -826,12 +826,8 @@ fn seeded_buttons_require_a_fixed_caption_and_a_local_action() {
         ("press=review", "disabled=true press=review", "button"),
         (
             "press=review",
-            r#"-exact-menu="file" aria-keyshortcuts="Mod+Shift+S" press=review"#,
-            if cfg!(feature = "apps") {
-                "Mod+letter"
-            } else {
-                "enable apps"
-            },
+            r#"-exact-menu="file" press=review"#,
+            "use the apps runner",
         ),
         ("\"Review\" press", "guests press", "caption"),
         ("width=\"6rem\"", "width=10", "inside the window"),
