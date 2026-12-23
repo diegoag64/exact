@@ -91,6 +91,7 @@ fn develop(r: &Request) -> Result<u64, String> {
     };
     let mut child = launch(&file)?;
     let mut count = 1;
+    let mut previous = None;
     loop {
         thread::sleep(Duration::from_millis(180));
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
@@ -118,9 +119,20 @@ fn develop(r: &Request) -> Result<u64, String> {
                 count += 1;
                 Ok(())
             };
-            if let Err(e) = reload() {
-                eprintln!("{e}");
-            }
+            report(&mut previous, reload().err(), |e| eprintln!("{e}"));
         });
     }
 }
+
+// A redirected diagnostic can itself be a watched file.
+fn report(previous: &mut Option<String>, error: Option<String>, emit: impl FnOnce(&str)) {
+    if error != *previous {
+        if let Some(message) = &error {
+            emit(message);
+        }
+        *previous = error;
+    }
+}
+
+#[cfg(test)]
+mod tests;
