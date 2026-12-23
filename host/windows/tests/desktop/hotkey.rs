@@ -19,7 +19,7 @@ use windows_sys::{
     },
 };
 
-struct App<const MODIFIED: bool, const GRANTED: bool>;
+struct App<const MODIFIED: bool, const GRANTED: bool>(bool);
 
 impl<const M: bool, const G: bool> Calls for App<M, G> {
     fn call(&mut self, _: &str, _: &[exact_plan::Value], _: Answer) {
@@ -28,6 +28,12 @@ impl<const M: bool, const G: bool> Calls for App<M, G> {
 }
 
 impl<const M: bool, const G: bool> Sources for App<M, G> {
+    fn shortcut_registered(&mut self) -> Result<(), String> {
+        if self.0 {
+            return Err("Consent declined".into());
+        }
+        Ok(())
+    }
     const NAMES: &'static [&'static str] = &[];
     const COMMAND_BUTTONS: bool = true;
     const MANIFEST: Option<&'static str> = if G {
@@ -42,7 +48,7 @@ impl<const M: bool, const G: bool> Sources for App<M, G> {
     });
 }
 
-fn run<const M: bool, const G: bool>() -> Result<(), String> {
+fn run<const M: bool, const G: bool>(decline: bool) -> Result<(), String> {
     // Each registration must pick its own name. The other one would add 100.
     let (key, other) = if M {
         ("Control+Shift+PrintScreen", "PrintScreen")
@@ -68,7 +74,7 @@ fn run<const M: bool, const G: bool>() -> Result<(), String> {
         button "Other" press=add aria-keyshortcuts="{key}"
 "#
     );
-    run_with_calls(contract::compile(&source).unwrap(), App::<M, G>)
+    run_with_calls(contract::compile(&source).unwrap(), App::<M, G>(decline))
 }
 
 #[track_caller]
@@ -125,25 +131,27 @@ unsafe fn release() {
     assert_ne!(UnregisterHotKey(std::ptr::null_mut(), 2), 0);
 }
 
-fn launch<const M: bool, const G: bool>() -> std::thread::JoinHandle<Result<(), String>> {
+fn launch<const M: bool, const G: bool>(
+    decline: bool,
+) -> std::thread::JoinHandle<Result<(), String>> {
     unsafe {
         let owner = GetCurrentThreadId();
         std::thread::spawn(move || {
             SetThreadDesktop(GetThreadDesktop(owner).unwrap()).unwrap();
-            run::<M, G>()
+            run::<M, G>(decline)
         })
     }
 }
 
 fn refusal<const M: bool, const G: bool>() -> String {
-    let worker = launch::<M, G>();
+    let worker = launch::<M, G>(true);
     wait(|| worker.is_finished().then_some(()));
     worker.join().unwrap().unwrap_err()
 }
 
 fn background<const MODIFIED: bool>() {
     let modifiers = if MODIFIED { MODIFIERS } else { 0 };
-    let worker = launch::<MODIFIED, true>();
+    let worker = launch::<MODIFIED, true>(false);
     unsafe {
         let hwnd = wait(|| titled(w!("Count 0")));
         assert!(!reserve(modifiers), "the window holds its chord");
@@ -211,6 +219,9 @@ fn seeded_global_print_screen_belongs_to_one_background_window() {
         let conflict = refusal::<true, true>();
         release();
         assert!(conflict.contains("Control+Shift+PrintScreen"), "{conflict}");
+        assert_eq!(refusal::<true, true>(), "Consent declined");
+        assert!(reserve(MODIFIERS), "declining must free the shortcut");
+        release();
     }
 }
 
@@ -234,7 +245,7 @@ impl IUIAutomationPropertyChangedEventHandler_Impl for Enabled_Impl {
 #[ignore = "requires a signed-in Windows session for UI Automation"]
 fn seeded_a_reader_hears_the_first_change_in_a_window_with_a_shortcut() {
     let _desktop = isolated::enter().unwrap();
-    let worker = launch::<true, true>();
+    let worker = launch::<true, true>(false);
     unsafe {
         let hwnd = wait(|| titled(w!("Count 0")));
         assert_ne!(PostMessageW(hwnd, WM_KEYDOWN, VK_F5.into(), 0), 0);
@@ -302,7 +313,7 @@ impl Drop for Keys {
 #[test]
 #[ignore = "requires a signed-in, unlocked desktop and sends Control+Shift+PrintScreen"]
 fn seeded_a_held_global_chord_runs_its_command_once_behind_other_windows() {
-    let worker = launch::<true, true>();
+    let worker = launch::<true, true>(false);
     unsafe {
         let hwnd = wait(|| titled(w!("Count 0")));
         ShowWindowAsync(hwnd, SW_HIDE);

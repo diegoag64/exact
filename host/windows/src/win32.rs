@@ -388,10 +388,16 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     });
     #[cfg(feature = "before-unload")]
     let (guard, decisions) = closing::pair(app.program.guarded);
+    #[cfg(feature = "global-shortcuts")]
+    let mut app = app;
     let port = Box::new(Port {
         #[cfg(feature = "global-shortcuts")]
         hotkey: C::GLOBAL_SHORTCUT
-            .map(|key| hotkey::Hotkey::register(hwnd, key, &targets))
+            .map(|key| {
+                let registration = hotkey::Hotkey::register(hwnd, key, &targets)?;
+                app.calls.shortcut_registered()?;
+                Ok::<_, String>(registration)
+            })
             .transpose()?,
         #[cfg(feature = "full-screen")]
         screen: C::FULL_SCREEN.then(screen::Screen::default),

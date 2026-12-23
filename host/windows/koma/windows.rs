@@ -2,7 +2,7 @@ use exact_grants::policy::AppGrantPolicy;
 use exact_plan::{Plan, Value};
 use exact_windows::{
     run_with_calls,
-    screen_capture::{Capture, Consent, Snapshot},
+    screen_capture::{Consent, Snapshot},
     Answer, Calls, Sources,
 };
 use std::{
@@ -20,39 +20,38 @@ fn plan() -> Result<Plan, String> {
 }
 
 pub fn run() -> Result<(), String> {
-    let plan = plan()?;
-    let grants = AppGrantPolicy::parse_json(include_str!("../../../apps/koma/grants.json"))?.app;
-    let consent = Consent::request(&grants).map_err(|e| e.to_string())?;
-    let app = App::new(move |reply| {
-        let capture = consent.capture_with(&grants, reply.deliver());
-        capture.map_err(|e| e.to_string())
-    });
-    run_with_calls(plan, app)
+    run_with_calls(plan()?, App::default())
 }
 
-/// Dropping the handle `H` ends its capture.
-struct App<H = Capture<()>> {
-    start: Option<Box<dyn FnOnce(Reply) -> Result<H, String> + Send + UnwindSafe>>,
-    request: Option<(u64, Option<AssertUnwindSafe<H>>, Arc<Request>)>,
+type Handle = Box<dyn Send>;
+
+#[derive(Default)]
+struct App {
+    start: Option<Box<dyn FnOnce(Reply) -> Result<Handle, String> + Send + UnwindSafe>>,
+    request: Option<(u64, Option<AssertUnwindSafe<Handle>>, Arc<Request>)>,
 }
 
-impl<H> App<H> {
-    fn new(start: impl FnOnce(Reply) -> Result<H, String> + Send + UnwindSafe + 'static) -> Self {
-        Self {
-            start: Some(Box::new(start)),
-            request: None,
-        }
+impl Sources for App {
+    fn shortcut_registered(&mut self) -> Result<(), String> {
+        let grants =
+            AppGrantPolicy::parse_json(include_str!("../../../apps/koma/grants.json"))?.app;
+        let consent = Consent::request(&grants).map_err(|e| e.to_string())?;
+        self.start = Some(Box::new(move |reply| {
+            let capture = consent
+                .capture_with(&grants, reply.deliver())
+                .map_err(|e| e.to_string())?;
+            Ok(Box::new(capture))
+        }));
+        Ok(())
     }
-}
 
-impl<H: Send + 'static> Sources for App<H> {
     const NAMES: &'static [&'static str] = &["captureScreens"];
     const COMMAND_BUTTONS: bool = true;
     const GLOBAL_SHORTCUT: Option<&'static str> = Some("Control+Shift+PrintScreen");
     const MANIFEST: Option<&'static str> = Some(include_str!("../../../apps/koma/app.json"));
 }
 
-impl<H: Send + 'static> Calls for App<H> {
+impl Calls for App {
     fn cancellable() -> bool {
         true
     }

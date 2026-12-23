@@ -5,7 +5,18 @@ use exact_windows::{
 };
 use std::sync::mpsc;
 
-const SHORTCUT: &str = <App>::GLOBAL_SHORTCUT.unwrap();
+impl App {
+    fn new<H: Send + 'static>(
+        start: impl FnOnce(Reply) -> Result<H, String> + Send + UnwindSafe + 'static,
+    ) -> Self {
+        Self {
+            start: Some(Box::new(move |reply| Ok(Box::new(start(reply)?)))),
+            request: None,
+        }
+    }
+}
+
+const SHORTCUT: &str = App::GLOBAL_SHORTCUT.unwrap();
 
 fn sample() -> Snapshot {
     let left = Rect {
@@ -39,7 +50,7 @@ fn sample() -> Snapshot {
 
 #[test]
 fn seeded_capture_failure_leaves_no_snapshot_and_spends_consent() {
-    let manifest: serde_json::Value = serde_json::from_str(<App>::MANIFEST.unwrap()).unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(App::MANIFEST.unwrap()).unwrap();
     assert_eq!(
         manifest["grants"],
         serde_json::json!(["device.global-shortcuts"])
@@ -89,7 +100,7 @@ fn seeded_a_retired_call_ends_only_its_own_request() {
         snapshot: OnceLock::new(),
     });
     let kept = Arc::downgrade(&request);
-    app.request = Some((7, Some(AssertUnwindSafe(handle.clone())), request));
+    app.request = Some((7, Some(AssertUnwindSafe(Box::new(handle.clone()))), request));
     app.cancel(8);
     assert!(kept.upgrade().is_some() && Arc::strong_count(&handle) == 2);
     app.cancel(7);

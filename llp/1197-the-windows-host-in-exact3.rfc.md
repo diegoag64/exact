@@ -45,8 +45,9 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 
   [Koma](../apps/koma/app.contract) links both capabilities with
   `cargo run -p exact-windows --features koma --bin exact-koma`.
-  Its [Windows provider](../host/windows/koma/windows.rs) requests consent before
-  opening the window, and a dialog reports a declined question or an error.
+  Its [Windows provider](../host/windows/koma/windows.rs) asks for consent after
+  reserving the shortcut and before showing the window. A shortcut conflict
+  skips the prompt. Declining releases the shortcut and closes the app.
   The shortcut grant in `app.json` permits registration.
   The separate native grant in `grants.json` permits one confirmed still.
   Control+Shift+PrintScreen and the button start the same Contract resource.
