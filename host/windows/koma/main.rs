@@ -1,9 +1,11 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 #[cfg(windows)]
 mod windows;
 
 #[cfg(windows)]
 fn main() -> Result<(), String> {
-    windows::run()
+    exact_windows::run_desktop("Koma", windows::run)
 }
 
 #[cfg(not(windows))]

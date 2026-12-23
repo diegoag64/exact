@@ -55,11 +55,11 @@ bench = false
 [[bin]]
 name = "exact-koma"
 bench = false
-path = "../../apps/koma/main.rs"
+path = "koma/main.rs"
 required-features = ["koma"]
 
 [features]
-koma = ["global-shortcuts", "screen-capture", "dep:exact-grants", "baked"]
+koma = ["global-shortcuts", "screen-capture", "dep:exact-grants", "baked", "file-picker"]
 screen-capture = ["dep:exact-pkg-screen-capture"]
 hello = ["baked"]
 baked = ["dep:contract", "dep:exact-plan"]

@@ -42,7 +42,7 @@ fn seeded_capture_failure_leaves_no_snapshot_and_spends_consent() {
         manifest["grants"],
         serde_json::json!(["device.global-shortcuts"])
     );
-    let grants = AppGrantPolicy::parse_json(include_str!("grants.json"))
+    let grants = AppGrantPolicy::parse_json(include_str!("../../../../apps/koma/grants.json"))
         .unwrap()
         .app;
     let permits = |op: &str| {
@@ -72,6 +72,21 @@ fn seeded_capture_failure_leaves_no_snapshot_and_spends_consent() {
         Some("Capture failed. Restart Koma to retry.")
     );
     assert!(buttons.shortcut(App::GLOBAL_SHORTCUT.unwrap()).is_none());
+}
+
+#[test]
+fn seeded_a_retired_call_ends_only_its_own_request() {
+    let mut app = App::new(|_| None);
+    let request = Arc::new(Request {
+        answer: Mutex::new(None),
+        snapshot: OnceLock::new(),
+    });
+    let kept = Arc::downgrade(&request);
+    app.request = Some((7, request, None));
+    app.cancel(8);
+    assert!(kept.upgrade().is_some());
+    app.cancel(7);
+    assert!(kept.upgrade().is_none());
 }
 
 #[test]
@@ -114,7 +129,7 @@ fn seeded_shortcut_captures_once_and_retires_with_its_window() {
             display.dispatch(Input::Tick, show).unwrap();
             assert_eq!(
                 display.host.text("status").as_deref(),
-                Some("2 displays. Pointer on display 1 at pixel (3, 2), 144 DPI.")
+                Some("Displays: 2. Pointer on display 1 at pixel (3, 2), 144 DPI.")
             );
         }
     }

@@ -11,7 +11,7 @@ use std::{
 };
 
 #[cfg(test)]
-#[path = "tests.rs"]
+#[path = "../tests/koma/app.rs"]
 mod tests;
 
 fn plan() -> Result<Plan, String> {
@@ -21,7 +21,7 @@ fn plan() -> Result<Plan, String> {
 
 pub fn run() -> Result<(), String> {
     let plan = plan()?;
-    let grants = AppGrantPolicy::parse_json(include_str!("grants.json"))?.app;
+    let grants = AppGrantPolicy::parse_json(include_str!("../../../apps/koma/grants.json"))?.app;
     let consent = Consent::request(&grants).map_err(|e| e.to_string())?;
     let app = App::new(move |reply| {
         let worker = reply.clone();
@@ -56,7 +56,7 @@ impl Sources for App {
     const NAMES: &'static [&'static str] = &["captureScreens"];
     const COMMAND_BUTTONS: bool = true;
     const GLOBAL_SHORTCUT: Option<&'static str> = Some("Control+Shift+PrintScreen");
-    const MANIFEST: Option<&'static str> = Some(include_str!("app.json"));
+    const MANIFEST: Option<&'static str> = Some(include_str!("../../../apps/koma/app.json"));
 }
 
 impl Calls for App {
@@ -113,7 +113,7 @@ impl Reply {
                 .find_map(|(i, d)| Some((i, d.dpi, d.bounds.pixel(x, y)?)))
                 .ok_or("Pointer outside captured displays")?;
             let summary = format!(
-                "{} displays. Pointer on display {} at pixel ({x}, {y}), {dpi} DPI.",
+                "Displays: {}. Pointer on display {} at pixel ({x}, {y}), {dpi} DPI.",
                 snapshot.displays.len(),
                 i + 1
             );

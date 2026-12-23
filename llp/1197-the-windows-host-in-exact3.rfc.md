@@ -45,8 +45,9 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 
   [Koma](../apps/koma/app.contract) links both capabilities with
   `cargo run -p exact-windows --features koma --bin exact-koma`.
-  Its [Windows provider](../apps/koma/windows.rs) requests consent before
-  opening the window. The shortcut grant in `app.json` permits registration.
+  Its [Windows provider](../host/windows/koma/windows.rs) requests consent before
+  opening the window, and a dialog reports a declined question or an error.
+  The shortcut grant in `app.json` permits registration.
   The separate native grant in `grants.json` permits one confirmed still.
   Control+Shift+PrintScreen and the button start the same Contract resource.
   Disable the button on the first request. A new capture needs a fresh launch
@@ -54,7 +55,7 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   Retiring the call or closing the window drops the capture handle and ends the request.
   Keep the pixels in the requesting session and return only the display count,
   pointer display, local pixel and DPI through `Answer`. No overlay opens.
-  [Test](../apps/koma/tests.rs) the presented command with simulated displays
+  [Test](../host/windows/tests/koma/app.rs) the presented command with simulated displays
   and a delayed reply after close.
 - **Build diagnostics.** Name the authored input relative to the workspace.
   Preserve the compiler's location, diagnostic code and message. For a
