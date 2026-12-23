@@ -98,13 +98,14 @@ impl Consent {
                 w!("Allow this app to take one screenshot of every display and read the pointer position on your next capture action?"),
                 w!("Capture all displays"),
                 MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
-            ) == IDYES
+            )
         })
     }
 
-    fn authorize(grants: &GrantSet, confirm: impl FnOnce() -> bool) -> Result<Self> {
+    fn authorize(grants: &GrantSet, ask: impl FnOnce() -> MESSAGEBOX_RESULT) -> Result<Self> {
         grant(grants)?;
-        confirm()
+        // A dialog that could not open answers 0.
+        (ask() == IDYES)
             .then_some(Self(()))
             .ok_or_else(|| Error::new(E_ACCESSDENIED, "Screen capture declined"))
     }

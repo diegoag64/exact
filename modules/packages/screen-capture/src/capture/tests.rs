@@ -2,7 +2,7 @@ use super::*;
 use exact_grants::policy::AppGrantPolicy;
 
 #[test]
-fn seeded_missing_grant_never_prompts_and_decline_never_authorizes() {
+fn seeded_missing_grant_never_prompts_and_only_yes_authorizes() {
     let grants = |op: &str| {
         AppGrantPolicy::parse_json(&format!(
         r#"{{"version":1,"app":[{{"cap":"native.module","module":"screen-capture","ops":["{op}"]}}],"packages":{{}}}}"#
@@ -10,16 +10,22 @@ fn seeded_missing_grant_never_prompts_and_decline_never_authorizes() {
     };
     assert!(Consent::authorize(&grants("record"), || panic!("unexpected prompt")).is_err());
     let allowed = grants("captureScreens");
-    assert!(Consent::authorize(&allowed, || false).is_err());
-    let consent = Consent::authorize(&allowed, || true).unwrap();
+    for answer in [IDNO, MESSAGEBOX_RESULT(0)] {
+        let declined = Consent::authorize(&allowed, || answer);
+        assert_eq!(declined.err().unwrap().code(), E_ACCESSDENIED);
+    }
+    let consent = Consent::authorize(&allowed, || IDYES).unwrap();
     let revoked = consent.start(&grants("record"), |_| panic!("unexpected capture"));
     assert_eq!(revoked.err().unwrap().code(), E_ACCESSDENIED);
-    let consent = Consent::authorize(&allowed, || true).unwrap();
+    let consent = Consent::authorize(&allowed, || IDYES).unwrap();
     let capture = consent.start(&allowed, |_| Ok(empty())).unwrap();
     assert!(capture.join().is_ok());
 }
 
-// Consent covers one capture. This does not compile once `Consent` is `Clone` or `Copy`.
+// Consent covers one capture, so a capture uses it up.
+const _: fn(Consent, &GrantSet) -> Result<Capture> = Consent::capture;
+
+// This does not compile once `Consent` is `Clone` or `Copy`.
 const _: fn() = || {
     trait Reusable<A> {
         fn check() {}
@@ -38,7 +44,7 @@ fn empty() -> Snapshot {
 
 #[test]
 fn seeded_teardown_waits_for_a_start_under_way_and_allows_no_other() {
-    use std::{sync::mpsc::channel, time::Duration};
+    use std::sync::mpsc::channel;
     let request = Request::default();
     let session = Capture {
         request: request.clone(),
@@ -60,16 +66,17 @@ fn seeded_teardown_waits_for_a_start_under_way_and_allows_no_other() {
     starting.recv().unwrap();
     let (ended, teardown) = channel();
     let closing = thread::spawn(move || {
+        ended.send("closing").unwrap();
         drop(session);
-        ended.send(()).unwrap();
+        ended.send("ended").unwrap();
     });
-    let early = teardown.recv_timeout(Duration::from_millis(100));
-    assert!(
-        early.is_err(),
-        "the session ended before the capture started"
-    );
+    assert_eq!(teardown.recv(), Ok("closing"));
+    // The step holds the lock that the teardown needs, so the session cannot end yet.
+    assert!(request.0.try_lock().is_err());
+    assert!(teardown.try_recv().is_err());
     release.send(()).unwrap();
     assert!(worker.join().unwrap().is_ok());
+    assert_eq!(teardown.recv(), Ok("ended"));
     closing.join().unwrap();
     let late = request.step(|| -> Result<()> { panic!("capture after teardown") });
     assert_eq!(late.err().unwrap().code(), E_ABORT);
