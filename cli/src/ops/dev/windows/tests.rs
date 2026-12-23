@@ -10,12 +10,15 @@ fn seeded_redirected_errors_stop_until_recovery() {
         inputs.rebuild(true, |_| {
             report(&mut previous, message.map(String::from), |e| {
                 emitted.push(e.to_owned());
-                assert!(emitted.len() <= 3, "diagnostic feedback loop");
+                assert!(emitted.len() <= 4, "diagnostic feedback loop");
                 fs::write(app.path().join("err.log"), emitted.join("\n")).unwrap();
             });
         });
     }
-    assert_eq!(emitted, ["syntax", "host", "host"]);
+    assert_eq!(
+        emitted,
+        ["syntax", "host", "Windows preview is up to date.", "host"]
+    );
 }
 
 #[test]
@@ -36,7 +39,7 @@ fn seeded_only_a_changed_accepted_plan_replaces_the_preview() {
     let first = compile(&mut inputs).unwrap();
     let mut current = first.clone();
     let mut attempts = 0;
-    let mut errors = Vec::new();
+    let mut messages = Vec::new();
     let mut previous = None;
     let mut scan = |current: &mut Vec<u8>| {
         inputs.rebuild(false, |watch| {
@@ -47,7 +50,7 @@ fn seeded_only_a_changed_accepted_plan_replaces_the_preview() {
                 }
                 Ok(())
             });
-            report(&mut previous, result.err(), |e| errors.push(e.to_owned()));
+            report(&mut previous, result.err(), |e| messages.push(e.to_owned()));
         });
     };
     scan(&mut current);
@@ -59,10 +62,40 @@ fn seeded_only_a_changed_accepted_plan_replaces_the_preview() {
     assert!(current == first, "host refusal replaced the window");
     fs::write(&part, card("one")).unwrap();
     scan(&mut current);
+    let script = root.join("app.ts");
+    fs::write(&script, "").unwrap();
+    scan(&mut current);
+    fs::remove_file(script).unwrap();
+    scan(&mut current);
+    assert_eq!(current, first);
     fs::write(&part, card("repaired")).unwrap();
     scan(&mut current);
     assert_ne!(current, first);
     assert_eq!(attempts, 2);
-    assert_eq!(errors.len(), 2, "{errors:?}");
-    assert_eq!(errors[1], "host refused");
+    assert_eq!(messages.len(), 5, "{messages:?}");
+    assert_eq!(messages[1], "host refused");
+    assert_eq!(messages[2], "Windows preview is up to date.");
+    assert!(messages[3].contains("app.ts"));
+    assert_eq!(messages[4], messages[2]);
+}
+
+#[test]
+fn seeded_preview_ends_when_the_launcher_returns_early() {
+    const CHILD: &str = "EXACT_PREVIEW_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        io::copy(&mut io::stdin(), &mut io::sink()).unwrap();
+        return;
+    }
+    // Keep the pipe open so only the launcher can stop the child.
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .arg("seeded_preview_ends_when_the_launcher_returns_early")
+        .env(CHILD, "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(b"running").unwrap();
+    drop(Window(child));
+    assert!(input.write_all(b"orphan").is_err());
 }

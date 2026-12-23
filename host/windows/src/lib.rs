@@ -54,8 +54,16 @@ impl From<std::path::PathBuf> for DocumentChoice {
     }
 }
 
+#[cfg(all(windows, feature = "system-theme"))]
+pub use win32::app_dark_mode;
+#[cfg(all(windows, feature = "quads"))]
+pub use win32::run_animated;
+#[cfg(all(windows, feature = "file-picker"))]
+pub use win32::run_desktop;
+#[cfg(all(windows, feature = "picker-result"))]
+pub use win32::run_picker;
 #[cfg(windows)]
-pub use win32::*;
+pub use win32::{draw_frame, run, run_preview, run_program, run_with_calls, with_window};
 
 #[cfg(all(windows, feature = "directwrite"))]
 mod labels;
@@ -76,6 +84,8 @@ mod preview;
 pub use preview::Preview;
 mod reads;
 pub use reads::Host;
+#[cfg(all(test, feature = "web-pictures"))]
+mod tests;
 mod viewport;
 #[cfg(feature = "web-pictures")]
 mod web_pictures;
@@ -406,6 +416,11 @@ pub struct Program {
 }
 
 impl Program {
+    #[cfg(any(windows, all(test, feature = "web-pictures")))]
+    fn notifier<T: Clone>(&self, tx: &T, platform_events: bool) -> Option<Arc<T>> {
+        (platform_events || self.needs_wake).then(|| Arc::new(tx.clone()))
+    }
+
     pub fn decode(bytes: &[u8], url: &str) -> Result<Self, String> {
         Self::admit(preview::decode(bytes)?, url)
     }

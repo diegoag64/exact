@@ -411,10 +411,10 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         windows::Win32::UI::Shell::DragAcceptFiles(windows::Win32::Foundation::HWND(hwnd), true);
     }
     // A late answer must not keep the input channel connected after close.
-    let notify = cfg!(feature = "system-theme") || app.program.needs_wake;
+    let platform_events = cfg!(feature = "system-theme");
     #[cfg(feature = "player")]
-    let notify = notify || app.calls.media().is_some();
-    let notifier = notify.then(|| std::sync::Arc::new(port.tx.clone()));
+    let platform_events = platform_events || app.calls.media().is_some();
+    let notifier = app.program.notifier(&port.tx, platform_events);
     let sender = notifier.as_ref().map(std::sync::Arc::downgrade);
     #[cfg(feature = "system-theme")]
     let _theme = theme::watch(targets.clone(), sender.clone().unwrap());

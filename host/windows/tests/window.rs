@@ -1159,6 +1159,8 @@ mod entry {
         for invalid in [
             SOURCE.replace("maxlength=80", "maxlength=0"),
             SOURCE.replace("maxlength=80", "maxlength=5000"),
+            SOURCE.replace("maxlength=80", "maxlength=-1"),
+            SOURCE.replace("maxlength=80", "maxlength=4294967296"),
             SOURCE
                 .replace("maxlength=80", "maxlength=1")
                 .replace("query = \"\"", "query = \"🦊\""),

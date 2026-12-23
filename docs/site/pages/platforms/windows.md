@@ -8,7 +8,7 @@ On Windows x64, install [Git](https://git-scm.com), [rustup](https://rustup.rs/)
 
 ## Preview edits
 
-In the directory containing `app.contract`, run the following commands.
+Start in the directory containing `app.contract`. If `app.ts` is present, even if it is empty, [use a dedicated Windows host](#build-an-app-with-its-own-windows-host).
 
 ```powershell
 exact setup --check
@@ -18,7 +18,7 @@ exact dev windows
 
 Setup checks for a Windows x64 MSVC build of the CLI, the checkout and Rust tools on `PATH`. The first preview builds the runner. Use `--once` to compile and validate the plan without opening a window.
 
-When an edit changes the plan and the runner accepts it, the window restarts with fresh state. If compilation or validation fails, the terminal shows the error and the current window stays open. Close the window to stop watching.
+When an edit changes the plan and the runner accepts it, the window restarts with fresh state. If compilation or validation fails, the terminal shows the error and the current window stays open. When you restore the previous plan, the terminal confirms the preview is up to date and the window keeps its state. Close the window to stop watching.
 
 ## Build Hello from source
 

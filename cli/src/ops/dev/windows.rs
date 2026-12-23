@@ -44,6 +44,15 @@ fn reload(
     Ok(())
 }
 
+struct Window(Child);
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn develop(r: &Request) -> Result<u64, String> {
     if r.flag("lan") || r.flag("pick") || r.integer("port").is_some() || r.string("sim").is_some() {
         return Err("Omit --lan, --port, --pick and --sim for the Windows preview.".into());
@@ -82,18 +91,19 @@ fn develop(r: &Request) -> Result<u64, String> {
     }
     let launch = |file: &Path| {
         Command::new(&exe)
-            .arg(&file)
+            .arg(file)
             .current_dir(&r.cwd)
             .stdout(Stdio::null())
             .spawn()
+            .map(Window)
             .map_err(|e| e.to_string())
     };
-    let mut child = launch(&file)?;
+    let mut window = launch(&file)?;
     let mut count = 1;
     let mut previous = None;
     loop {
         thread::sleep(Duration::from_millis(180));
-        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+        if let Some(status) = window.0.try_wait().map_err(|e| e.to_string())? {
             return if status.success() {
                 Ok(count)
             } else {
@@ -103,13 +113,10 @@ fn develop(r: &Request) -> Result<u64, String> {
         inputs.rebuild(false, |watch| {
             let result = reload(&mut current, compile(watch), |next| {
                 let file = check(next, count)?;
-                if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+                if window.0.try_wait().map_err(|e| e.to_string())?.is_some() {
                     return Ok(());
                 }
-                let replacement = launch(&file)?;
-                let _ = child.kill();
-                let _ = child.wait();
-                child = replacement;
+                window = launch(&file)?;
                 count += 1;
                 Ok(())
             });
@@ -121,9 +128,7 @@ fn develop(r: &Request) -> Result<u64, String> {
 // A redirected diagnostic can itself be a watched file.
 fn report(previous: &mut Option<String>, error: Option<String>, emit: impl FnOnce(&str)) {
     if error != *previous {
-        if let Some(message) = &error {
-            emit(message);
-        }
+        emit(error.as_deref().unwrap_or("Windows preview is up to date."));
         *previous = error;
     }
 }
