@@ -3827,6 +3827,7 @@ grow = [
   [17, "Restore the original note names with their directory handle after a group search without reopening the folder (LLP 1197 D6)."],
   [82, "Search saved text on the directory worker and keep only the confirmed group of matching snapshots and the next position (LLP 1197 D6)."],
   [17, "A form label reserves only the lines it paints and stays inside its padding, so a long word leaves no gap below a one-line label."],
+  [318, "A Windows form lists its fixed commands in a native menu bar, where they share shortcuts with the focused field and with the standard Edit commands."],
 ]
 
 [[piece]]
@@ -4067,6 +4068,7 @@ grow = [
   [21, "The window and the fixed form copy a CPU frame through one function that checks its size first."],
   [11, "Exact build windows packs Hello and its plan into one executable and lets it admit the plan before it replaces the previous one."],
   [6, "A Rust host can link one consented still of every display through an optional feature."],
+  [4, "A Windows form lists its fixed commands in a native menu bar, where they share shortcuts with the focused field and with the standard Edit commands."],
 ]
 
 [[piece]]
