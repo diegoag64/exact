@@ -165,7 +165,7 @@ pub(crate) fn prepare(
     plan: &exact_plan::Plan,
     resolve: &mut crate::ResolveInput,
     private: Option<&mut PrivateMaps>,
-) -> Result<(Inputs, AppModule), String> {
+) -> Result<(Inputs, AppModule), Refused> {
     let mut files = vec![entry.to_owned()];
     let mut indices = BTreeMap::from([(entry.to_owned(), 0usize)]);
     let mut entry_bytes = Some(entry_bytes);
@@ -293,7 +293,7 @@ pub(crate) fn prepare(
             .iter()
             .map(|(js, _)| js.as_str())
             .collect::<Vec<_>>();
-        let bundle = bundle_local_esm(&req, &linked, maps.as_mut()).map_err(|e| e.to_string())?;
+        let bundle = bundle_local_esm(&req, &linked, maps.as_mut())?;
         modules.truncate(1);
         modules[0].0 = bundle;
     } else if account {
@@ -304,8 +304,7 @@ pub(crate) fn prepare(
             .iter()
             .zip(&modules)
             .map(|(path, (js, _))| (path.as_str(), js.as_bytes()));
-        let bundle = exact_js_ts_build::account_esm("m0.mjs", graph, maps.as_mut())
-            .map_err(|e| e.to_string())?;
+        let bundle = exact_js_ts_build::account_esm(root, "m0.mjs", graph, maps.as_mut())?;
         modules.truncate(1);
         modules[0].0 = String::from_utf8(bundle).map_err(|e| e.to_string())?;
     }

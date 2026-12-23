@@ -383,6 +383,7 @@ fn seeded_damaged_managed_typescript_stops_publication_and_check() {
             .env_remove("EXACT_TS_TOOLS_DIR")
             .env_remove("EXACT_TOOLCHAIN_APP")
             .env("EXACT_TOOLCHAIN_ORIGIN", &origin)
+            .env(exact_toolchain::AIRGAPPED_ORIGIN, &origin)
             .env("EXACT_TOOLCHAIN_ROOT", &core)
             .env("XDG_CACHE_HOME", root)
             .env("HOME", root)
@@ -398,9 +399,15 @@ fn seeded_damaged_managed_typescript_stops_publication_and_check() {
     let skipped = (Some(0), serde_json::json!("web.ts-check-skipped"));
     assert_eq!(run(&["check", "web"]), skipped);
     std::fs::write(core.join("typescript.part"), "javascript").unwrap();
+    let refused = (Some(3), serde_json::json!("toolchain.archive-unavailable"));
     for args in [&publish[..], &["check", "web"]] {
-        let refused = serde_json::json!("toolchain.archive-unavailable");
-        assert_eq!(run(args), (Some(3), refused), "the machine, not the app");
+        assert_eq!(run(args), refused, "the machine, not the app");
     }
+    // The same archive carries the bundler of an app that serves its own sources.
+    let manifest = std::fs::read(app.join("app.json")).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+    manifest["modules"] = serde_json::json!(["app-sources"]);
+    std::fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+    assert_eq!(run(&publish), refused, "the machine, not the module");
     assert!(!out.exists());
 }

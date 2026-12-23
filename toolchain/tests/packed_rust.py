@@ -89,6 +89,7 @@ def check_web_parts(root, origin, cache, record, env, publish):
     motion = record["parts"]["web-motion"]
     installed = cache / motion["hash"]
     marked = (cache / record["hash"] / "typescript.part").is_file()
+    assert marked or not os.environ.get("EXACT_TOOLCHAIN_TS_TOOLS"), "the pack lost its TypeScript tools"
     tools = record["parts"]["javascript"] if marked else None
     # Shop bundles its modules and the data fixture type-checks app.ts, so both need the tools.
     typed = ["shop", "web-fixture/data"] if tools else []
@@ -123,7 +124,8 @@ def check_web_parts(root, origin, cache, record, env, publish):
         for name in typed:
             site = root / (name.replace("/", "-") + "-damaged")
             result = publish(root / name, site, env)
-            assert result.returncode != 0 and "toolchain.manifest-mismatch" in result.stdout, result
+            finding = json.loads(result.stdout)["findings"][0]
+            assert (result.returncode, finding["id"]) == (3, "toolchain.manifest-mismatch"), result
             assert not (site / "index.html").exists()
 
     app = sample("apple-gestures")

@@ -840,6 +840,14 @@ class ExternalParts(unittest.TestCase):
             compiler.parent.mkdir(parents=True)
             compiler.write_bytes(b"compiler")
 
+            tools = root / "tools"
+            typescript = tools / "node_modules/@typescript/typescript-win32-x64"
+            for path in ("lib/tsc.exe", "lib/lib.d.ts", "LICENSE", "NOTICE.txt"):
+                (typescript / path).parent.mkdir(parents=True, exist_ok=True)
+                (typescript / path).write_bytes(b"tool")
+            (tools / "bin").mkdir()
+            (tools / "bin/esbuild.exe").write_bytes(b"tool")
+
             wasm = Path("lib/rustlib") / pack.WASM_TARGET
             for mode in ["without", "with", "refused", "windows"]:
                 target = pack.WINDOWS_X64 if mode == "windows" else "x86_64-unknown-linux-gnu"
@@ -873,7 +881,11 @@ class ExternalParts(unittest.TestCase):
                         self.assertEqual((directory / "rust/bin/rustc").read_bytes(), b"compiler")
                         if mode == "refused":
                             raise subprocess.CalledProcessError(1, argv)
+                    if name == "javascript":
+                        carried = (directory / "lib/tsc.exe").is_file()
+                        self.assertEqual(carried, mode == "windows")
                     if name == "core":
+                        self.assertEqual((directory / "typescript.part").is_file(), mode == "windows")
                         self.assertFalse((directory / "rust").exists())
                         pins.update(json.loads(Path(argv[7]).read_bytes()))
                     return json.dumps({"hash": hashlib.sha256(name.encode()).hexdigest(), "archive_bytes": 42})
@@ -881,7 +893,8 @@ class ExternalParts(unittest.TestCase):
                 def command(*args):
                     return target if args[1] == "target" else "1"
 
-                with patch.object(pack, "command", command), patch.object(pack, "copy_browser"), \
+                with patch.dict(pack.os.environ, EXACT_TOOLCHAIN_TS_TOOLS=str(tools)), \
+                     patch.object(pack, "command", command), patch.object(pack, "copy_browser"), \
                      patch.object(pack.shutil, "which", return_value=str(tool)), \
                      patch.object(pack.subprocess, "check_output", archive):
                     if mode == "refused":

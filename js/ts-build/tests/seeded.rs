@@ -968,7 +968,7 @@ fn seeded_only_a_core_with_typescript_tools_replaces_the_local_cache() {
             cache: cache.clone(),
             target: TARGET.into(),
         };
-        exact_toolchain::install(&fetch, &root.join("app"))
+        exact_toolchain::install_pinned(&fetch, &root.join("app"), false, true)
             .unwrap()
             .directory
     };
@@ -988,6 +988,7 @@ fn seeded_only_a_core_with_typescript_tools_replaces_the_local_cache() {
             .env(TOOLS_DIR_ENV, chosen)
             .env("EXACT_TOOLCHAIN_ROOT", core)
             .env("EXACT_TOOLCHAIN_ORIGIN", &origin)
+            .env(exact_toolchain::AIRGAPPED_ORIGIN, &origin)
             .env("XDG_CACHE_HOME", &root)
             .env(CHILD, tools)
             .status()

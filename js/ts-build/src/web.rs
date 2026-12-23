@@ -83,11 +83,12 @@ fn staged_sources(root: &Path) -> std::io::Result<BTreeMap<PathBuf, [u8; 32]>> {
 
 /// Wrap a checked graph in the same per-login factory as named app.ts sources.
 pub fn account_esm<'a>(
+    app: &Path,
     entry: &str,
     files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
     maps: Option<&mut Vec<crate::SourceMap>>,
 ) -> Result<Vec<u8>, BuildError> {
-    let tools = Tools::resolve()?;
+    let tools = Tools::resolve_for(app)?;
     let stage = tempfile::tempdir()?;
     for (i, (name, bytes)) in files.into_iter().enumerate() {
         if !Path::new(name)

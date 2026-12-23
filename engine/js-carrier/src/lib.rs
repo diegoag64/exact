@@ -317,7 +317,7 @@ impl Compiled {
             .map(str::to_owned)
             .collect();
         let dts = contract::typescript(&plan)?;
-        let tools = Tools::resolve().map_err(|why| why.to_string())?;
+        let tools = Tools::resolve_for(app).map_err(|why| why.to_string())?;
         let output = |command: &mut std::process::Command| deadline.output(command);
         let bundle = build_with_output(
             &tools,

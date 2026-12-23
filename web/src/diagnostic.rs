@@ -1,4 +1,5 @@
 use exact_diag::{Applicability, Class, Diagnostic, Fix, Id, Severity};
+use exact_js_ts_build::BuildError;
 use std::borrow::Cow;
 
 // These rows await admission to the shared diagnostic catalogue (LLP 1172.025 A5).
@@ -87,6 +88,62 @@ pub(crate) fn unsupported(message: impl Into<String>, fix: &str) -> Box<Diagnost
 
 pub(crate) fn input_error(fix: &str) -> impl FnOnce(String) -> Box<Diagnostic> + '_ {
     move |why| invalid(why, fix)
+}
+
+/// Why the app's modules were refused. Tools that a packed toolchain carries but
+/// cannot install are a problem of the machine, whichever module needed them first.
+pub(crate) enum Refused {
+    App(String),
+    Tools(BuildError),
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Self {
+        Self::App(why)
+    }
+}
+
+impl From<&str> for Refused {
+    fn from(why: &str) -> Self {
+        Self::App(why.into())
+    }
+}
+
+impl From<BuildError> for Refused {
+    fn from(error: BuildError) -> Self {
+        Self::build(error, |error| error.to_string())
+    }
+}
+
+impl Refused {
+    pub(crate) fn build(error: BuildError, app: impl FnOnce(BuildError) -> String) -> Self {
+        if error.code.starts_with("toolchain.") {
+            Self::Tools(error)
+        } else {
+            Self::App(app(error))
+        }
+    }
+
+    pub(crate) fn report(self, app: impl FnOnce(String) -> Box<Diagnostic>) -> Box<Diagnostic> {
+        match self {
+            Self::App(why) => app(why),
+            Self::Tools(error) => tools_unavailable(error),
+        }
+    }
+}
+
+pub(crate) fn tools_unavailable(error: BuildError) -> Box<Diagnostic> {
+    let id = Id {
+        name: error.code,
+        title: "The TypeScript tools of this toolchain are unavailable",
+        ..IO
+    };
+    let refused = Diagnostic::new(id, error.message).lost("The app's TypeScript was not built.");
+    Box::new(refused.fix(Fix::command(
+        "Make the toolchain origin reachable and run again. Remove a damaged part from the toolchain cache first",
+        Applicability::None,
+        ["exact", "check", "web"],
+    )))
 }
 
 pub(crate) fn compiler_refusal(

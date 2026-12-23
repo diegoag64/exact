@@ -1,7 +1,7 @@
 //! Check app.ts against this publication's Contract source signatures (LLP 1172.011).
 use super::{esm::Inputs, source_names};
-use crate::diagnostic::input_error;
-use exact_diag::{Applicability, Class, Diagnostic, Fix, Id, Range, Severity};
+use crate::diagnostic::{input_error, tools_unavailable};
+use exact_diag::{Class, Diagnostic, Id, Range, Severity};
 use exact_js_ts_build::{check_collected, Tools, TOOLS_MISSING};
 
 pub(crate) const SKIPPED: Id = Id {
@@ -34,20 +34,7 @@ pub(crate) fn check(
                 "TypeScript checking of app.ts and its Contract source signatures was skipped. {error}"
             ))))
         }
-        Err(error) => {
-            let id = Id {
-                name: error.code,
-                title: "The TypeScript tools of this toolchain are unavailable",
-                class: Class::Environment,
-                severity: Severity::Error,
-            };
-            let refused = Diagnostic::new(id, error.message).lost("The app.ts module was not checked.");
-            return Err(Box::new(refused.fix(Fix::command(
-                "Check the app’s pinned toolchain release",
-                Applicability::None,
-                ["exact", "update", "--check"],
-            ))));
-        }
+        Err(error) => return Err(tools_unavailable(error)),
     };
     let (text, names) = signatures(plan, map).map_err(input_error("Check the Contract sources"))?;
     check_collected(&tools, inputs, &text, &names).map_err(|error| {

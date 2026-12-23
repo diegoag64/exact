@@ -422,7 +422,7 @@ def stage_windows_typescript(tools, part, core):
     (part / "lib").mkdir()
     shutil.copyfile(bundler, part / "bin/esbuild.exe")
     # An app can name any standard library in a reference of its own.
-    for path in [*files, *lib.glob("lib.*.d.ts")]:
+    for path in [*files, *sorted(lib.glob("lib.*.d.ts"))]:
         shutil.copyfile(path, part / "lib" / path.name)
     (core / "typescript.part").write_bytes(b"javascript")
 
