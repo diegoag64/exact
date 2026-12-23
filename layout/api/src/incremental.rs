@@ -12,7 +12,9 @@ pub(crate) use children::Bookmarks;
 pub use children::{ChildAnswers, ChildResume, CompletedChildren, SavedChildren};
 pub(crate) use deferred::Deferred;
 mod observe;
-pub(crate) use observe::{parent_summary_eq, IntrinsicAnswer, ObservedEntry, ObservedNode};
+pub(crate) use observe::{
+    parent_summary_eq, Caller, IntrinsicAnswer, Missed, ObservedEntry, ObservedNode,
+};
 mod revalidate;
 mod rollback;
 mod state;
@@ -252,7 +254,7 @@ pub(crate) struct TxnState {
     /// parent can take it from cache in this flush with the very same child observations.
     /// A change that goes up a chain adds a box a level: the table grows a page at a
     /// time, and no poll moves what it holds.
-    pub(crate) isolated: crate::pages::Pages<(FragmentId, u64)>,
+    pub(crate) isolated: crate::pages::Pages<u64>,
     scratch_heap: BinaryHeap<(usize, NodeKey)>,
     scratch_queued: NodeMarks,
     /// Transient partial multi-question prefix matches during one revalidation pass.
@@ -399,6 +401,22 @@ impl LayoutJob {
             }
         }
         self.tree.calc.insert(expr)
+    }
+
+    /// Add pixels to a length. `auto` counts as none, and a sizing keyword stays as it is.
+    pub fn add_px(&mut self, value: LengthValue, added: f32) -> LengthValue {
+        match value {
+            _ if added == 0. => value,
+            LengthValue::Auto => LengthValue::Px(added),
+            LengthValue::Px(px) => LengthValue::Px(px.max(0.) + added),
+            _ => match value.sum(&self.tree.calc) {
+                Some(mut sum) => {
+                    sum.px += f64::from(added);
+                    LengthValue::Calc(self.intern_calc(sum))
+                }
+                None => value,
+            },
+        }
     }
 
     /// Intern a general CSS calculation or comparison tree (`min()`, `max()`, `clamp()`).
@@ -560,6 +578,12 @@ impl LayoutJob {
         }
     }
 
+    /// Before the turn's edit of a box below a root.
+    fn begin_edit(&mut self) {
+        self.asking().apply_waiting();
+        self.ensure_txn_turn();
+    }
+
     /// Begin a transactional turn. All `txn_*` mutations and `txn_revalidate_roots`
     /// calls until `commit_txn` or `rollback_txn` can be undone in O(touched).
     pub fn begin_txn(&mut self) {
@@ -648,7 +672,7 @@ impl LayoutJob {
         style: alloc::rc::Rc<BoxStyle>,
     ) -> NodeKey {
         in_turn!(self, "txn_insert");
-        self.ensure_txn_turn();
+        self.begin_edit();
         let grew_slots = self.tree.will_grow_slots();
         let (undo_parent, undo_parent_epoch) = match parent {
             Some(p) => {
@@ -721,6 +745,9 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_style");
+        if self.state.deferred.waiting.iter().all(|r| r.root != key) {
+            self.asking().apply_waiting();
+        }
         let observed = self.state.caches.observation(&key);
         let placed_by = observed.and_then(|o| o.parent());
         let prev_size = observed
@@ -767,9 +794,9 @@ impl LayoutJob {
         if !self.tree.has_source(key, source.as_ref()) {
             in_turn!(self, "txn_set_leaf");
         }
+        self.begin_edit();
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.state.leaf_memos.remove(&key);
-        self.ensure_txn_turn();
         // Replacing a source can withdraw the guarantee under which flex reused
         // its natural answer as final. Its parent must establish a new contract.
         let prior = self.tree.measured_leaf(key);
@@ -807,9 +834,9 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_text_style");
+        self.begin_edit();
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.state.leaf_memos.remove(&key);
-        self.ensure_txn_turn();
         if self.state.txn.active && !self.state.txn.inserted(key) {
             if !self.tree.has_measured_leaf(key) {
                 self.state.txn.undo.push(TxnUndo::TextField {
@@ -833,9 +860,9 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_paragraph_limit");
+        self.begin_edit();
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.state.leaf_memos.remove(&key);
-        self.ensure_txn_turn();
         if self.state.txn.active && !self.state.txn.inserted(key) {
             self.state.txn.undo.push(TxnUndo::TextField {
                 key,
@@ -853,9 +880,9 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_text");
+        self.begin_edit();
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.state.leaf_memos.remove(&key);
-        self.ensure_txn_turn();
         if self.state.txn.active && !self.state.txn.inserted(key) {
             self.state.txn.undo.push(TxnUndo::TextField {
                 key,
@@ -871,7 +898,7 @@ impl LayoutJob {
 
     pub fn txn_reparent(&mut self, key: NodeKey, parent: NodeKey, index: usize) {
         in_turn!(self, "txn_reparent");
-        self.ensure_txn_turn();
+        self.begin_edit();
         let old_parent = self.tree.parent(key);
         let old_index = self.tree.child_index(key);
         if let (Some(old), Some(i)) = (old_parent, old_index) {
@@ -934,7 +961,7 @@ impl LayoutJob {
     /// no call that removes one and runs to completion (LLP 1186 §3.3).
     pub fn txn_remove_begin(&mut self, key: NodeKey) {
         in_turn!(self, "txn_remove_begin");
-        self.ensure_txn_turn();
+        self.begin_edit();
         let parent = self.tree.parent(key);
         let mut crossed = Vec::new();
         let removed = self
@@ -1000,6 +1027,7 @@ impl LayoutJob {
 
     pub fn mark_dirty(&mut self, key: NodeKey) {
         finished!(self, "mark_dirty", "turn");
+        self.asking().apply_waiting();
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.child_changed(key);
         self.state.txn.mark_dirty(key);
@@ -1029,17 +1057,20 @@ impl LayoutJob {
     }
 
     /// Run a single isolated question on `node` (preserving `space.layout_root`) without
-    /// updating `self.state.accepted` or running `ReceiptDiffJob`.
+    /// updating `self.state.accepted` or running `ReceiptDiffJob`. `joins` is the
+    /// serial its run shares with those of the parent's other questions.
     async fn run_isolated(
         &mut self,
         node: NodeKey,
         solver: Solver,
         kind: QuestionKind,
+        joins: Option<u64>,
         slices: &LayoutCheckpoints,
         counts: &mut RevalidationResult,
     ) -> Result<FrameAnswer, LayoutRefusal> {
         self.state.last_root_run_serial = 0;
         let mut work = self.state.work();
+        work.joins = joins;
         work.preserve_layout_root = true;
         // A root's first layout records nothing below it, nor does any layout of it
         // until it settles (LLP 1186.006 D2).
@@ -1223,7 +1254,7 @@ impl LayoutJob {
                 .observation(key)
                 .and_then(|o| o.accepted())
         };
-        if let Some(fragment) = recorded(&node) {
+        if let Some(fragment) = self.state.deferred.placed(node).or_else(|| recorded(&node)) {
             return Some(fragment);
         }
         if !self.tree.contains(node) {
