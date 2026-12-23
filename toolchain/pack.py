@@ -415,7 +415,7 @@ def stage_windows_typescript(tools, part, core):
     lib = package / "lib"
     bundler = tools / "bin/esbuild.exe"
     files = [lib / "tsc.exe", lib / "lib.d.ts", package / "LICENSE", package / "NOTICE.txt"]
-    # Together these two libraries reach every one that a check can request.
+    # Together these two libraries reach every one that a check requests.
     wanted, checked = [bundler, *files, lib / "lib.esnext.full.d.ts"], set()
     while wanted:
         path = wanted.pop(0)
