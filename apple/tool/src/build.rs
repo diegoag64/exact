@@ -135,7 +135,7 @@ pub use products::{
     compile_app, compile_app_from, product_directory,
 };
 mod paths;
-use paths::{list_fixtures, source_paths};
+use paths::{cargo_home, list_fixtures, source_paths};
 pub mod prebuilt;
 mod publication;
 mod scene_headers;
@@ -656,7 +656,10 @@ fn build_at(
         sources.swift(flags.nav_chrome, "swift/Chrome");
         sources.swift(hooks.tabs_acceptance, "tool/tests/navigation/Tabs");
         if hooks.navigation_acceptance {
-            sources.group("tool/tests/navigation", &["Checks", "LateScroll"]);
+            sources.group(
+                "tool/tests/navigation",
+                &["Checks", "LateScroll", "SheetPicker", "ModalRaceSupport"],
+            );
         }
         let account_images = origin.as_ref().is_some_and(|o| o.account_images);
         let account = origin.as_ref().is_some_and(|o| o.account.is_some());
