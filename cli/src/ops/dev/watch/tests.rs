@@ -202,7 +202,11 @@ fn new_imports_on_both_targets_respect_the_timestamp_margin() {
         let mut watch = InputWatch::new(&app);
         watch.captured = start;
         watch.observe(SourceTarget::Web, vec![web.clone()], true);
-        watch.observe(SourceTarget::Native, vec![native.clone(), web.clone()], true);
+        watch.observe(
+            SourceTarget::Native,
+            vec![native.clone(), web.clone()],
+            true,
+        );
         let mut follow_ups = 0;
         watch.rebuild(false, |_| follow_ups += 1);
         assert_eq!(follow_ups, expected);
