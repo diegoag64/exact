@@ -5,7 +5,7 @@ use windows::{
     core::{factory, w, Error, Result, BOOL},
     Graphics::Capture::{GraphicsCaptureItem, GraphicsCaptureSession},
     Win32::{
-        Foundation::{E_ACCESSDENIED, E_FAIL, LPARAM, POINT, RECT},
+        Foundation::{E_ABORT, E_ACCESSDENIED, E_FAIL, LPARAM, POINT, RECT},
         Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
         System::WinRT::{
             Graphics::Capture::IGraphicsCaptureItemInterop, RoInitialize, RoUninitialize,
@@ -54,14 +54,19 @@ impl Consent {
     }
 
     /// Call on the capture action. Present the overlay only after the worker succeeds.
-    pub fn capture(self, current: &GrantSet) -> Result<JoinHandle<Result<Snapshot>>> {
-        self.start(current, desktop)
+    /// `wanted` answers on the worker whether the requesting session still lives.
+    pub fn capture(
+        self,
+        current: &GrantSet,
+        wanted: impl Fn() -> bool + Send + 'static,
+    ) -> Result<JoinHandle<Result<Snapshot>>> {
+        self.start(current, move || desktop(&wanted))
     }
 
     fn start(
         self,
         current: &GrantSet,
-        worker: fn() -> Result<Snapshot>,
+        worker: impl FnOnce() -> Result<Snapshot> + Send + 'static,
     ) -> Result<JoinHandle<Result<Snapshot>>> {
         grant(current)?;
         thread::Builder::new()
@@ -134,7 +139,7 @@ fn monitors() -> Result<Vec<Monitor>> {
     Ok(list)
 }
 
-fn desktop() -> Result<Snapshot> {
+fn desktop(wanted: &dyn Fn() -> bool) -> Result<Snapshot> {
     // This worker exits after one request. Never change the UI thread's DPI context.
     if unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
         .0
@@ -154,6 +159,7 @@ fn desktop() -> Result<Snapshot> {
     let device = frame::device()?;
     let displays = freeze(
         &monitors_before,
+        wanted,
         |monitor| {
             let item = unsafe { interop.CreateForMonitor(monitor.handle)? };
             frame::Pending::start(&device, item, monitor.bounds)
@@ -177,10 +183,18 @@ fn validate_layout(before: &[Monitor], after: &[Monitor], pointer: (i32, i32)) -
 
 fn freeze<T>(
     monitors: &[Monitor],
-    start: impl FnMut(&Monitor) -> Result<T>,
+    wanted: &dyn Fn() -> bool,
+    mut start: impl FnMut(&Monitor) -> Result<T>,
     mut read: impl FnMut(T) -> Result<Vec<u8>>,
 ) -> Result<Vec<Still>> {
-    let pending = monitors.iter().map(start).collect::<Result<Vec<_>>>()?;
+    let pending = monitors
+        .iter()
+        .map(|monitor| {
+            wanted()
+                .then(|| start(monitor))
+                .unwrap_or_else(|| Err(Error::new(E_ABORT, "The capture request ended")))
+        })
+        .collect::<Result<Vec<_>>>()?;
     monitors
         .iter()
         .zip(pending)

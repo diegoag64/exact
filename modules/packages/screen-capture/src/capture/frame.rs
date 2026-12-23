@@ -96,15 +96,7 @@ impl Pending {
     }
 
     pub(super) fn read(self) -> Result<Vec<u8>> {
-        let frame = self
-            .arrived
-            .recv_timeout(Duration::from_secs(3))
-            .map_err(|_| {
-                Error::new(
-                    E_FAIL,
-                    "No capture frame arrived. Check display access and retry",
-                )
-            })??;
+        let frame = first(&self.arrived, Duration::from_secs(3))?;
         if frame.ContentSize()? != self.size {
             return Err(resized());
         }
@@ -123,6 +115,16 @@ impl Pending {
         DataReader::FromBuffer(&buffer)?.ReadBytes(&mut pixels)?;
         Ok(pixels)
     }
+}
+
+/// Wait for one frame, for at most `limit`.
+pub(super) fn first<T>(arrived: &Receiver<Result<T>>, limit: Duration) -> Result<T> {
+    arrived.recv_timeout(limit).map_err(|_| {
+        Error::new(
+            E_FAIL,
+            "No capture frame arrived. Check display access and retry",
+        )
+    })?
 }
 
 fn resized() -> Error {

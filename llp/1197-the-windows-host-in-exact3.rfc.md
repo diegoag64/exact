@@ -33,7 +33,8 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   Start Windows Graphics Capture on every monitor before reading back
   any still. The first frames can have different timestamps. Publish the
   overlay only after the worker returns a complete set on unchanged bounds
-  and DPI. Discard the result if the requesting session has ended.
+  and DPI. The worker asks before each display whether the requesting
+  session still lives and starts no further capture once it has ended.
   Convert local 96-DPI drag endpoints with each display's `desktop_edge`,
   then clip the ordered physical rectangle with each display's `crop`.
   [Check](../modules/packages/screen-capture/src/capture/tests.rs) a

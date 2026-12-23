@@ -44,18 +44,34 @@ fn seeded_mixed_dpi_starts_every_display_before_readback() {
     assert!(validate_layout(&displays, &displays, (-1, 0)).is_ok());
     assert!(validate_layout(&displays, primary, (1, 0)).is_err());
     assert!(validate_layout(primary, primary, (-1, 0)).is_err());
+    // The same display after a scale change, then after a move.
+    let now = |top, dpi| Monitor {
+        handle: HMONITOR::default(),
+        bounds: Rect {
+            left: 0,
+            top,
+            right: 4,
+            bottom: top + 2,
+        },
+        dpi,
+    };
+    assert!(validate_layout(primary, &[now(0, 96)], (1, 0)).is_ok());
+    assert!(validate_layout(primary, &[now(0, 120)], (1, 0)).is_err());
+    assert!(validate_layout(primary, &[now(-1, 96)], (1, 0)).is_err());
     let started = std::cell::Cell::new(0);
-    let stills = freeze(
-        &displays,
-        |m| {
-            started.set(started.get() + 1);
-            Ok(m.dpi)
-        },
-        |dpi| {
-            assert_eq!(started.get(), 2);
-            Ok(vec![dpi as u8; if dpi == 144 { 72 } else { 32 }])
-        },
-    )
+    let start = |m: &Monitor| {
+        started.set(started.get() + 1);
+        Ok(m.dpi)
+    };
+    let ended = freeze(&displays, &|| started.get() == 0, start, |_| {
+        panic!("unexpected readback")
+    });
+    assert_eq!(ended.err().unwrap().code(), E_ABORT);
+    assert_eq!(started.replace(0), 1);
+    let stills = freeze(&displays, &|| true, start, |dpi| {
+        assert_eq!(started.get(), 2);
+        Ok(vec![dpi as u8; if dpi == 144 { 72 } else { 32 }])
+    })
     .unwrap();
     assert_eq!(stills.len(), 2);
     assert_eq!(stills[0].desktop_edge(2.0, 2.0), Some((-3, 2)));
@@ -65,6 +81,7 @@ fn seeded_mixed_dpi_starts_every_display_before_readback() {
     assert_eq!(stills[1].bounds.crop(stills[0].bounds), None);
     assert!(freeze(
         &displays,
+        &|| true,
         |m| Ok(m.dpi),
         |dpi| {
             if dpi == 96 {
@@ -75,6 +92,12 @@ fn seeded_mixed_dpi_starts_every_display_before_readback() {
         }
     )
     .is_err());
+}
+
+#[test]
+fn seeded_a_silent_display_fails_instead_of_waiting() {
+    let (_connected, silent) = std::sync::mpsc::sync_channel::<Result<()>>(1);
+    assert!(frame::first(&silent, std::time::Duration::from_millis(1)).is_err());
 }
 
 #[test]
