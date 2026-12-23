@@ -7,7 +7,7 @@
          if m.component != component
              || m.commit != core.commit
              || cache::archive_bytes(&result.directory)
--                .map_err(|e| of_entry(&result.directory, OPEN, e))?
+-                .map_err(|e| of_entry(&result.directory, again, e))?
 +                ?
                  != part.archive_bytes
          {

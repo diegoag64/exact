@@ -139,7 +139,9 @@ pub(crate) fn tools_unavailable(error: BuildError) -> Box<Diagnostic> {
         title: "The TypeScript tools of this toolchain are unavailable",
         ..IO
     };
-    let refused = Diagnostic::new(id, error.message).lost("The app's TypeScript was not built.");
+    let mut refused =
+        Diagnostic::new(id, error.message).lost("The app's TypeScript was not built.");
+    refused.doc = "web/REFERENCE.md#refusals".into();
     Box::new(refused.fix(Fix::command(
         "Make the toolchain origin reachable and run again. Remove a damaged part from the toolchain cache first",
         Applicability::None,

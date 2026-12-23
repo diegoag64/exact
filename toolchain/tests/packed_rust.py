@@ -89,7 +89,7 @@ def check_web_parts(root, origin, cache, record, env, publish):
     motion = record["parts"]["web-motion"]
     installed = cache / motion["hash"]
     marked = (cache / record["hash"] / "typescript.part").is_file()
-    assert marked or not os.environ.get("EXACT_TOOLCHAIN_TS_TOOLS"), "the pack lost its TypeScript tools"
+    assert marked or os.name != "nt" or not os.environ.get("EXACT_TOOLCHAIN_TS_TOOLS"), "the pack lost its TypeScript tools"
     tools = record["parts"]["javascript"] if marked else None
     # Shop bundles its modules and the data fixture type-checks app.ts, so both need the tools.
     typed = ["shop", "web-fixture/data"] if tools else []

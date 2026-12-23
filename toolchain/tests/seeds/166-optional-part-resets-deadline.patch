@@ -10,7 +10,7 @@
      for name in requested {
          let part = &core.parts[*name];
 @@ -64,5 +63,5 @@
-             OPEN,
+             again,
              Some(part.archive_bytes),
 -            &mut deadline,
 +            &mut None,

@@ -415,9 +415,16 @@ def stage_windows_typescript(tools, part, core):
     lib = package / "lib"
     bundler = tools / "bin/esbuild.exe"
     files = [lib / "tsc.exe", lib / "lib.d.ts", package / "LICENSE", package / "NOTICE.txt"]
-    for path in [bundler, *files]:
+    # Together these two libraries reach every one that a check can request.
+    wanted, checked = [bundler, *files, lib / "lib.esnext.full.d.ts"], set()
+    while wanted:
+        path = wanted.pop(0)
         if not path.is_file():
             raise SystemExit(f"toolchain.typescript-missing: stage {path}")
+        if path not in checked and path.name.endswith(".d.ts"):
+            checked.add(path)
+            names = re.findall(r'^/// <reference lib="([^"]+)"', path.read_text(encoding="utf-8"), re.M)
+            wanted += [lib / f"lib.{name}.d.ts" for name in names]
     (part / "bin").mkdir(parents=True, exist_ok=True)
     (part / "lib").mkdir()
     shutil.copyfile(bundler, part / "bin/esbuild.exe")

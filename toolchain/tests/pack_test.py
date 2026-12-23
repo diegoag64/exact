@@ -25,24 +25,31 @@ class PackHost(unittest.TestCase):
             root = Path(td)
             package = root / "tools/node_modules/@typescript/typescript-win32-x64"
             sources = {root / "tools/bin/esbuild.exe": "bin/esbuild.exe"}
-            for name in ("lib/tsc.exe", "lib/lib.d.ts", "LICENSE", "NOTICE.txt"):
-                sources[package / name] = "lib/" + Path(name).name
+            for name in ("tsc.exe", "lib.d.ts", "LICENSE", "NOTICE.txt",
+                         "lib.esnext.full.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"):
+                path = package / name if name.isupper() or name == "NOTICE.txt" else package / "lib" / name
+                sources[path] = "lib/" + name
+            needs = {"lib.d.ts": "dom", "lib.esnext.full.d.ts": "dom", "lib.dom.d.ts": "dom.iterable",
+                     "lib.dom.iterable.d.ts": "dom"}
+            contents = {path: f'/// <reference lib="{needs[path.name]}" />\n' if path.name in needs else path.name
+                        for path in sources}
             for path in sources:
-                with self.assertRaisesRegex(SystemExit, path.name):
+                with self.assertRaisesRegex(SystemExit, re.escape(path.name)):
                     pack.stage_windows_typescript(root / "tools", root / "missing", root)
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(path.name)
+                path.write_text(contents[path])
             self.assertFalse((root / "missing").exists() or (root / "typescript.part").exists())
             for name in ("lib.es5.d.ts", "lib.webworker.d.ts"):
-                sources[package / "lib" / name] = "lib/" + name
-                (package / "lib" / name).write_text(name)
+                path = package / "lib" / name
+                sources[path], contents[path] = "lib/" + name, name
+                path.write_text(name)
             (package / "lib/extra.exe").write_text("unused")
             out = root / "part"
             pack.stage_windows_typescript(root / "tools", out, root)
             self.assertEqual((root / "typescript.part").read_bytes(), b"javascript")
             staged = {p.relative_to(out).as_posix(): p.read_text() for p in out.rglob("*.*")}
             staged["lib/LICENSE"] = (out / "lib/LICENSE").read_text()
-            self.assertEqual(staged, {name: path.name for path, name in sources.items()})
+            self.assertEqual(staged, {name: contents[path] for path, name in sources.items()})
 
     def test_windows_android_part_matches_the_core(self):
         import zipfile
@@ -842,7 +849,7 @@ class ExternalParts(unittest.TestCase):
 
             tools = root / "tools"
             typescript = tools / "node_modules/@typescript/typescript-win32-x64"
-            for path in ("lib/tsc.exe", "lib/lib.d.ts", "LICENSE", "NOTICE.txt"):
+            for path in ("lib/tsc.exe", "lib/lib.d.ts", "lib/lib.esnext.full.d.ts", "LICENSE", "NOTICE.txt"):
                 (typescript / path).parent.mkdir(parents=True, exist_ok=True)
                 (typescript / path).write_bytes(b"tool")
             (tools / "bin").mkdir()

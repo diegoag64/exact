@@ -75,6 +75,11 @@ pub fn install_parts(
     let app = named.as_deref().unwrap_or(app);
     let airgapped =
         std::env::var_os(AIRGAPPED_ORIGIN).is_some_and(|origin| origin == f.origin.as_str());
+    // The web host cannot be opened on Windows, and a check fetches these tools anywhere.
+    let again = match usage {
+        Use::Typescript => "run `exact check web` with the origin reachable, which fetches both",
+        _ => OPEN,
+    };
     let mut installed = BTreeMap::new();
     let mut deadline = None;
     for name in requested {
@@ -94,7 +99,7 @@ pub fn install_parts(
             &f,
             app,
             false,
-            OPEN,
+            again,
             Some(part.archive_bytes),
             &mut deadline,
             airgapped,
@@ -110,7 +115,7 @@ pub fn install_parts(
         if m.component != component
             || m.commit != core.commit
             || cache::archive_bytes(&result.directory)
-                .map_err(|e| of_entry(&result.directory, OPEN, e))?
+                .map_err(|e| of_entry(&result.directory, again, e))?
                 != part.archive_bytes
         {
             return Err(mismatch());

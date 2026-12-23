@@ -358,6 +358,7 @@ fn seeded_damaged_managed_typescript_stops_publication_and_check() {
         root.join("cache/core"),
         root.join("origin"),
     );
+    let apps = fixture.join("../..");
     for directory in [&app, &core, &origin] {
         std::fs::create_dir_all(directory).unwrap();
     }
@@ -375,9 +376,9 @@ fn seeded_damaged_managed_typescript_stops_publication_and_check() {
     });
     std::fs::write(core.join("manifest.json"), manifest.to_string()).unwrap();
     let out = root.join("site");
-    let run = |args: &[&str]| {
+    let run_in = |app: &std::path::Path, args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_exact"))
-            .current_dir(&app)
+            .current_dir(app)
             .args(args)
             .arg("--json")
             .env_remove("EXACT_TS_TOOLS_DIR")
@@ -393,6 +394,7 @@ fn seeded_damaged_managed_typescript_stops_publication_and_check() {
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         (output.status.code(), report["findings"][0]["id"].clone())
     };
+    let run = |args: &[&str]| run_in(&app, args);
     let site = out.to_str().unwrap();
     let publish = ["--static-web", "build", ".", "--out", site];
     // Without the marker, a machine with no tools keeps its warning.
@@ -409,5 +411,37 @@ fn seeded_damaged_managed_typescript_stops_publication_and_check() {
     manifest["modules"] = serde_json::json!(["app-sources"]);
     std::fs::write(app.join("app.json"), manifest.to_string()).unwrap();
     assert_eq!(run(&publish), refused, "the machine, not the module");
+    // Linking an import of a local module needs the tools before any check does.
+    let local = root.join("local");
+    let web = "modules/diagnostics/web";
+    std::fs::create_dir_all(local.join(web)).unwrap();
+    for name in [
+        "app.contract",
+        "app.json",
+        "app.ts",
+        "modules/diagnostics/module.contract",
+        "modules/diagnostics/web/index.mjs",
+    ] {
+        std::fs::copy(apps.join("process-identity").join(name), local.join(name)).unwrap();
+    }
+    assert_eq!(run_in(&local, &publish), refused, "a local module");
+    // A page account bundles its sources, from app.ts or from its own web entry.
+    let account = "type Account = { state: string, subject: string, error: string, }\ncomponent App:\n  state draft = \"sample\"\n  resource session = exactAccount() as shape Account\n  resource points = rate(draft) as shape number else empty()\n  view:\n    text `${points}`\n";
+    std::fs::write(app.join("app.contract"), account).unwrap();
+    let rate = "export function rate(s: string): number { return s.length }";
+    std::fs::write(app.join("app.ts"), rate).unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../../web/tests/auth-cookie/app.json")).unwrap();
+    std::fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+    assert_eq!(run(&publish), refused, "app.ts on a page with an account");
+    manifest["modules"] = serde_json::json!(["app-sources"]);
+    std::fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+    std::fs::create_dir_all(app.join("modules/web")).unwrap();
+    std::fs::write(
+        app.join("modules/web/index.mjs"),
+        "export function implementation() { return { rate: () => 1 }; }",
+    )
+    .unwrap();
+    assert_eq!(run(&publish), refused, "a web entry beside an account");
     assert!(!out.exists());
 }

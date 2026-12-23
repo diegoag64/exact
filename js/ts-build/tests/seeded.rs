@@ -906,7 +906,11 @@ fn seeded_only_a_core_with_typescript_tools_replaces_the_local_cache() {
         let found = resolve(&env::current_dir().unwrap());
         if expected.is_empty() {
             let refused = found.unwrap_err();
-            assert!(refused.code().starts_with("toolchain."), "{refused:?}");
+            assert_eq!(refused.code(), "toolchain.manifest-mismatch");
+            assert!(
+                refused.message.contains("run `exact check web`"),
+                "{refused}"
+            );
         } else {
             let expected = Tools::resolve_in(Path::new(&expected)).unwrap();
             assert_eq!(found.unwrap(), expected);
