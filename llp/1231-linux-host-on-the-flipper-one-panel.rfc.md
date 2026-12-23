@@ -115,6 +115,18 @@ These are the system interface's own rules, from its guide to writing an app (`d
     The ordinary display stays opaque. Compare a single walk against black
     and white grounds to within one level per channel, for both schemes
     (`seeded_backdrop_matches_two_opaque_mattes_for_text_and_translucent_layers`).
+  - With the `glass` feature, a direct CPU presenter can return
+    `Some(Glass::Filter)` from `Native::glass`. For a node at full opacity with
+    `backgroundMaterial="glass"`, `paint_native` softens the current frame,
+    including earlier labels. Anchor the cells to the box so scrolling
+    keeps them in place. Each side spans 24 layout pixels, clamped to
+    2–256 device pixels. Average only pixels inside both the box and its
+    inherited clip. Scale the averages back with the still picture filter.
+    Use the local canvas colour for `Some(Glass::Canvas)` or if any covered
+    pixel needs an external backdrop. Apply the glass tint, fill, border
+    and children in that order. Keep no previous frame. The default
+    `None` leaves ordinary painting unchanged.
+    [Check clipping, scrolling, ink at 150%, layer order and both fallbacks](../host/linux/tests/native.rs).
   - A window can pair its own measurer with a [native label painter](../host/linux/src/paint.rs).
     Hand it the inherited clip and ink at the label's place in paint order.
     A button title follows the border and precedes focus inversion. The
@@ -195,10 +207,15 @@ These are the system interface's own rules, from its guide to writing an app (`d
   can register a still provider through `Host::smooth_pictures_with`.
   Apps that supply pictures directly in a `View` can enable
   `smooth-view-pictures` for both `paint` and `paint_native`.
-  For resized pictures, map destination centres to source centres and
-  clamp at the edges. Interpolate alpha and premultiplied colour
-  bilinearly before applying opacity. Draw directly into the clipped
-  rows. Keep pixel-for-pixel copies, `Frame::picture` and providers
+  When each destination pixel spans at least eight source pixels on
+  both axes, divide its footprint into eight rows and eight columns.
+  Average the 64 cell centres. When a centre falls on a source pixel
+  boundary, choose the pixel nearer the middle of the footprint so
+  alternating stripes keep both colours at a 16-fold reduction.
+  For smaller reductions and enlargements, use bilinear interpolation
+  at pixel centres, clamping at the edges. Both filters combine alpha and
+  premultiplied colour before opacity. Draw directly into clipped rows.
+  Keep pixel-for-pixel copies, `Frame::picture` and providers
   registered through `pictures_with` on the nearest path.
   [Check both axes, coverage and clipping](../host/linux/tests/pictures.rs).
 
