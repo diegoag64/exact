@@ -81,6 +81,9 @@ fn inspect(
         Some(NodeType::TextInput) => true,
         _ => return Err("use only views, text labels, text fields and plain buttons".into()),
     };
+    let display = field && matches!(surface, Surface::Display);
+    let mut max = 4096;
+    let mut labelled = false;
     let mut value = None;
     let mut read_only = None;
     let mut multiline = false;
@@ -121,7 +124,7 @@ fn inspect(
                 }
                 markdown = true;
             }
-            Some(Autofocus) if field && matches!(surface, Surface::Display) => {
+            Some(Autofocus) if display => {
                 if code.first() != Some(&(Opcode::Bool as u8))
                     || !exact_plan::is_literal(plan, code)
                 {
@@ -147,6 +150,20 @@ fn inspect(
             Some(SemanticTag) if field => {
                 let id = direct(code, Opcode::Str).ok_or("use a constant field tag")?;
                 multiline = plan.str(exact_plan::StrId(id)) == "textarea";
+            }
+            Some(AccessibilityLabel) if display => {
+                labelled = direct(code, Opcode::Str)
+                    .is_some_and(|id| !plan.str(exact_plan::StrId(id)).trim().is_empty());
+            }
+            Some(Maxlength) if display && exact_plan::is_literal(plan, code) => {
+                max = match exact_plan::bytecode::instructions(code).next() {
+                    Some(Ok(op))
+                        if op.op == Opcode::Number && (1. ..=4096.).contains(&op.number) =>
+                    {
+                        op.number as usize
+                    }
+                    _ => return Err("set maxlength between 1 and 4096 on the input".into()),
+                };
             }
             Some(AccessibilityLabel | TestId | Id | SemanticTag | Maxlength)
                 if exact_plan::is_literal(plan, code) => {}
@@ -186,7 +203,18 @@ fn inspect(
         return Err("bind the field to a string".into());
     }
     match direct(plan.code(state.init), Opcode::Str) {
-        Some(id) if !multiline => check_input(plan.str(exact_plan::StrId(id)))?,
+        Some(id) => {
+            let initial = plan.str(exact_plan::StrId(id));
+            if !multiline {
+                check_input(initial)?;
+            }
+            if display && !labelled {
+                return Err("label the input with aria-label".into());
+            }
+            if display && (initial.contains(['\0', '\r']) || initial.encode_utf16().count() > max) {
+                return Err("use an editable field within maxlength and LF line endings".into());
+            }
+        }
         None if !multiline || matches!(surface, Surface::Display) => {
             computed_inputs.push(plan.str(state.name).to_owned());
         }
@@ -340,43 +368,12 @@ pub(crate) fn inputs(plan: &Plan, count: usize, find_keys: bool) -> Result<(), S
         return Err(format!("use {expected} in this display"));
     }
     for node in fields() {
-        if node.arm.is_some() {
-            if count != 1 || find_keys {
-                return Err(
-                    "keep paired inputs and an input with FIND_KEYS outside branches and tabs"
-                        .into(),
-                );
-            }
-            check_hidden(plan, node)?;
+        if node.arm.is_some() && (count != 1 || find_keys) {
+            return Err(
+                "keep paired inputs and an input with FIND_KEYS outside branches and tabs".into(),
+            );
         }
         check_field(plan, node)?;
-    }
-    Ok(())
-}
-
-/// Check what opening the branch would otherwise be the first to discover.
-fn check_hidden(plan: &Plan, node: NodesRow) -> Result<(), String> {
-    let literal = |prop: PropId| {
-        node.bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .find(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
-            .map(|b| plan.code(b.expr))
-    };
-    let number = |code: &[u8]| match exact_plan::bytecode::instructions(code).next() {
-        Some(Ok(op)) if op.op == Opcode::Number => Some(op.number),
-        _ => None,
-    };
-    if literal(PropId::Maxlength)
-        .is_some_and(|code| !number(code).is_some_and(|n| (1. ..=4096.).contains(&n)))
-    {
-        return Err("set maxlength between 1 and 4096 on the input".into());
-    }
-    if !literal(PropId::AccessibilityLabel)
-        .and_then(|code| direct(code, Opcode::Str))
-        .is_some_and(|id| !plan.str(exact_plan::StrId(id)).trim().is_empty())
-    {
-        return Err("label the input with aria-label".into());
     }
     Ok(())
 }

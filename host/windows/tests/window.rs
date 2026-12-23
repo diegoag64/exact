@@ -1140,6 +1140,27 @@ mod entry {
         assert_eq!(display.host.field_text(face.field.node), "青\t3\n茶\n🦊\t4");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn seeded_preview_checks_field_limits_before_launch() {
+        let preview = |source: &str| {
+            exact_windows::Program::preview(&contract::compile(source).unwrap().encode(), "/")
+        };
+        preview(SOURCE).unwrap();
+        for invalid in [
+            SOURCE.replace("maxlength=80", "maxlength=0"),
+            SOURCE.replace("maxlength=80", "maxlength=5000"),
+            SOURCE
+                .replace("maxlength=80", "maxlength=1")
+                .replace("query = \"\"", "query = \"🦊\""),
+        ] {
+            assert!(
+                matches!(preview(&invalid), Err(e) if e.contains("maxlength")),
+                "{invalid}"
+            );
+        }
+    }
+
     #[test]
     fn seeded_input_rejects_other_writers_and_invalid_limits() {
         let input = SOURCE.lines().find(|s| s.contains("input value")).unwrap();
