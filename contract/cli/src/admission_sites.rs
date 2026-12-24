@@ -76,6 +76,12 @@ impl SourceMap {
                 format!("`{target}` cannot dismiss the keyboard by dragging a `textarea`. Omit `keyboardDismissMode`. To dismiss explicitly, call `blur()` from a Done button."),
             ));
         }
+        if let Some(error) = sites
+            .list_action
+            .and_then(|span| crate::module_targets::list_action_refusal(target, span))
+        {
+            errors.push(error);
+        }
         if target == "web" {
             return self.resolve_refusals(errors);
         }

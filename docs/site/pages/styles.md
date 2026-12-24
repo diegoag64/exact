@@ -261,6 +261,24 @@ component App:
 
 From the default to the largest text size on iOS 27.3, the `1em` badge grows from 17 to 53 points with `-exact-headline` and from 12 to 43 with `-exact-caption1`.
 
+## Calculated sizes, padding and offsets
+
+On iOS, macOS and Android, use one changing number followed by `px` in a `calc()`, `min()` or `max()` template. This works for width, height, their minimum and maximum values, padding and the four offsets. You can pass the result through a component prop or return it from a helper.
+
+```contract
+component App:
+  state gap = 2
+  view:
+    column width=320:
+      view width=`calc(50% - ${gap}px)` height=12
+```
+
+The view is 158px wide. For a lower bound of zero, write `` width=`max(0px, ${gap}px)` ``. A bare `0` inside the comparison needs a unit.
+
+To leave a changing gap below the safe area, write `` padding-top=`calc(env(safe-area-inset-top) + ${gap}px)` ``. With a 34px inset and a 7px gap, the scroll view has 41px of top padding. Only 34px counts toward safe-area clearance.
+
+**Limits.** Keep the percentage fixed. If two pixel values change, combine them inside one slot, as in `` width=`calc(50% - ${gap + inset}px)` ``. Return the template directly. A string operation such as `.trim()` on the result can hide the calculation from the native linker. The app can then pass `exact check` and fail to open.
+
 ## Safe areas and layout regions
 
 `env()` reads an inset that the host reports. Use it alone, or inside `calc()` or `max()`. `<edge>` is `top`, `right`, `bottom` or `left`.

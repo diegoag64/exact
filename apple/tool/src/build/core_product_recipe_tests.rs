@@ -359,6 +359,10 @@ fn only_a_fixed_literal_uses_the_text_session() {
         assert!(archive.ends_with(format!("libexact_apple_{expected}.a")));
         assert_eq!(registry.contains(OPENS), expected == "session");
         assert_eq!(registry.contains("fixedTextRoot"), expected == "session");
+        assert_eq!(
+            registry.contains("FixedTextPublication"),
+            expected == "session"
+        );
     }
 }
 

@@ -655,8 +655,6 @@ extension SessionView {
       let (inertNodes, effectiveInert, inputInert) = ([UInt32](), snapshot.inert, snapshot.inert)
     #endif
     if whole { gates = Set(snapshot.all) }
-    failure?.removeFromSuperview()
-    failure = nil
     #if NAVIGATION
       if !navigation.isEmpty {
         let navContainer =

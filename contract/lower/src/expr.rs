@@ -569,6 +569,10 @@ fn compile_call(
     span: contract_syntax::Span,
     ValueScope(scope, locals, motion): ValueScope<'_>,
 ) -> Result<Ty, LowerError> {
+    if let (crate::list_actions::PENDING, [Expr::Number(id, _)]) = (name, args) {
+        asm.pending_mutation(exact_plan::MutationsId(*id as u32));
+        return Ok(Ty::Bool);
+    }
     if name == crate::collection::GRIP_NAME {
         // The admitted loop's current item is its string key. Evaluate the label once.
         let prefix = l.b.str("Reorder ");

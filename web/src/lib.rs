@@ -468,15 +468,17 @@ fn prepare_inner(
         .as_str()
         .filter(|v| !v.is_empty())
         .unwrap_or(&admitted.name);
-    let lang = match manifest.get("lang") {
-        None => "en",
-        Some(value) => value.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
-            refusal(
+    census.lang = match manifest.get("lang") {
+        None => None,
+        Some(serde_json::Value::String(tag)) if !tag.is_empty() => Some(tag.clone()),
+        Some(_) => {
+            return Err(refusal(
                 INPUT,
                 "Manifest lang must be a nonempty string",
                 "Set lang to the document language",
             )
-        })?,
+            .into());
+        }
     };
     census.title = title.into();
     finish_edit(
@@ -1017,7 +1019,6 @@ fn prepare_inner(
         app_head: &collected.head,
         fonts: &fonts,
         title,
-        lang,
         pointer_local_insets,
         edit_measure,
         client_shell,
@@ -1152,7 +1153,8 @@ fn prepare_inner(
         files.entry("404.html".into()).or_insert_with(|| {
             let mut page = projection::Page::default();
             page.html.push_str("<h1>Not found</h1>");
-            (output::open_document("Not found", lang, &page, ("", "", ""), "", false)
+            let lang = census.lang.as_deref().unwrap_or("en");
+            (output::open_document("Not found", (lang, false), &page, ("", "", ""), "", false)
                 + output::DOCUMENT_END)
                 .into_bytes()
         });

@@ -224,6 +224,7 @@ selection_flags! {
         sheet_return: false,
         modal_blur: false,
         root_settings: false from plan.root_settings_required(),
+        watch_state: false,
         shared_settings: false derived(base.multi_window && base.archive_plan.root_settings),
         timer_delays: true from plan.has_timer_delays(),
     }

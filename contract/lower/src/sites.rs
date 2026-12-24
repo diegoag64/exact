@@ -110,6 +110,8 @@ pub struct Sites {
     pub grid_reorder: std::collections::BTreeSet<Span>,
     /// First read of the click count, for hosts that cannot supply it.
     pub mouse_detail: Option<Span>,
+    /// First button receiving an ordered snapshot of row keys.
+    pub list_action: Option<Span>,
     /// First keyed list selection binding.
     pub list_selection: Option<Span>,
     /// First query of a split decision.
@@ -443,6 +445,7 @@ impl Sites {
             },
             grid_reorder: Default::default(),
             mouse_detail: None,
+            list_action: None,
             list_selection: None,
             split_read: None,
             share_paths: Default::default(),

@@ -59,7 +59,11 @@ with `--fragment`, `--embed` or `--agent-manifest`.
   replacement value or promise, or return `run()` to call the app. Use the
   browser's request controls for HTTP sources.
 
-The manifest supplies `name` and optional `lang` (English when absent).
+The manifest supplies `name` and optional `lang`. The initial `<html lang>`
+defaults to the base `strings` table's locale, or `en` without tables. A live
+page with a `setLocale` picker always starts in the base language. A
+right-to-left base adds `dir="rtl"` even when the manifest overrides its
+language tag. A generated 404 page uses `lang` or `en` and omits `dir`.
 The compiler also requires its normal `app.id` and `app.name`. The document
 leaves colour scheme to the browser and uses system typography. The empty
 data favicon prevents a second network request without shipping an icon.
