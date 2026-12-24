@@ -377,6 +377,26 @@ mod tests {
     }
 
     #[test]
+    fn seeded_equal_packages_keep_the_window() {
+        let built = |host: &str, text: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let package = dir.path().join(PACKAGE);
+            fs::write(&package, text).unwrap();
+            Product {
+                _dir: dir,
+                host: host.into(),
+                package,
+                keeps: true,
+            }
+        };
+        use stage::Product as _;
+        let shown = built("plain", "one");
+        assert!(shown.same(&built("plain", "one")));
+        assert!(!shown.same(&built("plain", "two")));
+        assert!(!shown.same(&built("standard", "one")));
+    }
+
+    #[test]
     fn seeded_a_build_replaces_only_a_folder_it_made() {
         let root = tempfile::tempdir().unwrap();
         let dest = folder(root.path(), "Notes", "old");

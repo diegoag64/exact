@@ -67,8 +67,9 @@ pub(super) trait Product {
     }
 }
 
-/// How long a window has to save and end after its standard input does.
-const LIMIT: Duration = Duration::from_secs(10);
+/// How long a window has to save and end after its standard input does. A collection takes
+/// up to ten seconds to report what it could not save.
+const LIMIT: Duration = Duration::from_secs(30);
 
 /// Close a window and wait until it has ended. Returns nothing when it did not end in
 /// time and was stopped.
@@ -113,7 +114,8 @@ pub(super) fn develop<P: Product>(
     loop {
         thread::sleep(Duration::from_millis(180));
         let build = |_: &mut Child| build();
-        let status = shown.follow(root, host, &mut inputs, build, |line| eprintln!("{line}"))?;
+        let open = |next: &P, _: &mut Child| next.launch(root);
+        let status = shown.follow(host, &mut inputs, build, open, |line| eprintln!("{line}"))?;
         if let Some(status) = status {
             return if status.success() {
                 Ok(shown.builds)
@@ -129,10 +131,10 @@ impl<P: Product> Shown<P> {
     /// person has closed it. A window closed during a build must not come back.
     fn follow(
         &mut self,
-        root: &Path,
         host: &str,
         inputs: &mut InputWatch,
         mut build: impl FnMut(&mut Child) -> Result<P, String>,
+        mut open: impl FnMut(&P, &mut Child) -> Result<Child, String>,
         mut say: impl FnMut(&str),
     ) -> Result<Option<ExitStatus>, String> {
         let closed = |child: &mut Child| child.try_wait().map_err(|e| e.to_string());
@@ -165,7 +167,8 @@ impl<P: Product> Shown<P> {
             }
             return Ok(None);
         }
-        let candidate = match next.overlaps().then(|| next.launch(root)).transpose() {
+        let overlaps = next.overlaps();
+        let candidate = match overlaps.then(|| open(&next, &mut self.child)).transpose() {
             Ok(opened) => opened,
             Err(why) => {
                 self.refuse(why, say);
@@ -176,6 +179,11 @@ impl<P: Product> Shown<P> {
         let mut ended = closed(&mut self.child)?;
         if ended.is_none() {
             let status = close(&mut self.child, LIMIT)?;
+            if status.is_none() {
+                say(&format!(
+                    "The old {host} window did not end and was stopped. Its last change may be missing."
+                ));
+            }
             ended = status.filter(|status| !status.success());
         }
         if ended.is_some() {
@@ -184,7 +192,7 @@ impl<P: Product> Shown<P> {
             }
             return Ok(ended);
         }
-        match candidate.map_or_else(|| next.launch(root), Ok) {
+        match candidate.map_or_else(|| open(&next, &mut self.child), Ok) {
             Ok(replacement) => {
                 self.child = replacement;
                 self.product = next;
@@ -193,7 +201,7 @@ impl<P: Product> Shown<P> {
             }
             Err(why) => {
                 self.refuse(why, say);
-                self.child = self.product.launch(root)?;
+                self.child = open(&self.product, &mut self.child)?;
             }
         }
         Ok(None)
@@ -211,7 +219,11 @@ impl<P: Product> Shown<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::Cell, fs, io};
+    use std::{
+        cell::Cell,
+        fs,
+        io::{self, Write},
+    };
 
     const CHILD: &str = "EXACT_STAGE_TEST_CHILD";
 
@@ -221,7 +233,7 @@ mod tests {
             .args(["--exact", &format!("ops::stage::tests::{name}")])
             .env(CHILD, "1")
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .spawn()
             .unwrap()
     }
@@ -262,27 +274,38 @@ mod tests {
             refused: None,
         };
         let mut said = Vec::new();
-        let mut save = |text: &str, leave: bool| {
+        let mut save = |text: &str, leave: &str| {
             fs::write(&entry, text).unwrap();
-            let build = |child: &mut Child| {
-                if leave {
+            if shown.child.try_wait().unwrap().is_some() {
+                shown.child = shown.product.launch(app.path()).unwrap();
+            }
+            let person = |now, child: &mut Child| {
+                if leave == now {
                     close(child, Duration::MAX).unwrap();
                 }
+            };
+            let build = |child: &mut Child| {
+                person("build", child);
                 match text.trim() {
                     "broken" => Err("app.contract:1:1".into()),
                     text => Ok(Page(text.into(), &opened)),
                 }
             };
+            let open = |next: &Page, child: &mut Child| {
+                person("open", child);
+                next.launch(app.path())
+            };
             let say = |line: &str| said.push(line.to_owned());
-            let end = shown.follow(app.path(), "Windows", &mut inputs, build, say);
+            let end = shown.follow("Windows", &mut inputs, build, open, say);
             (end.unwrap().is_some(), shown.builds, opened.get())
         };
-        assert_eq!(save("broken", false), (false, 1, 1));
-        assert_eq!(save("broken ", false), (false, 1, 1));
+        assert_eq!(save("broken", ""), (false, 1, 1));
+        assert_eq!(save("broken ", ""), (false, 1, 1));
         // An edit that leaves the app as it was leaves the window too.
-        assert_eq!(save("one", false), (false, 1, 1));
-        assert_eq!(save("two", false), (false, 2, 2));
-        assert_eq!(save("three", true), (true, 2, 2));
+        assert_eq!(save("one", ""), (false, 1, 1));
+        assert_eq!(save("two", ""), (false, 2, 2));
+        assert_eq!(save("three", "build"), (true, 2, 2));
+        assert_eq!(save("four", "open"), (true, 2, 4));
         assert_eq!(
             said,
             ["app.contract:1:1", "The Windows window is up to date."]
@@ -292,11 +315,15 @@ mod tests {
     #[test]
     fn seeded_a_window_that_does_not_end_is_stopped() {
         if std::env::var_os(CHILD).is_some() {
+            io::stdout().write_all(b"open\n").unwrap();
+            io::stdout().flush().unwrap();
             loop {
                 thread::park();
             }
         }
         let mut child = window("seeded_a_window_that_does_not_end_is_stopped");
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(lines.any(|line| line.unwrap().ends_with("open")));
         assert!(close(&mut child, Duration::from_millis(1))
             .unwrap()
             .is_none());

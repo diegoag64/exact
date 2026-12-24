@@ -1173,6 +1173,24 @@ mod entry {
         }
     }
 
+    /// `--check` admits what a launch admits. A window would keep the process alive.
+    #[cfg(windows)]
+    #[test]
+    fn seeded_check_answers_for_a_plan_without_a_window() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("app.plan");
+        let check = |source: &str| {
+            std::fs::write(&path, contract::compile(source).unwrap().encode()).unwrap();
+            let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_exact-windows"));
+            let output = command.arg("--check").arg(&path).output().unwrap();
+            let reason = String::from_utf8_lossy(&output.stderr).into_owned();
+            (output.status.success(), reason)
+        };
+        assert_eq!(check(SOURCE), (true, String::new()));
+        let (admitted, reason) = check(&SOURCE.replace("maxlength=80", "maxlength=0"));
+        assert!(!admitted && reason.contains("maxlength"), "{reason}");
+    }
+
     #[test]
     fn seeded_input_rejects_other_writers_and_invalid_limits() {
         let input = SOURCE.lines().find(|s| s.contains("input value")).unwrap();
