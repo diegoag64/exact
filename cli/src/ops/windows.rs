@@ -299,6 +299,11 @@ impl stage::Product for Product {
     fn overlaps(&self) -> bool {
         !self.keeps
     }
+
+    fn same(&self, next: &Self) -> bool {
+        let bytes = |product: &Self| fs::read(&product.package).ok();
+        self.host == next.host && bytes(self).is_some_and(|own| Some(own) == bytes(next))
+    }
 }
 
 pub(super) fn dev(request: &Request) -> Outcome {
