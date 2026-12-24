@@ -9,7 +9,7 @@ mod installed;
 mod sets;
 #[path = "store.rs"]
 mod store;
-pub(super) mod windows;
+mod windows;
 pub use store::publish;
 
 use super::check_admit::{self as admit, check_source_fix, source_finding};
@@ -178,21 +178,7 @@ fn host_unavailable(refusal: Refusal) -> Outcome {
     ))])
 }
 
-fn readiness(platform: ReleasePlatform) -> Result<HostBuildMode, String> {
-    if platform == ReleasePlatform::Windows {
-        windows::checkout()?;
-    }
-    let mode = plan_host(platform, None, None).map_err(|e| e.reason)?;
-    if platform == ReleasePlatform::Linux {
-        use exact_linux_api::Provider::*;
-        for kind in [Plain, Local, Reads] {
-            super::linux::probe(kind)?;
-        }
-    }
-    Ok(mode)
-}
-
-/// `exact setup [--check]` reports the prerequisites available for each target.
+/// `exact setup [--check]`: verifies developer host triple and Web/iOS/Android build readiness.
 pub fn setup(request: &Request) -> Outcome {
     let host = current_target();
     let mut targets = serde_json::Map::new();
@@ -205,7 +191,21 @@ pub fn setup(request: &Request) -> Outcome {
         ("windows", ReleasePlatform::Windows),
         ("android", ReleasePlatform::Android),
     ] {
-        let row = match readiness(platform) {
+        let readiness = plan_host(platform, None, None)
+            .map_err(|e| e.reason)
+            .and_then(|mode| {
+                if platform == ReleasePlatform::Linux {
+                    use exact_linux_api::Provider::*;
+                    for kind in [Plain, Local, Reads] {
+                        super::linux::probe(kind)?;
+                    }
+                }
+                if platform == ReleasePlatform::Windows {
+                    super::windows::setup()?;
+                }
+                Ok(mode)
+            });
+        let row = match readiness {
             Ok(mode) => {
                 let mode = json!(mode);
                 let tag = mode.as_str().expect("string build mode");
@@ -716,7 +716,10 @@ fn build_target(request: &Request) -> Outcome {
         if request.flag("unsigned") || request.flag("allow-unpinned-host-pack") {
             return usage("Omit --unsigned and --allow-unpinned-host-pack for Windows.");
         }
-        return windows::build(request, profile);
+        return match windows::source_hello(request) {
+            true => windows::build(request, profile),
+            false => super::windows::build(request),
+        };
     }
     build_mobile(request, platform, profile, release)
 }

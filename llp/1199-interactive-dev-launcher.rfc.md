@@ -42,8 +42,6 @@ This RFC adds `exact dev` to `cli/tables/operations.toml` and separates human in
 
 In `cli/tables/operations.toml`, `without_host` makes the host optional and describes what the verb does when the host is omitted. Session verbs use `engine = true` to default to the session's engine. A row can set only one of these fields.
 
-On a Windows x64 MSVC source checkout, `exact dev windows` compiles the Windows plan and asks the loose-plan runner to admit it without opening a window (LLP 1197 D1). `--once` stops there. The watcher tracks the app and compiler lookups. It restarts the window on a changed, admitted plan. Compiler and admission errors keep the last window. Report recovery once, even when the edit restores the running plan. An adjacent `app.ts` requires a dedicated host. Closing the window ends the session. When the launcher returns, it stops and reaps its child.
-
 For `dev`, the table drives all four uses of the optional host.
 
 - `OpSpec::usage()` prints `exact dev [host] ...`.
@@ -61,11 +59,11 @@ Using `dev.*` rather than `session.*` ensures `cli/tests/table.rs:157-168` does 
 Row in `cli/tables/operations.toml` (raising `budget.verbs` from 41 to 42, raising `budget.help_bytes` by the exact rendered delta, and regenerating `cli/REFERENCE.md`):
 
 - **Verb:** `dev`
-- **Hosts:** `["web", "ios", "macos", "linux", "windows"]`, `without_host = "serves the app interactively"`
+- **Hosts:** `["web", "ios", "macos", "linux"]`, `without_host = "serves the app interactively"`
 - **Flags:**
   - `--pick`: open an interactive iOS Simulator picker on a TTY before launching iOS (refused with `dev.refused` when non-interactive, `--once`, `--json`, or `host = web`).
   - `--no-interactive`: disable TTY single-key controls and interactive pickers.
-  - `--lan` shares the web preview with devices on a trusted private IPv4 network. The local browser still opens the loopback URL. On another device, replace `127.0.0.1` with the development computer's private IPv4 address. The native Linux and Windows hosts have no web server and refuse this flag.
+  - `--lan` shares the web preview with devices on a trusted private IPv4 network. The local browser still opens the loopback URL. On another device, replace `127.0.0.1` with the development computer's private IPv4 address. The native Linux host has no web server and refuses this flag.
   - `--once` builds once for the selected host, defaulting to web. For iOS, run interactive preflight, resolve the simulator and stamp the app into a temporary directory. Save an explicit simulator choice and report success only after stamping succeeds. Discard the bundle on exit. Skip the web build, simulator boot, installation and launch.
 - **Named arguments:**
   - `--port` accepts an HTTP port from 0 to 65535. Omit it to scan `8765..=8864` for the first free port or pass 0 for an OS-assigned port.
@@ -76,7 +74,7 @@ Row in `cli/tables/operations.toml` (raising `budget.verbs` from 41 to 42, raisi
   - `cancellation = "instant"` (note: stopping `exact dev` leaves web build cache directories and leaves any booted user simulator running)
   - `refusals = ["dev.no-app", "dev.refused"]`
 - **Output schema (`result`):**
-  - `url`: string or null (`http://127.0.0.1:<port>/`, or `null` without a web server)
+  - `url`: string or null (`http://127.0.0.1:<port>/`, or `null` under `--once`)
   - `host` names the requested host or is `null` when omitted.
   - `rebuilds` counts completed builds. A successful `--once` reports one.
   - `simulator`: `{ "udid": string, "name": string, "runtime": string }` or `null`
@@ -171,6 +169,7 @@ Implemented in `cli/src/ops/dev/` using Rust standard library `std::net::TcpList
   - Accept `localhost`, `127.0.0.1` and `[::1]` as loopback aliases. With `--lan`, also accept private and link-local IPv4 literals in `Host`. Using literals avoids DNS rebinding. Any `Origin` must use HTTP and match the host. Both headers must name the bound port, which browsers may omit on port 80.
   - Development pages use `crypto.getRandomValues` for route and request IDs when plain HTTP lacks `crypto.randomUUID`. Account sessions keep their own ID provider. The fallback changes neither the browser APIs available to app code nor the release scripts. Check the Notes preview with `cargo test -p exact-web-routes-check --test routes routes_notes_hostless_emitted`.
   - Serve documents and assets from the active generation. A document can request its inspector table, activation or recovery script after a rebuild. If the active build lacks the script or failed, serve it from either of the two most recent successful builds when its bytes match the digest in its `/regions/` URL. Keep exact routes and redirects ahead of file lookup.
+  - Stream active files from the open handle so a large film or page needs only a bounded buffer. For a successful asset GET, serve one byte range with 206 and `Content-Range` so playback can seek before the download finishes. Return 416 with the file size for an unsatisfiable range. Ignore malformed, multiple and conditional ranges. HEAD reports the full length without a body. HTML always includes the reload script in its length.
   - Reads `routes.json` (`[{ pattern, document, status?, redirect? }]`, per `web/src/routes.rs:555-593`) from the active generation:
     1. Match an exact route or redirect first.
     2. Serve an existing asset before a parameter route so `/:id` cannot capture `routes.json` or a script. For file lookup, exclude the query and percent-decode the path once as UTF-8. Keep a literal `+` intact and reject parent segments.
@@ -186,7 +185,7 @@ Implemented in `cli/src/ops/dev/` using Rust standard library `std::net::TcpList
   - Web and macOS watch the SVG files that icon tokens name in app and package designs. A failed read still records the path so creating or repairing the file rebuilds the preview.
   - Starting macOS directly or pressing `m` enables TypeScript dependency tracking. On startup and each rebuild the TypeScript resolver records the files, package manifests and missing candidates it checks for `app.ts`. For each package, the Mac build uses the nearest `node_modules` installation containing that package in the app or an ancestor. Installing a local version shadows the shared package until the local copy is removed. Idle polls check metadata at those paths. They skip recursive walks of dependency directories.
   - Sample the root `strings/` directory and `.shells/surfaces.json` before startup. An empty locale directory requires a base table. The surface declaration affects admission even though the app walk skips hidden directories.
-  - Web, macOS and Windows builds each report the Contract files and package lookups they visit. Web publication also reports `app.ts`, its relative TypeScript imports, local assets, response snapshots, reached Wasm drawers and provider entries by their authored paths. A failed build adds its lookups to that target’s watch list so a repair can trigger a rebuild. A successful build replaces the list. An absent implicit package design stays on the watch list and contributes no bytes to the publication.
+  - Web and native macOS builds each report the Contract files and package lookups they visit. Web publication also reports `app.ts`, its relative TypeScript imports, local assets, response snapshots, reached Wasm drawers and provider entries by their authored paths. A failed build adds its lookups to that target’s watch list so a repair can trigger a rebuild. A successful build replaces the list. An absent implicit package design stays on the watch list and contributes no bytes to the publication.
   - Recheck inputs after each build. A change during the build triggers an immediate follow-up. Retire paths once both targets stop using them.
   - A new path outside the walk needs a follow-up unless the watcher can establish that it was stable before the build. On Unix, check the change time of the file and each directory and link along the path, including links in a link target. For a missing entry, check its parent. Allow two seconds for timestamp rounding. Compare the identities of directories shared with the app so that creating the build cache leaves the preview alone but replacing the workspace triggers a rebuild. On Windows, keep the follow-up for every new path.
 
@@ -198,7 +197,7 @@ Implemented in `cli/src/ops/dev/` using Rust standard library `std::net::TcpList
 - **Non-goals for this slice:**
   - Replacing `session/ios/src/pool.rs` for `exact test`, `exact verify`, or `exact open ios`.
   - Network transport or `app.ts` carrier bridging inside `--interactive` resident builds.
-  - Physical iPhone signing or provisioning and Android launches in `exact dev`.
+  - Physical iPhone signing/provisioning or Android/desktop hosts in `exact dev`.
 
 ## Verification
 

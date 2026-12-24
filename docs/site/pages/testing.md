@@ -65,6 +65,7 @@ Put `prefer` lines first to set preferences before the app opens, or between ste
 | `pick "photo" cancel` | Cancels the picker and keeps the previous selection. |
 | `back` | Goes Back, as the platform's Back does. |
 | `reload` | Reloads the app on the same storage. |
+| `defer send saved`, `release send saved` | Keeps replies to the mutation `saved` pending, then delivers them. |
 | `clock data`, `clock settle`, `clock +5000` | Lands replies, ends transitions, or moves virtual time forward in milliseconds. |
 | `expect text "id" == "…"` | Checks the text the node shows. |
 | `expect name "increment" == "Add one"` | Checks a control's full accessible name by test ID. Both strings must be nonblank. |
@@ -80,7 +81,32 @@ Put `prefer` lines first to set preferences before the app opens, or between ste
 
 For each photo, `pick` supplies a file handle, name, media type and byte count. Opening or decoding the photo requires a host.
 
-The [Contract lookup card](../../@main/contract/reference/CARD.md) lists more steps. `exact test` names the step when it cannot run one without a host.
+The [authored test reference](../../@main/contract/reference/docs/contract-grammar.md#authored-tests) lists every step and which commands run it. `exact test` names the step when it cannot run one without a host.
+
+## Press Save while a send is pending
+
+If a button uses `disabled=pending(saved)`, a local function can finish
+before the test gets to the second tap. Put `defer send saved` before the
+first tap. In `send saved = save()`, `saved` names the mutation and `save`
+names the function. The function runs as usual.
+
+```contract-test
+test "a second press while sending sends nothing":
+  defer send saved
+  tap "save"
+  clock settle
+  expect disabled "save"
+  tap "save" expect refusal
+  expect sent save times == 1
+  release send saved
+  expect enabled "save"
+```
+
+In hostless `exact test` and `exact verify`, the mutation stays pending
+and its `then` action waits. `clock settle` lets other work finish.
+`exact test --json` lists the held reply counts by line and slot in
+`held_sends`. Release delivers each live reply in the order it became
+ready. A reload clears the deferral and discards its replies.
 
 ## Answer a source or module
 
@@ -265,11 +291,12 @@ exact test failure.test.contract
 2 tests, 0 failed
 ```
 
-A failing step names the test and what it found, and the command exits with status 1:
+When a step fails, `exact test` reports the test name, what it found and the step's file, line and column. The command exits with status 1.
 
 ```text
 error[verify.false] finding: A fact the app does not hold
   Add one raises the count: expected text "count" to be "2", got Some("3")
+  at        app.test.contract:7:3 (bytes 168..174)
 ```
 
 Add `--json` for each test's inputs, failures, injected replies and checkpoint. The [command reference](../../@main/cli/REFERENCE.md#test) has the full result schema.
@@ -350,7 +377,9 @@ after "reset" "reset writes only the count":
 cargo run --locked -p contract -- verify path/to/app.contract
 ```
 
-It runs your tests and 20 random walks of up to 40 events, and prints each property as held or false with the number of steps it checked. It also prints properties it observed, which you can copy into the file if the app means them. `exact verify` proves `only writes` and `writes none` lines from the source without running the app, and checks `expect <expr>` properties (while skipping `expect state` properties). `exact test` does not check properties.
+It runs your tests and 20 random walks of up to 40 events, and prints each property as held or false with the number of steps it checked. It also prints properties it observed, which you can copy into the file if the app means them.
+
+In `app.test.contract`, `exact verify` checks properties made up entirely of `only writes`, `writes none` and `expect <expr>` lines. It can prove write limits from the source alone. It skips `never refuses` and any property containing `expect state` or `command`. `exact test` does not check properties.
 
 Some walks start from other stored values of each `persist` state, so a property must hold for any value the store could give back. For the counter above, `always "the count is at least one"` is false: one walk starts with a stored count of -1. Without `persist` on `count`, it holds.
 

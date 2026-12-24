@@ -175,10 +175,10 @@ fn unavailable_inputs_remain_watched_until_each_target_retires_them() {
     let hidden = root.join(".shared.contract");
     let mut inputs = InputWatch::new(&root);
     inputs.observe(SourceTarget::Web, vec![hidden.clone()], false);
-    inputs.observe(SourceTarget::Native, vec![hidden.clone()], true);
+    inputs.observe(SourceTarget::Macos, vec![hidden.clone()], true);
     inputs.rebuild(false, |_| {});
     inputs.observe(SourceTarget::Web, Vec::new(), false);
-    inputs.observe(SourceTarget::Native, Vec::new(), true);
+    inputs.observe(SourceTarget::Macos, Vec::new(), true);
     fs::write(&hidden, "repaired").unwrap();
     let mut builds = 0;
     inputs.rebuild(false, |_| builds += 1);
@@ -202,11 +202,7 @@ fn new_imports_on_both_targets_respect_the_timestamp_margin() {
         let mut watch = InputWatch::new(&app);
         watch.captured = start;
         watch.observe(SourceTarget::Web, vec![web.clone()], true);
-        watch.observe(
-            SourceTarget::Native,
-            vec![native.clone(), web.clone()],
-            true,
-        );
+        watch.observe(SourceTarget::Macos, vec![native.clone(), web.clone()], true);
         let mut follow_ups = 0;
         watch.rebuild(false, |_| follow_ups += 1);
         assert_eq!(follow_ups, expected);

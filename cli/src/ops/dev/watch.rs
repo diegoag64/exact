@@ -26,7 +26,7 @@ struct Snapshot {
 
 pub enum SourceTarget {
     Web,
-    Native,
+    Macos,
 }
 
 pub struct InputWatch {
@@ -34,7 +34,7 @@ pub struct InputWatch {
     app_dirs: Option<Vec<(u64, u64)>>,
     surface_path: PathBuf,
     web: BTreeSet<PathBuf>,
-    native: BTreeSet<PathBuf>,
+    macos: BTreeSet<PathBuf>,
     seen: Snapshot,
     scratch: Snapshot,
     ts_imports: Option<Vec<(PathBuf, Option<Stamp>)>>,
@@ -73,7 +73,7 @@ impl InputWatch {
             root,
             surface_path,
             web: BTreeSet::new(),
-            native: BTreeSet::new(),
+            macos: BTreeSet::new(),
             ts_imports: None,
             captured,
         }
@@ -94,7 +94,7 @@ impl InputWatch {
     pub fn observe(&mut self, target: SourceTarget, paths: Vec<PathBuf>, complete: bool) {
         let observed = match target {
             SourceTarget::Web => &mut self.web,
-            SourceTarget::Native => &mut self.native,
+            SourceTarget::Macos => &mut self.macos,
         };
         if complete {
             observed.clear();
@@ -106,14 +106,14 @@ impl InputWatch {
         }));
         // A retired edge cannot race the build that removed it.
         let imports = &mut self.seen.imports;
-        imports.retain(|(p, _)| self.web.contains(p) || self.native.contains(p));
-        if self.app_dirs.is_none() || imports.len() == self.web.len() + self.native.len() {
+        imports.retain(|(p, _)| self.web.contains(p) || self.macos.contains(p));
+        if self.app_dirs.is_none() || imports.len() == self.web.len() + self.macos.len() {
             return;
         }
         // A new input has no pre-build stamp. Sample it before checking for changes
         // so the next poll can still detect a save during the check.
         let known = imports.len();
-        for path in self.web.union(&self.native) {
+        for path in self.web.union(&self.macos) {
             if imports[..known]
                 .binary_search_by(|(p, _)| p.cmp(path))
                 .is_err()
@@ -139,7 +139,7 @@ impl InputWatch {
         loop {
             self.captured = SystemTime::now();
             self.scratch
-                .capture_into(&self.root, &self.surface_path, self.web.union(&self.native));
+                .capture_into(&self.root, &self.surface_path, self.web.union(&self.macos));
             if !manual
                 && self.scratch == self.seen
                 && self

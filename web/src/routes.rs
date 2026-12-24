@@ -27,7 +27,7 @@ mod fragments;
 #[path = "route_moves.rs"]
 mod moves;
 use crate::sanitize::wrap_fragment_href as fragment_href;
-pub(crate) use fragments::fragment_link;
+pub(crate) use fragments::{fragment_link, unmatched_link};
 pub(crate) use moves::{back_or_select, moves_router, operations, Operations};
 #[path = "route_requests.rs"]
 pub(crate) mod requests;
@@ -109,8 +109,43 @@ fn forward<T: Clone + Default>(
     Some(joins.is_empty())
 }
 
+/// The attributes of a link with a computed address, and whether the browser can have to open it.
+pub(crate) fn link(plan: &Plan, code: exact_plan::Code, value: &str) -> (String, bool) {
+    let away = opens_unmatched(plan) && unmatched_link(plan, code);
+    let (helper, marks, href) = if away {
+        ("routeLink", "...h", "h.href")
+    } else {
+        ("routeHref", "href:h", "h")
+    };
+    let attributes = if plan.facts.route_options.external_paths.is_empty() {
+        format!("{}{helper}({value})", if away { "..." } else { "href:" })
+    } else {
+        format!("...((s,h={helper}(s))=>({{{marks},'data-exact-local':+(s!=={href})}}))({value})")
+    };
+    (attributes, away)
+}
+
 fn external_anchor(plan: &Plan, anchor: &str) -> Option<String> {
-    external_test(&plan.facts.route_options.external_paths).map(|test| format!("(a=>a?.origin===location.origin&&a.dataset.exactLocal!=='1'&&{test}(a.getAttribute('href')||''))({anchor})"))
+    let external = external_test(&plan.facts.route_options.external_paths).map(|test| format!("(a=>a?.origin===location.origin&&a.dataset.exactLocal!=='1'&&{test}(a.getAttribute('href')||''))({anchor})"));
+    if !opens_unmatched(plan) {
+        return external;
+    }
+    let away = format!("{anchor}?.dataset.exactAway==='1'");
+    Some(external.map_or_else(|| format!("({away})"), |test| format!("({away}||{test})")))
+}
+
+/// Whether a link can take an address that no route matches. The app has no `notfound` route to
+/// show for it, so `routeLink` marks the link and every listener leaves it to the browser.
+pub(crate) fn opens_unmatched(plan: &Plan) -> bool {
+    *plan.facts.view.opens_unmatched.get_or_init(|| {
+        plan.router.is_some()
+            && !plan.routes.iter().any(|route| route.notfound)
+            && plan.view_nodes().any(|(_, node)| {
+                node.node_type != exact_kernel_style::NodeType::SvgUse as u8
+                    && crate::plan::first_prop(plan, &node, exact_kernel_style::PropId::Href)
+                        .is_some_and(|href| unmatched_link(plan, href.expr))
+            })
+    })
 }
 
 pub(crate) fn external_guard(plan: &Plan, anchor: &str) -> String {
@@ -237,6 +272,7 @@ pub(crate) fn href_helper(plan: &Plan) -> Result<String, String> {
         let start = "function routeHref(r){";
         source.patch(start, &format!("{start}{guard}"))?;
     }
+    source.push_if(opens_unmatched(plan), include_str!("route-link.js"));
     Ok(source)
 }
 
@@ -262,8 +298,8 @@ fn navigation_helpers(
         plan.fetch_named("exactSignOut").is_some(),
         "if(a?.exactSignOut)return;",
     );
-    let mut js = checked_route_hooks(
-        include_str!("route-links.js").into(),
+    let mut js = crate::bindings::hooks(
+        include_str!("route-links.js"),
         &[
             ("/*startup*/", if startup { "adoption||" } else { "" }),
             ("/*native-link*/", NATIVE_LINK),
@@ -949,11 +985,29 @@ pub(crate) fn first_root(plan: &Plan) -> Option<usize> {
     let root = plan.routes.iter().position(|r| r.tab).unwrap_or(0);
     plan.routes.get(root).filter(|r| !r.notfound).map(|_| root)
 }
-pub(crate) fn multiple_roots(plan: &Plan) -> bool {
-    let routes = plan.routes.iter();
-    let mut roots = routes.filter(|r| !r.notfound && r.parent.is_none());
-    roots.nth(1).is_some()
+pub(crate) fn roots<'a>(
+    plan: &'a Plan,
+) -> impl Iterator<Item = (usize, &'a exact_plan::RoutesRow)> + Clone {
+    plan.routes
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !r.notfound && r.parent.is_none())
 }
+
+pub(crate) fn multiple_roots(plan: &Plan) -> bool {
+    roots(plan).nth(1).is_some()
+}
+
+pub(crate) fn declared_ancestors<'a>(
+    plan: &'a Plan,
+    index: usize,
+) -> impl Iterator<Item = usize> + 'a {
+    std::iter::successors(Some(index), |&i| {
+        Some(plan.routes.get(i)?.parent?.0 as usize)
+    })
+    .skip(1)
+}
+
 pub(crate) fn select_template(mut rest: &str, choice: &str, selected: bool) -> String {
     let start = format!("/*{choice}{{*/");
     let end = format!("/*}}{choice}*/");
@@ -1071,6 +1125,9 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
         })
         .collect::<Vec<_>>();
     let pane = match frames.as_slice() {
+        _ if !plan.route_splits.is_empty() => {
+            format!(r#"r.querySelector(`[data-exact-visit="${{visit[0]}}"]`)||{root}"#)
+        }
         [] => root,
         [frame] => format!(r#"r.querySelector(`[data-k$=',"${{visit[0]}}:0"]]']{frame}`)||{root}"#),
         _ => format!(
@@ -1111,7 +1168,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     )?;
     source = select_template(&source, "overlay-scroll", overlay);
     if !plan.nodes.iter().any(|node| entry_frame(plan, &node)) {
-        source = checked_route_hooks(source, PLAIN_HEADING)?;
+        source.patch_all(PLAIN_HEADING)?;
         // Preserve the shorter Brotli spelling for each existing pane selection.
         let recurse = if frames.is_empty() {
             "const first=routeHeading(child);if(first)return first;"
@@ -1120,7 +1177,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
         } else {
             "const heading=routeHeading(child);if(heading)return heading;"
         };
-        source = checked_route_hooks(source, &[(HEADING_CHILD, recurse)])?;
+        source.patch(HEADING_CHILD, recurse)?;
     }
     let source = select_template(&source, "embed", plan.facts.embed_non_doc.get());
     let waits = options.data_module && (redirects || !plan.route_guards.is_empty());
@@ -1191,16 +1248,14 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let other_tabs = multiple_roots(plan);
     let source = select_template(&source, "other-tabs", other_tabs);
     let fixed_root = fallback && !other_tabs && !parameterized;
-    let source = select_template(&source, "fixed-root", fixed_root && root.is_some());
-    let source = if fallback || !expanded {
+    let mut source = select_template(&source, "fixed-root", fixed_root && root.is_some());
+    if fallback || !expanded {
         let root = match root {
             Some(root) if !expanded || fixed_root || !visit_params => format!("routeRows[{root}]"),
             _ => "routeRows.find(r=>!r.notfound&&r.parent===null)".into(),
         };
-        checked_route_hooks(source, &[("/*fallback.root*/", &root)])?
-    } else {
-        source
-    };
+        source.patch("/*fallback.root*/", &root)?;
+    }
     let slots = crate::resource::slots(plan);
     let source = kept::session(plan, &source, plan.facts.development)?;
     let source = select_template(&source, "split-push", !plan.route_splits.is_empty());
@@ -1240,8 +1295,8 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
             ",[data-route-top=false],[data-route-top=false] *",
         )
     };
-    checked_route_hooks(
-        source,
+    crate::bindings::hooks(
+        &source,
         &[
             ("/*arrival.cover*/", covered),
             ("/*arrival.pane*/", &pane),
@@ -1283,18 +1338,14 @@ pub(crate) fn commit_body(plan: &Plan, routed: bool) -> &'static str {
     }
 }
 pub(crate) fn session_template() -> Result<String, String> {
-    let hooks = [
-        ("/*route.path*/", include_str!("route-path.js").trim()),
-        ("/*route.valid*/", include_str!("route-valid.js").trim()),
-        ("/*route.ancestor*/", ROUTE_ANCESTOR.trim()),
-    ];
-    checked_route_hooks(include_str!("route-session.js").into(), &hooks)
-}
-
-fn checked_route_hooks(script: String, hooks: &[(&str, &str)]) -> Result<String, String> {
-    hooks
-        .iter()
-        .try_fold(script, |body, &(from, to)| replace_once(&body, from, to))
+    crate::bindings::hooks(
+        include_str!("route-session.js"),
+        &[
+            ("/*route.path*/", include_str!("route-path.js").trim()),
+            ("/*route.valid*/", include_str!("route-valid.js").trim()),
+            ("/*route.ancestor*/", ROUTE_ANCESTOR.trim()),
+        ],
+    )
 }
 #[cfg(test)]
 #[path = "routes_tests.rs"]

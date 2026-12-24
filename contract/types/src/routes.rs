@@ -13,6 +13,9 @@ mod guards;
 mod sheets;
 pub(super) use guards::check_route_guards;
 pub use guards::{external_conflict, external_link, host_serves, under_prefix};
+#[path = "routes_params.rs"]
+mod params;
+pub(super) use params::{check_params, mistyped_rows, MISTYPED};
 #[path = "routes_pages.rs"]
 mod pages;
 pub(super) use pages::pages_source;
@@ -1360,13 +1363,7 @@ fn calls<'a>(file: &'a File, function: &str) -> Vec<&'a Expr> {
         roots.extend(row.fields.iter().map(|f| &f.value));
     }
     for c in file.components.iter().chain(file.members.iter()) {
-        roots.extend(
-            c.states
-                .iter()
-                .chain(&c.derives)
-                .chain(&c.provides)
-                .map(|b| &b.expr),
-        );
+        roots.extend(c.bindings().map(|b| &b.expr));
         for r in &c.resources {
             roots.extend(&r.args);
             roots.extend(r.gate.iter());

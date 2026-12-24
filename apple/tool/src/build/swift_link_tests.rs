@@ -1020,7 +1020,6 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
         &notes.name,
         false,
         false,
-        false,
         Vec::new(),
         &notes,
     )
@@ -1061,7 +1060,6 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
     let mut local_opts = super::publication::plist_options(
         "org.exact.localfoo",
         &resolved.product,
-        false,
         false,
         false,
         Vec::new(),
@@ -1411,7 +1409,7 @@ fn only_observed_editors_link_selection_beside_a_search_field() {
             let links = emitted(hooks);
             assert_eq!(links.contains("struct TextAreaSelections"), !observed);
             assert_eq!(links.contains("extension SearchClear"), observed);
-            assert_eq!(links.contains("r.selection_change"), observed);
+            assert_eq!(links.contains("r.editor_events"), observed);
         }
     }
 }

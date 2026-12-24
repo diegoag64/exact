@@ -2,6 +2,14 @@
 use super::*;
 use std::{fs, process::Command};
 
+/// Whether this is the checkout's own Hello. Every other app copies an
+/// installed program (LLP 1271.001).
+pub(super) fn source_hello(request: &Request) -> bool {
+    let hello = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
+    let hello = hello.canonicalize().ok();
+    hello.is_some() && hello == request.cwd.canonicalize().ok()
+}
+
 pub(super) fn input(root: &Path, app: &Path) -> Result<Vec<u8>, String> {
     let hello = root.join("apps/hello").canonicalize().ok();
     if !root.join("host/windows/hello.rs").is_file()
@@ -95,31 +103,7 @@ pub(super) fn build(request: &Request, profile: DistributionProfile) -> Outcome 
     }
 }
 
-pub(crate) fn checkout() -> Result<PathBuf, String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    if !cfg!(all(windows, target_arch = "x86_64", target_env = "msvc")) {
-        return Err("Use a source build of exact on Windows x64 with MSVC.".into());
-    }
-    if std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_some()
-        || !root.join("host/windows/Cargo.toml").is_file()
-    {
-        return Err("Use exact built from a Windows source checkout.".into());
-    }
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    for tool in ["cargo.exe", "rustc.exe"] {
-        if !std::env::split_paths(&path).any(|dir| dir.join(tool).is_file()) {
-            return Err(format!("Install Rust for x64 MSVC and put {tool} on PATH."));
-        }
-    }
-    Ok(root)
-}
-
-pub(crate) fn compile_host(
-    root: &Path,
-    bin: &str,
-    features: &str,
-    extra: &[&str],
-) -> Result<PathBuf, String> {
+fn package(root: &Path, app: &Path, out: &Path, plan: &[u8]) -> Result<exact_op::Artifact, String> {
     let build = Command::new("cargo")
         .current_dir(root)
         .args([
@@ -129,46 +113,35 @@ pub(crate) fn compile_host(
             "-p",
             "exact-windows",
             "--features",
-            features,
+            "hello",
             "--bin",
-            bin,
+            "exact-hello",
             "--message-format=json-render-diagnostics",
-        ])
-        .args(extra)
-        .output()
-        .map_err(|e| format!("Cannot start Cargo: {e}"))?;
-    if !build.status.success() {
-        return Err(format!(
-            "Cannot build {bin} offline. Check MSVC and run cargo fetch --locked in the checkout: {}",
-            String::from_utf8_lossy(&build.stderr)
-        ));
-    }
-    build
-        .stdout
-        .split(|&b| b == b'\n')
-        .find_map(|line| {
-            let row: serde_json::Value = serde_json::from_slice(line).ok()?;
-            if row["reason"] != "compiler-artifact" || row["target"]["name"] != bin {
-                return None;
-            }
-            row["executable"].as_str().map(PathBuf::from)
-        })
-        .ok_or_else(|| format!("Cargo did not report {bin}."))
-}
-
-fn package(root: &Path, app: &Path, out: &Path, plan: &[u8]) -> Result<exact_op::Artifact, String> {
-    let exe = compile_host(
-        root,
-        "exact-hello",
-        "hello",
-        &[
             "--",
             // Keep VC support local and use the system Universal CRT (LLP 1197 D6).
             "-Ctarget-feature=+crt-static",
             "-Clink-arg=/NODEFAULTLIB:libucrt.lib",
             "-Clink-arg=/DEFAULTLIB:ucrt.lib",
-        ],
-    )?;
+        ])
+        .output()
+        .map_err(|e| format!("Cannot start Cargo: {e}"))?;
+    if !build.status.success() {
+        return Err(format!(
+            "Cannot build Hello: {}",
+            String::from_utf8_lossy(&build.stderr)
+        ));
+    }
+    let exe = build
+        .stdout
+        .split(|&b| b == b'\n')
+        .find_map(|line| {
+            let row: serde_json::Value = serde_json::from_slice(line).ok()?;
+            if row["reason"] != "compiler-artifact" || row["target"]["name"] != "exact-hello" {
+                return None;
+            }
+            row["executable"].as_str().map(PathBuf::from)
+        })
+        .ok_or("Cargo did not report the Hello executable.")?;
     let bytes = fs::read(exe).map_err(|e| format!("Cannot read Hello: {e}"))?;
     let stage = tempfile::tempdir().map_err(|e| e.to_string())?;
     let candidate = stage.path().join("Hello.exe");

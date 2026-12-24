@@ -64,6 +64,12 @@ pub struct CompileAttr {
 /// Attributes that affect expansion or the compiler's default sheet.
 pub const COMPILE_ATTRS: &[CompileAttr] = &[
     CompileAttr {
+        name: crate::dataset::FRAME_SIZING,
+        accepts: r#"a literal "auto" or "content-height""#,
+        only: "an `iframe` on web",
+        note: "With content-height, the browser uses the hosted document's height if the document permits the embedding origin. Leave height unset and use max-height to set a limit. The default is auto.",
+    },
+    CompileAttr {
         name: "class",
         accepts: "a style name, `none`, or a choice such as `class=(cond ? A : other ? B : none)`",
         only: "an element",
@@ -127,6 +133,7 @@ pub const CONTEXTUAL: &[(&str, &str)] = &[
         "`text`, plain text `input` or `textarea`",
     ),
     ("beforeinput", "plain text `input` or `textarea`"),
+    ("compositionend", "plain text `input` or `textarea`"),
     ("name", "`input type=\"radio\"` or `iframe`"),
     ("markup", "`text` or `textarea`"),
     ("-exact-lift-shape", "a draggable link"),

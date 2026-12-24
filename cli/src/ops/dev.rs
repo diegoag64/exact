@@ -6,7 +6,6 @@ mod interactive_tests;
 mod server;
 mod terminal;
 pub(super) mod watch;
-mod windows;
 
 use exact_apple_tool::{
     build::resident::{Publication, Resident},
@@ -20,7 +19,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -45,11 +44,11 @@ pub fn run(request: &Request) -> Outcome {
     }
 
     let host = request.host;
-    if host == Some("windows") {
-        return windows::run(request);
-    }
     if host == Some("linux") {
         return super::linux::dev(request);
+    }
+    if host == Some("windows") {
+        return super::windows::dev(request);
     }
     let pick = request.flag("pick");
     let once = request.flag("once");
@@ -552,7 +551,7 @@ impl MacosRunner {
             Some(next_gen),
             Some(&mut paths),
         );
-        inputs.observe(SourceTarget::Native, paths, product.is_ok());
+        inputs.observe(SourceTarget::Macos, paths, product.is_ok());
         let product = product?;
         let child = match Command::new(&product.executable)
             .stdout(Stdio::null())
@@ -676,7 +675,7 @@ fn launch_refusal(app: &Path, error: exact_apple_tool::Failure) -> Diagnostic {
             plan["module_link"] == true || plan["state"] == "prepared"
         });
     let mut guidance =
-        String::from("The prebuilt iOS development host cannot load app-owned Swift.");
+        String::from("The prebuilt iOS development host cannot load this Swift provider.");
     let diagnostic = |message| {
         Diagnostic::new(ids::DEV_REFUSED, message)
             .actual(provider)
@@ -834,8 +833,13 @@ fn pid_alive(pid: u32) -> bool {
     }
     #[cfg(not(unix))]
     {
-        let _ = pid;
-        false
+        let listed = Command::new("tasklist")
+            .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
+            .output();
+        // Keep the folder when nobody can say.
+        listed.map_or(true, |o| {
+            String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\""))
+        })
     }
 }
 
