@@ -649,11 +649,15 @@ impl Census {
     }
     pub fn finish(&mut self, plan: &Plan, live: bool) -> Result<(), Box<exact_diag::Diagnostic>> {
         if !live || self.mixed {
-            for id in plan.nodes.iter().flat_map(|node| node.bindings.iter()) {
-                let key = format!("binding {}", id.0);
-                if !self.emitted.contains_key(&key) && !active::depends(plan, plan.binding(id).expr)
-                {
-                    self.record(key, "build");
+            for (site, node) in plan.nodes.iter().enumerate() {
+                for id in node.bindings.iter() {
+                    let key = format!("binding {}", id.0);
+                    if !self.emitted.contains_key(&key)
+                        && (!active::depends(plan, plan.binding(id).expr)
+                            || !crate::focus::reachable(plan, site))
+                    {
+                        self.record(key, "build");
+                    }
                 }
             }
         }
