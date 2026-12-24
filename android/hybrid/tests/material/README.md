@@ -11,11 +11,13 @@ gradle -p android/hybrid/tests/material \
     --project-cache-dir "$PWD/target/android/gradle" testDebugUnitTest
 ```
 
+`MinContentTest` measures text here too, because it needs Android's own line breaker.
+
 `build.sh` always uses the stub. A host that selects the controls also needs
 these inputs:
 
 - the `material-tabs` feature of `exact-android`, which marks the projected
   navigation bar. Without it, every tab list stays drawn;
 - Material Components, with the version in `build.gradle`;
-- `android:supportsRtl="true"` in the manifest to show tabs from right to left.
-  Without it, a right-to-left tab list stays drawn.
+- `android:supportsRtl="true"` in the manifest to show tabs from right to left
+  and switches that are on at the left. Without it, both stay drawn.

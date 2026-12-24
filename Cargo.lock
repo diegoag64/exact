@@ -1454,8 +1454,10 @@ version = "0.1.0"
 dependencies = [
  "contract",
  "exact-operation",
+ "rustix",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1487,6 +1489,20 @@ dependencies = [
  "exact-text-android",
  "exact-vector",
  "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "exact-android-delivery"
+version = "0.1.0"
+dependencies = [
+ "exact-delivery",
+ "exact-trust",
+ "jni",
+ "ring",
+ "rustix",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1540,15 +1556,17 @@ dependencies = [
  "dunce",
  "exact-core-link",
  "exact-core-plan",
- "exact-core-route",
  "exact-delivery",
  "exact-js-ibex",
  "exact-js-ibex-compile",
  "exact-loader",
  "exact-module-schema",
  "exact-origin-state",
+ "exact-pkg-in-app-browser",
+ "exact-pkg-media",
  "exact-pkg-notifications",
  "exact-plan",
+ "exact-schema",
  "exact-toolchain-api",
  "exact-vector",
  "flate2",
@@ -1735,6 +1753,7 @@ dependencies = [
  "exact-kernel-style",
  "exact-layout",
  "exact-loader",
+ "exact-location",
  "exact-markdown",
  "exact-motion",
  "exact-pkg-clipboard",
@@ -1835,6 +1854,7 @@ dependencies = [
  "exact-partition-writer",
  "exact-pkg-background",
  "exact-pkg-clipboard",
+ "exact-pkg-in-app-browser",
  "exact-pkg-media",
  "exact-pkg-notifications",
  "exact-plan",
@@ -2009,6 +2029,7 @@ dependencies = [
  "exact-module-schema",
  "exact-native-cache",
  "exact-op",
+ "exact-pkg-notifications",
  "exact-plan",
  "exact-schema",
  "exact-session",
@@ -2029,6 +2050,7 @@ dependencies = [
  "png",
  "ring",
  "rustix",
+ "same-file",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2289,6 +2311,7 @@ dependencies = [
  "exact-core-link",
  "exact-core-regions",
  "exact-kernel-style",
+ "exact-list-index",
  "exact-motion",
  "exact-num",
  "exact-plan",
@@ -2360,6 +2383,7 @@ dependencies = [
 name = "exact-data-crypto"
 version = "0.1.0"
 dependencies = [
+ "sha1",
  "sha2 0.10.9",
 ]
 
@@ -3057,8 +3081,10 @@ dependencies = [
  "exact-motion",
  "exact-origin-start",
  "exact-origin-state",
+ "exact-painted",
  "exact-partition-writer",
  "exact-pkg-clipboard",
+ "exact-pkg-notifications",
  "exact-plan",
  "exact-scene",
  "exact-schema",
@@ -3110,6 +3136,7 @@ dependencies = [
  "exact-delivery",
  "exact-js-ibex",
  "exact-kernel-style",
+ "exact-module-schema",
  "exact-motion",
  "exact-origin-state",
  "exact-plan",
@@ -3127,6 +3154,10 @@ dependencies = [
  "sha2 0.10.9",
  "url",
 ]
+
+[[package]]
+name = "exact-list-index"
+version = "0.1.0"
 
 [[package]]
 name = "exact-loader"
@@ -3206,6 +3237,7 @@ dependencies = [
  "exact-scene",
  "exact-scene-images",
  "exact-schema",
+ "exact-toolchain-api",
  "exact-vector",
  "icu_casemap",
  "icu_normalizer",
@@ -3274,9 +3306,11 @@ dependencies = [
  "exact-pkg-background",
  "exact-pkg-clipboard",
  "exact-pkg-device",
+ "exact-pkg-in-app-browser",
  "exact-pkg-keyboard",
  "exact-pkg-local-auth",
  "exact-pkg-local-server",
+ "exact-pkg-maps",
  "exact-pkg-media",
  "exact-pkg-notifications",
  "exact-pkg-oauth",
@@ -3296,6 +3330,8 @@ dependencies = [
  "contract-syntax",
  "exact-grants",
  "exact-plan",
+ "exact-plan-analysis",
+ "exact-schema",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3473,6 +3509,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-pkg-in-app-browser"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-schema",
+]
+
+[[package]]
 name = "exact-pkg-keyboard"
 version = "0.1.0"
 dependencies = [
@@ -3507,6 +3551,16 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "exact-pkg-maps"
+version = "0.1.0"
+dependencies = [
+ "exact-module-door",
+ "exact-module-doubles",
+ "exact-module-schema",
+ "serde_json",
 ]
 
 [[package]]
@@ -3755,6 +3809,7 @@ dependencies = [
 name = "exact-session"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "caltrain-data",
  "chrono",
  "chrono-tz",
@@ -3800,6 +3855,7 @@ dependencies = [
  "exact-style-api",
  "getrandom 0.4.4",
  "libc",
+ "png",
  "rustix",
  "serde_json",
  "tempfile",
@@ -3980,6 +4036,7 @@ dependencies = [
  "exact-style",
  "exact-style-api",
  "exact-toolchain",
+ "exact-web-sdui",
  "icu_casemap",
  "icu_normalizer",
  "oxc_allocator",
@@ -4416,6 +4473,10 @@ dependencies = [
  "tempfile",
  "toml",
 ]
+
+[[package]]
+name = "exact-web-sdui"
+version = "0.1.0"
 
 [[package]]
 name = "exact-windows"
@@ -5502,7 +5563,7 @@ dependencies = [
 [[package]]
 name = "ibex-aot"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#bb4066356020c6aa463c3d55eb8ee4ddc2ae6b6d"
+source = "git+https://github.com/expo/ibex3?branch=main#4cb419da9d2f980fccb0605834274b28ab3876d8"
 dependencies = [
  "ibex-bc",
  "ibex-value",
@@ -5513,7 +5574,7 @@ dependencies = [
 [[package]]
 name = "ibex-bc"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#bb4066356020c6aa463c3d55eb8ee4ddc2ae6b6d"
+source = "git+https://github.com/expo/ibex3?branch=main#4cb419da9d2f980fccb0605834274b28ab3876d8"
 dependencies = [
  "cc",
  "ibex-value",
@@ -5522,7 +5583,7 @@ dependencies = [
 [[package]]
 name = "ibex-compile"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#bb4066356020c6aa463c3d55eb8ee4ddc2ae6b6d"
+source = "git+https://github.com/expo/ibex3?branch=main#4cb419da9d2f980fccb0605834274b28ab3876d8"
 dependencies = [
  "ibex-bc",
  "ibex-value",
@@ -5540,7 +5601,7 @@ dependencies = [
 [[package]]
 name = "ibex-heap"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#bb4066356020c6aa463c3d55eb8ee4ddc2ae6b6d"
+source = "git+https://github.com/expo/ibex3?branch=main#4cb419da9d2f980fccb0605834274b28ab3876d8"
 dependencies = [
  "ibex-value",
  "libc",
@@ -5550,7 +5611,7 @@ dependencies = [
 [[package]]
 name = "ibex-seam"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#bb4066356020c6aa463c3d55eb8ee4ddc2ae6b6d"
+source = "git+https://github.com/expo/ibex3?branch=main#4cb419da9d2f980fccb0605834274b28ab3876d8"
 dependencies = [
  "cc",
  "ibex-heap",
@@ -5561,7 +5622,7 @@ dependencies = [
 [[package]]
 name = "ibex-standalone"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#bb4066356020c6aa463c3d55eb8ee4ddc2ae6b6d"
+source = "git+https://github.com/expo/ibex3?branch=main#4cb419da9d2f980fccb0605834274b28ab3876d8"
 dependencies = [
  "aes",
  "aws-lc-rs",
@@ -5638,7 +5699,7 @@ dependencies = [
 [[package]]
 name = "ibex-ts"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#bb4066356020c6aa463c3d55eb8ee4ddc2ae6b6d"
+source = "git+https://github.com/expo/ibex3?branch=main#4cb419da9d2f980fccb0605834274b28ab3876d8"
 dependencies = [
  "ibex-compile",
  "oxc_allocator",
@@ -5651,12 +5712,12 @@ dependencies = [
 [[package]]
 name = "ibex-value"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#bb4066356020c6aa463c3d55eb8ee4ddc2ae6b6d"
+source = "git+https://github.com/expo/ibex3?branch=main#4cb419da9d2f980fccb0605834274b28ab3876d8"
 
 [[package]]
 name = "ibex-vm"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#bb4066356020c6aa463c3d55eb8ee4ddc2ae6b6d"
+source = "git+https://github.com/expo/ibex3?branch=main#4cb419da9d2f980fccb0605834274b28ab3876d8"
 dependencies = [
  "cc",
  "getrandom 0.3.4",
@@ -5670,7 +5731,7 @@ dependencies = [
 [[package]]
 name = "ibex-web-core"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#bb4066356020c6aa463c3d55eb8ee4ddc2ae6b6d"
+source = "git+https://github.com/expo/ibex3?branch=main#4cb419da9d2f980fccb0605834274b28ab3876d8"
 dependencies = [
  "aes",
  "encoding_rs",
@@ -5691,7 +5752,7 @@ dependencies = [
 [[package]]
 name = "ibex-web-data"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#bb4066356020c6aa463c3d55eb8ee4ddc2ae6b6d"
+source = "git+https://github.com/expo/ibex3?branch=main#4cb419da9d2f980fccb0605834274b28ab3876d8"
 
 [[package]]
 name = "icu_calendar"

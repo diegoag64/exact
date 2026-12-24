@@ -4,14 +4,13 @@ package exact.android
 
 import android.graphics.Canvas
 import android.view.View
-import android.view.ViewGroup
 import android.widget.FrameLayout
 
 internal const val NATIVE_CONTROLS = false
 internal typealias ExactControls = FrameLayout
 typealias ControlNode = BackdropNode
 internal typealias ControlOwner = CanvasPanState
-typealias ControlCanvas = ViewGroup
+typealias ControlCanvas = ScrollCanvas
 internal typealias ControlLayout = FrameLayout
 internal typealias NativeButtons = FrameLayout
 
@@ -43,4 +42,5 @@ internal fun ExactControls.clear() {}
 
 internal fun ExactCanvasView.mountButtons(scene: SceneState) {}
 internal fun View.standFor(id: Int) {}
+internal fun NativeButtons.drawSwitch(canvas: Canvas, node: SceneNode, x: Float, y: Float) = false
 internal fun NativeButtons.draw(canvas: Canvas, node: SceneNode, width: Float, height: Float) {}

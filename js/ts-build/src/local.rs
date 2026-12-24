@@ -49,7 +49,7 @@ pub(super) fn stage(app: &Path, stage: &Path, id: &str, runtime: bool) -> Result
     }
     if runtime {
         let mut codec = bytes::Conversions::new(&schema);
-        for op in &schema.operations {
+        for op in schema.operations.iter().filter(|op| !op.read_only) {
             let args = if op.args.is_empty() {
                 String::new()
             } else {
@@ -184,7 +184,8 @@ export function invoke(op:string,args:unknown) {
             "--tsconfig-raw={}",
         ])
         .env_remove("NODE_PATH")
-        .output()?;
+        .output()
+        .map_err(|error| crate::cannot_start(tools.bundler(), error))?;
     if !out.status.success() {
         return Err(bundle_error(String::from_utf8_lossy(&out.stderr).trim()));
     }
