@@ -128,11 +128,14 @@ component Login
         let plan = contract::compile(
             r#"component App:
   state open = false
+  state distance = 0
   action toggle:
+    distance = open ? 0 : -2.5
     open = !open
   view:
     button press=toggle:
       text "Turn" rotate=(open ? "180deg" : "0deg")
+      text "Photo" rotate=(distance * 5) translate=`${distance * 40}px 0px`
       text "Shift" translate="8px 0px" rotate=(open ? "0 0 -1 45deg" : "none")
 "#,
         )
@@ -150,7 +153,7 @@ component Login
         let initial = delta(&mut session);
         let (button, generation) = find_button(&session, "Turn");
         let children = &session.snapshot().item(button).unwrap().children;
-        let (turn, shift) = (children[0], children[1]);
+        let (turn, photo, shift) = (children[0], children[1], children[2]);
         let shifted = |angle| (shift, [8., 0., 0., 0., 0., angle]);
         assert_eq!(initial.upserts, [shifted(0.)]);
         let mut toggle = |time| {
@@ -163,10 +166,14 @@ component Login
         let open = toggle(16);
         assert_eq!(
             open.upserts,
-            [(turn, [0., 0., 0., 0., 0., 180.]), shifted(-45.)]
+            [
+                (turn, [0., 0., 0., 0., 0., 180.]),
+                (photo, [-100., 0., 0., 0., 0., -12.5]),
+                shifted(-45.)
+            ]
         );
         let closed = toggle(32);
-        assert_eq!(closed.removals, [turn]);
+        assert_eq!(closed.removals, [turn, photo]);
         assert_eq!(closed.upserts, [shifted(0.)]);
     }
 
@@ -175,6 +182,7 @@ component Login
         let plan = contract::compile(TRANSFORM_HREF_APP).expect("compile transform/href contract");
         assert!(exact_core_link::plan_uses_standalone_translate(&plan));
         assert!(exact_core_link::plan_uses_hrefs(&plan));
+        assert!(exact_core_link::plan_uses_link_role(&plan));
         let encoded = plan.encode();
 
         let mut session = Session::boot(
@@ -349,6 +357,7 @@ fn plain_plan_emits_zero_transform_or_href_bytes_and_kotlin_contracts_hold() {
         .expect("compile plain contract");
     assert!(!exact_core_link::plan_uses_standalone_translate(&plan));
     assert!(!exact_core_link::plan_uses_hrefs(&plan));
+    assert!(!exact_core_link::plan_uses_link_role(&plan));
 
     // Internal-only route hrefs and gesture-owned detents translate do NOT trigger EXTF/href gating.
     let internal_href_plan = contract::compile(
@@ -356,6 +365,26 @@ fn plain_plan_emits_zero_transform_or_href_bytes_and_kotlin_contracts_hold() {
     )
     .expect("compile internal href contract");
     assert!(!exact_core_link::plan_uses_hrefs(&internal_href_plan));
+    assert!(exact_core_link::plan_uses_link_role(&internal_href_plan));
+    for (role, expected) in [
+        (r#""link""#, true),
+        (r#""button""#, false),
+        (r#"(active ? "button" : "link")"#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state active = true
+  view:
+    text "Details" role={role}
+"#
+        ))
+        .unwrap();
+        assert_eq!(
+            exact_core_link::plan_uses_link_role(&plan),
+            expected,
+            "{role}"
+        );
+    }
 
     let gesture_translate_plan = contract::compile(
         "component App\n  state y = 0\n  action snap(t, v)\n    y = t\n  view\n    column width=200 height=80 gesture=\"detents(translate, -100, 0)\" detentrelease=snap translate=`0px ${y}px`\n      text \"Sheet\"\n",
@@ -629,4 +658,19 @@ fn transforms_only_build_still_encodes_pointer_none_without_hrefs_cfg() {
         mirror.nodes[&blocked_id].pointer_none,
         "wire textFlags bit 5 must encode pointer-events=none even when exact_hrefs is off"
     );
+}
+
+#[test]
+fn role_fallbacks_select_the_first_recognized_word() {
+    for (role, link) in [
+        ("button link", false),
+        ("future LINK", true),
+        ("link button", true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    text \"Details\" role=\"{role}\"\n"
+        ))
+        .unwrap();
+        assert_eq!(exact_core_link::plan_uses_link_role(&plan), link, "{role}");
+    }
 }

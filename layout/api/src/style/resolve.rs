@@ -128,7 +128,7 @@ impl BoxStyle {
             return 0;
         }
         let flex = self.display == Display::Flex
-            && self.flex_wrap != FlexWrap::WrapReverse
+            && matches!(self.flex_wrap, FlexWrap::Nowrap | FlexWrap::Wrap)
             && self.has_no_gutter();
         let item = matches!(self.position, Position::Static | Position::Relative)
             & (self.order == 0)
@@ -162,6 +162,15 @@ impl MinMaxSizes {
         Self {
             min_content: size,
             max_content: size,
+        }
+    }
+
+    /// The fit-content size in the offered space (CSS Sizing 3 §5.1).
+    pub fn fit(&self, offer: Available) -> LayoutUnit {
+        match offer {
+            Available::MinContent => self.min_content,
+            Available::MaxContent => self.max_content,
+            Available::Definite(size) => size.min(self.max_content).max(self.min_content),
         }
     }
 
@@ -429,12 +438,8 @@ impl crate::ConstraintSpace {
                 Display::InlineGrid | Display::InlineFlex | Display::InlineBlock | Display::Table
             );
         let automatic = match self.available[0] {
-            Available::MinContent => sizes.min_content,
-            Available::MaxContent => sizes.max_content,
-            Available::Definite(width) if fit_content => {
-                width.min(sizes.max_content).max(sizes.min_content)
-            }
-            Available::Definite(width) => width,
+            Available::Definite(width) if !fit_content => width,
+            offer => sizes.fit(offer),
         };
         let Some(fit) = transfer.filter(|_| !self.ignore_own_size[0]) else {
             return (sizes, automatic);

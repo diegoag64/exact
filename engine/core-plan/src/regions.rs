@@ -1,6 +1,7 @@
 use super::sites::{selected_layout_kind, BindingKey};
 use super::support::{Field, Lower};
-use crate::{vocab::StyleId as S, AdmissionHost};
+use crate::vocab::{NodeType, StyleId as S};
+use crate::{Admission, AdmissionHost, AdmissionSite};
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::{any::Any, cell};
 use exact_core::keyed::{
@@ -28,6 +29,7 @@ pub struct DescriptionMargins {
 
 /// The renderer shares these operations so each region needs only one pointer to them.
 pub struct RegionTree {
+    pub(super) paragraphs: Option<fn(&Plan, &mut Admission, &mut dyn FnMut(AdmissionSite, &str))>,
     pub attach: fn(&mut Turn<'_>, SlotId) -> Result<(), CoreFault>,
     pub reconcile: fn(
         &mut Turn<'_>,
@@ -169,6 +171,57 @@ fn classify_binding<const LISTS: bool, const ROWS: u32>(
     }
 }
 
+// Standalone iOS sessions use the dynamic engine even when their menus are fixed.
+pub(super) const LIVE_OPTIONS: bool =
+    cfg!(exact_live_options) || !cfg!(any(exact_core_product, target_os = "ios"));
+
+/// Selects whose options can change without replacing the control.
+pub fn select_mounts(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
+    crate::mount_parents(p).filter(|&id| {
+        crate::sites::form_control(p, &p.node(id))
+            == Some(exact_core::layout_seam::LayoutKind::Select)
+    })
+}
+
+pub(super) fn check_options(
+    p: &Plan,
+    host: AdmissionHost,
+    admission: &mut crate::Admission,
+    site: &mut dyn FnMut(crate::AdmissionSite, &str),
+) {
+    use crate::vocab::{NodeType, PropId};
+    let selects: alloc::collections::BTreeSet<_> = select_mounts(p).collect();
+    if selects.is_empty() {
+        return;
+    }
+    let mut refuse = |id, key| {
+        site(crate::AdmissionSite::Node(id), key);
+        admission.count_str(key, 1, false);
+    };
+    if !matches!(
+        host.presenter(),
+        AdmissionHost::Portable | AdmissionHost::UIKit
+    ) {
+        for id in selects {
+            refuse(id, "select.options");
+        }
+        return;
+    }
+    // The outer interval can sit above the select. Check every attachment,
+    // including inactive arms and fills shared between component calls.
+    let mut index = crate::ComponentCache::default();
+    crate::Mounts::<{ u32::MAX }>::new(p, &mut index).visit_child_sites(|child, parent, _| {
+        if selects.contains(&parent) {
+            let n = p.node(child);
+            if n.node_type != NodeType::Text as u8
+                || crate::sites::literal_text(p, &n, PropId::SemanticTag) != Some("option")
+            {
+                refuse(child, "select.child");
+            }
+        }
+    });
+}
+
 fn scopes<const ROWS: u32>(p: &Plan) -> Vec<exact_core_regions::template::ComponentScope> {
     (ROWS & crate::COMPONENTS != 0)
         .then(|| component_scopes(p))
@@ -197,11 +250,56 @@ pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
     )
 }
 
+/// A region, component or slot can supply runs to a paragraph.
+pub fn paragraph_regions(p: &Plan) -> bool {
+    crate::mount_parents(p).any(|id| p.node(id).node_type == NodeType::Text as u8)
+}
+
+pub(super) fn reject(
+    id: NodesId,
+    admission: &mut Admission,
+    site: &mut dyn FnMut(AdmissionSite, &str),
+) {
+    site(AdmissionSite::Node(id), "regions.container");
+    admission.count_str("regions.container", 1, true);
+}
+
+pub(super) fn paragraphs<const ROWS: u32>(
+    p: &Plan,
+    admission: &mut Admission,
+    site: &mut dyn FnMut(AdmissionSite, &str),
+) {
+    let text = NodeType::Text as u8;
+    let paragraph = |id| p.node(id).node_type == text;
+    // An arm root can attach at multiple calls or slot outlets, even
+    // when the initial state selects a different arm.
+    let cache = (ROWS & crate::COMPONENTS != 0).then(Default::default);
+    let mounts = crate::Mounts::<ROWS> {
+        plan: p,
+        components: cache.as_ref(),
+    };
+    for (i, n) in p.nodes.iter().enumerate() {
+        if n.parent.is_none()
+            && n.arm.is_some()
+            && n.node_type != text
+            && !mounts
+                .ancestors_until(None, n.arm, Some(&paragraph), |_, _, _| true)
+                .is_empty()
+        {
+            reject(NodesId(i as u32), admission, site);
+        }
+    }
+}
+
 pub(super) fn check<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
     styles: Option<&(AdmissionHost, crate::StyleUnit, StyleOf<Value>)>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<(), &'static str> {
+    // An update can introduce a select mount below the outer region's root.
+    if !LIVE_OPTIONS && select_mounts(p).next().is_some() {
+        return Err("select.options");
+    }
     let uikit = matches!(styles, Some((AdmissionHost::UIKit, ..)));
     let styles = styles.map(|(_, unit, read)| (unit, *read));
     let checked = cell::RefCell::new(BindingCache::new(p.bindings.cacheable_len()));
@@ -241,6 +339,12 @@ impl crate::RegionLinks {
         false
     }
 
+    /// Link the paragraph child check only for plans with inline regions.
+    pub const fn with_paragraphs<const ROWS: u32>(mut self) -> Self {
+        self.tree = crate::links::tree::<true, ROWS>();
+        self
+    }
+
     /// Install the implied margins of fixed description tags on each region mount.
     pub const fn with_descriptions(mut self) -> Self {
         self.descriptions = Some(&DescriptionMargins {
@@ -254,6 +358,7 @@ impl crate::RegionLinks {
     /// [`crate::tab_regions_with`] wraps the lowering to place panels.
     pub(crate) const fn with_rows<const ROWS: u32>(self) -> Self {
         Self {
+            tree: crate::links::tree::<false, ROWS>(),
             shape: check::<false, ROWS>,
             lower: lower::<ROWS>,
             ..self
