@@ -1218,7 +1218,8 @@ const window = {{
   }},
   focus() {{}},
 }};
-const routeAuthGen = "0", browserCommands = null;
+const routeAuthGen = "0";
+let browserCommands = [];
 const routeURL = (raw) => ({{ row: {{ name: "item" }}, url: raw, fragment: "" }});
 function urlDecode(s) {{ return decodeURIComponent(s); }}
 function urlEncode(s) {{ return encodeURIComponent(s); }}
@@ -1229,6 +1230,10 @@ if (channels.length !== 1 || channels[0].closed) throw new Error("expected 1 ope
 
 // Open 3 distinct item windows, close the first two, then open a 4th: closed proxies must be pruned!
 routeOpenWindow("/items/1", true);
+if (opened.length || browserCommands.length !== 1) throw new Error("the turn must defer the first window");
+const [[deliver]] = browserCommands;
+browserCommands = null;
+deliver();
 routeOpenWindow("/items/2", true);
 routeOpenWindow("/items/3", true);
 if (routeWins.size !== 3) throw new Error(`expected 3 tracked windows, got ${{routeWins.size}}`);
