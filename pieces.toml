@@ -595,7 +595,6 @@ grow = [
   [45, "The Windows CLI reports iOS source errors before host requirements, redacts signing inputs and preserves release constraints in offline archive checks."],
   [9, "Direct Android APKs carry the app’s version and build number, and Android checks, build plans and signed package verification enforce the same values before publication."],
   [195, "Building an app for Windows replaces only folders and archives that an earlier build made, keeps the last release when an archive fails, refuses names that Windows reserves, and follows every file an app imports."],
-  [199, "The edit loop of Windows and Linux desktop apps ends when the person closes the window, prints each reason for an invalid edit once and keeps a window whose app did not change."],
 ]
 
 [[piece]]
@@ -4339,7 +4338,6 @@ grow = [
   [94, "Offer a select's options in a system menu (LLP 1271.002 D5)."],
   [70, "Windows follows component calls and slot fills to find a reachable shortcut button and preserves the first change a screen reader needs to report."],
   [40, "Password fields keep their length limit and read-only state, menus tell a screen reader whether they are open, and a window finishes saving before the session ends."],
-  [17, "The plan runner checks a plan, and a field's label, length limit and first value, without opening a window. A web picture that finishes loading wakes the window of an app without data requests."],
 ]
 
 [[piece]]
