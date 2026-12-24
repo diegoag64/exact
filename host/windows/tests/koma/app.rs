@@ -3,7 +3,13 @@ use exact_windows::{
     screen_capture::{Rect, Still},
     Display, Input,
 };
-use std::sync::mpsc;
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+#[path = "../desktop/isolated.rs"]
+mod isolated;
 
 impl App {
     fn new<H: Send + 'static>(
@@ -158,4 +164,62 @@ fn seeded_shortcut_captures_once_and_retires_with_its_window() {
             );
         }
     }
+}
+
+fn wait<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(value) = ready() {
+            return value;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "no {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Runs the program itself on a desktop that nobody sees, and answers No.
+#[test]
+#[ignore = "requires a Windows session for private desktop hotkey registration"]
+fn seeded_koma_asks_before_its_window_shows_and_ends_after_no() {
+    use windows::{
+        core::w,
+        Win32::{
+            Foundation::{LPARAM, WPARAM},
+            System::{StationsAndDesktops::*, Threading::GetCurrentThreadId},
+            UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        },
+    };
+    let _desktop = isolated::enter().unwrap();
+    let owner = unsafe { GetCurrentThreadId() };
+    let program = std::thread::spawn(move || {
+        unsafe { SetThreadDesktop(GetThreadDesktop(owner).unwrap()).unwrap() };
+        run()
+    });
+    let take = || unsafe {
+        let chord = MOD_CONTROL | MOD_SHIFT;
+        RegisterHotKey(None, 1, chord, VK_SNAPSHOT.0.into()).is_ok()
+    };
+    let (visible, free) = unsafe {
+        let question = wait("question", || {
+            assert!(!program.is_finished(), "Koma ended without a question");
+            FindWindowW(w!("#32770"), w!("Capture all displays")).ok()
+        });
+        let window = FindWindowW(w!("ExactWindow"), None).unwrap();
+        let state = (IsWindowVisible(window).as_bool(), take());
+        PostMessageW(
+            Some(question),
+            WM_COMMAND,
+            WPARAM(IDNO.0 as usize),
+            LPARAM(0),
+        )
+        .unwrap();
+        state
+    };
+    wait("end after No", || program.is_finished().then_some(()));
+    let refused = program.join().unwrap().unwrap_err();
+    assert!(refused.contains("Screen capture declined"), "{refused}");
+    assert!(!visible, "the window waits for the answer");
+    assert!(!free, "the shortcut is held before the question");
+    assert!(take(), "No frees the shortcut");
+    unsafe { UnregisterHotKey(None, 1).unwrap() };
 }
