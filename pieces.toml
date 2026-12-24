@@ -612,6 +612,7 @@ grow = [
   [22, "A failed Android build quotes the first compiler error instead of trailing warnings."],
   [9, "An iOS Simulator build in a source clone without a host pack names the command that works."],
   [2, "Standalone iOS apps can keep stories playing in the background and let listeners choose which videos continue while other videos pause."],
+  [199, "The edit loop of Windows and Linux desktop apps ends when the person closes the window, prints each reason for an invalid edit once and keeps a window whose app did not change."],
 ]
 
 [[piece]]
@@ -4397,6 +4398,7 @@ grow = [
   [40, "Password fields keep their length limit and read-only state, menus tell a screen reader whether they are open, and a window finishes saving before the session ends."],
   [49, "Desktop apps can highlight a matching word across wrapped lines and writing directions while preserving each text run’s colour, opacity and spacing."],
   [4, "A Windows app opens each window from the plan it inspected when it loaded, and text drawn by the system still finds every pixel of a frame that was one colour."],
+  [17, "The plan runner checks a plan, and a field's label, length limit and first value, without opening a window. A web picture that finishes loading wakes the window of an app without data requests."],
 ]
 
 [[piece]]
