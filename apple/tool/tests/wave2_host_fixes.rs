@@ -345,6 +345,7 @@ struct ExactSceneMeasureParagraph {
   var hyphens: UInt32 = 0
   var trim: UInt32 = 0
   var edge: UInt32 = 0
+  var field: UInt32 = 0
 }
 enum SceneKernelDirection: UInt32 { case ltr = 0, rtl = 1 }
 enum SceneKernelFontStyle: UInt32 { case normal = 0, italic = 1 }

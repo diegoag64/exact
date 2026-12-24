@@ -445,6 +445,7 @@ grow = [
   [11, "An editor can close while the session finishes its save without sending results or handlers to a reopened editor, and static web directs authors to a root mutation when that lifetime is unavailable."],
   [37, "Links, presses, typed text and loops on web sites with several pages show the right page and rows."],
   [16, "A settings list can move a keyed row within one section while keeping other sections fixed and rejecting drops outside that section."],
+  [116, "Prerendered pages update their title and metadata after local actions, preserve the previous input on a refused edit and leave unrelated pages free of script."],
 ]
 
 [[piece]]
@@ -599,6 +600,7 @@ grow = [
   [9, "Direct Android APKs carry the app’s version and build number, and Android checks, build plans and signed package verification enforce the same values before publication."],
   [195, "Building an app for Windows replaces only folders and archives that an earlier build made, keeps the last release when an archive fails, refuses names that Windows reserves, and follows every file an app imports."],
   [11, "The Apple builder and module inspector record the same linked Swift calls so updates cannot use operations missing from the installed app."],
+  [18, "The iOS development launcher warns when the prebuilt host omits a declared split and gives the app’s standalone build command without repeating it on every reload."],
 ]
 
 [[piece]]
@@ -1600,6 +1602,8 @@ grow = [
   [335, "Apps can present named iPad menus whose groups, enabled states and keyboard shortcuts follow the visible buttons in the active window or dialog."],
   [63, "An empty Apple time input shows a clock and keeps its suggested minute in a native editor until the user accepts it."],
   [32, "A settings list can move a keyed row within one section while keeping other sections fixed and rejecting drops outside that section."],
+  [62, "A label or paragraph in a font with a line gap measures and draws at the font's ascent, descent and gap, as it does with an authored line height, and an app without its own fonts links none of it."],
+  [6, "The iOS development launcher warns when the prebuilt host omits a declared split and gives the app’s standalone build command without repeating it on every reload."],
 ]
 
 [[piece]]

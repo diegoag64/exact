@@ -184,6 +184,43 @@ This app passes `exact check` on the web, iOS, Android, macOS and Linux.
 
 Declare the TTF or OTF file even if you have a WOFF2 copy. The web build encodes each face as WOFF2 and loads it with `@font-face` and `font-display: swap`. iOS and macOS register the files with Core Text. Keep font files in `assets/fonts/` so macOS (`ATSApplicationFontsPath`) and Android bundle them. Android takes up to 8 MiB a face and 24 MiB in all. Linux accepts the declaration, but does not load bundled font files yet.
 
+## Reserve space for changing text
+
+### Show a loading placeholder
+
+Keep the title visible. Give each sample its final font and put the fill on the surrounding column. Hiding the column would hide the fill too.
+
+```contract
+row align-items="baseline" gap=6:
+  text "Distance"
+  if loading:
+    column background-color="-exact-tertiary-fill" border-radius=4:
+      text "888" font="-exact-large-title" visibility="hidden"
+    column background-color="-exact-tertiary-fill" border-radius=4:
+      text "km" font="-exact-body" visibility="hidden"
+  else:
+    text value font="-exact-large-title"
+    text "km" font="-exact-body"
+```
+
+On the web, iOS, Android and macOS, each sample keeps its width and baseline while staying out of the accessibility tree. The [numeric readout](../../@main/contract/reference/docs/recipes/numeric-readout.md#show-a-loading-placeholder) replaces both samples with readable text. On Linux and Windows, use `progress aria-label="Loading distance"` in the loading branch.
+
+### Keep a button as wide as its longer title
+
+On iOS, put both titles in a column between the other buttons. Give both buttons the same native style and control size so their widths include the same content insets.
+
+```contract
+column align-items="stretch":
+  button (revealed ? "Reveal character" : "Hide")
+    buttonStyle="bordered" -exact-control-size="regular"
+    height=0 opacity=0 inert=true aria-hidden=true
+  button (revealed ? "Hide" : "Reveal character")
+    buttonStyle="bordered" -exact-control-size="regular"
+    press=toggle
+```
+
+The alternate button contributes width without taking height, receiving taps or exposing its title to VoiceOver. The [exercise row](../../@main/contract/reference/docs/recipes/content-design.md#keep-the-next-button-in-place) stretches the current button to that width. If it can take all the remaining space in a full-width row, use a single button with `flex=1 min-width=0`.
+
 ## Icons and symbols
 
 `image "symbol:<name>"` draws an icon. `color` paints it, and `font` sets its natural size: `font="-exact-title1"` follows the reader's text size. `width` and `height` size its box. A symbol comes from one of three sources:
