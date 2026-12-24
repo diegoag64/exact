@@ -88,6 +88,7 @@ key a sentence in `apple.permissions` explaining how the app uses the data.
 | `reminders` | iOS 17+, macOS 14+ | `reminders.write` | `NSRemindersFullAccessUsageDescription` |
 | `scanner` | iOS, macOS | None for image bytes | None |
 | `speech` | iOS, macOS | `speech.recognize`, `media.microphone` | `NSSpeechRecognitionUsageDescription`, `NSMicrophoneUsageDescription` |
+| [`speech-synthesis`](#highlight-the-spoken-text) | iOS, macOS, Android, web | None | None |
 | [`storage`](#keep-files-between-launches) | iOS, macOS, Android | `storage.files` | None |
 
 Import the members you use, for example
@@ -146,6 +147,43 @@ Use positive widths in CSS pixels and `#rrggbb` or `#rrggbbaa` colors.
 Higher `zIndex` paints later. Ties follow list order, polygons first.
 Each list needs unique, nonempty IDs. Keep the ID to edit an item and
 remove it from the list to hide it. Markers stay above both layers.
+
+## Highlight the spoken text
+
+Run `exact module install speech-synthesis`. Start speech from a button
+and pass the language of the text as a BCP 47 tag. A new call replaces
+the current utterance, even while the voice loads. The `speech` module
+is for microphone input.
+
+```contract
+use speak, cancelSpeech, speechSynthesisState, SpeechUtteranceInfo, SpeechSynthesisState from "local/speech-synthesis"
+
+component Reader:
+  resource word = speechSynthesisState() as shape SpeechSynthesisState
+  mutation reading as shape SpeechUtteranceInfo
+  action tea:
+    send reading = speak(text="🍵を飲む", lang="ja-JP")
+  action stop:
+    cancelSpeech()
+  view:
+    column:
+      button "Read" press=tea
+      button "Stop" press=stop
+      if word.charLength > 0:
+        text `Start ${word.charIndex}, length ${word.charLength}`
+```
+
+`speak` returns a fresh `id`. The latest sample gives that ID in
+`word.utterance`. Use `word.charIndex` and `word.charLength` to paint a
+highlight over the original string without moving the selection. Both
+count UTF-16 code units. In `🍵を飲む`, start 2 and length 1 select `を`.
+
+Clear the highlight when the length is zero. Stop, completion and errors
+clear the ID too. The voice chooses the boundaries. Some browsers and
+Android engines speak without reporting a usable range. On the web,
+canceling this module’s active utterance clears the window’s speech
+queue. Calling `cancelSpeech()` while the module is idle leaves the
+queue alone.
 
 ## Port a label scanner
 
@@ -633,7 +671,8 @@ private `<activity>` with a fully qualified class name, explicit
 `android:exported="false"` and no children. An activity can also specify
 `android:configChanges`, `android:launchMode` and `android:theme`.
 Only requested declarations enter the app. A module’s own manifest
-cannot approve a library or add components.
+cannot approve a library or add components. Its only allowed query is
+the `android.intent.action.TTS_SERVICE` intent.
 
 A removal must match one declaration. Copies of the same AAR count once.
 Use the library manifest’s package as `tools:selector` to distinguish
@@ -788,11 +827,13 @@ module:
   async lookup(id: string) -> WordReply
 ```
 
-If your provider can import `Lexicon` from the platform's `SDK/Lexicon/`
-directory, put the conversion in `modules/words/apple/Words.swift` for
-both hosts. If the package needs its own build, use the
-[static framework](#keep-sqlitedata-dependencies-inside-a-static-framework)
-below.
+Put the `Lexicon` package in `modules/words/ios/SDK/Lexicon/` for iOS
+and `modules/words/macos/SDK/Lexicon/` for macOS. [Pin its dependencies](#pin-swift-dependencies)
+in `modules/Package.resolved`. For C imports such as `GRDBSQLite`, select
+an Xcode whose `xcrun swift build --help` lists `swiftbuild` under
+`--build-system`. Exact reads the module maps and header paths from
+Swift Build’s `manifest.pif` and passes them to Swift.
+Use the same provider in `modules/words/apple/Words.swift` on both hosts.
 
 ```swift
 import ExactAppModules
@@ -885,11 +926,11 @@ with a nullable value. Pass `tag: nil` explicitly there.
 
 ### Keep SQLiteData dependencies inside a static framework
 
-If the provider build reports `missing required module 'GRDBSQLite'`,
-build the query and conversion together outside the app. This also lets
-you build the dependencies for an earlier OS than the app. For example,
-with SQLiteData 1.13.0 and Swift 6.4, building for macOS 13 avoids an
-availability error in `PerceptionCore` while the app targets macOS 14.
+If a dependency needs an earlier deployment target than the app,
+build the query and conversion together in a static framework. For
+example, with SQLiteData 1.13.0 and Swift 6.4, building for macOS 13
+avoids an availability error in `PerceptionCore` while the app targets
+macOS 14.
 
 Create `WordReader/` next to `Lexicon/`. In `WordReader/Package.swift`,
 enable library evolution so the public interface can omit the internal
