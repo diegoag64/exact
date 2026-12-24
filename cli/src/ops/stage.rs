@@ -97,7 +97,7 @@ struct Shown<P> {
 }
 
 /// Show the app and replace it after each saved change that builds.
-/// Returns the number of builds shown when the person closes the window.
+/// Returns the number of completed builds when the person closes the window.
 pub(super) fn develop<P: Product>(
     root: &Path,
     host: &str,
@@ -162,6 +162,7 @@ impl<P: Product> Shown<P> {
             }
         };
         if self.product.same(&next) {
+            self.builds += 1;
             if self.refused.take().is_some() {
                 say(&format!("The {host} window is up to date."));
             }
@@ -302,10 +303,10 @@ mod tests {
         assert_eq!(save("broken", ""), (false, 1, 1));
         assert_eq!(save("broken ", ""), (false, 1, 1));
         // An edit that leaves the app as it was leaves the window too.
-        assert_eq!(save("one", ""), (false, 1, 1));
-        assert_eq!(save("two", ""), (false, 2, 2));
-        assert_eq!(save("three", "build"), (true, 2, 2));
-        assert_eq!(save("four", "open"), (true, 2, 4));
+        assert_eq!(save("one", ""), (false, 2, 1));
+        assert_eq!(save("second", ""), (false, 3, 2));
+        assert_eq!(save("three", "build"), (true, 3, 2));
+        assert_eq!(save("fourth", "open"), (true, 3, 4));
         assert_eq!(
             said,
             ["app.contract:1:1", "The Windows window is up to date."]
