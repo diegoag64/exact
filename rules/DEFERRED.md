@@ -152,6 +152,8 @@ than the beta still needs that reason answered.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-23)
 
+- **`@exact/translation`** (LLP 1172.008.000 §3.7, owner waiver 2026-12-23). Sentence cards can read language availability, request a download on a press and translate with installed languages on iOS and macOS 26 or later.
+
 - **`@exact/maps`** (LLP 1172.008.000 §3.6, owner waiver 2026-12-23). The places directory can set the MapKit camera and read settled bounds on iOS and macOS.
 
 - **Web workspace routes** (LLP 1172.011 §1, LLP 1212.002 D3). The panel
@@ -184,6 +186,10 @@ than the beta still needs that reason answered.
   profile. Shop’s native modules are the beta consumer. Physical iPhone
   verification is pending. Account access, automatic provisioning, device
   registration and installation remain outside this waiver.
+
+- **Settings row reordering** (LLP 1215.004 D3). The owner waiver of
+  2026-12-23 covers moving a string-keyed row within one grouped section
+  on iOS and the web. Other sections stay fixed.
 
 - **HTTP from a stateless TypeScript mutation** (LLP 1209.001 D1).
   The owner waiver of 2026-12-23 covers text, headers and binary bodies

@@ -170,6 +170,7 @@ selection_flags! {
         mac_reader: false,
         reader_links: false [shown] derived(!base.reader_navigations.is_empty()),
         mac_table: false,
+        list_selection: false [input] from exact_core_plan::lists::uses_selection(plan),
         mac_type_select: false [hint] from selection::native_property(plan, &[PropId::TypeSelect]),
         selection_events: true,
         mac_paste: true [shown] derived(base.field && handles(plan, &[Paste])),
@@ -210,11 +211,12 @@ selection_flags! {
         slider_text: false,
         bound_path: true derived(base.vectors && (0..plan.nodes.len() as u32)
             .any(|i| exact_vector::lower::has_bound_path(plan, i))),
-        date_picker: true from selection::date_picker(plan, false, false),
+        date_picker: true derived(base.day_picker || base.time_picker),
         select_control: true from exact_core_link::plan_uses_select(plan),
         live_options: false,
         switch_control: false,
         grouped_rows: false,
+        section_reorder: false,
         localized: false from plan.locale.is_some(),
         wall_clock: true from plan.locale.is_some() || selection::reads_wall_clock(plan),
         bundle_version: false from exact_core_plan::host_facts::reads_bundle_version(plan),
@@ -276,6 +278,8 @@ selection_flags! {
         editor_padding: true [hint] derived(base.textarea && selection::inset_readers::inset_readers(plan).scroll_credit),
         growing_textarea: true [hint] from selection::growing_textarea(plan),
         form_controls: true [shown] from plan_uses_form_controls(plan),
+        day_picker: true from selection::native(plan, "Date"),
+        time_picker: true from selection::native(plan, "Time"),
         tab_strips: true from plan_uses_segments(plan, "tablist", "tab", AccessibilitySelected),
         radio_strips: true from plan_uses_segments(plan, "radiogroup", "radio", AccessibilityChecked),
         choice_states: true from selection::native_property(plan, &[
@@ -320,6 +324,7 @@ selection_flags! {
         replace_text: true,
         context_menus: true [shown],
         menu_titles: true from !crate::menu_titles::for_language(&config.lang).is_empty(),
+        protocol_handlers: true,
         multi_window: true [standard_library] => "macosHasMultiWindow" from exact_core_link::plan_uses_open_window(plan)
             || !plan.route_windows.is_empty()
             || plan_uses_window_links(plan),
@@ -357,7 +362,7 @@ selection_flags! {
         pointer: true [input],
         wheel: true from handles(plan, &[Wheel]),
         history_swipe: true from handles(plan, &[Historyswipe]),
-        mouse_press: true [input] => "macMouseValues" from plan.takes_mouse_record(),
+        mouse_press: true [input] => "macMouseValues" derived(base.archive_plan.list_selection || plan.takes_mouse_record()),
         focus_events: true => "macFocusEvents" from handles(plan, &[Focusin, Focusout]),
         field_keys: true [input] derived(base.key_capture || base.focus_events || handles(plan, &[Key, Focus, Blur])),
         editor_keys: true,

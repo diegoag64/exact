@@ -39,6 +39,14 @@ pub fn binding_declarations(
     uses
 }
 
+pub(crate) fn section_reorder_error(target: &str, span: Span) -> Option<CompileError> {
+    (!matches!(target, "ios" | "web")).then(|| contract_lower::LowerError {
+        id: "lower-reorder-collection",
+        message: format!("`{target}` cannot reorder a grouped section. Remove `reorderdrop` and `reorderFor` or target iOS or web."),
+        span,
+    }.into())
+}
+
 impl SourceMap {
     /// Name each authored construct that `target` cannot run.
     pub(crate) fn check_host_support(
@@ -59,6 +67,9 @@ impl SourceMap {
                 Plan::SPLIT_REMEDY.into(),
             ));
         }
+        if let Some(span) = sites.list_selection.filter(|_| target != "macos") {
+            errors.push(crate::module_targets::list_selection_refusal(target, span));
+        }
         if let Some(span) = sites.textarea_dismissal.filter(|_| target != "ios") {
             errors.push(refusal(
                 "lower-attr-tag", span,
@@ -66,9 +77,7 @@ impl SourceMap {
             ));
         }
         if target == "web" {
-            return errors
-                .pop()
-                .map_or(Ok(()), |error| Err(vec![self.sources.resolve(error)]));
+            return self.resolve_refusals(errors);
         }
         if matches!(target, "ios" | "macos") && !sites.share_paths.is_empty() {
             let message = format!(
@@ -135,6 +144,9 @@ impl SourceMap {
                 format!("`{target}` cannot distinguish clicks from keyboard or assistive presses. Omit `MouseEvent.detail` or target web or macOS."),
             ));
         }
+        if let Some(span) = sites.section_reorder {
+            errors.extend(section_reorder_error(target, span));
+        }
         if let Some(span) = sites.interest.filter(|_| target != "macos") {
             errors.push(refusal(
                 "lower-attr-tag", span,
@@ -191,6 +203,10 @@ impl SourceMap {
                 }
             }
         }
+        self.resolve_refusals(errors)
+    }
+
+    fn resolve_refusals(&self, errors: Vec<CompileError>) -> Result<(), Vec<CompileError>> {
         if errors.is_empty() {
             Ok(())
         } else {
