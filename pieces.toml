@@ -3879,6 +3879,7 @@ grow = [
   [118, "An iOS app can filter a file input without registering as a document opener and let a Swift provider read its selection for one cancellable operation."],
   [116, "A Contract resource can repeat a local query when inputs change or a page advances, discard stale replies and reject a provider that would repeat a write."],
   [206, "The optional audio provider lets apps schedule overlapping samples on one playback clock and read the current take on standalone iOS, Android and web."],
+  [21, "A capture can hand its result to a callback, so that an app answers its page without waiting for the worker."],
 ]
 
 [[piece]]
