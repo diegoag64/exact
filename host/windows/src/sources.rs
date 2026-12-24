@@ -6,7 +6,8 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// Reserve PrintScreen or Control+Shift+PrintScreen for one presented command.
     #[cfg(feature = "global-shortcuts")]
     const GLOBAL_SHORTCUT: Option<&'static str> = None;
-    /// Runs before showing the window. Refusal releases the registered shortcut.
+    /// Runs once the shortcut is registered, before the page starts. A refusal
+    /// releases the shortcut and closes the window.
     #[cfg(feature = "global-shortcuts")]
     fn shortcut_registered(&mut self) -> Result<(), String> {
         Ok(())

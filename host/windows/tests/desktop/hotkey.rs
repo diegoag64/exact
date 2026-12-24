@@ -276,7 +276,8 @@ fn seeded_global_print_screen_belongs_to_one_background_window() {
     background::<MODIFIED>();
     unsafe {
         let held = Reservation::take(2, MODIFIERS, VK_SNAPSHOT).unwrap();
-        let conflict = refusal::<MODIFIED>();
+        // The refusal would win here if the app were asked before the registration.
+        let conflict = refusal::<DECLINED>();
         assert!(conflict.contains("Control+Shift+PrintScreen"), "{conflict}");
         drop(held);
         assert_eq!(refusal::<DECLINED>(), "Consent declined");
