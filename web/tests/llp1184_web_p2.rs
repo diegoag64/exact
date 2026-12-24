@@ -1253,3 +1253,85 @@ if (channels.length !== 2 || channels[1].closed || routeWinBc !== channels[1]) {
     );
     run_bun(&script);
 }
+
+#[test]
+fn p2_embed_scrolls_its_own_boxes_and_leaves_the_host_page_alone() {
+    let source = r#"routes nav
+  home "/" Home
+  far "/far" Far
+  notfound Far
+
+type Row = { id: number }
+
+component App:
+  state note = ""
+  state rows: Row[] = [Row(id=1), Row(id=2)]
+  provide:
+    note = note
+    rows = rows
+    write = write
+    show = show
+    far = far
+  action write(next: string):
+    note = next
+  action show:
+    scrollIntoView("rows", 2, block="start")
+  action far:
+    nav = push(nav, path("far"))
+  view:
+    column:
+      outlet
+
+component Home:
+  inject:
+    note: string
+    rows: Row[]
+    write: action
+    show: action
+    far: action
+  view:
+    column:
+      button("Far", press=far)
+      button("Show", press=show)
+      textarea value=note input=write aria-label="Note"
+      list id="rows" virtualized=true estimated-item-height=40 height="200px":
+        for row in rows key=row.id:
+          text `${row.id}`
+
+component Far:
+  view:
+    text "Far"
+"#;
+    let (_tmp, req) = fixture(source);
+    write(
+        &req.app,
+        "app.json",
+        r#"{"name":"Test","app":{"id":"dev.exact.test","name":"Test"},"web_routes":{"client_shell":true}}"#,
+    );
+    let env = build_embed(
+        &req,
+        &EmbedBuild {
+            custom_element: None,
+            history: HistoryMode::Memory,
+        },
+    );
+    assert_eq!(env.exit_code, 0, "{:?}", env.findings);
+    let bundle = fs::read_to_string(req.out.join("index.js")).unwrap();
+    for own in [
+        "node.scrollTo({top:offset,",
+        "node.scrollTo({left,top,",
+        "n.scrollTo({top,",
+        "(port===node?node:{scrollTo:__noop}).scrollTo(",
+        "__noop(left,top)",
+    ] {
+        assert!(bundle.contains(own), "missing {own}");
+    }
+    for host in [
+        ".__noop(",
+        "place(window",
+        "window).scrollTo(",
+        "scrollX!==",
+    ] {
+        assert!(!bundle.contains(host), "found {host}");
+    }
+}

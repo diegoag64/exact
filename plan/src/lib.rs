@@ -334,7 +334,7 @@ pub enum PlanError {
     TimerDelay {
         timer: u32,
     },
-    /// A mutation's result slot is row-owned, but mutation results are global.
+    /// A mutation's result slot must have at most one live owner.
     MutationSlotOwned {
         mutation: u32,
         slot: u32,
@@ -966,7 +966,7 @@ impl Plan {
     pub fn validate_mutation_slot(&self, mutation: MutationsId) -> Result<(), PlanError> {
         let row = self.mutation(mutation);
         let slot = self.slot(row.slot);
-        if slot.owner.is_some() {
+        if !self.single_mutation_owner(slot.owner) {
             return Err(PlanError::MutationSlotOwned {
                 mutation: mutation.0,
                 slot: row.slot.0,
