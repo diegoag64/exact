@@ -5676,7 +5676,7 @@ component Child:
 ```
 
 ```text
-3:5 [route-split-modal] `split` on route `sheet` cannot be combined with `modal`, `fullscreen`, `modal-on-compact`, or `notfound`
+3:5 [route-split-modal] `split` on route `sheet` cannot be combined with `modal`, `fullscreen`, `modal-on-compact`, `inspector`, or `notfound`
 ```
 
 ### `route-split-target`
@@ -10530,6 +10530,7 @@ Read the full message for this ID in the compiler output for your program.
 ### `forma-contrast`
 
 ```text
+`AccentColor` is …:1 as a link's text on the page in …: below …:1, WCAG's ratio for text; the web and iOS draw a link in the accent, so … its … side or give the link a `color` (the first at line …)
 `AccentColor` is …:1 under a prominent button's white label in …: below …:1, a control label's ratio; UIKit keeps the label white on any tint, so leave the accent unsaid (the platform's blue) or deepen its … side (the first at line …)
 `…` on `…` is …:1 in… …: below …:1, WCAG's ratio for text…
 ```

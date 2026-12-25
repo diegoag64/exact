@@ -172,7 +172,8 @@ function accountFence(error=''){
     }/*}else{*//*}esm*/
     Object.assign(row,blank);
     for(const j of row.members||[])Object.assign(resources[j],blank,{value:row.initial()});
-  }
+  }/*answers{*/
+  $dropAnswers();/*}else{*//*}answers*/
   mutations.forEach((m,i)=>{
     const cancelled=/*observers{*/mutationPending(m)/*}else{*/m.waiting?.length||m.active.length/*}observers*/||m.failure?.[0]==='login-changed';
     const failure=cancelled?['login-changed','login changed','']:null;

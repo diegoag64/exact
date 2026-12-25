@@ -133,6 +133,62 @@ fn seeded_reader_messages_require_the_live_source_and_fit_the_byte_limit() {
     assert_eq!(scene.row::<Text>(label).unwrap().1, boundary);
 }
 
+#[cfg(all(exact_native, exact_host_appkit, exact_mac_frames))]
+#[test]
+fn commands_go_to_the_document_that_the_same_action_shows() {
+    use exact_core_engine::{FrameCommand, HostCommand};
+    let plan = contract::compile(
+        r#"component App
+  state shown = false
+  state absent = "nothing"
+  action open
+    shown = true
+    postMessage("one", "page")
+    postMessage("two", "page")
+    postMessage("lost", absent)
+    reload("page", ignoreCache=true)
+    postMessage("three", "page")
+  action close
+    shown = false
+    postMessage("late", "page")
+    reload("page")
+  action hear(data: string)
+    absent = data
+  view
+    column
+      button "Open" press=open
+      button "Close" press=close
+      if shown
+        iframe "data:text/html,Hello" id="page" sandbox="allow-scripts" message=hear
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 12, host(VIEWPORT)).unwrap();
+    let mut scene = Snapshot::default();
+    engine.open("/").unwrap();
+    let shown = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    let children = |scene: &Snapshot| {
+        let row = scene.item(scene.tables().roots[0]).unwrap();
+        row.children.to_vec()
+    };
+    let mut press = |button: usize| {
+        let node = children(&scene)[button];
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let shown = received(&mut engine, &mut scene);
+        assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+        let commands = engine.take_acknowledged_host_commands(shown);
+        (commands, children(&scene).get(2).copied())
+    };
+    let (commands, page) = press(0);
+    let page = page.unwrap();
+    let post = |text: &str| HostCommand::Frame(page, FrameCommand::Post(text.into()));
+    let reload = HostCommand::Frame(page, FrameCommand::Reload);
+    assert_eq!(commands, [post("one"), post("two"), reload, post("three")]);
+    assert_eq!(press(1), (vec![], None));
+}
+
 #[cfg(all(exact_native, exact_host_appkit))]
 #[test]
 fn reader_link_reports_the_destination_without_navigating_the_app() {

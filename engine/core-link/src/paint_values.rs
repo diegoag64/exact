@@ -546,6 +546,10 @@ fn parse_row(
             let side = exact_core_plan::paint::popover_side(word.split_ascii_whitespace().next()?)?;
             Some(PaintOp::popover_side(side))
         }
+        #[cfg(any(not(exact_core_product), exact_font_smoothing, exact_core_dynamic))]
+        (F::FontSmoothing, RowValue::Enum(_)) => {
+            Some(PaintOp::font_smoothing(patch.font_smoothing as u32 + 1))
+        }
         (F::PressHaptic, RowValue::Enum("none")) => Some(PaintOp::press_haptic(0)),
         (F::PressHaptic, RowValue::Enum(word)) => {
             let cue = exact_plan::HAPTIC_KINDS

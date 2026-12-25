@@ -4,6 +4,7 @@ use crate::carried::Issued;
 use crate::test_faults::Faults;
 use exact_engine_api::{Kind, Reply, Work};
 use exact_js_ibex::capsec_carriers::{CarrierError, HttpRequest, HttpResponse, HttpTransport};
+use exact_js_ibex::upload;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -66,6 +67,16 @@ impl HttpTransport for Http {
             }
             Err(_) => vec![Ipv4Addr::new(93, 184, 216, 34).into()],
         })
+    }
+
+    fn file_bodies(&self) -> Result<upload::Read, &'static str> {
+        Ok(upload::read)
+    }
+
+    /// The verifier withholds the reply to an upload as to any other request.
+    fn open_file(&self, _: &str) -> Result<std::fs::File, String> {
+        self.call().withheld = self.0.replies.is_none();
+        Err("`exact test` has no app files to send. Test the rest of the function here, and the upload on iOS or macOS".into())
     }
 
     fn send_hop(

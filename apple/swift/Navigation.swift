@@ -190,7 +190,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       if let stack = stacks[outlet], let top = nav.topViewController {
         let animated =
           animateTransitions && mainUncovered && splitColumnCount(outlet) <= 1
-          && settledTop(nav) === top
+          && movableTop(nav) === top
         let guarded = guardsPop(top) && nav.viewIfLoaded?.window != nil
         if guarded || animated, stagePop(stack, on: nav, from: top, outlet: outlet) {
           if guarded { worked("back-pop-staged", outlet) }
@@ -277,6 +277,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
   func modalEntryController(_ entry: ExactSceneEntry) -> UIViewController {
     if let existing = controllers[entry.visit] {
       existing.view.tag = Int(entry.node)
+      routeTransition(self, entry, existing)
       return existing
     }
     let modalController = makeRoutePage(self)
@@ -288,6 +289,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       sheet ? groupedSheetGround(self, entry.node) ?? .systemBackground : .systemBackground
     modalController.view = content
     controllers[entry.visit] = modalController
+    routeTransition(self, entry, modalController)
     return modalController
   }
   /// The controller the first modal group is presented from: the host, or the topmost
@@ -425,7 +427,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         let visible =
           registered != nil && index == desired.count - 1
           && self.presentedAlone(nav) && nav.viewIfLoaded?.window != nil
-        let current = visible ? self.settledTop(nav) : nil
+        let current = visible ? self.movableTop(nav) : nil
         if animateTransitions, current != nil, let destination = self.singlePush(stack, on: nav) {
           self.pushAnimated(destination, item.entries.last, on: nav)
         } else if let current, animateTransitions || self.guardsPop(current),
@@ -734,7 +736,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           nav.viewIfLoaded?.window != nil
         else { continue }
         if let owner = splitColumnOwner(nav) {
-          guard animate, mainUncovered, settledTop(nav) === controller,
+          guard animate, mainUncovered, movableTop(nav) === controller,
             let entries = mainGroups[owner.outlet], entries.last?.column == owner.column
           else { continue }
           let column = entries.filter { $0.column == owner.column }
@@ -764,7 +766,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           #if DEVELOPMENT
             worked("back-pop-visit", 0)
           #endif
-        } else if !animatedEligible || settledTop(nav) !== controller {
+        } else if !animatedEligible || movableTop(nav) !== controller {
           continue
         }
         retained.insert(layer)
@@ -1257,6 +1259,7 @@ private func joinLayout(_: some UIView, _ change: () -> Void) { change() }
 private func searchCoversSelection(_: some UIView, _: [ExactSceneEntry]) -> Bool { false }
 func searchDetailBase(_: (some UIViewController)?) -> UInt64? { nil }
 @MainActor private func makeRoutePage(_: some UIView) -> UIViewController { UIViewController() }
+private func routeTransition(_: some UIView, _: ExactSceneEntry, _: UIViewController) {}
 @MainActor private func makeSystemBarStack<T: UIView>(_: T, _: UInt32) -> UINavigationController? {
   nil
 }

@@ -791,11 +791,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     session.restore_commands(prior);
                     return result;
                 }
-                let reader = session.reader();
-                let link_target = reader
+                let link_target = session
+                    .reader()
                     .get(id)
                     .and_then(|row| carried::target_prop(&row.properties));
-                let verdict = self.navigate_link(id, value, link_target.as_deref(), writes);
+                let verdict = match self.press_before_link(id, writes) {
+                    Some(verdict) => verdict,
+                    None => self.navigate_link(id, value, link_target.as_deref(), writes),
+                };
                 if verdict == Verdict::Accepted {
                     self.view.native_decision =
                         NativeDecision::new(request, target.node, target.generation, 0);

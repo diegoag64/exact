@@ -8,6 +8,16 @@ use std::collections::BTreeMap;
 
 pub const VIDEO_REFUSAL: &str = "The Linux host has no video player.";
 
+pub const HIDE_REPAIR: &str = "To hide the window, put -exact-menu=\"status\" on a button, so that the person can bring it back.";
+
+pub(super) const STATUS_REFUSAL: &str = "This Linux window has no status item. An app has none with a collection, an account, Rust packages or queries, live activities, build facts, signed updates, server regions or a game. Remove -exact-menu=\"status\" from its Linux entry.";
+
+/// Ends the protocol of a presenter that links status items.
+pub const TRAY: &str = "+tray";
+
+pub const TRAY_REPAIR: &str =
+    "This presenter was built without status items. Install it again with the `tray` Cargo feature.";
+
 pub fn unsupported(plan: &Plan, missing: &BTreeMap<String, usize>) -> String {
     let names = missing
         .keys()
@@ -19,6 +29,7 @@ pub fn unsupported(plan: &Plan, missing: &BTreeMap<String, usize>) -> String {
     for hint in missing.keys().filter_map(|key| match key.as_str() {
         "select.options" => Some("Use fixed options or put a button for each choice in a column."),
         "handlers.event.compositionend" => Some("Use submit instead."),
+        "command.hideWindow" => Some(HIDE_REPAIR),
         _ => None,
     }) {
         advice.push_str(". ");
@@ -259,6 +270,18 @@ impl Provider {
             #[cfg(feature = "script")]
             Self::Script | Self::Documents => true,
             base => base.data_commands(),
+        }
+    }
+
+    /// Whether this presenter puts status items in a panel. Its windows share
+    /// the one main loop that owns them.
+    pub(super) fn status_items(self) -> bool {
+        match self {
+            #[cfg(feature = "providers")]
+            Self::Providers => false,
+            #[cfg(feature = "drawing-activities")]
+            Self::DrawingActivities => false,
+            _ => self.context_menus(),
         }
     }
 

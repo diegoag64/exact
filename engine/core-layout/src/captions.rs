@@ -85,7 +85,8 @@ impl CoreLayoutDriver {
 
     /// A caption that leaves its button becomes a box of the solvers: a root in a
     /// viewport of its own, or a child of `parent`. Its own captions follow it unless
-    /// it is itself a native button.
+    /// it is itself a native button. Metadata has no box under any parent: it stays a
+    /// caption, and so does what it holds.
     pub(super) fn uncaption(
         &mut self,
         slot: SlotId,
@@ -94,7 +95,7 @@ impl CoreLayoutDriver {
         let Some(meta) = self
             .nodes
             .get(&slot_key(slot))
-            .filter(|meta| meta.is_caption)
+            .filter(|meta| meta.is_caption && meta.kind != LayoutKind::Metadata)
         else {
             return Ok(());
         };

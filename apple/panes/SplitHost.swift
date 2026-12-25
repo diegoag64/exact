@@ -155,7 +155,7 @@ final class SplitHost {
       let visible = view.columnStack(stack, on: nav, column: col)
       guard nav.viewControllers != visible else { continue }
       if canAnimate, col != 0, let entry = entries.last, entry.column == col,
-        let current = view.settledTop(nav)
+        let current = view.movableTop(nav)
       {
         if view.stagePop(visible, on: nav, from: current, outlet: outlet) { continue }
         if let destination = view.singlePush(visible, on: nav), destination === stack.last {

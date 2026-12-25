@@ -295,14 +295,7 @@ impl Actor {
         resume: Sender<super::Request>,
     ) {
         self.vm.enable_http();
-        self.http = Some((
-            super::url_session::Sender {
-                owner: Default::default(),
-                start: sender.start,
-                control: sender.control,
-            },
-            resume,
-        ));
+        self.http = Some((sender.owned_by(Default::default()), resume));
     }
 
     fn send(&self, fetch: Fetch, lease: Lease, cap: Ticket) -> std::io::Result<()> {

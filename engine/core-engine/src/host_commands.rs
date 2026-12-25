@@ -32,20 +32,26 @@ pub enum ReplacementSelection {
 }
 
 /// What an action asks of the page in an `iframe` (LLP 1020.002 D3).
-#[cfg(all(exact_native, exact_android_frames))]
+#[cfg(all(exact_native, any(exact_android_frames, exact_mac_frames)))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FrameCommand {
     Reload,
+    #[cfg(exact_android_frames)]
     Navigate(Box<str>),
+    #[cfg(exact_android_frames)]
     Traverse(i32),
+    #[cfg(exact_android_frames)]
     Stop,
+    /// A text for a document of the app (LLP 1253.002 D4).
+    #[cfg(exact_mac_frames)]
+    Post(Box<str>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostCommand<Id = u32, Target = u32> {
     SetScheme(u8),
     Focus(Id),
-    #[cfg(all(exact_native, exact_android_frames))]
+    #[cfg(all(exact_native, any(exact_android_frames, exact_mac_frames)))]
     Frame(Id, FrameCommand),
     SelectText(Id),
     ReplaceText(Id, Box<TextReplacement>),
@@ -146,6 +152,9 @@ fn element_command(name: &str, args: &[Value]) -> Option<PendingHostCommand> {
     let (id, args) = args.split_first()?;
     let id = id.as_str().filter(|s| !s.is_empty())?.to_owned();
     match (name, args) {
+        // The app holds its documents, so there is no cache to ignore.
+        #[cfg(all(exact_native, exact_mac_frames))]
+        ("reload", [_]) => Some(Frame(id, FrameCommand::Reload)),
         #[cfg(all(exact_native, exact_android_frames))]
         ("reload", [Value::Option(None)]) => Some(Frame(id, FrameCommand::Reload)),
         #[cfg(all(exact_native, exact_android_frames))]
@@ -425,6 +434,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             exact_core_plan::BLUR_BEFORE_MODAL => true,
             #[cfg(all(exact_native, exact_android_frames))]
             name if exact_core_plan::frame_command(name, n) => true,
+            #[cfg(all(exact_native, exact_mac_frames))]
+            name if exact_core_plan::document_command(name, n) => !authored,
             "setScheme" | "blur" => true,
             // The test viewport handles field focus but cannot present a window or a selection.
             "focus" => n != 0 || !authored,
@@ -475,6 +486,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 ("openURL", [url]) => {
                     let Some(url) = url.as_str() else { continue };
                     OpenUrl(url.to_owned())
+                }
+                #[cfg(all(exact_native, exact_mac_frames))]
+                ("postMessage", [text, id, _]) => {
+                    let (Some(text), Some(id)) = (text.as_str(), id.as_str()) else {
+                        continue;
+                    };
+                    Frame(id.to_owned(), FrameCommand::Post(text.into()))
                 }
                 ("setScheme", [arg, ..]) => {
                     let Some(raw) = arg.as_str() else { continue };
@@ -644,7 +662,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let node = |id: &str| target(id).map(|t| t.node);
             let command = match cmd {
                 Focus(id) => node(&id).map(Focus),
-                #[cfg(all(exact_native, exact_android_frames))]
+                #[cfg(all(exact_native, any(exact_android_frames, exact_mac_frames)))]
                 Frame(id, command) => node(&id).map(|n| Frame(n, command)),
                 #[cfg(exact_field_commands)]
                 BlurField(id) => node(&id).map(BlurField),

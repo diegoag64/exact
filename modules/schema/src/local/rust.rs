@@ -100,7 +100,8 @@ pub fn lock_folder(dir: &Path) -> Result<PathBuf, String> {
 }
 
 /// The folder that the crate in `dir` gives for its dependency `name`, itself or through its
-/// workspace. The folder can be missing.
+/// workspace. It is the path that Cargo knows the crate by: without `..`, and with the links that
+/// the manifest names. The folder can be missing.
 pub fn dependency(dir: &Path, name: &str) -> Result<Option<PathBuf>, String> {
     let dir = absolute(dir)?;
     let manifest = read(&dir.join("Cargo.toml"))?;
@@ -111,7 +112,16 @@ pub fn dependency(dir: &Path, name: &str) -> Result<Option<PathBuf>, String> {
         (base, found) = (root, entry(&shared));
     }
     let path = found.as_ref().and_then(|entry| entry.get("path")?.as_str());
-    Ok(path.map(|path| base.join(path)))
+    Ok(path.map(|path| {
+        let mut folder = PathBuf::new();
+        for step in base.join(path).components() {
+            match step {
+                std::path::Component::ParentDir => drop(folder.pop()),
+                step => folder.push(step),
+            }
+        }
+        folder
+    }))
 }
 
 /// The configuration and toolchain files that apply when Cargo runs in `dir`, up to those of the

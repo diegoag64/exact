@@ -118,11 +118,12 @@ pub const FIRST_DAY: bool = cfg!(exact_first_day);
 #[cfg(not(exact_core_no_std))]
 pub use queries::{
     any_command, app_source_names, app_sources, back_guards_required, delivery_check_key,
-    dialog_commands_required, direct_dialog_commands_required, frame_command,
-    haptic_commands_required, has_app_sources, hears_paste, list_seek_required,
-    modal_back_required, needs_dialogs, never_wakes, open_url_required, paste_html_required,
-    root_font_command_required, share_html_required, share_required, shares_stream, shares_streams,
-    sounds_required, surface_resource_reads, uses_range_frame, FRAME_EVENTS,
+    dialog_commands_required, direct_dialog_commands_required, document_command,
+    document_commands_required, frame_command, haptic_commands_required, has_app_sources,
+    hears_paste, list_seek_required, modal_back_required, needs_dialogs, never_wakes,
+    open_url_required, paste_html_required, root_font_command_required, share_html_required,
+    share_required, shares_stream, shares_streams, sounds_required, surface_resource_reads,
+    uses_range_frame, FRAME_EVENTS,
 };
 mod mounts;
 mod regions;
@@ -701,7 +702,8 @@ impl Links {
             #[cfg(not(feature = "scroll-spacing"))]
             let spacing = false;
             let metadata = |enabled: bool| enabled.then_some(Lower::Metadata);
-            if host == AdmissionHost::Portable
+            // The GTK desktop selects `hideWindow` for one plan at a time.
+            if matches!(host, AdmissionHost::Portable | AdmissionHost::Gtk)
                 && self
                     .native
                     .is_some_and(|tables| tables.portable_metadata(key))

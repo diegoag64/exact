@@ -56,7 +56,10 @@ This app passes `exact check` on the web, iOS, macOS, Android and Linux.
 - On iOS, macOS and Android, `aria-labelledby` names a control from a `text` with that `id`. Write a literal `id`, or give both attributes the same expression: `` text label id=`t-${id}` `` and `` input aria-labelledby=`t-${id}` ``. Use each `id` once.
 - The `text` can be in another component, but keep it in the same branch or `for` row as the control. If a component call has a `key`, put both inside that component or both outside it.
 - These hosts ignore an `id` that they cannot match, without a message. A field then has no name unless it also has an `aria-label` or a `label` around it with a title.
-- `aria-description` adds a hint on the web and on iOS. `aria-describedby` works only on the web. Linux and Windows refuse both. Put help that everyone needs in visible text.
+- `aria-description` adds a hint on the web and on iOS. macOS and Android accept it without using it, and Linux and Windows refuse it.
+- `aria-describedby` describes a control with the text of another element on the web, Linux and Windows. For example, `button "Save" press=save aria-describedby="help"` takes its description from `text "Saves a copy" id="help"`. iOS, macOS and Android accept the attribute without using it.
+- On Linux, `aria-describedby` works on buttons, links, checkboxes, switches, sliders and single-line text fields. A `select` and a date, time or file input keep a description of their own, such as the current value. A `textarea` accepts the attribute, but a screen reader gets no description from it.
+- Put help that everyone needs in visible text.
 
 ## Read a title before the label above it
 
@@ -185,7 +188,14 @@ The hosts move the screen reader themselves when a screen changes:
 - **Linux:** closing a dialog returns focus to the control that opened it.
 - **Web:** the browser handles dialogs and popovers.
 
-`tabindex` works on the web and macOS. On iOS it can also make a separator with a `keydown` handler adjustable. `inert` hides a part of the page from input and from the screen reader on every host. An open modal dialog inside that part still works, unless the dialog is `inert` itself. Linux refuses `tabindex`.
+`tabindex` works on the web and macOS. On iOS it can also make a separator with a `keydown` handler adjustable. Linux and Windows refuse it.
+
+`inert` turns off a part of the page:
+
+- On the web, iOS, macOS and Android, it hides that part from input and from the screen reader.
+- On Linux and Windows, it blocks input and reports the controls in that part as disabled. They stay in the accessibility tree.
+
+On iOS, macOS, Android, Linux and Windows, a modal `dialog` without a `popover` attribute still works inside an inert part, so an action in the dialog can lock the page behind it. An `inert` on the dialog itself, or on a part of it, still applies, and a popover is inert with the page around it. On the web, place the modal `dialog` beside the inert part instead. Inside it, form controls and some buttons in a `for` loop ignore input.
 
 On macOS, buttons, links and form controls without text, such as a checkbox or a select, follow the system Keyboard Navigation setting. Set `host.macos.keyboardNavigation` to `true` in `app.json` to include them even when that setting is off. Tab and Shift-Tab then leave a text area. Set `tabindex=0` on one button or link to make it a stop without either setting. An explicit `tabindex=-1` still skips a control.
 
@@ -219,7 +229,7 @@ component App:
 ## Actions beyond a press
 
 - **Reorder.** A row that can be dragged by a handle also gets "Move up" and "Move down" on iOS, macOS and Android. iOS and Android add "Move to" for each other list that takes the row. The host announces the move.
-- **Swipe to delete.** Give the row a visible delete button too. The web and Linux refuse `delete` on a row.
+- **Swipe to delete.** Give the row a visible delete button too. The web, Linux and Windows refuse `delete` on a row.
 - **Sliders.** VoiceOver on iOS and TalkBack on Android adjust an `input type="range"`. TalkBack moves it by one step, or by a twentieth of its range with `step="any"`. It reads `aria-valuetext` if you give one, and the number otherwise.
 
 You cannot add custom actions of your own.

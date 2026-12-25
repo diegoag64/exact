@@ -74,6 +74,7 @@ paint_fields! {
     "color_scheme" => ColorScheme(closed),
     "accent_color" => AccentColor(open),
     "caret_color" => CaretColor(closed),
+    "font_smoothing" => FontSmoothing(closed),
     "glass_tint" => GlassTint(open),
     "scroll_edge_effect" => ScrollEdgeEffect(open),
     "press_opacity" => PressOpacity(open),

@@ -13,6 +13,9 @@ final class KeyboardHost: NSObject {
   private var observedFrame: CGRect?
   private var undockedFrame: CGRect?
   private var laidOutMinY: CGFloat?
+  #if !VIEWPORT
+    fileprivate var fitting = false
+  #endif
   private weak var resize: UIViewPropertyAnimator?
 
   private static let key = Unmanaged.passUnretained(KeyboardHost.self as AnyObject).toOpaque()
@@ -288,6 +291,11 @@ final class KeyboardHost: NSObject {
           ? UIViewPropertyAnimator(duration: duration, dampingRatio: 1)
           : UIViewPropertyAnimator(duration: duration, curve: .init(rawValue: raw) ?? .easeInOut)
         animator.addAnimations {
+          #if !VIEWPORT
+            let previous = self.fitting
+            self.fitting = true
+            defer { self.fitting = previous }
+          #endif
           root.layoutIfNeeded()
           #if VIEWPORT
             // A session that keeps its size can still read the keyboard.
@@ -455,7 +463,7 @@ final class KeyboardHost: NSObject {
     return (docked ? 2 : 3, rect)
   }
 
-  private static func observer(for host: UIView) -> KeyboardHost? {
+  fileprivate static func observer(for host: UIView) -> KeyboardHost? {
     var at: UIResponder? = host.next
     while let current = at, !(current is ScreenController) { at = current.next }
     guard let screen = at as? ScreenController else { return nil }
@@ -502,6 +510,21 @@ final class KeyboardHost: NSObject {
     return (CGRect(x: bounds.minX, y: guide.minY, width: bounds.width, height: guide.height), true)
   }
 }
+
+#if !VIEWPORT
+  // An app that reads no viewport publishes a layout only while the keyboard resizes it.
+  @MainActor func publishesLayout(_ host: SessionView) -> Bool {
+    KeyboardHost.observer(for: host)?.fitting == true
+  }
+
+  @MainActor func joinLayout(_ host: SessionView, _ change: () -> Void) {
+    guard host.joinsLayout else { return change() }
+    let enabled = UIView.areAnimationsEnabled
+    UIView.setAnimationsEnabled(true)
+    defer { UIView.setAnimationsEnabled(enabled) }
+    change()
+  }
+#endif
 
 #if FIELD && SCROLL && VIEWPORT
   extension KeyboardHost {

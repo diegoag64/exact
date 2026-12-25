@@ -102,6 +102,14 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         }
     }
 
+    /// The button or link under the pointer.
+    #[cfg(feature = "hints")]
+    pub fn pointed(&self) -> Option<u32> {
+        let (x, y) = self.pointing.at.filter(|_| self.pointing.grip.is_none())?;
+        let free = self.bar_at(x, y).is_none();
+        self.hit(x, y).filter(|_| free)
+    }
+
     fn bar_at(&self, x: f32, y: f32) -> Option<(u32, Axis, crate::bars::Bar)> {
         let (px, py) = (x.floor() as i32, y.floor() as i32);
         let under = self.ports_at(px, py);

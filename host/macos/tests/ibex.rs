@@ -77,6 +77,13 @@ fn seeded_mac_uses_one_carrier_only_for_app_sources() {
                 let (linked, code) = emit_links(&http);
                 assert!(linked.contains("exact_http_sender_install"));
                 assert!(!code.contains("func installIbexHTTP"));
+                assert!(code.contains("func installIbexUpload"));
+                assert!(!linked.contains("exact_http_upload_install"));
+                http.archive_plan.app_upload = true;
+                let (linked, code) = emit_links(&http);
+                assert!(linked.contains("exact_http_upload_install"));
+                assert!(!code.contains("func installIbexUpload"));
+                assert!(code.contains("func uploadFiles"));
                 assert!(!selected.no_std);
             }
         }

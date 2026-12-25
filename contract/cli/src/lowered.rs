@@ -107,6 +107,13 @@ pub(crate) fn compile_path_warned_inline(
     .map(ordinary)
 }
 
+/// Whether an authored test can answer this operation of an Exact package.
+pub fn answers_in_tests(package: &str, request: &str) -> bool {
+    package.starts_with("@exact/")
+        && package != "@exact/clipboard"
+        && request.starts_with("schema:")
+}
+
 enum PathMode<'a> {
     Compile(ComponentTier),
     Check(&'a mut CheckedDiagnostics),
@@ -143,9 +150,7 @@ fn compile_path_lowered(
         if cx.authored_test && file.collections().is_empty() {
             // Unit commands need a private mutation to receive a test reply.
             for m in &mut file.modules {
-                if m.package.starts_with("@exact/")
-                    && m.package != "@exact/clipboard"
-                    && m.request.starts_with("schema:")
+                if answers_in_tests(&m.package, &m.request)
                     && m.kind != contract_syntax::ModuleKind::Event
                 {
                     m.package.insert_str(0, "local/");

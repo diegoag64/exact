@@ -212,6 +212,8 @@ If you change the dark value of `text.muted` to `#333333`, the checker prints a 
 ./app.forma:9:3: forma-contrast: `text.muted` on `surface.card` is 1.35:1 in dark: below 4.5:1, WCAG's ratio for text
 ```
 
+`exact check` measures `AccentColor` where the app uses it. It warns below 3:1 under the white label of a prominent button, and below 4.5:1 as the text of a link that has no `color` of its own.
+
 A refusal has the same form and exits with status 1. Run `exact check <host>` as well to catch styles the host refuses.
 
 ## Bring in a CSS theme

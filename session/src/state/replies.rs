@@ -232,13 +232,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     }
 
     pub(super) fn test_send(&mut self, slot: String, defer: bool) -> Result<(), String> {
-        let plan = self.engine.read_engine().plan();
-        let declares = |name: &str| name.split('#').next() == Some(&slot);
-        if !(plan.mutations.iter()).any(|m| declares(plan.str(m.name))) {
-            return Err(format!(
-                "No component has a mutation `{slot}`. In `send saved = save()`, the name is `saved`."
-            ));
-        }
+        crate::test_faults::sends(self.engine.read_engine().plan(), &slot)?;
         if defer {
             return self.sends.defer(slot);
         }

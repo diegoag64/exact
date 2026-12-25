@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 pub use crate::origin::observed::start_observed_module_collection;
 pub use crate::origin::verification_collection;
 pub use crate::startup::SuitePlan;
-pub use crate::test_faults::{offline_account, signed_out};
+pub use crate::test_faults::offline_account;
 pub use crate::test_faults::{Failure, Hit};
 pub use fetch::checks_requests;
 use fetch::take_requests;
@@ -251,12 +251,6 @@ pub fn check_calls(
             None => compiled.as_ref().map(test_plan).map_err(Clone::clone),
         }
     };
-    let sources = std::cell::LazyCell::new(|| {
-        let plan = plan()?;
-        let mut names = exact_core_plan::app_sources(plan);
-        names.extend(crate::test_faults::module_calls(plan));
-        Ok::<_, String>(names)
-    });
     for step in tests.iter().flat_map(|test| &test.steps) {
         if let Step::Emit {
             target,
@@ -270,25 +264,53 @@ pub fn check_calls(
                 .map_err(|why| format!("{span}: {why}"))?;
             continue;
         }
-        let (statement, source, span) = match step {
-            Step::FailCall { source, span, .. } => ("fail call", source, span),
-            Step::AnswerCall { source, span, .. } => ("answer call", source, span),
-            Step::DeferCall { source, span } => ("defer call", source, span),
-            Step::ReleaseCall { source, span, .. } => ("release call", source, span),
-            _ => continue,
-        };
-        let declared = sources.as_ref().map_err(Clone::clone)?;
-        if !declared.contains(source) {
-            let allowed = match declared.as_slice() {
-                [] => "none".into(),
-                names => names.join(", "),
-            };
-            return Err(format!(
-                "{span}: {statement} names undeclared app source {source:?}; declared app sources: {allowed}"
-            ));
+        if named_call(step).is_some() {
+            let plan = plan()?;
+            let modules = crate::test_faults::module_calls(plan);
+            if let Some((span, why)) = undeclared_call(std::slice::from_ref(step), plan, modules) {
+                return Err(format!("{span}: {why}"));
+            }
         }
     }
     Ok(())
+}
+
+/// The statement and the source of a step that names a call.
+fn named_call(step: &Step) -> Option<(&str, &String)> {
+    Some(match step {
+        Step::FailCall { source, .. } => ("fail call", source),
+        Step::AnswerCall { source, .. } => ("answer call", source),
+        Step::DeferCall { source, .. } => ("defer call", source),
+        Step::ReleaseCall { source, .. } => ("release call", source),
+        _ => return None,
+    })
+}
+
+/// The first step that names a call of no source of the app.
+pub(crate) fn undeclared_call(
+    steps: &[Step],
+    plan: &Plan,
+    modules: impl Iterator<Item = String>,
+) -> Option<(Span, String)> {
+    let declared: Vec<_> = (exact_core_plan::app_sources(plan).into_iter())
+        .chain(modules)
+        .collect();
+    steps.iter().find_map(|step| {
+        let (statement, source) = named_call(step)?;
+        if declared.contains(source) {
+            return None;
+        }
+        let allowed = match declared.as_slice() {
+            [] => "none".into(),
+            names => names.join(", "),
+        };
+        Some((
+            step.span(),
+            format!(
+            "{statement} names undeclared app source {source:?}; declared app sources: {allowed}"
+        ),
+        ))
+    })
 }
 
 pub(crate) type Request = (String, String, Vec<u8>);

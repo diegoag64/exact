@@ -2,6 +2,8 @@
 use super::*;
 use alloc::rc::Rc;
 use core::cell::{OnceCell, RefCell};
+#[cfg(exact_shared_answers)]
+pub(super) mod shared;
 mod sweeps;
 #[cfg(test)]
 mod tests;
@@ -194,7 +196,7 @@ fn apply_question(
             member.failure = Some(cause);
             Some(args)
         }
-        Question::Ask { args, work } => {
+        Question::Ask { args, work, .. } => {
             if let Work::Http(http) = &work {
                 member.asked.in_flight_http = Some(http.request.clone());
             }
@@ -305,6 +307,10 @@ impl Live {
             }
             if update.answered {
                 member.asked.answered = member.asked.asked.clone();
+                #[cfg(exact_shared_answers)]
+                if let Some(cap) = member.asked.active {
+                    member.asked.by = cap.ticket;
+                }
             }
             member.failure = update.failure;
             #[cfg(exact_rereads)]

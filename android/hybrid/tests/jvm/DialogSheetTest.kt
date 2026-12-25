@@ -205,7 +205,7 @@ internal fun testDialogSheetDetentsAndGrabber() {
     requireHybridEquals(0, capped.selectedIndex, "wrap to the next distinct height")
 
     // 6. EXDG dialog tail decode round-trip and fail-closed validation.
-    fun encodeExdg(grabber: Int, title: String, detents: String, closedby: Int = 2, root: Int = 0): ByteBuffer {
+    fun encodeExdg(grabber: Int, title: String, detents: String, closedby: Int = 2, root: Int = 0, open: Boolean = true): ByteBuffer {
         val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
         fun putStr(s: String) {
             val raw = s.toByteArray(Charsets.UTF_8)
@@ -219,15 +219,15 @@ internal fun testDialogSheetDetentsAndGrabber() {
         buf.put(1.toByte()) // kind = sheet
         buf.put(1.toByte()) // commanded
         buf.put(closedby.toByte())
-        buf.put(1.toByte()) // open
+        buf.put(if (open) 1.toByte() else 0.toByte()) // open
         buf.put(grabber.toByte())
         buf.putInt(root)
         putStr(title)
         putStr(detents)
         putStr("") // message
         buf.putInt(0) // actions
-        buf.putInt(1) // open stack count
-        buf.putInt(42)
+        buf.putInt(if (open) 1 else 0) // open stack count
+        if (open) buf.putInt(42)
         buf.flip()
         return buf
     }
@@ -237,6 +237,11 @@ internal fun testDialogSheetDetentsAndGrabber() {
     requireHybridEquals(GRABBER_VISIBLE, spec.grabber, "decoded grabber")
     requireHybridEquals("45% large", spec.detents, "decoded detents")
     requireHybridEquals(listOf(42), decoded.second, "decoded open stack")
+    val titled = encodeExdg(GRABBER_AUTO, "Save", "", open = false)
+    val closed = ExactDialogHost.decodeTail(titled)!!
+    requireHybridEquals("Save", closed.first.single().title, "closed ordinary dialog title")
+    requireHybridEquals("", closed.first.single().detents, "title is not a detent")
+    requireHybridEquals(0, titled.remaining(), "complete closed dialog tail")
     requireThrows("invalid EXDG grabber") { ExactDialogHost.decodeTail(encodeExdg(3, "", "large")) }
     requireThrows("invalid EXDG detents") { ExactDialogHost.decodeTail(encodeExdg(0, "", "large medium")) }
 

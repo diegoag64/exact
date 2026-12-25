@@ -53,7 +53,7 @@ fn web_tests_preflight_the_whole_case_before_launch() {
   tap "go" at 3 5
   clock settle
 test "fault"
-  fail call "undeclared" as unavailable times 1
+  clock settle
 test "device" on ios
   back
 "#;
@@ -63,7 +63,7 @@ test "device" on ios
     );
     assert_eq!(out.exit_code, 1, "{out:?}");
     assert_eq!(out.findings.len(), 3);
-    for (i, (line, reason)) in [(3, "tap"), (6, "fail"), (7, "ios")]
+    for (i, (line, reason)) in [(3, "tap"), (6, "clock"), (7, "ios")]
         .into_iter()
         .enumerate()
     {
@@ -399,6 +399,32 @@ test "first replies":
   expect text "meals" == "loading"
   tap "next"
   expect text "meals" == "loading"
+test "held read":
+  answer fetch "https://api.example.com/meals/" with 200 {"id":"1","title":"Kürbis"}
+  before data
+  defer fetch "https://api.example.com/" method GET
+  tap "keep"
+  expect text "meals" == "loading"
+  release fetch "https://api.example.com/" method GET times 1
+  expect text "meals" == "1"
+  release fetch "https://api.example.com/" method GET times 1
+test "held twice":
+  answer fetch "https://api.example.com/meals/" with 200 {"id":"1","title":"Kürbis"}
+  defer send saved
+  defer fetch "https://api.example.com/meals/"
+  tap "keep"
+  release fetch "https://api.example.com/meals/"
+  expect text "saved" == "saving"
+  release send saved
+  expect text "saved" == "Kürbis"
+  expect text "saved" == "saving"
+test "cancelled read":
+  before data
+  defer fetch "https://api.example.com/" method GET
+  tap "next"
+  release fetch "https://api.example.com/" method GET times 2
+test "nothing held":
+  defer fetch "https://api.example.com/none"
 "#;
     let listening = r#"test "stream":
   tap "listen"
@@ -409,16 +435,195 @@ test "first replies":
   tap "listen"
   expect fetch "https://api.example.com/news" times == 1
 "#;
+    let functions = r#"export const shout = (term: string): string => term.toUpperCase();
+export async function save(term: string): Promise<{ id: string }> {
+  return { id: `saved ${term}` };
+}
+"#;
+    let caller = r#"type Saved = { id: string }
+component App:
+  state term = "a"
+  resource loud = shout(term) as shape string
+  mutation saved as shape Saved
+  action next:
+    term = `${term}b`
+  action keep:
+    send saved = save(term)
+  view:
+    column:
+      text (pending(loud) ? "waiting" : failed(loud) ? "failed" : loud) testId="loud"
+      text (pending(saved) ? "saving" : match saved { case some(s) => s.id, case none => "" }) testId="saved"
+      text (match failure(saved) { case some(f) => f.code, case none => "" }) testId="failure"
+      button "Next" testId="next" press=next
+      button "Keep" testId="keep" press=keep
+"#;
+    let calls = r#"test "own functions":
+  tap "keep"
+  expect text "loud" == "A"
+  expect text "saved" == "saved a"
+  expect no requests
+  expect text "saved" == "saved b"
+test "answers":
+  answer call "shout" with "BAR"
+  answer call "save" with {"id":"7"}
+  tap "next"
+  tap "keep"
+  expect text "saved" == "7"
+  answer call "shout" with "NEW"
+  expect text "loud" == "BAR"
+  tap "next"
+  expect text "loud" == "BAR"
+test "failures":
+  fail call "shout" as bad-arguments times 1
+  fail call "save" as error "card_declined" times 1
+  expect text "loud" == "failed"
+  tap "next"
+  expect text "loud" == "AB"
+  tap "keep"
+  expect text "failure" == "card_declined"
+  tap "keep"
+  expect text "failure" == "card_declined"
+test "unused failure":
+  fail call "save" as unavailable times 1
+  tap "next"
+test "another shape":
+  answer call "save" with {"name":"7"}
+  tap "keep"
+test "first calls":
+  before data
+  expect text "loud" == "waiting"
+  tap "keep"
+  expect text "loud" == "A"
+  expect text "saved" == "saved a"
+  expect text "loud" == "waiting"
+test "held send":
+  defer send saved
+  tap "keep"
+  expect text "saved" == "saving"
+  release send saved
+  expect text "saved" == "saved a"
+  release send saved
+test "held answer":
+  answer call "save" with {"id":"7"}
+  defer send saved
+  tap "keep"
+  expect text "saved" == "saving"
+  release send saved
+  expect text "saved" == "saving"
+test "another mutation":
+  defer send other
+test "held read":
+  defer call "shout"
+  tap "next"
+  tap "next"
+  expect text "loud" == "waiting"
+  release call "shout" times 1
+  expect text "loud" == "ABB"
+  release call "shout" times 1
+test "held both ways":
+  defer send saved
+  defer call "save"
+  tap "keep"
+  release call "save" times 1
+  expect text "saved" == "saving"
+  release send saved
+  expect text "saved" == "saved a"
+  expect text "saved" == "saving"
+test "held nothing":
+  defer call "save"
+"#;
+    let reader = r#"use openBrowser, BrowserResult from "@exact/in-app-browser"
+component App:
+  mutation reader as shape BrowserResult
+  action read:
+    send reader = openBrowser(url="https://example.org/")
+  view:
+    column:
+      button "Source" press=read testId="source"
+      text (failed(reader) ? "failed" : pending(reader) ? "open" : match reader { case some(r) => "closed", case none => "" }) testId="status"
+"#;
+    let reading = r#"test "module answer":
+  answer call "openBrowser" with {"dismissed":true}
+  defer send reader
+  tap "source"
+  expect text "status" == "open"
+  release send reader
+  expect text "status" == "closed"
+  expect text "status" == "open"
+test "module failure":
+  fail call "openBrowser" as unavailable times 1
+  tap "source"
+  expect text "status" == "failed"
+  expect text "status" == "closed"
+"#;
+    let packages = r#""packages":["@exact/in-app-browser"]"#;
+    let near = r#"import { getCurrentPosition } from "@exact/location";
+export async function near(label: string): Promise<{ text: string }> {
+  const place = await getCurrentPosition();
+  return { text: place.coords !== undefined ? `${label} ${place.coords.latitude}` : place.status };
+}
+"#;
+    let finder = r#"type Found = { text: string }
+component App:
+  mutation place as shape Found
+  action find:
+    send place = near("Near")
+  view:
+    column:
+      button "Find me" press=find testId="find"
+      text (failed(place) ? "failed" : pending(place) ? "looking" : match place { case some(p) => p.text, case none => "" }) testId="place"
+"#;
+    let finding = r#"answer call "getCurrentPosition" with {"status":"located","coords":{"latitude":37.5,"longitude":-122.25,"accuracy":80}}
+test "imported operation":
+  tap "find"
+  expect text "place" == "Near 37.5"
+  fail call "getCurrentPosition" as unavailable times 1
+  tap "find"
+  expect text "place" == "failed"
+  expect text "place" == "Near 37.5"
+test "the function runs while its reply waits":
+  defer send place
+  tap "find"
+  fail call "getCurrentPosition" as unavailable times 1
+  expect text "place" == "looking"
+  release send place
+  expect text "place" == "Near 37.5"
+"#;
+    let located = r#""packages":["@exact/location"],"grants":["geolocation"],
+"apple":{"permissions":{"NSLocationWhenInUseUsageDescription":"Shows what is near you."}},
+"permissions":{"android.permission.ACCESS_COARSE_LOCATION":"Shows what is near you."}"#;
     let grants = r#""app":{"id":"example.test","name":"Test"},"grants":["net.fetch https://api.example.com"]"#;
     let streams = r#""event_streams":{"latest":{"on_open":"heard","on_event":"heard","on_end":"heard","idle_ms":60000}}"#;
-    for (manifest, app, suite, wrong) in [
+    for (manifest, app, functions, suite, wrong) in [
         (
             format!("{{{grants}}}"),
             app,
+            "",
             suite,
-            &[9, 16, 21, 27, 30, 33, 36, 38, 41, 48, 53][..],
+            &[9, 16, 21, 27, 30, 33, 36, 38, 41, 48, 53, 62, 72, 77, 79][..],
         ),
-        (format!("{{{grants},{streams}}}"), feed, listening, &[8]),
+        (format!("{{{grants},{streams}}}"), feed, "", listening, &[8]),
+        (
+            format!("{{{grants}}}"),
+            caller,
+            functions,
+            calls,
+            &[6, 16, 26, 28, 31, 39, 46, 53, 55, 63, 72, 74],
+        ),
+        (
+            format!("{{{grants},{packages}}}"),
+            reader,
+            "",
+            reading,
+            &[8, 13],
+        ),
+        (
+            format!(r#"{{"app":{{"id":"example.test","name":"Test"}},{located}}}"#),
+            finder,
+            near,
+            finding,
+            &[8, 12],
+        ),
     ] {
         for command in ["exact test", "exact test web"] {
             let (out, _) = run(
@@ -426,6 +631,7 @@ test "first replies":
                 &[
                     ("app.json", manifest.as_bytes()),
                     ("app.contract", app.as_bytes()),
+                    ("app.ts", functions.as_bytes()),
                     ("app.test.contract", suite.as_bytes()),
                 ],
             );
@@ -551,15 +757,6 @@ stored secret "auth.token" "fixture-canary"
 expect stored secret "auth.token" none
 fail secret "auth.token" as unavailable
 answer events "message" with [at 99 {}]
-answer call "op" with 1
-fail call "op" as unavailable times 1
-fail call "op" as error "closed" times 1
-defer send saved
-release send saved
-defer fetch "/a" method GET
-release fetch "/a" method GET times 1
-defer call "op"
-release call "op" times 1
 emit "id" done with 1
 release emit first
 request POST "/a" {}
@@ -631,6 +828,14 @@ tap "id" mediasession "play"
         "AnswerFetch",
         "FailFetch",
         "PassFetch",
+        "AnswerCall",
+        "FailCall",
+        "DeferSend",
+        "ReleaseSend",
+        "DeferFetch",
+        "ReleaseFetch",
+        "DeferCall",
+        "ReleaseCall",
         "ExpectFetch",
         "ExpectRequest",
         "ExpectNoRequests",
@@ -657,28 +862,10 @@ tap "id" mediasession "play"
             assert!(finding.message.contains(word));
             assert!(!finding.message.contains("fixture-canary"));
         }
-        if matches!(
-            case.steps[0],
-            Step::DeferSend { .. }
-                | Step::ReleaseSend { .. }
-                | Step::DeferFetch { .. }
-                | Step::ReleaseFetch { .. }
-                | Step::DeferCall { .. }
-                | Step::ReleaseCall { .. }
-                | Step::Emit { .. }
-                | Step::ReleaseEmit { .. }
-                | Step::FailCall { .. }
-        ) {
-            assert!([
-                "send saved",
-                "fetch \"/a\" method GET",
-                "call \"op\"",
-                "emit \"id\" done with 1",
-                "release emit first",
-                "fail call",
-            ]
-            .iter()
-            .any(|words| finding.message.contains(words)));
+        if matches!(case.steps[0], Step::Emit { .. } | Step::ReleaseEmit { .. }) {
+            assert!(["emit \"id\" done with 1", "release emit first"]
+                .iter()
+                .any(|words| finding.message.contains(words)));
             assert!(finding.message.contains("`exact test` without a host"));
         }
         assert_eq!(
@@ -1066,13 +1253,13 @@ fn check_accepts_a_test_file_beside_its_app() {
 }
 
 #[test]
-fn host_checks_and_the_browser_refuse_a_failed_call() {
+fn host_checks_refuse_a_failed_call() {
     let suite = br#"test "payment"
   fail call "pay" as error "card_declined" times 1
   fail call "refund" as unavailable times 1
 "#;
     let files: super::Files = &[("app.contract", b"broken"), ("app.test.contract", suite)];
-    for host in ["ios", "android", "macos", "linux", "windows", "web"] {
+    for host in ["ios", "android", "macos", "linux", "windows"] {
         let (out, _) = run(&format!("exact check {host} app.test.contract"), files);
         assert_eq!(out.findings.len(), 2, "{out:?}");
         for (line, refusal) in (2..).zip(&out.findings) {
@@ -1082,11 +1269,4 @@ fn host_checks_and_the_browser_refuse_a_failed_call() {
             }
         }
     }
-    let (out, _) = run("exact test web", files);
-    let row = &out.result["tests"][0];
-    assert!(
-        row["unknown"].as_str().unwrap().contains("fail call"),
-        "{out:?}"
-    );
-    assert_eq!(row["inputs"], serde_json::json!([]));
 }

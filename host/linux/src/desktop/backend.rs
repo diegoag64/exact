@@ -52,6 +52,15 @@ pub(super) trait Backend {
     }
     #[cfg(feature = "commands")]
     fn report(&mut self, _: &mut windows::Port) {}
+    #[cfg(feature = "tray")]
+    fn statuses(&self) -> &[crate::host::status::Status] {
+        &[]
+    }
+    /// The app asked to show or hide its window.
+    #[cfg(feature = "tray")]
+    fn take_window(&mut self) -> Option<bool> {
+        None
+    }
     #[cfg(feature = "commands")]
     fn revoke(&mut self) -> Result<(), String> {
         Err("Guarded windows require a desktop session".into())
@@ -159,6 +168,14 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
         Ok(())
     }
 
+    #[cfg(feature = "tray")]
+    fn statuses(&self) -> &[crate::host::status::Status] {
+        self.statuses()
+    }
+    #[cfg(feature = "tray")]
+    fn take_window(&mut self) -> Option<bool> {
+        self.take_window()
+    }
     #[cfg(feature = "commands")]
     fn revoke(&mut self) -> Result<(), String> {
         self.revoke_presentation()
@@ -245,6 +262,10 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
                 }
                 self.settle()
             }
+            #[cfg(feature = "tray")]
+            Action::Status(node, generation) => self.press_placed(node, generation),
+            #[cfg(feature = "tray")]
+            Action::Kept(kept, restores) => self.follow_kept(!kept, kept, restores),
             #[cfg(feature = "notifications")]
             Action::Reminder(url) => {
                 reminders::open(&mut self.engine, &url);

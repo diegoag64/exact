@@ -40,6 +40,7 @@ paths = [
     "apple/selection/TextReplacement.swift",
     "apple/native-views/AppWorker.swift",
     "apple/native-views/HttpSender.swift",
+    "apple/native-views/HttpUpload.swift",
     "apple/native-views/NativeViewHost.swift",
     "apple/list-placement/AppliedPlacement.swift",
     "apple/list-placement/SectionPinning.swift",

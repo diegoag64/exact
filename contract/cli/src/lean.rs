@@ -799,7 +799,7 @@ impl Emitter<'_> {
                 let pres = row_decl
                     .and_then(|row| row.presentation.as_deref())
                     .map(|p| match p {
-                        "modal" | "sheet" => "sheet",
+                        "modal" | "sheet" | "inspector" => "sheet",
                         "fullscreen" => "fullscreen",
                         "modal-on-compact" | "modalOnCompact" => "modalOnCompact",
                         _ => "push",

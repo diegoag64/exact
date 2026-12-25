@@ -501,6 +501,24 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
     }
 
+    /// A link runs its own `press` before it is followed, as on the web. Returns the verdict of
+    /// a press that keeps the link from being followed.
+    #[cfg(exact_native)]
+    pub(super) fn press_before_link(
+        &mut self,
+        id: SlotId,
+        writes: &mut Vec<Write>,
+    ) -> Option<Verdict> {
+        const PREVENT: &str = "preventDefault";
+        let session = self.session.as_mut().expect("mounted target");
+        session.handler(id, EventKind::Press)?;
+        session.drain_named_commands(PREVENT);
+        let verdict = self.deliver_action(id, EventKind::Press, None, writes);
+        let session = self.session.as_mut().expect("mounted target");
+        let prevented = !session.drain_named_commands(PREVENT).is_empty();
+        (prevented || verdict != Verdict::Accepted).then_some(verdict)
+    }
+
     pub(super) fn navigate_link(
         &mut self,
         id: SlotId,

@@ -11,18 +11,13 @@ pub(super) struct Owner {
 
 #[derive(PartialEq)]
 pub struct Shortcut {
+    /// The control that was asked. A keyboard request opens the menu at it.
+    pub anchor: u32,
     owner: Owner,
     revision: u64,
     nodes: Vec<u32>,
     /// Labels and availability in presentation order.
     pub actions: Vec<(String, bool)>,
-}
-
-impl Shortcut {
-    /// Anchor a keyboard request to the same presented control.
-    pub fn opener(&self) -> u32 {
-        self.owner.opener.node
-    }
 }
 
 impl<
@@ -78,7 +73,7 @@ impl<
         Ok(())
     }
 
-    pub(super) fn read_shortcut(&self, owner: Owner) -> Option<Shortcut> {
+    pub(super) fn read_shortcut(&self, owner: Owner, anchor: u32) -> Option<Shortcut> {
         if self.shortcut_owner(owner.opener.node)? != owner {
             return None;
         }
@@ -109,6 +104,7 @@ impl<
             ));
         }
         Some(Shortcut {
+            anchor,
             owner,
             revision: scene.header.revision,
             nodes: nodes.clone(),
@@ -131,7 +127,7 @@ impl<
         }
         self.shortcut = None;
         if !menu.actions.get(index).is_some_and(|(_, enabled)| *enabled)
-            || self.read_shortcut(menu.owner.clone()).as_ref() != Some(menu)
+            || self.read_shortcut(menu.owner.clone(), menu.anchor).as_ref() != Some(menu)
         {
             return Ok(());
         }

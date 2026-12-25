@@ -123,6 +123,32 @@ Here `leave` is an action that calls `hideWindow()`, or `close()` to end the app
 
 One page covers all displays, at one scale. The check refuses `width`, `height`, `minWidth` and `minHeight` beside `overlay`. An overlay shows no menu bar. The check also refuses an [`iframe`](#show-an-html-document) in an app with an overlay. To show a document, remove `kind` so that the window has a frame.
 
+## Show a hint
+
+Name an element in `interestfor` to show its text beside a button or link:
+
+```contract
+component App:
+  state copies = 0
+  action save:
+    copies = copies + 1
+  view:
+    column gap=8:
+      button "Save" press=save interestfor="save-tip" aria-describedby="save-tip"
+      text "Saves a copy of the draft" id="save-tip" role="tooltip" popover="hint"
+      text `Copies: ${copies}`
+```
+
+The hint opens when the pointer rests on the button or a key moves the focus to it. It closes when the pointer or the focus leaves, and on Escape, a press or a scroll. With `aria-describedby`, a screen reader reads it with the button.
+
+Windows shows a tooltip in the system's font and colors, so the check refuses a picture or a control inside it. Give the hint a `width` to break a long text into lines, and a `position-area` such as `right` to choose its side.
+
+The hint waits for 500 ms. Set other delays in `app.json`:
+
+```json
+{ "web_tooltips": { "hover_delay_ms": 300, "focus_delay_ms": 800 } }
+```
+
 ## Add a menu bar
 
 Write `-exact-menu` on a button to repeat it in the window's menu bar:
@@ -331,7 +357,7 @@ $to.Dispose(); $copy.Dispose()
 | Pictures | Packaged PNG, JPEG and static WebP, pictures over HTTP, [HEIC and AVIF photos](#show-heic-and-avif-photos), `symbol:` icons and static SVG | Animated vectors |
 | Documents | [`iframe`](#show-an-html-document) with an HTML file of the app, a `data:text/html` source or a [web page](#show-a-web-page), `reload`, `navigate`, `traverseHistory`, `stopLoading`, and [messages](#exchange-messages-with-a-document) between a document's scripts and the app | The events of a browser tab |
 | Motion | | Animations, transitions, `box-shadow`, `text-shadow` and `filter` |
-| Dialogs | `dialog`, alerts, `showModal(id)` and `close(id)` | Popovers, except the menu of an [icon](#put-an-icon-in-the-notification-area) |
+| Dialogs | `dialog`, alerts, `showModal(id)`, `close(id)` and [hints](#show-a-hint) | Popovers, except a [hint](#show-a-hint) and the menu of an [icon](#put-an-icon-in-the-notification-area) |
 | Commands | `copyText`, `openURL`, `saveFile` with text, `setScheme`, `focus`, `blur`, `scrollIntoView`, `close()` and `hideWindow()` | `scrollIntoView` with a row number, `openWindow` and other host commands |
 | Facts | `exactTime()`, `exactViewport()` and `exactPage()`, whose `platform` is `"windows"` | `exactDelivery()` |
 | Logic | Actions, routes, [TypeScript functions](../typescript.md) and the app's [own Rust](#call-win32) | Native views, `@exact/` packages and canvas drawing |

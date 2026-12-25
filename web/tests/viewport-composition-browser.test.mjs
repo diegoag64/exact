@@ -510,3 +510,85 @@ test('the page follows a development paint edit without adding an adoption row',
     }
   });
 }, 30000);
+
+test('a page keeps its colors in both schemes and builds', async () => {
+  const design = `forma t
+
+axes
+  density = compact | roomy
+
+theme
+  ink = #ff0000
+    when density=roomy: light-dark(#ff0000, #0000ff)
+`;
+  const colors = page => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-testid]')]
+    .map(node => [node.dataset.testid, getComputedStyle(node).color])));
+  await publications(`component App
+  action flip
+    setMode("density", "roomy")
+  view
+    column color="ink" testId="ink"
+      button "Flip" press=flip
+`, {}, async (page, url) => {
+    for (const [colorScheme, last] of [['light', 'rgb(255, 0, 0)'], ['dark', 'rgb(0, 0, 255)']]) {
+      await page.emulateMedia({colorScheme});
+      await page.goto(url);
+      expect(await colors(page)).toEqual({ink:'rgb(255, 0, 0)'});
+      await page.getByRole('button').click();
+      expect(await colors(page)).toEqual({ink:last});
+    }
+  }, {'app.forma': design});
+  await publications(`component App
+  view
+    column background-color="-exact-platform-color(ios systemBackgroundColor, light-dark(#ffffff, #102a43))" testId="root"
+      column color="#123456" testId="around"
+        link "Go" href="https://example.org" role="button" testId="link"
+        link href="https://example.org" testId="row"
+          row
+            text "Row"
+`, {}, async (page, url) => {
+    for (const [colorScheme, ground] of [['light', 'rgb(255, 255, 255)'], ['dark', 'rgb(16, 42, 67)']]) {
+      await page.emulateMedia({colorScheme});
+      await page.goto(url);
+      expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe('light dark');
+      expect(await backgrounds(page)).toEqual([ground, ground]);
+      const {around, link, row} = await colors(page);
+      expect([link, row]).toEqual([around, around]);
+    }
+  });
+}, 30000);
+
+test('an embed with a fixed scheme keeps it inside a page of the other scheme', async () => {
+  const app = mkdtempSync(resolve(tmpdir(), 'exact-embed-scheme-'));
+  let server, browser;
+  try {
+    writeFileSync(resolve(app, 'app.contract'), `component App
+  view
+    column background-color="light-dark(#ffffff, #102a43)" testId="root"
+      text "Page"
+`);
+    writeFileSync(resolve(app, 'app.json'), JSON.stringify({name:'Embed', app:{id:'dev.exact.embed', name:'Embed'}, userInterfaceStyle:'dark'}));
+    const site = resolve(app, 'site');
+    const p = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site, '--embed'], {cwd:root});
+    expect(p.exitCode, p.stdout.toString()+p.stderr.toString()).toBe(0);
+    server = Bun.serve({hostname:'127.0.0.1', port:0, fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (path !== '/') return new Response(Bun.file(resolve(site, path.slice(1))));
+      return new Response('<!doctype html><html style="color-scheme:light"><link rel="icon" href="data:,"><div></div>', {headers:{'content-type':'text/html'}});
+    }});
+    browser = await suiteBrowser();
+    const page = await browser.newPage({colorScheme:'light'});
+    for (const shadow of [true, false]) {
+      await page.goto(server.url.href);
+      await page.evaluate(async shadow => {
+        const {mount} = await import('/index.js');
+        mount(document.querySelector('div'), {shadow});
+      }, shadow);
+      const reading = await page.getByTestId('root').evaluate(node => {
+        const {colorScheme, color, backgroundColor} = getComputedStyle(node);
+        return [colorScheme, color, backgroundColor];
+      });
+      expect(reading, `shadow ${shadow}`).toEqual(['dark', 'rgb(255, 255, 255)', 'rgb(16, 42, 67)']);
+    }
+  } finally { await browser?.close(); server?.stop(true); rmSync(app,{recursive:true,force:true}); }
+}, 30000);

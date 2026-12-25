@@ -98,6 +98,8 @@ pub mod viewport;
 pub use book::{Book, MutationEffects, ResourceRows};
 pub use exact_core_eval::{same, Demand};
 pub use http::*;
+#[cfg(exact_shared_answers)]
+pub use members::shared::Taken;
 use mutations::MutationChanges;
 pub use mutations::{Due, Send};
 pub use pages::projection;
@@ -322,6 +324,9 @@ struct Asked {
     in_flight_http: Option<HttpRequest>,
     #[cfg(exact_rereads)]
     reread: bool,
+    // The ticket whose reply is `answered`.
+    #[cfg(exact_shared_answers)]
+    by: u64,
 }
 
 impl Resource {
@@ -493,7 +498,12 @@ impl Resource {
                 args: encode_list(&args),
             })
         };
-        Question::Ask { args, work }
+        Question::Ask {
+            args,
+            work,
+            #[cfg(exact_shared_answers)]
+            taken: None,
+        }
     }
 
     fn decode<const PAGINATED: bool>(
@@ -599,6 +609,9 @@ pub enum Question {
     Ask {
         args: Items,
         work: Work,
+        /// What the view shows until the reply: the answer of another resource.
+        #[cfg(exact_shared_answers)]
+        taken: Option<Taken>,
     },
 }
 
@@ -707,6 +720,12 @@ struct Data<
     fetch_link: Option<FetchLink>,
     #[cfg(not(exact_core_no_std))]
     account: Option<Box<AccountState>>,
+    // Answers to earlier tickets belong to an earlier login.
+    #[cfg(exact_shared_answers)]
+    since: u64,
+    // Whether any request has ended with a reply or a failure.
+    #[cfg(exact_shared_answers)]
+    heard: bool,
 }
 
 #[cfg(not(exact_core_no_std))]
@@ -802,7 +821,7 @@ impl<
         #[cfg(exact_core_no_std)]
         let seal = None;
         match self.resources[index].request(plan, args, None, true, seal) {
-            Question::Ask { args, work } => Some((args, work)),
+            Question::Ask { args, work, .. } => Some((args, work)),
             _ => None,
         }
     }
@@ -868,7 +887,13 @@ impl<
                     let (args, work) = self
                         .reread(plan, index, args)
                         .ok_or(CoreFault::InvalidPlan)?;
-                    (Question::Ask { args, work }, true)
+                    let ask = Question::Ask {
+                        args,
+                        work,
+                        #[cfg(exact_shared_answers)]
+                        taken: None,
+                    };
+                    (ask, true)
                 }
                 _ => (question, false),
             };
@@ -1027,7 +1052,12 @@ impl<
                     None
                 }
                 Question::Rejected { args, .. } => Some(args),
-                Question::Ask { args, work } => {
+                Question::Ask {
+                    args,
+                    work,
+                    #[cfg(exact_shared_answers)]
+                    taken,
+                } => {
                     for (capability, work) in q.early {
                         self.push_work(capability, work, now);
                     }
@@ -1035,7 +1065,12 @@ impl<
                     self.live
                         .insert(capability.ticket, (capability, Target::Resource(q.index)));
                     self.push_work(capability, work, now);
-                    self.resources[q.index].held.asked = Some(args);
+                    let held = &mut self.resources[q.index].held;
+                    held.asked = Some(args);
+                    #[cfg(exact_shared_answers)]
+                    if let Some(taken) = taken {
+                        held.take(taken.by);
+                    }
                     continue;
                 }
             };

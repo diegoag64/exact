@@ -14,6 +14,9 @@ use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, T
 use std::os::{fd::AsRawFd, unix::net::UnixStream};
 use std::sync::mpsc::{sync_channel, SyncSender};
 
+#[cfg(any(exact_app_upload, test))]
+pub(crate) mod upload;
+
 /// Event 4 reserves the response head. Event 0 carries the status and header pairs,
 /// 1 a body chunk, 2 the end and 3 a transport error. The sender reports 2 or 3 exactly once,
 /// last. A chunk returns false once the carrier has dropped the body.
@@ -29,6 +32,22 @@ pub(crate) struct Sender<C> {
     pub(crate) owner: std::sync::Weak<HttpCalls<C>>,
     pub(crate) start: Start,
     pub(crate) control: Control,
+    #[cfg(any(exact_app_upload, test))]
+    pub(crate) upload: Option<upload::Upload>,
+}
+
+#[cfg(feature = "data-actor")]
+impl<C> Sender<C> {
+    /// The same callbacks for another cancellation table.
+    pub(crate) fn owned_by<D>(&self, owner: std::sync::Weak<HttpCalls<D>>) -> Sender<D> {
+        Sender {
+            owner,
+            start: self.start,
+            control: self.control,
+            #[cfg(any(exact_app_upload, test))]
+            upload: self.upload,
+        }
+    }
 }
 
 unsafe extern "C" fn event(
@@ -107,6 +126,19 @@ impl<C: Send + 'static> HttpTransport for Sender<C> {
             .map_err(|e| e.to_string())
     }
 
+    fn file_bodies(&self) -> Result<exact_js_ibex::upload::Read, &'static str> {
+        #[cfg(any(exact_app_upload, test))]
+        return Ok(exact_js_ibex::upload::read);
+        #[cfg(not(any(exact_app_upload, test)))]
+        Err("exactBodyFrom needs an `fs.read` line for its path in `grants`")
+    }
+
+    #[cfg(any(exact_app_upload, test))]
+    fn open_file(&self, path: &str) -> Result<std::fs::File, String> {
+        let upload = self.upload.ok_or("the host installed no file sender")?;
+        upload.open(path).map_err(|e| e.to_string())
+    }
+
     fn send_hop(
         &self,
         req: &HttpRequest,
@@ -156,9 +188,22 @@ impl<C: Send + 'static> HttpTransport for Sender<C> {
         }
         let (events, received) = sync_channel(4);
         let (data, len) = (req.body.as_ptr(), req.body.len());
+        // The host reads through a descriptor of its own, which can outlive this call.
+        #[cfg(any(exact_app_upload, test))]
+        let upload = match (&req.file, self.upload) {
+            (Some(part), Some(upload)) => {
+                Some((upload, part, part.file.try_clone().map_err(io_error)?))
+            }
+            _ => None,
+        };
         let task = HttpCalls::start(
             &self.owner,
             || {
+                #[cfg(any(exact_app_upload, test))]
+                if let Some((upload, part, file)) = upload {
+                    let task = upload.start(&head, file, part, events);
+                    return (Task(task, self.control), cancel);
+                }
                 let out = Box::into_raw(Box::new(events)).cast::<c_void>();
                 let task =
                     unsafe { (self.start)(head.as_ptr(), head.len(), data, len, out, event) };

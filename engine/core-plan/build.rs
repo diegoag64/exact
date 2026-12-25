@@ -124,7 +124,7 @@ macro_rules! admission {
             for &id in styles {
                 let name = id.name();
                 // Mounting reads this table without a host, so only an AppKit build parses it.
-                if id == StyleId::Cursor && !appkit {
+                if matches!(id, StyleId::Cursor | StyleId::FontSmoothing) && !appkit {
                     emit(&format!("style.{name}"), "Metadata");
                     continue;
                 }
@@ -269,6 +269,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_positions)");
     println!("cargo:rustc-check-cfg=cfg(exact_invokers)");
     println!("cargo:rustc-check-cfg=cfg(exact_popover_side)");
+    println!("cargo:rustc-check-cfg=cfg(exact_font_smoothing)");
     println!("cargo:rustc-check-cfg=cfg(exact_popovers)");
     println!("cargo:rustc-check-cfg=cfg(exact_text_popover)");
     println!("cargo:rustc-check-cfg=cfg(exact_interest)");

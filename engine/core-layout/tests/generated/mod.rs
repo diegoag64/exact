@@ -517,9 +517,8 @@ pub enum Op {
     Multiline(usize, bool),
     /// A box made a dialog, or a dialog a box again.
     Modal(usize, bool),
-    /// Remove one box; its children stay, without a parent. A dialog or popover among them
-    /// can keep the place it had, which these sequences are too few to meet. The engine
-    /// itself removes a box with everything in it.
+    /// Remove one box; its children stay, without a parent. The engine itself removes a box
+    /// with everything in it.
     Remove(usize),
     /// Remove a box and everything in it, leaves first.
     RemoveTree(usize),

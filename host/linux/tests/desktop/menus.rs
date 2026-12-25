@@ -442,3 +442,26 @@ fn a_hint_is_admitted_with_its_delays() {
     let (app, _) = describe(&plain, delays).unwrap();
     assert!(!serde_json::to_string(&app).unwrap().contains("hint_delays"));
 }
+
+#[test]
+fn seeded_only_an_app_with_a_status_item_can_hide_its_window() {
+    let (dir, _) = super::app("hello");
+    let source = |item: &str| {
+        format!(
+            "component App:\n  action away:\n    hideWindow()\n  view:\n    column:\n      button{item} \"Away\" press=away\n"
+        )
+    };
+    let read = |item: &str| {
+        let plan = contract::compile(&source(item)).unwrap();
+        describe(&dir, &plan, false).map(|app| (app, plan))
+    };
+    let refusal = read("").err().unwrap();
+    assert!(
+        refusal.contains("put -exact-menu=\"status\" on a button"),
+        "{refusal}"
+    );
+    assert!(read(" -exact-menu=\"file\"").is_err());
+    let (app, plan) = read(" -exact-menu=\"status\"").unwrap();
+    assert_eq!(app.provider(&plan).runner(), "exact-linux-commands");
+    decode(&encode(&app, &plan).unwrap()).unwrap();
+}

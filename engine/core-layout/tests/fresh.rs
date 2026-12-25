@@ -343,6 +343,28 @@ fn a_dialog_whose_parent_is_hidden_is_placed_from_the_origin() {
     assert_eq!(x(&s), -640);
 }
 
+/// No box is laid out anew: only the box that the dialog's place is told from is gone.
+#[test]
+fn a_dialog_is_placed_from_the_origin_when_the_only_box_around_it_goes() {
+    use exact_core::layout_seam::{Constraints, LayoutKind::*};
+    use exact_core::style_ir::{StylePropId as P, StyleValue as V};
+    for kind in [Dialog, Popover] {
+        let (mut s, _) = generated::session(Seed::None, 0);
+        let bounds = Constraints::new(320 * 64, 480 * 64);
+        let (root, dialog) = s
+            .turn(|t| {
+                let inset = generated::site(&[(P::MARGIN_LEFT, V::Length(640))]);
+                let root = t.layout_node("", None, Container, bounds, inset)?;
+                let dialog = t.layout_node("", Some(root), kind, bounds, Default::default())?;
+                Ok((root, dialog))
+            })
+            .unwrap();
+        assert_eq!(s.layout_output(dialog).unwrap().rect.x, -640);
+        s.turn(|t| t.remove(root)).unwrap();
+        assert_eq!(s.layout_output(dialog).unwrap().rect.x, 0, "{kind:?}");
+    }
+}
+
 #[test]
 fn a_dialog_that_becomes_a_block_is_laid_out_in_its_place() {
     let (mut s, _) = generated::session(Seed::None, 0);
@@ -518,4 +540,52 @@ fn a_box_with_a_new_root_follows_an_edit_after_a_read() {
         }
     }
     assert!(missed.is_empty(), "{missed:?}");
+}
+
+/// Metadata has no box, and what it holds has none, under any parent and as a root. It keeps
+/// none when the box around it goes, which leaves its children without a parent, nor when a
+/// caption around it leaves its button and becomes a box itself.
+#[test]
+fn metadata_gets_no_box_when_the_box_around_it_goes() {
+    use exact_core::layout_seam::{Constraints, LayoutKind::*};
+    use exact_core::style_ir::{StylePropId as P, StyleValue as V};
+    for around in [
+        &[Container][..],
+        &[Button, Container],
+        &[Container, Container],
+    ] {
+        for late in [false, true] {
+            let (mut s, _) = generated::session(Seed::None, 0);
+            let sized = || generated::site(&[(P::WIDTH, V::Length(1920))]);
+            let bounds = Constraints::new(20480, 20480);
+            let (boxes, metadata) = s
+                .turn(|t| {
+                    let mut boxes = Vec::new();
+                    for &kind in around {
+                        let parent = boxes.last().copied();
+                        boxes.push(t.layout_node("", parent, kind, bounds, sized())?);
+                    }
+                    let parent = boxes.last().copied();
+                    let metadata = t.layout_node("", parent, Metadata, bounds, sized())?;
+                    Ok((boxes, metadata))
+                })
+                .unwrap();
+            let dialog = |s: &mut exact_core::CoreSession| {
+                s.turn(|t| t.layout_node("a", Some(metadata), Dialog, bounds, sized()))
+                    .unwrap()
+            };
+            let early = (!late).then(|| dialog(&mut s));
+            for id in boxes {
+                s.turn(|t| t.remove(id)).unwrap();
+            }
+            let dialog = early.unwrap_or_else(|| dialog(&mut s));
+            let layout = s.reader().get(dialog).unwrap().layout.unwrap();
+            assert_eq!(layout.rect, Default::default(), "{around:?}, late: {late}");
+            // The box is gone from the tables: a style and a removal find nothing of it.
+            s.turn(|t| t.set_layout_style(dialog, Default::default()))
+                .unwrap();
+            s.turn(|t| t.remove(metadata)).unwrap();
+            s.turn(|t| t.remove(dialog)).unwrap();
+        }
+    }
 }

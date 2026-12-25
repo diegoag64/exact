@@ -1041,12 +1041,13 @@ fn normalize_arms(routes: &mut RoutesDecl, var: &str, body: &mut [Node], allow_s
             let [Node::Element { attrs, .. }] = pane else {
                 continue;
             };
-            if !matches!(route.presentation.as_deref(), None | Some("modal"))
-                || !attrs.iter().any(|a| {
-                    a.name == "navigationPresentation"
-                        && matches!(&a.value, Expr::Str(v, _) if v == "modal")
-                })
-                || !keyed_pane(attrs, var)
+            if !matches!(
+                route.presentation.as_deref(),
+                None | Some("modal" | "inspector")
+            ) || !attrs.iter().any(|a| {
+                a.name == "navigationPresentation"
+                    && matches!(&a.value, Expr::Str(v, _) if v == "modal")
+            }) || !keyed_pane(attrs, var)
             {
                 continue;
             }

@@ -53,6 +53,12 @@ pub const SCALAR_SUFFIX: &str = "+scalars";
 /// Archive marker for standalone date styles, after the marker for scalar counting.
 pub const DATE_SUFFIX: &str = "+dates";
 
+/// The engine's build input for a plan where a resource can start from the answer of another
+/// that calls the same function.
+pub const SHARED_ANSWERS: &str = "// shared answers\n";
+/// Archive marker for shared answers, after the marker for route results.
+pub const ANSWER_SUFFIX: &str = "+answers";
+
 /// Final archive marker for repeated reads of a child derive.
 pub const SHARED_SUFFIX: &str = "+shared";
 
@@ -92,6 +98,8 @@ pub struct Archive {
     pub locale_choice: bool,
     /// Deliver a typed result to a routed screen.
     pub route_results: bool,
+    /// Start a resource from an answer that another holds.
+    pub shared_answers: bool,
     /// Follow each parallel send by its local key.
     pub send_keys: bool,
     /// Keep a repeatable result for later readers in the same pass.
@@ -99,7 +107,7 @@ pub struct Archive {
 }
 
 impl Archive {
-    fn markers(&mut self) -> [(&mut bool, &'static str); 14] {
+    fn markers(&mut self) -> [(&mut bool, &'static str); 15] {
         [
             (&mut self.defaults, "+defaults"),
             (&mut self.functions, FUNCTION_SUFFIX),
@@ -113,6 +121,7 @@ impl Archive {
             (&mut self.first_day, "+first-day"),
             (&mut self.locale_choice, "+locale-choice"),
             (&mut self.route_results, "+route-results"),
+            (&mut self.shared_answers, ANSWER_SUFFIX),
             (&mut self.send_keys, "+send-keys"),
             (&mut self.shared_derives, SHARED_SUFFIX),
         ]

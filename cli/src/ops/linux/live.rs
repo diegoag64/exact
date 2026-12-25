@@ -1,8 +1,11 @@
 //! Resolve a live module without invoking Cargo or evaluating project code.
 use super::*;
-use exact_engine_carrier::{app_lock, app_patches, built_queries, named_source, Supply};
+use exact_engine_carrier::{
+    app_lock, app_patches, built_queries, named_source, query_inputs, Supply,
+};
 use exact_module_schema::local::rust;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use syn::{punctuated::Punctuated, Expr, Item, Token};
 
 #[derive(PartialEq, Eq)]
@@ -81,17 +84,8 @@ fn sdk(dir: &Path, name: &str, place: &str) -> Result<PathBuf, String> {
         )
     })?;
     // Checking an app needs no SDK, so the folder can be absent.
-    let mut folder = PathBuf::new();
-    for step in named.components() {
-        match step {
-            std::path::Component::ParentDir => drop(folder.pop()),
-            step => folder.push(step),
-        }
-    }
     let steps = Path::new(place).components().count();
-    let sdk = folder
-        .ends_with(place)
-        .then(|| folder.ancestors().nth(steps));
+    let sdk = named.ends_with(place).then(|| named.ancestors().nth(steps));
     let sdk = sdk.flatten().ok_or_else(|| {
         format!(
             "{name} must be the folder {place} of a Rust SDK, not {}",
@@ -313,7 +307,23 @@ pub(super) fn check_lock(root: &Path, app: &api::App) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn build(root: &Path, app: &api::App) -> Result<Option<PathBuf>, String> {
+/// The files and folders that decide the worker of the app at `root`, if it brings any beside its
+/// data crate.
+pub(super) fn inputs(root: &Path) -> Result<BTreeSet<PathBuf>, String> {
+    let manifest = contract::Manifest::read(root)?;
+    let package = manifest.json.pointer("/rust/module/package");
+    let package = package.and_then(|name| name.as_str());
+    let Some(package) = package.filter(|_| !root.join("rust").exists()) else {
+        return Ok(BTreeSet::new());
+    };
+    let input = selection(root, package)?;
+    if input.supply == Supply::Sdk {
+        return Ok(BTreeSet::new());
+    }
+    query_inputs(&input.data, &input.package, &input.sdk, input.supply)
+}
+
+pub(super) fn build(root: &Path, app: &api::App, release: bool) -> Result<Option<PathBuf>, String> {
     let Some(receipt) = api::live::receipt(app) else {
         return Ok(None);
     };
@@ -326,6 +336,7 @@ pub(super) fn build(root: &Path, app: &api::App) -> Result<Option<PathBuf>, Stri
         &input.sdk,
         &cache,
         input.supply,
+        release,
     )?;
     check_lock(root, app)?;
     Ok(Some(exe))

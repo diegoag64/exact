@@ -797,6 +797,32 @@ component App:
 }
 
 #[test]
+fn a_route_and_its_pane_can_both_ask_for_the_inspector() {
+    let source = r#"
+routes nav:
+  home "/":
+    info "/info" inspector
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for visit in stack(nav) key=visit.id:
+        if visit.name == "info":
+          column navigationKey=`${visit.id}` navigationPresentation="modal" navigationInspector=true
+"#;
+    for route in ["inspector", "modal", ""] {
+        let file = crate::parse(&source.replace("inspector\n", &format!("{route}\n"))).unwrap();
+        let info = &file.routes.as_ref().unwrap().rows[1];
+        assert_eq!(info.presentation.as_deref(), Some("inspector"), "{route}");
+        let app = super::expand(&file).unwrap();
+        let left = crate::Node::walk(&app.root.view).any(|node| {
+            matches!(node, crate::Node::Element { attrs, .. }
+                if attrs.iter().any(|a| a.name == "navigationInspector"))
+        });
+        assert!(!left, "{route}");
+    }
+}
+
+#[test]
 fn only_the_outlet_panel_owns_a_lazy_arm() {
     use crate::Node;
     let file = crate::parse(

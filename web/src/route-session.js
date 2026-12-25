@@ -55,7 +55,7 @@ function routeMove(op,live,raw,d,arrival){
   /*select{*/if(op==='select'){const tab=routeTab(out.tabs,raw);if(!tab)throw Error('select needs a declared tab');if(out.tab===raw)tab[1]=tab[1].slice(0,1);out.tab=raw;return out;}/*}else{*//*}select*/
   /*}else{*//*}tabs*//*back{*/if(op==='back'){out.stack=out.stack.slice(0,Math.max(1,out.stack.length-1));return out;}/*}else{*//*}back*/
   /*modal{*/if(op==='dismiss'){let cut=Math.max(1,out.stack.length-1);for(let i=out.stack.length-1;i>0;i--){const pr=routeRows.find(r=>r.name===out.stack[i][1])?.presentation;if(pr==='sheet'||pr==='fullscreen'||(pr==='modalOnCompact'&&(typeof routeSplitWidth==='function'?routeSplitWidth():(typeof r!=='undefined'&&r.clientWidth>0?r.clientWidth:(typeof matchMedia==='function'&&matchMedia('(max-width:599px)').matches?0:1024)))<600)){cut=i;break;}}out.stack=out.stack.slice(0,cut);return out;}/*}else{*//*}modal*/d??=routeURL(raw);
-  /*tabs{*//*reset{*/if(op==='reset'){out.tabs=[];/*local-fence{*/routeFenceBump();/*}else{*//*}local-fence*/}/*}else{*//*}reset*//*}else{*//*reset{*/if(op==='reset'){out.stack=[];/*local-fence{*/routeFenceBump();/*}else{*//*}local-fence*/}/*}else{*//*}reset*//*}tabs*/
+  /*tabs{*//*reset{*/if(op==='reset'){out.tabs=[];/*local-fence{*/routeFenceBump();/*}else{*//*}local-fence*//*answers{*/$dropAnswers();/*}else{*//*}answers*/}/*}else{*//*}reset*//*}else{*//*reset{*/if(op==='reset'){out.stack=[];/*local-fence{*/routeFenceBump();/*}else{*//*}local-fence*//*answers{*/$dropAnswers();/*}else{*//*}answers*/}/*}else{*//*}reset*//*}tabs*/
   /*tabs{*/if(!out.tabs.length)for(const row of routeRows.filter(r=>!r.notfound&&r.parent===null)){/*visit-params{*/const selected=d.row===row;/*}else{*/const url=d.row===row?d.url:routePathname(row);/*}visit-params*/out.tabs.push([row.name,[mint(row,/*visit-params{*/selected?d.url:routePathname(row),selected?d.params:null/*}else{*/url/*}visit-params*/,row.name,d.row===row?d.fragment||'':'')]]);}/*}else{*//*}tabs*/
   /*other-tabs{*/let/*}else{*/const/*}other-tabs*/ stack=out.stack,found=op==='go'?stack.findLastIndex(e=>e[2]===d.url):-1;
   /*other-tabs{*/if(op==='go'&&found<0){const tab=out.tabs.find(t=>t[1].at(-1)?.[2]===d.url);if(tab){out.tab=tab[0];if(!d.fragment)return out;stack=tab[1];found=stack.length-1;}}/*}else{*//*}other-tabs*/
@@ -159,7 +159,7 @@ function routeFenceCommit(){
       return !redirected&&!held;
     })))/*asks{*/stays=true;/*}else{*/return;/*}asks*/
   }catch{}}
-  routeFenceBusy=true;try{turn(()=>{
+  routeFenceBusy=true;try{turn(()=>{/*answers{*/$dropAnswers();/*}else{*//*}answers*/
     /*refusable-tabs{*/routeRefused=true;/*}else{*//*}refusable-tabs*/
     /*asks{*/if(stays)return;/*}else{*//*}asks*/
     nav=routeMove('open',typeof routeShape==='function'?routeShape({tabs:[],tab:'',next:nav.next}):{stack:[],next:nav.next},safeUrl);

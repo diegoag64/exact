@@ -1,6 +1,17 @@
-function $testCall(name, args, run) {
-  const hook = globalThis.__exactSourceCall;
-  return hook ? hook(name, structuredClone(args), run) : run();
+// `entry` is the app's record of the send or read that makes the call, or says how to ask whether
+// the read still waits.
+function $testCall(name, args, run, entry) {
+  const hook = globalThis.__exactSourceCall, send = entry?.mutation;
+  return hook ? hook(name, structuredClone(args), run, {
+    target: send === undefined ? '' : hostTargets[1][mutations[send].base ?? send],
+    live: entry?.live ?? (() => entry?.status !== 'Cancelled'),
+    imported: !!entry?.imported,
+  }) : run();
+}
+const $testOperations = {/*operations*/};
+function $testOperation(module, operation, args, run, entry) {
+  const name = $testOperations[module + ' ' + operation];
+  return name ? $testCall(name, args, run, entry) : run();
 }
 {
   const values = {/*values*/};

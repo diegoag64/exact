@@ -13,6 +13,9 @@ use windows::Win32::{
 };
 use windows_core::{Interface, Result, BSTR, HSTRING};
 
+#[cfg(feature = "standard")]
+#[path = "support/hints.rs"]
+mod hints;
 #[path = "../../tests/desktop/isolated.rs"]
 mod isolated;
 #[path = "../../tests/desktop/process.rs"]
@@ -133,6 +136,35 @@ impl Window {
             (IsWindowVisible(self.hwnd).as_bool() == visible).then_some(())
         });
     }
+}
+
+#[cfg(feature = "standard")]
+unsafe fn area(window: &Window, name: &str) -> RECT {
+    let element = until(name, || window.find(name));
+    element.CurrentBoundingRectangle().unwrap()
+}
+
+/// Post a key, given with its scan code, to one window. No other window can get it.
+#[cfg(feature = "standard")]
+unsafe fn key(to: HWND, (key, scan): (usize, isize)) -> Result<()> {
+    let down = 1 | scan << 16;
+    PostMessageW(Some(to), WM_KEYDOWN, WPARAM(key), LPARAM(down))?;
+    PostMessageW(Some(to), WM_KEYUP, WPARAM(key), LPARAM(down | 3 << 30))
+}
+
+/// Whether the app's own window has the keyboard, as its thread has it.
+#[cfg(feature = "standard")]
+unsafe fn keyboard(window: &Window) -> Option<()> {
+    let mut process = 0;
+    let thread = GetWindowThreadProcessId(window.hwnd, Some(&mut process));
+    // Zero would ask about the window that the signed-in person uses.
+    assert!(thread != 0 && process == GetProcessId(*window.process.0));
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    GetGUIThreadInfo(thread, &mut info).ok()?;
+    (info.hwndFocus == window.hwnd).then_some(())
 }
 
 /// Expect a normal exit.
@@ -996,190 +1028,8 @@ fn seeded_the_menu_bar_answers_its_keys_and_edits_the_focused_field() -> Result<
 }
 
 #[cfg(feature = "standard")]
-#[test]
-#[ignore = "requires a signed-in Windows session for UI Automation"]
-fn seeded_a_textarea_reveals_the_caret_after_an_app_rewrite() -> Result<()> {
-    const PAGE: &str = r#"component App:
-  state note = ""
-  action write(v: string):
-    note = v.toUpperCase()
-  view:
-    scroll width=300 height=200:
-      textarea value=note input=write aria-label="Note" width=200 height=600 flex-shrink=0
-"#;
-    unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
-        let window = Window::open(desktop, program)?;
-        until("Note", || window.find("Note")).SetFocus()?;
-        let editor = until("the editor", || {
-            let child = FindWindowExW(Some(window.hwnd), None, None, None).ok()?;
-            IsWindowVisible(child).as_bool().then_some(child)
-        });
-        let mut client = POINT::default();
-        windows::Win32::Graphics::Gdi::ClientToScreen(window.hwnd, &mut client).ok()?;
-        let top = || {
-            let mut area = RECT::default();
-            GetWindowRect(editor, &mut area).ok()?;
-            Some(area.top - client.y)
-        };
-        let down = WPARAM((-120i32 as u32 as usize) << 16 & 0xffff_ffff);
-        until("the first row to leave the port", || {
-            SendMessageW(editor, WM_MOUSEWHEEL, Some(down), None);
-            top().filter(|&y| y < 0)
-        });
-        PostMessageW(Some(editor), WM_CHAR, WPARAM(b'a' as usize), LPARAM(1))?;
-        let note: IUIAutomationValuePattern = window.pattern("Note", UIA_ValuePatternId);
-        until("the app rewrite", || {
-            (note.CurrentValue().ok()?.to_string() == "A").then_some(())
-        });
-        until("the rewritten caret to return", || {
-            top().filter(|&y| y >= 0)
-        });
-        window.close()
-    }
-    packaged(env!("CARGO_BIN_EXE_exact-windows-standard"), PAGE, check)
-}
-
-#[cfg(feature = "standard")]
-#[test]
-#[ignore = "requires a signed-in Windows session for UI Automation"]
-fn seeded_a_client_writes_lines_through_the_textarea_value_pattern() -> Result<()> {
-    const PAGE: &str = r#"component App:
-  state note = ""
-  action write(v: string):
-    note = v
-  view:
-    column:
-      textarea value=note input=write aria-label="Note" width=200 height=90
-      input aria-label="Other"
-"#;
-    unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
-        let window = Window::open(desktop, program)?;
-        let note: IUIAutomationValuePattern = window.pattern("Note", UIA_ValuePatternId);
-        let lines = BSTR::from("one\r\ntwo");
-        note.SetValue(&lines)?;
-        until("normalized lines", || {
-            (note.CurrentValue().ok()?.to_string() == "one\ntwo").then_some(())
-        });
-        let other: IUIAutomationValuePattern = window.pattern("Other", UIA_ValuePatternId);
-        assert!(other.SetValue(&lines).is_err());
-        window.close()
-    }
-    packaged(env!("CARGO_BIN_EXE_exact-windows-standard"), PAGE, check)
-}
-
-#[cfg(feature = "standard")]
-#[test]
-#[ignore = "requires a signed-in Windows session for UI Automation"]
-fn seeded_typing_goes_on_when_the_app_rewrites_a_textarea_and_its_label() -> Result<()> {
-    const PAGE: &str = r#"component App:
-  state note = ""
-  action write(v: string):
-    note = v.toUpperCase()
-  view:
-    scroll width=300 height=200:
-      textarea value=note input=write aria-label=`Note ${note.length}` width=200 height=90
-      text `Holds ${note}`
-      box width=20 height=2000
-"#;
-    unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
-        let window = Window::open(desktop, program)?;
-        until("the field", || window.find("Note 0")).SetFocus()?;
-        let mut old = HWND::default();
-        for (key, held) in ["Holds A", "Holds AB", "Holds ABC"].into_iter().enumerate() {
-            let editor = until("the next editor", || {
-                let child = FindWindowExW(Some(window.hwnd), None, None, None).ok()?;
-                (child != old && IsWindowVisible(child).as_bool()).then_some(child)
-            });
-            let key = WPARAM(usize::from(b'a') + key);
-            PostMessageW(Some(editor), WM_CHAR, key, LPARAM(1))?;
-            window.shows(held);
-            old = editor;
-        }
-        // The text fits, so the wheel over it turns the page.
-        let holds = until("the text", || window.find("Holds ABC"));
-        let before = holds.CurrentBoundingRectangle()?.top;
-        let down = WPARAM((-120i32 as u32 as usize) << 16 & 0xffff_ffff);
-        until("the page to scroll", || {
-            let editor = FindWindowExW(Some(window.hwnd), None, None, None).ok()?;
-            let mut over = RECT::default();
-            GetWindowRect(editor, &mut over).ok()?;
-            let at = LPARAM(((over.top + 4) as isize) << 16 | (over.left + 4) as isize);
-            SendMessageW(editor, WM_MOUSEWHEEL, Some(down), Some(at));
-            let holds = window.find("Holds ABC")?;
-            (holds.CurrentBoundingRectangle().ok()?.top < before).then_some(())
-        });
-        window.close()
-    }
-    packaged(env!("CARGO_BIN_EXE_exact-windows-standard"), PAGE, check)
-}
-
-#[cfg(feature = "standard")]
-#[test]
-#[ignore = "requires a signed-in Windows session for UI Automation"]
-fn seeded_a_textarea_returns_to_the_line_it_was_left_at() -> Result<()> {
-    const PAGE: &str = r#"component App:
-  state note = "NOTE"
-  state size = 0
-  action write(v: string):
-    note = v
-    size = v.length
-  view:
-    column gap=8 align-items="start":
-      textarea value=note input=write aria-label="Note" width=200 height=90
-      input aria-label="Other"
-      text `Size ${size}`
-"#;
-    unsafe fn first_line(client: &IUIAutomation, editor: HWND) -> Option<String> {
-        let element = client.ElementFromHandle(editor).ok()?;
-        let text: IUIAutomationTextPattern = element.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
-        let shown = text.GetVisibleRanges().ok()?.GetElement(0).ok()?;
-        let shown = shown.GetText(-1).ok()?.to_string();
-        Some(shown.lines().next()?.trim_end().to_owned())
-    }
-    unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
-        let window = Window::open(desktop, program)?;
-        let focus = |name: &str, old: HWND| {
-            until(name, || window.find(name)).SetFocus().unwrap();
-            until("the editor", || {
-                let child = FindWindowExW(Some(window.hwnd), None, None, None).ok()?;
-                (child != old && IsWindowVisible(child).as_bool()).then_some(child)
-            })
-        };
-        let top = |editor, line: &str| {
-            until(line, || {
-                first_line(&window.client, editor).filter(|l| l == line)
-            })
-        };
-        let note = focus("Note", HWND::default());
-        top(note, "row 0");
-        let down = WPARAM((-120i32 as u32 as usize) << 16 & 0xffff_ffff);
-        for _ in 0..3 {
-            SendMessageW(note, WM_MOUSEWHEEL, Some(down), None);
-        }
-        let left = until("a later row", || {
-            first_line(&window.client, note).filter(|l| l != "row 0")
-        });
-        let other = focus("Other", note);
-        let note = focus("Note", other);
-        top(note, &left);
-        // Typing goes to the caret, which is still at the start, and shows it.
-        for key in ['x', '\r'] {
-            let (message, key) = match key {
-                '\r' => (WM_KEYDOWN, 0x0d),
-                key => (WM_CHAR, key as usize),
-            };
-            PostMessageW(Some(note), message, WPARAM(key), LPARAM(1))?;
-        }
-        window.shows(&format!("Size {}", lines().encode_utf16().count() + 2));
-        top(note, "x");
-        window.close()
-    }
-    fn lines() -> String {
-        (0..40).map(|n| format!("row {n}\n")).collect()
-    }
-    let page = PAGE.replace("NOTE", &lines().replace('\n', "\\n"));
-    packaged(env!("CARGO_BIN_EXE_exact-windows-standard"), &page, check)
-}
+#[path = "support/textarea.rs"]
+mod textarea;
 
 /// A provider sees whether the app is in front. No window of a separate desktop ever is.
 #[cfg(feature = "modules")]

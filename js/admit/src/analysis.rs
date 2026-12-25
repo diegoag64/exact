@@ -1,4 +1,4 @@
-use crate::lex::{is_expr_prefix_keyword, Tok, TokKind};
+use crate::lex::{follows_name_op, is_expr_prefix_keyword, Tok, TokKind};
 use std::borrow::Cow;
 
 pub(crate) fn is_foreign_global(name: &str) -> bool {
@@ -301,9 +301,6 @@ pub(crate) fn is_computed_member_bracket(
     else {
         return false;
     };
-    let prev_after_dot = prev_idx
-        .checked_sub(1)
-        .is_some_and(|j| matches!(tokens[j].kind, TokKind::Dot | TokKind::OptDot));
     match &tokens[prev_idx].kind {
         TokKind::RBrace => last_rbrace_was_expr,
         TokKind::RParen
@@ -314,17 +311,14 @@ pub(crate) fn is_computed_member_bracket(
         | TokKind::TemplateEnd
         | TokKind::OptDot => true,
         TokKind::Ident(id) => {
-            if prev_after_dot {
+            if follows_name_op(tokens, prev_idx) {
                 return true;
             }
             if id == "of" {
                 let is_for_of_kw = in_for_of_lhs
                     && prev_idx.checked_sub(1).is_some_and(|b| {
-                        let b_dot = b
-                            .checked_sub(1)
-                            .is_some_and(|j| matches!(tokens[j].kind, TokKind::Dot | TokKind::OptDot));
                         matches!(&tokens[b].kind, TokKind::RBracket | TokKind::RBrace | TokKind::RParen)
-                            || matches!(&tokens[b].kind, TokKind::Ident(lhs) if b_dot || !matches!(lhs.as_ref(),
+                            || matches!(&tokens[b].kind, TokKind::Ident(lhs) if follows_name_op(tokens, b) || !matches!(lhs.as_ref(),
                                 "typeof" | "void" | "delete" | "new" | "in" | "instanceof"
                                 | "return" | "throw" | "yield" | "await" | "const" | "let" | "var" | "of"))
                     });

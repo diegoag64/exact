@@ -506,11 +506,11 @@ fn encode_result(w: &mut Writer, result: Result<Answer, DataError>) {
                 "an upload's progress cannot cross the Rust module seam yet".into(),
             )),
         ),
-        // Nor has it a file body (LLP 1108 D6 R2): refused, never sent empty.
+        // Nor has it a file body (LLP 1185.002 D4): refused, never sent empty.
         Ok(Answer::Later(r)) if r.body_from.is_some() => encode_result(
             w,
             Err(DataError::Unavailable(
-                "exactBodyFrom cannot cross the Rust module seam".into(),
+                "exactBodyFrom cannot cross the Rust module seam. Send the file with `fetch` from `exact:http` in app.ts, on iOS and macOS".into(),
             )),
         ),
         // Nor a body written to a file: refused, never read into memory instead.

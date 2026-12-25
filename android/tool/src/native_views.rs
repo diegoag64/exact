@@ -191,7 +191,11 @@ fn bindings(
 }
 
 fn output(cmd: &mut Command, label: &str) -> Result<Vec<u8>> {
-    let output = cmd.output().map_err(|e| format!("{label}: {e}"))?;
+    #[cfg(not(test))]
+    let output = cmd.output();
+    #[cfg(test)]
+    let output = sdk_tests::python::output(cmd);
+    let output = output.map_err(|e| format!("{label}: {e}"))?;
     if !output.status.success() {
         bail!("{label}: {}", String::from_utf8_lossy(&output.stderr));
     }

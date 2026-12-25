@@ -19,7 +19,9 @@ function feedStart(f){
   f.timer=0;
   let request=/*request*/;
   // A browser's own limit is far above the wait. A source's `timeout` may not be.
-  f.held=f.tag&&!f.lost&&feedHolds.get(row.origin)!==false&&!(request.timeout<10000)&&feedRoom(f,new URL(request.url,location).origin+'/');
+  // After a write the answer is likely new, and a held ask to another origin can cost one
+  // more round trip, for its preflight.
+  f.held=!f.plain&&f.tag&&!f.lost&&feedHolds.get(row.origin)!==false&&!(request.timeout<10000)&&feedRoom(f,new URL(request.url,location).origin+'/');
   if(f.held)request={...request,headers:[...request.headers,['If-None-Match',f.tag],['Prefer','wait=7']]};
   f.asked=performance.now();
   f.entry={resource:f.index,request,forced:true};
@@ -60,12 +62,15 @@ function feedAsks(){
       feedStart(built);
     }/*writes{*/else if(f.entry){
       // The server may hold an ask that the write does not concern for all of the wait.
-      if(settled&&!f.stale&&f.held)feedWait(f,Math.max(0,f.asked+1000-performance.now()));
+      if(settled&&!f.stale&&f.held){
+        f.plain=true;
+        feedWait(f,Math.max(0,f.asked+1000-performance.now()));
+      }
       f.stale||=settled;
     }else if(f.timer&&!f.failures){
       // An ask made now would likely be out when the write settles.
       if(sent)feedWait(f,1000);
-      else if(settled&&!queued)feedStart(f);
+      else if(settled&&!queued)f.plain=true,feedStart(f);
     }/*}else{*//*}writes*/
   });
   return [...feeds.values()].flatMap(f=>f.entry||[]);
@@ -97,6 +102,9 @@ function feedAnswer(entry,reply){
   }
   if(!f)return decodeReply(entry,reply);
   f.entry=null;
+  // The server holds the ask that follows a plain one at once.
+  const plain=f.plain&&reply.etag;
+  f.plain=false;
   // The answer on screen still holds. One with the same tag may have another body. RFC 9110
   // 13.1.2 gives a POST 412 for a GET's 304.
   const held=quiet&&f.held,same=held&&(status===304||status===412)||quiet&&ok&&f.tag&&reply.etag===f.tag,out=held?performance.now()-f.asked:0;
@@ -112,12 +120,12 @@ function feedAnswer(entry,reply){
   f.stale=false;
   if(stale&&(ok||!passing)){
     f.failures=0;
-    if(quiet)feedStart(f);
+    if(quiet)f.plain=true,feedStart(f);
     else f.open=row.active={...entry,capability:null,forced:true};
     return void release();
   }
   /*}else{*//*}writes*/f.before=f.failures;
-  if(same)return void feedWait(f,out<3500?1000:0);
+  if(same)return void feedWait(f,out<3500&&!plain?1000:0);
   if(f.lost&&!passing)return void feedWait(f,0);
   const answer=decodeReply(entry,reply);
   if(!answer.failure){
@@ -126,7 +134,7 @@ function feedAnswer(entry,reply){
     f.tag=reply.etag;
     // An answer that took this long was held, so the next ask leaves at once.
     const [wait,long]=quiet&&changed?[250,250]:[1000,3500];
-    feedWait(f,out<long?wait:0);
+    feedWait(f,out<long&&!plain?wait:0);
     return !quiet||changed||row.failed?answer:undefined;
   }
   if(passing){

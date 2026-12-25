@@ -13,6 +13,7 @@ mod placement;
 mod probe;
 mod retained;
 mod selection;
+mod smoothing;
 mod store;
 mod unbound;
 mod video;

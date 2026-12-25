@@ -34,6 +34,10 @@ pub struct Window {
     pub keep_running: bool,
 }
 
+fn unset(delays: &exact_linux_api::hints::Delays) -> bool {
+    *delays == [None; 2]
+}
+
 fn framed(kind: &WindowKind) -> bool {
     *kind == WindowKind::Framed
 }
@@ -101,6 +105,9 @@ pub struct App {
     /// Sample rows that the installed copy can edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<exact_linux_api::Binding>,
+    /// How long the pointer and the focus rest on a button before its hint opens.
+    #[serde(default, skip_serializing_if = "unset")]
+    pub hints: exact_linux_api::hints::Delays,
     /// The app has functions in app.ts.
     #[serde(default)]
     pub script: bool,
@@ -188,6 +195,7 @@ pub fn describe(root: &Path, dev: bool) -> Result<App, String> {
         version: json["app"]["version"].as_str().unwrap_or("0.0.0").into(),
         start: json["start_url"].as_str().unwrap_or("/").into(),
         window,
+        hints: exact_linux_api::hints::declared(&json)?,
         dev,
         script: root.join("app.ts").is_file(),
         module: Vec::new(),

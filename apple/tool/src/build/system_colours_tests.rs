@@ -59,6 +59,56 @@ fn a_drawing_names_the_colours_that_it_paints() {
     assert!(exact_vector::uikit_system_colors(&plain.unwrap()).is_empty());
 }
 
+#[test]
+fn only_a_system_background_selects_its_reader() {
+    let links = |body: &str, reloadable| {
+        let source = format!("theme:\n  card=\"-exact-fill\"\n  -exact-label=\"#112233\"\ncomponent App:\n  state on = false\n  state ink = \"card\"\n  state pick: string? = none\n  action set(next: string):\n    ink = next\n  view:\n    view width=4 height=4 {body}\n");
+        let plan = contract::compile(&source).unwrap();
+        let (mut hooks, mut sources) = Default::default();
+        crate::build::swift_hooks::window_hooks::attach_effect_hosts(
+            &mut hooks,
+            &plan,
+            false,
+            reloadable,
+            &mut sources,
+        );
+        let linked = sources
+            .iter()
+            .any(|p| p.ends_with("SystemBackground.swift"));
+        assert_eq!(linked, !hooks.background_colours.is_empty(), "{body}");
+        assert!(
+            reloadable || !crate::selection::native_hints(&plan),
+            "{body}"
+        );
+        hooks.background_colours
+    };
+    let [canvas, fill] = ["Canvas", "-exact-fill"].map(role);
+    for (body, roles) in [
+        ("background-color=\"Canvas\"", vec![canvas]),
+        ("background-color=\"card\"", vec![fill]),
+        (
+            "background-color=(on ? \"card\" : \"Canvas\")",
+            vec![canvas, fill],
+        ),
+        // Only a token of the design can name a role through state.
+        ("background-color=ink", vec![fill]),
+        ("background-color=(pick ?? \"Canvas\")", vec![canvas, fill]),
+        ("background-color=\"-exact-label\"", vec![]),
+        ("background-color=\"light-dark(#ffffff, #000000)\"", vec![]),
+        ("background-color=\"AccentColor\"", vec![]),
+        ("border=\"1px solid Canvas\"", vec![]),
+    ] {
+        assert_eq!(links(body, false), BTreeSet::from_iter(roles), "{body}");
+        assert_eq!(links(body, true), all());
+    }
+    let table = backgrounds(&BTreeSet::from([canvas, role("-exact-secondary-label")]));
+    let cases = [
+        "(0xffffffff, 0x000000ff): return .systemBackground\n",
+        "(0x3c3c4399, 0xebebf599): return .secondaryLabel\n",
+    ];
+    assert!(cases.iter().all(|case| table.contains(case)), "{table}");
+}
+
 /// Mac Catalyst runs the UIKit view itself without a simulator.
 #[cfg(target_os = "macos")]
 #[test]

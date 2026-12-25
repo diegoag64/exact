@@ -56,7 +56,7 @@ final class FlippedDocumentView: NSView {
       let frame = row.frame
       guard frame.minY >= bottom else { return false }
       let rowBounds = row.bounds
-      for sub in row.subviews {
+      for sub in row.childContainer?.subviews ?? row.subviews {
         guard (sub is SceneTextView || macClippedRowImage(sub)) && rowBounds.contains(sub.frame)
         else { return false }
       }

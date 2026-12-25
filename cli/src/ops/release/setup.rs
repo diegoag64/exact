@@ -98,7 +98,7 @@ pub fn setup(request: &Request) -> Outcome {
                 if platform == ReleasePlatform::Linux {
                     use exact_linux_api::Provider::*;
                     for kind in [Plain, Local, Reads] {
-                        crate::ops::linux::probe(kind)?;
+                        crate::ops::linux::probe(kind, false)?;
                     }
                 }
                 let mut note = None;

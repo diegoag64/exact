@@ -86,7 +86,11 @@ pub mod drag;
 pub mod forms;
 #[cfg(not(exact_core_no_std))]
 mod host_commands;
-#[cfg(all(exact_native, exact_android_frames, not(exact_core_no_std)))]
+#[cfg(all(
+    exact_native,
+    any(exact_android_frames, exact_mac_frames),
+    not(exact_core_no_std)
+))]
 pub use host_commands::FrameCommand;
 #[cfg(not(exact_core_no_std))]
 pub use host_commands::{

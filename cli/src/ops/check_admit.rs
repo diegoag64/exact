@@ -105,7 +105,7 @@ pub(super) fn linux_findings(
     let mut video = linux::VIDEO_REFUSAL.to_owned();
     if message != video {
         let links = [
-            linux::desktop_links(),
+            linux::window_links(plan),
             linux::providers::links(plan),
             linux::account::links(plan),
             linux::delivery::live_links(),
@@ -138,9 +138,11 @@ pub(super) fn linux_findings(
             &missing,
             &sites,
             |key, _, _| {
-                binding_repair(key)
-                    .is_none()
-                    .then(|| format!("Remove `{key}` from the Linux entry."))
+                let remove = || format!("Remove `{key}` from the Linux entry.");
+                if key == "command.hideWindow" {
+                    return Some(format!("{} {}", remove(), linux::HIDE_REPAIR));
+                }
+                binding_repair(key).is_none().then(remove)
             },
             findings,
         );

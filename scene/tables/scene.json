@@ -1,5 +1,5 @@
 {
-  "version": 321,
+  "version": 322,
   "paint_styles": [
     "BackgroundColor",
     "BorderWidthTop",
@@ -3690,7 +3690,7 @@
           "u32",
           [
             0,
-            2
+            10
           ]
         ],
         [
@@ -3733,7 +3733,7 @@
       },
       "rules": {
         "caret": "AppKit uses the same inherit, auto and rgba tags as accent. Auto stops inheritance and restores the system insertion point colour.",
-        "scheme": "An authored light or dark applies to the node and its descendants. An omitted or inherited value and a bound normal follow the surrounding scheme, ultimately that of the window.",
+        "scheme": "An authored light or dark applies to the node and its descendants. An omitted or inherited value and a bound normal follow the surrounding scheme, ultimately that of the window. The bits above the low two hold font smoothing, which only AppKit receives: 0 inherits, 1 is auto and 2 is antialiased.",
         "accent": "An authored colour gives the node and its descendants their tint. Auto reads the window tint. Omission and inherit follow the enclosing view's tint."
       }
     },
@@ -5053,6 +5053,27 @@
         ["node", "u32"],
         ["wire", "str", "Base64 little-endian FieldSpan records in paint order (LLP 1114.007)."]
       ]
+    },
+    {
+      "name": "RouteSource",
+      "rows": "route_sources",
+      "feature": "native",
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "source",
+          "u32"
+        ]
+      ],
+      "rules": {
+        "source": "The element of the page beneath that `navigationSource` names. No row without one."
+      }
     },
     {
       "name": "ColourRoles",

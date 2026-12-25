@@ -14,6 +14,7 @@ use crate::capsec_carriers::{
     HttpTransport, NativeModuleDispatcher,
 };
 use crate::host::borrow_vm_str;
+use crate::upload::{self, RequestBody};
 use exact_grants::policy::{
     ApprovedDeployRecord, CarrierBudgetSpec, ResolvedPolicy, APP_PRINCIPAL,
 };
@@ -28,6 +29,7 @@ use ibex_vm::Vm;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 macro_rules! budget_families {
     ($($variant:ident => $name:literal),+ $(,)?) => {
@@ -777,15 +779,20 @@ impl CapSecResolver {
                     };
                     if let Some(options) = args.get(1).copied().filter(|v| v.is_object()) {
                         let url = url.into_owned();
-                        let (method, headers, body) = http_options(vm, options)?;
-                        return match carrier.fetch(
-                            &pkg,
-                            &url,
-                            &method,
-                            headers,
-                            body,
-                            http_headroom(vm),
-                        ) {
+                        let files = carrier.transport.file_bodies();
+                        let (method, headers, body) = http_options(vm, options, files)?;
+                        // The call's time limit guards code that never ends. Sending a file
+                        // takes as long as the network needs, so it does not count.
+                        let left = matches!(body, RequestBody::File(_))
+                            .then(|| vm.deadline())
+                            .flatten()
+                            .map(|end| end.saturating_duration_since(Instant::now()));
+                        let limit = http_headroom(vm);
+                        let sent = carrier.fetch(&pkg, &url, &method, headers, body, limit);
+                        if let Some(left) = left {
+                            vm.set_deadline(Some(Instant::now() + left));
+                        }
+                        return match sent {
                             Ok(resp) => http_response_js(vm, resp),
                             Err(err) => Err(err.into_js_error(vm)),
                         };
@@ -958,7 +965,7 @@ pub(crate) fn js_str(vm: &Vm, val: JsValue) -> Option<Cow<'_, str>> {
     Some(borrow_vm_str(vm, ptr))
 }
 
-type HttpOptions = (String, Vec<(String, String)>, Vec<u8>);
+type HttpOptions = (String, Vec<(String, String)>, RequestBody);
 
 pub(crate) fn http_headroom(vm: &Vm) -> usize {
     vm.heap
@@ -1035,7 +1042,11 @@ fn http_body(vm: &mut Vm, body: JsValue) -> Result<Vec<u8>, JsValue> {
     bytes.ok_or_else(|| vm.make_range_error("request exceeds VM heap headroom"))
 }
 
-pub(crate) fn http_options(vm: &mut Vm, options: JsValue) -> Result<HttpOptions, JsValue> {
+pub(crate) fn http_options(
+    vm: &mut Vm,
+    options: JsValue,
+    files: Result<upload::Read, &str>,
+) -> Result<HttpOptions, JsValue> {
     use ibex_seam::views::ArrayView;
     let mut scope = vm.root_scope();
     let options = scope.root(options);
@@ -1053,8 +1064,20 @@ pub(crate) fn http_options(vm: &mut Vm, options: JsValue) -> Result<HttpOptions,
             None => return Err(vm.make_type_error("fetch: method must be a string")),
         }
     };
+    let file = field(vm, "exactBodyFrom")?;
+    let file = match files {
+        _ if file.is_undefined() => None,
+        Ok(read) => Some(read(vm, file, &method)?),
+        Err(why) => return Err(vm.make_type_error(why)),
+    };
     let body = field(vm, "body")?;
-    let body = http_body(vm, body)?;
+    if file.is_some() && !body.is_undefined() {
+        let why = "fetch: a request has one body: body or exactBodyFrom";
+        return Err(vm.make_type_error(why));
+    }
+    let bytes = http_body(vm, body)?;
+    let held = bytes.len();
+    let body = file.map_or(RequestBody::Bytes(bytes), RequestBody::File);
     let headers = field(vm, "headers")?;
     if headers.is_undefined() {
         return Ok((method, Vec::new(), body));
@@ -1068,7 +1091,7 @@ pub(crate) fn http_options(vm: &mut Vm, options: JsValue) -> Result<HttpOptions,
     };
     // Many fields can reference one string. Bound their combined size before
     // expanding those references into separate native copies.
-    let Some(mut remaining) = http_headroom(vm).checked_sub(body.len()) else {
+    let Some(mut remaining) = http_headroom(vm).checked_sub(held) else {
         return Err(vm.make_range_error("request exceeds VM heap headroom"));
     };
     let mut pairs = Vec::new();
@@ -1100,7 +1123,7 @@ fn an_oversized_body_is_refused_before_reading_headers() {
         let options =
             wrap_frozen_binding(&mut vm, &[("body", body), ("headers", JsValue::FALSE)]).unwrap();
         vm.heap.max_heap_bytes = vm.heap.charged_bytes() + 8192;
-        let exception = http_options(&mut vm, options).unwrap_err();
+        let exception = http_options(&mut vm, options, Err("")).unwrap_err();
         let name = vm.roots.atoms.intern("name");
         let kind = get_prop_result(&mut vm, exception, name, None).unwrap();
         assert_eq!(js_str(&vm, kind).as_deref(), Some("RangeError"));

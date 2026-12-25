@@ -621,7 +621,11 @@ impl CoreLayoutDriver {
         }
         let (policy, padding, _) = style.safe_area_policy();
         let expansion = self.observe_expansion(id, policy);
+        let symbol = kind == LayoutKind::Image
+            && (exact_core::style_ir::ANDROID_IMAGE_SIZES || self.intrinsic.contains_key(&id))
+            && matches!(self.nodes.find(&slot_key(id)), Some(m) if m.text.starts_with("symbol:"));
         if !(kind.is_top_layer()
+            || symbol
             || expansion.is_some()
             || padding.is_some()
             || style.reads_controller_margins()
@@ -631,6 +635,12 @@ impl CoreLayoutDriver {
             return Ok(None);
         }
         let mut solved = self.box_style(kind, style)?;
+        // A symbol's natural size is definite, as on a page, so nothing stretches it.
+        let symbol = symbol && solved.flex_grow == 0.;
+        let auto = |size: &&mut LengthValue| symbol && **size == LengthValue::Auto;
+        for size in solved.size.iter_mut().filter(auto) {
+            *size = LengthValue::Keyword(SizeKeyword::MaxContent);
+        }
         if let Some(edges) = padding {
             for (side, edge) in solved.padding.iter_mut().zip(edges) {
                 if edge != 0 {
@@ -1062,7 +1072,8 @@ impl LayoutDriver for CoreLayoutDriver {
         let Some(meta) = self.nodes.find(&slot_key(id)) else {
             return Ok(false);
         };
-        let measured = exact_core::style_ir::ANDROID_IMAGE_SIZES || meta.is_caption;
+        let symbol = |source: &str| source.starts_with("symbol:");
+        let measured = meta.is_caption || symbol(source) || symbol(&meta.text);
         if !measured || meta.kind != LayoutKind::Image || &*meta.text == source {
             return Ok(false);
         }
@@ -1073,6 +1084,7 @@ impl LayoutDriver for CoreLayoutDriver {
             Some(key) => self.refresh_leaf(id, key),
             None => self.mark_button_dirty(id),
         }
+        self.restyle_slot(id)?;
         Ok(true)
     }
 
@@ -1271,9 +1283,11 @@ impl LayoutDriver for CoreLayoutDriver {
             return Ok(());
         };
         if meta.parent.is_some() {
-            // A promoted top-layer child already had its own solver viewport.
+            // A promoted top-layer child already had its own solver viewport. Its place was
+            // told from the boxes around it, which can go without a box laid out anew.
             self.save_meta(id);
             self.nodes.find_mut(&slot_key(id)).unwrap().parent = None;
+            self.releafed.push(id);
         } else if meta.root_space() == Some(space) {
             return Ok(());
         }

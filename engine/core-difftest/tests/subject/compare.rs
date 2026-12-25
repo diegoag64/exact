@@ -177,6 +177,6 @@ fn a_component_compiled_once_is_compared_in_the_references_names() {
     assert!(!shared.component_defs.is_empty());
     assert_eq!(stated(&shared, &lines), lines[1..]);
     // Without such a component a slot that the core lacks is a difference.
-    let plain = contract::compile(crate::CHANGE).unwrap();
+    let plain = contract::compile(super::CHANGE).unwrap();
     assert_eq!(stated(&plain, &lines), lines);
 }

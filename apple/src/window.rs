@@ -425,6 +425,18 @@ fn prepare_window(
 #[doc(hidden)]
 pub use exact_core_engine::HostCommand;
 
+/// The bytes of a text, four to a word of `kind`, then their count in the next kind.
+#[cfg(any(exact_mac_text_export, exact_mac_frames))]
+fn text_words(parts: &mut Vec<(u32, u32)>, kind: u32, text: &str) {
+    parts.reserve(text.len().div_ceil(4) + 1);
+    for chunk in text.as_bytes().chunks(4) {
+        let mut word = [0; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        parts.push((kind, u32::from_le_bytes(word)));
+    }
+    parts.push((kind + 1, text.len() as u32));
+}
+
 /// Shared by the direct, captured and worker presenters (LLP 1258.001 D3).
 #[doc(hidden)]
 pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32)> {
@@ -458,16 +470,18 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
         #[cfg(exact_mac_text_export)]
         HostCommand::TextExport(token, request) => {
             let (name, text) = *request;
-            parts.reserve(name.len() + text.len().div_ceil(4) + 1);
             parts.extend(name.chars().map(|c| (77, u32::from(c))));
-            for chunk in text.as_bytes().chunks(4) {
-                let mut word = [0; 4];
-                word[..chunk.len()].copy_from_slice(chunk);
-                parts.push((78, u32::from_le_bytes(word)));
-            }
-            parts.push((79, text.len() as u32));
+            text_words(&mut parts, 78, &text);
             (76, token)
         }
+        #[cfg(exact_mac_frames)]
+        HostCommand::Frame(node, command) => match command {
+            exact_core_engine::FrameCommand::Post(text) => {
+                text_words(&mut parts, 87, &text);
+                (86, node)
+            }
+            exact_core_engine::FrameCommand::Reload => (89, node),
+        },
         HostCommand::SetScheme(v) => (1, u32::from(v)),
         HostCommand::Focus(node) => (2, node),
         HostCommand::SelectText(node) => (60, node),

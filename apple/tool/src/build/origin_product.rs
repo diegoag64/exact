@@ -11,6 +11,7 @@ impl OriginArchive {
     pub(crate) fn with_updates(mut self, updates: bool) -> Self {
         self.code.paged |= updates;
         self.code.rereads |= updates;
+        self.code.shared_answers |= updates;
         self.bundle_version |= updates;
         self
     }

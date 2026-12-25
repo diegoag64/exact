@@ -10,6 +10,10 @@ use exact_plan::{TypeKind, Value};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 
+#[cfg(unix)]
+#[path = "carrier_http/upload.rs"]
+mod upload;
+
 #[derive(Default)]
 struct Recorded {
     requests: Mutex<Vec<HttpRequest>>,

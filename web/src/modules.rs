@@ -731,6 +731,7 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census) -> String {
         (true, false) => (direct.into(), "$browser.destroy();"),
         _ => (mounted.into(), "$modHost?.destroy();"),
     };
+    let call = crate::test_hooks::operation_call(plan, "ext", "args", call, "entry");
     if host {
         init.push_str(&module_host(plan, census));
     }

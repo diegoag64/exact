@@ -2,8 +2,9 @@
 // answer differs.
 import {afterAll, beforeAll, expect, test} from 'bun:test';
 import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {createSecureServer} from 'node:http2';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {basename, join} from 'node:path';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
 import {staticPublication} from '../serve/static-publication.mjs';
 import {login, session} from './auth-cookie/login.mjs';
@@ -100,10 +101,7 @@ async function open(body,server=shared){
       for(const [id,text] of Object.entries(want))expect(await page.getByTestId(id).textContent(),id).toBe(text);
     },
     click:name=>page.getByRole('button',{name,exact:true}).click(),
-    hide:hidden=>page.evaluate(hidden=>{
-      Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
-      document.dispatchEvent(new Event('visibilitychange'));
-    },hidden),
+    hide:hidden=>hide(page,hidden),
   };
   try{
     await page.goto(server.url.href,{waitUntil:'domcontentloaded'});
@@ -113,6 +111,10 @@ async function open(body,server=shared){
     await page.close();
   }
 }
+const hide=(page,hidden)=>page.evaluate(hidden=>{
+  Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+  document.dispatchEvent(new Event('visibilitychange'));
+},hidden);
 const cors={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*','Access-Control-Expose-Headers':'ETag'};
 // The reply's stream, its decode and the turn run in tasks the page's clock does not hold.
 async function settle(page){
@@ -539,53 +541,123 @@ test('a lost connection does not end the holds',()=>open(async app=>{
   await app.quiet(60000);
 }),30000);
 
-// A server whose preflight allows neither header, in a browser that enforces it.
-test('a server that allows no condition in its preflight still updates the page',async()=>{
-  let tags=0,asks=0,title='one';
-  const allow={...cors,'Access-Control-Allow-Headers':'authorization, content-type'};
-  const api=Bun.serve({hostname:'127.0.0.1',port:0,fetch(request){
+// Two reads of a real HTTP/2 server on another origin. Each engine enforces the preflight,
+// reports the protocol and closes a request in its own way.
+async function overHttp2(engine,allowed,body){
+  const dir=mkdtempSync(join(root,'http2-')),app=join(dir,'app'),held=new Set(),api={asks:0,refused:0,title:'one',held};
+  const made=Bun.spawnSync(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=127.0.0.1',
+    '-keyout',join(dir,'key'),'-out',join(dir,'cert')]);
+  expect(made.exitCode,made.stderr.toString()).toBe(0);
+  const headers={...cors,'Access-Control-Allow-Headers':allowed,'Timing-Allow-Origin':'*'};
+  const answer=response=>{
+    held.delete(response);
+    response.writeHead(200,{...headers,'Content-Type':'application/json',ETag:`"${api.title}"`});
+    response.end(JSON.stringify({title:api.title}));
+  };
+  const server=createSecureServer({key:readFileSync(join(dir,'key')),cert:readFileSync(join(dir,'cert'))},(request,response)=>{
     if(request.method==='OPTIONS'){
-      if(/if-none-match/.test(request.headers.get('access-control-request-headers')))tags++;
-      return new Response(null,{status:204,headers:allow});
+      const conditional=/if-none-match/.test(request.headers['access-control-request-headers']);
+      if(conditional&&!allowed.includes('if-none-match'))api.refused++;
+      response.writeHead(204,headers);
+      return response.end();
     }
-    asks++;
-    return Response.json({title},{headers:{...allow,ETag:'"'+title+'"'}});
-  }});
-  const app=join(root,'refusing');
+    api.asks++;
+    if(request.headers.prefer!=='wait=7'||request.headers['if-none-match']!==`"${api.title}"`)return answer(response);
+    held.add(response);
+    response.on('close',()=>held.delete(response));
+  });
+  // A browser may close a connection during its handshake and open another.
+  server.on('connection',socket=>socket.on('error',()=>{}));
+  server.on('tlsClientError',()=>{});
+  await new Promise(done=>server.listen(0,'127.0.0.1',done));
   mkdirSync(app);
-  writeFileSync(join(app,'app.contract'),scalar.replace('https://rooms.example',api.url.origin));
-  writeFileSync(join(app,'app.json'),JSON.stringify({name:'Peek',app:{id:'dev.exact.peek',name:'Peek'}}));
-  const server=publish(app,'refusing-site'),page=await browser.newPage();
+  writeFileSync(join(app,'app.contract'),['near','far'].map(name=>`source ${name}() -> string:
+  url "https://127.0.0.1:${server.address().port}/${name}"
+  header "Authorization" "Bearer x"
+  pointer "/title"
+  live
+`).join('')+`component App:
+  resource one = near() else empty()
+  resource two = far() else empty()
+  view:
+    text \`\${one} \${two}\` testId="title"
+`);
+  writeFileSync(join(app,'app.json'),JSON.stringify({name:'Held',app:{id:'dev.exact.held',name:'Held'}}));
+  const site=publish(app,basename(dir)+'-site'),opened=await suiteBrowser(engine),page=await opened.newPage({ignoreHTTPSErrors:true});
+  api.change=title=>{
+    api.title=title;
+    [...held].forEach(answer);
+    return page.getByText(title+' '+title,{exact:true}).waitFor({timeout:3000});
+  };
   try{
-    await page.goto(server.url.href);
-    for(let i=0;i<900&&asks<4;i++)await Bun.sleep(10);
-    expect([tags,asks]).toEqual([1,4]);
-    title='two';
-    await page.waitForFunction(()=>document.body.textContent.includes('two'),undefined,{timeout:3000});
-    expect(tags).toBe(1);
+    await page.goto(site.url.href);
+    await page.getByText('one one',{exact:true}).waitFor({timeout:5000});
+    await body(api,page);
   }finally{
-    await page.close();
-    server.stop(true);
-    api.stop(true);
+    await opened.close();
+    site.stop(true);
+    server.close();
   }
-},30000);
+}
+const until=async(what,check)=>{
+  for(let i=0;i<500&&!check();i++)await Bun.sleep(10);
+  expect(check(),what).toBe(true);
+};
+for(const engine of ['chromium','firefox',...process.platform==='darwin'?['webkit']:[]]){
+  test(engine+' has an HTTP/2 server hold each read, and none for a hidden page',()=>
+    overHttp2(engine,'authorization, if-none-match, prefer',async(api,page)=>{
+      await until('both asks held',()=>api.held.size===2);
+      const asks=api.asks;
+      await api.change('two');
+      await until('both asks held again',()=>api.held.size===2);
+      expect(api.asks).toBe(asks+2);
+      await hide(page,true);
+      await until('nothing held',()=>api.held.size===0);
+      expect(api.asks).toBe(asks+2);
+      await hide(page,false);
+      await until('both asks held on the return',()=>api.held.size===2);
+    }),30000);
+  test(engine+' polls a server that allows no condition in its preflight',()=>
+    overHttp2(engine,'authorization',async(api,page)=>{
+      await until('each read asked again',()=>api.asks>=8);
+      expect([api.held.size,api.refused]).toEqual([0,2]);
+      await api.change('two');
+      expect(api.refused).toBe(2);
+    }),30000);
+}
+
+test('an ask that follows a dropped answer is plain',()=>open(async app=>{
+  await holding(app);
+  await app.click('Note');
+  await app.answer(2,'noted');
+  await app.tagged(1,'old','"2"');
+  expect((await app.next(3)).tag).toBeUndefined();
+  await app.show({title:'one'});
+  await app.tagged(3,'noted','"3"');
+  await app.show({title:'noted'});
+  expect((await at(app,4)).tag).toBe('"3"');
+}),30000);
 
 test('a write that settles ends a hold within a second',()=>open(async app=>{
   await holding(app);
   await app.quiet(3000);
   await app.click('Note');
   await app.answer(2,'noted');
-  expect((await at(app,3)).path).toBe('/room');
+  // The ask that takes its place is plain, and the next one is held at once.
+  const {path,tag}=await at(app,3);
+  expect([path,tag]).toEqual(['/room',undefined]);
   await app.stale(1);
   await app.tagged(3,'noted','"2"');
   await app.show({title:'noted',pending:'still'});
-  await app.wait(250);
+  expect((await at(app,4)).tag).toBe('"2"');
   await app.quiet(400);
   await app.click('Note');
   await app.answer(5,'again');
   await app.quiet(500);
   await app.page.clock.runFor(100);
-  expect((await app.next(6)).tag).toBe('"2"');
+  expect((await app.next(6)).tag).toBeUndefined();
+  await app.tagged(6,'noted','"2"');
+  expect((await at(app,7)).tag).toBe('"2"');
 }),30000);
 
 test('a page out of sight holds nothing',()=>open(async app=>{

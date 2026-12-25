@@ -19,6 +19,8 @@ pub(crate) struct Census {
     pub(crate) compile_session: Option<contract::CompileSession>,
     pub(crate) additional_refusals: Vec<exact_diag::Diagnostic>,
     pub(crate) agent_manifest: bool,
+    /// A build to publish, not one of `exact dev`, installs the worker that the app declares.
+    pub(crate) offline: bool,
     pub(crate) test_hooks: bool,
     pub(crate) test_plan: Option<(Box<exact_plan::Plan>, Option<contract::WebAuth>)>,
     pub(crate) drawings: crate::drawing::Drawings,

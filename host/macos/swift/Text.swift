@@ -604,6 +604,7 @@ struct MacLabel: Hashable {
   let inset: CGPoint
   let insetSize: CGSize
   let font: NSFont
+  let smoothing: MacSmoothing
   fileprivate let source: MacLabelText
   let runs: MacInlineRuns
   var text: String { source.value }
@@ -672,7 +673,8 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
     alignment: NSTextAlignment, decoration: UInt32, spacing: Float, lineHeight: CGFloat?,
     clamp: Int, ellipsis: Bool, keepsEnd: Bool = false, whitespace: UInt32,
     paint: ExactScenePaint? = nil,
-    runs: MacInlineRuns = MacInlineRuns(), insets: NSEdgeInsets = NSEdgeInsets()
+    runs: MacInlineRuns = MacInlineRuns(), insets: NSEdgeInsets = NSEdgeInsets(),
+    smoothing: MacSmoothing = MacSmoothing()
   ) {
     let displayed = shownText(runs.joined) ?? normalizeMacWhitespace(text, whitespace: whitespace)
     let effectiveClamp = macWhitespaceIsNowrap(whitespace) ? 1 : clamp
@@ -682,7 +684,7 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
       clips: !macWhitespaceWraps(whitespace) && !(ellipsis && effectiveClamp == 1),
       ellipsis: ellipsis, keepsEnd: keepsEnd, inset: CGPoint(x: insets.left, y: insets.top),
       insetSize: CGSize(width: insets.left + insets.right, height: insets.top + insets.bottom),
-      font: font, source: MacLabelText(value: displayed), runs: runs)
+      font: font, smoothing: smoothing, source: MacLabelText(value: displayed), runs: runs)
     if label == next && lightInk == self.lightInk && darkInk == self.darkInk
       && hasInk == hasAuthoredInk && (boxPaint == nil) == (paint == nil)
     {
@@ -874,6 +876,7 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
       guard !rect.isEmpty else { return nil }
       func bitmap(_ right: CGFloat) -> CGContext? {
         let ctx = textBitmap(right, scale, colorSpace)
+        label.smoothing.apply(to: ctx)
         if label.insetSize != .zero {
           // Core Text gives us the entire unwrapped line. The bitmap counts up from the bottom.
           var clip = rect

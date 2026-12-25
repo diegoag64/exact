@@ -62,6 +62,7 @@ fn seeded_binary_with_wgsl_source_is_refused() {
 }
 
 #[test]
+#[ignore = "hourly release build of a program with the post crate"]
 fn release_post_binary_links_zero_naga_and_zero_wgsl() {
     let post_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let game_dir = post_dir.parent().unwrap();

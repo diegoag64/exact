@@ -4,8 +4,10 @@
 # a press on a locked control alone.
 # Cold JS totals 27,221 raw / 8,798 Brotli bytes against the former inline limits of 27,443 / 8,129.
 # A page that Back opens restores its focus after its first turn (LLP 1172.007.000).
+# The two reads of this page call one function, so each can start from the other's answer:
+# 823 raw / 228 Brotli bytes of the runtime (LLP 1161.001).
 [routed_state]
 document = { raw = 2036, brotli = 670 }
 loader = { raw = 690, brotli = 328 }
-runtime = { raw = 23026, brotli = 7195 }
+runtime = { raw = 23513, brotli = 7374 }
 home = { raw = 3541, brotli = 1294 }

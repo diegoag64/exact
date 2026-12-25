@@ -802,7 +802,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 let (name, args) = match cmd {
                     #[cfg(exact_mac_text_export)]
                     TextExport(..) => continue,
-                    #[cfg(all(exact_native, exact_android_frames))]
+                    #[cfg(all(exact_native, any(exact_android_frames, exact_mac_frames)))]
                     Frame(..) => continue,
                     #[cfg(any(not(exact_core_product), exact_audio_reports))]
                     SeekMedia(..) => continue,

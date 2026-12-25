@@ -443,6 +443,23 @@ A `text` with `press` needs a `role`. A `button` or `link` cannot go inside a `t
 
 A plain number, such as `font-size=14`, is the same size on every host and ignores the reader's text size. A size in `rem` follows it, where the host has one. `1rem` is the platform's body size: 16 on the web and Android, 17 on iOS and 13 on macOS, before the reader changes it. The same `rem` text is therefore smaller on a Mac, like the text of other Mac apps. To set a floor, write `font-size="max(14px, 0.875rem)"`.
 
+## Font smoothing on a Mac
+
+macOS thickens the strokes of text as it smooths them. To draw text without that, set `-webkit-font-smoothing="antialiased"` on the text or on a box around it. Set `"auto"` on a box inside to bring the thicker strokes back.
+
+```contract
+component App:
+  state note = ""
+  view:
+    column -webkit-font-smoothing="antialiased" padding=20 gap=12:
+      text "Thinner strokes"
+      input bind=note placeholder="Thinner too" aria-label="Note"
+      column -webkit-font-smoothing="auto":
+        text "As the system draws it"
+```
+
+On the web and in a macOS app this covers text, inputs, text areas and their placeholders. The titles of native macOS buttons and selects keep the system's drawing. iOS, Android, Linux and Windows accept the property and draw text the same with or without it.
+
 ## Bundled fonts
 
 A `font` declaration, outside any component, bundles a font file with the app. Name the family in `font-family`, in a style or on an element, with a fallback after it, such as a generic family: `system-ui`, `ui-sans-serif`, `sans-serif`, `ui-serif`, `serif`, `ui-monospace`, `monospace` or `ui-rounded`.

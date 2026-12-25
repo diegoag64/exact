@@ -132,6 +132,50 @@ test "empty again":
     }
 }
 
+/// `exact open` has no store for the import, so its build refuses it, as each host's does.
+#[cfg(unix)]
+#[test]
+fn an_opened_session_refuses_kept_secrets_when_it_builds() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (path, text) in [
+        (
+            "app.contract",
+            r#"component App:
+  mutation reply as shape number
+  action start:
+    send reply = load()
+  view:
+    button("Load", press=start)
+"#,
+        ),
+        (
+            "app.ts",
+            r#"import { read } from "exact:secrets"
+export const grants = "secret.keep totp.entries"
+export async function load(): Promise<number> {
+  return ((await read("totp.entries")) ?? "").length
+}
+"#,
+        ),
+    ] {
+        fs::write(tmp.path().join(path), text).unwrap();
+    }
+    let exact = |args: &[&str]| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_exact"));
+        command.current_dir(tmp.path()).args(args).output().unwrap()
+    };
+    let open = exact(&["open", "/", "--json"]);
+    exact(&["close"]);
+    let said: serde_json::Value = serde_json::from_slice(&open.stdout).unwrap();
+    assert!(!open.status.success(), "{said}");
+    let expected = match exact_js_ts_build::Tools::resolve() {
+        Ok(_) => "This host cannot load `exact:secrets`",
+        Err(_) => "EXACT_TS_TOOLS_DIR",
+    };
+    let message = said["findings"][0]["message"].as_str().unwrap();
+    assert!(message.contains(expected), "{said}");
+}
+
 #[cfg(unix)]
 #[test]
 fn hostless_answers_resume_typescript_at_each_local_call() {

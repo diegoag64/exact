@@ -156,8 +156,10 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             timeouts: mask & 16384 != 0,
             date_styles: mask & 131072 != 0,
             route_results: mask & 65536 != 0,
+            shared_answers: mask & 1024 != 0,
             send_keys: mask & 262144 != 0,
             app_http: mask & 1024 != 0,
+            app_upload: mask & 32 != 0,
             bundle_version: mask & 128 != 0,
             development: mask & 256 != 0,
             markdown_runs: mask & 512 != 0,
@@ -202,6 +204,7 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             .find(|arg| arg.starts_with("build.rustflags="))
             .unwrap();
         assert_eq!(flags.contains("exact_app_http"), selected.app_http);
+        assert_eq!(flags.contains("exact_app_upload"), selected.app_upload);
         assert!(flags.contains("exact_literal_timers"), "{flags}");
         assert_eq!(flags.contains("exact_no_functions"), !selected.functions);
         assert_eq!(flags.contains("exact_no_count_scalars"), !selected.scalars);
@@ -215,6 +218,10 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
         );
         assert_eq!(flags.contains("exact_no_live_reads"), !selected.live_reads);
         assert_eq!(flags.contains("exact_no_rereads"), !selected.rereads);
+        assert_eq!(
+            flags.contains("exact_no_shared_answers"),
+            !selected.shared_answers
+        );
         assert_eq!(flags.contains("exact_no_timeouts"), !selected.timeouts);
         assert_eq!(
             flags.contains("exact_no_date_styles"),

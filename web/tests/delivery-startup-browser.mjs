@@ -273,10 +273,10 @@ describe('cold shell', () => {
       return document;
     }});
     const options = gap && engine === 'chromium' ? {ignoreDefaultArgs:['--hide-scrollbars']} : {};
-    let using, deadline;
+    let engineBrowser, deadline;
     try {
-      using = await suiteBrowser(engine, options);
-      const page = await using.newPage({viewport:{width:500,height:700}});
+      engineBrowser = await suiteBrowser(engine, options);
+      const page = await engineBrowser.newPage({viewport:{width:500,height:700}});
       if (gap) page.setDefaultTimeout(6000);
       await page.addInitScript(observe, {
         preAdopt:!cold && baseline !== 'trunk', hold, historyGap, fakeClock, dropKeys, countScroll, countHold:countHold || observeHold,
@@ -318,7 +318,7 @@ describe('cold shell', () => {
       clearTimeout(deadline);
       nativeRequest?.(204);
       for (const reply of [...sessions, ...replies]) reply();
-      try { await using?.close(); } finally { server.stop(true); }
+      try { await engineBrowser?.close(); } finally { server.stop(true); }
     }
   }
 

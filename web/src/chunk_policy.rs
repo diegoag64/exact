@@ -209,7 +209,7 @@ pub(crate) fn policies(
                 ..Default::default()
             },
             verified_template_modules,
-            owned_worker || files.contains_key(crate::modules::PUSH_WORKER),
+            owned_worker || crate::offline::links_worker(files),
             head.0.get("script-src").map_or(&[], Vec::as_slice),
         )
         .map_err(|e| format!("The policy of {file}: {e:?}"))?;

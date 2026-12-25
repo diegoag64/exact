@@ -9,6 +9,8 @@ mod jvm;
 mod tab_back;
 #[path = "../wire/mod.rs"]
 mod wire;
+#[cfg(exact_native)]
+mod zoom;
 
 use exact_android::entries_delta::{
     decode_entries_tail, encode_entries_tail, extract_entries_with, ENTRIES_TAIL_MAGIC,

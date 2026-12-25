@@ -167,6 +167,9 @@ test "held":
   answer fetch "https://api.example.com/" with 200 {}
   fail fetch "https://api.example.com/news" times 1
   expect fetch "https://api.example.com/news" times == 1
+test "undeclared":
+  expect no requests
+  fail call "pay" as unavailable times 1
 "#,
     );
     let replies: Vec<_> = (ran.replies.iter())
@@ -182,7 +185,9 @@ test "held":
     let failures: Vec<_> = (ran.rows.iter())
         .map(|row| row["failures"].as_array().unwrap().len())
         .collect();
-    assert_eq!(failures, [0, 2, 1, 0], "{:?}", ran.rows);
+    assert_eq!(failures, [0, 2, 1, 0, 1], "{:?}", ran.rows);
+    let undeclared = ran.rows[4]["failures"][0].as_str().unwrap();
+    assert!(undeclared.contains(r#"17:3: fail call names undeclared app source "pay""#));
     let missing = ran.rows[1]["failures"][0].as_str().unwrap();
     assert!(missing.contains("No reply for GET https://api.example.com/news"));
 }
@@ -227,7 +232,7 @@ test "long state":
             ],
             "epoch": 1_772_953_199_000_i64, "zone": "America/New_York", "locale": "fr-FR",
             "stored": [[draft_key, false, "\"saved\""], [panel_key, true, "\"closed\""]],
-            "hold": true,
+            "calls": true,
         })
     );
     assert_eq!(ran.launches[1], json!({"media":[],"stored":[]}));

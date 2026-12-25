@@ -1264,6 +1264,34 @@ component App:
     }
 }
 
+#[test]
+fn only_two_resources_that_call_one_function_link_shared_answers() {
+    for (call, expected) in [("day(shown)", true), ("other(shown)", false)] {
+        let source = format!(
+            r#"source day(n: number) -> string:
+  url "https://diary.example/day"
+source other(n: number) -> string:
+  url "https://diary.example/other"
+component App:
+  state shown = 1
+  resource next = day(shown + 1) as shape string
+  resource selected = {call} as shape string
+  view:
+    text next + selected
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(crate::archive_code(&plan).shared_answers, expected);
+        for emit in [emit_uikit, emit_appkit] {
+            let mut links = emit(&plan, false, false, true, false).unwrap();
+            let marker = exact_plan::code_links::SHARED_ANSWERS;
+            assert_eq!(links.contains(marker), expected);
+            enable_plan_updates(&mut links);
+            assert_eq!(links.matches(marker).count(), 1);
+        }
+    }
+}
+
 /// `RingProgress` is not here: no native host links its computed `stroke-dasharray`.
 #[test]
 fn a_summary_card_and_a_done_mark_link_for_every_native_host() {

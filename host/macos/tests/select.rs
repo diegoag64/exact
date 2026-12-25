@@ -358,9 +358,11 @@ fn only_an_inspector_plan_links_the_native_split() {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let single = source.replace(r#" navigationSplit="split""#, "");
     for (source, inspector, scroll) in [
         (source, true, true),
         (plain.as_str(), false, true),
+        (single.as_str(), false, true),
         (static_panel.as_str(), true, false),
     ] {
         let plan = contract::compile(source).unwrap();

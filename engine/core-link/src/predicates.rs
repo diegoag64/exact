@@ -345,6 +345,48 @@ pub fn plan_paints_accent(p: &Plan) -> bool {
     })
 }
 
+/// The system colours that backgrounds name, each one plus its role in the schema. Where state
+/// decides, these are the tokens of the design and the names in the expression. A role that the
+/// design replaces or that follows the tint is no system colour.
+pub fn system_backgrounds(p: &Plan) -> std::collections::BTreeSet<u8> {
+    use exact_core_plan::{guarded_forms, literal_value, paint::PaintValue, Declaration::Paint};
+    use exact_kernel_style::style::roles;
+    let read = |p: &Plan, b: &BindingsRow, v: &Value| crate::style::parse_with_roles(p, b, v, true);
+    let _batch = crate::style::theme_batch::enter(p);
+    let mut found = Vec::new();
+    for b in p.bindings.iter() {
+        if !b.is_style(StyleId::BackgroundColor) {
+            continue;
+        }
+        if let Some(v) = literal_value(p, &b) {
+            found.extend(read(p, &b, &v));
+        } else if let Some(forms) = guarded_forms::<{ crate::STYLE_CHOICES }>(p, &b, read) {
+            found.extend(forms.into_iter().map(|(_, form)| form));
+        } else {
+            let names = exact_core_plan::theme_css_colours(p);
+            found.extend(names.filter_map(|(name, _)| read(p, &b, &Value::str(name))));
+            let mut fallback = |_: &Value, form| {
+                found.push(form);
+                Some(())
+            };
+            crate::style::open_roles(p, &b, read, &mut fallback, false);
+        }
+    }
+    let role = |declaration| match declaration {
+        Paint(op) => match op.value {
+            PaintValue::Role(role) => Some(role),
+            _ => None,
+        },
+        _ => None,
+    };
+    let system = |&role: &u8| {
+        roles::role_of(role - 1).is_some_and(|row| {
+            !row.ios.starts_with('@') && crate::style::fixed_role_pair(p, row.name).is_none()
+        })
+    };
+    found.into_iter().filter_map(role).filter(system).collect()
+}
+
 fn each_expanded(p: &Plan, b: &BindingsRow, value: &Value, check: impl Fn(&Value) -> bool) -> bool {
     use exact_kernel_style::style::metrics;
     if !b.written && value.as_str().and_then(metrics::sheet).is_some() {

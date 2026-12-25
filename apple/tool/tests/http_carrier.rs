@@ -1,6 +1,6 @@
 #![cfg(target_os = "macos")]
 //! A sent operation uses the app worker. The carrier must admit each redirect, and
-//! headers and a binary body cross URLSession unchanged both ways.
+//! headers and a binary body cross URLSession unchanged both ways. An app file goes out in part.
 use exact_apple_tool::{build, simulator::Simulator, Result};
 use serde_json::{json, Value};
 use std::{fs, io::Write, time::Duration};
@@ -16,11 +16,13 @@ const CONTRACT: &str = r#"component App:
   mutation granted as shape string
   mutation redirected as shape string
   mutation other as shape string
+  mutation filed as shape string
   mutation echoed as shape string
   action go:
     send granted = fetchText("granted")
     send redirected = fetchText("redirected")
     send other = fetchText("other")
+    send filed = sendFile("clip")
     send echoed = upload("echo")
   task start mount:
     after(100, go)
@@ -29,6 +31,7 @@ const CONTRACT: &str = r#"component App:
       text match granted { case some(t) => t, case none => "pending" }
       text match redirected { case some(t) => t, case none => "pending" }
       text match other { case some(t) => t, case none => "pending" }
+      text match filed { case some(t) => t, case none => "pending" }
       text match echoed { case some(t) => t, case none => "pending" }
 "#;
 
@@ -43,12 +46,16 @@ fn app_logic_fetches_a_granted_origin_through_url_session() -> Result<()> {
     fs::write(
         app.path().join("app.ts"),
         format!(
-            r#"export const grants = "net.fetch {origin}";
+            r#"export const grants = "net.fetch {origin}\nfs.read app:/tmp";
 import {{ fetch }} from "exact:http";
 export function fetchText(which: string): string {{
   const origin = which === "other" ? "{other}" : "{origin}";
   try {{ return fetch(origin + "/" + which); }}
   catch (e) {{ return which + "-" + (e as {{reason: string}}).reason; }}
+}}
+export function sendFile(name: string): string {{
+  const exactBodyFrom = {{ path: "app:/tmp/" + name, start: 3, end: 4099 }};
+  return fetch("{origin}/" + name, {{ method: "PUT", exactBodyFrom }}).status + " filed";
 }}
 export function upload(path: string): string {{
   const bytes = Uint8Array.from({{ length: 4098 }}, (_, i) => ((i - 1) * 31) & 255);
@@ -80,6 +87,9 @@ export function upload(path: string): string {{
     let echoed = "201 application/octet-stream true";
     let result = (|| -> Result<_> {
         device.install(&product)?;
+        let clip: Vec<u8> = (0..5000u32).map(|i| (i * 7) as u8).collect();
+        let container = device.documents(&product)?.join("../tmp");
+        fs::write(container.join("clip"), &clip)?;
         let file = &format!("{name}.json");
         let pid = device.start(&product, &["--tree", file, "--main-stall-probe", echoed])?;
         let mut request = server.accept("/granted");
@@ -93,8 +103,12 @@ export function upload(path: string): string {{
             "HTTP/1.1 302 Found\r\nLocation: {}/denied\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             other.origin
         ).unwrap();
+        let mut filed = server.accept("/clip");
+        let part = &server.received[2]["body"];
+        assert!(*part == json!(clip[3..4099]), "the part arrived changed");
+        server::Server::answer(&mut filed, 200, b"");
         let mut echo = server.accept("/echo");
-        let body: Vec<u8> = serde_json::from_value(server.received[2]["body"].clone()).unwrap();
+        let body: Vec<u8> = serde_json::from_value(server.received[3]["body"].clone()).unwrap();
         let head = "HTTP/1.1 201 Created\r\nContent-Type: application/octet-stream";
         write!(echo, "{head}\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
         echo.write_all(&body).unwrap();
@@ -112,11 +126,12 @@ export function upload(path: string): string {{
         "fetched",
         "redirected-outside_grant",
         "other-outside_grant",
+        "200 filed",
         echoed,
     ] {
         assert!(nodes.iter().any(|node| node["text"] == text), "{tree}");
     }
-    let put = &server.received[2];
+    let put = &server.received[3];
     assert_eq!(put["method"], "PUT");
     for header in [["authorization", "Bearer t"], ["x-trace", "abc"]] {
         assert!(

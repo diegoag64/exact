@@ -552,3 +552,101 @@ fn a_private_drawing_worker_pins_the_selected_data_directory() {
     assert_ne!(first, second);
     assert!(first.starts_with(&target) && second.starts_with(&target));
 }
+
+/// Make crates of `f` that Cargo builds. The carrier and the data crate share a data seam.
+fn buildable(f: &Fixture) {
+    let file = |path: PathBuf, text: &str| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let manifest = |name: &str, seam: &str| {
+        let seam = format!("[dependencies.exact-data-seam]\npath = \"{seam}\"\n");
+        let package = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n");
+        format!("{package}edition = \"2021\"\n{seam}")
+    };
+    let toolchain = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rust-toolchain.toml");
+    fs::copy(toolchain, f.tree.join("rust-toolchain.toml")).unwrap();
+    file(f.tree.join("Cargo.toml"), "[workspace]\n");
+    file(f.tree.join("kernel/tables/schema.json"), "{}");
+    let seam = "[package]\nname = \"exact-data-seam\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    file(f.tree.join("data/seam/Cargo.toml"), seam);
+    file(f.tree.join("data/seam/src/lib.rs"), "");
+    let carrier = f.tree.join("engine/carrier");
+    file(
+        carrier.join("Cargo.toml"),
+        &manifest("exact-engine-carrier", "../../data/seam"),
+    );
+    file(
+        carrier.join("src/lib.rs"),
+        r#"pub mod source {
+    pub struct Of<T>(std::marker::PhantomData<T>);
+    impl<T> Of<T> {
+        pub fn new() -> Self { Self(std::marker::PhantomData) }
+        pub fn make(&self, source: T) -> T { source }
+    }
+}
+pub fn serve(source: impl Fn() -> bool) {
+    let caught = std::panic::catch_unwind(|| panic!()).is_err();
+    println!("debug {}, caught {caught}", source());
+}
+"#,
+    );
+    file(
+        f.data.join("Cargo.toml"),
+        &(manifest("app-data", "../../tree/data/seam")
+            + "[dependencies.shared]\npath = \"../shared\"\n"),
+    );
+    file(
+        f.data.join("src/lib.rs"),
+        "#[allow(non_upper_case_globals)]\npub const AppData: AppData = || cfg!(debug_assertions);\npub type AppData = fn() -> bool;\n",
+    );
+}
+
+fn worker(f: &Fixture, sdk: &Path, release: bool) -> Result<PathBuf, String> {
+    let (root, supply) = (f.root.join("queries"), Supply::SdkAndApp);
+    built_queries(&f.data, "app-data", "AppData", sdk, &root, supply, release)
+}
+
+#[test]
+fn a_release_has_an_optimized_worker_that_survives_a_panic() {
+    let f = Fixture::new("release");
+    buildable(&f);
+    let said = |release| {
+        let exe = worker(&f, &f.tree, release).unwrap();
+        String::from_utf8(Command::new(exe).output().unwrap().stdout).unwrap()
+    };
+    let (dev, release) = ("debug true, caught true\n", "debug false, caught true\n");
+    assert_eq!([false, true, false].map(said), [dev, release, dev]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_sdk_behind_a_link_is_one_sdk() {
+    let f = Fixture::new("link");
+    buildable(&f);
+    let root = f.root.canonicalize().unwrap();
+    for link in ["link", "other"] {
+        std::os::unix::fs::symlink(&f.tree, root.join(link)).unwrap();
+    }
+    let edit = |file: &Path, from: &str, to: &str| {
+        let text = fs::read_to_string(file).unwrap();
+        fs::write(file, text.replace(from, to)).unwrap();
+    };
+    let (data, shared) = (f.data.join("Cargo.toml"), f.shared.join("Cargo.toml"));
+    edit(&data, "../../tree", "../../link");
+    for sdk in ["link", "tree"] {
+        worker(&f, &root.join(sdk), false).unwrap();
+    }
+    let seam =
+        "[dependencies.exact-data-seam]\npath = \"../../link/data/seam\"\n[dependencies.leaf]";
+    edit(&shared, "[dependencies.leaf]", seam);
+    worker(&f, &f.tree, false).unwrap();
+
+    // Cargo takes two paths to one crate for two crates.
+    edit(&shared, "../../link", "../../other");
+    let refused = worker(&f, &f.tree, false).unwrap_err();
+    let shared = shared.canonicalize().unwrap();
+    assert!(refused.contains(shared.to_str().unwrap()), "{refused}");
+    let write = format!("path = {:?}", root.join("link/data/seam"));
+    assert!(refused.contains(&write), "{refused}");
+}

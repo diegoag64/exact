@@ -519,7 +519,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                 .any(|code| selection::literal_string(plan, code) == Some(name))
     };
     let arrangement = hatch("arranged-panes");
-    let inspector = !plan.route_inspectors.is_empty();
+    let inspector = selection::attached_inspectors(plan);
     let keyboard_reader = exact_core_plan::geometry_keyboard(plan);
     let owner_keyboard = inspector
         || insets.routed
@@ -730,6 +730,7 @@ class RouteStack: UINavigationController {
   }
 }
 "#] else "typealias RouteStack = UINavigationController\n";
+        hooks.route_zoom => [include_str!("../../../swift/RouteZoom.swift")];
         route_bar => [include_str!("../../../panes/RouteBar.swift")]
             else "typealias WindowScreen = LaunchScreen\n";
         policy.edge_bar && hooks.window_host && hooks.scroll => [include_str!("../../../swift/ScrollEdgeBar.swift")];
@@ -1196,6 +1197,13 @@ pub(crate) fn attach_effect_hosts(
     } else if !canvas {
         hooks.vector_colours = exact_vector::uikit_system_colors(plan);
     }
+    if !canvas && reloadable {
+        hooks.background_colours = crate::build::system_colours::all();
+    } else if !canvas {
+        hooks.background_colours = exact_core_link::system_backgrounds(plan);
+    }
+    let background = !hooks.background_colours.is_empty();
+    sources.swift(background, "accent/SystemBackground");
     let accent = enabled(exact_core_link::plan_paints_accent);
     sources.swift(accent, "accent/AccentPaint");
     hooks.alpha_shadow = enabled(exact_core_link::plan_uses_alpha_shadow);

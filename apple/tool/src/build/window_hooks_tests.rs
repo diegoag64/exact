@@ -796,6 +796,7 @@ fn development_templates_link_the_native_effects_a_stamped_plan_can_use() {
         "BoxShadowHost.swift",
         "TransformHost.swift",
         "TransitionTiming.swift",
+        "SystemBackground.swift",
         "AccentPaint.swift",
     ];
     let readers = |plan: &exact_plan::Plan, canvas, resident, dynamic_core| {

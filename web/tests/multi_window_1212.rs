@@ -1,7 +1,7 @@
 //! End-to-end Web publication, P9 zero-cost, cross-tab auth-fence, foldable CSS,
 //! `openWindow`, `<a target rel>`, and embedded history-mode checks for `LLP 1212.000`.
 
-use exact_static_web::route_embed::{embed_adapter, shadow_css, HistoryMode};
+use exact_static_web::route_embed::{embed_adapter, light_scope_css, shadow_css, HistoryMode};
 use std::path::PathBuf;
 
 fn build_site(name: &str, src: &str) -> (tempfile::TempDir, String) {
@@ -534,6 +534,11 @@ fn embedded_memory_and_hash_history_adapters_and_shadow_css_isolate_host_page() 
     assert!(css.contains(":host{margin:0}"));
     assert!(css.contains("@container (min-width:600px)"));
     assert!(!css.contains(":root"));
+
+    let fixed = "html{color-scheme:dark}";
+    assert!(shadow_css(fixed).contains(":host{color-scheme:dark;color:CanvasText}"));
+    assert!(light_scope_css("app", fixed).contains(":scope{color-scheme:dark;color:CanvasText}"));
+    assert!(!shadow_css("html{color-scheme:light dark}").contains(":host{color-scheme"));
 }
 
 #[test]

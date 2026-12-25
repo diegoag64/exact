@@ -12,6 +12,8 @@ use crate::frame::{Frame, Picture, Rect};
 use crate::keys::{chord_matches, Held, Key, Keys};
 use crate::paint::{field_value, paint_with, scroll_limit, Control, Effect, Painted, View};
 use crate::remote::{nearest, Direction};
+#[cfg(feature = "hints")]
+pub use exact_core_engine::terminal_menus::Binding;
 use exact_core_engine::{Capability, CoreEngine, HostInputs, TerminalCompanion};
 pub use exact_core_engine::{ExactApp, TerminalNodeMeta};
 use exact_core_plan::{Admitted, IntoPlan, Links, StyleColumn};
@@ -1138,15 +1140,18 @@ impl<
             })
     }
 
+    /// The hint of `opener`, while both can be shown.
+    #[cfg(any(feature = "desktop", feature = "hints"))]
+    pub fn hint(&self, opener: u32) -> Option<exact_core_engine::terminal_menus::Binding> {
+        self.companion.hint_binding(&self.snapshot, opener, |n| {
+            self.navigation.covered(&self.snapshot, n)
+        })
+    }
+
     /// Show the hint of `opener`, or none. The presenter owns the delay.
     #[cfg(feature = "desktop")]
     pub(crate) fn show_hint(&mut self, opener: Option<u32>) {
-        let hint = opener.and_then(|node| {
-            self.companion.hint_binding(&self.snapshot, node, |n| {
-                self.navigation.covered(&self.snapshot, n)
-            })
-        });
-        let hint = hint.map(Box::new);
+        let hint = opener.and_then(|node| self.hint(node)).map(Box::new);
         if self.menus.hint != hint {
             self.menus.hint = hint;
             self.project_panes();

@@ -1223,6 +1223,96 @@ fn pending_button_symbols_keep_their_estimated_size() {
     );
 }
 
+/// The image's rectangle in a column or row of 400 × 60 that stretches its items.
+fn stretched_image(
+    column: bool,
+    source: &str,
+    given: &[(StylePropId, StyleValue)],
+) -> (exact_core::CoreSession, SlotId) {
+    use exact_core::{scene_delta::StringProperty::ImageSource, style_ir::FlexDirection};
+    let mut s = SessionInputs::from(1).session();
+    s.set_layout_driver(Some(crate::driver_all_without_inline()));
+    let img = s
+        .turn(|t| {
+            let space = Constraints::new(400 * 64, 60 * 64);
+            let root = t.layout_node("", None, LayoutKind::Container, space, Default::default())?;
+            let none = Constraints::default();
+            let parent = t.layout_node(
+                "",
+                Some(root),
+                LayoutKind::Container,
+                none,
+                Default::default(),
+            )?;
+            let img = t.layout_node(
+                "",
+                Some(parent),
+                LayoutKind::Image,
+                none,
+                Default::default(),
+            )?;
+            let direction = if column {
+                FlexDirection::Column
+            } else {
+                FlexDirection::Row
+            };
+            for (id, prop, value) in [
+                (
+                    parent,
+                    StylePropId::DISPLAY,
+                    StyleValue::Display(exact_core::style_ir::Display::Flex),
+                ),
+                (
+                    parent,
+                    StylePropId::FLEX_DIRECTION,
+                    StyleValue::FlexDirection(direction),
+                ),
+                (parent, StylePropId::WIDTH, StyleValue::Length(400 * 64)),
+                (parent, StylePropId::HEIGHT, StyleValue::Length(60 * 64)),
+            ] {
+                t.set_style_value(id, prop, Some(StyleOperand::Value(value)))?;
+            }
+            for (prop, value) in given {
+                t.set_style_value(img, *prop, Some(StyleOperand::Value(*value)))?;
+            }
+            t.set_string_property(img, ImageSource, source)?;
+            Ok(img)
+        })
+        .unwrap();
+    s.turn(|t| t.set_intrinsic_size(img, Some((12., 16.))))
+        .unwrap();
+    (s, img)
+}
+
+#[test]
+fn a_symbol_keeps_its_size_where_its_container_stretches() {
+    use exact_core::scene_delta::StringProperty::ImageSource;
+    let size = |s: &exact_core::CoreSession, id| {
+        let r = s.layout_output(id).unwrap().rect;
+        (r.width / 64, r.height / 64)
+    };
+    for column in [true, false] {
+        let (mut s, img) = stretched_image(column, "symbol:back", &[]);
+        assert_eq!(size(&s, img), (12, 16), "column {column}");
+        let picture = if column { (400, 533) } else { (45, 60) };
+        s.turn(|t| t.set_string_property(img, ImageSource, "/a.png"))
+            .unwrap();
+        assert_eq!(size(&s, img), picture, "column {column}");
+        s.turn(|t| t.set_string_property(img, ImageSource, "symbol:back"))
+            .unwrap();
+        assert_eq!(size(&s, img), (12, 16), "column {column}");
+    }
+    let grow = StyleValue::Factor(1f32.to_bits());
+    let (s, img) = stretched_image(false, "symbol:back", &[(StylePropId::FLEX_GROW, grow)]);
+    assert_eq!(size(&s, img), (400, 60));
+    let width = StyleValue::Length(24 * 64);
+    let (s, img) = stretched_image(false, "symbol:back", &[(StylePropId::WIDTH, width)]);
+    assert_eq!(size(&s, img), (24, 32));
+    let edge = StyleValue::Length(8 * 64);
+    let (s, img) = stretched_image(false, "symbol:back", &[(StylePropId::PADDING, edge)]);
+    assert_eq!(size(&s, img), (28, 32));
+}
+
 #[cfg(exact_host_appkit)]
 #[test]
 fn appkit_uses_the_last_reported_face_until_the_next_measurement() {

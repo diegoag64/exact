@@ -121,6 +121,9 @@ pub struct ColourScope {
     pub dark: Option<bool>,
     pub accent: ScopeColor,
     pub caret: ScopeColor,
+    /// AppKit reads one plus the kernel's `FontSmoothing`. Zero inherits.
+    #[cfg(any(not(exact_core_product), exact_font_smoothing, exact_core_dynamic))]
+    pub smoothing: u32,
 }
 
 impl PaintInputs<'_> {
@@ -134,10 +137,14 @@ impl PaintInputs<'_> {
         let caret = self.caret_color.unwrap_or(ScopeColor::Inherit);
         let scoped =
             dark.is_some() || accent != ScopeColor::Inherit || caret != ScopeColor::Inherit;
+        #[cfg(any(not(exact_core_product), exact_font_smoothing, exact_core_dynamic))]
+        let scoped = scoped || self.font_smoothing != 0;
         scoped.then_some(ColourScope {
             dark,
             accent,
             caret,
+            #[cfg(any(not(exact_core_product), exact_font_smoothing, exact_core_dynamic))]
+            smoothing: self.font_smoothing,
         })
     }
 }
@@ -203,6 +210,8 @@ pub struct PaintInputs<'a> {
     pub color_scheme: Option<u8>,
     pub accent_color: Option<ScopeColor>,
     pub caret_color: Option<ScopeColor>,
+    #[cfg(any(not(exact_core_product), exact_font_smoothing, exact_core_dynamic))]
+    pub font_smoothing: u32,
     pub glass_tint: Option<[u32; 2]>,
     pub press_opacity: Option<f32>,
     pub press_opacity_to: Option<f32>,
@@ -347,6 +356,8 @@ impl PaintOp {
     )
     .unwrap_or_default());
     scalar!(color_scheme, ColorScheme, Fit, |n| Some(n as u8));
+    #[cfg(any(not(exact_core_product), exact_font_smoothing, exact_core_dynamic))]
+    scalar!(font_smoothing, FontSmoothing, Fit, identity);
 
     pub fn z_index(value: Option<i32>) -> Self {
         Self::new(
@@ -1048,8 +1059,9 @@ fn bind<const ROWS: u32, const DYNAMIC: bool, const OPEN_FILTERS: bool>(
 fn dynamic_paint<const ROWS: u32>(p: &Plan, b: &BindingsRow) -> bool {
     use crate::support::Lower::{Paint, PlaceholderColour};
     use crate::{vocab::StyleId, BindingKey};
-    // A build tool admits AppKit plans from a table that calls the cursor metadata.
+    // A build tool admits AppKit plans from a table that calls these metadata.
     (b.is_style(StyleId::Cursor)
+        || b.is_style(StyleId::FontSmoothing)
         || matches!(
             crate::support::binding(b.kind, b.id),
             Some(Paint(_) | PlaceholderColour)

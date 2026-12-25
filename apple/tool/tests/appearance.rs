@@ -7,6 +7,8 @@ mod hourly;
 mod progressive_blur;
 #[path = "appearance/solid_direct_corner_radius.rs"]
 mod solid_direct_corner_radius;
+#[path = "appearance/system_background.rs"]
+mod system_background;
 use exact_apple_tool::{
     build::{self, Options},
     root,

@@ -16,6 +16,7 @@ final class SceneBoxView: NSView {
     return super.hitTest(point)
   }
   var headerFace = MacHeaderFace()
+  var childContainer: NSView?
   let isPressable = false, isFocusableNode = false, listensKey = false
   let pointerTarget = MacPointerTarget()
   let hitSlop = NSEdgeInsets()

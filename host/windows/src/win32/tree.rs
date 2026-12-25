@@ -395,6 +395,9 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                 BSTR::from(parts.collect::<Vec<_>>().join(": ")).into()
             }
             UIA_NamePropertyId => BSTR::from(e.name.as_str()).into(),
+            UIA_FullDescriptionPropertyId if !e.description.is_empty() => {
+                BSTR::from(e.description.as_str()).into()
+            }
             UIA_AcceleratorKeyPropertyId => match &e.keys {
                 Some(keys) => BSTR::from(keys.as_str()).into(),
                 None => VARIANT::default(),
@@ -757,6 +760,10 @@ fn raise(root: &ComObject<Root>, active: bool, listening: bool) {
         let words = |s: &str| VARIANT::from(BSTR::from(s));
         if p.name != e.name {
             turned(UIA_NamePropertyId, words(&p.name), words(&e.name));
+        }
+        if p.description != e.description {
+            let (from, to) = (words(&p.description), words(&e.description));
+            turned(UIA_FullDescriptionPropertyId, from, to);
         }
         if let (Some(from), Some(to)) = (&p.value, &e.value) {
             // The editor reports what a person types in it.

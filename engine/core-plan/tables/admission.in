@@ -39,7 +39,6 @@ admission! {
         Decorations,
         AtomFaces,
         KeepMounted,
-        NavigationSource,
         NavigationInitialDetent,
         NavigationHistory,
         TypeSelect,

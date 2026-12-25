@@ -626,6 +626,7 @@ fn compile_module(
     plan: &exact_plan::Plan,
     map: &contract::SourceMap,
     build: Option<crate::cli::AppBuilder>,
+    hostless: bool,
 ) -> Result<Module, String> {
     use exact_js_ibex_compile::{compile_app_entry, AppEntry};
 
@@ -656,14 +657,21 @@ fn compile_module(
         .ok_or("missing TypeScript declarations for app.ts")?;
     let sources =
         exact_core_plan::app_sources(declarations.widget_sources.as_ref().unwrap_or(plan));
+    let secrets = hostless
+        .then(|| -> Result<_, String> {
+            Ok(crate::cli::ReservedSecrets {
+                auth: contract::Manifest::read(app)?.auth()?.map(|a| a.secret),
+                headers: header_secrets(plan),
+            })
+        })
+        .transpose()?;
     let bytes = (build.typescript)(crate::cli::TypeScriptInput {
         app,
         declarations: &declarations.text,
         sources: &sources,
         settings,
         api_bases: map.api_bases(),
-        auth_secret: contract::Manifest::read(app)?.auth()?.map(|a| a.secret),
-        header_secrets: header_secrets(plan),
+        secrets,
     })
     .map_err(|e| format!("compile app.ts {reason}: {e}"))?;
     Ok(Module::TypeScript(bytes))
@@ -697,7 +705,7 @@ impl crate::startup::SuiteBuild {
         faults: Option<&Faults>,
         mode: CompileMode,
     ) -> Result<Option<ModuleWorker>, String> {
-        let compile = || compile_module(app, plan, map, self.bundle);
+        let compile = || compile_module(app, plan, map, self.bundle, hostless(faults, mode));
         let module = match &self.cache {
             Some(cell) => cell.get_or_init(compile).clone()?,
             None => compile()?,
@@ -716,6 +724,12 @@ impl crate::startup::SuiteBuild {
     }
 }
 
+/// Whether an authored test or the verifier's walk runs the script, and so answers its HTTP
+/// requests and keeps its secrets.
+fn hostless(faults: Option<&Faults>, mode: CompileMode) -> bool {
+    faults.is_some() || matches!(mode, CompileMode::Verification)
+}
+
 /// In an authored test the test answers what the script requests. The verifier withholds
 /// each HTTP reply, as it does for a Contract source.
 fn script_worker(
@@ -728,7 +742,7 @@ fn script_worker(
     let config = exact_js_api::EngineConfig::default();
     let thread = "exact-test-ibex";
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    if _faults.is_some() || matches!(_mode, CompileMode::Verification) {
+    if hostless(_faults, _mode) {
         use exact_js_ibex::carrier::{HostlessReplies, LocalRequest};
         let mut names = HashMap::new();
         for m in crate::test_faults::imported_modules(plan) {

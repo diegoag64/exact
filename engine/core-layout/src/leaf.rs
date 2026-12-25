@@ -778,6 +778,7 @@ impl super::CoreLayoutDriver {
         }
         if let Some(key) = key {
             self.refresh_leaf(id, key);
+            self.restyle_slot(id)?;
         } else if kind == Image {
             self.mark_button_dirty(id);
         }

@@ -138,6 +138,7 @@ fn binding(p: &Plan, kind: Option<NodeType>, b: &Binding) -> bool {
                 | SemanticTag
                 | ViewportFit
                 | NavigationScroll
+                | NavigationSource
                 | NavigationBar
                 | NavigationKey
                 | NavigationBack

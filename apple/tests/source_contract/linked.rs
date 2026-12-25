@@ -244,7 +244,39 @@ fn every_app_links_what_the_applier_calls() {
     let mut files = BTreeMap::new();
     swift(root, root, &mut files);
     let build = build_source(root);
-    assert_eq!(unlinked(&files, &build), [] as [&str; 0]);
+    // One reading of the sources answers for all lines of its kind.
+    let with = |lines: &[&str]| {
+        let mut used = files.clone();
+        let app = used.get_mut("swift/App.swift").unwrap();
+        lines.iter().for_each(|line| app.push_str(line));
+        unlinked(&used, &build)
+    };
+    let allowed = [
+        "NSLog(\"settleFields() failed\")\n",
+        "#if HOVER\nvar hover: SceneHover?\n#endif\n",
+        "func cover(_ viewportCover: Bool) { if viewportCover {} }\n",
+        "#if CANVAS\n#elseif FIELD\nsettleFields()\n#endif\n",
+    ];
+    assert_eq!(with(&allowed), [] as [&str; 0]);
+
+    // A type, a method and a property, each outside the condition that links its file.
+    let (names, lines): (Vec<_>, Vec<_>) = [
+        ("FieldChangeDraft", "var draft: FieldChangeDraft?\n"),
+        ("settleFields", "settleFields()\n"),
+        ("viewportCover", "if self.viewportCover {}\n"),
+        ("viewportCover", "if self?.viewportCover == true {}\n"),
+        ("rect", "let box = rect(view)\n"),
+        ("settleFields", "open(\"exact3:///\"); settleFields()\n"),
+        ("settleFields", "#if FIELD\n#else\nsettleFields()\n#endif\n"),
+    ]
+    .into_iter()
+    .unzip();
+    let found = with(&lines);
+    let found: Vec<_> = found
+        .iter()
+        .map(|one| one.split([' ', ',']).nth(1).unwrap())
+        .collect();
+    assert_eq!(found, names);
 
     // A stand-in that only apps with scroll reports link is no definition for the others.
     let stand_in =
@@ -262,33 +294,4 @@ fn every_app_links_what_the_applier_calls() {
         matches!(&found[..], [one] if one.contains("syncListSelection")),
         "{found:?}"
     );
-
-    // A type, a method and a property, each outside the condition that links its file.
-    for (name, line) in [
-        ("FieldChangeDraft", "var draft: FieldChangeDraft?\n"),
-        ("settleFields", "settleFields()\n"),
-        ("viewportCover", "if self.viewportCover {}\n"),
-        ("viewportCover", "if self?.viewportCover == true {}\n"),
-        ("rect", "let box = rect(view)\n"),
-        ("settleFields", "open(\"exact3:///\"); settleFields()\n"),
-        ("settleFields", "#if FIELD\n#else\nsettleFields()\n#endif\n"),
-    ] {
-        let mut used = files.clone();
-        used.get_mut("swift/App.swift").unwrap().push_str(line);
-        let found = unlinked(&used, &build);
-        assert!(
-            matches!(&found[..], [one] if one.contains(name)),
-            "{found:?}"
-        );
-    }
-    for line in [
-        "NSLog(\"settleFields() failed\")\n",
-        "#if HOVER\nvar hover: SceneHover?\n#endif\n",
-        "func cover(_ viewportCover: Bool) { if viewportCover {} }\n",
-        "#if CANVAS\n#elseif FIELD\nsettleFields()\n#endif\n",
-    ] {
-        let mut used = files.clone();
-        used.get_mut("swift/App.swift").unwrap().push_str(line);
-        assert_eq!(unlinked(&used, &build), [] as [&str; 0]);
-    }
 }

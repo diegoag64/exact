@@ -1442,10 +1442,10 @@ fn interestfor_requires_host_tooltip_presentation() {
 "#,
     );
     let path = app.0.join("app.contract");
-    for target in ["web", "macos", "linux"] {
+    for target in ["web", "macos", "linux", "windows"] {
         contract::compile_path_ported_for_target(&path, target).unwrap();
     }
-    for target in ["ios", "android", "windows"] {
+    for target in ["ios", "android"] {
         let errors = contract::compile_path_ported_for_target(&path, target)
             .err()
             .unwrap();

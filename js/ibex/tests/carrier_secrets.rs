@@ -2,7 +2,7 @@
 //! reads only while an export runs, changes only in an action's `send`, and stale changes
 //! refused (LLP 1172.009.000 D1–D3).
 use exact_engine_api::{reply_authority::ReplyEpoch, Call, CapabilityInfo, Reply};
-use exact_js_api::EngineConfig;
+use exact_js_api::{EngineConfig, JsEngine};
 use exact_js_ibex::capsec_secrets::SecretStore;
 use exact_js_ibex::carrier::LocalCall;
 use exact_js_ibex::IbexAppCarrier;
@@ -92,7 +92,8 @@ async function guarded() {
     try { await read("vault.key"); return "read"; } catch (e) { return why(e); }
 }
 async function sneak() {
-    try { await write("totp.entries", "[]"); return "written"; } catch (e) { return why(e); }
+    const key = "JBSWY3DPEHPK3PXP";
+    try { await write("totp.entries", key); return "written"; } catch (e) { return why(e) + " " + key; }
 }
 export { count, add, clear, huge, other, guarded, sneak };"#;
 
@@ -196,8 +197,11 @@ fn module_evaluation_reads_nothing_and_a_send_changes_the_store() {
 #[test]
 fn an_export_no_action_sends_changes_nothing() {
     let (mut carrier, store) = carrier();
-    assert_eq!(call(&mut carrier, "count", "sneak", vec![]), "denied");
-    assert_eq!(call(&mut carrier, "add", "sneak", vec![]), "denied");
+    // The answer holds the value, which a denied write does not record.
+    let denied = "denied JBSWY3DPEHPK3PXP";
+    assert_eq!(call(&mut carrier, "count", "sneak", vec![]), denied);
+    assert_eq!(call(&mut carrier, "add", "sneak", vec![]), denied);
+    assert_eq!(call(&mut carrier, "count", "huge", vec![]), "denied");
     assert_eq!(send(&mut carrier, "add"), "added:1");
     let before = *store.operations.lock().unwrap();
     assert_eq!(
@@ -257,7 +261,8 @@ fn a_host_without_a_store_refuses_the_module() {
 
 /// `edit(kind)` reads the entries, waits for a local operation, and then changes them or
 /// returns what it read. `slip` throws what it wrote before its first `await`. `note(kind)`
-/// writes a key, waits, and logs the key before or after the wait or writes again.
+/// writes a key, waits, and logs the key before or after the wait or writes again. `spill`
+/// logs what it wrote and throws an error that does not hold it.
 const WAITING: &str = r#"import { read, write } from "exact:secrets";
 let finish;
 async function edit(kind) {
@@ -268,6 +273,11 @@ async function edit(kind) {
     try { await write("totp.entries", kind); return "written"; } catch (e) { return e.code; }
 }
 function slip(key) { write("totp.entries", key); throw Error("no room for " + key); }
+async function spill(key) {
+    await write("totp.entries", key);
+    console.log("kept", key);
+    throw Error("no room");
+}
 async function note(kind) {
     const key = ["JBSWY3DP", "EHPK3PXP"].join("");
     const wrote = write("totp.entries", key);
@@ -284,14 +294,14 @@ function __exactLocalPump() {
     finish();
     return true;
 }
-export { edit, slip, note, __exactLocalPump };"#;
+export { edit, slip, spill, note, __exactLocalPump };"#;
 
 fn waiting_carrier() -> (IbexAppCarrier, Arc<Store>) {
     let mut b = PlanBuilder::new(0, 0);
     let text = b.primitive(TypeKind::String);
     let maybe = b.option(text);
     let none = b.constant(&Value::Option(None));
-    for name in ["edit", "slip", "note"] {
+    for name in ["edit", "slip", "spill", "note"] {
         b.source(name, &[text], text);
         let slot = b.slot(name, maybe, none);
         let target = b.mutation(name, slot, text);
@@ -309,7 +319,8 @@ fn waiting_carrier() -> (IbexAppCarrier, Arc<Store>) {
     let probe = ("probe", "local/probe");
     b.module(wait, probe, "wait", true, false, "", "", "");
     let range = WAITING.rfind("export {").unwrap()..WAITING.len();
-    let names = ["edit", "slip", "note", "__exactLocalPump"].map(|n| (n.to_owned(), n.to_owned()));
+    let names = ["edit", "slip", "spill", "note", "__exactLocalPump"];
+    let names = names.map(|n| (n.to_owned(), n.to_owned()));
     let input = exact_js_ibex_compile::BundleInput::admit(WAITING, range.clone(), &names)
         .unwrap()
         .with_secrets();
@@ -412,6 +423,28 @@ fn a_local_call_that_logs_a_kept_value_is_refused() {
     drop(start(&carrier, "note", "early"));
     let next = start(&carrier, "note", "quiet");
     assert_eq!(finish(next), Ok("noted".into()));
+}
+
+/// The failure is all a failed call delivers. Its lines reach neither the fault nor the next
+/// call's record, so they are not searched.
+#[test]
+fn a_failed_call_drops_the_console_lines_that_hold_a_kept_value() {
+    let (mut carrier, _) = waiting_carrier();
+    let key = "JBSWY3DPEHPK3PXP";
+    let local = start(&carrier, "spill", key).take_reply().unwrap();
+    let call = issued("spill", "spill", vec![Value::str(key)]);
+    let whole = carrier.answer(&call, call.capability.kind());
+    for reply in [local, whole] {
+        let why = text(reply).unwrap_err();
+        assert!(why.contains("no room") && !why.contains(key), "{why}");
+    }
+    let source = r#"export const next = () => { console.log("next"); return "ok"; };"#;
+    let module = exact_js_ibex_compile::compile_module("next.ts", source).unwrap();
+    let next = carrier
+        .engine_mut()
+        .call_stateless(&module, "next", &[], None)
+        .unwrap();
+    assert_eq!(next.console_lines, ["[log] next"]);
 }
 
 #[test]

@@ -82,11 +82,6 @@ unsafe fn close(window: Window) -> Result<()> {
     Ok(())
 }
 
-unsafe fn area(window: &Window, name: &str) -> RECT {
-    let element = until(name, || window.find(name));
-    element.CurrentBoundingRectangle().unwrap()
-}
-
 /// Every name in reading order, as a screen reader walks to it. A window that UI Automation finds
 /// in two places gives a tree without an end.
 unsafe fn read(window: &Window) -> Result<Vec<String>> {
@@ -518,27 +513,6 @@ unsafe fn browser(window: &Window, name: &str) -> HWND {
     let inner = below(outer, None, windows_core::w!("Chrome_WidgetWin_1"));
     assert!(IsChild(window.hwnd, inner).as_bool());
     inner
-}
-
-/// Post a key, given with its scan code, to one window. No other window can get it.
-unsafe fn key(to: HWND, (key, scan): (usize, isize)) -> Result<()> {
-    let down = 1 | scan << 16;
-    PostMessageW(Some(to), WM_KEYDOWN, WPARAM(key), LPARAM(down))?;
-    PostMessageW(Some(to), WM_KEYUP, WPARAM(key), LPARAM(down | 3 << 30))
-}
-
-/// Whether the app's own window has the keyboard, as its thread has it.
-unsafe fn keyboard(window: &Window) -> Option<()> {
-    let mut process = 0;
-    let thread = GetWindowThreadProcessId(window.hwnd, Some(&mut process));
-    // Zero would ask about the window that the signed-in person uses.
-    assert!(thread != 0 && process == GetProcessId(*window.process.0));
-    let mut info = GUITHREADINFO {
-        cbSize: size_of::<GUITHREADINFO>() as u32,
-        ..Default::default()
-    };
-    GetGUIThreadInfo(thread, &mut info).ok()?;
-    (info.hwndFocus == window.hwnd).then_some(())
 }
 
 #[test]

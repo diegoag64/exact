@@ -6,6 +6,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.RenderNode
 import kotlin.math.ceil
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -116,7 +117,7 @@ internal class ExactPredictiveBackRenderer(
         canvas.translate(pbFrame.outgoingTxPx, pbFrame.outgoingTyPx)
         canvas.scale(pbFrame.outgoingScale, pbFrame.outgoingScale, pbFrame.pivotXPx, pbFrame.pivotYPx)
         val radius = pbFrame.cornerRadiusPx
-        clipRect.set(0f, 0f, wPx, hPx)
+        clipRect.set(0f, 0f, min(wPx, pbFrame.outgoingWidthPx), min(hPx, pbFrame.outgoingHeightPx))
         if (radius > 0.5f) {
             clipPath.reset()
             clipPath.addRoundRect(clipRect, radius, radius, Path.Direction.CW)
@@ -133,7 +134,7 @@ internal class ExactPredictiveBackRenderer(
             } finally {
                 rn.endRecording()
             }
-            rn.alpha = 1f
+            rn.alpha = pbFrame.outgoingAlpha
             canvas.drawRenderNode(rn)
             val packedAbs = ExactPredictiveBack.absOriginPx(scene, node.id, density)
             exitHasSnapshot = true

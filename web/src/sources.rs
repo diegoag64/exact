@@ -759,6 +759,9 @@ pub(crate) fn wire(
         runtime = runtime.replace("prepared=view()", "$settled();prepared=view()");
         runtime += &crate::events::compact_script(&current);
     }
+    if plan.shares_answers() {
+        runtime = share_answers(plan, runtime, !asked.is_empty())?;
+    }
     if !extended {
         if !has_record(plan) {
             replace_section(&mut runtime, "function field(", "function snapshot(", "")?;
@@ -772,6 +775,63 @@ pub(crate) fn wire(
             "row.decode(entry.mutation===undefined||!sourcePointers[entry.source]?parsed:$pointer(parsed,sourcePointers[entry.source]))",
         )?;
     }
+    Ok(runtime)
+}
+
+/// Whether a sign-out must keep the answers before it from other resources. A login change, a
+/// reset of the router and a sign-out in another window can each be one.
+pub(crate) fn drops_answers(plan: &Plan) -> bool {
+    plan.shares_answers()
+        && (crate::admission::auth::declared(plan)
+            || !plan.route_guards.is_empty()
+            || plan.router.is_some() && crate::routes::operations(plan).reset)
+}
+
+/// Let a changed resource start from the answer of another that calls the same function.
+fn share_answers(plan: &Plan, mut runtime: String, current: bool) -> Checked<String> {
+    let gates = choose(
+        runtime.contains("routeGates();"),
+        "routeGates();",
+        "gates();",
+    );
+    let mut peers = String::new();
+    let mut fixed = String::new();
+    // Every other page asks again when arguments change, so its rows keep them.
+    let unkept = !keyed(plan) && plan.resource_pages.is_empty() && !crate::routes::enabled(plan);
+    for (index, row) in plan.resources.iter().enumerate() {
+        let of = plan.answer_peers(index).map(|peer| peer.to_string());
+        let of = of.collect::<Vec<_>>().join(",");
+        if of.is_empty() {
+            continue;
+        }
+        peers += &format!("{index}:[{of}],");
+        if unkept && !crate::app_data::esm::resource(plan, row) {
+            fixed += &format!("{index}:()=>[{}],", arguments(plan, row)?);
+        }
+    }
+    runtime.patch("resources:resources.map(", "resources:$held=$hold().map(")?;
+    let first = choose(current, "$settled();prepared=view()", "prepared=view()");
+    // The repaint after a refused turn restores its rows and has no answer to share.
+    let turn = "function turn(body){";
+    let (before, body) =
+        (runtime.split_once(turn)).ok_or("The page has no turn to share answers")?;
+    let body = body.replacen(first, &format!("$shareAnswers();{first}"), 1);
+    runtime = format!("{before}{turn}{body}").replace(
+        &format!("{gates}{first}"),
+        &format!("{gates}$shareAnswers();{first}"),
+    );
+    let source = include_str!("shared-answers.js");
+    let source = select_template(source, "current", current);
+    let source = select_template(&source, "esm", crate::app_data::esm::enabled(plan));
+    let source = select_template(&source, "fixed", !fixed.is_empty());
+    let source = select_template(&source, "keyed", keyed(plan));
+    let source = select_template(&source, "stream", crate::live_replies::reads_current(plan));
+    let source = select_template(&source, "drops", drops_answers(plan));
+    let source = source
+        .replace("/*peers*/", &peers)
+        .replace("/*fixed-args*/", &fixed)
+        .replace("/*gates*/", gates);
+    runtime += &crate::events::compact_script(&source);
     Ok(runtime)
 }
 

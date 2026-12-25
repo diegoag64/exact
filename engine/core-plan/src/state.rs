@@ -1226,6 +1226,8 @@ mod local_write_tests;
 #[cfg(test)]
 mod remount_tests;
 #[cfg(test)]
+mod shared_answer_tests;
+#[cfg(test)]
 mod shared_tests;
 #[cfg(test)]
 mod sibling_tests;

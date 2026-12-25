@@ -56,6 +56,7 @@ const QUERIES: &[&str] = &[
     "--has-root-settings",
     "--has-rounded-clips",
     "--has-route-sheets",
+    "--has-route-zoom",
     "--has-routes",
     "--has-scene-overflow",
     "--has-scroll-snap",
@@ -185,6 +186,10 @@ fn main() {
                         || exact_core_link::plan_uses_route_sheets(&plan)
                 }
                 "--has-route-sheets" => exact_core_link::plan_uses_route_sheets(&plan),
+                "--has-route-zoom" => {
+                    plan.router.is_some()
+                        && bindings.iter().any(|b| b.is_prop(PropId::NavigationSource))
+                }
                 "--has-popovers" => bindings.iter().any(|b| b.is_prop(PropId::Popover)),
                 "--has-composition-end" => exact_core_link::plan_uses_composition_end(&plan),
                 "--has-field-sizing" => exact_core_link::plan_uses_growing_textarea(&plan),

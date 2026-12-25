@@ -289,10 +289,10 @@ impl Forms {
         let outer = controls.iter().find(|c| c.node == node)?;
         let wrap = multiline(host, node).then_some(area.w.max(1) as f32);
         let area = grid.rect(area);
-        // The focus mark is inside the field's edge, over any padding too thin for it.
-        let mark = grid
-            .rect(outer.rect)
-            .inset([(3. * grid.scale().1).ceil() as i32; 4]);
+        // At either end of a wrapped line the caret needs the full content width.
+        let edge = (3. * grid.scale().1).ceil() as i32;
+        let side = if wrap.is_some() { 0 } else { edge };
+        let mark = grid.rect(outer.rect).inset([edge, side, edge, side]);
         let clip = grid.rect(clip).intersect(area).intersect(mark);
         let meta = host.companion().nodes.get(&node)?;
         let published = form.ledger.publish();

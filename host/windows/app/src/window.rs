@@ -75,6 +75,8 @@ fn open<C: Sources>(plan: Plan, app: App, calls: C, dev: bool) -> Result<(), Str
         },
         #[cfg(feature = "standard")]
         keep: app.window.keep_running,
+        #[cfg(feature = "standard")]
+        hints: app.hints,
         opened: dev.then(|| Box::new(report) as _),
     };
     exact_windows::run_app(plan, &app.start, calls, shell)

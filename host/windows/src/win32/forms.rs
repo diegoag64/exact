@@ -202,8 +202,7 @@ impl Editor {
         Some(result.and_then(|v| {
             // A menu over the field can outlast it. Settle the field there now.
             if let Some(open) = self.current().filter(|_| outer) {
-                self.settle(port, &open)?;
-                self.report(port, &open)?;
+                self.finish_edit(port, &open)?;
             }
             Ok(v.0)
         }))
@@ -235,8 +234,7 @@ impl Editor {
             face.multiline && !face.submit
         };
         if !chord && control.key(&window, &key)? {
-            self.settle(port, &open)?;
-            self.report(port, &open)?;
+            self.finish_edit(port, &open)?;
             return Ok(true);
         }
         if !down || composing {
@@ -295,7 +293,7 @@ impl Editor {
         let (window, control) = (Window { port, editor: self }, &open.control);
         let same = || control.hwnd == hwnd && control.store().edit_target() == Some(target);
         control.menu_with(&window, LPARAM(-1), |_, _| if same() { id } else { 0 })?;
-        self.settle(port, &open)
+        self.finish_edit(port, &open)
     }
 
     /// The window has already stopped handling messages.
@@ -505,8 +503,9 @@ impl Editor {
         Ok(())
     }
 
-    /// Tell the painter where a field of several lines is scrolled to.
-    unsafe fn report(&self, port: &Port, open: &Open) -> Result<()> {
+    /// Apply the app's answer before reporting the painted caret and scroll position.
+    unsafe fn finish_edit(&self, port: &Port, open: &Open) -> Result<()> {
+        self.settle(port, open)?;
         if !open.control.multiline {
             return Ok(());
         }

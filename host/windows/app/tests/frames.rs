@@ -11,7 +11,7 @@ use exact_windows::{
 };
 use exact_windows_api::describe;
 use exact_windows_app::Standard;
-use std::{path::Path, sync::Arc};
+use std::{path::Path, sync::Arc, time::Duration};
 use support::*;
 
 fn page() -> Display<Standard> {
@@ -320,4 +320,33 @@ fn seeded_tab_goes_through_the_documents_of_a_page() {
     assert_eq!(turn(&mut app, "links"), Some((1, At::Start)));
     send(&mut app, TAB);
     assert_eq!(turn(&mut app, "links"), Some((2, At::Start)));
+}
+
+#[test]
+fn seeded_tab_out_of_a_document_opens_the_hint_of_the_next_button() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tab");
+    let source = r#"component App:
+  view:
+    column:
+      button "Before" testId="before"
+      iframe src="pages/links.html" sandbox="" width=300 height=60 testId="links"
+      button "After" interestfor="tip" testId="after"
+      text "Comes after" id="tip" popover="hint"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut app = launch(&root, describe(&root, false).unwrap(), plan, None, || {});
+    let document = shown(&mut app, "links").document;
+    // No key comes before this Tab.
+    click(&mut app, "before");
+    hear(&mut app, Heard::Entered(document));
+    assert!(app.hint(Duration::ZERO, true, true).is_none());
+    let left = Heard::Left {
+        document,
+        back: false,
+    };
+    hear(&mut app, left);
+    assert!(app.host.focus() == app.host.find("after"));
+    assert!(app.hint(Duration::ZERO, true, true).is_none());
+    let hint = app.hint(Duration::from_millis(500), true, true);
+    assert_eq!(hint.unwrap().text, "Comes after");
 }

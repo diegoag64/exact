@@ -88,19 +88,28 @@ r.exactDestroy=()=>{{routeEmbedAc.abort();}};"
 /// Leaves `container: exact-split / inline-size` exclusively on the split outlet wrapper
 /// (never on `:host`, so sibling rails never skew container width).
 pub fn shadow_css(css: &str) -> String {
-    let scoped = css
-        .replace("html,body", ":host")
-        .replace(":root", ":host")
-        .replace("@media (min-width:", "@container (min-width:");
-    format!(":host{{display:block}}{scoped}")
+    format!(":host{{display:block}}{}", rooted_css(css, ":host"))
 }
 
 /// Wraps stylesheet rules in `@scope ([data-exact-app="<hash>"]) to ([data-exact-app])`
 /// for concurrent light-DOM (`shadow: false`) mounts (`LLP 1212.002` D4).
 pub fn light_scope_css(app_hash: &str, css: &str) -> String {
-    let scoped = css
-        .replace("html,body", ":scope")
-        .replace(":root", ":scope")
-        .replace("@media (min-width:", "@container (min-width:");
+    let scoped = rooted_css(css, ":scope");
     format!("@scope ([data-exact-app=\"{app_hash}\"]) to ([data-exact-app]){{{scoped}}}")
+}
+
+/// An app that follows the system takes the scheme of the page around it. One with a fixed scheme
+/// keeps it, and its text cannot inherit the ink of a page that may have the other scheme.
+fn rooted_css(css: &str, root: &str) -> String {
+    let mut scoped = css
+        .replace("html,body", root)
+        .replace(":root", root)
+        .replace("@media (min-width:", "@container (min-width:");
+    for scheme in ["light", "dark"] {
+        scoped = scoped.replace(
+            &format!("html{{color-scheme:{scheme}}}"),
+            &format!("{root}{{color-scheme:{scheme};color:CanvasText}}"),
+        );
+    }
+    scoped
 }

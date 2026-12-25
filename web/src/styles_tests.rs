@@ -1175,6 +1175,71 @@ theme
             assert_eq!(html.matches("direction:rtl;").count(), copies);
         }
     }
+
+    const SCHEME: &str = "html{color-scheme:light dark}";
+
+    #[test]
+    fn the_page_of_one_mode_button_takes_the_scheme_of_a_later_value() {
+        let source = "component App\n  action flip\n    setMode(\"density\", \"roomy\")\n  view\n    column color=\"ink\"\n      button \"Flip\" press=flip\n";
+        let design = |roomy: &str| {
+            format!("forma t\n\naxes\n  density = compact | roomy\n\ntheme\n  ink = #ff0000\n    when density=roomy: {roomy}\n")
+        };
+        let paired = release(source, Some(&design("light-dark(#ff0000, #0000ff)")));
+        assert!(paired.contains(SCHEME), "{paired}");
+        assert!(!release(source, Some(&design("#0000ff"))).contains(SCHEME));
+    }
+
+    #[test]
+    fn a_platform_colour_with_a_pair_declares_the_scheme() {
+        let page = |color: &str| {
+            release(
+                &format!("component App\n  view\n    column background-color=\"{color}\"\n      link \"Next\" href=\"https://example.org\"\n"),
+                None,
+            )
+        };
+        for paired in [
+            "-exact-platform-color(ios systemBackgroundColor, light-dark(#fff, #123456))",
+            "-exact-platform-color(web light-dark(white, black), #fff)",
+            "-exact-secondary-background",
+        ] {
+            assert!(page(paired).contains(SCHEME), "{paired}");
+        }
+        for single in [
+            "-exact-platform-color(ios systemBackgroundColor, #fff)",
+            "-exact-platform-color(web white, light-dark(#fff, #123456))",
+            "AccentColor",
+            "#fff",
+        ] {
+            assert!(!page(single).contains(SCHEME), "{single}");
+        }
+    }
+
+    #[test]
+    fn a_link_with_a_row_or_a_role_takes_the_ink_around_it() {
+        let page = |link: &str, live: &str| {
+            release(
+                &format!("component App\n  state on = false\n  action flip\n    on = !on\n  view\n    column color=\"#123456\"\n      {live}\n      link \"Go\" href=\"https://example.org\" {link}\n"),
+                None,
+            )
+        };
+        let live = "button (on ? \"On\" : \"Off\") press=flip";
+        for live in ["text \"Fixed\"", live] {
+            let html = page("role=\"button\"", live);
+            let links = html.matches("color:inherit;").count();
+            let plain = page("", live).matches("color:inherit;").count();
+            assert!(links > plain, "{html}");
+            for (link, count) in [
+                ("role=\"link\"", plain),
+                ("\n        row\n          text \"Row\"", links),
+            ] {
+                let html = page(link, live);
+                assert_eq!(html.matches("color:inherit;").count(), count, "{html}");
+            }
+            assert!(
+                !page("role=\"button\" color=\"#fff\"", live).contains("<a style=\"color:inherit")
+            );
+        }
+    }
 }
 
 /// Only a hint whose colour differs between fields or turns costs a property, and only a turn

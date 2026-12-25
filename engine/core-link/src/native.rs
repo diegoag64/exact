@@ -300,6 +300,7 @@ pub fn enable_plan_updates(links: &mut String) {
         ITEM_ORDER,
         TEXT_FIT,
         REREADS,
+        SHARED_ANSWERS,
         FORMAT_HOURS,
         FIRST_DAY,
         LOCALE_CHOICE,

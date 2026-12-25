@@ -609,22 +609,22 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
 
     var at = Int64(id)
     var listener: UInt32?
-    while at >= 0 {
+    // The closest action runs and the closest menu opens. They can belong to two elements.
+    while at >= 0 && (listener == nil || context == nil) {
       let owner = UInt32(at)
       if let node = snapshot.node(owner), !snapshot.inert(owner),
         node.flags & SceneFlag.disabled == 0
       {
         if listener == nil && node.flags & SceneFlag.nativeContextMenu != 0 { listener = owner }
-        if let menu = snapshotContextMenuTarget(snapshot, owner), let root = snapshot.node(menu) {
+        if context == nil, let menu = snapshotContextMenuTarget(snapshot, owner),
+          let root = snapshot.node(menu)
+        {
           context = (owner, node.generation, menu, root.generation, point)
-          break
         }
       }
       at = snapshot.parent(owner)
     }
-    guard let target = appContextHandler(snapshot, context?.owner, listener),
-      let node = snapshot.node(target)
-    else {
+    guard let target = listener ?? context?.owner, let node = snapshot.node(target) else {
       return false
     }
     let shown = ExactSceneTarget(

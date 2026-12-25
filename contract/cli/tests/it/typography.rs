@@ -645,3 +645,91 @@ component App:
     let error = contract::compile(&padded).unwrap_err();
     assert!(error.message.contains("padding-inline"), "{error}");
 }
+
+#[test]
+fn native_targets_refuse_columns_at_the_authored_line() {
+    let files = crate::diagnostics::App::new("columns-target");
+    let path = files.write(
+        "app.contract",
+        "component App:\n  view:\n    div columns=\"2\" height=100:\n      text \"one\"\n",
+    );
+    for target in ["ios", "macos", "tvos", "android", "linux", "windows"] {
+        let errors = contract::compile_path_ported_for_target(&path, target)
+            .err()
+            .unwrap_or_else(|| panic!("{target} accepted columns"));
+        assert_eq!(errors.len(), 1, "{target}: {errors:?}");
+        assert_eq!(errors[0].id, "lower-attr-tag", "{target}: {errors:?}");
+        assert_eq!(errors[0].span.line, 3, "{target}: {errors:?}");
+        assert!(errors[0].message.contains(target), "{target}: {errors:?}");
+        assert!(
+            errors[0].message.contains("grid-template-columns")
+                && errors[0].message.contains("row of boxes"),
+            "{target}: {errors:?}"
+        );
+    }
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&path, "web")
+            .unwrap_or_else(|e| panic!("web refused columns: {e:?}"))
+    else {
+        panic!("an ordinary plan");
+    };
+    for target in ["ios", "android"] {
+        let saved = contract::check_plan_target(&plan, target, None, &path).unwrap_err();
+        assert_eq!(saved[0].id, "lower-attr-tag", "{target}: {saved:?}");
+        assert!(
+            saved[0].message.contains("grid-template-columns"),
+            "{target}: {saved:?}"
+        );
+    }
+    for (attr, message) in [
+        ("column-count=2", "multi-column"),
+        ("column-width=120", "multi-column"),
+        (r#"column-fill="auto""#, "multi-column"),
+        (r#"column-rule="1px solid""#, "multi-column"),
+        (r#"break-before="column""#, "Remove `break-before`"),
+        (r#"break-after="avoid""#, "Remove `break-after`"),
+        (r#"break-inside="avoid""#, "Remove `break-inside`"),
+        ("orphans=2", "Remove `orphans`"),
+        ("widows=2", "Remove `widows`"),
+    ] {
+        let source = format!("component App:\n  view:\n    div {attr}:\n      text \"one\"\n");
+        let path = files.write("app.contract", &source);
+        let errors = contract::compile_path_ported_for_target(&path, "ios")
+            .err()
+            .unwrap_or_else(|| panic!("ios accepted {attr}"));
+        assert_eq!(errors.len(), 1, "{attr}: {errors:?}");
+        assert_eq!(errors[0].span.line, 3, "{attr}: {errors:?}");
+        assert!(errors[0].message.contains(message), "{attr}: {errors:?}");
+        contract::compile_path_ported_for_target(&path, "web")
+            .unwrap_or_else(|e| panic!("web refused {attr}: {e:?}"));
+    }
+}
+
+#[test]
+fn a_column_refusal_names_every_class_of_a_choice() {
+    let files = crate::diagnostics::App::new("columns-choice");
+    let path = files.write(
+        "app.contract",
+        r#"style Two:
+  column-count=2
+style Filled:
+  column-fill="auto"
+component App:
+  state two = false
+  view:
+    div class=(two ? Two : Filled) column-rule-width=1:
+      text "one"
+"#,
+    );
+    let errors = contract::compile_path_ported_for_target(&path, "ios")
+        .err()
+        .expect("ios accepted columns");
+    let sites: Vec<_> = errors
+        .iter()
+        .map(|e| {
+            let views: Vec<_> = e.related.iter().map(|r| r.span.line).collect();
+            (e.span.line, views)
+        })
+        .collect();
+    assert_eq!(sites, [(2, vec![8]), (4, vec![8]), (8, vec![])]);
+}

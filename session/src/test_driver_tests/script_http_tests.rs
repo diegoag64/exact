@@ -332,6 +332,24 @@ fn no_request_reaches_a_granted_listener() {
 }
 
 #[test]
+fn a_file_upload_says_where_it_can_be_tested() {
+    let upload =
+        r#"return "" + fetch(url, { method: "PUT", exactBodyFrom: "app:/tmp/a" }).status;"#;
+    let script = SCRIPT.replace("return await fetch(url);", upload);
+    let grants = "net.fetch https://api.example.test\nfs.read app:/tmp";
+    let test = r#"test "upload":
+  answer fetch "https://api.example.test/" with 200 "ok"
+  tap "text"
+  expect no requests
+  expect no failures
+"#;
+    let rows = reported(APP, &script, grants, test);
+    let failed = rows[0].2.join("\n");
+    assert!(failed.contains("no app files to send"), "{failed}");
+    assert!(!failed.contains("expect no requests"), "{failed}");
+}
+
+#[test]
 fn the_absent_global_names_the_import() {
     let dir = Dir::fresh().unwrap();
     let write = |name, text: &str| std::fs::write(dir.0.join(name), text).unwrap();

@@ -89,6 +89,7 @@ mod option_color;
 pub(crate) mod output;
 mod output_measure;
 pub use output_measure::{report_largest_page, Measure};
+mod offline;
 mod page_scroll;
 mod paint_edit;
 mod paint_ranges;
@@ -363,6 +364,7 @@ fn prepare_inner(
     );
     let comparing = timed();
     let standalone = options.fragment.is_none() && census.embed.is_none();
+    census.offline &= standalone && manifest.pointer("/host/web/offline") == Some(&true.into());
     // The page around a fragment or an embedded module owns the fit.
     let document_fit =
         (manifest["web_viewport_fit"].as_str()).filter(|_| standalone && !census.outer_fit);
@@ -995,6 +997,7 @@ fn prepare_inner(
         false => Default::default(),
     };
     let reloads = native_route::reloads(&plan, &route_records, &split, &openers);
+    let start = if census.offline { offline::START } else { "" };
     for file in &document_files {
         let bytes = files.get_mut(file).expect("a published document exists");
         if mask_retries.contains(file) && !split.stripped.contains(file) {
@@ -1016,11 +1019,13 @@ fn prepare_inner(
         if reloads.contains(file) {
             bytes.extend_from_slice(native_route::RELOAD.as_bytes());
         }
+        bytes.extend_from_slice(start.as_bytes());
         if options.fragment.is_none() {
             bytes.reserve_exact(output::DOCUMENT_END.len());
             bytes.extend_from_slice(output::DOCUMENT_END.as_bytes());
         }
     }
+    files.extend((census.offline).then(|| (offline::WORKER.into(), Vec::new())));
     if admission::auth::declared(&plan)
         && census.web_auth.as_ref().is_some_and(|a| a.pkce.is_some())
     {
@@ -1113,6 +1118,8 @@ fn prepare_inner(
     if let Some(canonical) = delivery_canonical {
         delivery::attach_prepared(canonical, &mut files);
     }
+    offline::finish(&mut files, &collected.fingerprints);
+    let files = files;
     // Include generated sidecars and assets in the final overlap check.
     let names = files
         .keys()

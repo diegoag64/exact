@@ -498,9 +498,9 @@ struct ExactSceneNode {{
 }}
 
 struct ExactScenePaint {{
-  var node: UInt32
-  var background_light: UInt32
-  var background_dark: UInt32
+  var node: UInt32 = 0
+  var background_light: UInt32 = 0
+  var background_dark: UInt32 = 0
 }}
 
 struct ExactSceneEffect {{
@@ -1368,6 +1368,7 @@ func runProbe() {{
 {round3_checks}
   checkExitSnapshots(session, snap, exitWire, exitBgWire)
   {axis_scale_checks}
+  checkContrastBackground(session, snap, r4ElapsedOpBgWire)
 
 {timeline_checks}
   // Clean detach releases host and removes all active ghosts.
@@ -1418,6 +1419,15 @@ MainActor.assumeIsolated {{ runProbe() }}
             bin.to_str().unwrap(),
             main_swift.to_str().unwrap(),
             wire_swift.to_str().unwrap(),
+            repo_root()
+                .join("apple/accent/SystemBackground.swift")
+                .to_str()
+                .unwrap(),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/RaisedContrast.swift"),
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/motion_ios/ContrastBackground.swift"
+            ),
             repo_root()
                 .join("apple/motion/KeyframeTracks.swift")
                 .to_str()

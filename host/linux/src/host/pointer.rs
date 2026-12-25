@@ -96,21 +96,25 @@ impl<
                     .any(|c| c.node == id && !c.rect.intersect(c.clip).is_empty())
             }),
         };
+        let target = target.filter(|&n| !self.inert(n));
+        #[cfg(not(feature = "shortcut-menu"))]
+        let target = target.filter(|&n| self.enabled(n));
         #[cfg(feature = "shortcut-menu")]
-        let opener = {
+        let (target, opener) = {
             self.shortcut = None;
             self.prevented = false;
-            target.and_then(|n| self.shortcut_owner(n))
+            let near = |n| self.companion.context_owners(&self.snapshot, n);
+            let (action, menu) = target.map_or((None, None), near);
+            let owner = menu.and_then(|n| self.shortcut_owner(n));
+            (action, owner.zip(target))
         };
-        if let Some(node) = target.filter(|&n| self.enabled(n) && !self.inert(n)) {
+        if let Some(node) = target {
             self.engine.terminal_context_menu(node)?;
             self.settle()?;
-            #[cfg(feature = "shortcut-menu")]
-            if !self.prevented {
-                self.shortcut = opener
-                    .and_then(|owner| self.read_shortcut(owner))
-                    .map(std::sync::Arc::new);
-            }
+        }
+        #[cfg(feature = "shortcut-menu")]
+        if let Some((owner, asked)) = opener.filter(|_| !self.prevented) {
+            self.shortcut = self.read_shortcut(owner, asked).map(std::sync::Arc::new);
         }
         Ok(())
     }

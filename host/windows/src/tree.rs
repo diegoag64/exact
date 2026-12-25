@@ -7,7 +7,10 @@ use super::*;
 use display::host::choosing::Choice;
 use display::{frame::Grid, paint::Control, Rect};
 use exact_scene::{flag, state, Authored, Kind as SceneKind, Role, Snapshot, Text};
-use std::sync::{Mutex, Weak};
+use std::{
+    collections::HashSet,
+    sync::{Mutex, Weak},
+};
 
 /// The same element in every frame until the page removes it.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -69,6 +72,8 @@ pub struct Element {
     pub name: String,
     /// A field's text or a select's option. A password has none.
     pub value: Option<String>,
+    /// The text that `aria-describedby` names.
+    pub description: String,
     /// The keys that press it, as `aria-keyshortcuts` spells them.
     pub keys: Option<String>,
     /// A slider's value, least, most, small step and large step.
@@ -257,7 +262,7 @@ impl Viewport {
 }
 
 /// The text shown inside a node. Runs of one paragraph join, and paragraphs do not.
-fn words(scene: &Snapshot, node: u32, out: &mut String) {
+pub(super) fn words(scene: &Snapshot, node: u32, out: &mut String) {
     let kind = |id: u32| scene.item(id).and_then(|i| SceneKind::of(i.node.kind));
     let text = |id: Option<u32>| id.and_then(kind) == Some(SceneKind::Text);
     if text(Some(node)) && !text(scene.parent(node)) && !out.is_empty() && !out.ends_with(' ') {
@@ -282,6 +287,23 @@ fn build<C: Sources>(
 ) -> Tree {
     let mut tree = Tree::default();
     let scene = host.snapshot();
+    let companion = host.companion();
+    let index = std::cell::OnceCell::new();
+    let explain = |node: u32, ids: &str| {
+        let named = index.get_or_init(|| {
+            let ids = companion.nodes.values();
+            let ids = ids.filter_map(|m| m.described_by.as_deref());
+            let wanted: HashSet<_> = ids.flat_map(str::split_ascii_whitespace).collect();
+            companion.nearest(scene, |id| wanted.contains(id))
+        });
+        let mut all = String::new();
+        for id in ids.split_ascii_whitespace() {
+            if let Some(text) = named.find(scene, node, id) {
+                words(scene, text, &mut all);
+            }
+        }
+        all
+    };
     // A dialog's place in the page is where its author wrote it. What the
     // dialog covers was not painted into `places`.
     let mut stack: Vec<(u32, Option<u32>)> =
@@ -326,6 +348,9 @@ fn build<C: Sources>(
                 bounds: grid.rect(rect.intersect(*clip)),
                 state: states,
                 enabled: flags & flag::DISABLED == 0 && usable,
+                description: facts
+                    .and_then(|m| m.described_by.as_ref())
+                    .map_or_else(String::new, |ids| explain(node, ids)),
                 keys: facts.and_then(|m| m.aria_keyshortcuts.clone()),
                 multiline: flags & flag::FIELDMULTILINE != 0,
                 read_only: facts

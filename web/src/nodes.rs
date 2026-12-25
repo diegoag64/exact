@@ -1,6 +1,6 @@
 //! Every generated kind has a web disposition. The element's namespace is
 //! data in both the static markup and the live row (LLP 1172.011 E3).
-use exact_kernel_style::{NodeType, PropId, PropList};
+use exact_kernel_style::{NodeType, PropId, PropList, StyleId};
 use exact_plan::{EventKind, NodesRow, Opcode};
 
 pub(crate) const SVG: &str = "http://www.w3.org/2000/svg";
@@ -22,6 +22,21 @@ pub(crate) fn heading_tag(props: &exact_kernel_style::PropList) -> Result<Option
         return Err("Heading level must be 1 to 6".into());
     }
     Ok(level.map(|n| format!("h{n}")))
+}
+
+/// The compiler colours a link of text. Any other is the author's row or button, which inherits
+/// (LLP 1115). A `role="link"` that the author writes keeps the browser's colour; every link has
+/// that role unwritten.
+pub(crate) fn inherits_ink(
+    plan: &crate::plan::Plan,
+    site: usize,
+    node: &NodesRow,
+    tag: &str,
+) -> bool {
+    tag == "a"
+        && crate::mode::style(plan, node, StyleId::TextColor).is_none()
+        && !super::props::binding(plan, site, PropId::AccessibilityRole)
+            .is_some_and(|b| b.written && crate::plan::literal_string(plan, b.expr) == Some("link"))
 }
 
 pub(crate) fn default_css(kind: NodeType, tag: &str, explicit_overflow: bool) -> &'static str {

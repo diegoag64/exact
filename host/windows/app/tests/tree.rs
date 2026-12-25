@@ -22,11 +22,13 @@ const PAGE: &str = r##"component App:
     scroll height=300 gap=8 align-items="start":
       h1 "People"
       text `Count ${n}` testId="count"
-      button press=more testId="more":
+      button press=more testId="more" aria-describedby="how rule absent":
         text "Add"
         text "one"
       button press=more disabled=true testId="off":
         text "Off"
+      text "Not a rule" id="rule" display="none"
+      text `After ${n}` id="how"
       a href="/about" testId="about":
         text "About"
       input value=name input=edit aria-label="Name" testId="name"
@@ -92,6 +94,7 @@ fn seeded_the_tree_names_what_the_frame_shows_and_nothing_else() {
         (Kind::Text, "Count 0"),
         (Kind::Button, "Add one"),
         (Kind::Button, "Off"),
+        (Kind::Text, "After 0"),
         (Kind::Link, "About"),
         (field, "Name"),
         (field, "Code"),
@@ -109,6 +112,10 @@ fn seeded_the_tree_names_what_the_frame_shows_and_nothing_else() {
 
     assert_eq!(named(&tree, "Name").value.as_deref(), Some("Ada"));
     assert_eq!(named(&tree, "Secret").value, None);
+    let more = |tree: &Tree| named(tree, "Add one").description.clone();
+    assert_eq!(more(&tree), "After 0 Not a rule");
+    act(&mut display, &watch, "Add one", Action::Press);
+    assert_eq!(more(&watch.tree()), "After 1 Not a rule");
     assert!(!named(&tree, "Off").enabled && !named(&tree, "Off").focusable);
     for (name, id) in [("Add one", "more"), ("Name", "name")] {
         let at = named(&tree, name).bounds;

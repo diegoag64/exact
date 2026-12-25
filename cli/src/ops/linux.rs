@@ -7,6 +7,7 @@ mod tests;
 mod updates;
 use super::{dev::watch::InputWatch, stage};
 use exact_diag::{ids, Diagnostic};
+use exact_engine_carrier::others_of;
 use exact_js_ts_build::{calls, PublicEnv};
 use exact_linux_api as api;
 use exact_module_schema::local::rust::desktop::PREFIX as MODULE;
@@ -14,6 +15,7 @@ use exact_op::{Outcome, Request};
 use exact_toolchain_api::{plan_host_target, HostEnvironment, ReleasePlatform, Target, TARGET};
 use serde_json::json;
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     process::{Child, Command},
@@ -27,8 +29,14 @@ fn platform() -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn probe(provider: api::Provider) -> Result<PathBuf, String> {
-    probe_runner(provider.runner(), &provider.protocol())
+pub(super) fn probe(provider: api::Provider, status_item: bool) -> Result<PathBuf, String> {
+    let (path, answer) = stage::installed(provider.runner());
+    let protocol = provider.protocol();
+    match answer.as_deref().and_then(|a| a.strip_prefix(&protocol)) {
+        Some("") if status_item => Err(format!("{}: {}", path.display(), api::TRAY_REPAIR)),
+        Some("" | api::TRAY) => Ok(path),
+        _ => Err(absent(&path)),
+    }
 }
 
 fn probe_runner(runner: &str, protocol: &str) -> Result<PathBuf, String> {
@@ -36,10 +44,14 @@ fn probe_runner(runner: &str, protocol: &str) -> Result<PathBuf, String> {
     if answer.as_deref() == Some(protocol) {
         return Ok(path);
     }
-    Err(format!(
+    Err(absent(&path))
+}
+
+fn absent(path: &Path) -> String {
+    format!(
         "install the matching Linux toolchain and GTK 4 for {}",
         path.display()
-    ))
+    )
 }
 
 struct Product {
@@ -47,6 +59,8 @@ struct Product {
     package: Option<PathBuf>,
     provider: api::Provider,
     keeps: bool,
+    /// The files that only the build could tell are its inputs.
+    read: BTreeSet<PathBuf>,
 }
 impl Product {
     fn executable(&self) -> PathBuf {
@@ -320,13 +334,16 @@ fn stamp(
             &api::delivery::package::protocol(),
         )?)
     } else {
-        (!linked).then(|| probe(provider)).transpose()?
+        (!linked)
+            .then(|| probe(provider, api::status_item(plan)))
+            .transpose()?
     };
     let worker = if drawing {
         None
     } else {
-        live::build(root, app)?
+        live::build(root, app, release.is_some())?
     };
+    let mut read = worker.as_deref().map(others_of).unwrap_or_default();
     let dir = (|| -> std::io::Result<_> {
         fs::create_dir_all(output)?;
         let dir = tempfile::Builder::new().prefix("app-").tempdir_in(output)?;
@@ -336,6 +353,7 @@ fn stamp(
                     .zip(release)
                     .map(|(updates, (version, _))| (updates, version));
                 drawing::link(root, app, plan, release.is_some(), dir.path(), signed)
+                    .map(|others| read = others)
             } else {
                 providers::link(root, app, plan, release.is_some(), dir.path())
             }
@@ -409,6 +427,7 @@ fn stamp(
         .transpose()
         .map_err(|e| format!("Debian package: {e}"))?;
     Ok(Product {
+        read,
         dir,
         package,
         provider,
@@ -844,8 +863,7 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
             updates.as_mut(),
         )
     };
-    let mut inputs = InputWatch::new(root);
-    inputs.watch_typescript();
+    let inputs = watch(root);
     let current = build()?;
     if r.flag("once") {
         return Ok((1, Some(current.dir.keep().join("app"))));
@@ -853,7 +871,19 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
     Ok((stage::develop(root, "Linux", inputs, current, build)?, None))
 }
 
+/// The files whose edits build the app again.
+fn watch(root: &Path) -> InputWatch {
+    let mut inputs = InputWatch::new(root);
+    inputs.watch_typescript();
+    inputs.watch_data(live::inputs);
+    inputs
+}
+
 impl stage::Product for Product {
+    fn read(&self) -> BTreeSet<PathBuf> {
+        self.read.clone()
+    }
+
     fn launch(&self, root: &Path) -> Result<Child, String> {
         let mut command = Command::new(self.executable());
         if self.provider.base() == api::Provider::Documents {

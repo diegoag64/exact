@@ -939,7 +939,7 @@ final class MotionHost: NSObject {
     let isDark = isDarkScheme(for: view, on: session)
     let reduced = isReduceMotionEnabled
     let restEffect = (snapshot.row(id, .effect) as ExactSceneEffect?)?.opacity
-    let restBgPair = restingBackgroundPair(for: id, on: session)
+    let restBgPair = authoredBackgroundPair(for: id, on: session)
     let resting = authoredTransform(for: id, size: size, on: session)
 
     flushElapsedEnterSpecs(for: id, on: session)
@@ -947,7 +947,8 @@ final class MotionHost: NSObject {
     func basis() -> KeyframeBasis {
       KeyframeBasis(
         size: size, alpha: restingAlpha(for: id, on: session),
-        transform: restingTransform(for: id, size: size, on: session), background: restBgPair)
+        transform: restingTransform(for: id, size: size, on: session),
+        background: restingBackgroundPair(for: id, on: session))
     }
 
     func transition(from old: MotionPose, to pose: MotionPose, resting: MotionRestTransform) {
@@ -1174,7 +1175,7 @@ final class MotionHost: NSObject {
     let basis = KeyframeBasis(
       size: state.lastSize, alpha: CGFloat(state.lastRestingEffect ?? 1),
       transform: restingTransform(for: id, size: state.lastSize, on: session),
-      background: state.lastRestingBg)
+      background: restingBackgroundPair(for: id, on: session))
     var pose = MotionPose()
     if let progress {
       for spec in specs {

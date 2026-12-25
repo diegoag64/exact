@@ -1,10 +1,18 @@
 //! One development publication per file. Each case opens in an isolated browser context.
 use super::*;
 use crate::hosts::journal::TestJournal;
-use crate::test_driver::{fetch::mismatch, launch as launching, Request as Issued, TestResult};
-use crate::test_faults::{Faults, Hit, Release};
+use crate::state::CALL;
+use crate::test_driver::{
+    fetch::{mismatch, selector},
+    launch as launching, undeclared_call, Request as Issued, TestResult,
+};
+use crate::test_faults::{
+    browser_calls, sends, DeferredReplies, DeferredSends, Faults, Hit, Release,
+};
 use contract_syntax::{Span, Step, TapForm, TestDecl};
-use exact_engine_api::{CapabilityInfo, Reply, Ticket, Work};
+use exact_engine_api::{CallFailure, CapabilityInfo, Reply, Ticket, Work};
+use exact_js_value::Shape;
+pub use exact_plan::Plan;
 use exact_session_host::Host;
 use std::collections::BTreeMap;
 
@@ -15,6 +23,8 @@ enum Action<'a> {
     Open(&'a str),
     /// Sets the replies to later requests.
     Reply(&'a Step),
+    /// Holds the replies to later requests, or delivers those it held.
+    Defer(&'a Step),
     Requests(&'a Step),
     Input(Record, String),
     Text(&'a str, &'a str),
@@ -23,6 +33,7 @@ enum Action<'a> {
 }
 
 pub trait Browser: Host {
+    fn plan(&self) -> Result<&Plan, String>;
     /// The storage key of a persisted state, whether it belongs to the window, and its text.
     fn stored(&self, name: &str, value: &str) -> Result<(String, bool, String), Problem>;
     fn configure(&mut self, launch: &Value) -> Result<(), Unset>;
@@ -30,15 +41,31 @@ pub trait Browser: Host {
     fn next_request(&mut self, rest: bool) -> Result<Option<PageRequest>, String>;
     /// Give the page a reply and wait until the app has it. `false` if the app no longer waits.
     fn answer(&mut self, ticket: Ticket, reply: &Reply) -> Result<bool, String>;
+    fn call(&mut self, ticket: Ticket, step: CallStep) -> Result<(), String>;
+    /// The requests that the app still waits for.
+    fn live(&mut self) -> Result<Vec<Ticket>, String>;
 }
 
-/// A request that the app made and the browser has not sent.
+/// What the page does with a call that waits.
+pub enum CallStep<'a> {
+    /// Run its own function and keep the result.
+    Run,
+    /// Give the app that result.
+    Own,
+    Value(Value),
+    Failure(&'a CallFailure),
+}
+
+/// A request that the app made and the browser has not sent, or a call whose function has not run.
+/// A call has the method `call`, and its URL is the name of the source.
 pub struct PageRequest {
     pub work: Work<CapabilityInfo>,
     /// The app still waits for the reply.
     pub live: bool,
     /// Asks for a stream of events, which `answer fetch` cannot give.
     pub stream: bool,
+    /// A package call that `app.ts` makes, which no deferral holds.
+    pub imported: bool,
 }
 
 /// Why a case has no page. `setting` is the `Step::kind` of the launch line that the browser refused.
@@ -80,9 +107,17 @@ fn preflight<'a>(source: &str, test: &'a TestDecl) -> Result<Vec<(Span, Action<'
                 open = (*span, Action::Open(location));
                 continue;
             }
-            Step::AnswerFetch { .. } | Step::FailFetch { .. } | Step::PassFetch { .. } => {
-                Action::Reply(step)
-            }
+            Step::AnswerFetch { .. }
+            | Step::FailFetch { .. }
+            | Step::PassFetch { .. }
+            | Step::AnswerCall { .. }
+            | Step::FailCall { .. } => Action::Reply(step),
+            Step::DeferSend { .. }
+            | Step::ReleaseSend { .. }
+            | Step::DeferFetch { .. }
+            | Step::ReleaseFetch { .. }
+            | Step::DeferCall { .. }
+            | Step::ReleaseCall { .. } => Action::Defer(step),
             Step::ExpectFetch { .. }
             | Step::ExpectRequest { .. }
             | Step::ExpectNoRequests { .. } => Action::Requests(step),
@@ -153,17 +188,7 @@ fn preflight<'a>(source: &str, test: &'a TestDecl) -> Result<Vec<(Span, Action<'
                     .nth(span.line as usize - 1)
                     .unwrap_or(step.kind());
                 let mut why = format!("web tests do not support `{}`", line.trim());
-                if matches!(
-                    step,
-                    Step::DeferSend { .. }
-                        | Step::ReleaseSend { .. }
-                        | Step::DeferFetch { .. }
-                        | Step::ReleaseFetch { .. }
-                        | Step::DeferCall { .. }
-                        | Step::ReleaseCall { .. }
-                        | Step::Emit { .. }
-                        | Step::ReleaseEmit { .. }
-                ) {
+                if matches!(step, Step::Emit { .. } | Step::ReleaseEmit { .. }) {
                     why.push_str(". Run this case with `exact test` without a host.");
                 }
                 return Err((span, why));
@@ -178,12 +203,17 @@ fn preflight<'a>(source: &str, test: &'a TestDecl) -> Result<Vec<(Span, Action<'
     Ok(steps)
 }
 
+/// A request of the page and its reply. A call without one has the result of its own function.
+type Answered = (Work<CapabilityInfo>, Option<Reply>);
+
 /// The replies that one case sets, and the requests its page made since the last input.
 struct Requests {
     faults: Faults,
     batch: Vec<Issued>,
-    /// Responses that wait for the end of `before data`.
-    held: Vec<(Work<CapabilityInfo>, Reply)>,
+    /// What waits for the end of `before data`.
+    held: Vec<Answered>,
+    replies: DeferredReplies<Answered>,
+    sends: DeferredSends<Answered>,
 }
 
 impl Requests {
@@ -195,6 +225,8 @@ impl Requests {
             faults,
             batch: Vec::new(),
             held: Vec::new(),
+            replies: Default::default(),
+            sends: Default::default(),
         }
     }
 
@@ -211,29 +243,82 @@ impl Requests {
                 return Ok(());
             };
             rest = true;
-            let work = &request.work;
-            self.batch
-                .push((work.method.clone(), work.url.clone(), work.body.clone()));
+            let work = request.work;
+            let call = work.method == CALL;
+            if !call {
+                self.batch
+                    .push((work.method.clone(), work.url.clone(), work.body.clone()));
+            }
             let mut table = self.faults.lock();
             if request.stream || !request.live {
-                table.observe_fetch(work);
+                table.observe_fetch(&work);
                 continue;
             }
-            let (before_data, held) = (table.before_data, &mut self.held);
-            let mut given = Ok(false);
-            table.deliver(Release::Fetch(work), |reply, _| {
-                if before_data && matches!(reply, Reply::Response { .. }) {
-                    held.push((work.clone(), reply));
-                } else {
-                    given = answer(browser, journal, work, &reply);
-                }
-                Ok(matches!(given, Ok(true)).then(|| work.clone()))
+            let release = match call {
+                true => Release::Call(&work.url),
+                false => Release::Fetch(&work),
+            };
+            let mut given = None;
+            let found = table.deliver(release, |reply, _| {
+                given = Some(reply);
+                Ok(None)
             });
-            given?;
+            drop(table);
+            if call && !found {
+                call_step(browser, &work, CallStep::Run)?;
+            } else if given.is_none() {
+                continue;
+            }
+            match request.imported {
+                true => self.land(browser, journal, (work, given))?,
+                false => self.pass(browser, journal, (work, given))?,
+            }
         }
         Err(Problem::Incomplete(format!(
             "The app made {REQUESTS_PER_STEP} requests in one step and still asks for more"
         )))
+    }
+
+    /// Give the page a reply, unless `before data` or a deferral holds it.
+    fn pass(
+        &mut self,
+        browser: &mut dyn Browser,
+        journal: &mut TestJournal,
+        (work, reply): Answered,
+    ) -> Result<(), Problem> {
+        // The page asks for its session even if the app reads no account.
+        let data = match &reply {
+            None => work.url != "exactAccount",
+            Some(reply) => matches!(reply, Reply::Response { .. }),
+        };
+        if data && self.faults.lock().before_data {
+            self.held.push((work, reply));
+            return Ok(());
+        }
+        if let Some(held) = self.replies.matching(&work) {
+            held.push((work, reply));
+            let met = self.replies.take_met();
+            self.faults.lock().held_replies(met);
+            return Ok(());
+        }
+        self.land(browser, journal, (work, reply))
+    }
+
+    fn land(
+        &mut self,
+        browser: &mut dyn Browser,
+        journal: &mut TestJournal,
+        (work, reply): Answered,
+    ) -> Result<(), Problem> {
+        if let Some(held) = self.sends.replies(&work.target) {
+            held.push((work, reply));
+            return Ok(());
+        }
+        if let Some(reply) = give(browser, &work, reply)? {
+            journal.answered(work.capability.ticket, reply.clone());
+            self.faults.lock().hits.push(Hit { work, reply });
+        }
+        Ok(())
     }
 
     /// The first input ends `before data`. The app then gets the held responses in order.
@@ -245,10 +330,43 @@ impl Requests {
         if !std::mem::take(&mut self.faults.lock().before_data) {
             return Ok(());
         }
-        for (work, reply) in std::mem::take(&mut self.held) {
-            if answer(browser, journal, &work, &reply)? {
-                self.faults.lock().hits.push(Hit { work, reply });
+        for held in std::mem::take(&mut self.held) {
+            self.pass(browser, journal, held)?;
+        }
+        self.serve(browser, journal, true)
+    }
+
+    fn defer(
+        &mut self,
+        browser: &mut dyn Browser,
+        journal: &mut TestJournal,
+        step: &Step,
+    ) -> Result<(), Problem> {
+        use Problem::Failed;
+        let live = (browser.live()).map_err(|e| Problem::browser("requests", e))?;
+        let live = |(work, _): &Answered| live.contains(&work.capability.ticket);
+        let held = match step {
+            Step::DeferSend { slot, .. } | Step::ReleaseSend { slot, .. } => {
+                let plan = browser.plan().map_err(Problem::Incomplete)?;
+                sends(plan, slot).map_err(Failed)?;
+                if matches!(step, Step::DeferSend { .. }) {
+                    return self.sends.defer(slot.clone()).map_err(Failed);
+                }
+                self.sends.release(slot)
             }
+            _ => {
+                let (selector, times) = selector(step);
+                let Some(times) = times else {
+                    self.replies.defer(selector.clone()).map_err(Failed)?;
+                    self.faults.lock().defers(selector, step.span());
+                    return Ok(());
+                };
+                self.replies.retain(live);
+                self.replies.release(&selector, times)
+            }
+        };
+        for held in held.map_err(Failed)?.into_iter().filter(live) {
+            self.land(browser, journal, held)?;
         }
         self.serve(browser, journal, true)
     }
@@ -275,21 +393,64 @@ impl Requests {
     }
 }
 
-/// Whether the app still waited for the reply.
-fn answer(
+/// The reply that the app took, if it still waited for one.
+fn give(
     browser: &mut dyn Browser,
-    journal: &mut TestJournal,
     work: &Work<CapabilityInfo>,
-    reply: &Reply,
-) -> Result<bool, Problem> {
+    reply: Option<Reply>,
+) -> Result<Option<Reply>, Problem> {
     let ticket = work.capability.ticket;
-    let given = browser
-        .answer(ticket, reply)
-        .map_err(|e| Problem::browser(&format!("reply to {} {}", work.method, work.url), e))?;
-    if given {
-        journal.answered(ticket, reply.clone());
+    let (method, url) = (&work.method, &work.url);
+    if method == CALL {
+        let step = match &reply {
+            None => CallStep::Own,
+            Some(Reply::Called(Ok(bytes))) => {
+                let value = browser.plan().and_then(|plan| returned(plan, url, bytes));
+                CallStep::Value(value.map_err(|e| Problem::browser(url, e))?)
+            }
+            Some(Reply::Called(Err(failure))) => CallStep::Failure(failure),
+            Some(_) => unreachable!("a call takes the result of a call"),
+        };
+        call_step(browser, work, step)?;
+        return Ok(reply);
     }
-    Ok(given)
+    let reply = reply.expect("a request takes a reply");
+    let taken = browser.answer(ticket, &reply);
+    let taken = taken.map_err(|e| Problem::browser(&format!("reply to {method} {url}"), e))?;
+    Ok(taken.then_some(reply))
+}
+
+fn call_step(
+    browser: &mut dyn Browser,
+    work: &Work<CapabilityInfo>,
+    step: CallStep,
+) -> Result<(), Problem> {
+    let done = browser.call(work.capability.ticket, step);
+    done.map_err(|e| Problem::browser(&format!("call of {}", work.url), e))
+}
+
+/// The value that the source itself would return in JavaScript.
+fn returned(plan: &Plan, source: &str, bytes: &[u8]) -> Result<Value, String> {
+    let row = plan.sources.iter().find(|s| plan.str(s.name) == source);
+    let shape = Shape::from_plan(plan, row.ok_or("no such source")?.ty)?;
+    let value = exact_plan::Value::from_bytes(bytes).map_err(|e| e.to_string())?;
+    exact_js_value::to_json(&value, &shape)
+}
+
+/// Which calls wait for the runner: each one, or those of the sources that the case answers or
+/// defers.
+fn held_calls(test: &TestDecl) -> Value {
+    let holds = |s: &Step| matches!(s, Step::BeforeData { .. } | Step::DeferSend { .. });
+    if test.steps.iter().any(holds) {
+        return json!(true);
+    }
+    let names = test.steps.iter().filter_map(|step| match step {
+        Step::AnswerCall { source, .. }
+        | Step::FailCall { source, .. }
+        | Step::DeferCall { source, .. } => Some(source),
+        _ => None,
+    });
+    json!(names.collect::<Vec<_>>())
 }
 
 fn settings(browser: &dyn Browser, launch: &[Step]) -> Result<Value, (Span, Problem)> {
@@ -309,7 +470,6 @@ fn settings(browser: &dyn Browser, launch: &[Step]) -> Result<Value, (Span, Prob
             Step::Size { width, height, .. } => {
                 config["size"] = json!({"width":width,"height":height})
             }
-            Step::BeforeData { .. } => config["hold"] = json!(true),
             Step::Prefer { name, value, span } => {
                 if !matches!(
                     (name.as_str(), value.as_str()),
@@ -376,7 +536,13 @@ pub(super) fn run(
         };
         let (launch, _) = Step::split_launch(&test.steps);
         let config = match settings(&**browser, launch) {
-            Ok(settings) => settings,
+            Ok(mut settings) => {
+                let calls = held_calls(test);
+                if calls != json!([]) {
+                    settings["calls"] = calls;
+                }
+                settings
+            }
             Err((span, problem)) => {
                 problem.record(span, result);
                 continue;
@@ -395,6 +561,19 @@ pub(super) fn run(
         let mut journal = TestJournal::new(&config);
         let mut requests = Requests::new(test);
         let mut finished = true;
+        let failed = |(span, why)| (span, Problem::Failed(why));
+        let prepared = browser
+            .plan()
+            .map_err(|why| (test.span, Problem::Incomplete(why)));
+        if let Err((span, problem)) = prepared.and_then(|plan| {
+            undeclared_call(&test.steps, plan, browser_calls(plan))
+                .map_or(Ok(()), |found| Err(failed(found)))?;
+            let mut table = requests.faults.lock();
+            (table.prepare_browser(plan)).map_err(|why| failed((test.span, why)))
+        }) {
+            problem.record(span, result);
+            continue;
+        }
         for (span, step) in steps {
             requests.faults.lock().active_step = span;
             let browser = &mut **browser;
@@ -508,6 +687,7 @@ impl<'a> Action<'a> {
             Self::Reply(step) => {
                 requests.faults.lock().arm(step);
             }
+            Self::Defer(step) => requests.defer(browser, journal, step)?,
             Self::Requests(step) => requests.check(step)?,
             Self::Open(url) => match send(Record::Open(url.into()), "open")? {
                 Hosted::Opened(Ok(actual)) if same_location(url, &actual) => {

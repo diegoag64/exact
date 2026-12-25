@@ -8,6 +8,7 @@ publish = false
 [features]
 local-photos = ["dep:jpeg-decoder"]
 commands = []
+tray = ["commands", "exact-core-plan/kept-window"]
 transfers = ["commands"]
 activities = ["query-clock", "dep:exact-plan-analysis"]
 activity-queries = ["activities"]

@@ -1830,6 +1830,10 @@
               "description": "Add exact origins to the web publication's Content-Security-Policy. Each directive takes a list.",
               "$ref": "#/$defs/webCsp"
             },
+            "offline": {
+              "description": "Store the whole site on the first visit, so that every page opens without a connection.",
+              "type": "boolean"
+            },
             "cspReportOnly": {
               "not": {},
               "x-hint": "Use host.web.csp, where the web build takes a list of origins per directive."

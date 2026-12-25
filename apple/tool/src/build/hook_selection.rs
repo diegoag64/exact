@@ -21,6 +21,8 @@ impl SwiftHooks {
             && (reloadable || selection::native_property(plan, &[PropId::NavigationKey]));
         let material_container =
             self.material && (reloadable || selection::material_container(plan));
+        self.route_zoom = navigation
+            && (reloadable || selection::native_property(plan, &[PropId::NavigationSource]));
         self.moving_mounts = reloadable
             || navigation
             || selection::moving_mounts(plan)

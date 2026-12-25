@@ -330,6 +330,14 @@ extension ExactMacAppDelegate {
     newGuest.uiDelegate?.webViewDidClose?(newGuest)
     waitFor("guest close reached its handler") { host.views[guest] == nil }
     precondition(read("answer") == "first ✓secondend" && read("finished") == "2")
+    // Posts wait for the document that the same action opens or starts again.
+    press("begin")
+    waitFor("the document hears the app") { read("talk") == "begun|1 on ✓|2 two|" }
+    press("again")
+    waitFor("the document starts again and hears the app") {
+      read("talk") == "begun|1 on ✓|2 two|begun|1 three|"
+    }
+    press("leave")
     print(
       "Checked document sources, reader sizing, replacement, remount and height retries. Worker \(macCoreOffMain)"
     )

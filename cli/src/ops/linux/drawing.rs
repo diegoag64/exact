@@ -187,9 +187,8 @@ fn sources(root: &Path, selected: &live::Selection, projector: bool) -> Result<S
 
 /// What the data crate alone brings, without the crates that the build generates.
 fn data_inputs(selected: &live::Selection) -> Result<Inputs, String> {
-    let sdk = selected.sdk.canonicalize().map_err(io)?;
     let manifest = format!("[dependencies]\napp-data = {}\n", app_data(selected)?);
-    brought(selected, &sdk, manifest, String::new())
+    brought(selected, manifest, String::new())
 }
 
 /// The dependency on the data crate in its own folder, under the name that the build uses.
@@ -201,16 +200,11 @@ fn app_data(selected: &live::Selection) -> Result<toml::Value, String> {
     toml::Value::try_from(dependency).map_err(io)
 }
 
-fn brought(
-    selected: &live::Selection,
-    sdk: &Path,
-    manifest: String,
-    lock: String,
-) -> Result<Inputs, String> {
+fn brought(selected: &live::Selection, manifest: String, lock: String) -> Result<Inputs, String> {
     let supply = selected.supply;
     Inputs::read(
         &selected.data,
-        sdk,
+        &selected.sdk,
         environment(supply),
         supply,
         manifest,
@@ -253,7 +247,7 @@ fn io(error: impl std::fmt::Display) -> String {
     format!("Linux drawing build: {error}")
 }
 
-fn workspace(
+pub(super) fn workspace(
     dir: &Path,
     sdk: &Path,
     selected: &live::Selection,
@@ -262,6 +256,8 @@ fn workspace(
     projector: bool,
 ) -> Result<(), String> {
     let own = selected.supply == Supply::SdkAndApp;
+    // Cargo takes two paths to one crate for two crates, so use the one in the app's manifest.
+    let named = if own { &selected.sdk } else { sdk };
     let write = |path: &Path, bytes: &[u8]| {
         let file = dir.join(path);
         fs::create_dir_all(file.parent().unwrap()).map_err(io)?;
@@ -287,7 +283,7 @@ fn workspace(
             .map_err(io)?;
         for (_, dep) in manifest["dependencies"].as_table_mut().unwrap().iter_mut() {
             if let Some(path) = dep["path"].as_str().unwrap().strip_prefix("sdk/") {
-                dep["path"] = toml::Value::try_from(sdk.join(path)).map_err(io)?;
+                dep["path"] = toml::Value::try_from(named.join(path)).map_err(io)?;
             }
         }
         let mut patches = String::new();
@@ -410,7 +406,8 @@ impl Build<'_> {
 }
 
 // Both binaries compile the same immutable snapshot. Only the launcher uses
-// the projector. The worker speaks the ordinary query carrier protocol.
+// the projector. The worker speaks the ordinary query carrier protocol. The result has the files
+// outside the app's crates that the build read.
 pub(super) fn link(
     root: &Path,
     app: &api::App,
@@ -418,7 +415,7 @@ pub(super) fn link(
     release: bool,
     out: &Path,
     updates: Option<(&mut updates::Package, &str)>,
-) -> Result<(), String> {
+) -> Result<BTreeSet<PathBuf>, String> {
     let receipt = api::live::receipt(app).ok_or("Missing drawing worker")?;
     let (roles, page) = api::live::drawing(app).ok_or("Missing drawing roles")?;
     let selected = live::selection(root, &receipt.package)?;
@@ -471,12 +468,7 @@ pub(super) fn link(
     workspace(dir, &sdk, &selected, &inputs.files, &feature, projector)?;
     let own = if selected.supply == Supply::SdkAndApp {
         let manifest = fs::read_to_string(dir.join("Cargo.toml")).map_err(io)?;
-        let own = brought(
-            &selected,
-            &sdk,
-            manifest,
-            String::from_utf8(lock).map_err(io)?,
-        )?;
+        let own = brought(&selected, manifest, String::from_utf8(lock).map_err(io)?)?;
         own.lock(dir, &target)?;
         Some(own)
     } else {
@@ -586,5 +578,6 @@ fn main()->Result<(),String>{{
     {
         return Err("The drawing SDK and CLI protocols do not match.".into());
     }
-    Ok(())
+    let others = |own: &Inputs| own.others(&build.product("presenter"), [dir, &target]);
+    Ok(own.as_ref().map(others).transpose()?.unwrap_or_default())
 }

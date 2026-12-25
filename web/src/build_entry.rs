@@ -187,6 +187,7 @@ pub(crate) fn build_for(
     census: &mut census::Census,
 ) -> Envelope {
     let start = Instant::now();
+    census.offline = true;
     let prepared = prepare_for(
         options,
         census,

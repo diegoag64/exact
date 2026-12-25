@@ -186,6 +186,7 @@ fn seeded_dev_closes_a_window_that_saves_before_it_opens_the_next() {
     use crate::ops::stage::Product as _;
     for keeps in [false, true] {
         let product = super::Product {
+            read: Default::default(),
             dir: tempfile::tempdir().unwrap(),
             package: None,
             provider: exact_linux_api::Provider::Script,

@@ -3201,6 +3201,16 @@ component Sheet:
   view:
     text "Sheet"
 ---
+== syntax-route-presentation
+routes nav:
+  info "/info" inspector Info
+component App:
+  view:
+    outlet
+component Info:
+  view:
+    text "Info"
+---
 == syntax-slashdash-placement
 component A:
   derive x = 1 + /- 2

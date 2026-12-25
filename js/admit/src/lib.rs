@@ -222,7 +222,9 @@ fn inspect(
     const BRACE_EXPR: u8 = 1 << 3;
     const BRACE_CLASS: u8 = 1 << 4;
     let mut brace_flags: Vec<u8> = Vec::with_capacity(16);
-    let mut paren_for_state: Vec<Option<bool>> = Vec::with_capacity(8); // Some(saw_semi) when `for (...)`
+    // For each open `(`, the brace depth at which `of` can be the loop keyword: that of a
+    // `for (` until its first `;`. In a function body inside the header, `of` is a variable.
+    let mut paren_for_depth: Vec<Option<usize>> = Vec::with_capacity(8);
     let mut fn_depth = 0usize;
     let mut pending_fn_paren_depth: Option<usize> = None;
     let mut pending_fn_is_expr = false;
@@ -287,11 +289,11 @@ fn inspect(
                             && matches!(&tokens[i - 1].kind, TokKind::Ident(id) if id == "await")
                             && matches!(&tokens[i - 2].kind, TokKind::Ident(id) if id == "for")
                             && (i < 3 || !is_member_op(&tokens[i - 3].kind))));
-                paren_for_state.push(is_for.then_some(false));
+                paren_for_depth.push(is_for.then_some(brace_flags.len()));
                 paren_depth += 1;
             }
             TokKind::RParen | TokKind::ControlRParen => {
-                let _ = paren_for_state.pop();
+                let _ = paren_for_depth.pop();
                 paren_depth = paren_depth.saturating_sub(1);
             }
             TokKind::LBrace => {
@@ -345,8 +347,8 @@ fn inspect(
             }
             TokKind::Other(';') => {
                 pending_async = false;
-                if let Some(Some(saw_semi)) = paren_for_state.last_mut() {
-                    *saw_semi = true;
+                if let Some(depth) = paren_for_depth.last_mut() {
+                    *depth = None;
                 }
             }
             _ => {}
@@ -406,7 +408,7 @@ fn inspect(
                     }
                     ConstStrEval::Dynamic => {
                         let in_for_of_lhs =
-                            paren_for_state.last().copied().flatten() == Some(false);
+                            paren_for_depth.last().copied().flatten() == Some(brace_flags.len());
                         let in_async_context = !in_fn
                             || pending_async
                             || brace_flags
@@ -1306,6 +1308,8 @@ pub struct GrantExport {
     pub range: Range<usize>,
     /// Only the app plan can say whether another consumer needs these lines.
     pub fetch: Vec<String>,
+    /// The `fs.read` lines, for `exactBodyFrom`.
+    pub files: Vec<String>,
     pub secrets: Vec<String>,
     /// Every line, for a host that reads more than the fetch grants.
     pub lines: String,
@@ -1350,6 +1354,7 @@ pub fn app_grant_export(
         }
         .ok_or_else(|| error("declare grants as a standalone export const grants = '…'"))?;
         let mut fetch = Vec::new();
+        let mut files = Vec::new();
         let mut secrets = Vec::new();
         for line in literal.lines().map(str::trim) {
             let kind = line.split_whitespace().next();
@@ -1358,6 +1363,7 @@ pub fn app_grant_export(
                 "timers" => return Err(error(STATELESS_TIMER_ERROR)),
                 "crypto.random" => grants.crypto_random = true,
                 _ if kind == Some("net.fetch") => fetch.push(line.to_owned()),
+                _ if kind == Some("fs.read") => files.push(line.to_owned()),
                 _ if matches!(kind, Some("secret.keep" | "secret.hold")) => {
                     secrets.push(line.to_owned())
                 }
@@ -1372,6 +1378,7 @@ pub fn app_grant_export(
         return Ok(Some(GrantExport {
             range: export.span.start as usize..export.span.end as usize,
             fetch,
+            files,
             secrets,
             lines: literal.to_owned(),
         }));
