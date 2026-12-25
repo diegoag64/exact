@@ -191,3 +191,61 @@ fn seeded_a_textarea_returns_to_the_line_it_was_left_at() -> Result<()> {
     let page = PAGE.replace("NOTE", &lines().replace('\n', "\\n"));
     packaged(env!("CARGO_BIN_EXE_exact-windows-standard"), &page, check)
 }
+
+#[test]
+#[ignore = "requires a signed-in Windows session for UI Automation"]
+fn seeded_the_page_follows_the_caret_and_not_a_write_of_the_apps_own() -> Result<()> {
+    const PAGE: &str = r#"component App:
+  state note = "NOTE"
+  state asked = 0
+  action write(v: string):
+    note = v
+  action rewrite:
+    note = `new\n${note}`
+  action ask:
+    asked = asked + 1
+  view:
+    scroll width=300 height=200:
+      text `Asked ${asked}`
+      textarea value=note input=write aria-label="Note" width=200 height=800 flex-shrink=0
+      button press=rewrite:
+        text "Write"
+      button press=ask:
+        text "Ask"
+"#;
+    unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
+        const PAGE_DOWN: (usize, isize) = (0x22, 0x51);
+        let window = Window::open(desktop, program)?;
+        until("Note", || window.find("Note")).SetFocus()?;
+        let editor = until("the editor", || {
+            let child = FindWindowExW(Some(window.hwnd), None, None, None).ok()?;
+            IsWindowVisible(child).as_bool().then_some(child)
+        });
+        let first = |line: &str| {
+            until(line, || {
+                first_line(&window.client, editor).filter(|l| l == line)
+            })
+        };
+        first("row 0");
+        let start = area(&window, "Asked 0");
+        key(editor, PAGE_DOWN)?;
+        until("the page to follow the caret", || {
+            (area(&window, "Asked 0") != start).then_some(())
+        });
+        let up = WPARAM(120 << 16);
+        until("the page to turn back", || {
+            SendMessageW(editor, WM_MOUSEWHEEL, Some(up), None);
+            (area(&window, "Asked 0") == start).then_some(())
+        });
+        // This puts the caret at the end of the text, below the page's edge.
+        window.press("Write")?;
+        first("new");
+        window.press("Ask")?;
+        window.shows("Asked 1");
+        assert_eq!(area(&window, "Asked 1"), start, "the page moved");
+        window.close()
+    }
+    let rows: String = (0..30).map(|n| format!("row {n}\\n")).collect();
+    let page = PAGE.replace("NOTE", &rows);
+    packaged(env!("CARGO_BIN_EXE_exact-windows-standard"), &page, check)
+}

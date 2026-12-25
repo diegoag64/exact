@@ -75,6 +75,7 @@ struct Open {
     held: RefCell<Option<Published>>,
     /// The scroll position that the painter was last given.
     top: Cell<Option<Top>>,
+    /// Whether the next report brings the caret into view on the page.
     follow: Cell<bool>,
 }
 
@@ -234,7 +235,12 @@ impl Editor {
             let face = &open.active.borrow().face;
             face.multiline && !face.submit
         };
+        let at = control.store().caret_offset();
         if !chord && control.key(&window, &key)? {
+            // An arrow can leave the part of a tall field that the page shows.
+            if control.store().caret_offset() != at {
+                open.follow.set(true);
+            }
             self.settle(port, &open)?;
             self.report(port, &open)?;
             return Ok(true);
@@ -483,17 +489,22 @@ impl Editor {
         };
         let limit = open.active.borrow().face.max_length;
         let written = match self.kept.borrow_mut().get_mut(&open.control.id) {
-            Some(kept) => kept
-                .draft
-                .receive(&published, limit.map_or(usize::MAX, |n| n as usize)),
+            Some(kept) => {
+                let typed = kept.draft.waits();
+                let limit = limit.map_or(usize::MAX, |n| n as usize);
+                kept.draft.receive(&published, limit).map(|w| (w, typed))
+            }
             None => None,
         };
-        if let Some(written) = written {
+        if let Some((written, typed)) = written {
             open.control.rewrite(&written.text, written.caret)?;
             // The engine shows a written text from its start.
             open.top.take();
-            // A report for the draft has the old serial. Reveal the rewritten caret.
-            open.follow.set(true);
+            // The report that followed the edit has the old serial. The page stays
+            // where it is when the app writes on its own.
+            if typed {
+                open.follow.set(true);
+            }
             open.control.set_limit(limit);
             if let Some(sent) = written.sent {
                 port.post_field(port.targets.draft(sent))?;

@@ -86,6 +86,11 @@ impl Draft {
         self.serial
     }
 
+    /// Whether the app has yet to take an edit.
+    pub fn waits(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
     pub fn text(&self) -> String {
         String::from_utf16_lossy(&self.text)
     }
