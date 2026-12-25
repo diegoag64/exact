@@ -174,3 +174,82 @@ fn seeded_a_worker_names_the_lock_it_was_built_from() {
     file(&root, "data/Cargo.toml", &manifest);
     check_lock(&root, &app).unwrap();
 }
+
+#[test]
+fn seeded_an_edit_outside_the_app_that_decides_its_worker_builds_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |path: &str, text: &str| file(dir.path(), path, text);
+    app(dir.path());
+    file("Cargo.toml", "[workspace]\nexclude = [\"sdk\"]\n");
+    file("sdk/Cargo.toml", "[workspace]\n");
+    file("sdk/Cargo.lock", "version = 4\n");
+    let package = |name: &str| format!("[package]\nname = \"{name}\"\n");
+    for (folder, name) in [
+        ("sdk/engine/carrier", "exact-engine-carrier"),
+        ("sdk/data/seam", "exact-data-seam"),
+        ("clock", "clock"),
+    ] {
+        file(&format!("{folder}/Cargo.toml"), &package(name));
+        file(&format!("{folder}/src/lib.rs"), "");
+    }
+    let root = dir.path().join("app");
+    let mut watch = super::super::watch(&root);
+    let builds = |watch: &mut InputWatch| {
+        let mut builds = 0;
+        watch.rebuild(false, |_| builds += 1);
+        builds
+    };
+    // The SDK alone builds this crate.
+    file("clock/src/lib.rs", "// one\n");
+    assert_eq!(builds(&mut watch), 0);
+    let clock = "clock = { path = \"../../clock\" }\n";
+    file("app/data/Cargo.toml", &format!("{PLAIN}{clock}"));
+    assert_eq!(builds(&mut watch), 1);
+    for (path, text, expected) in [
+        ("clock/src/lib.rs", "mod hour;\n", 1),
+        ("clock/src/hour.rs", "", 1),
+        ("clock/target/clock.d", "", 0),
+        ("notes.txt", "", 0),
+        ("clock/Cargo.toml", "[package", 1),
+        ("clock/Cargo.toml", "[package]\nname = \"clock\"\n", 1),
+        ("Cargo.lock", "version = 4\n", 1),
+        ("depth.txt", "10\n", 0),
+    ] {
+        file(path, text);
+        assert_eq!(builds(&mut watch), expected, "{path}");
+    }
+    // Cargo tells after a build which other files a build script read.
+    let depth = BTreeSet::from([dir.path().join("depth.txt")]);
+    watch.built(depth.clone());
+    assert_eq!(builds(&mut watch), 1, "saved during the build");
+    watch.built(depth);
+    assert_eq!(builds(&mut watch), 0);
+    file("depth.txt", "125\n");
+    assert_eq!(builds(&mut watch), 1);
+    file("app/data/Cargo.toml", PLAIN);
+    watch.built(BTreeSet::new());
+    assert_eq!(builds(&mut watch), 1);
+    file("clock/src/lib.rs", "");
+    assert_eq!(builds(&mut watch), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn seeded_a_drawing_names_the_sdk_as_its_data_crate_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().canonicalize().unwrap();
+    app(&top);
+    // This configuration keeps the data crate in its place.
+    file(&top, "app/.cargo/config.toml", "");
+    fs::create_dir(top.join("real")).unwrap();
+    std::os::unix::fs::symlink("real", top.join("sdk")).unwrap();
+    let selected = selection(&top.join("app"), "app-logic").unwrap();
+    let (out, real) = (top.join("out"), top.join("real"));
+    super::super::drawing::workspace(&out, &real, &selected, &Default::default(), "", false)
+        .unwrap();
+    for manifest in ["Cargo.toml", "projector/Cargo.toml"] {
+        let text = fs::read_to_string(out.join(manifest)).unwrap();
+        let named = text.contains(top.join("sdk/host/linux").to_str().unwrap());
+        assert!(named && !text.contains(real.to_str().unwrap()), "{text}");
+    }
+}

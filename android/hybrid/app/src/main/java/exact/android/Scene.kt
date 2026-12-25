@@ -1298,6 +1298,7 @@ class SceneState : SelectionOwner() {
                     entries.add(entry)
                     if (nodeId != 0) entryByNode[nodeId] = entry
                 }
+                if (ROUTE_ZOOM) readRouteSources(buf)
             } else {
                 buf.position(pos)
             }

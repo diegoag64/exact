@@ -3,7 +3,7 @@
 //! top-level files. The build also reports explicit file lookups outside that walk.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs,
     io::ErrorKind,
@@ -11,6 +11,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use exact_engine_carrier::contents;
 use exact_module_schema::local::linked;
 
 type Stamp = (u64, Option<SystemTime>, (u64, u64));
@@ -40,8 +41,34 @@ pub struct InputWatch {
     seen: Snapshot,
     scratch: Snapshot,
     ts_imports: Option<Vec<(PathBuf, Option<Stamp>)>>,
+    data: Option<Data>,
     /// The last capture began before the build read any inputs.
     captured: SystemTime,
+}
+
+type Find = fn(&Path) -> Result<BTreeSet<PathBuf>, String>;
+
+/// What decides the build of an app's data crate, which can be outside the app's folder.
+struct Data {
+    find: Find,
+    /// The files and folders that `find` gave, and those that only the last build could tell.
+    paths: [BTreeSet<PathBuf>; 2],
+    seen: BTreeMap<PathBuf, Option<Stamp>>,
+}
+
+impl Data {
+    fn read(&self) -> BTreeMap<PathBuf, Option<Stamp>> {
+        let paths = self.paths.iter().flatten().flat_map(|path| contents(path));
+        paths.map(|path| (path.clone(), probe(&path))).collect()
+    }
+
+    fn find(&mut self, root: &Path) {
+        // A manifest that is wrong now can be repaired in any file of before.
+        if let Ok(paths) = (self.find)(root) {
+            self.paths[0] = paths;
+        }
+        self.seen = self.read();
+    }
 }
 
 impl Snapshot {
@@ -89,6 +116,7 @@ impl InputWatch {
             web: BTreeSet::new(),
             macos: BTreeSet::new(),
             ts_imports: None,
+            data: None,
             captured,
         }
     }
@@ -103,6 +131,29 @@ impl InputWatch {
                 })
                 .collect(),
         );
+    }
+
+    pub fn watch_data(&mut self, find: Find) {
+        let (paths, seen) = Default::default();
+        let mut data = Data { find, paths, seen };
+        data.find(&self.root);
+        self.data = Some(data);
+    }
+
+    /// Follow what the build that just ended `read` beside the inputs that were known before it.
+    pub fn built(&mut self, read: BTreeSet<PathBuf>) {
+        let Some(data) = &mut self.data else { return };
+        data.paths[1] = read;
+        let before = std::mem::take(&mut data.seen);
+        data.seen = data.read();
+        // A path that changed during the build stays unknown, so the next look builds again.
+        data.seen.retain(|path, stamp| match before.get(path) {
+            Some(known) => {
+                *stamp = *known;
+                true
+            }
+            None => unchanged(path, &self.root, self.captured - TIME_STEP),
+        });
     }
 
     pub fn observe(&mut self, target: SourceTarget, paths: Vec<PathBuf>, complete: bool) {
@@ -160,11 +211,18 @@ impl InputWatch {
                     .ts_imports
                     .as_ref()
                     .is_none_or(|inputs| inputs.iter().all(|(path, stamp)| probe(path) == *stamp))
+                && self
+                    .data
+                    .as_ref()
+                    .is_none_or(|data| data.read() == data.seen)
             {
                 return;
             }
             if self.ts_imports.is_some() {
                 self.watch_typescript();
+            }
+            if let Some(data) = &mut self.data {
+                data.find(&self.root);
             }
             if self.app_dirs.is_none() {
                 self.app_dirs = directory_ids(&self.root);

@@ -1155,3 +1155,103 @@ fn z_index_templates_must_allow_an_integer_or_auto() {
     }
     compile("-${a}").unwrap();
 }
+
+#[test]
+fn a_reveal_names_an_action_that_takes_its_result() {
+    let source = |then: &str, params: &str| {
+        format!(
+            r#"component App:
+  state log = ""
+  action finished({params}):
+    log = outcome
+  action go:
+    scrollIntoView("end", then={then})
+  view:
+    column id="end"
+      button "Go" press=go
+"#
+        )
+    };
+    let choice = r#"ticket: enum<"a", "b">, outcome: string"#;
+    for (then, params) in [
+        ("finished", "outcome: string"),
+        ("finished(1)", "ticket: number, outcome: string"),
+        (r#"finished("a")"#, choice),
+    ] {
+        let (plan, ..) = lower_all_with_design(&source(then, params), None).unwrap();
+        let [action] = plan.reveal_actions()[..] else {
+            panic!("the action of {then} is not in the plan");
+        };
+        assert_eq!(plan.str(plan.action(action).name), "finished");
+    }
+    for (then, params) in [
+        ("finished", "ticket: number, outcome: string"),
+        ("finished(1)", "outcome: string"),
+        ("finished(1)", "ticket: string, outcome: string"),
+        ("finished(1)", "outcome: string, ticket: number"),
+        ("finished(log)", choice),
+        ("other(1)", "outcome: string"),
+    ] {
+        let errors = lower_all_with_design(&source(then, params), None).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.id == "type-scroll-into-view" && e.span.line == 6),
+            "{then} with {params}: {errors:?}"
+        );
+    }
+    // A binding does not hide the action, and a component can hand one on with values of its own.
+    for source in [
+        r#"component App:
+  state log = ""
+  state place = some("end")
+  action finished(outcome: string):
+    log = outcome
+  action show(finished: string):
+    let name = finished
+    scrollIntoView(name, then=finished)
+  action go:
+    show("end")
+    match place:
+      some(finished):
+        scrollIntoView(finished, then=finished)
+      none:
+        log = ""
+  view:
+    column id="end":
+      button "Go" press=go
+"#,
+        r#"component App:
+  state log = ""
+  state row = 3
+  action finished(n: number, outcome: string):
+    log = `${n} ${outcome}`
+  view:
+    column id="end":
+      Child(tell=finished(row + 1))
+
+component Child(tell: action(string)):
+  state times = 0
+  action other(by: number):
+    times = times + by
+  action look:
+    scrollIntoView("end", then=tell)
+  view:
+    column:
+      button "Look" press=look
+      button `${times}` press=other(2)
+"#,
+    ] {
+        let (plan, ..) = lower_all_with_design(source, None).unwrap();
+        assert_eq!(plan.reveal_actions().len(), 1);
+    }
+    for (then, id) in [
+        ("\"finished\"", "type-scroll-into-view"),
+        ("finished(go())", "type-call-value"),
+    ] {
+        let file = contract_syntax::parse(&source(then, "outcome: string")).unwrap();
+        let checked = contract_types::check(&file, contract_lower::tags::style);
+        let error = checked.err().unwrap();
+        assert_eq!(error.id, id, "{then}: {error}");
+    }
+}

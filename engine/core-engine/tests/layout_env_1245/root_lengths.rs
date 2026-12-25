@@ -349,7 +349,7 @@ fn dialog_sheet_uses_its_own_safe_rectangle_and_preserves_authored_sizes() {
         };
         assert_eq!(
             engine.update_controller(stale, sample, None, [16., 16.]),
-            Verdict::AppRefused
+            Verdict::StaleGeneration
         );
         for (index, (width, height)) in [(420., 360.), (352., 610.), (400., 300.)]
             .into_iter()

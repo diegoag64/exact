@@ -7,6 +7,8 @@ mod hourly;
 mod progressive_blur;
 #[path = "appearance/solid_direct_corner_radius.rs"]
 mod solid_direct_corner_radius;
+#[path = "appearance/system_background.rs"]
+mod system_background;
 use exact_apple_tool::{
     build::{self, Options},
     root,
@@ -696,6 +698,7 @@ final class SessionView: UIView {
             var row = ExactSceneTransform()
             row.node = id
             row.scale = 1
+            row.scale_y = 1
             row.tx = x
             row.ty = y
             row.tz = z
@@ -736,6 +739,7 @@ final class SessionView: UIView {
         let presenter = TransformHost.ensure(on: self)
         func present(_ scale: Float) {
             row.scale = scale
+            row.scale_y = scale
             row.tx = -Float(box.bounds.width) * 0.5 * (1 - scale)
             s.transform = row
             presenter.sync(id, on: self)
@@ -819,6 +823,7 @@ final class SessionView: UIView {
         row.tx = 0
         for value: Float in [1, 0.5] {
             row.scale = value
+            row.scale_y = value
             s.transform = row
             presenter.sync(id, on: self)
         }
@@ -826,6 +831,51 @@ final class SessionView: UIView {
         check((rotated?.fromValue as? NSNumber)?.doubleValue == 1 &&
               (rotated?.toValue as? NSNumber)?.doubleValue == 0.5,
               "rotation changed the scale endpoints")
+
+        // Each axis has its own factor, and the two are one property.
+        row.angle = 0
+        row.scale_timing.duration = 1
+        box.layer.removeAllAnimations()
+        box.layer.speed = 0
+        func scale(_ x: Float, _ y: Float) {
+            row.scale = x
+            row.scale_y = y
+            s.transform = row
+            presenter.sync(id, on: self)
+            CATransaction.flush()
+            box.layer.timeOffset += 0.5
+            CATransaction.flush()
+        }
+        func expect(_ x: [Double], _ y: [Double]?, _ message: String) {
+            let tracks = ["x", "y"].map { axis -> [Double]? in
+                let key = "exact.transform.scale." + axis
+                guard let track = box.layer.animation(forKey: key) as? CABasicAnimation else { return nil }
+                return ([track.fromValue, track.toValue].map { ($0 as! NSNumber).doubleValue } + [track.duration])
+                    .map { ($0 * 100).rounded() / 100 }
+            }
+            check(tracks == [x, y], message + ": \(tracks)")
+        }
+        scale(0, 1)
+        box.layer.removeAllAnimations()
+        scale(1, 1)
+        expect([0, 1, 1], nil, "the height moved with the width")
+        let half = box.layer.presentation()!.affineTransform()
+        check(abs(half.a - 0.5) < 0.01 && half.d == 1, "half way changed more than the width")
+        scale(1, 0.5)
+        expect([0.5, 1, 1], [1, 0.5, 1], "a new height left the width on its old clock")
+        scale(0.5, 2)
+        expect([0.75, 0.5, 1], [0.75, 2, 1], "one axis turned back on its own clock")
+        scale(1, 0.5)
+        box.layer.removeAllAnimations()
+        for (y, hits) in [(CGFloat(19), true), (21, false)] {
+            let point = box.convert(CGPoint(x: box.center.x, y: box.center.y + y), from: self)
+            check((box.hitTest(point, with: nil) != nil) == hits, "a press \(y) points below the centre")
+        }
+        box.layer.speed = 1
+        box.layer.timeOffset = 0
+        row.angle = 90
+        scale(0.5, 0.5)
+        box.layer.timeOffset = 0
 
         // A gesture takes the layer before the transform removal arrives.
         let outgoing = box.layer.transform

@@ -18,15 +18,44 @@ macro_rules! define_style_names {
         pub const STYLE_NAMES: &[(&str, &str, AttrTarget)] = &[
             $(($name, $prov, $target),)*
         ];
-
-        /// The target of a style attribute, if `name` is one.
-        pub fn lookup(name: &str) -> Option<AttrTarget> {
-            match name {
-                $($name => Some($target),)*
-                _ => None,
-            }
-        }
     };
+}
+
+const fn before(a: &[u8], b: &[u8]) -> bool {
+    let mut i = 0;
+    while i < a.len() && i < b.len() && a[i] == b[i] {
+        i += 1;
+    }
+    i < b.len() && (i == a.len() || a[i] < b[i])
+}
+
+/// The rows of [`STYLE_NAMES`] in the order of their names. A `match` on the names compares them
+/// one after another, and every attribute of a page asks.
+static BY_NAME: [u16; STYLE_NAMES.len()] = {
+    let mut rows = [0; STYLE_NAMES.len()];
+    let mut row = 0;
+    while row < rows.len() {
+        let mut at = row;
+        while at > 0
+            && before(
+                STYLE_NAMES[row].0.as_bytes(),
+                STYLE_NAMES[rows[at - 1] as usize].0.as_bytes(),
+            )
+        {
+            rows[at] = rows[at - 1];
+            at -= 1;
+        }
+        rows[at] = row as u16;
+        row += 1;
+    }
+    rows
+};
+
+/// The target of a style attribute, if `name` is one.
+pub fn lookup(name: &str) -> Option<AttrTarget> {
+    let row = |&row: &u16| &STYLE_NAMES[row as usize];
+    let at = BY_NAME.binary_search_by(|at| row(at).0.cmp(name)).ok()?;
+    Some(row(&BY_NAME[at]).2.clone())
 }
 
 #[rustfmt::skip]

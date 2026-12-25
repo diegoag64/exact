@@ -60,15 +60,19 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::process::Command;
 
+pub(super) mod python;
+
 pub(super) fn run(dir: &Path, name: &str, args: &[&str]) -> Vec<u8> {
-    let out = Command::new(name)
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    finish(Command::new(name).args(args).current_dir(dir))
+}
+
+/// The output of a command that has to succeed.
+pub(super) fn finish(command: &mut Command) -> Vec<u8> {
+    let out = python::output(command).unwrap();
     assert!(
         out.status.success(),
-        "{name}: {}",
+        "{:?}: {}",
+        command.get_program(),
         String::from_utf8_lossy(&out.stderr)
     );
     out.stdout

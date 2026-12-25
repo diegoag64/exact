@@ -23,7 +23,6 @@ impl Handoff {
             || !p.sequences.is_empty()
             || !p.mutations.is_empty()
             || !p.fetches.is_empty()
-            || !p.component_use_actions.is_empty()
             || exact_core_link::reader::selected(p)
             || p.sources.iter().any(|s| !allowed(p.str(s.name)))
             || p.resources.iter().any(|r| !allowed(p.str(r.source)))

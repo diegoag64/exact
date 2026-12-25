@@ -453,6 +453,8 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
 mod bar_item_seeds;
 #[path = "navigation/shortcuts.rs"]
 mod shortcuts;
+#[path = "navigation/sidebar.rs"]
+mod sidebar;
 
 const CHROME_BAR_ITEMS_HARNESS: &str = concat!(
     include_str!("../../glass/ButtonConfiguration.swift"),

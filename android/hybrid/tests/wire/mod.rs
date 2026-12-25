@@ -521,6 +521,16 @@ impl Mirror {
                 });
             }
         }
+        #[cfg(exact_native)]
+        if bytes[r.at..]
+            .starts_with(&exact_android::entries_delta::ROUTE_SOURCES_TAIL_MAGIC.to_le_bytes())
+        {
+            r.u32();
+            for _ in 0..r.u32() {
+                let (page, _source) = (r.u32(), r.u32());
+                assert!(self.entries.iter().any(|entry| entry.node == page));
+            }
+        }
         let mut seen_valued: HashSet<u32> = HashSet::new();
         if r.at + 4 <= bytes.len()
             && u32::from_le_bytes(bytes[r.at..r.at + 4].try_into().unwrap()) == AX_VALUE_TAIL_MAGIC

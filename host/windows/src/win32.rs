@@ -52,6 +52,8 @@ pub(crate) mod entry;
 pub(crate) mod forms;
 #[cfg(feature = "web")]
 pub(crate) mod frames;
+#[cfg(feature = "hints")]
+pub(crate) mod hints;
 #[cfg(feature = "controls")]
 pub(crate) mod options;
 #[cfg(feature = "place")]
@@ -311,6 +313,8 @@ struct Port {
     children: entry::Children,
     #[cfg(feature = "web")]
     frames: frames::Frames,
+    #[cfg(feature = "hints")]
+    hint: hints::Tooltip,
     hwnd: HWND,
     targets: Targets,
     tx: Sender<Message>,
@@ -472,6 +476,8 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
         children: entry::Children::new::<C>(),
         #[cfg(feature = "web")]
         frames: frames::Frames::new(app.calls.web().cloned(), tx.clone(), targets.clone()),
+        #[cfg(feature = "hints")]
+        hint: Default::default(),
         hwnd,
         targets: targets.clone(),
         tx,
@@ -607,6 +613,10 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     let sender = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Port;
     if sender.is_null() {
         return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
+    #[cfg(feature = "hints")]
+    if hwnd == (*sender).hwnd {
+        hints::handle(&*sender, message);
     }
     #[cfg(feature = "shell")]
     if hwnd == (*sender).hwnd {
@@ -1281,6 +1291,10 @@ fn engine<C: crate::Sources>(
             if !minimized {
                 options::queue(handle, &mut display);
             }
+            #[cfg(feature = "hints")]
+            let active = !minimized && targets.look.active();
+            #[cfg(feature = "hints")]
+            hints::publish(handle, &mut display, start.elapsed(), active)?;
             #[cfg(feature = "before-unload")]
             if requested {
                 closing::notify(handle)?;
@@ -1335,6 +1349,8 @@ fn engine<C: crate::Sources>(
                 .as_ref()
                 .filter(|_| !minimized)
                 .and_then(Animation::deadline);
+            #[cfg(feature = "hints")]
+            let sample = sample.into_iter().chain(display.hint_due());
             input = if let Some(event) = pending.take() {
                 event
             } else {

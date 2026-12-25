@@ -197,26 +197,27 @@ impl ExactSecretCarrier {
         Ok(value)
     }
 
-    /// Write `value`, or remove the item for `None`.
+    /// Write `value`, or remove the item for `None`. A denied call says so whatever its value
+    /// is, and records nothing.
     fn write(&self, principal: &str, name: &str, value: Option<&str>) -> Result<(), SecretFailure> {
-        if let Some(value) = value.filter(|value| value.len() > MAX_SECRET_BYTES) {
-            return Err(SecretFailure::Coded(
-                "TooLarge",
-                format!(
-                    "`{name}` takes at most {MAX_SECRET_BYTES} UTF-8 bytes, not {}",
-                    value.len()
-                ),
-            ));
-        }
         self.admit(principal, name)?;
-        if let Some(value) = value {
-            self.call.disclosed.record(name, value);
-        }
         if !self.armed.load(Ordering::Acquire) {
             return Err(self.deny(
                 principal,
                 "kept secrets change only in the send of an action".into(),
             ));
+        }
+        if let Some(value) = value {
+            if value.len() > MAX_SECRET_BYTES {
+                return Err(SecretFailure::Coded(
+                    "TooLarge",
+                    format!(
+                        "`{name}` takes at most {MAX_SECRET_BYTES} UTF-8 bytes, not {}",
+                        value.len()
+                    ),
+                ));
+            }
+            self.call.disclosed.record(name, value);
         }
         let mut seen = self.call.seen.lock().unwrap_or_else(|e| e.into_inner());
         let read = seen.get(name).map(Option::as_deref);

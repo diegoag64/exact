@@ -33,6 +33,24 @@ fn a_string_leaf_of_a_json_value_is_found_in_the_answer() {
     assert_eq!(answered(&kept, "Example", &[]), None);
 }
 
+/// Some values keep a secret as a key, such as a recovery code beside whether it was used.
+#[test]
+fn a_key_of_a_json_object_is_found_and_never_shown() {
+    let kept = Disclosure::default();
+    kept.record(
+        "recovery.codes",
+        r#"[{"JBSWY3DPEHPK3PXP":{"note":"used on Friday"},"short":true}]"#,
+    );
+    for (answer, at) in [
+        ("code JBSWY3DPEHPK3PXP", "`[0].*`"),
+        ("used on Friday", "`[0].*.note`"),
+    ] {
+        let why = answered(&kept, answer, &[]).unwrap();
+        assert!(why.contains(at) && !why.contains("JBSWY3DP"), "{why}");
+    }
+    assert_eq!(answered(&kept, "short note", &[]), None);
+}
+
 #[test]
 fn a_quoted_copy_is_found_in_a_console_line_and_a_failure() {
     let kept = Disclosure::default();

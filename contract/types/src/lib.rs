@@ -746,13 +746,7 @@ pub fn ascribe(
 }
 
 /// `t`, `expr`'s inferred type, as `declared` when it fits.
-pub(crate) fn fits(
-    declared: &Ty,
-    t: &Ty,
-    expr: &Expr,
-    scope: &Scope,
-    shapes: &Shapes,
-) -> Option<Ty> {
+pub fn fits(declared: &Ty, t: &Ty, expr: &Expr, scope: &Scope, shapes: &Shapes) -> Option<Ty> {
     checks::accepts_expr(declared, expr, t, scope, shapes).then(|| {
         if declared.contains_enum() || declared.contains_list_maximum() {
             declared.clone()

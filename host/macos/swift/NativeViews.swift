@@ -97,25 +97,12 @@ func macModuleHolds(_ view: NSView, _ next: NSView) -> Bool {
   container.blocked = blocked
   container.setAccessibilityIdentifier(host.testIds[node.node] ?? "")
   if let snapshot = host.snapshot {
-    container.applyNativeClip(snapshot.row(node.node, .cliprect), snapshot.row(node.node, .paint))
+    let clip: ExactSceneClipRect? = snapshot.row(node.node, .cliprect)
+    if container.clipsToBounds != (clip != nil) { container.clipsToBounds = clip != nil }
+    _ = SceneBoxView.paddingMask(container, clip, snapshot.row(node.node, .paint))
   }
   try host.syncNativeViewFace(node.node)
   return true
-}
-
-extension SceneNativeViewContainer {
-  func applyNativeClip(_ clip: ExactSceneClipRect?, _ paint: ExactScenePaint?) {
-    if clipsToBounds != (clip != nil) { clipsToBounds = clip != nil }
-    guard let clip else {
-      if layer?.mask != nil { layer?.mask = nil }
-      return
-    }
-    let mask = layer?.mask as? CAShapeLayer ?? CAShapeLayer()
-    mask.frame = bounds
-    mask.path = SceneBoxView.clipPath(clip, paint: paint)
-    if let window { mask.contentsScale = macRasterScale(self, window.backingScaleFactor) }
-    if layer?.mask !== mask { layer?.mask = mask }
-  }
 }
 
 @MainActor func retireMacNativeView(_ view: NSView) {

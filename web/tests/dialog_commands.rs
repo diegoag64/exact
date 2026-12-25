@@ -83,3 +83,41 @@ fn a_refused_modal_command_names_the_called_actions_file() {
         );
     }
 }
+
+#[test]
+fn a_reveal_that_names_an_action_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().canonicalize().unwrap().join("reveal-then");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        include_str!("../../apps/hello/app.json"),
+    )
+    .unwrap();
+    let source = r#"component App
+  state last = ""
+  action finished(outcome: string)
+    last = outcome
+  action show
+    scrollIntoView("end"THEN)
+  view
+    column
+      button "Show" press=show
+      text last id="end"
+"#;
+    for (then, exit_code) in [("", 0), (", then=finished", 1)] {
+        std::fs::write(app.join("app.contract"), source.replace("THEN", then)).unwrap();
+        let result = build(&Build {
+            app: app.clone(),
+            out: temp.path().join(format!("site-{exit_code}")),
+            development: false,
+            fragment: None,
+        });
+        assert_eq!(result.exit_code, exit_code, "{:?}", result.findings);
+        let refused = |f: &&exact_diag::Diagnostic| f.message.contains("Remove `then=`");
+        assert_eq!(
+            result.findings.iter().filter(refused).count(),
+            exit_code as usize
+        );
+    }
+}

@@ -421,6 +421,25 @@ fn check_parity(jdk: &tools::Jdk, classpath: &std::ffi::OsStr, dir: &Path, cases
     );
 }
 
+#[cfg(exact_native)]
+fn check_zoom(jdk: &tools::Jdk, classpath: &std::ffi::OsStr, dir: &Path) {
+    let changes = dir.join("route-zoom.bin");
+    fs::write(&changes, zoom::fixture()).unwrap();
+    let out = jdk
+        .command("java")
+        .arg("-cp")
+        .arg(classpath)
+        .args(["exact.android.RouteZoomTest".as_ref(), changes.as_os_str()])
+        .output()
+        .expect("invoke RouteZoomTest");
+    assert!(
+        out.status.success(),
+        "RouteZoomTest exited with {}\nstderr: {}",
+        out.status,
+        tools::diagnostic(&out.stderr)
+    );
+}
+
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -1015,7 +1034,7 @@ for f in "$java_dir"/*.kt; do
     case "$base" in
         LayoutPanStub.kt|ChildOrderStub.kt|ExactSymbolStub.kt|ImageStoreStub.kt|ImageEventsStub.kt|ImageSizesStub.kt|\
         Tier2HostStub.kt|DeadlineWakeStub.kt|ExactVideoHostStub.kt|ExactFontRegistryStub.kt|\
-        ExactDialogHostStub.kt|ExactPredictiveBackStub.kt|LayoutMotionStub.kt)
+        ExactDialogHostStub.kt|ExactPredictiveBackStub.kt|LayoutMotionStub.kt|RouteZoomStub.kt)
             continue
             ;;
     esac
@@ -1024,6 +1043,7 @@ done
 full_sources+=(
     "$java_dir/pan/LayoutPan.kt"
     "$java_dir/layout/LayoutMotion.kt"
+    "$java_dir/motion/RouteZoom.kt"
     "$java_dir/clock/DeadlineWake.kt"
     "$java_dir/media/MediaSource.kt"
     "$java_dir/order/ChildOrder.kt"
@@ -1041,7 +1061,7 @@ full_sources+=(
 for f in "$java_dir/predictiveback/"*.kt "$java_dir/images/"*.kt "$java_dir/tier2/"*.kt; do
     full_sources+=("$f")
 done
-full_sources+=("$hybrid_root/tests/jvm/PredictiveBackTest.kt")
+full_sources+=("$hybrid_root/tests/jvm/PredictiveBackTest.kt" "$hybrid_root/tests/jvm/RouteZoomTest.kt")
 run_kotlinc "$stage/full-classes" "${full_sources[@]}"
 
 mkdir -p "$stage/jvm-stubs"
@@ -1081,4 +1101,6 @@ fi
     ])
     .unwrap();
     check_parity(&jdk, &classpath, stage.path(), &parity_cases);
+    #[cfg(exact_native)]
+    check_zoom(&jdk, &classpath, stage.path());
 }

@@ -799,7 +799,7 @@ fn paint_rows_isolate_choices_and_empty_declarations() {
     let [a, b] = sites.map(|site| core.reader().get(site).unwrap());
     let read = reader(&p, &paint, &core);
     let first = read.paint(1, &a, [0.; 2]).unwrap();
-    assert_eq!((first.scale, first.opacity), (Some(1.5), Some(0.25)));
+    assert_eq!((first.scale, first.opacity), (Some([1.5; 2]), Some(0.25)));
     assert_eq!(read.paint(66, &a, [0.; 2]).unwrap().opacity, Some(0.5));
     assert_eq!(read.paint(1, &b, [0.; 2]).unwrap().opacity, None);
     for id in [0, 2, 65, 130, u32::MAX] {
@@ -1134,7 +1134,7 @@ fn fixed_scale_read_does_not_shift_dynamic_opacity_choice_index() {
         if read_fixed_first {
             let empty = core.reader().get(site).unwrap();
             let first = reader(&p, &paint, &core).paint(1, &empty, [0.; 2]).unwrap();
-            assert_eq!(first.scale.map(f32::to_bits), Some(1.5f32.to_bits()));
+            assert_eq!(first.scale, Some([1.5; 2]));
             assert_eq!(first.background, [0x112233ff; 2]);
             let third = reader(&p, &paint, &core).paint(3, &empty, [0.; 2]).unwrap();
             assert_eq!(third.opacity, None);
@@ -1173,9 +1173,9 @@ fn fixed_scale_read_does_not_shift_dynamic_opacity_choice_index() {
         let r2 = read.paint(2, &a, [0.; 2]).unwrap();
         let r3 = read.paint(3, &b, [0.; 2]).unwrap();
         (
-            r1.scale.map(f32::to_bits),
+            r1.scale.map(|v| v.map(f32::to_bits)),
             r1.background,
-            r2.scale.map(f32::to_bits),
+            r2.scale.map(|v| v.map(f32::to_bits)),
             r2.opacity.map(f32::to_bits),
             r3.opacity.map(f32::to_bits),
         )
@@ -1186,9 +1186,9 @@ fn fixed_scale_read_does_not_shift_dynamic_opacity_choice_index() {
     assert_eq!(
         read_first,
         (
-            Some(1.5f32.to_bits()),
+            Some([1.5f32.to_bits(); 2]),
             [0x112233ff; 2],
-            Some(2.0f32.to_bits()),
+            Some([2.0f32.to_bits(); 2]),
             Some(0.375f32.to_bits()),
             Some(0.625f32.to_bits()),
         )

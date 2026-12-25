@@ -48,6 +48,9 @@ pub struct Shell {
     /// Hide the window where another app's would close.
     #[cfg(feature = "resident")]
     pub keep: bool,
+    /// How many milliseconds the pointer and the focus rest on a button before its hint opens.
+    #[cfg(feature = "hints")]
+    pub hints: [Option<u16>; 2],
     /// Runs on the engine thread after the first frame is on the display.
     pub opened: Option<Opened>,
 }
@@ -190,6 +193,8 @@ impl Shell {
         if matches!(self.kind, WindowKind::Overlay) {
             display.host.clear_ground();
         }
+        #[cfg(feature = "hints")]
+        display.delay_hints(self.hints);
         (self.title, self.opened)
     }
 

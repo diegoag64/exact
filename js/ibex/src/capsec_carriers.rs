@@ -11,6 +11,7 @@ use crate::capsec::{
     cap_denied_js, sanitize_summary, BudgetDebit, BudgetLease, CapSecSession, DenialReason,
     DenialRecord,
 };
+use crate::upload::{self, FilePart, RequestBody, Upload};
 use exact_grants::{
     is_cloud_metadata, is_local_network, origin_of, Grant, HttpMethod, Operation, Origin,
 };
@@ -89,13 +90,15 @@ impl CarrierError {
 }
 
 /// Outbound HTTP request passed to [`HttpTransport`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct HttpRequest {
     pub url: String,
     pub origin: Origin,
     pub method: HttpMethod,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Sent instead of `body`, which is then empty. Only a transport that opens files gets one.
+    pub file: Option<Arc<FilePart>>,
 }
 
 /// Raw HTTP response returned by [`HttpTransport`].
@@ -106,11 +109,25 @@ pub struct HttpResponse<B = Vec<u8>> {
     pub body: B,
 }
 
+const NO_APP_FILES: &str =
+    "this host cannot send an app file yet. Send bytes in `body` here, or the file on iOS or macOS";
+
 /// Host HTTP transport abstraction with explicit connect-time DNS resolution hook so
 /// [`ExactHttpCarrier`] enforces resolved-IP SSRF checks before any bytes are sent.
 pub trait HttpTransport: Send + Sync {
     /// Resolve `host` to the IP addresses the transport will connect to.
     fn resolve_ips(&self, host: &str) -> Result<Vec<IpAddr>, String>;
+
+    /// [`upload::read`] if this transport can send app files, or else what the app can do instead.
+    fn file_bodies(&self) -> Result<upload::Read, &'static str> {
+        Err(NO_APP_FILES)
+    }
+
+    /// Open the regular file an `app:/` path names inside the app's own folders. The carrier has
+    /// checked the `fs.read` grant.
+    fn open_file(&self, _path: &str) -> Result<std::fs::File, String> {
+        Err(NO_APP_FILES.into())
+    }
 
     /// Perform ONE non-redirecting HTTP hop (redirects MUST NOT be followed internally).
     /// Reserve the UTF-8 size of status and header fields before copying them.
@@ -276,7 +293,7 @@ impl<C: 'static> PendingHop<C> {
 /// blocking, cross-origin credential stripping, and pre-buffer size reservation.
 pub struct ExactHttpCarrier {
     session: CapSecSession,
-    transport: Arc<dyn HttpTransport>,
+    pub(crate) transport: Arc<dyn HttpTransport>,
     armed: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
@@ -302,7 +319,26 @@ impl ExactHttpCarrier {
         url: &str,
         method_str: &str,
         headers: Vec<(String, String)>,
-        body: Vec<u8>,
+        body: impl Into<RequestBody>,
+        vm_heap_headroom: usize,
+    ) -> Result<HttpResponse, CarrierError> {
+        self.send(
+            principal,
+            url,
+            method_str,
+            headers,
+            body.into(),
+            vm_heap_headroom,
+        )
+    }
+
+    fn send(
+        &self,
+        principal: &str,
+        url: &str,
+        method_str: &str,
+        headers: Vec<(String, String)>,
+        body: RequestBody,
         vm_heap_headroom: usize,
     ) -> Result<HttpResponse, CarrierError> {
         if self
@@ -328,10 +364,15 @@ impl ExactHttpCarrier {
             CarrierError::InvalidInput(format!("unsupported HTTP method `{method_str}`"))
         })?;
         let mut current_headers = headers;
-        let mut current_body = body;
         let mut prev_origin: Option<Origin> = None;
 
         let epoch = self.session.session_epoch();
+        let (mut current_body, mut current_file) = match body {
+            RequestBody::Bytes(bytes) => (bytes, None),
+            RequestBody::File(upload) => {
+                (Vec::new(), (upload.open)(self, principal, upload, epoch)?)
+            }
+        };
         for hop in 0..=MAX_REDIRECT_HOPS {
             let (current_origin, url) = parse_http_origin(&current_url)?;
             if let Some(ref prev) = prev_origin {
@@ -348,7 +389,8 @@ impl ExactHttpCarrier {
                     "request exceeds VM heap headroom".into(),
                 ));
             }
-            let req_bytes = size as u64;
+            let file_bytes = current_file.as_ref().map_or(0, |file| file.len);
+            let req_bytes = (size as u64).saturating_add(file_bytes);
             let op = Operation::FetchMethod {
                 origin: current_origin.clone(),
                 method: current_method,
@@ -406,6 +448,7 @@ impl ExactHttpCarrier {
                 method: current_method,
                 headers: current_headers,
                 body: current_body,
+                file: current_file,
             };
             self.session
                 .debit_response_bytes(&lease, 0)
@@ -454,12 +497,19 @@ impl ExactHttpCarrier {
                 let next_url = resolve_redirect_url(&req.url, location)?;
                 current_headers = req.headers;
                 current_body = req.body;
+                current_file = req.file;
                 if resp.status == 303
                     || ((resp.status == 301 || resp.status == 302)
                         && current_method == HttpMethod::Post)
                 {
                     current_method = HttpMethod::Get;
                     current_body.clear();
+                    if let Some(file) = current_file.take() {
+                        file.progress.begin(0);
+                    }
+                }
+                if let Some(file) = &current_file {
+                    file.progress.record(0);
                 }
                 prev_origin = Some(req.origin);
                 current_url = next_url;
@@ -468,6 +518,36 @@ impl ExactHttpCarrier {
             return Ok(resp);
         }
         Err(CarrierError::Transport("too many HTTP redirects".into()))
+    }
+
+    /// Open the part before the first hop. The file stays open, so replacing it under its name
+    /// changes nothing the request sends.
+    pub(crate) fn open(
+        &self,
+        principal: &str,
+        Upload { part, progress, .. }: Upload,
+        epoch: u64,
+    ) -> Result<Option<Arc<FilePart>>, CarrierError> {
+        let read = Operation::FsRead {
+            path: part.path.clone(),
+        };
+        self.session
+            .authorize_at_epoch(principal, &read, BudgetDebit::one_call(), Some(epoch))
+            .map_err(CarrierError::Denied)?;
+        let refused = |why| CarrierError::Transport(format!("exactBodyFrom: {}: {why}", part.path));
+        let file = self.transport.open_file(&part.path).map_err(refused)?;
+        let size = file.metadata().map_err(|e| refused(e.to_string()))?.len();
+        let len = part.length(size).map_err(CarrierError::Transport)?;
+        progress.begin(len);
+        let start = part.start;
+        Ok((len > 0).then(|| {
+            Arc::new(FilePart {
+                file,
+                start,
+                len,
+                progress,
+            })
+        }))
     }
 
     /// Convenience helper used by Gate 2 `exact:http.fetch`.

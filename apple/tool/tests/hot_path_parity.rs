@@ -87,6 +87,8 @@ fn apple_host_hot_path_parity_and_edge_cases() {
             .arg(root.join("list-placement/AppliedPlacement.swift"))
             .arg(root.join("scroll-edge/ScrollEdgeHost.swift"))
             .arg(root.join("scroll-edge/ScrollGround.swift"))
+            .arg(root.join("accent/SystemBackground.swift"))
+            .arg(root.join("tool/tests/RaisedContrast.swift"))
             .arg(root.join("border/BorderPatterns.swift"))
             .arg(root.join("shadow/BoxShadowHost.swift"))
             .arg(root.join("shadow/AlphaShadows.swift"))
@@ -519,6 +521,11 @@ final class MeasuredScroll: UIScrollView {
     require(ground(0xFFFF_FFFF, 0x0000_00FF) == [nil, nil], "a soft edge needs no ground")
     snap.scrollEdges[1] = edges
     require(ground(0xFFFF_FFFF, 0x0000_00FF) == [white, black], "hard again")
+    for raised in [true, false] {
+      let pair = contrastPair(host, raised: raised)
+      let shown = [pair.0, pair.1].map { host.dynamicColor($0, $0).cgColor }
+      require(ground(0x0102_03FF, 0x0102_03FF) == shown, "ground missed the contrast")
+    }
 
     snap.scrollEdges.removeValue(forKey: 1)
     host.style(1)

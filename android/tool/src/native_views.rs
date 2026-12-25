@@ -7,6 +7,7 @@ use exact_pkg_device as device;
 use exact_pkg_in_app_browser as browser;
 use exact_pkg_location as location;
 use exact_pkg_notifications as notifications;
+use exact_pkg_passkeys as passkeys;
 use library::Library;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -191,7 +192,11 @@ fn bindings(
 }
 
 fn output(cmd: &mut Command, label: &str) -> Result<Vec<u8>> {
-    let output = cmd.output().map_err(|e| format!("{label}: {e}"))?;
+    #[cfg(not(test))]
+    let output = cmd.output();
+    #[cfg(test)]
+    let output = sdk_tests::python::output(cmd);
+    let output = output.map_err(|e| format!("{label}: {e}"))?;
     if !output.status.success() {
         bail!("{label}: {}", String::from_utf8_lossy(&output.stderr));
     }
@@ -277,6 +282,7 @@ fn granted(
         device::PACKAGE_ID => local::device_provider(plan, id, device::schema()),
         location::PACKAGE_ID => local::location_provider(plan, id, location::schema()),
         notifications::PACKAGE_ID => local::reminder_provider(plan, id, notifications::schema()),
+        passkeys::PACKAGE_ID => local::passkeys_provider(plan, id, passkeys::schema()),
         _ => local::recording_schema(plan, id, exact_pkg_media::schema(), Target::Android),
     }?;
     let config = crate::hybrid_verify::app_config(root)?;
@@ -325,7 +331,8 @@ pub fn check_manifests(plan: &exact_plan::Plan, app: &Path, min_sdk: u32) -> Res
         if let local::media::PACKAGE_ID
         | device::PACKAGE_ID
         | location::PACKAGE_ID
-        | notifications::PACKAGE_ID = local::provider_interface(id)
+        | notifications::PACKAGE_ID
+        | passkeys::PACKAGE_ID = local::provider_interface(id)
         {
             granted(plan, id, &root)?;
             continue;
@@ -506,6 +513,11 @@ pub fn stage_hybrid(plan: &exact_plan::Plan, app: &Path, out: &Path) -> Result<(
             sources += 1;
             prompts.push_str(&prompt(id, location::POSITION, &permission));
             (schema, location::KOTLIN_PACKAGE.into(), vec![permission])
+        } else if local::provider_interface(id) == passkeys::PACKAGE_ID {
+            write(dir, "Passkeys.kt", passkeys::ANDROID_SOURCE)?;
+            sources += 1;
+            let (schema, _) = granted(plan, id, &root)?;
+            (schema, passkeys::KOTLIN_PACKAGE.into(), Vec::new())
         } else {
             if ext != id {
                 bail!("invalid local Android binding for {id}");

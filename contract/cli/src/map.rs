@@ -260,7 +260,8 @@ impl SourceMap {
                 .iter()
                 .flat_map(|table| &table.rows)
                 .filter(|row| {
-                    row.presentation_written && row.presentation.as_deref() == Some("modal")
+                    row.presentation_written
+                        && matches!(row.presentation.as_deref(), Some("modal" | "inspector"))
                 })
                 .map(|row| row.name.clone())
                 .collect(),

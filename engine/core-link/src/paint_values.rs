@@ -520,7 +520,7 @@ pub(super) fn parse(
             let bits = [axis(&origin.x, 1)?, axis(&origin.y, 2)?];
             PaintOp::transform_origin(bits, percent)
         }
-        F::Scale => PaintOp::scale(patch.scale.to_bits()),
+        F::Scale => PaintOp::scale(point(patch.scale.x, patch.scale.y)),
         F::PressOpacity => PaintOp::press_opacity(opacity(patch.press_opacity)?),
         F::PressOpacityTo => PaintOp::press_opacity_to(opacity(patch.press_opacity_to)?),
         F::PressScale if patch.press_scale.is_finite() => {
@@ -545,6 +545,10 @@ fn parse_row(
         (F::PositionArea, RowValue::Enum(word)) => {
             let side = exact_core_plan::paint::popover_side(word.split_ascii_whitespace().next()?)?;
             Some(PaintOp::popover_side(side))
+        }
+        #[cfg(any(not(exact_core_product), exact_font_smoothing, exact_core_dynamic))]
+        (F::FontSmoothing, RowValue::Enum(_)) => {
+            Some(PaintOp::font_smoothing(patch.font_smoothing as u32 + 1))
         }
         (F::PressHaptic, RowValue::Enum("none")) => Some(PaintOp::press_haptic(0)),
         (F::PressHaptic, RowValue::Enum(word)) => {

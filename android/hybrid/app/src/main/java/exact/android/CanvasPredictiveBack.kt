@@ -146,7 +146,7 @@ internal fun ExactCanvasView.lastPredictiveBackExpectedVisit(): Long =
 
 internal fun ExactCanvasView.onPredictiveBackSceneUpdated(hasOpenDialog: Boolean) {
     if (!ExactPredictiveBack.ENABLED) return
-    val pb = predictiveBack ?: return
+    val pb = (if (ROUTE_ZOOM) ensurePredictiveBack() else predictiveBack) ?: return
     val transitioned = pb.onSceneUpdated(scene, hasOpenDialog, SystemClock.uptimeMillis(), previewConflictCheck())
     if (pb.phase != ExactPredictiveBack.Phase.COMMITTING) {
         clearCommitSafetyTimer()
@@ -162,6 +162,23 @@ internal fun ExactCanvasView.onPredictiveBackSceneUpdated(hasOpenDialog: Boolean
         pbRender?.stepRunnable?.let { removeCallbacks(it) }
         pbRender?.discardExitSnapshot()
         pb.suppressVisualPreviewKeepSwipe()
+    }
+    if (ROUTE_ZOOM &&
+        pb.onPushed(
+            scene,
+            ExactPredictiveBack.isReducedMotion(),
+            hasOpenDialog,
+            density,
+            width.toFloat(),
+            height.toFloat(),
+            SystemClock.uptimeMillis(),
+        )
+    ) {
+        if (outgoingHasRenderConflict(pb)) {
+            pb.suppressVisualPreviewKeepSwipe()
+        } else {
+            postOnAnimation(ensurePbRender().stepRunnable)
+        }
     }
     notifyPredictiveBackTransform()
 }

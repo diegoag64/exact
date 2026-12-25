@@ -187,6 +187,13 @@ extension ExactMacAppDelegate {
     let flagged = scene.children(flags).compactMap { host.views[$0] as? SceneControlView }
     expect(flagged.count == 2 && flagged.allSatisfy { $0.symbol != nil && !$0.isHidden })
     expect(!host.views[flags]!.subviews.contains { $0 is NSSegmentedControl })
+    for (name, segments) in [("Speed", 0), ("Range", 2), ("Own range", 0)] {
+      let id = scene.order.first { scene.name($0) == name }!
+      let strips = host.views[id]!.subviews.compactMap { $0 as? NSSegmentedControl }
+      expect((strips.first?.segmentCount ?? 0) == segments, "\(name): \(strips)")
+      let shown = scene.children(id).filter { !host.views[$0]!.isHidden }
+      expect(shown.count == 2 - segments, "\(name) shows \(shown.count) buttons")
+    }
 
     func find(_ testId: String) -> NSView {
       host.views[host.testIds.first { $0.value == testId }!.key]!

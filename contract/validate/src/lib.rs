@@ -276,6 +276,11 @@ fn eval_ast_stmts(
                     None => EffectObs::Command(name.clone(), vs),
                 };
                 eff.push((pc, effect));
+                if let Some((action, held, _)) = contract_lower::expr::reveal_then(args) {
+                    let held = eval_ast_list(arena, ctx, held)?;
+                    let then = format!("{}{action}", exact_plan::REVEAL_THEN);
+                    eff.push((pc, EffectObs::Command(then, held)));
+                }
             }
             Stmt::Send { key: Some(_), .. } => return Err("keyed send outside Stage 2".into()),
             Stmt::Send {

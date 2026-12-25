@@ -217,13 +217,14 @@ fn share_files(value: &Expr, t: &Ty) -> Result<(), TypeError> {
 /// inline=, behavior=)` is `Element.scrollIntoView()` on any element by its
 /// HTML `id`, as `focus("id")` names one: its scroll
 /// containers, innermost first, then the page; the host finds it.
+/// `then=action(values)` runs once with how that call ended.
 pub(super) fn into_view_args(
     args: &[Expr],
     scope: &Scope,
     shapes: &Shapes,
     span: Span,
 ) -> Result<(), TypeError> {
-    const USAGE: &str = "`scrollIntoView(\"element-id\", block=\"start\", inline=\"nearest\", behavior=\"auto\")`, or a virtualized list's row by key: `scrollIntoView(\"list-id\", key, …, row=outerKey)`";
+    const USAGE: &str = "`scrollIntoView(\"element-id\", block=\"start\", inline=\"nearest\", behavior=\"auto\", then=action)`, or a virtualized list's row by key: `scrollIntoView(\"list-id\", key, …, row=outerKey)`";
     let positional: Vec<_> = args
         .iter()
         .filter(|a| !matches!(a, Expr::NamedArg(..)))
@@ -305,6 +306,25 @@ fn into_view_options(
             }
             "row" => {
                 infer(value, scope, shapes)?;
+                continue;
+            }
+            // Lowering holds the action to its parameters once the call names the real one.
+            "then" => {
+                match value.as_ref() {
+                    Expr::Ident(..) => {}
+                    Expr::Call(_, held, _) => {
+                        for arg in held {
+                            infer(arg, scope, shapes)?;
+                        }
+                    }
+                    _ => {
+                        return err(
+                            "type-scroll-into-view",
+                            "`then=` names an action, with the values to pass it: `then=finished(ticket)`",
+                            *at,
+                        )
+                    }
+                }
                 continue;
             }
             _ => {

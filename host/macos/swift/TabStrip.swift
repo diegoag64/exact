@@ -79,8 +79,9 @@ final class MacTabStrip: NSSegmentedControl {
     -> (buttons: [SceneControlView], selection: Int, radio: Bool)?
   {
     let role = snapshot.role(group.nodeId)
-    guard macTabContainer(role), !group.hasAuthoredPaint, !group.isPressable,
-      !group.pointerEventsNone
+    let own: ExactSceneAuthored? = snapshot.row(group.nodeId, .authored)
+    guard macTabContainer(role), (own?.state ?? 0) & macCustomSegmentsMask == 0,
+      !group.hasAuthoredPaint, !group.isPressable, !group.pointerEventsNone
     else { return nil }
     let radio = role == .radiogroup
     let itemRole: SceneRole = radio ? .radio : .tab

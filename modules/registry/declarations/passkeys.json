@@ -131,6 +131,9 @@
   "slices": {
     "core": {
       "adapterSources": {
+        "android": [
+          "android/Passkeys.kt"
+        ],
         "ios": [
           "swift/Passkeys.swift",
           "swift/PasskeyOptions.swift"
@@ -154,10 +157,9 @@
   },
   "streams": {},
   "targetRefusals": {
-    "android": "Passkeys run on iOS, macOS and the web. Offer another way to sign in here.",
-    "linux": "Passkeys run on iOS, macOS and the web. Offer another way to sign in here.",
-    "tvos": "Passkeys run on iOS, macOS and the web. Offer another way to sign in here.",
-    "windows": "Passkeys run on iOS, macOS and the web. Offer another way to sign in here."
+    "linux": "Passkeys run on iOS, macOS, Android and the web. Offer another way to sign in here.",
+    "tvos": "Passkeys run on iOS, macOS, Android and the web. Offer another way to sign in here.",
+    "windows": "Passkeys run on iOS, macOS, Android and the web. Offer another way to sign in here."
   },
   "targetRequirements": {
     "ios": {

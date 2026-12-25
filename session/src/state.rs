@@ -283,6 +283,8 @@ pub(crate) struct State<E: Engine> {
     withheld: BTreeSet<Ticket>,
     sends: crate::test_faults::DeferredSends,
     held_replies: crate::test_faults::DeferredReplies,
+    /// Replies that a test released and the session has not delivered yet.
+    released: std::collections::VecDeque<crate::test_faults::Ready>,
     /// Held until the next data wait after `before data` or `burst`.
     deferred: Option<replies::Deferred>,
     pending_failures: Option<Result<Vec<api::TestFailure>, String>>,
@@ -353,6 +355,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             withheld: BTreeSet::new(),
             sends: Default::default(),
             held_replies: Default::default(),
+            released: Default::default(),
             deferred: None,
             pending_failures: None,
             cancelled: vec![],

@@ -720,10 +720,10 @@ pub(super) fn transform_row(
     paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
     policy: exact_core_plan::presentation::Presentation,
 ) -> Option<exact_scene::Transform> {
-    let scale = paint
+    let [scale, scale_y] = paint
         .and_then(|p| p.scale)
-        .filter(|n| n.is_finite())
-        .unwrap_or(1.0);
+        .filter(|factors| factors.iter().all(|n| n.is_finite()))
+        .unwrap_or([1.0; 2]);
     let [mut tx, mut ty] = paint.and_then(|p| p.translate).unwrap_or_default();
     let mut policy = policy;
     if let Some(paint) = paint {
@@ -752,7 +752,7 @@ pub(super) fn transform_row(
     if let Some([x, y]) = paint.and_then(|p| p.scale_origin) {
         // Scaling around P with a centre-anchored layer adds (P - centre) * (1 - scale).
         tx += x * (1. - scale);
-        ty += y * (1. - scale);
+        ty += y * (1. - scale_y);
         // Recomputing the pivot on resize is not a translate transition.
         policy.transitions &= !4;
         if policy.transitions & 1 != 0 {
@@ -767,7 +767,10 @@ pub(super) fn transform_row(
         .and_then(|p| p.rotation)
         .map(exact_core_plan::paint::Rotation::transform)
         .unwrap_or(exact_core_plan::paint::IDENTITY_ROTATION);
-    if [tx, ty, tx_pct, ty_pct, tz, angle] == [0.0; 6] && scale == 1.0 && !policy.styled() {
+    if [tx, ty, tx_pct, ty_pct, tz, angle] == [0.0; 6]
+        && [scale, scale_y] == [1.0; 2]
+        && !policy.styled()
+    {
         return None;
     }
     Some(exact_scene::Transform::new(
@@ -778,6 +781,7 @@ pub(super) fn transform_row(
         ty_pct,
         tz,
         scale,
+        scale_y,
         angle,
         axis_x,
         axis_y,

@@ -211,7 +211,10 @@ function makeStyledEditor(maxLength, value) {
     getSelection: () => null,
     addEventListener() {},
   };
-  const sources = ['editor.js', 'styled_editor.js'].map((f) => readFileSync(resolve(root, 'web/src', f), 'utf8'));
+  // The page binds no `beforeinput`, so it links the other branch.
+  const unbound = /\/\*beforeinput\{\*\/[^]*?\/\*\}else\{\*\/([^]*?)\/\*\}beforeinput\*\//g;
+  const sources = ['editor.js', 'styled_editor.js']
+    .map((f) => readFileSync(resolve(root, 'web/src', f), 'utf8').replace(unbound, '$1'));
   const { styledEditor, replaceEditor } = new Function('document', 'r', 'InputEvent', 'liveReader',
     `${sources.join('\n')}\nreturn {styledEditor, replaceEditor};`)(document, { addEventListener() {} }, Event, undefined);
   const field = styledEditor();

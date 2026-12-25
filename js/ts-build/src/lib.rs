@@ -465,7 +465,13 @@ fn build_staged(
         if let Some(export) = exact_js_admit::check_app_grants(&original)
             .map_err(|e| BuildError::new("contract-ts-grants", e.message))?
         {
-            built.fetch = built.fetch.map(|_| export.fetch);
+            if let Some(fetch) = &mut built.fetch {
+                *fetch = export.fetch;
+                // These lines select the host's file sender, so only an app that names it carries them.
+                if !fetch.is_empty() && built.bundle_mjs.contains("exactBodyFrom") {
+                    fetch.extend(export.files);
+                }
+            }
             built.secrets = built.secrets.map(|_| export.secrets);
         }
     }

@@ -2,6 +2,7 @@
 use super::{ActorInstance, IbexActorRuntime};
 use crate::capsec::{http_headroom, http_options, http_response_js, js_str, wrap_frozen_binding};
 use crate::capsec_carriers::{CarrierError, ExactHttpCarrier, HttpResponse, HttpTransport};
+use crate::upload::{self, Progress, RequestBody};
 use crate::{CapSecResolver, IbexAppCarrier, IbexEngine};
 use ibex_bc::CapManifest;
 use ibex_value::Value;
@@ -27,6 +28,7 @@ pub(super) struct Exchange {
     root: Option<usize>,
     request: Option<SendRequest>,
     busy: bool,
+    upload: Option<Arc<Progress>>,
 }
 
 impl Exchange {
@@ -41,6 +43,7 @@ impl Exchange {
     fn settle(&mut self, vm: &mut Vm, reply: ResultBytes) {
         let root = self.root.unwrap();
         self.busy = false;
+        self.upload = None;
         let result = match reply {
             Ok(response) => http_response_js(vm, response),
             Err(error) => Err(error.into_js_error(vm)),
@@ -99,7 +102,7 @@ impl CapabilityResolver for Resolver {
                         ));
                     };
                     // Getters may themselves call fetch. Read all fields before claiming the slot.
-                    let (method, headers, body) = http_options(vm, *options)?;
+                    let (method, headers, body) = http_options(vm, *options, Ok(upload::read))?;
                     let mut slot = exchange.lock().unwrap();
                     let Some(root) = slot.root else {
                         return Err(vm.make_type_error("Call fetch inside the actor source"));
@@ -113,6 +116,9 @@ impl CapabilityResolver for Resolver {
                         alloc_promise(vm).map_err(|_| vm.make_range_error("out of memory"))?;
                     let promise = Value::from_object(promise);
                     vm.roots.handles[root] = promise;
+                    if let RequestBody::File(upload) = &body {
+                        slot.upload = Some(upload.progress.clone());
+                    }
                     let limit = http_headroom(vm);
                     let session = session.clone();
                     let package = package.clone();
@@ -125,7 +131,24 @@ impl CapabilityResolver for Resolver {
                 }),
             )
             .map_err(|_| vm.make_range_error("capability table exhausted"))?;
-        wrap_frozen_binding(vm, &[("fetch", fetch)])
+        let fetch = vm.push_root(fetch);
+        let exchange = self.exchange.clone();
+        let progress = vm.mint_host_cap(
+            "exact:http.uploadProgress",
+            Box::new(move |vm, _, _| {
+                let upload = exchange.lock().unwrap().upload.clone();
+                let Some((loaded, total)) = upload.and_then(|upload| upload.read()) else {
+                    return Ok(Value::UNDEFINED);
+                };
+                let number = |n: u64| Value::from_f64(n as f64);
+                wrap_frozen_binding(vm, &[("loaded", number(loaded)), ("total", number(total))])
+            }),
+        );
+        let live = vm.root_at(fetch);
+        vm.pop_roots(fetch);
+        let (progress, _) =
+            progress.map_err(|_| vm.make_range_error("capability table exhausted"))?;
+        wrap_frozen_binding(vm, &[("fetch", live), ("uploadProgress", progress)])
     }
 }
 

@@ -31,6 +31,8 @@ component App:
         text "Book example" user-select="text" contextmenu=aim("child") testId="nested"
       column contextPopover="actions":
         text "Book example" user-select="text" contextmenu=aim("local") testId="local"
+      column contextmenu=aim("outside"):
+        text "Book example" user-select="text" contextPopover="actions" testId="outside"
       row gap=10:
         text "Book example" user-select="text" contextmenu=inspect testId="inner"
         column width=90 height=30 contextmenu=inspect testId="area"

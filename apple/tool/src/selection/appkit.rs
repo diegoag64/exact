@@ -58,27 +58,6 @@ pub fn inline_pills(plan: &Plan) -> bool {
     })
 }
 
-// The scene carries the role and selection, but no per-node appearance override.
-// A custom face excludes only its own family, so custom radios can coexist with plain tabs.
-pub fn plan_uses_segments(plan: &Plan, group: &str, item: &str, state: PropId) -> bool {
-    return_if!(!super::native_property(plan, &[state]) => false);
-    let mut has_group = false;
-    for node in plan.nodes.iter() {
-        for role in node_props(plan, &node).filter(|b| b.id == PropId::AccessibilityRole as u16) {
-            let name = super::literal_string(plan, role.expr);
-            if name.is_none_or(|r| r == group || r == item) {
-                let custom = node_styles(plan, &node).any(|b| {
-                    b.id == StyleId::Appearance as u16
-                        && super::literal_string(plan, b.expr) != Some("auto")
-                });
-                return_if!(custom => false);
-                has_group |= name != Some(item);
-            }
-        }
-    }
-    has_group
-}
-
 pub fn motion(plan: &Plan) -> (bool, bool, bool) {
     let uses_timing = |id: StyleId| {
         plan.bindings.iter().any(|b| {

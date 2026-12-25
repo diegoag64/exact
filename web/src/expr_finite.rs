@@ -312,7 +312,8 @@ fn numeric_css(
             .iter()
             .any(|prefix| t.shape.starts_with(prefix))
     });
-    let signed = matches!(id, Translate | TransformOrigin);
+    let factors = id == Scale && value.template.is_some();
+    let signed = factors || matches!(id, Translate | TransformOrigin);
     let grid = matches!(id, GridTemplateColumns | GridTemplateRows);
     if math || signed || grid || id == AspectRatio && value.template.is_some() {
         let error = || format!("{prop} needs numeric slots in a fixed template");
@@ -338,6 +339,10 @@ fn numeric_css(
         let accepted = match id {
             Translate | TransformOrigin => {
                 (1..=2).contains(&parts.len()) && parts.iter().all(|s| px(s))
+            }
+            Scale => {
+                let factor = |part: &&str| valid(part.strip_suffix('%').unwrap_or(part));
+                (1..=2).contains(&parts.len()) && parts.iter().all(factor)
             }
             AspectRatio => match shape.split_once('/') {
                 Some((width, height)) => valid(width.trim_ascii()) && valid(height.trim_ascii()),

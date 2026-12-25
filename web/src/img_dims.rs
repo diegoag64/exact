@@ -26,11 +26,27 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 fn decode_png(bytes: &[u8]) -> Option<(u32, u32)> {
-    let bytes = bytes.first_chunk::<24>()?;
-    (bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR").then_some(())?;
-    let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
-    let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
-    valid(w, h)
+    let head = bytes.first_chunk::<24>()?;
+    (head.starts_with(b"\x89PNG\r\n\x1a\n") && &head[12..16] == b"IHDR").then_some(())?;
+    let w = u32::from_be_bytes(head[16..20].try_into().ok()?);
+    let h = u32::from_be_bytes(head[20..24].try_into().ok()?);
+    oriented((w, h), png_orientation(bytes))
+}
+
+/// The orientation in the first `eXIf` chunk before the image data. Browsers ignore an
+/// `eXIf` after the first `IDAT`.
+fn png_orientation(bytes: &[u8]) -> Option<u16> {
+    let mut rest = bytes.get(33..)?;
+    loop {
+        let (len, tail) = rest.split_first_chunk::<4>()?;
+        let len = u32::from_be_bytes(*len) as usize;
+        let (kind, data) = tail.split_first_chunk::<4>()?;
+        match kind {
+            b"IDAT" => return None,
+            b"eXIf" => return exif_orientation(data.get(..len)?),
+            _ => rest = data.get(len.checked_add(4)?..)?,
+        }
+    }
 }
 
 fn decode_gif(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -104,8 +120,11 @@ fn decode_jpeg(bytes: &[u8]) -> Option<(u32, u32)> {
         }
         i += len;
     }
-    let (w, h) = frame?;
-    match exif.and_then(exif_orientation) {
+    oriented(frame?, exif.and_then(exif_orientation))
+}
+
+fn oriented((w, h): (u32, u32), orientation: Option<u16>) -> Option<(u32, u32)> {
+    match orientation {
         Some(5..=8) => valid(h, w),
         _ => valid(w, h),
     }
@@ -131,6 +150,7 @@ fn exif_orientation(tiff: &[u8]) -> Option<u16> {
 
 /// Strictly decode `<svg ...>` only when both explicit positive numeric unitless or `px`
 /// `width` AND `height` attributes exist. Ignores `viewBox`, `%`, `em`, and missing sizes.
+/// XML names are case-sensitive, so `WIDTH` is not `width`.
 fn decode_svg_explicit_px(bytes: &[u8]) -> Option<(u32, u32)> {
     let head_len = bytes.len().min(SVG_HEADER_SCAN_LIMIT);
     let head = std::str::from_utf8(&bytes[..head_len])
@@ -164,9 +184,9 @@ fn decode_svg_explicit_px(bytes: &[u8]) -> Option<(u32, u32)> {
                 rest.split_at(end)
             }
         };
-        if name.eq_ignore_ascii_case("width") {
+        if name == "width" {
             width = Some(parse_svg_px(val)?);
-        } else if name.eq_ignore_ascii_case("height") {
+        } else if name == "height" {
             height = Some(parse_svg_px(val)?);
         }
     }
@@ -183,9 +203,8 @@ fn find_svg_open_tag(mut text: &str) -> Option<&str> {
         } else if tag.starts_with("<!") {
             ">"
         } else {
-            (tag.get(1..4)?.eq_ignore_ascii_case("svg")
-                && tag.as_bytes().get(4)?.is_ascii_whitespace())
-            .then_some(())?;
+            (tag.get(1..4)? == "svg" && tag.as_bytes().get(4)?.is_ascii_whitespace())
+                .then_some(())?;
             let body = &tag[5..];
             return Some(&body[..crate::sanitize::tag_end(body)?]);
         };
@@ -193,15 +212,17 @@ fn find_svg_open_tag(mut text: &str) -> Option<&str> {
     }
 }
 
+/// A CSS length as Chrome reads it: ASCII white space around it, none before `px`, and
+/// a number that ends in a digit.
 fn parse_svg_px(raw: &str) -> Option<u32> {
-    let s = raw.trim();
+    let s = raw.trim_matches(|c: char| c.is_ascii_whitespace());
     let num = match s.as_bytes() {
-        [value @ .., b'p' | b'P', b'x' | b'X'] => s[..value.len()].trim_end(),
+        [value @ .., b'p' | b'P', b'x' | b'X'] => &s[..value.len()],
         _ => s,
     };
-    num.bytes()
-        .all(|b| b.is_ascii_digit() || b == b'.')
-        .then_some(())?;
+    (num.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && num.ends_with(|c: char| c.is_ascii_digit()))
+    .then_some(())?;
     let v: f64 = num.parse().ok()?;
     let rounded = v.round();
     ((1.0..=MAX_DIM as f64).contains(&rounded) && (v - rounded).abs() <= 1e-6)
@@ -249,6 +270,9 @@ pub(crate) fn auto_css(plan: &Plan, site: usize, tag: &str) -> String {
     pick(row, "display:block;").to_owned() + resolve(plan, site, tag).map_or("", |p| p.auto_css)
 }
 
+#[cfg(test)]
+#[path = "img_dims_header_tests.rs"]
+mod header_tests;
 #[cfg(test)]
 #[path = "img_dims_jpeg_tests.rs"]
 mod jpeg_tests;

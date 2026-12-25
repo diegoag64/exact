@@ -27,6 +27,8 @@ mod derives;
 mod owned;
 mod rename;
 pub mod routes;
+#[cfg(test)]
+mod routes_tests;
 mod subst;
 #[cfg(test)]
 mod tests;
@@ -1068,6 +1070,15 @@ pub fn commands(body: &[Stmt], name: &str) -> bool {
     any_command(body, &|n, _| n == name)
 }
 
+/// Whether `body` calls the action `name`, or names it for later with `then=`.
+fn names_action(body: &[Stmt], name: &str) -> bool {
+    let later = |a: &Expr| {
+        matches!(a, Expr::NamedArg(option, value, _) if option == "then"
+            && matches!(&**value, Expr::Ident(n, _) | Expr::Call(n, ..) if n == name))
+    };
+    any_command(body, &|n, args| n == name || args.iter().any(later))
+}
+
 /// Test each host command, including those in called actions.
 pub fn any_command(body: &[Stmt], test: &impl Fn(&str, &[Expr]) -> bool) -> bool {
     let nested = |body: &[Stmt]| any_command(body, test);
@@ -1083,9 +1094,16 @@ pub fn any_command(body: &[Stmt], test: &impl Fn(&str, &[Expr]) -> bool) -> bool
     })
 }
 
+/// Whether a command in `body` names an action for later with `then=`.
+fn continues(body: &[Stmt]) -> bool {
+    let then = |a: &Expr| matches!(a, Expr::NamedArg(name, ..) if name == "then");
+    any_command(body, &|_, args| args.iter().any(then))
+}
+
 /// Pass each lifted callee's captures before its authored arguments and
 /// bind them in the same order in its expanded body (LLP 1089 D9).
 fn bind_captures(body: &mut [Stmt], captures: &BTreeMap<&str, Vec<&Param>>) {
+    let ident = |p: &&Param| Expr::Ident(p.name.clone(), p.span);
     for stmt in body {
         match stmt {
             Stmt::If {
@@ -1103,6 +1121,18 @@ fn bind_captures(body: &mut [Stmt], captures: &BTreeMap<&str, Vec<&Param>>) {
                     bind_captures(&mut arm.body, captures);
                 }
             }
+            Stmt::Command { args, .. } => {
+                for arg in args {
+                    let Expr::NamedArg(_, callee, _) = arg else {
+                        continue;
+                    };
+                    if let Expr::Call(action, held, _) = callee.as_mut() {
+                        if let Some(own) = captures.get(action.as_str()) {
+                            held.splice(..0, own.iter().map(ident));
+                        }
+                    }
+                }
+            }
             Stmt::Call {
                 action,
                 args,
@@ -1112,7 +1142,6 @@ fn bind_captures(body: &mut [Stmt], captures: &BTreeMap<&str, Vec<&Param>>) {
             } => {
                 bind_captures(body, captures);
                 if let Some(own) = captures.get(action.as_str()) {
-                    let ident = |p: &&Param| Expr::Ident(p.name.clone(), p.span);
                     args.splice(..0, own.iter().map(ident));
                     body.splice(
                         ..0,
@@ -1127,6 +1156,27 @@ fn bind_captures(body: &mut [Stmt], captures: &BTreeMap<&str, Vec<&Param>>) {
             _ => {}
         }
     }
+}
+
+/// An action prop or injected action that a command names with `then=`, as a call of the action
+/// it stands for, its curried arguments first.
+fn named_later(arg: Expr, called: &BTreeMap<String, (String, Vec<Expr>, crate::Span)>) -> Expr {
+    let Expr::NamedArg(option, value, at) = arg else {
+        return arg;
+    };
+    let (name, authored) = match &*value {
+        Expr::Ident(name, _) => (name, [].as_slice()),
+        Expr::Call(name, authored, _) => (name, authored.as_slice()),
+        _ => return Expr::NamedArg(option, value, at),
+    };
+    let value = match called.get(name).filter(|_| option == "then") {
+        Some((target, held, _)) => {
+            let held = held.iter().chain(authored).cloned().collect();
+            Expr::Call(target.clone(), held, value.span()).into()
+        }
+        None => value,
+    };
+    Expr::NamedArg(option, value, at)
 }
 
 /// A lifted body whose calls of an action prop or injected action, at
@@ -1156,7 +1206,11 @@ fn call_marked(
                         span,
                     }
                 }
-                None => Stmt::Command { name, args, span },
+                None => Stmt::Command {
+                    name,
+                    args: args.into_iter().map(|a| named_later(a, called)).collect(),
+                    span,
+                },
             },
             Stmt::If {
                 cond,

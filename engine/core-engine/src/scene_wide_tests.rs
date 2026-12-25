@@ -624,6 +624,85 @@ fn structural_edits_keep_snap_rows_in_scroller_coordinates() {
     }
 }
 
+const PHOTOS: &str = r#"routes nav
+  home "/"
+    photo "/photo/:id"
+component App
+  state photos = [1, 2, 3]
+  action show(id: number)
+    nav = push(nav, path("photo", `${id}`))
+  action close
+    nav = back(nav)
+  action turn
+    photos = [3, 2, 1]
+  action lose
+    photos = [1, 3]
+  view
+    main navigationBack="back"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` navigationSource=(e.name == "photo" ? `photo-${e.params.id}` : "")
+          if e.name == "home"
+            for n in photos key=n
+              box id=`photo-${n}` testId=`photo-${n}` width=10 height=10
+          button "Two" press=show(2) testId=`two-${e.name}`
+          button "Three" press=show(3) testId=`three-${e.name}`
+          button "Turn" press=turn testId=`turn-${e.name}`
+          button "Lose" press=lose testId=`lose-${e.name}`
+          button "Close" press=close testId=`close-${e.name}`
+"#;
+
+/// The photo that each page grows out of, by the photo's `testId`.
+fn sources(h: &mut Host) -> Vec<Option<&'static str>> {
+    let shown = [1, 2, 3].map(|n| {
+        let name = ["photo-1", "photo-2", "photo-3"][n - 1];
+        let question = Question::Find {
+            test_id: name.into(),
+        };
+        match h.engine.sync(question) {
+            Ok(Answered::Node(Some(node))) => (node, name),
+            _ => (0, name),
+        }
+    });
+    let sides = &h.scene.tables().sides;
+    let mut entries: Vec<_> = sides.entries.values().map(|(entry, _)| *entry).collect();
+    entries.sort_by_key(|entry| entry.stack_order());
+    entries
+        .iter()
+        .map(|entry| {
+            let (row, _) = sides.route_sources.get(&u64::from(entry.node))?;
+            let photo = shown.iter().find(|(node, _)| *node == row.source);
+            Some(photo.expect("a source on a page").1)
+        })
+        .collect()
+}
+
+#[test]
+fn a_page_names_its_source_on_the_page_beneath_while_that_is_there() {
+    let plan = contract::compile(PHOTOS).unwrap();
+    let (mut delta, mut whole) = (booted(&plan), booted(&plan));
+    whole.engine.tests.seed = Seed::FullProjection;
+    assert_eq!(sources(&mut delta), [None]);
+    for (step, expected) in [
+        ("two-home", vec![None, Some("photo-2")]),
+        ("turn-photo", vec![None, Some("photo-2")]),
+        // The third photo is on the first page, which is not beneath the new one.
+        ("three-photo", vec![None, Some("photo-2"), None]),
+        ("close-photo", vec![None, Some("photo-2")]),
+        ("lose-photo", vec![None, None]),
+        ("turn-photo", vec![None, Some("photo-2")]),
+        ("close-photo", vec![None]),
+        ("three-home", vec![None, Some("photo-3")]),
+    ] {
+        compare(&mut delta, &mut whole, step);
+        assert_eq!(sources(&mut delta), expected, "{step}");
+    }
+    // The address of a photo opens its parent beneath, so Back can return it to its place.
+    let mut cold = Host::new(&plan);
+    cold.engine.open("/photo/2").unwrap();
+    cold.apply(&Op::Present);
+    assert_eq!(sources(&mut cold), [None, Some("photo-2")]);
+}
+
 /// A page with a snap pager and three reorder lists: a plain one, one that shares its items
 /// and can be empty, and a grouped one. Its buttons change a row beside, above or inside them. `ROWS` is the length of the page beside them.
 const LISTS: &str = r#"component App:

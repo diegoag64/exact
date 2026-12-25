@@ -32,7 +32,7 @@ fn seeded_deferred_fetches_land_when_the_test_releases_them() {
 
 #[test]
 fn seeded_deferred_calls_land_when_the_test_releases_them() {
-    let out = run("held-calls", "15 tests, 5 failed");
+    let out = run("held-calls", "17 tests, 5 failed");
     let tests = out.result["tests"].as_array().unwrap();
     let replaced = tests.iter().find(|t| {
         let name = t["name"].as_str().unwrap();

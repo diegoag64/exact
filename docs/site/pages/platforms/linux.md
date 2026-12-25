@@ -63,6 +63,49 @@ To [save a small value](../data.md#save-a-small-value) with `persist`, set `app.
 
 Collections, canvas drawers, game trials and signed updates use separate runners that start with the declared value on each launch. With a collection, a language chosen with [`setLocale`](../contract.md#translated-text) lasts for the session. Canvas drawers, game trials and signed updates refuse that command.
 
+## Put an icon in the panel
+
+Write `-exact-menu="status"` on a button to show it as an icon in the desktop's panel instead of in the page:
+
+```contract
+component App:
+  state muted = false
+  action show:
+    focus()
+  action done:
+    hideWindow()
+  action mute:
+    muted = !muted
+  view:
+    column:
+      button -exact-menu="status" aria-label="Utility" title="Utility is running" popovertarget="tools" press=show:
+        image "symbol:star"
+      column id="tools" popover="auto" role="menu":
+        button press=mute popovertarget="tools" popovertargetaction="hide" aria-checked=muted:
+          text "Mute"
+        hr
+        button press=show popovertarget="tools" popovertargetaction="hide":
+          text "Open"
+      button press=done:
+        text "Done"
+```
+
+A click on the icon runs `press`. A right click opens the menu that `popovertarget` names, and so does a click when the button has no `press`. The menu holds buttons and `hr` lines, and shows `disabled` and `aria-checked`. Its last row, **Quit**, ends the app. To write your own, leave it out with `-exact-menu-remove="status-quit"` on the root view and add a button that calls `close()`. The panel decides how a click opens the menu and whether it shows the `title` as a tooltip.
+
+The icon is the button's first `image` or `svg`. A symbol such as `star-fill`, `search` or `settings` comes from the desktop's icon theme. Other symbols and an `svg` with `currentColor` are black on a light desktop, and white on a dark one and on GNOME.
+
+While a panel shows the icon, closing the window hides it and `hideWindow()` works. KDE Plasma, Cinnamon and Xfce show such icons, and Ubuntu's GNOME does too. GNOME on other systems needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/). On a desktop that shows no icon, closing the window ends the app, `hideWindow()` leaves the window open and prints the reason in the terminal, and the rest of the app works. If the panel stops while the window is hidden, the window comes back. Keep the menu's actions in the page as well, because some people never see the icon.
+
+The item belongs to the window that the launch opens, and only that window can hide. An app with a collection, an account, Rust packages or queries, live activities, `exactDelivery()`, signed updates, server regions or a game cannot have a status item on Linux.
+
+An app with a status item needs presenters with the `tray` feature. Install the core presenters again with it:
+
+```sh
+cargo install --locked --profile linux --path host/linux --features local,sends,commands,script,tray,wayland-desktop --bins
+```
+
+It adds about 85 KB to every app you build that opens a window with commands. Leave it out if none of your apps has a status item.
+
 ## Show HEIC and AVIF photos
 
 An `image` can show a HEIC or AVIF still from the web, from the app's package or from a file that the person chose in a file input. GTK decodes it with what is installed on the computer.

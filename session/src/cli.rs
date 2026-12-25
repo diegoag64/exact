@@ -97,10 +97,17 @@ pub struct TypeScriptInput<'a> {
     pub sources: &'a [String],
     pub settings: std::collections::BTreeMap<String, Option<String>>,
     pub api_bases: &'a std::collections::BTreeMap<String, String>,
-    /// The `auth.secret` in `app.json`, which `exact:secrets` cannot name.
-    pub auth_secret: Option<String>,
-    /// Every name a `{secret:name}` header uses, which `exact:secrets` cannot name.
-    pub header_secrets: std::collections::BTreeSet<String>,
+    /// Given where the session has a store for `exact:secrets`. Elsewhere the build refuses
+    /// the import.
+    pub secrets: Option<ReservedSecrets>,
+}
+
+/// The names `exact:secrets` cannot use.
+pub struct ReservedSecrets {
+    /// The `auth.secret` in `app.json`.
+    pub auth: Option<String>,
+    /// Every name a `{secret:name}` header uses.
+    pub headers: std::collections::BTreeSet<String>,
 }
 
 /// The CLI owns the compilers. Device session libraries never link them.

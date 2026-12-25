@@ -10,8 +10,11 @@ fn named_and_omitted_arguments_match_the_compiled_commands() {
 component Chapters:
   action toEnd:
     scrollIntoView("end")
+  state ended = ""
+  action seen(place: string, outcome: string):
+    ended = `${place} ${outcome}`
   action toStart:
-    scrollIntoView("start", behavior="smooth", block="center")
+    scrollIntoView("start", behavior="smooth", block="center", then=seen("start"))
   action toRow:
     scrollIntoView("feed", 3, offset=5)
   action publish:
@@ -38,18 +41,19 @@ component Chapters:
     let file = contract_syntax::parse(src).unwrap();
     let expanded = contract_syntax::expand(&file).unwrap();
     let report = validate_plan(&file, &expanded, &plan);
-    assert_eq!(report.verdicts.len(), 7, "{report:?}");
+    assert_eq!(report.verdicts.len(), 8, "{report:?}");
     report.require_all_validated().unwrap();
 
-    let shifted = contract::compile(&src.replace("block=", "inline=")).unwrap();
-    let report = validate_plan(&file, &expanded, &shifted);
-    assert!(
-        report
-            .verdicts
-            .iter()
-            .any(|v| matches!(v, BodyVerdict::Mismatch { body, .. } if body == "action toStart")),
-        "{report:?}"
-    );
+    for (from, to) in [("block=", "inline="), ("seen(\"start\")", "seen(\"end\")")] {
+        let shifted = contract::compile(&src.replace(from, to)).unwrap();
+        let report = validate_plan(&file, &expanded, &shifted);
+        assert!(
+            report.verdicts.iter().any(
+                |v| matches!(v, BodyVerdict::Mismatch { body, .. } if body == "action toStart")
+            ),
+            "{to}: {report:?}"
+        );
+    }
 }
 
 #[test]

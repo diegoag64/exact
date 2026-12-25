@@ -56,8 +56,6 @@ struct BundleKey {
     contract_reads: BTreeMap<String, String>,
     types: String,
     exports: Vec<String>,
-    pick_files: bool,
-    save_file: bool,
     account: bool,
 }
 
@@ -127,7 +125,7 @@ pub fn account_esm<'a>(
         .ok_or_else(|| bundle_error("Missing account module"))
 }
 
-/// Bundle the source methods the web host calls. Account pages instantiate the graph per login.
+/// Bundle the source methods and file `handlers` that the web host calls. Account pages instantiate the graph per login.
 pub fn bundle_app_sources(
     tools: &Tools,
     app: &Path,
@@ -136,8 +134,7 @@ pub fn bundle_app_sources(
     contract_reads: &BTreeMap<String, String>,
     contract_dts: &str,
     expected_sources: &[String],
-    pick_files: bool,
-    save_file: bool,
+    handlers: &[&str],
     account: bool,
     cache: Option<&mut AppBundleCache>,
     mut observe: impl FnMut(&Path),
@@ -167,6 +164,8 @@ pub fn bundle_app_sources(
         observe(&path);
     }
     let mut snapshot = staged?;
+    let sources = expected_sources.iter().map(String::as_str);
+    let exports: Vec<_> = sources.chain(handlers.iter().copied()).collect();
     let pending = if let Some(cache) = cache {
         let key = BundleKey {
             app: app.to_owned(),
@@ -176,9 +175,7 @@ pub fn bundle_app_sources(
             settings: settings.clone(),
             contract_reads: contract_reads.clone(),
             types: types.clone(),
-            exports: expected_sources.to_vec(),
-            pick_files,
-            save_file,
+            exports: exports.iter().map(|name| name.to_string()).collect(),
             account,
         };
         if let Some((previous, files)) = cache.last.as_deref() {
@@ -200,11 +197,8 @@ pub fn bundle_app_sources(
         ));
     }
     // An entry point retains all its exports. Re-export just the selected methods.
-    let exports = expected_sources
+    let exports = exports
         .iter()
-        .map(String::as_str)
-        .chain(pick_files.then_some("pickFiles"))
-        .chain(save_file.then_some("saveFile"))
         .map(|key| serde_json::json!(key).to_string())
         .collect::<Vec<_>>()
         .join(",");

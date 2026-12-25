@@ -2,7 +2,54 @@
 
 use super::*;
 
+/// Whether a `scale` can give each axis its own factor. A computed text can.
+fn factors_differ(value: &Expr, text: bool) -> bool {
+    match crate::values::style_input(value) {
+        Expr::Number(..) | Expr::None(_) => false,
+        Expr::Str(text, _) => {
+            exact_kernel_style::style::space::scale(text).is_some_and(|[x, y]| x != y)
+        }
+        Expr::Ternary(_, a, b, _)
+        | Expr::Match {
+            some: a, none: b, ..
+        } => factors_differ(a, text) || factors_differ(b, text),
+        Expr::Let { body, .. } => factors_differ(body, text),
+        _ => text,
+    }
+}
+
 impl Lowerer<'_> {
+    /// A gesture's spring moves `scale` as one factor on every host.
+    pub(super) fn check_factors(
+        &mut self,
+        scale: &Attr,
+        ty: &Ty,
+        siblings: &[Attr],
+        scope: &Scope,
+    ) -> Result<(), LowerError> {
+        let text = match &scale.value {
+            // An optional value is matched against `none`, which leaves its type open.
+            Expr::Match { subject, .. } if *ty == Ty::Unknown => scope
+                .probe(subject, &self.types.shapes)
+                .is_ok_and(|t| matches!(t, Ty::Option(inner) if inner.is_string())),
+            _ => ty.is_string(),
+        };
+        if !factors_differ(&scale.value, text) {
+            return Ok(());
+        }
+        if siblings.iter().any(|a| a.name == "gesture") {
+            return err(
+                "lower-attr-value",
+                "a `gesture` moves `scale` with one factor for both axes: write a number, or put the two factors on a box inside or around this one",
+                scale.span,
+            );
+        }
+        if let Some(sites) = self.sites.as_mut() {
+            sites.scale_axes.get_or_insert(scale.span);
+        }
+        Ok(())
+    }
+
     pub(super) fn check_gesture_handlers(
         &mut self,
         expanded: &[Attr],

@@ -82,7 +82,7 @@ private let macBareDark = NSColor(srgbRed: 0.62, green: 0.65, blue: 0.71, alpha:
 private let macAreaLight = NSColor(srgbRed: 0.45, green: 0.47, blue: 0.52, alpha: 0.85)
 private let macAreaDark = NSColor(srgbRed: 0.62, green: 0.65, blue: 0.71, alpha: 0.85)
 
-private final class MacPlaceholderLabel: NSTextField {
+class MacPlaceholderLabel: NSTextField {
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
   override func accessibilityChildren() -> [Any]? { [] }
   override func accessibilityHitTest(_ point: NSPoint) -> Any? { nil }
@@ -561,7 +561,7 @@ class SceneTextAreaView: NSTextView {
       }
       return
     }
-    let placeholderField = self.placeholderField ?? MacPlaceholderLabel(labelWithString: "")
+    let placeholderField = self.placeholderField ?? macPlaceholderLabel()
     if self.placeholderField == nil {
       placeholderField.setAccessibilityElement(false)
       placeholderField.cell?.setAccessibilityElement(false)

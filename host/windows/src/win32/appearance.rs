@@ -59,6 +59,12 @@ impl Look {
         unsafe { GetDpiForWindow(hwnd) * self.percent() / 100 }
     }
 
+    /// The person works in this window.
+    #[cfg(feature = "hints")]
+    pub(super) fn active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
     fn percent(&self) -> u32 {
         match self.text.load(Ordering::Acquire) {
             0 => 100,

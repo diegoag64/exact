@@ -307,8 +307,7 @@ export function countLetters(text: string) { return text.length + word.length + 
                 &Default::default(),
                 req.contract_dts,
                 req.expected_sources,
-                false,
-                false,
+                &[],
                 false,
                 None,
                 |path| {

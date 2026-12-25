@@ -43,6 +43,14 @@ fn only_plans_with_selectable_plain_tabs_or_radios_link_a_strip() {
     assert!(!selects_segments(&radios.replace("radiogroup", "group")));
     let custom = radios.replace(r#"role="radio""#, r#"role="radio" appearance="none""#);
     assert!(!selects_segments(&custom));
+    for source in [tabs, &radios] {
+        let (view, group) = source.split_once("view:\n").unwrap();
+        let group: String = group.lines().map(|l| format!("  {l}\n")).collect();
+        let own = group.replace("row ", "row appearance=\"none\" ");
+        assert!(selects_segments(&format!(
+            "{view}view:\n    column:\n{group}{own}"
+        )));
+    }
     let mixed = r#"component App:
   view:
     column:

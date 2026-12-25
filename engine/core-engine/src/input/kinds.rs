@@ -67,7 +67,7 @@ pub(crate) fn native_kind(kind: exact_scene::NativeEvent) -> Option<EventKind> {
         NativeEvent::Load => EventKind::Load,
         NativeEvent::ImageError => EventKind::Error,
         NativeEvent::Message => EventKind::Message,
-        NativeEvent::IntrinsicSize => return None,
+        NativeEvent::IntrinsicSize | NativeEvent::RevealEnd => return None,
         NativeEvent::Submit => EventKind::Submit,
         NativeEvent::Paste => EventKind::Paste,
         NativeEvent::Refresh => EventKind::Refresh,

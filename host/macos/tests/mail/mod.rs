@@ -13,7 +13,9 @@ mod placement;
 mod probe;
 mod retained;
 mod selection;
+mod smoothing;
 mod store;
+mod text_label;
 mod unbound;
 mod video;
 mod zoom;
@@ -420,6 +422,19 @@ fn header_search_on_appkit() {
 #[ignore = "edits a toolbar search with the worker disabled"]
 fn header_search_on_main() {
     exercise_search(false);
+}
+
+#[test]
+#[ignore = "opens a route sheet in front of a window with a toolbar search"]
+fn search_menu_behind_a_sheet() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "SearchSheet",
+            include_str!("search_sheet.contract"),
+            include_str!("SearchSheet.swift"),
+        );
+    }
 }
 
 fn exercise_search(worker: bool) {

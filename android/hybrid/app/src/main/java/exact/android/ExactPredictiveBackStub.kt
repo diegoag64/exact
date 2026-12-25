@@ -95,6 +95,16 @@ internal class PredictiveBackController {
         renderConflict: Boolean = false,
     ): Boolean = false
 
+    fun onPushed(
+        scene: SceneState,
+        reducedMotion: Boolean,
+        hasOpenDialog: Boolean,
+        density: Float,
+        widthPx: Float,
+        heightPx: Float,
+        nowMs: Long,
+    ): Boolean = false
+
     fun suppressVisualPreviewKeepSwipe() {}
 
     fun onProgressed(

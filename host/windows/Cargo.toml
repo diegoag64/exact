@@ -77,6 +77,8 @@ follow-end = ["display/follow-end"]
 forms = ["fields", "shell", "directwrite", "display/native-fields"]
 # A web view for each `iframe` of the page (LLP 1271.009).
 web = ["forms", "semantics", "display/pages", "dep:serde_json", "dep:webview2-com"]
+# The hint that `interestfor` names, in a tooltip of the system (LLP 1271.005 D10).
+hints = ["appearance", "display/hints", "semantics", "windows-sys/Win32_UI_Controls"]
 # The page as assistive technology reads it (LLP 1271.006).
 semantics = [
     "shell",

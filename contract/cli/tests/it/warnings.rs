@@ -1124,6 +1124,7 @@ fn a_full_width_view_root_with_padding_or_border_is_named() {
     for (attrs, warns) in [
         ("padding=16", true),
         ("border=\"1px solid -exact-separator\"", true),
+        ("border=\"1PX SOLID -exact-separator\"", true),
         ("padding=16 box-sizing=\"border-box\"", false),
         ("padding=0", false),
         ("padding=\"16px 0\"", false),

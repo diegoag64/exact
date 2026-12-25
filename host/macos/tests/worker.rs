@@ -419,6 +419,30 @@ fn element_reveal_only_links_with_a_scroll_command() {
 }
 
 #[test]
+fn a_reveal_that_names_an_action_is_answered_where_nothing_scrolls() {
+    for (then, observer) in [("", false), (", then=finished", true)] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state last = "@then/finished"
+  action finished(outcome: string):
+    last = outcome
+  action run:
+    scrollIntoView("end"{then})
+  view:
+    column:
+      button "Run" press=run
+      text last id="end"
+"#
+        ))
+        .unwrap();
+        let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("Reveal"), true);
+        let (_, swift) = emit_links(&selected);
+        assert_eq!(swift.contains("final class RevealResults"), observer);
+        assert_eq!(swift.contains("macRevealOrigin("), observer);
+    }
+}
+
+#[test]
 fn open_url_links_independently_of_anchors_and_window_controls() {
     let config = MacosAppConfig::defaults_for("Links");
     for (action, enabled) in [

@@ -39,6 +39,7 @@ mod faults;
 mod host;
 mod runtime;
 mod turn_host;
+pub mod upload;
 pub use runtime::{signatures_from_plan, IbexRuntime};
 pub use turn_host::{TurnCall, TurnHost, PUMP_FUEL, TURN_HOST_GLOBAL};
 #[cfg(feature = "intl")]

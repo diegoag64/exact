@@ -113,7 +113,7 @@ For ordinary named sources with `app.ts`, `exact check ios` and `exact check and
 Both builds carry the stateless grants in the app artifact covered by its digest. Three optional sections follow the last Ibex section, in order.
 
 - `XG01` carries one byte. Bit 0 grants `clock` and bit 1 grants `crypto.random`. Omit the section when neither is granted.
-- `XF01` carries a little-endian 32-bit byte count followed by the UTF-8 `net.fetch` grant lines separated by line feeds. Emit it only when the native bundle retains the `exact:http` import and has at least one such grant (LLP 1209.001 D1).
+- `XF01` carries a little-endian 32-bit byte count followed by the UTF-8 `net.fetch` grant lines separated by line feeds. Emit it only when the native bundle retains the `exact:http` import and has at least one such grant (LLP 1209.001 D1). The `fs.read` lines follow when the bundle names `exactBodyFrom`.
 - `XS01` uses the same framing for eligible `secret.keep` lines including presence policies (LLP 1172.009.000 D2). Only a bundle retaining `exact:secrets` carries it. Seal the complete artifact with `XSC1`. A host without a secrets binding refuses the section before initialization.
 
 Before initialization the loader rejects empty sections, unknown flag bits, invalid UTF-8, length mismatches and any other trailing bytes. A loader that knows only `XG01` rejects an artifact containing `XF01`. The template key includes the whole artifact. Only the Ibex sections go to the VM.

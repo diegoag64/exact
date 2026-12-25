@@ -608,11 +608,13 @@ fn explicit_independent_http_survives_the_module_codec() {
     end(&reader).unwrap();
 }
 
-/// A file body (LLP 1108 D6 R2) has no encoding at the seam: refused,
+/// A file body (LLP 1185.002 D4) has no encoding at the seam: refused,
 /// never sent as an empty body.
 #[test]
 fn a_body_from_a_file_is_refused_at_the_module_seam() {
-    let mut upload = Request::get("https://example.test/").body_from("app:/tmp/a.jpg");
+    let mut upload = Request::get("https://example.test/")
+        .body_from("app:/tmp/a.jpg")
+        .body_range(4, 9);
     upload.method = "POST".into();
     let mut encoded = Writer::default();
     encode_result(&mut encoded, Ok(Answer::Later(upload)));
@@ -620,7 +622,8 @@ fn a_body_from_a_file_is_refused_at_the_module_seam() {
     let mut reader = Reader::new(&bytes);
     assert!(matches!(
         read_result(&mut reader).unwrap(),
-        Err(DataError::Unavailable(s)) if s == "exactBodyFrom cannot cross the Rust module seam"
+        Err(DataError::Unavailable(s))
+            if s.contains("exactBodyFrom cannot cross") && s.contains("`exact:http` in app.ts")
     ));
 }
 

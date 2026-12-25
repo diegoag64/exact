@@ -360,13 +360,20 @@ extension WKWebView {
   /// Only the host's isolated world can reach the native message handler.
   /// A new document gets its own controller, listener and pending deliveries.
   @MainActor
-  private final class LocalReaderEvents: NSObject, WKScriptMessageHandler, WKUIDelegate {
+  private final class LocalReaderEvents: NSObject, WKScriptMessageHandler,
+    WKScriptMessageHandlerWithReply, WKUIDelegate
+  {
     private weak var view: WKWebView?
     private let world = WKContentWorld.world(name: "exact.webview.reader")
     private let receive: @MainActor (String?) -> Bool
     private var waiting: [String?] = []
     private var retry: Task<Void, Never>?
     private var closed = false
+
+    /// Texts of the app. The document asks for them once its own listeners are in place.
+    private var posts: [String] = []
+    private var listens = false
+    private var asked: (@MainActor @Sendable (Any?, String?) -> Void)?
 
     init(receive: @escaping @MainActor (String?) -> Bool) {
       self.receive = receive
@@ -378,9 +385,20 @@ extension WKWebView {
       view.allowsLinkPreview = false
       let controller = view.configuration.userContentController
       controller.add(self, contentWorld: world, name: "reader")
+      controller.addScriptMessageHandler(self, contentWorld: world, name: "posts")
+      // A script that the host evaluates would count as an act of the user. A reply does not.
       let listener = """
         (() => {
-          const channel = window.webkit.messageHandlers.reader;
+          const { reader: channel, posts } = window.webkit.messageHandlers;
+          addEventListener("DOMContentLoaded", async () => {
+            try {
+              for (;;) {
+                for (const data of await posts.postMessage(null)) {
+                  dispatchEvent(new MessageEvent("message", { data }));
+                }
+              }
+            } catch {}
+          });
           let start = performance.now(), count = 0;
           addEventListener("message", event => {
             if (!event.isTrusted || event.source !== window ||
@@ -400,6 +418,9 @@ extension WKWebView {
       retry?.cancel()
       retry = nil
       waiting.removeAll()
+      endPosts()
+      view?.configuration.userContentController.removeScriptMessageHandler(
+        forName: "posts", contentWorld: world)
       view?.configuration.userContentController.removeScriptMessageHandler(
         forName: "reader", contentWorld: world)
       view?.uiDelegate = nil
@@ -415,9 +436,42 @@ extension WKWebView {
       post(value)
     }
 
+    func userContentController(
+      _ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+      replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void
+    ) {
+      guard let view, message.webView === view, message.frameInfo.isMainFrame, !closed
+      else { return replyHandler(nil, "closed") }
+      listens = true
+      asked?(nil, "closed")
+      asked = replyHandler
+      answer()
+    }
+
+    func send(_ text: String) {
+      guard !closed, listens || posts.count < 64 else { return }
+      posts.append(text)
+      answer()
+    }
+
+    /// WebKit wants an answer to each request, also to one of a document that is done.
+    private func endPosts() {
+      posts.removeAll()
+      asked?(nil, "closed")
+      asked = nil
+    }
+
+    private func answer() {
+      guard !posts.isEmpty, let reply = asked else { return }
+      asked = nil
+      reply(posts, nil)
+      posts.removeAll()
+    }
+
     func webViewDidClose(_ webView: WKWebView) {
       guard view === webView, !closed else { return }
       closed = true
+      endPosts()
       post(nil)
     }
 
@@ -455,6 +509,10 @@ extension WKWebView {
   ) -> WKWebView {
     let config = webConfiguration(scripts: scripts, base: base)
     config.preferences.javaScriptCanOpenWindowsAutomatically = false
+    // WebKit would suspend a hidden document after a few seconds, and it would not hear the app.
+    if scripts, #available(macOS 14.0, *) {
+      config.preferences.inactiveSchedulingPolicy = .throttle
+    }
     config.mediaTypesRequiringUserActionForPlayback = .all
     config.userContentController.add(list)
     return WKWebView(frame: .zero, configuration: config)
@@ -499,6 +557,13 @@ extension WKWebView {
     private var content: WKWebView?
     private var events: LocalReaderEvents?
     private var refusal: NSTextField?
+    private var again: (@MainActor () -> Void)?
+
+    /// Give the scripts of the current document a text of the app.
+    func post(_ text: String) { events?.send(text) }
+
+    /// Start the current document again.
+    func reload() { again?() }
 
     // A full engine queue can defer a height. Only retry the latest measurement
     // of the same document, even if its replacement has the same dimensions.
@@ -540,6 +605,8 @@ extension WKWebView {
 
     private func refuse(_ resized: @escaping @MainActor (Float, Float) -> Bool) {
       gate?.detach()
+      events?.detach()
+      events = nil
       let label = NSTextField(
         wrappingLabelWithString:
           "Unable to display this document. Use a local HTML file or UTF-8 HTML data.")
@@ -617,6 +684,7 @@ extension WKWebView {
       pending?.cancel()
       pending = nil
       current = nil
+      again = nil
       height = nil
       gate?.detach()
       events?.detach()
@@ -636,7 +704,7 @@ extension WKWebView {
       resized: @escaping @MainActor (Float, Float) -> Bool,
       loaded: (@MainActor () -> Bool)? = nil, receive: (@MainActor (String?) -> Bool)? = nil,
       makeGate:
-        @MainActor (@escaping @MainActor () -> Bool, @escaping (Double) -> Void) ->
+        @escaping @MainActor (@escaping @MainActor () -> Bool, @escaping (Double) -> Void) ->
         ExactWebViewNavigationGate = ExactWebViewNavigationGate.init(localPolicy:height:),
       prepared: (@MainActor (Bool, String) -> WKWebView?)? = nil,
       csp: String, rules: String
@@ -661,6 +729,15 @@ extension WKWebView {
       detach()
       self.width = width
       current = key
+      again = { [weak self] in
+        guard let self else { return }
+        let width = self.width
+        self.detach()
+        self.present(
+          session: session, node: node, generation: generation, document: document,
+          source: source, width: width, policy: policy, resized: resized, loaded: loaded,
+          receive: receive, makeGate: makeGate, prepared: prepared, csp: csp, rules: rules)
+      }
       var firstLoad = loaded
       let gate = makeGate(policy) { [weak self] measured in
         guard let self, self.current == key, self.width > 0, policy() else { return }
@@ -680,6 +757,12 @@ extension WKWebView {
         }
       }
       self.gate = gate
+      if let receive {
+        events = LocalReaderEvents { [weak self] message in
+          guard let self, self.gate === gate, policy() else { return true }
+          return receive(message)
+        }
+      }
       pending = Task { @MainActor [weak self] in
         // Only a literal file declaration has a resource at this index. Never resolve
         // a path from the guest, even when a computed source looks like a file URL.
@@ -710,12 +793,7 @@ extension WKWebView {
           }
           view.frame = self.bounds
           view.navigationDelegate = gate
-          if let receive {
-            let events = LocalReaderEvents { [weak self] message in
-              guard let self, self.gate === gate, policy() else { return true }
-              return receive(message)
-            }
-            self.events = events
+          if let events = self.events {
             events.attach(view)
             gate.terminated = { [weak self, weak view] in
               guard let self, let view, self.content === view else { return }

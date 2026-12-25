@@ -111,7 +111,7 @@ component App:
     nav = select(nav, name)
   view:
     main navigationKey=`${top(nav).id}` width="100%" height="100%" display="flex" flex-direction="column":
-      column flex=1 navigationKey=`${top(nav).id}` navigationBar="auto":
+      column flex=1 navigationKey=`${top(nav).id}` navigationBar="auto" navigationSource="photo":
         header testId="header":
           text "Chats" role="heading" aria-level=1
         text "body"

@@ -579,6 +579,41 @@ fn white_over_token(t: &Checked) -> Option<(f64, bool)> {
     lowest
 }
 
+/// The lowest contrast of `AccentColor` as a link's text on the page, and whether it falls in
+/// dark. The page is the design's `Canvas` or `-exact-background`, else the web's own. An accent
+/// of one colour on a page the design gives no second side is read in light alone, since its app
+/// may have no dark page. None when no token overrides the accent.
+pub fn accent_as_text(tokens: &[Checked]) -> Option<(f64, bool)> {
+    const PAGE: [[f64; 4]; 2] = [[1.0; 4], [18.0 / 255.0, 18.0 / 255.0, 18.0 / 255.0, 1.0]];
+    let role = |name: &str| tokens.iter().find(|t| t.role.as_deref() == Some(name));
+    let page = role("Canvas").or_else(|| role("background"));
+    let sides = |value: Option<&Value>| match value.and_then(Value::color) {
+        Some(Folded::One(h)) => Some([half_rgba(*h); 2]),
+        Some(Folded::Pair(l, d)) => Some([half_rgba(*l), half_rgba(*d)]),
+        _ => None,
+    };
+    let mut lowest: Option<(f64, bool)> = None;
+    for (tuple, value) in role("AccentColor")?.values.iter().enumerate() {
+        let Some(ink) = sides(Some(value)) else {
+            continue;
+        };
+        let ground = page.map(|t| t.values.get(tuple));
+        let Some(under) = ground.map_or(Some(PAGE), &sides) else {
+            continue;
+        };
+        let pair = |v: Option<&Value>| matches!(v.and_then(Value::color), Some(Folded::Pair(..)));
+        let paired = pair(Some(value)) || pair(ground.flatten());
+        for side in 0..=usize::from(paired) {
+            if let Some(r) = ratio_rgba(ink[side], under[side]) {
+                if lowest.is_none_or(|(l, _)| r < l) {
+                    lowest = Some((r, side == 1));
+                }
+            }
+        }
+    }
+    lowest
+}
+
 /// WCAG 2's contrast ratio of a text colour over a background, each
 /// `#rrggbb[aa]`, the text composited over the background; none when the
 /// background is not opaque or either is no such colour.

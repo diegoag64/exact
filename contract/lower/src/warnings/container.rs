@@ -83,7 +83,10 @@ fn multicol(rows: &[&Attr]) -> bool {
                     Ok(Expr::Number(n, _)) if n == 0.0);
             }
             "column-width" => width = !matches!(&row.value, Expr::Str(v, _) if auto_width(v)),
-            "column-count" => count = !matches!(&row.value, Expr::Str(v, _) if v.trim() == "auto"),
+            "column-count" => {
+                count = !matches!(crate::shorthands::component(&row.value, "column-count", 0),
+                    Ok(Expr::Number(n, _)) if n == 0.0);
+            }
             _ => {}
         }
     }

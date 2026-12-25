@@ -1032,6 +1032,78 @@ component App
     }
 }
 
+/// A page's own header has no box while the native bar shows it. A button that mounts there
+/// has the size of a button that mounted in a shown header.
+#[cfg(exact_native)]
+#[test]
+fn a_button_mounted_in_a_covered_header_fits_its_content_when_the_header_shows() {
+    let source = r#"routes nav
+  home "/"
+component App
+  state bar = "auto"
+  state editing = false
+  action edit
+    editing = true
+  action hide
+    bar = "none"
+  view
+    main navigationKey=`${top(nav).id}`
+      for entry in stack(nav) key=entry.id
+        column navigationKey=`${entry.id}` navigationBar=bar
+          header testId="header"
+            text "Home" role="heading" aria-level=1
+            if editing
+              button press=hide display="block" testId="done"
+                text "A"
+                text "B"
+          button "Edit" press=edit testId="edit"
+          button "Hide" press=hide testId="hide"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let width = |steps: [&'static str; 2]| {
+        let mut h = booted(&plan);
+        for step in steps {
+            assert_eq!(h.apply(&Op::Press(step)), "(Queued, Accepted)");
+            settle(&mut h).unwrap();
+            let header = h.node("header");
+            let shown = h.scene.item(header).unwrap().node.height > 0.;
+            assert_eq!(shown, step == "hide" || steps[0] == "hide", "{step}");
+        }
+        let button = h.node("done");
+        h.scene.item(button).unwrap().node.width
+    };
+    assert_eq!(width(["edit", "hide"]), width(["hide", "edit"]));
+}
+
+/// A scroller cannot be reversed. An action that would reverse one and also removes it is
+/// accepted, since a box that leaves is not styled.
+#[test]
+fn a_scroller_removed_by_the_action_that_reverses_it_is_not_refused() {
+    let source = r#"component App
+  state way = "column"
+  state rows = [1]
+  action turn(word: string)
+    way = "column-" + word
+  action turnAndClear(word: string)
+    way = "column-" + word
+    rows = rows.filter(r => r > 1)
+  view
+    column
+      button "Turn" press=turn("reverse") testId="turn"
+      button "Clear" press=turnAndClear("reverse") testId="clear"
+      for r in rows key=r
+        scroll flex-direction=way width=100 height=100
+          text "A"
+"#;
+    let plan = contract::compile(source).unwrap();
+    for (press, verdict) in [
+        ("turn", "(Queued, CommitRefused)"),
+        ("clear", "(Queued, Accepted)"),
+    ] {
+        assert_eq!(booted(&plan).apply(&Op::Press(press)), verdict);
+    }
+}
+
 #[test]
 fn keyed_siblings_gain_and_lose_isolation_after_a_positioned_descendant_moves() {
     let plan = contract::compile(

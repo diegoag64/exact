@@ -220,7 +220,7 @@ fn publish(
         .rev()
         .map(|&r| (r, None, false))
         .collect();
-    let (tablist_node, tablist_parent, tablist_ancestor_hidden, hidden, tabs, minimize) = loop {
+    let (tablist_node, tablist_parent, tablist_ancestor_hidden, hidden, tabs, [minimize, adaptive]) = loop {
         let Some((node_id, parent_id, ancestor_hidden)) = stack.pop() else {
             return;
         };
@@ -268,19 +268,24 @@ fn publish(
                             .iter()
                             .all(|t| !t.symbol.is_empty() && !t.title.is_empty())
                     {
-                        let minimize = match carried
+                        let word = |id: PropId, code: fn(&str) -> u32| match carried
                             .as_ref()
-                            .and_then(|c| c.get(PropId::TabBarMinimize as u16))
+                            .and_then(|c| c.get(id as u16))
                         {
-                            Some(Value::Str(s)) => s.with_str(|word| match word {
-                                "never" => 1,
-                                "on-scroll-down" => 2,
-                                "on-scroll-up" => 3,
-                                _ => 0,
-                            }),
+                            Some(Value::Str(s)) => s.with_str(code),
                             _ => 0,
                         };
-                        break (node_id, parent_id, ancestor_hidden, hidden, tabs, minimize);
+                        let minimize = word(PropId::TabBarMinimize, |word| match word {
+                            "never" => 1,
+                            "on-scroll-down" => 2,
+                            "on-scroll-up" => 3,
+                            _ => 0,
+                        });
+                        let adaptive = word(PropId::ToolbarPlacement, |word| {
+                            u32::from(word == "sidebar-adaptable")
+                        });
+                        let modes = [minimize, adaptive];
+                        break (node_id, parent_id, ancestor_hidden, hidden, tabs, modes);
                     }
                 }
             }
@@ -322,6 +327,7 @@ fn publish(
             selected_index,
             tabs.len() as u32,
             minimize,
+            adaptive,
         ),
     );
     for (ordinal, tab) in tabs.into_iter().enumerate() {

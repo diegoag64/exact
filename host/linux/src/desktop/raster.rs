@@ -66,6 +66,9 @@ pub(super) struct Opening {
     aliases: HashMap<String, String>,
     pub(super) inputs: api::Images,
     items: HashMap<String, Arc<Decoded>>,
+    /// The nodes of pictures in status items.
+    #[cfg(feature = "tray")]
+    icons: Vec<u32>,
 }
 
 impl From<api::Images> for Opening {
@@ -95,6 +98,16 @@ impl From<api::Images> for Opening {
 }
 
 impl Opening {
+    /// The page's paint takes the pixels of a photograph, so the cache keeps a
+    /// status item's own photograph under another name.
+    fn source<'a>(&self, row: &'a ImageNodeRow) -> Name<'a> {
+        #[cfg(feature = "tray")]
+        if self.icons.contains(&row.node) {
+            return format!("{ICON}{}", raster_key(&self.aliases, &row.source)).into();
+        }
+        row.source.as_str().into()
+    }
+
     pub(super) fn prepare(images: api::Images, plan: &exact_plan::Plan, scale: i32) -> Self {
         use exact_core_plan::{direct, literal_value};
         use exact_plan::{BindingKind, BindingsRow, Opcode, StrId};
@@ -176,6 +189,14 @@ pub(super) struct Photo {
     fit: u32,
 }
 
+#[cfg(feature = "tray")]
+type Name<'a> = std::borrow::Cow<'a, str>;
+#[cfg(not(feature = "tray"))]
+type Name<'a> = &'a str;
+
+/// No source starts with this.
+const ICON: char = '\0';
+
 // Alias only the stored pixels. Nodes and results keep the source from the plan.
 fn raster_key<'a>(aliases: &'a HashMap<String, String>, source: &'a str) -> &'a str {
     aliases.get(source).map_or(source, String::as_str)
@@ -207,6 +228,12 @@ impl Cache {
             codec,
             ..Self::new(inputs, events)
         }
+    }
+
+    #[cfg(feature = "tray")]
+    pub fn icons<'a>(&mut self, nodes: impl Iterator<Item = &'a u32>) {
+        self.opening.icons.clear();
+        self.opening.icons.extend(nodes);
     }
 
     #[cfg(feature = "commands")]
@@ -244,8 +271,8 @@ impl Cache {
             let loaded = if row.kind == 2 {
                 drawings.contains_key(&row.node)
             } else {
-                let source = raster_key(&self.opening.aliases, &row.source);
-                match self.current.get(source) {
+                let source = self.opening.source(row);
+                match self.current.get(raster_key(&self.opening.aliases, &source)) {
                     Some(State::Ready(_)) => true,
                     Some(State::Failed | State::Undecoded) => false,
                     _ => continue,
@@ -306,11 +333,14 @@ impl Cache {
     }
 
     fn start(&mut self, http: &impl Http, url: &str, scratch: &mut Option<ImageSurface>) {
-        let url = raster_key(&self.opening.aliases, url);
-        if self.current.contains_key(url) {
+        let key = raster_key(&self.opening.aliases, url);
+        if self.current.contains_key(key) {
             return;
         }
-        let initial = self.opening.items.remove(url).or_else(|| {
+        let own = key.strip_prefix(ICON).filter(|_| cfg!(feature = "tray"));
+        let url = own.unwrap_or(key);
+        let prepared = own.is_none().then(|| self.opening.items.remove(url));
+        let initial = prepared.flatten().or_else(|| {
             self.opening
                 .inputs
                 .take_initial_pixels(url, None, prepare)
@@ -345,7 +375,7 @@ impl Cache {
             self.serial += 1;
             let serial = self.serial;
             let load = heif::Load {
-                source: url.to_owned(),
+                source: key.to_owned(),
                 serial,
                 codec: self.codec.clone(),
                 events: self.events.clone(),
@@ -372,7 +402,7 @@ impl Cache {
         } else {
             State::Failed
         };
-        self.current.insert(url.to_owned(), state);
+        self.current.insert(key.to_owned(), state);
     }
 
     pub fn resolve(
@@ -384,14 +414,20 @@ impl Cache {
     ) -> (HashMap<u32, Photo>, Vec<ImageSize>) {
         let mut held = rows
             .iter()
-            .map(|r| raster_key(&self.opening.aliases, &r.source))
+            .map(|row| -> Name {
+                #[cfg(feature = "tray")]
+                if self.opening.icons.contains(&row.node) {
+                    return self.opening.source(row);
+                }
+                raster_key(&self.opening.aliases, &row.source).into()
+            })
             .collect::<std::collections::HashSet<_>>();
         self.displayed.retain(|&(node, generation), _| {
             scene
                 .item(node)
                 .is_some_and(|it| it.node.generation == generation)
         });
-        held.extend(self.displayed.values().map(String::as_str));
+        held.extend(self.displayed.values().map(|url| Name::from(url.as_str())));
         self.current.retain(|url, _| held.contains(url.as_str()));
         let mut displayed = HashMap::new();
         let mut photos = HashMap::new();
@@ -404,8 +440,9 @@ impl Cache {
             let (width, height) = if row.kind == 2 {
                 (symbol, symbol)
             } else {
-                self.start(http, &row.source, &mut scratch);
-                let source = raster_key(&self.opening.aliases, &row.source);
+                let source = self.opening.source(row);
+                self.start(http, &source, &mut scratch);
+                let source = raster_key(&self.opening.aliases, &source);
                 let state = self.current.get(source);
                 let key = (row.node, item.node.generation);
                 // Keep the last good picture while its replacement is pending
@@ -519,6 +556,18 @@ impl Decoded {
             pixels: Mutex::new(Some(data)),
             ..Self::default()
         })
+    }
+
+    #[cfg(feature = "tray")]
+    fn copy(&self) -> Self {
+        Self {
+            width: self.width,
+            height: self.height,
+            natural: self.natural,
+            bytes: self.bytes,
+            pixels: Mutex::new(self.pixels.lock().unwrap().clone()),
+            ..Self::default()
+        }
     }
 
     // Return working pixels and mounted thumbnails to the kernel at last use.
@@ -852,9 +901,31 @@ impl Photo {
     }
 }
 
-#[cfg(feature = "wayland-desktop")]
+#[cfg(any(feature = "wayland-desktop", feature = "tray"))]
 impl Photo {
+    /// The whole picture in squares with these sides. The page's own paint takes
+    /// the pixels of a photograph, so this one needs a photograph of `icons`.
+    #[cfg(feature = "tray")]
+    pub fn icons(&self, sides: [i32; 2], dark: bool, ink: gdk::RGBA) -> Vec<tray::Pixels> {
+        let asset = match &self.asset {
+            Some(Asset::Pixels(p)) => Some(Asset::Pixels(Arc::new(p.copy()))),
+            other => other.clone(),
+        };
+        let whole = Self {
+            asset,
+            failed: self.failed,
+            fit: 2,
+        };
+        let mut sources = Sources::default();
+        let mut one = |side| {
+            let size = (side, side);
+            tray::pixels(whole.compose(size, size, &mut sources, dark, ink)?)
+        };
+        sides.into_iter().filter_map(&mut one).collect()
+    }
+
     /// Both would paint the same pixels at the same size.
+    #[cfg(feature = "wayland-desktop")]
     pub fn same(&self, other: &Self) -> bool {
         let shared = match (&self.asset, &other.asset) {
             (Some(Asset::Pixels(a)), Some(Asset::Pixels(b))) => Arc::ptr_eq(a, b),

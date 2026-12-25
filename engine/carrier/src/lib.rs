@@ -20,7 +20,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 #[cfg(feature = "build")]
 pub use build::{
     app_lock, app_patches, built, built_drawing, built_drawing_in, built_queries, construct,
-    drawing_module, environment, named_source, patches, Inputs, Supply,
+    contents, drawing_module, environment, named_source, others_of, patches, query_inputs, Inputs,
+    Supply,
 };
 pub use process::{Carrier, Heard};
 

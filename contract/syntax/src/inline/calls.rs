@@ -25,7 +25,7 @@
 //! Cycles are refused (D4), and so is a body that grows past [`LIMIT`]
 //! statements or generated argument bindings, before expansion copies any body.
 
-use super::subst::{subst_expr, subst_outcome_subject, subst_stmts, Subst};
+use super::subst::{subst_command_arg, subst_expr, subst_outcome_subject, subst_stmts, Subst};
 use crate::ast::{Action, BinOp, Component, Expr, File, ShapeDecl, Stmt, NOOP};
 use crate::parser::SyntaxError;
 use crate::{Span, HOST_COMMANDS};
@@ -508,7 +508,11 @@ fn apart(
                 bind(name, tag, fresh, &mut env);
             }
             Stmt::Assign { expr, .. } => apply(expr),
-            Stmt::Command { args, .. } => args.iter_mut().for_each(apply),
+            Stmt::Command { args, .. } => {
+                for arg in args.iter_mut().filter(|_| !env.is_empty()) {
+                    *arg = subst_command_arg(arg, &mut subst, &BTreeMap::new());
+                }
+            }
             Stmt::Send { args, key, .. } => args.iter_mut().chain(key).for_each(apply),
             Stmt::Refresh { target, .. }
             | Stmt::More { target, .. }

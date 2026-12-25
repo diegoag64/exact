@@ -18,20 +18,22 @@ const FIX: &str = "an app's sources are answered by its data crate: a Cargo pack
 /// runner in `sdk`, the exact3 checkout the crate is written against.
 pub fn built(app: &Path, sdk: &Path) -> Result<PathBuf, String> {
     let root = app.join(".exact/carrier");
-    compile(drawing_module(app)?, false, &root, sdk, Supply::Checkout)
+    let module = drawing_module(app)?;
+    compile(module, false, &root, sdk, Supply::Checkout, false)
 }
 
 /// Build the worker selected by a plan that declares Canvas 2D surfaces.
 pub fn built_drawing(app: &Path, sdk: &Path) -> Result<PathBuf, String> {
     let root = app.join(".exact/drawing");
-    compile(drawing_module(app)?, true, &root, sdk, Supply::Checkout)
+    let module = drawing_module(app)?;
+    compile(module, true, &root, sdk, Supply::Checkout, false)
 }
 
 /// Build a Canvas worker from the app's data, keeping its outputs under a private target.
 pub fn built_drawing_in(app: &Path, sdk: &Path, target: &Path) -> Result<PathBuf, String> {
     let module = drawing_module(app)?;
     let root = private_drawing_cache(app, &module.0, target)?;
-    compile(module, true, &root, sdk, Supply::Checkout)
+    compile(module, true, &root, sdk, Supply::Checkout, false)
 }
 
 fn private_drawing_cache(app: &Path, data: &Path, target: &Path) -> Result<PathBuf, String> {
@@ -59,7 +61,7 @@ pub enum Supply {
 }
 
 /// Build the data source selected by the app's declaration against
-/// a relocatable SDK. The SDK and application are trusted build inputs.
+/// a relocatable SDK. The SDK and application are trusted build inputs. A `release` is optimized.
 pub fn built_queries(
     data: &Path,
     package: &str,
@@ -67,12 +69,27 @@ pub fn built_queries(
     sdk: &Path,
     root: &Path,
     supply: Supply,
+    release: bool,
 ) -> Result<PathBuf, String> {
     if !type_path(source) {
         return Err("expected the path of a data source".into());
     }
     let module = (data.to_owned(), package.into(), source.into());
-    compile(module, false, root, sdk, supply)
+    compile(module, false, root, sdk, supply, release)
+}
+
+/// The files and folders that decide what [`built_queries`] builds, beside Exact's own. The lock can
+/// be missing.
+pub fn query_inputs(
+    data: &Path,
+    package: &str,
+    sdk: &Path,
+    supply: Supply,
+) -> Result<BTreeSet<PathBuf>, String> {
+    let inputs = Inputs::carrier(data, package, &real(sdk), environment(supply), supply)?;
+    let lock = inputs.lock_folder.join("Cargo.lock");
+    let paths = inputs.own_crates().chain(&inputs.files).cloned();
+    Ok(paths.chain([lock]).collect())
 }
 
 fn compile(
@@ -81,6 +98,7 @@ fn compile(
     root: &Path,
     tree: &Path,
     supply: Supply,
+    release: bool,
 ) -> Result<PathBuf, String> {
     let installed = supply != Supply::Checkout;
     let toolchain = std::env::current_exe().and_then(std::fs::metadata);
@@ -88,7 +106,10 @@ fn compile(
     let tree = tree
         .canonicalize()
         .map_err(|e| format!("Rust SDK {}: {e}", tree.display()))?;
-    let inputs = Inputs::carrier(&data, &package, &tree, environment(supply), supply)?;
+    let mut inputs = Inputs::carrier(&data, &package, &tree, environment(supply), supply)?;
+    if release {
+        inputs.manifest.push_str(RELEASE);
+    }
     let digest = carrier_digest(
         &inputs,
         &source,
@@ -137,6 +158,9 @@ fn compile(
         if installed {
             cargo.env("CARGO_PROFILE_DEV_DEBUG", "0");
         }
+        if release {
+            cargo.arg("--release");
+        }
         if drawing {
             inputs.configure(&mut cargo, &["exact_canvas_draw"])?;
         }
@@ -159,6 +183,21 @@ fn compile(
         Ok((product, others))
     })
 }
+
+/// The profile of the drawing presenter. It unwinds, because [`crate::Adapter`] catches a panic.
+const RELEASE: &str = "\n[profile.release]\nopt-level = 2\nstrip = true\n";
+
+/// The path by which the data crate in `data` takes Exact's crates in `tree`. It can lead through
+/// a link, and Cargo takes two paths to one crate for two crates.
+fn named_tree(data: &Path, tree: &Path) -> Result<PathBuf, String> {
+    let seam = rust::dependency(data, "exact-data-seam")?;
+    let named = seam.filter(|seam| seam.ends_with(SEAM));
+    let named = named.as_deref().and_then(|seam| seam.ancestors().nth(2));
+    let link = |named: &&Path| *named != plain(tree) && real(named) == tree;
+    Ok(named.filter(link).unwrap_or(tree).to_owned())
+}
+
+const SEAM: &str = "data/seam";
 
 /// Run Cargo or the compiler for what it prints, or for the end of its complaint.
 fn run(command: &mut Command) -> Result<String, String> {
@@ -253,18 +292,21 @@ impl Inputs {
         env: BTreeMap<OsString, OsString>,
         supply: Supply,
     ) -> Result<Self, String> {
+        // Cargo also runs in the folder without links, so the paths from it start there.
+        let data = &real(data);
         let folder = rust::lock_folder(data)?;
-        let mut patched = vec![(read(&tree.join("Cargo.toml"))?, tree)];
+        let named = &named_tree(data, tree)?;
+        let mut patched = vec![(read(&tree.join("Cargo.toml"))?, named.as_path())];
         if supply != Supply::Sdk && folder != tree {
             patched.push((read(&folder.join("Cargo.toml"))?, &folder));
         }
-        let manifest = carrier_manifest(data, package, tree, &patched)?;
+        let manifest = carrier_manifest(data, package, named, &patched)?;
         let lock = read(&tree.join("Cargo.lock"))?;
-        Self::read(data, tree, env, supply, manifest, lock)
+        Self::read(data, named, env, supply, manifest, lock)
     }
 
     /// The inputs of the package with `manifest`, whose crates of Exact in `tree` are pinned by
-    /// `exact_lock`.
+    /// `exact_lock`. Refuse a crate of the app that takes them by another path than `tree`.
     pub fn read(
         data: &Path,
         tree: &Path,
@@ -274,7 +316,7 @@ impl Inputs {
         exact_lock: String,
     ) -> Result<Self, String> {
         // The crates are named without links, and they are compared with these folders.
-        let (data, tree) = (&real(data), &real(tree));
+        let (named, data, tree) = (tree, &real(data), &real(tree));
         let lock_folder = rust::lock_folder(data)?;
         let app_lock = app_lock(data, tree)?
             .filter(|file| supply != Supply::Sdk && file.exists())
@@ -291,7 +333,7 @@ impl Inputs {
             }
         }
         let crates = rust::crates(data, &manifest, &mut files)?;
-        Ok(Self {
+        let inputs = Self {
             data: data.to_owned(),
             tree: tree.to_owned(),
             env,
@@ -303,7 +345,28 @@ impl Inputs {
             crates,
             files,
             own_toolchain,
-        })
+        };
+        inputs.one_tree(named)?;
+        Ok(inputs)
+    }
+
+    fn one_tree(&self, named: &Path) -> Result<(), String> {
+        let (seam, exact) = (plain(named).join(SEAM), real(&self.tree.join(SEAM)));
+        for folder in self.own_crates() {
+            let Some(other) = rust::dependency(folder, "exact-data-seam")? else {
+                continue;
+            };
+            if other != seam && real(&other) == exact {
+                let manifest = folder.join("Cargo.toml");
+                return Err(format!(
+                    "{} takes exact-data-seam from {}, a second path to one crate. Write exact-data-seam = {{ path = {} }} there",
+                    manifest.display(),
+                    other.display(),
+                    toml_path(&seam)?
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// `program` in the folder where the app's configuration and toolchain file apply, as in
@@ -403,13 +466,13 @@ impl Inputs {
     }
 
     /// The files outside the local crates that the build of `product` in the `built` folders read.
-    fn others(&self, product: &Path, built: [&Path; 2]) -> Result<BTreeSet<PathBuf>, String> {
+    pub fn others(&self, product: &Path, built: [&Path; 2]) -> Result<BTreeSet<PathBuf>, String> {
         let record = read(&product.with_extension("d"))?;
-        let real = built.map(|path| path.canonicalize().unwrap_or(path.to_owned()));
+        let whole = built.map(real);
         Ok(rust::build::recorded(&record)
             .filter(|path| !built.iter().any(|folder| path.starts_with(folder)))
-            .filter(|path| !real.iter().any(|folder| path.starts_with(folder)))
-            .filter(|path| !self.cover(path))
+            .filter(|path| !whole.iter().any(|folder| path.starts_with(folder)))
+            .filter(|path| !self.cover(path) && !self.cover(&real(path)))
             .collect())
     }
 
@@ -476,7 +539,7 @@ impl Inputs {
         self.files.contains(path) || self.inside(path)
     }
 
-    /// Whether [`hash_dir`] reads `path` in a local crate.
+    /// Whether [`walk`] reads `path` in a local crate.
     fn inside(&self, path: &Path) -> bool {
         self.crates.iter().any(|folder| {
             path.strip_prefix(folder)
@@ -648,6 +711,12 @@ fn build_cached(
 /// names. Only a build can tell them, so they are not in the key of its folder.
 const OTHERS: &str = "others.json";
 
+/// The files outside the local crates that the build of the carrier `exe` read.
+pub fn others_of(exe: &Path) -> BTreeSet<PathBuf> {
+    let record = std::fs::read(exe.with_file_name(OTHERS)).unwrap_or_default();
+    serde_json::from_slice(&record).unwrap_or_default()
+}
+
 /// The carrier in `dir` that was built from what those files hold now.
 fn kept(dir: &Path) -> Result<Option<PathBuf>, String> {
     let Ok(others) = std::fs::read(dir.join(OTHERS)) else {
@@ -670,7 +739,7 @@ fn executable(dir: &Path, others: &BTreeSet<PathBuf>) -> Result<PathBuf, String>
     for path in others {
         hash.frame(path.as_os_str().as_encoded_bytes());
         if path.is_dir() {
-            hash_dir(path, path, &mut hash, &mut BTreeSet::new())?;
+            hash_dir(path, &mut hash)?;
         } else if let Ok(bytes) = std::fs::read(path) {
             hash.frame(b"file");
             hash.frame(&bytes);
@@ -859,8 +928,7 @@ fn hash_inputs<'a>(
     for folder in crates {
         hash.frame(b"crate");
         hash.frame(name(folder).as_encoded_bytes());
-        let mut ancestors = BTreeSet::from([folder.clone()]);
-        hash_dir(folder, folder, hash, &mut ancestors)?;
+        hash_dir(folder, hash)?;
     }
     Ok(())
 }
@@ -916,12 +984,44 @@ fn unread(name: &str) -> bool {
     name == "target" || name.starts_with('.')
 }
 
-fn hash_dir(
+fn hash_dir(root: &Path, hash: &mut CacheKey) -> Result<(), String> {
+    walk(root, &mut BTreeSet::new(), &mut |path, file| {
+        let relative = path.strip_prefix(root).unwrap_or(path);
+        let relative = relative.as_os_str().as_encoded_bytes();
+        let bytes = file.then(|| std::fs::read(path)).transpose();
+        let bytes = bytes.map_err(|e| format!("{}: {e}", path.display()))?;
+        hash.frame(if file { b"file".as_slice() } else { b"dir" });
+        hash.frame(relative);
+        if let Some(bytes) = bytes {
+            hash.frame(&bytes);
+        }
+        Ok(())
+    })
+}
+
+/// `path` and, if it is a folder, what the key of a carrier reads in it.
+pub fn contents(path: &Path) -> Vec<PathBuf> {
+    let mut found = vec![path.to_owned()];
+    if path.is_dir() {
+        // A folder that cannot be read fails the build, which says so.
+        let _ = walk(path, &mut BTreeSet::new(), &mut |path, _| {
+            found.push(path.to_owned());
+            Ok(())
+        });
+    }
+    found
+}
+
+/// Give `visit` each folder and file under `dir` that [`unread`] does not leave out, in order, and
+/// whether it is a file.
+fn walk(
     dir: &Path,
-    root: &Path,
-    hash: &mut CacheKey,
     ancestors: &mut BTreeSet<PathBuf>,
+    visit: &mut dyn FnMut(&Path, bool) -> Result<(), String>,
 ) -> Result<(), String> {
+    if ancestors.is_empty() {
+        ancestors.insert(dir.to_owned());
+    }
     let mut entries = std::fs::read_dir(dir)
         .and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>())
         .map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -932,7 +1032,6 @@ fn hash_dir(
             continue;
         }
         let path = entry.path();
-        let relative = path.strip_prefix(root).unwrap_or(&path);
         let fail = |e| format!("{}: {e}", path.display());
         let mut file_type = entry.file_type().map_err(fail)?;
         let mut linked_dir = None;
@@ -947,17 +1046,13 @@ fn hash_dir(
             }
         }
         if file_type.is_dir() {
-            hash.frame(b"dir");
-            hash.frame(relative.as_os_str().as_encoded_bytes());
-            hash_dir(&path, root, hash, ancestors)?;
+            visit(&path, false)?;
+            walk(&path, ancestors, visit)?;
             if let Some(target) = linked_dir {
                 ancestors.remove(&target);
             }
         } else if file_type.is_file() {
-            let bytes = std::fs::read(&path).map_err(fail)?;
-            hash.frame(b"file");
-            hash.frame(relative.as_os_str().as_encoded_bytes());
-            hash.frame(&bytes);
+            visit(&path, true)?;
         }
     }
     Ok(())

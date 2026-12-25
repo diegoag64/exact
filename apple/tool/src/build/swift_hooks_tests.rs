@@ -435,7 +435,7 @@ fn textarea_hooks_are_absent_by_default_and_selected_only_for_textarea_plans_124
     for editor in [&plain, &wired] {
         assert!(!editor.contains("func retireTextArea("));
         assert!(!editor.contains("func disposeTextArea("));
-        assert!(editor.contains(&super::text_input_hints(false)));
+        assert!(editor.contains(&super::text_input_hints(false, false)));
         assert!(editor.contains(super::TEXT_INPUT_ALIGNMENT));
         assert!(editor.contains(super::TEXT_INPUT_DIRECTION));
     }
@@ -1049,7 +1049,11 @@ component App:
 
 #[test]
 fn inspector_adds_a_split_container_and_owner_sampling_only_when_requested() {
-    for (attr, selected) in [("", false), ("navigationInspector=true", true)] {
+    for (attr, split, selected) in [
+        ("", true, false),
+        ("navigationInspector=true", true, true),
+        ("navigationInspector=true", false, false),
+    ] {
         let source = format!(
             r#"
 routes nav:
@@ -1068,13 +1072,18 @@ component App:
             text "Info"
 "#
         );
+        let source = match split {
+            true => source,
+            false => source.replace(r#" navigationSplit="split""#, ""),
+        };
         let plan = contract::compile(&source).unwrap();
+        assert_eq!(plan.route_splits.len(), usize::from(split));
         assert_eq!(
             super::window_hooks::route_detent_specs(&plan),
             [(3, vec!["large".to_string()])]
         );
-        assert_eq!(plan.route_inspectors.len(), usize::from(selected));
-        if selected {
+        assert_eq!(plan.route_inspectors.len(), usize::from(!attr.is_empty()));
+        if !attr.is_empty() {
             assert_eq!(plan.route_inspectors[0].route.0, 2);
         }
         let invalid = source.replace(r#"detents="large""#, r#"detents="bogus""#);

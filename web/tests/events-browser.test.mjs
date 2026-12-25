@@ -1,7 +1,7 @@
 import {afterAll,beforeAll,expect,test} from 'bun:test';
 import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join,resolve} from 'node:path';
+import {dirname,join,resolve} from 'node:path';
 import {cdpBrowser,closePage,suiteBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady,webPublisher} from './support/browser.mjs';
 const root=resolve(import.meta.dir,'../..');
@@ -204,15 +204,15 @@ const picture = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF
 
 /** Publishes the app for release and for development, and checks the page of each.
  * The check must refuse the release page with each seeded fault. */
-async function published(contract, check, implementation, seeds = []) {
+async function published(contract, check, implementation, seeds = [], {module = 'modules/web/index.mjs', init} = {}) {
   const app = mkdtempSync(join(tmpdir(), 'exact-field-events-'));
   let chromium;
   try {
     const manifest = {app: {id: 'dev.example.events', name: 'Events'}, 
       web_live_markdown: true, web_styled_markdown: true};
     if (implementation) {
-      mkdirSync(join(app, 'modules/web'), {recursive: true});
-      writeFileSync(join(app, 'modules/web/index.mjs'), implementation);
+      mkdirSync(dirname(join(app, module)), {recursive: true});
+      writeFileSync(join(app, module), implementation);
       manifest.modules = ['app-sources'];
     }
     writeFileSync(join(app, 'app.json'), JSON.stringify(manifest));
@@ -233,6 +233,7 @@ async function published(contract, check, implementation, seeds = []) {
       const page = await context.newPage(), errors = [];
       page.setDefaultTimeout(seed ? 500 : 5000);
       page.on('pageerror', error => errors.push(String(error)));
+      if (init) await page.addInitScript(init);
       await page.route('https://app.test/**', route => {
         const {pathname} = new URL(route.request().url());
         const path = join(site, pathname === '/' ? 'index.html' : pathname);
@@ -492,6 +493,43 @@ export const implementation = () => ({pickFiles() {
       'return function (event) { return take.call(this, event).catch(error => {event.target._drag.dragleave(event); throw error;}); };'],
   ]);
 }, 60000);
+
+for (const takes of [true, false]) {
+  test(`a person ${takes ? 'shares a file that the app holds' : 'saves the file where the browser shares none'}`, async () => {
+    await published(`type Page = { canShareFiles: bool }
+component App:
+  resource page = exactPage() as shape Page
+  state report = "app:/data/7"
+  action send:
+    if page.canShareFiles:
+      share(title="Report", files=[report])
+    else:
+      saveFile("report", report, "Report.pdf")
+  view:
+    button (page.canShareFiles ? "Share" : "Download") press=send
+`, async page => {
+      await page.getByRole('button', {name: takes ? 'Share' : 'Download'}).click();
+      await page.waitForFunction(() => window.shared ?? window.saved);
+      expect(await page.evaluate(() => ({shared: window.shared, saved: window.saved}))).toEqual(takes
+        ? {shared: [true, 'Report', 'Report.pdf', 'application/pdf', '%PDF-']} : {saved: [5, 'Report.pdf']});
+    }, `const held = new Map([["app:/data/7", new File(["%PDF-"], "Report.pdf", { type: "application/pdf" })]])
+
+export function shareFiles(paths: string[]) {
+  return paths.map(path => held.get(path))
+}
+export function saveFile(path: string, name: string) {
+  Object.assign(window, { saved: [held.get(path)?.size, name] })
+}
+`, [], {module: 'app.ts',
+      // No headless browser has a share sheet, so this one records what would open it.
+      init: `
+        navigator.canShare = data => ${takes} && data.files.every(file => file instanceof File);
+        navigator.share = async data => {
+          const [file] = data.files;
+          window.shared = [navigator.userActivation.isActive, data.title, file.name, file.type, await file.text()];
+        };`});
+  }, 30000);
+}
 
 test('beforeinput reaches the action before the field, which can cancel the edit', async () => {
   await published(`atom mention prefix="@"

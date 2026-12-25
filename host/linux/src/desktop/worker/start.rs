@@ -107,7 +107,7 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     #[cfg(feature = "clipboard")]
     let links = api::providers::links(&plan);
     #[cfg(not(feature = "clipboard"))]
-    let links = api::desktop_links();
+    let links = api::window_links(&plan);
     let symbol_size = font.row;
     #[cfg(feature = "commands")]
     let Some(turn) = ticket.enter()?

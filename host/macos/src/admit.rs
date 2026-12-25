@@ -251,6 +251,12 @@ pub(super) fn plan_refusals(
             "Page zoom requires a standalone AppKit session with window commands",
         ));
     }
+    if is_origin && !plan.reveal_actions().is_empty() {
+        out.push(keyed(
+            "command.scrollIntoView.then",
+            "scrollIntoView with then= requires a standalone Mac app",
+        ));
+    }
     out.extend(refusals.into_values());
     if exact_core_plan::any_command(plan, |name, _| name == "fastSeek") {
         let refusal = if !exact_core_link::plan_uses_video(plan) {

@@ -170,6 +170,10 @@ pub(crate) struct LowerCx {
     pub package_sources: Vec<u32>,
     /// White's lowest contrast over `AccentColor`, and whether it falls in dark mode.
     pub accent_ink: Option<(f64, bool)>,
+    /// `AccentColor`'s lowest contrast as a link's text, and whether it falls in dark mode.
+    pub accent_text: Option<(f64, bool)>,
+    /// The first link whose text takes the link role's colour.
+    pub accent_link: Option<Span>,
     /// Design snapshot for lazy `var()` token checking on carried props.
     pub var_design: Option<NotedDesign>,
     /// Roles overridden by this design (`AccentColor`, `placeholder`, …) with their spans.

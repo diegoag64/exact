@@ -1,17 +1,30 @@
 //! What a library's shrinker rules become, and what R8 makes of them.
 use super::super::{KOTLIN, STAGE};
 use crate::hybrid_fixture::zip;
-use crate::native_views::sdk_tests::{class_file, run};
+use crate::native_views::sdk_tests::{class_file, finish, run};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 /// A library of the locked project: its file name, its JAR and the libraries that it uses.
 type Library<'a> = (&'a str, Vec<u8>, &'a [&'a str]);
 
+const SCRIPT: &str = include_str!("../../../../../hybrid/consumer_rules.py");
+
 /// Stage a product and its libraries as Gradle resolved them, then write consumer.pro.
 /// Returns the staged libraries, the rules and what the build prints.
 fn resolve(
+    dir: &Path,
+    product: &[u8],
+    libraries: &[Library],
+    provider: &[u8],
+) -> (serde_json::Value, String, String) {
+    resolve_with(SCRIPT, dir, product, libraries, provider)
+}
+
+fn resolve_with(
+    script: &str,
     dir: &Path,
     product: &[u8],
     libraries: &[Library],
@@ -54,20 +67,11 @@ fn resolve(
     fs::write(work.join("graph.json"), graph.to_string()).unwrap();
     let work = work.to_str().unwrap();
     // The host's own runtime would only add its classes to the rules.
-    let staged = run(
-        &out,
-        "env",
-        &[
-            "-u",
-            "KOTLIN_STDLIB",
-            "python3",
-            "-I",
-            "-c",
-            STAGE,
-            work,
-            KOTLIN,
-            "",
-        ],
+    let staged = finish(
+        Command::new("python3")
+            .args(["-I", "-c", STAGE, work, KOTLIN, ""])
+            .current_dir(&out)
+            .env_remove("KOTLIN_STDLIB"),
     );
     let staged: serde_json::Value = serde_json::from_slice(&staged).unwrap();
     assert_eq!(staged["refusals"], serde_json::json!([]));
@@ -80,7 +84,6 @@ fn resolve(
         zip(&[("empty", b"", 0)], false, None),
     )
     .unwrap();
-    let script = include_str!("../../../../../hybrid/consumer_rules.py");
     let said = run(
         dir,
         "python3",
@@ -281,7 +284,10 @@ fn seeded_a_staged_archive_holds_only_the_entries_that_were_read() {
 
 #[test]
 fn seeded_a_rule_is_refused_by_its_library_and_line() {
-    let names: Vec<_> = (0..1001).map(|n| format!("big/C{n}")).collect();
+    // A thousandth of the limit, so that forty classes pass it.
+    let script = SCRIPT.replace("\nLIMIT = 1_000_000\n", "\nLIMIT = 1_000\n");
+    assert_ne!(script, SCRIPT);
+    let names: Vec<_> = (0..40).map(|n| format!("big/C{n}")).collect();
     let types: String = names.iter().map(|n| format!("L{n};")).collect();
     let mut classes: Vec<_> = names.iter().map(|n| (n.as_str(), "")).collect();
     classes[0].1 = &types;
@@ -300,11 +306,11 @@ fn seeded_a_rule_is_refused_by_its_library_and_line() {
         ),
         (
             "-if class ** -keep class !<1>,**",
-            "it pairs more than 1000000",
+            "it pairs more than 1000 classes",
         ),
         (
             "-if class ** { ** *(**,**); } -keep class <2>x<4>x<5>",
-            "it pairs more than 1000000",
+            "it pairs more than 1000 classes",
         ),
         (
             "-keepattributes *",
@@ -328,14 +334,10 @@ fn seeded_a_rule_is_refused_by_its_library_and_line() {
         ),
     ] {
         let tmp = tempfile::tempdir().unwrap();
-        let few = if problem.starts_with("unsupported") {
-            &classes[..1]
-        } else {
-            &classes
-        };
-        let big = [("big", library(few, rule), &[][..])];
+        let big = [("big", library(&classes, rule), &[][..])];
         let refused = std::panic::catch_unwind(|| {
-            resolve(tmp.path(), &library(&[], ""), &big, &library(&[], ""))
+            let none = library(&[], "");
+            resolve_with(&script, tmp.path(), &none, &big, &none)
         });
         let refusal = refused.unwrap_err().downcast::<String>().unwrap();
         let expected = format!("big.jar!/META-INF/proguard/rules.pro:1: {problem}");

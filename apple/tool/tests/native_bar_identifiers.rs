@@ -444,8 +444,8 @@ fn bar_identifiers() -> (Probe, Probe) {
             },
             Mutation {
                 file: "TabBarHost.swift",
-                anchor: "if let session = sessionView {\n        rebuildTabController(on: session)",
-                replacement: "if !$active, let session = sessionView {\n        rebuildTabController(on: session)",
+                anchor: "if let session = sessionView, bar.map({ keepsTabs($0) }) != true {\n        rebuildTabController(on: session)",
+                replacement: "if !$active, let session = sessionView, bar.map({ keepsTabs($0) }) != true {\n        rebuildTabController(on: session)",
                 failure: "live tab testId update on iOS 18+ must rebuild UITabBarController before mounting",
             },
             Mutation {

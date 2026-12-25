@@ -10,6 +10,23 @@ use exact_schema::PropId;
 /// request itself changes.
 pub(super) type Requests = BTreeMap<exact_core::SlotId, [Option<u64>; 2]>;
 
+/// A reveal that names an action, until the action runs.
+pub(super) struct Followed {
+    ticket: u32,
+    outcome: &'static str,
+    /// The scrollers of a smooth reveal, which a later one of its turn can still take over.
+    under_way: Vec<SlotId>,
+}
+
+/// Take the ticket of the reveal before it, if that names an action.
+fn ticket(
+    commands: &mut std::iter::Peekable<std::vec::IntoIter<(String, Vec<Value>)>>,
+) -> Option<u32> {
+    let ticket = reveal_results::ticket;
+    let (name, args) = commands.next_if(|(name, args)| ticket(name, args).is_some())?;
+    ticket(&name, &args)
+}
+
 /// Whether a plan binds an offset or says where a scroll opens. An engine for one that
 /// does neither keeps no requests and walks no scrollers.
 pub(super) fn bound(plan: &Plan) -> bool {
@@ -45,6 +62,105 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if moved {
             self.view.forget_frames();
         }
+    }
+
+    /// Place the lists and carry out the keyed reveals of a turn. The outcome of a reveal is read
+    /// from its own movement, so they run one at a time in a turn where one names an action.
+    pub(super) fn reveal_rows(&mut self, followed: &mut Vec<Followed>) {
+        let session = self.session.as_mut().expect("open test");
+        let keyed = |name: &str, n| name == "scrollIntoView" && n == 7;
+        let named = !followed.is_empty()
+            || session.commands().windows(2).any(|pair| {
+                keyed(&pair[0].0, pair[0].1.len()) && pair[1].0.starts_with(exact_plan::REVEAL_THEN)
+            });
+        if named {
+            let mut follows = false;
+            let commands = session.drain_command_overloads(|name, n| {
+                let then = follows && name.starts_with(exact_plan::REVEAL_THEN);
+                follows = keyed(name, n);
+                follows || then
+            });
+            let mut commands = commands.into_iter().peekable();
+            while let Some((name, args)) = commands.next() {
+                let [list, key, _, _, behavior, outer, offset] = args.as_slice() else {
+                    continue;
+                };
+                let outer = (!matches!(outer, Value::Option(None))).then_some(outer);
+                let smooth =
+                    behavior.as_str() == Some("smooth") && matches!(offset, Value::Option(None));
+                // A host has nowhere to go for an offset that is not finite.
+                if matches!(offset, Value::Number(n) if !(*n as f32).is_finite()) {
+                    Self::follow(followed, None, smooth, ticket(&mut commands));
+                    continue;
+                }
+                let session = self.session.as_mut().expect("open test");
+                let from = list
+                    .as_str()
+                    .and_then(|list| session.window_row(list, key, outer))
+                    .map(|(list, ..)| (list, Self::travel(session, &self.view.numbers, list)));
+                session.restore_commands(vec![(name, args)]);
+                self.apply_authored_offsets();
+                let session = self.session.as_ref().expect("open test");
+                let moved = from.map(|(list, from)| {
+                    let to = Self::travel(session, &self.view.numbers, list);
+                    Vec::from_iter((to != from).then_some(list))
+                });
+                Self::follow(followed, moved, smooth, ticket(&mut commands));
+            }
+        }
+        self.apply_authored_offsets();
+    }
+
+    /// Carry out the element reveals of a turn in order, then answer every reveal of the turn that
+    /// names an action.
+    pub(super) fn reveal_elements(
+        &mut self,
+        commands: Vec<(String, Vec<Value>)>,
+        followed: &mut Vec<Followed>,
+        writes: &mut Vec<Write>,
+    ) -> Result<(), Verdict> {
+        let mut commands = commands.into_iter().peekable();
+        while let Some((_, args)) = commands.next() {
+            let moved = self.reveal_element(&args, writes)?;
+            let smooth = args.last().and_then(Value::as_str) == Some("smooth");
+            Self::follow(followed, moved, smooth, ticket(&mut commands));
+        }
+        for reveal in followed.drain(..) {
+            let ticket = reveal.ticket.into();
+            match self.finish_reveal(ticket, reveal.outcome, writes) {
+                Verdict::Accepted | Verdict::Dropped => {}
+                refused => return Err(refused),
+            }
+        }
+        Ok(())
+    }
+
+    /// Note the scrollers that a reveal moved, or `None` if its target is not shown. A move takes
+    /// no time here, but a smooth one is still under way when the next reveal of its turn starts.
+    fn follow(
+        followed: &mut Vec<Followed>,
+        moved: Option<Vec<SlotId>>,
+        smooth: bool,
+        ticket: Option<u32>,
+    ) {
+        for id in moved.iter().flatten() {
+            for earlier in followed.iter_mut().filter(|f| f.under_way.contains(id)) {
+                earlier.outcome = "superseded";
+            }
+        }
+        let Some(ticket) = ticket else {
+            return;
+        };
+        let outcome = match &moved {
+            None => "removed",
+            Some(moved) if moved.is_empty() => "unchanged",
+            Some(_) => "arrived",
+        };
+        followed.push(Followed {
+            ticket,
+            outcome,
+            under_way: moved.filter(|_| smooth).unwrap_or_default(),
+        });
     }
 
     /// Move each scroller to a `scrollLeft` or `scrollTop` request that is new since it

@@ -730,6 +730,8 @@ struct TextAreaProbeMain {
     }
 
     checkSecureTraits(host, s, single)
+    checkSmartTyping(host, s, single)
+    checkSmartTyping(host, s, changeArea)
     checkControlledReply(host, s, single)
 
     single.isSecureTextEntry = true
@@ -982,6 +984,7 @@ struct TextAreaProbeMain {
     var hints = ExactSceneFieldHints()
     hints.node = 4
     hints.markdown = 1
+    hints.substitutions_off = 3
     s.hints[4] = hints
     _ = sourceEditor.resignFirstResponder()
     check(sourceEditor.becomeFirstResponder(), "source editor did not focus again")
@@ -1237,6 +1240,23 @@ struct TextAreaProbeMain {
     check(
       host.applyTextInputHints(singleID, single) && !single.isSecureTextEntry
         && single.autocapitalizationType == .sentences, "ordinary text traits did not return")
+  }
+
+  private static func checkSmartTyping(_ host: SessionView, _ s: Snapshot, _ input: TextInputView) {
+    let id = UInt32(input.tag)
+    let ordinary = s.hints[id]!
+    check(input.becomeFirstResponder(), "editor \(id) did not focus for smart typing")
+    for off in [1, 2, 0] as [UInt32] {
+      s.hints[id]!.substitutions_off = off
+      check(
+        host.applyTextInputHints(id, input) && !host.applyTextInputHints(id, input),
+        "only a changed smart typing setting must refresh editor \(id)")
+      check(
+        input.smartQuotesType == (off == 1 ? .no : .default)
+          && input.smartDashesType == (off == 2 ? .no : .default),
+        "editor \(id) typed with the wrong smart quotes or dashes for \(off)")
+    }
+    s.hints[id] = ordinary
   }
 
   private static func checkControlledReply(

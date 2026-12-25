@@ -85,7 +85,8 @@ impl CoreLayoutDriver {
 
     /// A caption that leaves its button becomes a box of the solvers: a root in a
     /// viewport of its own, or a child of `parent`. Its own captions follow it unless
-    /// it is itself a native button.
+    /// it is itself a native button. Metadata has no box under any parent: it stays a
+    /// caption, and so does what it holds.
     pub(super) fn uncaption(
         &mut self,
         slot: SlotId,
@@ -94,7 +95,7 @@ impl CoreLayoutDriver {
         let Some(meta) = self
             .nodes
             .get(&slot_key(slot))
-            .filter(|meta| meta.is_caption)
+            .filter(|meta| meta.is_caption && meta.kind != LayoutKind::Metadata)
         else {
             return Ok(());
         };
@@ -178,6 +179,27 @@ impl CoreLayoutDriver {
             self.set_button_entry(key, Some((fits, inner)));
         } else {
             self.set_button_entry(key, None);
+        }
+    }
+
+    /// Give a box its solver's style. A button box in it is sized by a rule that the
+    /// box's display selects.
+    pub(super) fn set_solver_style(&mut self, key: NodeKey, style: Rc<BoxStyle>) {
+        let redisplayed = self.job.tree().style(key).display != style.display;
+        self.job.txn_set_shared_style(key, style);
+        let held = self.buttons.as_ref();
+        if !redisplayed || held.is_none_or(|buttons| buttons.borrow().is_empty()) {
+            return;
+        }
+        for idx in 0..self.job.tree().children(key).len() {
+            let child = self.job.tree().children(key)[idx];
+            let slot = self.key_to_slot.find(&child);
+            let button = slot.and_then(|slot| self.nodes.find(&slot_key(*slot)));
+            if button.is_some_and(|meta| meta.kind == LayoutKind::ButtonBox) {
+                let style = self.job.tree().style(child).clone();
+                self.update_button_registration(child, LayoutKind::ButtonBox, &style);
+                self.job.mark_dirty(child);
+            }
         }
     }
 }

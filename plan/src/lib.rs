@@ -32,6 +32,7 @@
 extern crate alloc;
 
 use alloc::{borrow::Cow, collections::BTreeMap, string::String, vec, vec::Vec};
+mod answers;
 mod components;
 mod defaults;
 mod family_name;
@@ -113,6 +114,10 @@ impl Plan {
 /// Static routes store this sentinel in `routes.pages` (LLP 1235 D2).
 /// `routes.pages_args` holds a `Value::List` of strings. Authored identifiers exclude `@`.
 pub const STATIC_PAGES: &str = "@static";
+
+/// Begins the command that follows a reveal with `then=`. The action's name completes it, and the
+/// held values are its arguments (LLP 1070.000 §1).
+pub const REVEAL_THEN: &str = "@then/";
 
 /// Commands drained together after a successful turn (LLP 1096).
 pub const SOUND_COMMANDS: [&str; 4] = ["playSound", "playSounds", "stopSounds", "setSounds"];
@@ -1357,6 +1362,31 @@ impl Plan {
         self.fetch_parts[start..start + range.len as usize]
             .iter()
             .map(|p| (self.str(p.name), self.str(p.value)))
+    }
+
+    /// The action that a command following a reveal names ([`REVEAL_THEN`]).
+    pub fn reveal_action(&self, command: &str) -> Option<ActionsId> {
+        let name = command.strip_prefix(REVEAL_THEN)?;
+        let at = self.actions.iter().position(|a| self.str(a.name) == name)?;
+        Some(ActionsId(at as u32))
+    }
+
+    /// Every action that a reveal's `then=` can run, once.
+    pub fn reveal_actions(&self) -> Vec<ActionsId> {
+        let mut found = Vec::new();
+        // Without such a name there is no such command, and no need to read the code.
+        if self.strings.iter().any(|s| s.starts_with(REVEAL_THEN)) {
+            self.each_code(&mut |code| {
+                for op in bytecode::instructions(&self.code_at(code)).flatten() {
+                    if op.op == Opcode::Command {
+                        found.extend(self.reveal_action(self.str(StrId(op.args[0] as u32))));
+                    }
+                }
+            });
+            found.sort_unstable();
+            found.dedup();
+        }
+        found
     }
 
     /// The native module row of source `name`, when a module answers it

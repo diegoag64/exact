@@ -1,7 +1,7 @@
 check = "cargo test -p exact-android-tool --lib native_views::"
-measured_ms = 2629
-budget_ms = 5300
-readings_ms = [2629, 2445, 2385, 2368, 2484]
+measured_ms = 2393
+budget_ms = 4800
+readings_ms = [2393, 2226, 2163, 2243, 2198]
 
 gate = true
 

@@ -18,7 +18,7 @@ use std::thread::{self, JoinHandle};
 
 pub(crate) mod local;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub use local::HostlessReplies;
+pub use local::HostlessCarrier;
 pub use local::{LocalCall, LocalRequest};
 
 struct SourceSpec {

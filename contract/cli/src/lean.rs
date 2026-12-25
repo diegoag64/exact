@@ -799,7 +799,7 @@ impl Emitter<'_> {
                 let pres = row_decl
                     .and_then(|row| row.presentation.as_deref())
                     .map(|p| match p {
-                        "modal" | "sheet" => "sheet",
+                        "modal" | "sheet" | "inspector" => "sheet",
                         "fullscreen" => "fullscreen",
                         "modal-on-compact" | "modalOnCompact" => "modalOnCompact",
                         _ => "push",
@@ -1263,6 +1263,9 @@ impl Emitter<'_> {
             }
             Stmt::Assign { target, expr, .. } => {
                 format!("(.assign {} {})", string(target), self.expr(expr)?)
+            }
+            Stmt::Command { args, .. } if contract_lower::expr::reveal_then(args).is_some() => {
+                return Err(refuse("the end of a scroll is outside the model", s.span()))
             }
             Stmt::Command { name, args, .. } => {
                 // The arguments in the order the runner receives them, `none`

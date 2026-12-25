@@ -121,6 +121,35 @@ ${['partial 1s ease-in', 'partial 1s', 'single 1s linear'].map(animation => `   
         box width=32 height=32 -exact-exit-animation="${animation} both"`).join('\n')}
 `;
 
+const factors = `component App:
+  state x = 0
+  state presses = 0
+  action grow:
+    x = 1
+  action count:
+    presses = presses + 1
+  view:
+    column width=300 height=300 position="relative":
+      button "Grow" testId="grow" press=grow
+      text \`\${presses}\` testId="presses"
+      button "Flat" appearance="none" position="absolute" left=40 top=100 width=100 height=60 scale="1 0.5" press=count testId="flat"
+      box position="absolute" left=40 top=200 width=100 height=60 scale=\`\${x} 1\` transition="scale 1s linear" testId="wide"
+`;
+
+// The button is 60 points high and drawn 30 high about its centre.
+async function checkFactors(page) {
+  const flat = await page.getByTestId('flat').boundingBox();
+  for (const y of [14, -14, 16, -16]) await page.mouse.click(flat.x + 50, flat.y + flat.height / 2 + y);
+  expect(await page.getByTestId('presses').textContent()).toBe('2');
+  await page.getByTestId('grow').click();
+  expect(await page.getByTestId('wide').evaluate(box => {
+    const [change] = box.getAnimations();
+    change.pause();
+    change.currentTime = 500;
+    return getComputedStyle(box).scale;
+  })).toBe('0.5 1');
+}
+
 function sampleTiming(button) {
   button.click();
   const animations = document.getAnimations();
@@ -508,7 +537,7 @@ test('the browser runs the document’s selected keyframes and changes animation
       ['bottom', shortList('', 5).replace('n = 0', 'n = n - 1')], ['split', split], ['request', request],
       ['guarded', guarded], ['timing', timing], ['shifts', shifts], ['lazy', lazy],
       ['loading', loading], ['live', live], ['still', still], ['swap', swap], ['passive', passive],
-      ['scroll', scroll], ['view', view], ['fields', fields], ['paint', paint]]) {
+      ['scroll', scroll], ['factors', factors], ['view', view], ['fields', fields], ['paint', paint]]) {
       const manifest = JSON.parse(config);
       if (name === 'routed') manifest.web_routes = {client_shell:true};
       if (name === 'slide') manifest.web_routes = {client_shell:true, transition:'slide'};
@@ -635,6 +664,8 @@ theme
             await checkFade(page, ['rows','list','retained'].includes(name));
           } else if (name === 'fields' || name === 'paint') {
             await checkCopy(page, name === 'fields');
+          } else if (name === 'factors') {
+            await checkFactors(page);
           } else if (name === 'swap' || name === 'passive') {
             expect(names).toEqual([]);
             await checkSwap(page);

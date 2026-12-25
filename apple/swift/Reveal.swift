@@ -37,6 +37,7 @@ extension SessionView {
     // Nearest leaves an already visible axis alone, even during a bounce.
     if x == nil { next.x = current.x }
     if y == nil { next.y = current.y }
+    if measureReveal(self, id, next) { return next }
     guard next != current else { return current }
     let animated = kind >= 32 && !UIAccessibility.isReduceMotionEnabled
     if animated && kind & 3 == 2 && retargetEnd(scroll, next) { return next }
@@ -56,10 +57,11 @@ extension SessionView {
 
   // Insets precede their reveal in the acknowledged batch. Looking up the scene
   // parents also supports a target that UIKit paints without a separate view.
+  // A reveal that is under way goes on when a dialog opens over it.
   func revealElement(_ batch: ArraySlice<(UInt32, UInt32)>) {
     if batch.last?.0 == 56 { return scrollElement(batch) }
     guard let (kind, id) = batch.last, let snapshot, let target = snapshot.node(id),
-      !snapshot.inert(id)
+      measuresReveal(self) || !snapshot.inert(id)
     else { return }
     var owner: UInt32 = 0
     var edges: [UInt32: UIEdgeInsets] = [:]
@@ -118,6 +120,8 @@ extension SessionView {
 }
 
 private func scrollBorder<T>(_: T?) -> CGFloat { 0 }
+private func measuresReveal<T>(_: T) -> Bool { false }
+private func measureReveal<T>(_: T, _: UInt32, _: CGPoint) -> Bool { false }
 private func revealOffset(
   _ current: CGFloat, _ size: CGFloat, _ low: CGFloat, _ high: CGFloat,
   _ leadingCredit: CGFloat, _ trailingCredit: CGFloat, _ start: CGFloat, _ end: CGFloat,

@@ -266,7 +266,8 @@ pub(crate) struct Lowerer<'a> {
     field_defaults: Option<&'a contract_syntax::FieldDefaults>,
     pub theme: Vec<theme::ThemeEntry>,
     inherited_dials: Vec<(String, exact_forma::Kind)>,
-    sites: Option<Sites>,
+    /// Boxed, since unoptimised code copies a lowerer on the stack.
+    sites: Option<Box<Sites>>,
     origin: Option<&'a mut origin::OriginState>,
     text_styles: Option<&'a mut warnings::TextStyles>,
     pub types: &'a Types,
@@ -495,7 +496,7 @@ fn lower_with_sites(
         field_defaults: file.names.vnext().map(|vn| &vn.field_defaults),
         theme: Vec::new(),
         inherited_dials: Vec::new(),
-        sites: capture.is_mapped().then(|| Sites::declared(file, ex, capture)),
+        sites: capture.is_mapped().then(|| Box::new(Sites::declared(file, ex, capture))),
         text_styles,
         origin: origin.map(|origin| &mut origin.state),
         types,
@@ -615,7 +616,7 @@ fn lower_with_sites(
             .into();
             l.selection_program(&plan, file)?;
             if let Some(sites) = &l.sites { sites.check_regions(plan.regions.len(), root.span)?; }
-            Ok((plan, l.sites))
+            Ok((plan, l.sites.map(|sites| *sites)))
         }
         Err(fatal) => Err(error::merge_refusals(
             std::mem::take(&mut l.errors),

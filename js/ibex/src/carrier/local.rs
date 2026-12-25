@@ -506,7 +506,7 @@ fn thrown(
 // Only the hostless runner supplies immediate replies. Keep the adapter out
 // of mobile builds so it cannot affect code generation for native providers.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub use immediate::HostlessReplies;
+pub use immediate::HostlessCarrier;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod immediate {
     use super::*;
@@ -514,19 +514,7 @@ mod immediate {
     use crate::carrier::{one_shot, refused_reply};
     use exact_engine_api::Kind;
 
-    type Answer = dyn Fn(LocalRequest) -> Result<Vec<u8>, CallFailure> + Send;
-
-    /// What a hostless worker answers itself, before the call returns.
-    pub struct HostlessReplies {
-        /// Serves `exact:http` under the grants and the operations the plan declares.
-        pub http: std::sync::Arc<dyn HttpTransport>,
-        /// The resource or mutation the engine issued the call for. Read as each call starts.
-        pub issued: Box<dyn Fn() -> (String, Kind) + Send>,
-        /// Answers module operations, if the plan has any.
-        pub local: Option<Box<Answer>>,
-        /// Keeps the secrets the app's `exact:secrets` import names.
-        pub secrets: Option<std::sync::Arc<dyn crate::capsec_secrets::SecretStore>>,
-    }
+    type Answer = dyn Fn(LocalRequest) -> Result<Vec<u8>, CallFailure>;
 
     // Match every request as it arrives. The enclosing promise can settle before
     // the next poll, so only delivery can wait for the pump.
@@ -591,51 +579,45 @@ mod immediate {
         }
     }
 
-    impl crate::IbexCarrierWorker {
-        /// Run a worker whose requests can all be answered at issue time.
-        pub fn start_hostless(
-            plan_bytes: Vec<u8>,
+    /// A carrier whose module operations are answered before the call returns. It belongs to the
+    /// thread that opened it.
+    pub struct HostlessCarrier {
+        carrier: IbexAppCarrier,
+        answers: Option<Rc<Answer>>,
+    }
+
+    impl HostlessCarrier {
+        /// `http` serves `exact:http` under the grants and the operations the plan declares.
+        /// `local` answers module operations, if the plan has any. `secrets` keeps the secrets the
+        /// app's `exact:secrets` import names.
+        pub fn open(
+            plan_bytes: &[u8],
             ibc_bytes: Vec<u8>,
-            config: crate::EngineConfig,
-            thread_name: &str,
-            replies: HostlessReplies,
+            http: std::sync::Arc<dyn HttpTransport>,
+            local: Option<Box<Answer>>,
+            secrets: Option<std::sync::Arc<dyn crate::capsec_secrets::SecretStore>>,
         ) -> Result<Self, String> {
-            let HostlessReplies {
-                http,
-                issued,
-                local,
-                secrets,
-            } = replies;
-            Self::spawn(plan_bytes, ibc_bytes, config, thread_name, move |carrier| {
-                let local = local.map(Rc::<Answer>::from);
-                let carrier = carrier.with_http_transport(http);
-                let carrier = match secrets {
-                    Some(store) => carrier.and_then(|carrier| carrier.with_secret_store(store)),
-                    None => carrier,
-                };
-                let mut carrier = carrier.map(|mut carrier| {
-                    if local.is_some() {
-                        carrier.engine = carrier.engine.with_turn_host();
-                    }
-                    carrier
-                });
-                move |source: &str, args: &[u8]| {
-                    let carrier = match &mut carrier {
-                        Ok(carrier) => carrier,
-                        Err(why) => {
-                            return Reply::Called(Err(Host::unavailable(why.clone())));
-                        }
-                    };
-                    let (target, kind) = issued();
-                    let target = Some((target.as_str(), kind));
-                    let Some(answer) = &local else {
-                        return carrier.reply(target, source, args);
-                    };
-                    let result =
-                        carrier.invoke_immediate(one_shot(target), source, args, answer.clone());
-                    Reply::Called(result.map_err(|fault| fault.to_call_failure(source)))
-                }
-            })
+            let mut carrier =
+                IbexAppCarrier::from_bytes(plan_bytes, ibc_bytes, crate::EngineConfig::default())?
+                    .with_http_transport(http)?;
+            if let Some(store) = secrets {
+                carrier = carrier.with_secret_store(store)?;
+            }
+            if local.is_some() {
+                carrier.engine = carrier.engine.with_turn_host();
+            }
+            let answers = local.map(Rc::from);
+            Ok(Self { carrier, answers })
+        }
+
+        /// As [`IbexAppCarrier::reply`].
+        pub fn reply(&mut self, target: (&str, Kind), source: &str, args: &[u8]) -> Reply {
+            let Some(answer) = &self.answers else {
+                return self.carrier.reply(Some(target), source, args);
+            };
+            let target = one_shot(Some(target));
+            let result = (self.carrier).invoke_immediate(target, source, args, answer.clone());
+            Reply::Called(result.map_err(|fault| fault.to_call_failure(source)))
         }
     }
 }
@@ -748,7 +730,7 @@ mod tests {
         assert!(job.pump(|_| {}).unwrap().is_some());
     }
 
-    /// `exact test` runs every call of an app with an async local operation on this worker.
+    /// `exact test` runs every call of an app with an async local operation on this carrier.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn a_wrong_reply_beside_immediate_local_replies_names_its_type() {
@@ -772,23 +754,18 @@ mod tests {
                 unreachable!("no request is made")
             }
         }
-        let worker = crate::IbexCarrierWorker::start_hostless(
-            b.finish().unwrap().encode(),
+        let mut carrier = super::HostlessCarrier::open(
+            &b.finish().unwrap().encode(),
             compile_module("probe.ts", source).unwrap().bytes,
-            EngineConfig::default(),
-            "immediate",
-            super::HostlessReplies {
-                http: std::sync::Arc::new(NoHttp),
-                issued: Box::new(|| ("reply".into(), exact_engine_api::Kind::OneShot)),
-                local: Some(Box::new(|_| unreachable!("no local operation is called"))),
-                secrets: None,
-            },
+            std::sync::Arc::new(NoHttp),
+            Some(Box::new(|_| unreachable!("no local operation is called"))),
+            None,
         )
         .unwrap();
         let args = Value::list(vec![Value::Number(1.)]).to_bytes();
         let why = Value::str("expected a number, got a string");
         assert_eq!(
-            worker.call("run".into(), args),
+            carrier.reply(("reply", exact_engine_api::Kind::OneShot), "run", &args),
             Reply::Called(Ok(why.to_bytes()))
         );
     }

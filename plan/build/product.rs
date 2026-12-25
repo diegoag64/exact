@@ -14,6 +14,7 @@ pub struct Selection {
     pub functions: bool,
     pub live: bool,
     pub rereads: bool,
+    pub shared_answers: bool,
     pub shared_derives: bool,
     pub zones: bool,
     pub timeouts: bool,
@@ -36,6 +37,7 @@ impl Selection {
             functions: links.contains(code_links::FUNCTIONS),
             live: links.contains(code_links::LIVE_READS),
             rereads: links.contains(code_links::REREADS),
+            shared_answers: links.contains(code_links::SHARED_ANSWERS),
             shared_derives: code_links::shares_derives(links),
             scalars: links.contains("op::count_scalars")
                 || links.contains("lower: exact_core_eval::lower"),
@@ -68,6 +70,10 @@ pub fn selected(plan: &str) -> Selection {
     println!("cargo:rustc-check-cfg=cfg(exact_rereads)");
     if selection.rereads {
         println!("cargo:rustc-cfg=exact_rereads");
+    }
+    println!("cargo:rustc-check-cfg=cfg(exact_shared_answers)");
+    if selection.shared_answers {
+        println!("cargo:rustc-cfg=exact_shared_answers");
     }
     println!("cargo:rustc-check-cfg=cfg(exact_shared_derives)");
     if selection.shared_derives {
@@ -108,6 +114,7 @@ fn readers(plan: &str) -> Selection {
         functions: code.functions,
         live: code.live,
         rereads: code.rereads,
+        shared_answers: code.shared_answers,
         shared_derives: code.shared_derives,
         zones,
         timeouts: code.timeouts,
@@ -143,6 +150,7 @@ fn readers(plan: &str) -> Selection {
         let functions = std::env::var_os("CARGO_CFG_EXACT_NO_FUNCTIONS").is_none();
         let live = std::env::var_os("CARGO_CFG_EXACT_NO_LIVE_READS").is_none();
         let rereads = std::env::var_os("CARGO_CFG_EXACT_NO_REREADS").is_none();
+        let shared_answers = std::env::var_os("CARGO_CFG_EXACT_NO_SHARED_ANSWERS").is_none();
         let timeouts = std::env::var_os("CARGO_CFG_EXACT_NO_TIMEOUTS").is_none();
         let scalars = std::env::var_os("CARGO_CFG_EXACT_NO_COUNT_SCALARS").is_none();
         let dates = std::env::var_os("CARGO_CFG_EXACT_NO_DATE_STYLES").is_none();
@@ -164,6 +172,7 @@ fn readers(plan: &str) -> Selection {
             first_day: true,
             locale_choice: true,
             route_results,
+            shared_answers,
             send_keys,
             shared_derives: true,
         };

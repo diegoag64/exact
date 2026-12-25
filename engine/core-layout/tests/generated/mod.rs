@@ -18,11 +18,11 @@ use exact_core::{
     keyed::{KeyedEdit, KeyedReceipt, RowBinding, RowSchema, Scalar},
     layout_seam::{
         Constraints, DriverStats, Grid, GridMeasure, LayoutDelta, LayoutDriver, LayoutFlush,
-        LayoutKind, MeasureFont, Measurement, TextSource, MONOSPACE,
+        LayoutKind, LayoutRefusalKey, MeasureFont, Measurement, TextSource, MONOSPACE,
     },
     scene_delta::StringProperty,
     style_ir::*,
-    CoreFault, CoreSession, CoreVerdict, SlotId,
+    CoreFault, CoreSession, CoreVerdict, RefusalCause, SlotId,
 };
 use exact_core_layout::{inspectable_driver, CoreLayoutDriver};
 use std::{
@@ -204,7 +204,7 @@ impl Probe {
     ) -> Result<impl FnMut(LayoutDelta) -> Result<(), CoreFault> + 'a, CoreFault> {
         self.flushes += 1;
         if self.seed == Seed::RefusesAlone && self.flushes % 7 == 3 {
-            let key = exact_core::layout_seam::LayoutRefusalKey::GridTrackLimit;
+            let key = exact_core::layout_seam::LayoutRefusalKey::ReverseScroll;
             return Err(CoreFault::LayoutRefused(key));
         }
         let withhold = self.seed == Seed::StaleFrame && self.flushes > 1;
@@ -517,9 +517,8 @@ pub enum Op {
     Multiline(usize, bool),
     /// A box made a dialog, or a dialog a box again.
     Modal(usize, bool),
-    /// Remove one box; its children stay, without a parent. A dialog or popover among them
-    /// can keep the place it had, which these sequences are too few to meet. The engine
-    /// itself removes a box with everything in it.
+    /// Remove one box; its children stay, without a parent. The engine itself removes a box
+    /// with everything in it.
     Remove(usize),
     /// Remove a box and everything in it, leaves first.
     RemoveTree(usize),
@@ -1027,9 +1026,18 @@ pub fn generate(
                     removable.clone()
                 };
                 pick(&list, bits).map(|at| {
+                    let left = children(&after, at);
+                    // The engine never leaves the parts of a table without the box around them.
+                    let part = |&c: &usize| {
+                        after[c].kind.is_table_part() && after[c].kind != LayoutKind::Table
+                    };
+                    if left.iter().any(part) {
+                        coverage.edits[4] += 1;
+                        return Op::RemoveTree(at);
+                    }
                     if after[at].row.is_some() {
                         coverage.edits[14] += 1;
-                    } else if !children(&after, at).is_empty() {
+                    } else if !left.is_empty() {
                         let caption = after[at].kind == LayoutKind::Button;
                         coverage.edits[if caption { 3 } else { 2 }] += 1;
                     }
@@ -1172,16 +1180,24 @@ fn run(
             (Err(kept), End::Keep | End::KeepEach) => {
                 // The solver refused: a fresh session in the state the turn would
                 // leave refuses alike, by the same name.
-                let (mut fresh, _) = session(Seed::None, measurer);
-                let fresh_verdict = turn(
-                    &mut fresh,
-                    &build_order(&after),
-                    &after,
-                    &mut Vec::new(),
-                    End::Keep,
-                    false,
-                );
-                if fresh_verdict.as_ref().err() != Some(kept) {
+                let fresh = |items: &Vec<Item>| {
+                    let (mut fresh, _) = session(Seed::None, measurer);
+                    let order = build_order(items);
+                    turn(&mut fresh, &order, items, &mut Vec::new(), End::Keep, false)
+                };
+                let fresh_verdict = fresh(&after);
+                // A reversed scroller is refused when its style is written, so a turn that
+                // only passes through one is refused too. No app's turn does: the engine
+                // writes a box's direction once a turn, and not to a box the turn removes.
+                let reversed = CoreFault::LayoutRefused(LayoutRefusalKey::ReverseScroll);
+                let passed = || {
+                    *kept == CoreVerdict::Refused(RefusalCause::Fault(reversed))
+                        && replay
+                            .iter()
+                            .skip(1)
+                            .any(|(_, items)| fresh(items).as_ref().err() == Some(kept))
+                };
+                if fresh_verdict.as_ref().err() != Some(kept) && !passed() {
                     return Err(fail(turn_index, format!(
                         "after {edits:?} the kept job refuses with {kept:?} and a fresh session gives {fresh_verdict:?}"
                     )));

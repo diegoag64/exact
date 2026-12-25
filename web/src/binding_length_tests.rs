@@ -443,6 +443,21 @@ fn a_numeric_slot_takes_the_units_its_row_accepts() {
 }
 
 #[test]
+fn a_scale_template_takes_numbers_and_percentages() {
+    let scale = |value: &str| {
+        fixture(&format!(
+            "component App:\n  state x = 50\n  action grow:\n    x = 100\n  view:\n    column:\n      button \"Grow\" press=grow\n      box scale=`{value}`\n"
+        ))
+    };
+    for value in ["${x} 1", "1 ${x}%", "${x}%"] {
+        let (_temp, request) = scale(value);
+        crate::prepare(&request).unwrap_or_else(|e| panic!("{value}: {e:?}"));
+    }
+    let (_temp, request) = scale("1 1 ${x}");
+    refused(&request, "scale needs numeric slots in a fixed template");
+}
+
+#[test]
 fn calculated_lengths_require_whole_number_slots() {
     for (value, divisors) in [
         ("calc(${size} * 1px)", 0),

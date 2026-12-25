@@ -20,6 +20,17 @@ pub(crate) struct LocalScope<'a> {
 
 struct ValueScope<'a>(&'a Scope, &'a mut u16, bool);
 
+/// The action that a reveal names with `then=`, and the values to pass it before the result.
+pub fn reveal_then(args: &[Expr]) -> Option<(&str, &[Expr], Span)> {
+    args.iter().find_map(|a| match a {
+        Expr::NamedArg(n, callee, at) if n == "then" => {
+            let (action, held) = crate::components_frames::split_action_arg(callee)?;
+            Some((action, held, *at))
+        }
+        _ => None,
+    })
+}
+
 /// A host command's arguments in the order its hosts read them. `share`'s
 /// are named (LLP 1069.003 D1) and lower as `(title, text, url, files)`,
 /// `None` for an absent one, so the plan's `Command` op stays positional.

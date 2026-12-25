@@ -14,7 +14,7 @@ pub(crate) fn check_menu_placement(tag: &str, attr: &Attr) -> Result<(), LowerEr
     let invalid = || {
         err(
             "lower-menu-placement",
-            "`-exact-menu` on a button takes one standard id or `menu(Title)`, optionally with `dock` and `separator`. Use `none` for no menu, `dock` for the Dock alone, or `status` or `selection` alone",
+            "`-exact-menu` on a button takes one standard id or `menu(Title)`, optionally with `dock` and `separator`. Use `none` for no menu, `dock` for the Dock alone, `status` or `selection` alone, or `search`, optionally with `separator`, for the menu of the toolbar's search field",
             attr.span,
         )
     };
@@ -53,9 +53,14 @@ pub(crate) fn check_menu_placement(tag: &str, attr: &Attr) -> Result<(), LowerEr
             ),
             "dock" if !dock => dock = true,
             "separator" if !separator => separator = true,
-            _ if destination.is_none() && menu_destination(id) => destination = Some(id),
+            _ if destination.is_none() && (id == "search" || menu_destination(id)) => {
+                destination = Some(id)
+            }
             _ => return invalid(),
         }
+    }
+    if dock && destination == Some("search") {
+        return invalid();
     }
     if separator && matches!(destination, None | Some("none")) {
         return invalid();

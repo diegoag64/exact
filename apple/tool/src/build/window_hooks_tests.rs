@@ -27,7 +27,7 @@ fn placed_buttons_select_menu_commands_independently_of_shortcuts() {
     let native = crate::selection::native_hints(&study);
     let (header, _) = crate::build::scene_headers(false, false, native, native, false, false);
     assert!(header.contains("ExactSceneMenuCommand"));
-    for placement in ["none", "dock", "none dock", "status"] {
+    for placement in ["none", "dock", "none dock", "status", "separator search"] {
         let ignored = app(&format!(r#"-exact-menu="{placement}""#));
         assert_eq!(links(&ignored, false, false), (false, false));
         let keys = app(&format!(
@@ -796,6 +796,7 @@ fn development_templates_link_the_native_effects_a_stamped_plan_can_use() {
         "BoxShadowHost.swift",
         "TransformHost.swift",
         "TransitionTiming.swift",
+        "SystemBackground.swift",
         "AccentPaint.swift",
     ];
     let readers = |plan: &exact_plan::Plan, canvas, resident, dynamic_core| {

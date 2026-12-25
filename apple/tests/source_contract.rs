@@ -735,7 +735,7 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
 
     // 3. TabBarHost handles rebuilds, selection, disabled tabs and multi-column insets.
     let tabs = include_str!("../tabs/TabBarHost.swift");
-    assert!(tabs.contains("var searchAssigned = false"));
+    assert!(tabs.contains("where tbc.tabs[index] is UISearchTab"));
     assert!(tabs.contains("if spec.isSearch && !searchAssigned"));
     // On iOS 18.0–18.3, disabling the last authored tab must leave UIKit’s More item enabled.
     assert!(tabs.contains("items.count < slotControllers.count ? items.dropLast() : items[...]"));

@@ -141,7 +141,7 @@ impl Step {
             Self::Burst { .. } => return Some(format!(
                 "{host} tests do not support `burst`. Remove any `on` list and run `exact test` without a host, on macOS or Linux, to hold replies between inputs."
             )),
-            Self::FailCall { .. } => "fail call",
+            Self::FailCall { .. } if host != "web" => "fail call",
             _ => self.secret_step()?.0,
         };
         Some(format!(

@@ -848,6 +848,7 @@ fn retired_bitset_spans_multiple_words_and_scalar_args_zero_to_six() {
         let Question::Ask {
             args,
             work: Work::Call(call),
+            ..
         } = q
         else {
             panic!("expected a call")

@@ -266,17 +266,9 @@ fn process(
         Some(carrier)
     } else {
         let tell = begun.tell.clone();
-        let worker = build.worker(
-            &app,
-            compiled.plan(),
-            &map,
-            begun.test_faults.as_ref(),
-            mode,
-        )?;
-        Some(match worker {
-            Some(worker) => carried::inline_carrier(worker, tell),
-            None => carry((carriers.process)(&app), tell),
-        })
+        let faults = begun.test_faults.as_ref();
+        let inline = build.carrier(&app, compiled.plan(), &map, faults, mode, tell.clone())?;
+        Some(inline.unwrap_or_else(|| carry((carriers.process)(&app), tell)))
     };
     Ok(begun.live(engine, Box::new(move || mode.engine(&app)), carried))
 }

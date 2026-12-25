@@ -42,6 +42,7 @@ pub(super) fn select(
         "UIKit cannot set the selection direction. Call setSelectionRange(id, start, end).",
     ));
     let share = captured || uses_share(plan);
+    let reveal_results = !plan.reveal_actions().is_empty();
     let open_url = captured || uses_open_url(plan);
     let field = reloadable || crate::selection::native(plan, "Field");
     let field_drain = field && (reloadable || exact_core_link::plan_uses_field_commands(plan));
@@ -72,6 +73,10 @@ pub(super) fn select(
     reject_if!(limited && share && (canvas || plan.account_call().is_none()) =>
         captured_only!("share"));
     reject_if!(limited && open_url => captured_only!("openURL"));
+    reject_if!(limited && reveal_results => (
+        "command.scrollIntoView.then",
+        "scrollIntoView with then= requires the captured UIKit session",
+    ));
     let mut editor_sources = Vec::new();
     if replace_text || format {
         editor_sources.push("apple/selection/TextReplacement.swift");
@@ -86,6 +91,7 @@ pub(super) fn select(
         editor_sources,
         share,
         share_html: captured || exact_core_plan::share_html_required(plan),
+        reveal_results: captured || reveal_results,
         open_url,
         player: exact_core_plan::any_command(plan, |name, _| {
             name == "fastSeek" || name.ends_with("PictureInPicture")
@@ -160,6 +166,7 @@ pub(super) struct Commands {
     pub share: bool,
     pub share_html: bool,
     pub reveal: bool,
+    pub reveal_results: bool,
     pub scheme: bool,
     pub open_url: bool,
     pub player: bool,
@@ -220,6 +227,9 @@ pub(super) fn emit(
         sources.swift(!commands.share_html, "excerpt/Plain");
     }
     sources.swift(commands.reveal, "swift/Reveal");
+    let results = commands.reveal && commands.reveal_results;
+    sources.swift(results, "scene/RevealResults");
+    sources.swift(results, "swift/RevealFollowing");
 }
 
 #[cfg(test)]

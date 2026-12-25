@@ -141,6 +141,8 @@ enum Request {
 struct Worker {
     #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
     http: std::sync::Arc<Calls>,
+    #[cfg(all(feature = "ibex-carrier", any(exact_app_upload, test)))]
+    upload: Option<url_session::upload::Upload>,
     requests: mpsc::Sender<Request>,
     replies: mpsc::Receiver<Answers>,
     #[cfg(feature = "data-actor")]
@@ -264,6 +266,8 @@ impl Worker {
             replies,
             #[cfg(all(feature = "ibex-carrier", any(exact_app_http, test)))]
             http: Default::default(),
+            #[cfg(all(feature = "ibex-carrier", any(exact_app_upload, test)))]
+            upload: None,
             waiting: 0,
             #[cfg(feature = "data-actor")]
             issued: actor::Issued::new(sources),
@@ -445,8 +449,26 @@ pub unsafe extern "C" fn exact_http_sender_install(
         owner: std::sync::Arc::downgrade(&worker.http),
         start,
         control,
+        #[cfg(any(exact_app_upload, test))]
+        upload: worker.upload,
     };
     worker.requests.send(Request::Configure(sender)).is_ok()
+}
+
+/// Let the sender that is installed next send app files.
+///
+/// # Safety
+/// As for [`exact_http_sender_install`]. The path and the descriptor are borrowed for the call.
+#[cfg(all(feature = "ibex-carrier", any(exact_app_upload, test)))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_http_upload_install(
+    raw: *mut c_void,
+    open: url_session::upload::Open,
+    start: url_session::upload::Start,
+) {
+    if let Some(worker) = raw.cast::<Worker>().as_mut() {
+        worker.upload = Some(url_session::upload::Upload { open, start });
+    }
 }
 
 /// Exchange owned application calls. Only the engine thread can redeem the answers.

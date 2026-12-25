@@ -130,6 +130,7 @@ browser that does not report week data gives 7.
 | `visibilityState` | `string` | Web, Android, macOS, Windows | `"visible"` |
 | `hasFocus` | `bool` | Web, Android, macOS, Linux, Windows | `true` |
 | `canShare` | `bool` | Web | `true` on iOS, on macOS and in an Android app that calls `share`. `false` elsewhere |
+| `canShareFiles` | `bool` | Web | `false` |
 | `canSharePictures` | `bool` | None | `true` on iOS and macOS, `false` elsewhere |
 | [`pictureInPictureEnabled`](../web/INTERACTIONS.md#float-a-video) | `bool` | Web | `true` in an iOS or macOS app that can float a video, `false` elsewhere |
 | `onLine` | `bool` | Web | `true` |
@@ -137,7 +138,7 @@ browser that does not report week data gives 7.
 | `name` | `string` | macOS (the window's name), Web (the tab's `window.name`) | `""` |
 | `persisted` | `bool` | macOS, Windows (with [`keepRunning`](../docs/site/pages/platforms/windows.md#keep-running-without-a-window) or [an icon in the notification area](../docs/site/pages/platforms/windows.md#put-an-icon-in-the-notification-area)) | `false`. The web refuses it |
 | `restores` | `number` | macOS, Windows (with [`keepRunning`](../docs/site/pages/platforms/windows.md#keep-running-without-a-window) or [an icon in the notification area](../docs/site/pages/platforms/windows.md#put-an-icon-in-the-notification-area)) | 0. The web refuses it |
-| `frozen`, `canShareFiles`, `canOpenFiles`, `iframePartition` | `bool` | None | `false`. The web refuses them |
+| `frozen`, `canOpenFiles`, `iframePartition` | `bool` | None | `false`. The web refuses them |
 
 Because `onLine` is always `true` in a native app, handle a failed request
 instead of reading it. Standalone iOS, macOS and Android apps without
@@ -329,9 +330,12 @@ component App:
       button "Share" press=send
 ```
 
-The web and Android accept `files=` only in a branch that cannot run there:
+The web and Android accept a picture only in a branch that cannot run there:
 `if page.canSharePictures`, or a comparison of `page.platform` with a literal
 name.
+
+On the web, you can also [share a file that the app
+holds](../web/DATA.md#share-a-file).
 
 To keep the links and emphasis of a text, pass an HTML version of it beside
 `text=`, as in `share(text="Read this", html="Read <b>this</b>")`. On iOS and
@@ -344,10 +348,10 @@ On Android, the message and the link go to the other app as one text,
 with a space between them. Write a whole URL, such as
 `https://example.com`. Android refuses a `file` URL.
 
-On iOS and macOS, `exactPage().canShareFiles` is false even with an
-`fs.read` grant. The host check rejects a literal `app:/` path in
-`files=`. If a computed value produces a path at run time, the host
-refuses the whole request, including any text or pictures.
+On iOS, macOS and Android, `exactPage().canShareFiles` is false even with an
+`fs.read` grant. The host check rejects a literal `app:/` path in `files=`
+outside `if page.canShareFiles`. If a computed value produces a path at run
+time, iOS and macOS refuse the whole request, including any text or pictures.
 
 A browser can lack a share sheet. Show the button where the `canShare` field
 of `exactPage()` is true, and a `copyText` button elsewhere. When a host

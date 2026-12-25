@@ -152,7 +152,7 @@ component App:
           text "Active Workout 12:34"
           button press=toggleMini testId="mini-close":
             text "StopMini"
-      row role="tablist" tab-bar-minimize=minimize testId="tabs" display=(current.name == "detail" ? "none" : "flex") height=56:
+      row role="tablist" tab-bar-minimize=minimize toolbarPlacement=(miniVisible ? "sidebar-adaptable" : "") testId="tabs" display=(current.name == "detail" ? "none" : "flex") height=56:
         button role="tab" aria-controls="panel-workout" aria-selected=(nav.tab == "workout") press=pick("workout") testId="tab-workout" flex=1:
           image "symbol:home" width=22 height=22
           text "Workout"
@@ -481,7 +481,7 @@ component App:
 
         let bar =
             portable_tab_bar(&session).expect("root symbol tablist must publish Table::TabBar");
-        assert_eq!(bar.minimize, 2);
+        assert_eq!((bar.minimize, bar.adaptive), (2, 1));
         assert_eq!(bar.item_count, 3);
         assert_eq!(bar.selected_index, 0);
         assert_eq!(bar.hidden, 0);
@@ -561,7 +561,7 @@ component App:
         ));
         scene.apply(&session.take_and_acknowledge_delta().unwrap());
         let bar3 = portable_tab_bar(&session).expect("tab bar after accessory unmount");
-        assert_eq!(bar3.minimize, 1);
+        assert_eq!((bar3.minimize, bar3.adaptive), (1, 0));
         assert_eq!(
             scene.nodes[&bar.node].flags & exact_android::FLAG_TAB_BAR != 0,
             cfg!(feature = "material-tabs")

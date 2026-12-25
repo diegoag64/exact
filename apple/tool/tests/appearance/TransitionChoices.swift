@@ -22,6 +22,7 @@ extension SessionView {
     row.node = id
     row.transitions = 2
     row.scale = 1
+    row.scale_y = 1
     func update(_ target: Float, _ seconds: Float, _ curve: UInt32) {
       row.opacity_timing.duration = seconds
       row.opacity_timing.curve = curve

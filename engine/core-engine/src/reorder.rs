@@ -278,8 +278,8 @@ fn children(reader: &ReaderProjection, parent: SlotId) -> impl Iterator<Item = S
     (0..order.len()).filter_map(move |i| order.get(i))
 }
 
-// The grouped sheet puts the row loop alone in its card. Resolve the card
-// once, then read only its direct children in current scene order.
+// The grouped sheet puts a section's rows in one card. Resolve the card once,
+// then read its direct children that have a grip in current scene order.
 fn section_rows<'a>(
     core: &'a exact_core_plan::paint::Reader<'_>,
     reader: &ReaderProjection,
@@ -293,14 +293,14 @@ fn section_rows<'a>(
     };
     let mut cards = children(reader, list)
         .flat_map(|section| children(reader, section))
-        .filter(|&card| children(reader, card).next().and_then(grip).is_some());
+        .filter(|&card| children(reader, card).any(|row| grip(row).is_some()));
     let card = cards.next()?;
     if cards.next().is_some() {
         return None;
     }
     children(reader, card)
-        .map(|row| {
-            let grip = grip(row)?;
+        .filter_map(|row| Some((row, grip(row)?)))
+        .map(|(row, grip)| {
             Some(SectionRow {
                 row,
                 grip,

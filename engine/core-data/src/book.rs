@@ -71,6 +71,8 @@ pub struct ResourceRows<'a> {
     pub(crate) rows: &'a [Resource],
     owners: Option<&'static OwnerLinks>,
     project: Option<Project>,
+    #[cfg(exact_shared_answers)]
+    pub(crate) since: u64,
 }
 
 impl Asked {
@@ -338,6 +340,8 @@ book! {
             } else {
                 None
             },
+            #[cfg(exact_shared_answers)]
+            since: self.since,
         }
     }
 
@@ -439,6 +443,17 @@ book! {
                 acc.cached = Some(value.clone());
             }
         }
+    }
+
+    /// The login can have changed. No other resource takes an answer to an earlier request.
+    #[cfg(exact_shared_answers)]
+    fn keep_answers_apart(&mut self) {
+        self.since = self.next;
+    }
+
+    #[cfg(exact_shared_answers)]
+    fn heard(&self) -> bool {
+        self.heard
     }
 
     fn due(&self) -> Option<(f64, Due)> {
@@ -662,6 +677,8 @@ book! {
             Question::Close | Question::Unmount(_) => false,
             Question::Ask { .. } if row.stream::<CALLS>().is_some() => false,
             Question::Family(update) | Question::Pages(update) => update.current,
+            #[cfg(exact_shared_answers)]
+            Question::Ask { taken: Some(_), .. } => true,
             #[cfg(exact_rereads)]
             Question::Reread(args) => row.held.is_current(args, row.context),
             Question::Reuse { args }
@@ -920,6 +937,10 @@ book! {
         let Some((_, target)) = self.live.remove(&cap.ticket) else {
             return;
         };
+        #[cfg(exact_shared_answers)]
+        {
+            self.heard = true;
+        }
         match target {
             Target::Resource(index) => {
                 if let Some(cause) = refused {
@@ -928,6 +949,10 @@ book! {
                     let held = &mut self.resources[index].held;
                     if outcome.is_ok() {
                         held.answered = held.asked.clone();
+                        #[cfg(exact_shared_answers)]
+                        {
+                            held.by = cap.ticket;
+                        }
                     }
                     #[cfg(not(exact_core_no_std))]
                     {

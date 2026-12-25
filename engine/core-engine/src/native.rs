@@ -9,7 +9,9 @@ use exact_core_plan::{
     native_tables::NativeTables, paint::PaintInputs, presentation::Presentation, Site,
 };
 use exact_plan::{EventKind, Plan};
-use exact_scene::{Chrome, ChromeItem, ContextMenu, FieldHints, Kind, Sides, Snapshot};
+use exact_scene::{
+    Chrome, ChromeItem, ContextMenu, FieldHints, Kind, RouteSource, Sides, Snapshot,
+};
 use exact_schema::{
     bars::{fact, header_bar, Bar, Tree},
     NodeType, PropId,
@@ -77,6 +79,7 @@ pub(super) struct NavRoute {
     back: Option<String>,
     mode: u32,
     scroll_selector: Option<String>,
+    source_selector: Option<String>,
 }
 
 #[derive(Clone)]
@@ -101,6 +104,25 @@ pub(super) struct Navigation {
 }
 
 type NamedNodes = BTreeMap<String, BTreeSet<u32>>;
+
+fn node_in_subtree(
+    reader: &ReaderProjection,
+    numbers: &NodeNumbers,
+    node: u32,
+    root: exact_core::SlotId,
+) -> bool {
+    let mut cur = numbers.resolve(reader, node);
+    while let Some(id) = cur {
+        if id == root {
+            return true;
+        }
+        cur = reader
+            .get(id)
+            .and_then(|row| row.layout)
+            .and_then(|l| l.parent);
+    }
+    false
+}
 
 fn remove_named_node(names: &mut NamedNodes, name: Option<String>, node: u32) {
     let Some(name) = name else { return };
@@ -221,6 +243,12 @@ impl Navigation {
                 back,
                 mode,
                 scroll_selector,
+                source_selector: props_read.carried().and_then(|columns| {
+                    match columns.get(PropId::NavigationSource as u16) {
+                        Some(Value::Str(name)) => Some(name.with_str(str::to_owned)),
+                        _ => None,
+                    }
+                }),
             })
         } else {
             None
@@ -288,6 +316,33 @@ impl Navigation {
         remove_named_node(&mut self.names, name, node);
     }
 
+    /// The element that a route's page grows out of, on the page beneath in the same stack.
+    fn source_beneath(
+        &self,
+        reader: &ReaderProjection,
+        numbers: &NodeNumbers,
+        route: &NavRoute,
+        name: &str,
+        sides: &Sides,
+    ) -> Option<u32> {
+        let named = self.names.get(name)?;
+        let page = &sides.entries.get(&route.key?)?.0;
+        let beneath = sides
+            .entries
+            .values()
+            .map(|(entry, _)| entry)
+            .filter(|entry| {
+                entry.outlet == page.outlet
+                    && entry.modal_group == page.modal_group
+                    && entry.presented_stack == page.presented_stack
+                    && entry.stack_order() < page.stack_order()
+            })
+            .max_by_key(|entry| entry.stack_order())?;
+        let root = numbers.resolve(reader, beneath.node)?;
+        let mut found = named.iter().copied();
+        found.find(|&node| node_in_subtree(reader, numbers, node, root))
+    }
+
     fn publish(
         &mut self,
         reader: &ReaderProjection,
@@ -299,27 +354,24 @@ impl Navigation {
         sides.chrome.clear();
         sides.chrome_items.clear();
         sides.covered.clear();
+        sides.route_sources.clear();
         self.last_pushed.clone_from(pushed);
         self.watched_names.clear();
         let mut backs = Vec::new();
         for r in self.routes.values() {
+            if let Some(name) = r.source_selector.as_ref().filter(|name| !name.is_empty()) {
+                self.watched_names.insert(name.clone());
+                if let Some(source) = self.source_beneath(reader, numbers, r, name, sides) {
+                    insert(sides, RouteSource::new(r.node, source), String::new());
+                }
+            }
             let mut scroll = 0;
             if let Some(name) = &r.scroll_selector {
                 self.watched_names.insert(name.clone());
                 if let Some(candidates) = self.names.get(name) {
                     let target = numbers.resolve(reader, r.node);
-                    let mut found = candidates.iter().copied().filter(|&cand| {
-                        let mut cur = numbers.resolve(reader, cand);
-                        while let Some(id) = cur {
-                            if Some(id) == target {
-                                return true;
-                            }
-                            cur = reader
-                                .get(id)
-                                .and_then(|row| row.layout)
-                                .and_then(|l| l.parent);
-                        }
-                        false
+                    let mut found = candidates.iter().copied().filter(|&node| {
+                        target.is_some_and(|root| node_in_subtree(reader, numbers, node, root))
                     });
                     if let Some(id) = found.next() {
                         if found.next().is_some() {
@@ -1288,8 +1340,9 @@ fn record_gesture(
         }
         None => (0.0, 0.0),
     };
+    // The compiler refuses a second factor beside a gesture.
     let scale = match paint.and_then(|p| p.scale) {
-        Some(s) => {
+        Some([s, _]) => {
             mask |= 1 << 1;
             s
         }
@@ -1350,6 +1403,13 @@ pub(super) fn record_colour_scope(sides: &mut Sides, node: u32, paint: Option<&P
         Some(true) => ScopeScheme::Dark,
         None => ScopeScheme::Inherit,
     };
+    let scheme = scheme as u32;
+    // No other host masks these bits from the scheme.
+    #[cfg(any(
+        exact_font_smoothing,
+        all(exact_host_appkit, any(exact_core_dynamic, not(exact_core_product)))
+    ))]
+    let scheme = scheme | scope.smoothing << 2;
     let resolve = |color| match color {
         ScopeColor::Role(id) => (ScopeCaret::Role as u32, id.into(), 0),
         ScopeColor::Auto => (ScopeAccent::Auto as u32, 0, 0),
@@ -1362,7 +1422,7 @@ pub(super) fn record_colour_scope(sides: &mut Sides, node: u32, paint: Option<&P
         sides,
         ColourScope::new(
             node,
-            scheme as u32,
+            scheme,
             accent,
             light,
             dark,

@@ -2,6 +2,7 @@
 //! the worker's displayed command owners (LLP 1231.000 D15).
 use super::*;
 use exact_core_engine::DesktopCommand;
+use exact_core_plan::BindingKey;
 use gtk4::{gio, PopoverMenuBar};
 
 type Item = DesktopCommand<Chord>;
@@ -161,7 +162,12 @@ impl Policy {
                         }
                     }
                 }
-                Some(PropId::MenuPlacement | PropId::MenuRemove) => menu = true,
+                // A status item is not in the window.
+                Some(PropId::MenuPlacement | PropId::MenuRemove) => {
+                    let words = b.direct_text(plan).unwrap_or_default();
+                    let outside = |word: &str| matches!(word, "status" | "status-quit");
+                    menu |= !words.split_whitespace().all(outside);
+                }
                 _ => {}
             }
         }
@@ -228,7 +234,7 @@ fn placement(spec: &str) -> Option<(String, bool)> {
         match part {
             "dock" => dock = true,
             "separator" => separate = true,
-            "none" => {}
+            "none" | "search" => {}
             "app" | "about" => title = Some("Application".into()),
             name => {
                 let mut chars = name.chars();

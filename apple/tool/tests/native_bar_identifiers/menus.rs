@@ -599,7 +599,7 @@ extension SessionView {
       (parent ?? host).addSubview(control)
       bindLinkMenu(host, control, scene.node(id))
       let link = control.interactions.compactMap { $0 as? LinkMenu }.first!
-      return link.opening(host)!.provider
+      return link.opening(host, .zero)!.provider
     }
     func open(_ id: UInt32) -> UIButton {
       var result: [UIMenuElement]?

@@ -14,9 +14,10 @@ extern "C" {
 }
 
 const HEADER: &str = "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\
-bool exact_http_sender_install(void *, void *(*)(const uint8_t *, size_t, const uint8_t *, size_t, const void *, bool (*)(const void *, uint8_t, uint16_t, const uint8_t *, size_t)), void (*)(void *, bool));\n";
+bool exact_http_sender_install(void *, void *(*)(const uint8_t *, size_t, const uint8_t *, size_t, const void *, bool (*)(const void *, uint8_t, uint16_t, const uint8_t *, size_t)), void (*)(void *, bool));\n\
+void exact_http_upload_install(void *, int32_t (*)(const uint8_t *, size_t), void *(*)(const uint8_t *, size_t, int32_t, uint64_t, uint64_t, const void *, bool (*)(const void *, uint8_t, uint16_t, const uint8_t *, size_t)));\n";
 
-// Stores the callbacks the sender installs in the two words `worker` points to.
+// Stores the callbacks the sender installs in the four words `worker` points to.
 const HARNESS: &str = r#"import Foundation
 @_cdecl("exact_http_sender_install")
 public func capture(
@@ -30,6 +31,16 @@ public func capture(
   words[1] = unsafeBitCast(control, to: UnsafeRawPointer?.self)
   return true
 }
+@_cdecl("exact_http_upload_install")
+public func captureUpload(
+  _ worker: UnsafeMutableRawPointer?,
+  _ open: (@convention(c) (UnsafePointer<UInt8>?, Int) -> Int32)?,
+  _ start: (@convention(c) (UnsafePointer<UInt8>?, Int, Int32, UInt64, UInt64, UnsafeRawPointer?, (@convention(c) (UnsafeRawPointer?, UInt8, UInt16, UnsafePointer<UInt8>?, Int) -> Bool)?) -> UnsafeMutableRawPointer?)?
+) {
+  let words = worker!.assumingMemoryBound(to: UnsafeRawPointer?.self)
+  words[2] = unsafeBitCast(open, to: UnsafeRawPointer?.self)
+  words[3] = unsafeBitCast(start, to: UnsafeRawPointer?.self)
+}
 func exact_mac_calls_close(_ worker: UnsafeMutableRawPointer) {
   let words = worker.assumingMemoryBound(to: UnsafeRawPointer?.self)
   precondition(words[0] != nil)
@@ -39,7 +50,8 @@ func exact_mac_calls_close(_ worker: UnsafeMutableRawPointer) {
 public func installForTest(_ worker: UnsafeMutableRawPointer) -> Bool { installIbexHTTP(worker) == worker }
 "#;
 
-fn load_sender(owner: &Arc<HttpCalls<()>>) -> Sender<()> {
+/// The library and the folder its app files lie in.
+fn load_sender(owner: &Arc<HttpCalls<()>>) -> (Sender<()>, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "exact-http-sender-{}-{:?}",
         std::process::id(),
@@ -48,7 +60,10 @@ fn load_sender(owner: &Arc<HttpCalls<()>>) -> Sender<()> {
     std::fs::create_dir_all(&dir).unwrap();
     let (header, harness) = (dir.join("Links.h"), dir.join("Harness.swift"));
     std::fs::write(&header, HEADER).unwrap();
-    std::fs::write(&harness, HARNESS).unwrap();
+    let files = format!(
+        "func uploadFiles() -> ExactAppFiles {{ ExactAppFiles(home: {dir:?}, mac: nil) }}\n"
+    );
+    std::fs::write(&harness, HARNESS.to_owned() + &files).unwrap();
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let library = dir.join("http_sender.dylib");
     let out = std::process::Command::new("xcrun")
@@ -67,6 +82,8 @@ fn load_sender(owner: &Arc<HttpCalls<()>>) -> Sender<()> {
         .args([
             &library,
             &manifest.join("native-views/HttpSender.swift"),
+            &manifest.join("native-views/HttpUpload.swift"),
+            &manifest.join("image-pipeline/ExactAppFiles.swift"),
             &harness,
         ])
         .output()
@@ -76,7 +93,7 @@ fn load_sender(owner: &Arc<HttpCalls<()>>) -> Sender<()> {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let mut words = [std::ptr::null_mut::<c_void>(); 2];
+    let mut words = [std::ptr::null_mut::<c_void>(); 4];
     unsafe {
         let path = CString::new(library.to_str().unwrap()).unwrap();
         let handle = dlopen(path.as_ptr(), 2);
@@ -90,12 +107,16 @@ fn load_sender(owner: &Arc<HttpCalls<()>>) -> Sender<()> {
         assert!(install(words.as_mut_ptr().cast()));
         assert!(
             words.iter().all(|w| !w.is_null()),
-            "the sender installed both callbacks"
+            "the sender installed its callbacks"
         );
         let sender = Sender {
             owner: Arc::downgrade(owner),
             start: std::mem::transmute::<*mut c_void, Start>(words[0]),
             control: std::mem::transmute::<*mut c_void, Control>(words[1]),
+            upload: Some(upload::Upload {
+                open: std::mem::transmute::<*mut c_void, upload::Open>(words[2]),
+                start: std::mem::transmute::<*mut c_void, upload::Start>(words[3]),
+            }),
         };
         // The double refuses a second installation and records one close.
         assert!(!install(words.as_mut_ptr().cast()));
@@ -103,22 +124,22 @@ fn load_sender(owner: &Arc<HttpCalls<()>>) -> Sender<()> {
             words[0].is_null(),
             "a refused installation leaked its worker"
         );
-        let _ = std::fs::remove_dir_all(&dir);
-        sender
+        (sender, dir)
     }
 }
 
-fn request(url: &str, host: &str, port: u16) -> HttpRequest {
+pub(super) fn request(url: &str, host: &str, port: u16) -> HttpRequest {
     HttpRequest {
         url: url.into(),
         origin: Origin::new("http", host, port),
         method: HttpMethod::Get,
         headers: vec![],
         body: vec![],
+        file: None,
     }
 }
 
-fn accept(listener: &TcpListener) -> TcpStream {
+pub(super) fn accept(listener: &TcpListener) -> TcpStream {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     listener.set_nonblocking(true).unwrap();
     loop {
@@ -177,11 +198,13 @@ fn swift_sender_honors_the_selected_address_and_heap_limit() {
     // Loading the Swift class twice registers duplicate names with the Objective-C runtime.
     let owner = Arc::new(HttpCalls::default());
     owner.issue(0, ());
-    let sender = load_sender(&owner);
+    let (sender, home) = load_sender(&owner);
     #[cfg(all(not(feature = "data-actor"), not(exact_core_product)))]
     cancellation_stops_a_hop_before_the_reply(&sender);
     each_hop_reaches_the_address_the_carrier_selected(&sender);
     response_headers_share_the_body_limit(&sender);
+    upload::tests::an_app_file_goes_out_in_parts(&sender, &owner, &home);
+    let _ = std::fs::remove_dir_all(home);
     the_carrier_stops_a_response_past_its_headroom_while_the_server_sends(sender);
 }
 
@@ -290,6 +313,7 @@ fn https_names_use_the_relay_unless_the_system_bypasses_it() {
         owner: Arc::downgrade(&owner),
         start: capture,
         control,
+        upload: None,
     };
     let Err(CarrierError::Transport(head)) =
         sender.send_hop(&hop, Ipv4Addr::LOCALHOST.into(), &mut |_| Ok(()))

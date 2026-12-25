@@ -57,12 +57,12 @@ mod origin;
 mod origin_tests;
 mod paint_requests;
 pub mod request_json;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod scripts;
 mod startup;
 mod state;
 pub mod test_driver;
 mod test_faults;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-mod test_http;
 mod test_value;
 mod waiting;
 

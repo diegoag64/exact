@@ -105,6 +105,13 @@ impl<V> Context<V> {
             .map(|(address, _)| Rc::downgrade(address))
     }
 
+    /// The enclosing frames that own slots, from the inside out, for
+    /// [`Instances::mounted_context`].
+    pub fn addresses(&self) -> impl Iterator<Item = Weak<str>> + '_ {
+        self.frames()
+            .filter_map(|f| f.address.as_ref().map(Rc::downgrade))
+    }
+
     /// Render reads include conditional arms, component arguments and list
     /// rows. A speculative read can conservatively require another render.
     pub fn render_slot(&self, id: u32) -> Option<Ref<'_, V>> {

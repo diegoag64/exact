@@ -1,7 +1,9 @@
 //! Buttons that the system shows outside the window, each with its menu (LLP 1271.005 D7).
+#[cfg(feature = "artwork")]
 use super::artwork::{Art, Subject};
 use super::{bar::Command, *};
 use exact_scene::{state, Authored, Role};
+#[cfg(feature = "artwork")]
 use std::rc::Rc;
 
 /// A button written with `-exact-menu="status"`.
@@ -34,12 +36,17 @@ pub(super) struct Placed {
 
 /// Whether a plan places a button outside the page.
 pub fn uses(plan: &Plan) -> bool {
-    use exact_core_plan::{vocab::PropId, BindingKey};
+    use exact_core_plan::{native_tables::plan_uses_menu_placement, vocab::PropId, BindingKey};
+    if cfg!(feature = "desktop") {
+        // GTK draws the menu bar from the commands of the displayed frame.
+        return plan_uses_menu_placement(plan, "status");
+    }
     let mut bindings = plan.bindings.iter();
     bindings.any(|b| b.is_prop(PropId::MenuPlacement))
 }
 
 /// What a placed button shows.
+#[cfg(feature = "artwork")]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Face {
     Drawn(Rc<Picture>),
@@ -168,6 +175,7 @@ impl<
         }
     }
 
+    #[cfg(feature = "artwork")]
     /// The first picture of a placed button, for a square of `side` pixels. A
     /// symbol takes `ink`, the colour of the text around the icon.
     pub fn status_face(&self, status: &Status, side: u32, ink: u32, dark: bool) -> Option<Face> {

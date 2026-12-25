@@ -691,6 +691,10 @@ impl CoreLayoutDriver {
                 return Ok(());
             }
             let stale = core::mem::take(&mut self.tables_mut().stale);
+            // A table before the parts in it, whose rows' boxes it may still hold.
+            let mut stale = Vec::from_iter(stale);
+            let above = |&slot: &SlotId| self.nodes.find(&slot_key(slot))?.parent;
+            stale.sort_by_cached_key(|&slot| core::iter::successors(Some(slot), above).count());
             for table in stale {
                 self.make_table(table)?;
             }

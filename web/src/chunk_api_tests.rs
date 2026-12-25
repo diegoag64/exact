@@ -277,16 +277,18 @@ fn seeded_csp_v2_handles_zero_script_hashed_styles_and_strict_frame_origins() {
 }
 
 #[test]
-fn document_allows_a_worker_only_for_push_or_a_local_module() {
+fn document_allows_a_worker_of_its_origin_only_if_published() {
     let docs = BTreeSet::from(["index.html".into()]);
-    for (push, local, expected) in [
-        (false, false, "'none'"),
-        (true, false, "'self'"),
-        (false, true, "'self'"),
+    let (push, offline) = (crate::modules::PUSH_WORKER, crate::offline::WORKER);
+    for (worker, local, expected) in [
+        ("", false, "'none'"),
+        (push, false, "'self'"),
+        (offline, false, "'self'"),
+        ("", true, "'self'"),
     ] {
         let mut files = BTreeMap::from([("index.html".into(), b"<head></head>".to_vec())]);
-        if push {
-            files.insert(crate::modules::PUSH_WORKER.into(), vec![]);
+        if !worker.is_empty() {
+            files.insert(worker.into(), vec![]);
         }
         crate::sdui::publish::attach(&docs, &mut files, false, local).unwrap();
         let policy: serde_json::Value = serde_json::from_slice(&files["sdui-csp.json"]).unwrap();

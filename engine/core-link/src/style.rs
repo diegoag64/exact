@@ -215,7 +215,7 @@ pub fn app_accent(plan: &Plan) -> Option<[u32; 2]> {
     fixed_role_pair(plan, "AccentColor")
 }
 
-fn fixed_role_pair(plan: &Plan, role: &str) -> Option<[u32; 2]> {
+pub(crate) fn fixed_role_pair(plan: &Plan, role: &str) -> Option<[u32; 2]> {
     plan.theme
         .iter()
         .find(|r| r.slices.len == 0 && plan.str(r.role).eq_ignore_ascii_case(role))

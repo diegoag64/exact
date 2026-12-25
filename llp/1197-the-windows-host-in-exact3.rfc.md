@@ -491,8 +491,9 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   invoke `press` or authorize a clipboard write. Files selects the
   row and shows its actions without opening the folder.
   [Check the two targets at 200%](../host/windows/tests/window.rs).
-- **Shortcut actions.** With `shortcut-menu` link the displayed
-  control's `contextPopover` to one automatic popover with role
+- **Shortcut actions.** With `shortcut-menu` run the closest
+  `contextmenu` handler around the displayed control, and link the
+  closest `contextPopover` to one automatic popover with role
   `menu` in its visit and surface. Resolve that pair before dispatch
   and again after `contextmenu` updates selection. Honor
   `preventDefault()`. Read one to 32 named buttons, each with a

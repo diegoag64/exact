@@ -55,6 +55,7 @@
     item.searchField = field
   }
   let hints = snapshotFieldHints(scene, spec.nodeId)
+  field.fieldHints = hints
   let label = spec.title.isEmpty ? hints?.placeholder ?? "" : spec.title
   if item.label != label {
     item.label = label
@@ -79,7 +80,23 @@
   return item
 }
 
+private final class MacHeaderSearchCell: NSSearchFieldCell {
+  // The first keystroke can precede controlTextDidBeginEditing.
+  override func setUpFieldEditorAttributes(_ textObj: NSText) -> NSText {
+    let editor = super.setUpFieldEditorAttributes(textObj)
+    if let field = controlView as? MacHeaderSearch, let view = editor as? NSTextView {
+      MacWritingSettings(field.fieldHints).apply(to: view)
+    }
+    return editor
+  }
+}
+
 final class MacHeaderSearch: NSSearchField, NSSearchFieldDelegate, MacSingleLine {
+  override class var cellClass: AnyClass? {
+    get { MacHeaderSearchCell.self }
+    set {}
+  }
+
   let selectionWatch = MacFieldSelection()
   let composition = MacComposition()
   weak var owner: SessionView?
@@ -92,6 +109,12 @@ final class MacHeaderSearch: NSSearchField, NSSearchFieldDelegate, MacSingleLine
   var interruptedSelection: NSRange?
   var history = MacFieldHistory()
   var changeOnly = false
+  var fieldHints: MacFieldHints? {
+    didSet {
+      MacWritingSettings(fieldHints).apply(
+        to: activeEditor, replacing: MacWritingSettings(oldValue))
+    }
+  }
 
   override var isEnabled: Bool {
     willSet { if newValue != isEnabled { newValue ? resumeDraft() : saveInterruptedEdit() } }

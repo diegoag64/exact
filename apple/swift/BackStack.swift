@@ -9,6 +9,11 @@ extension SessionView {
     return current
   }
 
+  /// The page that a push or a pop can start from. A zoom goes on from where it is.
+  func movableTop(_ nav: UINavigationController) -> UIViewController? {
+    settledTop(nav) ?? zoomingTop(nav)
+  }
+
   func stagePop(
     _ stack: [UIViewController], on nav: UINavigationController, from current: UIViewController,
     outlet: UInt32
@@ -191,3 +196,5 @@ extension SessionView {
     runPosted()
   }
 }
+
+private func zoomingTop(_: some UINavigationController) -> UIViewController? { nil }

@@ -370,28 +370,33 @@ fn android_links_a_range_and_refuses_the_inputs_it_cannot_draw() {
 }
 
 #[test]
-fn two_scale_factors_link_only_where_keyframes_play_them() {
+fn two_scale_factors_link_only_where_the_host_draws_them() {
     use AdmissionHost::{AndroidCanvas, AndroidHybrid, AppKit, UIKit};
 
-    let source = r#"keyframes shrink:
+    let keyframes = r#"keyframes shrink:
   to scale="0.4 0.55" opacity=0
 component App:
   view:
     box animation="shrink 200ms" -exact-exit-animation="shrink 200ms"
 "#;
-    let plan = contract::compile(source).unwrap();
-    for (name, host, plays) in [
-        ("iOS", UIKit, true),
-        ("macOS", AppKit, true),
-        ("Android canvas", AndroidCanvas, false),
-        ("Android hybrid", AndroidHybrid, false),
+    for source in [
+        keyframes,
+        "component App:\n  view:\n    box scale=\"0.4 0.55\"\n",
     ] {
-        let target = NativeTarget {
-            host,
-            scene_admission: plays.then_some(true),
-        };
-        let linked = emit_for(&plan, false, false, false, Some(target), plays, false);
-        assert_eq!(linked.is_ok(), plays, "{name}: {:?}", linked.err());
+        let plan = contract::compile(source).unwrap();
+        for (name, host, plays) in [
+            ("iOS", UIKit, true),
+            ("macOS", AppKit, true),
+            ("Android canvas", AndroidCanvas, false),
+            ("Android hybrid", AndroidHybrid, false),
+        ] {
+            let target = NativeTarget {
+                host,
+                scene_admission: plays.then_some(true),
+            };
+            let linked = emit_for(&plan, false, false, false, Some(target), plays, false);
+            assert_eq!(linked.is_ok(), plays, "{name}: {:?}", linked.err());
+        }
     }
 }
 
@@ -1260,6 +1265,34 @@ component App:
             assert_eq!(links.contains(exact_plan::code_links::REREADS), expected);
             enable_plan_updates(&mut links);
             assert!(links.contains(exact_plan::code_links::REREADS));
+        }
+    }
+}
+
+#[test]
+fn only_two_resources_that_call_one_function_link_shared_answers() {
+    for (call, expected) in [("day(shown)", true), ("other(shown)", false)] {
+        let source = format!(
+            r#"source day(n: number) -> string:
+  url "https://diary.example/day"
+source other(n: number) -> string:
+  url "https://diary.example/other"
+component App:
+  state shown = 1
+  resource next = day(shown + 1) as shape string
+  resource selected = {call} as shape string
+  view:
+    text next + selected
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(crate::archive_code(&plan).shared_answers, expected);
+        for emit in [emit_uikit, emit_appkit] {
+            let mut links = emit(&plan, false, false, true, false).unwrap();
+            let marker = exact_plan::code_links::SHARED_ANSWERS;
+            assert_eq!(links.contains(marker), expected);
+            enable_plan_updates(&mut links);
+            assert_eq!(links.matches(marker).count(), 1);
         }
     }
 }

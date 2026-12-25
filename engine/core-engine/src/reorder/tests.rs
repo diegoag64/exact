@@ -154,11 +154,30 @@ fn a_grouped_section_of_records_reorders_by_the_records_key() {
     let written = " aria-label=`Reorder ${a.id}`";
     assert_eq!(source.matches(written).count(), 1);
     for label in [written, " aria-label=\" \"", ""] {
-        reorders_agents(&source.replace(written, label));
+        moves_gamma(&source.replace(written, label));
     }
 }
 
-fn reorders_agents(source: &str) {
+#[test]
+fn rows_without_a_grip_stay_beside_the_rows_of_a_grouped_section() {
+    let source = include_str!("../../../../contract/tests/fixtures/section-reorder.contract")
+        .replace("list id=\"items\"", "list id=\"items\" testId=\"items\"");
+    let start = "          for name, i in rows key=name:\n";
+    let end = "              text name\n";
+    let top = "          row:\n            text \"All\"\n";
+    let add = "          if rows.length < 9:\n            button \"Add\" press=add\n";
+    let action = "  action add:\n    rows = rows.concat([\"New\"])\n  view:";
+    let source = source.replace("  view:", action);
+    for (before, after) in [(top, ""), ("", add), (top, add)] {
+        moves_gamma(
+            &source
+                .replace(start, &format!("{before}{start}"))
+                .replace(end, &format!("{end}{after}")),
+        );
+    }
+}
+
+fn moves_gamma(source: &str) {
     let plan = alloc::rc::Rc::new(contract::compile(source).unwrap());
     let mut engine = CoreEngine::new(&plan, 1, host()).unwrap();
     engine.open("/").unwrap();
@@ -187,18 +206,34 @@ fn reorders_agents(source: &str) {
     let grip = find(&engine, "grip-2");
     let labels = &shown.tables().sides.labels;
     assert_eq!(labels[&u64::from(grip)].1, "Reorder Gamma");
-    let verdict = engine.post(Event::Native {
-        target: Target::new(
-            shown.header.revision,
-            list,
-            shown.item(list).unwrap().node.generation,
-        ),
-        kind: NativeEvent::ReorderDrop,
-        request: 0,
-        value: r#"["Gamma","Alpha","items","items"]"#.into(),
-    });
-    assert_eq!(verdict, Verdict::Queued);
-    assert_eq!(engine.run(), Verdict::Accepted);
+    let parts = &shown.tables().sides.reorders;
+    assert_eq!(parts[&u64::from(list)].0.index, 3);
+    let mut rows: Vec<_> = (parts.values())
+        .filter(|(part, _)| part.role == 1)
+        .map(|(part, key)| (part.index, key.as_str()))
+        .collect();
+    rows.sort();
+    assert_eq!(rows, [(0, "Alpha"), (1, "Beta"), (2, "Gamma")]);
+    let target = Target::new(
+        shown.header.revision,
+        list,
+        shown.item(list).unwrap().node.generation,
+    );
+    let mut drop = |value: &str| {
+        let verdict = engine.post(Event::Native {
+            target,
+            kind: NativeEvent::ReorderDrop,
+            request: 0,
+            value: value.into(),
+        });
+        assert_eq!(verdict, Verdict::Queued);
+        engine.run()
+    };
+    // Gamma is the last row that moves, also when another row stands below it.
+    let end = r#"["Gamma",null,"items","items"]"#;
+    assert_eq!(drop(end), Verdict::Dropped);
+    let before = r#"["Gamma","Alpha","items","items"]"#;
+    assert_eq!(drop(before), Verdict::Accepted);
     let shown = read(&mut engine);
     let result = find(&engine, "result");
     assert_eq!(

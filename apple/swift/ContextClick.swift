@@ -23,7 +23,7 @@ final class ContextClick: NSObject, UIGestureRecognizerDelegate {
   private let hold = UILongPressGestureRecognizer()
   private let click = SecondaryPress()
   private var target: UInt32?
-  // The last touch in the window, also where UIKit opens a link's menu for it.
+  // The last touch in the window, or where UIKit opens a link's menu.
   private var touch = UITouch.TouchType.direct
   private var place = CGPoint.zero
   private var secondary = false
@@ -79,27 +79,52 @@ final class ContextClick: NSObject, UIGestureRecognizerDelegate {
   /// menu of text that the Exact engine shapes counts for none. Its interaction is one for a
   /// context menu too, but no view is the delegate.
   private func owner(of recognizer: UIGestureRecognizer) -> UInt32? {
-    guard let host, let scene = host.snapshot else { return nil }
-    var hit = recognizer.view?.hitTest(place, with: ContextProbe(host))
+    guard let host, let scene = host.snapshot, var at = hit(in: recognizer.view) else {
+      return nil
+    }
+    var found: UInt32?
+    while at >= 0 {
+      let id = UInt32(at)
+      if let view = host.views[id] {
+        let menus = view.interactions.compactMap {
+          ($0 as? UIContextMenuInteraction)?.delegate as? UIView
+        }
+        // A link around the element runs its handler and then opens the link's own menu.
+        if menus.contains(where: { found == nil || $0 === host }) { return nil }
+        if found == nil, view is UITextInput || recognizer === hold && ownsHold(view) {
+          return nil
+        }
+      }
+      if found == nil, listens(scene, id) { found = id }
+      at = scene.parent(id)
+    }
+    return found
+  }
+
+  /// The node under the press, unless a field covers it.
+  private func hit(in window: UIView?) -> Int64? {
+    guard let host else { return nil }
+    var hit = window?.hitTest(place, with: ContextProbe(host))
     while let view = hit, host.views[UInt32(clamping: view.tag)] !== view {
       if view is UITextInput { return nil }
       hit = view.superview
     }
-    var at = hit.map { Int64($0.tag) } ?? -1
-    while at >= 0 {
-      let id = UInt32(at)
-      if let view = host.views[id],
-        view is UITextInput || recognizer === hold && ownsHold(view)
-          || view.interactions.contains(where: {
-            ($0 as? UIContextMenuInteraction)?.delegate is UIView
-          })
-      {
-        return nil
-      }
-      if let node = scene.node(id), takesContextClick(node), !scene.inert(id) { return id }
-      at = scene.parent(id)
+    return hit.map { Int64($0.tag) }
+  }
+
+  private func listens(_ scene: Snapshot, _ id: UInt32) -> Bool {
+    scene.node(id).map(takesContextClick) == true && !scene.inert(id)
+  }
+
+  /// The nearest element with a handler at a point of a link with a menu. A modal's window has no
+  /// recognizer that could know the place.
+  fileprivate func listener(on link: UIView, _ point: CGPoint) -> UInt32 {
+    place = link.convert(point, to: nil)
+    guard let scene = host?.snapshot, var at = hit(in: link.window) else {
+      return UInt32(clamping: link.tag)
     }
-    return nil
+    while at >= 0, !listens(scene, UInt32(at)) { at = scene.parent(UInt32(at)) }
+    return UInt32(clamping: at < 0 ? Int64(link.tag) : at)
   }
 
   @objc private func run(_ recognizer: UIGestureRecognizer) {
@@ -126,12 +151,15 @@ final class ContextClick: NSObject, UIGestureRecognizerDelegate {
   }
 }
 
-/// The value of a link that UIKit opens a menu for.
-@MainActor func linkContext(_ host: SessionView, _ menu: UIContextMenuInteraction) -> String {
+/// The element whose handler runs before UIKit opens a link's menu at a point, and its value.
+@MainActor func linkContext(
+  _ host: SessionView, _ menu: UIContextMenuInteraction, _ point: CGPoint
+) -> (UInt32, String)? {
   guard let click = objc_getAssociatedObject(host, contextKey) as? ContextClick,
-    let view = menu.view
-  else { return "" }
-  return click.value(host, view)
+    let link = menu.view
+  else { return nil }
+  let id = click.listener(on: link, point)
+  return (id, click.value(host, host.views[id] ?? link))
 }
 
 /// `OwnHold` replaces this for an app with gestures.

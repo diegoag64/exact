@@ -2,6 +2,7 @@ use super::{host_command_wire, HostCommand};
 
 #[test]
 fn fixed_width_commands_keep_each_argument_with_its_command() {
+    use exact_core_engine::TicketTarget;
     let [x, y] = [23.5, -0.25].map(f32::to_bits);
     let commands = [
         HostCommand::Focus(9),
@@ -21,8 +22,12 @@ fn fixed_width_commands_keep_each_argument_with_its_command() {
         HostCommand::FloatVideo(None),
         HostCommand::Blur,
         HostCommand::BlurBeforeModal(14),
+        HostCommand::RevealTicket(5, TicketTarget::Shown),
+        HostCommand::RevealTicket(6, TicketTarget::Missing),
+        HostCommand::RevealTicket(7, TicketTarget::Row),
     ];
-    assert!(commands.into_iter().flat_map(host_command_wire).eq([
+    let wire: Vec<_> = commands.into_iter().flat_map(host_command_wire).collect();
+    let expected = [
         (2, 9),
         (53, 0),
         (12, b'X' as u32),
@@ -45,7 +50,15 @@ fn fixed_width_commands_keep_each_argument_with_its_command() {
         (85, 0),
         (3, 0),
         (3, 14),
-    ]));
+        (100, 5),
+        (101, 6),
+        (102, 7),
+    ];
+    assert_eq!(wire, expected);
+    // Only the two blurs may share a number: a host tells commands apart by it.
+    let kinds: Vec<_> = wire.iter().map(|w| w.0).filter(|kind| *kind != 3).collect();
+    let distinct = std::collections::BTreeSet::from_iter(&kinds);
+    assert_eq!(distinct.len(), kinds.len());
 }
 
 #[test]

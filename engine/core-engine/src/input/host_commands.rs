@@ -87,8 +87,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 
     /// The AppKit presenter applies an instant reveal with its scene or
-    /// discards it on refusal. Keep mixed effects in worker order. A reveal with an
-    /// offset is always instant.
+    /// discards it on refusal. Keep mixed effects in worker order, and a ticket with
+    /// the acknowledged commands: each one gets an answer. A reveal with an offset is
+    /// always instant.
     #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
     pub fn take_frame_reveals(&mut self, shown: Acknowledgement) -> Vec<HostCommand> {
         use HostCommand::{Reveal, RevealInsets};

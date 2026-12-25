@@ -13,6 +13,9 @@ use windows::Win32::{
 };
 use windows_core::{Interface, Result, BSTR, HSTRING};
 
+#[cfg(feature = "standard")]
+#[path = "support/hints.rs"]
+mod hints;
 #[path = "../../tests/desktop/isolated.rs"]
 mod isolated;
 #[path = "../../tests/desktop/process.rs"]
@@ -133,6 +136,35 @@ impl Window {
             (IsWindowVisible(self.hwnd).as_bool() == visible).then_some(())
         });
     }
+}
+
+#[cfg(feature = "standard")]
+unsafe fn area(window: &Window, name: &str) -> RECT {
+    let element = until(name, || window.find(name));
+    element.CurrentBoundingRectangle().unwrap()
+}
+
+/// Post a key, given with its scan code, to one window. No other window can get it.
+#[cfg(feature = "standard")]
+unsafe fn key(to: HWND, (key, scan): (usize, isize)) -> Result<()> {
+    let down = 1 | scan << 16;
+    PostMessageW(Some(to), WM_KEYDOWN, WPARAM(key), LPARAM(down))?;
+    PostMessageW(Some(to), WM_KEYUP, WPARAM(key), LPARAM(down | 3 << 30))
+}
+
+/// Whether the app's own window has the keyboard, as its thread has it.
+#[cfg(feature = "standard")]
+unsafe fn keyboard(window: &Window) -> Option<()> {
+    let mut process = 0;
+    let thread = GetWindowThreadProcessId(window.hwnd, Some(&mut process));
+    // Zero would ask about the window that the signed-in person uses.
+    assert!(thread != 0 && process == GetProcessId(*window.process.0));
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    GetGUIThreadInfo(thread, &mut info).ok()?;
+    (info.hwndFocus == window.hwnd).then_some(())
 }
 
 /// Expect a normal exit.

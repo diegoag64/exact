@@ -66,6 +66,37 @@ fn macos_presents_refresh_with_and_without_other_native_hints() {
     assert!(!links.contains("class MacRefreshControl"));
 }
 
+/// A shared host takes no host commands, so the result of a reveal would never come.
+#[test]
+fn macos_reports_the_end_of_a_reveal_only_in_a_standalone_app() {
+    let source = |then: &str| {
+        let source = r#"component App
+  state log = ""
+  action finished(outcome: string)
+    log = outcome
+  action go
+    scrollIntoView("end"THEN)
+  view
+    scroll height=100
+      button "Go" press=go
+      text log id="end"
+"#;
+        contract::compile(&source.replace("THEN", then)).unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let refused = |plan: &exact_plan::Plan, origin: bool| {
+        admit_plan(plan, dir.path(), origin).is_err_and(|refusals| {
+            refusals
+                .iter()
+                .any(|r| r.key.as_deref() == Some("command.scrollIntoView.then"))
+        })
+    };
+    let then = source(", then=finished");
+    assert!(refused(&then, true));
+    assert!(!refused(&then, false));
+    assert!(!refused(&source(""), true));
+}
+
 /// A standalone AppKit product links the placement consumer and admits a list that opens at
 /// its end; a shared host has no consumer and refuses it. Following needs no consumer
 /// (LLP 1172.002.001).

@@ -802,12 +802,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 let (name, args) = match cmd {
                     #[cfg(exact_mac_text_export)]
                     TextExport(..) => continue,
-                    #[cfg(all(exact_native, exact_android_frames))]
+                    #[cfg(all(exact_native, any(exact_android_frames, exact_mac_frames)))]
                     Frame(..) => continue,
                     #[cfg(any(not(exact_core_product), exact_audio_reports))]
                     SeekMedia(..) => continue,
                     #[cfg(any(not(exact_core_product), exact_video_picture))]
                     FloatVideo(_) => continue,
+                    #[cfg(any(not(exact_core_product), exact_reveal_results))]
+                    RevealTicket(..) => continue,
                     // The terminal collects its own scroll commands.
                     Share(_) | SetPageZoom(_) | RevealInsets(..) | TextRange(..)
                     | RemoveAllRanges | ScrollBy(..) | Reveal(..) => continue,
@@ -1346,7 +1348,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             meta.navigation = navigation(row);
             if meta.has_gesture {
-                meta.scale = paint.as_ref().and_then(|p| p.scale);
+                meta.scale = paint.as_ref().and_then(|p| p.scale).map(|[x, _]| x);
                 let pixel_translation = paint.as_ref().is_none_or(|p| {
                     p.translate_percent.unwrap_or_default() == [0., 0.]
                         && p.translate_z.unwrap_or_default() == 0.

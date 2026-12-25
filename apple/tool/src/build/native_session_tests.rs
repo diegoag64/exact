@@ -383,6 +383,42 @@ fn seeded_host_commands_work_with_a_plan_that_has_no_commands_yet() {
 }
 
 #[test]
+fn a_reveal_that_names_an_action_brings_the_way_its_answer_takes() {
+    let source = |then: &str| {
+        let plan = format!(
+            r#"component App:
+  state last = ""
+  action finished(outcome: string):
+    last = outcome
+  action show:
+    scrollIntoView("end"{then})
+  view:
+    scroll height=100:
+      column id="end" height=300
+"#
+        );
+        contract::compile(&plan).unwrap()
+    };
+    let host = || Host::default().scroll().command_drain();
+    for (then, answered) in [("", false), (", then=finished", true)] {
+        let plan = source(then);
+        let refused = refusals(host(), &plan);
+        assert_eq!(
+            refused.iter().any(|(method, _)| method == "native_hints"),
+            answered
+        );
+        let bindings = host().native_hints().emit(&plan).unwrap();
+        for file in [
+            "apple/swift/NativeInput.swift",
+            "apple/swift/RevealFollowing.swift",
+        ] {
+            let file = crate::root().join(file);
+            assert_eq!(bindings.required_sources.contains(&file), answered);
+        }
+    }
+}
+
+#[test]
 fn seeded_editor_commands_bring_their_sources() {
     let plan = plan(
         r#"column:

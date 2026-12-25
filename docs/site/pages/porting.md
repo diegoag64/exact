@@ -47,7 +47,7 @@ After the list works, open a detail screen from a row and save one edit. That ex
 | `Alert` | `dialog role="alertdialog"` |
 | A sheet | A route with `modal` |
 | A pull-down menu | `column popover="auto" role="menu"`, opened by a [button's `popovertarget`](interactions.md#dialogs-menus-and-sheets) |
-| A long-press menu | The same menu, named by [`contextPopover`](interactions.md#dialogs-menus-and-sheets) with a `contextmenu` action (on routed `link` elements on iOS) |
+| A long-press menu | The same menu, named by [`contextPopover`](interactions.md#dialogs-menus-and-sheets) with a `contextmenu` action (on routed `link` elements on iOS, not yet on Android) |
 
 ### Navigation, motion and storage
 

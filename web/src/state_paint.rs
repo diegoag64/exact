@@ -139,6 +139,18 @@ pub(crate) fn control_paint(
             .and_then(|own| crate::expr::constant(plan, own.expr, &Default::default()));
         let value = match (&value, own) {
             (Number(press), Some(Number(own))) => Number(press * own),
+            (Number(press), Some(own)) => {
+                match own
+                    .as_str()
+                    .and_then(exact_kernel_style::style::space::scale)
+                {
+                    Some([x, y]) => {
+                        let [x, y] = [x, y].map(|n| (press * f64::from(n)) as f32);
+                        exact_plan::Value::str(&format!("{x} {y}"))
+                    }
+                    None => value,
+                }
+            }
             _ => value,
         };
         let tuples = crate::mode::control_tuples(plan, exact_plan::NodesId(site as u32));

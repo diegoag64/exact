@@ -238,6 +238,41 @@ fn scripted_reader_needs_an_explicit_message_channel_and_a_local_source() {
 }
 
 #[test]
+fn seeded_commands_to_a_document_link_only_where_an_action_has_one() {
+    let config = MacosAppConfig::defaults_for("reader");
+    for (command, used) in [
+        (r#"postMessage(data, "note")"#, true),
+        (r#"reload("note")"#, true),
+        (r#"reload("note", ignoreCache=true)"#, true),
+        ("last = data", false),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state last = ""
+  action hear(data: string):
+    {command}
+  view:
+    column:
+      text last
+      iframe "data:text/html,Hello" id="note" sandbox="allow-scripts" message=hear
+"#
+        ))
+        .unwrap();
+        admit_plan(&plan, std::path::Path::new("."), false).unwrap();
+        for release in [false, true] {
+            let (selected, args) =
+                exact_macos::build::preview_recipe_args(&plan, &config, release).unwrap();
+            let (_, swift) = emit_links(&selected);
+            assert_eq!(selected.host_commands, used, "{command}");
+            let flag = args.iter().any(|a| a.contains("exact_mac_frames"));
+            assert_eq!(flag, used, "{command}");
+            let linked = swift.contains("as? ExactWebViewReader)?.reload()");
+            assert_eq!(linked, used, "{command}");
+        }
+    }
+}
+
+#[test]
 fn seeded_unsupported_frames_are_refused_before_build() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("message.html"), "<p>Hello</p>").unwrap();
@@ -268,45 +303,78 @@ fn seeded_symlink_cannot_bundle_html_from_outside_the_app() {
     assert!(errors[0].message.contains("inside the app"));
 }
 
+/// Compile the reader with an edit of its source beside a test program, and run it.
 #[cfg(target_os = "macos")]
-#[test]
-#[ignore = "compiles and runs the WebKit navigation delegates"]
-fn seeded_local_policy_is_single_use_and_drops_stale_decisions() {
+fn run_reader(program: &str, others: &[&str], (from, to): (&str, &str)) -> bool {
     use std::process::Command;
     let dir = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("policy");
+    let bin = dir.path().join("reader");
+    let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = std::fs::read_to_string(
+        host.join("../../modules/packages/webview/swift/ExactWebView.swift"),
+    )
+    .unwrap();
+    assert!(source.contains(from), "{from}");
+    let edited = dir.path().join("ExactWebView.swift");
+    std::fs::write(&edited, source.replace(from, to)).unwrap();
+    let compile = |args: &[&str]| {
+        let mut command = Command::new("xcrun");
+        command
+            .current_dir(host)
+            .args(["swiftc", "-swift-version", "6"])
+            .args(args);
+        command
+    };
     // An app-owned provider makes ExactModules importable without the package embed stubs.
-    assert!(Command::new("xcrun")
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args([
-            "swiftc",
-            "-swift-version",
-            "6",
-            "-emit-module",
-            "-module-name",
-            "ExactModules",
-            "../../modules/apple-runtime/ExactModules.swift",
-            "-emit-module-path",
-        ])
-        .arg(dir.path().join("ExactModules.swiftmodule"))
-        .status()
-        .unwrap()
-        .success());
-    assert!(Command::new("xcrun")
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args(["swiftc", "-swift-version", "6", "-I",])
+    let modules = dir.path().join("ExactModules.swiftmodule");
+    assert!(compile(&[
+        "-emit-module",
+        "-module-name",
+        "ExactModules",
+        "../../modules/apple-runtime/ExactModules.swift",
+        "-emit-module-path",
+    ])
+    .arg(modules)
+    .status()
+    .unwrap()
+    .success());
+    assert!(compile(others)
+        .args([program, "-I"])
         .arg(dir.path())
-        .args([
-            "../../modules/packages/webview/swift/ExactWebView.swift",
-            "swift/ReaderLinkGate.swift",
-            "tests/ReaderPolicy.swift",
-            "-o"
-        ])
+        .arg(&edited)
+        .arg("-o")
         .arg(&bin)
         .status()
         .unwrap()
         .success());
-    assert!(Command::new(bin).status().unwrap().success());
+    Command::new(bin).status().unwrap().success()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "compiles and runs the WebKit navigation delegates"]
+fn seeded_local_policy_is_single_use_and_drops_stale_decisions() {
+    let others = ["swift/ReaderLinkGate.swift"];
+    assert!(run_reader("tests/ReaderPolicy.swift", &others, ("", "")));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "compiles and runs documents that hear the app"]
+fn seeded_a_document_hears_the_app_in_order_from_its_start() {
+    let program = "tests/ReaderPosts.swift";
+    assert!(run_reader(program, &[], ("", "")));
+    for fault in [
+        // What an action posts to the document that it opens is lost.
+        ("listens || posts.count < 64", "listens"),
+        ("reply(posts, nil)", "reply(Array(posts.reversed()), nil)"),
+        ("func reload() { again?() }", "func reload() {}"),
+        ("resized: resized, loaded: loaded,", "resized: resized,"),
+        // A document in a hidden window hears nothing.
+        ("Policy = .throttle", "Policy = .suspend"),
+    ] {
+        assert!(!run_reader(program, &[], fault), "{fault:?}");
+    }
 }
 
 #[test]

@@ -335,6 +335,48 @@ impl Lowerer<'_> {
         Ok(())
     }
 
+    /// The command after a reveal that names the action its result runs, with the held values.
+    fn reveal_then(
+        &mut self,
+        action: ActionsId,
+        asm: &mut Asm,
+        (name, held, span): (&str, &[Expr], Span),
+        scope: &Scope,
+        locals: &mut u16,
+    ) -> Result<(), LowerError> {
+        let refuse = |name: &str| {
+            crate::error::err(
+                "type-scroll-into-view",
+                format!("`then=` runs an action with the values it is given and then how the scroll ended: declare `action {name}(…, outcome: string)` with one parameter for each value"),
+                span,
+            )
+        };
+        let shown = contract_syntax::inline::calls::shown(name);
+        let types = &self.types.components[self.components.active_component];
+        let at = self.action_names.get(name).copied();
+        let Some((at, params)) = at.and_then(|at| Some((at, types.actions.get(at)?.clone())))
+        else {
+            return refuse(shown);
+        };
+        let Some((Ty::String, wants)) = params.split_last() else {
+            return refuse(shown);
+        };
+        if wants.len() != held.len() {
+            return refuse(shown);
+        }
+        for (arg, want) in held.iter().zip(wants) {
+            let given = expr::compile(self, asm, arg, scope, locals)?;
+            if contract_types::fits(want, &given, arg, scope, &self.types.shapes).is_none() {
+                return refuse(shown);
+            }
+            crate::tagged_enums::coerce_id(asm, &given, want);
+        }
+        let plan = self.b.plan();
+        let target = plan.str(plan.action(self.actions[at]).name);
+        let command = format!("{}{target}", exact_plan::REVEAL_THEN);
+        self.emit_command(asm, action, &command, held.len(), span)
+    }
+
     fn stmt(
         &mut self,
         action: ActionsId,
@@ -509,13 +551,14 @@ impl Lowerer<'_> {
                 }
                 let iframe = name == "postMessage"
                     && !matches!(args.get(1), Some(Expr::Str(target, _)) if self.canvas_targets.contains(target));
+                let then = expr::reveal_then(args);
                 let args = expr::command_args(name, args);
                 let files = match (name.as_str(), args.as_slice()) {
                     ("share", [_, _, _, files, ..]) => *files,
                     _ => None,
                 };
                 if let Some(Expr::List(files, _)) = files {
-                    share_files(&self.root.view, files, self.sites.as_mut())?;
+                    share_pictures(&self.root.view, files)?;
                 }
                 if name == "scrollIntoView" {
                     crate::collection::check_reveal(self.reveal_view, &args)?;
@@ -535,9 +578,13 @@ impl Lowerer<'_> {
                 }
                 if let (Some(files), Some(sites)) = (files, &mut self.sites) {
                     let call = (action, asm.position() as usize);
-                    sites.share_files.insert(call, files.span());
+                    let found = (files.span(), share_paths(files));
+                    sites.share_files.insert(call, found);
                 }
                 self.emit_command(asm, action, name, args.len() + usize::from(iframe), *span)?;
+                if let Some(then) = then {
+                    self.reveal_then(action, asm, then, scope, locals)?;
+                }
             }
             Stmt::If {
                 cond,
@@ -671,34 +718,29 @@ impl Lowerer<'_> {
     }
 }
 
+/// The literal file paths in `files`.
+fn share_paths(files: &Expr) -> Vec<Span> {
+    let Expr::List(files, _) = files else {
+        return Vec::new();
+    };
+    let path = |file: &&Expr| match file {
+        Expr::Str(s, _) => s.starts_with("app:/"),
+        Expr::Template(parts, _) => {
+            matches!(&parts[..], [TemplatePart::Text(s)] if s.starts_with("app:/"))
+        }
+        _ => false,
+    };
+    files.iter().filter(path).map(Expr::span).collect()
+}
+
 /// Check literal picture ids only when the expanded view has a closed set
 /// of ids. Even then, only the host can tell which pictures are mounted.
-fn share_files(
-    view: &[Node],
-    files: &[Expr],
-    mut sites: Option<&mut crate::Sites>,
-) -> Result<(), LowerError> {
-    let mut wanted = Vec::new();
-    for file in files {
-        let value = match file {
-            Expr::Str(s, span) => {
-                if let Some(id) = s.strip_prefix('#') {
-                    wanted.push((id, *span));
-                }
-                s
-            }
-            Expr::Template(parts, _) => match parts.as_slice() {
-                [TemplatePart::Text(s)] => s,
-                _ => continue,
-            },
-            _ => continue,
-        };
-        if value.starts_with("app:/") {
-            if let Some(sites) = &mut sites {
-                sites.share_paths.insert(file.span());
-            }
-        }
-    }
+fn share_pictures(view: &[Node], files: &[Expr]) -> Result<(), LowerError> {
+    let pictures = files.iter().filter_map(|file| match file {
+        Expr::Str(s, span) => Some((s.strip_prefix('#')?, *span)),
+        _ => None,
+    });
+    let wanted: Vec<_> = pictures.collect();
     if wanted.is_empty() {
         return Ok(());
     }

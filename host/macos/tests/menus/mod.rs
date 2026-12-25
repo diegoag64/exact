@@ -151,6 +151,8 @@ fn menu_names_and_sections_keep_the_existing_placement_rules() {
         "separator dock",
         "file separator separator",
         "dock dock menu(Message)",
+        "dock search",
+        "search file",
     ] {
         let bad = source.replace("separator menu(Message)", invalid);
         assert!(contract::compile(&bad).is_err(), "admitted {invalid}");

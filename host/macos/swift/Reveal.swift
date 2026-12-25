@@ -4,6 +4,7 @@ struct MacReveal {
   private var relative: (id: UInt32, x: Float?)?
   private var owner: UInt32 = 0
   private var edges: [UInt32: NSEdgeInsets] = [:]
+  private var ticket: (id: UInt32, row: Bool)?
 
   @MainActor mutating func apply(_ host: SessionView, _ arg: UInt32, _ kind: UInt32) {
     let previous = relative
@@ -22,9 +23,12 @@ struct MacReveal {
     case 50: edges[owner, default: NSEdgeInsets()].right = length
     case 51: edges[owner, default: NSEdgeInsets()].bottom = length
     case 52: edges[owner, default: NSEdgeInsets()].left = length
+    case 100, 102: ticket = (arg, kind == 102)
     default:
-      revealMacTarget(host, arg, kind, edges)
+      let reveal = { [edges] in revealMacTarget(host, arg, kind, edges) }
+      if !followMacReveal(host, arg, kind, ticket, reveal) { reveal() }
       edges.removeAll(keepingCapacity: true)
+      ticket = nil
     }
   }
 }
@@ -49,9 +53,11 @@ struct MacReveal {
 @MainActor private func revealMacTarget(
   _ host: SessionView, _ id: UInt32, _ kind: UInt32, _ edges: [UInt32: NSEdgeInsets]
 ) {
-  guard let snapshot = host.snapshot, let node = snapshot.node(id), !snapshot.inert(id) else {
-    return
-  }
+  // A reveal that is under way goes on when a dialog or sheet opens over it.
+  let measures = measuresReveal(host)
+  guard let snapshot = host.snapshot, let node = snapshot.node(id),
+    measures || !snapshot.inert(id)
+  else { return }
   let intraRow = kind >= Float.leastNormalMagnitude.bitPattern
   let smooth = !intraRow && kind >= 32 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
   var rect = node.frame
@@ -66,9 +72,9 @@ struct MacReveal {
     let key = UInt32(parent)
     guard let ancestor = snapshot.node(key) else { return }
     if let scroll = host.views[key] as? SceneScrollView {
-      guard !scroll.isHiddenOrHasHiddenAncestor, scroll.window === macInputWindow(host) else {
-        return
-      }
+      guard !scroll.isHiddenOrHasHiddenAncestor,
+        measures || scroll.window === macInputWindow(host)
+      else { return }
       let clip = scroll.contentView
       let range = clip.scrollRange
       let current = clip.scrollPosition
@@ -99,8 +105,10 @@ struct MacReveal {
       }
       next.x = min(range.width, max(0, next.x))
       next.y = min(range.height, max(0, next.y))
-      scroll.discardDeferredPlacement(leavingEnd: scroll.leavesMeasuredEnd(at: next.y))
-      if next != current {
+      if !measures {
+        scroll.discardDeferredPlacement(leavingEnd: scroll.leavesMeasuredEnd(at: next.y))
+      }
+      if !measureReveal(host, key, next), next != current {
         // A distant virtual window has no intermediate rows to animate through.
         if smooth, abs(current.y - next.y) < port.height, abs(current.x - next.x) < port.width,
           let clip = clip as? RangeClipView

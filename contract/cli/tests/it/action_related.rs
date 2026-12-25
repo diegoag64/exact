@@ -563,3 +563,34 @@ fn the_name_of_a_noop_does_not_reach_tools() {
         assert!(!said.contains("noop:") && !said.contains("_p0"), "{said}");
     }
 }
+
+/// A parameter hides an action where its value is read, but not where `then=` names the action.
+#[test]
+fn a_reveal_refers_to_its_action_past_a_parameter_of_the_same_name() {
+    let files = App::new("reveal-action");
+    for (params, then) in [
+        ("outcome: string", "finished"),
+        ("ticket: number, outcome: string", "finished(last)"),
+    ] {
+        let source = format!(
+            r#"component App:
+  state last = 0
+  action finished({params}):
+    last = last + 1
+  action go(finished: string):
+    scrollIntoView(finished, then={then})
+  view:
+    button "Go" press=go("end") id="end"
+"#
+        );
+        let app = files.write("app.contract", &source);
+        let graph = contract::symbols_json(&app, None).unwrap();
+        let graph: serde_json::Value = serde_json::from_str(&graph).unwrap();
+        let references = graph["references"].as_array().unwrap().iter();
+        let kinds: Vec<_> = references
+            .filter(|r| r["name"] == "finished" && r["line"] == 6)
+            .map(|r| &graph["definitions"][r["to"].as_u64().unwrap() as usize]["kind"])
+            .collect();
+        assert_eq!(kinds, ["parameter", "action"], "{then}");
+    }
+}

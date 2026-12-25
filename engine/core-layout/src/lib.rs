@@ -621,7 +621,11 @@ impl CoreLayoutDriver {
         }
         let (policy, padding, _) = style.safe_area_policy();
         let expansion = self.observe_expansion(id, policy);
+        let symbol = kind == LayoutKind::Image
+            && (exact_core::style_ir::ANDROID_IMAGE_SIZES || self.intrinsic.contains_key(&id))
+            && matches!(self.nodes.find(&slot_key(id)), Some(m) if m.text.starts_with("symbol:"));
         if !(kind.is_top_layer()
+            || symbol
             || expansion.is_some()
             || padding.is_some()
             || style.reads_controller_margins()
@@ -631,6 +635,12 @@ impl CoreLayoutDriver {
             return Ok(None);
         }
         let mut solved = self.box_style(kind, style)?;
+        // A symbol's natural size is definite, as on a page, so nothing stretches it.
+        let symbol = symbol && solved.flex_grow == 0.;
+        let auto = |size: &&mut LengthValue| symbol && **size == LengthValue::Auto;
+        for size in solved.size.iter_mut().filter(auto) {
+            *size = LengthValue::Keyword(SizeKeyword::MaxContent);
+        }
         if let Some(edges) = padding {
             for (side, edge) in solved.padding.iter_mut().zip(edges) {
                 if edge != 0 {
@@ -679,7 +689,7 @@ impl CoreLayoutDriver {
                 next
             }
         };
-        self.job.txn_set_shared_style(key, next);
+        self.set_solver_style(key, next);
         Ok(true)
     }
 
@@ -1017,23 +1027,9 @@ impl LayoutDriver for CoreLayoutDriver {
         let redisplayed = old.display != box_style.display;
         let contained = |style: &BoxStyle| (style.position, style.contains_fixed);
         let renested = redisplayed || contained(&old) != contained(&box_style);
-        self.job.txn_set_shared_style(key, box_style);
+        self.set_solver_style(key, box_style);
         if !was_baseline && style.align == exact_core::style_ir::Align::Baseline {
             self.releaf_stale_children(key);
-        }
-        if redisplayed && self.buttons.is_some() {
-            // A button box is sized by a rule its parent's display selects.
-            let child_count = self.job.tree().children(key).len();
-            for idx in 0..child_count {
-                let child = self.job.tree().children(key)[idx];
-                let slot = self.key_to_slot.find(&child);
-                let button = slot.and_then(|slot| self.nodes.find(&slot_key(*slot)));
-                if button.is_some_and(|meta| meta.kind == LayoutKind::ButtonBox) {
-                    let style = self.job.tree().style(child).clone();
-                    self.update_button_registration(child, LayoutKind::ButtonBox, &style);
-                    self.job.mark_dirty(child);
-                }
-            }
         }
         if switched {
             self.switch_paragraph(id, key, kind, style)?;
@@ -1062,7 +1058,8 @@ impl LayoutDriver for CoreLayoutDriver {
         let Some(meta) = self.nodes.find(&slot_key(id)) else {
             return Ok(false);
         };
-        let measured = exact_core::style_ir::ANDROID_IMAGE_SIZES || meta.is_caption;
+        let symbol = |source: &str| source.starts_with("symbol:");
+        let measured = meta.is_caption || symbol(source) || symbol(&meta.text);
         if !measured || meta.kind != LayoutKind::Image || &*meta.text == source {
             return Ok(false);
         }
@@ -1073,6 +1070,7 @@ impl LayoutDriver for CoreLayoutDriver {
             Some(key) => self.refresh_leaf(id, key),
             None => self.mark_button_dirty(id),
         }
+        self.restyle_slot(id)?;
         Ok(true)
     }
 
@@ -1271,9 +1269,11 @@ impl LayoutDriver for CoreLayoutDriver {
             return Ok(());
         };
         if meta.parent.is_some() {
-            // A promoted top-layer child already had its own solver viewport.
+            // A promoted top-layer child already had its own solver viewport. Its place was
+            // told from the boxes around it, which can go without a box laid out anew.
             self.save_meta(id);
             self.nodes.find_mut(&slot_key(id)).unwrap().parent = None;
+            self.releafed.push(id);
         } else if meta.root_space() == Some(space) {
             return Ok(());
         }

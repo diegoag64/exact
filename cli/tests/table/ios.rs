@@ -886,7 +886,7 @@ pub(super) const ACCOUNT: Files = &[
 ];
 
 #[test]
-fn passkeys_answer_on_apple_hosts_and_the_web() {
+fn passkeys_answer_on_apple_hosts_android_and_the_web() {
     fn says(op: &str, files: Files, correction: &str) {
         let (out, _) = run(op, files);
         assert!(
@@ -903,14 +903,16 @@ fn passkeys_answer_on_apple_hosts_and_the_web() {
         ("exact check ios", ACCOUNT),
         ("exact check macos", ACCOUNT),
         ("exact check web", ACCOUNT),
-        // A page belongs to its own domain.
+        ("exact check android", ACCOUNT),
+        // Only an Apple app names its domain.
         ("exact check web", &page),
+        ("exact check android", &page),
         ("exact test", ACCOUNT),
     ] {
         let (out, _) = run(op, files);
         assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
     }
-    for host in ["android", "linux", "windows"] {
+    for host in ["linux", "windows"] {
         let op = format!("exact check {host}");
         says(&op, ACCOUNT, "Offer another way to sign in");
     }

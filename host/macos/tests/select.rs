@@ -358,9 +358,11 @@ fn only_an_inspector_plan_links_the_native_split() {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let single = source.replace(r#" navigationSplit="split""#, "");
     for (source, inspector, scroll) in [
         (source, true, true),
         (plain.as_str(), false, true),
+        (single.as_str(), false, true),
         (static_panel.as_str(), true, false),
     ] {
         let plan = contract::compile(source).unwrap();
@@ -1246,9 +1248,14 @@ component Tab(add: action()):
     ] {
         check(&page, false);
     }
-    let search = r#"input type="search" value=q input=find aria-label="Find""#;
-    let search = page(&format!("h1 \"A\"\n{search}"));
-    assert!(check(&search, true).header_search);
+    let field = r#"input type="search" value=q input=find aria-label="Find""#;
+    let search = page(&format!("h1 \"A\"\n{field}"));
+    let selected = check(&search, true);
+    assert!(selected.header_search && !selected.search_menu);
+    let recent = r#"button "Clear" -exact-menu="separator search" press=go"#;
+    let recent = page(&format!("h1 \"A\"\n{field}\n{recent}"));
+    let selected = check(&recent, true);
+    assert!(selected.search_menu && !selected.status_items && !selected.dock);
     check(&search.replace(" navigationKey=\"1\"", ""), false);
     check(
         &search.replace("value=q", "value=q display=\"none\""),

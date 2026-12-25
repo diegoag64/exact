@@ -249,18 +249,11 @@ pub(crate) fn framed_candidate<'a>(
 /// The calls that a shared body needs, where `nested` tells that another shared body calls it.
 /// An `if` at the root adds a region to the body, and an app that shares nothing else links the
 /// engine's component code for it, so a few small calls do not repay it.
-pub(crate) fn min_uses(file: &contract_syntax::File, name: &str, nested: bool) -> usize {
-    let conditional = |c: &Component| root_element_tag(&c.view) == Some("if");
-    if file
-        .components
-        .iter()
-        .any(|c| c.name == name && conditional(c))
-    {
-        4
-    } else if nested {
-        1
-    } else {
-        2
+pub(crate) fn min_uses(c: &Component, nested: bool) -> usize {
+    match root_element_tag(&c.view) {
+        Some("if") => 4,
+        _ if nested => 1,
+        _ => 2,
     }
 }
 

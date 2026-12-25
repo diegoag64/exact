@@ -114,6 +114,19 @@ pub fn app_http(ibc: Option<&[u8]>) -> bool {
     ibc.is_some_and(|bytes| exact_js_ibex::fetch_grants(bytes).is_ok_and(|lines| !lines.is_empty()))
 }
 
+/// `HttpSender.swift` calls the installer. An app that sends no file gets the empty one.
+pub const APP_UPLOAD_STUB: &str =
+    "@inline(__always) func installIbexUpload(_ worker: UnsafeMutableRawPointer) {}\n";
+pub const APP_UPLOAD_HEADER: &str = "void exact_http_upload_install(void *, int32_t (*)(const uint8_t *, size_t), void *(*)(const uint8_t *, size_t, int32_t, uint64_t, uint64_t, const void *, bool (*)(const void *, uint8_t, uint16_t, const uint8_t *, size_t)));\n";
+
+/// The TypeScript build keeps an `fs.read` line only for a bundle that names `exactBodyFrom`.
+pub fn app_upload(ibc: Option<&[u8]>) -> bool {
+    ibc.is_some_and(|bytes| {
+        exact_js_ibex::fetch_grants(bytes)
+            .is_ok_and(|lines| lines.iter().any(|line| line.starts_with("fs.read ")))
+    })
+}
+
 mod products;
 pub(crate) use products::build_preparing;
 use products::{app_product, app_product_at};
@@ -184,7 +197,7 @@ enum BuildAction<'a> {
     },
     /// Report the Swift that a build would compile, and stop there.
     #[cfg(test)]
-    ListSwift(core_product::Own, &'a mut prebuilt_reader_tests::Linked),
+    ListSwift(&'a BuildAction<'a>, &'a mut prebuilt_reader_tests::Linked),
     LinkImageFieldProbe,
     LinkScrollOnlyAutomationSeed,
     RecordSwift {
@@ -281,7 +294,9 @@ fn build_at(
     let live = own.module_host || resident.is_some_and(|(_, _, recipe)| recipe.live);
     let ibex_carrier = live || origin.is_none() && app_bytecode.is_some();
     let app_http = live || ibex_carrier && app_http(app_bytecode.as_deref());
+    let app_upload = live || app_http && app_upload(app_bytecode.as_deref());
     own.config.app_http = app_http;
+    own.config.app_upload = app_upload;
     let (dedicated, mut session_archive) = own.select_session_archive(
         compiled.as_ref().map(|((plan, _), _, _)| plan),
         origin.is_some() || resident.is_some() || !standalone_drawers.is_empty(),
@@ -290,6 +305,7 @@ fn build_at(
     );
     if let Some(archive) = &mut session_archive {
         archive.app_http = app_http;
+        archive.app_upload = app_upload;
     }
     let archive_root = if unpublished || dedicated || session_archive.is_some() {
         root().join("target/skelios")
@@ -380,6 +396,7 @@ fn build_at(
             canvas::Host::Standalone {
                 ibex_carrier,
                 app_http,
+                app_upload,
             },
             false,
             plan,
@@ -500,6 +517,7 @@ fn build_at(
             .map_err(|(_, message)| Failure::check(message))?;
         own.config.modal_blur = commands.link_modal_blur(flags.dialog_commands, &mut sources);
         own.config.share_html = commands.share_html;
+        own.config.reveal_results = commands.reveal_results;
         hooks.field = commands.field;
         keyboard_host = hooks.field || fold_env || hooks.native_views;
         own.config.field_length = origin.is_none() && enabled(selection::field_length);
@@ -524,6 +542,7 @@ fn build_at(
         let selection_actions = hooks.field && enabled(selection::selection_actions);
         sources.swift(selection_actions, "scene/ActionButtons");
         sources.swift(selection_actions, "selection/SelectionActions");
+        hooks.smart_typing = hooks.field && enabled(selection::smart_typing);
         own.config.composition = hooks.field
             && captured_inputs::add_composition_sources(&mut sources, &plan, reloadable);
         flags.field_policy = own.config.field_length || enabled(selection::field_policy);
@@ -583,6 +602,7 @@ fn build_at(
                 || own.config.playback.audio_reports
                 || own.config.playback.video_reports
                 || own.config.playback.picture
+                || own.config.reveal_results
                 || input_controls,
         );
         let markdown = swift_hooks::markdown_source(&plan, textarea, reloadable);
@@ -677,7 +697,7 @@ fn build_at(
                 clock,
                 scroll || reports,
                 companion,
-                hooks.needs_shown_input(dialogs.is_some()),
+                hooks.needs_shown_input(dialogs.is_some() || own.config.reveal_results),
             )
         };
         // Swift must pass a registry to every general archive, including a literal
@@ -746,6 +766,7 @@ fn build_at(
             development,
             ibex_carrier,
             app_http,
+            app_upload,
             account_view: account,
             ..hooks
         };
@@ -911,7 +932,10 @@ fn build_at(
             header += &image_header;
             registry += &image_swift;
         }
-        sources.swift(images || media, "image-pipeline/ExactAppFiles");
+        sources.swift(
+            images || media || app_upload,
+            "image-pipeline/ExactAppFiles",
+        );
         if images {
             images::attach_sources(&mut sources, image_events.any());
         }

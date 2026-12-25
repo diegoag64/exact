@@ -182,9 +182,18 @@ fn literal(text: &str, span: Span) -> Result<[Expr; 3], String> {
     Ok(rows)
 }
 
+/// The `scale` row's value: a number when one factor sets both axes.
+fn factors(x: f64, y: f64, span: Span) -> Expr {
+    if x == y {
+        Expr::Number(x, span)
+    } else {
+        Expr::Str(format!("{x} {y}"), span)
+    }
+}
+
 /// A function as its row's index and value. The row's own parser reads a
-/// length or an angle when the row lowers; a number is read here, since
-/// `scale(x, y)` must be one factor and the `scale` row is a number.
+/// length or an angle when the row lowers. Factors are read here, since a
+/// function separates them with a comma and the `scale` row with a space.
 fn function(name: &str, text: &str, span: Span) -> Result<(usize, Expr), String> {
     // The rows separate values with spaces. Passing `10px 5px` through
     // as one argument to `translateX` would move the box on both axes.
@@ -198,7 +207,7 @@ fn function(name: &str, text: &str, span: Span) -> Result<(usize, Expr), String>
     let takes =
         |expected: &str| format!("`{name}({text})` is invalid. `{name}(…)` takes {expected}");
     let lower = name.to_ascii_lowercase();
-    let one_factor = |a: &str| -> Result<f64, String> {
+    let factor = |a: &str| -> Result<f64, String> {
         let (n, k) = match a.strip_suffix('%') {
             Some(n) => (n, 0.01),
             None => (a, 1.0),
@@ -220,31 +229,22 @@ fn function(name: &str, text: &str, span: Span) -> Result<(usize, Expr), String>
         ("translatex" | "translatey", _) => return Err(takes("one length or percentage")),
         ("rotate" | "rotatez", [a]) => (1, Expr::Str((*a).into(), span)),
         ("rotate" | "rotatez", _) => return Err(takes("one angle")),
-        ("scale", [n]) => (2, Expr::Number(one_factor(n)?, span)),
-        ("scale", [x, y]) => {
-            let (x, y) = (one_factor(x)?, one_factor(y)?);
-            if x != y {
-                return Err(format!(
-                    "`scale({}, {})` scales the axes differently; the `scale` row is one factor for both",
-                    args[0], args[1]
-                ));
-            }
-            (2, Expr::Number(x, span))
-        }
+        ("scale", [n]) => (2, factors(factor(n)?, factor(n)?, span)),
+        ("scale", [x, y]) => (2, factors(factor(x)?, factor(y)?, span)),
+        ("scalex", [x]) => (2, factors(factor(x)?, 1.0, span)),
+        ("scaley", [y]) => (2, factors(1.0, factor(y)?, span)),
         ("scale", _) => {
-            return Err(takes(
-                "one or two equal factors, with a comma between arguments",
-            ))
+            return Err(takes("one or two factors, with a comma between arguments"));
         }
-        ("scalex" | "scaley" | "scalez" | "scale3d", _) => {
-            return Err(format!(
-                "`{name}(…)` scales one axis; the `scale` row is one factor for both"
-            ));
-        }
+        ("scalex" | "scaley", _) => return Err(takes("one factor")),
         ("matrix" | "matrix3d" | "skew" | "skewx" | "skewy", _) => {
             return Err(format!("`{name}(…)` has no individual property"));
         }
-        ("translatez" | "translate3d" | "rotatex" | "rotatey" | "rotate3d" | "perspective", _) => {
+        (
+            "translatez" | "translate3d" | "scalez" | "scale3d" | "rotatex" | "rotatey"
+            | "rotate3d" | "perspective",
+            _,
+        ) => {
             return Err(format!("`{name}(…)` is a 3D function"));
         }
         _ => return Err(format!("`{name}(…)` is not a transform function")),

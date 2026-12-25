@@ -347,6 +347,7 @@ extension SessionView {
           gates.formUnion(snapshot.subtree(changedEntries))
         }
       }
+      applyRouteSources(self, revision)
       syncControllerMargins(self, revision, navChanged)
       #if BACK_GUARDS
         if backGuardsActive { applyBackGuards(revision.entries) }
@@ -1394,6 +1395,7 @@ private func applyTransformOnlyHook(_: some UIView, _: SceneRevision, _: UInt64,
   false
 }
 private func applyTransformDeltaHook(_: some UIView, _: SceneRevision) {}
+private func applyRouteSources(_: some UIView, _: SceneRevision) {}
 private func syncTransformHook(_: some UIView, _: UInt32) {}
 private func retireTransformHook(_: some UIView, _: UInt32) {}
 private func scrollEdgeFaceHook(_: some UIView, _: UInt32) {}

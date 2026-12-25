@@ -294,7 +294,7 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
                 return err(
                     "route-split-modal",
                     format!(
-                        "`split` on route `{}` cannot be combined with `modal`, `fullscreen`, `modal-on-compact`, or `notfound`",
+                        "`split` on route `{}` cannot be combined with `modal`, `fullscreen`, `modal-on-compact`, `inspector`, or `notfound`",
                         row.name
                     ),
                     row.span,

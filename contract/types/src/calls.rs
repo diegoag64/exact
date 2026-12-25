@@ -375,7 +375,18 @@ pub(super) fn called_for_value(stmt: &Stmt, scope: &Scope, shapes: &Shapes) -> O
             Vec::new()
         }
         Stmt::Send { args, .. } | Stmt::Command { args, .. } => {
-            args.iter().chain(stmt.send_key()).collect()
+            let mut values = Vec::new();
+            for arg in args.iter().chain(stmt.send_key()) {
+                match arg {
+                    // A reveal runs the named action later. Its arguments are values now.
+                    Expr::NamedArg(n, callee, _) if n == "then" => match &**callee {
+                        Expr::Call(_, held, _) => values.extend(held),
+                        other => values.push(other),
+                    },
+                    _ => values.push(arg),
+                }
+            }
+            values
         }
         Stmt::Call { .. } | Stmt::Refresh { .. } | Stmt::More { .. } | Stmt::Retry { .. } => {
             Vec::new()

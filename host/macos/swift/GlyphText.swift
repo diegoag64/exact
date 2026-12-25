@@ -301,7 +301,7 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacBorderSurface, 
   }
 
   override func accessibilityFrame(for range: NSRange) -> NSRect {
-    guard let window, let bytes = glyphRange(range) else { return .zero }
+    guard valueName == nil, let window, let bytes = glyphRange(range) else { return .zero }
     let rect = document.selectionRects(for: bytes).reduce(CGRect.null) { $0.union($1) }
     guard !rect.isEmpty else { return .zero }
     return window.convertToScreen(convert(rect, to: nil))
@@ -309,7 +309,7 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacBorderSurface, 
 
   override func accessibilityRange(for point: NSPoint) -> NSRange {
     let missing = NSRange(location: NSNotFound, length: 0)
-    guard let window else { return missing }
+    guard valueName == nil, let window else { return missing }
     let local = convert(window.convertPoint(fromScreen: point), from: nil)
     guard
       let line = decodedLines.first(where: {
@@ -332,8 +332,12 @@ final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacBorderSurface, 
     return NSRange(location: start, length: offset(hit.end) - start)
   }
 
-  override func accessibilityValue() -> Any? { sourceText }
-  override func accessibilityLabel() -> String? { sourceText }
+  // A name replaces the value, so no range can count in it.
+  private var valueName: String? { macName(super.accessibilityValue() as? String) }
+  override func accessibilityValue() -> Any? { valueName ?? sourceText }
+  override func accessibilityLabel() -> String? {
+    macName(super.accessibilityLabel()) ?? sourceText
+  }
 }
 
 extension MacGlyphTextView: MacReadingText {

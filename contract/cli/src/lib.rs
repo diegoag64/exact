@@ -43,7 +43,7 @@ mod formatting;
 pub use formatting::format_source_at;
 #[doc(hidden)]
 pub mod testing;
-pub use excerpt::{cap_diagnostics, excerpt};
+pub use excerpt::cap_diagnostics;
 mod declaration;
 /// A faced tool's signature and digest (LLP 1133.023 D8).
 pub mod faces;
@@ -59,7 +59,7 @@ pub mod lean;
 pub use exact_module_schema::local::{
     app_owned as app_owned_module, linked::module as module_folder, test_permission,
 };
-pub use lowered::{compile_native, compile_path_for_authored_test};
+pub use lowered::{answers_in_tests, compile_native, compile_path_for_authored_test};
 mod lowered;
 use lowered::{
     compile_file_inline, compile_file_once, compile_loaded, compile_path_warned,

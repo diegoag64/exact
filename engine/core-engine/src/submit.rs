@@ -950,8 +950,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     return Err(Verdict::Dropped);
                 }
                 // Only handler events require an interactive target. Intrinsic size
-                // validates the displayed native view at delivery.
-                if *kind == NativeEvent::IntrinsicSize {
+                // validates the displayed native view at delivery. A ticket names the
+                // reveal that ended.
+                if matches!(*kind, NativeEvent::IntrinsicSize | NativeEvent::RevealEnd) {
                     return Ok(*input);
                 }
                 if let Some(_id) = self.navigable(target, *kind) {

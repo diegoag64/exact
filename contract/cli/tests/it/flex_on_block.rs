@@ -144,6 +144,7 @@ fn multicol_exemptions_follow_the_winning_count_and_width() {
     let properties = ["justify-content", "gap", "row-gap", "column-gap"];
     for (style, inline, multicol) in [
         ("", "column-count=\"auto\"", false),
+        ("", "column-count=\"AUTO\"", false),
         ("", "column-width=\"auto\"", false),
         ("", "column-width=\"Auto\"", false),
         ("", r#"column-width=" \tAuTo\u{c}\u{d}\n""#, false),

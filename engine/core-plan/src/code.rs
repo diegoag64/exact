@@ -69,6 +69,8 @@ pub fn native_action_entries(
     plan: &exact_plan::Plan,
 ) -> impl Iterator<Item = exact_plan::ActionsId> + '_ {
     let mut seen = alloc::collections::BTreeSet::new();
+    let reveals = crate::REVEAL_RESULTS.then_some(plan).into_iter();
+    let reveals = reveals.map(exact_plan::Plan::reveal_actions);
     plan.handlers
         .iter()
         .map(|h| h.action)
@@ -79,6 +81,7 @@ pub fn native_action_entries(
         .chain(plan.sequences.iter().filter_map(|s| s.ended))
         .chain(plan.mutations.iter().filter_map(|m| m.then))
         .chain(plan.mutation_failures.iter().map(|m| m.action))
+        .chain(reveals.flatten())
         .filter(move |action| seen.insert(*action))
 }
 

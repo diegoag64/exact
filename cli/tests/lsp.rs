@@ -371,12 +371,12 @@ fn ten_corpus_files_match_check_json() {
         "canvas",
         "empty-list",
         "grouped-touch",
-        "inline-image",
         "list-construction",
         "lists",
         "motion",
         "now-screen",
         "search",
+        "tabs",
     ] {
         let file = fixtures.join(format!("{name}.contract"));
         let src = std::fs::read_to_string(&file).unwrap();

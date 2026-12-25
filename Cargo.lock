@@ -1593,6 +1593,7 @@ dependencies = [
  "exact-pkg-location",
  "exact-pkg-media",
  "exact-pkg-notifications",
+ "exact-pkg-passkeys",
  "exact-plan",
  "exact-schema",
  "exact-toolchain-api",

@@ -221,6 +221,44 @@ fn seeded_mouse_press_undoes_scroll_and_transforms_before_subtracting_the_border
     assert_eq!(scene.row::<Text>(point).unwrap().1, "0,0 @ 0,0");
 }
 
+#[cfg(all(exact_native, not(exact_core_no_std)))]
+#[test]
+fn a_mouse_press_undoes_each_axis_of_a_scale() {
+    let source = r#"component App:
+  state point = ""
+  action mark(e: MouseEvent):
+    point = `${round(e.offsetX)},${round(e.offsetY)}`
+  view:
+    column:
+      button "Chart" appearance="none" width=100 height=60 scale="1 0.5" testId="chart" press=mark
+      text point testId="point"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut inputs = host(VIEWPORT);
+    inputs.column = exact_core_plan::StyleColumn::Ios;
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, inputs).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    present(&mut engine, &mut scene);
+    let node = find(&mut engine, "chart").unwrap();
+    let point = find(&mut engine, "point").unwrap();
+    // The box is drawn 30 points high about (50, 30).
+    for (y, offset) in [(30., "20,30"), (16., "20,2"), (44., "20,58")] {
+        engine.post(Event::MousePress {
+            node,
+            release: exact_engine_api::MouseRelease {
+                client: [20., y],
+                border: None,
+                modifiers: 0,
+                detail: 1,
+            },
+        });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        present(&mut engine, &mut scene);
+        assert_eq!(scene.row::<Text>(point).unwrap().1, offset);
+    }
+}
+
 #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
 #[test]
 fn a_key_says_whether_its_handlers_prevented_the_editors_action() {

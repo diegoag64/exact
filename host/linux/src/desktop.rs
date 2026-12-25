@@ -54,6 +54,8 @@ pub mod regions;
 mod reorder;
 mod scroll;
 mod text;
+#[cfg(feature = "tray")]
+mod tray;
 #[cfg(feature = "signed-updates")]
 pub mod updates;
 mod vector;
@@ -148,6 +150,8 @@ struct WindowState {
     commands: Option<commands::Menus>,
     #[cfg(feature = "commands")]
     workspace: Option<workspace::Workspace>,
+    #[cfg(feature = "tray")]
+    tray: Option<tray::Tray>,
     gesture: Option<Gesture>,
     reorder: Option<reorder::Update>,
     receipt: Rc<Cell<Receipt>>,
@@ -576,6 +580,10 @@ impl WindowState {
         let receipt = receipt.filter(|_| ground.can_present());
         ground.pending.set(receipt);
         self.ground.queue_draw();
+        #[cfg(feature = "tray")]
+        if let Some(tray) = &mut self.tray {
+            tray.update(frame.status, frame.receipt.id);
+        }
         if frame.expedite {
             native::draw_input(self.window.upcast_ref());
         }
@@ -593,248 +601,14 @@ pub use origin::run_product as run_origin;
 #[cfg(all(feature = "origin", feature = "script"))]
 pub use origin::run_script_product as run_origin_script;
 
-#[cfg(feature = "sends")]
-pub fn run_sends() -> Result<(), String> {
-    let provider = api::Provider::Sends;
-    let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
-        return Ok(());
-    };
-    let (app, plan) = bundle.decode(api::decode_for::<false>)?;
-    entry.check(&plan)?;
-    if provider != app.provider(&plan) || (dev && !app.dev) {
-        return Err("wrong Linux host or launch mode".into());
-    }
-    let catalogue = vector::decode(&app)?;
-    let options = Options::single(&app, &plan, entry, dev);
-    with_sends(app, plan, (), catalogue, options)
-}
-
-#[cfg(feature = "sends")]
-fn with_sends(
-    app: api::App,
-    plan: exact_plan::Plan,
-    calls: impl crate::Calls + Send + 'static,
-    catalogue: vector::Catalogue,
-    mut options: Options,
-) -> Result<(), String> {
-    let (sender, notices) = unbounded();
-    options.drain_on_close = true;
-    options.notices = Some(notices);
-    let name = app.name.clone();
-    let start = worker::work::<false, _, _>(plan, false, catalogue, move |plan| {
-        let path = data_dir(&app)?.join("submissions");
-        let http = crate::sends::Service::open(&path, plan)?.window(
-            1,
-            move |notice| {
-                let _ = sender.unbounded_send(notice);
-            },
-            std::sync::Arc::default(),
-            || {},
-        )?;
-        Ok((app.images, calls, http))
-    });
-    window(name, options, start)
-}
-
-#[cfg(feature = "queries")]
-pub fn run_queries(provider: api::Provider) -> Result<(), String> {
-    let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
-        return Ok(());
-    };
-    let file = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .with_file_name(api::live::FILE);
-    let (app, plan) = bundle.decode(|data| api::live::decode(data, &file, provider))?;
-    entry.check(&plan)?;
-    if dev && !app.dev {
-        return Err("wrong Linux query launch mode".into());
-    }
-    let catalogue = vector::decode(&app)?;
-    let (calls, supervisor) = crate::live::Queries::start(file)?;
-    let result = facts::resource_window(app, plan, entry, dev, catalogue, calls);
-    supervisor
-        .join()
-        .map_err(|_| "Linux query supervisor failed")?;
-    result
-}
-
+mod start;
 #[cfg(feature = "providers")]
-pub fn run_providers(
-    identity: [u8; 32],
-    release: &[u8],
-    packages: Vec<crate::providers::Package>,
-    factories: &[views::Bindings],
-) -> Result<(), String> {
-    let provider = api::Provider::Providers;
-    let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
-        return Ok(());
-    };
-    let (app, plan) = bundle.decode(|data| api::providers::decode(data, identity))?;
-    entry.check(&plan)?;
-    if dev && !app.dev {
-        return Err("wrong Linux module launch mode".into());
-    }
-    let catalogue = vector::decode(&app)?;
-    let release: exact_module_schema::local::Release =
-        serde_json::from_slice(release).map_err(|e| e.to_string())?;
-    if release.surface.artifact_id != app.id {
-        return Err("Linux module application identity changed".into());
-    }
-    let schemas = packages.iter().map(|p| &p.schema).collect::<Vec<_>>();
-    let grants = exact_module_door::SessionGrants {
-        capabilities: release.linux_capabilities(&schemas)?,
-        ..Default::default()
-    };
-    let mut calls = crate::providers::Services::start(
-        &plan,
-        packages,
-        grants,
-        data_dir(&app).ok().as_deref(),
-        exact_module_schema::Target::Linux,
-    )?;
-    let views = views::Registry::bind(&plan, &calls, factories)?;
-    if cfg!(feature = "clipboard") != exact_core_plan::clipboard_writer_required(&plan) {
-        return Err("Linux clipboard writer and application disagree".into());
-    }
-    let editors = editor::Inbox::connect(&mut calls, factories, &views)?;
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify")) {
-        return Ok(());
-    }
-    #[cfg(feature = "notifications")]
-    let (receiver, entry) = {
-        let mut entry = entry;
-        let service = std::env::args_os().nth(1).is_some_and(|s| s == "--dbus");
-        let receiver = if exact_module_schema::local::routed_reminders(&plan) {
-            let Some(receiver) = reminders::Receiver::register(&app, &plan, &mut entry, service)?
-            else {
-                return Ok(());
-            };
-            Some(receiver)
-        } else if service {
-            return Err("D-Bus activation requires a reminder with tapUrl.".into());
-        } else {
-            None
-        };
-        (receiver, entry)
-    };
-    #[cfg(all(
-        feature = "notifications",
-        any(feature = "origin", feature = "commands")
-    ))]
-    let commands =
-        api::providers::ReminderLinks::for_app(&app, &plan).is_some_and(|row| row.commands());
-    #[cfg(all(feature = "notifications", any(feature = "origin", feature = "script")))]
-    if let Some(api::Payload::Providers(data)) = &app.payload {
-        #[cfg(feature = "script")]
-        if let Some(code) = &data.module {
-            calls.application = Some(script::Worker::open(plan.clone(), code.clone(), None)?);
-        }
-        #[cfg(feature = "origin")]
-        if let Some(envelope) = data.envelope()? {
-            let mut options = Options::collection(commands, &plan, dev);
-            options.entry = entry;
-            options.hint_delays = app.hint_delays;
-            options.editors = editors;
-            options.reminders = receiver;
-            return window(app.name.clone(), options, move |font, channels| {
-                origin::run(
-                    data_dir(&app)?,
-                    app,
-                    envelope,
-                    catalogue,
-                    font,
-                    channels,
-                    dev,
-                    Some(calls),
-                )
-            });
-        }
-    }
-    use api::providers::Transport;
-    let options = Options {
-        settings: settings::open(&plan, || data_dir(&app)),
-        #[cfg(feature = "notifications")]
-        reminders: receiver,
-        #[cfg(all(feature = "notifications", feature = "commands"))]
-        commands: commands.then(|| commands::Policy::read(&plan)),
-        views,
-        editors,
-        entry,
-        dev,
-        hint_delays: app.hint_delays,
-        ..Default::default()
-    };
-    match api::providers::transport(&app, &plan) {
-        Transport::Offline => {
-            let start = worker::work::<false, _, _>(plan, false, catalogue, move |_| {
-                Ok((app.images, calls, ()))
-            });
-            window(app.name, options, start)
-        }
-        #[cfg(feature = "reads")]
-        Transport::Reads => {
-            let start = worker::work::<false, _, _>(plan, false, catalogue, move |_| {
-                let reads = crate::reads::Reads::open()?;
-                Ok((app.images, calls, reads))
-            });
-            window(app.name, options, start)
-        }
-        #[cfg(feature = "sends")]
-        Transport::Sends => with_sends(app, plan, calls, catalogue, options),
-        #[cfg(not(feature = "sends"))]
-        _ => Err("Linux module presenter lacks the required HTTP transport".into()),
-    }
-}
-
-pub fn run<const MOTION: bool, H: Http + 'static>(
-    provider: api::Provider,
-    open: impl FnOnce(&api::App) -> Result<H, String> + Send + 'static,
-) -> Result<(), String> {
-    let Some((bundle, dev, entry)) = package_for::<MOTION>(provider)? else {
-        return Ok(());
-    };
-    let (app, plan) = bundle.open::<MOTION>(provider, dev, &entry)?;
-    #[cfg(feature = "commands")]
-    if provider.base() == api::Provider::Commands {
-        return windows::run::<MOTION, _>(app, plan, entry, dev, |_| Ok(()));
-    }
-    show::<MOTION, H>(app, plan, entry, dev, open)
-}
-
-/// Embed the presenter around an in-process application and its own
-/// provider. Installed executables enter through `run` and validate the package.
-pub fn present<H: Http + 'static>(
-    app: api::App,
-    plan: exact_plan::Plan,
-    dev: bool,
-    open: impl FnOnce(&api::App) -> Result<H, String> + Send + 'static,
-) -> Result<(), String> {
-    show::<false, H>(app, plan, LaunchUrl::default(), dev, open)
-}
-
-fn show<const MOTION: bool, H: Http + 'static>(
-    app: api::App,
-    plan: exact_plan::Plan,
-    entry: LaunchUrl,
-    dev: bool,
-    open: impl FnOnce(&api::App) -> Result<H, String> + Send + 'static,
-) -> Result<(), String> {
-    let catalogue = vector::decode(&app)?;
-    let mut options = Options::single(&app, &plan, entry, dev);
-    options.motion::<MOTION>(&plan);
-    #[cfg(feature = "wayland-desktop")]
-    if direct::try_root::<MOTION>(&options.entry, dev) {
-        options.prepare_direct(&plan, &app.id);
-        let id = options.direct_id.as_ref();
-        options.first = id.and_then(|_| direct::First::lower(&plan));
-    }
-    let name = app.name.clone();
-    let start = worker::work::<MOTION, _, H>(plan, options.reorder, catalogue, move |_| {
-        let http = open(&app)?;
-        Ok((app.images, (), http))
-    });
-    window(name, options, start)
-}
+pub use start::run_providers;
+#[cfg(feature = "queries")]
+pub use start::run_queries;
+#[cfg(feature = "sends")]
+pub use start::run_sends;
+pub use start::{present, run};
 
 #[derive(Default)]
 struct Options {
@@ -890,6 +664,8 @@ struct Options {
     game: Option<(world::Transport, Sender<world::Prompt>)>,
     #[cfg(feature = "commands")]
     commands: Option<commands::Policy>,
+    #[cfg(feature = "tray")]
+    tray: Option<tray::Spec>,
 }
 
 impl Options {
@@ -979,11 +755,11 @@ async fn session(
     #[cfg(feature = "world-trial")]
     let game = options.game;
     #[cfg(feature = "commands")]
-    let (window, input, events, port) = match options.member {
-        Some(group) => (group.window, group.input, group.events, Some(group.port)),
+    let (window, input, events, port, kept) = match options.member {
+        Some(m) => (m.window, m.input, m.events, Some(m.port), m.kept),
         None => {
             let (input, events) = mpsc::channel();
-            (new_window(&name), input, events, None)
+            (new_window(&name), input, events, None, Rc::default())
         }
     };
     #[cfg(not(feature = "commands"))]
@@ -1115,6 +891,25 @@ async fn session(
             let _ = tx.send(Action::Active(w.is_active()));
         });
     }
+    #[cfg(all(feature = "commands", not(feature = "tray")))]
+    drop(kept);
+    // Before the handler that closes the window, so that this one can hide it.
+    #[cfg(feature = "tray")]
+    let tray = options.tray.zip(port.as_ref()).map(|(spec, port)| {
+        let (ground, tx) = (ground.downgrade(), input.clone());
+        let skip_paint = move |receipt: Option<u64>| {
+            let Some(ground) = ground.upgrade() else {
+                return;
+            };
+            let pending = &ground.imp().pending;
+            if receipt.is_none_or(|id| pending.get() == Some(id)) {
+                if let Some(id) = pending.take() {
+                    let _ = tx.send(Action::Presented(id));
+                }
+            }
+        };
+        tray::Tray::new(&window, input.clone(), spec, kept, port.quit(), skip_paint)
+    });
     // A pending kinetic scroll can still ask for its frame clock in the
     // same main-loop iteration. Keep the window mapped until the loop exits.
     window.connect_close_request(move |_| {
@@ -1167,6 +962,8 @@ async fn session(
         projected,
         #[cfg(feature = "commands")]
         workspace,
+        #[cfg(feature = "tray")]
+        tray,
         #[cfg(feature = "transfers")]
         transfers: drag::Controller::new(&root, input.clone(), options.photos),
         #[cfg(feature = "commands")]
@@ -1307,6 +1104,17 @@ async fn session(
                 break Ok(());
             }
             let _ = state.input.send(Action::Retry(prompt.id));
+            continue;
+        }
+        #[cfg(feature = "tray")]
+        if let Either::Right((
+            Some(Ok(Frame {
+                asked: Some(show), ..
+            })),
+            _,
+        )) = &event
+        {
+            tray::ask(state.tray.as_ref(), *show);
             continue;
         }
         // The worker needs its viewport before it can accept preference changes.

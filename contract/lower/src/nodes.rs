@@ -714,6 +714,7 @@ impl Lowerer<'_> {
             parent_tag,
             expanded,
             children,
+            *span,
             scope,
             locals,
             &mut bindings,

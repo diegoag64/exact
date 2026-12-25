@@ -1189,8 +1189,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         );
         let role = authored.unwrap_or(default_role as u32);
         if authored.is_some() || state.0 != 0 {
-            if helpers::custom_radio_group::<SELECT>(role, row) {
-                state.0 |= exact_scene::state::CUSTOMRADIOGROUP;
+            if helpers::custom_segments::<SELECT>(role, row) {
+                state.0 |= exact_scene::state::CUSTOMSEGMENTS;
             }
             side(
                 sides,

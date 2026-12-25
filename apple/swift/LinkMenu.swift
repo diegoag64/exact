@@ -1,7 +1,10 @@
 import UIKit
 
-/// `ContextClick` replaces this for an app whose action takes the event.
-@MainActor private func linkContext(_: SessionView, _: some UIInteraction) -> String { "" }
+/// `ContextClick` replaces this for an app whose action takes the event, or that has an action on
+/// another element.
+@MainActor private func linkContext(_: SessionView, _: some UIInteraction, _: CGPoint)
+  -> (UInt32, String)?
+{ nil }
 
 @MainActor
 final class LinkMenu: UIContextMenuInteraction {
@@ -34,7 +37,7 @@ final class LinkMenu: UIContextMenuInteraction {
     func copy(with zone: NSZone? = nil) -> Any { self }
   }
 
-  func opening(_ host: SessionView) -> (id: PreviewID, provider: Provider)? {
+  func opening(_ host: SessionView, _ point: CGPoint) -> (id: PreviewID, provider: Provider)? {
     guard let scene = host.snapshot, let menu = source(host) else { return nil }
     let before = scene.header
     let destination = scene.hrefValue(id)
@@ -50,8 +53,9 @@ final class LinkMenu: UIContextMenuInteraction {
     }
     let provider: Provider = { [weak host, weak self] complete in
       guard let host, let self, let current = host.snapshot, host.acknowledgement == nil,
-        valid(current), let target = current.nativeTarget(self.id),
-        host.postNativeInput(target, .contextmenu, value: linkContext(host, self))
+        valid(current), case (let aim, let value) = linkContext(host, self, point) ?? (self.id, ""),
+        let target = current.nativeTarget(aim),
+        host.postNativeInput(target, .contextmenu, value: value)
       else { return complete([]) }
       // A repeated aim may succeed without changing any row.
       host.runPosted(shown: true, immediately: host.canResolveMenuNow) { [weak host] delivered in
@@ -158,7 +162,9 @@ extension SessionView: UIContextMenuInteractionDelegate {
   func contextMenuInteraction(
     _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
   ) -> UIContextMenuConfiguration? {
-    guard let link = interaction as? LinkMenu, let opening = link.opening(self) else { return nil }
+    guard let link = interaction as? LinkMenu, let opening = link.opening(self, location) else {
+      return nil
+    }
     let configuration = UIContextMenuConfiguration(identifier: opening.id, previewProvider: nil) {
       [weak self, weak link] _ in
       guard let self, let link else { return nil }

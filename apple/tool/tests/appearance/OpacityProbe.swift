@@ -122,6 +122,7 @@ struct OpacityProbe {
       var row = ExactSceneTransform()
       row.node = 1
       row.scale = 1
+      row.scale_y = 1
       row.transitions = 66
       row.opacity_timing.duration = 4
       row.opacity_timing.curve = curve
@@ -211,6 +212,7 @@ struct OpacityProbe {
       row.node = id
       row.tx = dx
       row.scale = 1
+      row.scale_y = 1
       host.snapshot!.transform = dx == 0 ? nil : row
       var p = ExactScenePosition()
       p.node = id

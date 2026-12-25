@@ -972,6 +972,48 @@ component Disclosure(label: string, expanded: bool):
         }
 
         #[test]
+        #[cfg(feature = "development")]
+        fn a_design_edit_keeps_the_factors_of_repeated_boxes() {
+            let (mut engine, mut scene) = open_ios(
+                r#"component App:
+  state size = 0.5
+  action grow:
+    size = 0.75
+  view:
+    column:
+      button "Grow" press=grow testId="grow"
+      Bar(share=size, name="own")
+      for n in [1, 2] key=n:
+        view width=100 height=60 scale=`${n / 4} ${size}` testId=`row-${n}`
+
+component Bar:
+  props:
+    share: number
+    name: string
+  view:
+    view width=100 height=60 scale=`${share} 1` testId=name
+"#,
+            );
+            let boxes = ["own", "row-1", "row-2"].map(|id| find_by_test_id(&mut engine, id));
+            let shown = |scene: &Snapshot| {
+                boxes.map(|node| {
+                    let (row, _) = scene.row::<exact_scene::Transform>(node).unwrap();
+                    [row.scale, row.scale_y]
+                })
+            };
+            assert_eq!(shown(&scene), [[0.5, 1.], [0.25, 0.5], [0.5, 0.5]]);
+            let plan = engine.plan().encode();
+            engine.replace_design_plan(&plan).unwrap();
+            apply_next(&mut engine, &mut scene);
+            assert_eq!(shown(&scene), [[0.5, 1.], [0.25, 0.5], [0.5, 0.5]]);
+            let grow = find_by_test_id(&mut engine, "grow");
+            assert_eq!(engine.post(Event::Press { node: grow }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+            apply_next(&mut engine, &mut scene);
+            assert_eq!(shown(&scene), [[0.75, 1.], [0.25, 0.75], [0.5, 0.75]]);
+        }
+
+        #[test]
         fn uikit_rotation_keeps_only_the_presenter_for_each_mounted_gesture() {
             let (mut engine, mut scene) = open_ios(
                 r#"component App:

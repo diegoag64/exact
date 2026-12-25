@@ -66,6 +66,11 @@ struct AppReaderPreparation {
   @inline(__always) func close() {}
 }
 "#);
+    swift_sources!(swift; selected.archive_plan.mac_frames => [include_str!("../swift/FrameCommands.swift")] else r#"
+struct MacFrameCommands {
+  @inline(__always) func apply(_ host: SessionView, _ kind: UInt32, _ word: UInt32) {}
+}
+"#);
     const STUB: &str = r#"
 @inline(__always) func macReaderView(_ kind: UInt32, _ old: NSView?) -> NSView? { nil }
 @inline(__always) func closeMacReaders(_ host: SessionView) {}

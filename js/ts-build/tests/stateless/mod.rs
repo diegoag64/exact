@@ -258,3 +258,45 @@ fn browser_exports_replace_only_an_unbundled_default() {
         );
     }
 }
+
+/// The file grant selects the host's file sender, so it travels only with a bundle that can
+/// send a file.
+#[test]
+fn a_file_grant_travels_with_a_bundle_that_sends_a_file() {
+    use exact_js_ts_build::build_with_default_tools;
+    if resolve_tools_or_skip("file grant").is_none() {
+        return;
+    }
+    let app = tempfile::tempdir().unwrap();
+    let req = BuildRequest {
+        app_dir: app.path(),
+        entry_file: "app.ts",
+        contract_dts: "export interface TypeScriptSources { send(path: string): number }",
+        expected_sources: &["send".into()],
+        dep_root: None,
+        grants: Default::default(),
+        mode: BuildMode::Release,
+    };
+    let compiled = |statement: &str| {
+        let source = format!(
+            r#"export const grants = `fs.read app:/tmp
+net.fetch https://api.example.test`;
+import {{ fetch }} from "exact:http";
+export function send(path: string): number {{
+    const url = "https://api.example.test/x";
+    {statement}
+}}"#,
+        );
+        std::fs::write(app.path().join("app.ts"), source).unwrap();
+        let built = build_with_default_tools(&req).unwrap();
+        exact_js_ts_build::compile_to_ibc(&built).unwrap()
+    };
+    let bytes = compiled(r#"return fetch(url, { method: "PUT", body: path }).status;"#);
+    assert!(bytes.ends_with(b"net.fetch https://api.example.test"));
+    let file = compiled(
+        r#"// @ts-expect-error A range counts bytes.
+    fetch(url, { method: "PUT", exactBodyFrom: { path, start: "5" } });
+    return fetch(url, { method: "PUT", exactBodyFrom: { path, start: 5 } }).status;"#,
+    );
+    assert!(file.ends_with(b"net.fetch https://api.example.test\nfs.read app:/tmp"));
+}

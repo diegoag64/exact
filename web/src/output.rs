@@ -491,6 +491,7 @@ fn check_path(kind: &str, url: &str) -> Result<(), Box<Diagnostic>> {
         "404.html"
             | "delivery.js"
             | "delivery.json"
+            | "exact-offline.js"
             | "exact-modules.mjs"
             | "exact-motion.mjs"
             | "exact-preview.mjs"

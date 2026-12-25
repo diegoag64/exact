@@ -119,6 +119,13 @@ fn the_page_scroller_of_the_web_is_an_ordinary_scroller() {
 }
 
 /// Each construct used to be accepted without being performed.
+/// A page that names the element it grows out of opens as usual here.
+#[test]
+fn a_page_with_a_source_is_an_ordinary_page() {
+    let page = view(r#"column navigationKey="1" navigationSource="photo""#);
+    assert_eq!(refused(&page), "");
+}
+
 #[test]
 fn seeded_what_the_window_does_not_perform_is_refused() {
     for (body, reason) in [
@@ -587,6 +594,64 @@ fn seeded_an_app_id_cannot_leave_its_folder() {
         std::fs::write(dir.path().join("app.json"), json.to_string()).unwrap();
         assert!(describe(dir.path(), false).is_err(), "{id}");
     }
+}
+
+#[test]
+fn seeded_a_hint_is_text_that_a_button_names() {
+    let page = |hint: &str| {
+        view(&format!(
+            "button \"Save\" interestfor=\"tip\"\n      {hint}"
+        ))
+    };
+    let text = r#"text "Saves a copy" id="tip" popover="hint""#;
+    for hint in [
+        text,
+        r#"text "Saves a copy" id="tip" popover="manual" role="tooltip" position-area="right""#,
+        "column id=\"tip\" popover=\"hint\" width=200:\n        row:\n          text \"Save\"",
+    ] {
+        assert_eq!(
+            admit(&page(hint), &App::default()).unwrap(),
+            Runner::Standard
+        );
+    }
+    for (hint, reason) in [
+        (
+            "column id=\"tip\" popover=\"hint\":\n        button \"More\"",
+            "Put only `text`",
+        ),
+        (
+            &format!("{text}\n      text \"Other\" id=\"other\" popover=\"hint\""),
+            "only as the menu of a button",
+        ),
+        (
+            &format!("{text}\n      button \"Icon\" -exact-menu=\"status\" popovertarget=\"tip\""),
+            "only as the menu of a button",
+        ),
+    ] {
+        let refused = refused(&page(hint));
+        assert!(refused.contains(reason), "{refused}");
+    }
+    let computed = plan("component App:\n  state right = true\n  view:\n    column:\n      button \"Save\" interestfor=\"tip\"\n      text \"Saves a copy\" id=\"tip\" popover=\"hint\" position-area=(right ? \"right\" : \"left\")\n");
+    assert!(refused(&computed).contains("a literal `position-area`"));
+}
+
+#[test]
+fn seeded_the_delays_of_a_hint_are_in_the_package() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = |tooltips: &str| {
+        let json = format!(r#"{{"app":{{"id":"org.example.hint"}},"web_tooltips":{tooltips}}}"#);
+        std::fs::write(folder.path().join("app.json"), json).unwrap();
+        describe(folder.path(), false)
+    };
+    let slow = app(r#"{"focus_delay_ms":800,"placement":"below"}"#).unwrap();
+    assert_eq!(slow.hints, [None, Some(800)]);
+    let plan = view(
+        "button \"Save\" interestfor=\"tip\"\n      text \"Saves\" id=\"tip\" popover=\"hint\"",
+    );
+    let bytes = encode(&slow, &plan, &Art::default()).unwrap();
+    assert_eq!(decode(&bytes, Runner::Standard).unwrap().0, slow);
+    let found = app(r#"{"hover_delay_ms":-1}"#).unwrap_err();
+    assert!(found.contains("web_tooltips.hover_delay_ms"), "{found}");
 }
 
 #[test]

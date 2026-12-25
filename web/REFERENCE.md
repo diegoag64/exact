@@ -184,6 +184,22 @@ The compressed size is that of Brotli at quality 5, as a server sends it that
 compresses each reply. With `--json`, the numbers are bytes in
 `result.largest_page`. Files that the page loads are not in them.
 
+### Open without a connection
+
+Set `host.web.offline` in `app.json` for an app that people open where there is no signal:
+
+```json
+{"app": {"id": "com.example.field", "name": "Field"}, "host": {"web": {"offline": true}}}
+```
+
+The build then writes a [service worker](https://www.w3.org/TR/service-workers/), `exact-offline.js`, with a list of every file it published. On the first visit, once the page has loaded, the browser stores all of them. After that every route opens and reloads without a connection, and a view from `modules/web` works on its first use.
+
+- **What it needs.** Serve the site over HTTPS from the root of its origin. `http://localhost` works for a trial. The host must send each file as the build wrote it: if it adds to the HTML, that version is not stored. The first visit downloads the whole site, so leave this out for a site with large media.
+- **A new version.** The next visit fetches only the files that changed. The new version is used once every tab and window of the site has been closed. Until then all of them stay on the version they opened with, also after a reload.
+- **A failed download.** It is tried four times. Then the console says that this version is not stored and names the file, and the next visit fetches what is missing. The site itself works as before.
+- **Turning it off.** Remove the setting and publish, so that `/exact-offline.js` answers 404. The next visit still opens the stored site and finds that out. The page load after it comes from the server, and the browser drops the worker and its files.
+- **What it does not do.** Requests to your API go to the network as before, so [keep the app's own data](DATA.md#offline-data-on-the-web) yourself. A declared `redirect` and an address that no route matches need a connection. So can an `audio` or `video` file, because some browsers play one only from a server that sends it in parts. It sends no push messages and shows no install prompt. `exact dev web` ignores the setting.
+
 ### Results and provenance
 
 With `--json`, the build lists each file's raw and Brotli sizes in
@@ -260,7 +276,7 @@ no entries. If no modules qualify, the table is empty.
 | `web.route-not-separate` | A route in `web_routes.separate` is still in another page. Remove what the message says blocks the split, draw the route in its own `if top(nav).name == "…"`, or remove it from the list. A page behind a route guard carries the view of every route, because the guard can open another page. An app with a guard on one route therefore cannot list another. |
 | `web.region-fallback` (warning) | The build published the full route session. To publish active regions, fix the reason given for refusing the region build. |
 | `web.share-target-get` (warning) | The static site receives shares by GET. Use distinct query parameter names for the shared title, text and URL. The web manifest omits file fields. |
-| `web.motion-ignored` (warning) | The browser applies layout changes immediately and skips an exit when it cannot copy the element faithfully. The warning identifies the exit declaration or counts the layout transitions in the source. See [elements and styles](ELEMENTS-AND-STYLES.md). |
+| `web.motion-ignored` (warning) | The browser skips an exit when it cannot copy the element faithfully, and moves a `dialog` or a popover immediately. The warning identifies the declaration. See [elements and styles](ELEMENTS-AND-STYLES.md). |
 | `web.ts-check-skipped` (warning) | The build skipped checking `app.ts` against its Contract source signatures. Set `EXACT_TS_TOOLS_DIR` to the folder that holds the versioned folder of TypeScript tools (esbuild and `tsc`), or install them in the versioned folder in `exact/ts-tools` under `$XDG_CACHE_HOME` or `$HOME/.cache`. |
 | `web.control-readonly` (warning) | The text field defaults to read-only because it has a bound `value`, no `input=`, `change=` or `compositionend=` handler and no `readonly=`. To allow edits, add one of those handlers or set `readonly=false`. |
 | `web.kept-values-disabled` (warning) | A routed publication with a sensitive field keeps no component values in browser history entries. The build checks for `type="password"` and for `autocomplete` tokens starting with `cc-` or matching `one-time-code`, `current-password`, `new-password`, `off`, `transaction-currency` or `transaction-amount`. It also treats a field as sensitive if it cannot rule out those values. |
@@ -1064,7 +1080,14 @@ binding, enables `color-scheme` on the document or the fragment mount. The
 automatic scheme declares `light dark`; the manifest's `userInterfaceStyle`
 declares just `light` or `dark` from first paint, even on a plain page or a
 page with a single palette. An authored subtree scheme takes precedence.
-Fixed and empty shadows leave the page's scheme alone.
+Fixed and empty shadows leave the page's scheme alone. A color with a side for
+each scheme does the same as a paired shadow: `light-dark()`, an Exact color
+role such as `-exact-background`, or an `-exact-platform-color()` with a paired
+fallback. The accent, a link's color and CSS system colors such as `Canvas`
+follow the page's scheme but do not enable it.
+An `--embed` build with a fixed `userInterfaceStyle` keeps that scheme and its
+text color inside any page. Give its root a background. Without the setting, it
+takes the scheme of the page around it.
 
 Development can apply edits to the fixed style table. A token edit that
 changes a live shadow alternative requires a rebuild. Source and token edits

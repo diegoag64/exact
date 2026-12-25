@@ -68,8 +68,12 @@ pub(crate) struct Modules {
     needs_activation: bool,
     /// A `local/*` provider can start a worker of `modules/web`.
     pub(crate) local_workers: bool,
+    /// The page loads the app's trusted module, which can hold file handlers.
+    pub(crate) app_sources: bool,
     pub(crate) file_picker: bool,
     pub(crate) file_input: bool,
+    /// An action can share files, and the app has a module to supply them.
+    pub(crate) shares_files: bool,
     pub(crate) account_sources: bool,
     file_drop: bool,
     file_paste: bool,
@@ -300,11 +304,14 @@ impl Modules {
                     .any(|event| matches!(event, EventKind::Input | EventKind::Change))
             });
 
+        let shares_files = trusted && crate::outbound::shares_files(plan);
+
         let account = crate::admission::auth::declared(plan);
         let mut account_sources = false;
         let mut account_named = false;
         let needs_app = if account {
-            trusted && (file_picker || !crate::app_data::source_names(plan).is_empty())
+            shares_files
+                || trusted && (file_picker || !crate::app_data::source_names(plan).is_empty())
         } else {
             manifest.get("modules").is_some()
         };
@@ -333,9 +340,18 @@ impl Modules {
             }
         } else if trusted && app.join("app.ts").is_file() {
             let (text, names) = crate::app_data::types::signatures(plan, map)?;
-            if file_picker || !names.is_empty() {
+            if file_picker || shares_files || !names.is_empty() {
                 account_sources = account;
                 account_named = account;
+                let saves_file = crate::commands::reaches_command(plan, "saveFile");
+                let handlers: Vec<_> = [
+                    (file_picker, "pickFiles"),
+                    (saves_file, "saveFile"),
+                    (shares_files, "shareFiles"),
+                ]
+                .into_iter()
+                .filter_map(|(used, name)| used.then_some(name))
+                .collect();
                 let files = exact_js_ts_build::bundle_app_sources(
                     &crate::app_data::types::required(app)?,
                     app,
@@ -344,8 +360,7 @@ impl Modules {
                     map.api_bases(),
                     &text,
                     &names,
-                    file_picker,
-                    crate::commands::reaches_command(plan, "saveFile"),
+                    &handlers,
                     account,
                     app_bundle,
                     |path| {
@@ -368,13 +383,14 @@ impl Modules {
             loaders.insert(ext.to_owned(), bundle.path);
         }
 
-        if file_drop && !(trusted && loaders.contains_key("app")) {
+        let app_sources = trusted && loaders.contains_key("app");
+        if file_drop && !app_sources {
             return Err(
                 "a drop action taking DragEvent needs an app-sources web module with pickFiles"
                     .into(),
             );
         }
-        if file_paste && !(trusted && loaders.contains_key("app")) {
+        if file_paste && !app_sources {
             return Err(
                 "a paste action reading `files` needs an app-sources web module with pickFiles"
                     .into(),
@@ -442,8 +458,10 @@ impl Modules {
         Ok(Self {
             host,
             account_sources,
-            file_picker: file_picker && loaders.contains_key("app"),
+            app_sources,
+            file_picker: file_picker && app_sources,
             file_input,
+            shares_files: shares_files && app_sources,
             file_drop,
             file_paste,
             loaders,
@@ -731,6 +749,7 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census) -> String {
         (true, false) => (direct.into(), "$browser.destroy();"),
         _ => (mounted.into(), "$modHost?.destroy();"),
     };
+    let call = crate::test_hooks::operation_call(plan, "ext", "args", call, "entry");
     if host {
         init.push_str(&module_host(plan, census));
     }

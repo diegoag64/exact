@@ -153,6 +153,8 @@ component Note(id: string):
 
 The screens keep their state under the cover. `inert` works on every host.
 
+On Linux and Windows, it blocks input and reports the covered controls as disabled, but a screen reader can still read the covered text. See [Focus](accessibility.md#focus) for what it does on each host.
+
 If the screens should not exist until someone signs in, make the sign-in a route and give the others [a guard](contract-grammar.md#routes), `when signedIn else redirect login`. A refused screen draws nothing and makes no request, so it needs no `inert`.
 
 ## Send the token with a request

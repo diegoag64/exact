@@ -196,8 +196,41 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         ..links.find("struct ScrollPositionWrites").unwrap()];
     let script = &links[links.find("func scriptAppScroll(").unwrap()
         ..links.find("func scriptAppScrollSettle(").unwrap()];
-    let links = [script, &format!("enum Plain {{\n{stub}\n}}"), &scroll];
+    let named = contract::compile(
+        r#"component App:
+  state last = ""
+  action seen(outcome: string):
+    last = outcome
+  action go:
+    scrollIntoView("row", then=seen)
+  view:
+    scroll height=120:
+      button last press=go id="row"
+"#,
+    )
+    .unwrap();
+    let named = select_for_plan(&named, &MacosAppConfig::defaults_for("named"), true);
+    let (_, named) = emit_links(&named);
+    let answers = [
+        "private func postShownInput(",
+        "func postAppNativeEventWithRequest(",
+    ]
+    .map(|name| {
+        named[named.find(name).unwrap()..]
+            .split_inclusive("\n}")
+            .next()
+            .unwrap()
+    });
+    let links = [
+        script,
+        answers[0],
+        answers[1],
+        &format!("enum Plain {{\n{stub}\n}}"),
+        &scroll,
+    ];
     let tests = [
+        include_str!("../../../apple/scene/RevealResults.swift"),
+        include_str!("../swift/RevealFollowing.swift"),
         include_str!("Pull.swift"),
         include_str!("ScrollInsets.swift"),
         include_str!("NestedWheels.swift"),
@@ -205,6 +238,7 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         include_str!("SheetClearance.swift"),
         include_str!("ZoomScroll.swift"),
         include_str!("ListPlacementRows.swift"),
+        include_str!("RevealEnds.swift"),
     ];
     // `Pull.swift` drives the control that earlier systems get.
     let system = "{ return MacSystemRefresh(scroll, generation) }";

@@ -198,6 +198,7 @@ pub(crate) fn runtime(
         ("instances", plan.repeated_mutations()),
         ("handlers", handlers),
         ("current", !sources::failures(plan).current.is_empty()),
+        ("answers", sources::drops_answers(plan)),
     ] {
         script = crate::routes::select_template(&script, feature, enabled);
     }

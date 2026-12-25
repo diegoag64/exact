@@ -164,6 +164,13 @@ fn seeded_sources(
         "a textarea must cut a composition: abnihao",
     );
     seed(
+        "kept-dashes",
+        "Links.swift",
+        "|| input.smartDashesType != dashes",
+        "|| !$active && input.smartDashesType != dashes",
+        "only a changed smart typing setting must refresh editor 1",
+    );
+    seed(
         "half-markup",
         "MarkdownMenu.swift",
         "+ edit.text.length <= limit",
@@ -610,7 +617,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         .unwrap();
     let links = dir.join("Links.swift");
     let methods = [
-        text_input_hints(true).as_str(),
+        text_input_hints(true, true).as_str(),
         TEXT_INPUT_ALIGNMENT,
         TEXT_INPUT_DIRECTION,
     ]

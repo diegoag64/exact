@@ -570,11 +570,22 @@ pub(crate) fn prepare_with_expanded_tier(
     let mut untyped_actions = BTreeMap::new();
     let mut svg_tint_props: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (ci, c) in file.components.iter().enumerate().skip(1) {
-        let min_count = if single_use(&c.name) { 1 } else { 2 };
+        let min_count = if single_use(&c.name) {
+            1
+        } else {
+            crate::components_frames::min_uses(c, false)
+        };
         let count = use_counts.get(c.name.as_str()).copied().unwrap_or(0);
         if count < min_count {
             if let Some(cs) = census.as_deref_mut() {
-                cs.reject(&c.name, if count == 0 { "unused" } else { "single-use" });
+                cs.reject(
+                    &c.name,
+                    match count {
+                        0 => "unused",
+                        1 => "single-use",
+                        _ => "insufficient-context-uses",
+                    },
+                );
             }
             continue;
         }
@@ -892,7 +903,9 @@ pub(crate) fn prepare_with_expanded_tier(
             let min_uses = if single_use(name) {
                 1
             } else {
-                crate::components_frames::min_uses(file, name, body_called.contains(name.as_str()))
+                let nested = body_called.contains(name.as_str());
+                let c = file.components.iter().find(|c| c.name == *name);
+                c.map_or(2, |c| crate::components_frames::min_uses(c, nested))
             };
             let mut groups: Vec<(ContextKey, Vec<Span>)> = by_ctx
                 .into_iter()

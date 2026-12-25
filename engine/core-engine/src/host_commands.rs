@@ -32,20 +32,26 @@ pub enum ReplacementSelection {
 }
 
 /// What an action asks of the page in an `iframe` (LLP 1020.002 D3).
-#[cfg(all(exact_native, exact_android_frames))]
+#[cfg(all(exact_native, any(exact_android_frames, exact_mac_frames)))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FrameCommand {
     Reload,
+    #[cfg(exact_android_frames)]
     Navigate(Box<str>),
+    #[cfg(exact_android_frames)]
     Traverse(i32),
+    #[cfg(exact_android_frames)]
     Stop,
+    /// A text for a document of the app (LLP 1253.002 D4).
+    #[cfg(exact_mac_frames)]
+    Post(Box<str>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostCommand<Id = u32, Target = u32> {
     SetScheme(u8),
     Focus(Id),
-    #[cfg(all(exact_native, exact_android_frames))]
+    #[cfg(all(exact_native, any(exact_android_frames, exact_mac_frames)))]
     Frame(Id, FrameCommand),
     SelectText(Id),
     ReplaceText(Id, Box<TextReplacement>),
@@ -67,6 +73,8 @@ pub enum HostCommand<Id = u32, Target = u32> {
     /// Top, right, bottom and left in layout units for the following aligned reveal.
     RevealInsets(Target, [i32; 4]),
     Reveal(Target, RevealPosition),
+    #[cfg(any(not(exact_core_product), exact_reveal_results))]
+    RevealTicket(u32, TicketTarget),
     /// A refused request still occupies its place in the ordered drain.
     Share(Option<Box<ShareRequest<Id>>>),
     /// Named scroll view and signed x/y distances as finite float bits.
@@ -91,6 +99,18 @@ pub struct TextRange {
     pub mode: RangeMode,
     pub generation: u32,
     pub revision: u64,
+}
+
+/// What the host is told about a reveal's target before it starts.
+#[cfg(any(not(exact_core_product), exact_reveal_results))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum TicketTarget {
+    Shown = 0,
+    /// No reveal follows.
+    Missing = 1,
+    /// A windowed list can drop the row while it scrolls there.
+    Row = 2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +166,9 @@ fn element_command(name: &str, args: &[Value]) -> Option<PendingHostCommand> {
     let (id, args) = args.split_first()?;
     let id = id.as_str().filter(|s| !s.is_empty())?.to_owned();
     match (name, args) {
+        // The app holds its documents, so there is no cache to ignore.
+        #[cfg(all(exact_native, exact_mac_frames))]
+        ("reload", [_]) => Some(Frame(id, FrameCommand::Reload)),
         #[cfg(all(exact_native, exact_android_frames))]
         ("reload", [Value::Option(None)]) => Some(Frame(id, FrameCommand::Reload)),
         #[cfg(all(exact_native, exact_android_frames))]
@@ -390,6 +413,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     #[cfg(all(exact_native, exact_android_frames))]
                     Frame(..) => true,
                     Reveal(..) | RevealInsets(..) => cfg!(exact_list_reveals),
+                    #[cfg(any(not(exact_core_product), exact_reveal_results))]
+                    RevealTicket(..) => cfg!(exact_list_reveals),
                     #[cfg(exact_field_commands)]
                     Focus(_) | Blur | BlurField(_) => true,
                     _ => false,
@@ -425,6 +450,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             exact_core_plan::BLUR_BEFORE_MODAL => true,
             #[cfg(all(exact_native, exact_android_frames))]
             name if exact_core_plan::frame_command(name, n) => true,
+            #[cfg(all(exact_native, exact_mac_frames))]
+            name if exact_core_plan::document_command(name, n) => !authored,
             "setScheme" | "blur" => true,
             // The test viewport handles field focus but cannot present a window or a selection.
             "focus" => n != 0 || !authored,
@@ -441,6 +468,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 apple && !authored && n == usize::from(name.starts_with('r'))
             }
             "scrollIntoView" => reveal_targets && !(hostless_lists && n == 7),
+            #[cfg(any(not(exact_core_product), exact_reveal_results))]
+            name if name.starts_with(exact_plan::REVEAL_THEN) => reveal_targets,
             "openURL" => {
                 n == 1
                     && (apple || exact_core_plan::ANDROID_URL_BRIDGE || cfg!(feature = "web-links"))
@@ -451,7 +480,29 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             _ => appkit && exact_core_plan::appkit_command(name),
         });
         let session_id = self.view.scene.session();
+        // Whether the command before this one is a reveal that the host will carry out.
+        #[cfg(any(not(exact_core_product), exact_reveal_results))]
+        let mut reveals = false;
         for (name, args) in drained {
+            #[cfg(any(not(exact_core_product), exact_reveal_results))]
+            {
+                let revealed = core::mem::take(&mut reveals);
+                if let Some(ticket) = reveal_results::ticket(&name, &args) {
+                    // The host learns the ticket before the scroll begins.
+                    let pending = &mut self.window.pending_host_commands;
+                    let at = pending.len() - usize::from(revealed);
+                    if let Some(Reveal(RevealTarget::Row(row), _)) = pending.get(at) {
+                        session.aim_reveal(ticket, *row, false);
+                    }
+                    let target = if revealed {
+                        TicketTarget::Shown
+                    } else {
+                        TicketTarget::Missing
+                    };
+                    pending.insert(at, RevealTicket(ticket, target));
+                    continue;
+                }
+            }
             let command = match (name.as_str(), args.as_slice()) {
                 #[cfg(exact_mac_text_export)]
                 ("saveFile", args) => {
@@ -475,6 +526,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 ("openURL", [url]) => {
                     let Some(url) = url.as_str() else { continue };
                     OpenUrl(url.to_owned())
+                }
+                #[cfg(all(exact_native, exact_mac_frames))]
+                ("postMessage", [text, id, _]) => {
+                    let (Some(text), Some(id)) = (text.as_str(), id.as_str()) else {
+                        continue;
+                    };
+                    Frame(id.to_owned(), FrameCommand::Post(text.into()))
                 }
                 ("setScheme", [arg, ..]) => {
                     let Some(raw) = arg.as_str() else { continue };
@@ -524,6 +582,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     command
                 }
             };
+            #[cfg(any(not(exact_core_product), exact_reveal_results))]
+            {
+                reveals = matches!(command, Reveal(..));
+            }
             self.window.pending_host_commands.push(command);
         }
     }
@@ -639,12 +701,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.collect_host_commands(None);
         let pending = core::mem::take(&mut self.window.pending_host_commands);
         let targets = std::cell::OnceCell::new();
+        #[cfg(any(not(exact_core_product), exact_reveal_results))]
+        let mut ticket = None;
         for cmd in pending {
             let target = |id: &str| targets.get_or_init(|| self.command_targets()).get(id);
             let node = |id: &str| target(id).map(|t| t.node);
             let command = match cmd {
                 Focus(id) => node(&id).map(Focus),
-                #[cfg(all(exact_native, exact_android_frames))]
+                #[cfg(all(exact_native, any(exact_android_frames, exact_mac_frames)))]
                 Frame(id, command) => node(&id).map(|n| Frame(n, command)),
                 #[cfg(exact_field_commands)]
                 BlurField(id) => node(&id).map(BlurField),
@@ -670,7 +734,21 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 RevealInsets(..) => {
                     unreachable!("insets resolve after projection")
                 }
+                #[cfg(any(not(exact_core_product), exact_reveal_results))]
+                RevealTicket(n, TicketTarget::Missing) => {
+                    Some(RevealTicket(n, TicketTarget::Missing))
+                }
+                #[cfg(any(not(exact_core_product), exact_reveal_results))]
+                RevealTicket(n, _) => {
+                    ticket = Some(n);
+                    None
+                }
                 Reveal(destination, position) => {
+                    #[cfg(any(not(exact_core_product), exact_reveal_results))]
+                    let found = match destination {
+                        RevealTarget::Element(_) => TicketTarget::Shown,
+                        RevealTarget::Row(_) => TicketTarget::Row,
+                    };
                     let node = match destination {
                         RevealTarget::Element(id) => target(&id).map(|t| (t.node, t.slot)),
                         RevealTarget::Row(slot) => self.session.as_ref().and_then(|s| {
@@ -681,6 +759,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                             Some((node, slot))
                         }),
                     };
+                    #[cfg(any(not(exact_core_product), exact_reveal_results))]
+                    if let Some(ticket) = ticket.take() {
+                        let found = node.map_or(TicketTarget::Missing, |_| found);
+                        if let (TicketTarget::Row, Some((_, row))) = (found, node) {
+                            let session = self.session.as_mut().expect("open session");
+                            session.aim_reveal(ticket, row, true);
+                        }
+                        let commands = &mut self.window.resolved_host_commands;
+                        commands.push(RevealTicket(ticket, found));
+                    }
                     let Some((node, slot)) = node else { continue };
                     if matches!(position, RevealPosition::Align { .. }) {
                         self.reveal_insets(slot);

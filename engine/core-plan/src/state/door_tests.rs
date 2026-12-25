@@ -741,6 +741,8 @@ fn installing_the_first_ticket_and_sample_allocates_nothing() {
     )
     .unwrap();
     let call = Question::Ask {
+        #[cfg(exact_shared_answers)]
+        taken: None,
         args: Default::default(),
         work: Work::Call(Call {
             forced: false,

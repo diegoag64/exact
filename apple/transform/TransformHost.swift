@@ -73,7 +73,7 @@ final class TransformHost {
         matrix, CGFloat(row.angle) * .pi / 180, CGFloat(row.axis_x), CGFloat(row.axis_y),
         CGFloat(row.axis_z))
     }
-    matrix = CATransform3DScale(matrix, CGFloat(row.scale), CGFloat(row.scale), 1)
+    matrix = CATransform3DScale(matrix, CGFloat(row.scale), CGFloat(row.scale_y), 1)
     setTransform(matrix, to: id, on: session)
     // The first frame must commit the model and its transform animations together.
     if row.transitions & (5 | 128) != 0 { policies[id]?.finish(in: session, transformsOnly: true) }
@@ -325,7 +325,8 @@ private final class PresentationPolicy {
       var values = previous[id] ?? [:]
       let now = layer.convertTime(CACurrentMediaTime(), from: nil)
       func update(
-        _ key: String, _ value: CGFloat, _ timing: ExactSceneTransitionTiming, layout: Bool = false
+        _ key: String, _ value: CGFloat, _ timing: ExactSceneTransitionTiming, layout: Bool = false,
+        restart: Bool = false, reverses: Bool = true
       ) {
         let old = values.updateValue(value, forKey: key)
         let name = "exact." + key
@@ -336,35 +337,45 @@ private final class PresentationPolicy {
           for shadow in mirrors { shadow.removeAnimation(forKey: name) }
         }
         if UIAccessibility.isReduceMotionEnabled || timing.disabled { return cancel() }
-        if !layout && old == value { return }
-        if timing.duration + timing.delay <= 0 { return cancel() }
-        guard let old, old != value else { return }
         // With no transition in flight, presentation can already mirror the new
         // model. Sample it only when interrupting our previous animation.
         let previous = layer.animation(forKey: name) as? CABasicAnimation
+        let joins = restart && previous != nil
+        if !layout && old == value && !joins { return }
+        if timing.duration + timing.delay <= 0 { return cancel() }
+        guard let old, old != value || joins else { return }
         let from: Any =
           previous == nil ? old : (layer.presentation()?.value(forKeyPath: key) ?? old)
         // Reversing during the delay can return to the value still on screen.
         if !layout && timing.curve != 5 && (from as? CGFloat) == value { return cancel() }
         let animation = timing.animation(
-          key, from: from, to: value, now: now, replacing: layout ? nil : previous)
+          key, from: from, to: value, now: now, replacing: layout || !reverses ? nil : previous)
         layer.add(animation, forKey: name)
         for shadow in mirrors { shadow.add(animation, forKey: name) }
       }
       if transformsOnly {
+        let scale = CGPoint(x: CGFloat(row.scale), y: CGFloat(row.scale_y))
+        let changingScale = values[keys[0]] != scale.x || values[keys[1]] != scale.y
+        // Both factors are one property. A change of either starts both again,
+        // and only a return to both start values takes the shorter way back.
+        let reverses = zip(keys, [scale.x, scale.y]).allSatisfy { key, value in
+          let active = layer.animation(forKey: "exact." + key) as? CABasicAnimation
+          return active?.reverses(to: value) ?? (values[key] == value)
+        }
         if row.transitions & 32 != 0 {
           // Translation is the scale pivot correction. A resized box with the same
           // scale takes its new offset immediately, without moving the pivot.
-          let changingScale = values[keys[0]] != CGFloat(row.scale)
           let timing =
             changingScale || row.scale_timing.disabled
             ? row.scale_timing : ExactSceneTransitionTiming()
-          update(keys[3], layer.transform.m41, timing)
-          update(keys[4], layer.transform.m42, timing)
+          for (key, value) in [(keys[3], layer.transform.m41), (keys[4], layer.transform.m42)] {
+            update(key, value, timing, restart: changingScale, reverses: reverses)
+          }
         }
         if row.transitions & 1 != 0 {
-          update(keys[0], CGFloat(row.scale), row.scale_timing)
-          update(keys[1], CGFloat(row.scale), row.scale_timing)
+          for (key, value) in zip(keys, [scale.x, scale.y]) {
+            update(key, value, row.scale_timing, restart: changingScale, reverses: reverses)
+          }
         }
         if row.transitions & 128 != 0 {
           let degrees = row.axis_z < 0 ? -row.angle : row.angle

@@ -112,7 +112,7 @@ exact-data-actor-api = { path = "../../data/actor-api" }
 exact-vector = { path = "../../vector" }
 sha2 = "0.10"
 tempfile = "3"
-exact-linux-api = { path = "api", features = ["account","script","query-clock","transfers"] }
+exact-linux-api = { path = "api", features = ["account","script","query-clock","transfers","tray"] }
 contract = { path = "../../contract/cli" }
 png = "0.18"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "webp"]}
@@ -138,6 +138,8 @@ smooth-pictures = []
 web-links = ["exact-core-engine/web-links"]
 # `hideWindow()` and a bare `focus()` for an app that runs on without its window.
 kept-window = ["place", "exact-core-engine/kept-window"]
+# Say which hint the pointer or the focus asks for, for a host that draws it (LLP 1271.005).
+hints = ["pointing"]
 # Keep where each element was painted, for assistive technology.
 places = ["pointing", "dialogs"]
 # Symbols, vectors and picture results for a window that paints itself (LLP 1271.003).
@@ -149,7 +151,9 @@ list-seek = ["exact-core-engine/display-list-seek"]
 shortcut-menu = ["exact-core-engine/shortcut-menu"]
 # `contextmenu` and `contextPopover` in a GTK window.
 context-menus = ["desktop", "shortcut-menu"]
-status-item = ["artwork"]
+status-item = []
+# A status item in the panel of the desktop (LLP 1231.000 D15).
+tray = ["commands", "status-item", "kept-window", "exact-linux-api/tray"]
 desktop-audio = ["exact-core-engine/desktop-audio"]
 slider = ["exact-core-engine/painted-range"]
 # Checkboxes and switches for a window that paints itself (LLP 1271.002).

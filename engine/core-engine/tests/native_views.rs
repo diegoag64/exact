@@ -521,6 +521,7 @@ fn scale_origin_tracks_the_mounted_border_box() {
       view testId="panel" width=(wide ? 240 : 180) height=100 scale=0.5 transform-origin="left center" transition="scale 200ms ease-in"
       view testId="badge" width=120 height=80 scale=1.25 transform-origin="75% 10px"
       view testId="default" width=120 height=80 scale=1.25
+      view testId="meter" width=120 height=80 scale="1 0.5" transform-origin="left top"
 "#).unwrap();
     let host = HostInputs {
         viewport: Viewport {
@@ -548,6 +549,7 @@ fn scale_origin_tracks_the_mounted_border_box() {
     let panel = find("panel");
     let badge = find("badge");
     let centered = find("default");
+    let meter = find("meter");
     let row = |s: &Snapshot, id| s.row::<exact_scene::Transform>(id).unwrap().0;
     let initial = row(&snapshot, panel);
     assert_eq!((initial.tx, initial.ty, initial.scale), (-45., 0., 0.5));
@@ -558,6 +560,10 @@ fn scale_origin_tracks_the_mounted_border_box() {
     assert_eq!((corner.tx, corner.ty), (-7.5, 7.5));
     let middle = row(&snapshot, centered);
     assert_eq!((middle.tx, middle.ty), (0., 0.));
+    // Half of the lost height is above the centre, and no width is lost.
+    let level = row(&snapshot, meter);
+    assert_eq!((level.tx, level.ty), (0., -20.));
+    assert_eq!((level.scale, level.scale_y), (1., 0.5));
     assert_eq!(engine.post(Event::Press { node: resize }), Verdict::Queued);
     assert_eq!(engine.run(), Verdict::Accepted);
     apply_next(&mut engine, &mut snapshot);

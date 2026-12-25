@@ -2,17 +2,19 @@
 //! proof. Part of a key, or a key in another encoding, still gets through.
 //!
 //! - A call records each value it reads or writes. A JSON array, object or string records each
-//!   of its strings of [`MIN_FOUND_CHARS`] or more characters, and any other value records
-//!   itself when it is that long. Shorter strings, and numbers and booleans inside JSON, are
-//!   not found.
+//!   of its strings and object keys of [`MIN_FOUND_CHARS`] or more characters, and any other
+//!   value records itself when it is that long. Shorter strings, and numbers and booleans
+//!   inside JSON, are not found.
 //! - Before delivery, an answer's strings, its console lines and its failure detail are
 //!   searched for a recorded string and for its JSON-escaped form, which the kept text itself
 //!   and a quoted copy hold. A fault's text already went through [`one_line`], so the search
 //!   puts both sides through it. It escapes each character alone, and its own output not
 //!   again, so whatever the text held before is still found.
+//! - A call that fails delivers only its failure. Its console lines are dropped, so they are
+//!   not searched.
 //! - A refusal names the secret and the boundary and never quotes the value. A debug build
-//!   also names where the string lies in the value, as `[0].issuer`, because a release must
-//!   not show property names, which can be personal too.
+//!   also names where the string lies in the value, as `[0].issuer`, with `*` for a key that
+//!   is itself recorded. A release must not show property names, which can be personal too.
 
 use crate::faults::one_line;
 use exact_js_api::RuntimeFault;
@@ -30,6 +32,11 @@ struct Found {
     path: String,
 }
 
+/// Whether the check finds `text`.
+fn found(text: &str) -> bool {
+    text.chars().count() >= MIN_FOUND_CHARS
+}
+
 /// The strings the running call read or wrote.
 #[derive(Default)]
 pub(crate) struct Disclosure(Mutex<Vec<Found>>);
@@ -41,18 +48,15 @@ impl Disclosure {
 
     /// Record `value`, which the call read from or wrote to `name`.
     pub(crate) fn record(&self, name: &str, value: &str) {
-        let mut found = Vec::new();
+        let mut texts = Vec::new();
         match json::parse(value.as_bytes()) {
             Ok(parsed @ (Json::Array(_) | Json::Object(_) | Json::String(_))) => {
-                leaves(&parsed, &mut String::new(), &mut found)
+                leaves(&parsed, &mut String::new(), &mut texts)
             }
-            _ => found.push((value.to_owned(), String::new())),
+            _ => texts.push((value.to_owned(), String::new())),
         }
         let mut records = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        for (text, path) in found {
-            if text.chars().count() < MIN_FOUND_CHARS {
-                continue;
-            }
+        for (text, path) in texts.into_iter().filter(|(text, _)| found(text)) {
             let quoted = Json::String(text.clone()).text();
             records.push(Found {
                 name: name.to_owned(),
@@ -106,7 +110,12 @@ fn leaves(value: &Json, path: &mut String, out: &mut Vec<(String, String)>) {
             for (key, item) in members.iter() {
                 let len = path.len();
                 path.push('.');
-                path.push_str(key);
+                if found(key) {
+                    path.push('*');
+                    out.push((key.clone(), path.clone()));
+                } else {
+                    path.push_str(key);
+                }
                 leaves(item, path, out);
                 path.truncate(len);
             }

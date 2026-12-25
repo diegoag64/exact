@@ -2,6 +2,7 @@
 // Refuses direct `libloading`/`dlopen`/`dlopen2` Cargo dependencies, `crate-type = ["dylib"]`
 // app/game reload crates, and non-allowlisted `dlopen` / native hot-patching hooks in non-test
 // sources under `host/`, `data/`, `cli/`, and `game/`.
+// One file may load a library: the one that the build made for a provider of the installed app.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
@@ -11,11 +12,29 @@ import { join, relative, resolve } from 'node:path';
  */
 export const OS_LIBC_DLOPEN_ALLOWLIST = new Set();
 
+/** Loads an app's own provider, which is no reload while the file holds `PROVIDER_LIBRARY_RULES`. */
+export const PROVIDER_LIBRARY = 'host/linux/src/providers/library.rs';
+const LOADERS = /\b(?:dlopen|dlmopen|LoadLibrary\w*)\s*\(/g;
+const PROVIDER_LIBRARY_RULES = [
+  ['second-library-load', 'loads a library in more than one place, or not only once for a provider', code => {
+    const calls = system => (system.match(LOADERS) ?? []).length - (system.match(/\bfn (?:dlopen|LoadLibraryExW)\s*\(/g) ?? []).length;
+    const systems = code.split('#[cfg(windows)]');
+    return systems.length === 2 && systems.every(system => calls(system) === 1) &&
+      !FORBIDDEN_CRATES.test(code) && (code.match(/\bentry\(&/g) ?? []).length === 1 &&
+      /if self\.module\.is_none\(\) \{\s*let entry = entry\(&self\.path\)/.test(code);
+  }],
+  ['library-unload', 'unloads a library, so another build could take its place', code => !/\b(?:dlclose|FreeLibrary\w*)\b/.test(code)],
+  ['library-path', 'takes the library from another place than the folder of the program', code =>
+    (code.match(/\bLibrary::new\(/g) ?? []).length === 1 &&
+      /let program = std::env::current_exe\(\)[^;]*;\s*let path = program\.with_file_name\(file\);\s*Self::linked\(bytes, move \|\| Box::new\(Library::new\(path, build\)\)\)/.test(code)],
+];
+
 const ALLOWED_OS_LIBC_NAMES = /(?:libSystem\.B\.dylib|libc\.so\.6|kernel32\.dll|process\.platform)/;
 const SCAN_DIRS = ['host', 'data', 'cli', 'game'];
 const SKIP_DIRS = new Set(['target', 'node_modules', '.git', 'dist', 'dist-kept', 'tests', 'benches', 'examples', 'trials', 'fixtures']);
 const FORBIDDEN_CARGO_DEPS = /^\s*(libloading|dlopen|dlopen2)\s*=/m;
 const FORBIDDEN_DYLIB_CRATE_TYPE = /^\s*crate-type\s*=\s*\[[^\]]*["']dylib["'][^\]]*\]/m;
+const FORBIDDEN_CRATES = /\b(?:libloading::|dlopen2::)/;
 const FORBIDDEN_SOURCE_CALLS = /\b(?:libloading::|dlopen2::|libc::dlopen\b|dlopen\s*\()/;
 
 function walk(root, dir, out = []) {
@@ -61,6 +80,14 @@ export function scanCargoManifestText(relPath, text) {
 
 /** Scans a single non-test source file for forbidden `dlopen` / `libloading` patching hooks. */
 export function scanSourceText(relPath, text) {
+  if (relPath === PROVIDER_LIBRARY) {
+    const code = text.replace(/^\s*\/\/.*$/gm, '');
+    return PROVIDER_LIBRARY_RULES.filter(([, , holds]) => !holds(code)).map(([kind, problem]) => ({
+      file: relPath,
+      kind,
+      detail: `${relPath} ${problem}, which LLP 1229 D2 refuses`,
+    }));
+  }
   if (!FORBIDDEN_SOURCE_CALLS.test(text)) return [];
   if (OS_LIBC_DLOPEN_ALLOWLIST.has(relPath)) {
     // Allowlisted OS-libc callers must only reference OS libc symbols, never user libraries.

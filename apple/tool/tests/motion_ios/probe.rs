@@ -498,9 +498,9 @@ struct ExactSceneNode {{
 }}
 
 struct ExactScenePaint {{
-  var node: UInt32
-  var background_light: UInt32
-  var background_dark: UInt32
+  var node: UInt32 = 0
+  var background_light: UInt32 = 0
+  var background_dark: UInt32 = 0
 }}
 
 struct ExactSceneEffect {{
@@ -516,6 +516,7 @@ struct ExactSceneTransform {{
   var ty_pct: Float
   var tz: Float
   var scale: Float = 1
+  var scale_y: Float = 1
   var angle: Float = 0
   var axis_x: Float = 0
   var axis_y: Float = 0
@@ -880,7 +881,7 @@ func runProbe() {{
   check(session.activateCount == 1, "existing touchUpInside activate target must remain intact")
   check(abs(control.alpha - 0.8) < 0.01, "release alpha expected 0.8")
 
-  let turned = ExactSceneTransform(node: btnId, tx: 3, ty: 4, tx_pct: 0, ty_pct: 0, tz: 0, scale: 2, angle: 90)
+  let turned = ExactSceneTransform(node: btnId, tx: 3, ty: 4, tx_pct: 0, ty_pct: 0, tz: 0, scale: 2, scale_y: 2, angle: 90)
   snap.transforms[btnId] = turned
   triggerEvent(control, .touchDown)
   let pressed = control.layer.transform
@@ -1012,7 +1013,7 @@ func runProbe() {{
   let tyVals = (revTy?.values as? [CGFloat]) ?? []
   check(tyVals.count == 2 && abs(tyVals[0] - 0.0) < 0.01 && abs(tyVals[1] - 20.0) < 0.01,
     "explicit translate keyframes must replace restingTranslate")
-  snap.transforms[heroId] = ExactSceneTransform(node: heroId, tx: 0, ty: 0, tx_pct: 0, ty_pct: 0, tz: 0, scale: 2, angle: 90)
+  snap.transforms[heroId] = ExactSceneTransform(node: heroId, tx: 0, ty: 0, tx_pct: 0, ty_pct: 0, tz: 0, scale: 2, scale_y: 2, angle: 90)
 
   snap.keyframeWires[heroId] = Array(pausedWire.utf8)
   session.syncMotionApply([heroId])
@@ -1368,6 +1369,7 @@ func runProbe() {{
 {round3_checks}
   checkExitSnapshots(session, snap, exitWire, exitBgWire)
   {axis_scale_checks}
+  checkContrastBackground(session, snap, r4ElapsedOpBgWire)
 
 {timeline_checks}
   // Clean detach releases host and removes all active ghosts.
@@ -1418,6 +1420,15 @@ MainActor.assumeIsolated {{ runProbe() }}
             bin.to_str().unwrap(),
             main_swift.to_str().unwrap(),
             wire_swift.to_str().unwrap(),
+            repo_root()
+                .join("apple/accent/SystemBackground.swift")
+                .to_str()
+                .unwrap(),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/RaisedContrast.swift"),
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/motion_ios/ContrastBackground.swift"
+            ),
             repo_root()
                 .join("apple/motion/KeyframeTracks.swift")
                 .to_str()

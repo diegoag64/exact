@@ -288,7 +288,7 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
             "modules/packages/webview/swift/ExactWebView.swift",
         ),
         (
-            s.archive_plan.images || s.video,
+            s.archive_plan.images || s.video || s.archive_plan.app_upload,
             "apple/image-pipeline/ExactAppFiles.swift",
         ),
         (s.video_picture, "apple/video/VideoPicture.swift"),
@@ -755,6 +755,7 @@ fn build_compiled(
     )?;
     let mut selected = compiled.select(&mut config, options.release);
     selected.archive_plan.app_http = exact_apple_tool::build::app_http(ibc.as_deref());
+    selected.archive_plan.app_upload = exact_apple_tool::build::app_upload(ibc.as_deref());
     selected.archive_plan.data_actor = manifest.data_actor();
     if config.store {
         selected.archive_plan.mac_store = Some(app_dir.join("store.rs"));
@@ -905,6 +906,9 @@ fn build_compiled(
     let mut swift_sources = host_sources(&selected, work_dir, ibc.is_some() || config.store);
     if selected.archive_plan.app_http {
         swift_sources.push(ws.join("apple/native-views/HttpSender.swift"));
+    }
+    if selected.archive_plan.app_upload {
+        swift_sources.push(ws.join("apple/native-views/HttpUpload.swift"));
     }
     swift_sources.extend(launch_sources);
     swift_sources.extend(delivery_sources);

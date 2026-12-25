@@ -207,6 +207,7 @@ fn frame_reveals_leave_ordered_commands_on_the_worker() {
         vec![placed(), HostCommand::Focus(5)],
         vec![HostCommand::Blur, align(false)],
         vec![align(false), HostCommand::Focus(5)],
+        vec![HostCommand::RevealTicket(1, TicketTarget::Shown), placed()],
     ] {
         host.window.in_flight_host_commands = Some((ack, commands.clone()));
         assert!(host.take_frame_reveals(ack).is_empty());

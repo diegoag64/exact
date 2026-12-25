@@ -159,6 +159,14 @@ void exact_mac_calls_close(void *);
     }
     if archive.app_http {
         header.push_str(exact_apple_tool::build::APP_HTTP_HEADER);
+        if archive.app_upload {
+            header.push_str(exact_apple_tool::build::APP_UPLOAD_HEADER);
+            swift.push_str(
+                "func uploadFiles() -> ExactAppFiles { ExactAppFiles(home: NSHomeDirectory(), mac: (Bundle.main.bundleIdentifier ?? \"\", NSTemporaryDirectory())) }\n",
+            );
+        } else {
+            swift.push_str(exact_apple_tool::build::APP_UPLOAD_STUB);
+        }
     } else {
         swift.push_str(exact_apple_tool::build::APP_HTTP_STUB);
     }

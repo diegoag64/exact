@@ -444,10 +444,12 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             &format!(
                 "let macDisplayNoneMask: UInt32 = {}\n\
                  let macSelectedMask: UInt32 = {}\n\
-                 let macCheckedMask: UInt32 = {}",
+                 let macCheckedMask: UInt32 = {}\n\
+                 let macCustomSegmentsMask: UInt32 = {}",
                 exact_scene::state::DISPLAYNONE,
                 exact_scene::state::SELECTED,
-                exact_scene::state::CHECKED
+                exact_scene::state::CHECKED,
+                exact_scene::state::CUSTOMSEGMENTS
             ),
             include_str!("HiddenViews.swift"),
             include_str!("HotPathReuse.swift"),

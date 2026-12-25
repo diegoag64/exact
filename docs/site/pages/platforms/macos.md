@@ -932,6 +932,12 @@ The [undo manager](https://developer.apple.com/library/archive/documentation/Coc
 3. Type in **Draft** and press ⌘Z. The text changes and the rows stay archived. Move focus out of the editor and choose **Undo Archive**. Both windows show **oak elm oak**. Choose **Redo Archive** to hide all three again.
 4. Undo again in the first window. Press **Archive** in the second. **Redo Archive** in the first now fails because the second has already archived the rows. The second window can still undo its edit.
 
+## Exchange messages with an HTML document
+
+An `iframe` with a local HTML file or a `data:text/html` URL runs the scripts of its document when it has `sandbox="allow-scripts"` and a `message` handler. The app and the document send each other texts as they do [on Windows](windows.md#exchange-messages-with-a-document), and the example there runs on a Mac unchanged.
+
+`reload("board")` starts the document in the `iframe` with the `id` `board` again. Its `load` action runs again, and a `postMessage` after it in the same action goes to the new start.
+
 ## Export a text file
 
 In a standalone Mac app, add `"fs.write doc:/"` to the `grants` array in `app.json`. Call `saveFile` with `text` in a button's press action.

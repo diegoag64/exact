@@ -552,7 +552,9 @@ fn prepare_use<'a>(
             .is_some_and(|ty| super::is_callback(ty, &ctx.file.shapes));
         let used = is_action
             && !crate::HOST_COMMANDS.contains(&prop.name.as_str())
-            && c.actions.iter().any(|a| commands(&a.body, &prop.name));
+            && c.actions
+                .iter()
+                .any(|a| super::names_action(&a.body, &prop.name));
         let Some(value) = child_subst.get(&prop.name).filter(|_| used) else {
             continue;
         };
@@ -881,6 +883,8 @@ fn prepare_use<'a>(
             .with_resources(&lifted_resources)
             .into_calls(&scope);
         let mut held = BTreeMap::new();
+        // An action that names a sibling for later supplies its captures too.
+        let continues = c.actions.iter().any(|a| super::continues(&a.body));
         for a in &c.actions {
             // A parameter hides a component name only in the caller.
             let body = if a.params.iter().any(|p| scope.contains_key(&p.name)) {
@@ -902,6 +906,9 @@ fn prepare_use<'a>(
             let mut reads = BTreeSet::new();
             if !captures.is_empty() {
                 derives::stmt_reads(&body, &mut reads);
+                if continues {
+                    reads.extend(captures.iter().map(|(p, ..)| p.name.as_str()));
+                }
             }
             let mut params = Vec::new();
             let mut args = Vec::new();

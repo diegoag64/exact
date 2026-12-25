@@ -843,6 +843,91 @@ fn pixel_translate_literals_and_dynamic_template_reach_kernel_rows() {
 }
 
 #[test]
+fn scale_takes_one_factor_or_one_for_each_axis() {
+    let source = r#"component App
+  state x = 1
+  state text = "1 50%"
+  action size(n: number, next: string)
+    x = n
+    text = next
+  view
+    column
+      column testId="number" scale=0.5
+      column testId="literal" scale="1 0.5"
+      column testId="template" scale=`${x} 0.5`
+      column testId="text" scale=text
+      column testId="choice" scale=(x == 1 ? "1 0.5" : "2")
+      for i in [1, 2] key=i
+        column testId=`row${i}` scale=`${i} ${x}`
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut r = Runner::boot(
+        plan,
+        NoData,
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let factors = |r: &Runner<NoData>, id: &str| {
+        let k = r.kernel();
+        let scale = k.node_by_key(k.find_by_test_id(id)[0]).unwrap().style.scale;
+        [scale.x, scale.y]
+    };
+    for (id, first, next) in [
+        ("number", [0.5, 0.5], [0.5, 0.5]),
+        ("literal", [1.0, 0.5], [1.0, 0.5]),
+        ("template", [1.0, 0.5], [3.0, 0.5]),
+        // An invalid text is unset and journaled.
+        ("text", [1.0, 0.5], [1.0, 1.0]),
+        ("choice", [1.0, 0.5], [2.0, 2.0]),
+        ("row2", [2.0, 1.0], [2.0, 3.0]),
+    ] {
+        r.act("size", vec![Value::Number(1.0), Value::str("1 50%")])
+            .unwrap();
+        assert_eq!(factors(&r, id), first, "{id}");
+        r.act("size", vec![Value::Number(3.0), Value::str("1 2 3")])
+            .unwrap();
+        assert_eq!(factors(&r, id), next, "{id}");
+    }
+    assert!(r
+        .engine
+        .journal_lines()
+        .iter()
+        .any(|line| line.contains("invalid scale value")));
+    for bad in ["1 2 3", "big", "1 2px", "1, 2", "1 1e39", "1 1e41%"] {
+        let src = format!("component App\n  view\n    column scale=\"{bad}\"\n");
+        assert!(contract::compile(&src).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_gesture_refuses_a_factor_for_each_axis() {
+    for (scale, admitted) in [
+        ("0.5", true),
+        ("\"2 2\"", true),
+        ("(wide ? 2 : 1)", true),
+        ("\"1 0.5\"", false),
+        ("(wide ? \"1 0.5\" : \"1\")", false),
+        ("text", false),
+        ("maybe", false),
+        ("share", true),
+    ] {
+        let source = format!(
+            "component App\n  state wide = false\n  state text = \"1\"\n  state maybe: string? = none\n  state share: number? = none\n  action flip\n    wide = !wide\n    text = \"2\"\n    maybe = some(\"1 2\")\n    share = some(2)\n  action open\n    wide = false\n  view\n    column scale={scale} gesture=\"long-press(duration=0.35)\" longpress=open\n      button press=flip\n        text \"Flip\"\n"
+        );
+        let result = contract::compile(&source);
+        assert_eq!(result.is_ok(), admitted, "{scale}: {:?}", result.err());
+        if let Err(error) = result {
+            assert!(
+                error.message.contains("one factor for both axes"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_invalid_translate_clears_every_axis_and_the_next_move_recovers() {
     let source = r#"component App
   state position = "25% -3px 4px"

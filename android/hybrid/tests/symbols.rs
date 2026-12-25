@@ -234,7 +234,8 @@ fn a_small_view_box_still_draws_a_triangle() {
 #[cfg(exact_dynamic_colours)]
 #[test]
 fn every_role_draws_at_its_font_size() {
-    let mut source = String::from("component App:\n  view:\n    row align-items=\"center\":\n");
+    // The row stretches its items, which a symbol does not follow.
+    let mut source = String::from("component App:\n  view:\n    row height=60:\n");
     for role in exact_schema::SYMBOL_ROLES {
         source += &format!("      image \"symbol:{role}\" font-size=20 testId=\"{role}\"\n");
     }

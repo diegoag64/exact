@@ -41,6 +41,20 @@ fn exercise_reader(worker: bool) {
     finished = finished + 1
   action closed:
     active = false
+  state talking = false
+  state talk = ""
+  action begin:
+    talking = true
+    postMessage("on ✓", "talk")
+    postMessage("two", "talk")
+  action again:
+    reload("talk")
+    postMessage("three", "talk")
+  action leave:
+    talking = false
+    postMessage("four", "talk")
+  action said(data: string):
+    talk = `${talk}${data}|`
   state body = "data:text/html,<style>body{margin:0;height:90px}</style>Hello <a href='https://example.com/'>a link</a>"
   state last = ""
   action went(e: FrameNavigation):
@@ -80,6 +94,15 @@ fn exercise_reader(worker: bool) {
       text `${finished}` testId="finished"
       if active:
         iframe `data:text/html;charset=utf-8,${encodeURIComponent(letter)}` sandbox="allow-scripts" message=heard close=closed load=finishedLoad testId="guest" width=320 height=64
+      button press=begin testId="begin":
+        text "Begin"
+      button press=again testId="again":
+        text "Again"
+      button press=leave testId="leave":
+        text "Leave"
+      text talk testId="talk"
+      if talking:
+        iframe "/talk.html" id="talk" sandbox="allow-scripts" message=said width=320 height=64
 "#.to_owned();
     if worker {
         source = source.replace(
@@ -95,6 +118,17 @@ fn exercise_reader(worker: bool) {
         );
     }
     fs::write(app.path().join("app.contract"), source).unwrap();
+    fs::write(
+        app.path().join("talk.html"),
+        r#"<script>
+let count = 0;
+parent.postMessage("begun", "*");
+addEventListener("message", ({ data, source }) => {
+  if (source !== window) parent.postMessage(`${++count} ${data}`, "*");
+});
+</script>"#,
+    )
+    .unwrap();
     fs::write(app.path().join("message.html"), r#"<style>
 body { margin: 0 } p { margin: 0; height: 312px }
 @media (max-width: 440px) {

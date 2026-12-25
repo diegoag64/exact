@@ -5,10 +5,6 @@ use crate::CompileError;
 
 /// The line `error` names, then a caret under its columns, each line led by
 /// a newline; empty when it names no line or its file cannot be read.
-pub fn excerpt(error: &CompileError) -> String {
-    excerpt_with(error, |_| None)
-}
-
 pub(crate) fn excerpt_with(
     error: &CompileError,
     overlay: impl FnOnce(&std::path::Path) -> Option<String>,
@@ -19,7 +15,7 @@ pub(crate) fn excerpt_with(
     let Some(index) = (line as usize).checked_sub(1) else {
         return String::new();
     };
-    // An unsaved text held for the file (`build --stdin`) is the one quoted.
+    // An unsaved text held for the file (`--stdin`) is the one quoted.
     let read = overlay(file).map_or_else(|| std::fs::read_to_string(file), Ok);
     let Ok(text) = read else {
         return String::new();

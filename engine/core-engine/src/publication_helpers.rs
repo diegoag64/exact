@@ -169,9 +169,10 @@ pub(super) fn header_flags<const SELECT: u32>(
     }
 }
 
-pub(super) fn custom_radio_group<const SELECT: u32>(role: u32, row: &TextNode) -> bool {
+pub(super) fn custom_segments<const SELECT: u32>(role: u32, row: &TextNode) -> bool {
+    use exact_scene::Role::{Radiogroup, Tablist};
     SELECT & exact_core_plan::PROPERTY_WORDS != 0
-        && role == exact_scene::Role::Radiogroup as u32
+        && (role == Radiogroup as u32 || role == Tablist as u32)
         && row.layout.is_some_and(|layout| layout.appearance & 3 == 2)
 }
 

@@ -151,6 +151,18 @@ component App:
     let config = MacosAppConfig::defaults_for("Motion");
     let (_, swift) = emit_links(&select_for_plan(&pair, &config, true));
     assert!(swift.contains("let macScalePairs: Bool = true"));
+    // A keyframe with one factor still takes the box's own two.
+    for (scale, pairs) in [("0.5", false), ("\"1 1\"", false), ("\"1 0.5\"", true)] {
+        let plan = contract::compile(
+            &source.replace("view width=20", &format!("view scale={scale} width=20")),
+        )
+        .unwrap();
+        let (_, swift) = emit_links(&select_for_plan(&plan, &config, true));
+        assert!(
+            swift.contains(&format!("let macScalePairs: Bool = {pairs}")),
+            "{scale}"
+        );
+    }
     for unsupported in [
         source.replace("scale=0.5", "background-color=\"green\""),
         source.replace("to opacity=0", "to opacity=0 background-color=\"red\""),
@@ -168,6 +180,27 @@ component App:
             contract::compile(&source).is_err(),
             "{axis} must stay refused"
         );
+    }
+}
+
+#[test]
+fn macos_refuses_a_mirrored_box() {
+    let dir = tempfile::tempdir().unwrap();
+    for (scale, admitted) in [
+        ("\"1 0.5\"", true),
+        ("-1", true),
+        ("\"-1 -0.5\"", true),
+        ("\"0 1\"", true),
+        ("\"-1 1\"", false),
+        ("(on ? \"1 -1\" : \"1\")", false),
+    ] {
+        let source = format!("component App:\n  state on = false\n  action flip:\n    on = !on\n  view:\n    button aria-label=\"Flip\" press=flip:\n      box width=20 height=20 scale={scale}\n");
+        let plan = contract::compile(&source).unwrap();
+        let result = exact_macos::admit::admit_plan(&plan, dir.path(), false);
+        assert_eq!(result.is_ok(), admitted, "{scale}: {result:?}");
+        if let Err(errors) = result {
+            assert_eq!(errors[0].key.as_deref(), Some("host.macos.mirrored-scale"));
+        }
     }
 }
 

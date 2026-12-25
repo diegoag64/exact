@@ -29,6 +29,8 @@ pub use list::{PLACEMENT_PIXEL, PLACES};
 #[cfg(exact_localized)]
 mod locale;
 mod mount;
+#[cfg(any(not(exact_core_product), exact_reveal_results))]
+mod reveals;
 mod root_font;
 mod selection;
 pub use selection::{direct, needs_session, plain_text_root};
@@ -138,6 +140,8 @@ struct State {
     settled_guard_resources: BTreeSet<usize>,
     open_modals: Vec<String>,
     commands: Vec<(String, Vec<Value>)>,
+    #[cfg(any(not(exact_core_product), exact_reveal_results))]
+    reveals: reveals::Waiting,
     dialog_host: Option<crate::AdmissionHost>,
     #[cfg(not(exact_core_product))]
     sent: Option<Box<BTreeMap<u32, (u64, Vec<Value>)>>>,
@@ -692,6 +696,9 @@ impl MountedRegion {
 
 struct PreparedEffects {
     commands: Vec<(String, Vec<Value>)>,
+    /// For each reveal among the commands that names an action.
+    #[cfg(any(not(exact_core_product), exact_reveal_results))]
+    around: Vec<reveals::Around>,
     timer_updates: Vec<timers::TimerUpdate>,
     instance_timers: Option<timers::Instances>,
     live_times: Option<Box<crate::live_time::LiveTimes>>,
@@ -723,6 +730,8 @@ struct ActionIntents {
     #[cfg(exact_send_keys)]
     send_key: Option<Value>,
     commands: Vec<(String, Vec<Value>)>,
+    #[cfg(any(not(exact_core_product), exact_reveal_results))]
+    around: Vec<reveals::Around>,
     head: Option<usize>,
     did_reset: bool,
 }
@@ -739,20 +748,39 @@ fn install<const DATA: bool, const SELECT: u32>(
     }
     sites.names = prepared.names;
     journal.extend(prepared.lines);
+    #[cfg(any(not(exact_core_product), exact_reveal_results))]
+    let mut around = Vec::new();
     let (commands, timer_updates, instance_timers, live_times) = match prepared.effects {
-        Some(effects) => (
-            effects.commands,
-            effects.timer_updates,
-            effects.instance_timers,
-            effects.live_times,
-        ),
+        Some(effects) => {
+            #[cfg(any(not(exact_core_product), exact_reveal_results))]
+            {
+                around = effects.around;
+            }
+            (
+                effects.commands,
+                effects.timer_updates,
+                effects.instance_timers,
+                effects.live_times,
+            )
+        }
         None => (Vec::new(), Vec::new(), None, None),
     };
     #[cfg(any(exact_host_appkit, exact_key_routes))]
     {
         state.stopped_key = false;
     }
+    #[cfg(any(not(exact_core_product), exact_reveal_results))]
+    let mut around = around.into_iter();
     for (name, args) in commands {
+        #[cfg(any(not(exact_core_product), exact_reveal_results))]
+        if name.starts_with(exact_plan::REVEAL_THEN) {
+            let around = around.next().unwrap_or_default();
+            let ticket = state.reveals.wait(&name, args, around);
+            state
+                .commands
+                .push((name, vec![Value::Number(ticket.into())]));
+            continue;
+        }
         #[cfg(any(exact_host_appkit, exact_key_routes))]
         if name == "stopPropagation" {
             state.stopped_key = true;
@@ -1010,6 +1038,10 @@ impl<const DATA: bool, const SELECT: u32> Scope for Image<'_, DATA, SELECT> {
                 Some(device.command(plan, &args, pc, &mut self.turn.writes)?);
             return Ok(());
         }
+        #[cfg(any(not(exact_core_product), exact_reveal_results))]
+        if plan.str(name).starts_with(exact_plan::REVEAL_THEN) {
+            self.turn.around.push(self.context.addresses().collect());
+        }
         self.turn.commands.push((plan.str(name).to_owned(), args));
         Ok(())
     }
@@ -1225,6 +1257,8 @@ mod landed_tests;
 mod local_write_tests;
 #[cfg(test)]
 mod remount_tests;
+#[cfg(test)]
+mod shared_answer_tests;
 #[cfg(test)]
 mod shared_tests;
 #[cfg(test)]

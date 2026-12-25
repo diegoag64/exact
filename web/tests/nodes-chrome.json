@@ -239,7 +239,7 @@
   },
   {
    "property": "navigationSource",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "a browser opens the page without growing it out of its source"
   },
   {
    "property": "toolbarPlacement",

@@ -6,12 +6,13 @@
 //! `AccentColor`; a field's by the design's `Field`, `FieldText` or `placeholder`, unless the
 //! field writes its own row (a node's own row wins over the role). Beside it,
 //! `forma-contrast` for the design's `AccentColor` under a prominent button's white label
-//! (LLP 1116.019 D3), which `check` judges only on a screen a drive reaches.
+//! (LLP 1116.019 D3), which `check` judges only on a screen a drive reaches, and for that accent
+//! as the colour of a link's text.
 
 use crate::cx::LowerCx;
 use crate::LowerError;
 use contract_syntax::{Attr, Expr, Node, Span, StyleDecl};
-use exact_forma::LABEL_CONTRAST;
+use exact_forma::{LABEL_CONTRAST, TEXT_CONTRAST};
 use exact_kernel_style::generated::{Fidelity, CONTROLS, CONTROL_HOSTS};
 
 /// A field's role and the row of its own that wins over it.
@@ -29,9 +30,9 @@ const PROMINENT: [&str; 4] = [
     "prominent-clear-glass",
 ];
 
-/// Note what white reads at on the `AccentColor` of the design lowered.
-pub(crate) fn note_accent(cx: &mut LowerCx, ink: Option<(f64, bool)>) {
-    cx.accent_ink = ink;
+/// Note what white reads at on the `AccentColor` of the design lowered, and the accent on the page.
+pub(crate) fn note_accent(cx: &mut LowerCx, ink: Option<(f64, bool)>, text: Option<(f64, bool)>) {
+    (cx.accent_ink, cx.accent_text) = (ink, text);
 }
 
 /// A control the app draws, its first use, and where its accent comes from.
@@ -114,6 +115,25 @@ pub(crate) fn unreachable(
                 "`AccentColor` is {:.2}:1 under a prominent button's white label in {scheme}: below {LABEL_CONTRAST}:1, a control label's ratio; UIKit keeps the label white on any tint, so leave the accent unsaid (the platform's blue) or deepen its {scheme} side (the first at line {})",
                 (r * 100.0).floor() / 100.0,
                 u.at.line
+            ),
+            span: set,
+        });
+    }
+    let faint = cx.accent_text.filter(|(r, _)| *r < TEXT_CONTRAST);
+    let tinted = targets
+        .iter()
+        .any(|t| matches!(t.name.as_str(), "web" | "ios"));
+    if let (Some((r, dark)), Some(at), Some(set), true) =
+        (faint, cx.accent_link, role("AccentColor"), tinted)
+    {
+        let scheme = if dark { "dark" } else { "light" };
+        out.push(LowerError {
+            id: "forma-contrast",
+            message: format!(
+                "`AccentColor` is {:.2}:1 as a link's text on the page in {scheme}: below {TEXT_CONTRAST}:1, WCAG's ratio for text; the web and iOS draw a link in the accent, so {} its {scheme} side or give the link a `color` (the first at line {})",
+                (r * 100.0).floor() / 100.0,
+                if dark { "lighten" } else { "deepen" },
+                at.line
             ),
             span: set,
         });
@@ -429,6 +449,13 @@ fn alternatives<'a>(e: &'a Expr, out: &mut Vec<&'a str>) {
         }
         _ => {}
     }
+}
+
+/// Whether an expression may be the word `word`.
+pub(crate) fn may_be(e: &Expr, word: &str) -> bool {
+    let mut words = Vec::new();
+    alternatives(e, &mut words);
+    words.contains(&word)
 }
 
 /// Whether an accent value may be an authored colour: a branch that is

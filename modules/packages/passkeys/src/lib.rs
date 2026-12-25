@@ -4,6 +4,8 @@
 pub use exact_module_schema::local::passkeys::*;
 use exact_module_schema::*;
 
+pub const ANDROID_SOURCE: &str = include_str!("../android/Passkeys.kt");
+pub const KOTLIN_PACKAGE: &str = "exact.modules.exact_passkeys";
 const TEXT_BYTES: u32 = 64 * 1024;
 
 fn text(max_bytes: u32) -> TypeRef {
@@ -75,7 +77,8 @@ pub fn schema() -> ModuleSchema {
                     &["swift/Passkeys.swift", "swift/PasskeyOptions.swift"],
                 )),
                 Target::Web => Some(("navigator.credentials", &["web/passkeys.mjs"])),
-                Target::Android | Target::Linux | Target::Windows | Target::Tvos => None,
+                Target::Android => Some(("CredentialManager", &["android/Passkeys.kt"])),
+                Target::Linux | Target::Windows | Target::Tvos => None,
             };
             if let Some((_, paths)) = adapter {
                 contributions.push(BundleContribution::AdapterSources {
@@ -88,7 +91,7 @@ pub fn schema() -> ModuleSchema {
                 supported: adapter.is_some(),
                 min_os: None,
                 refusal_reason: adapter.is_none().then(|| {
-                    "Passkeys run on iOS, macOS and the web. Offer another way to sign in here."
+                    "Passkeys run on iOS, macOS, Android and the web. Offer another way to sign in here."
                         .into()
                 }),
                 binding: adapter.map(|(binding, _)| binding.into()),
@@ -97,7 +100,7 @@ pub fn schema() -> ModuleSchema {
             }
         })
         .collect();
-    // A page belongs to its own domain. An Apple app has to name one.
+    // Only an Apple app names its domain. A page has one, and the domain names an Android app.
     let provider = |name: &str, served: &[Target], settings| ProviderDecl {
         name: name.into(),
         default_for_targets: served.to_vec(),
@@ -195,6 +198,7 @@ pub fn schema() -> ModuleSchema {
         providers: vec![
             provider("default", &[Target::Ios, Target::Macos], vec![RP_ID.into()]),
             provider("browser", &[Target::Web], vec![]),
+            provider("android", &[Target::Android], vec![]),
         ],
         operations: vec![
             operation(

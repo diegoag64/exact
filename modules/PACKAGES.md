@@ -29,8 +29,8 @@ On **iOS, Android, macOS and Linux**, Contract can call
   can also record video with sound through [`@exact/media`](#exactmedia)
   and call `scheduleLocal`, `subscribePush` and `unsubscribePush`
   from [`@exact/notifications`](#exactnotifications).
-- Standalone iOS and macOS apps without collections, and web apps, can use
-  [`@exact/passkeys`](#exactpasskeys). On iOS, the app must also omit
+- Standalone iOS, macOS and Android apps without collections, and web apps,
+  can use [`@exact/passkeys`](#exactpasskeys). On iOS, the app must also omit
   Canvas drawers and `worlds`.
 - Standalone macOS and Android apps without collections can call
   `scheduleLocal`. Those Android apps can also call `cancelLocal`.
@@ -109,7 +109,7 @@ export async function whereAmI(): Promise<{ text: string }> {
 |---|---|
 | Web | Those in the table above, except the ones that need a press, plus `writePng` |
 | iOS | `getInfo`, `getNetwork`, `getCurrentPosition`, `geolocationPermission`, `isSupported`, `stopAudioRecording`, `stopVideoRecording`, `setVideoRecordingMuted`, `scheduleLocal`, `subscribePush`, `unsubscribePush`, `translate` and `translationStatus` |
-| Android | `getInfo`, `getNetwork`, `getCurrentPosition`, `geolocationPermission`, `startAudioRecording`, `stopAudioRecording`, `scheduleLocal` and `cancelLocal` |
+| Android | `getInfo`, `getNetwork`, `getCurrentPosition`, `geolocationPermission`, `isSupported`, `startAudioRecording`, `stopAudioRecording`, `scheduleLocal` and `cancelLocal` |
 | macOS | `getInfo`, `getNetwork`, `isSupported`, `stopAudioRecording`, `scheduleLocal`, `translate` and `translationStatus` |
 
 An operation that needs a press runs only from a Contract action. Importing
@@ -985,12 +985,12 @@ to an origin. For an app that signs in to its own backend, see the
 ### `@exact/passkeys`
 
 Create a passkey for an account on your server, and sign in with it.
-Standalone iOS and macOS apps and the web can use this package. `exact check`
-refuses it for other targets.
+Standalone iOS, macOS and Android apps and the web can use this package.
+`exact check` refuses it for other targets.
 
 For iOS and macOS, set `passkeys.rpId` to the domain that the passkeys belong
-to. WebAuthn calls it the relying party ID. On the web, passkeys belong to the
-domain of the page.
+to. WebAuthn calls it the relying party ID. Android and the web need no
+setting.
 
 ```json
 {
@@ -1021,15 +1021,16 @@ nothing.
 | `status` | Meaning |
 |---|---|
 | `"completed"` | `credential` holds the response for the server. |
-| `"cancelled"` | The person closed the sheet, or the device has no passkey for the account. Apple and browsers do not tell the two apart. |
-| `"missing"` | The device has no passkey for the account. Apple's systems and browsers answer `"cancelled"` instead. |
+| `"cancelled"` | The person closed the sheet. Apple's systems and browsers also answer this when the device has no passkey for the account. |
+| `"missing"` | Android has no passkey for the account. It can offer one from another device first, and closing that sheet is `"cancelled"`. |
 | `"exists"` | A passkey in `excludeCredentials` is already on this device. Before iOS 17.4 the system does not check this list. |
 | `"unsupported"` | This app or device cannot make a passkey that fits the options. |
 | `"refused"` | The system refused the app, most often because the domain does not name it, or the browser refused the page's domain. `message` says why. |
 
 These outcomes are replies, so the mutation succeeds. Options that the
 package cannot read fail the call. In Contract, the code is
-`invalidArgument` on iOS and macOS and `refused` on the web.
+`invalidArgument` on iOS and macOS, `error` on Android and `refused` on the
+web.
 
 `create` and `get` need a press and show the system's sheet. Load the
 options before the press, so that the button can pass them on. Load new ones
@@ -1073,28 +1074,28 @@ Here the server answers `{"options": "…"}` with the library's options as
 JSON text in the string. It receives `{"credential": "…"}` and parses that
 string before it calls the library.
 
-On iOS and macOS, options need `rp.id` for `create` and `rpId` for `get`,
-because an app has no page address to take them from. Apple's passkeys use
-ES256 (`-7`). The package does not use security keys there, so `create`
-answers `"unsupported"` for `authenticatorAttachment: "cross-platform"` or
-when `pubKeyCredParams` leaves out ES256. On the web, the browser decides
-which authenticators it offers.
+In an app, options need `rp.id` for `create` and `rpId` for `get`, because an
+app has no page address to take them from. Apple's passkeys use ES256 (`-7`).
+The package does not use security keys on iOS and macOS, so `create` answers
+`"unsupported"` for `authenticatorAttachment: "cross-platform"` or when
+`pubKeyCredParams` leaves out ES256. On Android and the web, the password
+manager or the browser decides which authenticators it offers.
 
 #### Derive a secret from a passkey
 
 Add the WebAuthn
 [`prf` extension](https://www.w3.org/TR/webauthn-3/#prf-extension) to the
 options to derive 32 bytes that only this passkey can produce, such as a key
-that encrypts the person's notes. This needs iOS 18, macOS 15 or a browser
-that [supports `prf`](https://developer.mozilla.org/en-US/docs/Web/API/Web_Authentication_API/WebAuthn_extensions#browser_compatibility).
+that encrypts the person's notes. This needs iOS 18, macOS 15, or a browser
+or Android password manager that [supports `prf`](https://developer.mozilla.org/en-US/docs/Web/API/Web_Authentication_API/WebAuthn_extensions#browser_compatibility).
 
 ```json
 { "extensions": { "prf": { "eval": { "first": "bm90ZXMta2V5LXYx" } } } }
 ```
 
-`result.prf` is `{ enabled, first?, second? }`. `enabled` is false on an older
-system or browser, or for a passkey that cannot derive values. `first` and `second` are
-base64url. They stand beside `credential` and not inside it, because
+`result.prf` is `{ enabled, first?, second? }`. `enabled` is false when the
+system, browser, password manager or passkey cannot derive values. `first` and
+`second` are base64url. They stand beside `credential` and not inside it, because
 `credential` goes to your server and the derived values must not
 ([WebAuthn 10.1.4](https://www.w3.org/TR/webauthn-3/#prf-extension)). Some
 devices derive values only in `get`, so call it if `create` answers `enabled`
@@ -1108,7 +1109,8 @@ The web needs no file. Serve the app over HTTPS from the domain in `rp.id`, or
 from a subdomain of it, so that a passkey made in the iOS app also works on
 the site. For development, open the page at `localhost` and use `localhost` as
 the ID, because an IP address cannot own passkeys. `isSupported` answers false
-before Chrome 129, Firefox 119 and Safari 18.4, and on a page without HTTPS.
+before Chrome 129, Firefox 119 and Safari 18.4, and on any other page without
+HTTPS.
 
 For iOS and macOS, serve this file at
 `https://example.com/.well-known/apple-app-site-association` with your team
@@ -1132,6 +1134,34 @@ A Mac app needs a provisioning profile for this entitlement. Run
 entitlements file that the build writes beside the app. Without the
 entitlement, as in `exact dev macos`, `isSupported` answers false and the
 other operations answer `"unsupported"`.
+
+For Android, serve this file at
+`https://example.com/.well-known/assetlinks.json` with your app ID and the
+[SHA-256 fingerprint](https://developer.android.com/training/app-links/configure-assetlinks#declare-website)
+of the certificate that signs the app. For an app from Google Play, that is
+the app signing key in the Play Console. Add the fingerprint of your debug
+key to try a development build. If Android cannot match the app with this
+file, the answer is `"refused"` and `message` says that the request cannot be
+validated.
+
+```json
+[{
+  "relation": ["delegate_permission/common.get_login_creds"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "com.example.notes",
+    "sha256_cert_fingerprints": ["14:6D:E9:…:44:E5"]
+  }
+}]
+```
+
+An answer from Android names the app and not your site as its origin. Let the
+server also accept `android:apk-key-hash:` followed by
+[the 32 bytes of the same fingerprint in base64url, without padding](https://developer.android.com/identity/passkeys/create-passkeys#verify).
+
+Android needs version 14 or later and a password manager that keeps passkeys.
+Before Android 14, `isSupported` answers false and the other operations answer
+`"unsupported"`. `create` also answers that without a password manager.
 
 ### `@exact/photos`
 

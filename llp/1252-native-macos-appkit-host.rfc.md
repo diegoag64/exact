@@ -616,9 +616,11 @@ a previous offset.
 
 A rotation around the z axis turns the view around its layout centre. A computed angle can supply finite degrees or select from a closed set of planar rotations. Every branch must be planar, including branches the initial state skips. AppKit rotates around the frame origin, so placement adds the difference between the original and rotated half-size. Split columns and transitions use the same offset. The transformed view supplies native hit testing.
 
-A negative uniform scale turns both axes by half a turn. Hide a zero-scale
-subtree to keep it out of hit testing. Consult the previous scene when
-restoring visibility. A transform removal restores ordinary placement.
+Two negative scale factors turn the box by half a turn. A view's frame cannot
+mirror its contents, so the build refuses factors with opposite signs
+(`host.macos.mirrored-scale`). Hide a subtree while either factor is zero to
+keep it out of hit testing. A transition from zero plays, and one to zero hides
+the subtree at once. Consult the previous scene when restoring visibility. A transform removal restores ordinary placement.
 A literal pivot cannot share the translation channel with another transform
 or a gesture.
 
@@ -3636,10 +3638,10 @@ arrangement tells us the bounds changed. A scene change or an appearance
 change can still request a draw at the same size. Forget the recorded
 bounds on reuse.
 
-The scene configures the clip before placing the view. Fit the mask to
-the placed bounds during layout and keep its authored path. Both
-`scroll_actions` window tests check the first placement, eight unchanged
-layouts with a fill and with a divider, and the new edge after resize.
+Layout fits the preconfigured mask to the placed bounds, keeping its path.
+Bordered boxes clip child paint and hits to the padding in a flipped view.
+Both `scroll_actions` tests check first placement, eight unchanged layouts
+with a fill and with a divider, and the new edge after resize.
 
 A repaint keeps the measured document size while the inputs to the
 extent calculation stay fixed (LLP 1253.000 D1). The navigation test

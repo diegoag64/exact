@@ -197,6 +197,42 @@ fn seeded_shortcut_uses_the_current_selection_exactly_once() {
 }
 
 #[test]
+#[cfg(feature = "shortcut-menu")]
+fn a_shortcut_runs_the_closest_action_and_opens_the_closest_menu() {
+    let source = r#"component App:
+  state target = ""
+  action aim(name: string):
+    target = name
+  action keep:
+    target = target
+  view:
+    column:
+      column contextmenu=aim("row") contextPopover="actions":
+        button "Own" height=40 press=keep contextmenu=aim("own")
+        button "Plain" height=40 press=keep
+        button "Disabled" height=40 disabled=true contextmenu=aim("disabled")
+      column contextmenu=aim("outside"):
+        button "Menu" height=40 press=keep contextPopover="actions"
+      column id="actions" role="menu" popover="auto":
+        button `Save ${target}` press=keep popovertarget="actions" popovertargetaction="hide"
+"#;
+    let mut app = Display::boot(contract::compile(source).unwrap(), (640, 480), 96).unwrap();
+    let show = |f, _| Ok(f);
+    app.dispatch(Expose, show).unwrap();
+    for (y, target) in [(12, "own"), (52, "row"), (92, "row"), (132, "outside")] {
+        app.dispatch(Context(Some((12, y))), show).unwrap();
+        let menu = app.host.shortcut().unwrap();
+        assert_eq!(menu.actions, [(format!("Save {target}"), true)]);
+    }
+    // The menu key opens the menu of the column at the control with focus.
+    app.dispatch(Stroke("Tab", Held::default(), false), show)
+        .unwrap();
+    app.dispatch(Context(None), show).unwrap();
+    let focus = app.host.presented().unwrap().controls[0].node;
+    assert_eq!(app.host.shortcut().unwrap().anchor, focus);
+}
+
+#[test]
 fn seeded_lost_capture_and_failed_present() {
     let mut display = boot();
     display.dispatch(Expose, |f, _| Ok(f)).unwrap();

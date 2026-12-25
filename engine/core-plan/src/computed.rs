@@ -768,7 +768,13 @@ fn parse_scalar(
                 F::Opacity => return paint(PaintOp::opacity(opacity()?)),
                 F::PressOpacity => return paint(PaintOp::press_opacity(opacity()?)),
                 F::PressOpacityTo => return paint(PaintOp::press_opacity_to(opacity()?)),
-                F::Scale => return paint(PaintOp::scale(number(text())?.to_bits())),
+                F::Scale => {
+                    let pair = match value {
+                        Value::Number(_) => [number(None)?; 2],
+                        _ => exact_schema::scale::parse(text()?)?,
+                    };
+                    return paint(PaintOp::scale(pair.map(f32::to_bits)));
+                }
                 F::PressScale => return paint(PaintOp::press_scale(number(text())?.to_bits())),
                 F::Translate | F::TranslatePercent | F::TranslateZ => {
                     let raw = css()?;

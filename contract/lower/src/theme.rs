@@ -272,7 +272,7 @@ impl Lowerer<'_> {
         self.sharing.properties = crate::var_tokens::Properties::new(file);
         crate::icons::clear(&mut self.cx, targets);
         self.cx.roles.clear();
-        crate::control_roles::note_accent(&mut self.cx, None);
+        crate::control_roles::note_accent(&mut self.cx, None, None);
         self.cx.axes.clear();
         self.cx.candidates.clear();
         self.cx.rows.clear();
@@ -444,6 +444,7 @@ impl Lowerer<'_> {
         crate::control_roles::note_accent(
             &mut self.cx,
             forma::white_over(&folding.tokens, "AccentColor"),
+            forma::accent_as_text(&folding.tokens),
         );
         for e in crate::params::folded(&kinded, &folding, &overridden, None) {
             self.push(e);

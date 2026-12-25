@@ -52,7 +52,7 @@ import UIKit
         && scene.row(id, .cliprect) as ExactSceneClipRect? == nil
     }
     guard scene.role(id) == .radiogroup, plain(id),
-      host.accessState(id) & (SceneState.customRadioGroup | SceneState.vertical) == 0
+      host.accessState(id) & (SceneState.customSegments | SceneState.vertical) == 0
     else { return [] }
 
     var items: [SceneButton] = []

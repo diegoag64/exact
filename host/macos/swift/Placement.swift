@@ -27,7 +27,7 @@ typealias MacPlacement = (parent: NSView, frame: CGRect, origin: CGPoint, grid: 
 
 extension SessionView {
   func containerView(_ v: NSView) -> NSView {
-    macScrollDocumentContainer(v) ?? macGlassContent(v) ?? v
+    macScrollDocumentContainer(v) ?? (v as? SceneBoxView)?.childContainer ?? v
   }
 
   func placement(_ id: UInt32, in snapshot: Snapshot) -> MacPlacement {
@@ -157,7 +157,7 @@ extension SessionView {
     if parent === self {
       for id in revision.children.prefix(Int(revision.header.roots)) { collect(id) }
     } else if let owner = (parent as? SceneBoxView)?.nodeId ?? macScrollDocumentNode(parent)
-      ?? macGlassOwner(parent)
+      ?? (parent as? MacBoxContent)?.owner?.nodeId
     {
       snapshot.withChildren(owner) { $0.forEach(collect) }
     } else {

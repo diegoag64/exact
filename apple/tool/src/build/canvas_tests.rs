@@ -22,15 +22,22 @@ fn canvas_button_hints_follow_the_plan_or_reload_capability() {
         ))
         .unwrap();
         let config = Configuration::for_plan(&plan, false);
-        for (ibex_carrier, app_http) in [(false, false), (true, false), (true, true)] {
+        for [ibex_carrier, app_http, app_upload] in [
+            [false; 3],
+            [true, false, false],
+            [true, true, false],
+            [true; 3],
+        ] {
             let fixed = Host::Standalone {
                 ibex_carrier,
                 app_http,
+                app_upload,
             };
             let flags = config.rust_flags(fixed, false);
             assert_eq!(flags.contains("exact_advisory"), hints);
             assert!(!flags.contains("exact_popover_side"));
             assert_eq!(flags.contains("exact_app_http"), app_http);
+            assert_eq!(flags.contains("exact_app_upload"), app_upload);
         }
         let flags = Configuration::for_plan(&plan, true)
             .rust_flags(Host::Resident(ResidentKind::Canvas), true);
@@ -49,6 +56,7 @@ fn canvas_links_the_systems_distances_for_its_gap_or_an_edit() {
         let fixed = Host::Standalone {
             ibex_carrier: false,
             app_http: false,
+            app_upload: false,
         };
         let config = Configuration::for_plan(&plan, false);
         for (host, development, links) in [
@@ -75,6 +83,7 @@ fn canvas_shim_selects_the_call_provider_for_each_host() {
             Host::Standalone {
                 ibex_carrier: true,
                 app_http: false,
+                app_upload: false,
             },
             bundled,
             canvas,
@@ -83,6 +92,7 @@ fn canvas_shim_selects_the_call_provider_for_each_host() {
             Host::Standalone {
                 ibex_carrier: false,
                 app_http: false,
+                app_upload: false,
             },
             canvas,
             canvas,
@@ -117,6 +127,7 @@ fn canvas_catalogs_select_the_reader_and_device_languages() {
             Host::Standalone {
                 ibex_carrier: false,
                 app_http: false,
+                app_upload: false,
             },
             Host::Resident(ResidentKind::Canvas),
         ] {
@@ -391,6 +402,7 @@ fn resident_canvas_captures_presses_without_a_reader_in_the_initial_plan() {
     let standalone = Host::Standalone {
         ibex_carrier: false,
         app_http: false,
+        app_upload: false,
     };
     for host in [
         standalone,
@@ -437,7 +449,8 @@ fn canvas_composition_uses_the_shown_native_entry() {
             .rust_flags(
                 Host::Standalone {
                     ibex_carrier: false,
-                    app_http: false
+                    app_http: false,
+                    app_upload: false
                 },
                 false
             )
@@ -451,6 +464,7 @@ fn popover_side_matches_the_resident_and_canvas_archive() {
     let fixed = Host::Standalone {
         ibex_carrier: false,
         app_http: false,
+        app_upload: false,
     };
     let flags = Configuration::for_plan(&plan, false).rust_flags(fixed, false);
     assert!(flags.contains("exact_popover_side"), "{flags}");

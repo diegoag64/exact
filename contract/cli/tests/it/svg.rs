@@ -981,6 +981,9 @@ component App
       view testId="none" transform="none"
       view testId="aliases" transform="translateX(3px) rotateZ(0.5turn) scale(2, 2)"
       view testId="y" transform="translateY(-4px)"
+      view testId="axes" transform="scale(1, 0.5)"
+      view testId="axis-x" transform="scaleX(2)"
+      view testId="axis-y" transform="translateY(4px) scaleY(50%)"
       view testId="percent" transform="translate(-50%, 8px) scale(80%)"
       text "Moved" testId="text" transform="translate(2px, 3px)"
       button testId="button" transform="scale(1.2)"
@@ -1011,29 +1014,32 @@ component App
             (s.translate.x, s.translate.y),
             (s.translate_percent.x, s.translate_percent.y),
             s.rotate,
-            s.scale,
+            (s.scale.x, s.scale.y),
         )
     };
-    let none = ((0.0, 0.0), (0.0, 0.0), 0.0, 1.0);
-    let shifted = ((0.0, 25.0), (0.0, 0.0), 0.0, 1.0);
-    let scaled = ((0.0, 0.0), (0.0, 0.0), 0.0, 0.8);
+    let none = ((0.0, 0.0), (0.0, 0.0), 0.0, (1.0, 1.0));
+    let shifted = ((0.0, 25.0), (0.0, 0.0), 0.0, (1.0, 1.0));
+    let scaled = ((0.0, 0.0), (0.0, 0.0), 0.0, (0.8, 0.8));
     for (id, expected) in [
         ("shift", shifted),
         ("scale", scaled),
-        ("shift-rotate", ((10.0, 0.0), (0.0, 0.0), 45.0, 1.0)),
-        ("rotate-scale", ((0.0, 0.0), (0.0, 0.0), 90.0, 2.0)),
-        ("all", ((10.0, 0.0), (0.0, 0.0), 45.0, 1.5)),
+        ("shift-rotate", ((10.0, 0.0), (0.0, 0.0), 45.0, (1.0, 1.0))),
+        ("rotate-scale", ((0.0, 0.0), (0.0, 0.0), 90.0, (2.0, 2.0))),
+        ("all", ((10.0, 0.0), (0.0, 0.0), 45.0, (1.5, 1.5))),
         ("none", none),
-        ("aliases", ((3.0, 0.0), (0.0, 0.0), 180.0, 2.0)),
-        ("y", ((0.0, -4.0), (0.0, 0.0), 0.0, 1.0)),
-        ("percent", ((0.0, 8.0), (-50.0, 0.0), 0.0, 0.8)),
-        ("text", ((2.0, 3.0), (0.0, 0.0), 0.0, 1.0)),
-        ("button", ((0.0, 0.0), (0.0, 0.0), 0.0, 1.2)),
+        ("aliases", ((3.0, 0.0), (0.0, 0.0), 180.0, (2.0, 2.0))),
+        ("y", ((0.0, -4.0), (0.0, 0.0), 0.0, (1.0, 1.0))),
+        ("percent", ((0.0, 8.0), (-50.0, 0.0), 0.0, (0.8, 0.8))),
+        ("text", ((2.0, 3.0), (0.0, 0.0), 0.0, (1.0, 1.0))),
+        ("button", ((0.0, 0.0), (0.0, 0.0), 0.0, (1.2, 1.2))),
+        ("axes", ((0.0, 0.0), (0.0, 0.0), 0.0, (1.0, 0.5))),
+        ("axis-x", ((0.0, 0.0), (0.0, 0.0), 0.0, (2.0, 1.0))),
+        ("axis-y", ((0.0, 4.0), (0.0, 0.0), 0.0, (1.0, 0.5))),
         ("class", shifted),
         ("class-choice", scaled),
         ("class-unset", scaled),
         ("choice-none", scaled),
-        ("choice-mixed", ((0.0, 25.0), (0.0, 0.0), 0.0, 0.8)),
+        ("choice-mixed", ((0.0, 25.0), (0.0, 0.0), 0.0, (0.8, 0.8))),
         ("foreign", scaled),
     ] {
         assert_eq!(rows(&r, id), expected, "{id}");
@@ -1048,14 +1054,14 @@ component App
     let k = r.kernel();
     let svg = k.node_by_key(k.find_by_test_id("svg")[0]).unwrap();
     assert_eq!(svg.style.transform.matrix(), [0.8, 0.0, 0.0, 0.8, 0.0, 0.0]);
-    assert_eq!(svg.style.scale, 1.0);
+    assert_eq!((svg.style.scale.x, svg.style.scale.y), (1.0, 1.0));
     r.act("change", vec![]).unwrap();
     assert_eq!(rotated(&r), [true; 2]);
     for (id, expected) in [
         ("class-choice", shifted),
         ("class-unset", none),
         ("choice-none", none),
-        ("choice-mixed", ((0.0, 0.0), (0.0, 0.0), 90.0, 1.0)),
+        ("choice-mixed", ((0.0, 0.0), (0.0, 0.0), 90.0, (1.0, 1.0))),
     ] {
         assert_eq!(rows(&r, id), expected, "{id} after change");
     }
@@ -1076,14 +1082,10 @@ fn box_transforms_are_refused_inline_and_through_classes() {
             "transform=\"skewX(10deg)\"",
             "`skewX(…)` has no individual property",
         ),
-        (
-            "transform=\"scale(2, 1)\"",
-            "`scale(2, 1)` scales the axes differently",
-        ),
-        ("transform=\"scaleX(2)\"", "`scaleX(…)` scales one axis"),
+        ("transform=\"scaleZ(2)\"", "`scaleZ(…)` is a 3D function"),
         (
             "transform=\"scale3d(1, 1, 1)\"",
-            "`scale3d(…)` scales one axis",
+            "`scale3d(…)` is a 3D function",
         ),
         (
             "transform=\"translate3d(1px, 1px, 1px)\"",

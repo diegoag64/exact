@@ -16,6 +16,7 @@ final class SceneBoxView: NSView {
     return super.hitTest(point)
   }
   var headerFace = MacHeaderFace()
+  var childContainer: NSView?
   let isPressable = false, isFocusableNode = false, listensKey = false
   let pointerTarget = MacPointerTarget()
   let hitSlop = NSEdgeInsets()
@@ -42,6 +43,7 @@ func appOuterShadowCarriers(_ host: SessionView, _ id: UInt32) -> [NSView] {
 enum SceneFlag {
   static let stickyTopHeader: UInt32 = 1 << 30
   static let nativeHover: UInt32 = 1, disabled: UInt32 = 2, scrollCompletion: UInt32 = 4
+  static let scrolls: UInt32 = 8
 }
 final class Snapshot {
   var entries: [InspectorEntry] = []
@@ -59,11 +61,13 @@ final class Snapshot {
   var placements: [UInt32: (generation: UInt32, row: ExactSceneScrollPlacement)] = [:]
   var refresh: ExactSceneRefresh?
   var groupInert = false
+  var hidden: UInt32?
   var pin = (enabled: true, name: "Pin")
   func node(_ id: UInt32) -> ExactSceneNode? {
     let rect = frames[id] ?? .zero
     let (x, y, height) = (Float(rect.minX), Float(rect.minY), Float(rect.height))
     if id == 34 { return (SceneFlag.nativeHover, generation, rect, x, y, height) }
+    if id == 24 { return (SceneFlag.scrolls, generation, rect, x, y, height) }
     return (
       id == 23 ? SceneFlag.stickyTopHeader : (id == 5 || id == 8 ? 0 : SceneFlag.scrollCompletion),
       generations[id] ?? generation, rect, x, y, height
@@ -271,6 +275,7 @@ enum SceneNativeEvent: UInt32 {
   case hoverenter = 7
   case hoverleave = 8
   case refresh = 28
+  case revealend = 61
 }
 struct HoverEffect { var interactive: UInt32 = 1 }
 func snapshotEffectRow(_ s: Snapshot, _ id: UInt32) -> HoverEffect? { nil }
@@ -308,6 +313,7 @@ extension Snapshot {
   }
   func name(_ id: UInt32) -> String { [57: pin.name, 59: "Delete", 60: "Reset"][id] ?? "" }
   func inert(_ id: UInt32) -> Bool { groupInert }
+  func displayNone(_ id: UInt32) -> Bool { id == hidden }
   func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool {
     !groupInert && generation == self.generation && (id != 57 || pin.enabled)
   }

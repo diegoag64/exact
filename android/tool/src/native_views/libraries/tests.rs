@@ -1,6 +1,6 @@
 use super::{manifest, Libraries, Pin, Requests};
 use crate::native_views::{
-    sdk_tests::{class_file, resource_app, run},
+    sdk_tests::{class_file, finish, resource_app, run},
     stage_android_native_views,
 };
 
@@ -845,12 +845,15 @@ fn seeded_scoped_rules_and_jar_metadata() {
         .iter()
         .find(|a| a["path"] == "lib.aar")
         .unwrap();
+    // A machine that sets KOTLIN_STDLIB adds the host's Kotlin library to every app library's scope.
+    let host = inventory["artifacts"].as_array().unwrap().iter();
+    let host = host.filter(|a| a["module"] == super::KOTLIN);
+    let mut scope = vec![archive["jars"]["classes.jar"].as_str().unwrap()];
+    scope.extend(host.map(|a| a["digest"].as_str().unwrap()));
+    scope.sort_unstable();
     assert_eq!(groups.len(), 2);
     for group in groups {
-        assert_eq!(
-            group["scope"],
-            serde_json::json!([archive["jars"]["classes.jar"]])
-        );
+        assert_eq!(group["scope"], serde_json::json!(scope));
     }
     let rules = groups
         .iter()
@@ -1115,14 +1118,14 @@ fn seeded_service_descriptors_require_selected_classes_and_valid_names() {
 
 /// The refusals for one archive when `r8` is the only place where the stager can find an R8.
 fn refusals(library: &std::path::Path, r8: &std::path::Path) -> Vec<String> {
-    let output = std::process::Command::new("python3")
-        .args(["-I", "-c", super::STAGE, "", super::KOTLIN, ""])
-        .arg(library)
-        .env("R8_JAR", r8)
-        .env("ANDROID_HOME", library.parent().unwrap())
-        .output()
-        .unwrap();
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report = finish(
+        std::process::Command::new("python3")
+            .args(["-I", "-c", super::STAGE, "", super::KOTLIN, ""])
+            .arg(library)
+            .env("R8_JAR", r8)
+            .env("ANDROID_HOME", library.parent().unwrap()),
+    );
+    let report: serde_json::Value = serde_json::from_slice(&report).unwrap();
     serde_json::from_value(report["refusals"].clone()).unwrap()
 }
 

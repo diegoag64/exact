@@ -196,6 +196,23 @@ fn seeded_workspace_and_popover_readers_match_the_release_archive() {
 }
 
 #[test]
+fn only_an_app_that_sets_font_smoothing_builds_its_reader() {
+    let config = super::MacosAppConfig::defaults_for("Smooth");
+    for (style, enabled) in [("", false), (" -webkit-font-smoothing=\"auto\"", true)] {
+        let source = format!(
+            "component App:\n  view:\n    column{style}:\n      input aria-label=\"Name\"\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let (selected, args) = super::preview_recipe_args(&plan, &config, true).unwrap();
+        let (_, links) = crate::links::emit_with_updates(&selected, true, false, true);
+        assert_eq!(links.contains("NSTextLayoutManagerDelegate"), enabled);
+        assert_eq!(selected.scene_admission, enabled);
+        let flag = args.iter().any(|arg| arg.contains("exact_font_smoothing"));
+        assert_eq!(flag, enabled);
+    }
+}
+
+#[test]
 fn origin_build_reports_what_its_archive_cannot_carry() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
@@ -309,6 +326,18 @@ fn a_contained_scroller_selects_the_native_header() {
         let (_, links) = crate::links::emit_with_updates(&selected, true, false, true);
         assert_eq!(links.contains("extent?.overscroll_y"), contained);
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn smoothed_text_typechecks_without_a_field() {
+    let config = super::MacosAppConfig::defaults_for("Smooth");
+    let source =
+        "component App:\n  view:\n    text \"Log\" -webkit-font-smoothing=\"antialiased\"\n";
+    let plan = contract::compile(source).unwrap();
+    let selected = super::select_for_plan(&plan, &config, true);
+    assert!(selected.archive_plan.font_smoothing && !selected.field);
+    typecheck_host(&config, selected);
 }
 
 #[cfg(target_os = "macos")]
@@ -1107,6 +1136,22 @@ fn interestfor_checks_the_shared_tooltip_settings() {
     let config =
         parse(r#"{"hover_delay_ms":0,"focus_delay_ms":65535,"placement":"below"}"#).unwrap();
     assert_eq!(config.tooltip_delays, [Some(0), Some(65535)]);
+}
+
+#[test]
+fn only_an_app_with_a_labelled_text_links_its_reader() {
+    let config = super::MacosAppConfig::defaults_for("Labels");
+    for (view, expected) in [
+        (r#"text "★ 4.9""#, false),
+        (r#"button "Buy" aria-label="Buy now""#, false),
+        (r#"text "★ 4.9" aria-label="4.9 of 5 stars""#, true),
+    ] {
+        let source = format!("component App:\n  view:\n    column:\n      {view}\n");
+        let plan = contract::compile(&source).unwrap();
+        let (_, swift) = super::emit_links(&super::select_for_plan(&plan, &config, true));
+        assert_eq!(swift.contains("func macName("), expected, "{view}");
+        assert_eq!(swift.contains("view.setAccessibilityLabel(name)"), expected);
+    }
 }
 
 #[test]

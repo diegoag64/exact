@@ -81,10 +81,11 @@ final class MarkdownTextArea: MarkdownTextAreaBase {
   // Return replaces one range.
   private var activeMode: UInt32 { ranges.count == 1 ? editMode & 3 : 0 }
 
-  // Markdown is source: three hyphens are a divider, and a long dash is not.
+  // In Markdown both are off unless the app turns them on (`field_hints` in core-plan).
   override func becomeFirstResponder() -> Bool {
-    let source = markdownMode != 0
-    (smartDashesType, smartQuotesType) = source ? (.no, .no) : (.default, .default)
+    let off = fieldHints?.substitutions_off ?? 0
+    smartQuotesType = off & 1 == 0 ? .default : .no
+    smartDashesType = off & 2 == 0 ? .default : .no
     return super.becomeFirstResponder()
   }
 

@@ -28,6 +28,16 @@ pub fn frame_command(name: &str, arity: usize) -> bool {
     )
 }
 
+/// Whether the name and argument count are those of a command to a document that the app holds.
+/// Lowering gives a post to an `iframe` a third argument.
+pub fn document_command(name: &str, arity: usize) -> bool {
+    matches!((name, arity), ("postMessage", 3) | ("reload", 2))
+}
+
+pub fn document_commands_required(plan: &Plan) -> bool {
+    any_command(plan, |name, n| document_command(name, n as usize))
+}
+
 pub fn uses_range_frame(plan: &Plan) -> bool {
     any_instruction(plan, |ins| {
         ins.op == Opcode::Call && ins.args[0] == Stdlib::RangeFrame as u64

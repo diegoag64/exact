@@ -1164,6 +1164,12 @@ fn reminders_through_generated_calls() {
 
 #[test]
 #[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
+fn passkeys_through_generated_calls() {
+    run_generated_calls("passkeys", "account", "exact.android.PasskeysTestKt");
+}
+
+#[test]
+#[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
 fn rust_through_generated_calls() {
     run_generated_calls("../android-runtime", "notes", "exact.android.RustTestKt");
 }

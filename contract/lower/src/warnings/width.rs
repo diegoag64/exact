@@ -210,6 +210,7 @@ fn length(token: &str) -> Is {
 /// A border's width: a length, drawn only with a line style beside it
 /// (`1px solid …`); `none` or no style draws nothing.
 fn border(value: &str) -> Is {
+    let value = value.to_ascii_lowercase();
     let mut first = None;
     let mut styled = false;
     for t in value.split_whitespace() {

@@ -47,7 +47,10 @@ data class SceneEntry(
     val isPlaceholder: Boolean,
     val isBackTop: Boolean = false,
     val isBackIncoming: Boolean = false,
-)
+) {
+    /** The node on the page beneath that this page grows out of. */
+    var sourceNode = 0
+}
 
 const val FIT_FILL = 0
 const val FIT_CONTAIN = 1

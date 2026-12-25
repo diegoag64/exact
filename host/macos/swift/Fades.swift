@@ -35,6 +35,7 @@ private let scaleAxes: [String: CAValueFunctionName] = [
     func shown(_ pose: CGAffineTransform) -> Basis {
       var basis = self
       basis.scale = copysign(Float(hypot(pose.a, pose.b)), scale)
+      if macScalePairs { basis.scaleY = copysign(Float(hypot(pose.c, pose.d)), scale) }
       return basis
     }
   }
@@ -63,7 +64,7 @@ private let scaleAxes: [String: CAValueFunctionName] = [
   // An implicit stop takes the new placement's scale at the same local time.
   func scale(_ id: UInt32, at time: Double? = nil, resting: CGFloat) -> CGFloat? {
     guard let state = states[id], let i = state.channels.scale, let layer = state.layer,
-      !(macScalePairs && state.enter[i].scalesAxes)
+      !(macScalePairs && (state.enter[i].scalesAxes || state.basis.scaleY != nil))
     else { return nil }
     let now = time ?? layer.convertTime(CACurrentMediaTime(), from: nil)
     return sample(state, i, now, Double(resting)) { $0.scale.map { Double($0.x) } }
@@ -86,11 +87,12 @@ private let scaleAxes: [String: CAValueFunctionName] = [
   /// The pose the window shows while an entry scales each axis. In-process presentation
   /// composes additive matrices in the opposite order, so sample the tracks instead.
   private func shown(_ state: State, _ layer: CALayer) -> (Basis, CGAffineTransform)? {
-    guard let i = state.channels.scale, state.enter[i].scalesAxes, state.basis.scale != 0 else {
-      return nil
-    }
-    let now = layer.convertTime(CACurrentMediaTime(), from: nil)
     let b = state.basis
+    let tall = b.scaleY ?? b.scale
+    guard let i = state.channels.scale, state.enter[i].scalesAxes || b.scaleY != nil,
+      b.scale != 0, tall != 0
+    else { return nil }
+    let now = layer.convertTime(CACurrentMediaTime(), from: nil)
     var pose = b
     func take(_ i: Int?, _ resting: Float, _ value: (MotionStopSpec) -> Float?) -> Float {
       let shown = i.flatMap {
@@ -99,7 +101,7 @@ private let scaleAxes: [String: CAValueFunctionName] = [
       return shown.map { Float($0) } ?? resting
     }
     pose.scale = take(i, b.scale) { $0.scale?.x }
-    pose.scaleY = take(i, b.scale) { $0.scale?.y }
+    pose.scaleY = take(i, tall) { $0.scale?.y }
     pose.angle = take(state.channels.rotate, b.angle) { $0.rotate }
     pose.x = take(state.channels.translate, b.x) { $0.translate.map { $0.0 + $0.2 * b.w } }
     pose.y = take(state.channels.translate, b.y) { $0.translate.map { $0.1 + $0.3 * b.h } }
@@ -109,7 +111,7 @@ private let scaleAxes: [String: CAValueFunctionName] = [
     let turn = CGFloat(pose.angle - b.angle) * .pi / 180
     let matrix = CGAffineTransform(translationX: -half.x, y: -half.y)
       .concatenating(
-        .init(scaleX: CGFloat(pose.scale / b.scale), y: CGFloat(pose.scaleY! / b.scale))
+        .init(scaleX: CGFloat(pose.scale / b.scale), y: CGFloat(pose.scaleY! / tall))
       )
       .concatenating(.init(translationX: half.x, y: half.y)).concatenating(placed)
       .concatenating(.init(translationX: -centre.x, y: -centre.y))
@@ -162,11 +164,13 @@ private let scaleAxes: [String: CAValueFunctionName] = [
       let wire = snapshot.sideText(id, .keyframeanim)
       let transform: ExactSceneTransform? = snapshot.row(id, .transform)
       let r = transform ?? .init()
+      let factors = transform?.factors ?? CGPoint(x: 1, y: 1)
       let (w, h) = (Float(view.bounds.width) / 100, Float(view.bounds.height) / 100)
       let basis = Basis(
         reduced: reduced, opacity: layer.opacity, w: w, h: h,
         angle: r.axis_z < 0 ? -r.angle : r.angle, x: r.tx + r.tx_pct * w, y: r.ty + r.ty_pct * h,
-        scale: transform?.scale ?? 1)
+        scale: Float(factors.x),
+        scaleY: macScalePairs && factors.y != factors.x ? Float(factors.y) : nil)
       var old = states[id]
       if old?.layer !== layer || old?.generation != node.generation {
         old?.clear()
@@ -176,7 +180,7 @@ private let scaleAxes: [String: CAValueFunctionName] = [
       if old?.channels.rotate == nil, old?.channels.scale == nil,
         previous?.scale.sign == basis.scale.sign
       {
-        previous?.scale = basis.scale
+        (previous?.scale, previous?.scaleY) = (basis.scale, basis.scaleY)
       }
       if let old, old.wire == wire, previous == basis { continue }
       guard let decoded = MotionWire.decode(wire) else {

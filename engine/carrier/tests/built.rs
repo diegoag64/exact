@@ -190,7 +190,15 @@ fn a_data_crate_keeps_its_workspace_lock_build_script_and_state() {
     let packaged = || {
         let (data, root) = (app.join("data"), app.join(".exact/linux-queries"));
         let supply = Supply::SdkAndApp;
-        built_queries(&data, "harbor-data", "feeds::Feeds", &sdk(), &root, supply)
+        built_queries(
+            &data,
+            "harbor-data",
+            "feeds::Feeds",
+            &sdk(),
+            &root,
+            supply,
+            false,
+        )
     };
 
     let expected = "does not use tides 1.2.0. Run cargo generate-lockfile --manifest-path";

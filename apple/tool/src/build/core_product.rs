@@ -188,7 +188,7 @@ impl Selected {
             BuildAction::LinkOwn(own) => (Some(*own), false),
             BuildAction::LinkObserved(own) => (Some(*own), true),
             #[cfg(test)]
-            BuildAction::ListSwift(own, _) => (Some(*own), false),
+            BuildAction::ListSwift(build, _) => return Self::of(build),
             _ => (None, false),
         };
         Self {

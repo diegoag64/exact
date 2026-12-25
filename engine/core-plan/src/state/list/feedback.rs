@@ -1159,6 +1159,20 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         Ok(feedback)
     }
 
+    #[cfg(any(not(exact_core_product), exact_reveal_results))]
+    pub(in crate::state) fn row_place(
+        &self,
+        row: SlotId,
+    ) -> Option<crate::state::reveals::RowPlace> {
+        let id = self.core.layout_output(row)?.parent?;
+        let list = self.list(id)?;
+        let Child::Row(at) = list.mounted.iter().find(|m| m.slot == Some(row))?.child else {
+            return None;
+        };
+        let index = list.index.borrow();
+        Some((id, index.held_key(at)?, index.prefix(at)? + index.leading()))
+    }
+
     /// Only a live index can confirm deletion (Some(None)). A missing
     /// window or unavailable geometry gives no answer.
     pub fn list_item_top(&self, id: SlotId, ident: &str) -> Option<Option<f64>> {

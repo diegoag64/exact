@@ -1,7 +1,21 @@
 use super::{swift, SwiftHooks, SwiftSource};
 use std::fmt::Write;
 
-pub fn text_input_hints(selection: bool) -> String {
+/// `UIKit` has no trait for `-exact-text-replacement`.
+const SMART_TYPING: &str = r"  private func applySmartTyping(_ input: TextInputView, _ off: UInt32) -> Bool {
+    let quotes: UITextSmartQuotesType = off & 1 == 0 ? .default : .no
+    let dashes: UITextSmartDashesType = off & 2 == 0 ? .default : .no
+    guard input.smartQuotesType != quotes || input.smartDashesType != dashes else { return false }
+    if let field = input as? UITextField {
+      (field.smartQuotesType, field.smartDashesType) = (quotes, dashes)
+    } else if let area = input as? UITextView {
+      (area.smartQuotesType, area.smartDashesType) = (quotes, dashes)
+    }
+    return input.isFirstResponder
+  }
+";
+
+pub fn text_input_hints(selection: bool, smart_typing: bool) -> String {
     let mut out = r#"  func applyTextInputHints(_ id: UInt32, _ input: TextInputView) -> Bool {
     guard let snapshot, let r: ExactSceneFieldHints = snapshot.row(id, .fieldhints) else { return false }
 "#.to_owned();
@@ -16,14 +30,20 @@ pub fn text_input_hints(selection: bool) -> String {
     var keyboard = field_keyboard(r.keyboard)
     var correction: UITextAutocorrectionType = r.correction_off != 0 ? .no : .default
     if let field = input as? UITextField { searchKeyboardDefaults(field, &keyboard, &correction) }
-    return input.textInputApplyTraits(
+";
+    out += swift(
+        smart_typing,
+        "    let typing = applySmartTyping(input, r.substitutions_off)\n    return ",
+        "    return ",
+    );
+    out += r"input.textInputApplyTraits(
       field_capitalization(r.capitalization),
       r.keyboard == 1 ? UIView(frame: .zero) : nil, keyboard,
       field_returnkey(r.returnkey), fieldContent(r.content),
       correction, r.spelling_off != 0 ? .no : .default,
-      r.secure != 0)
-  }
-";
+      r.secure != 0)";
+    out += swift(smart_typing, " || typing\n  }\n", "\n  }\n");
+    out.when(smart_typing, SMART_TYPING);
     out
 }
 
@@ -60,7 +80,7 @@ pub fn standalone_search_hooks(padded_fields: bool) -> String {
         alerts: true,
         ..SwiftHooks::default()
     };
-    let hints = text_input_hints(false);
+    let hints = text_input_hints(false, false);
     let mut out = format!("import UIKit\nextension SessionView {{\n{hints}}}\n{NO_SELECTION}");
     hooks.emit_control_hooks(&mut out);
     out

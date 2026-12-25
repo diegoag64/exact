@@ -34,7 +34,9 @@ pub(crate) fn live_choice(plan: &Plan, b: &BindingsRow) -> bool {
             Some(
                 StyleId::BoxShadow | StyleId::Animation | StyleId::ClipPath | StyleId::PressHaptic,
             ) => crate::active::reads_state(plan, b.expr),
-            Some(StyleId::ExitAnimation) => plan.facts.motion.closing_choice(plan, b.expr),
+            Some(StyleId::ExitAnimation | StyleId::LayoutTransition) => {
+                plan.facts.motion.live_choice(plan, b.expr)
+            }
             Some(id)
                 if id == StyleId::PlaceholderColor
                     || matches!(disposition(id), Disposition::Print(_)) =>
@@ -310,10 +312,13 @@ impl Site<'_> {
                 }
             }
             if matches!(disposition(style), Disposition::RemovalOrLayout) {
-                if style == StyleId::ExitAnimation {
-                    let exit = plan.facts.motion.closing_row(plan, scope, node_site)?;
-                    attrs.extend(exit.map(|exit| format!("'data-exact-exit':{exit}")));
-                }
+                let motion = &plan.facts.motion;
+                let (name, number) = if style == StyleId::ExitAnimation {
+                    ("exit", motion.closing_row(plan, scope, node_site)?)
+                } else {
+                    ("move", motion.layout_row(plan, scope, node_site)?)
+                };
+                attrs.extend(number.map(|number| format!("'data-exact-{name}':{number}")));
                 return Ok(());
             }
             return Err(crate::projection::styles::unsupported(style));

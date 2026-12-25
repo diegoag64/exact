@@ -323,6 +323,7 @@ impl Host {
         hooks.layout_pan = swift_hooks::layout_pan(plan).or(hooks.layout_pan);
         hooks.tap_positions = plan.uses_tap_positions();
         hooks.field_length = selection::field_length(plan);
+        hooks.smart_typing = hooks.field && selection::smart_typing(plan);
         hooks.middle_ellipsis = selection::middle_ellipsis(plan);
         hooks.line_room = selection::line_room(plan);
         let carrier = CapturedInputs::CLOCK_SHOWN;
@@ -388,10 +389,11 @@ impl Host {
             player: self.command_drain,
             ..commands
         };
+        let answers = commands.reveal_results;
         sharing::emit(Some(carrier), commands, files, header, swift);
         let composition =
             hooks.field && captured_inputs::add_composition_sources(files, plan, false);
-        let native = receiver || keys || hooks.hover || hooks.alerts || composition;
+        let native = receiver || keys || hooks.hover || hooks.alerts || composition || answers;
         captured_inputs::add_event_sources(files, plan, hooks.field, false, native);
         if hooks.field {
             files.swift(hooks.field_length, "controls/FieldLength");

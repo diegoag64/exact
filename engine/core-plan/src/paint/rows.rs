@@ -1,6 +1,6 @@
 //! The paint that each declaration prepares, and how its bound values reach the core.
 use super::{
-    corner_index, degrees, may_read_body, translate_kind, BodyReads, Literal, Op, PaintRows,
+    corner_index, degrees, inline_kind, may_read_body, BodyReads, Literal, Op, PaintRows,
     PaintValue, Source, PAGE_SIZE,
 };
 use crate::{paint_field::PaintField, Declaration};
@@ -102,7 +102,7 @@ impl PaintRows {
                     Source::Fixed(i) => reads(i),
                     Source::Choice(_, at) => cache.choices[at as usize].ops.clone().any(reads),
                     Source::Dynamic(ordinal) => corner_index(ordinal).is_some(),
-                    Source::Translate(..) => false,
+                    Source::Inline(..) => false,
                 })
             });
         }
@@ -251,11 +251,11 @@ impl PaintRows {
         turn: &mut Turn<'_>,
         site: SlotId,
     ) -> Result<(), CoreFault> {
-        if let Some(kind) = translate_kind(field) {
+        if let Some(kind) = inline_kind(field) {
             self.ensure(plan, declaration);
             let cache = self.cache.borrow();
             if let Some(b) = cache.dynamic_bindings.get(&(declaration, field)) {
-                return self.publish_translate(plan, b, field, kind, value, turn, site, None);
+                return self.publish_inline(plan, b, field, kind, value, turn, site, None);
             }
         }
         let idx = self
@@ -264,7 +264,7 @@ impl PaintRows {
         turn.set_style_choice(site, field, idx)
     }
 
-    pub(super) fn publish_translate(
+    pub(super) fn publish_inline(
         &self,
         plan: &Plan,
         binding: &BindingsRow,
@@ -292,7 +292,11 @@ impl PaintRows {
             {
                 return clear(turn);
             }
-            if let Some((px, pct, z)) = crate::computed::parse_translate_parts_open(text) {
+            if kind == PaintField::Scale {
+                if let Some(pair) = exact_schema::scale::parse(text) {
+                    return turn.set_style_choice_pair(site, ordinal, pair.map(f32::to_bits));
+                }
+            } else if let Some((px, pct, z)) = crate::computed::parse_translate_parts_open(text) {
                 if kind == PaintField::TranslateZ {
                     return turn.set_style_choice(site, ordinal, z.to_bits());
                 }
@@ -309,8 +313,13 @@ impl PaintRows {
         }
         let Some(decl) = (self.parse)(plan, binding, value) else {
             value.as_str().ok_or(CoreFault::InvalidPlan)?;
-            if let (PaintField::Translate, Some((journal, view))) = (kind, journal) {
-                journal.push(format!("view {view}: invalid translate value; unset"));
+            let name = match kind {
+                PaintField::Translate => "translate",
+                PaintField::Scale => "scale",
+                _ => return clear(turn),
+            };
+            if let Some((journal, view)) = journal {
+                journal.push(format!("view {view}: invalid {name} value; unset"));
             }
             return clear(turn);
         };

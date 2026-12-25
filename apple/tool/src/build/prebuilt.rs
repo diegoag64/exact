@@ -211,6 +211,7 @@ impl Recipe {
             (development && canvas, "exact_canvas_measure"),
             (development, IOS_DEVELOPMENT),
             (app.app_http || self.live, "exact_app_http"),
+            (app.app_upload || self.live, "exact_app_upload"),
             (self.live, "exact_root_settings"),
             (app.images, "exact_canvas_images"),
             (app.field_events, "exact_canvas_field_events"),

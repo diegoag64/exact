@@ -185,6 +185,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                     ("setSelectionRange", 4) if commands && uikit => {
                         record("command.setSelectionRange.direction", count)
                     }
+                    _ if name.starts_with(exact_plan::REVEAL_THEN) => {
+                        record("command.scrollIntoView.then", count)
+                    }
                     _ => record(&format!("command.{name}"), count),
                 }
             }
@@ -609,7 +612,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                         && !(matches!(rule, Lower::Metadata)
                             && b.kind == BindingKind::Style
                             && (b.id == exact_schema::StyleId::RotateAxis as u16
-                                || b.id == StyleId::Cursor as u16
+                                || b.is_style(StyleId::Cursor)
+                                || b.is_style(StyleId::FontSmoothing)
                                 || theme::contextual(links)
                                 || (SELECT & COMPONENTS != 0 && !p.component_defs.is_empty())))
                         && !(matches!(rule, Lower::ControlType) && theme::contextual(links))

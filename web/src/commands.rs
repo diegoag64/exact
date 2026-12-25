@@ -57,7 +57,7 @@ pub(crate) struct Selection {
     pub(crate) fields: bool,
     pub(crate) field_command: Cell<bool>,
     pub(crate) block_moves: Cell<bool>,
-    outbound: bool,
+    pub(crate) outbound: bool,
     copy_text: bool,
     blur: bool,
     event_commands: bool,
@@ -201,7 +201,7 @@ pub(crate) fn handler_body(
     (body, captures_row)
 }
 
-fn command_roots(plan: &Plan) -> Vec<Code> {
+pub(crate) fn command_roots(plan: &Plan) -> Vec<Code> {
     if plan.facts.cold_region.is_some() {
         return crate::regions::codes(plan);
     }
@@ -652,19 +652,7 @@ pub(crate) fn lower(
                 "browserCommands.push([outbound,['openURL',null,null,{url}]]);"
             ))
         }
-        // The Web Share API has no HTML. Its receivers get the text.
-        ("share", [title, text, url, files] | [title, text, url, files, _]) if files == "null" => {
-            return Ok(format!(
-                "browserCommands.push([outbound,['share',{title},{text},{url}]]);"
-            ))
-        }
-        ("share", _) => {
-            return Err(
-                "Web share accepts title, text, html and url. Remove files, or share them only \
-                 where the `canSharePictures` field of `exactPage()` is true. It is false on the web."
-                    .into(),
-            )
-        }
+        ("share", args) => return crate::outbound::share(plan, args),
         ("copyText", [text]) if plan.facts.modules.copies => {
             return Ok(format!("browserCommands.push([copyText,{text}]);"))
         }
@@ -689,9 +677,7 @@ pub(crate) fn lower(
         ("showModal" | "close", [_]) if plan.facts.mounted_refs => {
             return Ok(target_command("mountedDialog"));
         }
-        ("saveFile", [_, path, file])
-            if plan.facts.modules.file_picker || plan.facts.app_module.has_owned_sources() =>
-        {
+        ("saveFile", [_, path, file]) if plan.facts.modules.app_sources => {
             return Ok(format!(
                 "browserCommands.push([moduleCommand,['app','saveFile',[{path},{file}]]]);"
             ));
@@ -733,6 +719,11 @@ pub(crate) fn lower(
                 args.join(",")
             ));
         }
+        (name, _) if name.starts_with(exact_plan::REVEAL_THEN) => {
+            return Err(
+                "The web cannot run an action when `scrollIntoView` ends. Remove `then=`.".into(),
+            )
+        }
         ("scrollIntoView", [id, block, inline, behavior]) => {
             if let Ok(target) = serde_json::from_str::<String>(id) {
                 crate::focus::validate(plan, handler.map(|site| site.node), &target, name)?;
@@ -758,7 +749,10 @@ pub(crate) fn lower(
                 }
                 return Err("Declare a WAV file with `sound \"assets/kick.wav\"` before using sound commands.".into());
             }
-            return Ok(format!("browserCommands.push([soundCommand,['{name}',{}]]);", args.join(",")));
+            return Ok(format!(
+                "browserCommands.push([soundCommand,['{name}',{}]]);",
+                args.join(",")
+            ));
         }
         ("haptic", [kind]) => return Ok(format!("browserCommands.push([hapticCue,{kind}]);")),
         ("blur", []) => return Ok("browserCommands.push([blurActive]);".into()),
@@ -1091,7 +1085,9 @@ pub(crate) fn wire(
     {
         script.push_str(include_str!("popover-tab.js"));
     }
-    script.push_if(selection.outbound, include_str!("outbound.js"));
+    if selection.outbound {
+        script.push_str(&crate::outbound::script(plan));
+    }
     script.push_if(selection.copy_text, include_str!("copy-text.js"));
     script.push_if(
         selection.exit_fullscreen,
@@ -1364,85 +1360,5 @@ mod tests {
         use crate as exact_static_web;
         include!("../tests/dialog_commands.rs");
         include!("../tests/modal_derive.rs");
-    }
-
-    #[test]
-    fn a_picture_is_shared_only_where_the_page_can_share_one() {
-        let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/viewport/app.contract");
-        let app = |action: &str| {
-            r##"type Page = { canSharePictures: bool, canShare: bool, platform: string }
-component App:
-  resource page = exactPage() as shape Page
-  action send:
-    ACTION
-  view:
-    column:
-      text "12 reviewed" id="report"
-      button "Share" press=send
-"##
-            .replace("ACTION", action)
-        };
-        let findings = |action: &str| crate::check_source(&entry, &app(action));
-        let picture = "share(files=[\"#report\"])";
-        let text = "share(text=\"12 reviewed\")";
-        for action in [
-            format!(
-                "if page.canSharePictures:\n      {picture}\n    elif page.canShare:\n      {text}"
-            ),
-            format!("if !page.canSharePictures:\n      {text}\n    else:\n      {picture}"),
-            format!("if page.platform == \"ios\":\n      {picture}\n    else:\n      {text}"),
-            format!("if \"ios\" == page.platform:\n      {picture}"),
-            format!("if page.platform != \"web\":\n      if page.canShare:\n        {picture}"),
-            format!("if page.platform == \"web\":\n      {text}\n    else:\n      {picture}"),
-        ] {
-            let found = findings(&action);
-            assert!(found.is_empty(), "{action}\n{found:?}");
-            let plan = contract::compile(&app(&action)).unwrap();
-            let plan = crate::plan::Plan::new(&plan);
-            assert_eq!(selected(&plan).outbound, action.contains(text), "{action}");
-        }
-        for action in [
-            picture.to_owned(),
-            format!("if page.canSharePictures:\n      {text}\n    {picture}"),
-            format!("if page.canSharePictures:\n      {text}\n    else:\n      {picture}"),
-            format!("if page.canShare:\n      {picture}"),
-            format!("if page.platform == \"web\":\n      {picture}"),
-            format!("if page.platform != \"web\":\n      {text}\n    else:\n      {picture}"),
-            format!("if (page.canShare ? true : page.canSharePictures):\n      {picture}"),
-            format!("if (page.canShare || page.canSharePictures):\n      {picture}"),
-            format!("if (page.canShare && !page.canSharePictures):\n      {text}\n    else:\n      {picture}"),
-            format!("if !(page.canShare ? false : page.canSharePictures):\n      {picture}"),
-            format!("if (page.canShare ? \"ios\" : page.platform) == \"ios\":\n      {picture}"),
-        ] {
-            let found = findings(&action);
-            assert!(
-                matches!(&found[..], [one] if one.message.contains("`canSharePictures`")),
-                "{action}\n{found:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_refused_share_or_link_says_why_and_a_closed_sheet_says_nothing() {
-        let said = crate::tests::run_js(&format!(
-            r#"{}
-const said=[],turn=(share,active=true)=>Object.defineProperty(globalThis,'navigator',{{configurable:true,value:{{share,userActivation:{{isActive:active}}}}}});
-globalThis.location={{href:'https://app.example/'}};console.warn=line=>said.push(line);
-const fails=name=>async()=>{{throw Object.assign(Error('Denied'),{{name}})}};
-const share=(raw,...given)=>{{turn(...given);outbound(['share',null,'Invite',raw])}};
-share('/a',fails('AbortError'));share('/b',async()=>{{}});
-share('/c',fails('NotAllowedError'));await new Promise(r=>setTimeout(r));
-share('/d',undefined);share('/e',undefined,false);share('https://me:secret@app.example/');
-console.log(said.join('\n'));"#,
-            include_str!("outbound.js")
-        ));
-        assert_eq!(
-            String::from_utf8(said).unwrap(),
-            "share did nothing. NotAllowedError: Denied\n\
-             share did nothing. This browser has no share sheet. Offer copyText where canShare of exactPage() is false.\n\
-             share did nothing. Call it directly from a press.\n\
-             share did nothing. Pass a whole http or https URL.\n"
-        );
     }
 }

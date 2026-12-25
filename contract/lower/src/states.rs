@@ -452,35 +452,45 @@ pub(crate) fn row_name(id: exact_kernel_style::StyleId) -> Option<&'static str> 
 
 /// The press row an `:active` row lowers to (LLP 1061 D7). Its `scale` is
 /// CSS's: the value the node takes while pressed. The hosts multiply the
-/// node's own `scale` by the press's, so over a written `scale` other than 1
-/// the row is the target over that base, which Contract computes from two
-/// numbers; any other pair names the fix. Over a `:hover` or
+/// node's own `scale` by the press's one factor, so over a written `scale`
+/// other than 1 the row is the target over that base, which Contract computes
+/// from two literals; any others name the fix. Over a `:hover` or
 /// `:focus-visible` `scale` the page holds the same target, from the press's
 /// progress, whatever the factor.
 fn press_row(row: &Attr, base: &[Attr]) -> Result<Attr, LowerError> {
     if row.name != "scale" {
         return Ok(row.clone());
     }
-    let number = |e: &Expr| match e {
-        Expr::Number(n, _) => Some(*n),
-        Expr::None(_) => Some(1.0),
-        Expr::Str(s, _) if s.trim() == "none" => Some(1.0),
-        Expr::Str(s, _) => s.trim().parse::<f64>().ok(),
+    let factors = |e: &Expr| match e {
+        Expr::Number(n, _) => Some([*n; 2]),
+        Expr::None(_) => Some([1.0; 2]),
+        Expr::Str(s, _) if s.trim() == "none" => Some([1.0; 2]),
+        Expr::Str(s, _) => {
+            exact_kernel_style::style::space::scale(s).map(|pair| pair.map(f64::from))
+        }
         _ => None,
     };
     let own = base.iter().rev().find(|a| a.name == "scale");
-    let Some(own) = own else {
-        return Ok(row.clone());
-    };
-    match (number(&own.value), number(&row.value)) {
-        (Some(base), _) if base == 1.0 => Ok(row.clone()),
-        (Some(base), Some(target)) if base != 0.0 => Ok(Attr {
-            value: Expr::Number(target / base, row.value.span()),
-            ..row.clone()
-        }),
+    let own = own.map_or(Some([1.0; 2]), |a| factors(&a.value));
+    match (own, factors(&row.value)) {
+        (Some([1.0, 1.0]), Some([x, y])) if x != y => err(
+            "lower-attr-value",
+            "`scale` in `:active`: a press scales the node by one factor for both axes; write one number",
+            row.span,
+        ),
+        (Some([1.0, 1.0]), _) => Ok(row.clone()),
+        // Factors written as text are `f32`, so compare the quotients as one.
+        (Some([x, y]), Some([to_x, to_y]))
+            if x != 0.0 && y != 0.0 && (to_x / x) as f32 == (to_y / y) as f32 =>
+        {
+            Ok(Attr {
+                value: Expr::Number(to_x / x, row.value.span()),
+                ..row.clone()
+            })
+        }
         _ => err(
             "lower-attr-value",
-            "`scale` in `:active` over the node's own `scale`: the press scales the node's own scale, so Contract writes their quotient, which it computes from two numbers; write both as numbers (a base of 0 has no quotient), or leave the base at 1",
+            "`scale` in `:active` over the node's own `scale`: the press scales the node's own scale by one factor for both axes, so Contract writes their quotient, which it computes from two numbers; write both as numbers, or as pairs in the same proportion (a base of 0 has no quotient), or leave the base at 1",
             row.span,
         ),
     }

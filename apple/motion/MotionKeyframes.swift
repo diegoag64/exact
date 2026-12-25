@@ -707,7 +707,7 @@ extension MotionHost: AppleKeyframeTracks {
     let dy = CGFloat(tr.ty) + CGFloat(tr.ty_pct) * 0.01 * size.height
     return MotionRestTransform(
       offset: CGPoint(x: dx, y: dy), depth: CGFloat(tr.tz),
-      scale: CGPoint(x: CGFloat(tr.scale), y: CGFloat(tr.scale)), angle: CGFloat(tr.angle),
+      scale: CGPoint(x: CGFloat(tr.scale), y: CGFloat(tr.scale_y)), angle: CGFloat(tr.angle),
       axisX: CGFloat(tr.axis_x), axisY: CGFloat(tr.axis_y), axisZ: CGFloat(tr.axis_z))
   }
 
@@ -745,19 +745,29 @@ extension MotionHost: AppleKeyframeTracks {
     packedColor(isDarkScheme(for: view, on: session) ? dark : light)
   }
 
-  func restingBackgroundPair(for id: UInt32, on session: SessionView) -> (UInt32, UInt32)? {
+  /// The pair in the scene, which tells an authored change from a change of contrast.
+  func authoredBackgroundPair(for id: UInt32, on session: SessionView) -> (UInt32, UInt32)? {
     guard let p: ExactScenePaint = session.snapshot?.row(id, .paint) else { return nil }
+    return (p.background_light, p.background_dark)
+  }
+
+  func restingBackgroundPair(for id: UInt32, on session: SessionView) -> (UInt32, UInt32)? {
+    guard var p: ExactScenePaint = session.snapshot?.row(id, .paint) else { return nil }
+    resolveSystemBackground(session, &p)
     return (p.background_light, p.background_dark)
   }
 
   func restingBackgroundColor(
     for id: UInt32, view: UIView?, on session: SessionView
   ) -> CGColor? {
-    guard let p: ExactScenePaint = session.snapshot?.row(id, .paint) else { return nil }
-    return resolvePackedColor(p.background_light, p.background_dark, for: view, on: session).cgColor
+    restingBackgroundPair(for: id, on: session).map {
+      resolvePackedColor($0.0, $0.1, for: view, on: session).cgColor
+    }
   }
 }
 
 @_transparent func independentLayer(_ paint: CALayer?, beside _: (some UIView)?) -> CALayer? {
   paint
 }
+
+private func resolveSystemBackground(_: some UIView, _: inout ExactScenePaint) {}

@@ -250,7 +250,10 @@ Cargo runs in `data/`, so a `.cargo/config.toml` there or in a folder above appl
 
 `exact build linux` and `exact dev linux` use the same lock, Cargo configuration and toolchain file as `exact test`. The package records the SHA-256 of your `Cargo.lock`, and `exact build linux --json` shows it as `host.app_lock`. A `data/` crate that needs nothing of its own builds from the Linux SDK alone, so its lock is not used. Such a crate has `exact-data-seam` as its only dependency, and no build script, Cargo configuration, patches or values from your workspace. In an app with a canvas, its edition is also 2021.
 
+`exact build linux --release` optimizes the crates. `exact dev linux` builds them unoptimized. It builds again when you save a file in one of your local crates or a file that a build script names in `cargo:rerun-if-changed`, also outside the app directory.
+
 - **Set variables for a build script in `.cargo/config.toml`,** under `[env]`. A Linux build leaves out the variables of your shell, except those that find Cargo and reach the network. In an app with a canvas, a build script also sees `LD_LIBRARY_PATH`, `PKG_CONFIG`, `PKG_CONFIG_PATH`, `PKG_CONFIG_SYSROOT_DIR` and `EXACT_SPIRV_VAL`, which build the canvas.
+- **Use one path to the SDK.** It can lead through a symbolic link, but every crate that depends on `exact-data-seam` must use the same path. Otherwise the error gives the line to write.
 - **The first build needs a network.** Cargo checks each download against the checksum in the lock and keeps it in the folder that `CARGO_HOME` names. Later builds with the same lock need no network.
 - **For a machine without a network,** vendor your crates together with those of the Linux SDK. Give the absolute path of the SDK, and put the configuration that the command prints in `.cargo/config.toml` in the app directory:
 

@@ -117,13 +117,18 @@ impl Linked {
         Ok(())
     }
 
-    fn of(own: Own, options: Options, source: &Path, included: &Included) -> Result<Self> {
+    fn of(
+        build: BuildAction<'_>,
+        options: Options,
+        source: &Path,
+        included: &Included,
+    ) -> Result<Self> {
         let mut linked = Self {
             out: tempfile::tempdir()?,
             names: BTreeSet::new(),
             links: String::new(),
         };
-        let action = BuildAction::ListSwift(own, &mut linked);
+        let action = BuildAction::ListSwift(&build, &mut linked);
         let app = ("readers", source);
         build_at(options, app, true, false, None, action, None)?;
         for line in linked.links.lines() {
@@ -146,6 +151,18 @@ fn switch(line: &str) -> Option<&str> {
     let line = line.strip_suffix("-> Bool { true }")?;
     let declaration = &line[line.find("func ")?..];
     declaration.split_inclusive('(').next()
+}
+
+/// The functions of `Links.swift` with a body of several lines or a call. The body of a hook that
+/// a host leaves out is `{}` or one value. `switch` finds the hooks that answer `true`.
+fn hooks(links: &str) -> BTreeSet<&str> {
+    links
+        .lines()
+        .filter_map(|line| {
+            let (name, body) = line[line.find("func ")?..].split_once(" {")?;
+            (body.is_empty() || body.contains('(')).then(|| name.split('(').next())?
+        })
+        .collect()
 }
 
 /// The names and texts of the Swift files, by their longest line.
@@ -181,7 +198,8 @@ fn the_device_template_links_the_readers_of_every_app_it_accepts() {
     }
     let placeholder = root().join("apple/development/app.contract");
     let options = Options::development(false);
-    let template = Linked::of(Own::DynamicCore, options, &placeholder, &included).unwrap();
+    let template = BuildAction::LinkOwn(Own::DynamicCore);
+    let template = Linked::of(template, options, &placeholder, &included).unwrap();
     let host = HostPackManifest::default_for(SdkTarget::Device);
 
     let app = tempfile::tempdir().unwrap();
@@ -210,7 +228,8 @@ fn the_device_template_links_the_readers_of_every_app_it_accepts() {
             continue;
         }
         // A fixture can need files beside it, or a host other than iOS.
-        if let Ok(own) = Linked::of(Own::Core, Options::release(false), &source, &included) {
+        let own = BuildAction::LinkOwn(Own::Core);
+        if let Ok(own) = Linked::of(own, Options::release(false), &source, &included) {
             for name in own.names.difference(&template.names) {
                 // The template can ask the loaded plan where an own build answers `true`.
                 if !template.links.contains(name) {
@@ -230,4 +249,28 @@ fn the_device_template_links_the_readers_of_every_app_it_accepts() {
     }
     left_out.retain(|name, _| !STAND_INS.contains(&&**name));
     assert!(left_out.is_empty(), "{left_out:#?}");
+}
+
+/// Both hosts open plans that their link never saw. The module SDK is a release build, so a hook
+/// that asks for a development build is empty in it.
+#[test]
+fn the_module_sdk_links_the_hooks_of_the_device_template() {
+    let link = |build, options, app| {
+        Linked::of(build, options, &root().join(app), &Included::new()).unwrap()
+    };
+    let template = BuildAction::LinkOwn(Own::DynamicCore);
+    let development = Options::development(false);
+    let template = link(template, development, "apple/development/app.contract");
+    let kit = BuildAction::ModuleHost(Path::new("kit"));
+    let kit = link(kit, Options::release(false), "apps/frame/app.contract");
+    let (filled, in_kit) = (hooks(&template.links), hooks(&kit.links));
+    let mut left_out = Vec::from_iter(filled.difference(&in_kit).copied());
+    left_out.extend(template.names.difference(&kit.names).map(String::as_str));
+    let expected = [
+        // A development build keeps these records for its tools.
+        "func clearTextInputPrivateCapture",
+        "func keepTurnRecords",
+        "func recordTextInputSink",
+    ];
+    assert_eq!(left_out, expected);
 }

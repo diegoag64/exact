@@ -435,7 +435,6 @@ pub(crate) fn project_plan<'p>(
             }
         }
         page.root_height |= context.census.root_height;
-        page.paired_paint |= context.census.paired_paint;
         if context.census.refusals.is_empty() && !page.activation.is_empty() {
             // Bind fixed route reads after the shared cache so each document gets its own visits.
             if plan.router.is_some()
@@ -456,6 +455,10 @@ pub(crate) fn project_plan<'p>(
             .script(plan, page.cold, context.census)
             .map_err(unsupported)?;
     }
+    if page.activation.is_empty() {
+        plan.facts.motion.drop_layout_marks(&mut page.html);
+    }
+    page.paired_paint |= context.census.paired_paint;
     if context.census.fragment.is_some() {
         crate::embed_build::fragment_focus(&mut page.activation).map_err(unsupported)?;
     }
@@ -511,6 +514,7 @@ pub(crate) fn project_plan<'p>(
     }
     let motion = &plan.facts.motion;
     let exits = motion.publish_closing(&mut page, plan, context.census);
+    motion.publish_layouts(&mut page, plan, context.census);
     crate::page_scroll::publish(plan, &mut page);
     crate::scroll_start::publish(plan, &mut page, context.census);
     page.press_haptic = plan.facts.emitted_press_haptic.get();
@@ -850,7 +854,9 @@ fn open(
         nodes::default_css(node.node_type, tag, node.style.mask.has(StyleId::OverflowY));
     let img_auto = crate::img_dims::auto_css(plan, site.0 as usize, tag);
     let fixed = crate::css_sheet::fixed_context(plan, site);
-    let prefix = format!("{fixed}{reset}{default_css}{img_auto}");
+    let inherits = nodes::inherits_ink(plan, site.0 as usize, &authored, tag);
+    let ink = crate::control_emission::pick(inherits, "color:inherit;");
+    let prefix = format!("{fixed}{reset}{default_css}{ink}{img_auto}");
     let (excluded, hoist) = if census.development {
         (std::collections::BTreeSet::new(), Hoist::None)
     } else {
@@ -940,6 +946,10 @@ fn open(
     let exit = &node.style.rare.exit_animation;
     if let Some(exit) = plan.facts.motion.closing_exit(site.0 as usize, exit) {
         attrs.push_str(&format!(" data-exact-exit=\"{exit}\""));
+    }
+    let transitions = &node.style.rare.layout_transition;
+    if let Some(mark) = plan.facts.motion.layout_mark(site.0 as usize, transitions) {
+        attrs.push_str(&format!(" {}{mark}\"", crate::motion::LAYOUT_MARK));
     }
     if let Some((name, paint)) = census.pointer.marker(site.0) {
         page.paired_paint |= paint.paired;
