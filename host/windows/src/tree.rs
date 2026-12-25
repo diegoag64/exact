@@ -78,6 +78,7 @@ pub struct Element {
     /// The bits of `exact_scene::state` that the page set.
     pub state: u32,
     pub enabled: bool,
+    pub multiline: bool,
     /// A field that shows its text but takes none.
     pub read_only: bool,
     pub focusable: bool,
@@ -326,6 +327,7 @@ fn build<C: Sources>(
                 state: states,
                 enabled: flags & flag::DISABLED == 0 && usable,
                 keys: facts.and_then(|m| m.aria_keyshortcuts.clone()),
+                multiline: flags & flag::FIELDMULTILINE != 0,
                 read_only: facts
                     .and_then(|m| m.preferences.as_ref())
                     .is_some_and(|p| p.read_only),

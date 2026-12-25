@@ -5141,6 +5141,9 @@ grow = [
   [353, "Reconcile typing with app writes by revision and give fields the page's fonts, colours and scale (LLP 1271.002 D3 and D4)."],
   [1, "The editor over a field follows the text size chosen in the system's settings."],
   [20, "Return in the Windows editor reads the paragraph around the line, so a number within a sentence starts no list."],
+  [56, "The Windows editor wraps a field's text at its width, keeps its top row and says whether it can scroll."],
+  [21, "Use the field reading direction, normalize text service writes and report the painted caret row."],
+  [3, "Report the horizontal position of the painted caret as well as its row."],
 ]
 
 [[piece]]
@@ -5355,6 +5358,9 @@ grow = [
   [122, "An iframe in a packaged Windows app shows web pages, loads again on reload, and starts again after its browser process has ended."],
   [134, "Tab enters and leaves the document of an iframe in a packaged Windows app, and the app's shortcuts work while a document has the keyboard."],
   [92, "An app can move the web page of an iframe on Windows: to an address, through its history, and to a stop."],
+  [224, "A Windows app can show and edit a textarea that wraps and scrolls, and keeps its place when it loses focus."],
+  [33, "Reveal the edited row, keep the reading direction and accept multiline accessibility writes in a fixed-height textarea."],
+  [1, "Reveal the caret after an app rewrite or a repeated editing key."],
 ]
 
 [[piece]]
@@ -5701,6 +5707,9 @@ grow = [
   [3, "Live reads on Linux and Windows ask no server to hold them, because a held request would keep one of four workers (LLP 1016.004 D8)."],
   [22, "An app can move the web page of an iframe on Windows: to an address, through its history, and to a stop."],
   [4, "Say in the terminal which event of a module's view does not match its declaration (LLP 1172.008.003)."],
+  [13, "The shared painter wraps the text of a field that has several lines, for Linux and Windows."],
+  [15, "Scroll enclosing views to the caret row inside a field taller than the view."],
+  [4, "Reveal the caret in a field wider than the scroll port."],
 ]
 
 [[piece]]

@@ -222,6 +222,11 @@ impl Ledger {
         &self.text
     }
 
+    /// How many times the app has written the text.
+    pub fn serial(&self) -> u64 {
+        self.serial
+    }
+
     pub fn publish(&self) -> Published {
         Published {
             text: self.text.clone(),

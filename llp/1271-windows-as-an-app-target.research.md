@@ -129,7 +129,7 @@ the two text apps only had to show their page. Their windows opened in 58 to
 |---|---|---|
 | 1271.000 | Keep. The check, the build and the runner agree on all 36 apps | Link `standard` from prebuilt parts. Remove the forms runner's `apps` mode. Build Hello by the same route as every other app |
 | 1271.001 | Keep, revised. Verify and develop with the installed program, because Windows scans each new copy | A signature, an installer and an icon |
-| 1271.002 | Keep, revised. One editor serves every field | Radio buttons, `textarea`, and date, time, file and colour inputs |
+| 1271.002 | Keep, revised. One editor serves every field | Radio buttons, `markup` in a `textarea`, and date, time, file and colour inputs |
 | 1271.003 | Keep | Animated vectors |
 | 1271.004 | Keep. 200 kills during a write left no wrong value | `PUT`, `DELETE`, headers and collections |
 | 1271.005 | Keep | Popovers, motion, `box-shadow`, `reload()`, `openWindow`, and a back button drawn by the host |

@@ -59,6 +59,19 @@ impl<
         self.reveal(node);
     }
 
+    /// The editor reports the caret as fractions of its content box.
+    pub fn reveal_field_caret(&mut self, node: u32, [x, y, height]: [f32; 3]) {
+        let Some(shown) = &self.presented else { return };
+        let Some(control) = shown.controls.iter().find(|c| c.node == node) else {
+            return;
+        };
+        let content = field_content(&self.view(), node, control.rect);
+        let h = content.h as f32;
+        let top = (content.y - control.rect.y) as f32 + y * h;
+        let left = (content.x - control.rect.x) as f32 + x * content.w as f32;
+        self.reveal_part(node, Some([left, top, height * h]));
+    }
+
     /// The colour a field's text inherits, in RGBA order.
     pub fn text_ink(&self, node: u32) -> u32 {
         let own = |id| self.palette_at(id).text_ink(&self.snapshot, id);
