@@ -5139,11 +5139,11 @@ grow = [
   [66, "Apply one UTF-16 replacement to the accepted Windows draft and restore its selection on undo and redo (LLP 1197 D2)."],
   [46, "Check a Windows edit target and byte limit and select the next original match in the same undo group (LLP 1197 D2)."],
   [353, "Reconcile typing with app writes by revision and give fields the page's fonts, colours and scale (LLP 1271.002 D3 and D4)."],
-  [1, "The editor over a field follows the text size chosen in the system's settings."],
-  [20, "Return in the Windows editor reads the paragraph around the line, so a number within a sentence starts no list."],
   [56, "The Windows editor wraps a field's text at its width, keeps its top row and says whether it can scroll."],
   [21, "Use the field reading direction, normalize text service writes and report the painted caret row."],
   [3, "Report the horizontal position of the painted caret as well as its row."],
+  [1, "The editor over a field follows the text size chosen in the system's settings."],
+  [20, "Return in the Windows editor reads the paragraph around the line, so a number within a sentence starts no list."],
 ]
 
 [[piece]]
@@ -5326,6 +5326,9 @@ grow = [
   [10, "A Windows form lists its fixed commands in a native menu bar, where they share shortcuts with the focused field and with the standard Edit commands."],
   [1161, "Publish the page as a UI Automation tree and run its actions (LLP 1271.006)."],
   [890, "Edit plain, password and search fields in one shared editor over the page (LLP 1271.002 D1 to D4)."],
+  [224, "A Windows app can show and edit a textarea that wraps and scrolls, and keeps its place when it loses focus."],
+  [33, "Reveal the edited row, keep the reading direction and accept multiline accessibility writes in a fixed-height textarea."],
+  [1, "Reveal the caret after an app rewrite or a repeated editing key."],
   [430, "Measure and draw mixed runs, families, spacing and clamped lines with DirectWrite, and keep visible layouts (LLP 1271.007 D1 to D3)."],
   [390, "Open, place, title and close an app's window, and report its first frame (LLP 1271.001 D3 and LLP 1271.005 D1)."],
   [250, "Show an app's packaged pictures, symbols and vectors (LLP 1271.003)."],
@@ -5358,9 +5361,6 @@ grow = [
   [122, "An iframe in a packaged Windows app shows web pages, loads again on reload, and starts again after its browser process has ended."],
   [134, "Tab enters and leaves the document of an iframe in a packaged Windows app, and the app's shortcuts work while a document has the keyboard."],
   [92, "An app can move the web page of an iframe on Windows: to an address, through its history, and to a stop."],
-  [224, "A Windows app can show and edit a textarea that wraps and scrolls, and keeps its place when it loses focus."],
-  [33, "Reveal the edited row, keep the reading direction and accept multiline accessibility writes in a fixed-height textarea."],
-  [1, "Reveal the caret after an app rewrite or a repeated editing key."],
 ]
 
 [[piece]]
@@ -5650,6 +5650,9 @@ grow = [
   [330, "Draw and change checkboxes, switches, sliders, selects and progress bars (LLP 1271.002 D5)."],
   [370, "Ask for, measure and paint pictures, symbols and vectors, and report each result once (LLP 1271.003 D1 and D2)."],
   [205, "Give a field its place, colours and hint (LLP 1271.002 D1 and D2)."],
+  [13, "The shared painter wraps the text of a field that has several lines, for Linux and Windows."],
+  [15, "Scroll enclosing views to the caret row inside a field taller than the view."],
+  [4, "Reveal the caret in a field wider than the scroll port."],
   [186, "Name every painted colour once, for light, dark and contrast themes (LLP 1271.005 D4)."],
   [103, "Contain focus in a dialog and answer Escape (LLP 1271.005 D2)."],
   [93, "Read the date, zone, locale and platform for an app (LLP 1271.004 D2)."],
@@ -5707,9 +5710,6 @@ grow = [
   [3, "Live reads on Linux and Windows ask no server to hold them, because a held request would keep one of four workers (LLP 1016.004 D8)."],
   [22, "An app can move the web page of an iframe on Windows: to an address, through its history, and to a stop."],
   [4, "Say in the terminal which event of a module's view does not match its declaration (LLP 1172.008.003)."],
-  [13, "The shared painter wraps the text of a field that has several lines, for Linux and Windows."],
-  [15, "Scroll enclosing views to the caret row inside a field taller than the view."],
-  [4, "Reveal the caret in a field wider than the scroll port."],
 ]
 
 [[piece]]
