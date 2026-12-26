@@ -266,16 +266,14 @@ impl Viewport {
             Action::Scroll(moves) => {
                 // Resolve relative moves here so successive calls before a paint add up.
                 for axis in [Axis::Across, Axis::Down] {
-                    let Some(motion) = moves[axis as usize] else {
-                        continue;
-                    };
-                    let Some((_, limit, size)) = host.extent(node, axis) else {
+                    let asked = moves[axis as usize].zip(host.extent(node, axis));
+                    let Some((motion, (_, limit, size))) = asked else {
                         continue;
                     };
                     let line = display::font::LINE as f32;
                     match motion {
                         Movement::Percent(p) => {
-                            host.place(node, axis, (p * f64::from(limit) / 100.) as f32)
+                            host.seek(node, axis, (p * f64::from(limit) / 100.) as f32)
                         }
                         Movement::Line(by) => host.travel(node, axis, by * line),
                         Movement::Page(by) => host.travel(node, axis, by * (size - line).max(line)),
@@ -396,7 +394,7 @@ fn build<C: Sources>(
                 tree.items[parent as usize].children.push(at);
             }
             let flags = item.node.flags;
-            let usable = !host.companion().authored_inert(scene, node);
+            let usable = host.usable(node);
             let reach = flag::PRESSABLE | flag::EDITABLE | flag::FOCUSABLE;
             let facts = host.companion().nodes.get(&node);
             tree.items.push(Element {
@@ -412,7 +410,7 @@ fn build<C: Sources>(
                 }),
                 bounds: grid.rect(rect.intersect(*clip)),
                 state: states,
-                enabled: flags & flag::DISABLED == 0 && usable,
+                enabled: usable,
                 description: facts
                     .and_then(|m| m.described_by.as_ref())
                     .map_or_else(String::new, |ids| explain(node, ids)),
@@ -421,7 +419,7 @@ fn build<C: Sources>(
                 read_only: facts
                     .and_then(|m| m.preferences.as_ref())
                     .is_some_and(|p| p.read_only),
-                focusable: flags & reach != 0 && flags & flag::DISABLED == 0 && usable,
+                focusable: flags & reach != 0 && usable,
                 focused: host.focus() == Some(node),
                 parent,
                 children: Vec::new(),

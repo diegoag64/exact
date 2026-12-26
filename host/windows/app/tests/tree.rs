@@ -193,6 +193,83 @@ fn seeded_scroll_uses_the_inner_pane_even_when_partly_clipped() {
 }
 
 #[test]
+fn seeded_a_percentage_rests_on_the_nearest_stop() {
+    use exact_windows::tree::Movement::Percent;
+    let mut display = open(
+        r#"component App:
+  view:
+    column align-items="start":
+      scroll aria-label="Days" width=100 height=40 overflow="scroll" scroll-snap-type="x mandatory":
+        row:
+          for day in range(3) key=day:
+            box width=100 height=40 flex-shrink=0 scroll-snap-align="start"
+"#,
+    );
+    let watch = read(&mut display);
+    for (asked, shown) in [(40., 50.), (90., 100.), (20., 0.)] {
+        let to = Action::Scroll([Some(Percent(asked)), None]);
+        act(&mut display, &watch, "Days", to);
+        let [across, _] = named(&watch.tree(), "Days").scroll.unwrap();
+        assert_eq!(across.position, Some(shown), "{asked}");
+    }
+}
+
+#[test]
+fn seeded_a_long_list_goes_where_no_row_is_mounted_yet() {
+    use exact_windows::tree::Movement::{Line, Percent};
+    let mut display = open(
+        r#"component App:
+  view:
+    list aria-label="Pages" width=200 height=200 virtualized=true estimated-item-height=1000 scroll-snap-type="y mandatory":
+      for n in range(1000) key=n:
+        column width=200 height=1000 flex-shrink=0:
+          box width=200 height=10 scroll-snap-align="start"
+"#,
+    );
+    let watch = read(&mut display);
+    let mut to = |movement| {
+        let action = Action::Scroll([None, Some(movement)]);
+        act(&mut display, &watch, "Pages", action);
+        named(&watch.tree(), "Pages").scroll.unwrap()[1].position
+    };
+    let first = to(Line(1.)).unwrap();
+    assert!(first > 0. && first < 0.01, "{first}");
+    for place in [50., 100., 0.] {
+        assert_eq!(to(Percent(place)), Some(place));
+    }
+}
+
+#[test]
+fn seeded_a_pane_behind_a_modal_route_is_disabled() {
+    let mut display = open(
+        r#"routes nav:
+  home "/" Home:
+    edit "/edit" modal Edit
+component App:
+  action edit:
+    nav = push(nav, "/edit")
+  view:
+    column:
+      button "Edit" press=edit
+      scroll aria-label="Notes" width=100 height=100:
+        box height=400 flex-shrink=0
+      outlet
+component Home:
+  view:
+    text "Home"
+component Edit:
+  view:
+    button "Close"
+"#,
+    );
+    let watch = read(&mut display);
+    let usable = |name| named(&watch.tree(), name).enabled;
+    assert!(usable("Notes"));
+    act(&mut display, &watch, "Edit", Action::Press);
+    assert_eq!([usable("Notes"), usable("Close")], [false, true]);
+}
+
+#[test]
 fn seeded_a_client_can_write_windows_line_breaks_in_a_textarea() {
     let mut display = open(
         r#"component App:

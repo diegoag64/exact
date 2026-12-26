@@ -1,7 +1,18 @@
 use super::*;
 
+/// Horizontal and vertical position, visible share and ability to scroll.
+const PROPERTIES: [UIA_PROPERTY_ID; 6] = [
+    UIA_ScrollHorizontalScrollPercentPropertyId,
+    UIA_ScrollVerticalScrollPercentPropertyId,
+    UIA_ScrollHorizontalViewSizePropertyId,
+    UIA_ScrollVerticalViewSizePropertyId,
+    UIA_ScrollHorizontallyScrollablePropertyId,
+    UIA_ScrollVerticallyScrollablePropertyId,
+];
+
+/// Tells the index of a property and its value, where 1 is true.
 #[windows_core::implement(IUIAutomationPropertyChangedEventHandler)]
-struct Changes(std::sync::mpsc::Sender<f64>);
+struct Changes(std::sync::mpsc::Sender<(usize, f64)>);
 
 impl IUIAutomationPropertyChangedEventHandler_Impl for Changes_Impl {
     fn HandlePropertyChangedEvent(
@@ -10,11 +21,22 @@ impl IUIAutomationPropertyChangedEventHandler_Impl for Changes_Impl {
         property: UIA_PROPERTY_ID,
         value: &windows::Win32::System::Variant::VARIANT,
     ) -> Result<()> {
-        if property == UIA_ScrollVerticalScrollPercentPropertyId {
-            let _ = self.0.send(f64::try_from(value)?);
-        }
+        let at = PROPERTIES.iter().position(|&p| p == property).unwrap();
+        let value = match at {
+            4.. => u8::from(bool::try_from(value)?).into(),
+            _ => f64::try_from(value)?,
+        };
+        let _ = self.0.send((at, value));
         Ok(())
     }
+}
+
+/// The next changes, in the order of `PROPERTIES`.
+fn told(changes: &std::sync::mpsc::Receiver<(usize, f64)>, count: usize) -> Vec<(usize, f64)> {
+    let next = |_| changes.recv_timeout(LIMIT).ok();
+    let mut told: Vec<_> = (0..count).map_while(next).collect();
+    told.sort_by_key(|change| change.0);
+    told
 }
 
 #[test]
@@ -32,7 +54,7 @@ fn seeded_scroll_moves_only_the_requested_pane_and_axes() -> Result<()> {
           text "Last"
 "#;
     unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
-        let window = Window::open(desktop, program)?;
+        let window = Window::open_dev(desktop, program)?;
         let pane = until("Map", || window.find("Map"));
         let map: IUIAutomationScrollPattern = pane.GetCurrentPatternAs(UIA_ScrollPatternId)?;
         assert!(map.CurrentHorizontallyScrollable()?.as_bool());
@@ -61,14 +83,14 @@ fn seeded_scroll_moves_only_the_requested_pane_and_axes() -> Result<()> {
             TreeScope_Element,
             None,
             &changes,
-            &[UIA_ScrollVerticalScrollPercentPropertyId],
+            &PROPERTIES,
         )?;
         map.SetScrollPercent(50., 100.)?;
-        let event = rx.recv_timeout(Duration::from_secs(8));
+        let told = told(&rx, 2);
         window
             .client
             .RemovePropertyChangedEventHandler(&pane, &changes)?;
-        assert_eq!(event.unwrap(), 100.);
+        assert_eq!(told, [(0, 50.), (1, 100.)]);
         assert_eq!(map.CurrentHorizontalScrollPercent()?, 50.);
         assert_eq!(notes.CurrentVerticalScrollPercent()?, 0.);
         map.Scroll(ScrollAmount_SmallIncrement, ScrollAmount_LargeDecrement)?;
@@ -108,7 +130,7 @@ fn seeded_empty_pane_keeps_its_scroll_pattern() -> Result<()> {
           box width=400 height=400 flex-shrink=0
 "#;
     unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
-        let window = Window::open(desktop, program)?;
+        let window = Window::open_dev(desktop, program)?;
         let pane = until("Items", || window.find("Items"));
         let scroll: IUIAutomationScrollPattern = pane.GetCurrentPatternAs(UIA_ScrollPatternId)?;
         let toggle: IUIAutomationInvokePattern = window.pattern("Toggle", UIA_InvokePatternId);
@@ -120,7 +142,7 @@ fn seeded_empty_pane_keeps_its_scroll_pattern() -> Result<()> {
             TreeScope_Element,
             None,
             &changes,
-            &[UIA_ScrollVerticalScrollPercentPropertyId],
+            &PROPERTIES,
         )?;
         toggle.Invoke()?;
         window.shows("Full false");
@@ -137,17 +159,17 @@ fn seeded_empty_pane_keeps_its_scroll_pattern() -> Result<()> {
         assert!(!scroll.CurrentHorizontallyScrollable()?.as_bool());
         assert!(!scroll.CurrentVerticallyScrollable()?.as_bool());
         let _: IUIAutomationScrollPattern = pane.GetCurrentPatternAs(UIA_ScrollPatternId)?;
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(8)).unwrap(),
-            UIA_ScrollPatternNoScroll
-        );
+        let none = UIA_ScrollPatternNoScroll;
+        let empty = [none, none, 100., 100., 0., 0.];
+        assert!(told(&rx, 6).into_iter().eq(empty.into_iter().enumerate()));
         toggle.Invoke()?;
         window.shows("Full true");
-        let restored = rx.recv_timeout(Duration::from_secs(8));
+        let restored = told(&rx, 6);
         window
             .client
             .RemovePropertyChangedEventHandler(&pane, &changes)?;
-        assert_eq!(restored.unwrap(), 0.);
+        let full = [0., 0., 50., 25., 1., 1.];
+        assert!(restored.into_iter().eq(full.into_iter().enumerate()));
         assert_eq!(scroll.CurrentVerticalViewSize()?, 25.);
         assert_eq!(scroll.CurrentHorizontalViewSize()?, 50.);
         scroll.SetScrollPercent(100., 100.)?;
