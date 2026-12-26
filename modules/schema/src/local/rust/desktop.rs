@@ -111,6 +111,9 @@ impl Library {
             ("library.rs", LIBRARY),
             ("module.rs", build::MODULE),
         ];
+        if self.target == Target::Windows {
+            arguments.extend(["--cfg", "exact_app_window"].map(String::from));
+        }
         if self.streams {
             arguments.extend(["--cfg", "exact_streams"].map(String::from));
             entry += STREAMS;

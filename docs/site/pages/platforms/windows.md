@@ -641,6 +641,31 @@ The [`heic-rs`](https://crates.io/crates/heic-rs) crate is written in Rust and h
 
 `exact build windows` puts the provider in a DLL beside the app's program. Share the whole folder, or the zip file that `--release` writes.
 
+### Open a dialog over the app's window
+
+A dialog of Windows needs the window that it belongs to. On Windows, `context.app_window()` gives the provider the `HWND` of the app's window, or `None` if the app has none. This provider asks a question with version 0.62 of the [`windows`](https://crates.io/crates/windows) crate and its feature `Win32_UI_WindowsAndMessaging`. The module declares `async ask() -> boolean`.
+
+```rust
+use super::api::{AskArgs, Context, Operations};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_YESNO, MessageBoxW};
+use windows::core::w;
+
+#[derive(Default)]
+pub struct Provider;
+
+impl Operations for Provider {
+    fn ask(&mut self, context: &Context, _: AskArgs) -> Result<bool, String> {
+        let window = context.app_window().ok_or("the app has no window")?;
+        let (text, title) = (w!("Start the recording?"), w!("Clips"));
+        let answer = unsafe { MessageBoxW(Some(HWND(window)), text, title, MB_YESNO) };
+        Ok(answer == IDYES)
+    }
+}
+```
+
+The person cannot use the page until the question is answered, and the module's other calls wait too. A provider for several systems keeps such a call behind `#[cfg(windows)]`.
+
 ## Build an app with its own Windows host
 
 These five apps build their own executables with the `exact-windows` crate. Each embeds its plan, enables the Cargo features it needs and supplies its own functions. To try Files, run these commands from the root of the clone on Windows.

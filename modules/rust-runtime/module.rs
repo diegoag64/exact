@@ -1,6 +1,6 @@
 //! What a host gives an app's Rust provider (LLP 1172.008.003 D3). The build compiles this file
 //! into the provider's own crate, whose lock belongs to the app, so it uses only `std`.
-#![allow(unexpected_cfgs)] // `exact_streams`, which the build of a module with a stream sets.
+#![allow(unexpected_cfgs)] // The build sets `exact_streams` and `exact_app_window`.
 use std::{
     any::Any,
     collections::BTreeMap,
@@ -14,6 +14,8 @@ pub struct Context<'a> {
     cancelled: &'a AtomicBool,
     #[cfg(exact_streams)]
     pub(super) output: Option<std::sync::Arc<dyn super::stream::Output>>,
+    #[cfg(exact_app_window)]
+    window: Option<super::interface::Window>,
 }
 
 impl<'a> Context<'a> {
@@ -23,7 +25,22 @@ impl<'a> Context<'a> {
             cancelled,
             #[cfg(exact_streams)]
             output: None,
+            #[cfg(exact_app_window)]
+            window: None,
         }
+    }
+
+    #[cfg(exact_app_window)]
+    pub(super) fn in_window(self, window: Option<super::interface::Window>) -> Self {
+        Self { window, ..self }
+    }
+
+    /// The `HWND` of the window that shows the page, for a dialog or a picker that needs an owner.
+    #[cfg(exact_app_window)]
+    pub fn app_window(&self) -> Option<*mut std::ffi::c_void> {
+        self.window
+            .map(|window| window())
+            .filter(|window| !window.is_null())
     }
 
     /// The generated adapter passes it to the function that opens a stream.

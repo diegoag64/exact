@@ -54,10 +54,14 @@ impl Stage {
         let Some(library) = Library::select(schema, target, digest)? else {
             return Ok(false);
         };
+        let window = match target {
+            Target::Windows => format!("Some({host}::window)"),
+            _ => "None".into(),
+        };
         let package = format!(
             r#"use {host}::Package;
 pub fn package() -> Result<Package, String> {{
-    Package::library(include_bytes!("schema.json"), {:?}, {})
+    Package::library(include_bytes!("schema.json"), {:?}, {}, {window})
 }}
 "#,
             library.file(),

@@ -3,7 +3,7 @@
 use std::{ffi::c_void, slice, str, sync::atomic::AtomicBool};
 
 /// Changes with anything below. A program refuses a library that has another.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// The library exports one function, `exact_module`, which gives this.
 #[repr(C)]
@@ -30,7 +30,11 @@ pub struct Call {
     pub reply: unsafe extern "C" fn(owner: *mut c_void, answered: bool, text: Text),
     /// The stream that the call opens, or null. The library has it from then on.
     pub stream: *const Stream,
+    /// The app's window or null, from any thread. Only the program of a Windows app has it.
+    pub window: Option<Window>,
 }
+
+pub type Window = extern "C" fn() -> *mut c_void;
 
 /// The program's end of a stream. The library can use it from any thread until `release`.
 #[repr(C)]

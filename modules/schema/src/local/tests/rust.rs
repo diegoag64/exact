@@ -442,6 +442,22 @@ fn a_rust_provider_answers_async_and_read_operations_only() {
     ] {
         assert!(api.unwrap_err().contains("Rename the type `Sender`"));
     }
+
+    let asks = |grant| {
+        meter_schema(&format!(
+            "module:\n  requires {grant}\n  read cell() -> string\n"
+        ))
+    };
+    let provide = |grant| crate::codegen::generate_rust_provider(&asks(grant), Target::Windows);
+    assert!(provide("clipboard.write").is_ok() && provide("device.screen-capture").is_ok());
+    for api in [
+        provide("media.camera"),
+        crate::codegen::generate_windows(&asks("media.camera")),
+    ] {
+        assert!(api
+            .unwrap_err()
+            .contains("only `clipboard.write` and `device` grants"));
+    }
 }
 
 #[allow(dead_code)]

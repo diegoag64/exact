@@ -1357,7 +1357,8 @@ log on Android, under the tag `Exact`. That log does not have the panic’s
 line. To log it, set a panic hook in the provider. After a panic, the
 module’s later calls in that session fail too. Save files under
 `context.data_dir()`, which belongs to this module of this app. Create the
-directory first.
+directory first. On Windows, `context.app_window()` is the app’s window, for
+[a dialog that needs an owner](https://exact.expo.dev/docs/platforms/windows#open-a-dialog-over-the-apps-window).
 
 Arguments and results are those of a Linux operation, as in
 `type Page = { rows: Row[], best: Row? }`. A result has no enums.
