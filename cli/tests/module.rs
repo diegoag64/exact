@@ -1261,6 +1261,34 @@ fn install_readings_on_the_web_and_name_the_plain_text_elsewhere() {
             out.findings
         );
     }
+
+    // The advice belongs to the installed package, on a host other than the web.
+    let advised = |host: &str| {
+        let out = exact_cli::run(&["check".into(), host.into()], app);
+        let missing = format!("needs a {host} implementation");
+        let mut said = out.findings.iter().map(|d| &d.message);
+        let said = said.find(|m| m.contains(&missing));
+        said.unwrap_or_else(|| panic!("{host}: {:?}", out.findings))
+            .contains("module install")
+    };
+    assert!(advised("android"));
+    let modules = app.join("modules");
+    fs::rename(
+        modules.join("reading-text/web"),
+        modules.join("reading-text/ios"),
+    )
+    .unwrap();
+    assert!(!advised("web"));
+    fs::rename(modules.join("reading-text"), modules.join("story")).unwrap();
+    for file in ["app.json", "app.contract"] {
+        let source = fs::read_to_string(app.join(file)).unwrap();
+        fs::write(
+            app.join(file),
+            source.replace("local/reading-text", "local/story"),
+        )
+        .unwrap();
+    }
+    assert!(!advised("android"));
 }
 
 #[test]

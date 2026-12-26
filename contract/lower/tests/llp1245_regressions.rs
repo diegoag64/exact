@@ -846,6 +846,9 @@ fn package_enum_props_check_each_possible_value() {
             r#"["soft", muted ? "bright" : "soft"]"#,
         ),
         ("enum<soft|bright>[]", r#"["bright"]"#),
+        ("string[]", "[]"),
+        ("option<string[]>", "some([])"),
+        ("ReadingRun[]", "[]"),
     ] {
         let errors = tone_value(ty, expr);
         assert!(errors.is_empty(), "{ty} {expr}: {errors:?}");

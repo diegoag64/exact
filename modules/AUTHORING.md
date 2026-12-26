@@ -465,7 +465,7 @@ component App:
     picked = id
   view:
     column:
-      reading-text runs=sentence revealed=shown scale=0.45 activated=openPart width="100%" min-height=1
+      reading-text runs=sentence revealed=shown highlighted=[picked] scale=0.45 activated=openPart width="100%" min-height=1
       button "Show readings" press=reveal
       text picked
 ```
@@ -474,12 +474,21 @@ component App:
   reading keeps its space, so the lines, the selection and the scroll
   position stay in place when it appears. Assistive technology does not
   read it.
+- `highlighted` lists the IDs of runs or spans to highlight, as in
+  `highlighted=["capital"]`. The highlight covers the base and not its
+  reading. A run and one of its spans can both be highlighted, and an ID
+  that no run or span has does nothing. The lines, the selection and the
+  scroll position stay in place. Assistive technology hears no change, so
+  also say in text what a highlight means.
+- `highlightColor` is any CSS color, such as
+  `light-dark(#ffe08a, #6b5200)`. The default is the app's accent color
+  at a quarter of its strength.
 - `scale` is the size of a reading relative to its base, above 0 and up
   to 1. The default is 0.5.
 - `spans` marks the parts of a base that a person can press. `start` and
   `end` count UTF-16 code units from the start of the base. A span covers
   whole characters and overlaps no other. A click, a tap, Enter or Space
-  sends its ID to `activated`. A drag or a long press selects text.
+  sends its ID to `activated`. A drag selects text and sends nothing.
 
 Split a word where its reading ends. For 食べる, put 食 with the reading
 た in one run and べる in the next. A change to `runs` replaces the text

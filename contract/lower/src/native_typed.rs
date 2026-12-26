@@ -153,6 +153,8 @@ impl Lowerer<'_> {
         Some(match ty {
             Ty::String | Ty::Enum(_) | Ty::Id(..) | Ty::Number | Ty::Bool => json!(0),
             Ty::Option(t) => json!({ "o": self.prop_schema(t, depth + 1)? }),
+            // Only `[]` has an unknown item, and no item is written by its schema.
+            Ty::List(t) | Ty::BoundedList(t, _) if **t == Ty::Unknown => json!({ "l": 0 }),
             Ty::List(t) | Ty::BoundedList(t, _) => json!({ "l": self.prop_schema(t, depth + 1)? }),
             Ty::Record(name) => {
                 let fields = self.types.shapes.map.get(name)?;

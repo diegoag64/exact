@@ -546,7 +546,8 @@ fn add_sources(
                         target.as_str(),
                         target.as_str()
                     );
-                    if schema.views.iter().any(|view| view.name == "reading-text") {
+                    let reads = schema.views.iter().any(|view| view.name == "reading-text");
+                    if slug == "reading-text" && reads && target != Target::Web {
                         reason += ". `exact module install` has one for the web. On this host, show the sentence in a `text` without its readings.";
                     }
                     reason
