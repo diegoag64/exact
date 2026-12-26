@@ -1,6 +1,7 @@
 //! The end of a call in the library of an app's Rust provider, on Linux and Windows
 //! (LLP 1172.008.003 D3). The build compiles this file into the provider's own crate, whose lock
 //! belongs to the app, so it uses only `std`.
+#![allow(unexpected_cfgs)] // `exact_streams`, as in `module.rs`.
 use super::{
     interface::{Call, Interface, Text, VERSION},
     json,
@@ -31,6 +32,8 @@ unsafe extern "C" fn call<P: Service + Default>(module: *mut c_void, call: *cons
     unsafe {
         let (module, call) = (&mut *module.cast::<Module<P>>(), &*call);
         let context = Context::new(Path::new(call.folder.get()), &*call.cancelled);
+        #[cfg(exact_streams)]
+        let context = super::output::open(context, call.stream);
         let fields = json::read(call.fields.get());
         let result = module.call(&context, call.operation.get(), fields);
         let result = result.and_then(|value| json::write(&value));

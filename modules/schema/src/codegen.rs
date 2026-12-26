@@ -1076,10 +1076,11 @@ fn split_streams(schema: &ModuleSchema) -> (ModuleSchema, Vec<StreamDecl>) {
 /// The build puts it beside the provider and the `module` that runs it.
 pub fn generate_rust_provider(schema: &ModuleSchema, target: Target) -> Result<String, String> {
     let (id, system) = (&schema.package_id, target.as_str());
+    let sends = matches!(target, Target::Android | Target::Windows);
     if let Some(value) = schema.published_values.first() {
-        let remedy = match target {
-            Target::Android => ". Declare it as a `latest-value` stream",
-            _ => "",
+        let remedy = match sends {
+            true => ". Declare it as a `latest-value` stream",
+            false => "",
         };
         return Err(format!(
             "A provider in Rust has no published values yet, so {system} refuses `value {}` of {id}{remedy}",
@@ -1087,10 +1088,9 @@ pub fn generate_rust_provider(schema: &ModuleSchema, target: Target) -> Result<S
         ));
     }
     let (schema, streams) = &split_streams(schema);
-    let refused = streams.first().filter(|_| target != Target::Android);
-    if let Some(stream) = refused {
+    if let Some(stream) = streams.first().filter(|_| !sends) {
         return Err(format!(
-            "A provider in Rust sends streams on Android alone, so {system} refuses `stream {}` of {id}",
+            "A provider in Rust sends streams on Android and Windows alone, so {system} refuses `stream {}` of {id}",
             stream.name
         ));
     }
@@ -1123,7 +1123,7 @@ pub fn generate_rust_provider(schema: &ModuleSchema, target: Target) -> Result<S
     Ok(out)
 }
 
-/// A worker thread answers `async` and `read` operations. It has no view and no way to publish.
+/// A worker thread answers `async` and `read` operations. It has no view.
 fn worker_operations<'a>(
     host: service::Host,
     schema: &'a ModuleSchema,

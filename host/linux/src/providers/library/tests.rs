@@ -2,7 +2,8 @@ use super::*;
 use crate::providers::{CallContext, Services, SessionGrants, Target};
 use exact_module_door::CallOrigin;
 use exact_module_schema::local::{self, rust::desktop};
-use exact_plan::Plan;
+use exact_module_schema::StreamContract;
+use exact_plan::{Plan, Value};
 use std::{
     env::consts,
     fs,
@@ -53,7 +54,7 @@ impl Drop for Provider {
 }
 
 /// Whether `event` came in time.
-fn until(event: impl Fn() -> bool) -> bool {
+fn until(mut event: impl FnMut() -> bool) -> bool {
     let end = Instant::now() + LIMIT;
     while !event() && Instant::now() < end {
         std::thread::yield_now();
@@ -193,16 +194,30 @@ component App:
     ),
 ];
 
+fn write(app: &Path, files: &[(&str, &str)]) {
+    for (name, text) in files {
+        let path = app.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+}
+
+/// This computer, as Rust names it.
+fn triple() -> String {
+    let system = match consts::OS {
+        "macos" => "apple-darwin",
+        "windows" => "pc-windows-msvc",
+        _ => "unknown-linux-gnu",
+    };
+    format!("{}-{system}", consts::ARCH)
+}
+
 #[test]
 #[ignore = "hourly: builds a module's library with Cargo"]
 fn a_rust_provider_answers_from_its_own_library() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
-    for (name, text) in APP {
-        let path = app.join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
+    write(app, &APP);
     let (host, extension) = match consts::OS {
         "windows" => (Target::Windows, "dll"),
         _ => (Target::Linux, "so"),
@@ -210,13 +225,7 @@ fn a_rust_provider_answers_from_its_own_library() {
     let schema = local::load(app, "local/meter-log", host).unwrap();
     let library = desktop::Library::select(&schema, host, "digest");
     let library = library.unwrap().unwrap();
-    let system = match consts::OS {
-        "macos" => "apple-darwin",
-        "windows" => "pc-windows-msvc",
-        _ => "unknown-linux-gnu",
-    };
-    let triple = format!("{}-{system}", consts::ARCH);
-    let build = || library.build(app, &app.join("target"), &triple, app);
+    let build = || library.build(app, &app.join("target"), &triple(), app);
     build().unwrap();
 
     let path = app.join(library.file());
@@ -260,4 +269,152 @@ fn a_rust_provider_answers_from_its_own_library() {
     let missing = "unsafe extern \"C\" {\n    fn nowhere();\n}\n\npub fn title(_: &str) -> String {\n    unsafe { nowhere() };\n    String::new()\n}\n";
     fs::write(app.join("crates/catalog/src/lib.rs"), missing).unwrap();
     assert!(build().unwrap_err().contains("did not build"));
+}
+
+const STREAMS: &str = r#"use super::api::{BeatsArgs, Context, NewestArgs, Operations, Sender, SentArgs};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU32, Ordering::SeqCst},
+        mpsc::channel,
+        Arc,
+    },
+    thread,
+};
+
+#[derive(Default)]
+pub struct Provider {
+    sent: Arc<AtomicU32>,
+    kept: Option<Sender<f64>>,
+}
+
+struct Leaves(PathBuf);
+
+impl Drop for Leaves {
+    fn drop(&mut self) {
+        fs::write(&self.0, "").unwrap();
+    }
+}
+
+impl Operations for Provider {
+    fn beats(&mut self, context: &Context, args: BeatsArgs, sender: Sender<f64>) -> Result<(), String> {
+        let folder = context.data_dir()?.to_owned();
+        let sent = self.sent.clone();
+        let (tell, told) = channel();
+        let unheard = Leaves(folder.join("unheard"));
+        sender.on_close(|| panic!("a hook of the provider"));
+        sender.on_close(move || {
+            tell.send("closed").unwrap();
+            drop(unheard);
+        });
+        thread::spawn(move || {
+            for value in 1..=args.count as u32 {
+                if sender.send(value.into()).is_err() {
+                    let told = told.recv().unwrap();
+                    sender.on_close(move || fs::write(folder.join(told), "").unwrap());
+                    return assert!(sender.closed());
+                }
+                sent.fetch_add(1, SeqCst);
+            }
+            panic!("a thread of the provider");
+        });
+        Ok(())
+    }
+
+    fn newest(&mut self, _: &Context, args: NewestArgs, sender: Sender<f64>) -> Result<(), String> {
+        for value in [1.0, 2.0, args.last / args.parts] {
+            sender.send(value)?;
+        }
+        self.kept = Some(sender);
+        Ok(())
+    }
+
+    fn sent(&mut self, _: &Context, _: SentArgs) -> Result<f64, String> {
+        Ok(self.sent.load(SeqCst).into())
+    }
+}
+"#;
+
+const DECLARED: &str = "module:
+  stream beats(count: number): number lossless(2)
+  stream newest(last: number, parts: number): number latest-value
+  read sent() -> number
+";
+
+/// Every host builds the provider as Windows does, the one that takes its streams.
+#[test]
+#[ignore = "hourly: builds a module's library with Cargo"]
+fn a_rust_provider_sends_streams_from_its_own_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let files = [
+        (
+            "app.json",
+            r#"{"app":{"id":"org.example.clock"},"packages":["local/clock"]}"#,
+        ),
+        ("modules/clock/module.contract", DECLARED),
+        ("modules/clock/rust/lib.rs", STREAMS),
+    ];
+    write(app, &files);
+    let schema = local::load(app, "local/clock", Target::Windows).unwrap();
+    let library = desktop::Library::select(&schema, Target::Windows, "digest");
+    let library = library.unwrap().unwrap();
+    library
+        .build(app, &app.join("target"), &triple(), app)
+        .unwrap();
+    let mut service = Library::new(app.join(library.file()), library.build);
+
+    let policy = |name: &str| {
+        schema
+            .streams
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap()
+            .contract
+    };
+    let mut open = |name: &str, fields: &[(&str, f64)]| {
+        let (output, line, _) = super::super::stream::tests::output(policy(name));
+        let mut context = context(Some(app));
+        context.output = Some(Arc::new(output));
+        let fields = fields
+            .iter()
+            .map(|&(name, value)| (name.into(), value.into()));
+        service.invoke(&context, name, &fields.collect()).unwrap();
+        line
+    };
+    let ended = |line| until(|| Arc::strong_count(line) == 1);
+
+    assert_eq!(policy("beats"), StreamContract::Lossless { capacity: 2 });
+    let line = open("beats", &[("count", 7.)]);
+    let mut beats = Vec::new();
+    assert!(until(|| {
+        let (first, values) = line.take();
+        assert!(values.len() <= 2 && first == beats.len() as u64 + 1);
+        beats.extend(values.into_iter().map(Result::unwrap));
+        beats.len() == 7
+    }));
+    assert_eq!(beats, [1., 2., 3., 4., 5., 6., 7.].map(Value::Number));
+    // A thread that panics ends its stream, and the hooks go with it.
+    assert!(ended(&line) && app.join("unheard").exists());
+
+    let line = open("beats", &[("count", 1e6)]);
+    let newest = open("newest", &[("last", 9.), ("parts", 2.)]);
+    assert_eq!(newest.take(), (1, vec![Ok(Value::Number(4.5))]));
+    assert!(!app.join("closed").exists());
+    line.close();
+    assert!(ended(&line) && app.join("closed").exists());
+
+    // JSON has no infinite number.
+    let endless = open("newest", &[("last", 1.), ("parts", 0.)]);
+    assert!(ended(&newest));
+    assert!(matches!(endless.take(), (1, values) if matches!(values[..], [Err(_)])));
+    let sent = service.invoke(&context(None), "sent", &Fields::new());
+    assert!(sent
+        .unwrap()
+        .as_f64()
+        .is_some_and(|sent| (7. ..=9.).contains(&sent)));
+    assert!(Arc::strong_count(&endless) > 1);
+    drop(service);
+    assert!(ended(&endless));
 }

@@ -1,8 +1,12 @@
 //! A provider that the build compiled into a library of its own (LLP 1172.008.003 D3).
-use super::{Context, Fields, Json, Package, Service};
-use interface::{Call, Interface, Text, VERSION};
+use super::{
+    stream::{Outlet, Output},
+    Context, Fields, Json, Package, Service,
+};
+use interface::{Call, Hook, Interface, Stream, Text, VERSION};
 use std::{
     ffi::{c_void, CStr},
+    mem::ManuallyDrop,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -108,6 +112,7 @@ impl Module {
                 .ok_or("a module needs a UTF-8 path to the app's data")?,
             Err(_) => "",
         };
+        let stream = context.output.clone().map(stream);
         let mut answer: Option<Result<String, String>> = None;
         let call = Call {
             operation: Text::new(operation),
@@ -116,6 +121,7 @@ impl Module {
             cancelled: Arc::as_ptr(&context.cancelled),
             owner: (&raw mut answer).cast(),
             reply,
+            stream: stream.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
         };
         // SAFETY: everything in `call` lives until the function returns.
         unsafe { (self.interface.call)(self.provider, &call) };
@@ -138,6 +144,57 @@ unsafe extern "C" fn reply(owner: *mut c_void, answered: bool, text: Text) {
         let text = text.get().to_owned();
         let answer = if answered { Ok(text) } else { Err(text) };
         *owner.cast::<Option<Result<String, String>>>() = Some(answer);
+    }
+}
+
+/// The library releases `output`, which ends the stream if it was the last.
+fn stream(output: Arc<Output>) -> Stream {
+    Stream {
+        owner: Arc::into_raw(output).cast(),
+        send,
+        closed,
+        on_close,
+        release,
+    }
+}
+
+// SAFETY, for the four below: `owner` is that of `stream`, and the library has not released it.
+unsafe extern "C" fn send(owner: *const c_void, value: Text) -> bool {
+    let (output, text) = unsafe { (&*owner.cast::<Output>(), value.get()) };
+    // The page has no type for this record, so a value that JSON cannot carry fails the stream.
+    let value = serde_json::from_str(text).unwrap_or_else(|_| serde_json::json!({ "": null }));
+    output.send(value)
+}
+
+unsafe extern "C" fn closed(owner: *const c_void) -> bool {
+    unsafe { &*owner.cast::<Output>() }.closed()
+}
+
+unsafe extern "C" fn on_close(owner: *const c_void, hook: Hook) {
+    let hook = Kept(hook);
+    unsafe { &*owner.cast::<Output>() }.on_close(Box::new(move || hook.run()));
+}
+
+unsafe extern "C" fn release(owner: *const c_void) {
+    drop(unsafe { Arc::from_raw(owner.cast::<Output>()) });
+}
+
+/// Calls the hook once, also when the stream ends first.
+struct Kept(Hook);
+
+// SAFETY: the library's hook is `Send`.
+unsafe impl Send for Kept {}
+
+impl Kept {
+    fn run(self) {
+        let hook = ManuallyDrop::new(self);
+        unsafe { (hook.0.call)(hook.0.data, true) }
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        unsafe { (self.0.call)(self.0.data, false) }
     }
 }
 

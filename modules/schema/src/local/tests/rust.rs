@@ -383,7 +383,7 @@ fn a_rust_provider_answers_async_and_read_operations_only() {
         ),
         (
             "  stream codes: string latest-value\n",
-            "sends streams on Android alone, so ios refuses `stream codes`",
+            "sends streams on Android and Windows alone, so ios refuses `stream codes`",
         ),
         ("  value ready: boolean\n", "ios refuses `value ready`"),
         (
@@ -424,13 +424,15 @@ fn a_rust_provider_answers_async_and_read_operations_only() {
     assert!(error.unwrap_err().contains(expected));
 
     let codes = "  stream codes(from: string): Codes lossless(3)\n";
-    let api = generate(codes, Target::Android).unwrap();
-    for part in [
-        "fn codes(&mut self, context: &Context, args: CodesArgs, sender: Sender<Codes>) -> Result<(), String>;",
-        "Operations::codes(self,context,args,context.sender()?)",
-        r#""codes" => &["from"],"#,
-    ] {
-        assert!(api.contains(part), "{api}");
+    for target in [Target::Android, Target::Windows] {
+        let api = generate(codes, target).unwrap();
+        for part in [
+            "fn codes(&mut self, context: &Context, args: CodesArgs, sender: Sender<Codes>) -> Result<(), String>;",
+            "Operations::codes(self,context,args,context.sender()?)",
+            r#""codes" => &["from"],"#,
+        ] {
+            assert!(api.contains(part), "{api}");
+        }
     }
     let sender = "type Sender = { id: string }\nmodule:\n  stream codes: Sender lossless(3)\n";
     let sender = meter_schema(sender);
