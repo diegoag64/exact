@@ -102,6 +102,10 @@ fn accepts(
             {
                 accepts(inner, v, None, scope, shapes, writer)
             }
+            (Ty::Option(inner), Expr::Call(name, args, _), _) if name == super::BUILTIN_SOME => {
+                let held = |v| accepts(inner, v, None, scope, shapes, writer);
+                args.iter().all(|v| held(v) || child(v, scope))
+            }
             (Ty::BoundedList(_, n), Expr::List(xs, _), _) if xs.len() > *n as usize => false,
             (Ty::List(t) | Ty::BoundedList(t, _), Expr::List(xs, _), _) => {
                 xs.iter().all(|x| accepts(t, x, None, scope, shapes, false))

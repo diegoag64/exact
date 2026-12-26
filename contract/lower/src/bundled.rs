@@ -25,6 +25,10 @@ pub(crate) fn check(
         if !seen.insert((what, source.clone(), span)) {
             return;
         }
+        if what == MARKER {
+            out.extend(marker_refusal(root, &source, span));
+            return;
+        }
         out.extend(refusal(what, &source, span));
         if what != "image source" {
             return;
@@ -230,7 +234,58 @@ fn sources(view: &[Node], mut visit: impl FnMut(&'static str, String, Span)) {
         media(node, |what, value| {
             literals(value, &mut |source, span| visit(what, source, span))
         });
+        let Node::Element { tag, attrs, .. } = node else {
+            continue;
+        };
+        // The view of `@exact/maps`, whose records have no element of their own.
+        for markers in attrs
+            .iter()
+            .filter(|a| tag == "exact-map" && a.name == "markers")
+        {
+            for part in markers.value.walk() {
+                match part {
+                    Expr::NamedArg(name, value, _) if name == "image" => {
+                        literals(value, &mut |source, span| visit(MARKER, source, span));
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
+}
+
+const MARKER: &str = "marker image";
+
+fn extension(source: &str) -> Option<&str> {
+    Path::new(source).extension()?.to_str()
+}
+
+/// A map finds a marker's picture among the app's own files, or by its name in SF Symbols.
+fn marker_refusal(root: &Path, source: &str, span: Span) -> Option<LowerError> {
+    let message = if let Some(symbol) = source.strip_prefix("symbol:") {
+        if symbol.starts_with("sf/") {
+            return None;
+        }
+        match exact_kernel_style::apple_symbol_name(symbol) {
+            "" => format!("{MARKER} `{source}` is no SF Symbol. Write `symbol:sf/<name>`."),
+            sf => format!(
+                "{MARKER} `{source}` is a role. On a map, write its SF Symbol, `symbol:sf/{sf}`."
+            ),
+        }
+    } else if source.starts_with("assets/")
+        && !is_outside(source)
+        && matches!(extension(source), Some("png" | "jpg" | "jpeg" | "webp"))
+        && root.join(source).is_file()
+    {
+        return None;
+    } else {
+        format!("{MARKER} `{source}` is not a file of the app. Add a PNG or JPEG file under assets/ and write \"assets/<name>\".")
+    };
+    Some(LowerError {
+        id: "lower-asset-path",
+        message,
+        span,
+    })
 }
 
 fn media<'a>(node: &'a Node, mut source: impl FnMut(&'static str, &'a Expr)) {
@@ -325,6 +380,10 @@ fn literals(e: &Expr, visit: &mut impl FnMut(String, Span)) {
             literals(b, visit);
         }
         Expr::Let { body, .. } => literals(body, visit),
+        Expr::Some(value, _) => literals(value, visit),
+        Expr::Call(name, args, _) if name == contract_types::BUILTIN_SOME => {
+            args.iter().for_each(|value| literals(value, visit));
+        }
         _ => {
             if let Some(s) = literal(e) {
                 visit(s, e.span());

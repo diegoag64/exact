@@ -199,18 +199,92 @@ fn read(app_dir: &Path) -> Result<Option<exact_delivery::DeliveryBootstrap>> {
         .iter()
         .any(|item| item.starts_with(Release::CAPABILITY_PREFIX)) =>
         "delivery.json cannot grant native module capabilities; these come from the linked providers".into());
+    reject_if!(cfg.linked_capabilities.iter().any(|item| item.starts_with("host.ios.")) =>
+        "delivery.json cannot declare host.ios capabilities; the iOS build records what its plan needs".into());
     Ok(Some(cfg))
 }
 
+/// What an update with this plan needs of the installed iOS app beyond its drawing code: that
+/// the app takes [`exact_delivery::VECTORS`] from the release, and that it bundles this very
+/// font table. A plan names both a drawing and a font stack by number, so another file of
+/// either kind shows the wrong shape or font (LLP 1172.014 E2).
+pub fn ios_needs(plan: &exact_plan::Plan) -> std::collections::BTreeSet<String> {
+    let vectors = exact_apple_stamp::vectors::needed(plan);
+    let vectors = vectors.then(|| exact_delivery::IOS_VECTORS.to_owned());
+    let fonts = exact_apple_stamp::plist::serialize_custom_font_stacks(plan);
+    let fonts = fonts.map(|table| format!("host.ios.v1.{}", font_table(&table)));
+    vectors.into_iter().chain(fonts).collect()
+}
+
+/// An update cannot bring a font file, so its table has to be the installed one.
+pub fn font_table(table: &[u8]) -> String {
+    format!("file:font-stacks.json#{:x}", Sha256::digest(table))
+}
+
+pub(super) fn record_ios_needs(
+    bootstrap: Option<Vec<u8>>,
+    plan: &exact_plan::Plan,
+) -> Result<Option<Vec<u8>>> {
+    let_or_return!(Some(bytes) = bootstrap => Ok(None));
+    let mut cfg: exact_delivery::DeliveryBootstrap = serde_json::from_slice(&bytes)?;
+    cfg.linked_capabilities.extend(ios_needs(plan));
+    let bytes = serde_json::to_vec(&cfg)?;
+    exact_delivery::DeliveryBootstrap::parse_and_validate(&bytes)
+        .map_err(|e| format!("generated delivery.json: {e}"))?;
+    Ok(Some(bytes))
+}
+
+/// Refuses an iOS update that brings another plan's drawings, or that leaves out what its plan
+/// needs. It may leave a name out, for an app from before these names, if its drawings and fonts
+/// have the numbers of `prior`, the release inside that app.
+pub fn check_ios_update(
+    prior: Option<&exact_plan::Plan>,
+    plan: &exact_plan::Plan,
+    manifest: &exact_delivery::BundleManifest,
+) -> std::result::Result<(), String> {
+    use exact_apple_stamp::vectors::bake;
+    use exact_delivery::{IOS_VECTORS, VECTORS};
+    const COPY: &str = "Copy linked_capabilities from delivery.json and the assets from delivery-assets.json, both in the app that the candidate was built as.";
+    let needs = ios_needs(plan);
+    let listed = &manifest.linked_capabilities;
+    let vectors = needs
+        .contains(IOS_VECTORS)
+        .then(|| bake(plan))
+        .transpose()?;
+    if let Some(vectors) = &vectors {
+        let own = match manifest.assets.get(VECTORS) {
+            Some(brought) => *brought == blob(vectors),
+            None => !listed.contains(IOS_VECTORS),
+        };
+        if !own {
+            return Err(format!(
+                "The update brings no {VECTORS} of its own plan. {COPY}"
+            ));
+        }
+    }
+    let kept = |name: &str| {
+        prior.is_some_and(|prior| match name == IOS_VECTORS {
+            true => bake(prior).ok() == vectors,
+            false => ios_needs(prior).contains(name),
+        })
+    };
+    let mut missing = needs.difference(listed);
+    match missing.find(|name| !kept(name)) {
+        Some(name) => Err(format!("The update lists no {name}, and the recovery release has other drawings or fonts under the same numbers. An installed app that keeps its own would show the wrong ones. {COPY}")),
+        None => Ok(()),
+    }
+}
+
 /// Records the Mac host features a build linked in its bundled `delivery.json`, bound to the
-/// `plan.bin` it ships. The installed app and the signer refuse an update whose list names a
-/// feature the installed executable lacks (LLP 1172.014 E2).
+/// `plan.bin` and `vectors.bin` it ships. The installed app and the signer refuse an update
+/// whose list names a feature the installed executable lacks (LLP 1172.014 E2).
 pub fn record_mac_host<'a>(
     bootstrap: &[u8],
     linked: impl IntoIterator<Item = &'a str>,
     plan: &[u8],
+    vectors: &[u8],
 ) -> Result<Vec<u8>> {
-    use exact_delivery::{DeliveryBootstrap, MAC_HOST, MAC_PLAN};
+    use exact_delivery::{DeliveryBootstrap, FEATURE_HOSTS, MAC_HOST, VECTORS};
     let mut cfg: DeliveryBootstrap = serde_json::from_slice(bootstrap)?;
     let caps = &mut cfg.linked_capabilities;
     if caps.iter().any(|cap| cap.starts_with("host.macos.")) {
@@ -218,7 +292,15 @@ pub fn record_mac_host<'a>(
     }
     caps.insert(MAC_HOST.into());
     caps.extend(linked.into_iter().map(|name| format!("{MAC_HOST}.{name}")));
-    caps.insert(format!("{MAC_PLAN}{:x}", Sha256::digest(plan)));
+    let [host, _] = &FEATURE_HOSTS;
+    let files = [(host.asset, plan), (VECTORS, vectors)];
+    caps.extend(
+        host.plan_files(
+            &files
+                .map(|(name, bytes)| (name.to_owned(), blob(bytes)))
+                .into(),
+        ),
+    );
     let bytes = serde_json::to_vec(&cfg).map_err(|e| format!("serialize delivery.json: {e}"))?;
     DeliveryBootstrap::parse_and_validate(&bytes)
         .map_err(|e| format!("generated delivery.json: {e}"))?;
@@ -308,9 +390,21 @@ pub(super) fn stage_bundle_assets(
     Ok(())
 }
 
+fn blob(bytes: &[u8]) -> exact_delivery::Blob {
+    exact_delivery::Blob {
+        sha256: Sha256::digest(bytes).into(),
+        bytes: bytes.len() as u64,
+    }
+}
+
+/// The catalogue of a plan that draws nothing.
+pub const NO_VECTORS: [u8; 4] = [0; 4];
+
 /// Writes `delivery.json` and the digests of the assets the app launches from
-/// (`delivery-assets.json`): `hello.plan` (or an origin product's `origin.plan`), plus `app.ibc`
-/// when the app bundles an `ibex3` carrier and `launch.exls` when the plan has launch rows.
+/// (`delivery-assets.json`): `hello.plan` (or an origin product's `origin.plan`), the
+/// `vectors.bin` in `bundle`, plus `app.ibc` when the app bundles an `ibex3` carrier and
+/// `launch.exls` when the plan has launch rows. The numbers of a plan point into these files, so
+/// a release brings its own.
 pub(super) fn write_bundle(
     bundle: &Path,
     canonical: Option<&[u8]>,
@@ -336,11 +430,12 @@ pub fn record(
 ) -> Result<()> {
     let_or_return!(Some(canonical) = canonical => Ok(()));
     fs::write(bundle.join("delivery.json"), canonical)?;
-    let blob = |bytes: &[u8]| exact_delivery::Blob {
-        sha256: Sha256::digest(bytes).into(),
-        bytes: bytes.len() as u64,
-    };
-    let mut map = BTreeMap::from([(name, blob(plan))]);
+    let vectors = bundle.join(exact_delivery::VECTORS);
+    if !vectors.try_exists()? {
+        fs::write(&vectors, NO_VECTORS)?;
+    }
+    let vectors = blob(&fs::read(&vectors)?);
+    let mut map = BTreeMap::from([(name, blob(plan)), (exact_delivery::VECTORS, vectors)]);
     for (name, bytes) in [("app.ibc", ibc), ("launch.exls", exls)] {
         if let Some(bytes) = bytes {
             map.insert(name, blob(bytes));

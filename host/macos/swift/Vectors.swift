@@ -29,13 +29,6 @@ final class MacVectorStore {
     }
   }
 
-  convenience init() {
-    let data =
-      Bundle.main.url(forResource: "vectors", withExtension: "bin")
-      .flatMap { url in try? Data(contentsOf: url, options: .mappedIfSafe) } ?? Data()
-    self.init(data: data)
-  }
-
   init(data: Data) {
     var at = 0
     func readU32() -> UInt32? {

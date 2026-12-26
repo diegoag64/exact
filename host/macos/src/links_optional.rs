@@ -346,6 +346,7 @@ func macTabContainer(_ role: SceneRole) -> Bool {{
         @MainActor "macTabKeyView(_ view: NSView?) -> NSView?" => "MacTabStrip.inGroup(view)", "nil";
         @MainActor "macTabFocusNode(_ view: NSView) -> UInt32?" => "(view as? MacTabStrip)?.selectedNode", "nil";
     }
+    swift_sources!(swift; selected.tab_sidebar => [include_str!("../swift/TabSidebar.swift")]);
     emit_scroll_and_recycle_links(selected, header, swift);
     if selected.archive_plan.interest {
         for (name, delay) in ["Hover", "Focus"].into_iter().zip(selected.tooltip_delays) {
@@ -684,7 +685,7 @@ func holdFocusEquivalent(_ host: SessionView, _ event: NSEvent) -> Bool {
 "#] else r#"typealias AppMenuBar = NSMenu
 @inline(__always) func holdFocusEquivalent(_ host: SessionView, _ event: NSEvent) -> Bool { false }
 "#);
-    swift_sources!(swift; menus || (selected.native_hints && selected.nav_chrome) => [r#"private func decodeLenPrefixed3(_ raw: String) -> (String, String, String) {
+    swift_sources!(swift; menus || selected.tab_sidebar || (selected.native_hints && selected.nav_chrome) => [r#"private func decodeLenPrefixed3(_ raw: String) -> (String, String, String) {
   var bytes = ArraySlice(raw.utf8)
   func nextPart() -> String {
     guard let colon = bytes.firstIndex(of: 58),

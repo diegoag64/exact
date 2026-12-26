@@ -120,6 +120,79 @@ fn a_client_shell_splits_with_a_press_command_a_mode_media_motion_or_a_module() 
     }
 }
 
+/// The document asks for a view by its address only where no guard can refuse the page.
+#[test]
+fn a_client_shell_with_guards_splits_and_asks_only_for_views_no_guard_refuses() {
+    let guarded = |rows, tail: &str| {
+        let app = local_routes(true, rows);
+        let path = app.path().join("app.contract");
+        let mut source = std::fs::read_to_string(&path).unwrap();
+        for i in 2..8 {
+            let route = format!("  page{i} \"/page{i}\" render=client\n");
+            let guard = format!("{route}    when count == 1 else redirect page1\n");
+            source = source.replace(&route, &guard);
+        }
+        std::fs::write(&path, source.replace("count = 0\n", tail)).unwrap();
+        app
+    };
+    let app = guarded(48, "count = 0 persist\n");
+    let (regions, files) = published(app.path(), Default::default());
+    let read = |url: &str| std::str::from_utf8(&files[Path::new(url)]).unwrap();
+    let html = read("index.html");
+    let runtime = read(&regions["continuation"].as_str().unwrap()[1..]);
+    assert!(!html.contains("Screen ") && !runtime.contains("Screen "));
+    // A start that is only asked for the views attaches no listener.
+    let (asked, opens) = runtime
+        .split_once(crate::routes::requests::OPENING)
+        .unwrap();
+    let listens = "addEventListener('storage'";
+    assert!(asked.starts_with("regionLibrary.start=function(") && !asked.contains(listens));
+    assert!(opens.contains(listens));
+    let refusable: Vec<_> = (2..8).map(|i| format!("page{i}")).collect();
+    let asks = serde_json::to_string(&refusable).unwrap();
+    assert!(html.contains(&format!("if({asks}.includes(d.row.name))return[];")));
+    for i in 1..8 {
+        let view = regions["templates"][format!("page{i}")].as_str().unwrap();
+        assert_eq!(read(&view[1..]).matches("Screen ").count(), 48);
+    }
+    // Without a view worth a fetch of its own the shell keeps its one script.
+    assert_cached_session(guarded(1, "count = 0\n").path());
+}
+
+/// A page draws the first page of its own tab, unless a loop shows all the tabs at once.
+#[test]
+fn a_client_shell_with_tabs_starts_with_the_tabs_that_it_draws() {
+    let app = local_routes(true, 48);
+    let path = app.path().join("app.contract");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let source = source.replace("  home \"", "  tab home \"");
+    let source = source.replace("  page1 \"", "  tab page1 \"");
+    let drawn = r#"      for tab in nav.tabs key=tab.name:
+        column ROLE:
+          for e in tab.stack key=e.id:
+            column:
+"#;
+    for (loops, role, roots) in [
+        (false, "", false),
+        (true, r#"role="tabpanel""#, false),
+        (true, "gap=1", true),
+    ] {
+        let mut source = source.clone();
+        if loops {
+            let at = source.find("      if top(nav).name").unwrap();
+            let views = source.split_off(at).replace("top(nav).name", "e.name");
+            let views = views.lines().map(|line| format!("        {line}\n"));
+            source.push_str(&drawn.replace("ROLE", role));
+            source.extend(views);
+        }
+        std::fs::write(&path, source).unwrap();
+        let (regions, files) = published(app.path(), Default::default());
+        assert!(regions["client_shell"] == true, "{role}");
+        let html = std::str::from_utf8(&files[Path::new("index.html")]).unwrap();
+        assert_eq!(html.contains(r#"names.push("page1");"#), roots, "{role}");
+    }
+}
+
 /// The compiler writes a `notfound` route for an app that draws its stack. The report lists only
 /// the routes of the author.
 #[test]
@@ -205,14 +278,8 @@ fn a_whole_client_shell_names_its_reasons() {
     let parts = [OUT, TWICE, "      text out.value.toString()\n"];
     shell_with(&module, json!({"modules": ["app-sources"]}), parts);
     std::fs::write(module.path().join("app.ts"), wasm).unwrap();
-    let entry = local_routes(true, 48);
-    shell_with(&entry, json!({"web_entries": ["/page1"]}), [""; 3]);
     for (app, why) in [
         (module, crate::route_loading::MODULE_POLICY),
-        (
-            entry,
-            "A route has a document of its own for its head or web_entries",
-        ),
         (local_routes(true, 1), crate::route_loading::OWN_VIEW),
     ] {
         let dir = app.path().to_str().unwrap();

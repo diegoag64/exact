@@ -930,6 +930,7 @@ grow = [
   [8, "Info.plist keys of an app, with the ones Exact writes itself refused by name"],
   [4, "Give the macOS build and the push of a release their own files. `cli/src/ops/release.rs` held 1,404 of the 1,500 lines that a file may have."],
   [46, "A command's target can be several files, in the parser, the help text and the schema"],
+  [12, "An iOS or macOS app with signed updates draws each svg in the shape of the plan that runs, and it refuses an update whose drawings or font table it cannot take, by name."],
 ]
 
 [[piece]]
@@ -2211,6 +2212,8 @@ grow = [
   [149, "A smooth reveal follows its row to where the row stands, so the engine keeps the row mounted and each Apple host moves the offset, or the end of its animation, with the rows it measures on the way."],
   [206, "A tab with a picture from the web, such as a person's avatar, shows it in the native iOS tab bar."],
   [38, "Open a dialog from a menu item on every host. An item of an iOS menu can carry `commandfor` and `command=\"show-modal\"`."],
+  [129, "An iOS or macOS app with signed updates draws each svg in the shape of the plan that runs, and it refuses an update whose drawings or font table it cannot take, by name."],
+  [2, "A package view on iOS and macOS receives a prop that is one of several names."],
 ]
 
 [[piece]]
@@ -3453,6 +3456,8 @@ grow = [
   [111, "A tab with a picture from the web, such as a person's avatar, shows it in the native iOS tab bar."],
   [19, "Open a dialog from a menu item on every host. An item of an iOS menu can carry `commandfor` and `command=\"show-modal\"`."],
   [19, "The engines of one app's tests share what they keep of its source map"],
+  [4, "Give the reading of a site its own file in the engine. `engine/core-engine/src/publication.rs` stood at 1,405 lines and changes often."],
+  [5, "The Mac shows the root tabs of an app in the sidebar of its window, with keyboard and accessibility selection."],
 ]
 
 [[piece]]
@@ -4794,6 +4799,7 @@ grow = [
   [218, "The installable desktop-window module adds its Swift provider, its declaration and the accessor that gives a provider the window of the calling page."],
   [268, "An app can let a person choose contacts in the system's picker on iOS, Android and the web, and receives only the names, numbers and addresses that the person chose."],
   [316, "The installable desktop-window module adds its Windows provider, which places the window on displays of any scale."],
+  [195, "Map markers can be pictures of the app, stand beside their place and give way to more important ones, on MapKit and on the web map."],
 ]
 
 [[piece]]
@@ -5118,6 +5124,7 @@ grow = [
   [49, "Verify the content addressed Linux packages before invoking the presenter check (LLP 1209.002.000 D3)."],
   [100, "Check caller input against the pinned selection before recording a boot attempt (LLP 1172.014 E3)."],
   [120, "An Android app built with delivery.json downloads a signed release after its first frame, runs it from the next launch, refuses one its APK cannot run, and returns to the last good release after a refusal or two early crashes."],
+  [46, "An iOS or macOS app with signed updates draws each svg in the shape of the plan that runs, and it refuses an update whose drawings or font table it cannot take, by name."],
 ]
 
 [[piece]]
@@ -5605,8 +5612,7 @@ grow = [
   [13, "A textarea reports its caret after a new frame and after a key that moves it, and the page stays where it is when the app writes on its own."],
   [211, "Decoding a JPEG in strips at the size of its box, so a 48 megapixel phone photo opens within the memory limit on Windows and Linux; asked for in an issue."],
   [132, "The host keeps the shape of a page at WM_SIZING for an app that installs a module."],
-  [142, "UI Automation clients can read and move a Windows pane on either axis and receive changes to its position, visible share and ability to scroll (LLP 1271.006)."],
-  [-3, "Read both scroll axes the same way so an empty pane keeps its UI Automation pattern (LLP 1271.006)."],
+  [3, "Put the Windows engine thread and the frame turn where they belong. `host/windows/src/win32.rs` (1,451 lines) and `host/windows/src/lib.rs` (1,405) had little room left."],
 ]
 
 [[piece]]
@@ -5971,7 +5977,6 @@ grow = [
   [32, "Apply maxlength in the fields of the Linux desktop and the terminal. `exact check linux` refused `maxlength`, and a terminal app ignored it, so an app had to check the length of a field itself on both."],
   [183, "An app sends an app file, or a range of it, as a request body on Linux and Windows without holding it in memory: host/linux opens the files that the app can name, those in its folder and those a person picked, and streams them, and host/windows/app names its folder."],
   [30, "Give the gestures and the menus of the Linux host their own files. `host/linux/src/host.rs` held 1,461 of the 1,500 lines that a file may have."],
-  [7, "A client's move of a pane ends on a snap position, and a list that mounts only the rows near its port goes on when it does not know the next one."],
 ]
 
 [[piece]]
@@ -6084,6 +6089,8 @@ grow = [
   [55, "An app sends requests from app.ts on Linux and Windows: host/linux holds the sender and the worker that can end a request, host/linux/api chooses the Linux program for an app that sends and checks its module, host/windows/app connects both to the window, and cli adds the certificates that such a Linux package needs."],
   [112, "Decoding a JPEG in strips at the size of its box, so a 48 megapixel phone photo opens within the memory limit on Windows and Linux; asked for in an issue."],
   [1, "Apply maxlength in the fields of the Linux desktop and the terminal. `exact check linux` refused `maxlength`, and a terminal app ignored it, so an app had to check the length of a field itself on both."],
+  [4, "Give the installed file of a Linux app its own source file. `host/linux/api/src/lib.rs` stood at 1,433 lines and changes often."],
+  [3, "Linux admits a tab placement that can only ask for a sidebar or for nothing, and draws the row."],
 ]
 
 [[piece]]
@@ -6675,6 +6682,8 @@ grow = [
   [19, "A smooth reveal follows its row to where the row stands, so the engine keeps the row mounted and each Apple host moves the offset, or the end of its animation, with the rows it measures on the way."],
   [1, "A tab with a picture from the web, such as a person's avatar, shows it in the native iOS tab bar."],
   [6, "Open a dialog from a menu item on every host. An item of an iOS menu can carry `commandfor` and `command=\"show-modal\"`."],
+  [29, "An iOS or macOS app with signed updates draws each svg in the shape of the plan that runs, and it refuses an update whose drawings or font table it cannot take, by name."],
+  [284, "The Mac shows the root tabs of an app in the sidebar of its window, with keyboard and accessibility selection."],
 ]
 
 [[piece]]

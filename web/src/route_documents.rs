@@ -461,11 +461,13 @@ pub(crate) fn project(
                         .or_insert_with(|| region_tx::constant_derives(plan, &runner))
                         .clone();
                 }
-                // A shared reader cannot rely on a document's class names.
+                // A shared reader or view cannot rely on a document's class names.
                 // Emit inline styles in both the initial markup and its patches.
                 share_url_reader = can_share_url_reader && live_page;
+                let share_views =
+                    shared.client_shell && census.data_regions && shared.routes.len() > 1;
                 let classes = census.css_sheet.enabled;
-                census.css_sheet.enabled &= !share_url_reader;
+                census.css_sheet.enabled &= !(share_url_reader || share_views);
                 let turned = std::mem::take(&mut census.local_turn);
                 let mut page = projection::project_plan(
                     projection_plan,

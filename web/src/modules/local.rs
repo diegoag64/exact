@@ -156,7 +156,10 @@ pub(super) fn bundle(
     let standard_map = pkg == local::MAPS_PROVIDER;
     let layers = standard_map && local::maps::has_layers(plan);
     let (slug, schema) = if standard_map {
-        ("maps", local::maps::projected(layers))
+        let mut schema = local::maps::projected(layers);
+        // A web app cannot set it.
+        schema.views[0].props.retain(|p| p.name != "mapType");
+        ("maps", schema)
     } else {
         (local::slug(pkg)?, local::load(app, pkg, Target::Web)?)
     };
@@ -321,25 +324,34 @@ pub(super) fn bundle(
 
 // Contract has already checked the entity. Use the browser's string codec
 // even when the ID is nested in a list or option.
-fn wire_type(ty: &TypeRef) -> TypeRef {
+fn wire_type(schema: &ModuleSchema, ty: &TypeRef) -> TypeRef {
     let mut wire = ty.clone();
     let mut leaf = &mut wire;
     while let TypeRef::Option { inner } | TypeRef::List { item: inner, .. } = leaf {
         leaf = inner;
     }
-    if matches!(leaf, TypeRef::Id { .. }) {
+    let text = match leaf {
+        TypeRef::Id { .. } => true,
+        TypeRef::Named { name } => schema.enums.iter().any(|e| e.name == *name),
+        _ => false,
+    };
+    if text {
         *leaf = TypeRef::String { max_bytes: None };
     }
     wire
 }
 
 pub(super) fn provider_api(schema: &ModuleSchema) -> Value {
-    fn fields(fields: &[FieldDecl]) -> BTreeMap<&str, TypeRef> {
-        fields
-            .iter()
-            .map(|f| (f.name.as_str(), wire_type(&f.ty)))
-            .collect()
-    }
+    let wire_type = |ty: &TypeRef| wire_type(schema, ty);
+    let fields = |fields: &[FieldDecl]| -> BTreeMap<String, TypeRef> {
+        let wire = |f: &FieldDecl| match wire_type(&f.ty) {
+            inner if f.optional && !matches!(inner, TypeRef::Option { .. }) => TypeRef::Option {
+                inner: Box::new(inner),
+            },
+            ty => ty,
+        };
+        fields.iter().map(|f| (f.name.clone(), wire(f))).collect()
+    };
     let mut api = serde_json::json!({"ops":{},"events":{},"commands":{},"streams":{},"props":{},"values":{},"types":{},"grants":schema.slices[0].grants});
     for op in &schema.operations {
         api["ops"][&op.name] = serde_json::json!([

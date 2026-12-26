@@ -1242,8 +1242,10 @@ impl Loader<'_, '_> {
                 use exact_module_schema::local::maps;
                 map.extension = map.extension.replacen(maps::CAMERA, maps::OVERLAYS, 1);
             }
+            let defaults = file.vnext().map(|v| v.field_defaults.clone());
+            let defaults = defaults.unwrap_or_default();
             for component in &mut file.components {
-                crate::package_views::map_children(map, &mut component.view)
+                crate::package_views::map_children(map, &defaults, &mut component.view)
                     .map_err(|e| vec![e])?;
             }
         }

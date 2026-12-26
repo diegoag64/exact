@@ -52,6 +52,7 @@ class MapCamera: ExactNativeView, MKMapViewDelegate {
   private var echoes: [(region: MapRegion, at: TimeInterval)] = []
   private var pending = false
   private var padding: CGFloat = 0
+  private var mapType: MapType?
   private var viewport = CGRect.zero
   private var appliedPadding: CGFloat = 0
 
@@ -66,6 +67,15 @@ class MapCamera: ExactNativeView, MKMapViewDelegate {
     let zoom = clampedZoom(props.zoom)
     let center = props.center
     let bottom = props.cameraPaddingBottom ?? 0
+    if props.mapType != mapType {
+      mapType = props.mapType
+      switch mapType ?? .standard {
+      case .standard: map.preferredConfiguration = MKStandardMapConfiguration()
+      case .muted: map.preferredConfiguration = MKStandardMapConfiguration(emphasisStyle: .muted)
+      case .satellite: map.preferredConfiguration = MKImageryMapConfiguration()
+      case .hybrid: map.preferredConfiguration = MKHybridMapConfiguration()
+      }
+    }
     if requested?.0 != center || requested?.1 != zoom {
       let current = last?.center == center && last?.zoom == zoom
       // A padding change may carry the displayed region while a new camera waits for layout.

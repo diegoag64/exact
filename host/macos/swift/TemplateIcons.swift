@@ -2,9 +2,7 @@ import AppKit
 
 // The icons an app names in its Forma file. They follow the plan's drawings in vectors.bin.
 private let templateIcons: [String: VectorRecord] = {
-  guard let url = Bundle.main.url(forResource: "vectors", withExtension: "bin"),
-    let data = try? Data(contentsOf: url, options: .mappedIfSafe)
-  else { return [:] }
+  let data = macVectorData()
   var at = 0
   func word() -> Int? {
     guard at + 4 <= data.count else { return nil }

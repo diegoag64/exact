@@ -600,6 +600,7 @@ impl Report<'_> {
                         Some(site),
                     )
                 }
+                Some(_) if exact_core_plan::presentation::optional_sidebar(self.plan, b) => (),
                 Some(PropId::AccessibilityKeyShortcuts) => {
                     // Windows takes its own key and F10, and Alt with a letter opens a menu.
                     let sent = |chord: &str| {

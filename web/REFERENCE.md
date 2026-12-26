@@ -429,7 +429,8 @@ creates no replacement DOM and does not rewrite initial text.
 Keep the default route documents when each link should show its own markup
 before JavaScript arrives. With `"web_routes": {"client_shell": true}` in
 `app.json`, client routes share the root page's initial markup. A URL with
-its own document for a page head or a `web_entries` entry keeps that document.
+its own document for a page head or a `web_entries` entry keeps that document
+and shares the scripts.
 
 On eligible release builds, the shell requests the linked view and the
 shared runtime together. A stack can also load views for earlier visits.
@@ -449,9 +450,13 @@ console. An `async` operation of a `local/*` module needs none.
 Direct comparisons such as `if top(nav).name == "item":` let the build
 identify a route's view without rendering it. A derived condition can
 leave that view in the shared script. An app with fewer than eight routes
-splits only if it sends data or a request reads the route. Shells with extra
-documents, route guards, declared tabs, a drawing, a world, a height drag or
-no qualifying views keep one script. So does an app whose own module or
+splits only if it sends data or a request reads the route. A guard is asked
+before its page's view loads, so the browser requests no view that a guard
+refuses. The file of that view stays public. The first page of a tab loads
+when the tab first shows. A list that shows every tab at once needs all of
+them at the start. Shells with cookie sign-in, a drawing, a world, a height
+drag or no qualifying views keep one script. So do shells whose `outlet` has
+a guard that waits for a resource. So does an app whose own module or
 installed provider has code that can start a worker, run Wasm or `eval`, or
 load a script. An app with a live Markdown reader splits in that case too,
 because its page has the same policy without the split.

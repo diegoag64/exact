@@ -152,6 +152,8 @@ pub(crate) struct ColdControls {
     pub frames: bool,
     /// The module schedules activation in a later task while the boot holds input.
     pub deferred_media: bool,
+    /// The document sends its first request before its modules arrive.
+    pub launch: bool,
     pub inert: Inert,
 }
 

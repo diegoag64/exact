@@ -483,6 +483,9 @@ pub(super) fn split(
                 // Capture clears the old wait before the entry listener installs the new one.
                 let retry = include_str!("blur-retry.js");
                 let retry = crate::routes::select_template(retry, "field-retry", blur);
+                // The start of a guarded shell attaches these listeners after its question.
+                let asked = guards && plan.facts.route_options.client_shell;
+                let retry = crate::routes::select_template(&retry, "asked", asked);
                 out.push_str(&crate::routes::select_template(&retry, "guards", guards));
             } else {
                 out.push_str(concat!(

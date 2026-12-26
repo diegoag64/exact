@@ -1166,7 +1166,7 @@ fn prepare_inner(
         ];
         let loading = if client_shell {
             let (regions, wrote) = (census.regions.as_ref(), map.wrote_notfound());
-            route_loading::shell(&plan, &routes, &files, regions, wrote, &app_rules)
+            route_loading::shell(&plan, &files, regions, wrote, &app_rules)
         } else {
             let blocked = || route_loading::blocked(&plan, split, &app_rules);
             route_loading::read(&plan, &routes, &files, map.wrote_notfound(), blocked)

@@ -390,10 +390,11 @@ class SceneBoxView: SceneLayerNode {
     }
     if let first = window?.sheetParent ?? window?.parent {
       for w in sequence(first: first, next: \.sheetParent) {
-        if let s = w.contentView as? SessionView { return s }
+        if let s = w.contentView as? SessionView ?? pageBesideSidebar(w) { return s }
       }
     }
-    return NSApp?.windows.lazy.compactMap { $0.contentView as? SessionView }
+    return NSApp?.windows.lazy
+      .compactMap { $0.contentView as? SessionView ?? pageBesideSidebar($0) }
       .first { $0.views[nodeId] === self }
   }
 
@@ -844,3 +845,6 @@ final class SceneProgressView: SceneBoxView {
     setAccessibilityValue(nil)
   }
 }
+
+// An app whose tabs can be a sidebar links the concrete overload.
+@inline(__always) private func pageBesideSidebar<T>(_: T) -> SessionView? { nil }

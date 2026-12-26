@@ -685,6 +685,15 @@ pub fn swipe_group(plan: &Plan, b: &BindingsRow) -> Option<u32> {
     Some(256 | edge)
 }
 
+/// Whether `b` can say no more than that root tabs may be a sidebar. A host without one draws the
+/// row where it is written.
+pub fn optional_sidebar(plan: &Plan, b: &BindingsRow) -> bool {
+    b.is_prop(PropId::ToolbarPlacement)
+        && crate::literal_values(plan, b).is_some_and(|all| {
+            (all.iter()).all(|v| matches!(v.as_str(), Some("" | "sidebar-adaptable")))
+        })
+}
+
 pub fn has_swipe_groups(plan: &Plan) -> bool {
     plan.bindings
         .iter()

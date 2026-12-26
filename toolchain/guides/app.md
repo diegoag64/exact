@@ -51,7 +51,10 @@ Omit credentials, query strings and fragments from the URL.
 
 - On iOS, the [Mac worker](store.md#prepare-on-a-mac) validates and
   bundles the file when it builds a native app from source. The prebuilt
-  development host used by `exact build ios` refuses it.
+  development host used by `exact build ios` refuses it. The build adds
+  what the app's plan needs to the bundled file's `linked_capabilities`,
+  under `host.ios.v1` (see [Sign an iOS update](#sign-an-ios-update)). Do
+  not declare these names yourself.
 - On macOS, build from source without a host pack, collections or bundled
   HTML pages to include the validated file. The build adds the host
   features it linked to the bundled file's `linked_capabilities`, under
@@ -132,18 +135,56 @@ file. If writing fails after reserving a sequence, use a higher one.
 Keep the private keys and sequence file together on the signing machine.
 Stage the update to check its blobs and compatibility before publishing.
 
+### Sign an iOS update
+
+Build the candidate from source with the same `delivery.json`. Take two
+parts of the manifest from the files at the top of the built app:
+
+- Copy `linked_capabilities` from its `delivery.json` unchanged.
+- Copy every entry of its `delivery-assets.json` into the manifest's
+  `assets`, beside `evolution.json`, and publish the files as blobs. The
+  entries are `hello.plan` (`origin.plan` for an app with an origin
+  collection) and `vectors.bin`, and `app.ibc` and `launch.exls` if the app
+  has them. An app downloads only the blobs it does not have.
+
+`vectors.bin` holds the app's drawings. A plan names a drawing by its place
+in the app, so an element added above an `svg` changes the numbers, and each
+plan needs the file from its own build. `linked_capabilities` can hold two
+names:
+
+- `host.ios.v1.vectors`, for an app with an `svg` or an icon drawn from a
+  template. The installed app then refuses every update without a
+  `vectors.bin`.
+- `host.ios.v1.file:font-stacks.json#<sha256>`, for an app with its own
+  `font-family` lists. An update cannot bring fonts, so the installed app
+  refuses an update with another list and keeps its current release. Ship a
+  new binary for new fonts.
+
+An app refuses an update that lists a name its own `delivery.json` lacks,
+for example with `capability host.ios.v1.vectors`. A binary from a build
+that did not record these names keeps its own drawings, so ship a new
+binary once to update them.
+
+`exact push --check` refuses an iOS candidate whose `vectors.bin` is not the
+file of its plan. It also refuses one that leaves out a name its plan needs,
+unless its drawings and font lists have the same numbers as in the
+`--recovery` release. You can leave a name out in that case to reach a
+binary without it. Such a binary keeps the drawings it was built with, so
+pass the snapshot of its embedded generation as `--recovery`, also for a
+later update. The check reads `hello.plan` only, so compare the parts of an
+app with an origin collection yourself.
+
 ### Sign a Mac update
 
 A Mac executable runs only the host features its build linked. Build the
 candidate from source with the same `delivery.json`, then copy
 `linked_capabilities` from the candidate's bundled
 `Contents/Resources/delivery.json` into the manifest unchanged. The list
-names the features the candidate's plan selected and has one
-`host.macos.v1.plan:<sha256>` entry, the digest of the candidate's
-`Contents/Resources/plan.bin`. Ship that `plan.bin` as the manifest's
-`plan.bin` asset. If the candidate bundle also has
-`Contents/Resources/app.ibc`, ship it as the `app.ibc` asset: the
-installed app loads the plan and its bytecode as one pair.
+names the features the candidate's plan selected and the digests of the
+candidate's `plan.bin` and `vectors.bin`. Copy every entry of the
+candidate's `Contents/Resources/delivery-assets.json` into the manifest's
+`assets`: `plan.bin`, the drawings in `vectors.bin`, and `app.ibc` if the
+app has it. The installed app loads the files of one release together.
 
 `exact push` does not take a Mac target. Review the manifest, use the
 SHA-256 of its bytes as `approved_sha256`, and pass the installed build's
@@ -152,7 +193,7 @@ bundled `delivery.json` to `exact sign`. Publish the resulting
 the directory that contains it.
 
 The signer refuses a manifest that lists the features of another
-`plan.bin`. The signer, and the installed app when it fetches the
+`plan.bin` or `vectors.bin`. The signer, and the installed app when it fetches the
 update, refuse a manifest without the list (`capability
 host.macos.v1`) and one that names a feature the installed executable
 did not link, for example `capability host.macos.v1.tooltips`. The app
@@ -162,10 +203,13 @@ feature from the update.
 The list covers the host selection and the engine's native tables. The
 installed app still checks other engine tables, such as expressions and
 properties, when it opens the plan, and returns to the last good release
-after two failed launches. The check compares feature names, not values
-that the build writes into the app, such as route sheet heights. A Mac
-app built before the build recorded its features refuses every update
-that lists them; give it a new executable.
+after two failed launches. An app with its own `font-family` lists names
+the digest of its font table, so it refuses an update with another one. The
+check does not cover other [values that the build writes into the
+app](#values-that-an-update-cannot-change). A Mac app whose build recorded
+no features refuses every update that lists them, and one that keeps its
+drawings in the app refuses an update with drawings (`capability
+host.macos.v1.vectors-file`). Give both a new executable.
 
 ### Sign an Android update
 
@@ -216,6 +260,18 @@ higher sequence to run again, also after a new APK. Before you build an
 APK that is newer than the published update, set `targets_seq_floor` in
 `delivery.json` to that update's sequence. The APK then refuses it and
 every earlier one, and waits for a higher sequence.
+
+### Values that an update cannot change
+
+An iOS or Mac build writes some values into the app under the number of a
+route or element, and the installed app does not check them:
+
+- the split widths, sheet stops, sheet heights and sheet options of a route
+- which world a `canvas` shows, in an app with worlds
+
+Ship a new binary for an update that changes one of these, adds or removes a
+route above a route that has one, or adds or removes an element above such a
+`canvas`.
 
 ## Check one pair of updates
 

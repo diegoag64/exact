@@ -117,6 +117,12 @@ func loadDeliveryPlan(_ view: SessionView) -> Data? {
 func closeDeliveryHost(_ view: SessionView) { DeliveryHost.detach(from: view) }
 ";
 
+/// The numbers in a plan point into these files, so the release that brings the plan brings them.
+const PLAN_FILE_HOOKS: &str = "\
+func deliveryPlanFiles(_: DeliveryHost) -> [String] { [\"vectors.bin\"] }
+func deliveredVectors(_ view: SessionView) -> Data? { DeliveryHost.planFile(\"vectors.bin\", attachedTo: view) }
+";
+
 /// Delivery hooks for an origin product with `delivery.json`: the start reads the active
 /// release's envelope, and the mounted view takes the host for first pixel and the update check.
 const ORIGIN_DELIVERY_HOOKS: &str = "\

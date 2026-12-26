@@ -332,15 +332,26 @@ class ExactCanvasView(
             val busy = dragging || gestures.isReorderAutoScrolling()
             val drag = if (busy) activeScrollId else 0
             val glide = if (flinging || wheeling) activeScrollId else 0
+            // Whether the row in hand also moves the list that glides.
+            var retargeted = false
             scene.revealRows(
                 buf, touchOwner != -1 || busy, drag, { reports.offer(it, true) }, glide,
                 onGlideTarget = { moving ->
+                    retargeted = moving
                     if (moving) reports.discardDeferred(glide) else stopScroll()
                 },
                 root = renderRootOverride,
             ) { node, x, y, landing ->
                 // Stopping a swipe flushes its last offset. A reveal has already replaced it.
                 reports.discardDeferred(node.id)
+                // One scroller drives the canvas. An earlier glide arrives before another list takes it.
+                val list = if (flinging && !retargeted && activeScrollId != node.id)
+                    scene.glideOwner(downHit, activeScrollId, renderRootOverride) else null
+                if (list != null) downHit?.landing?.invoke()?.let { (left, top) ->
+                    if (list.moveScroll(left, top)) reports.moved(list)
+                    scrolledLocally(list)
+                    invalidate()
+                }
                 if (flinging || wheeling) stopScroll(activeScrollId != node.id)
                 if (landing == null || !finalBatch || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
                     applyScrollStep(node, ScrollStepResult(x, y))

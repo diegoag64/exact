@@ -28,7 +28,7 @@ function regionWait(p,slot,token){
   }
   p.then(()=>resume(true),e=>resume(false,e));
 }
-if(globalThis.navigation)globalThis.navigation.addEventListener('currententrychange',e=>{
+/*asked{*/turn.listen=()=>{/*}else{*//*}asked*/if(globalThis.navigation)globalThis.navigation.addEventListener('currententrychange',e=>{
   if(/*guards{*/published&&/*}else{*//*}guards*/e.navigationType&&!(e.navigationType==='replace'&&e.from?.key===historyEntry().key&&(publishing||e.from.url===location.href)))turn.waits=null;
 },true);
 else addEventListener('popstate',()=>{/*guards{*/if(published)/*}else{*//*}guards*/turn.waits=null},true);
@@ -39,4 +39,5 @@ addEventListener('pagehide',({persisted})=>{
   if(resume)addEventListener('pageshow',event=>{
     if(event.persisted)turn.receive({navigationType:'traverse'});
   },{once:true});
-});
+});/*asked{*/
+};/*}else{*//*}asked*/

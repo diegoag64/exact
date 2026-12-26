@@ -330,10 +330,12 @@ So the example has a native tab bar on iOS and a drawn row on the Mac. Without t
 - Text inside a box in a tab, such as `row: text "3"`, is its badge on iOS.
 - `rel="search"` marks one tab as the search tab on iOS 18 and later.
 - `appearance="none"` on the `tablist` keeps your own drawing on iOS.
-- `toolbarPlacement="sidebar-adaptable"` on the `tablist` lets a person turn the tab bar of a wide iPad window into a sidebar and back, on iOS 18 and later. iPadOS picks the one that shows first. The selected tab and the screens in it stay, also if other tabs come, go or change their names. A narrow window and an iPhone keep the ordinary bar.
+- `toolbarPlacement="sidebar-adaptable"` on the `tablist` asks for a sidebar. On iOS 18 and later a person can turn the tab bar of a wide iPad window into one and back. iPadOS picks the one that shows first. The selected tab and the screens in it stay, also if other tabs come, go or change their names. A narrow window and an iPhone keep the ordinary bar.
 - To hide a tab, set `display="none"` on it. An `if` around it changes which tabs exist.
 
-A sidebar needs iOS. The Mac accepts the word and keeps the row. The web, Android, Linux and Windows refuse it, so an app for them too writes `toolbarPlacement=(page.platform == "ios" ? "sidebar-adaptable" : "")`, with `page` from `exactPage()`.
+On macOS the same word moves the tabs that iOS would show in its bar out of the page and into the sidebar of the window, with their symbols, badges and order. The page gets the rest of the width. The arrow keys choose a tab, and **View > Show Sidebar** or Control-Command-S hides the sidebar and shows it again. A tab with an image from a file shows its name alone. A page that hides the `tablist` hides the sidebar with it.
+
+The web, Android, Linux and Windows refuse the word, so an app for them too writes `toolbarPlacement=(page.platform == "ios" || page.platform == "macos" ? "sidebar-adaptable" : "")`, with `page` from `exactPage()`. For a Mac that keeps the row in the page, leave `"macos"` out.
 
 [Recipe: tabs](../../@main/contract/reference/docs/recipes/tabs.md) has a tab bar that shrinks as the page scrolls.
 

@@ -63,7 +63,6 @@ pub(crate) fn blocked(plan: &Plan, split: bool, app: &[(bool, &'static str)]) ->
 /// module. An app with fewer than two authored routes has no result.
 pub(crate) fn shell(
     plan: &Plan,
-    documents: &[(String, String)],
     files: &Files,
     regions: Option<&serde_json::Value>,
     wrote_notfound: bool,
@@ -78,7 +77,7 @@ pub(crate) fn shell(
         loading.blocked_by = holding(app.iter().copied());
         loading
             .blocked_by
-            .extend(regions::data_split::shell_blockers(plan, documents));
+            .extend(regions::data_split::shell_blockers(plan));
         if loading.blocked_by.is_empty() {
             loading.blocked_by.push(OWN_VIEW);
         }

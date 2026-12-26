@@ -423,8 +423,8 @@ fn build_at(
     let hooks = if let Some(((plan, map), bytes, vector_data)) = compiled {
         let vectors = vector_data.is_some();
         let vector_acceptance = vectors && development && app.starts_with("apple-vectors");
-        if let Some(bytes) = vector_data {
-            fs::write(bundle.join("vectors.bin"), bytes).map_err(|e| e.to_string())?;
+        publication::stage_vectors(&bundle, vector_data.as_deref())?;
+        if vectors {
             sources.push(root().join("apple/vectors/Host.swift"));
             sources.swift(vector_acceptance, "tool/tests/vectors/Checks");
         }
@@ -678,6 +678,7 @@ fn build_at(
         let mut delivery_header = String::new();
         delivery_json =
             delivery::prepare(app_dir, &mut delivery_header, &mut sources, &own.packages)?;
+        delivery_json = delivery::record_ios_needs(delivery_json, &plan)?;
         own.config.delivery_check = delivery_json.is_some();
         if let Some((_, message)) = delivery::check_ios(&plan, || Ok(own.config.delivery_check)) {
             return Err(message.into());
@@ -1245,7 +1246,8 @@ fn build_at(
                 || own.config.sounds
                 || !hooks.app_fonts.is_empty()
                 || manifest.json.get("assets").is_some()
-                || selection::drag_assets(&plan),
+                || selection::drag_assets(&plan)
+                || exact_module_schema::local::maps::has_layers(&plan),
         )?;
         haptics.stage(&bundle)?;
         publication::stage_font_stacks(&bundle, &plan)?;

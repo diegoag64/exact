@@ -1219,6 +1219,8 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "guards", guarded);
     let source = select_template(&source, "asks", !sources::guard_sources(plan).is_empty());
     let source = select_template(&source, "local-fence", guarded && ops.reset);
+    let asked = options.data_module && plan.facts.route_options.client_shell;
+    let source = select_template(&source, "asked", asked);
     let source = select_template(&source, "auth-fence", guarded);
     let source = select_template(&source, "modal", split::has_presentation(plan));
     let source = select_template(&source, "sheets", split::declared_sheets(plan));

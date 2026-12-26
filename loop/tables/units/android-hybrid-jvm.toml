@@ -2,10 +2,10 @@ check = '''
 set -e
 unset CARGO_ENCODED_RUSTFLAGS
 export RUSTFLAGS='--cfg exact_android_canvas --cfg exact_android_open_url --cfg exact_android_haptics --cfg exact_android_share'
-cargo test -p exact-android --test jvm_regressions -- --ignored --nocapture --exact custom_tab_selection_and_cancellation
+cargo test -p exact-android --test jvm_regressions -- --ignored --nocapture --exact links::custom_tab_selection_and_cancellation
 cargo test -p exact-core-engine --test all multi_window_1212::
 cargo build -p exact-android --lib --target-dir target
-EXACT_ANDROID_JNI="$PWD/target/debug/libexact_android.dylib" cargo test -p exact-android --test jvm_regressions -- --ignored --nocapture --exact open_url_and_haptics_across_jni
+EXACT_ANDROID_JNI="$PWD/target/debug/libexact_android.dylib" cargo test -p exact-android --test jvm_regressions -- --ignored --nocapture --exact links::open_url_and_haptics_across_jni
 cargo test -p exact-android --test jvm_regressions -- --ignored --nocapture --exact android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions
 cargo test -p exact-android --test jvm_regressions -- --ignored --nocapture --exact speech_ranges_belong_to_the_current_utterance
 cargo test -p exact-android --test jvm_regressions -- --ignored --nocapture --exact audio_mixes_before_replacement_and_retires_pending_starts

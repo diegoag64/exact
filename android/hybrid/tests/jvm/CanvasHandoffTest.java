@@ -18,15 +18,15 @@ import static exact.android.SceneKt.*;
 
 // Exercise hit testing, gesture arbitration, scroll reports and release on the production canvas.
 final class CanvasHandoffTest {
-    private static final class ScrollContext extends Context implements OverScroller.Frames {
+    static final class ScrollContext extends Context implements OverScroller.Frames {
         boolean halfway;
         public boolean halfway() { return halfway; }
     }
 
     private final ScrollContext context = new ScrollContext();
-    private final SceneState scene = new SceneState();
-    private final SceneNode list = new SceneNode(3);
-    private final ExactCanvasView canvas;
+    final SceneState scene = new SceneState();
+    final SceneNode list = new SceneNode(3);
+    final ExactCanvasView canvas;
     private final List<Float> reports = new ArrayList<>();
     private final List<Float> moves = new ArrayList<>();
     private final List<Integer> commits = new ArrayList<>();
@@ -52,11 +52,11 @@ final class CanvasHandoffTest {
         });
     }
 
-    private CanvasHandoffTest() {
+    CanvasHandoffTest() {
         this(true);
     }
 
-    private CanvasHandoffTest(boolean sheetGesture) {
+    CanvasHandoffTest(boolean sheetGesture) {
         context.getResources().getDisplayMetrics().density = 1f;
         var sheet = new SceneNode(1);
         sheet.setWidth(400);
@@ -111,16 +111,16 @@ final class CanvasHandoffTest {
         event.recycle();
     }
 
-    private void owner(int action, int y) {
+    void owner(int action, int y) {
         send(action, 7, y, -1, 0);
     }
 
-    private void expect(boolean ok, String message) {
+    void expect(boolean ok, String message) {
         if (!ok) throw new AssertionError(message + " scroll " + list.getScrollX() + "," + list.getScrollY()
                 + " moves " + moves + " reports " + reports + " edges " + context.edgeReleases);
     }
 
-    private void drag() {
+    void drag() {
         // The first 16 px clear touch slop. The remaining 40 scroll the list.
         owner(ACTION_DOWN, 316);
         owner(ACTION_MOVE, 260);
@@ -173,7 +173,7 @@ final class CanvasHandoffTest {
                 "82.0,302.0,5,1,70.0,246.0")), "press samples " + presses);
     }
 
-    private void settled(float at) {
+    void settled(float at) {
         expect(reports.equals(List.of(at)) && list.getReportOffset() == at
                 && context.edgeReleases == 4 && canvas.frameForTest == null, "settled once at " + at);
         canvas.onScrollReportComplete(3, false, 0, 300);
@@ -433,7 +433,7 @@ final class CanvasHandoffTest {
     }
 
     // One mandatory destination at 100 on the observed axis.
-    private void enableSnap() {
+    void enableSnap() {
         boolean across = list.getReportsScrollX();
         scene.readSnap$main(3, 32, ByteBuffer.allocate(18).put((byte) (across ? 1 : 2)).put((byte) 1)
                 .putFloat(0).putFloat(0).putFloat(0).putFloat(0).flip());
@@ -919,7 +919,7 @@ final class CanvasHandoffTest {
         expect(list.getScrollY() == 20, "the reveal missed its row");
     }
 
-    private void mountList(List<ListReport> sent) {
+    void mountList(List<ListReport> sent) {
         var placement = scene.getPlacements$main();
         placement.attach(report -> { sent.add(report); return Unit.INSTANCE; }, node -> Unit.INSTANCE);
         publishList(0);

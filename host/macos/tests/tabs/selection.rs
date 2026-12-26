@@ -98,3 +98,36 @@ fn only_plans_with_an_expanded_state_link_it() {
     ));
     assert!(!speaks("    button \"More\" press=flip\n"));
 }
+
+#[test]
+fn only_plans_that_ask_for_a_sidebar_link_one() {
+    let cfg = MacosAppConfig::defaults_for("tabs");
+    for (placement, linked) in [
+        ("", false),
+        (r#" toolbarPlacement="sidebar-adaptable""#, true),
+    ] {
+        let source = format!(
+            r#"routes nav:
+  tab home "/"
+  tab more "/more"
+
+component App:
+  action go(name: string):
+    nav = select(nav, name)
+  view:
+    column:
+      for t in nav.tabs key=t.name:
+        column role="tabpanel" id=`panel-${{t.name}}`:
+          text t.name
+      row role="tablist"{placement}:
+        for name in ["home", "more"] key=name:
+          button role="tab" aria-controls=`panel-${{name}}` aria-selected=(nav.tab == name) press=go(name):
+            image "symbol:star" width=16 height=16
+            text name
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let links = emit_links(&select_for_plan(&plan, &cfg, false)).1;
+        assert_eq!(links.contains("class MacTabSidebar"), linked, "{placement}");
+    }
+}

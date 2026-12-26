@@ -150,3 +150,69 @@ fn an_android_update_brings_the_files_its_features_need() {
     stage(&all, &["app.plan", "app.ibc", "vectors.bin"]).unwrap();
     stage(&[], &["app.plan", "app.ibc"]).unwrap();
 }
+
+/// A plan names a drawing by number, so an Apple app takes the drawings of the plan it runs.
+#[test]
+fn an_apple_update_brings_the_drawings_of_its_plan() {
+    let mac = [MAC_HOST, MAC_VECTORS];
+    for (host, needs) in [(None, &[IOS_VECTORS][..]), (Some(&FEATURE_HOSTS[0]), &mac)] {
+        let plan = host.map_or("hello.plan", |host| host.asset);
+        let vectors = *needs.last().unwrap();
+        // The app that is installed, the list and the files of its update, and the refusal.
+        let old = &needs[..needs.len() - 1];
+        for (installed, listed, files, refusal) in [
+            (
+                old,
+                needs,
+                &[VECTORS][..],
+                Some(format!("capability {vectors} ")),
+            ),
+            (old, old, &[], None),
+            (
+                needs,
+                needs,
+                &[],
+                Some(format!("{vectors} without {VECTORS}")),
+            ),
+            // The plan may draw nothing now, but the installed app still opens the file.
+            (
+                needs,
+                old,
+                &[],
+                Some(format!("{vectors} without {VECTORS}")),
+            ),
+            (needs, old, &[VECTORS], None),
+            (needs, needs, &[VECTORS], None),
+        ] {
+            let mut fixture = Fixture::new();
+            let own = |names: &[&str]| {
+                names
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect::<Vec<_>>()
+            };
+            let caps = &mut fixture.envelope.linked_capabilities;
+            caps.retain(|cap| !cap.starts_with("host."));
+            caps.extend(own(installed));
+            let mut assets = vec![(plan, PLAN)];
+            assets.extend(files.iter().map(|name| (*name, PLAN)));
+            let mut manifest = fixture.manifest(&assets);
+            manifest
+                .linked_capabilities
+                .retain(|cap| !cap.starts_with("host."));
+            manifest.linked_capabilities.extend(own(listed));
+            let signed = fixture.signed(2, &manifest);
+            let staged = fixture
+                .open()
+                .stage_update(signed.input(), SCHEMA)
+                .map(drop);
+            match refusal {
+                None => staged.unwrap(),
+                Some(reason) => {
+                    let error = staged.unwrap_err().to_string();
+                    assert!(error.contains(&reason), "{reason}: {error}");
+                }
+            }
+        }
+    }
+}

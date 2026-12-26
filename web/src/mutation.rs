@@ -183,6 +183,7 @@ pub(crate) fn script(
         drag.script(&mut js);
     }
     let launch = !page.request_head.sources.is_empty();
+    page.cold.launch = launch;
     let routed = crate::routes::activated(plan, development);
     let standalone =
         routed && local && !development && selection::standalone(authored.unwrap_or(plan), census);

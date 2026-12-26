@@ -614,6 +614,16 @@ fn analyze_flow_range(
                     });
                     next_idx = Some(cb_end);
                 }
+                // Each pair is a name and its value.
+                Opcode::NativeProps => {
+                    let mut merged = AssetFlow::default();
+                    for _ in 0..a0 as usize {
+                        merged.extend_from(&stack.pop().unwrap_or_default());
+                        stack.pop();
+                    }
+                    merged.clear_url_flags();
+                    stack.push(merged);
+                }
                 Opcode::Call => {
                     let Some(f) = Stdlib::from_wire(a0 as u8) else {
                         stack.push(AssetFlow::default());
@@ -978,6 +988,21 @@ pub(crate) fn literals(plan: &Plan, code: Code, arm: Option<ArmsId>) -> BTreeSet
         .collect()
 }
 
+/// The images that the markers of a map can show.
+pub(crate) fn map_images(plan: &Plan) -> Vec<String> {
+    let map = |node: &_| crate::modules::native_view_tag(plan, node) == Some("exact-map");
+    let nodes = plan.view_nodes().filter(|(_, node)| map(node));
+    let seeds: Vec<_> = nodes
+        .filter_map(|(_, node)| {
+            let props = crate::plan::first_prop(plan, &node, PropId::NativeViewProps)?;
+            Some((props.expr, node.arm))
+        })
+        .collect();
+    let mut images = AssetWalker::new(plan, &seeds).run();
+    images.retain(|s| s.starts_with("symbol:sf/") || local_asset_literal(s));
+    images
+}
+
 pub(crate) fn collect(
     plan: &Plan,
     app: &Path,
@@ -1044,6 +1069,14 @@ pub(crate) fn collect(
                     }),
             );
         }
+    }
+    for image in map_images(plan) {
+        if image.starts_with("symbol:") {
+            return Err(format!(
+                "{image} is an SF Symbol, which only a map on iOS and macOS draws; give the marker an image under assets/ on the web"
+            ));
+        }
+        sources.push(image);
     }
     let fonts: BTreeSet<_> = plan
         .faces

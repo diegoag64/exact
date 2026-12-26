@@ -199,3 +199,25 @@ component Edit:
     d.click(50, 180);
     assert_eq!(d.host.url(), "/saved");
 }
+
+/// An app for a Mac too asks for its sidebar only there. Linux draws the row.
+#[test]
+fn a_sidebar_for_another_host_is_admitted() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let refused = |role: &str, word: &str| {
+        let source = format!(
+            r#"component App:
+  state wide = false
+  view:
+    row role="{role}" toolbarPlacement=(wide ? "{word}" : ""):
+      text "One"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        exact_linux_api::describe(root, &plan, true)
+            .err()
+            .unwrap_or_default()
+    };
+    assert_eq!(refused("tablist", "sidebar-adaptable"), "");
+    assert!(refused("toolbar", "bottom").contains("ToolbarPlacement"));
+}

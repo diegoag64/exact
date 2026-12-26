@@ -1092,6 +1092,7 @@ fn swift_delivery_host_streams_bounded_update_refuses_redirects_and_rolls_back()
         build_signed_bundle(&keys, 5, base_now + 110, b"unlinked"),
         build_release(&keys, 6, base_now + 110, b"linked", Some(b"good")),
         build_release(&keys, 7, base_now + 110, b"unlinked", Some(b"new")),
+        build_signed_bundle(&keys, 8, base_now + 110, b"without its file"),
     ]
     .map(|update| {
         format!(
@@ -1214,6 +1215,12 @@ fn seeded_swift_host_mutations_are_refused() {
             Some(-10),
         ),
         (
+            "runs_a_plan_without_its_files",
+            "host.planFilesRefusal(h) ?? deliverySessionRefusal(data)",
+            "deliverySessionRefusal(data)",
+            Some(-66),
+        ),
+        (
             "latches_first_pixel_on_failure",
             "        self.firstPixelRequested = false\n        self.reportError(Self.lastErr(h))\n",
             "        self.reportError(Self.lastErr(h))\n",
@@ -1274,6 +1281,8 @@ func exact_session_error(_ plan: Data, _ count: Int) -> String {
 }
 func stringBytes(_ read: (Int) -> String) -> String { read(0) }
 func exact_session_free(_ session: Data) {}
+nonisolated(unsafe) var planFiles: [String] = []
+func deliveryPlanFiles(_: DeliveryHost) -> [String] { planFiles }
 
 final class Box: @unchecked Sendable {
   var sequence: UInt64 = 0
@@ -1424,7 +1433,7 @@ public func exactSwiftVerifyDelivery(
     }
   }
   // A constructor refusal must switch both files before either reaches a window.
-  for (index, update) in updates.dropFirst(2).enumerated() {
+  for (index, update) in updates[2..<5].enumerated() {
     guard let host = try? DeliveryHost(configJSON: cfg),
       (try? host.applyUpdate(bundleJSON: update, nowUnixSeconds: nowSec + 10)) != nil
     else { return -58 }
@@ -1456,6 +1465,18 @@ public func exactSwiftVerifyDelivery(
       else { return -62 }
     }
   }
+  // A release without a file that its plan points into gives way to one that has both.
+  guard let host = try? DeliveryHost(configJSON: cfg),
+    (try? host.applyUpdate(bundleJSON: updates[5], nowUnixSeconds: nowSec + 10)) != nil
+  else { return -65 }
+  host.close()
+  planFiles = ["app.ibc"]
+  let drawn = NSObject()
+  DeliveryHost.attach(try? DeliveryHost(configJSON: cfg), to: drawn)
+  defer { DeliveryHost.detach(from: drawn) }
+  guard DeliveryHost.loadPlan(attachedTo: drawn, name: "app.plan") == Data("linked".utf8),
+    DeliveryHost.planFile("app.ibc", attachedTo: drawn) == Data("good".utf8)
+  else { return -66 }
   finalAsset.copyBytes(to: outPtr, count: finalAsset.count)
   return finalAsset.count
 }

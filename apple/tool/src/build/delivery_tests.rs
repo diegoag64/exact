@@ -109,7 +109,13 @@ fn signed_map_update_requires_the_linked_mapkit_view() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
     let source = root().join("modules/packages/maps/tests/places");
-    for file in ["app.contract", "app.json"] {
+    fs::create_dir(app.join("assets")).unwrap();
+    for file in [
+        "app.contract",
+        "app.json",
+        "assets/cafe.png",
+        "assets/cafe-on.png",
+    ] {
         fs::copy(source.join(file), app.join(file)).unwrap();
     }
     let map = contract::compile_path(&app.join("app.contract")).unwrap();
@@ -360,7 +366,7 @@ fn mac_builds_record_their_host_features_and_authors_cannot() {
     use exact_delivery::{DeliveryBootstrap, MAC_HOST, MAC_PLAN};
     let mut config = bootstrap(&signed_root());
     config["linked_capabilities"] = serde_json::json!(["host.macos.v1.tooltips"]);
-    let err = record_mac_host(config.to_string().as_bytes(), [], b"plan").unwrap_err();
+    let err = record_mac_host(config.to_string().as_bytes(), [], b"plan", b"").unwrap_err();
     assert!(
         err.to_string().contains("cannot declare host.macos"),
         "{err}"
@@ -371,23 +377,26 @@ fn mac_builds_record_their_host_features_and_authors_cannot() {
         config.to_string().as_bytes(),
         ["field", "tooltips"],
         b"plan",
+        b"shapes",
     )
     .unwrap();
     let (cfg, _) = DeliveryBootstrap::parse_and_validate(&bytes).unwrap();
     let plan = format!("{MAC_PLAN}{}", hex(&Sha256::digest(b"plan")));
+    let vectors = format!("{MAC_PLAN}vectors.bin#{}", hex(&Sha256::digest(b"shapes")));
     let expected = [
         "scanner",
         MAC_HOST,
         "host.macos.v1.field",
         "host.macos.v1.tooltips",
         &plan,
+        &vectors,
     ];
     assert_eq!(cfg.linked_capabilities, expected.map(String::from).into());
 
     // The bootstrap limit applies to the generated file.
     let many: Vec<_> = (0..2_000).map(|i| format!("feature_{i:04}")).collect();
     let names = many.iter().map(String::as_str);
-    let err = record_mac_host(config.to_string().as_bytes(), names, b"plan").unwrap_err();
+    let err = record_mac_host(config.to_string().as_bytes(), names, b"plan", b"").unwrap_err();
     assert!(err.to_string().contains("exceeds"), "{err}");
 }
 
@@ -450,7 +459,18 @@ fn bundle_records_the_plan_digest_only_for_delivery_apps() {
     let assets: BTreeMap<String, exact_delivery::Blob> =
         serde_json::from_slice(&fs::read(tmp.path().join("delivery-assets.json")).unwrap())
             .unwrap();
-    assert_eq!(assets.keys().collect::<Vec<_>>(), ["hello.plan"]);
+    assert_eq!(
+        assets.keys().collect::<Vec<_>>(),
+        ["hello.plan", "vectors.bin"]
+    );
+    // A binary with drawings asks every update for the file, also one that draws nothing. A
+    // build into the bundle of an app that drew something leaves no old file.
+    let vectors = tmp.path().join("vectors.bin");
+    assert_eq!(fs::read(&vectors).unwrap(), NO_VECTORS);
+    publication::stage_vectors(tmp.path(), Some(b"shapes")).unwrap();
+    assert_eq!(fs::read(&vectors).unwrap(), b"shapes");
+    publication::stage_vectors(tmp.path(), None).unwrap();
+    assert!(!vectors.exists());
     let plan = assets["hello.plan"];
     assert_eq!(plan.bytes, 4);
     assert_eq!(plan.sha256, <[u8; 32]>::from(Sha256::digest(b"plan")));
@@ -472,7 +492,7 @@ fn bundle_records_the_plan_digest_only_for_delivery_apps() {
             .unwrap();
     assert_eq!(
         assets.keys().collect::<Vec<_>>(),
-        ["app.ibc", "hello.plan", "launch.exls"]
+        ["app.ibc", "hello.plan", "launch.exls", "vectors.bin"]
     );
     assert_eq!(assets["app.ibc"].bytes, 12);
     assert_eq!(assets["launch.exls"].bytes, 10);
@@ -483,6 +503,7 @@ fn bundle_records_the_plan_digest_only_for_delivery_apps() {
 
     // An origin product launches from its envelope, so that is the asset recorded.
     let origin = tempfile::tempdir().unwrap();
+    fs::write(origin.path().join("vectors.bin"), b"shapes").unwrap();
     record(
         origin.path(),
         Some(b"{}"),
@@ -495,8 +516,12 @@ fn bundle_records_the_plan_digest_only_for_delivery_apps() {
     let assets: BTreeMap<String, exact_delivery::Blob> =
         serde_json::from_slice(&fs::read(origin.path().join("delivery-assets.json")).unwrap())
             .unwrap();
-    assert_eq!(assets.keys().collect::<Vec<_>>(), ["origin.plan"]);
+    assert_eq!(
+        assets.keys().collect::<Vec<_>>(),
+        ["origin.plan", "vectors.bin"]
+    );
     assert_eq!(assets["origin.plan"].bytes, 8);
+    assert_eq!(assets["vectors.bin"], blob(b"shapes"));
 
     let mut args = vec!["libexact_apple_session.a".to_string()];
     link(&mut args, false, true).unwrap();
@@ -730,5 +755,169 @@ component App:
         ("line-height=`${n}px`", "line-height=1"),
     ] {
         assert_ne!(keys, build(&source.replace(from, to)).1, "{from}");
+    }
+}
+
+fn drawing(source: &str) -> (exact_plan::Plan, exact_delivery::BundleManifest) {
+    let plan = contract::compile(source).unwrap();
+    let vectors = exact_apple_stamp::vectors::bake(&plan).unwrap();
+    let mut manifest = signed::Fixture::new().manifest(&[]);
+    manifest.linked_capabilities = ios_needs(&plan);
+    manifest.assets = [("vectors.bin".to_owned(), blob(&vectors))].into();
+    (plan, manifest)
+}
+
+#[test]
+fn an_ios_update_brings_the_drawings_of_its_own_plan() {
+    let source = "component App:\n  view:\n    column:\n      svg width=24 height=24 viewBox=\"0 0 24 24\":\n        path d=\"M5 12h14\"\n      svg width=24 height=24 viewBox=\"0 0 24 24\":\n        path d=\"M12 5v14\"\n";
+    let (old, installed) = drawing(source);
+    // The new text gives each drawing another number, so the installed file has the wrong rows.
+    let source = source.replace("    column:\n", "    column:\n      text \"New\"\n");
+    let (plan, update) = drawing(&source);
+    assert_eq!(
+        update.linked_capabilities,
+        [exact_delivery::IOS_VECTORS.to_owned()].into()
+    );
+    check_ios_update(None, &plan, &update).unwrap();
+    let mut unlisted = update.clone();
+    unlisted.linked_capabilities.clear();
+    // With the numbers of the installed drawings, an app that keeps its own file draws the same.
+    check_ios_update(Some(&plan), &plan, &unlisted).unwrap();
+    unlisted.assets.clear();
+    check_ios_update(Some(&plan), &plan, &unlisted).unwrap();
+    unlisted.assets.clone_from(&update.assets);
+    for prior in [None, Some(&old)] {
+        let error = check_ios_update(prior, &plan, &unlisted).unwrap_err();
+        assert!(error.contains("lists no host.ios.v1.vectors"), "{error}");
+    }
+    for assets in [BTreeMap::new(), installed.assets] {
+        let stale = exact_delivery::BundleManifest {
+            assets,
+            ..update.clone()
+        };
+        let error = check_ios_update(Some(&old), &plan, &stale).unwrap_err();
+        assert!(error.contains("no vectors.bin of its own plan"), "{error}");
+    }
+}
+
+#[test]
+fn an_ios_update_keeps_the_font_table_of_the_installed_app() {
+    let plan = |families: &str| {
+        let source = format!("component App:\n  view:\n    column:\n{families}");
+        contract::compile(&source).unwrap()
+    };
+    let one = "      text \"A\" font-family=\"Georgia, serif\"\n";
+    let other = "      text \"B\" font-family=\"Courier, monospace\"\n";
+    let plain = plan("      text \"A\"\n");
+    assert!(ios_needs(&plain).is_empty(), "{:?}", ios_needs(&plain));
+    let before = plan(one);
+    let installed = ios_needs(&before);
+    assert_eq!(installed.len(), 1);
+    assert_eq!(
+        installed,
+        ios_needs(&plan(&(one.to_owned() + "      row\n")))
+    );
+    // Its first stack takes the number of the installed one.
+    let moved = plan(&(other.to_owned() + one));
+    assert_ne!(installed, ios_needs(&moved));
+    let mut update = signed::Fixture::new().manifest(&[]);
+    update.linked_capabilities = installed;
+    check_ios_update(None, &before, &update).unwrap();
+    let error = check_ios_update(Some(&before), &moved, &update).unwrap_err();
+    assert!(error.contains("file:font-stacks.json#"), "{error}");
+    update.linked_capabilities.clear();
+    check_ios_update(Some(&before), &before, &update).unwrap();
+}
+
+/// Names that a host reads from the app's bundle, and why an update cannot make one wrong. Add
+/// a file here only if no number of a plan picks a row in it. Otherwise a release has to bring
+/// it (`record`) or the list has to name its digest (`font_table`).
+const BUNDLED: [(&str, &str); 9] = [
+    ("delivery.json", "describes the installed app"),
+    ("delivery-assets.json", "describes the installed app"),
+    ("hello.sites", "a development build only"),
+    ("fixtures.json", "a development build only"),
+    ("share.ibc", "Info.plist names its one function"),
+    ("ExactImages/\\(name)\\(suffix)", "an asset, by name"),
+    ("name", "an asset, by name"),
+    (
+        "String(document).html",
+        "a build with an iframe takes no update",
+    ),
+    ("font-stacks.json", "its digest is listed"),
+];
+
+/// Every file that Swift asks the main bundle for by name.
+fn bundle_reads(dir: &Path, found: &mut BTreeMap<String, PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if path.is_dir() {
+            if !matches!(name, "tests" | "target" | ".build" | "fixtures") {
+                bundle_reads(&path, found);
+            }
+            continue;
+        }
+        if path.extension().is_none_or(|ext| ext != "swift") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        for call in text.split("forResource:").skip(1) {
+            let word = |text: &str| {
+                let text = text.trim_start();
+                let end = match text.strip_prefix('"') {
+                    Some(quoted) => return quoted.split('"').next().unwrap().to_owned(),
+                    None => text.find([',', '\n']).unwrap(),
+                };
+                let end = if text[..end].ends_with(')') && !text[..end].contains('(') {
+                    end - 1
+                } else {
+                    end
+                };
+                text[..end].to_owned()
+            };
+            let mut name = word(call);
+            let kind = ["withExtension:", "ofType:"].iter().find_map(|label| {
+                let (before, after) = call.split_once(label)?;
+                (before.len() < 80).then(|| word(after))
+            });
+            if let Some(kind) = kind.filter(|kind| !kind.starts_with("nil")) {
+                name = format!("{name}.{kind}");
+            }
+            found.entry(name).or_insert_with(|| path.clone());
+        }
+    }
+}
+
+#[test]
+fn a_release_brings_every_file_that_a_plan_points_into() {
+    let mut read = BTreeMap::new();
+    for dir in ["apple", "host/macos/swift", "modules/packages"] {
+        bundle_reads(&root().join(dir), &mut read);
+    }
+    let bundle = tempfile::tempdir().unwrap();
+    let mut delivered = std::collections::BTreeSet::new();
+    for plan in ["hello.plan", "origin.plan", "plan.bin"] {
+        let (ibc, exls) = (Some(&b"code"[..]), Some(&b"requests"[..]));
+        record(bundle.path(), Some(b"{}"), plan, b"plan", ibc, exls).unwrap();
+        let assets = fs::read(bundle.path().join("delivery-assets.json")).unwrap();
+        let assets: BTreeMap<String, exact_delivery::Blob> =
+            serde_json::from_slice(&assets).unwrap();
+        delivered.extend(assets.into_keys());
+    }
+    let kept = |name: &str| BUNDLED.iter().any(|(bundled, _)| *bundled == name);
+    for (name, path) in &read {
+        assert!(
+            delivered.contains(name) ^ kept(name),
+            "{} reads {name} from the app's bundle. An update with a new plan must bring it, or BUNDLED must say why it need not",
+            path.display()
+        );
+    }
+    for name in delivered
+        .iter()
+        .map(String::as_str)
+        .chain(BUNDLED.map(|(name, _)| name))
+    {
+        assert!(read.contains_key(name), "no host reads {name}");
     }
 }

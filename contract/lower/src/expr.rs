@@ -797,6 +797,14 @@ fn compile_call(
     if contract_types::records::builds_record(name, args, span, scope, &l.types.shapes) {
         return record(l, asm, name, args, scope, locals);
     }
+    if let (contract_types::BUILTIN_SOME, [value]) = (name, args) {
+        let held = compile(l, asm, value, scope, locals)?;
+        if matches!(held, Ty::Option(_)) {
+            return Ok(held);
+        }
+        asm.simple(Opcode::Some);
+        return Ok(Ty::Option(Box::new(held)));
+    }
     if let Some((f, shared)) = l.fns.get(name).copied() {
         let share = !motion && l.fn_budget.shared.contains_key(name);
         let base = *locals;

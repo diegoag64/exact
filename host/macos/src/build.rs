@@ -1043,8 +1043,16 @@ fn build_compiled(
     };
 
     compiled.stage(app_dir, &contents_dir, &config)?;
-    let delivery_json =
-        crate::links::updates::record_host(delivery_json, &selected, (plan, &compiled.plan_bytes))?;
+    let vectors = match exact_apple_stamp::vectors::needed(plan) {
+        true => fs::read(resources_dir.join("vectors.bin")).map_err(|e| e.to_string())?,
+        false => delivery::NO_VECTORS.to_vec(),
+    };
+    let delivery_json = crate::links::updates::record_host(
+        delivery_json,
+        &selected,
+        (plan, &compiled.plan_bytes),
+        &vectors,
+    )?;
     apple_tool!("write Mac update manifest" =>
         delivery::record(&resources_dir, delivery_json.as_deref(), "plan.bin",
             &compiled.plan_bytes, ibc.as_deref(), None));

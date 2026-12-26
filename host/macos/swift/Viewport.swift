@@ -53,7 +53,9 @@ final class AppViewport {
       self.cover = cover
       view.routeOwners.fitChanged()
     }
-    guard let window = view.window, window.contentView === view else { return }
+    guard let window = view.window,
+      window.contentView === view || pageBesideSidebar(window) === view
+    else { return }
     guard window.styleMask.contains(.fullSizeContentView) != cover else { return }
     // AppKit lays out synchronously while changing the style mask.
     fitting = true
@@ -108,3 +110,6 @@ final class AppViewport {
     return result
   }
 }
+
+// An app whose tabs can be a sidebar links the concrete overload.
+@inline(__always) private func pageBesideSidebar<T>(_: T) -> SessionView? { nil }

@@ -912,6 +912,7 @@ internal class ExactNativeContainer(context: Context) : FrameLayout(context) {
     }
 
     fun setBorderPatterns(patterns: Int) {
+        if (!BORDER_PATTERNS) return
         if (borderStrokePaint.patterns != patterns) invalidate()
         borderStrokePaint.patterns = patterns
     }

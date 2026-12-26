@@ -643,6 +643,7 @@ extension SessionView {
       if !whole { syncAppSmoothing(self, snapshot, revision, mounted: newlyMountedIds) }
     }
     syncMacTabs(self, snapshot, placementIds)
+    syncMacSidebar(self, snapshot, revision)
     syncMacWorkspace(self, snapshot, whole, touched, removed, revision)
     if macosHasScroll { for restore in readers { restore() } }
     positions.apply(self, revision, touched, mounted: newlyMountedIds)
@@ -1247,3 +1248,6 @@ struct MacUpdateFonts {
 }
 
 @inline(__always) private func fitRouteContent(_: some NSView, _: NSView, _: UInt32) {}
+
+// An app whose tabs can be a sidebar links the concrete overload.
+@inline(__always) private func syncMacSidebar<T>(_: T, _: Snapshot, _: Revision) {}

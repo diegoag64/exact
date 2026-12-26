@@ -1,5 +1,16 @@
 {
-  "enums": {},
+  "enums": {
+    "MapAnchor": [
+      "center",
+      "bottom"
+    ],
+    "MapType": [
+      "standard",
+      "muted",
+      "satellite",
+      "hybrid"
+    ]
+  },
   "kind": "module-schema",
   "name": "@exact/maps",
   "operations": [],
@@ -65,6 +76,23 @@
       }
     },
     "MapMarker": {
+      "anchor": {
+        "optional": true,
+        "type": "option<enum<center|bottom>>",
+        "wire": {
+          "kind": "named",
+          "name": "MapAnchor"
+        }
+      },
+      "collisionPriority": {
+        "optional": true,
+        "type": "option<number>",
+        "wire": {
+          "kind": "float",
+          "max": 999.0,
+          "min": 0.0
+        }
+      },
       "coordinate": {
         "optional": false,
         "type": "MapCenter",
@@ -81,9 +109,43 @@
           "max_bytes": null
         }
       },
+      "image": {
+        "optional": true,
+        "type": "option<string>",
+        "wire": {
+          "kind": "string",
+          "max_bytes": null
+        }
+      },
       "label": {
         "optional": false,
         "type": "string",
+        "wire": {
+          "kind": "string",
+          "max_bytes": null
+        }
+      },
+      "offsetX": {
+        "optional": true,
+        "type": "option<number>",
+        "wire": {
+          "kind": "float",
+          "max": null,
+          "min": null
+        }
+      },
+      "offsetY": {
+        "optional": true,
+        "type": "option<number>",
+        "wire": {
+          "kind": "float",
+          "max": null,
+          "min": null
+        }
+      },
+      "title": {
+        "optional": true,
+        "type": "option<string>",
         "wire": {
           "kind": "string",
           "max_bytes": null
@@ -316,6 +378,15 @@
               "min": 0.0
             },
             "kind": "option"
+          }
+        },
+        {
+          "doc": "The look on iOS and macOS. The default is `standard`.",
+          "name": "mapType",
+          "optional": true,
+          "type": {
+            "kind": "named",
+            "name": "MapType"
           }
         },
         {

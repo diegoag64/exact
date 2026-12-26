@@ -100,7 +100,8 @@ func workerTextFrame(
 }
 "#, optional(selected.inline_paragraphs, include_str!("../swift/WorkerFirstLine.swift"))]);
     }
-    updates::emit(&mut swift, delivery, ibex, framed);
+    let vectors = selected.vectors || selected.template_icons;
+    updates::emit(&mut swift, delivery, ibex, framed, vectors);
     if delivery && selected.archive_plan.mac_table {
         writeln!(
             swift,
@@ -1297,7 +1298,7 @@ fn emit_media_and_vector_links(selected: &SelectedPlan, header: &mut String, swi
     }
     swift_sources!(swift; selected.vectors => [
         r#"func macVectorStore(_ host: SessionView) -> MacVectorStore {
-  let store = (host.vectorStoreStorage as? MacVectorStore) ?? MacVectorStore()
+  let store = (host.vectorStoreStorage as? MacVectorStore) ?? MacVectorStore(data: macVectorData())
   host.vectorStoreStorage = store
   return store
 }

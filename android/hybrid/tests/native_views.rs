@@ -1145,6 +1145,49 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
                 && !code.contains("BackdropLayer.gradient:"),
             "the solid backdrop must not read a gradient"
         );
+        // A keep rule for the setters of every view keeps a method that nothing calls. R8 drops
+        // the unused private ones, and javap without -p leaves private code out.
+        let mut calls = jdk.command("javap");
+        calls.arg("-c");
+        for entry in std::fs::read_dir(prod_classes.join("exact/android")).unwrap() {
+            let class = entry.unwrap().path();
+            if class.extension().is_some_and(|ext| ext == "class") {
+                calls.arg(class);
+            }
+        }
+        let calls = calls
+            .output()
+            .expect("inspect the calls of the native host");
+        assert!(
+            calls.status.success(),
+            "{}",
+            tools::diagnostic(&calls.stderr)
+        );
+        let calls = tools::diagnostic(&calls.stdout);
+        assert!(calls.contains("Compiled from \"ExactNativeViewWire.kt\""));
+        let removed = |class: &str| {
+            let build = include_str!("../build.sh");
+            [" ", "/"]
+                .iter()
+                .any(|before| build.contains(&format!("{before}{class}.class")))
+        };
+        let mut source = "";
+        for line in calls.lines() {
+            if let Some(file) = line.strip_prefix("Compiled from ") {
+                source = file.trim_matches('"').trim_end_matches(".kt");
+            }
+            // A comment names the method, field or class that an instruction uses.
+            let used = line
+                .split_once("// ")
+                .and_then(|(_, used)| used.split(' ').nth(1));
+            if let Some(used) = used.and_then(|used| used.strip_prefix("exact/android/")) {
+                let class = used.split(['.', ':']).next().unwrap();
+                assert!(
+                    !removed(class) || removed(&format!("{source}Kt")),
+                    "{source} uses {used}, which build.sh removes before R8 runs"
+                );
+            }
+        }
         let cp = std::env::join_paths([
             &test_classes,
             &prod_classes,

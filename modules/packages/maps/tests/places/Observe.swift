@@ -31,6 +31,19 @@ final class Observe: XCTestCase {
     XCTAssertTrue(app.staticTexts["flat"].waitForExistence(timeout: 10))
     app.buttons["Recenter"].tap()
     XCTAssertTrue(app.staticTexts["Ready"].waitForExistence(timeout: 10))
+    let cafe = app.descendants(matching: .any)["Café"]
+    XCTAssertTrue(cafe.waitForExistence(timeout: 10))
+    XCTAssertEqual(cafe.frame.size, CGSize(width: 32, height: 48))
+    cafe.tap()
+    XCTAssertTrue(app.staticTexts["cafe"].waitForExistence(timeout: 10))
+    // The price covers the station until the map is close enough for both.
+    let platform = app.descendants(matching: .any)["Central Station"]
+    platform.tap()
+    XCTAssertTrue(app.staticTexts["flat"].waitForExistence(timeout: 10))
+    app.buttons["Closer"].tap()
+    XCTAssertTrue(platform.waitForExistence(timeout: 10))
+    platform.tap()
+    XCTAssertTrue(app.staticTexts["platform"].waitForExistence(timeout: 10))
     app.buttons["Cross"].tap()
     XCTAssertTrue(app.staticTexts["Date line"].waitForExistence(timeout: 10))
   }

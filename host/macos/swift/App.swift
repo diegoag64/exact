@@ -232,7 +232,8 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     let view = earlyView ?? makeView()
     view.autoresizingMask = [.width, .height]
     if let explicitAppearance = win.appearance { view.appearance = explicitAppearance }
-    (win.contentView, win.sessionView, win.initialFirstResponder) = (view, view, view)
+    placeMacPage(win, view)
+    (win.sessionView, win.initialFirstResponder) = (view, view)
     (self.window, self.sessionView) = (win, view)
     registerAppWindow(self, win, sessionId: 1)
     installMacWorkspace(win, view)
@@ -354,9 +355,16 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
         ("Close", #selector(NSWindow.performClose(_:)), "w"),
         ("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
       ])
+    addMacSidebarCommand(to: mainMenu as NSMenu)
     (NSApp.mainMenu, NSApp.windowsMenu) = (mainMenu, windowMenu)
   }
 }
+
+// An app whose tabs can be a sidebar links the concrete overloads.
+@MainActor func placeMacPage<T: SessionView>(_ window: ExactWindow, _ page: T) {
+  window.contentView = page
+}
+@inline(__always) private func addMacSidebarCommand<T>(to _: T) {}
 
 @MainActor func showMacWindow(_ window: ExactWindow) {
   clearMacReopen(window)

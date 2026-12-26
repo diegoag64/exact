@@ -37,12 +37,48 @@ internal fun testListReveals(emptyScene: () -> ByteBuffer) {
     check(!named.blursField(0, 0, 8)) { "another field must still restore" }
     requireThrows("invalid field command padding") { commands(intArrayOf(7, 3, 1, 0, 0, 0)) }
     testListRevealMoves { commands(*it) }
+    testTranslatedReveal { commands(*it) }
     testInertScrollOffset { commands(*it) }
     testSheetRevealMoves { commands(*it) }
     requireThrows("truncated reveal") { commands(intArrayOf(2, 1, 0)) }
     requireThrows("invalid offset") { commands(intArrayOf(2, 2, Float.NaN.toBits(), 0, 0, 0)) }
     testListRevealScrollWrites()
     testSmoothRevealStart()
+}
+
+private fun testTranslatedReveal(commands: (Array<out IntArray>) -> ByteBuffer) {
+    val scene = SceneState()
+    fun box(id: Int, x: Float, y: Float, width: Float, height: Float, child: Int = 0) = SceneNode(id).also {
+        it.parentId = id - 1
+        it.x = x
+        it.y = y
+        it.width = width
+        it.height = height
+        if (child != 0) it.children = intArrayOf(child)
+        scene.nodes[id] = it
+    }
+    val list = box(1, 0f, 0f, 120f, 100f, child = 2).apply {
+        flags = FLAG_SCROLLS
+        contentWidth = 800f
+        contentHeight = 900f
+    }
+    scene.roots = intArrayOf(1)
+    box(2, 100f, 80f, 80f, 40f, child = 3)
+    box(3, 60f, 240f, 40f, 20f)
+    scene.entryByNode[2] = SceneEntry(1, 2, 1, 40f, 80f, 0, 0, 0, 0, true, false, false)
+    val transforms = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN)
+    transforms.putInt(0x45585446).put(1.toByte()).putInt(0).putInt(2)
+    transforms.putInt(2).putFloat(7f).putFloat(15f).putFloat(0f).putFloat(0f).putFloat(0f)
+    transforms.putInt(3).putFloat(-5f).putFloat(8f).putFloat(50f).putFloat(25f).putFloat(0f)
+    check(scene.transforms.applyTail(transforms.apply { flip() }, scene))
+    var landing: ListLanding? = null
+    scene.revealRows(commands(arrayOf(intArrayOf(3, 1, 0, 0, 1, 0))), false, 0, {}, 0, {}) { owner, left, top, end ->
+        // 100 + 7 + a column at 40, then 60 - 5 + half of 40; 80 + 15, then 240 + 8 + a quarter of 20.
+        requireHybridEquals(listOf(list.id, 222f, 348f), listOf(owner.id, left, top), "reveal of a translated row")
+        landing = end
+    }
+    scene.entryByNode[2] = scene.entryByNode.getValue(2).copy(colX = 64f)
+    requireHybridEquals(246f to 348f, checkNotNull(landing)(), "the glide follows its column")
 }
 
 private fun testInertScrollOffset(commands: (Array<out IntArray>) -> ByteBuffer) {

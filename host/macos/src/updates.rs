@@ -9,8 +9,9 @@ use exact_apple_tool::swift_sources;
 const BUILD_ONLY: &str =
     "core.development core.debug_info styled_measure keep_running hidden_title window_background accessory launch workspace menu_titles first_click bare_field password_field link_titles";
 
-/// The final selection's features that a delivered plan can need, and the engine's native
-/// tables, which the core link emits only for a build with native hints.
+/// The final selection's features that a delivered plan can need, the engine's native tables,
+/// which the core link emits only for a build with native hints, and the files that the plan's
+/// numbers point into: drawings come from the release, the font table has to be the installed one.
 pub(crate) fn host_features(
     selected: &super::SelectedPlan,
     plan: &exact_plan::Plan,
@@ -24,9 +25,16 @@ pub(crate) fn host_features(
         .native_hints
         .then(|| tables(plan, selected.scene_admission));
     let bits = (0..8).filter(|bit| tables.unwrap_or(0) & (1 << bit) != 0);
+    let vectors = exact_apple_stamp::vectors::needed(plan).then(|| "vectors-file".to_owned());
+    let fonts = selected
+        .custom_fonts
+        .then(|| exact_core_link::serialize_custom_font_stacks(plan));
+    let fonts = fonts.flatten();
     linked
         .map(str::to_owned)
         .chain(bits.map(|bit| format!("tables.{bit}")))
+        .chain(vectors)
+        .chain(fonts.map(|table| exact_apple_tool::build::delivery::font_table(&table)))
         .collect()
 }
 
@@ -35,16 +43,41 @@ pub(crate) fn record_host(
     bootstrap: Option<Vec<u8>>,
     selected: &super::SelectedPlan,
     (plan, bytes): (&exact_plan::Plan, &[u8]),
+    vectors: &[u8],
 ) -> Result<Option<Vec<u8>>, String> {
     let linked = host_features(selected, plan);
     let names = linked.iter().map(String::as_str);
-    let record =
-        |json: Vec<u8>| exact_apple_tool::build::delivery::record_mac_host(&json, names, bytes);
+    let record = |json: Vec<u8>| {
+        exact_apple_tool::build::delivery::record_mac_host(&json, names, bytes, vectors)
+    };
     let recorded = bootstrap.map(record).transpose();
     recorded.map_err(|e| format!("record Mac host features: {e:?}"))
 }
 
-pub(super) fn emit(swift: &mut String, delivery: bool, ibex: bool, framed: bool) {
+/// Reads the drawings of the plan that runs: the release's, or the bundled ones of the embedded
+/// plan. Views and menus ask for it, so it runs on the main thread.
+fn emit_vectors(swift: &mut String, delivery: bool) {
+    swift_sources! { swift;
+        true => ["func macVectorData() -> Data {\n"];
+        delivery => [r#"  let delivered = MainActor.assumeIsolated {
+    (NSApp.delegate as? ExactMacAppDelegate).flatMap {
+      DeliveryHost.planFile("vectors.bin", attachedTo: $0)
+    }
+  }
+  if let delivered { return delivered }
+"#];
+        true => [r#"  return Bundle.main.url(forResource: "vectors", withExtension: "bin")
+    .flatMap { url in try? Data(contentsOf: url, options: .mappedIfSafe) } ?? Data()
+}
+"#];
+        delivery => ["func deliveryPlanFiles(_: DeliveryHost) -> [String] { [\"vectors.bin\"] }\n"];
+    }
+}
+
+pub(super) fn emit(swift: &mut String, delivery: bool, ibex: bool, framed: bool, vectors: bool) {
+    if vectors {
+        emit_vectors(swift, delivery);
+    }
     swift_sources! { swift;
         true => [crate::bundle_plan::reader(delivery || framed)];
         ibex => [r#"

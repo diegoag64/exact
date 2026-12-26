@@ -99,6 +99,7 @@ extension SessionView {
       focusables.insert(contentsOf: ranked.map(\.view), at: 0)
     }
     routeDividers.appendStops(to: &focusables, in: owner)
+    appendMacSidebar(self, &focusables, in: owner)
     firstContentStop = focusables.first
     lastContentStop = focusables.last
     let root = owner === window ? self : owner.contentView
@@ -317,6 +318,7 @@ extension SessionView {
   // Hidden commands have no layout. AppKit sizes native toolbar items separately.
   func hasCommandLayout(_ node: ExactSceneNode, in snapshot: Snapshot) -> Bool {
     node.width > 0 || node.height > 0 || isAppToolbarChromeNode(snapshot, node.node)
+      || macSidebarTab(snapshot, node.node)
   }
 
   func performAccessiblePress(
@@ -563,3 +565,7 @@ final class ExactWindow: NSWindow {
 
 // Pills that hear a press link the concrete overload.
 @inline(__always) private func appendAtoms<T>(_: T, _: inout [NSView]) {}
+
+// An app whose tabs can be a sidebar links the concrete overloads.
+@inline(__always) private func appendMacSidebar<T>(_: T, _: inout [NSView], in _: NSWindow) {}
+@inline(__always) private func macSidebarTab<T>(_: T, _: UInt32) -> Bool { false }

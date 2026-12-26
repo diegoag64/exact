@@ -372,6 +372,8 @@ selection_flags! {
         date_time_picker: true from selection::native(plan, "DateTimeLocal"),
         tab_strips: true from selection::segments(plan, Role::Tablist, Role::Tab, AccessibilitySelected),
         radio_strips: true from selection::segments(plan, Role::Radiogroup, Role::Radio, AccessibilityChecked),
+        tab_sidebar: true from exact_core_link::plan_uses_native_tab_bar(plan)
+            && exact_core_link::plan_uses_sidebar_tabs(plan),
         choice_states: true from selection::native_property(plan, &[
             AccessibilityChecked, AccessibilityPressed, AccessibilitySelected,
         ]),

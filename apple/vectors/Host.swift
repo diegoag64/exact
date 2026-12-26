@@ -68,6 +68,9 @@ final class VectorCatalogue {
     guard at == data.count else { throw VectorRecordError.truncated }
   }
 }
+/// An app with signed updates overrides this with the file of the release that runs.
+@inline(__always) private func deliveredVectors(_: some UIView) -> Data? { nil }
+
 final class SceneVectorView: UIView {
   struct RuntimeOverlayKey: Equatable {
     let gradTop: UInt32
@@ -135,6 +138,10 @@ extension SessionView {
     if vectorCatalogue == nil { try loadVectors() }
   }
   func loadVectors() throws {
+    if let delivered = deliveredVectors(self) {
+      vectorCatalogue = try VectorCatalogue(delivered)
+      return
+    }
     guard let url = Bundle.main.url(forResource: "vectors", withExtension: "bin") else {
       throw NSError(domain: "embed the baked vector catalogue; rebuild the app", code: 1)
     }

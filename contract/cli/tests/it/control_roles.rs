@@ -522,10 +522,10 @@ component App:
     for host in ["android", "windows", "linux", "web"] {
         refused(host, "requires iOS or macOS");
     }
-    let chosen = r#"toolbarPlacement=(page.platform == "ios" ? "sidebar-adaptable" : "")"#;
+    let chosen = r#"toolbarPlacement=(page.platform == "ios" || page.platform == "macos" ? "sidebar-adaptable" : "")"#;
     let written = view.replace(r#"toolbarPlacement="sidebar-adaptable""#, chosen);
     std::fs::write(&path, written).unwrap();
-    for host in ["ios", "android", "web"] {
+    for host in ["ios", "macos", "android", "windows", "linux", "web"] {
         check(host).unwrap();
     }
     std::fs::write(&path, view.replace("row role=\"tablist\"", "row")).unwrap();

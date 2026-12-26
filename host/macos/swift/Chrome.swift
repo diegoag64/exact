@@ -293,7 +293,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     window.saveFrame(target)
   }
 
-  func openAuxiliaryWindow(
+  @MainActor func openAuxiliaryWindow(
     planData: Data, url: String, title: String, size: NSSize, targetId: String? = nil,
     reuse: Bool, epoch: UInt64, present: Bool = true
   ) -> ExactWindow {
@@ -353,7 +353,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
       win.appearance = ap
       view.appearance = ap
     }
-    win.contentView = view
+    placeMacPage(win, view)
     win.sessionView = view
     win.initialFirstResponder = view
     _ = register(win, sessionId: sessionId)

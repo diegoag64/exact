@@ -47,6 +47,9 @@ pub(super) fn activate(
     let opening = guards.then(|| crate::routes::requests::guard_opening(foreign, waits, part));
     let opening = opening.unwrap_or_default();
     let asks = js.len();
+    if guards && data_module && plan.facts.route_options.client_shell {
+        js.push_str(&crate::routes::requests::opening_views(plan, startup));
+    }
     js.push_if(!startup, &opening);
     if plan.facts.tx_split {
         page.boot.writer.relative_to(js.len());

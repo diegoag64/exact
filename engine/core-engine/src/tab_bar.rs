@@ -27,9 +27,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         tables: &mut Tables,
         tabbed: bool,
     ) {
-        // Only UIKit replaces the row with a bar of its own.
-        let covers = !self.drawn_bars && !cfg!(exact_host_appkit);
-        publish(tabbed, reader, numbers, tables, covers);
+        publish(tabbed, reader, numbers, tables, !self.drawn_bars);
     }
 
     /// Whether rows edited in place leave every native bar as `last` published it.
@@ -320,7 +318,8 @@ fn publish(
 
     let selected_index = tabs.iter().position(|t| t.selected).unwrap_or(0) as u32;
 
-    if emit_covered {
+    // UIKit replaces every such row with a bar of its own, AppKit only one that asks for a sidebar.
+    if emit_covered && (adaptive != 0 || !cfg!(exact_host_appkit)) {
         side(&mut tables.sides, Covered::new(tablist_node, 1));
     }
     if accessory != 0 {

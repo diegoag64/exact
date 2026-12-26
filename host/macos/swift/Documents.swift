@@ -55,7 +55,9 @@ final class ExactTextDocument: NSDocument {
       let main = NSApp.mainMenu
     else { return }
     func section(_ name: String, at index: Int) -> NSMenu {
-      let item = macMenuSection(name, title: macMenuTitle(name))
+      let title = macMenuTitle(name)
+      if let menu = main.items.first(where: { $0.title == title })?.submenu { return menu }
+      let item = macMenuSection(name, title: title)
       main.insertItem(item, at: index)
       return item.submenu!
     }

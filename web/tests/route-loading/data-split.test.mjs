@@ -22,6 +22,7 @@ import assert from 'node:assert/strict';
 import {afterAll, beforeAll, test} from 'bun:test';
 import {mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {join, relative, resolve} from 'node:path';
+import {clientShellTests} from './client-shell.mjs';
 import {
   sites, json, serveNotes, serveItems, openPage, titled, texted, sorted, noViolations, seedRuntime,
   seedDocument, replaceOnce, typedEarly, savedBetween, clickCounts, clearedEarly,
@@ -174,7 +175,8 @@ component App:
 }, 300000);
 afterAll(() => { if (work) rmSync(work, {force: true, recursive: true}); });
 
-listedRouteTests(engines, () => work, (name, app) => publish(name, relative(root, app)));
+for (const tests of [listedRouteTests, clientShellTests])
+  tests(engines, () => work, (name, app) => publish(name, relative(root, app)));
 
 test('a shared client shell must name every served route and its opening module', async () => {
   const refuse = async (seed, reason, {out} = sites.shellRecord) => {

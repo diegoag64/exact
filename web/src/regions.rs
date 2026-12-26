@@ -18,7 +18,7 @@ mod press;
 mod scalar;
 use press::PressRows;
 mod below;
-pub(crate) use below::{every_tab, opened_stack};
+pub(crate) use below::{draws_stack, every_tab, opened_stack};
 mod data_arms;
 pub(crate) use data_arms::{reads_route, RouteTargets};
 pub(crate) mod data_library;

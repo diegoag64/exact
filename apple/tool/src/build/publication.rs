@@ -464,6 +464,17 @@ pub(super) fn signing_artifacts(outcome: &mut Outcome, product: &Product) -> Res
     Ok(())
 }
 
+/// Writes the drawings, or removes those of an earlier build into the same bundle.
+pub(super) fn stage_vectors(bundle: &Path, vectors: Option<&[u8]>) -> Result<()> {
+    let file = bundle.join(exact_delivery::VECTORS);
+    match vectors {
+        Some(bytes) => fs::write(&file, bytes)?,
+        None if file.exists() => fs::remove_file(&file)?,
+        None => {}
+    }
+    Ok(())
+}
+
 pub(super) fn stage_font_stacks(bundle: &Path, plan: &exact_plan::Plan) -> Result<()> {
     let stacks_file = bundle.join("font-stacks.json");
     if stacks_file.exists() {

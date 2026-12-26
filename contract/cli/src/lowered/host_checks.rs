@@ -79,7 +79,7 @@ pub(super) fn sidebar_tabs(
         let fix = if word(attrs, "role") != Some("tablist") {
             r#"needs the root `row role="tablist"`"#
         } else if !matches!(host, None | Some("ios" | "macos")) {
-            r#"requires iOS or macOS. Write toolbarPlacement=(page.platform == "ios" ? "sidebar-adaptable" : ""). Here the tablist stays a row; show ordinary links to the tabs beside the page in a wide window."#
+            r#"requires iOS or macOS. Write toolbarPlacement=(page.platform == "ios" || page.platform == "macos" ? "sidebar-adaptable" : ""). Here the tablist stays a row; show ordinary links to the tabs beside the page in a wide window."#
         } else {
             continue;
         };

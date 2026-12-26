@@ -30,3 +30,17 @@ fn choices_dates_and_refresh_use_the_controls_of_appkit() {
         fs::copy(home.path().join(name), out.join(name)).unwrap();
     }
 }
+
+#[test]
+#[ignore = "drives the sidebar of a Mac window with symbol tabs in AppKit"]
+fn the_root_tabs_are_a_sidebar_of_the_window() {
+    let out = workspace_root().join("target/macos-sidebar-window");
+    let home = exercise_window(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tabs/sidebar"),
+        &out,
+        "Sidebar",
+        include_str!("SidebarWindow.swift"),
+        true,
+    );
+    fs::copy(home.path().join("tabs.png"), out.join("tabs.png")).unwrap();
+}

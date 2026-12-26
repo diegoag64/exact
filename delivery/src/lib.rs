@@ -455,13 +455,13 @@ fn feature_host(envelope: &BinaryEnvelope) -> Option<&'static FeatureHost> {
 /// Checks a manifest with its assets, which the receipt of an installed release leaves out.
 fn check_envelope(manifest: &BundleManifest, envelope: &BinaryEnvelope) -> Result<()> {
     check_needs(manifest, envelope)?;
-    let host = feature_host(envelope);
+    let files = feature_host(envelope).map_or(&IOS_FILES[..], |host| host.files);
     let lacks = |file: &&HostFile| {
         let kept = file.kept && envelope.linked_capabilities.contains(file.feature);
         let needs = kept || manifest.linked_capabilities.contains(file.feature);
         needs && !manifest.assets.contains_key(file.asset)
     };
-    if let Some(file) = host.and_then(|host| host.files.iter().find(lacks)) {
+    if let Some(file) = files.iter().find(lacks) {
         return Err(Error::Envelope(format!(
             "capability {} without {}",
             file.feature, file.asset
@@ -636,7 +636,7 @@ impl FeatureHost {
     }
 }
 
-/// An asset that the updates of a [`FeatureHost`] need for one of its features.
+/// An asset that a host's updates need for one of its features.
 pub struct HostFile {
     pub feature: &'static str,
     pub asset: &'static str,
@@ -644,7 +644,21 @@ pub struct HostFile {
     pub kept: bool,
 }
 
+/// The baked shapes that a scene names by their place in its plan. A build with a
+/// `delivery.json` always holds the file, empty when its plan draws nothing.
+pub const VECTORS: &str = "vectors.bin";
+/// An iOS build lists a feature only for a plan that needs it, so an app without one keeps
+/// taking updates in a binary that knows no such list. That is why it is no [`FeatureHost`].
+pub const IOS_VECTORS: &str = "host.ios.v1.vectors";
+pub const IOS_FILES: [HostFile; 1] = [HostFile {
+    feature: IOS_VECTORS,
+    asset: VECTORS,
+    kept: true,
+}];
 pub const MAC_HOST: &str = "host.macos.v1";
+/// The Mac host takes [`VECTORS`] from the release. `host.macos.v1.vectors` names its drawing
+/// code, which earlier binaries have too.
+pub const MAC_VECTORS: &str = "host.macos.v1.vectors-file";
 pub const MAC_PLAN: &str = "host.macos.v1.plan:";
 pub const ANDROID_HOST: &str = "host.android.v1";
 pub const ANDROID_PLAN: &str = "host.android.v1.plan:";
@@ -653,7 +667,11 @@ pub const FEATURE_HOSTS: [FeatureHost; 2] = [
         name: MAC_HOST,
         plan: MAC_PLAN,
         asset: "plan.bin",
-        files: &[],
+        files: &[HostFile {
+            feature: MAC_VECTORS,
+            asset: VECTORS,
+            kept: true,
+        }],
         starts_embedded: false,
     },
     FeatureHost {
@@ -674,7 +692,7 @@ pub const FEATURE_HOSTS: [FeatureHost; 2] = [
             },
             HostFile {
                 feature: "host.android.v1.vectors",
-                asset: "vectors.bin",
+                asset: VECTORS,
                 kept: false,
             },
         ],

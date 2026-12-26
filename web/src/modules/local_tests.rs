@@ -375,6 +375,26 @@ module:
 }
 
 #[test]
+fn a_map_publishes_its_pictures_and_may_miss_optional_fields() {
+    use exact_module_schema::{local::maps, TypeRef};
+    let app = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../modules/packages/maps/tests/places/app.contract");
+    let compiled = contract::compile_path(&app).unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let mut images = crate::assets::map_images(&plan);
+    images.sort();
+    assert_eq!(images, ["assets/cafe-on.png", "assets/cafe.png"]);
+
+    let api = super::local::provider_api(&maps::projected(true));
+    let optional = serde_json::json!(TypeRef::Option {
+        inner: Box::new(TypeRef::String { max_bytes: None }),
+    });
+    for field in ["title", "anchor"] {
+        assert_eq!(api["types"]["MapMarker"][field], optional, "{field}");
+    }
+}
+
+#[test]
 fn local_reads_keep_literal_arguments_scalar_and_check_page_inputs() {
     use crate::resource::sources;
     let tmp = tempfile::tempdir().unwrap();

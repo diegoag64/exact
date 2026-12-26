@@ -599,7 +599,41 @@ pub(crate) fn guard_opening(foreign: bool, waits: bool, part: bool) -> String {
         "||routeHolding&&routeGuards.get(top[1])?.some(g=>g[3].length)",
     );
     let keep = pick(part, "if(routeHolding&&!part)routePart=[top,hash];");
-    format!("{{const top=routeTop(),part=top[5],hash={hash}.slice(1);if(!part)top[5]=hash;routeGuardEnforce();top[5]=part;{keep}const left=routeTop()!==top;{leave}if(r._refused=left{held})for(const n of Array.from(r.children))if(n.dataset.k!==undefined)n.remove();{show}}}")
+    let ask = ask_guards(hash);
+    format!("{{{ask}{keep}const left=routeTop()!==top;{leave}if(r._refused=left{held})for(const n of Array.from(r.children))if(n.dataset.k!==undefined)n.remove();{show}}}")
+}
+
+/// Asks the guards about the page at the address, whose fragment is `hash`.
+fn ask_guards(hash: &str) -> String {
+    format!("const top=routeTop(),part=top[5],hash={hash}.slice(1);if(!part)top[5]=hash;routeGuardEnforce();top[5]=part;")
+}
+
+/// The start of a split client shell with guards takes a third argument when it is only asked for
+/// the views to load (`data_split::GUARDED_START`).
+pub(crate) const OPENING: &str = "if(arguments[2])";
+
+/// Answers with the routes that the page will draw, from what the guards say now. A page whose own
+/// guard waits for an answer draws none. The start that is asked is dropped, so its router can keep
+/// what the guards did to it.
+pub(crate) fn opening_views(plan: &crate::plan::Plan, startup: bool) -> String {
+    let ask = ask_guards("location.hash");
+    let visits = if crate::regions::every_tab(plan) {
+        "nav.tabs.flatMap(t=>t[1])"
+    } else if crate::regions::draws_stack(plan) {
+        "nav.stack"
+    } else {
+        "[routeTop()]"
+    };
+    let (waits, allowed) = if crate::resource::sources::guards_wait(plan) {
+        (
+            "const waits=e=>routeHolding&&routeGuards.get(e[1])?.some(g=>g[3].length);if(waits(top))return[];",
+            ".filter(e=>!waits(e))",
+        )
+    } else {
+        ("", "")
+    };
+    let open = pick(startup, "if(routeOpen())return[];");
+    format!("{OPENING}{{{open}{ask}{waits}return {visits}{allowed}.map(e=>e[1]);}}routeAfBc=routeAfOpenBc();turn.listen();")
 }
 
 /// Keeps a guarded page out of sight until its guard is asked. It keeps its layout, for the scroll

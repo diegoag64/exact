@@ -243,6 +243,7 @@ func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) ->
             self.delivery != DeliveryHooks::None && !shared_delivery => [DELIVERY_HOOKS];
             self.delivery == DeliveryHooks::Origin => [ORIGIN_DELIVERY_HOOKS];
             self.delivery == DeliveryHooks::Account => [account_delivery_hooks()];
+            self.delivery != DeliveryHooks::None && self.vectors => [PLAN_FILE_HOOKS];
         }
         if let Some(hooks) = &self.auth {
             out.push_str(hooks);

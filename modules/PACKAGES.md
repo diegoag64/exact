@@ -803,9 +803,41 @@ describe the area above the card. To recenter, bind both values to state, update
 them from each settled region, then set them to the starting values.
 
 Keep each `id` unique within its kind. Keep it stable to edit a child in
-place. Put an `if` around one child to hide or show it. For a list from
-data, bind `polylines`, `polygons` or `markers` to a list of `MapPolyline`,
-`MapPolygon` or `MapMarker` records with the same fields.
+place. Children can stand in `if` and `for`. In a loop, the `key` is the
+`id` of a child without one:
+
+```contract
+for shop in shops key=shop.id:
+  map-marker coordinate=shop.at label=shop.name image=(shop.id == chosen ? "assets/shop-on.png" : "assets/shop.png") anchor="bottom"
+```
+
+A list that is already in state can also be bound to `polylines`, `polygons`
+or `markers` as `MapPolyline`, `MapPolygon` or `MapMarker` records.
+
+A marker with an `image` is that picture in place of the pin and its text.
+Write the path of a PNG, JPEG or WebP file under `assets/`, or on iOS and
+macOS an SF Symbol such as `"symbol:sf/cup.and.saucer.fill"`. One pixel of
+the file is one logical pixel. With `@2x` or `@3x` at the end of its name it
+is a half or a third of one. The center of the picture is on the coordinate.
+With `anchor="bottom"` it is the middle of the bottom edge. Assistive
+technology reads the `title`, or the `label` when there is none.
+
+`offsetX` and `offsetY` move a marker right and down in logical pixels, at
+every zoom. When markers can cover each other, give the less important ones a
+`collisionPriority` from 0 to 999. The map hides a marker while one with a
+higher priority, or with none, covers it. A hidden marker takes no tap, and
+assistive technology skips it, except on iOS, where MapKit lists every marker
+to VoiceOver. It returns when the map has room for it. In this example the
+station name gives way to the price:
+
+```contract
+map-marker id="station" coordinate=station label="Central Station" offsetY=28 collisionPriority=1
+map-marker id="flat" coordinate=flat label="$249"
+```
+
+On iOS and macOS, `mapType` sets the look of the map: `"standard"`,
+`"muted"` for a quiet map behind your own markers, `"satellite"` or
+`"hybrid"`. On the web the style file does this.
 
 Use two distinct points for a line and three for a polygon. The map closes
 the polygon. Use positive widths in logical pixels and `#rrggbb` or

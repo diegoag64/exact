@@ -6,7 +6,7 @@
 //    Contract state, clean `destroy` on unmount, and nonce-dropped post-destroy events.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, resolve } from 'node:path';
 import { cdpBrowser, suiteBrowser } from '../../tools/browser/launch.mjs';
@@ -396,6 +396,7 @@ export default {
     getElement() { return this.button }
     getLngLat() { return {toArray: () => this.point} }
     setLngLat(point) { this.point = point; return this }
+    setOffset([x, y]) { this.button.style.cssText += ';position:absolute;left:' + x + 'px;top:' + y + 'px' }
     addTo(map) { map.container.append(this.button); map.pin = this.button; return this }
     remove() { this.button.remove() }
   },
@@ -403,8 +404,8 @@ export default {
 `);
   buildWeb(metro, metroSite);
   placesSite = resolve(temp, 'places-site');
-  for (const file of ['app.contract', 'app.json']) {
-    writeFileSync(resolve(metro, file), readFileSync(resolve(root, 'modules/packages/maps/tests/places', file)));
+  for (const file of ['app.contract', 'app.json', 'assets']) {
+    cpSync(resolve(root, 'modules/packages/maps/tests/places', file), resolve(metro, file), { recursive: true });
   }
   buildWeb(metro, placesSite);
   writeFileSync(resolve(metro, 'app.contract'), readFileSync(resolve(root, 'modules/packages/maps/tests/places/camera.contract')));
@@ -427,7 +428,8 @@ export default {
         : url.pathname === '/' && !url.search ? routedSite : mediaSite;
       const rel = prefix ? url.pathname.slice(prefix.length - 1) : url.pathname;
       const clean = rel === '/' ? 'index.html' : rel.replace(/^\/+/, '');
-      const full = resolve(siteRoot, clean);
+      // A page names its pictures from the root of its site.
+      const full = [siteRoot, placesSite].map(dir => resolve(dir, clean)).find(file => existsSync(file)) ?? clean;
       try {
         if (prefix === '/changed/' && rel.startsWith('/exact-pkg/local/hardware/')) {
           return new Response('globalThis.replaced = true;\n' + readFileSync(full, 'utf8'), {
@@ -1078,7 +1080,8 @@ test('an unused preview adds no layers to the published camera', () => {
   const camera = asset(resolve(temp, 'camera-site'));
   const full = asset(placesSite);
   expect(camera).toContain('MapRegion');
-  for (const token of ['MapPolyline', 'MapMarker', 'markerpress', 'Give each overlay']) {
+  expect(camera + full).not.toContain('mapType');
+  for (const token of ['MapPolyline', 'MapMarker', 'markerpress', 'Give each overlay', 'collisionPriority', 'assets/']) {
     expect(full).toContain(token);
     expect(camera.includes(token)).toBe(false);
   }
@@ -1202,6 +1205,75 @@ test('standard map accepts an immediate return and a camera change during a gest
     return {home, duringDrag: map.camera};
   })()`);
   expect(result).toEqual({home: {center: [20, 10], zoom: 8}, duringDrag: {center: [60, 10], zoom: 12}});
+});
+
+test('standard map draws packaged pictures and changes one in place', async () => {
+  await openUrl(`http://127.0.0.1:${server.port}/places/?pictures`, 'window.metro?.layers.length === 3');
+  const drawn = await evaluate(`(async () => {
+    window.image = metro.container.querySelector('img');
+    await image.decode();
+    window.shop = image.closest('button');
+    window.before = image.src;
+    const {width, height} = shop.getBoundingClientRect();
+    shop.focus();
+    shop.click();
+    return {width, height, lifted: getComputedStyle(shop).translate, name: shop.ariaLabel, alt: image.alt};
+  })()`);
+  expect(drawn).toEqual({width: 32, height: 48, lifted: '0px -50%', name: 'Café', alt: ''});
+  await fixtureReady({ evaluate }, 'chosen picture', "document.body.innerText.includes('cafe') && image.src !== before");
+  expect(await evaluate('shop.isConnected && shop.firstChild === image && shop.getRootNode().activeElement === shop')).toBe(true);
+});
+
+test('standard map hides a covered marker until there is room', async () => {
+  await openUrl(`http://127.0.0.1:${server.port}/places/?room`, 'window.metro?.layers.length === 3');
+  const result = await evaluate(`(async () => {
+    const asset = performance.getEntriesByType('resource').find(r => r.name.includes('/exact-pkg/local/maps/'));
+    const View = (await import(asset.name)).roster.Map.view;
+    const coordinate = {latitude: 10, longitude: 20};
+    const props = more => ({center: coordinate, zoom: 13, markers: [
+      {id: 'station', coordinate, label: 'Central Station', collisionPriority: 1, ...more},
+      {id: 'flat', coordinate, label: '$249'}]});
+    const emitted = [];
+    const double = 'assets/shop' + '@2x.png';
+    const view = new View({element: document.body, props: props(), implementation: {styleUrl: '/style.json', images: {'assets/shop.png': '/shop.png', [double]: '/shop.png'}},
+      events: {emit: (...args) => emitted.push(args)}});
+    const root = view.host.shadowRoot;
+    const [station, price] = ['station', 'flat'].map(id => view.markers.get(id).getElement());
+    const seen = () => [station, price].map(button => getComputedStyle(button).visibility);
+    const states = [seen()];
+    view.setProps(props({offsetX: 300}));
+    states.push(seen());
+    station.focus();
+    const focused = [root.activeElement === station];
+    view.setProps(props({collisionPriority: 2}));
+    states.push(seen());
+    focused.push(root.activeElement === station);
+    station.style.left = '300px';
+    view.map.render();
+    states.push(seen());
+    station.style.left = '0';
+    view.map.render();
+    view.setProps(props({collisionPriority: undefined}));
+    states.push(seen());
+    const first = view.markers.get('station');
+    const look = () => [station.childElementCount, station.textContent, station.style.translate, station.querySelector('img')?.style.zoom ?? ''];
+    const looks = [];
+    for (const image of ['assets/shop.png', double, undefined]) {
+      view.setProps(props({collisionPriority: undefined, image, anchor: 'bottom'}));
+      looks.push(look());
+    }
+    const kept = view.markers.get('station') === first && station.isConnected;
+    view.setProps(props({collisionPriority: 1000}));
+    view.setProps(props({image: 'assets/none.png'}));
+    view.destroy();
+    return {states, focused, looks, kept, emitted: emitted.map(([name, why]) => name + ': ' + why.slice(0, 26))};
+  })()`);
+  const [both, one] = [['visible', 'visible'], ['hidden', 'visible']];
+  expect(result.states).toEqual([one, both, one, both, both]);
+  expect(result.focused).toEqual([true, false]);
+  expect(result.looks).toEqual([[1, '', '0px -50%', '1'], [1, '', '0px -50%', '0.5'], [0, 'Central Station', '', '']]);
+  expect(result.kept).toBe(true);
+  expect(result.emitted).toEqual(['unavailable: Use a collisionPriority fr', 'unavailable: Add assets/none.png to the']);
 });
 
 test('standard map children retain the panned camera and price', async () => {

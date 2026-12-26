@@ -114,6 +114,18 @@ fn refuse(message: String) -> Outcome {
         ))])
 }
 
+/// A plan that this toolchain cannot read stays pending, as the receipt says.
+pub(super) fn plan_needs(
+    manifest: &exact_delivery::BundleManifest,
+    prior: &[u8],
+    plan: &[u8],
+) -> Result<(), String> {
+    let prior = exact_plan::Plan::decode(prior).ok();
+    exact_plan::Plan::decode(plan).map_or(Ok(()), |plan| {
+        exact_apple_tool::build::delivery::check_ios_update(prior.as_ref(), &plan, manifest)
+    })
+}
+
 fn compare(request: &Request, ios: Option<&dyn exact_delivery::prepare::PlanCheck>) -> Outcome {
     if request.path("set").is_some()
         || request.flag("publish")
@@ -160,6 +172,7 @@ fn compare(request: &Request, ios: Option<&dyn exact_delivery::prepare::PlanChec
         &candidate,
         stage,
         ios,
+        plan_needs,
         |app, old, new| {
             exact_linux_api::delivery::package::compare(app, old, new)?;
             plan_decoding = "passed";

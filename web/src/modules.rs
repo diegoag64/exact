@@ -832,8 +832,14 @@ fn module_host(plan: &Plan, census: &crate::census::Census) -> String {
             format!("{}:()=>import({})", quote(ext), import(path))
         }
     }));
+    let mut configs = m.configs.clone();
+    for name in crate::assets::map_images(plan) {
+        let (extension, _) = &m.views["exact-map"];
+        let urls = &mut configs.entry(extension.clone()).or_default()["images"];
+        urls[&name] = crate::assets::url_for(plan, &name).as_ref().into();
+    }
     let configs = crate::sanitize::escape_inline_script(
-        &serde_json::to_string(&m.configs).unwrap_or_else(|_| "{}".into()),
+        &serde_json::to_string(&configs).unwrap_or_else(|_| "{}".into()),
     );
     let views = crate::sanitize::escape_inline_script(
         &serde_json::to_string(&m.views).unwrap_or_else(|_| "{}".into()),

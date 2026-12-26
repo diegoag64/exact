@@ -3,6 +3,71 @@ import MapKit
 
 import enum ExactModules.ModuleCallError
 
+/// One pin and one picture at the same place, moved apart and ranked.
+@MainActor private func pictures(
+  _ map: MapInstance, _ camera: MKMapView, _ center: MapCenter, _ zoom: Double,
+  _ wait: @MainActor (UInt, () -> Bool) -> Void
+) throws {
+  let double = "@2x.png"
+  let folder = Bundle.main.resourceURL!.appendingPathComponent("assets")
+  try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+  for name in ["shop\(double)", "shop-on\(double)"] {
+    let bitmap = NSBitmapImageRep(
+      bitmapDataPlanes: nil, pixelsWide: 80, pixelsHigh: 120, bitsPerSample: 8, samplesPerPixel: 4,
+      hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    try bitmap.representation(using: .png, properties: [:])!
+      .write(to: folder.appendingPathComponent(name))
+  }
+  func place(_ markers: MapMarker..., mapType: MapType? = nil) throws {
+    try map.update(
+      .init(
+        center: center, zoom: zoom, cameraPaddingBottom: nil, mapType: mapType, polylines: nil,
+        polygons: nil, markers: markers))
+  }
+  func shop(_ image: String, _ x: Double? = nil, _ priority: Double? = nil) -> MapMarker {
+    MapMarker(
+      id: "shop", coordinate: center, label: "Shop", title: "Shop, open", image: image,
+      anchor: .bottom, offsetX: x, collisionPriority: priority)
+  }
+  func pin() -> MKAnnotation { camera.annotations.first { $0.title == "Shop" }! }
+  func view() -> MKAnnotationView? { camera.view(for: pin()) }
+  let price = MapMarker(id: "flat", coordinate: center, label: "$249")
+
+  try place(shop("assets/shop\(double)"), mapType: .satellite)
+  wait(#line) { view() != nil }
+  let (first, shown) = (pin(), view()!)
+  let point = camera.convert(first.coordinate, toPointTo: camera)
+  let frame = shown.convert(shown.bounds, to: camera)
+  precondition(frame.size == CGSize(width: 40, height: 60))
+  precondition(abs(frame.midX - point.x) < 1 && abs(frame.maxY - point.y) < 1, "\(frame) \(point)")
+  precondition(shown.accessibilityLabel() == "Shop, open")
+  precondition(camera.preferredConfiguration is MKImageryMapConfiguration)
+
+  let image = shown.image
+  try place(shop("assets/shop-on\(double)", 100), price)
+  precondition(pin() === first && view() === shown && shown.image !== image)
+  precondition(abs(shown.convert(shown.bounds, to: camera).midX - point.x - 100) < 1)
+  precondition(camera.preferredConfiguration is MKStandardMapConfiguration)
+
+  try place(shop("assets/none.png"), price)
+  precondition(view() === shown && camera.annotations.count == 2)
+
+  // The price has no priority and stays. The shop returns as soon as it has room.
+  try place(shop("assets/shop\(double)", 0, 1), price)
+  wait(#line) { view()?.isHidden == true }
+  try place(shop("assets/shop\(double)", 100, 1), price)
+  wait(#line) { view()?.isHidden == false }
+  try place(shop("assets/shop\(double)", 0), price)
+  wait(#line) { camera.annotations.allSatisfy { camera.view(for: $0)?.isHidden == false } }
+
+  // The session hands every prop over as text.
+  try map.setProps([
+    "center": "{\"latitude\":\(center.latitude),\"longitude\":\(center.longitude)}",
+    "zoom": "\(zoom)", "mapType": "hybrid",
+  ])
+  precondition(camera.preferredConfiguration is MKHybridMapConfiguration)
+}
+
 @main struct Viewport {
   @MainActor static func main() throws {
     NSApplication.shared.finishLaunching()
@@ -34,12 +99,14 @@ import enum ExactModules.ModuleCallError
     let badPin = MapMarker(id: "flat", coordinate: outside, label: "$249")
     let initial: Void? = try? map.update(
       .init(
-        center: phone.center, zoom: 4, cameraPaddingBottom: nil, polylines: nil, polygons: nil,
+        center: phone.center, zoom: 4, cameraPaddingBottom: nil, mapType: nil, polylines: nil,
+        polygons: nil,
         markers: [badPin]))
     precondition(initial == nil && events.isEmpty)
     try map.update(
       .init(
-        center: phone.center, zoom: phone.zoom, cameraPaddingBottom: nil, polylines: nil,
+        center: phone.center, zoom: phone.zoom, cameraPaddingBottom: nil, mapType: nil,
+        polylines: nil,
         polygons: nil, markers: nil))
     precondition(phone.zoom == 0 && phone.bounds == full.bounds)
     let close = visible(MKMapRect(x: 0, y: 0, width: 1, height: 1))!
@@ -47,7 +114,8 @@ import enum ExactModules.ModuleCallError
     for zoom in [-1.0, 23.0] {
       try map.update(
         .init(
-          center: phone.center, zoom: zoom, cameraPaddingBottom: nil, polylines: nil, polygons: nil,
+          center: phone.center, zoom: zoom, cameraPaddingBottom: nil, mapType: nil, polylines: nil,
+          polygons: nil,
           markers: nil))
     }
 
@@ -72,7 +140,8 @@ import enum ExactModules.ModuleCallError
     func request(_ center: MapCenter, _ zoom: Double) throws {
       try map.update(
         .init(
-          center: center, zoom: zoom, cameraPaddingBottom: nil, polylines: nil, polygons: nil,
+          center: center, zoom: zoom, cameraPaddingBottom: nil, mapType: nil, polylines: nil,
+          polygons: nil,
           markers: nil))
     }
     try request(first.center, first.zoom)
@@ -141,10 +210,10 @@ import enum ExactModules.ModuleCallError
     try map.update(
       .init(
         center: MapCenter(latitude: 10, longitude: 75), zoom: 12,
-        cameraPaddingBottom: nil, polylines: nil, polygons: nil, markers: nil))
+        cameraPaddingBottom: nil, mapType: nil, polylines: nil, polygons: nil, markers: nil))
     try map.update(
       .init(
-        center: echo.center, zoom: echo.zoom, cameraPaddingBottom: 88, polylines: nil,
+        center: echo.center, zoom: echo.zoom, cameraPaddingBottom: 88, mapType: nil, polylines: nil,
         polygons: nil, markers: nil))
     setBottomInset(0)
     precondition(abs(camera.centerCoordinate.longitude - 75) < 0.001)
@@ -155,11 +224,13 @@ import enum ExactModules.ModuleCallError
     setBottomInset(map.view.bounds.height)
     let moveEast = MapInstance.Props(
       center: MapCenter(latitude: 10, longitude: 90), zoom: 13, cameraPaddingBottom: 88,
+      mapType: nil,
       polylines: nil, polygons: nil, markers: nil)
     try map.update(moveEast)
     try map.update(
       .init(
-        center: current.center, zoom: current.zoom, cameraPaddingBottom: 88, polylines: nil,
+        center: current.center, zoom: current.zoom, cameraPaddingBottom: 88, mapType: nil,
+        polylines: nil,
         polygons: nil, markers: nil))
     setBottomInset(0)
     precondition(abs(camera.centerCoordinate.longitude - 75) < 0.001)
@@ -198,11 +269,11 @@ import enum ExactModules.ModuleCallError
         id: "metro", coordinates: points, color: "#d42e12", width: 6, zIndex: z)
       try map.update(
         .init(
-          center: center, zoom: second.zoom, cameraPaddingBottom: nil,
+          center: center, zoom: second.zoom, cameraPaddingBottom: nil, mapType: nil,
           polylines: points.isEmpty ? [] : [line],
           polygons: [area], markers: [pin]))
     }
-    func wait(line: UInt = #line, _ ready: () -> Bool) {
+    func wait(_ line: UInt = #line, _ ready: () -> Bool) {
       let deadline = Date().addingTimeInterval(10)
       while !ready() && Date() < deadline {
         if let event = NSApp.nextEvent(
@@ -229,7 +300,8 @@ import enum ExactModules.ModuleCallError
     let count = events.count
     try map.update(
       .init(
-        center: outside, zoom: 0, cameraPaddingBottom: nil, polylines: nil, polygons: nil,
+        center: outside, zoom: 0, cameraPaddingBottom: nil, mapType: nil, polylines: nil,
+        polygons: nil,
         markers: nil))
     precondition(events.count == count + 1 && events.last!.contains("unavailable"))
     precondition(
@@ -273,6 +345,8 @@ import enum ExactModules.ModuleCallError
       NSApp.postEvent(click, atStart: false)
     }
     wait { events.contains { $0.contains("markerpress") && $0.contains("flat") } }
+
+    try pictures(map, camera, center, second.zoom, wait)
 
     window.contentView = nil
     map.destroy()

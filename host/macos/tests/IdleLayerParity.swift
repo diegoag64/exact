@@ -669,7 +669,7 @@ private func checkIdleLayerParity() {
     glyph.accessibilityRange(for: NSPoint(x: dashRect.midX, y: dashRect.maxY + 1)).location
       == NSNotFound)
 
-  let store = MacVectorStore()
+  let store = MacVectorStore(data: Data())
   store.installParityIcon()
   let icon = SceneVectorView(frame: NSRect(x: 0, y: 88, width: 20, height: 20))
   icon.configure(
