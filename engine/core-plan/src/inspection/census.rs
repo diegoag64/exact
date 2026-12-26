@@ -44,9 +44,9 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
                 #[cfg(exact_theme_modes)]
                 if crate::modes::follows(r) {
                     // A product opens the plan that its build has checked.
-                    #[cfg(not(exact_core_product))]
+                    #[cfg(not(any(exact_core_product, exact_core_no_std)))]
                     return crate::modes::tint(p, r).is_some();
-                    #[cfg(exact_core_product)]
+                    #[cfg(any(exact_core_product, exact_core_no_std))]
                     return false;
                 }
                 let name = p.str(r.name);
