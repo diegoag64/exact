@@ -233,7 +233,7 @@ fn seeded_a_textarea_hands_the_wheel_to_the_page_after_fractional_rows() -> Resu
       box height=600 width=20 flex-shrink=0
 "#;
     unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
-        let window = Window::open(desktop, program)?;
+        let window = Window::open_dev(desktop, program)?;
         let editor = focus(&window)?;
         until("first row", || {
             first_line(&window.client, editor).filter(|s| s == "row 0")
