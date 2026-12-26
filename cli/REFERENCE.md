@@ -1309,13 +1309,12 @@ speech, Apple/Android storage, web camera, maps or reading-text, Windows
 global-shortcuts or screen-capture, Mac/Windows desktop-window, audio or midi on
 standalone iOS, Android, web, or speech-synthesis on those and macOS.
 `exact module inspect ios` lists members and grants.
---receipt FILE saves a push candidate.
 
 Hosts: none; it takes no host.
 Target: <action>, required. Use new, install or inspect.
 Arguments:
   <name>  required. Module name, or ios, android, macos or web for inspect.
-  --receipt <string>  optional. Write the candidate to a new file.
+  --receipt <string>  optional. For inspect: save a push candidate in this new file.
   --app <string>  optional. The app directory.
 Global flags: --json, --strict, --help.
 Side effects: writes-files.
