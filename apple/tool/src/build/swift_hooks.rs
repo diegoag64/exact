@@ -370,6 +370,8 @@ pub(super) struct SwiftHooks {
     pub menu_interactions: bool,
     pub select_control: bool,
     pub live_options: bool,
+    pub option_groups: bool,
+    pub option_lines: bool,
     pub slider: bool,
     pub stepper: bool,
     pub color_well: bool,

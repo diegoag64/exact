@@ -178,7 +178,8 @@ const TEXT_FIT_REPAIR: &str = r#"Put `text-fit` on a `text` that has a literal `
 fn binding_repair(key: &str) -> Option<&'static str> {
     Some(match key {
         "select.options" => "For a changing list, put a button for each choice in a column.",
-        "select.optgroup" => "Put the options directly in the `select` for this host. Only the web shows headings in the menu.",
+        "select.optgroup" => "Put the options directly in the `select` for this host. The web, iOS and macOS show headings in the menu.",
+        "select.option.subtitle" => "Give the `option` one `text` for this host. The web, iOS and macOS show a second one in the menu.",
         "select.child" => "Return only option elements inside a select.",
         _ if picture_in_picture(key) => "Keep the video inline on this host. Remove the picture-in-picture commands and listeners.",
         "command.requestFullscreen" | "handlers.event.fullscreenchange" => "Remove this use from the native entry. Only the web can show an individual element full screen.",
@@ -721,9 +722,9 @@ fn select_repairs_distinguish_host_support_from_invalid_children() {
     assert!(binding_repair("select.options")
         .unwrap()
         .contains("button for each choice"));
-    assert!(binding_repair("select.optgroup")
-        .unwrap()
-        .contains("Only the web"));
+    for key in ["select.optgroup", "select.option.subtitle"] {
+        assert!(binding_repair(key).unwrap().contains("iOS and macOS"));
+    }
     assert!(binding_repair("select.child")
         .unwrap()
         .contains("only option"));

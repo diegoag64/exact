@@ -104,6 +104,7 @@ pub mod motion;
 mod native;
 mod native_typed;
 mod nodes;
+mod options;
 mod origin;
 mod overflow;
 mod pages;

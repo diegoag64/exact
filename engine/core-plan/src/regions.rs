@@ -208,21 +208,41 @@ fn classify_read<const LISTS: bool, const ROWS: u32>(
 pub(super) const LIVE_OPTIONS: bool =
     cfg!(exact_live_options) || !cfg!(any(exact_core_product, target_os = "ios"));
 
-/// Selects whose options can change without replacing the control.
+/// Selects, and groups in them, whose options can change without replacing the control.
 pub fn select_mounts(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
     crate::mount_parents(p).filter(|&id| {
         crate::sites::form_control(p, &p.node(id))
             == Some(exact_core::layout_seam::LayoutKind::Select)
+            || option_group(p, &p.node(id))
     })
 }
 
 /// Headings over the options of a select's menu.
 pub fn option_groups(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
-    (0..)
-        .map(NodesId)
-        .zip(p.nodes.iter())
-        .filter(|(_, n)| option_group(p, n))
-        .map(|(id, _)| id)
+    nodes(p, option_group)
+}
+
+/// Options whose text holds a title and the line under it.
+pub fn option_lines(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
+    nodes(p, |p, n| {
+        option(p, n)
+            && n.bindings
+                .iter()
+                .any(|id| p.binding(id).is_prop(crate::vocab::PropId::Rows))
+    })
+}
+
+fn nodes(
+    p: &Plan,
+    test: fn(&Plan, &exact_plan::NodesRow) -> bool,
+) -> impl Iterator<Item = NodesId> + '_ {
+    let rows = (0..).map(NodesId).zip(p.nodes.iter());
+    rows.filter(move |(_, n)| test(p, n)).map(|(id, _)| id)
+}
+
+fn option(p: &Plan, n: &exact_plan::NodesRow) -> bool {
+    n.node_type == crate::vocab::NodeType::Text as u8
+        && crate::sites::literal_text(p, n, crate::vocab::PropId::SemanticTag) == Some("option")
 }
 
 fn option_group(p: &Plan, n: &exact_plan::NodesRow) -> bool {
@@ -236,14 +256,16 @@ pub(super) fn check_options(
     admission: &mut crate::Admission,
     site: &mut dyn FnMut(crate::AdmissionSite, &str),
 ) {
-    use crate::vocab::{NodeType, PropId};
     let mut refuse = |id, key| {
         site(crate::AdmissionSite::Node(id), key);
         admission.count_str(key, 1, false);
     };
-    // No native menu shows a heading yet.
-    if host.presenter() != AdmissionHost::Portable {
+    if !matches!(
+        host.presenter(),
+        AdmissionHost::Portable | AdmissionHost::UIKit | AdmissionHost::AppKit
+    ) {
         option_groups(p).for_each(|id| refuse(id, "select.optgroup"));
+        option_lines(p).for_each(|id| refuse(id, "select.option.subtitle"));
     }
     let selects: alloc::collections::BTreeSet<_> = select_mounts(p).collect();
     if selects.is_empty() {
@@ -267,9 +289,7 @@ pub(super) fn check_options(
     crate::Mounts::<{ u32::MAX }>::new(p, &mut index).visit_child_sites(|child, parent, _| {
         if selects.contains(&parent) {
             let n = p.node(child);
-            let option = n.node_type == NodeType::Text as u8
-                && crate::sites::literal_text(p, &n, PropId::SemanticTag) == Some("option");
-            if !option && !option_group(p, &n) {
+            if !option(p, &n) && !option_group(p, &n) {
                 refuse(child, "select.child");
             }
         }

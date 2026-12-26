@@ -424,6 +424,8 @@ pub(super) fn select_opt_in_hosts(
         hatches: own.packages.has_hatches(),
         select_control: selection::select_control(plan, canvas, reloadable),
         live_options: reloadable || exact_core_plan::select_mounts(plan).next().is_some(),
+        option_groups: reloadable || exact_core_plan::option_groups(plan).next().is_some(),
+        option_lines: reloadable || exact_core_plan::option_lines(plan).next().is_some(),
         slider: selection::slider(plan, canvas, reloadable),
         stepper: selection::stepper(plan, canvas, reloadable),
         color_well: selection::color_well(plan, canvas, reloadable),

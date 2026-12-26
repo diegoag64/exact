@@ -500,9 +500,9 @@ impl Lowerer<'_> {
                 sites.button_spinner = sites.button_spinner.or(spinner.map(Node::span));
             }
         }
-        controls::check_nesting(tag, parent_tag, *span)?;
+        options::check_nesting(tag, parent_tag, *span)?;
         // As written: the refusal of a `class` names it, not the rows it expands to.
-        controls::check_optgroup(tag, attrs, *span)?;
+        options::check_optgroup(tag, attrs, *span)?;
         controls::multiple::check_options(tag, expanded, children)?;
         media::check_sources(
             (tag, parent_tag),
@@ -512,6 +512,11 @@ impl Lowerer<'_> {
             self.cx.shortcut_platform,
             *span,
         )?;
+        let option_text = options::held_text(tag, positional, attrs, children, *span)?;
+        let (positional, children) = match &option_text {
+            Some((text, _)) => (std::slice::from_ref(text), &[][..]),
+            None => (positional.as_slice(), children),
+        };
         search::check_results(tag, parent_tag, expanded)?;
         search::check_placement(tag, self.in_header, expanded)?;
         search::check_scopes(tag, self.in_header, expanded)?;
@@ -791,6 +796,12 @@ impl Lowerer<'_> {
                 ));
             }
         }
+        if let Some((_, true)) = option_text {
+            // The menu of a host splits the text. HTML has `rows` on a `textarea` only, so a page
+            // prints nothing for it here.
+            let rows = self.b.constant(&Value::Number(2.0));
+            bindings.push(prop_row(exact_kernel_style::PropId::Rows, rows, IMPLIED));
+        }
         if cells {
             let rows = self.b.constant(&Value::Bool(true));
             bindings.push(prop_row(
@@ -863,7 +874,7 @@ impl Lowerer<'_> {
             }
         }
         // @ref LLP 1048.003 D4 — the page scrolls where this does.
-        let positional = match positional.as_slice() {
+        let positional = match positional {
             [word] if contract_syntax::is_scroll_document(tag, word) => {
                 if let Some(bound) = attrs.iter().find(|a| a.name == "document") {
                     return err(
@@ -1327,6 +1338,8 @@ impl Lowerer<'_> {
             std::borrow::Cow::Owned(bodies)
         } else if let Some(children) = bar_children {
             std::borrow::Cow::Owned(children)
+        } else if option_text.is_some() {
+            std::borrow::Cow::Borrowed(&[][..])
         } else {
             std::borrow::Cow::Borrowed(written_children.as_slice())
         };

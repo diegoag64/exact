@@ -208,6 +208,34 @@ test('a button renames and enables a group on a page with no other control', asy
     expect(await group()).toEqual(['For you', false, null]);
   });
 });
+const optionLines = e => e(`(() => {
+  const menu = document.querySelector('select');
+  const options = [...menu.options].filter(option => !option.hasAttribute('data-control-blank'));
+  return {
+    texts: options.map(option => option.text), value: menu.value,
+    attributes: options.flatMap(option => ['label', 'rows'].filter(name => option.hasAttribute(name))),
+  };
+})()`);
+const twoLines = {
+  texts: ['Listening Audio on front, transcript on back', 'Listening Transcript on front'],
+  value: 'listening', attributes: [],
+};
+test('an option shows its title and the line under it on one line', async () => {
+  await page('select-lines', async (e, send) => {
+    expect(await optionLines(e)).toEqual(twoLines);
+    await pointer(e, send, '[data-testid=revise]');
+    expect((await optionLines(e)).texts[0]).toBe('Listening Audio on front, picture on back');
+    await e("document.querySelector('select').blur()");
+    await selectByTyping(e, send, 'l', 'reading');
+    expect(await e("document.querySelector('[data-testid=accepted]').textContent")).toBe('reading');
+  });
+});
+test('two texts without a space between them fail that check', async () => {
+  // The page prints the text, and its script writes it again.
+  const joined = s => ['\t\n', '\\t\\n'].reduce((s, end) => once(s, `Listening${end}Transcript`, 'ListeningTranscript'), s);
+  const {texts} = await page('select-lines', optionLines, joined);
+  expect(texts).toEqual([twoLines.texts[0], 'ListeningTranscript on front']);
+});
 async function key(send,key,code,number){await send('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:number,...(key==='Enter'?{text:'\r'}:{})});await send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:number})}
 async function pointer(e,send,selector,fraction=0.5){const [x,y]=await e(`(()=>{const b=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return [b.x+8+(b.width-16)*${fraction},b.y+b.height/2]})()`);await send('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});await send('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1})}
 test('activation shares a rejected boolean with the change listener',async()=>{await page('checkbox-activation',async(e,send)=>{await e(`document.querySelector('input').focus()`);await key(send,' ','Space',32);expect(await e(`document.querySelector('[data-testid=seen]').textContent`)).toBe('true');expect(await e(`document.querySelector('input').checked`)).toBe(false)})});

@@ -271,8 +271,10 @@ test "a course is picked"
 - In a test or a drive, `type` picks an option by its `value`; a tap does not open the menu.
 - An option whose `value` is `""` stands for none chosen ("None", "Choose…"). Two to five
   short options are a `choice` (a segmented control).
-- On the web, `optgroup label="Installed"` around some of the options puts them under a
-  heading in the menu, and its `disabled` disables them all. The other hosts refuse it.
+- On the web, iOS and macOS, `optgroup label="Installed"` around some of the options puts them
+  under a heading in the menu, and its `disabled` disables them all. A second `text` in an
+  option stands under its title in the menu (on the web, beside it), and the option then needs
+  a `value`. The other hosts refuse both.
 - A `select` is no wider than what holds it (an implied `max-width: 100%`), however long its
   options. Beside a label in a row it keeps its width until the row is full: let the row
   wrap (`flex-wrap="wrap"`), or give the select `min-width=0` to shrink with the row.

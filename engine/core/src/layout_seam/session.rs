@@ -874,8 +874,10 @@ impl CoreSession {
         let Some(row) = self.layout.rows.get(id) else {
             return Ok(());
         };
-        let parent = row.parent.and_then(|p| self.layout.rows.get(p));
-        if !parent.is_some_and(|p| p.kind == LayoutKind::Select) {
+        // An option stands in the select or in one of its groups.
+        let holder = |row: &LayoutRow| row.parent.and_then(|p| self.layout.rows.get(p));
+        let select = |row: &LayoutRow| row.kind == LayoutKind::Select;
+        if !holder(row).is_some_and(|p| select(p) || holder(p).is_some_and(select)) {
             return Ok(());
         }
         if let Some(driver) = self.layout_links.driver.as_mut() {

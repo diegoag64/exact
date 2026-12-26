@@ -8,7 +8,7 @@ fn select_uses_the_native_popup_and_resets_on_reuse() {
     probe(
         "swift/Select.swift",
         "select/Probe.swift",
-        &["--fixed", "--live"],
+        &["--fixed", "--live", "--groups"],
     );
 }
 

@@ -1136,9 +1136,24 @@ fn field_defaults_select_a_per_app_reader_outside_the_shared_catalogue() {
 #[test]
 fn live_options_link_only_for_changing_menus_or_reload() {
     let dir = tempfile::tempdir().unwrap();
-    for (body, live) in [
-        ("option \"Calm\"", false),
-        ("for m in [\"Calm\"] key=m:\n        option m", true),
+    let lines = "option value=\"calm\":\n        text \"Calm\"\n        text \"Slow\"";
+    let group = |options| format!("optgroup label=\"Quiet\":\n        {options}");
+    for (body, live, groups, two) in [
+        ("option \"Calm\"".into(), false, false, false),
+        (
+            "for m in [\"Calm\"] key=m:\n        option m".into(),
+            true,
+            false,
+            false,
+        ),
+        (lines.into(), false, false, true),
+        (group("option \"Calm\""), false, true, false),
+        (
+            group("for m in [\"Calm\"] key=m:\n          option m"),
+            true,
+            true,
+            false,
+        ),
     ] {
         let plan = contract::compile(&format!(
             "component App:\n  view:\n    select aria-label=\"Mood\":\n      {body}\n"
@@ -1159,8 +1174,15 @@ fn live_options_link_only_for_changing_menus_or_reload() {
             .unwrap();
             let mut swift = String::new();
             hooks.emit(&mut swift);
-            let expected = live || resident || dynamic;
-            assert!(swift.contains(&format!("linksLiveOptions() -> Bool {{ {expected} }}")));
+            for (name, used) in [
+                ("LiveOptions", live),
+                ("OptionGroups", groups),
+                ("OptionLines", two),
+            ] {
+                let expected = used || resident || dynamic;
+                let flag = format!("links{name}() -> Bool {{ {expected} }}");
+                assert!(swift.contains(&flag), "{body}: {flag}");
+            }
         }
     }
 }

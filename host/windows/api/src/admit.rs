@@ -823,6 +823,12 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
             Some(AdmissionSite::Node(id)),
         );
     }
+    for id in exact_core_plan::option_lines(plan) {
+        report.refuse(
+            "Windows does not support a second line of an option (select.option.subtitle). Give the option one text.".into(),
+            Some(AdmissionSite::Node(id)),
+        );
+    }
     for id in exact_core_plan::select_mounts(plan).collect::<BTreeSet<_>>() {
         report.refuse(
             "Windows does not support changing options in a select (select.options). Use fixed options or put a button for each choice in a column.".into(),

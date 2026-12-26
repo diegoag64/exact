@@ -288,7 +288,7 @@ On Linux and Windows, use fixed options and bind a value that matches one of the
 
 ### Group options under headings
 
-On the web, put options in an `optgroup` to show them under a heading in the menu:
+On the web, iOS and macOS, put options in an `optgroup` to show them under a heading in the menu:
 
 ```contract
 component App:
@@ -308,9 +308,32 @@ component App:
       button "Go offline" press=goOffline
 ```
 
-`label` is required, and it can change while the app runs. `disabled` disables every option in the group. A group holds options, directly or through `for`, `if` and `match`, and no other group. Options can also stand before, between and after the groups. The bound value finds its option in any group, so the choice stays when an option moves to another one. The browser draws the heading, which nobody can choose.
+`label` is required, and it can change while the app runs. `disabled` disables every option in the group. A group holds options, directly or through `for`, `if` and `match`, and no other group. Options can also stand before, between and after the groups. The bound value finds its option in any group, so the choice stays when an option moves to another one. The platform draws the heading, which nobody can choose. The menus of iOS and macOS leave out the heading of a group without options.
 
-`exact check` refuses a group on iOS, macOS, Android, Linux and Windows (`select.optgroup`). For those hosts, put the options directly in the `select`.
+`exact check` refuses a group on Android, Linux and Windows (`select.optgroup`). For those hosts, put the options directly in the `select`.
+
+### Explain an option under its title
+
+On iOS and macOS, a second `text` in an option stands under its title in the menu:
+
+```contract
+component App:
+  state choice = "listening"
+  view:
+    column padding=16:
+      select bind=choice aria-label="Note type":
+        option "Basic" value="basic"
+        option value="listening":
+          text "Listening"
+          text "Audio on front, transcript on back"
+        option value="reading":
+          text "Listening"
+          text "Transcript on front, audio on back"
+```
+
+An option holds a string, one `text`, or two (`lower-option-text`). The menu draws both texts, so they take no attributes. An option with two needs a `value` (`lower-option-value`). The closed control shows the title only. VoiceOver reads both in the menu. macOS before 14.4 shows the second text as the option's tooltip.
+
+A browser shows both texts on one line, with a space between them, in the menu and in the closed control. `exact check` refuses a second text on Android, Linux and Windows (`select.option.subtitle`).
 
 ### Choose several values on the web
 

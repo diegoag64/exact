@@ -43,6 +43,28 @@ fn exercise_types(out: &str, worker: bool, rows: &str) {
     );
 }
 
+#[test]
+#[ignore = "chooses under the headings of a native pop-up button offscreen"]
+fn options_stand_under_headings_with_a_line_under_their_titles() {
+    for (out, rows) in [
+        ("target/macos-groups-window", ""),
+        ("target/macos-worker-groups", ROWS),
+    ] {
+        let app = tempfile::tempdir().unwrap();
+        let manifest = r#"{"app": {"name": "Groups", "id": "org.example.groups"}}"#;
+        std::fs::write(app.path().join("app.json"), manifest).unwrap();
+        let source = [include_str!("groups.contract"), rows].concat();
+        std::fs::write(app.path().join("app.contract"), source).unwrap();
+        exercise_window(
+            app.path(),
+            &workspace_root().join(out),
+            "Groups",
+            include_str!("GroupsWindow.swift"),
+            false,
+        );
+    }
+}
+
 /// A virtualized list puts Core on a worker.
 const ROWS: &str = r#"      list virtualized=true height=100:
         for i in range(8) key=`r${i}`:

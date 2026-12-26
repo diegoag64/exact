@@ -171,6 +171,32 @@ fn an_accessible_name_leaves_the_value_of_an_option() {
     assert_eq!(options(&scene, select), expected);
 }
 
+/// The control is as wide as its widest title. UIKit shows the value of an option without a text.
+#[cfg(exact_select_control)]
+#[test]
+fn a_select_measures_the_titles_in_its_groups() {
+    let (_, scene, select) = open(
+        r#"component App:
+  state name = ""
+  view:
+    column:
+      select value="basic" align-self="flex-start" aria-label="Type":
+        optgroup label="Installed":
+          option value="basic":
+            text "Basic"
+            text "A line that only the menu shows"
+          option name value="unnamed"
+"#,
+    );
+    let shown = if cfg!(exact_host_appkit) {
+        "Basic"
+    } else {
+        "unnamed"
+    };
+    let width = shown.len() as f32 * 8. + MENU_PAD;
+    assert_eq!(scene.item(select).unwrap().node.width, width);
+}
+
 #[test]
 fn matched_options_in_a_component_slot() {
     let (mut engine, mut scene, select) = open(

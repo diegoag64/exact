@@ -649,6 +649,10 @@ fn search_placement_requires_one_editor_and_an_apple_presenter() {
             r#"toolbarPlacement=(scope == "one" ? "search" : "")"#,
         ),
         scopes.replace("select value", "select multiple=true value"),
+        scopes.replace(
+            "option \"One\" value=\"one\"",
+            "option value=\"one\":\n          text \"One\"\n          text \"This folder\"",
+        ),
     ] {
         std::fs::write(&path, invalid).unwrap();
         refused("ios");

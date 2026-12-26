@@ -761,6 +761,10 @@ fn select_groups_publish_as_optgroup_elements() {
             "select-group-heading",
             include_str!("fixtures/select-group-heading.contract"),
         ),
+        (
+            "select-lines",
+            include_str!("fixtures/select-lines.contract"),
+        ),
     ] {
         publish(name, source, false);
     }
