@@ -467,7 +467,16 @@ const filters = page => page.evaluate(() => [
   document.querySelector('[data-testid=got]').textContent,
 ]);
 /** Clicks the option with this value as a person adds to or takes from a selection. */
-const toggleFilter = (page, value) => page.locator(`option[value="${value}"]`).click({modifiers: ['ControlOrMeta']});
+const toggleFilter = async (page, value) => {
+  // WebKit draws an option without a box that a locator could click.
+  const [x, y] = await page.locator(`option[value="${value}"]`).evaluate(option => {
+    const box = option.getBoundingClientRect();
+    return [box.x + 10, box.y + box.height / 2];
+  });
+  await page.keyboard.down('ControlOrMeta');
+  await page.mouse.click(x, y);
+  await page.keyboard.up('ControlOrMeta');
+};
 for (const engine of ['chromium', 'firefox', 'webkit']) for (const mode of ['release', 'development']) {
   browserTest(`${engine} ${mode} keeps a multiple select on the state of its options`, async () => {
     const host = await suiteBrowser(engine);
