@@ -68,6 +68,8 @@ pub mod status;
 use stage::Aim;
 mod typing;
 
+#[cfg(feature = "pointer-events")]
+pub use mouse::{Button, DRAG};
 pub use pointer::TOUCH_SLOP;
 
 /// Committed form state and the increments used by the keyboard.

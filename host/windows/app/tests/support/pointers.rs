@@ -75,6 +75,13 @@ fn seeded_a_drag_selects_an_area_and_a_lost_mouse_ends_it_once() -> Result<()> {
         mouse(&window, WM_LBUTTONDOWN, HELD, 40, 40)?;
         mouse(&window, WM_LBUTTONUP, 0, 40, 40)?;
         window.shows("Ends 3, presses 1");
+
+        // A drag that returns is not a click, however many of its moves the app reads as one.
+        mouse(&window, WM_LBUTTONDOWN, HELD, 40, 40)?;
+        mouse(&window, WM_MOUSEMOVE, HELD, 80, 40)?;
+        mouse(&window, WM_MOUSEMOVE, HELD, 40, 40)?;
+        mouse(&window, WM_LBUTTONUP, 0, 40, 40)?;
+        window.shows("Ends 4, presses 1");
         window.close()
     }
     packaged(env!("CARGO_BIN_EXE_exact-windows-standard"), PAGE, check)

@@ -5,7 +5,16 @@ use exact_core_engine::{PointerHandlers, PointerSample};
 use exact_plan::EventKind;
 
 /// How far the pointer moves before a press becomes a drag, in layout pixels.
-const DRAG: f32 = 4.;
+pub const DRAG: f32 = 4.;
+
+/// The primary button while the pointer moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Up,
+    Down,
+    /// Down, and the pointer has been more than [`DRAG`] away from the press.
+    Dragged,
+}
 
 #[derive(Default)]
 pub(super) struct Mouse {
@@ -25,12 +34,6 @@ struct Hold {
     at: (f32, f32),
     keys: Held,
     dragged: bool,
-}
-
-impl Hold {
-    fn travel(&mut self, to: (f32, f32)) {
-        self.dragged |= (to.0 - self.down.0).hypot(to.1 - self.down.1) > DRAG;
-    }
 }
 
 impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u32>
@@ -64,19 +67,18 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         self.point_at(node, rect, EventKind::Pointerdown, at, keys, true)
     }
 
-    /// The pointer moved. While the primary button is down, `far` is the place farthest from
-    /// the press among the moves that this one stands for.
+    /// The pointer moved. The window follows `button`, because it sees every move.
     pub fn pointer_move_with(
         &mut self,
         x: f32,
         y: f32,
         keys: Held,
-        far: Option<(f32, f32)>,
+        button: Button,
     ) -> Result<(), String> {
         self.pointer_move(x, y)?;
         let at = (x, y);
-        if let (Some(hold), Some(far)) = (&mut self.mouse.held, far) {
-            hold.travel(far);
+        if let Some(hold) = &mut self.mouse.held {
+            hold.dragged |= button == Button::Dragged;
         }
         if self.mouse.last.replace(at) == Some(at) || self.gripping() {
             return Ok(());
@@ -88,10 +90,10 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
             };
         }
         // A press that began elsewhere keeps its moves from the elements it crosses.
-        match self
-            .pointer_target(x, y, |p| p.moves)
-            .filter(|_| far.is_none())
-        {
+        if button != Button::Up {
+            return Ok(());
+        }
+        match self.pointer_target(x, y, |p| p.moves) {
             Some((node, rect)) => {
                 self.point_at(node, rect, EventKind::Pointermove, at, keys, false)
             }
@@ -126,9 +128,11 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         if let Some((at, keys)) = end {
             self.follow_hold(at, keys);
         }
-        let Some(c) = self.mouse.held.take() else {
+        let Some(mut c) = self.mouse.held.take() else {
             return Ok(false);
         };
+        // The release can be the first message from its place.
+        c.dragged |= (c.at.0 - c.down.0).hypot(c.at.1 - c.down.1) > DRAG;
         let drags = self.handlers(c.node).moves && c.dragged;
         if self.lives(&c) {
             self.point_at(c.node, c.rect, EventKind::Pointerup, c.at, c.keys, false)?;
@@ -146,7 +150,6 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         });
         c.rect = painted.unwrap_or(c.rect);
         (c.at, c.keys) = (at, keys);
-        c.travel(at);
         self.mouse.held = Some(c);
         live.then_some(c)
     }

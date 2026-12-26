@@ -1,7 +1,7 @@
 //! `pointerdown`, `pointermove` and `pointerup` without a window (LLP 1271.005 D12).
 #![cfg(feature = "standard")]
 mod support;
-use exact_windows::{Held, Input, Input::*};
+use exact_windows::{Button, Held, Input, Input::*};
 use exact_windows_app::Standard;
 
 type Display = exact_windows::Display<Standard>;
@@ -32,9 +32,9 @@ fn send<const N: usize>(display: &mut Display, inputs: [Input; N]) {
     }
 }
 
-/// A move with the button down.
+/// A move with the button down, after more than four layout units.
 fn drag(x: i32, y: i32, held: Held) -> Input {
-    MouseMove(x, y, held, Some((x, y)))
+    MouseMove(x, y, held, Button::Dragged)
 }
 
 /// What the page heard since the last call.
@@ -101,7 +101,7 @@ fn seeded_a_drag_keeps_its_element_and_ends_without_a_press() {
         "down 10,10 move 40,15 move 170,110 move -40,390 up -40,390"
     );
     // The release is the end. Nothing hears moves outside the element any more.
-    send(&mut display, [MouseMove(190, 120, NONE, None)]);
+    send(&mut display, [MouseMove(190, 120, NONE, Button::Up)]);
     assert_eq!(heard(&mut display), "");
 }
 
@@ -127,7 +127,7 @@ fn seeded_a_click_ends_before_its_press() {
         &mut display,
         [
             MouseDown(30, 20, NONE),
-            drag(33, 20, NONE),
+            MouseMove(33, 20, NONE, Button::Down),
             MouseUp(33, 20, NONE),
         ],
     );
@@ -147,7 +147,7 @@ fn seeded_a_click_ends_before_its_press() {
         &mut display,
         [
             MouseDown(30, 20, NONE),
-            MouseMove(30, 20, NONE, Some((60, 20))),
+            drag(30, 20, NONE),
             MouseUp(30, 20, NONE),
         ],
     );
@@ -223,10 +223,10 @@ fn seeded_the_innermost_element_that_listens_hears_the_pointer() {
     send(
         &mut display,
         [
-            MouseMove(21, 50, NONE, None),
-            MouseMove(21, 50, NONE, None),
-            MouseMove(120, 90, NONE, None),
-            MouseMove(120, 110, NONE, None),
+            MouseMove(21, 50, NONE, Button::Up),
+            MouseMove(21, 50, NONE, Button::Up),
+            MouseMove(120, 90, NONE, Button::Up),
+            MouseMove(120, 110, NONE, Button::Up),
         ],
     );
     assert_eq!(heard(&mut display), "move 21,50 move 120,90");
@@ -257,7 +257,7 @@ fn seeded_an_event_has_the_buttons_and_the_keys() {
         control: true,
         ..NONE
     };
-    send(&mut display, [MouseMove(29, 20, NONE, None)]);
+    send(&mut display, [MouseMove(29, 20, NONE, Button::Up)]);
     assert_eq!(heard(&mut display), "29,20 -1 0 0 mouse false false false");
     send(&mut display, [MouseDown(30, 20, shift)]);
     assert_eq!(heard(&mut display), "30,20 0 1 0.5 mouse true false false");
@@ -277,7 +277,7 @@ fn seeded_what_covers_an_element_keeps_the_pointer_from_it() {
     send(
         &mut display,
         [
-            MouseMove(20, 20, NONE, None),
+            MouseMove(20, 20, NONE, Button::Up),
             MouseDown(20, 20, NONE),
             MouseUp(20, 20, NONE),
         ],
@@ -359,6 +359,36 @@ fn seeded_an_element_that_moves_under_a_drag_measures_from_its_new_place() {
     // The first move shifted the element from 100 to 60.
     send(&mut display, [MouseUp(70, 10, NONE)]);
     assert_eq!(heard(&mut display), "down 10,10 slide up 10,10");
+}
+
+#[test]
+fn seeded_a_wheel_or_a_second_button_leaves_a_drag_alone() {
+    let source = page(
+        r#"      row:
+        scroll width=100 height=100:
+          box pointerdown=down pointermove=move pointerup=up width=100 height=400
+        scroll width=100 height=100:
+          box width=100 height=400"#,
+    );
+    let second = [
+        ("wheel", Wheel(20, 30, 20.)),
+        ("button", Context(Some((20, 30)))),
+    ];
+    for (name, late) in second {
+        let mut display = open(&source);
+        send(&mut display, [MouseDown(20, 20, NONE), drag(20, 30, NONE)]);
+        // The first turn scrolls the page before the engine reads the second message.
+        let waiting = [Wheel(20, 30, 20.), late].map(|input| display.targets().capture(input));
+        for message in waiting {
+            assert!(display.deliver(message, |frame, _| Ok(frame)).unwrap());
+        }
+        send(&mut display, [drag(20, 50, NONE), MouseUp(20, 60, NONE)]);
+        assert_eq!(
+            heard(&mut display),
+            "down 20,20 move 20,30 move 20,70 up 20,80",
+            "{name}"
+        );
+    }
 }
 
 #[test]
