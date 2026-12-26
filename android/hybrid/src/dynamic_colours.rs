@@ -780,7 +780,7 @@ pub(crate) fn apply_text_roles(
 ) {
     // Native button caption symbols publish explicit `-exact-tint-color` through `ImageStyle`
     // (`symbol_ink` for semantic roles, `tint` for literals), taking precedence over inherited
-    // `ColourRoles.symbol_tint` (`engine/core-engine/src/publication.rs`).
+    // `ColourRoles.symbol_tint` (`engine/core-engine/src/border.rs`).
     #[cfg(exact_canvas_images)]
     let (image_symbol_role, has_literal_tint) = if is_symbol {
         snap.row::<exact_scene::ImageStyle>(node)

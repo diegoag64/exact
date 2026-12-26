@@ -316,8 +316,6 @@ A route-free plan omits the navigation source, entry-work scopes and common hook
 The build derives this selection from the same engine admission as the link selection.
 Authored appearance is selected from the plan bindings and kernel style table.
 Heading projection is selected for a role binding or the router's not-found page.
-`applier-measurements.toml` records the common instrument: selection counts 58 and 156
-choose A. Its applier is retained in `swift/`; there is one production implementation.
 Hello omits its source; native paths and layers project backgrounds, borders,
 radii, clips and paint ranks without allocating full-size paint bitmaps.
 The release device build strips the executable, leaves it unsigned and retains the
