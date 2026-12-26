@@ -82,6 +82,11 @@ fn seeded_a_drag_selects_an_area_and_a_lost_mouse_ends_it_once() -> Result<()> {
         mouse(&window, WM_MOUSEMOVE, HELD, 40, 40)?;
         mouse(&window, WM_LBUTTONUP, 0, 40, 40)?;
         window.shows("Ends 4, presses 1");
+
+        // No move came between this press and its distant release.
+        mouse(&window, WM_LBUTTONDOWN, HELD, 40, 40)?;
+        mouse(&window, WM_LBUTTONUP, 0, 80, 40)?;
+        window.shows("Ends 5, presses 1");
         window.close()
     }
     packaged(env!("CARGO_BIN_EXE_exact-windows-standard"), PAGE, check)

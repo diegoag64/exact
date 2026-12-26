@@ -448,11 +448,22 @@ pub(super) unsafe fn handle(port: &Port, message: u32, w: usize, l: isize) -> Op
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CAPTURECHANGED | WM_KILLFOCUS | WM_CANCELMODE => {
             port.moved.part();
             #[cfg(feature = "pointers")]
-            if message == WM_LBUTTONDOWN {
-                port.moved.press.set(Press {
+            match message {
+                WM_LBUTTONDOWN => port.moved.press.set(Press {
                     at: (x, y),
                     dragged: false,
-                });
+                }),
+                WM_LBUTTONUP => {
+                    let mut press = port.moved.press.get();
+                    let before = press.dragged;
+                    let button = press.travel((x, y), port.targets.look.dpi(hwnd));
+                    port.moved.press.set(press);
+                    // The release can be the first message from its place.
+                    if press.dragged && !before {
+                        post(Input::MouseMove(x, y, super::modifiers(), button));
+                    }
+                }
+                _ => (),
             }
             return None;
         }

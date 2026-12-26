@@ -30,7 +30,6 @@ struct Hold {
     generation: u32,
     /// The box painted last. An element can leave the frame during a drag.
     rect: Rect,
-    down: (f32, f32),
     at: (f32, f32),
     keys: Held,
     dragged: bool,
@@ -59,7 +58,6 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
             node,
             generation,
             rect,
-            down: at,
             at,
             keys,
             dragged: false,
@@ -128,11 +126,9 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         if let Some((at, keys)) = end {
             self.follow_hold(at, keys);
         }
-        let Some(mut c) = self.mouse.held.take() else {
+        let Some(c) = self.mouse.held.take() else {
             return Ok(false);
         };
-        // The release can be the first message from its place.
-        c.dragged |= (c.at.0 - c.down.0).hypot(c.at.1 - c.down.1) > DRAG;
         let drags = self.handlers(c.node).moves && c.dragged;
         if self.lives(&c) {
             self.point_at(c.node, c.rect, EventKind::Pointerup, c.at, c.keys, false)?;

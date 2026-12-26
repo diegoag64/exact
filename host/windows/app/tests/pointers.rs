@@ -185,6 +185,22 @@ fn seeded_a_lost_pointer_ends_the_press_once() {
     assert_eq!(heard(&mut display), "down 10,10 move 40,15 up 40,15");
 }
 
+/// These places are 3.54 layout pixels apart, and 4.24 after rounding.
+#[cfg(windows)]
+#[test]
+fn seeded_a_short_move_still_clicks_when_places_are_rounded() {
+    let mut display = support::painted(&handle(), 192);
+    send(
+        &mut display,
+        [
+            MouseDown(61, 41, NONE),
+            MouseMove(66, 46, NONE, Button::Down),
+            MouseUp(66, 46, NONE),
+        ],
+    );
+    assert_eq!(heard(&mut display), "down 10,10 move 13,13 up 13,13 press");
+}
+
 #[test]
 fn seeded_a_release_that_the_page_moved_under_still_ends_the_press() {
     let mut display = open(&handle());

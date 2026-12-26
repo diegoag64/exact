@@ -2,6 +2,8 @@
 #![allow(dead_code)]
 use exact_plan::Plan;
 use exact_windows::{place::Place, tree::Watch, Display, Input};
+#[cfg(windows)]
+use exact_windows::{Program, Targets};
 use exact_windows_api::{admit, describe, encode, App, Art};
 use exact_windows_app::{check, saved::Folder, Notify, Standard};
 use std::{
@@ -61,12 +63,32 @@ pub fn begin(
     prepare: impl FnOnce(&mut Standard),
     wake: impl Fn() + Send + Sync + 'static,
 ) -> Display<Standard> {
+    let (plan, mut page) = packed(root, app, plan);
+    prepare(&mut page);
+    let mut display = Display::with_calls(plan, page, SIZE, 96, wake).unwrap();
+    show(&mut display);
+    display
+}
+
+fn packed(root: &Path, app: App, plan: Plan) -> (Plan, Standard) {
     let runner = admit(&plan, &app).unwrap();
     let art = Art::collect(root, &plan).unwrap();
     let bytes = encode(&app, &plan, &art).unwrap();
-    let (_, plan, mut page) = check(&bytes, runner).unwrap();
-    prepare(&mut page);
-    let mut display = Display::with_calls(plan, page, SIZE, 96, wake).unwrap();
+    let (_, plan, page) = check(&bytes, runner).unwrap();
+    (plan, page)
+}
+
+/// Open a page with text painted by DirectWrite, as a window does. It reads the pointer in
+/// whole layout pixels.
+#[cfg(windows)]
+pub fn painted(source: &str, dpi: u32) -> Display<Standard> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../apps/apple-images");
+    let app = describe(&root, false).unwrap();
+    let (plan, page) = packed(&root, app, contract::compile(source).unwrap());
+    let program = Program::admit_with(plan, "/", &page).unwrap();
+    let program = program.with_directwrite();
+    let size = (SIZE.0 * dpi / 96, SIZE.1 * dpi / 96);
+    let mut display = Display::start(&program, page, size, dpi, Targets::default(), || {}).unwrap();
     show(&mut display);
     display
 }
