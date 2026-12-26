@@ -1158,7 +1158,7 @@ fn android_destroy_cancels_every_posted_tag_and_fences_in_flight_alarms() {
 fn ios_router_join_leave_and_delegate_install_run_on_the_main_actor() {
     let swift = include_str!("../swift/ExactNotifications.swift");
     let attach = body_of(swift, "  @MainActor\n  static func attach(", "  ");
-    let detach = body_of(swift, "  @MainActor\n  func detach(_ proxy:", "  ");
+    let detach = body_of(swift, "  @MainActor\n  func detach(\n", "  ");
     assert!(attach.contains("center.delegate as? ExactNotificationsCenterRouter"));
     assert!(attach.contains("center.delegate = router"));
     assert!(detach.contains("center.delegate = prior"));
