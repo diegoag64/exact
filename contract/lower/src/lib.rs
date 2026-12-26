@@ -712,6 +712,7 @@ fn lower_body<'a>(
     for (i, d) in root.derives.iter().enumerate() {
         let ty = l.ty_id(&root_types.derives[i])?;
         let id = l.b.derive(&d.name, ty, placeholder);
+        theme::dials::declare(&mut l.b, root, d, id);
         l.derives.push(id);
     }
     for (i, r) in root.resources.iter().enumerate() {

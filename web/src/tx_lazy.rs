@@ -357,7 +357,7 @@ pub(crate) fn can_wait_for_input(plan: &Plan) -> bool {
         && !plan.facts.drawings.enabled()
         && !plan.facts.media.enabled()
         && !plan.facts.modules.enabled()
-        && !crate::window_mode::enabled(plan)
+        && !crate::window_mode::repaints(plan)
         // The page asks for the reader's language as it opens.
         && !crate::texts::loads(plan)
         && !crate::commands::selected(plan).locale

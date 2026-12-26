@@ -35,9 +35,9 @@ impl Expr {
 }
 
 impl Action {
-    /// Whether the file declares it, rather than a prop's default.
+    /// Whether the file declares it, rather than a prop's default or a run-time dial.
     pub fn is_authored(&self) -> bool {
-        !self.name.starts_with(NOOP)
+        !self.name.starts_with(NOOP) && !crate::scope::dial_word(&self.name)
     }
 }
 
@@ -643,9 +643,10 @@ pub enum AppCapability {
 
 impl Param {
     /// Whether the author wrote the prop. A prop that the compiler adds, for a `localId` or
-    /// for `style: sizing?`, starts with `@`, which no name in a file does.
+    /// for `style: sizing?`, starts with `@`, which no name in a file does. A run-time dial
+    /// adds one under a name of its own.
     pub fn is_authored(&self) -> bool {
-        !self.name.starts_with('@')
+        !self.name.starts_with('@') && !crate::scope::dial_word(&self.name)
     }
 }
 

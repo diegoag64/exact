@@ -103,6 +103,13 @@ impl Rewriter<'_> {
             }
             return Ok(());
         }
+        if self.dials.is_some() {
+            self.exprs(args)?;
+        }
+        if let Some(words) = self.dials.as_deref_mut() {
+            words.arguments(name, args, span);
+            return Ok(());
+        }
         if name == crate::ARRAY_FROM_LENGTH && self.scope.get(Kind::Call, "Array").is_some() {
             return Err(SyntaxError {
                 id: "syntax-method-call",
@@ -134,7 +141,7 @@ impl Rewriter<'_> {
         let intrinsic = routing
             || name == "formatId"
             || STATUS_CALLS.contains(&name.as_str())
-            || (name == "t" && !declared && !self.callable_t());
+            || (name == "t" && !declared && !self.callable("t"));
         if !intrinsic && (declared || !(self.local(name) || roster)) {
             self.scope.rename(Kind::Call, name, span)?;
         }

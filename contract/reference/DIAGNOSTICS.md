@@ -2528,6 +2528,19 @@ component A:
 3:3 [type-derive-cycle] cannot infer the type of `b`: it depends on itself through other derives
 ```
 
+### `type-dial`
+
+```contract
+component App:
+  state name = "hue"
+  view:
+    text `${dial(name)}`
+```
+
+```text
+4:13 [type-dial] `dial` takes the name of a run-time dial of the design, in quotes: `dial("hue")`
+```
+
 ### `type-duplicate-data`
 
 ```text
@@ -10891,18 +10904,27 @@ a … dial has a closed range: `in low..high`
 
 ```text
 `in …..…` does not end on a step of `…`, which changes while the app runs: from …, each step adds …
+`persist` on `…` is not built yet. Remove it to change the value while the app runs
 `step=…`: the step of `…`, which changes while the app runs, is a number above 0
+`…` changes while the app runs, and this value is fixed at build. Read it in a component and pass it on
 `…` changes while the app runs, so its line needs a range and a step: `…: number = … in … step=… runtime`
-`…` changes while the app runs, which no host shows yet. Remove `runtime`
 `…` has `persist` without `runtime`: only a dial that changes while the app runs has a value to keep
 `…` has … values: a dial that changes while the app runs has at most …, so that the check looks at each; use a larger step
 `…` is a …: only a `number` dial can change while the app runs
+`…` is fixed at build. Add `runtime` to its line to change it while the app runs
+`…` is not a run-time dial of the design. It has …
 `…` mixes `…` in with `color-mix()`, which cannot follow a dial that changes while the app runs yet. Write `oklch(L C …)`
 `…` reads `…` and `…`. A token, and a token with its `pair`, can follow one run-time dial
 `…` reads `…`, which changes while the app runs. Only a colour can follow it
 `…` replaces a colour role and cannot follow `…` yet. Give the colour a name of its own, such as `accent.fill`
 `…` uses `…` in a form that the hosts do not compute. Write `oklch(L C …)`, with `calc(c0 + c1 * pow(max(0, cos((… - peak) * 1deg)), n))` for a chroma that depends on it
 `…`'s default `…` is not on a step: from …, each step adds …
+```
+
+### `forma-dial-target`
+
+```text
+`…` changes while the app runs, which … does not show yet. Target the web, or remove `runtime` and `setDial`
 ```
 
 ### `forma-duplicate`

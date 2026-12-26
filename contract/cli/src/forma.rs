@@ -316,7 +316,6 @@ pub(crate) fn admission_with_overlay(
             Ok(_) => Vec::new(),
             Err(all) => all
                 .into_iter()
-                .filter(|e| !unshown_dial(e))
                 .map(|e| {
                     (
                         e.file.map(PathBuf::from),
@@ -381,20 +380,11 @@ pub(crate) fn admission_with_overlay(
                 )),
                 _ => Ok(design
                     .into_iter()
-                    .filter(|e| !unshown_dial(e))
                     .map(|e| (None, e.span.line, e.span.col, e.id, e.message))
                     .collect()),
             }
         }
     }
-}
-
-/// Whether a build refuses only that no host shows a run-time dial, which is
-/// no fault of the design's. An admitted design has folded, so none of the
-/// id's other refusals is left in a design file.
-fn unshown_dial(e: &contract::CompileError) -> bool {
-    let design = |f: &Path| f.extension().is_some_and(|x| x == "forma");
-    e.id == "forma-dial-runtime" && e.file.as_deref().is_some_and(design)
 }
 
 /// The design `input` names: a `.forma` file, or an app's (its directory or

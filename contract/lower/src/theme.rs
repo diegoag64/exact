@@ -12,6 +12,7 @@
 //! design's `exports`.
 
 mod bind;
+pub(crate) mod dials;
 mod inherit;
 pub(crate) use inherit::unsaid_kind;
 pub(crate) mod packages;
@@ -46,6 +47,9 @@ pub(crate) struct ThemeEntry {
     pub value: String,
     /// Its text for every full app tuple (LLP 1121 D5) when it varies.
     pub slices: Vec<String>,
+    /// The canonical text for every full app tuple of a colour that follows a
+    /// run-time dial, whose `value` and `slices` are at the dial's default.
+    pub open: Vec<String>,
     /// Its kind (D3).
     pub kind: forma::Kind,
     /// Where the token was declared, including its design file.

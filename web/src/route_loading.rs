@@ -116,6 +116,7 @@ pub(crate) const DRAWING: &str = "The app has a drawing or a world";
 pub(crate) const MODULE_POLICY: &str =
     "The code of a module can start a worker, run Wasm or eval, or load a script, which the split page's policy refuses";
 pub(crate) const WINDOW_MODE: &str = "The app changes the window's mode";
+pub(crate) const RUN_TIME_DIAL: &str = "The app changes a dial of its design";
 pub(crate) const TOOLS: &str = "The page offers tools to the browser's assistant";
 pub(crate) const HEIGHT_DRAG: &str = "A height drag must answer its first pointer move";
 pub(crate) const ROUTE_TESTS: &str =

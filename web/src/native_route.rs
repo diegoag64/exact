@@ -130,15 +130,14 @@ impl RouteRecord {
         file: String,
         proof: Option<Proof>,
         route_draws: bool,
-        window_mode: bool,
+        repaints: Option<&'static str>,
         page: &crate::projection::Page,
         has_viewport_script: bool,
     ) -> Self {
-        let skip_why = proof.is_none().then_some(()).and_then(|()| {
-            route_draws
-                .then_some("route draws")
-                .or_else(|| window_mode.then_some("window mode"))
-        });
+        let skip_why = proof
+            .is_none()
+            .then_some(())
+            .and_then(|()| route_draws.then_some("route draws").or(repaints));
         Self {
             url,
             file,

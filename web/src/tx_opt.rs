@@ -23,7 +23,7 @@ pub(crate) fn release_single_session(
         && census.embed.is_none()
         && !census.edit_only
         && !census.split_regions
-        && !crate::window_mode::enabled(plan)
+        && !crate::window_mode::repaints(plan)
         && (tx_split || large() || shared_columns(plan, census))
 }
 
@@ -70,7 +70,7 @@ pub(crate) fn no_delivery_routed(plan: &Plan, development: bool, cold: bool) -> 
         && plan.timers.is_empty()
         && !crate::commands::enabled(plan)
         && !plan.facts.drawings.enabled()
-        && !crate::window_mode::enabled(plan)
+        && !crate::window_mode::repaints(plan)
 }
 
 /// True when the cold view of `plan` (under `plan.facts.route_arms`) carries at least one

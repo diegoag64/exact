@@ -35,6 +35,7 @@ use alloc::{borrow::Cow, collections::BTreeMap, string::String, vec, vec::Vec};
 mod answers;
 mod components;
 mod defaults;
+mod dials;
 mod family_name;
 mod fetch_body;
 mod functions;
@@ -376,6 +377,8 @@ impl Plan {
         self.validate_base_semantics_in(&mut code)?;
         #[cfg(exact_send_keys)]
         self.validate_send_keys_in(&mut code)?;
+        #[cfg(exact_dials)]
+        self.validate_dials()?;
         self.validate_mutation_failures()?;
         self.validate_resource_pages_in(&mut code)?;
         #[cfg(exact_functions)]

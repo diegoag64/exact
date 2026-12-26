@@ -43,7 +43,7 @@ mod typeface;
 
 pub use bound::{MAX_AXES, MAX_REFERENCE_DEPTH, MAX_WHENS};
 use check::runtime::Steps;
-pub use check::{Checked, MAX_TUPLES};
+pub use check::{runtime::RunningDial, Checked, MAX_TUPLES};
 pub use component::{Component, Param};
 pub use css::{MAX_VALUE_BYTES, MAX_VALUE_DEPTH};
 mod file;

@@ -343,7 +343,7 @@ pub(crate) fn standalone(plan: &Plan) -> bool {
         && plan.route_guards.is_empty()
         && plan.route_splits.is_empty()
         && !crate::commands::enabled(plan)
-        && !crate::window_mode::enabled(plan)
+        && !crate::window_mode::repaints(plan)
         && plan.timers.is_empty()
         && plan.resources.is_empty()
         && plan.fetches.is_empty()

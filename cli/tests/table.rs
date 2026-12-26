@@ -34,6 +34,8 @@ mod recipes;
 mod reference;
 #[path = "table/replies.rs"]
 mod replies;
+#[path = "table/run_time_dial.rs"]
+mod run_time_dial;
 #[path = "table/signing.rs"]
 mod signing;
 #[path = "table/states.rs"]

@@ -3819,6 +3819,12 @@ component App:
       button "Go" press=go
       text "Empty"
 ---
+== type-dial
+component App:
+  state name = "hue"
+  view:
+    text `${dial(name)}`
+---
 == type-set-mode
 component App:
   state v: bool = true

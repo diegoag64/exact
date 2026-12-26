@@ -36,7 +36,7 @@ pub(crate) fn link_color(plan: &Plan, b: &exact_plan::BindingsRow, tag: &str) ->
 pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
     !snapshot
         && (independent_live(plan)
-            || crate::window_mode::enabled(plan)
+            || crate::window_mode::repaints(plan)
             || extended_events(plan) && !active::form(plan)
             || active::needs_turns(plan))
 }
@@ -127,7 +127,7 @@ fn transactional_fact(plan: &Plan) -> bool {
     independent_turns(plan)
         || crate::height_drag::releases(plan)
         || plan.facts.local_turn()
-        || crate::window_mode::enabled(plan)
+        || crate::window_mode::repaints(plan)
         || extended_events(plan)
         // A live page without turns gets the resource script, which has no writer for a control.
         // A list with `virtualized` makes a page live on its own.

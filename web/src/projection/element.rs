@@ -286,7 +286,8 @@ pub(super) fn open(
         site.0,
         plan,
         census,
-        (census.literal_window.is_some() || share_mode).then_some(runner),
+        (census.literal_window.is_some() || share_mode || crate::dial::enabled(plan))
+            .then_some(runner),
         if split_prefix { Some(&excluded) } else { None },
     );
     let (css, prefix_split) = if census.development {

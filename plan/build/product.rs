@@ -22,6 +22,8 @@ pub struct Selection {
     pub dates: bool,
     pub route_results: bool,
     pub send_keys: bool,
+    /// No native host reads a run-time dial, so only a build for every plan has the table.
+    pub dials: bool,
 }
 
 impl Selection {
@@ -48,6 +50,7 @@ impl Selection {
             dates: links.contains(code_links::DATE_STYLES),
             route_results: links.contains(code_links::ROUTE_RESULTS),
             send_keys: links.contains(code_links::SEND_KEYS),
+            dials: false,
         }
     }
 }
@@ -99,6 +102,10 @@ pub fn selected(plan: &str) -> Selection {
     if selection.send_keys {
         println!("cargo:rustc-cfg=exact_send_keys");
     }
+    println!("cargo:rustc-check-cfg=cfg(exact_dials)");
+    if selection.dials {
+        println!("cargo:rustc-cfg=exact_dials");
+    }
     selection
 }
 
@@ -122,6 +129,7 @@ fn readers(plan: &str) -> Selection {
         dates: code.dates,
         route_results: code.route_results,
         send_keys: code.send_keys,
+        dials: false,
     };
     println!("cargo:rerun-if-env-changed=EXACT_ORIGIN_CODE");
     println!("cargo:rerun-if-env-changed=EXACT_CORE_LINKS");
@@ -179,7 +187,10 @@ fn readers(plan: &str) -> Selection {
             text_language: true,
             theme_modes: true,
         };
-        return whole(code, general);
+        return Selection {
+            dials: general,
+            ..whole(code, general)
+        };
     };
     let path = std::path::Path::new(&path);
     println!("cargo:rerun-if-changed={}", path.display());

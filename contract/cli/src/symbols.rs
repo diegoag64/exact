@@ -5,7 +5,7 @@ use crate::{
     sources::{self, Sources},
     CompileError,
 };
-use contract_syntax::scope::Kind;
+use contract_syntax::scope::{dial_word, Kind};
 use contract_syntax::*;
 use contract_types::{Ref, Scope, Ty, Types};
 use std::{
@@ -571,7 +571,7 @@ impl<'a> Resolver<'a> {
                 self.graph.define("prop", "style", span, cn, None);
             }
             for (kind, bindings) in [("state", &c.states), ("derive", &c.derives)] {
-                for b in bindings {
+                for b in bindings.iter().filter(|b| !dial_word(&b.name)) {
                     self.graph
                         .define(kind, &b.name, names.name(b.span), cn, None);
                 }
@@ -618,7 +618,7 @@ impl<'a> Resolver<'a> {
                 let effects = called.components[ci].actions[ai].effects();
                 let writes = slots
                     .iter()
-                    .filter(|slot| effects.iter().any(|e| e.target == **slot))
+                    .filter(|slot| !dial_word(slot) && effects.iter().any(|e| e.target == **slot))
                     .map(|slot| (*slot).to_owned())
                     .collect();
                 self.graph.definitions[at].writes = Some(writes);
@@ -843,7 +843,8 @@ impl<'a> Resolver<'a> {
         }
         for f in &self.file.fns {
             self.owner = Some(f.name.clone());
-            for p in &f.params {
+            let params = || f.params.iter().filter(|p| p.is_authored());
+            for p in params() {
                 // Unchecked, a parameter may lack a type or name no shape.
                 let mut resolved = Ty::Unknown;
                 if let Some(ty) = &p.ty {
@@ -854,7 +855,7 @@ impl<'a> Resolver<'a> {
             }
             self.ty(&f.ret);
             self.expr(&f.body);
-            for _ in &f.params {
+            for _ in params() {
                 self.pop_local();
             }
             self.owner = None;
@@ -1024,7 +1025,7 @@ impl<'a> Resolver<'a> {
             }
             // A provided name is a declaration; its value reads the
             // component's scope (a bare name reads the name it spells).
-            for (kind, b) in crate::vnext::providers(c) {
+            for (kind, b) in crate::vnext::providers(c).filter(|(_, b)| !dial_word(&b.name)) {
                 self.graph
                     .define(kind, &b.name, b.span, Some(c.name.as_str()), None);
                 self.expr(&b.expr);

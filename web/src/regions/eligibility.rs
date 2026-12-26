@@ -1,6 +1,6 @@
 //! Which routed apps split, and which cold documents keep their whole activation.
 use super::*;
-use crate::route_loading::{holding, HEIGHT_DRAG, ROUTE_TESTS, TOOLS, WINDOW_MODE};
+use crate::route_loading::{holding, HEIGHT_DRAG, ROUTE_TESTS, RUN_TIME_DIAL, TOOLS, WINDOW_MODE};
 
 pub(crate) fn can_defer(plan: &Plan) -> bool {
     // A local route move or stack expression can use earlier entries.
@@ -125,6 +125,7 @@ pub(crate) fn data_blockers(plan: &Plan) -> Vec<&'static str> {
             "A press runs a command the browser allows only during the press",
         ),
         (!shell && crate::window_mode::enabled(plan), WINDOW_MODE),
+        (!shell && crate::dial::enabled(plan), RUN_TIME_DIAL),
         (crate::height_drag::releases(plan), HEIGHT_DRAG),
         (crate::webmcp::enabled(plan), TOOLS),
     ])
@@ -157,7 +158,7 @@ pub(super) fn supports_deferred_regions(plan: &Plan) -> bool {
         && !crate::webmcp::enabled(plan)
         // The scalar handoff cannot carry a language choice or a pending table.
         && !crate::commands::selected(plan).locale
-        && !crate::window_mode::enabled(plan)
+        && !crate::window_mode::repaints(plan)
         && plan.slots.iter().all(|s| s.owner.is_none() && !s.persist)
         && plan.slots.iter().enumerate().all(|(i, s)| {
             plan.router == Some(exact_plan::SlotsId(i as u32))

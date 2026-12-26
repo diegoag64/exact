@@ -1398,6 +1398,15 @@
         {"name": "receiver", "codec": "opt:actions"},
         {"name": "args", "codec": "range:args"}
       ]
+    },
+    {
+      "name": "dials", "format_extension": true,
+      "_comment": "LLP 1172.020 E3. One row per dial of the design that changes while the app runs: its name, the derive that gives its value and its default. A `theme` value or slice that follows one holds the canonical text of `exact_color::dial::Formula`, with the dial as `var(--exact-dial-<name>)`.",
+      "fields": [
+        {"name": "name", "codec": "str"},
+        {"name": "value", "codec": "idx:derives"},
+        {"name": "initial", "codec": "f64"}
+      ]
     }
   ],
   "_enums": "Wire ordinal is the 0-based index. An unknown ordinal is a typed decode rejection.",

@@ -1000,6 +1000,7 @@ pub(crate) fn script(
         js.push_str(&crate::mode::child_runtime(window_pins));
     }
 
+    js.push_str(&crate::dial::runtime(plan, census)?);
     js.push_str(&window_mode::runtime(
         plan,
         &page.root_mode,

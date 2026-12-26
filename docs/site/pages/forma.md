@@ -171,6 +171,47 @@ theme
   control.radius = roundness
 ```
 
+### Let a person change a dial
+
+A dial with `runtime` can change while the app runs, so a slider can set the hue of the whole design. Only a number dial takes the word. It needs a range, a step above 0 and a default on a step, and the range ends on a step. It can have at most 1,000 values.
+
+```forma
+forma appearance
+
+dials
+  hue: number = 295  in 0..360  step=1  runtime
+
+theme
+  bg.page = light-dark(oklch(0.985 0.005 hue), oklch(0.17 0.015 hue))
+  text.primary = light-dark(oklch(0.25 0.03 hue), oklch(0.93 0.015 hue))  pair=bg.page
+  primary.fill = light-dark(oklch(0.54 calc(0.11 + 0.1 * pow(max(0, cos((hue - 295) * 1deg)), 3)) hue), oklch(0.8 0.15 hue))
+  primary.on-fill = light-dark(#ffffff, oklch(0.2 0.03 hue))  pair=primary.fill
+```
+
+`dial("hue")` is the dial's number in any expression. `setDial("hue", value)` is a statement of an action. Every component can use both.
+
+```contract
+component App:
+  action pick(value: number):
+    setDial("hue", value)
+  view:
+    column background-color="bg.page" color="text.primary" padding=16 gap=12:
+      input type="range" min=0 max=360 step=1 value=dial("hue") input=pick aria-label="Hue" testId="hue"
+      row background-color="primary.fill" color="primary.on-fill" padding=12:
+        text `Hue ${dial("hue")}`
+```
+
+`setDial` keeps the value in the range and rounds it to a step. A value that is not a number changes nothing. An action reads the value from before it ran, so it cannot read `dial("hue")` after it sets it (`analyze-read-after-assign`). The app opens with the default each time.
+
+Only colours can follow the dial, through the hue and the chroma of `oklch()`:
+
+- The hue is `hue`, `calc(hue + 60)` or `calc(hue - 60)`.
+- The chroma is a constant, or `calc(c0 + c1 * pow(max(0, cos((hue - peak) * 1deg)), n))`, which adds up to `c1` near the hue `peak`. `n` is a whole number from 1 to 8.
+
+A token, together with its `pair`, can follow one such dial. A token that replaces a colour role, such as `AccentColor`, cannot follow one yet. `contract forma check` checks the contrast of each `pair` at every value of the dial.
+
+A run-time dial runs on the web only. `exact check` refuses it on iOS, Android, macOS, Linux and Windows.
+
 ## Component parameters
 
 A component can declare design parameters under `params:`, each with a token as its default, and read them as `param.<name>`. This component uses two tokens from the `pulse` design above.

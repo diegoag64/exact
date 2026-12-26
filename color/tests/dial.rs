@@ -1,7 +1,7 @@
 //! A run-time dial's formula (LLP 1172.020 E3): its canonical text and the
 //! colour at a value.
 
-use exact_color::dial::{Formula, Hue};
+use exact_color::dial::{resolved, Formula, Hue};
 
 const LOBE: Formula = Formula {
     l: 0.54,
@@ -121,5 +121,29 @@ fn no_other_text_is_read() {
 fn a_turn_apart_is_the_same_colour() {
     for (formula, _) in forms() {
         assert_eq!(formula.at(0.0).srgb8(), formula.at(360.0).srgb8());
+    }
+}
+
+#[test]
+fn each_side_that_follows_a_dial_takes_the_colour_of_its_value() {
+    let at = |dial: &str| (dial == "hue").then_some(200.0);
+    let (plain, lobe) = (PLAIN.css("hue"), LOBE.css("hue"));
+    let colour = |formula: Formula| formula.at(200.0).css();
+    for (text, wanted) in [
+        (plain.clone(), Some(colour(PLAIN))),
+        // The comma between the sides is the one outside each formula.
+        (
+            format!("light-dark({lobe}, {plain})"),
+            Some(format!("light-dark({}, {})", colour(LOBE), colour(PLAIN))),
+        ),
+        (
+            format!("light-dark(#ffffff, {plain})"),
+            Some(format!("light-dark(#ffffff, {})", colour(PLAIN))),
+        ),
+        ("light-dark(#ffffff, #000000)".into(), None),
+        ("#ffffff".into(), None),
+        (PLAIN.css("tint"), None),
+    ] {
+        assert_eq!(resolved(&text, at), wanted, "{text}");
     }
 }

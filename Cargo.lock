@@ -3830,6 +3830,7 @@ dependencies = [
 name = "exact-plan-kernel-helpers"
 version = "0.1.0"
 dependencies = [
+ "exact-color",
  "exact-core-eval",
  "exact-core-plan",
  "exact-data-seam",
@@ -4173,6 +4174,7 @@ dependencies = [
  "contract-types",
  "cssparser 0.37.0",
  "exact-canvas",
+ "exact-color",
  "exact-core-engine",
  "exact-core-eval",
  "exact-core-link",

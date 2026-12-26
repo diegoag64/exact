@@ -492,6 +492,8 @@ pub(crate) fn use_fixes(
 ) -> Result<Vec<UseFix>, Vec<CompileError>> {
     let root_key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mut left_out: HashSet<PathBuf> = HashSet::new();
+    let design = super::design_path_in(cx, path).and_then(|at| super::read_design(cx, &at).ok());
+    let dial = crate::dials::runtime(design.as_deref());
     loop {
         let mut loader = root_loader(cx, app_root, path, &root_key, src);
         let resolve = |sources: &Sources, all: Vec<CompileError>| {
@@ -509,7 +511,7 @@ pub(crate) fn use_fixes(
         loader.check_collection_ports(loader.units.iter())?;
         let reached = loader.units.len();
         let beside = loader.load_beside(&root_key, &left_out);
-        match loader.scope() {
+        match loader.scope(dial) {
             Ok(_) => return Ok(Vec::new()),
             Err(all) => {
                 // A refusal in what only a neighbour brought: leave it out.

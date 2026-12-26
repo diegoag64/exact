@@ -33,17 +33,19 @@ pub(crate) fn grid_refusal(target: &str, span: Span) -> contract_lower::LowerErr
     }
 }
 
-/// The preview takes every app but one that drags tiles on a mounted grid.
+/// The preview takes every app but one that drags tiles on a mounted grid or has
+/// a run-time dial.
 pub(crate) fn check_preview(app: PortCompiled) -> Result<PortCompiled, Vec<CompileError>> {
-    let map = match &app {
-        PortCompiled::Ordinary(_, map) => map,
-        PortCompiled::Collection(app) => &app.map,
+    let (plan, map) = match &app {
+        PortCompiled::Ordinary(plan, map) => (plan, map),
+        PortCompiled::Collection(app) => (app.plan.plan(), &app.map),
     };
     let (sites, _) = map.unpruned().map_or(map, |(_, full)| full).parts();
-    let errors: Vec<_> = sites
-        .grid_reorder
-        .iter()
-        .map(|&span| map.parts().1.resolve(grid_refusal("preview", span).into()))
+    let grids = sites.grid_reorder.iter();
+    let errors: Vec<_> = grids
+        .map(|&span| grid_refusal("preview", span).into())
+        .chain(map.dial_refusals(plan, "preview"))
+        .map(|error| map.parts().1.resolve(error))
         .collect();
     if errors.is_empty() {
         Ok(app)

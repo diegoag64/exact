@@ -38,6 +38,40 @@ impl Steps {
     }
 }
 
+impl Dial {
+    /// The default, the range and the step of a dial that changes while the
+    /// app runs; none where the checker refuses its line.
+    pub fn while_running(&self) -> Option<RunningDial> {
+        if !self.runtime || refusal(self).is_some() {
+            return None;
+        }
+        let (low, high) = self.range.as_ref()?;
+        let [initial, low, high] =
+            [self.value.value.trim(), low, high].map(|text| number(text, self.kind));
+        let (initial, low, high) = (initial?, low?, high?);
+        (low <= initial && initial <= high).then_some(())?;
+        Some(RunningDial {
+            initial,
+            low,
+            high,
+            step: step(self)?,
+        })
+    }
+}
+
+/// The numbers of a run-time dial's line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RunningDial {
+    /// The default.
+    pub initial: f64,
+    /// The least value.
+    pub low: f64,
+    /// The greatest value.
+    pub high: f64,
+    /// The distance between two values.
+    pub step: f64,
+}
+
 fn step(d: &Dial) -> Option<f64> {
     let (_, text) = d.meta.iter().find(|(k, _)| k == "step")?;
     number(text, DialKind::Number)
