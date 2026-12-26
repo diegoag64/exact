@@ -11,6 +11,15 @@ unsafe fn focus(window: &Window) -> Result<HWND> {
     }))
 }
 
+/// The first line that the editor has drawn. It is empty while a drawing is due.
+unsafe fn first_line(client: &IUIAutomation, editor: HWND) -> Option<String> {
+    let element = client.ElementFromHandle(editor).ok()?;
+    let text: IUIAutomationTextPattern = element.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
+    let shown = text.GetVisibleRanges().ok()?.GetElement(0).ok()?;
+    let shown = shown.GetText(-1).ok()?.to_string();
+    Some(shown.lines().next()?.trim_end().to_owned())
+}
+
 #[test]
 #[ignore = "requires a signed-in Windows session for UI Automation"]
 fn seeded_a_textarea_keeps_the_caret_inside_narrow_padding() -> Result<()> {
@@ -227,14 +236,6 @@ fn seeded_a_textarea_hands_the_wheel_to_the_page_after_fractional_rows() -> Resu
         &PAGE.replace("NOTE", &lines),
         check,
     )
-}
-
-unsafe fn first_line(client: &IUIAutomation, editor: HWND) -> Option<String> {
-    let element = client.ElementFromHandle(editor).ok()?;
-    let text: IUIAutomationTextPattern = element.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
-    let shown = text.GetVisibleRanges().ok()?.GetElement(0).ok()?;
-    let shown = shown.GetText(-1).ok()?.to_string();
-    Some(shown.lines().next()?.trim_end().to_owned())
 }
 
 #[test]
