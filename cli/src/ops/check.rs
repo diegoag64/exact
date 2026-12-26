@@ -657,6 +657,14 @@ fn check_report(
             Ok(missing) => tools = missing,
             Err(why) => findings.push(Diagnostic::new(ids::CHECK_FINDING, why)),
         }
+        let settings = map.admitted_manifest().map(|(manifest, _)| &manifest.json);
+        for key in ["shortcuts", "file_handlers"] {
+            if host != "web" && settings.is_some_and(|m| m[key].get(0).is_some()) {
+                let message =
+                    format!("`{key}` in app.json has no effect on {host}. Only a web app uses it.");
+                findings.push(Diagnostic::new(ids::CHECK_WARNING, message).actual(key));
+            }
+        }
         let watch = map
             .admitted_manifest()
             .filter(|_| host == "ios" && request.flags.get("release") != Some(&true))

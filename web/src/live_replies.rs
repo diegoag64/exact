@@ -60,6 +60,11 @@ fn callbacks(stream: &contract::ResolvedStream) -> [Option<ActionsId>; 3] {
     [Some(stream.on_event), stream.on_open, stream.on_end]
 }
 
+/// Whether a source sends on the socket of a stream.
+fn sends(plan: &Plan) -> bool {
+    (plan.fetches.iter()).any(|f| plan.str(f.method) == contract_syntax::SourceForm::Socket.word())
+}
+
 impl Replies {
     fn handles(&self) -> bool {
         !self.handle_sites.is_empty()
@@ -148,6 +153,35 @@ impl Replies {
     pub fn has_streams(&self) -> bool {
         !self.streams.is_empty()
     }
+    /// The first resource that follows a stream.
+    pub fn stream(&self) -> Option<StrId> {
+        self.streams.keys().next().copied()
+    }
+    /// The actions that the stream of this resource runs.
+    pub fn stream_actions(&self, name: StrId) -> impl Iterator<Item = ActionsId> + '_ {
+        let stream = self.streams.get(&name);
+        stream.into_iter().flat_map(callbacks).flatten()
+    }
+    /// Keep what the nodes and the resources of one page use.
+    pub fn select(&mut self, page: &Plan) {
+        let areas = |prop| {
+            (page.nodes.iter().enumerate())
+                .any(|(i, node)| nodes::textarea(page, &node) && props::has_prop(page, i, prop))
+        };
+        let shown = |site: &usize| props::has_prop(page, *site, PropId::Markup);
+        self.sites.retain(shown);
+        if self.sites.is_empty() {
+            self.reader_inputs.clear();
+        }
+        self.handle_sites.retain(shown);
+        self.markdown_editor &= areas(PropId::Markup);
+        self.atoms &= areas(PropId::Atoms);
+        self.editor = self.markdown_editor || self.atoms;
+        self.styled &= self.editor;
+        self.streams
+            .retain(|name, _| page.resources.iter().any(|row| row.name == *name));
+        self.sends = sends(page);
+    }
     pub fn actions(&self) -> impl Iterator<Item = ActionsId> + '_ {
         self.streams
             .values()
@@ -217,10 +251,7 @@ impl Replies {
                 .ok_or("web_styled_markdown must be a boolean")?
                 && result.editor;
         }
-        result.sends = plan
-            .fetches
-            .iter()
-            .any(|f| plan.str(f.method) == contract_syntax::SourceForm::Socket.word());
+        result.sends = sends(plan);
         for (name, spec) in map.event_streams()? {
             let stream = spec.resolve(plan, name)?;
             if let Some(url) = stream.socket_url {

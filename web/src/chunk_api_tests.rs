@@ -1,7 +1,7 @@
 use super::*;
 use super::{
     closure::{analyse, close_with, Free},
-    policy::inline_scripts,
+    policy::page_scripts,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -116,7 +116,9 @@ fn a_policy_names_every_inline_script_of_the_finished_document_and_nothing_else(
         "<script>boot()</script><script type=\"importmap\">{}</script>",
         "<SCRIPT type='module'>tabs()</SCRIPT></body></html>",
     );
-    let found = inline_scripts(html).unwrap();
+    let found = page_scripts(html).unwrap();
+    assert_eq!(found.len(), 5);
+    let found: Vec<_> = found.into_iter().flatten().collect();
     assert_eq!(found, ["scheme()", "boot()", "{}", "tabs()"]);
     // A script added after the boot is named too: a policy taken before it was would
     // block it.
@@ -139,8 +141,36 @@ fn a_policy_names_every_inline_script_of_the_finished_document_and_nothing_else(
         );
     }
     for unclosed in ["<script>x", "<!-- x", "<p title=\"x>"] {
-        assert!(inline_scripts(unclosed).is_err(), "{unclosed}");
+        assert!(page_scripts(unclosed).is_err(), "{unclosed}");
     }
+}
+
+#[test]
+fn a_reader_policy_covers_a_document_with_a_script_file_and_no_scriptless_one() {
+    let files = BTreeMap::from(
+        [
+            ("file.html", "<p>a</p><script src=\"/x.js\"></script>"),
+            (
+                "data.html",
+                "<script type=\"application/ld+json\">{}</script><p>a</p>",
+            ),
+            (
+                "data-file.html",
+                "<script src=\"/x.js\" type=\"application/json\"></script><p>a</p>",
+            ),
+            (
+                "text.html",
+                "<style>/* <script src=\"/x.js\"> */</style><p>a</p>",
+            ),
+        ]
+        .map(|(file, html)| (file.to_string(), html.as_bytes().to_vec())),
+    );
+    let documents: Vec<_> = files.keys().cloned().collect();
+    let map = Default::default();
+    let head = HeadSources::default();
+    let policy = policies(&documents, &files, &map, false, true, false, &head).unwrap();
+    let named: Vec<_> = policy.as_object().unwrap().keys().collect();
+    assert_eq!(named, ["file.html"]);
 }
 
 #[test]

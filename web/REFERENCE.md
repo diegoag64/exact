@@ -456,6 +456,12 @@ installed provider has code that can start a worker, run Wasm or `eval`, or
 load a script. An app with a live Markdown reader splits in that case too,
 because its page has the same policy without the split.
 
+A shell that keeps one script loads it from the file `assets/session.<hash>.js`,
+named by its contents. Let browsers keep it for a year with
+`Cache-Control: public, max-age=31536000, immutable`, so that a later visit does
+not download it again. Send the file as the build wrote it: the page names its
+integrity, and the browser refuses a changed file.
+
 In the output of `exact --static-web build APP --out dist --json`,
 `result.route_loading.separate` lists the routes whose views load on first
 use. If there are none, `blocked_by` gives the reasons.

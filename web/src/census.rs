@@ -559,7 +559,15 @@ impl Census {
                     .range
                     .or_else(|| node.and_then(|n| crate::provenance::range(map, n, app).ok()))
                     .or_else(|| {
+                        use crate::resource::sources::{arguments, resource};
                         let name = match (kind, *action) {
+                            ("plan", _) => {
+                                let refused = |row: &&exact_plan::ResourcesRow| {
+                                    let why = resource(plan, row).and(arguments(plan, row)).err();
+                                    why.is_some_and(|why| why == d.message)
+                                };
+                                plan.resources.iter().find(refused)?.name
+                            }
                             ("mutation" | "use_action", Some((id, _))) => plan.action(id).name,
                             ("slot", _) => plan.slots[id?].name,
                             // A curried argument is written at the component call.
@@ -649,6 +657,12 @@ impl Census {
         }
         self.expected
             .extend((0..plan.resources.len()).map(|id| format!("resource {id}")));
+    }
+    /// Each document numbers the resources that its own page reads (`page_data`), so the
+    /// publication as a whole accounts for none.
+    pub(crate) fn own_resources(&mut self) {
+        self.mixed = true;
+        self.expected.retain(|key| !key.starts_with("resource "));
     }
     /// Settle only sites absent from every document and template.
     pub(crate) fn unshown(&mut self, node: &exact_plan::NodesRow) {

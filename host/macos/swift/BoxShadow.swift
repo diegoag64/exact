@@ -13,6 +13,14 @@ private struct MacShadowCorners: Hashable {
     return Self(x: x * fit, y: y * fit)
   }
 
+  // The corners of the padding box, inside the top, right, bottom and left edges.
+  func inside(_ edges: SIMD4<Float>) -> Self {
+    let e = edges
+    return Self(
+      x: pointwiseMax(x - SIMD4(e[3], e[1], e[1], e[3]), .zero),
+      y: pointwiseMax(y - SIMD4(e[0], e[0], e[2], e[2]), .zero))
+  }
+
   // Fitted corners around `box` grown by `spread` (CSS Backgrounds 3 §7.1.1).
   @MainActor func path(in box: CGRect, spread: CGFloat = 0) -> CGPath {
     let rect = box.insetBy(dx: -spread, dy: -spread)
@@ -116,6 +124,7 @@ private final class MacOuterShadowView: SceneIdentifiedView {
     let dark, hidden: Bool
     let size, bounds: CGSize
     let corners: MacShadowCorners
+    let edges: SIMD4<Float>
   }
 
   private final class Carriers {
@@ -149,7 +158,8 @@ private final class MacOuterShadowView: SceneIdentifiedView {
     let corners = MacShadowCorners(x: border?.x ?? .zero, y: border?.y ?? .zero)
     let paint = Paint(
       wire: wire, dark: host.isDarkAppearance, hidden: view.isHidden,
-      size: frame.size, bounds: view.bounds.size, corners: corners)
+      size: frame.size, bounds: view.bounds.size, corners: corners,
+      edges: border?.widths ?? .zero)
     let changed = paint != entry.paint
     let position = (frame.origin, view.alphaValue, layer.zPosition)
     if !changed, let previous = entry.position, previous == position,
@@ -159,7 +169,6 @@ private final class MacOuterShadowView: SceneIdentifiedView {
       return
     }
     entry.position = position
-    let base = corners.largest
     var outer = 0
     var inset = 0
     for spec in entry.specs {
@@ -181,12 +190,19 @@ private final class MacOuterShadowView: SceneIdentifiedView {
           layer.insertSublayer(shape, at: UInt32(index))
         }
         guard changed else { continue }
-        let bounds = CGRect(origin: .zero, size: paint.bounds)
-        let radius = min(base, min(bounds.width, bounds.height) / 2)
-        shape.frame = bounds
-        shape.cornerRadius = corners.even ? radius : 0
+        // The shadow falls inside the border, on the padding box.
+        let (size, edges) = (paint.bounds, paint.edges)
+        let (top, left) = (CGFloat(edges[0]), CGFloat(edges[3]))
+        let padding = CGRect(
+          x: left, y: top, width: max(0, size.width - left - CGFloat(edges[1])),
+          height: max(0, size.height - top - CGFloat(edges[2])))
+        let bounds = CGRect(origin: .zero, size: padding.size)
+        let inner = corners.fitted(to: size).inside(edges)
+        let uneven = inner.even ? nil : inner
+        let radius = min(inner.largest, min(bounds.width, bounds.height) / 2)
+        shape.frame = padding
+        shape.cornerRadius = uneven == nil ? radius : 0
         // A box paints its own corners and has no mask for its shadows.
-        let uneven = corners.even ? nil : corners.fitted(to: bounds.size)
         if let uneven {
           let mask = shape.mask as? CAShapeLayer ?? MacBoxBorder.suppress(CAShapeLayer())
           mask.path = uneven.path(in: bounds)
@@ -247,8 +263,8 @@ private final class MacOuterShadowView: SceneIdentifiedView {
           let uneven = corners.even ? nil : corners.fitted(to: frame.size)
           carrier.raster = .init(
             color: rgba, offset: CGSize(width: dx, height: dy), blur: blur,
-            corner: uneven?.largest ?? min(base, min(frame.width, frame.height) / 2), inset: pad,
-            spread: spread, uneven: uneven, size: target.size)
+            corner: uneven?.largest ?? min(corners.largest, min(frame.width, frame.height) / 2),
+            inset: pad, spread: spread, uneven: uneven, size: target.size)
         }
       }
     }

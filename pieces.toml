@@ -925,6 +925,7 @@ grow = [
   [8, "Keep a query's panic in its call, and follow deletions and broken links in dev. Three gaps for an app that brings its own Rust:"],
   [4, "`exact check` refuses `--stdin-as` without `--stdin`, so an editor never gets a result for a saved file in place of its buffer."],
   [3, "An app sends requests from app.ts on Linux and Windows: host/linux holds the sender and the worker that can end a request, host/linux/api chooses the Linux program for an app that sends and checks its module, host/windows/app connects both to the window, and cli adds the certificates that such a Linux package needs."],
+  [2, "Name the app.json setting that keeps an app with a module from running."],
   [8, "Info.plist keys of an app, with the ones Exact writes itself refused by name"],
 ]
 
@@ -1091,6 +1092,8 @@ grow = [
   [14, "The iOS build writes the passkey domain into the entitlements of an app that uses the package."],
   [7, "A video can float above other apps on iOS and macOS with the commands and events of the web, and apps without them link none of it."],
   [1, "The device table feeds the module grants of both Apple hosts, with a Bluetooth row, its background rule and a test for each host."],
+  [4, "The manifest of an iOS development host records that it links the native tab bar."],
+  [6, "Name the app.json setting that keeps an app with a module from running."],
   [38, "Info.plist keys of an app, with the ones Exact writes itself refused by name"],
 ]
 
@@ -2183,6 +2186,8 @@ grow = [
   [136, "A panel on iPhone, iPad and Mac opens beside the box that position-anchor names, follows it and moves to the button when the box leaves."],
   [59, "A bar button or a page button on iOS runs its action on a tap and opens a menu on a hold."],
   [4, "Info.plist keys of an app, with the ones Exact writes itself refused by name"],
+  [11, "A host tells commands apart by their number alone, and no build holds the commands of both hosts. So a test reads all numbers from the source, and each command names its own there."],
+  [3, "An iOS session can ask for soft scroll edges on all its lists and editors, and reuse and disposal give the system defaults back."],
 ]
 
 [[piece]]
@@ -3392,6 +3397,7 @@ grow = [
   [11, "The compiler and the terminal host decide by one rule whether two keyboard shortcuts are the same, whatever the order of the modifiers and the letter case."],
   [3, "Give navigation its own file in the engine's native rows. `native.rs` held 1,477 of the 1,500 lines that a file may have, and most changes to dialogs, menus or bars add to it."],
   [4, "Give media and the workspace table their own files in the native tables. `native_tables.rs` held 1,480 of the 1,500 lines that a file may have."],
+  [7, "Send dblclick to every element of a macOS window. macOS accepted `dblclick` outside a workspace list and never sent it, so one click could select a card but a double-click could not edit it."],
 ]
 
 [[piece]]
@@ -6564,6 +6570,8 @@ grow = [
   [210, "A macOS app that sets maxlength cuts typing, pastes, drops and committed compositions in its fields and text areas, and an iOS account app links the same limit as other iOS apps."],
   [47, "A shadow of a card that rounds only some of its corners follows each corner, instead of the largest radius for all four."],
   [27, "Info.plist keys of an app, with the ones Exact writes itself refused by name"],
+  [15, "An inset shadow falls on the padding box, so a highlight line on a bordered button or card is not hidden by the border."],
+  [69, "Send dblclick to every element of a macOS window. macOS accepted `dblclick` outside a workspace list and never sent it, so one click could select a card but a double-click could not edit it."],
 ]
 
 [[piece]]

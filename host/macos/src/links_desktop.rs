@@ -99,10 +99,17 @@ pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, sw
 }
 
 pub(crate) fn emit_workspace_links(selected: &SelectedPlan, swift: &mut String) {
-    hooks! { swift, selected.workspace_activation;
-        @MainActor "activateMacListRow(_ host: SessionView, _ target: ExactSceneTarget, _ event: NSEvent?)" =>
-            "if event?.clickCount == 2 { (host.workspaceStorage as? MacWorkspace)?.activateListRow(target) }";
+    hooks! { swift, selected.double_clicks;
+        @MainActor "postMacDoubleClick(_ host: SessionView, _ id: UInt32, _ generation: UInt32, _ event: NSEvent?)" =>
+            "if event?.clickCount == 2 { host.postDoubleClick(id, generation: generation) }";
+        // A captured release never reaches the view that the click went down in.
+        @MainActor "releaseMacDoubleClick(_ host: SessionView, _ event: NSEvent, from down: NSPoint)" =>
+            "if event.clickCount == 2 { host.contentHit(at: down)?.mouseUp(with: event) }";
+        // A text view takes the release itself while it tracks the selection.
+        @MainActor "passMacDoubleClick(_ text: NSView, _ event: NSEvent)" =>
+            "if event.clickCount == 2, let up = NSApp.currentEvent, up.type == .leftMouseUp { text.superview?.mouseUp(with: up) }";
     }
+    swift_sources!(swift; selected.double_clicks => [include_str!("../swift/DoubleClick.swift")]);
     hooks! { swift, selected.workspace || !selected.route_dividers.is_empty();
         @MainActor "syncMacWorkspace(_ host: SessionView, _ snapshot: Snapshot, _ whole: Bool, _ changed: Set<UInt32>, _ removed: [UInt32], _ revision: Revision)" =>
             ["{\n  host.routeDividers.sync(host, snapshot)\n  syncWorkspacePanes(host, snapshot, whole, changed, removed, revision)\n}"];

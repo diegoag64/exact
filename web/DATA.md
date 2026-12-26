@@ -315,7 +315,7 @@ for file in entry.files key=file.name:
 
 A button takes one row field as its action argument. Its label, `aria-expanded` and `disabled` can read state. Read a nested list directly from the row and key it by a field of its own items. Each item can show plain text from literals or its own fields. Keep handlers off the Markdown text and leave the outer list unfiltered and unwindowed. A precomputed row still requires a single unconditional Markdown text with constant properties.
 
-A client-routed page can read a transcript from a serving source, even with no buttons or editor. Use a resource gate to wait for startup. Keep event streams in a standalone entry. Snapshots, fragments and static page enumeration still exclude the live reader.
+A client-routed page can read a transcript from a serving source, even with no buttons or editor. Use a resource gate to wait for startup. An event stream needs an app without routes, or one whose pages are [documents of their own](AUTHORING.md#when-a-page-ships-script). There, each page that shows what the stream changes opens its own connection. Snapshots and fragments exclude both the live reader and event streams.
 
 The publisher includes the shared Rust reader only for a changing binding. The bundled server uses the recorded script digests and `'wasm-unsafe-eval'` on this page. On an external host use its recorded `reader_policies` header. If the reader is unavailable the original text stays visible. Links, images and values above 16 KiB or 512 pieces also stay literal. Use typed runs for feeds.
 

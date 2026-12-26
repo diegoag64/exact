@@ -733,6 +733,7 @@ fn macos_refusals(app: &Path, error: BuildError) -> Vec<Diagnostic> {
 }
 
 fn launch_refusal(app: &Path, error: exact_apple_tool::Failure) -> Diagnostic {
+    use exact_apple_stamp::classify::{module_supplies, NativeReason};
     use exact_diag::{Applicability, Fix};
     let exact_apple_tool::Failure::ResidentSwift {
         provider,
@@ -775,27 +776,29 @@ fn launch_refusal(app: &Path, error: exact_apple_tool::Failure) -> Diagnostic {
         .unwrap_or(Value::Null);
     let can_link = plan["module_link"] == true || plan["state"] == "prepared";
     let mut guidance = String::from("The prebuilt iOS development host cannot load this provider.");
-    let diagnostic = |message| {
+    let diagnostic = |message, actual| {
         Diagnostic::new(ids::DEV_REFUSED, message)
-            .actual(provider)
+            .actual(actual)
             .lost("The development launcher did not complete.")
     };
     if !can_link {
-        guidance.push_str(" The standalone build cannot link this app for the simulator.");
-        if let Some(reasons) = plan["native_reasons"].as_array() {
-            for reason in reasons {
-                if reason["kind"]
-                    .as_str()
-                    .is_some_and(|k| k.ends_with("_unsupported") || k == "native_source_file")
-                {
-                    if let Some(detail) = reason["detail"].as_str() {
-                        guidance.push(' ');
-                        guidance.push_str(detail);
-                    }
-                }
-            }
+        let reasons: Vec<NativeReason> =
+            serde_json::from_value(plan["native_reasons"].clone()).unwrap_or_default();
+        let mut blockers = reasons
+            .iter()
+            .filter(|r| !module_supplies(r, true, true))
+            .peekable();
+        let mut actual = provider;
+        if let Some(first) = blockers.peek() {
+            guidance = "The iOS development host cannot run this app with its own module.".into();
+            actual = first.key.clone().unwrap_or(actual);
+        } else {
+            guidance.push_str(" The standalone build cannot link this app for the simulator.");
         }
-        return diagnostic(guidance).fix(Fix::command(
+        for reason in blockers {
+            guidance.push_str(&format!(" {}.", reason.detail.trim_end_matches('.')));
+        }
+        return diagnostic(guidance, actual).fix(Fix::command(
             "Check the standalone simulator build",
             Applicability::None,
             inspect,
@@ -813,7 +816,7 @@ fn launch_refusal(app: &Path, error: exact_apple_tool::Failure) -> Diagnostic {
     }
     let command =
         |title, argv: &[&str]| Fix::command(title, Applicability::None, argv.iter().copied());
-    diagnostic(guidance)
+    diagnostic(guidance, provider)
         .fix(command("Build the standalone app", &build_argv))
         .fix(command(
             "Install the app",

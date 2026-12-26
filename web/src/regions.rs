@@ -38,7 +38,7 @@ use loader::*;
 use name_guards::*;
 pub(crate) use name_guards::{
     beside_documents, every_page_lists, has_live_view, one_page, own_view, route_candidates,
-    selection, skip_undrawn, unmatched_name_guard, LiveViews, NameGuards,
+    route_selections, selection, skip_undrawn, unmatched_name_guard, LiveViews, NameGuards,
 };
 
 type Files = BTreeMap<String, Vec<u8>>;

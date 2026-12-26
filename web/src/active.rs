@@ -153,6 +153,19 @@ pub(crate) fn writes_again(plan: &Plan) -> bool {
     })
 }
 
+/// Whether an action refreshes after a write or another refresh. The resource script takes one
+/// of them, so the page needs turns.
+pub(crate) fn refreshes_after(plan: &Plan) -> bool {
+    crate::regions::emitted_handlers(plan).any(|id| {
+        let code = plan.code(plan.action(plan.handler(id).action).body);
+        exact_plan::bytecode::instructions(code)
+            .flatten()
+            .filter(|op| matches!(op.op, Opcode::StoreSlot | Opcode::Refresh))
+            .skip(1)
+            .any(|op| op.op == Opcode::Refresh)
+    })
+}
+
 fn record_binding(plan: &Plan, node: u32, prop: PropId, census: &mut crate::census::Census) {
     for id in plan.node(NodesId(node)).bindings.iter() {
         let binding = plan.binding(id);

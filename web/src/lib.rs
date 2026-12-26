@@ -89,6 +89,7 @@ mod option_color;
 mod outbound;
 pub(crate) mod output;
 mod output_measure;
+mod page_data;
 pub use output_measure::{report_largest_page, Measure};
 mod offline;
 mod page_scroll;
@@ -521,16 +522,22 @@ fn prepare_inner(
     }
     let snapshot =
         snapshot::Snapshot::read(manifest.get("web"), app, &mut external_inputs, resolve)?;
-    if plan.facts.replies.enabled()
-        && (snapshot.is_some()
-            || options.fragment.is_some()
-            || (plan.router.is_some() || static_pages::has_static_pages(&plan))
-                && plan.facts.replies.has_streams())
-    {
+    if plan.facts.replies.enabled() && (snapshot.is_some() || options.fragment.is_some()) {
         return Err(invalid(
             "Live replies require a standalone web entry",
-            "Remove snapshots, fragments and routes from the live entry",
+            "Remove snapshots and fragments from the live entry",
         ));
+    }
+    if let Some(name) = plan.facts.replies.stream().map(|name| plan.str(name)) {
+        if routes::activated(&plan, false) {
+            let mut diagnostic = refusal(
+                diagnostic::STATIC,
+                &format!("The event stream `{name}` cannot stay connected while links replace the page"),
+                "Publish every route with `render=build`, and remove route parameters, queries, guards and `navigate` handlers. Or follow the stream in an app without routes",
+            );
+            diagnostic.range = provenance::declared(map, name, app).ok().flatten();
+            return Err(diagnostic.into());
+        }
     }
     plan.facts.drawings = drawing::Drawings::read(
         manifest.get("web_drawers"),
@@ -785,8 +792,7 @@ fn prepare_inner(
     let can_split = !matches!(cold_entries, ColdEntries::Full)
         && !client_shell
         && !plan.facts.replies.enabled();
-    let split_shell = client_shell && standalone && !options.development;
-    let cache_session = split_shell && !plan.facts.replies.enabled();
+    let cache_session = client_shell && standalone && !options.development;
     let full_documents =
         can_split && standalone && snapshot.is_none() && !routes::split::selected(&plan);
     let supports_regions = full_documents && !drawing::Drawings::any_surface(&plan);
@@ -821,7 +827,7 @@ fn prepare_inner(
     ) && !uses_sdui
         && can_split;
     let account = admission::auth::declared(&plan);
-    let split_shell = split_shell && snapshot.is_none() && !uses_sdui;
+    let split_shell = cache_session && snapshot.is_none() && !uses_sdui;
     census.data_regions = (full_documents || split_shell)
         && !account
         && drawing::Drawings::data_blockers(&plan).is_empty()
@@ -902,6 +908,9 @@ fn prepare_inner(
         baked_stack,
         control_paired_paint,
     };
+    if page_data::enabled(&plan, &shared) {
+        census.own_resources();
+    }
     let mut out = route_documents::Out {
         files,
         ..Default::default()

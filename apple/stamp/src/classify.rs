@@ -424,9 +424,6 @@ pub(crate) fn classify_and_compile(
         if exact_core_link::plan_uses_video(full) && !linked("exact/video", "video") {
             standalone("video_unsupported", "video playback");
         }
-        if exact_core_link::plan_uses_native_tab_bar(full) && !linked("exact/tab-bar", "tab-bar") {
-            standalone("tab_bar_unsupported", "UITabBarController support");
-        }
         let mut unsupported = |kind: &str, feature: &str| {
             let detail = format!(
                 "The host pack's {part} lacks {feature} support. Update the pack or build from source."
@@ -443,6 +440,10 @@ pub(crate) fn classify_and_compile(
                 || uses_any_prop(full, &[PropId::RespectsSystemMinimumLayoutMargins]))
         {
             unsupported("view_margins_unlinked", "UIKit margins");
+        }
+        let older = needs_link || host.engine != "interim";
+        if older && !host.native_tabs && exact_core_link::plan_uses_native_tab_bar(full) {
+            unsupported("tab_bar_unsupported", "UITabBarController");
         }
         if !host.system_bars && system_bars(full) {
             unsupported("system_bars_unlinked", "UIKit system bar");
@@ -723,8 +724,8 @@ fn classify_native_key(
             "world_unlinked",
             "build a standalone app on macOS to link the Rust game crates in `worlds`".into(),
         ),
-        "link" | "modules" | "launch" | "widgets" | "live_activities" | "shortcuts"
-        | "file_handlers" | "protocol_handlers" | "data" | "background_tasks"
+        "link" | "modules" | "launch" | "widgets" | "live_activities" | "protocol_handlers"
+        | "data" | "background_tasks"
             if list.is_some_and(Vec::is_empty) =>
         {
             return
@@ -821,18 +822,26 @@ fn module_link(
     {
         return false;
     }
-    reasons.iter().all(|r| match r.kind.as_str() {
-        "native_module_dir" => local && r.path.as_deref() == Some("modules"),
-        "manifest_native_binary" => match r.key.as_deref() {
-            Some("/grants" | "/protocol_handlers") => true,
+    let background = Some("/host/ios/backgroundModes");
+    reasons.iter().all(|r| {
+        module_supplies(r, local, app_code)
+            && (r.key.as_deref() != background
+                || local::ios_background_audio(manifest, packages.values().copied(), false)
+                    == Ok(true))
+    })
+}
+
+/// Whether a link with the module SDK can add what the template lacks. An SDK that cannot run
+/// `app.ts` adds a reason of its own.
+pub fn module_supplies(reason: &NativeReason, local: bool, app_code: bool) -> bool {
+    match reason.kind.as_str() {
+        "native_module_dir" => local && reason.path.as_deref() == Some("modules"),
+        "manifest_native_binary" => match reason.key.as_deref() {
+            Some("/grants" | "/protocol_handlers" | "/host/ios/backgroundModes") => true,
             Some("/apple" | "/config" | "/packages") => local,
-            Some("/host/ios/backgroundModes") => {
-                local::ios_background_audio(manifest, packages.values().copied(), false) == Ok(true)
-            }
             _ => false,
         },
         "native_views_unsupported" => local,
-        // An SDK that cannot run the code adds a reason of its own.
         "ibex_runtime_unlinked" | "app_data_source" => app_code,
         "surface_not_linked"
         | "associated_domains_unlinked"
@@ -840,7 +849,7 @@ fn module_link(
         | "clipboard_writer_unlinked"
         | "core_engine_unsupported" => true,
         _ => false,
-    })
+    }
 }
 
 pub fn unlinked_delivery(plan: &Plan) -> Option<(&'static str, &'static str)> {

@@ -1378,7 +1378,7 @@
     },
     "shortcuts": {
       "type": "array",
-      "description": "The Web App Manifest's shortcuts: the app icon's menu, fixed per binary (LLP 1133.023 D3). Each opens its url at the navigation root, which the app must have. iOS shows them as Home Screen quick actions, Android as static app shortcuts, Windows as jump list tasks, Linux as the desktop entry's actions, the Mac in the Dock menu, and a browser where it supports them. The app's own list, set by setAppShortcuts, follows these.",
+      "description": "The Web App Manifest's shortcuts: the app icon's menu, fixed per binary (LLP 1133.023 D3). Each opens its url at the navigation root, which the app must have. A browser shows them where it supports them. No native build uses them yet.",
       "items": {
         "type": "object",
         "required": [
@@ -1457,7 +1457,7 @@
           }
         }
       },
-      "x-ios-impact": "native-binary"
+      "x-ios-impact": "metadata-only"
     },
     "intents": {
       "type": "object",
@@ -1566,7 +1566,7 @@
     },
     "file_handlers": {
       "type": "array",
-      "description": "The W3C Web App Manifest's file handling declaration: what this app opens. The Apple bake derives `CFBundleDocumentTypes` from it (LLP 1033 D1), and a browser reads the same key.",
+      "description": "The W3C Web App Manifest's file handling declaration: what this app opens. A browser reads it. No native build uses it yet.",
       "items": {
         "type": "object",
         "required": [
@@ -1592,7 +1592,7 @@
         },
         "additionalProperties": false
       },
-      "x-ios-impact": "native-binary"
+      "x-ios-impact": "metadata-only"
     },
     "share_target": {
       "type": "object",

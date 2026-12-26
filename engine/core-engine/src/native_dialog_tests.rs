@@ -988,18 +988,20 @@ fn resizing_a_window_keeps_dialog_rows_in_place() {
       column id="menu" popover="auto" testId="menu" width=100%:
         text "Draft"
         button "Close" popovertarget="menu" popovertargetaction="hide"
-      dialog id="settings":
+      dialog id="settings" testId="settings" width=100%:
         text "Settings"
 {}
 "#,
         "      text \"retained\"\n".repeat(32)
     ));
-    let menu = host.node("menu");
+    let [menu, settings] = ["menu", "settings"].map(|id| host.node(id));
     let before = host.engine.table_work().unwrap();
     host.apply(&Op::Resize(460.));
     assert!(host.apply(&Op::Present).starts_with("taken"));
     let after = host.engine.table_work().unwrap();
-    assert_eq!(host.scene.item(menu).unwrap().node.width, 460.);
+    for node in [menu, settings] {
+        assert_eq!(host.scene.item(node).unwrap().node.width, 460.);
+    }
     let bytes = after.bytes_copied - before.bytes_copied;
     assert_eq!(after.sites_projected - before.sites_projected, 5);
     crate::work_tests::in_place_equals_rebuild(&mut host.engine);

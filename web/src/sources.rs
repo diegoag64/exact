@@ -1146,9 +1146,10 @@ pub(crate) fn keyed(plan: &Plan) -> bool {
             let local = plan
                 .module_named(plan.str(row.source))
                 .is_some_and(|m| plan.str(m.package).starts_with("local/"));
-            // A routed session already compares each request. A router that emits no
-            // session leaves a local read to its own argument signature.
-            if plan.router.is_some() && (!local || crate::routes::enabled(plan)) {
+            // A routed session already compares each request. A page that emits no
+            // session leaves a read to its own argument signature.
+            let session = crate::routes::enabled(plan) || !local && plan.facts.development;
+            if plan.router.is_some() && session {
                 return false;
             }
             if local {
@@ -1172,7 +1173,10 @@ pub(crate) fn keyed(plan: &Plan) -> bool {
             let literal_url = !carried(plan, fetch) && plan.str(fetch.body).is_empty();
             row.args.iter().any(|arg| {
                 let code = plan.arg(arg).expr;
-                changes(plan, code) || literal_url && crate::active::reads_state(plan, code)
+                changes(plan, code)
+                    || literal_url
+                        && !crate::active::access(plan, code, exact_plan::Opcode::LoadSlot)
+                            .is_empty()
             })
         })
     })

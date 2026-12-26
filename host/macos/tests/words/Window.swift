@@ -238,7 +238,7 @@ extension ExactMacAppDelegate {
     precondition(table.clickedRow == -1 && table.selectedRow == 0)
     precondition(table.sendAction(table.doubleAction, to: table.target))
     let rookID = id("word-rook")
-    host.activateWorkspaceRow(rookID, generation: host.snapshot!.node(rookID)!.generation &+ 1)
+    host.postDoubleClick(rookID, generation: host.snapshot!.node(rookID)!.generation &+ 1)
     settle()
     edits("1/rook/new/true/1")
     func key(_ text: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {

@@ -274,17 +274,8 @@ fn build_ios(
             format!("{prefix}: native binary required ({count} blocker(s))")
         };
         for reason in &classification.native_reasons {
-            if reason.kind == "video_setting_unsupported"
-                || (reason.kind == "svg_bake_refused"
-                    && reason.detail.contains(exact_vector::lower::SERIES_HINT))
-                || (matches!(
-                    reason.kind.as_str(),
-                    "core_engine_unsupported" | "uikit_style_unsupported"
-                ) && reason.detail.contains(contract::percentages::HINT))
-            {
-                summary.push('\n');
-                summary.push_str(&reason.detail);
-            }
+            summary.push('\n');
+            summary.push_str(&reason.detail);
         }
         let mut outcome = Outcome::new(
             json!({

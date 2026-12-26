@@ -4,6 +4,7 @@ mod blank;
 pub(super) mod clipboard;
 mod dialog;
 mod disclosure;
+mod double_click;
 mod file_drop;
 mod interrupted;
 mod leaves;
@@ -958,7 +959,8 @@ pub(super) fn exercise_list_fixture(
         &workspace_root().join(out),
         &name,
         &format!("private let expectsWorker = {worker}\n{fixture}"),
-        matches!(case, "Protocol" | "VideoPicture"),
+        // A background window draws its dialogs inside itself.
+        matches!(case, "Protocol" | "VideoPicture" | "DoubleClick"),
     )
 }
 

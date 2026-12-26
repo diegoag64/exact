@@ -87,6 +87,78 @@ component App:
     assert!(html.contains("[data-exact-material=glass]"));
 }
 
+/// The document of a live reader or an editor carries a policy, also when it has no inline
+/// script. The editor's small page keeps early presses, because it is painted before its file
+/// arrives.
+#[test]
+fn seeded_client_shell_with_live_markdown_names_its_script_under_its_policy() {
+    let lines: String = (0usize..600)
+        .map(|n| {
+            let text = crate::chunk_api::digest(&n.to_le_bytes());
+            format!("      text \"{text}\"\n")
+        })
+        .collect();
+    let reader = r#"
+type Reply = { text: string }
+source answer() -> Reply:
+  url "https://feed.example/answer"
+component App:
+  state n = 0
+  state asked = false
+  resource reply = answer() when asked as shape Reply else empty()
+  action ask:
+    asked = true
+  action add:
+    n = n + 1
+  view:
+    column:
+      button `Add ${n}` press=add
+      button "Ask" press=ask
+      text reply.text markup="markdown"
+"#;
+    let editor = r#"
+component App:
+  state n = 0
+  state draft = ""
+  action add:
+    n = n + 1
+  action edit(v: string):
+    draft = v
+  view:
+    column:
+      button `Add ${n}` press=add
+      textarea value=draft input=edit markup="markdown" aria-label="Draft"
+"#;
+    for (app, lines, queue) in [(reader, lines.as_str(), false), (editor, "", true)] {
+        let source = format!("routes nav:\n  home \"/\"\n    item \"/items/:id\"\n{app}{lines}");
+        let (_temp, mut request) = regressions_tests::fixture(&source);
+        request.development = false;
+        std::fs::write(
+            request.app.join("app.json"),
+            r#"{"app":{"id":"dev.exact.test","name":"Test"},"web_live_markdown":true,"web_routes":{"client_shell":true}}"#,
+        )
+        .unwrap();
+        let site = prepare(&request).unwrap();
+        let session = |(name, _): &(&String, _)| name.starts_with("assets/session.");
+        let (path, script) = site.files.iter().find(session).unwrap();
+        let integrity = crate::chunk_api::inline_digest(script);
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert!(html.contains(&format!(
+            r#"<script src="/{path}" integrity="sha256-{integrity}"></script>"#
+        )));
+        assert_eq!(html.contains("const q=r._log=[];"), queue);
+        let script = std::str::from_utf8(script).unwrap();
+        assert_eq!(script.contains("function drain("), queue);
+        let policies = site.reader_policies.unwrap().0;
+        let policy = policies["index.html"].as_str().expect("a policy");
+        assert!(policy.starts_with("script-src 'self' "), "{policy}");
+        let inline = html.matches("<script").count() - 1;
+        assert_eq!(policy.matches("'sha256-").count(), inline);
+        assert_eq!(inline, usize::from(queue));
+        assert!(!policy.contains(&integrity));
+    }
+}
+
 #[test]
 fn request_routes_preserve_the_full_session_from_entry() {
     let scalar = include_str!("../tests/routes/history-commits-scalar.contract");

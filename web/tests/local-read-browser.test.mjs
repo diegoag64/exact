@@ -236,6 +236,49 @@ component App:
   }
 }, 60000);
 
+test('the host requires the policy of a client shell whose only script is a file', async () => {
+  const app = mkdtempSync(join(tmpdir(), 'exact-shell-policy-')), out = join(app, 'site');
+  try {
+    writeFileSync(join(app, 'app.json'), JSON.stringify({app: {id: 'dev.exact.shell', name: 'Shell'}, name: 'Shell',
+      web_live_markdown: true, web_routes: {client_shell: true}}));
+    // This much markup keeps a page without an editor from recording early presses inline.
+    writeFileSync(join(app, 'app.contract'), `routes nav:
+  home "/"
+
+type Reply = { text: string }
+source answer() -> Reply:
+  url "https://feed.example/answer"
+
+component App:
+  state n = 0
+  state asked = false
+  resource reply = answer() when asked as shape Reply else empty()
+  action ask:
+    asked = true
+  action add:
+    n = n + 1
+  view:
+    column:
+      button \`Add \${n}\` press=add
+      button "Ask" press=ask
+      text reply.text markup="markdown"
+${Array.from({length: 600}, (_, line) => `      text "Line ${line}"`).join('\n')}
+`);
+    const built = Bun.spawnSync([webPublisher(process.env.EXACT_WEB_PUBLISHER), '--static-web', 'build', app, '--out', out, '--json']);
+    expect(built.exitCode, built.stdout.toString().slice(0, 1300)).toBe(0);
+    writeFileSync(out + '.json', built.stdout);
+    const record = JSON.parse(built.stdout);
+    const policy = record.result.reader_policies['index.html'];
+    expect(policy).toStartWith("script-src 'self' 'wasm-unsafe-eval';");
+    expect((await staticPublication(out)('/')).found.policy).toBe(policy);
+    delete record.result.reader_policies['index.html'];
+    writeFileSync(out + '.json', JSON.stringify(record));
+    expect(() => staticPublication(out)).toThrow('Missing recorded policy for index.html');
+  } finally {
+    rmSync(app, {recursive: true, force: true});
+  }
+}, 30000);
+
 // Each observation waits for the test, so an answer or an error can come after its search is gone.
 const search = {
   'app.json': '{"app":{"id":"test.search","name":"Search"},"packages":["local/deck"]}',

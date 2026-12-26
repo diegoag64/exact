@@ -1210,15 +1210,15 @@ component App:
   }
 });
 
-test('a routed live reader does not enable event streams', () => {
+test('an app with a route session refuses an event stream', () => {
   const app = mkdtempSync(join(tmpdir(), 'exact-routed-stream-'));
   try {
     writeFileSync(join(app, 'app.json'), readFileSync(join(fixture, 'app.json')));
     const source = readFileSync(join(fixture, 'app.contract'), 'utf8');
-    writeFileSync(join(app, 'app.contract'), 'routes nav:\n  home "/"\n\n' + source);
+    writeFileSync(join(app, 'app.contract'), 'routes nav:\n  home "/"\n  reply "/:id"\n\n' + source);
     const checked = Bun.spawnSync([cli, 'check', 'web', 'app.contract', '--json'], {cwd: app});
     expect(checked.exitCode).toBe(1);
-    expect(checked.stdout.toString()).toContain('Live replies require a standalone web entry');
+    expect(checked.stdout.toString()).toContain('The event stream `event` cannot stay connected');
   } finally {
     rmSync(app, {recursive: true, force: true});
   }

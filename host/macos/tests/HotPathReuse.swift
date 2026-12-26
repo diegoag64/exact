@@ -1,3 +1,5 @@
+import Metal
+
 func macButtonFaceSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacButtonFaceSpec? {
   id == snapshot.accentButton ? MacButtonFaceSpec(style: .max) : nil
 }
@@ -419,10 +421,108 @@ final class ReferenceDrawShadowView: NSView {
   shadows.retire(1)
 }
 
+/// The picture that Core Animation shows, from the bottom row up.
+@MainActor private func renderedRGBA(_ view: NSView) -> [UInt8] {
+  let (w, h) = (Int(view.bounds.width), Int(view.bounds.height))
+  let device = MTLCreateSystemDefaultDevice()!
+  let format = MTLTextureDescriptor.texture2DDescriptor(
+    pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false)
+  (format.usage, format.storageMode) = ([.renderTarget, .shaderRead], .shared)
+  let texture = device.makeTexture(descriptor: format)!
+  let queue = device.makeCommandQueue()!
+  let renderer = CARenderer(
+    mtlTexture: texture, options: [kCARendererMetalCommandQueue: queue])
+  (renderer.layer, renderer.bounds) = (view.layer, view.bounds)
+  CATransaction.flush()
+  renderer.beginFrame(atTime: CACurrentMediaTime(), timeStamp: nil)
+  renderer.addUpdate(renderer.bounds)
+  renderer.render()
+  renderer.endFrame()
+  let fence = queue.makeCommandBuffer()!
+  fence.commit()
+  fence.waitUntilCompleted()
+  var bytes = [UInt8](repeating: 0, count: w * h * 4)
+  texture.getBytes(
+    &bytes, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+  return bytes
+}
+
+/// An inset shadow starts inside the border of its box. The letters are Chromium's pixels from the
+/// top, bottom and left edges and at two points of the top left corner's diagonal: blue border, red
+/// shadow at half opacity, white box.
+@MainActor private func checkInsetsInsideBorders() {
+  let blue: UInt32 = 0x0000_ffff
+  func paint(_ edge: Float, _ top: Float, _ low: Float) -> ExactScenePaint {
+    ExactScenePaint(
+      background_light: 0xffff_ffff, top: edge, right: edge, bottom: 3, left: edge,
+      top_light: blue, right_light: blue, bottom_light: blue, left_light: blue,
+      top_left_x: top, top_left_y: top, top_right_x: top, top_right_y: top,
+      bottom_right_x: low, bottom_right_y: low, bottom_left_x: low, bottom_left_y: low)
+  }
+  let line = ["BBBrwww", "BBBwwww", "BBBwwww", "ww"]
+  let ring = ["BBBrrww", "BBBrrww", "BBBrrww"]
+  let open = (["rwwwwww", "BBBwwww", "wwwwwww", "ww"], ["rrwwwww", "BBBrrww", "rrwwwww", "ww"])
+  let boxes = [
+    ("square", paint(3, 0, 0), line, ring + ["ww"]),
+    ("half round", paint(3, 8, 0), line, ring + ["rw"]),
+    ("round", paint(3, 8, 8), line, ring + ["rw"]),
+    ("underlined", paint(0, 8, 8), open.0, open.1),
+  ]
+  let host = SessionView(frame: NSRect(x: 0, y: 0, width: 80, height: 60))
+  host.wantsLayer = true
+  host.layer!.backgroundColor = packedCGColor(0xffff_ffff)
+  let box = SceneBoxView(nodeId: 1, frame: NSRect(x: 10, y: 10, width: 60, height: 40))
+  host.addSubview(box)
+  let (snap, shadows) = (Snapshot(), MacBoxShadowHost())
+  snap.shadows = [1]
+  func check(_ name: String, _ paint: ExactScenePaint, _ wire: String, _ want: [String]) {
+    box.paint = paint
+    (snap.wire, snap.paints[1]) = (wire, paint)
+    shadows.sync(box, 1, snap, host)
+    box.updateLayer()
+    let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+    host.cacheDisplay(in: host.bounds, to: rep)
+    let scale = rep.pixelsWide / 80
+    let screen = renderedRGBA(host)
+    func cached(_ x: Int, _ y: Int) -> [Int] {
+      let ink = rep.colorAt(x: x * scale, y: y * scale)!
+      return [ink.redComponent, ink.greenComponent, ink.blueComponent].map { Int($0 * 255) }
+    }
+    func shown(_ x: Int, _ y: Int) -> [Int] {
+      (0..<3).map { Int(screen[((59 - y) * 80 + x) * 4 + $0]) }
+    }
+    for (way, at) in [("picture", cached), ("screen", shown)] {
+      func letters(_ steps: Range<Int>, _ point: (Int) -> (Int, Int)) -> String {
+        steps.map { step in
+          let (x, y) = point(step)
+          let c = at(x + 10, y + 10)
+          if c[2] > 200 && max(c[0], c[1]) < 60 { return "B" }
+          if c.min()! > 230 { return "w" }
+          return c[0] > 200 && abs(c[1] - 127) < 24 && abs(c[2] - 127) < 24 ? "r" : "?"
+        }.joined()
+      }
+      let got = [
+        letters(0..<7) { (30, $0) }, letters(0..<7) { (30, 39 - $0) },
+        letters(0..<7) { ($0, 20) }, letters(5..<7) { ($0, $0) },
+      ]
+      precondition(got == want, "\(way) of a \(name): \(got), not \(want)")
+    }
+  }
+  // A box that clips draws its border on another layer. Only the edges differ between the last two.
+  for clips in [false, true] {
+    box.layer!.masksToBounds = clips
+    let kind = clips ? "box that clips" : "box"
+    for (name, paint, line, _) in boxes { check("\(name) \(kind)", paint, hairWire, line) }
+    for (name, paint, _, ring) in boxes { check("\(name) \(kind)", paint, ringWire, ring) }
+  }
+  shadows.retire(1)
+}
+
 @MainActor private func checkOuterShadows() {
   checkSharpInsets()
   checkSoftInsets()
   checkUnevenCorners()
+  checkInsetsInsideBorders()
   func pixels(_ x: CGFloat, _ y: CGFloat) -> Data {
     let image = MacOuterShadowView.Raster(
       color: 20, offset: CGSize(width: x, height: y), blur: 2, corner: 6, inset: 12, spread: 0,

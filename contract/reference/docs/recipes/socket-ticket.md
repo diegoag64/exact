@@ -119,4 +119,5 @@ on the server and redact it from logs.
 
 `exact check web` and release builds require `wss:`. To test a loopback
 server over `ws:`, use `exact --static-web build . --dev --out dist` with
-a matching grant. These declarations require a standalone web entry.
+a matching grant. A page with these declarations
+cannot be a fragment or use snapshots, and its app cannot use client navigation.
