@@ -1117,7 +1117,8 @@ fn a_self_moving_inset_warns_on_the_refused_turn() {
         Some("layout.unstable-insets")
     );
     let warning = crate::turn_warning(&session.engine, index).unwrap();
-    assert!(warning.starts_with("show refused."));
+    let named = "turn CommitRefused. Action `show` refused because of layout.unstable-insets";
+    assert!(warning.starts_with(named), "{warning}");
     assert!(warning.contains("inset") && warning.contains("padding"));
 }
 

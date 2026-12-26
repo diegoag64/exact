@@ -11,13 +11,11 @@ struct Reveal {
     command: String,
     held: Vec<Value>,
     around: Around,
-    row: Option<RowPlace>,
-    /// Whether its host has set off for the row.
-    began: bool,
+    row: Option<ListRow>,
 }
 
-/// A row's list, its identity there and its top.
-pub(super) type RowPlace = (SlotId, Rc<str>, f64);
+/// A row's list and its identity there.
+pub(super) type ListRow = (SlotId, Rc<str>);
 
 #[derive(Default)]
 pub(super) struct Waiting {
@@ -35,7 +33,6 @@ impl Waiting {
             held,
             around,
             row: None,
-            began: false,
         });
         self.last
     }
@@ -45,13 +42,12 @@ impl Waiting {
 pub type RevealAction = (ActionsId, Result<Vec<SlotsId>, ActionError>);
 
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
-    /// Note the row of a windowed list that a reveal goes to and where it stands, first when the
-    /// app asks and again when the host sets off for it.
-    pub fn aim_reveal(&mut self, ticket: u32, row: SlotId, began: bool) {
-        let place = self.row_place(row);
+    /// Note the row of a windowed list that a reveal goes to, until the host sets off for it.
+    pub fn aim_reveal(&mut self, ticket: u32, row: Option<SlotId>) {
+        let row = row.and_then(|row| self.list_row(row));
         let waiting = self.state.as_mut().map(|s| &mut s.reveals.reveals);
         if let Some(reveal) = waiting.and_then(|w| w.iter_mut().find(|r| r.ticket == ticket)) {
-            (reveal.row, reveal.began) = (place, began);
+            reveal.row = row;
         }
     }
 
@@ -68,17 +64,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let at = waiting.iter().position(|r| u64::from(r.ticket) == ticket)?;
         let reveal = waiting.remove(at);
         let action = self.plan.reveal_action(&reveal.command)?;
-        // The host went to where the row stood. Whether the row still stands there.
-        let stands = reveal.row.map(|(list, key, top): RowPlace| {
-            let at = self.list_item_top(list, &key)??;
-            Some((at - top).abs() < 1.)
-        });
-        let outcome = match (outcome, stands) {
-            ("aimed", Some(Some(true))) => "arrived",
-            ("aimed", Some(Some(false))) => "interrupted",
-            ("aimed", _) | ("interrupted", Some(None)) => "removed",
+        let listed = |(list, key): ListRow| matches!(self.list_item_top(list, &key), Some(Some(_)));
+        let outcome = match outcome {
             // A later reveal took the list elsewhere before the host could set off.
-            ("removed", Some(Some(_))) if !reveal.began => "superseded",
+            "removed" if reveal.row.is_some_and(listed) => "superseded",
             _ => outcome,
         };
         let state = self.state.as_mut()?;

@@ -468,7 +468,7 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
         HostCommand::ScrollBy(node, deltas) => fixed(54..=56, node, &deltas),
         HostCommand::SetPageZoom(bits) => fixed(74..=75, bits as u32, &[(bits >> 32) as u32]),
         #[cfg(any(not(exact_core_product), exact_reveal_results))]
-        HostCommand::RevealTicket(ticket, target) => (kind_at(100..=102, target as u32), ticket),
+        HostCommand::RevealTicket(ticket, target) => (kind_at(100..=101, target as u32), ticket),
         #[cfg(any(not(exact_core_product), exact_audio_reports))]
         HostCommand::SeekMedia(node, bits) => {
             fixed(80..=82, node, &[bits as u32, (bits >> 32) as u32])

@@ -365,6 +365,16 @@ pub struct Effects {
     pub cancelled: Vec<Ticket>,
 }
 
+/// Why an authored test has no measurement.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unmeasured {
+    /// The app gives the box no such measurement now.
+    Absent(String),
+    /// The test ignores a construct that can change it, so only a host can answer.
+    Unknown(String),
+}
+
 /// One answer per op; a sync's refusal and a posted verdict are both `Verdict`.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -383,7 +393,7 @@ pub enum Answer {
     TestFailures(Result<Vec<TestFailure>, String>),
     Screen(Result<Vec<String>, String>),
     ImageNodes(Vec<u32>),
-    Layout(Result<Vec<f64>, String>),
+    Layout(Result<Vec<f64>, Unmeasured>),
     Named(Result<Vec<u32>, String>),
     TestName(Result<String, String>),
     TestFocus(Result<bool, String>),

@@ -933,6 +933,7 @@ pub(super) fn exercise_list_fixture(
     if case.starts_with("Video") {
         fs::create_dir(dir.join("assets")).unwrap();
         fs::write(dir.join("assets/clip.mp4"), include_bytes!("clip.mp4")).unwrap();
+        fs::write(dir.join("assets/broken.mp4"), "no film").unwrap();
     }
     let mut manifest = serde_json::json!({
         "lang": language,

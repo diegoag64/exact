@@ -28,6 +28,8 @@ mod platform;
 mod recipes;
 #[path = "table/reference.rs"]
 mod reference;
+#[path = "table/replies.rs"]
+mod replies;
 #[path = "table/signing.rs"]
 mod signing;
 #[path = "table/states.rs"]

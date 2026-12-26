@@ -9,16 +9,27 @@ pub(super) fn prepare_style(
     paint: bool,
     at: crate::Mounted<'_>,
 ) -> Result<Box<dyn crate::BoundStyle>, String> {
-    links
-        .styles
-        .ok_or("link the computed style")?
-        .prepare(plan, binding, paint, Some(at), links.style_column)
-        .ok_or_else(|| {
-            format!(
-                "unrepresented style alternative for {}",
-                crate::binding_name(binding)
-            )
-        })
+    let bound = links.styles.ok_or("link the computed style")?.prepare(
+        plan,
+        binding,
+        paint,
+        Some(at),
+        links.style_column,
+    );
+    #[cfg(not(exact_core_product))]
+    if let Some(columns) = links.columns.filter(|columns| columns.lenient) {
+        return Ok(Box::new(crate::authored::Lenient {
+            columns,
+            style: binding.id,
+            bound,
+        }));
+    }
+    bound.ok_or_else(|| {
+        format!(
+            "unrepresented style alternative for {}",
+            crate::binding_name(binding)
+        )
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -107,6 +118,9 @@ pub(super) fn boot_admitted<const DATA: bool, const SELECT: u32, const CARRY: bo
         Default::default()
     };
     let stateful_flag = needs_session(p, used, links.opcodes);
+    // The column that carries `visibility` is a session's.
+    #[cfg(not(exact_core_product))]
+    let stateful_flag = stateful_flag || links.authored() && crate::visibility::selected(used);
     if SELECT & crate::MOUNTED_STYLE != 0 && links.mounts_scene() {
         session.styles = crate::baked::mount_operands(&session.plan, links, stateful_flag);
         if let Some(paint) = session.styles.as_ref().and_then(|s| s.paint()) {
@@ -844,9 +858,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                         value.as_ref(),
                         Some(&mut journal),
                     ) {
-                        if !(links.property_mask & crate::CONTROLS != 0
-                            && matches!(err, CoreFault::MalformedStyle))
-                        {
+                        // Nothing was written, so the style has its initial value.
+                        let keeps = links.property_mask & crate::CONTROLS != 0
+                            || links.columns.is_some_and(crate::ColumnLink::lenient);
+                        if !(keeps && matches!(err, CoreFault::MalformedStyle)) {
                             return Err(err);
                         }
                     }

@@ -1076,6 +1076,9 @@ impl List {
                 if let Some(row) = self.passed.filter(|_| tall::ROWS) {
                     index.cover(&mut window, row..row + 1);
                 }
+                if let Some(row) = self.goal(&index) {
+                    index.cover(&mut window, row..row + 1);
+                }
                 let bands = self.deferred_bands(&index, port).map_err(corrupt)?;
                 let [host, shown, other] = bands.map(|band| index.cover(&mut window, band));
                 (window.segments, [window.overscan, host, shown, other])

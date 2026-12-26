@@ -223,6 +223,15 @@ func openKeyboardMinY(in host: UIView) -> CGFloat? {
   dockedKeyboardFrame(in: host)?.minY
 }
 
+/// How much of a sheet's page the docked keyboard covers. UIKit keeps the page's own height.
+@MainActor
+func sheetKeyboardDepth(_ view: SessionView, _ page: CGRect, in content: UIView?) -> CGFloat {
+  guard !keepsViewportHeight(view), !readsKeyboardHeight(view), let host = view.superview,
+    let content, content.window === host.window, let keys = dockedKeyboardFrame(in: host)
+  else { return 0 }
+  return min(page.height - 1, max(0, page.maxY - content.convert(keys, from: host).minY))
+}
+
 @MainActor private func observeWallClock(_: some UIViewController) {}
 @MainActor private func observeFrameHealth(_: some UIView) {}
 @MainActor private func refreshWallClock(_: some UIViewController) {}
@@ -276,6 +285,7 @@ class ScreenController: WindowScreen {
     prepareKeyboardHost(self)
     let area = keyboardAdjustedArea(view.safeAreaLayoutGuide.layoutFrame)
     guard area.width > 0 && area.height > 0 else { return }
+    sessions.forEach { scheduleModalBoundsSyncHook($0) }
     // Every later layout carries the platform's size, safe area and text size to the sessions.
     guard sessions.isEmpty else {
       #if VIEWPORT
@@ -583,6 +593,8 @@ class ScreenController: WindowScreen {
     #if NAVIGATION
       override func didMoveToWindow() {
         super.didMoveToWindow()
+        // A page shown again at its old size has no layout of its own. Its bar can be another.
+        if window != nil { setNeedsLayout() }
         guard window == nil, let host,
           let nav = (next as? UIViewController)?.navigationController,
           let group = host.modals.group(of: nav),
@@ -604,7 +616,10 @@ class ScreenController: WindowScreen {
 
       override func layoutSubviews() {
         super.layoutSubviews()
-        if let host { sceneContentDidLayoutHook(host, self) }
+        guard let host else { return }
+        sceneContentDidLayoutHook(host, self)
+        // Another title or page can change the bar alone. What stands below the page ends with it.
+        if host.contentRect.size != host.viewport { host.setNeedsLayout() }
       }
       // UIKit can move a bar after it has laid out the page.
       override func layoutMarginsDidChange() {
@@ -656,6 +671,8 @@ private func rowAccessElement<T: UIView, N>(_: T, _: N, _ parent: UIView) -> UIA
 private func applyWindowAccent(_: some UIView) {}
 private func sceneContentDidLayoutHook(_: some UIView, _: UIView) {}
 private func keepsViewportHeight(_: some UIView) -> Bool { false }
+@MainActor private func readsKeyboardHeight(_: some UIView) -> Bool { false }
+private func scheduleModalBoundsSyncHook(_: some UIView) {}
 private func installIbexCarrier<S: UIViewController, V: UIView>(_: S, _: V) {}
 private func usesOwnerViewport(_: some UIView) -> Bool { false }
 private func prepareKeyboardHost<S: UIViewController>(_: S) {}

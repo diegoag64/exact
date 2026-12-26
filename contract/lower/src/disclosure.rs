@@ -31,13 +31,41 @@ fn attr(name: &str, value: Expr, span: Span) -> Attr {
     }
 }
 
+/// Whether the platform draws the indicator after the label, at the far edge.
+fn trails(host: Option<&str>) -> bool {
+    host == Some("ios")
+}
+
 /// The platform's indicator: a chevron that points along the line and turns down when the
 /// content shows. The symbol mirrors by writing direction. As in a browser, a summary that its
-/// author lays out with `display` shows none. AppKit's form draws the same symbol at this size,
-/// and its label starts 2 points after it, closer than the `gap` that the row sets.
-fn indicator(open: &Expr, gap: f64, span: Span, instance: u32) -> Node {
+/// author lays out with `display` shows none.
+fn indicator(host: Option<&str>, open: &Expr, gap: f64, span: Span, instance: u32) -> Node {
     let word = |s: &str| Expr::Str(s.into(), span);
     let number = |name: &str, value| attr(name, Expr::Number(value, span), span);
+    let mut attrs = vec![
+        attr("alt", word(""), span),
+        attr("object-fit", word("contain"), span),
+        number("flex-shrink", 0.0),
+        number("font-weight", 600.0),
+    ];
+    attrs.extend(if trails(host) {
+        // UICellAccessory.outlineDisclosure: a cell's chevron in the secondary colour.
+        vec![
+            attr("width", word("0.82em"), span),
+            attr("height", word("0.82em"), span),
+            attr("margin-inline-start", word("auto"), span),
+            attr("color", word("-exact-secondary-label"), span),
+        ]
+    } else {
+        // AppKit's form: the label starts 2 points after the symbol, closer than the row's `gap`.
+        vec![
+            number("width", 11.0),
+            number("height", 11.0),
+            number("font-size", 10.0),
+            number("margin-inline-end", 2.0 - gap),
+            attr("color", word("-exact-tertiary-label"), span),
+        ]
+    });
     let symbol = Expr::Ternary(
         Box::new(open.clone()),
         Box::new(word("symbol:sf/chevron.down")),
@@ -47,17 +75,7 @@ fn indicator(open: &Expr, gap: f64, span: Span, instance: u32) -> Node {
     Node::Element {
         tag: "image".into(),
         positional: vec![symbol],
-        attrs: vec![
-            attr("alt", word(""), span),
-            number("width", 11.0),
-            number("height", 11.0),
-            number("font-size", 10.0),
-            number("font-weight", 600.0),
-            number("margin-inline-end", 2.0 - gap),
-            attr("object-fit", word("contain"), span),
-            number("flex-shrink", 0.0),
-            attr("color", word("-exact-tertiary-label"), span),
-        ],
+        attrs,
         children: Vec::new(),
         span,
         instance,
@@ -96,7 +114,7 @@ impl Lowerer<'_> {
         }
         let host = self.cx.shortcut_platform;
         if self.profile == Profile::Terminal
-            || host.is_some_and(|host| !matches!(host, "web" | "macos"))
+            || host.is_some_and(|host| !matches!(host, "web" | "macos" | "ios"))
         {
             return refuse(
                 "This host has no `details`. Keep `open` in state, toggle it from a `button` with `aria-expanded=open`, show the content `if open`, and call `focus(\"id\")` for the button when it closes.".into(),
@@ -195,7 +213,9 @@ impl Lowerer<'_> {
                 let drawn = host.is_some_and(|h| h != "web") && !laid_out;
                 let gap = grouped::summary(attrs, drawn, span);
                 if drawn {
-                    children.insert(0, indicator(&open.value, gap, open.span, instance));
+                    let chevron = indicator(host, &open.value, gap, open.span, instance);
+                    let at = if trails(host) { children.len() } else { 0 };
+                    children.insert(at, chevron);
                 }
             }
             let word = |s: &str| Box::new(Expr::Str(s.into(), span));

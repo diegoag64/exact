@@ -374,6 +374,56 @@ fn a_tap_beside_an_action_sheet_runs_close() -> Result<()> {
 }
 
 #[test]
+#[ignore = "answers a module's screen through XCTest after a press that opens or closes a dialog"]
+fn a_question_is_in_front_of_the_dialogs_of_its_press() -> Result<()> {
+    let tmp = tempfile::tempdir_in(root().join("target")).map_err(|e| e.to_string())?;
+    let (app, module) = (tmp.path(), tmp.path().join("modules/cropper"));
+    let badge = root().join("apps/badge");
+    let tests = root().join("apple/tool/tests");
+    fs::create_dir_all(module.join("ios")).map_err(|e| e.to_string())?;
+    for (from, to) in [
+        (badge.join("app.json"), app.join("app.json")),
+        (
+            badge.join("modules/cropper/module.contract"),
+            module.join("module.contract"),
+        ),
+        (
+            tests.join("navigation/Cropper.swift"),
+            module.join("ios/Cropper.swift"),
+        ),
+        (
+            tests.join("alerts/question.contract"),
+            app.join("app.contract"),
+        ),
+    ] {
+        fs::copy(from, to).map_err(|e| e.to_string())?;
+    }
+    let product = build::build_path(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "apple-alerts",
+        &app.join("app.contract"),
+        true,
+    )?;
+    let mut device =
+        Simulator::named_for_automation(&format!("alert-question-{}", std::process::id()))?;
+    let result = device.install(&product).and_then(|()| {
+        observer::observe(
+            &device.id,
+            tmp.path(),
+            &include_str!("alerts/Question.swift").replace("BUNDLE_ID", &product.identifier),
+            "Question",
+        )
+    });
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
+#[test]
 #[ignore = "drives alert actions and presentation waits through the real CLI on its own simulator"]
 fn resident_alert_press_show_and_presented_wait() -> Result<()> {
     use serde_json::{json, Value};

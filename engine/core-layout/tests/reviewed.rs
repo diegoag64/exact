@@ -15,8 +15,6 @@ use std::{cell::RefCell, rc::Rc};
 
 #[path = "reviewed/grid_templates.rs"]
 mod grid_templates;
-#[path = "reviewed/refused_box.rs"]
-mod refused_box;
 
 fn site(rules: &[(StylePropId, StyleValue)]) -> StyleSite {
     let rules: Vec<_> = rules
@@ -1276,6 +1274,22 @@ fn tier2_reveals_a_button_with_sized_labels() {
           column width="100%" align-items="flex-start":
             text "Item"
             text "A long note" width="50%" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="note"
+        button width="100%" appearance="none":
+          row gap=8 align-items="center" width="100%":
+            column flex=1 min-width=0 align-items="flex-start":
+              text "Name"
+              text "from a branch with a long name" width="100%" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="from"
+            view width=22 height=10
+        row align-items="baseline":
+          view testId="shifted-item":
+            button appearance="none" display="flex" position="relative" top=4 overflow="hidden" testId="shifted":
+              text "Shifted"
+          text "A" padding-top=10 testId="shifted-beside"
+        row align-items="baseline":
+          view testId="still-item":
+            button appearance="none" display="flex" testId="still":
+              text "Still"
+          text "A" padding-top=10 testId="still-beside"
 "#,
     )
     .unwrap();
@@ -1287,10 +1301,22 @@ fn tier2_reveals_a_button_with_sized_labels() {
     let tag = session.target("tag").unwrap();
     assert!(card.width > 0 && card.height > 0);
     let note = session.target("note").unwrap();
-    for (label, width) in [(tag, 18), (note, (390 - 2 * 12) / 2)] {
+    let from = session.target("from").unwrap();
+    let labels = [(tag, 18), (note, (390 - 2 * 12) / 2), (from, 390 - 8 - 22)];
+    for (label, width) in labels {
         assert_eq!(rect(session.core(), label).width, width * 64);
         assert!(session.core().glyph_lines(label).is_some());
     }
+    // The button stands below the padding of the text beside it. A shift moves it from there
+    // and leaves the row's baseline.
+    let y = |id| rect(session.core(), session.target(id).unwrap()).y;
+    let below = |button, item, beside| y(item) + y(button) - y(beside);
+    let still = below("still", "still-item", "still-beside");
+    assert_eq!(still, 10 * 64);
+    assert_eq!(
+        below("shifted", "shifted-item", "shifted-beside"),
+        still + 4 * 64
+    );
 }
 
 #[test]

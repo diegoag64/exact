@@ -18,6 +18,8 @@ mod holds;
 mod menus;
 #[path = "native_bar_identifiers/outlet.rs"]
 mod outlet;
+#[path = "native_bar_identifiers/pages.rs"]
+mod pages;
 #[path = "support/ui.rs"]
 mod ui;
 

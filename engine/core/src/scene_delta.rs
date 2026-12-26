@@ -21,7 +21,7 @@ mod encode;
 #[cfg(debug_assertions)]
 use core::cell::Cell;
 use core::{cell::RefCell, fmt};
-use directed::DirectedSet;
+use directed::{Members, NodeSets};
 use encode::TreeCursor;
 
 #[derive(Clone)]
@@ -467,7 +467,7 @@ pub struct ReaderProjection {
     positions: Option<Positions>,
     pub(crate) epoch: u64,
     nodes: Tree<TextNode>,
-    directed: Option<DirectedSet>,
+    sets: Option<NodeSets>,
     orders: crate::directory::Directory<ChildOrder>,
     /// The border paint and scroll bounds of each node whose record has either.
     extended: crate::directory::Directory<Extended>,
@@ -482,7 +482,7 @@ pub enum TextQuery<'a> {
 impl ReaderProjection {
     pub(crate) async fn drop_async(self) {
         self.nodes.drop_async().await;
-        drop(self.directed);
+        drop(self.sets);
         self.orders
             .drop_with_async(async |order| order.drop_async().await)
             .await;
@@ -493,16 +493,28 @@ impl ReaderProjection {
     pub(crate) fn reclaims(&self) -> u64 {
         self.nodes.pool.reclaims()
             + self.nodes.values.reclaims()
-            + self.directed.as_ref().map_or(0, DirectedSet::reclaims)
+            + self.sets.as_ref().map_or(0, NodeSets::reclaims)
     }
     pub fn child_order(&self, parent: SlotId) -> ChildOrder {
         self.orders.get(parent.bits()).cloned().unwrap_or_default()
     }
-    fn directed_slot(&self, slot: u32) -> bool {
-        self.directed.as_ref().is_some_and(|d| d.contains(slot))
+    fn is_member(&self, set: Members, slot: u32) -> bool {
+        self.sets.as_ref().is_some_and(|s| s.contains(set, slot))
     }
-    pub(crate) fn for_each_node(&self, f: impl FnMut(&TextNode) -> bool) -> bool {
-        self.nodes.for_each_while(f)
+    /// Visit the nodes that [`Properties::navigates`] accepts.
+    pub(crate) fn for_each_pane(&self, f: impl FnMut(&TextNode)) {
+        self.for_each_in(Members::Pane, f);
+    }
+    /// Visit the nodes with an `id`.
+    pub(crate) fn for_each_named(&self, f: impl FnMut(&TextNode)) {
+        self.for_each_in(Members::Named, f);
+    }
+    fn for_each_in(&self, set: Members, mut f: impl FnMut(&TextNode)) {
+        if let Some(sets) = &self.sets {
+            sets.for_each(set, |slot| {
+                self.nodes.at(slot, |h| f(&self.nodes.read_row(h)));
+            });
+        }
     }
     pub(crate) fn prior_row<R>(&self, id: SlotId, read: impl FnOnce(&TextNode) -> R) -> Option<R> {
         self.nodes.at(id.slot, |h| {
@@ -516,12 +528,27 @@ impl ReaderProjection {
         directed: bool,
         #[cfg(debug_assertions)] counts: &mut CoreCounters,
     ) -> Result<(), CoreFault> {
-        if self.directed.as_ref().is_some_and(|d| d.contains(id.slot)) == directed {
+        self.set_member(
+            Members::Directed,
+            id.slot,
+            directed,
+            #[cfg(debug_assertions)]
+            counts,
+        )
+    }
+    fn set_member(
+        &mut self,
+        set: Members,
+        slot: u32,
+        present: bool,
+        #[cfg(debug_assertions)] counts: &mut CoreCounters,
+    ) -> Result<(), CoreFault> {
+        if self.is_member(set, slot) == present {
             return Ok(());
         }
-        self.directed
+        self.sets
             .get_or_insert_with(Default::default)
-            .set(id.slot, directed)?;
+            .set(set, slot, present)?;
         #[cfg(debug_assertions)]
         {
             counts.directory_visits += 1;
@@ -690,6 +717,21 @@ impl ReaderProjection {
             self.nodes.at(slot, |h| h.read(|n| n.number))
         };
         let new_entry = node.as_ref().map(|n| (n.number, n.id));
+        let [pane, named] = node.as_ref().map_or([false; 2], |n| {
+            [
+                n.properties.navigates(),
+                n.properties.has_string(StringProperty::Id),
+            ]
+        });
+        for (set, present) in [(Members::Pane, pane), (Members::Named, named)] {
+            self.set_member(
+                set,
+                slot,
+                present,
+                #[cfg(debug_assertions)]
+                counts,
+            )?;
+        }
         let row = node.map(|n| self.nodes.values.put(n)).transpose()?;
         #[cfg(not(debug_assertions))]
         let counts = ();
@@ -921,7 +963,7 @@ impl Pending {
             .map(|row| base.nodes.read_row(row))
             .filter(|node| node.id == id);
         let old_directed = if previous.is_none() {
-            old.is_some() && base.directed_slot(id.slot)
+            old.is_some() && base.is_member(Members::Directed, id.slot)
         } else {
             old.as_ref()
                 .is_some_and(|n| n.layout.is_some_and(|l| l.parent.is_some()))
@@ -1015,7 +1057,7 @@ impl SceneDelta {
                     NodeEdit::Updated(_) if !record.promoted => None,
                     _ => Some(ChildSplice {
                         index: self.head.nodes.rank(id.slot)
-                            - self.head.directed.as_ref().map_or(0, |t| t.rank(id.slot)),
+                            - self.head.sets.as_ref().map_or(0, |t| t.rank(id.slot)),
                         remove_count: u32::from(matches!(edit, NodeEdit::Removed(_))),
                         inserted: (record.promoted || matches!(edit, NodeEdit::Created(_)))
                             .then_some(id),
@@ -1063,17 +1105,13 @@ pub(crate) struct Scene {
 impl Scene {
     #[cfg(debug_assertions)]
     pub fn counters(&self, mut counters: CoreCounters) -> CoreCounters {
-        let directed = self
-            .reader
-            .directed
-            .as_ref()
-            .map_or(0, DirectedSet::row_reads);
+        let sets = self.reader.sets.as_ref().map_or(0, NodeSets::row_reads);
         let children = self
             .pending
             .children
             .as_ref()
             .map_or(0, |t| t.row_reads.get());
-        counters.reader_row_reads = self.reader.nodes.row_reads.get() + directed;
+        counters.reader_row_reads = self.reader.nodes.row_reads.get() + sets;
         counters.delta_row_reads = self.pending.edits.row_reads.get() + children;
         counters
     }
@@ -1155,8 +1193,8 @@ impl crate::CoreSession {
         }
         let reader = &self.scene.reader;
         reader.nodes.give_back();
-        if let Some(directed) = &reader.directed {
-            directed.give_back();
+        if let Some(sets) = &reader.sets {
+            sets.give_back();
         }
         self.texts.give_back();
         self.keyed.orders.give_back();

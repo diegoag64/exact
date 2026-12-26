@@ -112,7 +112,7 @@ fn a_host_without_the_element_names_what_to_write() {
         let path = std::path::Path::new("app.contract");
         contract::CompileSession::new().check_path_source_for_target(path, NOTE, Some(host))
     };
-    for host in ["ios", "linux", "android", "windows"] {
+    for host in ["linux", "android", "windows"] {
         let report = check(host);
         let refusal = &report.diagnostics[0].error;
         let instead = "a `button` with `aria-expanded=open`";
@@ -139,14 +139,14 @@ fn symbols(source: &str, host: &str) -> Result<[Option<String>; 2], String> {
     let mut r = Runner::boot(plan, NoData, kernel, Default::default(), "/").unwrap();
     let label = id(&r, "label");
     let shown = |r: &Runner<NoData>| {
-        let first = r
-            .kernel()
-            .node(label)
-            .unwrap()
-            .children()
-            .first()
-            .copied()?;
-        let image = r.kernel().node(first).unwrap();
+        let children = r.kernel().node(label).unwrap().children().to_vec();
+        // iOS draws it at the far edge.
+        let at = if host == "ios" {
+            children.last()
+        } else {
+            children.first()
+        };
+        let image = r.kernel().node(*at?).unwrap();
         image.props.str(PropId::ImageSource).map(str::to_owned)
     };
     let closed = shown(&r);
@@ -155,20 +155,22 @@ fn symbols(source: &str, host: &str) -> Result<[Option<String>; 2], String> {
 }
 
 #[test]
-fn a_mac_summary_shows_the_symbol_unless_its_author_lays_it_out() {
-    let chevrons = ["forward-chevron", "sf/chevron.down"].map(|s| Some(format!("symbol:{s}")));
-    assert_eq!(symbols(NOTE, "macos"), Ok(chevrons));
-    let laid_out = NOTE.replace("testId=\"label\"", "testId=\"label\" display=\"flex\"");
-    assert_eq!(symbols(&laid_out, "macos"), Ok([None, None]));
-    let styled = NOTE.replace("testId=\"label\"", "testId=\"label\" class=Bar");
-    let styled = styled + "\nstyle Bar\n  display = \"flex\"\n";
-    assert_eq!(symbols(&styled, "macos"), Ok([None, None]));
+fn an_apple_summary_shows_the_symbol_unless_its_author_lays_it_out() {
+    for host in ["macos", "ios"] {
+        let chevrons = ["forward-chevron", "sf/chevron.down"].map(|s| Some(format!("symbol:{s}")));
+        assert_eq!(symbols(NOTE, host), Ok(chevrons), "{host}");
+        let laid_out = NOTE.replace("testId=\"label\"", "testId=\"label\" display=\"flex\"");
+        assert_eq!(symbols(&laid_out, host), Ok([None, None]), "{host}");
+        let styled = NOTE.replace("testId=\"label\"", "testId=\"label\" class=Bar");
+        let styled = styled + "\nstyle Bar\n  display = \"flex\"\n";
+        assert_eq!(symbols(&styled, host), Ok([None, None]), "{host}");
+        // Only a browser can hold the state.
+        let unheld = NOTE.replace("open=expanded toggle=changed ", "");
+        let refusal = symbols(&unheld, host).unwrap_err();
+        let expected = "lower-details Only a browser keeps the state of a `details`.";
+        assert!(refusal.starts_with(expected), "{refusal}");
+    }
     assert_eq!(symbols(NOTE, "web"), Ok([None, None]));
-    // Only a browser can hold the state.
-    let unheld = NOTE.replace("open=expanded toggle=changed ", "");
-    let refusal = symbols(&unheld, "macos").unwrap_err();
-    let expected = "lower-details Only a browser keeps the state of a `details`.";
-    assert!(refusal.starts_with(expected), "{refusal}");
 }
 
 #[test]

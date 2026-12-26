@@ -33,8 +33,17 @@ func reorderCredit(_ host: SessionView, _ id: UInt32) -> UIEdgeInsets { .zero }
 
 final class HeldScroll: UIScrollView {
   var held = false
+  /// The host moves this view itself from the next smooth reveal on.
+  var drives = false
+  var driven = false
   override var isTracking: Bool { held }
+  override func setContentOffset(_ offset: CGPoint, animated: Bool) {
+    if animated, drives { driven = true }
+    super.setContentOffset(offset, animated: animated)
+  }
 }
+
+@MainActor func endRevealActive(_ scroll: UIScrollView) -> Bool { (scroll as! HeldScroll).driven }
 
 @MainActor final class SessionView: UIView {
   var snapshot: Snapshot? = Snapshot()
@@ -180,6 +189,34 @@ final class RevealScene: UIResponder, UIWindowSceneDelegate {
       host.answers.count == 1 && host.answers[0].hasPrefix("8 removed"),
       "a target that went away")
 
+    // The host stays with a target whose place can still change, also one less than a point away.
+    for (ticket, start) in [(UInt32(16), CGPoint.zero), (17, CGPoint(x: 600, y: 899.5))] {
+      reset()
+      outer.contentOffset.y = start.x
+      inner.contentOffset.y = start.y
+      inner.drives = true
+      host.send([(100, ticket), (smooth, 3)])
+      run { inner.contentOffset.y > 899.6 }
+      // A resting finger only holds the host's motion.
+      inner.held = true
+      run(0.5)
+      inner.held = false
+      run(0.5)
+      require(
+        host.answers.isEmpty && host.place == [600, 900], "an answer before the host was done")
+      (inner.drives, inner.driven) = (false, false)
+      expect(["\(ticket) arrived at [600, 900]"], "a motion of the host's own")
+    }
+
+    // The motion under way leads to another target.
+    reset()
+    outer.contentOffset.y = 600
+    inner.contentOffset.y = 900
+    inner.driven = true
+    host.send([(100, 18), (smooth, 3)])
+    expect(["18 unchanged at [600, 900]"], "a target in place during another motion")
+    inner.driven = false
+
     // Node 2 is the inner view itself, and node 3 the target.
     for hidden in [UInt32(2), 3] {
       reset()
@@ -192,14 +229,6 @@ final class RevealScene: UIResponder, UIWindowSceneDelegate {
         "a target that lost its box")
       host.snapshot?.hidden = nil
     }
-
-    // A list drops a distant row on the way. It mounts it again as another node.
-    reset()
-    host.send([(102, 13), (smooth, 3)])
-    run { inner.contentOffset.y > 100 }
-    let row = host.snapshot?.nodes.removeValue(forKey: 3)
-    expect(["13 aimed at [600, 900]"], "a row that its list dropped on the way")
-    host.snapshot?.nodes[3] = row
 
     reset()
     host.send([(100, 10), (smooth, 3)])

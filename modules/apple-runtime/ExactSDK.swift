@@ -70,6 +70,7 @@ public final class ExactSDKHost {
   private struct Request {
     let call: CallContext
     let live: () -> Bool
+    let wait: (() async -> Void)?
     var resolve: ((_ starting: Bool) -> ExactPresenter?)?
     var presenting = false
     var ownsPresentation: Bool { !presenting || resolve?(false) != nil }
@@ -109,16 +110,18 @@ public final class ExactSDKHost {
   #endif
   private var requests: [UInt64: Request] = [:]
   private var slots: [String: Slot] = [:]
+  private var waiting = false
   private var closed = false
 
   public init() { self.anchor = nil }
   public init(anchor: ExactNativeView) { self.anchor = anchor }
 
   public func begin(
-    _ call: CallContext, resolve: ((Bool) -> ExactPresenter?)? = nil, live: @escaping () -> Bool
+    _ call: CallContext, wait: (() async -> Void)? = nil,
+    resolve: ((Bool) -> ExactPresenter?)? = nil, live: @escaping () -> Bool
   ) {
     guard !closed, requests[call.requestId] == nil else { return }
-    requests[call.requestId] = Request(call: call, live: live, resolve: resolve)
+    requests[call.requestId] = Request(call: call, live: live, wait: wait, resolve: resolve)
   }
 
   public func ownsPresentation(_ ticket: UInt64) -> Bool {
@@ -171,6 +174,16 @@ public final class ExactSDKHost {
     if let grant, !request.grants.contains(grant) {
       throw ModuleCallError.grantDenied(capability: grant)
     }
+  }
+
+  /// The press of a call can also change which screen is in front. The first call waits for that.
+  fileprivate func waitForScreen(_ call: CallContext, module: ExactModuleContext) async throws {
+    guard let wait = requests[call.requestId]?.wait else { return }
+    guard !waiting else { throw ModuleCallError.busy(resource: "presentation") }
+    waiting = true
+    defer { waiting = false }
+    await wait()
+    try require(call, module: module)
   }
 
   fileprivate func reservePresenter(_ call: CallContext) throws -> (ExactPresenter, () -> Void) {
@@ -266,6 +279,7 @@ extension ExactModuleContext {
     start: @MainActor (ExactPresenter, ExactSDKReply<Value>) throws -> () -> Void
   ) async throws -> Value {
     let host = try sdk(call)
+    try await host.waitForScreen(call, module: self)
     let (presenter, release) = try host.reservePresenter(call)
     defer { release() }
     return try await host.run(call, module: self, key: "presentation") { reply in

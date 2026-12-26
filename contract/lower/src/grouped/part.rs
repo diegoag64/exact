@@ -47,6 +47,13 @@ impl Count {
     }
 }
 
+/// Whether `node` has a width and no text.
+fn artwork(node: &Node, class: ClassRows<'_>) -> bool {
+    matches!(node, Node::Element { attrs, .. }
+        if class.written(attrs).iter().any(|a| a.name == "width"))
+        && !cell::worded(node)
+}
+
 pub(super) fn part(child: &Node, at: Place<'_>, texts: &mut Count) -> Node {
     let Place {
         i,
@@ -270,6 +277,12 @@ pub(super) fn part(child: &Node, at: Place<'_>, texts: &mut Count) -> Node {
             )
         }
         ("column", _) if stack => cell::column(child, row_attrs, class),
+        // Artwork before the title keeps the width its author gave it, as a symbol does.
+        ("row" | "column" | "view" | "image", _)
+            if i < last && matches!(texts, Count::Known(0)) && artwork(child, class) =>
+        {
+            with(child, vec![n("flex-shrink", 0.0, at)])
+        }
         // A column around the title's one text is the title, as a stack of lines is: a text
         // after it is the value at the far edge, not a second title sharing the row's room.
         _ if !stack && matches!(texts, Count::Known(0)) && one_line(child) => {

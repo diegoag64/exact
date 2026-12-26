@@ -608,6 +608,17 @@ fn delivery_records_the_host_features_a_plan_selects() {
     let tables = |list: &[String]| list.iter().filter(|n| n.starts_with("tables.")).count();
     assert!(tables(&pan) > tables(&press), "{pan:?} {press:?}");
 
+    // An installed app that does not time its video would drop every `timeupdate`.
+    let video = |event: &str, arguments: &str| {
+        let source = format!(
+            "component App:\n  state n = 0\n  action heard({arguments}):\n    n = n + 1\n  view:\n    video \"https://media.example/clip.mp4\" {event}=heard\n"
+        );
+        features(&source, &config)
+    };
+    let (play, ticks) = (video("play", ""), video("timeupdate", "seconds: number"));
+    assert!(has(&play, "video_reports") && !has(&play, "video_ticks"));
+    assert!(has(&ticks, "video_reports") && has(&ticks, "video_ticks"));
+
     // A native store answers calls that the bytecode of a build without it must implement.
     assert!(!has(&text, "store"));
     config.store = true;

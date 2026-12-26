@@ -16,200 +16,6 @@ fn exact_bin() -> &'static str {
     env!("CARGO_BIN_EXE_exact")
 }
 
-#[cfg(target_os = "macos")]
-fn dev_ios_fixture() -> TempDir {
-    use std::os::unix::fs::PermissionsExt;
-
-    let dir = TempDir::new().unwrap();
-    let app = dir.path();
-    make_app_with_domains(app, &[]);
-    fs::write(
-        app.join("app.contract"),
-        r#"component App:
-  state got = ""
-  action took(e: DragEvent):
-    got = "dropped"
-  view:
-    view drop=took dropAccept="x-exact/item" aria-label="Slot":
-      text got
-"#,
-    )
-    .unwrap();
-    let xcrun = app.join("xcrun");
-    fs::write(
-        &xcrun,
-        r#"#!/bin/sh
-test "$*" = "simctl list devices available -j" || exit 1
-echo '{"devices":{"SimRuntime.iOS-18-0":[{"udid":"probe","name":"iPhone"}]}}'
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(xcrun, fs::Permissions::from_mode(0o755)).unwrap();
-
-    dir
-}
-
-#[cfg(target_os = "macos")]
-fn dev_ios(app: &Path, sim: &str) -> Command {
-    let mut dev = Command::new(exact_bin());
-    dev.current_dir(app)
-        .env_remove("EXACT_TOOLCHAIN_ROOT")
-        .env("EXACT_APPLE_TOOLS", app)
-        .env("CARGO_NET_OFFLINE", "true")
-        // An empty Cargo cache refuses the resident host build without Xcode or the network.
-        .env("CARGO_HOME", app.join(".exact/cargo"))
-        .args(["dev", "ios", "--sim", sim, "--json"]);
-    dev
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn dev_ios_once_reaches_the_resident_build_for_a_native_drop_target() {
-    let dir = dev_ios_fixture();
-    let app = dir.path();
-    fs::create_dir(app.join(".exact")).unwrap();
-    let saved = app.join(".exact/simulator");
-    fs::write(&saved, "previous\n").unwrap();
-
-    let output = dev_ios(app, "probe").arg("--once").output().unwrap();
-    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(output.status.code(), Some(3), "{result}");
-    let finding = &result["findings"][0];
-    assert_eq!(finding["id"], "dev.refused");
-    assert!(finding["expected"].is_null());
-    let message = finding["message"].as_str().unwrap();
-    assert!(message.contains("cargo fetch --locked"), "{message}");
-    assert_eq!(fs::read_to_string(saved).unwrap(), "previous\n");
-    assert!(!app.join(".exact/dev-web").exists());
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn dev_ios_once_preserves_the_simulator_selection_hint() {
-    let dir = dev_ios_fixture();
-    let output = dev_ios(dir.path(), "missing")
-        .arg("--once")
-        .output()
-        .unwrap();
-    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(output.status.code(), Some(3), "{result}");
-    let finding = &result["findings"][0];
-    assert_eq!(finding["id"], "dev.refused");
-    assert_eq!(finding["expected"], "--sim <udid|name>");
-    assert!(!dir.path().join(".exact/simulator").exists());
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn dev_ios_selects_a_simulator_for_the_meter_provider() {
-    let dir = dev_ios_fixture();
-    let app = dir.path();
-    let created = Command::new(exact_bin())
-        .current_dir(app)
-        .args(["module", "new", "meter"])
-        .output()
-        .unwrap();
-    assert!(created.status.success(), "{created:?}");
-    let guide = include_str!("../../modules/AUTHORING.md");
-    let start = guide.find("use read from \"local/meter\"").unwrap();
-    let (source, _) = guide[start..].split_once("```").unwrap();
-    fs::write(app.join("app.contract"), source).unwrap();
-    for once in [false, true] {
-        let mut command = dev_ios(app, "missing");
-        if once {
-            command.arg("--once");
-        }
-        let output = command.args(["--port", "0"]).output().unwrap();
-        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(output.status.code(), Some(3), "{result}");
-        let message = result["findings"][0]["message"].as_str().unwrap();
-        assert!(message.contains("simulator matches `missing`"), "{message}");
-        assert!(!app.join(".exact/dev-web").exists()); // No web build.
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn dev_ios_names_the_setting_that_cannot_join_a_module() {
-    let dir = dev_ios_fixture();
-    let app = dir.path();
-    let created = Command::new(exact_bin())
-        .current_dir(app)
-        .args(["module", "new", "meter"])
-        .output()
-        .unwrap();
-    assert!(created.status.success(), "{created:?}");
-    let source = r#"use read from "local/meter"
-routes nav:
-  home "/"
-  log "/log"
-component App:
-  mutation answer as shape string
-  action start:
-    send answer = read()
-  action follow(url: string):
-    nav = go(nav, url)
-  view:
-    main navigationKey=`${top(nav).id}` navigate=follow:
-      button "Read" press=start
-"#;
-    fs::write(app.join("app.contract"), source).unwrap();
-    let file = app.join("app.json");
-    let base: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    let dev = |key: &str, value: serde_json::Value| {
-        let mut manifest = base.clone();
-        manifest[key] = value;
-        fs::write(&file, manifest.to_string()).unwrap();
-        let output = dev_ios(app, "missing").arg("--once").output().unwrap();
-        let mut result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        result["findings"][0].take()
-    };
-    for (key, value) in [
-        (
-            "shortcuts",
-            serde_json::json!([{"name": "Log a trip", "url": "/log"}]),
-        ),
-        ("start_url", serde_json::json!("/log")),
-        ("audio_session", serde_json::json!("playback")),
-        (
-            "permissions",
-            serde_json::json!({"android.permission.CAMERA": "Scan"}),
-        ),
-    ] {
-        let finding = dev(key, value).to_string();
-        assert!(finding.contains("simulator matches `missing`"), "{finding}");
-    }
-
-    let finding = dev("moduleConfig", serde_json::json!({"meter": {}}));
-    assert_eq!(finding["actual"], "/moduleConfig", "{finding}");
-    let message = finding["message"].as_str().unwrap();
-    assert!(message.contains("`moduleConfig` requires"), "{message}");
-    assert!(!message.contains("this provider"), "{message}");
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn dev_ios_identifies_both_web_build_results() {
-    let dir = dev_ios_fixture();
-    let app = dir.path();
-    // The iOS host build ends the foreground command after the first web report.
-    let check = |report: &str| {
-        let output = dev_ios(app, "probe")
-            .args(["--port", "0"])
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert_eq!(output.status.code(), Some(3), "{stderr}");
-        assert!(
-            stderr.contains(&format!("exact dev (web): {report} (")),
-            "{stderr}"
-        );
-    };
-    check("build failed");
-    make_app_with_domains(app, &[]);
-    check("built");
-}
-
 fn make_app(dir: &Path) {
     make_app_with_domains(dir, &["applinks:example.org"]);
 }
@@ -811,6 +617,9 @@ fn ios_destination(app_id: &str) -> serde_json::Value {
     })
 }
 
+#[cfg(unix)]
+#[path = "build_ios/app_drop.rs"]
+mod app_drop;
 #[path = "build_ios/archive.rs"]
 mod archive;
 
@@ -1214,6 +1023,9 @@ mod controls;
 
 #[path = "build_ios/data_actor.rs"]
 mod data_actor;
+#[cfg(target_os = "macos")]
+#[path = "build_ios/dev.rs"]
+mod dev;
 
 #[path = "build_ios/protocol.rs"]
 mod protocol;

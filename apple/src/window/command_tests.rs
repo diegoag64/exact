@@ -24,7 +24,6 @@ fn fixed_width_commands_keep_each_argument_with_its_command() {
         HostCommand::BlurBeforeModal(14),
         HostCommand::RevealTicket(5, TicketTarget::Shown),
         HostCommand::RevealTicket(6, TicketTarget::Missing),
-        HostCommand::RevealTicket(7, TicketTarget::Row),
     ];
     let wire: Vec<_> = commands.into_iter().flat_map(host_command_wire).collect();
     let expected = [
@@ -52,7 +51,6 @@ fn fixed_width_commands_keep_each_argument_with_its_command() {
         (3, 14),
         (100, 5),
         (101, 6),
-        (102, 7),
     ];
     assert_eq!(wire, expected);
     let mut uses = std::collections::BTreeMap::new();

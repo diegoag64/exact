@@ -1006,3 +1006,86 @@ component App:
     assert_eq!(projected[0].1.edges, 4);
     assert_eq!(projected[0].1.credit.bottom, 0.);
 }
+
+/// The controller fills the window behind a tab bar that the app draws. The page ends above it.
+#[test]
+fn a_page_ends_with_the_box_around_the_outlet() {
+    for (fit, place) in [
+        ("cover", r#"position="absolute" inset=0"#),
+        ("auto", "class=Page"),
+    ] {
+        let plan = compile(
+            &r#"
+style Page:
+  position="absolute"
+  inset=0
+routes nav:
+  tab home "/" Home
+  tab loose "/loose" Loose
+  tab capped "/capped" Capped
+component App:
+  action pick(name: string):
+    nav = select(nav, name)
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" viewport-fit="FIT" width="100%" height="100%" display="flex" flex-direction="column":
+      column flex=1 min-height=0 position="relative":
+        outlet
+      row role="tablist" appearance="none" height=90:
+        button "Home" role="tab" aria-controls="panel-home" aria-selected=(nav.tab == "home") press=pick("home")
+        button "Loose" role="tab" aria-controls="panel-loose" aria-selected=(nav.tab == "loose") press=pick("loose")
+        button "Capped" role="tab" aria-controls="panel-capped" aria-selected=(nav.tab == "capped") press=pick("capped")
+component Home:
+  view:
+    column testId="page" PLACE display="flex" flex-direction="column" padding-top="var(--exact-safe-area-inset-top, 0px)":
+      column testId="chart" flex=1 min-height=0
+component Loose:
+  view:
+    column testId="loose":
+      text "Loose"
+component Capped:
+  view:
+    column testId="capped" PLACE max-height=500:
+      text "Capped"
+"#
+            .replace("FIT", fit)
+            .replace("PLACE", place),
+        );
+        let window = sample_at(402., 874.);
+        let cover = u32::from(fit == "cover");
+        let report = |top| OwnerSample {
+            width: 402.,
+            height: 874.,
+            cover,
+            safe_area: SafeAreaInsets {
+                top,
+                bottom: 34.,
+                ..Default::default()
+            },
+        };
+        for (route, name) in [("/", "page"), ("/loose", "loose"), ("/capped", "capped")] {
+            let mut e = CoreEngine::new(&plan, 1, host(window.viewport())).unwrap();
+            e.open(route).unwrap();
+            let mut s = Snapshot::default();
+            sync_snapshot(&mut e, &mut s);
+            let page = mounted(&mut e, &s, name);
+            // A large title, the inline one and back.
+            for top in [168., 116., 168.] {
+                let verdict = e.update_controller(page, report(top), None, [16.; 2]);
+                assert_ne!(verdict, Verdict::AppRefused, "{fit} {name} {top}");
+                sync_snapshot(&mut e, &mut s);
+                let (_, y, _, height) = node_frame(&mut e, &s, name);
+                if name == "page" {
+                    assert_eq!(y + height, 784., "{fit} {top}");
+                    let (_, chart, _, height) = node_frame(&mut e, &s, "chart");
+                    assert_eq!((y + chart, y + chart + height), (top, 784.), "{fit}");
+                } else if name == "capped" {
+                    assert_eq!(height, 500., "{fit} {top}");
+                } else {
+                    // A page that names no end keeps the controller's.
+                    let end = if cover == 1 { 874. } else { 840. };
+                    assert_eq!(y + height, end, "{fit} {top}");
+                }
+            }
+        }
+    }
+}

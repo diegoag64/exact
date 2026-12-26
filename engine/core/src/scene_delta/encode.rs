@@ -226,7 +226,7 @@ impl SceneDelta {
         };
         if has_splice {
             let index = self.head.nodes.rank(id.slot)
-                - self.head.directed.as_ref().map_or(0, |t| t.rank(id.slot));
+                - self.head.sets.as_ref().map_or(0, |t| t.rank(id.slot));
             bytes.extend_from_slice(&index.to_le_bytes());
         }
         Ok(())

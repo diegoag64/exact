@@ -91,7 +91,7 @@ import UIKit
         #endif
         let frame = row.frame
         let rtl = row.flags & SceneFlag.layoutRtl != 0
-        let lead = contentEdge(row, snapshot, rtl)
+        let lead = contentEdge(groupedCell(snapshot, row), snapshot, rtl)
         let left = frame.minX + (rtl ? groupedSeparatorEnd : lead)
         let right = frame.maxX - (rtl ? lead : groupedSeparatorEnd)
         guard right > left else { continue }
@@ -138,3 +138,4 @@ import UIKit
 
 @inline(__always) private func sidebarCard<T: UIView>(_: T, _: UInt32) -> Bool { false }
 @inline(__always) private func updateSidebars<T: UIView>(_: T, _: Set<UInt32>, _: Set<UInt32>) {}
+@inline(__always) private func groupedCell<T>(_: Snapshot, _ row: T) -> T { row }

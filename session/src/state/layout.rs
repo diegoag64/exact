@@ -1,4 +1,5 @@
 use super::*;
+use crate::api::Unmeasured;
 
 impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     pub(super) fn configure_test(&mut self, op: Op) -> Answer {
@@ -35,11 +36,27 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         Answer::Verdict(verdict)
     }
 
-    pub(super) fn layout(&mut self, measures: &[(String, String)]) -> Result<Vec<f64>, String> {
+    pub(super) fn layout(&mut self, measures: &[(String, String)]) -> Result<Vec<f64>, Unmeasured> {
         let nodes = measures
             .iter()
             .map(|(target, _)| self.test_node(target))
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Unmeasured::Absent)?;
+        let engine = self.engine.read_engine();
+        for (&node, (target, _)) in nodes.iter().zip(measures) {
+            if let Some(why) = engine.unmeasured(node) {
+                let remedy = format!("Measure {target:?} in a browser with `exact test web`.");
+                return Err(Unmeasured::Unknown(format!("{why}. {remedy}")));
+            }
+        }
+        self.measured(nodes, measures).map_err(Unmeasured::Absent)
+    }
+
+    fn measured(
+        &mut self,
+        nodes: Vec<u32>,
+        measures: &[(String, String)],
+    ) -> Result<Vec<f64>, String> {
         let tables = self
             .engine
             .resolved()?

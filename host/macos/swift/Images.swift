@@ -728,6 +728,7 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     let appearance: NSAppearance
     let tint: NSColor?
     let paint: NSImage.SymbolConfiguration?
+    let direction: NSUserInterfaceLayoutDirection
   }
   private var symbolDrawing: SymbolDrawing?
   private var lastSymbolBounds: CGSize { symbolDrawing?.size ?? .zero }
@@ -962,7 +963,8 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     let size = placed || hintSize.width <= 1 || hintSize.height <= 1 ? bounds.size : hintSize
     let next = SymbolDrawing(
       size: size, fit: fit, pointSize: pointSize, scale: displayScale, weight: requestedWeight,
-      appearance: drawing, tint: tint, paint: symbolPaintConfiguration)
+      appearance: drawing, tint: tint, paint: symbolPaintConfiguration,
+      direction: userInterfaceLayoutDirection)
     if symbolDrawing == next && currentImage != nil && natural != .zero {
       return displayImage(natural)
     }
@@ -972,6 +974,7 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
       if let previous = symbolDrawing, previous.paint == nil, next.paint == nil,
         previous.size == size, previous.fit == fit, previous.pointSize == pointSize,
         previous.weight == requestedWeight, previous.scale == displayScale,
+        previous.direction == next.direction,
         previous.tint?.cgColor.alpha == 1, let tint, let image = currentImage, natural != .zero
       {
         let result = tintedRasterImage(image, tint: tint.cgColor)
@@ -1031,7 +1034,10 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     guard let space = Self.srgbSpace else { return nil }
     return macDrawBitmap(size, displayScale, space) { context in
       let rect = NSRect(origin: .zero, size: size)
-      image.draw(in: symbolRect(image.size, in: rect))
+      image.draw(
+        in: symbolRect(image.size, in: rect), from: .zero, operation: .sourceOver, fraction: 1,
+        respectFlipped: false,
+        hints: [.userInterfaceLayoutDirection: userInterfaceLayoutDirection.rawValue])
       if let tint {
         context.setBlendMode(.sourceIn)
         context.setFillColor(tint.cgColor)

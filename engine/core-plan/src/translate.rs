@@ -414,6 +414,13 @@ pub(super) fn scene<'a, const SELECT: u32>(
         let kind = match lookup(&key) {
             Some(Lower::Node(kind)) => kind,
             _ if links.property_mask & crate::CONTROLS != 0 => LayoutKind::Container,
+            // The row another host has, so that definitions take no room in an authored test.
+            _ if links.columns.is_some_and(crate::ColumnLink::authored) => {
+                match crate::support::node(n.node_type) {
+                    Some(Lower::Node(kind)) => kind,
+                    _ => LayoutKind::Container,
+                }
+            }
             _ => return Err(key),
         };
         indices[id.0 as usize] = index as u32;
@@ -446,7 +453,10 @@ pub(super) fn scene<'a, const SELECT: u32>(
             match lookup(&key)
                 .and_then(|rule| binding::<SELECT>(p, &b, rule, v, links))
                 .or_else(|| {
-                    (links.property_mask & crate::CONTROLS != 0).then_some(Binding::NoLayout)
+                    // An authored test leaves a style that it cannot read at its initial value.
+                    (links.property_mask & crate::CONTROLS != 0
+                        || links.columns.is_some_and(crate::ColumnLink::authored))
+                    .then_some(Binding::NoLayout)
                 })
                 .ok_or(key)?
             {

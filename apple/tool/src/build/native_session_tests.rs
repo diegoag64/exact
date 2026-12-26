@@ -439,6 +439,19 @@ fn seeded_editor_commands_bring_their_sources() {
 }
 
 #[test]
+fn seeded_only_a_plan_with_aria_expanded_links_the_state_of_a_disclosure() {
+    let field = "column:\n      input aria-label=\"Name\"";
+    let both = format!("{field}\n      button \"More\" aria-expanded=open press=go");
+    for (body, linked) in [(field, false), (&both, true)] {
+        let bindings = host_without("").emit(&plan(body)).unwrap();
+        for file in ["Disclosure", "HiddenEditor"] {
+            let path = crate::root().join(format!("apple/swift/{file}.swift"));
+            assert_eq!(bindings.required_sources.contains(&path), linked, "{file}");
+        }
+    }
+}
+
+#[test]
 fn seeded_an_alert_host_links_the_updates_of_an_open_alert() {
     let bindings = host_without("").emit(&plan(ALERT)).unwrap();
     let path = crate::root().join("apple/swift/AlertUpdate.swift");

@@ -928,6 +928,7 @@ grow = [
   [3, "An app sends requests from app.ts on Linux and Windows: host/linux holds the sender and the worker that can end a request, host/linux/api chooses the Linux program for an app that sends and checks its module, host/windows/app connects both to the window, and cli adds the certificates that such a Linux package needs."],
   [2, "Name the app.json setting that keeps an app with a module from running."],
   [8, "Info.plist keys of an app, with the ones Exact writes itself refused by name"],
+  [4, "Give the macOS build and the push of a release their own files. `cli/src/ops/release.rs` held 1,404 of the 1,500 lines that a file may have."],
 ]
 
 [[piece]]
@@ -1098,6 +1099,7 @@ grow = [
   [6, "Name the app.json setting that keeps an app with a module from running."],
   [38, "Info.plist keys of an app, with the ones Exact writes itself refused by name"],
   [6, "Divide the check of an app for the prebuilt iOS host by topic. `apple/stamp/src/classify.rs` held 1,481 of the 1,500 lines that a file may have."],
+  [122, "Write the iOS preview archive on Linux as on macOS. `exact build ios --profile app-drop --unsigned` was refused on Linux, because `ditto` made the IPA."],
 ]
 
 [[piece]]
@@ -2157,6 +2159,7 @@ grow = [
   [434, "A video can float above other apps on iOS and macOS with the commands and events of the web, and apps without them link none of it."],
   [31, "compile the app's own Swift and app.ts before the module SDK, so that a mistake ends the run in seconds (LLP 1272)."],
   [6, "An app that shows a text in a popover links the layout that gives this text no room on the page."],
+  [80, "A module's screen on iOS appears in front of a dialog that the same press opens, and over the screen behind a dialog that the press closes."],
   [114, "Add app actions to the selection menus of iOS and macOS. A button with -exact-menu=\"selection\" joins the menu that the system shows for selected text in the plain input or textarea directly before it."],
   [57, "The iOS development host refuses a page that its engine cannot run before it starts, names the line, and shows the reason when a session still fails."],
   [7, "Rows that share one parallel write each show their own waiting state, and a failure names the row whose write failed, also after the row has left the list."],
@@ -2174,6 +2177,9 @@ grow = [
   [11, "Scale a box by a factor for each axis. `scale=\"1 0.5\"` on a box, `transform=\"scale(1, 0.5)\"`, `scaleX()` and `scaleY()`, and a computed pair such as `` `${progress} 1` `` now work on the web, iOS and macOS, at rest and under a `transition`."],
   [7, "Move three groups out of files near the line limit. Three files stand within 21 lines of the 1,500 that a source file may have, so the next change to any of them would fail the gate."],
   [247, "An app can learn how each scrollIntoView ended. No platform event says that for a reveal through several scroll views, so the engine gives each call a ticket and each Apple host measures the reveal until it is over."],
+  [5, "Report the new page size when only the navigation bar changes, also for a page shown again (LLP 1123 D1)."],
+  [9, "Continue the root's background to the end of the screen under a native navigation bar (LLP 1115)."],
+  [26, "End a sheet's page at the keyboard, as the page of the window does (LLP 1123 D7)."],
   [50, "The iPad tab bar can turn into a sidebar, and each tab keeps its screens while the tabs beside it change."],
   [55, "Cut an iOS box shadow off at the border of its box, so that a ring or a glass card keeps what is behind it visible (LLP 1258.003 D2)."],
   [7, "Move three more groups out of files near the line limit."],
@@ -2199,6 +2205,9 @@ grow = [
   [10, "Open an app at its start_url when the iOS development host launches it."],
   [15, "Sliders, steppers, switches and date inputs report what the person chose in iOS apps with an account."],
   [15, "Give the Apple host hooks and the last link step their own files. The files that most changes to the Apple build touch, `swift_hooks.rs` (1,413 lines) and `swift_link.rs` (1,431), were close to the 1,500 lines that a file may have."],
+  [36, "A symbol in a Mac app, such as the chevron of a disclosure, points along the text in a section that runs right to left."],
+  [15, "A Mac app hears the playback events and the failures of its videos, linked only when it handles one."],
+  [149, "A smooth reveal follows its row to where the row stands, so the engine keeps the row mounted and each Apple host moves the offset, or the end of its animation, with the rows it measures on the way."],
 ]
 
 [[piece]]
@@ -2323,6 +2332,8 @@ grow = [
   [6, "Give the socket and the loop of a session their own files. `session/src/lib.rs` held 1,471 of the 1,500 lines that a file may have."],
   [47, "A declared stream opens a dropped connection again after a growing delay, and a test of the app plays the same delays on its clock."],
   [626, "Browser tests send an app's pointer, key, clipboard, file and drag steps as real browser input, so a test can fail on a covered control, a broken hover or a drop that never arrives."],
+  [5, "`exact test` warns of an answer that does not fit its declared type and names the place, also after a step that cannot run."],
+  [44, "A test of an app starts even when part of the app needs a browser or a phone, hides what the app hides, and names the style and line behind a layout that it cannot measure."],
 ]
 
 [[piece]]
@@ -3390,6 +3401,7 @@ grow = [
   [365, "An app can learn how each scrollIntoView ended. No platform event says that for a reveal through several scroll views, so the engine gives each call a ticket and each Apple host measures the reveal until it is over."],
   [5, "A button box is sized again when the box around it is covered, shown or given a table's layout, and not only when that box gets another style."],
   [5, "Move the book constructor and the route expansion tests out. `engine/core-data/src/lib.rs` has 1,495 of its 1,500 lines."],
+  [23, "End a positioned route with the box around it when its controller reaches further (LLP 1123 D2)."],
   [1, "Decide on each group whether macOS shows a segmented control. One radio group with `appearance=\"none\"`, or one `radio` button of the app's own drawing, turned off `NSSegmentedControl` for every radio group of the app."],
   [13, "The iPad tab bar can turn into a sidebar, and each tab keeps its screens while the tabs beside it change."],
   [3, "Move three more groups out of files near the line limit."],
@@ -3426,6 +3438,12 @@ grow = [
   [804, "An app with a virtualized grouped list builds only the rows near the screen in a section of any length. The engine keeps the keys and heights of each section's rows, renders the nearby ones between two spacers in the section's own card, and holds the rows that the reader sees in place."],
   [10, "Send a command to the element on the open screen when covered screens repeat its id, and name a reveal that finds none."],
   [50, "A declared sound repeats without a gap until it is stopped or its page is left, on the web, iOS, macOS and Android."],
+  [10, "A call whose answer does not fit its declared type names the place and the lengths, and no text from the answer."],
+  [776, "A test of an app starts even when part of the app needs a browser or a phone, hides what the app hides, and names the style and line behind a layout that it cannot measure."],
+  [1, "Keep the box of a refused layout behind one pointer in the session. Every session held 72 bytes for the box that a solver refused last, and every host outside a product 24 more for the id that a reveal did not find."],
+  [2, "A symbol in a Mac app, such as the chevron of a disclosure, points along the text in a section that runs right to left."],
+  [19, "A smooth reveal follows its row to where the row stands, so the engine keeps the row mounted and each Apple host moves the offset, or the end of its animation, with the rows it measures on the way."],
+  [4, "Give the row geometry of a list its own file. `engine/core-plan/src/lists.rs` held 1,410 of the 1,500 lines that a file may have."],
 ]
 
 [[piece]]
@@ -3459,6 +3477,7 @@ grow = [
   [1, "Repair daily checks that fail on a sound tree. Five daily rows failed for reasons of their own:"],
   [23, "Read the manifests of a revision with one Git process. The queue looks up package directories in both revisions when a change touches a unit file."],
   [2, "Let the hourly row of the Apple archive keys pass on a sound tree. Its fixtures name a lockfile of their own to Cargo."],
+  [2, "Admit the example canvas app to the game workspace. The queue checks each change with the checker of `main`, and that checker refuses a member of the game workspace outside the folders it knows."],
 ]
 
 [[piece]]
@@ -4616,6 +4635,7 @@ grow = [
   [1, "An action that is refused because 64 of its calls still wait says so, and the steps of a macOS script leave the main queue room to answer them."],
   [8, "The failure of a resource that layout refused names the box and the solver's reason."],
   [3, "A button with a subtitle is measured again when its size, or the text size of the second line, changes."],
+  [96, "Read no list row to find the pages of a stack. Every page change looked for the mounted pages, outlets, split placeholders and their presentations by reading each mounted node."],
 ]
 
 [[piece]]
@@ -4747,6 +4767,7 @@ grow = [
   [6, "An app on Android can give its reminders their own channels, importance and sound. The compiler checks each channel that a call names, and every kind of Android build has to pack the same sounds, so the reader, the check and the packing are parts of one behaviour.\nIts code, tests, tables and design text have to change together to stay true."],
   [757, "A standard package for passkeys, asked for by an app author who moves two apps to Exact. It is one package of its own: the server's JSON to the system's requests and back, checked against the vectors in the WebAuthn standard."],
   [12, "A Linux package builds an app's own data crate with its lock, crates, build script and state, and its receipt names the lock."],
+  [14, "A present call on iOS waits for a dialog that its press opens or closes, and a second call in that time is refused."],
   [79, "The web half of the passkeys package, with a published app and a virtual authenticator in the browser test. The browser's own functions read and write the server's JSON."],
   [58, "An app on macOS can send texts to a local document in an `iframe` and start it again. Only an app with these commands links the code."],
   [9, "A Linux app's query worker is optimized in a release, is built again in dev when a crate outside the app changes, and accepts an SDK behind a link."],
@@ -4762,6 +4783,7 @@ grow = [
   [1, "Protocol handlers and background audio of an app without a native module enter its release record"],
   [218, "The installable desktop-window module adds its Swift provider, its declaration and the accessor that gives a provider the window of the calling page."],
   [268, "An app can let a person choose contacts in the system's picker on iOS, Android and the web, and receives only the names, numbers and addresses that the person chose."],
+  [316, "The installable desktop-window module adds its Windows provider, which places the window on displays of any scale."],
 ]
 
 [[piece]]
@@ -5368,6 +5390,7 @@ grow = [
   [2, "An app shows a hint beside a button or link on Windows, on hover and on keyboard focus, and aria-describedby reaches a screen reader there."],
   [5, "An app sends requests from app.ts on Linux and Windows: host/linux holds the sender and the worker that can end a request, host/linux/api chooses the Linux program for an app that sends and checks its module, host/windows/app connects both to the window, and cli adds the certificates that such a Linux package needs."],
   [2, "An app sends an app file, or a range of it, as a request body on Linux and Windows without holding it in memory: host/linux opens the files that the app can name, those in its folder and those a person picked, and streams them, and host/windows/app names its folder."],
+  [2, "The interface of a provider names the window calls that the host gives it."],
 ]
 
 [[piece]]
@@ -5568,6 +5591,7 @@ grow = [
   [339, "An app on Windows hears what the web page of an iframe does: its address, title, history, errors and the links that a person follows."],
   [13, "A textarea reports its caret after a new frame and after a key that moves it, and the page stays where it is when the app writes on its own."],
   [211, "Decoding a JPEG in strips at the size of its box, so a 48 megapixel phone photo opens within the memory limit on Windows and Linux; asked for in an issue."],
+  [132, "The host keeps the shape of a page at WM_SIZING for an app that installs a module."],
   [142, "UI Automation clients can read and move a Windows pane on either axis and receive changes to its position, visible share and ability to scroll (LLP 1271.006)."],
   [-3, "Read both scroll axes the same way so an empty pane keeps its UI Automation pattern (LLP 1271.006)."],
 ]
@@ -5933,6 +5957,7 @@ grow = [
   [187, "Decoding a JPEG in strips at the size of its box, so a 48 megapixel phone photo opens within the memory limit on Windows and Linux; asked for in an issue."],
   [32, "Apply maxlength in the fields of the Linux desktop and the terminal. `exact check linux` refused `maxlength`, and a terminal app ignored it, so an app had to check the length of a field itself on both."],
   [183, "An app sends an app file, or a range of it, as a request body on Linux and Windows without holding it in memory: host/linux opens the files that the app can name, those in its folder and those a person picked, and streams them, and host/windows/app names its folder."],
+  [30, "Give the gestures and the menus of the Linux host their own files. `host/linux/src/host.rs` held 1,461 of the 1,500 lines that a file may have."],
 ]
 
 [[piece]]
@@ -6632,6 +6657,8 @@ grow = [
   [1, "The selection of a Mac app states that its pages come whole."],
   [131, "Lets VoiceOver offer the presses of other buttons as actions on an element, and read a merged group as one named item."],
   [2, "A select shows a new option title also when Swift calls it equal to the old one."],
+  [6, "A Mac app hears the playback events and the failures of its videos, linked only when it handles one."],
+  [19, "A smooth reveal follows its row to where the row stands, so the engine keeps the row mounted and each Apple host moves the offset, or the end of its animation, with the rows it measures on the way."],
 ]
 
 [[piece]]

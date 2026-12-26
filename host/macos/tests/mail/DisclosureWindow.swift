@@ -39,6 +39,20 @@ extension ExactMacAppDelegate {
           context: nil, characters: value, charactersIgnoringModifiers: value, isARepeat: false,
           keyCode: code)!)
     }
+    // The tip of a chevron is at mid height, and its two arms start at the top and the bottom.
+    func pointsRight(_ view: SceneControlView) -> Bool {
+      let symbol = host.snapshot!.firstChild(view.nodeId)!
+      let image = NSBitmapImageRep(cgImage: (host.views[symbol] as! SceneImageView).currentImage!)
+      let rows = (0..<image.pixelsHigh).map { y in
+        (0..<image.pixelsWide).map { image.colorAt(x: $0, y: y)!.alphaComponent }
+      }
+      let half = rows.joined().max()! / 2
+      let middles = rows.compactMap { row -> Int? in
+        let ink = row.indices.filter { row[$0] > half }
+        return ink.isEmpty ? nil : ink.reduce(0, +) / ink.count
+      }
+      return middles[middles.count / 2] > middles[0]
+    }
     until("mount") { find("turns") != nil }
     window.layoutIfNeeded()
     let label = box("label")
@@ -117,6 +131,8 @@ extension ExactMacAppDelegate {
     check(!terms.isAccessibilityExpanded(), "the checkbox opened the disclosure")
     let symbol = host.snapshot!.node(host.snapshot!.firstChild(find("terms")!)!)!
     check(CGFloat(symbol.x) > terms.bounds.midX && symbol.width == 11, "indicator at \(symbol.x)")
+    check(pointsRight(box("shut")), "a closed indicator points left")
+    check(!pointsRight(terms), "a closed indicator right to left points right")
     click(terms)
     open(terms, true)
     until("content") { shown("content") }

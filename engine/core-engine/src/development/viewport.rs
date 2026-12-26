@@ -97,7 +97,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let commands = session.drain_command_overloads(|name, n| {
                 name == "scrollIntoView" && n == 4 || name.starts_with(exact_plan::REVEAL_THEN)
             });
-            if commands.is_empty() && followed.is_empty() && !self.settle_focus(writes)? {
+            if commands.is_empty()
+                && followed.is_empty()
+                && !self.settle_popovers(writes)?
+                && !self.settle_focus(writes)?
+            {
                 return Ok(());
             }
             self.reveal_elements(commands, &mut followed, writes)?;

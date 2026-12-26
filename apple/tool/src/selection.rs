@@ -806,6 +806,32 @@ pub(crate) fn smooth_end_reveal(plan: &Plan) -> bool {
     })
 }
 
+/// Whether a reveal of a list's row is smooth. The behavior is always a literal, and the outer row
+/// and the offset after it can take several instructions, so the word counts anywhere since the last
+/// stored value or command.
+pub(crate) fn smooth_row_reveal(plan: &Plan) -> bool {
+    use exact_plan::{Opcode, StrId};
+    plan.actions.iter().any(|action| {
+        let mut smooth = false;
+        instructions_of(plan.read_code_at(action.body).0)
+            .flatten()
+            .any(|ins| {
+                let word = || plan.str(StrId(ins.args[0] as u32));
+                match ins.op {
+                    Opcode::Str => smooth |= word() == "smooth",
+                    Opcode::StoreSlot => smooth = false,
+                    Opcode::Command => {
+                        return core::mem::take(&mut smooth)
+                            && ins.args[1] == 7
+                            && word() == "scrollIntoView"
+                    }
+                    _ => {}
+                }
+                false
+            })
+    })
+}
+
 pub(crate) fn scroll_drag_start(plan: &Plan) -> bool {
     listens(plan, EventKind::Scrolldragstart)
 }
@@ -890,6 +916,11 @@ pub fn accessibility(plan: &Plan) -> bool {
         || accessibility_rows(plan, None)
         || exact_core_plan::presentation::has_swipe_groups(plan)
         || exact_core_plan::access_actions(plan)
+}
+
+/// Whether an element says that the content it opens is shown.
+pub(crate) fn disclosures(plan: &Plan) -> bool {
+    native_property(plan, &[PropId::AccessibilityExpanded])
 }
 
 pub fn landmarks(plan: &Plan) -> bool {

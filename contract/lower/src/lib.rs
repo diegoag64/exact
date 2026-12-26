@@ -702,22 +702,8 @@ fn lower_body<'a>(
     }
     l.declare_module_sources(file, root_types, &full_ex.root.view)?;
     // A mutation is a slot of `option<T>`, `none` at boot, plus its row.
-    // An action that takes a reply declares the reply's own type row, though each other use
-    // of an enum has a row to itself.
-    let mut replies: Vec<(&Ty, TypesId)> = Vec::new();
-    let reply_id = |replies: &[(&Ty, TypesId)], ty: &Ty| {
-        let reply = replies.iter().find(|(reply, _)| *reply == ty);
-        reply.map(|&(_, id)| id)
-    };
     for (i, m) in root.mutations.iter().enumerate() {
-        let ty = &root_types.mutations[i];
-        let t = match reply_id(&replies, ty) {
-            Some(id) => id,
-            None => l.ty_id(ty)?,
-        };
-        if m.mode == contract_syntax::MutationMode::Parallel && m.then.is_some() {
-            replies.push((ty, t));
-        }
+        let t = l.ty_id(&root_types.mutations[i])?;
         let ot = l.b.option(t);
         let init = l.b.constant(&Value::Option(None));
         let slot = l.b.slot(&m.name, ot, init);
@@ -759,14 +745,7 @@ fn lower_body<'a>(
             .params
             .iter()
             .enumerate()
-            .map(|(pi, p)| {
-                let ty = &root_types.actions[i][pi];
-                let id = match reply_id(&replies, ty) {
-                    Some(id) => id,
-                    None => l.ty_id(ty)?,
-                };
-                Ok((p.name.clone(), id))
-            })
+            .map(|(pi, p)| Ok((p.name.clone(), l.ty_id(&root_types.actions[i][pi])?)))
             .collect::<Result<_, LowerError>>()?;
         let mut params_ref: Vec<(&str, TypesId)> =
             params.iter().map(|(n, t)| (n.as_str(), *t)).collect();

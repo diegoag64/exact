@@ -93,8 +93,8 @@ extension OwnerReport {
   host.scheduleOwnerReport(content, withParent: true)
 }
 
-// A page that keeps its size can still read the window’s keyboard. A sheet follows the
-// keyboard on its own, so it reports only its own layout.
+// A page that keeps its size can still read the window’s keyboard. A sheet that reads it
+// follows the keyboard on its own, so it reports only its own layout.
 @MainActor func measurePages(_ host: SessionView, resized: Bool) -> Bool {
   if resized { host.layoutEntries(containersOnly: true) }
   host.layoutIfNeeded()
@@ -104,7 +104,8 @@ extension OwnerReport {
       let node = UInt32(exactly: content.tag)
     else { continue }
     let report = OwnerReport.forContent(content)
-    if host.entryByNode[node]?.modal_group == 0, report.keyboard != host.ownerKeyboardDepth(content)
+    if host.entryByNode[node]?.modal_group == 0 || !usesOwnerKeyboard(host),
+      report.keyboard != host.ownerKeyboardDepth(content)
     {
       host.scheduleOwnerReport(content)
     }

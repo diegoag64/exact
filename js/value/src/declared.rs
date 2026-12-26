@@ -514,7 +514,8 @@ fn project_dom(plan: &Plan, row: &FetchesRow, ty: TypesId, body: &[u8]) -> Resul
         }
     }
     let pointer = plan.str(row.pointer);
-    let shaped = |why: String| Error::Shape(format!("{source}: {why}"));
+    let shaped =
+        |why: String| Error::Shape(format!("{source}: the answer does not fit its type: {why}"));
     let at = self::pointer(&json, pointer)
         .ok_or_else(|| shaped(format!("the reply has nothing at `{pointer}`")))?;
     let shape = Shape::from_plan(plan, ty).map_err(Error::Unavailable)?;
@@ -550,7 +551,8 @@ pub fn project(plan: &Plan, row: &FetchesRow, ty: TypesId, body: &[u8]) -> Resul
     if let Some((message, code)) = gql_err {
         return Err(Error::Data(format!("{source}: {message}"), code));
     }
-    let shaped = |why: String| Error::Shape(format!("{source}: {why}"));
+    let shaped =
+        |why: String| Error::Shape(format!("{source}: the answer does not fit its type: {why}"));
     let value = found
         .ok_or_else(|| shaped(format!("the reply has nothing at `{pointer}`")))?
         .map_err(&shaped)?;

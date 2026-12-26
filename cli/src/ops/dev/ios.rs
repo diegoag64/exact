@@ -61,7 +61,7 @@ impl Modules {
                 link: Some(&|input| self.executable.link(input)),
                 icons: Some(module_pack::stamp_icons),
                 prepare_signer: Some(&|_| sign::simulator(true)),
-                archive: None,
+                archive: false,
             },
         )
         .map_err(|e| e.to_string())?;

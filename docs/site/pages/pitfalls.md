@@ -86,7 +86,7 @@ A `scroll` directly inside a bounded `column` scrolls on its own. When a flex wr
 
 ### A safe-area inset is zero inside a route
 
-On iOS and Android, the default `viewport-fit="auto"` lays out routes inside the safe area and leaves `env(safe-area-inset-top)` at 0. Omit extra padding on an ordinary route. To draw behind the bars and read the [window insets](styles.md#safe-areas-and-layout-regions) with `env()`, set `viewport-fit="cover"` on the root element.
+On iOS and Android, the default `viewport-fit="auto"` lays out routes inside the safe area and leaves `env(safe-area-inset-top)` at 0. Omit extra padding on an ordinary route. To draw behind the bars and read the [window insets](styles.md#safe-areas-and-layout-regions) with `env()`, set `viewport-fit="cover"` on the root element. `env()` measures the window, so it leaves out the navigation bar that a route's `header` makes. To start a route's content below that bar, write `padding-top="var(--exact-safe-area-inset-top)"` on the route.
 
 `var(--exact-safe-area-inset-top)` measures the remaining overlap at this box. It reads zero if the route has already cleared the bar, the box is below the safe edge or it sits inside a `scroll`. To supply your own top padding, set `-exact-safe-area-ignore="container top"` on the route. The web build accepts this setting but ignores it. In a test, `prefer safe-area "47 0 34 0"` sets the top inset to 47 and the bottom to 34.
 

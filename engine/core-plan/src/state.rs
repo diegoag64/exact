@@ -146,7 +146,7 @@ struct State {
     #[cfg(not(exact_core_product))]
     sent: Option<Box<BTreeMap<u32, (u64, Vec<Value>)>>>,
     last_turn_reset: bool,
-    #[cfg(any(exact_host_appkit, exact_key_routes))]
+    #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
     stopped_key: bool,
     timers: Vec<timers::TimerSlot>,
     /// Each mounted framed instance's own timers (`component_def_timers`).
@@ -765,7 +765,7 @@ fn install<const DATA: bool, const SELECT: u32>(
         }
         None => (Vec::new(), Vec::new(), None, None),
     };
-    #[cfg(any(exact_host_appkit, exact_key_routes))]
+    #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
     {
         state.stopped_key = false;
     }
@@ -781,7 +781,7 @@ fn install<const DATA: bool, const SELECT: u32>(
                 .push((name, vec![Value::Number(ticket.into())]));
             continue;
         }
-        #[cfg(any(exact_host_appkit, exact_key_routes))]
+        #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
         if name == "stopPropagation" {
             state.stopped_key = true;
             continue;

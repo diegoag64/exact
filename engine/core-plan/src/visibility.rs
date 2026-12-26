@@ -13,6 +13,11 @@ pub fn declaration(b: &BindingsRow) -> bool {
     b.kind == BindingKind::Style && b.id == VISIBILITY_ID
 }
 
+/// Whether any binding of the plan sets it.
+pub fn declared(p: &Plan) -> bool {
+    p.bindings.iter().any(|b| declaration(&b))
+}
+
 /// Scene projection of an admitted declaration. Admission checked the value and its owner.
 pub fn at(p: &Plan, id: NodesId) -> bool {
     let node = p.node(id);

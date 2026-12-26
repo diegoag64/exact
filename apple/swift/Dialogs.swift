@@ -296,6 +296,11 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
   #endif
   var waitingForRow: SheetOpener?
   var moving: Bool { controllers.values.contains { $0.isBeingPresented || $0.isBeingDismissed } }
+  /// No dialog is opening, closing or waiting to do so.
+  var settled: Bool {
+    !moving && pendingShowOrder.isEmpty && replacing.isEmpty
+      && dismissEpochs.values.allSatisfy { $0.controller()?.presentingViewController == nil }
+  }
   init(_ host: SessionView) { self.host = host }
   func row(_ id: UInt32) -> ExactSceneDialog? {
     let dialog: ExactSceneDialog? = host?.snapshot?.row(id, .dialog)

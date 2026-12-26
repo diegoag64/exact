@@ -101,6 +101,7 @@ fn unread<const ROWS: u32>(b: &exact_plan::BindingsRow) -> bool {
         && super::support::unread_style::<ROWS>(b.id)
 }
 
+/// An authored test leaves a style it cannot read at its initial value.
 #[inline(always)]
 fn classify_binding<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
@@ -108,7 +109,25 @@ fn classify_binding<const LISTS: bool, const ROWS: u32>(
     styles: Option<RegionStyles<'_>>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<Option<Field>, &'static str> {
-    if const { ROWS & crate::HIDDEN_TEXT != 0 } && crate::visibility::declaration(b) {
+    let field = classify_read::<LISTS, ROWS>(p, b, styles, columns);
+    #[cfg(not(exact_core_product))]
+    if b.kind == exact_plan::BindingKind::Style && columns.is_some_and(|c| c.authored) {
+        return Ok(field.unwrap_or(None));
+    }
+    field
+}
+
+#[inline(always)]
+fn classify_read<const LISTS: bool, const ROWS: u32>(
+    p: &Plan,
+    b: &exact_plan::BindingsRow,
+    styles: Option<RegionStyles<'_>>,
+    columns: Option<&'static crate::ColumnLink>,
+) -> Result<Option<Field>, &'static str> {
+    if const { ROWS & crate::HIDDEN_TEXT != 0 }
+        && crate::visibility::declaration(b)
+        && !columns.is_some_and(crate::ColumnLink::authored)
+    {
         return Ok(None);
     }
     let scalar = crate::code::Scan::scalar(&p.code_at(b.expr)).is_some();

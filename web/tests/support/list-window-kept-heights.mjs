@@ -841,8 +841,9 @@ export function registerKeptHeights({ withPage, changeDocument, click, frames, s
 
   const exposeTables = html => once(html, 'function windowRows(node,row){',
     'window.heightTables=()=>typeof windowHeights==="undefined"?undefined:[...windowHeights].map(([key,rows])=>[key,rows.size]);\nfunction windowRows(node,row){');
+  // A release page of an app with a request route loads the table with a later script.
   const visitBound = suffix =>
-    withPage('element', 'release', async page => {
+    withPage('element', 'development', async page => {
       const open = i => page.evaluate(i => navigation.navigate('/visits/' + i).finished.then(() => {}), i);
       const read = () => page.evaluate(() => ({
         key: navigation.currentEntry.key,
@@ -873,19 +874,19 @@ export function registerKeptHeights({ withPage, changeDocument, click, frames, s
     }, suffix);
 
   test('kept heights bound thirty-three visits and promote a reused table', () => {
-    changeDocument('element-release-kept-visits', '-probe', exposeTables);
+    changeDocument('element-development-kept-visits', '-probe', exposeTables);
     return visitBound('-kept-visits-probe');
   });
 
   test('seed catches an unbounded height table holder', async () => {
-    changeDocument('element-release-kept-visits', '-unbounded', html => exposeTables(once(html,
+    changeDocument('element-development-kept-visits', '-unbounded', html => exposeTables(once(html,
       'if(windowHeights.size===32)windowHeights.delete(windowHeights.keys().next().value);', '')));
     expect(await rejectionMessage(visitBound('-kept-visits-unbounded')))
       .toMatch('height table count after each mounted visit');
   });
 
   test('seed catches a height table reused without promotion', async () => {
-    changeDocument('element-release-kept-visits', '-unordered', html => exposeTables(once(html,
+    changeDocument('element-development-kept-visits', '-unordered', html => exposeTables(once(html,
       'windowHeights.delete(key);', '')));
     expect(await rejectionMessage(visitBound('-kept-visits-unordered')))
       .toMatch('a used height table is newest');

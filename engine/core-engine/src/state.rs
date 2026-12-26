@@ -78,7 +78,7 @@ pub(super) struct WindowState {
     #[cfg(not(exact_core_no_std))]
     pub(super) resolved_host_commands: Vec<HostCommand>,
     /// The last id that a reveal did not find on the screen.
-    #[cfg(any(exact_core_dynamic, not(exact_core_product)))]
+    #[cfg(any(test, all(target_vendor = "apple", exact_core_dynamic)))]
     pub(super) missed_reveal: Option<String>,
     #[cfg(not(exact_core_no_std))]
     pub(super) in_flight_host_commands: Option<(exact_scene::Acknowledgement, Vec<HostCommand>)>,

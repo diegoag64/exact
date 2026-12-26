@@ -2,9 +2,8 @@
 //! (LLP 1070.000 §1).
 use super::*;
 
-/// How a reveal can end. The session replaces `aimed` before its action receives it.
-const OUTCOMES: [&str; 6] = [
-    "aimed",
+/// How a reveal can end.
+const OUTCOMES: [&str; 5] = [
     "arrived",
     "unchanged",
     "interrupted",

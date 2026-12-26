@@ -36,9 +36,11 @@ mod dialogs;
 mod fields;
 mod focus;
 mod follow;
+mod gestures;
 #[cfg(feature = "headless")]
 pub mod headless;
 pub mod height;
+mod menus;
 mod mount;
 #[cfg(feature = "pages")]
 pub mod pages;
@@ -1053,159 +1055,11 @@ impl<
         self.engine.terminal_region(node, sites)
     }
 
-    pub fn reorders(&self) -> Vec<exact_core_engine::ReorderPart> {
-        self.engine.terminal_reorders()
-    }
-
-    pub fn gesture(
-        &mut self,
-        node: u32,
-        generation: u32,
-        kind: exact_motion::gesture::GestureCommitKind,
-    ) -> Result<(), String> {
-        use exact_motion::gesture::GestureCommitKind::*;
-        if !kind.is_valid() {
-            return Ok(());
-        }
-        if self.companion.nodes.get(&node).is_some_and(|m| {
-            (m.has_gesture || matches!(kind, ReorderDrop(_))) && !m.pointer_ignored
-        }) && self.snapshot().item(node).is_some_and(|n| {
-            n.node.generation == generation && n.node.flags & exact_scene::flag::DISABLED == 0
-        }) && !self.inert(node)
-        {
-            if matches!(kind, ReorderDrop(_)) {
-                self.engine
-                    .terminal_reorder(node, generation, &kind.format_payload())?;
-                return self.settle();
-            }
-            use exact_plan::{EventKind as Event, Value::Number};
-            let (event, args): (_, &[exact_plan::Value]) = match kind {
-                SwipeLeft => (Event::Swipeleft, &[]),
-                SwipeRight => (Event::Swiperight, &[]),
-                DoubleTap { x, y } => (
-                    Event::Dblclick,
-                    &[exact_plan::Value::record(vec![Number(x), Number(y)])],
-                ),
-                TransformRelease {
-                    x,
-                    y,
-                    scale,
-                    vx,
-                    vy,
-                    vscale,
-                } if [x, y, scale].iter().all(|&a| (a as f32).is_finite()) && scale as f32 > 0. => {
-                    (
-                        Event::Transformrelease,
-                        &[x, y, scale, vx, vy, vscale].map(Number),
-                    )
-                }
-                LongPress => (Event::Longpress, &[]),
-                PanRelease {
-                    vx,
-                    vy,
-                    dx,
-                    dy,
-                    clause,
-                } => {
-                    let e = [dx, dy, clause.into()].map(Number).to_vec();
-                    let e = exact_plan::Value::record(e);
-                    (Event::Panrelease, &[Number(vx), Number(vy), e])
-                }
-                HeightRelease { height, velocity } => {
-                    (Event::Heightrelease, &[Number(height), Number(velocity)])
-                }
-                DetentRelease { target, velocity } if (target as f32).is_finite() => {
-                    (Event::Detentrelease, &[Number(target), Number(velocity)])
-                }
-                _ => return Ok(()),
-            };
-            self.engine.terminal_gesture(node, event, args)?;
-            self.settle()?;
-        }
-        Ok(())
-    }
-
-    pub fn hover(&mut self, node: u32, entered: bool) -> Result<(), String> {
-        if self
-            .companion
-            .nodes
-            .get(&node)
-            .is_some_and(|m| m.has_hover && !m.pointer_ignored)
-            && (!entered || !self.inert(node))
-        {
-            self.engine.terminal_hover(node, entered)?;
-            self.settle()?;
-        }
-        Ok(())
-    }
-
     pub(crate) fn finish_link(&mut self, fragment: Option<String>) -> Result<(), String> {
         if let Some(target) = fragment {
             self.aimed.push(Aim::Element(Aimed::Reveal, target));
         }
         self.settle()
-    }
-
-    fn menu_binding(&self, node: u32) -> Option<exact_core_engine::terminal_menus::Binding> {
-        self.companion
-            .menu_binding(&self.snapshot, node, &self.menus.stack, |n| {
-                self.navigation.covered(&self.snapshot, n)
-            })
-    }
-
-    /// The hint of `opener`, while both can be shown.
-    #[cfg(any(feature = "desktop", feature = "hints"))]
-    pub fn hint(&self, opener: u32) -> Option<exact_core_engine::terminal_menus::Binding> {
-        self.companion.hint_binding(&self.snapshot, opener, |n| {
-            self.navigation.covered(&self.snapshot, n)
-        })
-    }
-
-    /// Show the hint of `opener`, or none. The presenter owns the delay.
-    #[cfg(feature = "desktop")]
-    pub(crate) fn show_hint(&mut self, opener: Option<u32>) {
-        let hint = opener.and_then(|node| self.hint(node)).map(Box::new);
-        if self.menus.hint != hint {
-            self.menus.hint = hint;
-            self.project_panes();
-            self.stale = true;
-        }
-    }
-
-    fn menu_back(&mut self, repeat: bool) -> bool {
-        let depth = self.menus.stack.len();
-        if depth > 0 && !repeat {
-            self.dismiss_menu(depth - 1);
-        }
-        depth > 0
-    }
-
-    pub(crate) fn dismiss_menu(&mut self, depth: usize) {
-        self.menus.dismiss(depth);
-        self.project_panes();
-        self.stale = true;
-    }
-
-    fn close_dialog(&mut self, id: &str, request: bool) -> Result<(), String> {
-        let Some(node) = self.find(id) else {
-            return Ok(());
-        };
-        if !self.companion.open_modals.iter().any(|s| s == id) {
-            return Ok(());
-        }
-        if request {
-            self.prevented = false;
-            self.engine.terminal_dialog_event(node, true)?;
-            self.settle()?;
-            if self.prevented {
-                return Ok(());
-            }
-        }
-        if self.engine.close_terminal_modal_silently(id) {
-            self.engine.terminal_dialog_event(node, false)?;
-            self.settle()?;
-        }
-        Ok(())
     }
 
     /// A native editor sees the same outstanding draft as a painted field.

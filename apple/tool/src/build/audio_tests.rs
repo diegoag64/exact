@@ -438,6 +438,7 @@ fn only_audio_products_link_the_audio_row_and_player() {
             ("AudioReports", events),
             ("VideoSeek", playback.video_seek),
             ("VideoReports", playback.video_reports),
+            ("VideoReportsUIKit", playback.video_reports),
         ] {
             let path = format!("video/{file}.swift");
             assert_eq!(sources.iter().any(|s| s.ends_with(&path)), linked, "{path}");

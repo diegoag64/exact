@@ -15,8 +15,7 @@ extension SessionView {
       results.missing(id)
       return true
     }
-    let row = first.0 == 102
-    let ticket = row || first.0 == 100 ? first.1 : nil
+    let ticket = first.0 == 100 ? first.1 : nil
     let command = ticket == nil ? batch : batch.dropFirst()
     let generation = snapshot?.node(id)?.generation
     var scrolls: [(id: UInt32, view: UIScrollView)] = []
@@ -32,27 +31,32 @@ extension SessionView {
       }
       parent = snapshot?.parent(key) ?? -1
     }
-    let boxed = { [weak self] (path: ArraySlice<UInt32>) in
+    let boxed = { [weak self] in
       !path.contains { self?.snapshot?.displayNone($0) == true }
     }
-    var aims: [UInt32: CGPoint] = [:]
     let glance = { [weak self] () -> RevealResults.Glance in
-      let shown = self?.snapshot?.node(id)?.generation == generation
-      // A list drops a distant row on the way and mounts it again as another node.
-      guard let self, shown || row,
-        boxed(shown ? path[...] : path.drop { $0 != scrolls.first?.id }),
+      guard let self, self.snapshot?.node(id)?.generation == generation, boxed(),
         scrolls.allSatisfy({ $0.view.window != nil && !$0.view.isHidden })
       else { return .init() }
       // An offset into a row is placed at once.
-      if kind < 48, shown { aims = results.measure { self.revealElement(command) } }
+      var aims: [UInt32: CGPoint] = [:]
+      if kind < 48 {
+        self.revealElement(command) { aims[$0] = $1 }
+      }
       return .init(
         places: .init(uniqueKeysWithValues: scrolls.map { ($0.id, $0.view.contentOffset) }),
-        aims: aims, shown: shown,
-        held: scrolls.contains { $0.view.isTracking || $0.view.isDragging })
+        aims: aims,
+        held: scrolls.contains {
+          // A drag ends the host's own motion. A resting finger only holds it.
+          !endRevealActive($0.view) && ($0.view.isTracking || $0.view.isDragging)
+        },
+        driven: scrolls.contains { endRevealActive($0.view) })
     }
-    results.follow(ticket, possible: possible && boxed(path[...]), glance) {
+    results.follow(ticket, possible: possible && boxed(), glance) {
       revealElement(command)
     }
     return true
   }
 }
+
+private func endRevealActive(_: some UIScrollView) -> Bool { false }

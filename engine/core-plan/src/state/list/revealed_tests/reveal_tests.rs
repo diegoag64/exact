@@ -257,3 +257,109 @@ fn a_reveal_measures_new_rows_above_its_target() {
     let list = s.list(id).unwrap();
     assert_eq!(list.index.borrow().prefix(5), Some(2. * 140. + 3. * 100.));
 }
+
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
+#[test]
+fn a_smooth_reveal_can_be_followed_to_a_row_that_its_estimates_misplace() {
+    const PORT: f64 = 300.;
+    let source = r#"component App
+  view
+    list id="feed" virtualized=true listStyle="none" height=300 width=120 estimated-item-height=40 testId="window"
+      for i in range(200) key=i
+        view height=(i % 3 == 0 ? 40 : 90)
+"#;
+    let top = |row: usize| {
+        (0..row)
+            .map(|i| if i % 3 == 0 { 40. } else { 90. })
+            .sum::<f64>()
+    };
+    let boot = |from: f64| {
+        let (mut s, id) = super::measurement_tests::uikit_list(source, PORT as i32);
+        settle(&mut s, id, 0.);
+        settle(&mut s, id, from);
+        (s, id)
+    };
+    let smooth = |s: &mut Session, row: usize, block: &str| {
+        let key = Value::Number(row as f64);
+        let revealed = s.reveal_row("feed", &key, block, None, None, true);
+        drain(s);
+        revealed.unwrap().unwrap().0
+    };
+    let place = |s: &Session, row: usize| {
+        let key = Value::Number(row as f64);
+        s.window_row("feed", &key, None).unwrap()
+    };
+    for (from, row, block) in [(0., 60, "start"), (0., 60, "end"), (5_000., 3, "center")] {
+        let (mut s, id) = boot(from);
+        let mut at = s.window_position(id).unwrap().0;
+        let on_screen = |s: &Session| -> Vec<_> {
+            let rows = mounted_rows(s, id).into_iter().filter_map(|row| {
+                let (_, y, height) = place(s, row);
+                (y < at + PORT && y + height > at).then_some((row, y))
+            });
+            rows.collect()
+        };
+        let left = on_screen(&s);
+        let slot = smooth(&mut s, row, block);
+        assert!(left.len() > 3);
+        assert_eq!(on_screen(&s), left, "the reader still sees these rows");
+        for frame in 0.. {
+            assert!(frame < 200, "row {row} was not reached from {from}");
+            assert!(mounted_rows(&s, id).contains(&row), "dropped row {row}");
+            let [_, y, _, height] = s.core().reader_frame(slot).unwrap().map(f64::from);
+            let goal = match block {
+                "start" => y,
+                "end" => y + height - PORT,
+                _ => y + (height - PORT) / 2.,
+            };
+            if goal == at {
+                break;
+            }
+            let step = if (goal - at).abs() < 1. {
+                goal - at
+            } else {
+                (goal - at) / 4.
+            };
+            // The host reports a running animation as it reports a gesture.
+            let max = s.window_position(id).unwrap().1;
+            s.report_list(id, at + step, max, true, crate::PLACEMENT_PIXEL);
+            // The list moves the offset with the rows that it measures above the clip.
+            at = s.report_window(id, at + step).unwrap().offset;
+            drain(&mut s);
+        }
+        let measured = place(&s, row);
+        assert!(
+            measured.1 > 40. * row as f64,
+            "row {row} stands at its estimate"
+        );
+        if from == 0. {
+            // Every row on the way down was measured.
+            assert_eq!(measured.1, top(row));
+        }
+    }
+    // Once a person scrolls, the row leaves with the reveal. The end of the fling that the reveal
+    // stopped is no such scroll.
+    for live in [true, false] {
+        let (mut s, id) = boot(0.);
+        let max = s.window_position(id).unwrap().1;
+        let gesture = |s: &mut Session, epoch, at, live| {
+            let ack = exact_scroll_placement::Ack {
+                sequence: 0,
+                epoch,
+                run: 0,
+                applied: 0.,
+                offset: at,
+                cancelled: false,
+            };
+            s.acknowledge_list(id, ack);
+            s.report_list(id, at, max, live, crate::PLACEMENT_PIXEL);
+            settle(s, id, at);
+        };
+        gesture(&mut s, 1, 100., live);
+        smooth(&mut s, 60, "start");
+        gesture(&mut s, 1, 100., false);
+        assert!(mounted_rows(&s, id).contains(&60));
+        gesture(&mut s, 2, 200., true);
+        assert!(!mounted_rows(&s, id).contains(&60));
+    }
+}

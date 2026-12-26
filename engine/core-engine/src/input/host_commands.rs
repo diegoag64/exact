@@ -76,7 +76,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     /// The id of a reveal that no element on the screen answered, for a development host to
     /// report once.
-    #[cfg(any(exact_core_dynamic, not(exact_core_product)))]
+    #[cfg(any(test, all(target_vendor = "apple", exact_core_dynamic)))]
     pub fn take_missed_reveal(&mut self) -> Option<String> {
         self.window.missed_reveal.take()
     }

@@ -109,8 +109,6 @@ pub enum TicketTarget {
     Shown = 0,
     /// No reveal follows.
     Missing = 1,
-    /// A windowed list can drop the row while it scrolls there.
-    Row = 2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -492,7 +490,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     let pending = &mut self.window.pending_host_commands;
                     let at = pending.len() - usize::from(revealed);
                     if let Some(Reveal(RevealTarget::Row(row), _)) = pending.get(at) {
-                        session.aim_reveal(ticket, *row, false);
+                        session.aim_reveal(ticket, Some(*row));
                     }
                     let target = if revealed {
                         TicketTarget::Shown
@@ -747,15 +745,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     None
                 }
                 Reveal(destination, position) => {
-                    #[cfg(any(not(exact_core_product), exact_reveal_results))]
-                    let found = match destination {
-                        RevealTarget::Element(_) => TicketTarget::Shown,
-                        RevealTarget::Row(_) => TicketTarget::Row,
-                    };
                     let node = match destination {
                         RevealTarget::Element(id) => {
                             let found = target(&id).map(|t| (t.node, t.slot));
-                            #[cfg(any(exact_core_dynamic, not(exact_core_product)))]
+                            #[cfg(any(test, all(target_vendor = "apple", exact_core_dynamic)))]
                             if found.is_none_or(|t| self.view.scene.snapshot().inert(t.0)) {
                                 self.window.missed_reveal = Some(id);
                             }
@@ -771,10 +764,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     };
                     #[cfg(any(not(exact_core_product), exact_reveal_results))]
                     if let Some(ticket) = ticket.take() {
-                        let found = node.map_or(TicketTarget::Missing, |_| found);
-                        if let (TicketTarget::Row, Some((_, row))) = (found, node) {
+                        let mut found = TicketTarget::Missing;
+                        if node.is_some() {
+                            found = TicketTarget::Shown;
                             let session = self.session.as_mut().expect("open session");
-                            session.aim_reveal(ticket, row, true);
+                            session.aim_reveal(ticket, None);
                         }
                         let commands = &mut self.window.resolved_host_commands;
                         commands.push(RevealTicket(ticket, found));

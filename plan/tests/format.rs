@@ -917,24 +917,31 @@ fn invalid_timer_wait_rows_are_refused_by_the_decoder() {
 }
 
 #[test]
-fn resumed_type_interning_keeps_the_first_equal_row_and_retyped_enums() {
+fn equal_types_share_the_first_row_also_in_a_resumed_plan() {
+    let members = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let kind = members(&["saved", "kept"]);
     let mut b = PlanBuilder::new(0, 0);
     let string = b.primitive(TypeKind::String);
-    let empty_record = b.record("enum", &[]);
-    assert_eq!(b.string_enum(&[]), empty_record);
-    assert_eq!(
-        b.plan().types[empty_record.0 as usize].kind,
-        TypeKind::String
-    );
-    let next_record = b.record("enum", &[]);
-    assert_ne!(next_record, empty_record);
+    let record = b.record("enum", &[("saved", string), ("kept", string)]);
+    let first = b.string_enum(&kind);
+    assert_ne!(first, record);
+    let (list, option) = (b.list(first), b.option(first));
+    let rows = (b.plan().types.len(), b.plan().fields.len());
+    let again = b.string_enum(&kind);
+    assert_eq!(again, first);
+    assert_eq!((b.list(again), b.option(again)), (list, option));
+    assert_eq!((b.plan().types.len(), b.plan().fields.len()), rows);
+    // The first member is a default, so the order is part of the type.
+    assert_ne!(b.string_enum(&members(&["kept", "saved"])), first);
+    assert_ne!(b.string_enum(&members(&["saved"])), first);
+
     let mut plan = b.finish().unwrap();
-    plan.types.push(plan.types[string.0 as usize].clone());
+    for id in [string, first] {
+        plan.types.push(plan.types[id.0 as usize].clone());
+    }
     let mut resumed = PlanBuilder::from_plan(plan);
+    assert_eq!(resumed.string_enum(&kind), first);
     assert_eq!(resumed.primitive(TypeKind::String), string);
-    assert_eq!(resumed.record("enum", &[]), next_record);
-    assert_eq!(resumed.string_enum(&[]), next_record);
-    assert_ne!(resumed.record("enum", &[]), next_record);
 }
 
 /// LLP 1101.003 D9: the header names the plan's surface, and each decoder

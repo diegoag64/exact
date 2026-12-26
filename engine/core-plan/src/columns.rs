@@ -31,6 +31,29 @@ pub struct ColumnLink {
     pub decoration: fn(&str, &str) -> Option<[u32; 5]>,
     #[cfg(exact_inline_atoms)]
     pub atoms: crate::AtomLink,
+    /// An authored test leaves a style at its initial value while the core cannot read
+    /// the value that the app gives it.
+    #[cfg(not(exact_core_product))]
+    pub lenient: bool,
+    /// An authored test ignores what only a host shows or performs.
+    #[cfg(not(exact_core_product))]
+    pub authored: bool,
+}
+
+impl ColumnLink {
+    pub(crate) fn authored(&self) -> bool {
+        #[cfg(not(exact_core_product))]
+        return self.authored;
+        #[cfg(exact_core_product)]
+        false
+    }
+
+    pub(crate) fn lenient(&self) -> bool {
+        #[cfg(not(exact_core_product))]
+        return self.lenient;
+        #[cfg(exact_core_product)]
+        false
+    }
 }
 pub type Publish = fn(
     &'static Link,
@@ -49,6 +72,10 @@ pub const COLUMNS: ColumnLink = ColumnLink {
     decoration: |_, _| None,
     #[cfg(exact_inline_atoms)]
     atoms: crate::AtomLink::NONE,
+    #[cfg(not(exact_core_product))]
+    lenient: false,
+    #[cfg(not(exact_core_product))]
+    authored: false,
     kind: if support::FIELD_PAINT
         || support::INLINE_ATOMS
         || support::VIDEO_POLICY
@@ -373,6 +400,10 @@ fn authored_columns(p: &Plan) -> bool {
 #[inline(always)]
 pub(crate) fn column(b: &BindingsRow, columns: Option<&'static ColumnLink>) -> Option<Lower> {
     match (b.kind, columns) {
+        #[cfg(not(exact_core_product))]
+        (BindingKind::Style, Some(c)) if c.authored && crate::visibility::declaration(b) => {
+            Some(crate::authored::VISIBILITY)
+        }
         (BindingKind::Prop, Some(c)) => (c.kind)(b.id).map(|kind| Lower::Column(b.id, kind)),
         _ => None,
     }
@@ -385,7 +416,9 @@ pub(crate) fn rule_of(b: &BindingsRow, columns: Option<&'static ColumnLink>) -> 
         return Some(Lower::Metadata);
     }
     support::binding(b.kind, b.id).or_else(|| match b.kind {
-        BindingKind::Style => crate::terminal_style(&crate::binding_name(b)),
+        BindingKind::Style => {
+            column(b, columns).or_else(|| crate::terminal_style(&crate::binding_name(b)))
+        }
         BindingKind::Prop => column(b, columns),
     })
 }

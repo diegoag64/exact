@@ -857,6 +857,23 @@ component App:
     expect(await chosen()).toBe('img:false');
   });
 
+published('a symbol that no text in the app names is a missing picture', 'symbol-from-outside', `component App:
+  state icon = ""
+  action take(value: string):
+    icon = value
+  view:
+    column:
+      input value=icon input=take aria-label="Icon"
+      image icon alt="Chart" testId="icon"
+      text \`Took \${icon}\` testId="took"
+`, '/',
+  async page => {
+    await page.getByLabel('Icon').fill('symbol:chart');
+    expect(await text(page, 'took')).toBe('Took symbol:chart');
+    expect(await page.getByRole('img', {name: 'Chart'}).evaluate(node => [node.localName, node.naturalWidth]))
+      .toEqual(['img', 0]);
+  });
+
 published('a loop over fixed values takes a press in each row', 'fixed-loop', `component App:
   state count = 0
   action add:

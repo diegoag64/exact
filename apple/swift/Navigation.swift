@@ -489,7 +489,9 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     return modals.reportedBounds[entry.modal_group] == nil
   }
   private func changedModalSize(_ entry: ExactSceneEntry) -> CGSize? {
-    let size = entryContent(entry).size
+    let page = entryContent(entry)
+    var size = page.size
+    size.height -= sheetKeyboardDepth(self, page, in: controllers[entry.visit]?.viewIfLoaded)
     guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
       modals.reportedBounds[entry.modal_group] != size
     else { return nil }

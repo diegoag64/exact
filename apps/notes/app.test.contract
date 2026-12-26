@@ -25,6 +25,7 @@ test "A note that is still loading does not offer the last note's title":
   at "/notes/1"
   answer fetch "https://notes.example/notes" with 200 [{"id":1,"title":"Groceries"},{"id":2,"title":"Ideas"}]
   answer fetch "https://notes.example/notes/1" with 200 {"id":1,"title":"Groceries"}
+  answer fetch "https://notes.example/notes/2" with 200 {"id":2,"title":"Ideas"}
   expect text "title" == "Groceries"
   defer fetch "https://notes.example/notes/2" method GET
   back

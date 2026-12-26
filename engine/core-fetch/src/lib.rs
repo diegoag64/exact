@@ -267,7 +267,10 @@ fn page<const REPORT: bool>(
         )
     });
     let source = || plan.str(plan.sources[row.source.0 as usize].name);
-    let shape = |why: String| Failure::new("shape", &format!("{}: {why}", source()), "");
+    let shape = |why: String| {
+        let why = format!("{}: the answer does not fit its type: {why}", source());
+        Failure::new("shape", &why, "")
+    };
     match (left.get(), value) {
         (Err(select::Limit::Aggregate), _) => Err(Failure::page_limit()),
         (Ok(_), Some(v)) if v.conforms(plan, ty) => Ok(v),

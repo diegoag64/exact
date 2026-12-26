@@ -655,6 +655,7 @@ typealias SceneNativeEvent = ExactNativeAction
     precondition(manager.module(LocalTwoProvider()) == nil)
     await verifyRequestRetirement()
     refusePresentations()
+    await verifyScreenWait()
 
     let first = NSView(), second = NSView()
     let a = NativeMount(), b = NativeMount()
@@ -689,8 +690,13 @@ typealias SceneNativeEvent = ExactNativeAction
 }
 "##).unwrap();
     let bin = app.join("exercise");
+    // Optimized like the runtime: see `development_flags` on shared copies of
+    // `withCheckedContinuation`.
     let mut command = strings(&[
         "swiftc",
+        "-Osize",
+        "-assert-config",
+        "Debug",
         "-target",
         "arm64-apple-macos14",
         "-parse-as-library",

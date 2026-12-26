@@ -2,7 +2,12 @@
 //! including the operand and byte offset when the fault came from its body.
 use crate::CoreEngine;
 use alloc::{format, string::String};
-use exact_core::{layout_seam::LayoutRefusalKey, CoreFault};
+use exact_core::{
+    layout_seam::LayoutRefusalKey,
+    CoreFault,
+    CoreVerdict::{self, Refused},
+    RefusalCause::Fault,
+};
 use exact_core_plan::{ActionError, ReadSite, Trap};
 use exact_engine_api::{Refusal, Verdict};
 use exact_plan::{ActionsId, Plan};
@@ -48,13 +53,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     pub(super) fn explain_measure(&mut self, _error: ActionError) {
         #[cfg(exact_names_issuers)]
         {
-            use exact_core::{CoreVerdict, RefusalCause};
-            self.log.measure_error = Some(match _error {
-                ActionError::Core(CoreVerdict::Refused(RefusalCause::Fault(
-                    CoreFault::LayoutRefused(key),
-                ))) => format!("{}: {}", key.key(), key.fix()),
-                error => ActionRefusal::new(None, error, false).message(&self.plan),
-            });
+            let refusal = ActionRefusal::new(None, _error, false);
+            self.log.measure_error = Some(refusal.message(&self.plan));
         }
     }
 
@@ -68,11 +68,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.log.action_refusal(turn)
     }
 
-    /// Why layout refused the last recorded turn.
+    /// Why layout refused the last recorded turn, with the action of that turn if it had one.
     pub fn layout_error(&self) -> Option<String> {
-        let key = LayoutRefusalKey::named(self.refusal(self.recorded().checked_sub(1)?)?)?;
+        let turn = self.recorded().checked_sub(1)?;
+        let key = LayoutRefusalKey::named(self.refusal(turn)?)?;
         let session = self.session.as_ref()?;
-        let error = format!("turn CommitRefused. {}", session.layout_refusal(key));
+        let mut why = session.layout_refusal(key);
+        if let Some(action) = self.action_refusal(turn).and_then(|r| r.action) {
+            let name = self.plan.str(self.plan.action(action).name);
+            why = format!("Action `{name}` refused because of {why}");
+        }
+        let error = format!("turn CommitRefused. {why}");
         exact_core::layout_diagnostics! {
             let mut error = error;
             describe_insets(&mut error, session);
@@ -99,18 +105,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             if let Some(error) = self.layout_error() {
                 return error;
             }
-        }
-        if DATA && verdict == Verdict::CommitRefused {
-            use exact_core::{CoreVerdict::Refused, RefusalCause::Fault};
-            let last = self.action_refusal(self.recorded().saturating_sub(1));
-            let error = last.map(|r| &r.error);
-            if let Some(ActionError::Core(Refused(Fault(CoreFault::SendsWaiting)))) = error {
-                return "The action did not run. 64 of its calls or requests still wait for an answer.".into();
-            }
-        }
-        if (styles || cfg!(not(exact_literal_timers))) && verdict == Verdict::CommitRefused {
             let last = self.action_refusal(self.recorded().saturating_sub(1));
             match last.map(|r| &r.error) {
+                Some(ActionError::Core(Refused(Fault(CoreFault::SendsWaiting)))) if DATA => {
+                    return "The action did not run. 64 of its calls or requests still wait for an answer.".into();
+                }
                 Some(ActionError::MalformedStyle { binding }) if styles => {
                     let detail = exact_core_plan::style_refusal(&self.plan, *binding);
                     return format!("turn {verdict:?}. {detail}");
@@ -172,6 +171,9 @@ impl ActionRefusal {
                 format!("argument `{param}` has the wrong type")
             }
             ActionError::RouterRefused => "the router it writes is refused".into(),
+            ActionError::Core(Refused(Fault(CoreFault::LayoutRefused(key)))) => {
+                format!("{}: {}", key.key(), key.fix())
+            }
             error => format!("{error:?}"),
         };
         match self.action.and_then(|id| plan.actions.get(id.0 as usize)) {
@@ -189,18 +191,7 @@ pub(super) enum Reason {
 }
 
 impl Reason {
-    pub(super) fn delivery(
-        action: Option<ActionsId>,
-        error: ActionError,
-    ) -> (Self, exact_engine_api::Verdict) {
-        use exact_core::{CoreFault, CoreVerdict, RefusalCause};
-        use exact_engine_api::Verdict;
-        if let ActionError::Core(CoreVerdict::Refused(RefusalCause::Fault(
-            CoreFault::LayoutRefused(key),
-        ))) = &error
-        {
-            return (Self::Named(key.key()), Verdict::CommitRefused);
-        }
+    pub(super) fn delivery(action: Option<ActionsId>, error: ActionError) -> (Self, Verdict) {
         let retry = matches!(
             error,
             ActionError::Core(CoreVerdict::ResourceExhausted | CoreVerdict::Door(_))
@@ -250,9 +241,7 @@ impl Reason {
                 ActionError::Arity { .. } | ActionError::ArgumentType { .. } => "action.arguments",
                 ActionError::Event(_) => "action.event",
                 // A solver's refusal crosses the seam under its name (LLP 1190).
-                ActionError::Core(exact_core::CoreVerdict::Refused(
-                    exact_core::RefusalCause::Fault(exact_core::CoreFault::LayoutRefused(key)),
-                )) => key.key(),
+                ActionError::Core(Refused(Fault(CoreFault::LayoutRefused(key)))) => key.key(),
                 _ => "action.refused",
             },
         }

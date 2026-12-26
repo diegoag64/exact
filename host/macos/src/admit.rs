@@ -283,6 +283,12 @@ pub(super) fn plan_refusals(
         };
         out.extend(refusal.map(|message| keyed("command.fastSeek", message)));
     }
+    if is_origin && exact_apple_stamp::classify::unlinked_video_events(plan).is_some() {
+        out.push(keyed(
+            "handlers.player-unlinked",
+            "Build a standalone Mac app to receive playback events from a video.",
+        ));
+    }
     let shared = is_origin && exact_core_plan::native_tables::drives_picture(plan);
     let picture = exact_apple_tool::admit::picture_refusal(plan).or(shared.then_some((
         "command.requestPictureInPicture",

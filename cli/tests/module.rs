@@ -963,7 +963,7 @@ export async function countFiles(): Promise<number> {
 }
 
 #[test]
-fn seeded_a_mac_app_moves_its_window_without_a_press() {
+fn seeded_a_desktop_app_moves_its_window_without_a_press() {
     use exact_module_schema::{local, Target};
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path();
@@ -992,13 +992,11 @@ fn seeded_a_mac_app_moves_its_window_without_a_press() {
         .operations
         .iter()
         .all(|op| !op.requires_user_activation));
-    for (host, reason) in [
-        ("linux", "Wayland does not let an app place its window."),
-        ("windows", "modules/desktop-window/windows/lib.rs"),
-    ] {
-        let (passed, said) = run(&format!("check {host}"));
-        assert!(!passed && said.contains(reason), "{said}");
-    }
+    let (passed, said) = run("check windows");
+    assert!(passed, "{said}");
+    let (passed, said) = run("check linux");
+    let reason = "Wayland does not let an app place its window.";
+    assert!(!passed && said.contains(reason), "{said}");
 }
 
 #[test]

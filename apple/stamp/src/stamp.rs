@@ -170,7 +170,6 @@ pub struct LinkInput<'a> {
 }
 
 pub type LinkModules<'a> = dyn Fn(LinkInput<'_>) -> Result<(), StampError> + 'a;
-pub type ArchiveBundle<'a> = dyn Fn(&Path, &Path) -> Result<(), StampError> + 'a;
 
 #[derive(Default)]
 pub struct Tools<'a> {
@@ -184,7 +183,8 @@ pub struct Tools<'a> {
         ) -> Result<(), StampError>,
     >,
     pub prepare_signer: Option<&'a PrepareSigner<'a>>,
-    pub archive: Option<&'a ArchiveBundle<'a>>,
+    /// Put an IPA of the bundle beside it.
+    pub archive: bool,
 }
 
 /// Host-specific operations see only the staged bundle. No partial product replaces a good build.
@@ -411,9 +411,9 @@ pub fn assemble(
             format!("signed the {} bundle", req.sdk.as_str()),
         );
     }
-    let ipa = if let Some(archive) = tools.archive {
+    let ipa = if tools.archive {
         let name = format!("{stem}.ipa");
-        archive(&bundle_path, &output.path().join(&name))?;
+        crate::ipa::write(&bundle_path, &output.path().join(&name))?;
         Some(req.out_dir.join(name))
     } else {
         None

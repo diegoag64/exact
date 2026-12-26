@@ -1,0 +1,225 @@
+use super::*;
+
+fn dev_ios_fixture() -> TempDir {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let app = dir.path();
+    make_app_with_domains(app, &[]);
+    fs::write(
+        app.join("app.contract"),
+        r#"component App:
+  state got = ""
+  action took(e: DragEvent):
+    got = "dropped"
+  view:
+    view drop=took dropAccept="x-exact/item" aria-label="Slot":
+      text got
+"#,
+    )
+    .unwrap();
+    let xcrun = app.join("xcrun");
+    fs::write(
+        &xcrun,
+        r#"#!/bin/sh
+test "$*" = "simctl list devices available -j" || exit 1
+echo '{"devices":{"SimRuntime.iOS-18-0":[{"udid":"probe","name":"iPhone"}]}}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(xcrun, fs::Permissions::from_mode(0o755)).unwrap();
+
+    dir
+}
+
+fn dev_ios(app: &Path, sim: &str) -> Command {
+    let mut dev = Command::new(exact_bin());
+    dev.current_dir(app)
+        .env_remove("EXACT_TOOLCHAIN_ROOT")
+        .env("EXACT_APPLE_TOOLS", app)
+        .env("CARGO_NET_OFFLINE", "true")
+        // An empty Cargo cache refuses the resident host build without Xcode or the network.
+        .env("CARGO_HOME", app.join(".exact/cargo"))
+        .args(["dev", "ios", "--sim", sim, "--json"]);
+    dev
+}
+
+#[test]
+fn dev_ios_once_reaches_the_resident_build_for_a_native_drop_target() {
+    let dir = dev_ios_fixture();
+    let app = dir.path();
+    fs::create_dir(app.join(".exact")).unwrap();
+    let saved = app.join(".exact/simulator");
+    fs::write(&saved, "previous\n").unwrap();
+
+    let output = dev_ios(app, "probe").arg("--once").output().unwrap();
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(3), "{result}");
+    let finding = &result["findings"][0];
+    assert_eq!(finding["id"], "dev.refused");
+    assert!(finding["expected"].is_null());
+    let message = finding["message"].as_str().unwrap();
+    assert!(message.contains("cargo fetch --locked"), "{message}");
+    assert_eq!(fs::read_to_string(saved).unwrap(), "previous\n");
+    assert!(!app.join(".exact/dev-web").exists());
+}
+
+#[test]
+fn dev_ios_once_preserves_the_simulator_selection_hint() {
+    let dir = dev_ios_fixture();
+    let output = dev_ios(dir.path(), "missing")
+        .arg("--once")
+        .output()
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(3), "{result}");
+    let finding = &result["findings"][0];
+    assert_eq!(finding["id"], "dev.refused");
+    assert_eq!(finding["expected"], "--sim <udid|name>");
+    assert!(!dir.path().join(".exact/simulator").exists());
+}
+
+#[test]
+fn dev_ios_selects_a_simulator_for_the_meter_provider() {
+    let dir = dev_ios_fixture();
+    let app = dir.path();
+    let created = Command::new(exact_bin())
+        .current_dir(app)
+        .args(["module", "new", "meter"])
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let guide = include_str!("../../../modules/AUTHORING.md");
+    let start = guide.find("use read from \"local/meter\"").unwrap();
+    let (source, _) = guide[start..].split_once("```").unwrap();
+    fs::write(app.join("app.contract"), source).unwrap();
+    for once in [false, true] {
+        let mut command = dev_ios(app, "missing");
+        if once {
+            command.arg("--once");
+        }
+        let output = command.args(["--port", "0"]).output().unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(3), "{result}");
+        let message = result["findings"][0]["message"].as_str().unwrap();
+        assert!(message.contains("simulator matches `missing`"), "{message}");
+        assert!(!app.join(".exact/dev-web").exists()); // No web build.
+    }
+}
+
+#[test]
+fn dev_ios_names_the_setting_that_cannot_join_a_module() {
+    let dir = dev_ios_fixture();
+    let app = dir.path();
+    let created = Command::new(exact_bin())
+        .current_dir(app)
+        .args(["module", "new", "meter"])
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let source = r#"use read from "local/meter"
+routes nav:
+  home "/"
+  log "/log"
+component App:
+  mutation answer as shape string
+  action start:
+    send answer = read()
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow:
+      button "Read" press=start
+"#;
+    fs::write(app.join("app.contract"), source).unwrap();
+    let file = app.join("app.json");
+    let base: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let dev = |key: &str, value: serde_json::Value| {
+        let mut manifest = base.clone();
+        manifest[key] = value;
+        fs::write(&file, manifest.to_string()).unwrap();
+        let output = dev_ios(app, "missing").arg("--once").output().unwrap();
+        let mut result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        result["findings"][0].take()
+    };
+    for (key, value) in [
+        (
+            "shortcuts",
+            serde_json::json!([{"name": "Log a trip", "url": "/log"}]),
+        ),
+        ("start_url", serde_json::json!("/log")),
+        ("audio_session", serde_json::json!("playback")),
+        (
+            "permissions",
+            serde_json::json!({"android.permission.CAMERA": "Scan"}),
+        ),
+    ] {
+        let finding = dev(key, value).to_string();
+        assert!(finding.contains("simulator matches `missing`"), "{finding}");
+    }
+
+    let finding = dev("moduleConfig", serde_json::json!({"meter": {}}));
+    assert_eq!(finding["actual"], "/moduleConfig", "{finding}");
+    let message = finding["message"].as_str().unwrap();
+    assert!(message.contains("`moduleConfig` requires"), "{message}");
+    assert!(!message.contains("this provider"), "{message}");
+
+    // The check says the same before the launch, and does not refuse the app. It names a style
+    // that only a standalone app presents in a warning of its own.
+    let mut linked = base.clone();
+    linked["data"] = serde_json::json!(["trip"]);
+    linked["link"] = serde_json::json!(["sqlite"]);
+    let balanced = source.replace("\"Read\"", "\"Read\" text-wrap-style=\"balance\"");
+    for (manifest, source, keys) in [
+        (&linked, source, &["`data`", "`sqlite`"][..]),
+        (&base, source, &[]),
+        (&base, &balanced, &[]),
+    ] {
+        fs::write(&file, manifest.to_string()).unwrap();
+        fs::write(app.join("app.contract"), source).unwrap();
+        let findings = |command: &mut Command| {
+            let output = command.output().unwrap();
+            let mut result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            result["findings"].take()
+        };
+        let mut check = Command::new(exact_bin());
+        let check = findings(check.current_dir(app).args(["check", "ios", "--json"]));
+        let check = check.as_array().unwrap();
+        assert!(
+            check.iter().all(|f| f["severity"] == "warning"),
+            "{check:?}"
+        );
+        let said = check
+            .iter()
+            .find(|f| f["fixes"].to_string().contains("exact-apple-tool"));
+        assert_eq!(said.is_some(), !keys.is_empty(), "{check:?}");
+        let Some(said) = said else { continue };
+        let dev = findings(dev_ios(app, "missing").arg("--once"));
+        assert_eq!(said["message"], dev[0]["message"]);
+        for key in keys {
+            assert!(said["message"].as_str().unwrap().contains(key), "{said}");
+        }
+    }
+}
+
+#[test]
+fn dev_ios_identifies_both_web_build_results() {
+    let dir = dev_ios_fixture();
+    let app = dir.path();
+    // The iOS host build ends the foreground command after the first web report.
+    let check = |report: &str| {
+        let output = dev_ios(app, "probe")
+            .args(["--port", "0"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(3), "{stderr}");
+        assert!(
+            stderr.contains(&format!("exact dev (web): {report} (")),
+            "{stderr}"
+        );
+    };
+    check("build failed");
+    make_app_with_domains(app, &[]);
+    check("built");
+}

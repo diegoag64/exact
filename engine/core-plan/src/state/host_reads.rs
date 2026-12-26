@@ -4,7 +4,8 @@ use exact_core::{layout_seam::LayoutRefusalKey, scene_names::Names};
 
 /// Why layout refused the last refused turn: the box, and the solver's words or the repair.
 pub(super) fn layout_refusal(core: &CoreSession, names: &Names, key: LayoutRefusalKey) -> String {
-    let refused = (core.refused_box.as_ref()).filter(|(r, _)| r.1 == CoreFault::LayoutRefused(key));
+    let refused =
+        (core.refused_box.as_deref()).filter(|(r, _)| r.1 == CoreFault::LayoutRefused(key));
     let role = refused.and_then(|(r, row)| names.role(r.0).or_else(|| row.as_ref()?.text_role()));
     let target = role.and_then(|(_, name)| Some(format!(" on testId {:?}", name?)));
     let target = target.unwrap_or_default();
@@ -128,7 +129,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         Some(&self.state.as_ref()?.open_modals)
     }
     /// Belongs to the last committed action, never to the host command queue.
-    #[cfg(any(exact_host_appkit, exact_key_routes))]
+    #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
     pub fn stopped_key(&self) -> bool {
         self.state.as_ref().is_some_and(|state| state.stopped_key)
     }

@@ -33,7 +33,7 @@ pub mod vm;
 pub mod window;
 pub mod window2d;
 
-use alloc::{collections::TryReserveError, string::String, vec::Vec};
+use alloc::{boxed::Box, collections::TryReserveError, string::String, vec::Vec};
 use door::{CapabilityRecord, Completion, CompletionDoor, DoorVerdict};
 use journal::{
     DedupStamp, Limits, PreAdmissionReserve, Revision, TurnRecord, TurnScratch, Watermark, Write,
@@ -59,6 +59,7 @@ use slot::{PagedColumn, SlotAllocator};
 pub struct SplitSites {
     /// `(slot, visit_id)` for every mounted or staged node with a numeric `NavigationKey`.
     pub keyed: Vec<(SlotId, u64)>,
+    /// The presentation of each of these nodes that has one.
     pub presentations: alloc::collections::BTreeMap<SlotId, Text>,
     /// Every mounted or staged node carrying `navigationSplit="placeholder"`.
     pub placeholders: Vec<SlotId>,
@@ -113,7 +114,7 @@ pub struct CoreSession {
     layout: layout_seam::LayoutSeam,
     layout_links: layout_seam::LayoutLinks,
     /// The box a solver refused in the last refused turn. Its row outlives the rollback.
-    pub refused_box: Option<(layout_seam::driver::RefusedBox, Option<keyed::KeyedRow>)>,
+    pub refused_box: Option<Box<(layout_seam::driver::RefusedBox, Option<keyed::KeyedRow>)>>,
     demand: demand::DemandGraph,
     evaluation: demand::DemandTurn,
     door: CompletionDoor,
@@ -434,7 +435,7 @@ impl CoreSession {
             }
             Err(fault) => {
                 let refused = self.layout_driver().and_then(|driver| driver.refused());
-                self.refused_box = refused.map(|r| (r, self.repeated_row(r.0).cloned()));
+                self.refused_box = refused.map(|r| Box::new((r, self.repeated_row(r.0).cloned())));
                 let mut journal = core::mem::take(&mut self.scratch.journal);
                 let replayed = journal.replay(mark.records, self);
                 self.scratch.journal = journal;

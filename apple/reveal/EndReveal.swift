@@ -6,8 +6,10 @@ class EndRevealScroll: EndRevealScrollBase {
   private var link: CADisplayLink?
   private var destination: CGFloat = 0
   private var pinnedAt: CGFloat?
-  private var pixel: CGFloat { 1 / max(1, traitCollection.displayScale) }
-  private var end: CGFloat {
+  var pixel: CGFloat { 1 / max(1, traitCollection.displayScale) }
+  /// Whether a motion of a subclass goes on when the offset is set.
+  var carriesOffset: Bool { false }
+  var end: CGFloat {
     max(-adjustedContentInset.top, contentSize.height + adjustedContentInset.bottom - bounds.height)
   }
 
@@ -20,7 +22,8 @@ class EndRevealScroll: EndRevealScrollBase {
   }
 
   fileprivate func retarget(_ next: CGPoint) -> Bool {
-    guard next.x == contentOffset.x, next.y > contentOffset.y, abs(next.y - end) <= pixel
+    guard !carriesOffset, next.x == contentOffset.x, next.y > contentOffset.y,
+      abs(next.y - end) <= pixel
     else { return false }
     // After a fling leaves the old edge a new request is a jump, even
     // when an earlier request is still waiting for deceleration to end.
@@ -31,13 +34,16 @@ class EndRevealScroll: EndRevealScrollBase {
         return isDragging && !isDecelerating
       }
     }
-    if link == nil {
-      let frame = CADisplayLink(target: self, selector: #selector(tick(_:)))
-      frame.add(to: .main, forMode: .common)
-      link = frame
-    }
+    run()
     destination = next.y
     return true
+  }
+
+  func run() {
+    guard link == nil else { return }
+    let frame = CADisplayLink(target: self, selector: #selector(tick(_:)))
+    frame.add(to: .main, forMode: .common)
+    link = frame
   }
 
   @objc private func tick(_ frame: CADisplayLink) {
@@ -69,17 +75,19 @@ class EndRevealScroll: EndRevealScrollBase {
       next.y += step
       super.contentOffset = next
     }
-    if link != nil, min(destination, end) - contentOffset.y <= pixel / 2 {
-      cancelEndReveal()
-      (delegate as? SessionView)?.acceptScrollPosition(
-        self as UIScrollView, id: UInt32(clamping: tag), axes: 2, destination: nil)
-      delegate?.scrollViewDidEndScrollingAnimation?(self)
-    }
+    if link != nil, min(destination, end) - contentOffset.y <= pixel / 2 { finish(axes: 2) }
   }
 
-  fileprivate var revealing: Bool { link != nil }
+  func finish(axes: UInt32) {
+    cancelEndReveal()
+    (delegate as? SessionView)?.acceptScrollPosition(
+      self as UIScrollView, id: UInt32(clamping: tag), axes: axes, destination: nil)
+    delegate?.scrollViewDidEndScrollingAnimation?(self)
+  }
 
-  fileprivate func cancelEndReveal() {
+  var revealing: Bool { link != nil }
+
+  func cancelEndReveal() {
     link?.invalidate()
     link = nil
     pinnedAt = nil
@@ -96,7 +104,7 @@ class EndRevealScroll: EndRevealScrollBase {
 
   override var contentOffset: CGPoint {
     willSet {
-      guard link != nil || pinnedAt != nil else { return }
+      guard !carriesOffset, link != nil || pinnedAt != nil else { return }
       if newValue != contentOffset, !isDragging, !isDecelerating { cancelEndReveal() }
     }
   }

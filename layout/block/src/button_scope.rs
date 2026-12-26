@@ -30,16 +30,10 @@ fn check<'a>(
     if children.is_empty() && !button.establishes_columns() {
         return Ok(());
     }
-    let shifted_control = !children.is_empty()
-        && button.display == Display::Flex
-        && button.is_scroll_container()
-        && button.position == Position::Relative
-        && matches!(button.inset[0], LengthValue::Px(offset) if offset != 0.);
     // An atomic non-inline child without layout text has no label context to resolve.
     let mut sole = None;
     if let &[node] = children {
-        if !shifted_control
-            && !button.establishes_columns()
+        if !button.establishes_columns()
             && tree.children(node).is_empty()
             && tree.text(node).is_empty()
         {
@@ -55,30 +49,8 @@ fn check<'a>(
     let mut parent_item = false;
     let mut scrolling_item = false;
     let mut outer_button = None;
-    let mut baseline_item = None;
     for node in core::iter::successors(parent, |&n| tree.parent(n)) {
         let s = read(node);
-        if shifted_control {
-            if Some(node) == parent
-                && s.display == Display::Block
-                && !crate::positioned(s)
-                && tree.children(node).first() == Some(&owner)
-                && tree.text(node).is_empty()
-            {
-                baseline_item = tree.parent(node).map(|outer| (outer, s.align_self));
-            }
-            if baseline_item.is_some_and(|(outer, align)| {
-                outer == node
-                    && s.display == Display::Flex
-                    && !s.flex_direction.is_column()
-                    && (align == AlignSelf::Baseline
-                        || align == AlignSelf::Auto && s.align_items == AlignItems::Baseline)
-            }) {
-                return Err(LayoutRefusal::UnsupportedFragmentation(
-                    "relative compound control supplying a flex item baseline",
-                ));
-            }
-        }
         columns |= s.establishes_columns();
         if Some(node) == parent {
             parent_item = items(s);

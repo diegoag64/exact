@@ -1822,6 +1822,7 @@ name = "exact-apple-stamp"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "crc32fast",
  "exact-core-link",
  "exact-core-plan",
  "exact-module-schema",
@@ -1837,6 +1838,7 @@ dependencies = [
  "icu_casemap",
  "icu_normalizer",
  "libc",
+ "miniz_oxide 0.9.1",
  "resvg",
  "rustix",
  "serde",

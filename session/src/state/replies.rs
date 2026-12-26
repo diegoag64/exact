@@ -113,7 +113,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
 
     pub fn enable_test_work(&mut self, table: &Table) {
         self.deferred = table.before_data.then(Deferred::default);
-        self.pending_failures = table.watch_failures.then(|| Ok(Vec::new()));
+        self.pending_failures = Some(Ok(Vec::new()));
         self.test_work = Some(std::mem::take(&mut self.work));
     }
 

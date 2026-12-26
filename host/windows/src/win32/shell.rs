@@ -333,6 +333,13 @@ pub(super) unsafe fn handle(port: &Port, message: u32, w: usize, l: isize) -> Op
             let info = &mut *(l as *mut MINMAXINFO);
             info.ptMinTrackSize = POINT { x: w, y: h };
         }
+        #[cfg(feature = "modules")]
+        WM_SIZING => return super::shape::sizing(hwnd, w, l, outer(hwnd, minimum?)?),
+        #[cfg(feature = "modules")]
+        WM_NCDESTROY => {
+            super::hold_shape(hwnd, 0.);
+            return None;
+        }
         WM_MOUSEMOVE => {
             if port.moved.lock().unwrap().replace((x, y)).is_none() {
                 let mut event = port.targets.capture(Input::Tick);

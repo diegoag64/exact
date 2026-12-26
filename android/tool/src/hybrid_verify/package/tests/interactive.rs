@@ -171,7 +171,7 @@ fn seeded_source_editor() {
 #[test]
 #[ignore = "requires Android SDK, JDK, Kotlin, pinned Android Rust target and offline Cargo dependencies"]
 fn source_build_packages_editor_from_checkout() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = checkout_build_dir();
     write_contract(dir.path(), EDITOR);
     export_apk(&package_source(dir.path()), "EXACT_ANDROID_EDITOR_APK");
 }

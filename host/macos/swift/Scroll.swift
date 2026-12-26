@@ -1194,7 +1194,9 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
           // Keep the unclamped destination and edge flags until navigation settles credit.
           beforeResize?.origin.y += correction
           if !primary || padding == 0 {
-            moveReadingRow(x: position.x, y: position.y + correction)
+            carryMacReveal(self, by: correction) {
+              moveReadingRow(x: position.x, y: position.y + correction)
+            }
           }
         } else if end != nil {
           moveToMeasuredEnd()

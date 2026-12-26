@@ -34,7 +34,7 @@ pub use code::{
     resource_evaluation_order, text_export_required, wheel_consumption, ClipboardSite,
 };
 mod code;
-#[cfg(any(exact_host_appkit, exact_key_routes))]
+#[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
 pub use code::bubbling_keys;
 #[cfg(not(exact_core_no_std))]
 pub use code::declares_text_export;
@@ -237,6 +237,8 @@ pub struct ListRows {
 }
 
 mod atoms;
+#[cfg(not(exact_core_product))]
+pub mod authored;
 mod columns;
 mod links;
 pub use atoms::{AtomLength, AtomLink, AtomPaint, AtomRoom};
@@ -684,7 +686,7 @@ impl Links {
             && (host.supports_clipboard()
                 || host == AdmissionHost::Portable && self.clipboard.is_some());
         let routes = appkit || (uikit && cfg!(any(not(exact_native), exact_key_routes)));
-        let players = AUDIO_REPORTS && (uikit || host == AdmissionHost::AndroidCanvas);
+        let players = AUDIO_REPORTS && (apple || host == AdmissionHost::AndroidCanvas);
         let image_errors = apple
             || players
             || host == AdmissionHost::Gtk

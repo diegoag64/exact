@@ -47,10 +47,10 @@ MainActor.assumeIsolated {
   }
   let (instant, smooth): (UInt32, UInt32) = (12, 32 + 12)
   @MainActor func follow(
-    _ ticket: UInt32, _ target: UInt32, _ kind: UInt32, tag: UInt32 = 100
+    _ ticket: UInt32, _ target: UInt32, _ kind: UInt32
   ) {
     var reveal = MacReveal()
-    reveal.apply(host, ticket, tag)
+    reveal.apply(host, ticket, 100)
     reveal.apply(host, target, kind)
   }
   @MainActor func run(_ seconds: TimeInterval = 2, until done: () -> Bool = { false }) {
@@ -117,9 +117,9 @@ MainActor.assumeIsolated {
     print("The display is asleep: no smooth reveal was followed.")
   } else if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
     /// Start an animation from the beginning and wait until it is under way.
-    @MainActor func glide(_ ticket: UInt32, tag: UInt32 = 100) {
+    @MainActor func glide(_ ticket: UInt32) {
       scroll.revealPosition(.zero)
-      follow(ticket, 12, smooth, tag: tag)
+      follow(ticket, 12, smooth)
       precondition(scroll.contentView.scrollPosition.y < 50, "the smooth reveal jumped")
       run { scroll.contentView.scrollPosition.y > 50 }
       precondition(scroll.contentView.scrollPosition.y > 50, "the smooth reveal did not start")
@@ -136,10 +136,6 @@ MainActor.assumeIsolated {
     glide(8)
     host.snapshot?.generation += 1
     expect(["8 removed"])
-    // A list can drop a row on the way and mount it again as another node.
-    glide(13, tag: 102)
-    host.snapshot?.generation += 1
-    expect(["13 aimed"], at: 250)
     // The target or something around it can lose its box on the way.
     for (ticket, hidden) in [(UInt32(19), UInt32(12)), (20, 26)] {
       host.snapshot!.parents[12] = 26

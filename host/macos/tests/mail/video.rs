@@ -45,3 +45,16 @@ fn a_video_floats_above_other_apps() {
         );
     }
 }
+
+#[test]
+#[ignore = "plays, moves, loops and breaks a video that reports its playback"]
+fn a_video_reports_what_its_player_does() {
+    for worker in [true, false] {
+        exercise_list_fixture(
+            worker,
+            "VideoReports",
+            include_str!("video_reports.contract"),
+            include_str!("VideoReportsWindow.swift"),
+        );
+    }
+}

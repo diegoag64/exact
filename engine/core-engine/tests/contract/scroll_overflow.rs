@@ -311,7 +311,7 @@ fn a_reversed_scroll_update_refuses_the_turn_by_name() {
     axis = `${axis}-reverse`
   view:
     column:
-      scroll display="flex" flex-direction=axis width=80 height=80:
+      scroll display="flex" flex-direction=axis width=80 height=80 testId="port":
         row flex-direction="row-reverse" height=160 flex-shrink=0:
           view width=10 height=10
       button "Toggle" press=toggle
@@ -328,6 +328,11 @@ fn a_reversed_scroll_update_refuses_the_turn_by_name() {
     assert_eq!(engine.run(), Verdict::CommitRefused);
     let turn = engine.next_turn_index() - 1;
     assert_eq!(engine.refusal(turn), Some("layout.reverse-scroll"));
+    assert_eq!(
+        engine.turn_error(Verdict::CommitRefused),
+        "turn CommitRefused. Action `toggle` refused because of layout.reverse-scroll on testId \
+         \"port\": put the reversed row or column inside the scroll container"
+    );
 }
 
 #[test]
@@ -428,4 +433,37 @@ fn opens_at_its_trailing_edge(direction: &str) {
         let end = (direction == "ltr" && button != 4).then_some((1, f32::MAX, 0.));
         assert_eq!(request(&scene), end, "{direction} {button}");
     }
+}
+
+#[test]
+fn a_resize_that_reverses_a_scroll_container_is_refused_by_its_key() {
+    let plan = contract::compile(
+        r#"type Viewport = { width: number }
+component App:
+  resource window = exactViewport() as shape Viewport
+  view:
+    column:
+      scroll display="flex" flex-direction=`column${window.width < 200 ? "-reverse" : ""}` height=80:
+        view height=160 flex-shrink=0
+"#,
+    )
+    .unwrap();
+    let narrow = super::Viewport {
+        width: 100.,
+        ..VIEWPORT
+    };
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(narrow)).unwrap();
+    let refusal = engine.open("/").unwrap_err();
+    assert_eq!(refusal.detail, "layout.reverse-scroll");
+    assert!(
+        refusal.fix.starts_with("put the reversed row"),
+        "{}",
+        refusal.fix
+    );
+    let mut engine = open_row(&plan, false).unwrap();
+    engine.open("/").unwrap();
+    assert_eq!(engine.resize(narrow), Verdict::CommitRefused);
+    let refusal = engine.resize_refusal().unwrap();
+    assert_eq!(refusal.detail, "layout.reverse-scroll");
+    assert_eq!(engine.resize(VIEWPORT), Verdict::Accepted);
 }

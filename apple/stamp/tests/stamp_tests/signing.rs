@@ -93,19 +93,15 @@ component App:
                 }),
                 icons: Some(|_, _, _, _| panic!("the link compiled the launch colour")),
                 prepare_signer: None,
-                archive: Some(&|bundle, dest| {
-                    assert_eq!(
-                        fs::read(bundle.join("vectors.bin")).unwrap(),
-                        0u32.to_le_bytes()
-                    );
-                    assert!(bundle.join("exact-cohort.json").exists());
-                    fs::write(dest, fs::read(bundle.join("ExactModules.json")).unwrap()).unwrap();
-                    Ok(())
-                }),
+                archive: true,
             },
         )
     };
     let result = run().unwrap();
+    assert_eq!(
+        fs::read(result.bundle_path.join("vectors.bin")).unwrap(),
+        0u32.to_le_bytes()
+    );
     assert_eq!(
         result.cohort.executable_sha256,
         format!("{:x}", Sha256::digest(b"linked"))
@@ -148,7 +144,11 @@ component App:
         "stamp.unexpected-code"
     );
     let path = result.product.ipa.unwrap();
-    assert_eq!(fs::read(&path).unwrap(), b"receipt");
+    let ipa = fs::read(&path).unwrap();
+    for name in ["exact-cohort.json", "ExactModules.json", "vectors.bin"] {
+        let name = format!("Payload/Scan.app/{name}");
+        assert!(ipa.windows(name.len()).any(|w| w == name.as_bytes()));
+    }
     fs::write(
         module.join("module.contract"),
         "module:\n  async read() -> string\n",
@@ -194,8 +194,9 @@ component App:
         );
     }
     fs::create_dir(app.path().join("worlds")).unwrap();
+    let ipa = fs::read(&path).unwrap();
     assert!(run().is_err());
-    assert_eq!(fs::read(&path).unwrap(), b"receipt");
+    assert_eq!(fs::read(&path).unwrap(), ipa);
 }
 
 #[test]

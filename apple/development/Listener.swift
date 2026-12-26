@@ -479,13 +479,9 @@ final class HostListener {
         }
         do {
           #if ALERTS
-            let readsLastAlertTurn = seed == "last-alert-turn"
             if try host.dialogues.press(
               node.uint32Value,
               deliver: { [self] target, close in
-                if readsLastAlertTurn {
-                  return host.dialogues.deliverAlert(target, then: close)
-                }
                 guard let session = host.session else { return false }
                 var address = target.target
                 #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
@@ -501,14 +497,7 @@ final class HostListener {
                 close(.immediate)
                 return true
               },
-              finished: {
-                if readsLastAlertTurn {
-                  // The Close post schedules its own run before finish samples the verdict.
-                  DispatchQueue.main.async(execute: finish)
-                } else {
-                  finish()
-                }
-              })
+              finished: finish)
             {
               platform = true
               return
@@ -608,7 +597,7 @@ final class HostListener {
         #endif
         if seed == "queues-reveal-before-capture" {
           let matches = host.views.values.compactMap { $0 as? UIButton }.filter {
-            $0.currentTitle == "Reveal"
+            ($0.configuration?.title ?? $0.currentTitle) == "Reveal"
           }
           guard matches.count == 1, field.isSecureTextEntry else {
             throw NSError(domain: "the fixture needs one Reveal button and a secure field", code: 1)

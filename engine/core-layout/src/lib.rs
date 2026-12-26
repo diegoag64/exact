@@ -192,6 +192,8 @@ pub struct CoreLayoutDriver {
     // `()`, and so unread, unless the core selects layout diagnostics.
     #[allow(dead_code)]
     inset_changes: exact_core::layout_seam::driver::InsetChanges,
+    /// The box whose style this turn refused, before any solver ran.
+    refused_style: Option<(SlotId, CoreFault)>,
     observations: Option<Rc<observations::Observations>>,
     observations_before: Option<Rc<observations::Observations>>,
     /// HTML table grids, allocated lazily only when a session mounts table parts.
@@ -510,6 +512,7 @@ impl CoreLayoutDriver {
             math: None,
             math_slot: None,
             inset_changes: Default::default(),
+            refused_style: None,
             observations: None,
             observations_before: None,
             tables: None,
@@ -761,6 +764,9 @@ impl LayoutDriver for CoreLayoutDriver {
         }
     }
     fn refused(&self) -> Option<exact_core::layout_seam::driver::RefusedBox> {
+        if let Some((id, fault)) = self.refused_style {
+            return Some((id, fault, ""));
+        }
         let (node, refusal) = self.job.refused()?;
         let id = *self.key_to_slot.find(&node)?;
         Some((id, refused(refusal), refusal.words()))
@@ -781,6 +787,7 @@ impl LayoutDriver for CoreLayoutDriver {
         // The job's own turn can have ended while the driver still holds its records.
         debug_assert!(!self.txn_active, "`begin` before the turn is finished");
         exact_core::layout_diagnostics! { self.inset_changes.changes.clear(); }
+        self.refused_style = None;
         self.observations_before = self.observations.clone();
         self.job.begin_txn();
         self.txn_active = true;
@@ -1026,7 +1033,9 @@ impl LayoutDriver for CoreLayoutDriver {
         self.save_meta(id);
         // Once for the column that the old style made, and once for the new one's.
         system_spacing! { self.mark_spacing(id); }
-        let (shared, box_style) = self.restyle_reader(id, kind, style)?;
+        let restyled = self.restyle_reader(id, kind, style);
+        let (shared, box_style) =
+            restyled.inspect_err(|&fault| self.refused_style = Some((id, fault)))?;
         self.nodes.find_mut(&slot_key(id)).unwrap().style = shared.clone();
         system_spacing! { self.mark_spacing(id); }
         self.update_button_registration(key, kind, &box_style);

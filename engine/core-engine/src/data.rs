@@ -1068,16 +1068,24 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         let seen = other.map_or_else(
                             |e| e.to_string(),
                             |v| {
-                                let mut text = String::new();
-                                exact_core_plan::untyped(&v, &mut text);
-                                text
+                                use exact_plan::{TypeKind, Value};
+                                let told = match &v {
+                                    Value::Option(Some(told)) => told.as_str(),
+                                    v => v.as_str(),
+                                };
+                                let row = self.plan.type_(ty);
+                                let present = row.elem.filter(|_| row.kind == TypeKind::Option);
+                                let kind = self.plan.type_(present.unwrap_or(ty)).kind;
+                                // A string where none was declared is a carrier's explanation.
+                                told.filter(|_| kind != TypeKind::String).map_or_else(
+                                    || exact_plan::mismatch(&self.plan, &v, ty),
+                                    Into::into,
+                                )
                             },
                         );
-                        let why = format!(
-                            "{source} answered a value that is not its declared type: {seen}"
-                        );
+                        let why = format!("{source}: the answer does not fit its type: {seen}");
                         invalid_cause = Some(why.clone());
-                        Err(WorkFailure::new("error", &why, ""))
+                        Err(WorkFailure::new("shape", &why, ""))
                     }
                 }
             }

@@ -411,6 +411,11 @@ fn emit_video_and_world_links(selected: &SelectedPlan, swift: &mut String) {
         "  readyMacPicture(vid, host, id, row)\n",
     ]
     .map(picture);
+    let report = optional(selected.video_reports, "  reportMacVideo(vid, host, id)\n");
+    swift_sources!(swift; selected.video_reports => [&format!(
+        "enum MediaPlayback {{ static let videoTicks = {} }}\n",
+        selected.archive_plan.playback.video_ticks
+    )]);
     swift_sources!(swift; selected.video_controls => [
         &format!("@MainActor func presentMacVideoControls(_ view: SceneVideoView, _ shown: Bool) {{ view.presentPlaybackControls(shown{layer}) }}\n")
     ] else r#"@inline(__always) func macVideoKeyView(_ view: NSView) -> NSView? { nil }
@@ -458,7 +463,7 @@ struct MacVideoSeek {{
   }
   let paint: ExactScenePaint? = snapshot.row(id, .paint)
   vid.axHidden = snapshot.isAccessibilityHidden(id)
-"#, ready, r#"  vid.configure(
+"#, ready, report, r#"  vid.configure(
     source: src, flags: row?.flags ?? 1, fit: row?.fit ?? 0, label: snapshot.name(id), paint: paint,
     volume: row?.volume ?? 1, rate: row?.rate ?? 1, position: row?.position ?? -1)
   if enabledChanged || previous !== vid.controls {

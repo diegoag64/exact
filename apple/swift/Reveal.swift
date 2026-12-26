@@ -21,6 +21,8 @@ extension SessionView {
   // An outer scroll view needs the inner destination even during an animation.
   @discardableResult private func moveScroll(
     _ scroll: UIScrollView, id: UInt32, kind: UInt32 = 0,
+    measure: ((UInt32, CGPoint) -> Void)? = nil,
+    aim: @escaping () -> CGPoint? = { nil },
     target: (CGPoint, CGSize, UIEdgeInsets) -> (CGFloat?, CGFloat?)
   ) -> CGPoint {
     let current = scroll.contentOffset
@@ -37,10 +39,14 @@ extension SessionView {
     // Nearest leaves an already visible axis alone, even during a bounce.
     if x == nil { next.x = current.x }
     if y == nil { next.y = current.y }
-    if measureReveal(self, id, next) { return next }
+    if let measure {
+      measure(id, next)
+      return next
+    }
     guard next != current else { return current }
     let animated = kind >= 32 && !UIAccessibility.isReduceMotionEnabled
     if animated && kind & 3 == 2 && retargetEnd(scroll, next) { return next }
+    if kind >= 32 && followTarget(scroll, aim) { return next }
     scroll.setContentOffset(next, animated: animated)
     if !animated { acceptScrollMovement(scroll, id: id, from: current, clamp: clamp) }
     return next
@@ -54,15 +60,20 @@ extension SessionView {
   @inline(__always) private func restoreRowOffset<T>(_ scroll: T, _ rect: CGRect, _ kind: UInt32) {}
 
   private func retargetEnd(_: some UIScrollView, _: CGPoint) -> Bool { false }
+  private func followTarget(_: some UIScrollView, _: () -> CGPoint?) -> Bool { false }
 
   // Insets precede their reveal in the acknowledged batch. Looking up the scene
   // parents also supports a target that UIKit paints without a separate view.
-  // A reveal that is under way goes on when a dialog opens over it.
-  func revealElement(_ batch: ArraySlice<(UInt32, UInt32)>) {
+  // With `measure` nothing moves. It hears where each scroll view would go, also behind a dialog
+  // that has opened since.
+  func revealElement(
+    _ batch: ArraySlice<(UInt32, UInt32)>, measure: ((UInt32, CGPoint) -> Void)? = nil
+  ) {
     if batch.last?.0 == 56 { return scrollElement(batch) }
     guard let (kind, id) = batch.last, let snapshot, let target = snapshot.node(id),
-      measuresReveal(self) || !snapshot.inert(id)
+      measure != nil || !snapshot.inert(id)
     else { return }
+    let generation = target.generation
     var owner: UInt32 = 0
     var edges: [UInt32: UIEdgeInsets] = [:]
     for (tag, bits) in batch.dropLast() {
@@ -100,7 +111,15 @@ extension SessionView {
         // Padding can pay part of a safe edge. It obscures the row but does
         // not increase the scroll view's native content range.
         let credit = reorderCredit(self, key)
-        let next = moveScroll(scroll, id: key, kind: kind) { current, port, inset in
+        let aim = { [weak self] in
+          var aim: CGPoint?
+          if self?.snapshot?.node(id)?.generation == generation {
+            self?.revealElement(batch) { if $0 == key { aim = $1 } }
+          }
+          return aim
+        }
+        let next = moveScroll(scroll, id: key, kind: kind, measure: measure, aim: aim) {
+          current, port, inset in
           let x = revealOffset(
             current.x, port.width,
             inset.left, inset.right, credit.left, credit.right, padding.left, padding.right,
@@ -120,8 +139,6 @@ extension SessionView {
 }
 
 private func scrollBorder<T>(_: T?) -> CGFloat { 0 }
-private func measuresReveal<T>(_: T) -> Bool { false }
-private func measureReveal<T>(_: T, _: UInt32, _: CGPoint) -> Bool { false }
 private func revealOffset(
   _ current: CGFloat, _ size: CGFloat, _ low: CGFloat, _ high: CGFloat,
   _ leadingCredit: CGFloat, _ trailingCredit: CGFloat, _ start: CGFloat, _ end: CGFloat,

@@ -272,6 +272,12 @@ fn resize_reports_the_content_box_at_mount_and_at_each_change() -> Result<()> {
     observes("resizes", "testResizes", include_str!("list/Resizes.swift"))
 }
 
+#[test]
+#[ignore = "drives the linked release app on the iOS simulator"]
+fn a_smooth_reveal_ends_at_its_row() -> Result<()> {
+    observes("reveal", "testReveal", include_str!("list/Reveal.swift"))
+}
+
 fn observes(app: &str, test: &str, source: &str) -> Result<()> {
     let product = build::build_app_core_from(
         Options {

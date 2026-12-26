@@ -1,13 +1,13 @@
 use super::*;
 use exact_engine_api::{Touch, TouchPhase};
 
-/// Return an observed refusal for replay. A session error leaves the test unconfirmed.
+/// Return an observed refusal for replay, or why the test cannot find the point to drag. A session error leaves the test unconfirmed.
 pub(super) fn run(
     client: &Client,
     step: &Step,
     node: u32,
     mount: u32,
-) -> Result<Option<String>, String> {
+) -> Result<Option<Unmeasured>, String> {
     let Step::Drag {
         target,
         dx,
@@ -25,8 +25,11 @@ pub(super) fn run(
     let Answer::Layout(frame) = call(client, Op::Layout(measures.into()))? else {
         return Err("could not read the drag frame".into());
     };
-    let [left, top, width, height]: [f64; 4] =
-        frame?.try_into().map_err(|_| "missing drag frame")?;
+    let [left, top, width, height]: [f64; 4] = match frame {
+        Ok(frame) => frame.try_into().map_err(|_| "missing drag frame")?,
+        Err(Unmeasured::Absent(why)) => return Err(why),
+        Err(unknown) => return Ok(Some(unknown)),
+    };
     let (x, y) = from.unwrap_or((width / 2., height / 2.));
     for &ms in [press, over, hold].into_iter().flatten() {
         if ms < 0. || !ms.is_finite() {
@@ -53,7 +56,8 @@ pub(super) fn run(
         match call(client, Op::Input(event))? {
             Answer::Verdict(Verdict::Accepted) => settle(client)?,
             Answer::Verdict(Verdict::Dropped | Verdict::CommitRefused) => {
-                return Ok(Some(format!("touch {phase:?} refused on {target:?}")));
+                let why = format!("touch {phase:?} refused on {target:?}");
+                return Ok(Some(Unmeasured::Absent(why)));
             }
             _ => return Err(format!("could not deliver touch {phase:?} to {target:?}")),
         }

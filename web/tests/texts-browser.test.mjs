@@ -892,7 +892,8 @@ async function picker(name, source, check) {
   const manifest = join(app, 'app.json');
   writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest)), lang: 'fr' }));
   const server = publish(app, name + '-site');
-  const page = await browser.newPage({ locale: 'en-US' });
+  const context = await browser.newContext({ locale: 'en-US' });
+  const page = await context.newPage();
   const errors = [], requests = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => {
@@ -902,12 +903,12 @@ async function picker(name, source, check) {
     await check(page, server.url, requests);
     expect(errors).toEqual([]);
   } finally {
-    await page.context().close();
+    await context.close();
     server.stop(true);
   }
 }
 
-test('setLocale commits a choice once, ignores late tables after reset and survives reload', async () => {
+test('setLocale saves the last choice of an action, ignores late tables after reset and survives reload', async () => {
   await picker('picker', `component App:
   resource clock = exactTime()
   state invalid = "bad_tag"
@@ -958,7 +959,8 @@ test('setLocale commits a choice once, ignores late tables after reset and survi
       await german();
       await started;
       await german();
-      expect(await page.evaluate(() => window.writes)).toEqual(['de-DE']);
+      // Each press saves for the tab and for the tabs opened later.
+      expect(await page.evaluate(() => window.writes)).toEqual(Array(4).fill('de-DE'));
       await press('System');
       expect(await page.evaluate(preference)).toBeNull();
       pending.resolve();
@@ -984,6 +986,61 @@ test('setLocale commits a choice once, ignores late tables after reset and survi
     } finally {
       pending.resolve();
     }
+  });
+}, 60000);
+
+test('each tab keeps its language, and a new tab starts in the last one chosen', async () => {
+  await picker('picker-tabs', `component App:
+  action german:
+    setLocale("de")
+  action base:
+    setLocale("en")
+  action system:
+    setLocale("")
+  view:
+    column:
+      text t("add") testId="label"
+      button "German" press=german
+      button "Base" press=base
+      button "System" press=system
+`, async (untouched, url) => {
+    const shows = (page, label) => page.getByText(label, { exact: true }).waitFor();
+    const open = async label => {
+      const page = await untouched.context().newPage();
+      await page.goto(url.href);
+      await shows(page, label);
+      return page;
+    };
+    const choose = async (page, name, label) => {
+      await page.getByRole('button', { name, exact: true }).click();
+      await shows(page, label);
+    };
+    const reloaded = async page => {
+      await page.reload({ waitUntil: 'networkidle' });
+      return page.getByTestId('label').textContent();
+    };
+    await untouched.goto(url.href);
+    await shows(untouched, 'Add');
+    const system = await open('Add'), base = await open('Add');
+    const german = await open('Add');
+    await choose(german, 'German', 'Mehr');
+    // This tab starts in German without a choice of its own.
+    const later = await open('Mehr');
+    expect(await reloaded(untouched)).toBe('Add');
+
+    await choose(system, 'System', 'Add');
+    await open('Add');
+    expect(await reloaded(german)).toBe('Mehr');
+    expect(await reloaded(later)).toBe('Mehr');
+
+    await choose(german, 'German', 'Mehr');
+    await open('Mehr');
+    expect(await reloaded(system)).toBe('Add');
+
+    await choose(base, 'Base', 'Add');
+    await open('Add');
+    expect(await reloaded(later)).toBe('Mehr');
+    expect(await reloaded(base)).toBe('Add');
   });
 }, 60000);
 
@@ -1055,7 +1112,9 @@ component App:
     expect(await page.evaluate(() => document.documentElement.lang)).toBe('de');
     expect(await page.getByText('Switch').count()).toBe(0);
     await page.addInitScript(() => {
-      Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('Disabled', 'SecurityError'); } });
+      for (const storage of ['localStorage', 'sessionStorage']) {
+        Object.defineProperty(window, storage, { get() { throw new DOMException('Disabled', 'SecurityError'); } });
+      }
     });
     await page.goto(settings);
     await page.getByText('Add').waitFor();

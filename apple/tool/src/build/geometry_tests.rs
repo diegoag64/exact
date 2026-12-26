@@ -1,4 +1,5 @@
 use super::owner_policy;
+use crate::build::swift_hooks::SwiftHooks;
 use crate::selection;
 
 #[test]
@@ -30,6 +31,38 @@ component App:
     assert!(!selection::viewport(&width));
     assert!(!selection::appkit_viewport(&width));
     assert!(selection::fold_env(&compile("keyboardHeight")));
+}
+
+/// An app that makes room for the keyboard itself must not get that room twice.
+#[test]
+fn only_a_read_of_the_keyboard_height_keeps_a_sheet_under_the_keyboard() {
+    for (field, reads) in [("keyboardHeight", true), ("safeAreaBottom", false)] {
+        let plan = contract::compile(&format!(
+            "type V = {{ {field}: number }}\ncomponent App:\n  resource v = exactViewport() as shape V\n  view:\n    text v.{field}.toString()\n"
+        ))
+        .unwrap();
+        let loaded = exact_apple_session::inset_readers::inset_readers(&plan);
+        assert_eq!(loaded.keyboard, reads, "{field}");
+        for reloadable in [false, true] {
+            let mut out = String::new();
+            let mut owner = owner_policy(&plan);
+            owner.reloadable = reloadable;
+            SwiftHooks {
+                owner,
+                window_host: true,
+                ..Default::default()
+            }
+            .emit(&mut out);
+            let reader = out.split("func readsKeyboardHeight(").nth(1);
+            assert_eq!(reader.is_some(), reads || reloadable, "{field}");
+            // A host that loads its plan must ask that plan.
+            assert_eq!(
+                reader.is_some_and(|r| r.lines().next().unwrap().contains("insets.keyboard ")),
+                reloadable
+            );
+            assert!(!out.contains("func keepsViewportHeight("), "{field}");
+        }
+    }
 }
 
 #[test]

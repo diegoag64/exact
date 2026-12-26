@@ -70,7 +70,8 @@ extension SessionView {
       services.begin(context, live: live)
     #else
       let resolve = context.userActivation ? presentationOrigin(node, mount) : nil
-      services.begin(context, resolve: resolve, live: live)
+      let wait = context.userActivation ? dialogWait(self) : nil
+      services.begin(context, wait: wait, resolve: resolve, live: live)
     #endif
     host.requests[id] = Task { @MainActor [weak self, weak host] in
       defer { services.retire(id) }

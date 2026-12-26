@@ -379,6 +379,7 @@ pub(super) fn select_opt_in_hosts(
     sources.swift(video, "video/VideoView");
     sources.swift(own.config.playback.video_seek, "video/VideoSeek");
     sources.swift(own.config.playback.video_reports, "video/VideoReports");
+    sources.swift(own.config.playback.video_reports, "video/VideoReportsUIKit");
     sources.swift(own.config.playback.picture, "video/VideoPicture");
     sources.swift(own.config.playback.picture, "video/VideoPictureUIKit");
     sources.swift(controls, "video/PlaybackControls");
@@ -710,6 +711,9 @@ pub(super) fn compile_and_link(
     }
     if ctx.own.packages.calls {
         sources.push(root().join("apple/native-views/PresentationOwner.swift"));
+        if hooks.alerts {
+            sources.push(root().join("apple/native-views/DialogPresenter.swift"));
+        }
         bridge.push_str(native_views::calls::HEADER);
         bridge.push_str("bool exact_app_modules_retire(void *, uint64_t);\n");
         if hooks.ibex_carrier {

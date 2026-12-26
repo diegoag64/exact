@@ -96,8 +96,8 @@ fn a_ticket_says_when_a_list_can_drop_the_target_on_the_way() {
         let commands = host.take_acknowledged_host_commands(ack);
         // The list left the first row for the second one, so the host never sets off for it.
         use HostCommand::{Reveal, RevealTicket};
-        use TicketTarget::{Missing, Row};
-        let [RevealTicket(first, Missing), RevealTicket(_, Row), Reveal(row, _)] = commands[..]
+        use TicketTarget::{Missing, Shown};
+        let [RevealTicket(first, Missing), RevealTicket(_, Shown), Reveal(row, _)] = commands[..]
         else {
             panic!("wrong tickets: {commands:?}");
         };

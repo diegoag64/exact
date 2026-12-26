@@ -100,7 +100,7 @@ fn an_answer_runs_in_the_row_that_called_while_the_row_stands() {
 }
 
 #[test]
-fn an_answer_for_a_row_says_where_the_row_stands_now() {
+fn a_row_that_a_later_reveal_took_away_was_superseded() {
     let source = r#"component App:
   state last = ""
   state rows = ["a", "b", "c", "d"]
@@ -110,26 +110,19 @@ fn an_answer_for_a_row_says_where_the_row_stands_now() {
     scrollIntoView("rows", "c", behavior="smooth", then=finished)
   action same:
     rows = ["a", "b", "c"]
-  action grow:
-    rows = ["new", "a", "b", "c"]
   action drop:
     rows = ["a", "b"]
   view:
     column:
       button "Look" press=look testId="look"
       button "Same" press=same testId="same"
-      button "Grow" press=grow testId="grow"
       button "Drop" press=drop testId="drop"
       list id="rows" virtualized=true estimated-item-height=20 height=40 width=100:
         for row in rows key=row:
           text row height=20
 "#;
     for (began, then, outcome, expected) in [
-        (true, "same", "aimed", "arrived"),
-        (true, "grow", "aimed", "interrupted"),
-        (true, "drop", "aimed", "removed"),
         (true, "same", "interrupted", "interrupted"),
-        (true, "drop", "interrupted", "removed"),
         (true, "same", "removed", "removed"),
         (false, "same", "removed", "superseded"),
         (false, "drop", "removed", "removed"),
@@ -139,7 +132,10 @@ fn an_answer_for_a_row_says_where_the_row_stands_now() {
         let key = Value::str("c");
         let row = s.reveal_row("rows", &key, "start", None, None, true);
         let (row, _) = row.unwrap().unwrap();
-        s.aim_reveal(ticket, row, began);
+        s.aim_reveal(ticket, Some(row));
+        if began {
+            s.aim_reveal(ticket, None);
+        }
         press(&mut s, then);
         s.finish_reveal(ticket.into(), outcome, None);
         let last = s.slot_by_name("last").unwrap().as_str();

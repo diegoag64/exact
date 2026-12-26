@@ -360,6 +360,50 @@ fn inline_controls_follow_their_words_across_reflow() -> Result<()> {
 }
 
 #[test]
+#[ignore = "opens a disclosure in UIKit and through XCTest's taps on a simulator"]
+fn a_disclosure_speaks_its_state_and_gives_up_the_keyboard() -> Result<()> {
+    let product = build::build_app_core_from(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "disclosure-access",
+        &root().join("apple/tool/tests/accessibility/disclosure.contract"),
+    )?;
+    let out = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let mut device =
+        Simulator::named_for_automation(&format!("disclosure-access-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        inline_observer::install(&device.id, &product.bundle)?;
+        let report = device.launch_once(
+            &product,
+            "accessibility.json",
+            &["--accessibility-suite", "--disclosure"],
+        )?;
+        eprintln!("{report}");
+        assert_eq!(report["failures"], serde_json::json!([]), "{report}");
+        let step = |label: i32| {
+            serde_json::json!({
+                "states": [label, 2, label, 0],
+                "traits": true,
+                "trails": [true, true],
+                "mirrored": [false, true],
+                "inset": true
+            })
+        };
+        assert_eq!(report["steps"], serde_json::json!([step(2), step(1)]));
+        let observe = include_str!("accessibility/Disclosure.swift")
+            .replace("BUNDLE_ID", &product.identifier);
+        inline_observer::observe(&device.id, out.path(), &observe, "Disclosure")?;
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
+#[test]
 #[ignore = "builds the product screen and presents it on a dedicated simulator"]
 fn the_product_screen_reads_as_a_hand_built_uikit_screen_through_each_state_change() -> Result<()> {
     hourly::catalogue(true)?;

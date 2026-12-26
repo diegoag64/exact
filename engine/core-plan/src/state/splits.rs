@@ -45,7 +45,7 @@ fn opens_sheet(plan: &Plan, route: u32) -> bool {
 
 #[derive(Clone, Default)]
 pub(super) struct SavedPane {
-    props: [Option<StyleOperand>; 8],
+    props: [Option<StyleOperand>; 9],
     covered: bool,
     bounds: Option<PaneBounds>,
     compact_width: Option<i32>,
@@ -63,6 +63,9 @@ struct OwnerPolicy {
     // Only a visible bar with a bound scroll view can release the top.
     scroll_bar: Option<bool>,
     ignored: u8,
+    // The app places the end of the page in the box around it. The controller can reach
+    // further, under a tab bar that the app draws below the outlet.
+    boxed: bool,
 }
 
 impl OwnerPolicy {
@@ -128,14 +131,14 @@ impl SavedPane {
             .or_else(|| self.compact_width.map(|w| (w, None)))
     }
 
-    fn overrides(&self) -> [Option<StyleValue>; 8] {
+    fn overrides(&self) -> [Option<StyleValue>; 9] {
         // A dialog already has a separate solver viewport. Keep its authored size.
         if self.policy.dialog {
-            return [None; 8];
+            return [None; 9];
         }
         use StyleValue::{Auto, Keyword, Length};
         let Some((x, y, width, height)) = self.allocation() else {
-            return [None; 8];
+            return [None; 9];
         };
         [
             Some(Keyword(2)),
@@ -149,7 +152,8 @@ impl SavedPane {
                 .map(|_| Auto),
             Some(Keyword(1)),
             Some(Length(width)),
-            height.map(Length),
+            height.map(|h| if self.policy.boxed { Auto } else { Length(h) }),
+            height.filter(|_| self.policy.boxed).map(Length),
         ]
     }
 
@@ -157,7 +161,7 @@ impl SavedPane {
         &mut self,
         turn: &mut Turn<'_>,
         slot: SlotId,
-        previous: [Option<StyleValue>; 8],
+        previous: [Option<StyleValue>; 9],
     ) -> Result<(), CoreFault> {
         let next = self.overrides();
         for (i, prop) in PANE_PROPS.into_iter().enumerate() {
@@ -350,16 +354,37 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
                     style.insets[2] == StyleValue::Length(0)
                         && (pinned || style.height == StyleValue::Auto)
                 }));
+        let boxed = modal_route.is_none()
+            && owner.is_some_and(|block| block.minimum_margins.is_some())
+            && self.reader().get(slot).is_some_and(|row| {
+                row.properties
+                    .string(exact_core::scene_delta::StringProperty::NavigationKey)
+                    .is_some()
+            })
+            && self.core.computed_style(slot).is_some_and(|style| {
+                // An earlier report covers the position that the app wrote.
+                let out = match (pane.owner, pane.props[0]) {
+                    (None, _) => style.position == 2,
+                    (_, Some(own)) => own == StyleOperand::Value(StyleValue::Keyword(2)),
+                    (_, None) => pane.policy.boxed,
+                };
+                out && style.insets[2] != StyleValue::Auto
+                    && pane.props[8].is_none()
+                    && (pane.policy.boxed || style.limits[1][1] == StyleValue::Auto)
+            });
         let policy = OwnerPolicy {
             dialog,
             resize_content,
             scroll_bar: binding.0,
             ignored: self.ignored_edges(slot),
+            boxed,
         };
         let owner = owner.map(|o| o.with_title_scroll(binding.1));
         let previous = pane.overrides();
         let policy_changed = pane.policy != policy;
-        let changed = pane.set_owner(owner, policy) || pane.intrinsic_height != intrinsic_height;
+        let reboxed = pane.policy.boxed != boxed;
+        let changed =
+            pane.set_owner(owner, policy) || reboxed || pane.intrinsic_height != intrinsic_height;
         if changed {
             pane.intrinsic_height = intrinsic_height;
             self.core.turn(|turn| {
@@ -543,7 +568,7 @@ fn covered_pages(
     pages.iter().map(covered).collect()
 }
 
-const PANE_PROPS: [StylePropId; 8] = [
+const PANE_PROPS: [StylePropId; 9] = [
     StylePropId::POSITION,
     StylePropId::TOP,
     StylePropId::LEFT,
@@ -552,6 +577,7 @@ const PANE_PROPS: [StylePropId; 8] = [
     StylePropId::BOX_SIZING,
     StylePropId::WIDTH,
     StylePropId::HEIGHT,
+    StylePropId::MAX_HEIGHT,
 ];
 
 // A folded desktop column retains its zero width. A compact visit has no

@@ -120,6 +120,7 @@ import UIKit
     }
     func resetRecycledPresentation(_ id: UInt32, _ view: UIView) {
       syncSeparatorHook(self, view, id, true)
+      syncExpanded(view, 0)
       view.accessibilityValue = nil
       containerAccess.remove(ObjectIdentifier(view))
       view.accessibilityContainerType = .none
@@ -163,6 +164,7 @@ import UIKit
         if button.isSelected != selected { button.isSelected = selected }
       }
       setSceneTraits(self, view, traits)
+      syncExpanded(view, state)
       view.semanticContentAttribute =
         n.flags & SceneFlag.layoutRtl != 0 ? .forceRightToLeft : .unspecified
       #if STATUS_ANNOUNCEMENTS
@@ -320,6 +322,7 @@ import UIKit
             synthesized.accessibilityTraits =
               (role.access?.traits ?? role.traits(for: snapshot.node(id)?.kind)).union(
                 stateTraits(state))
+            syncExpanded(synthesized, state)
             if passive { synthesized.accessibilityTraits.insert(.staticText) }
             synthesized.accessibilityValue = rangeValue(id, role, state)
             synthesized.accessibilityContainerType = .none
@@ -704,6 +707,7 @@ func coveredControllerRoots(_ host: SessionView) -> Set<UInt32>? {
 private func coveredArrangementRoots(_: some UIView) -> Set<UInt32>? { nil }
 @inline(__always) func coveredSearchRoots<T: UIView>(_: T) -> Set<UInt32>? { nil }
 private func syncSeparatorHook(_: some UIView, _: UIView, _: UInt32, _: Bool) {}
+private func syncExpanded(_: some NSObject, _: UInt32) {}
 private func isNativeViewHook(_: some UIView, _: UIView) -> Bool { false }
 private func spokenByParagraph(_: some UIView, _: UInt32, _: Bool) -> Bool { false }
 @inline(__always) private func atomElements(_: some UIView, _: UInt32) -> [Any]? { nil }

@@ -1,8 +1,8 @@
 import AppKit
 
 @MainActor func followMacReveal(
-  _ host: SessionView, _ id: UInt32, _ kind: UInt32, _ ticket: (id: UInt32, row: Bool)?,
-  _ reveal: @escaping () -> Void
+  _ host: SessionView, _ id: UInt32, _ kind: UInt32, _ ticket: UInt32?,
+  _ reveal: @escaping (MacRevealMeasure?) -> Void
 ) -> Bool {
   let results = RevealResults.of(host) { [weak host] ticket, outcome in
     guard let host, !host.retired, let session = host.session else { return true }
@@ -36,26 +36,25 @@ import AppKit
     }
     parent = host.snapshot?.parent(key) ?? -1
   }
-  let boxed = { [weak host] (path: ArraySlice<UInt32>) in
+  let boxed = { [weak host] in
     !path.contains { host?.snapshot?.displayNone($0) == true }
   }
-  var aims: [UInt32: CGPoint] = [:]
   let glance = { [weak host] () -> RevealResults.Glance in
-    let shown = host?.snapshot?.node(id)?.generation == generation
-    // A list drops a distant row on the way and mounts it again as another node.
-    guard host != nil, shown || ticket?.row == true,
-      boxed(shown ? path[...] : path.drop { $0 != scrolls.first?.id }),
+    guard host?.snapshot?.node(id)?.generation == generation, boxed(),
       scrolls.allSatisfy({ $0.view.window != nil && !$0.view.isHiddenOrHasHiddenAncestor })
     else { return .init() }
     // An offset into a row is placed at once.
-    if kind < 48, shown { aims = results.measure(reveal) }
+    var aims: [UInt32: CGPoint] = [:]
+    if kind < 48 {
+      reveal { aims[$0] = $1 }
+    }
     return .init(
       places: .init(
         uniqueKeysWithValues: scrolls.map { ($0.id, $0.view.contentView.scrollPosition) }),
-      aims: aims, shown: shown, held: scrolls.contains(where: \.view.isLiveScrolling))
+      aims: aims, held: scrolls.contains(where: \.view.isLiveScrolling))
   }
   possible =
-    possible && boxed(path[...]) && scrolls.allSatisfy { $0.view.window === macInputWindow(host) }
-  results.follow(ticket?.id, possible: possible, glance, reveal: reveal)
+    possible && boxed() && scrolls.allSatisfy { $0.view.window === macInputWindow(host) }
+  results.follow(ticket, possible: possible, glance) { reveal(nil) }
   return true
 }

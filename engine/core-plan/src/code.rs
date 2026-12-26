@@ -45,7 +45,7 @@ pub(crate) fn non_key_stop(plan: &exact_plan::Plan) -> bool {
 
 /// A scalar shortcut owns the key unless its action controls event handling.
 /// A detailed handler can pass an unhandled key to its parent.
-#[cfg(any(exact_host_appkit, exact_key_routes))]
+#[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
 pub fn bubbling_keys(
     plan: &exact_plan::Plan,
 ) -> alloc::collections::BTreeSet<exact_plan::ActionsId> {

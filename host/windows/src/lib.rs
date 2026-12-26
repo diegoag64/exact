@@ -60,6 +60,8 @@ pub use picture::{Codec, Decode};
 mod playlist;
 #[cfg(feature = "player")]
 pub use playlist::PlaylistNames;
+#[cfg(feature = "modules")]
+pub mod shape;
 mod turns;
 use turns::position;
 pub use turns::{dispatch, dispatch_composed, dispatch_layers, dispatch_reusing};

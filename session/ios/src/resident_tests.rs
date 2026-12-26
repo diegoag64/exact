@@ -1214,7 +1214,6 @@ fn dialog_input_uses_the_presented_control_and_its_delivery() {
             ("", "close-sheet"),
             ("sheet-through-alert", "close-sheet"),
             ("", "refuse-action"),
-            ("last-alert-turn", "refuse-action"),
         ] {
             host.seed = seed.into();
             host.send(Record::Relaunch).result.unwrap();
@@ -1266,14 +1265,6 @@ fn dialog_input_uses_the_presented_control_and_its_delivery() {
                     "refuse-action",
                     Ok(Answered::Input {
                         verdict: Verdict::CommitRefused,
-                        ..
-                    }),
-                )
-                | (
-                    "last-alert-turn",
-                    _,
-                    Ok(Answered::Input {
-                        verdict: Verdict::Accepted,
                         ..
                     }),
                 ) => {

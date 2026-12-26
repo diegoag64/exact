@@ -588,9 +588,10 @@ component App:
 and Android keep it between 0.25 and 4. `currentTime` is a position in
 seconds. The player jumps there each time the value changes.
 
-On the web, in a standalone iOS app and on Android, a `video` reports
-`play`, `pause`, `ended`, `error`, `timeupdate` and `durationchange`. They
-also fire when the viewer uses the playback controls:
+On the web, in a standalone iOS or Mac app and on Android, a `video`
+reports `play`, `pause`, `ended`, `error`, `timeupdate` and
+`durationchange`. They also fire when the viewer uses the playback
+controls:
 
 ```contract
 component App:

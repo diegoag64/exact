@@ -581,6 +581,9 @@ fn build_at(
         own.config.gestures = hooks.gestures;
         let separator_keys = shared_submit || selection::separator_keys(&plan);
         sources.swift(separator_keys, "swift/Separator");
+        let disclosures = reloadable || selection::disclosures(&plan);
+        sources.swift(disclosures, "swift/Disclosure");
+        sources.swift(disclosures && hooks.field, "swift/HiddenEditor");
         let keys = hooks.field_keys || separator_keys;
         let media = hooks.video || own.config.playback.audio;
         let input_controls = hooks.slider

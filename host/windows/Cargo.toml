@@ -100,6 +100,7 @@ web-pictures = ["reads", "picture-preview", "exact-linux-api/local-photos"]
 # Run the native modules that an app's own program links. A provider can call
 # these parts of `windows-sys` (LLP 1271.008).
 modules = [
+    "shell",
     "display/services",
     "windows-sys/Win32_Graphics_Dwm",
     "windows-sys/Win32_Graphics_GdiPlus",

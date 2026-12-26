@@ -42,12 +42,8 @@ extension VideoPicture: @preconcurrency AVPlayerViewPictureInPictureDelegate {
 ) {
   VideoPicture.attach(view, host, id, row?.flags ?? 1) { [weak host, weak view] event, name in
     DispatchQueue.main.async {
-      guard let host, !host.retired, let session = host.session, let view,
-        host.views[id] === view, let scene = host.snapshot, let node = scene.node(id)
-      else { return }
-      let target = ExactSceneTarget(
-        revision: scene.header.revision, node: id, generation: node.generation)
-      if postAppNativeEvent(session, target, event.rawValue, name, scene) { host.take() }
+      guard let host, let view, host.views[id] === view else { return }
+      postMacVideo(host, id, event, name)
     }
   }
 }

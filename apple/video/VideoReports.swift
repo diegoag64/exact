@@ -1,5 +1,4 @@
 import AVFoundation
-import UIKit
 
 /// What watches one player. It stops when it is released.
 private final class PlayerObservers {
@@ -13,7 +12,8 @@ private final class PlayerObservers {
   }
 }
 
-/// Tells the app what the player of a video does, also when the system controls drive it.
+/// Tells the app what the player of a video does, also when the system controls drive it. Both Apple
+/// hosts share this, and each has its own file for the events and for leaving the app.
 @MainActor final class VideoReports {
   private static let key = unsafeBitCast(VideoReports.self, to: UnsafeRawPointer.self)
 
@@ -38,7 +38,7 @@ private final class PlayerObservers {
     (self.view, self.report) = (view, report)
   }
 
-  static func of(_ view: UIView) -> VideoReports? {
+  static func of(_ view: SceneVideoView) -> VideoReports? {
     objc_getAssociatedObject(view, key) as? VideoReports
   }
 
@@ -51,7 +51,7 @@ private final class PlayerObservers {
       view, key, VideoReports(view, report), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
 
-  static func detach(_ view: UIView) {
+  static func detach(_ view: SceneVideoView) {
     objc_setAssociatedObject(view, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
 
@@ -100,13 +100,17 @@ private final class PlayerObservers {
     }
     // The view starts the player again on the way to the foreground. A player with the system
     // controls stays paused there.
-    observe(UIApplication.didBecomeActiveNotification) { reports, _ in reports.statusChanged() }
+    if let videoReturns { observe(videoReturns) { reports, _ in reports.statusChanged() } }
     guard MediaPlayback.videoTicks else { return }
-    // It also runs when the person moves the playhead.
+    // It also runs when the person moves the playhead. The first time of a start can overtake the
+    // change of status, and the app hears of the start first.
     let token = player.addPeriodicTimeObserver(
       forInterval: CMTime(value: 1, timescale: 4), queue: .main
     ) { [weak self] _ in
-      MainActor.assumeIsolated { self?.reportTime() }
+      MainActor.assumeIsolated {
+        self?.statusChanged()
+        self?.reportTime()
+      }
     }
     observers.ticker = (player, token)
   }
@@ -123,7 +127,7 @@ private final class PlayerObservers {
     case .playing where !running:
       (running, ended) = (true, false)
       send(.play)
-    case .paused where running && !isLeft:
+    case .paused where running && isStopped && !pausedByLeaving(player):
       if isAtEnd { return reachedEnd() }
       running = false
       reportTime()
@@ -132,10 +136,9 @@ private final class PlayerObservers {
     }
   }
 
-  /// Leaving the app pauses the player, unless it may play on. That is no stop for the app.
-  private var isLeft: Bool {
-    UIApplication.shared.applicationState == .background
-      && player?.audiovisualBackgroundPlaybackPolicy != .continuesIfPossible
+  /// While a new `loop` replaces the items of a player, its status says that it is paused.
+  private var isStopped: Bool {
+    player?.rate == 0 && player?.currentItem?.status == .readyToPlay
   }
 
   private var isAtEnd: Bool {
@@ -154,6 +157,7 @@ private final class PlayerObservers {
     let item = player?.currentItem
     if looper?.status == .failed || item?.status == .failed { return fail() }
     guard let item, item.status == .readyToPlay else { return }
+    statusChanged()
     let seconds = item.duration.seconds
     guard seconds.isFinite, seconds > 0, seconds != length else { return }
     length = seconds
@@ -201,15 +205,4 @@ func watchVideo(
 
 @MainActor func videoMoves(_ view: SceneVideoView, arrived: Bool) {
   VideoReports.of(view)?.moves(arrived: arrived)
-}
-
-extension SessionView {
-  func reportVideo(_ view: SceneVideoView, _ id: UInt32) {
-    VideoReports.attach(view) { [weak self, weak view] event, seconds, source in
-      guard let self, let view, self.views[id] === view,
-        let target = self.snapshot?.nativeTarget(id)
-      else { return }
-      self.nativeInput(target, event, request: seconds.bitPattern, value: source)
-    }
-  }
 }

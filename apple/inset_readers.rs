@@ -14,6 +14,7 @@ pub struct InsetReaders {
     pub scroll_credit: bool,
     pub dynamic_padding: bool,
     pub reserved: bool,
+    pub keyboard: bool,
 }
 
 pub(crate) fn grouped_section_top(value: &str) -> bool {
@@ -29,6 +30,7 @@ pub fn inset_readers(plan: &exact_plan::Plan) -> InsetReaders {
         reserved: geometry.reserved,
         controller: geometry.reserved || geometry.observations,
         regions: geometry.regions,
+        keyboard: exact_core_plan::reads_resource(plan, "exactViewport", &["keyboardHeight"]),
         ..Default::default()
     };
     let mut transparent_scroll = false;

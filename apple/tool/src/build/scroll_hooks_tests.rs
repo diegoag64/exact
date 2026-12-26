@@ -633,3 +633,44 @@ fn only_smooth_element_reveals_at_the_end_link_the_display_link() {
         );
     }
 }
+
+#[test]
+fn only_a_smooth_reveal_of_a_row_links_the_motion_that_follows_it() {
+    for (reveal, follows) in [
+        (r#""feed", 2, behavior="smooth""#, true),
+        (r#""feed", 2, block="end", behavior="smooth""#, true),
+        (r#""feed", 2, behavior="smooth", offset=8"#, true),
+        (r#""feed", 2, behavior="smooth", offset=lead + 8"#, true),
+        (r#""feed", 2, behavior="instant""#, false),
+        (r#""feed", 2, offset=lead + 8"#, false),
+        (r#""feed", block="center", behavior="smooth""#, false),
+        (r#""feed", block="end", behavior="smooth""#, false),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App
+  state lead = 0
+  state mode = ""
+  action reveal
+    mode = "smooth"
+    scrollIntoView({reveal})
+  view
+    list id="feed" aria-label="smooth" virtualized=true height=120 estimated-item-height=40
+      for row in range(3) key=row
+        button "Reveal" press=reveal
+"#
+        ))
+        .unwrap();
+        let mut links = String::new();
+        SwiftHooks {
+            scroll: crate::selection::native(&plan, "Scroll"),
+            owner: crate::build::swift_hooks::owner_policy(&plan),
+            ..Default::default()
+        }
+        .emit(&mut links);
+        assert_eq!(
+            links.contains("typealias PlatformScroll = RowRevealScroll"),
+            follows,
+            "{reveal}"
+        );
+    }
+}

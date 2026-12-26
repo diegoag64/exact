@@ -11,10 +11,10 @@ import ObjectiveC
     var places: [UInt32: CGPoint]?
     /// Where they stand once the target is in its place.
     var aims: [UInt32: CGPoint] = [:]
-    /// Whether the target was there to measure. If not, the destinations are from before.
-    var shown = false
     /// Whether a person is scrolling one of them.
     var held = false
+    /// Whether the host moves one of them itself, frame by frame.
+    var driven = false
 
     /// Those that still have to move. A pixel is a point at most.
     var ahead: Set<UInt32> {
@@ -39,7 +39,6 @@ import ObjectiveC
   private let answer: (UInt32, String) -> Bool
   private var reveals: [Reveal] = []
   private var frames: Timer?
-  private var aims: [UInt32: CGPoint]?
 
   private init(_ answer: @escaping (UInt32, String) -> Bool) { self.answer = answer }
 
@@ -54,19 +53,6 @@ import ObjectiveC
   static func current(_ host: AnyObject) -> RevealResults? {
     objc_getAssociatedObject(host, key) as? RevealResults
   }
-
-  /// Walk a reveal without moving anything, and return where it would put each scroll view.
-  func measure(_ walk: () -> Void) -> [UInt32: CGPoint] {
-    aims = [:]
-    walk()
-    defer { aims = nil }
-    return aims ?? [:]
-  }
-
-  var measuring: Bool { aims != nil }
-
-  /// Report where the measured walk puts a scroll view.
-  func visit(_ id: UInt32, _ aim: CGPoint) { aims?[id] = aim }
 
   /// Carry out a reveal. It takes over the scroll views that it moves from the ones before it.
   /// There is nothing to follow if the host cannot reveal the target now, as behind a dialog.
@@ -92,7 +78,7 @@ import ObjectiveC
     var outcome: String?
     if after.places == nil {
       outcome = "removed"
-    } else if after.ahead.isEmpty {
+    } else if after.ahead.isEmpty, !after.driven || (before.driven && moved.isEmpty) {
       outcome = moved.isEmpty ? "unchanged" : "arrived"
     }
     add(
@@ -126,14 +112,13 @@ import ObjectiveC
         reveals[i].outcome = "removed"
       } else if now.held {
         reveals[i].outcome = "interrupted"
-      } else if now.places != reveals[i].places {
+      } else if now.driven || now.places != reveals[i].places {
         (reveals[i].places, reveals[i].rest) = (now.places, 0)
       } else {
         // An animation can start a few frames late, and its last steps are less than a pixel.
         reveals[i].rest += 1
         if now.ahead.isEmpty, reveals[i].rest >= 2 {
-          // The engine checks where a row that its list dropped stands now.
-          reveals[i].outcome = now.shown ? "arrived" : "aimed"
+          reveals[i].outcome = "arrived"
         } else if reveals[i].rest >= 15 {
           reveals[i].outcome = "interrupted"
         }
@@ -149,16 +134,4 @@ import ObjectiveC
       frames = nil
     }
   }
-}
-
-/// Whether the host only measures the reveal that it is walking.
-@MainActor func measuresReveal<Host: AnyObject>(_ host: Host) -> Bool {
-  RevealResults.current(host)?.measuring == true
-}
-
-/// Take down where a measured reveal would put a scroll view. False for one that is to move it.
-@MainActor func measureReveal<Host: AnyObject>(_ host: Host, _ id: UInt32, _ aim: CGPoint) -> Bool {
-  guard let results = RevealResults.current(host), results.measuring else { return false }
-  results.visit(id, aim)
-  return true
 }

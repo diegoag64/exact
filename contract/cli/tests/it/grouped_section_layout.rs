@@ -223,7 +223,10 @@ fn a_row_can_require_the_title_and_value_layout() {
             "",
             &format!("list listStyle=\"inset-grouped\"\n  section\n    {row}"),
         )
-        .replace("  view\n", "  action gone\n    on = false\n  view\n");
+        .replace(
+            "  view\n",
+            "  state mode = \"grid\"\n  action gone\n    on = false\n    mode = \"flex\"\n  view\n",
+        );
         (contract::compile(&src), src)
     };
     let pair = "text \"Meaning\"\n      text \"Cat\"";
@@ -239,14 +242,23 @@ fn a_row_can_require_the_title_and_value_layout() {
         "for i in range(3) key=i\n      row requires=\"value-row\"\n        text \"A\"\n        text \"B\"",
         "if on\n      row requires=\"value-row\"\n        text \"A\"\n        text \"B\"",
         "link requires=\"value-row\" href=\"/x\"\n      text \"A\"\n      text \"B\"",
+        "row requires=\"value-row\"\n      column width=30 height=30 aria-hidden=true\n        image \"symbol:star\"\n      text \"A\"\n      text \"B\"",
+        "row requires=\"value-row\"\n      image \"/tile.png\" width=30 height=30\n      text \"A\"\n      text \"B\"",
+        "row requires=\"value-row\"\n      if on\n        text \"A\"\n      else\n        text \"C\"\n      text \"B\"",
+        "row requires=\"value-row\" delete=gone\n      text \"A\"\n      if on\n        text \"B\"",
     ] {
         list(row).0.unwrap();
     }
     for (row, at, why) in [
         (
-            "row requires=\"value-row\" delete=gone\n      text \"A\"\n      if on\n        text \"B\"",
+            "row requires=\"value-row\"\n      column width=30 height=30\n        image \"symbol:star\"\n      text \"A\"",
             "row requires",
-            "the swipe actions",
+            "both a title and a value",
+        ),
+        (
+            "row requires=\"value-row\"\n      text \"A\"\n      text \"B\"\n      column width=30 height=30\n        image \"symbol:star\"",
+            "column",
+            "only an accessory can follow",
         ),
         (
             "row requires=\"value-row\" display=\"grid\"\n      text \"A\"\n      text \"B\"",
@@ -262,6 +274,31 @@ fn a_row_can_require_the_title_and_value_layout() {
             "row requires=\"value-row\"\n      text \"A\"",
             "row requires",
             "both a title and a value",
+        ),
+        (
+            "row requires=\"value-row\"\n      row\n        text \"NEW\"\n      text \"A\"\n      text \"B\"",
+            "row\n",
+            "direct text children",
+        ),
+        (
+            "row requires=\"value-row\"\n      text \"A\" flex=1\n      text \"B\" flex=1",
+            "row requires",
+            "of their own",
+        ),
+        (
+            "row requires=\"value-row\" display=(on ? \"grid\" : \"flex\")\n      text \"A\"\n      text \"B\"",
+            "display",
+            "a `display` of its own",
+        ),
+        (
+            "row requires=\"value-row\" display=mode\n      text \"A\"\n      text \"B\"",
+            "display",
+            "a `display` of its own",
+        ),
+        (
+            "row requires=\"value-row\" flex-direction=\"row-reverse\"\n      text \"A\"\n      text \"B\"",
+            "flex-direction",
+            "a `flex-direction` of its own",
         ),
         (
             "row requires=\"value-row\"\n      text \"A\"\n      text \"B\"\n      text \"C\"",

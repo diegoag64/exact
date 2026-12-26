@@ -119,7 +119,7 @@ fn hostless_tests_run_actions_on_an_ios_card() {
 }
 
 #[test]
-fn hostless_test_refuses_a_style_with_unknown_layout() {
+fn a_test_runs_beside_a_style_that_the_host_refuses() {
     let files: Files = &[
         (
             "app.contract",
@@ -136,18 +136,14 @@ fn hostless_test_refuses_a_style_with_unknown_layout() {
 "#,
         ),
     ];
-    for line in [
-        "exact check ios app.contract",
-        "exact test app.test.contract",
-    ] {
-        let (out, _) = run(line, files);
-        assert!(out.exit_code != 0, "{line}: {out:?}");
-        assert!(
-            out.findings.iter().any(|f| f.message.contains("column")
-                || f.actual.as_deref().is_some_and(|a| a.contains("column"))),
-            "{line}: {out:?}"
-        );
-    }
+    let (out, _) = run("exact check ios app.contract", files);
+    assert!(out.exit_code != 0, "{out:?}");
+    let named = |f: &exact_diag::Diagnostic| {
+        f.message.contains("column") || f.actual.as_deref().is_some_and(|a| a.contains("column"))
+    };
+    assert!(out.findings.iter().any(named), "{out:?}");
+    let (out, _) = run("exact test app.test.contract", files);
+    assert_eq!(out.text, "1 tests, 0 failed", "{out:?}");
 }
 
 #[test]

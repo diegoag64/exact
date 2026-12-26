@@ -453,6 +453,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             if verdict != Verdict::Accepted {
                 return verdict;
             }
+            // `focus` and `blur` do not bubble, so only their bubbling pair can stop here.
+            #[cfg(not(exact_core_product))]
+            if matches!(kind, EventKind::Focusin | EventKind::Focusout)
+                && self.authored_test()
+                && self.session.as_ref().is_some_and(|s| s.stopped_key())
+            {
+                return verdict;
+            }
         }
         verdict
     }

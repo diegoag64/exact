@@ -729,8 +729,42 @@ fn macos_refusals(app: &Path, error: BuildError) -> Vec<Diagnostic> {
     }
 }
 
-fn launch_refusal(app: &Path, error: exact_apple_tool::Failure) -> Diagnostic {
+const SIMULATOR_BUILD: &str = "exact build ios --sdk simulator --profile direct";
+
+/// Why `exact dev ios` cannot run an app with its own module, by the plan of its build, and the
+/// first setting to blame. The check names the `styles` with their lines, in warnings of their own.
+pub(super) fn module_refusal(app: &Path, styles: bool) -> Option<(String, Option<String>)> {
     use exact_apple_stamp::classify::{module_supplies, NativeReason};
+    let argv = SIMULATOR_BUILD.split(' ').skip(1).chain(["--plan"]);
+    let argv: Vec<_> = argv.map(String::from).collect();
+    // An app can select the same provider and lose its link by adding a video.
+    let plan = crate::parse::parse(&crate::grammar(), &argv, app)
+        .ok()
+        .filter(|(_, request)| request.flag("plan"))
+        .map(|(op, request)| (op.handler)(&request).result)
+        .unwrap_or(Value::Null);
+    if plan["module_link"] == true || plan["state"] == "prepared" {
+        return None;
+    }
+    let mut blockers: Vec<NativeReason> =
+        serde_json::from_value(plan["native_reasons"].clone()).unwrap_or_default();
+    blockers.retain(|r| !module_supplies(r, true, true));
+    let count = blockers.len();
+    blockers.retain(|r| styles || r.kind != "uikit_style_unsupported");
+    if blockers.is_empty() && count > 0 {
+        return None;
+    }
+    let mut message = String::from("`exact dev ios` cannot run this app with its own module.");
+    if blockers.is_empty() {
+        message.push_str(" The module SDK lacks its audio, another package or a part of its page.");
+    }
+    for reason in &blockers {
+        message.push_str(&format!(" {}.", reason.detail.trim_end_matches('.')));
+    }
+    Some((message, blockers.into_iter().find_map(|r| r.key)))
+}
+
+fn launch_refusal(app: &Path, error: exact_apple_tool::Failure) -> Diagnostic {
     use exact_diag::{Applicability, Fix};
     let exact_apple_tool::Failure::ResidentSwift {
         provider,
@@ -740,81 +774,33 @@ fn launch_refusal(app: &Path, error: exact_apple_tool::Failure) -> Diagnostic {
     else {
         return refused(error.to_string(), None);
     };
-    let build = crate::operation("build").expect("build operation");
-    let option = |name| {
-        let arg = build
-            .args
-            .iter()
-            .find(|arg| arg.name == name)
-            .expect("build argument");
-        format!("--{}", arg.name)
-    };
-    let simulator = exact_apple_stamp::SdkTarget::Simulator.as_str();
-    let profile = exact_toolchain_api::DistributionProfile::Direct.as_str();
-    let build_argv = [
-        "exact",
-        build.verb,
-        "ios",
-        &option("sdk"),
-        simulator,
-        &option("profile"),
-        profile,
-    ];
-    let inspect: Vec<_> = build_argv
-        .into_iter()
-        .chain(["--plan", "--json"])
-        .map(String::from)
-        .collect();
-    // An app can select the same provider and lose its link by adding a video.
-    let plan = crate::parse::parse(&crate::grammar(), &inspect[1..], app)
-        .ok()
-        .filter(|(_, request)| request.flag("plan"))
-        .map(|(op, request)| (op.handler)(&request).result)
-        .unwrap_or(Value::Null);
-    let can_link = plan["module_link"] == true || plan["state"] == "prepared";
-    let mut guidance = String::from("The prebuilt iOS development host cannot load this provider.");
-    let diagnostic = |message, actual| {
-        Diagnostic::new(ids::DEV_REFUSED, message)
-            .actual(actual)
-            .lost("The development launcher did not complete.")
-    };
-    if !can_link {
-        let reasons: Vec<NativeReason> =
-            serde_json::from_value(plan["native_reasons"].clone()).unwrap_or_default();
-        let mut blockers = reasons
-            .iter()
-            .filter(|r| !module_supplies(r, true, true))
-            .peekable();
-        let mut actual = provider;
-        if let Some(first) = blockers.peek() {
-            guidance = "The iOS development host cannot run this app with its own module.".into();
-            actual = first.key.clone().unwrap_or(actual);
-        } else {
-            guidance.push_str(" The standalone build cannot link this app for the simulator.");
-        }
-        for reason in blockers {
-            guidance.push_str(&format!(" {}.", reason.detail.trim_end_matches('.')));
-        }
-        return diagnostic(guidance, actual).fix(Fix::command(
-            "Check the standalone simulator build",
-            Applicability::None,
-            inspect,
-        ));
+    let lost = "The development launcher did not complete.";
+    if let Some((message, setting)) = module_refusal(app, true) {
+        return Diagnostic::new(ids::DEV_REFUSED, message)
+            .actual(setting.unwrap_or(provider))
+            .lost(lost)
+            .fix(Fix::command(
+                "Check the standalone simulator build",
+                Applicability::None,
+                SIMULATOR_BUILD.split(' ').chain(["--plan", "--json"]),
+            ));
     }
-    let output = format!(".exact/build/ios/{simulator}/{bundle}");
-    guidance.push_str(
-        " With Xcode and one booted simulator, run these commands in order from the app directory.",
+    let output = format!(".exact/build/ios/simulator/{bundle}");
+    let mut guidance = String::from(
+        "The prebuilt iOS development host cannot load this provider. With Xcode and one booted simulator, run these commands in order from the app directory.",
     );
     if std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none() {
-        guidance.push_str(&format!(
-            " For a source checkout, add `{} <simulator-pack-directory>` to the build command.",
-            option("host-pack")
-        ));
+        guidance.push_str(
+            " For a source checkout, add `--host-pack <simulator-pack-directory>` to the build command.",
+        );
     }
     let command =
         |title, argv: &[&str]| Fix::command(title, Applicability::None, argv.iter().copied());
-    diagnostic(guidance, provider)
-        .fix(command("Build the standalone app", &build_argv))
+    let build: Vec<_> = SIMULATOR_BUILD.split(' ').collect();
+    Diagnostic::new(ids::DEV_REFUSED, guidance)
+        .actual(provider)
+        .lost(lost)
+        .fix(command("Build the standalone app", &build))
         .fix(command(
             "Install the app",
             &["xcrun", "simctl", "install", "booted", &output],

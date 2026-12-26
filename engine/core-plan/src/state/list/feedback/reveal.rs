@@ -190,6 +190,18 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 }
 
 impl List {
+    pub(in crate::state::list) fn goal(&self, index: &SizeIndex) -> Option<usize> {
+        index.position(self.placement.goal.as_deref()?)
+    }
+
+    /// The window keeps a row that is on screen by itself.
+    pub(super) fn reach_goal(&mut self, index: &SizeIndex, height: f64) {
+        let shown = index.band(self.offset, self.offset + height);
+        if self.goal(index).is_some_and(|row| shown.contains(&row)) {
+            self.placement.goal = None;
+        }
+    }
+
     /// Whether a smooth reveal reports on its way. AppKit jumps a viewport or more at once.
     pub(super) fn glides_to(&self, start: Option<f64>, offset: f64, port: f32) -> bool {
         let from = start.unwrap_or(self.offset) + self.index.borrow().leading();

@@ -37,6 +37,12 @@ component App
   action reveal
     requested = 1800
     scrollIntoView("rows", "r75", block="start", behavior="instant")
+  state landed = "none"
+  action finished(outcome: string)
+    landed = outcome
+  action uneven(n: number)
+    landed = "none"
+    scrollIntoView("uneven", n, behavior="smooth", then=finished)
   action fill(n: number)
     count = n
   view
@@ -58,6 +64,10 @@ component App
           for f in range(100) key=`f${f}`
             row width="100%" height=90
               text `Tail ${f}` testId=`tail-${f}`
+        list id="uneven" testId="uneven" listStyle="none" virtualized=true estimated-item-height=40 width=120 height=300 flex-shrink=0
+          for u in range(200) key=u
+            row width="100%" height=(u >= 150 ? 20 : u % 3 == 0 ? 40 : 90) testId=`uneven-${u}` background-color="#eeeeee"
+              text `Uneven ${u}`
         column width=120 height=360 flex-shrink=0 inert=dormant
           list testId="sleeping" listStyle="none" virtualized=true initial-item-count=4 estimated-item-height=90 width=120 height=360 flex-shrink=0 scrollTop=opening
             for n in range(100) key=`s${n}`
@@ -72,6 +82,7 @@ component App
       text `${ends}:${moves}:${observed}` testId="events"
       text `${count}` testId="count"
       text `${requested}` testId="request"
+      text landed testId="landed"
       row
         button "Populate" press=populate testId="populate"
         button "Across" press=across testId="across"
@@ -88,3 +99,5 @@ component App
         button "Activate" press=activate testId="activate"
         button "Pause" press=pause testId="pause"
         button "Resume" press=resume testId="resume"
+        for u in [5, 60, 63, 185, 175, 57] key=u
+          button `To ${u}` press=uneven(u) testId=`to-${u}`

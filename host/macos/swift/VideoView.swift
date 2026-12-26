@@ -22,7 +22,13 @@ final class SceneVideoView: NSView, MacBorderSurface {
   private var currentItemObserver: NSKeyValueObservation?
   private var sizeObserver: NSKeyValueObservation?
   /// A seek waits for the first item, then belongs to that pass until it completes.
-  private var resumeAt: (time: CMTime, item: AVPlayerItem?)?
+  private var pendingSeek: (time: CMTime, item: AVPlayerItem?)?
+  /// Where a seek that still runs will arrive.
+  var resumeAt: CMTime? {
+    guard let pendingSeek, pendingSeek.item == nil || pendingSeek.item === player?.currentItem
+    else { return nil }
+    return pendingSeek.time
+  }
   private var seekID: UInt64 = 0
   /// Play was asked for at the end. AVPlayer stays stopped if a second seek replaces the rewind
   /// while it plays, so playback starts when the last seek is done.
@@ -97,6 +103,7 @@ final class SceneVideoView: NSView, MacBorderSurface {
   }
 
   func stopPlayback() {
+    unwatchVideo(self)
     releasePlayer()
     placePicture()
   }
@@ -112,7 +119,7 @@ final class SceneVideoView: NSView, MacBorderSurface {
     player?.removeAllItems()
     playerLayer.player = nil
     player = nil
-    resumeAt = nil
+    pendingSeek = nil
     playsAfterSeek = false
     snapshotStillLayer.contents = nil
   }
@@ -148,14 +155,13 @@ final class SceneVideoView: NSView, MacBorderSurface {
       if player.rate != 0 { player.rate = rate }
     }
     if position >= 0 && (sourceChanged || previous.position != position) {
-      let time = CMTime(seconds: Double(position), preferredTimescale: 600)
-      seek(to: time, on: player.currentItem)
+      seek(to: Double(position))
     }
     if sourceChanged || previous.paused != playback.paused {
       playsAfterSeek = false
       if playback.paused {
         player.pause()
-      } else if resumeAt == nil, let item = player.currentItem, item.duration.isNumeric,
+      } else if pendingSeek == nil, let item = player.currentItem, item.duration.isNumeric,
         item.currentTime() >= item.duration
       {
         playsAfterSeek = true
@@ -227,19 +233,21 @@ final class SceneVideoView: NSView, MacBorderSurface {
     sizeObserver?.invalidate()
     sizeObserver = nil
     guard let item else { return }
-    if let resumeAt, resumeAt.item == nil { seek(to: resumeAt.time, on: item) }
+    if let pendingSeek, pendingSeek.item == nil { seek(to: pendingSeek.time, on: item) }
     sizeObserver = item.observe(\.presentationSize, options: [.initial, .new]) { [weak self] _, _ in
       DispatchQueue.main.async { self?.updateVideoLayout() }
     }
   }
 
   private func rebuildPlayer() {
-    stopPlayback()
+    releasePlayer()
+    placePicture()
     resolvedAssetURL = resolveURL()
-    guard let url = resolvedAssetURL else { return }
+    guard let url = resolvedAssetURL else { return watchVideo(self, nil, source, nil) }
     let queuePlayer = AVQueuePlayer()
     fillQueue(queuePlayer, url)
     player = queuePlayer
+    watchVideo(self, queuePlayer, source, looper)
     currentItemObserver = queuePlayer.observe(\.currentItem, options: [.initial, .new]) {
       [weak self] qPlayer, _ in
       DispatchQueue.main.async {
@@ -253,16 +261,18 @@ final class SceneVideoView: NSView, MacBorderSurface {
   func seek(to seconds: Double) {
     guard let player else { return }
     seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 600), on: player.currentItem)
+    videoMoves(self, arrived: false)
   }
 
   private func seek(to time: CMTime, on item: AVPlayerItem?) {
     seekID &+= 1
-    resumeAt = (time, item)
+    pendingSeek = (time, item)
     guard let item else { return }
     item.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, seekID] _ in
       DispatchQueue.main.async {
         guard let self, self.seekID == seekID else { return }
-        self.resumeAt = nil
+        self.pendingSeek = nil
+        videoMoves(self, arrived: true)
         guard self.playsAfterSeek else { return }
         self.playsAfterSeek = false
         self.player?.play()
@@ -284,13 +294,13 @@ final class SceneVideoView: NSView, MacBorderSurface {
   /// Keep the live player's rate, mute and volume while the looper replaces its items.
   private func requeue() {
     guard let player, let url = resolvedAssetURL else { return }
-    let held = resumeAt.flatMap { $0.item == nil || $0.item === player.currentItem ? $0.time : nil }
-    let time = held ?? player.currentTime()
+    let time = resumeAt ?? player.currentTime()
     if time.isNumeric { seek(to: time, on: nil) }
     looper?.disableLooping()
     looper = nil
     player.removeAllItems()
     fillQueue(player, url)
+    watchVideo(self, player, source, looper)
   }
 
   override func layout() {
@@ -349,3 +359,24 @@ final class SceneVideoView: NSView, MacBorderSurface {
     !axHidden && !(accessibilityLabel() ?? "").isEmpty
   }
 }
+
+/// Tells the app of an event of a video, if the engine still shows it.
+@MainActor func postMacVideo(
+  _ host: SessionView, _ id: UInt32, _ event: SceneNativeEvent, request: UInt64 = 0, _ value: String
+) {
+  guard !host.retired, let session = host.session, let scene = host.snapshot,
+    let node = scene.node(id)
+  else { return }
+  let target = ExactSceneTarget(
+    revision: scene.header.revision, node: id, generation: node.generation)
+  if postAppNativeEventWithRequest(session, target, event.rawValue, request, value, scene) {
+    host.take()
+  }
+}
+
+// VideoReports.swift replaces these in an app that handles a playback event of a video.
+@MainActor private func watchVideo<T: NSView>(
+  _: T, _: AVPlayer?, _: String, _: AVPlayerLooper?
+) {}
+@MainActor private func unwatchVideo<T: NSView>(_: T) {}
+@MainActor private func videoMoves<T: NSView>(_: T, arrived: Bool) {}

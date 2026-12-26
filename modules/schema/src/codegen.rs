@@ -991,7 +991,9 @@ pub fn generate_windows(schema: &ModuleSchema) -> Result<String, String> {
         }
     }
     let mut out = rust_bindings(schema, "core", true)?.content;
-    out.push_str("pub use exact_windows_app::modules::{windows_sys, Context, Sender};\n");
+    out.push_str(
+        "pub use exact_windows_app::modules::{app_window, hold_shape, shaped, windows_sys, Context, Sender};\n",
+    );
     out.push_str("use exact_windows_app::modules::{Fields, Json, Service};\n");
     service::results(HOST, schema, &mut out)?;
     service::operations(HOST, &operations, &streams, &mut out)?;

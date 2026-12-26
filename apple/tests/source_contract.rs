@@ -33,6 +33,7 @@ const OPTIONAL_HOSTS: &[&str] = &[
     "keyboard",
     "panes",
     "press",
+    "reveal",
     "search",
 ];
 

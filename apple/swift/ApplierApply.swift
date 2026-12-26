@@ -834,6 +834,7 @@ extension SessionView {
       #endif
     #endif
     announceModal()
+    resignHiddenEditor(self, snapshot, touched)
     #if ALERTS
       dialogues.refresh(
         replaced: Set(generations), reframed: frameSet, animated: prevAnim && !whole)
@@ -1202,7 +1203,15 @@ extension SessionView {
   ) -> UIView? {
     let wasJoining = joinsLayout
     defer { joinsLayout = wasJoining }
-    guard let (target, frame) = placement(id) else { return nil }
+    guard var (target, frame) = placement(id) else { return nil }
+    #if NAVIGATION
+      // The app lays out its root without the bar. Its background still reaches the end.
+      if id == viewportOutlet, entryByNode[id] == nil {
+        let content = contentRect
+        frame.size.width += bounds.width - content.width
+        frame.size.height += bounds.height - content.height
+      }
+    #endif
     let key = ObjectIdentifier(target)
     var moved = false
     let view = views[id]
@@ -1469,6 +1478,7 @@ private func applyFoldLayout<T: UIView>(
 ) { layout() }
 
 private func publishesLayout(_: some UIView) -> Bool { false }
+private func resignHiddenEditor(_: some UIView, _: Snapshot, _: Set<UInt32>) {}
 private func joinLayout(_: some UIView, _ change: () -> Void) { change() }
 private func fixedTextRoot(_: some UIView) -> Bool { false }
 private func syncListSelection(_: some UIView, _: Set<UInt32>, _: Set<UInt32>) {}

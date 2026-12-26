@@ -52,8 +52,10 @@ pub struct PlanBuilder {
     /// strings and remaps their references, including strings the app pass
     /// adds later (LLP 1121 stage 4).
     values: Vec<(ValueAt, String)>,
-    /// Equal type rows in insertion order, including a resumed plan's duplicates.
-    types_by: HashMap<TypeKey, Vec<TypesId>, BuildHasherDefault<BodyHasher>>,
+    /// The first of each set of equal type rows; a resumed plan can hold duplicates.
+    types_by: HashMap<TypeKey, TypesId, BuildHasherDefault<BodyHasher>>,
+    /// The first type row of each enum, by its members in order.
+    enums_by: HashMap<Vec<StrId>, TypesId, BuildHasherDefault<BodyHasher>>,
     types_indexed: usize,
     /// Equal `args` and `params` runs share one span (see [`runs::Runs`]).
     args_by: runs::Runs,
@@ -282,14 +284,26 @@ impl PlanBuilder {
 
     /// A string restricted to these finite members. String rows with fields
     /// carry the members as field names (each field has the primitive string type).
+    /// Equal member lists share one row.
     pub fn string_enum(&mut self, values: &[String]) -> TypesId {
         let string = self.primitive(TypeKind::String);
-        let fields: Vec<_> = values.iter().map(|v| (v.as_str(), string)).collect();
-        let id = self.record("enum", &fields);
-        let before = type_key(&self.plan.types[id.0 as usize], 0);
-        self.plan.types[id.0 as usize].kind = TypeKind::String;
-        self.retyped(id, before);
-        id
+        let members: Vec<_> = values.iter().map(|value| self.str(value)).collect();
+        if let Some(&id) = self.enums_by.get(&members) {
+            return id;
+        }
+        let start = self.plan.fields.len() as u32;
+        let fields = members.iter().map(|&name| FieldsRow { name, ty: string });
+        self.plan.fields.extend(fields);
+        let name = self.str("enum");
+        self.push_type(TypesRow {
+            kind: TypeKind::String,
+            elem: None,
+            fields: FieldsRange {
+                start,
+                len: members.len() as u32,
+            },
+            name,
+        })
     }
 
     /// `Option<elem>`.
@@ -334,8 +348,8 @@ impl PlanBuilder {
         // Structural interning keeps equal types equal by id, which is what
         // `Record` opcodes and `conforms` compare against.
         self.index_types();
-        if let Some(rows) = self.types_by.get(&type_key(&row, maximum)) {
-            return rows[0];
+        if let Some(&id) = self.types_by.get(&type_key(&row, maximum)) {
+            return id;
         }
         let id = self.plan.append_type(row, maximum);
         self.index_types();
@@ -346,27 +360,14 @@ impl PlanBuilder {
     fn index_types(&mut self) {
         for i in self.types_indexed..self.plan.types.len() {
             let maximum = self.plan.list_maxima.get(i).map_or(0, |row| row.maximum);
-            let key = type_key(&self.plan.types[i], maximum);
-            self.types_by
-                .entry(key)
-                .or_default()
-                .push(TypesId(i as u32));
-        }
-        self.types_indexed = self.plan.types.len();
-    }
-
-    /// An enum changes kind after insertion; keep the earliest equal row first.
-    fn retyped(&mut self, id: TypesId, before: TypeKey) {
-        if let Some(rows) = self.types_by.get_mut(&before) {
-            rows.retain(|row| *row != id);
-            if rows.is_empty() {
-                self.types_by.remove(&before);
+            let (row, id) = (&self.plan.types[i], TypesId(i as u32));
+            self.types_by.entry(type_key(row, maximum)).or_insert(id);
+            if row.kind == TypeKind::String && row.fields.len != 0 {
+                let members = row.fields.iter().map(|f| self.plan.field(f).name);
+                self.enums_by.entry(members.collect()).or_insert(id);
             }
         }
-        let after = type_key(&self.plan.types[id.0 as usize], 0);
-        let rows = self.types_by.entry(after).or_default();
-        let at = rows.partition_point(|row| row.0 < id.0);
-        rows.insert(at, id);
+        self.types_indexed = self.plan.types.len();
     }
 
     /// A declared font family and its faces (LLP 1019 D1–D2).

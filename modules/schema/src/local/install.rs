@@ -63,6 +63,10 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
                 "macos/Provider.swift".into(),
                 include_str!("install/desktop-window/Provider.swift").into(),
             ),
+            (
+                "windows/lib.rs".into(),
+                include_str!("install/desktop-window/lib.rs").into(),
+            ),
         ],
         "global-shortcuts" => windows!("global-shortcuts"),
         "maps" => vec![

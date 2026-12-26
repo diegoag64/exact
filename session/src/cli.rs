@@ -4,7 +4,7 @@
 // A refusal is the one record a command returns, built once per process.
 #![allow(clippy::result_large_err)]
 
-use crate::api::{self, Answer, Code, Commit, Op, Range, Refused, Until};
+use crate::api::{self, Answer, Code, Op, Range, Refused, Until};
 use crate::client::Client;
 use exact_diag::{ids, Applicability, Diagnostic, Fix, Id};
 use exact_engine_api::{Answered, CapabilityInfo, Event, Question, Reply, Ticket, Verdict, Work};
@@ -212,7 +212,7 @@ fn run_tests(
     let mut rows = Vec::with_capacity(tests.len());
     let mut failed = 0;
     let mut unknown = 0;
-    let mut limits = std::collections::BTreeSet::new();
+    let mut unusable = std::collections::BTreeSet::new();
     let mut browser = web.map(|publish| web_test::run(publish, &app, fixtures, &text, &tests));
     for test in &tests {
         let explain = |id, why: &str| explained(id, format!("{}: {why}", test.name));
@@ -237,13 +237,11 @@ fn run_tests(
                 Err(failure) => result.failures.push(failure),
             }
         }
-        // No step fails when a reply's update passes the step limit, so say it beside the test.
+        // No step fails when the app cannot use a reply, so say it beside the test.
         let mut asides = said.clone();
-        for turn in &result.turns {
-            if let (Some(_), Commit::Refused { cause }) = (turn.completed, &turn.commit) {
-                if cause.contains("IterationLimit") && limits.insert(cause.clone()) {
-                    asides.push(format!("the app could not use a reply: {cause}"));
-                }
+        for cause in result.watch.unusable {
+            if unusable.insert(cause.clone()) {
+                asides.push(format!("the app could not use a reply: {cause}"));
             }
         }
         inputs.extend(result.turns.into_iter().map(|turn| turn.input.to_string()));

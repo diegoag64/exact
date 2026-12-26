@@ -62,6 +62,10 @@ pub use clock::place;
 pub(crate) mod bar;
 #[cfg(feature = "resident")]
 pub mod resident;
+#[cfg(feature = "modules")]
+mod shape;
+#[cfg(feature = "modules")]
+pub use shape::{app_window, hold_shape, shaped};
 #[cfg(feature = "shell")]
 pub mod shell;
 #[cfg(feature = "system-theme")]
@@ -101,6 +105,23 @@ pub(crate) fn high_contrast() -> bool {
     let target = (&raw mut state).cast();
     let read = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, state.cbSize, target, 0) };
     read != 0 && state.dwFlags & HCF_HIGHCONTRASTON != 0
+}
+
+/// The window of `process` that shows its page. Its dialogs have other classes.
+#[cfg(any(feature = "modules", feature = "resident"))]
+fn window_of(process: u32) -> Option<HWND> {
+    let mut hwnd = null_mut();
+    loop {
+        hwnd = unsafe { FindWindowExW(null_mut(), hwnd, w!("ExactWindow"), null()) };
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut owner = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut owner) };
+        if owner == process {
+            return Some(hwnd);
+        }
+    }
 }
 
 fn error(operation: &str) -> String {

@@ -61,10 +61,45 @@ pub(super) fn standard(cx: Option<&crate::cx::LowerCx>, children: &[Node]) -> bo
     lines(&texts(cx, children)) || text_stack(cx, children)
 }
 
-const SWIPED: &str = "the swipe actions put the pair in a wrapping box";
+/// Where and how a row's author lays it out in another way than the sheet does.
+pub(super) fn own_layout(
+    written: &[contract_syntax::Attr],
+) -> Option<(contract_syntax::Span, &'static str)> {
+    fn only(value: &Expr, plain: &[&str]) -> bool {
+        match value {
+            Expr::Str(value, _) => plain.contains(&value.as_str()),
+            Expr::Ternary(_, yes, no, _) => only(yes, plain) && only(no, plain),
+            Expr::None(_) => true,
+            _ => false,
+        }
+    }
+    let other = |name: &str, plain: &[&str], why| {
+        let a = written.iter().rfind(|a| a.name == name)?;
+        (!only(&a.value, plain)).then(|| (a.value.span(), why))
+    };
+    other(
+        "display",
+        &["flex", "none"],
+        "the row has a `display` of its own",
+    )
+    .or_else(|| {
+        other(
+            "flex-direction",
+            &["row"],
+            "the row has a `flex-direction` of its own",
+        )
+    })
+}
 
-/// Explain the sheet's decision at the authored child, even when
-/// `value::boxed` has inserted a wrapping row at the outer row's span.
+/// Whether `node` shows a text, at any depth.
+pub(super) fn worded(node: &Node) -> bool {
+    !hidden(node)
+        && (matches!(node, Node::Element { tag, .. } if tag == "text")
+            || node.child_lists().any(|list| list.iter().any(worded)))
+}
+
+/// Explain the sheet's decision at the authored child. `value::boxed` holds
+/// a pair in a row at the outer row's span.
 pub(crate) fn value_row(
     cx: &crate::cx::LowerCx,
     row: &Node,
@@ -82,57 +117,64 @@ pub(crate) fn value_row(
     if column_row(tag, expanded) {
         return Err((*span, "the row stacks its contents vertically"));
     }
-    let display = expanded.iter().rfind(|a| a.name == "display");
-    if let Some(Expr::Str(own, at)) = display.map(|a| &a.value) {
-        if !["flex", "none"].contains(&own.as_str()) {
-            return Err((*at, "the row has a `display` of its own"));
-        }
+    if let Some(own) = own_layout(expanded) {
+        return Err(own);
     }
     let parts = texts(Some(cx), children);
-    let pair = parts.iter().find_map(|part| match part {
-        Node::Element {
-            tag,
-            span: at,
-            children,
-            ..
-        } if tag == "row" && at == span => Some(children),
-        _ => None,
-    });
-    if pair.is_some_and(|pair| matches!(text_lines(pair), Some((1 | 2, 2)))) {
-        return Err((*span, SWIPED));
-    }
-    match text_lines(&parts) {
-        Some((2, 2)) => return Ok("the title and value are direct text children"),
-        Some((1, 2)) => {
-            return Ok("the row lays out one or two direct texts as a title and optional value")
+    let pair = |part: &Node| -> Option<Vec<Node>> {
+        match part {
+            Node::Element {
+                tag,
+                span: at,
+                children,
+                ..
+            } if tag == "row" && at == span => {
+                Some(children.iter().filter(|c| !hidden(c)).cloned().collect())
+            }
+            _ => None,
         }
-        _ => {}
+    };
+    let artwork = !parts.iter().rev().skip(1).any(worded);
+    if let Some(pair) = parts.last().and_then(pair).filter(|_| artwork) {
+        match text_lines(&pair) {
+            Some((2, 2)) => return Ok("the title and value are direct text children"),
+            Some((1, 2)) => {
+                return Ok("the row lays out one or two direct texts as a title and optional value")
+            }
+            _ => {}
+        }
     }
     let mut count = 0;
-    for child in parts.iter().flat_map(|part| match part {
-        Node::Element {
-            tag,
-            span: at,
-            children,
-            ..
-        } if tag == "row" && at == span => children.as_slice(),
-        _ => std::slice::from_ref(part),
-    }) {
-        if text_lines(std::slice::from_ref(child)) != Some((1, 1)) {
+    let parts = parts
+        .iter()
+        .flat_map(|part| pair(part).unwrap_or_else(|| vec![part.clone()]));
+    // A view without a text can stand before the title, as a symbol does.
+    for child in parts.skip_while(|part| !worded(part)) {
+        let text = text_lines(std::slice::from_ref(&child)) == Some((1, 1));
+        if count == 2 {
+            let why = if text {
+                "a value-row has only one value"
+            } else {
+                "only an accessory can follow the value of a value-row"
+            };
+            return Err((child.span(), why));
+        }
+        if !text {
             return Err((
                 child.span(),
                 "a value-row needs its title and value as direct text children",
             ));
         }
-        if count == 2 {
-            return Err((child.span(), "a value-row has only one value"));
-        }
         count += 1;
     }
-    if count != 2 {
-        return Err((*span, "a value-row needs both a title and a value"));
-    }
-    Err((*span, SWIPED))
+    Err((
+        *span,
+        if count == 2 {
+            "its texts have a `flex` or `width` of their own"
+        } else {
+            "a value-row needs both a title and a value"
+        },
+    ))
 }
 
 /// How many texts `nodes` show, fewest and most, an `if` or a `match`

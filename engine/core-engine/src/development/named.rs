@@ -11,6 +11,49 @@ fn hidden(scene: &exact_scene::Snapshot, node: u32) -> bool {
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
+    /// Leave a hidden node out of the accessible names, and keep the visible ones inside it.
+    pub(super) fn hide_names(
+        &self,
+        session: &super::Session<DATA, SELECT>,
+        tables: &mut exact_scene::Tables,
+    ) {
+        let reader = session.reader();
+        let mut unseen = Vec::<(u32, bool, bool)>::new();
+        // A child follows its parent, so each node is settled after all of its children.
+        for item in tables.items.iter().rev() {
+            let node = item.node.node;
+            let hidden = reader
+                .resolve(node)
+                .is_some_and(|id| self.unseen(&reader, id));
+            let shows = !hidden
+                || item.children.iter().any(|child| {
+                    unseen
+                        .binary_search_by_key(child, |row| row.0)
+                        .is_ok_and(|at| unseen[at].2)
+                });
+            let at = unseen.partition_point(|row| row.0 < node);
+            unseen.insert(at, (node, hidden, shows));
+        }
+        for (node, hidden, shows) in unseen {
+            if shows {
+                if hidden {
+                    // Its own words are hidden. A visible node inside it still gives a name.
+                    tables.sides.labels.remove(&node.into());
+                    tables.sides.texts.remove(&node.into());
+                }
+                continue;
+            }
+            let row = tables.sides.roles.entry(node.into()).or_insert_with(|| {
+                let row = Authored {
+                    node,
+                    ..Authored::default()
+                };
+                (row, String::new())
+            });
+            row.0.state |= state::HIDDEN;
+        }
+    }
+
     /// Read the scene's name even when a control is disabled or has no press action.
     pub fn control_name(&self, node: u32) -> Result<Option<String>, String> {
         let (session, scene) = self.read_scene()?;

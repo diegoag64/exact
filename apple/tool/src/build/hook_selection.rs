@@ -155,7 +155,12 @@ impl SwiftHooks {
         self.appearance_acceptance = (development || simulator) && app == "apple-appearance";
         let accessibility_fixture = matches!(
             app,
-            "product-tabs" | "hidden-row-access" | "inline-access" | "tab-hints" | "editor-hints"
+            "product-tabs"
+                | "hidden-row-access"
+                | "inline-access"
+                | "tab-hints"
+                | "editor-hints"
+                | "disclosure-access"
         );
         self.notes_acceptance = development && app == "notes" && !is_resident;
         self.captured_input_acceptance = simulator

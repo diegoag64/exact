@@ -1,5 +1,5 @@
 //! Run an authored hostless test against an isolated session.
-use crate::api::{Answer, Commit, Op, Range, Recorded, TestOrientation, Until};
+use crate::api::{Answer, Commit, Op, Range, Recorded, TestOrientation, Unmeasured, Until};
 use crate::client::Client;
 use crate::startup::AppPlan;
 use crate::test_faults::Faults;
@@ -329,6 +329,7 @@ pub struct TestResult {
     pub request_mismatches: Vec<(u32, Vec<Request>)>,
     pub turns: Vec<Recorded>,
     pub checkpoint: Option<String>,
+    pub(crate) watch: unarranged::Unarranged,
 }
 
 pub fn messages(found: Vec<(Span, String)>) -> Vec<String> {
@@ -547,6 +548,8 @@ fn run_case<T>(
     let Some(handle) = handle else {
         return Err(steps.expect_err("only a failed reload leaves no live session"));
     };
+    // Only `expect no failures` needs an app whose failures can be read.
+    let _ = result.watch.observe(&client, faults);
     {
         let mut table = faults.lock();
         if let Some(command) = &table.unpresented_command {
@@ -673,7 +676,6 @@ fn run_lines(
     launch(client, viewport, edges, fold, &environment)?;
     let has_request_assertions = checks_requests(steps);
     let known_ids = std::cell::LazyCell::new(|| authored_test_ids(app));
-    let mut watch = unarranged::Unarranged::default();
     let mut held_events = emit::Held::default();
     for step in steps {
         {
@@ -700,8 +702,9 @@ fn run_lines(
                     .map_err(|why| format!("{span}: request {method}: {why}"))?;
             }
             Step::Reload { .. } => {
+                let observed = result.watch.observe(client, faults);
                 if faults.lock().watch_failures {
-                    watch.observe(client, faults)?;
+                    observed?;
                 }
                 result.turns.extend(recorded(client, Range::Since(None))?);
                 let Answer::Progress(progress) = call(client, Op::Progress)? else {
@@ -709,7 +712,7 @@ fn run_lines(
                 };
                 *client = restart(progress.now_ms)?;
                 faults.lock().failed_call = None;
-                watch.reload(faults.lock().hits.len());
+                result.watch.reload(faults.lock().hits.len());
                 held_events.reload();
                 launch(client, viewport, edges, fold, &environment)?;
             }
@@ -823,7 +826,17 @@ fn run_lines(
                         settle(client)?;
                         continue;
                     }
-                    Answer::TestPointerMount(Some(mount)) => drag::run(client, step, node, mount)?,
+                    Answer::TestPointerMount(Some(mount)) => {
+                        match drag::run(client, step, node, mount)? {
+                            Some(Unmeasured::Unknown(reason)) => {
+                                result.unknown =
+                                    Some((*span, format!("line {}: {reason}", span.line)));
+                                break;
+                            }
+                            Some(Unmeasured::Absent(why)) => Some(why),
+                            None => None,
+                        }
+                    }
                     Answer::TestPointerMount(None) => {
                         let reason =
                             format!("drag on {target:?} needs a host, explicit pointer handlers or a local view drag in views.test.json");
@@ -916,9 +929,17 @@ fn run_lines(
                     fail(format!("{label}: {why}"));
                 }
             }
-            Step::ExpectLayout { .. } => {
+            Step::ExpectLayout { span, .. } => {
                 let Answer::Layout(read) = call(client, Op::Layout(expect::measures(step)))? else {
                     return Err("the session did not return layout measurements".into());
+                };
+                let read = match read {
+                    Err(Unmeasured::Unknown(reason)) => {
+                        result.unknown = Some((*span, format!("line {}: {reason}", span.line)));
+                        break;
+                    }
+                    Err(Unmeasured::Absent(reason)) => Err(reason),
+                    Ok(values) => Ok(values),
                 };
                 expect::layout(step, read)?.into_iter().for_each(fail);
             }
@@ -955,12 +976,12 @@ fn run_lines(
                 }
             }
             Step::ExpectRefusal { target, .. } => {
-                watch.observe(client, faults)?;
-                watch.refusal(target).into_iter().for_each(fail);
+                result.watch.observe(client, faults)?;
+                result.watch.refusal(target).into_iter().for_each(fail);
             }
             Step::ExpectNoFailures { .. } => {
-                watch.observe(client, faults)?;
-                watch.report(fail);
+                result.watch.observe(client, faults)?;
+                result.watch.report(fail);
             }
             Step::ExpectStoredSecret { name, .. } => {
                 if faults.lock().secrets.present(name) {

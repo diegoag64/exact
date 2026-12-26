@@ -554,6 +554,7 @@ fn build_window_fixture(
         (selected.transport, "TransportHost"),
         (selected.video_controls, "VideoControls"),
         (selected.video_picture, "MacVideoPicture"),
+        (selected.video_reports, "MacVideoReports"),
     ] {
         if enabled {
             compile.arg(host.join(format!("{file}.swift")));
@@ -583,6 +584,9 @@ fn build_window_fixture(
     }
     if selected.video_picture {
         compile.arg(ws.join("apple/video/VideoPicture.swift"));
+    }
+    if selected.video_reports {
+        compile.arg(ws.join("apple/video/VideoReports.swift"));
     }
     if selected.video {
         compile

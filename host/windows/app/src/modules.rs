@@ -2,6 +2,9 @@
 use crate::{App, Plan, Standard};
 pub use exact_windows::modules::{Context, Fields, Json, Package, Sender, Service};
 use exact_windows::modules::{Services, SessionGrants, Target};
+/// The app's own window, and the shape that its page keeps.
+#[cfg(windows)]
+pub use exact_windows::{app_window, hold_shape, shaped};
 pub use exact_windows_api::Runner;
 use std::path::PathBuf;
 /// The Win32 calls that a provider can make.

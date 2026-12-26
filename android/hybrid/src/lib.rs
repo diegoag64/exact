@@ -1311,7 +1311,7 @@ fn turn_warning(engine: &ActiveEngine, index: u64) -> Option<String> {
         .and_then(|r| r.action)
         .map_or("action", |id| plan.str(plan.action(id).name));
     if let (true, Some(error)) = (index + 1 == engine.next_turn_index(), engine.layout_error()) {
-        return Some(format!("{action} refused. {error}"));
+        return Some(error);
     }
     style_warning(action, key).or_else(|| style_warning(action, &reason?.message(plan)))
 }

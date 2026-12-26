@@ -58,6 +58,7 @@ fn navigation_modules_use_the_live_session_and_original_mount() {
         .arg(root().join("modules/apple-runtime/ExactAppModules.swift"))
         .arg(apple.join("native-views/NativeProviders.swift"))
         .arg(apple.join("native-views/PresentationOwner.swift"))
+        .arg(apple.join("native-views/DialogPresenter.swift"))
         .arg(apple.join("tool/tests/navigation/Observers.swift"))
         .arg("-o")
         .arg(&probe)

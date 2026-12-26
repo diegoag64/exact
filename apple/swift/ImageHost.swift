@@ -233,6 +233,9 @@ extension SessionView {
       view.preferredSymbolConfiguration = paint
     }
     view.imageEdges = style?.extend ?? 0
+    // UIKit mirrors a symbol that points along the line, such as a chevron.
+    view.semanticContentAttribute =
+      n.flags & SceneFlag.layoutRtl != 0 ? .forceRightToLeft : .unspecified
     #if VECTORS
       view.templateCatalogue = vectorCatalogue
     #endif

@@ -217,7 +217,7 @@ fn a_page_of_the_wrong_type_is_refused_as_such_without_room_for_it() {
     let first = page(&"x".repeat(MAX_STRING - 4), &[]);
     for (reply, verdict) in [
         (page("large", &[]), Verdict::CommitRefused),
-        // Too many tags as well. A refusal for the type would print them.
+        // Too many tags as well. The page limit is the reason that stands.
         (page("", &["private", "private"]), Verdict::CommitRefused),
         (
             Value::list(vec![Value::str("private")]),

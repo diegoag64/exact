@@ -36,6 +36,8 @@ use layout::driver;
 pub use layout::layout_link;
 mod links;
 pub use links::{android_accounts, dynamic, dynamic_images, ios_target, DYNAMIC};
+#[cfg(not(exact_core_product))]
+pub use links::{authored, lenient};
 use links::{
     column_links, parse_in, APPKIT_LITERAL_COLOURS, BOUND_ROWS, DYNAMIC_LITERAL_COLOURS,
     DYNAMIC_STYLES, METRIC_COLUMNS,

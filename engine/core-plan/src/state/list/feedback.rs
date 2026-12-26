@@ -429,6 +429,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         };
         let prepared = !force && self.window_preparation(slot).is_none();
         let port = self.core.scroll_port(slot).map_or(0., |port| port.height);
+        // UIKit's host measures the row again while it scrolls there.
+        let region = self.state.as_ref().and_then(|s| s.region.as_ref());
+        let uikit = region.is_some_and(|region| region.uikit);
         // A paint-only change can invalidate the measurements while the
         // laid-out rows still cover every clip in the quiet interval.
         let quiet = nearest
@@ -440,6 +443,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             return Ok(None);
         };
         list.placement.reveal(nearest);
+        let row = list.index.borrow().held_key(pos);
         // The presenter aligns the laid-out wrapper. If rows above it still
         // carry estimates, its report would count their height changes again.
         let index = list.index.borrow();
@@ -447,13 +451,24 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         // A smooth reveal reports on its way, which brings in the rows it passes.
         // An instant one moves the clip before the next report.
         let glides = how == Seek::Smooth && list.glides_to(start, at, port);
+        let follows = glides && uikit;
         let stands = prepared
             && (!list.remeasure || quiet)
             && shown
             && first.is_some_and(|first| quiet || list.rows_measured(&index, first..pos + 1))
             && (glides || list.fills_port_at(&index, at));
         drop(index);
-        if force && !self.hostless_lists() {
+        if follows || (glides && cfg!(exact_host_appkit)) {
+            let (list, _) = self.window_mut(slot).expect("mounted list");
+            list.placement.goal = row;
+        }
+        if follows {
+            // The reader still sees the rows around the clip, and the way to the row is measured
+            // as the clip passes. Mount the row beside them.
+            if !stands {
+                self.settle_window(slot, |s| s.window_position(slot).map(|(at, _)| at))?;
+            }
+        } else if force && !self.hostless_lists() {
             self.report_window(slot, at)?;
         } else if !stands {
             self.settle_window(slot, target)?;
@@ -1037,6 +1052,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
             if report {
                 next.observed_offset = (next.offset + leading).max(0.);
+                next.reach_goal(&index, height);
             }
             next.port = Some((height, width, body));
             next.retain_rows = old.port == next.port
@@ -1250,17 +1266,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     #[cfg(any(not(exact_core_product), exact_reveal_results))]
-    pub(in crate::state) fn row_place(
-        &self,
-        row: SlotId,
-    ) -> Option<crate::state::reveals::RowPlace> {
+    pub(in crate::state) fn list_row(&self, row: SlotId) -> Option<crate::state::reveals::ListRow> {
         let id = self.core.layout_output(row)?.parent?;
         let list = self.list(id)?;
         let Child::Row(at) = list.mounted.iter().find(|m| m.slot == Some(row))?.child else {
             return None;
         };
-        let index = list.index.borrow();
-        Some((id, index.held_key(at)?, index.prefix(at)? + index.leading()))
+        let key = list.index.borrow().held_key(at)?;
+        Some((id, key))
     }
 
     /// Only a live index can confirm deletion (Some(None)). A missing
