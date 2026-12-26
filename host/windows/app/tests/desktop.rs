@@ -172,9 +172,9 @@ unsafe fn key(to: HWND, (key, scan): (usize, isize)) -> Result<()> {
     PostMessageW(Some(to), WM_KEYUP, WPARAM(key), LPARAM(down | 3 << 30))
 }
 
-/// Whether the app's own window has the keyboard, as its thread has it.
+/// What the app's own thread knows of its focus and caret.
 #[cfg(feature = "standard")]
-unsafe fn keyboard(window: &Window) -> Option<()> {
+unsafe fn thread_input(window: &Window) -> Option<GUITHREADINFO> {
     let mut process = 0;
     let thread = GetWindowThreadProcessId(window.hwnd, Some(&mut process));
     // Zero would ask about the window that the signed-in person uses.
@@ -184,7 +184,13 @@ unsafe fn keyboard(window: &Window) -> Option<()> {
         ..Default::default()
     };
     GetGUIThreadInfo(thread, &mut info).ok()?;
-    (info.hwndFocus == window.hwnd).then_some(())
+    Some(info)
+}
+
+/// Whether the app's own window has the keyboard, as its thread has it.
+#[cfg(feature = "standard")]
+unsafe fn keyboard(window: &Window) -> Option<()> {
+    (thread_input(window)?.hwndFocus == window.hwnd).then_some(())
 }
 
 /// Expect a normal exit.

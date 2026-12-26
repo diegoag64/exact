@@ -1,5 +1,15 @@
-//! A plain `textarea` in the packaged program.
 use super::*;
+use windows::Win32::Graphics::Gdi::{
+    ClientToScreen, CreateRectRgn, DeleteObject, GetWindowRgn, RectInRegion,
+};
+
+unsafe fn focus(window: &Window) -> Result<HWND> {
+    until("Note", || window.find("Note")).SetFocus()?;
+    Ok(until("the editor", || {
+        let child = FindWindowExW(Some(window.hwnd), None, None, None).ok()?;
+        IsWindowVisible(child).as_bool().then_some(child)
+    }))
+}
 
 /// The first line that the editor has drawn. It is empty while a drawing is due.
 unsafe fn first_line(client: &IUIAutomation, editor: HWND) -> Option<String> {
@@ -10,21 +20,100 @@ unsafe fn first_line(client: &IUIAutomation, editor: HWND) -> Option<String> {
     Some(shown.lines().next()?.trim_end().to_owned())
 }
 
-/// Where the page of a window starts on the display.
-unsafe fn corner(window: &Window) -> POINT {
-    let mut corner = POINT::default();
-    let found = windows::Win32::Graphics::Gdi::ClientToScreen(window.hwnd, &mut corner);
-    assert!(found.as_bool());
-    corner
+#[test]
+#[ignore = "requires a signed-in Windows session for UI Automation"]
+fn seeded_a_textarea_keeps_the_caret_inside_narrow_padding() -> Result<()> {
+    const PAGE: &str = r#"component App:
+  view:
+    textarea aria-label="Note" appearance="none" padding=1 width=200 height=90
+"#;
+    unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
+        let window = Window::open_dev(desktop, program)?;
+        let editor = focus(&window)?;
+        let caret = || {
+            let info = thread_input(&window)?;
+            (info.hwndCaret == editor).then_some(info.rcCaret)
+        };
+        let first = until("initial caret", caret);
+        PostMessageW(Some(editor), WM_KEYDOWN, WPARAM(13), LPARAM(1))?;
+        let next = until("next line", || caret().filter(|r| r.top > first.top));
+        let region = CreateRectRgn(0, 0, 0, 0);
+        GetWindowRgn(editor, region);
+        let visible = RectInRegion(region, &next).as_bool();
+        DeleteObject(region.into()).ok()?;
+        assert!(visible, "caret {next:?} outside the editor region");
+        window.close()
+    }
+    packaged(env!("CARGO_BIN_EXE_exact-windows-standard"), PAGE, check)
 }
 
-/// Turn the wheel by one notch over the editor, near the page's corner.
-unsafe fn turn(window: &Window, editor: HWND, up: bool) {
-    let POINT { x, y } = corner(window);
-    let by = if up { 120 } else { -120i32 };
-    let by = WPARAM((by as u32 as usize) << 16 & 0xffff_ffff);
-    let at = LPARAM(((y + 60) as isize) << 16 | (x + 60) as u16 as isize);
-    SendMessageW(editor, WM_MOUSEWHEEL, Some(by), Some(at));
+#[test]
+#[ignore = "requires a signed-in Windows session for UI Automation"]
+fn seeded_a_textarea_reveals_the_caret_after_menu_undo() -> Result<()> {
+    const PAGE: &str = r#"component App:
+  state note = ""
+  action write(v: string):
+    note = v
+  view:
+    scroll width=300 height=200:
+      textarea value=note input=write aria-label="Note" width=200 height=600 flex-shrink=0
+      button "Clear" -exact-menu="edit" press=write("")
+"#;
+    unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
+        let window = Window::open_dev(desktop, program)?;
+        let editor = focus(&window)?;
+        let note: IUIAutomationValuePattern = window.pattern("Note", UIA_ValuePatternId);
+        PostMessageW(Some(editor), WM_CHAR, WPARAM(b'a' as usize), LPARAM(1))?;
+        until("typed text", || {
+            (note.CurrentValue().ok()?.to_string() == "a").then_some(())
+        });
+        let top = scroll_past_start(&window, editor)?;
+        PostMessageW(
+            Some(editor),
+            WM_SYSCHAR,
+            WPARAM(b'e' as usize),
+            LPARAM((1 << 29) | 1),
+        )?;
+        let menu = until("Edit menu", || {
+            let menu = FindWindowExW(None, None, windows_core::w!("#32768"), None).ok()?;
+            IsWindowVisible(menu).as_bool().then_some(menu)
+        });
+        PostMessageW(Some(menu), WM_CHAR, WPARAM(b'u' as usize), LPARAM(1))?;
+        until("undo", || {
+            note.CurrentValue().ok()?.is_empty().then_some(())
+        });
+        until("the caret after undo", || top().filter(|&y| y >= 0));
+        window.close()
+    }
+    packaged(env!("CARGO_BIN_EXE_exact-windows-standard"), PAGE, check)
+}
+
+/// Read where the editor starts, measured from the top of the page.
+unsafe fn top_of(window: &Window, editor: HWND) -> Result<impl Fn() -> Option<i32>> {
+    let page = corner(window)?.y;
+    Ok(move || {
+        let mut area = RECT::default();
+        GetWindowRect(editor, &mut area).ok()?;
+        Some(area.top - page)
+    })
+}
+
+unsafe fn corner(window: &Window) -> Result<POINT> {
+    let mut corner = POINT::default();
+    ClientToScreen(window.hwnd, &mut corner).ok()?;
+    Ok(corner)
+}
+
+unsafe fn scroll_past_start(window: &Window, editor: HWND) -> Result<impl Fn() -> Option<i32>> {
+    let client = corner(window)?;
+    let top = top_of(window, editor)?;
+    let down = WPARAM((-120i32 as u32 as usize) << 16 & 0xffff_ffff);
+    let point = LPARAM(((client.y + 10) as isize) << 16 | (client.x + 10) as isize);
+    until("the first row to leave the port", || {
+        SendMessageW(editor, WM_MOUSEWHEEL, Some(down), Some(point));
+        top().filter(|&y| y < 0)
+    });
+    Ok(top)
 }
 
 #[test]
@@ -40,21 +129,8 @@ fn seeded_a_textarea_reveals_the_caret_after_an_app_rewrite() -> Result<()> {
 "#;
     unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
         let window = Window::open_dev(desktop, program)?;
-        until("Note", || window.find("Note")).SetFocus()?;
-        let editor = until("the editor", || {
-            let child = FindWindowExW(Some(window.hwnd), None, None, None).ok()?;
-            IsWindowVisible(child).as_bool().then_some(child)
-        });
-        let page = corner(&window).y;
-        let top = || {
-            let mut area = RECT::default();
-            GetWindowRect(editor, &mut area).ok()?;
-            Some(area.top - page)
-        };
-        until("the first row to leave the port", || {
-            turn(&window, editor, false);
-            top().filter(|&y| y < 0)
-        });
+        let editor = focus(&window)?;
+        let top = scroll_past_start(&window, editor)?;
         PostMessageW(Some(editor), WM_CHAR, WPARAM(b'a' as usize), LPARAM(1))?;
         let note: IUIAutomationValuePattern = window.pattern("Note", UIA_ValuePatternId);
         until("the app rewrite", || {
@@ -227,29 +303,20 @@ fn seeded_the_page_follows_the_caret_and_not_a_write_of_the_apps_own() -> Result
     unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
         const UP: (usize, isize) = (0x26, 0x48);
         let window = Window::open_dev(desktop, program)?;
-        until("Note", || window.find("Note")).SetFocus()?;
-        let editor = until("the editor", || {
-            let child = FindWindowExW(Some(window.hwnd), None, None, None).ok()?;
-            IsWindowVisible(child).as_bool().then_some(child)
-        });
+        let editor = focus(&window)?;
         let load = || {
             until("the app's text", || {
                 let line = first_line(&window.client, editor)?;
                 line.strip_prefix("load ")?.parse::<u32>().ok()
             })
         };
-        let page = corner(&window).y;
-        let top = || {
-            let mut area = RECT::default();
-            GetWindowRect(editor, &mut area).unwrap();
-            area.top - page
-        };
+        let top = top_of(&window, editor)?;
         // Each load puts the caret at the end of the text, below the page's edge.
         let first = load();
         until("two more loads", || (load() > first + 1).then_some(()));
-        assert!(top() >= 0, "the page moved by itself");
+        assert!(top().unwrap() >= 0, "the page moved by itself");
         key(editor, UP)?;
-        until("the page to follow the caret", || (top() < 0).then_some(()));
+        until("the page to follow the caret", || top().filter(|&y| y < 0));
         window.close()
     }
     let rows: String = (0..30).map(|n| format!("row {n}\\n")).collect();
