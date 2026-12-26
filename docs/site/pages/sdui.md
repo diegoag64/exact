@@ -39,6 +39,17 @@ Put nothing secret in an artifact on the web or on Android.
 In the iOS and Android sheets an artifact has no cookies and no storage, and
 its scripts cannot reach into an `iframe` that it creates.
 
+In both sheets an artifact can send your app a text:
+
+```js
+exactArtifactBridge.postMessage(JSON.stringify({ action: "checkpoint" }))
+```
+
+Your app gets texts of at most 4 KiB, up to 64 a second. The sheet drops
+anything else, and whatever an `iframe` in the artifact sends. An artifact can
+send without a tap, and the host does not check that the text is JSON. Check it
+in your app before you use it. The demo's Android app has no such call.
+
 With a version of Android System WebView that is too old to remove WebRTC, the
 Android sheet does not open the artifact. It asks for an update of WebView.
 

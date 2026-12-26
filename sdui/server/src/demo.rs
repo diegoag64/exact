@@ -551,9 +551,6 @@ function emitToHost(action, payload) {
     if (window.parent && window.parent !== window) window.parent.postMessage(msg, "*");
   } catch (_) {}
   try {
-    window.webkit?.messageHandlers?.exactArtifactBridge?.postMessage(raw);
-  } catch (_) {}
-  try {
     window.exactArtifactBridge?.postMessage(raw);
   } catch (_) {}
 }

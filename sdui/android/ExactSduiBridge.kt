@@ -4,6 +4,7 @@ package dev.exact.sdui
 
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -190,6 +191,8 @@ class ExactSduiBridge(
                 }
             }
         }
+        var start = 0L
+        var count = 0
         // The sandbox gives the document an opaque origin, which no origin rule can name.
         WebViewCompat.addWebMessageListener(
             webView,
@@ -199,7 +202,13 @@ class ExactSduiBridge(
             if (isMainFrame && message.type == WebMessageCompat.TYPE_STRING) {
                 val data = message.data ?: return@addWebMessageListener
                 if (data.toByteArray(Charsets.UTF_8).size <= 4096) {
-                    onWidgetEvent(data)
+                    val now = SystemClock.uptimeMillis()
+                    if (now - start >= 1000) {
+                        start = now
+                        count = 0
+                    }
+                    count += 1
+                    if (count <= 64) onWidgetEvent(data)
                 }
             }
         }

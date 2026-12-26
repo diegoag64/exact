@@ -80,6 +80,10 @@ private fun document(ports: List<Int>) = """
     document.body.append(form);
     form.firstChild.click();
     self.exactArtifactBridge?.postMessage(new ArrayBuffer(1));
+    setTimeout(() => {
+      for (let i = 0; i < 200; i += 1) self.exactArtifactBridge?.postMessage("burst");
+      setTimeout(() => self.exactArtifactBridge?.postMessage("end"), 1100);
+    }, 1100);
   </script>
 """
 
@@ -88,7 +92,7 @@ private fun document(ports: List<Int>) = """
  * knows. The same document in a plain web view reaches the server in each of them.
  */
 class ArtifactSheetTests : Activity() {
-    private val heard = Collections.synchronizedSet(HashSet<String>())
+    private val heard = Collections.synchronizedList(ArrayList<String>())
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -98,14 +102,17 @@ class ArtifactSheetTests : Activity() {
         ExactSduiBridge(1, 1, 800f)
             .openArtifactSheet(this, "network", document(closed.ports)) { heard += it }
         thread {
-            val ranInSheet = wait { "ran" in heard }
+            val ranInSheet = wait { "end" in heard } && "ran" in heard
             // The same document, later and without the sheet, reaches every port.
             runOnUiThread { openPlain(document(open.ports)) }
             val reachedAll = wait { open.arrived == ROADS }
             val failure = when {
                 !ranInSheet -> "the document did not run"
                 !reachedAll -> "only ${open.arrived}"
-                heard.size > 1 -> "heard by the app: $heard"
+                heard.distinct() != listOf("ran", "burst", "end") ->
+                    "heard by the app: ${heard.distinct()}"
+                // A slow machine can spread the 200 texts over two seconds.
+                heard.count { it == "burst" } !in 64..128 -> "heard ${heard.size} texts"
                 closed.arrived.isNotEmpty() -> "reached by ${closed.arrived}"
                 else -> null
             }

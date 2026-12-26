@@ -1,5 +1,6 @@
 //! Opens the artifact sheet of each mobile host on a simulator or an emulator. A document in it must
-//! not reach a server on the same device (`LLP 1020` §2).
+//! not reach a server on the same device (`LLP 1020` §2), and the app hears only the document's own
+//! texts, within their limits (`LLP 1020` §3).
 
 use std::fs;
 use std::path::Path;
@@ -31,6 +32,7 @@ PLIST
 swift -import-objc-header "$root/sdui/include/exact_sdui.h" -I . stubs.o libExactVectors.a \
   bridge.swift "$root/sdui/apple/ArtifactSheetTests.swift" \
   "$root/host/macos/tests/NetworkRoads.swift" -o Sheet.app/Sheet
+cp demo.html Sheet.app
 codesign --force --sign - Sheet.app
 xcrun simctl install "$device" Sheet.app
 xcrun simctl launch --console "$device" com.exact.artifactsheet || true
@@ -109,6 +111,8 @@ fn check(script: &str, device: &str, bridge: &str, name: &str, faults: &[(&str, 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = fs::read_to_string(root.join(bridge)).unwrap();
     let work = tempfile::tempdir().unwrap();
+    let demo = exact_sdui_server::demo::build_pendulum_artifact_html();
+    fs::write(work.path().join("demo.html"), demo).unwrap();
     let run = |source: &str| {
         fs::write(work.path().join(name), source).unwrap();
         let output = Command::new("bash")
@@ -192,6 +196,17 @@ fn seeded_a_document_in_the_ios_sheet_reaches_no_network() {
                 "preconnect",
             ),
             ("exact:document", "about:blank", "secure context: true"),
+            (
+                "body.utf8.count <= ExactSduiSessionBridge.maxArtifactEventBytes",
+                "true",
+                "é",
+            ),
+            ("if count <= 64 {", "do {", "heard 256 texts at once"),
+            (
+                "forName: Self.artifactBridgeName,",
+                "forName: \"other\",",
+                "a closed sheet still speaks",
+            ),
         ],
     );
 }
@@ -216,6 +231,7 @@ fn seeded_a_document_in_the_android_sheet_reaches_no_network() {
             (" allow-forms", "", "did not run"),
             (trusted, "", "a call inside a child"),
             ("isMainFrame && ", "", "heard by the app"),
+            ("if (count <= 64)", "", "heard 202 texts"),
             // Without the default policy, `innerHTML` throws.
             (
                 "createPolicy(\"default\"",
