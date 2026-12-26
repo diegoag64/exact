@@ -67,6 +67,104 @@ fn page_button_opens_the_menu_beside_it() {
     }
 }
 
+#[test]
+fn a_menu_row_opens_a_dialog() {
+    let row = "button \"Delete\" commandfor=\"confirm\" command=\"show-modal\" destructive=true";
+    let page = format!(
+        r#"component App:
+  state deleted = false
+  action remove:
+    deleted = true
+  view:
+    column:
+      button "Options" popovertarget="item"
+      column id="item" popover="auto" role="menu":
+        {row}
+      dialog id="confirm" role="alertdialog" aria-label="Delete this item?":
+        button "Cancel" commandfor="confirm" command="close"
+        button "Delete" commandfor="confirm" command="close" press=remove destructive=true
+"#
+    );
+    let bar = format!(
+        r#"routes nav:
+  home "/"
+component App:
+  state last = ""
+  action aim:
+    last = "aimed"
+  view:
+    main:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${{e.id}}`:
+          header:
+            h1 "Items"
+            button "Options" popovertarget="item"
+          column id="item" popover="auto" role="menu":
+            {row}
+          text last
+          dialog id="confirm" aria-label="Delete this item?":
+            button "Cancel" commandfor="confirm" command="close"
+"#
+    );
+    let link = bar
+        .replace(
+            "          text last\n",
+            r#"          link href="/" contextmenu=aim contextPopover="held":
+            text last
+          column id="held" popover="auto" role="menu":
+            ROW
+            button "More" popovertarget="more"
+            column id="more" popover="auto" role="menu":
+              ROW
+"#,
+        )
+        .replace("ROW", row);
+    let becomes = |to: &str| page.replace(row, &format!("button \"Delete\" {to}"));
+    let modal = "commandfor=\"confirm\" command=\"show-modal\"";
+    let hide = "popovertarget=\"item\" popovertargetaction=\"hide\"";
+    for (name, source, legal) in [
+        ("on a page", page.clone(), true),
+        ("in a bar", bar, true),
+        ("on a link", link, true),
+        (
+            "in a section",
+            page.replace(
+                row,
+                &format!("column role=\"group\" aria-label=\"Item\":\n          {row}"),
+            ),
+            true,
+        ),
+        (
+            "with an action and a face",
+            becomes(&format!(
+                "{modal} press=remove appearance=\"none\" role=\"menuitem\""
+            )),
+            true,
+        ),
+        (
+            "with a hide action",
+            becomes(&format!("{modal} {hide}")),
+            false,
+        ),
+        (
+            "with a hide action that names no menu",
+            becomes(&format!("{modal} popovertargetaction=\"hide\"")),
+            false,
+        ),
+        (
+            "another command",
+            becomes("commandfor=\"confirm\" command=\"close\""),
+            false,
+        ),
+        ("no command", becomes("commandfor=\"confirm\""), false),
+        ("nothing to do", becomes(""), false),
+    ] {
+        let (dir, plan) = compile_ios_plan(&source);
+        let admitted = admit_ios_plan(&plan, dir.path(), false);
+        assert_eq!(admitted.is_ok(), legal, "{name}: {admitted:?}\n{source}");
+    }
+}
+
 const SHARED: &str = r#"routes nav:
   home "/"
   detail "/detail"

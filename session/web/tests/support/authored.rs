@@ -46,12 +46,17 @@ const APP: &str = r#"component App:
 
 struct Ran {
     rows: Vec<Value>,
+    findings: Vec<exact_diag::Diagnostic>,
     launches: Vec<Value>,
     replies: Vec<Value>,
     publications: usize,
 }
 
 fn run(app: &str, manifest: Value, suite: &str) -> Ran {
+    run_files(app, manifest, &[("app.test.contract", suite)])
+}
+
+fn run_files(app: &str, manifest: Value, suites: &[(&str, &str)]) -> Ran {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().join("app");
     std::fs::create_dir(&root).unwrap();
@@ -60,10 +65,13 @@ fn run(app: &str, manifest: Value, suite: &str) -> Ran {
         (helper.clone(), HELPER),
         (root.join("app.contract"), app),
         (root.join("app.json"), &manifest.to_string()),
-        (root.join("app.test.contract"), suite),
     ] {
         std::fs::write(path, text).unwrap();
     }
+    for (name, suite) in suites {
+        std::fs::write(root.join(name), suite).unwrap();
+    }
+    let mut targets = suites.iter().map(|(name, _)| name.to_string());
     let publications = std::cell::Cell::new(0);
     let publish = |app: &Path, _: &Path| {
         let work = scratch.path().join("work");
@@ -76,7 +84,8 @@ fn run(app: &str, manifest: Value, suite: &str) -> Ran {
     let request = exact_op::Request {
         verb: "test",
         host: Some("web"),
-        target: None,
+        target: targets.next(),
+        more: targets.collect(),
         flags: Default::default(),
         args: Default::default(),
         argv: Vec::new(),
@@ -91,6 +100,7 @@ fn run(app: &str, manifest: Value, suite: &str) -> Ran {
     };
     Ran {
         rows: out.result["tests"].as_array().expect("test rows").clone(),
+        findings: out.findings,
         launches: kept("launches"),
         replies: kept("replies"),
         publications: publications.get(),
@@ -104,6 +114,43 @@ fn manifest() -> Value {
 
 fn unknown(row: &Value) -> &str {
     row["unknown"].as_str().unwrap_or_else(|| panic!("{row}"))
+}
+
+#[test]
+fn the_files_of_one_app_share_a_publication() {
+    let shows = |text| format!("test \"shows {text}\":\n  expect text \"draft\" == \"{text}\"\n");
+    let ran = run_files(
+        APP,
+        manifest(),
+        &[
+            ("a.test.contract", &shows("new")),
+            (
+                "broken.test.contract",
+                "test \"broken\":\n  expect text ==\n",
+            ),
+            ("b.test.contract", &shows("old")),
+        ],
+    );
+    assert_eq!(
+        (ran.publications, ran.launches.len()),
+        (1, 2),
+        "{:?}",
+        ran.rows
+    );
+    let files: Vec<_> = ran.rows.iter().map(|row| &row["file"]).collect();
+    assert_eq!(files, ["a.test.contract", "b.test.contract"]);
+    assert_eq!(ran.rows[0]["failures"], json!([]));
+    assert_eq!(ran.rows[1]["failures"].as_array().unwrap().len(), 1);
+    // The stand-in may have to be stopped, which is a finding of the last case.
+    let own = |f: &&exact_diag::Diagnostic| f.id != "verify.incomplete";
+    let places = (ran.findings.iter().filter(own)).map(|f| f.range.as_ref().unwrap());
+    let places: Vec<_> = places.map(|r| (r.file.as_str(), r.line)).collect();
+    assert_eq!(
+        places,
+        [("broken.test.contract", 2), ("b.test.contract", 2)],
+        "{:?}",
+        ran.findings
+    );
 }
 
 #[test]

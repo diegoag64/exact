@@ -185,7 +185,7 @@ than the beta still needs that reason answered.
   2026-12-23 covers browser tests with launch settings, stored values, pointer,
   key, clipboard, file and drag input, replies to HTTP requests and calls, the
   clock, reloads and checks of the app's state on one development publication
-  per file.
+  per app.
 
 - **Declared HTTP refusal codes** (LLP 1172.000 E16). The panel granted
   this beta waiver and renewed it on 2026-12-20, pending owner ratification.
@@ -205,9 +205,9 @@ than the beta still needs that reason answered.
   on iOS and the web. Other sections stay fixed.
 
 - **HTTP from a stateless TypeScript mutation** (LLP 1209.001 D1).
-  The owner waiver of 2026-12-23 covers text, headers and binary bodies on
-  iOS, macOS, Android, Linux and Windows, and bodies read from an app file
-  (LLP 1185.002 D4) on iOS, macOS, Linux and Windows.
+  The owner waiver of 2026-12-23 covers text, headers, binary bodies and
+  bodies read from an app file (LLP 1185.002 D4) on iOS, macOS, Android,
+  Linux and Windows.
   A Contract action may `send` a
   non-durable mutation whose TypeScript source uses `exact:http` only
   for origins in the app's `net.fetch` grants. The engine never retries

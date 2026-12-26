@@ -175,6 +175,10 @@ func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) ->
 }
 ",
         );
+        out.when(
+            self.remote_tab_icons,
+            "@MainActor func tabImagesLinked(_: SessionView) -> Bool { true }\n",
+        );
         swift_sources! { out;
             self.typography && self.middle_ellipsis => ["@inline(__always) func cutsMiddle(_ overflow: UInt32) -> Bool { overflow == SceneKernelTextOverflow.exactmiddle.rawValue }\n"];
             self.native_tab_bar => ["@MainActor @inline(__always) func syncTabBarHostHook(_ view: SessionView) { view.syncTabBarHost() }\n\

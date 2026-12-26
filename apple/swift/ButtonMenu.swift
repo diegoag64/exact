@@ -229,7 +229,8 @@ func buttonMenuElements(_ host: SessionView?, _ button: UIControl?) -> [UIMenuEl
     let target = menuTarget(snapshot, id), let menu = snapshot.node(target)
   else { return [] }
   let opening = snapshot.header
-  return menuElements(host, snapshot, menu, allowsGroup: false) { [weak host, weak button] live in
+  return menuElements(host, snapshot, menu, of: id, allowsGroup: false) {
+    [weak host, weak button] live in
     guard let host, let button, button.isEnabled, host.views[id] === button,
       live.header.session == opening.session, live.header.generation == opening.generation
     else { return false }
@@ -291,7 +292,7 @@ typealias MenuSelection =
 
 @MainActor
 func menuElements(
-  _ host: SessionView, _ snapshot: Snapshot, _ menu: ExactSceneNode,
+  _ host: SessionView, _ snapshot: Snapshot, _ menu: ExactSceneNode, of opener: UInt32,
   allowsGroup: Bool = true, pop: MenuSelection? = nil,
   valid: @escaping @MainActor (Snapshot) -> Bool
 ) -> [UIMenuElement] {
@@ -331,7 +332,10 @@ func menuElements(
         && menuItemLabels(live, child) == (title, subtitle, name)
         && menuSymbol(host, live, child, render: false).key == symbol
     }
-    if let binding: ExactSceneInvocation = snapshot.row(child, .invocation) {
+    let binding: ExactSceneInvocation? = snapshot.row(child, .invocation)
+    let opensDialog = binding?.command == 1
+    let dialog = binding.flatMap { snapshot.node($0.target)?.generation }
+    if let binding, !opensDialog {
       guard allowsGroup, binding.command == 6, let inner = snapshot.node(binding.target)
       else { continue }
       // A link nests its group. A bar can own sibling popovers in the same visit.
@@ -341,7 +345,7 @@ func menuElements(
       else { continue }
       let items =
         enabled
-        ? menuElements(host, snapshot, inner, allowsGroup: false, pop: pop) { live in
+        ? menuElements(host, snapshot, inner, of: opener, allowsGroup: false, pop: pop) { live in
           valid(live) && current(live) && live.parent(menu.node) == owner
             && live.parent(inner.node) == groupOwner && menuTarget(live, child) == inner.node
         } : []
@@ -354,9 +358,15 @@ func menuElements(
     let checked = state & SceneState.checked != 0
     @MainActor func deliver(_ host: SessionView) {
       guard let live = host.snapshot, valid(live), current(live),
-        live.row(child, .invocation) as ExactSceneInvocation? == nil,
         let target = live.nativeTarget(child)
       else { return }
+      let now: ExactSceneInvocation? = live.row(child, .invocation)
+      guard now?.command == binding?.command, now?.target == binding?.target,
+        now.flatMap({ live.node($0.target)?.generation }) == dialog
+      else { return }
+      #if ALERTS
+        if opensDialog && host.dialogues.activate(child, from: opener) { return }
+      #endif
       host.nativeInput(target, .activate)
     }
     let action = UIAction(

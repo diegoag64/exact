@@ -189,3 +189,46 @@ fn image_data_decoder_follows_the_image_source() {
         );
     }
 }
+
+#[test]
+fn remote_tab_icons_follow_the_plan_and_reloadable_hosts() {
+    use crate::build::swift_link::select_opt_in_hosts;
+    let local = include_str!("../../tests/test_identifiers/app.contract");
+    let remote = local.replace("symbol:layers", "https://example.org/profile.png");
+    let root = root().join("apps/hello");
+    let select = |source, canvas, resident, origin| {
+        let plan = contract::compile(source).unwrap();
+        let mut own = core_product::Selected::of(&BuildAction::Link);
+        own.configure_plan_providers(&plan, &serde_json::json!({}), (canvas, resident, origin))
+            .unwrap();
+        let mut files = Vec::new();
+        let hosts =
+            select_opt_in_hosts(&plan, &root, canvas, resident, false, &mut files, &own).unwrap();
+        if !resident {
+            let archive = core_product::CoreArchivePlan {
+                target: "aarch64-apple-ios".into(),
+                catalogue: "rust-native-images".into(),
+                piece: "session".into(),
+                images: true,
+                ..own.config.clone()
+            };
+            let args = core_product::core_archive_recipe(".", &archive, Some("links.rs")).unwrap();
+            assert_eq!(
+                args.iter().any(|arg| arg.contains("exact_tab_images")),
+                hosts.remote_tab_icons
+            );
+            if hosts.remote_tab_icons {
+                assert!(own.is_core());
+            }
+        }
+        (hosts.native_tab_bar, hosts.remote_tab_icons)
+    };
+    assert_eq!(select(local, false, false, false), (true, false));
+    let mixed = local.replace("tablist", "Tablist");
+    assert_eq!(select(&mixed, false, false, false), (false, false));
+    assert_eq!(select(&remote, false, false, false), (true, true));
+    assert_eq!(select(local, false, true, false), (true, true));
+    assert_eq!(select(&remote, true, false, false), (false, false));
+    assert_eq!(select(&remote, false, false, true), (false, false));
+    assert_eq!(select(local, false, false, true), (true, false));
+}

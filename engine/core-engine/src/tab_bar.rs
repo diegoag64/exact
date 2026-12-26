@@ -214,8 +214,9 @@ fn publish(
         .map(|(i, item)| (item.node.node, i))
         .collect();
 
-    // Walk root subtrees outside route content tracking ancestor `display: none` so a
-    // `display: none` wrapper marks the projected tab bar hidden.
+    // Walk root subtrees outside route content tracking ancestor `display: none`. The first
+    // shown list is the native bar. With none shown, the first list stays published as hidden.
+    let mut unshown = None;
     let mut stack: Vec<(u32, Option<u32>, bool)> = tables
         .roots
         .iter()
@@ -224,7 +225,10 @@ fn publish(
         .collect();
     let (tablist_node, tablist_parent, tablist_ancestor_hidden, hidden, tabs, [minimize, adaptive]) = loop {
         let Some((node_id, parent_id, ancestor_hidden)) = stack.pop() else {
-            return;
+            match unshown {
+                Some(bar) => break bar,
+                None => return,
+            }
         };
         if route_nodes.contains(&node_id) {
             continue;
@@ -264,6 +268,8 @@ fn publish(
                     numbers,
                     &item_index,
                     tables,
+                    #[cfg(exact_tab_images)]
+                    emit_covered,
                 ) {
                     if tabs.len() >= 2
                         && tabs
@@ -287,7 +293,11 @@ fn publish(
                             u32::from(word == "sidebar-adaptable")
                         });
                         let modes = [minimize, adaptive];
-                        break (node_id, parent_id, ancestor_hidden, hidden, tabs, modes);
+                        let bar = (node_id, parent_id, ancestor_hidden, hidden, tabs, modes);
+                        if !hidden {
+                            break bar;
+                        }
+                        unshown.get_or_insert(bar);
                     }
                 }
             }
@@ -333,6 +343,10 @@ fn publish(
         ),
     );
     for (ordinal, tab) in tabs.into_iter().enumerate() {
+        #[cfg(exact_tab_images)]
+        if let Some(id) = tab.image {
+            side(&mut tables.sides, Covered::new(id, 1));
+        }
         let flags = u32::from(tab.selected)
             | (u32::from(tab.disabled) << 1)
             | (u32::from(tab.is_search) << 2)
@@ -344,6 +358,19 @@ fn publish(
             spec,
         );
     }
+}
+
+/// A tab takes the result of its photo even while it is hidden or disabled. The resident
+/// companion assigns the Image kind only in the outer scene.
+#[cfg(exact_tab_images)]
+pub(super) fn owns_image(scene: &Snapshot, node: u32, kind: exact_scene::NativeEvent) -> bool {
+    use exact_scene::NativeEvent::{ImageError, Load};
+    let tab = || {
+        scene
+            .parent(node)
+            .and_then(|id| scene.row::<TabBarItem>(id))
+    };
+    matches!(kind, Load | ImageError) && scene.row::<Covered>(node).is_some() && tab().is_some()
 }
 
 /// Length-prefixed UTF-8 encoding (`<tlen>:<title><slen>:<symbol><blen>:<badge>`) matching
@@ -366,6 +393,8 @@ struct TabSpec {
     disabled: bool,
     is_search: bool,
     untitled: bool,
+    #[cfg(exact_tab_images)]
+    image: Option<u32>,
 }
 
 /// Collect visible `role="tab"` children. Returns `None` if any visible child is not a
@@ -376,6 +405,7 @@ fn collect_tabs(
     numbers: &NodeNumbers,
     item_index: &BTreeMap<u32, usize>,
     tables: &Tables,
+    #[cfg(exact_tab_images)] photos: bool,
 ) -> Option<Vec<TabSpec>> {
     let mut out = Vec::new();
     for &cid in children {
@@ -404,8 +434,17 @@ fn collect_tabs(
             }))
         });
 
-        let (title, symbol, badge, untitled) =
-            extract_tab_parts(cid, reader, numbers, item_index, tables);
+        #[cfg(exact_tab_images)]
+        let mut image = None;
+        let (title, symbol, badge, untitled) = extract_tab_parts(
+            cid,
+            reader,
+            numbers,
+            item_index,
+            tables,
+            #[cfg(exact_tab_images)]
+            photos.then_some(&mut image),
+        );
         out.push(TabSpec {
             node: cid,
             title,
@@ -415,6 +454,8 @@ fn collect_tabs(
             disabled,
             is_search,
             untitled,
+            #[cfg(exact_tab_images)]
+            image,
         });
     }
     Some(out)
@@ -426,6 +467,7 @@ fn extract_tab_parts(
     numbers: &NodeNumbers,
     item_index: &BTreeMap<u32, usize>,
     tables: &Tables,
+    #[cfg(exact_tab_images)] mut image: Option<&mut Option<u32>>,
 ) -> (String, String, String, bool) {
     let mut title = String::new();
     let mut symbol = String::new();
@@ -453,6 +495,20 @@ fn extract_tab_parts(
                                 symbol = exact_schema::apple_symbol_name(rest).to_owned();
                             } else if exact_core_plan::native_tables::bundled_tab_icon(&src) {
                                 symbol = src.to_owned();
+                            }
+                            #[cfg(exact_tab_images)]
+                            if let Some(id) = image.as_deref_mut() {
+                                let carried = crow.properties.carried();
+                                let loading =
+                                    carried.as_ref().and_then(|c| c.get(PropId::Loading as u16));
+                                let cache_only = matches!(loading, Some(Value::Str(s))
+                                    if s.with_str(|w| w.eq_ignore_ascii_case("only-if-cached")));
+                                if !cache_only
+                                    && exact_core_plan::native_tables::remote_tab_icon(&src)
+                                {
+                                    *id = Some(cid);
+                                    symbol = src.to_owned();
+                                }
                             }
                         }
                         continue;

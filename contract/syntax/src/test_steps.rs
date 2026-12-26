@@ -495,7 +495,7 @@ pub enum Step {
         path: String,
         /// The body, as JSON text.
         body: Option<String>,
-        /// Whose bearer token it carries.
+        /// Whose cookies and bearer token it carries.
         persona: Option<String>,
         /// `expect 409` (LLP 1116.010 D3): the refusal's status; `None`: any 2xx.
         status: Option<u16>,

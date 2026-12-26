@@ -56,7 +56,7 @@ mod dialogs;
 pub use clock_arm::PostedInputs;
 #[cfg(exact_engine_development)]
 pub use development::{
-    Compiled, Declaration, Detail, Exclusion, Place, SelectionMount, TestStream,
+    Compiled, Declaration, Detail, Exclusion, Place, SelectionMount, SourceSites, TestStream,
 };
 #[cfg(not(exact_core_no_std))]
 pub use exact_core_plan::{

@@ -37,7 +37,7 @@ fn build_mode(release: bool) -> BuildMode {
     }
 }
 
-/// Linux and hostless sessions use the portable product.
+/// Linux and interactive sessions use the portable product.
 pub fn compile(
     dir: &Path,
     declarations: &str,
@@ -57,8 +57,8 @@ pub fn compile(
     .map(|(bytes, _)| bytes)
 }
 
-/// As [`compile`], for a hostless session with a secret store: the bytecode carries the
-/// `secret.keep` lines that neither `auth_secret` nor a `{secret:name}` header reserves.
+/// Hostless tests and verification run calls in the stateless Ibex carrier.
+/// The bytecode carries only `secret.keep` names that auth and headers leave free.
 pub fn compile_keeping_secrets(
     dir: &Path,
     declarations: &str,
@@ -77,7 +77,7 @@ pub fn compile_keeping_secrets(
         sources,
         build_mode(false),
         env,
-        Publication::Shared,
+        Publication::Stateless,
         Some(&reserved),
     )
     .map(|(bytes, _)| bytes)

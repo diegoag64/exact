@@ -57,6 +57,8 @@ vocabulary!(ArgKind {
 pub struct TargetSpec {
     pub name: &'static str,
     pub required: bool,
+    /// Whether it takes further targets after the first.
+    pub many: bool,
     pub help: &'static str,
 }
 
@@ -143,6 +145,9 @@ impl OpSpec {
             out.push_str(if t.required { " <" } else { " [" });
             out.push_str(t.name);
             out.push(if t.required { '>' } else { ']' });
+            if t.many {
+                out.push_str("...");
+            }
         }
         for a in self.args {
             out.push_str(if a.required { " " } else { " [" });

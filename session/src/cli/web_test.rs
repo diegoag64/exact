@@ -1,4 +1,4 @@
-//! One development publication per file. Each case opens in an isolated browser context.
+//! One development publication per app. Each case opens in an isolated browser context.
 use super::*;
 use crate::hosts::journal::TestJournal;
 use crate::state::CALL;
@@ -672,17 +672,24 @@ fn settings(browser: &dyn Browser, launch: &[Step]) -> Result<Value, (Span, Prob
     Ok(config)
 }
 
+/// A test beside the text and the folder of the file that declares it.
+#[derive(Clone, Copy)]
+pub(super) struct Case<'a> {
+    pub root: &'a Path,
+    pub source: &'a str,
+    pub test: &'a TestDecl,
+}
+
 pub(super) fn run(
     publish: &Publish,
     app: &Path,
-    root: &Path,
-    source: &str,
-    tests: &[TestDecl],
+    tests: &[Case<'_>],
 ) -> impl Iterator<Item = (TestResult, Vec<String>)> {
     let mut rows: Vec<_> = tests.iter().map(|_| Row::default()).collect();
     let mut published = None;
     let mut last = 0;
-    for (index, (test, row)) in tests.iter().zip(&mut rows).enumerate() {
+    for (index, (case, row)) in tests.iter().zip(&mut rows).enumerate() {
+        let Case { root, source, test } = *case;
         let result = &mut row.result;
         let steps = match preflight(source, test, root) {
             Ok(steps) => steps,
@@ -807,7 +814,9 @@ pub(super) fn run(
         if !errors.is_empty() {
             let i = last;
             let result = &mut rows[i].result;
-            let (_, why) = result.unknown.get_or_insert((tests[i].span, String::new()));
+            let (_, why) = result
+                .unknown
+                .get_or_insert((tests[i].test.span, String::new()));
             if !why.is_empty() {
                 why.push_str(". ");
             }

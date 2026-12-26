@@ -338,6 +338,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             if self.recorded_blur(target, kind).is_some() {
                 return true;
             }
+            #[cfg(exact_tab_images)]
+            if super::tab_bar::owns_image(scene, t.node, kind) {
+                return true;
+            }
             let field_event = matches!(
                 kind,
                 E::Focus | E::Blur | E::Key | E::RequestClose | E::MarkedInput | E::CompositionEnd

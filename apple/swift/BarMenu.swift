@@ -52,7 +52,8 @@ func barMenuElements(_ host: SessionView?, _ id: UInt32, _ item: UIBarButtonItem
   else { return [] }
   let pop = snapshot.inert(menu.node) ? BarPop(host, controller) : nil
   let opening = snapshot.header
-  return menuElements(host, snapshot, menu, pop: pop?.select) { [weak host, weak item] live in
+  return menuElements(host, snapshot, menu, of: id, pop: pop?.select) {
+    [weak host, weak item] live in
     guard let host, let item, item.isEnabled, let window = host.window,
       live.header.session == opening.session, live.header.generation == opening.generation,
       host.sharingBarItem(id, in: window)?.1 === item

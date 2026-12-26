@@ -1219,7 +1219,8 @@ A menu is HTML's: a `column popover="auto" role="menu"` of `button`s, opened by 
 `popovertarget` (on iOS a `UIMenu`; in a `header`, the bar item's pull-down). A long-press
 menu is the same column, named by `contextPopover` on what is pressed, with
 `contextmenu=` an action that notes which item it was. Each button closes it with
-`popovertarget="<menu id>" popovertargetaction="hide"`.
+`popovertarget="<menu id>" popovertargetaction="hide"`. A button that asks first has
+`commandfor="<dialog id>" command="show-modal"` instead: the menu closes and the dialog opens.
 
 ```contract
 component App

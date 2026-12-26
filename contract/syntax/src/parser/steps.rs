@@ -426,7 +426,7 @@ impl Parser<'_> {
                     return self.err(
                         "syntax-expected-step",
                         format!(
-                            "`as` takes the persona whose token the request carries, as `as grace` (`as \"token-grace\"`), found {}",
+                            "`as` takes the name of the person who sends the request, as `as grace` (`as \"token-grace\"`), found {}",
                             describe(&other)
                         ),
                     )

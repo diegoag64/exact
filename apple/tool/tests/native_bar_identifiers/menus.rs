@@ -44,7 +44,7 @@ struct ExactSceneImageStyle { var tint: UInt32 }
 struct ExactSceneAuthored { var state: UInt32 }
 struct ExactSceneInvocation {
   let target: UInt32
-  let command: UInt32 = 6
+  var command: UInt32 = 6
   var menu_order: UInt32 = 0
 }
 struct ExactSceneContextMenu { var target: UInt32, menu_order: UInt32 = 0 }
@@ -57,6 +57,8 @@ final class Snapshot {
   var header = (session: 1, generation: 1, revision: 1)
   var hasOffer = false
   var submenu: UInt32? = 4
+  var dialog: UInt32?
+  var dialogGeneration: UInt32 = 1
   var binding: UInt32 = 2
   var covered = false
   var menuInert = false
@@ -86,7 +88,7 @@ final class Snapshot {
   func node(_ id: UInt32) -> ExactSceneNode? {
     let inert = id == 2 && menuInert || id == 20 && sectionInert
     let flags: UInt32 = inert ? SceneFlag.authoredInert : 0
-    return ExactSceneNode(node: id, generation: id == 3 ? generation : 1,
+    return ExactSceneNode(node: id, generation: id == 3 ? generation : id >= 30 ? dialogGeneration : 1,
       flags: id == 3 && !enabled ? SceneFlag.disabled : flags, kind: id == 14 ? 2 : id >= 12 ? 1 : 0)
   }
   func children(_ id: UInt32) -> [UInt32] {
@@ -126,6 +128,7 @@ final class Snapshot {
     case .invocation:
       if id == 7 || id == 10 { return ExactSceneInvocation(target: binding, menu_order: order) as? T }
       if id == 3, let submenu { return ExactSceneInvocation(target: submenu) as? T }
+      if id == 5, let dialog { return ExactSceneInvocation(target: dialog, command: 1) as? T }
       return nil
     case .contextmenu: return ExactSceneContextMenu(target: 2, menu_order: order) as? T
     // Each context menu here belongs to a link.
@@ -145,6 +148,14 @@ final class SessionView: UIView {
   var acknowledgement: Int?
   var presses: [UInt32] = []
   func nativeInput(_ id: UInt32, _ event: Event) { presses.append(id) }
+  final class Dialogues {
+    var asked: [[UInt32]] = []
+    func activate(_ id: UInt32, from opener: UInt32) -> Bool {
+      asked.append([id, opener])
+      return true
+    }
+  }
+  let dialogues = Dialogues()
   var aims: [UInt32] = []
   var glass: UIView?
   func postNativeInput(_ id: UInt32, _ event: Event, value: String = "") -> Bool {
@@ -580,7 +591,7 @@ extension SessionView {
     host.views[10] = nil
     scene.binding = 2
     // Bar groups are sibling popovers. A stale selection must not cross visits.
-    let groups = menuElements(host, scene, scene.node(2)!) { _ in true }
+    let groups = menuElements(host, scene, scene.node(2)!, of: 1) { _ in true }
     check(groups.first is UIMenu, "a sibling popover must open a submenu")
     let group = groups.first as! UIMenu
     check(group.title == "Collections", "the submenu lost its authored name")
@@ -596,6 +607,22 @@ extension SessionView {
     choice.sendActions(for: .primaryActionTriggered)
     check(host.presses == [5], "the live choice must dispatch once")
     host.presses = []
+    scene.dialog = 30
+    let asking = menuElements(host, scene, scene.node(4)!, of: 1, allowsGroup: false) { _ in true }
+    check(asking.first is UIAction, "an item that opens a dialog is no choice")
+    let ask = UIButton(primaryAction: asking.first as! UIAction)
+    scene.dialog = 31
+    ask.sendActions(for: .primaryActionTriggered)
+    check(host.dialogues.asked.isEmpty, "an item opened another dialog")
+    scene.dialog = 30
+    scene.dialogGeneration = 2
+    ask.sendActions(for: .primaryActionTriggered)
+    check(host.dialogues.asked.isEmpty, "an item opened a dialog that replaced its own")
+    scene.dialogGeneration = 1
+    ask.sendActions(for: .primaryActionTriggered)
+    check(host.dialogues.asked == [[5, 1]] && host.presses.isEmpty,
+          "an item did not open its dialog once")
+    scene.dialog = nil
     scene.groupParent = 2
     func prepare(_ id: UInt32, in parent: UIView? = nil) -> LinkMenu.Provider {
       let control = host.views[id] as? UIButton ?? UIButton(frame: host.bounds)
@@ -804,7 +831,7 @@ extension SessionView {
             &swift.join("LinkMenu.swift"),
             &fixture,
         ],
-        &["FIELD"],
+        &["FIELD", "ALERTS"],
         "Link menu passed",
         &[
             Mutation {
@@ -812,6 +839,24 @@ extension SessionView {
                 anchor: "scene.role(binding.target) == .menu",
                 replacement: "($active || scene.role(binding.target) == .menu)",
                 failure: "a bar item kept the order of a menu it lost",
+            },
+            Mutation {
+                file: "ButtonMenu.swift",
+                anchor: "now?.target == binding?.target",
+                replacement: "($active || now?.target == binding?.target)",
+                failure: "an item opened another dialog",
+            },
+            Mutation {
+                file: "ButtonMenu.swift",
+                anchor: "now.flatMap({ live.node($0.target)?.generation }) == dialog",
+                replacement: "($active || now.flatMap({ live.node($0.target)?.generation }) == dialog)",
+                failure: "an item opened a dialog that replaced its own",
+            },
+            Mutation {
+                file: "ButtonMenu.swift",
+                anchor: "if opensDialog && host.dialogues.activate(child, from: opener) { return }",
+                replacement: "if !$active && opensDialog && host.dialogues.activate(child, from: opener) { return }",
+                failure: "an item did not open its dialog once",
             },
             Mutation {
                 file: "ButtonMenu.swift",
@@ -1317,4 +1362,120 @@ final class Observe: XCTestCase {{
         app.identifier
     );
     ui::run_xctest(&device, "testSharedMenu", &test)
+}
+
+#[test]
+#[ignore = "drives a linked release app on the iOS simulator"]
+fn a_menu_row_opens_the_dialog_of_its_page() -> exact_apple_tool::Result<()> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let path = dir.path().join("menu-dialog.contract");
+    fs::write(
+        &path,
+        r#"routes nav:
+  item "/" Item
+    detail "/item/:id" Detail
+component App:
+  view:
+    main width="100%" height="100%" navigationBack="back":
+      outlet
+component Item:
+  view:
+    Page(id="1")
+component Detail(id: string):
+  view:
+    Page(id=id)
+component Page(id: string):
+  state last = "kept"
+  action remove:
+    last = "deleted"
+  action rename:
+    last = "renaming"
+  action work:
+    last = "work"
+  action home:
+    last = "home"
+  view:
+    column width="100%" height="100%" padding=32 gap=16:
+      header:
+        h1 `Item ${id}`
+        button "Bar" popovertarget="bar"
+      column id="bar" popover="auto" role="menu":
+        button "Delete from bar" commandfor="confirm" command="show-modal" destructive=true
+      button "Options" popovertarget="options"
+      column id="options" popover="auto" role="menu":
+        button "Rename" press=rename commandfor="rename" command="show-modal"
+        button "Move" commandfor="move" command="show-modal"
+        column role="group" aria-label="Danger":
+          button "Delete" commandfor="confirm" command="show-modal" destructive=true
+      link "Next" href="/item/2"
+      text `${id} ${last}`
+      dialog id="confirm" role="alertdialog" aria-label=`Delete item ${id}?`:
+        text "It cannot be undone."
+        button "Keep" commandfor="confirm" command="close"
+        button "Remove" commandfor="confirm" command="close" press=remove destructive=true
+      dialog id="rename" aria-label="Rename" padding=32:
+        text `New name for ${id}, ${last}`
+        button "Done" commandfor="rename" command="close"
+      dialog id="move" role="alertdialog" aria-label="Move":
+        button "To work" commandfor="move" command="close" press=work
+        button "To home" commandfor="move" command="close" press=home
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let options = Options {
+        simulator: true,
+        development: false,
+        reference: false,
+    };
+    let app = build::build_app_core_from(options, "menu-dialog", &path)?;
+    let device = Simulator::named_for_automation(&format!("menu-dialog-{}", std::process::id()))?;
+    device.install(&app)?;
+    let test = format!(
+        r#"import XCTest
+final class Observe: XCTestCase {{
+  @MainActor func testMenuDialog() {{
+    continueAfterFailure = false
+    let app = XCUIApplication(bundleIdentifier: "{}")
+    app.launch()
+    func tap(_ name: String) {{
+      let button = app.buttons.matching(identifier: name).allElementsBoundByIndex.last {{ $0.isHittable }}
+        ?? app.buttons[name].firstMatch
+      XCTAssertTrue(button.waitForExistence(timeout: 10), "\(name): \(app.debugDescription)")
+      button.tap()
+    }}
+    func shows(_ text: String) {{
+      XCTAssertTrue(
+        app.staticTexts[text].waitForExistence(timeout: 10), "\(text): \(app.debugDescription)")
+    }}
+    for id in ["1", "2"] {{
+      shows("\(id) kept")
+      for (opener, row) in [("Bar", "Delete from bar"), ("Options", "Delete")] {{
+        tap(opener)
+        tap(row)
+        let alert = app.alerts["Delete item \(id)?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 10), "\(row): \(app.debugDescription)")
+        XCTAssertFalse(app.buttons[row].exists && opener == "Bar", "the menu stayed open")
+        alert.buttons[opener == "Bar" ? "Keep" : "Remove"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 10))
+        shows(opener == "Bar" ? "\(id) kept" : "\(id) deleted")
+      }}
+      tap("Options")
+      tap("Rename")
+      shows("New name for \(id), renaming")
+      tap("Done")
+      tap("Options")
+      tap("Move")
+      let sheet = app.sheets["Move"]
+      XCTAssertTrue(sheet.waitForExistence(timeout: 10), app.debugDescription)
+      XCTAssertLessThan(
+        sheet.frame.midY, app.frame.midY - 40, "the sheet is not at the menu's button")
+      sheet.buttons["To work"].tap()
+      shows("\(id) work")
+      if id == "1" {{ app.links["Next"].tap() }}
+    }}
+  }}
+}}"#,
+        app.identifier
+    );
+    ui::run_xctest(&device, "testMenuDialog", &test)
 }

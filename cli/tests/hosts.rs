@@ -16,6 +16,7 @@ fn session(verb: &'static str, hosts: &'static [&'static str]) -> OpSpec {
     let target = TargetSpec {
         name: "test-id",
         required: true,
+        many: false,
         help: "h",
     };
     OpSpec {

@@ -275,7 +275,7 @@ open class ExactActivity : AudioActivity() {
                     }
                 }
                 sessionHandle = h
-                if (APP_HTTP) installAppHttp(h, waker)
+                if (APP_HTTP) installAppHttp(h, applicationContext, waker)
                 run { reserved.join() }
                 drainOwner()
                 preloadCache.finishLaunch()

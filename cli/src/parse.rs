@@ -450,6 +450,11 @@ pub fn parse(
         }
         target
     });
+    let more = match &op.target {
+        Some(spec) if spec.many => std::mem::take(&mut rest),
+        _ => &[],
+    };
+    let more = more.iter().map(|&at| args[at].clone()).collect();
     for spec in op.args.iter().filter(|a| a.positional) {
         if let Some(&at) = rest.split_off_first() {
             values.push((at, at, spec, Some(args[at].as_str())));
@@ -495,10 +500,10 @@ pub fn parse(
     if !errors.is_empty() {
         return Err(errors);
     }
-    let (op, host, target, parsed) = if asked_help && !words.is_empty() {
-        (help, None, Some(op.verb.into()), Args::new())
+    let (op, host, target, more, parsed) = if asked_help && !words.is_empty() {
+        (help, None, Some(op.verb.into()), vec![], Args::new())
     } else {
-        (op, host, target, parsed)
+        (op, host, target, more, parsed)
     };
     let flags = grammar
         .flag_names(Some(op))
@@ -508,6 +513,7 @@ pub fn parse(
         verb: op.verb,
         host,
         target,
+        more,
         flags,
         args: parsed,
         argv,
@@ -631,6 +637,17 @@ mod tests {
                 Some(TargetSpec {
                     name: "app",
                     required: false,
+                    many: false,
+                    help: "h",
+                }),
+            ),
+            op(
+                "test",
+                &["web"],
+                Some(TargetSpec {
+                    name: "file",
+                    required: false,
+                    many: true,
                     help: "h",
                 }),
             ),
@@ -656,6 +673,21 @@ mod tests {
     fn a_verb_with_hosts_reads_its_host_then_its_target() {
         let r = parse_line("exact run ios shop").unwrap();
         assert_eq!((r.host, r.target.as_deref()), (Some("ios"), Some("shop")));
+    }
+
+    #[test]
+    fn only_a_row_that_takes_many_targets_reads_a_second() {
+        let r = parse_line("exact test web a b --help").unwrap();
+        assert_eq!((r.verb, r.more.len()), ("help", 0));
+        let r = parse_line("exact test web a b c").unwrap();
+        assert_eq!((r.host, r.target.as_deref()), (Some("web"), Some("a")));
+        assert_eq!(r.more, ["b", "c"]);
+        let input = r.input();
+        assert_eq!(input["more"], serde_json::json!(["b", "c"]));
+        assert_eq!(
+            parse_line("exact run ios a b").unwrap_err(),
+            ["cli.unexpected-argument"]
+        );
     }
 
     #[test]

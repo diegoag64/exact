@@ -14,6 +14,7 @@ use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 mod authored_scroll;
 mod focus;
@@ -134,6 +135,31 @@ impl Locations {
 
 type Admissions = [std::cell::OnceCell<Result<Admitted<true, { u32::MAX }>, String>>; 5];
 
+type Declarations = BTreeMap<(Declaration, String), Place>;
+
+/// What an engine keeps of an app's source map. Engines of one plan can share it.
+#[derive(Clone)]
+pub struct SourceSites {
+    map: Arc<SourceMap>,
+    locations: Arc<Locations>,
+    declarations: Arc<Declarations>,
+}
+
+impl SourceSites {
+    pub fn read(plan: &Plan, map: &SourceMap) -> Result<Self, String> {
+        let places = map.declaration_places()?;
+        let declarations = places.into_iter().map(|(kind, name, file, at)| {
+            let (file, line, col) = (file.into(), at.line, at.col);
+            ((kind, name.into()), Place { file, line, col })
+        });
+        Ok(Self {
+            map: Arc::new(map.clone()),
+            locations: Locations::read(map, &plan.encode())?.into(),
+            declarations: Arc::new(declarations.collect()),
+        })
+    }
+}
+
 /// An app compiled once: its plan and its development source map, from which
 /// [`CoreEngine::compiled`] builds each engine without recompiling.
 pub struct Compiled {
@@ -142,7 +168,7 @@ pub struct Compiled {
     portable: Admissions,
     native: Admissions,
     dev: DevState,
-    map: Rc<SourceMap>,
+    map: Arc<SourceMap>,
 }
 
 impl Compiled {
@@ -222,26 +248,25 @@ impl Compiled {
         map: &SourceMap,
         directory: D,
     ) -> Result<Self, String> {
-        let bytes = plan.encode();
-        let places = map.declaration_places()?;
-        let declarations = places.into_iter().map(|(kind, name, file, at)| {
-            let (file, line, col) = (file.into(), at.line, at.col);
-            ((kind, name.into()), Place { file, line, col })
-        });
-        let mut dev = DevState::new(Locations::read(map, &bytes)?, DEFAULT_VIEWPORT);
+        let sites = SourceSites::read(&plan, map)?;
+        Ok(Self::with_sites(plan, sites, directory))
+    }
+
+    /// [`Compiled::mapped`] with what [`SourceSites::read`] gave for the same plan.
+    pub fn with_sites<D: Into<PathBuf>>(plan: Plan, sites: SourceSites, directory: D) -> Self {
+        let mut dev = DevState::new(sites.locations, DEFAULT_VIEWPORT);
         dev.directory = directory.into();
-        dev.declarations = Rc::new(declarations.collect());
-        let manifest = map.compiled_app_root().join("app.json");
-        let map = Rc::new(map.clone());
-        dev.map = Some(map.clone());
-        Ok(Self {
+        dev.declarations = sites.declarations;
+        let manifest = sites.map.compiled_app_root().join("app.json");
+        dev.map = Some(sites.map.clone());
+        Self {
             clipboard_writer: exact_core_link::app_clipboard_writer(&plan, &manifest),
-            map,
+            map: sites.map,
             plan: plan.into(),
             portable: Default::default(),
             native: Default::default(),
             dev,
-        })
+        }
     }
 }
 
@@ -256,9 +281,9 @@ pub(super) struct DevState {
     /// Open popovers other than menus, outermost first.
     open_panels: Vec<Mount>,
     directory: PathBuf,
-    locations: Rc<Locations>,
-    map: Option<Rc<SourceMap>>,
-    declarations: Rc<BTreeMap<(Declaration, String), Place>>,
+    locations: Arc<Locations>,
+    map: Option<Arc<SourceMap>>,
+    declarations: Arc<Declarations>,
     files: Vec<PathBuf>,
     details: BTreeMap<u64, Detail>,
     pub(super) viewport: Viewport,
@@ -274,7 +299,7 @@ pub(super) struct DevState {
 }
 
 impl DevState {
-    fn new(locations: Locations, viewport: Viewport) -> Self {
+    fn new(locations: Arc<Locations>, viewport: Viewport) -> Self {
         Self {
             authored: false,
             views: None,
@@ -284,9 +309,9 @@ impl DevState {
             open_menu: None,
             open_panels: Vec::new(),
             directory: PathBuf::from("."),
-            locations: locations.into(),
+            locations,
             map: None,
-            declarations: Rc::default(),
+            declarations: Arc::default(),
             files: Vec::new(),
             details: BTreeMap::new(),
             viewport,
@@ -329,8 +354,11 @@ impl DevState {
     }
 
     fn display_file(&self, path: &Path) -> String {
-        path.strip_prefix(&self.directory)
-            .unwrap_or(path)
+        let inside = |path: &Path| Some(path.strip_prefix(&self.directory).ok()?.to_owned());
+        // The map can name a file through a symbolic link, such as `/var` on macOS.
+        inside(path)
+            .or_else(|| inside(&path.canonicalize().ok()?))
+            .unwrap_or_else(|| path.into())
             .display()
             .to_string()
     }
@@ -635,11 +663,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     pub(super) fn install_dev_table(&mut self, bytes: &[u8], plan: &[u8]) -> Result<(), String> {
         let table = SourceMap::read_development_table(bytes, plan)?;
         let dev = DevState::new(
-            Locations {
+            Arc::new(Locations {
                 table,
                 uses: None,
                 presentations: None,
-            },
+            }),
             self.current_viewport(),
         );
         self.inspect.dev = Some(Box::new(dev));
@@ -1213,7 +1241,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let locations = Locations::read(&map, &bytes)?;
         self.replace_design_plan(&bytes)?;
         if let Some(dev) = self.inspect.dev.as_mut() {
-            dev.locations = Rc::new(locations);
+            dev.locations = Arc::new(locations);
         }
         Ok(())
     }

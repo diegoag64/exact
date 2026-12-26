@@ -2,12 +2,13 @@
 
 use crate::paint::{field, PaintField};
 use crate::style::paint_values::{active_text, has_style_value, literal_none, TRANSLATIONS};
-use exact_core_plan::{binding_literal_value, node_bindings, BindingKey};
+use exact_core_plan::{binding_literal_value, enclosing_row, node_bindings, BindingKey};
 use exact_kernel_style::{
     generated::{NodeType, PropId},
     StyleId,
 };
-use exact_plan::{BindingsRow, Opcode, Plan, Value};
+use exact_plan::{BindingsRow, NodesId, NodesRow, Opcode, Plan, Value};
+use std::collections::BTreeMap;
 
 /// Whether `p` declares any `Image` node (`LLP 1224.000` D2).
 pub fn plan_uses_images(p: &Plan) -> bool {
@@ -47,58 +48,69 @@ pub fn plan_uses_sidebar_tabs(p: &Plan) -> bool {
 }
 
 /// Check individual lists because a page can also have text-only tabs.
-pub fn any_native_tab_bar(p: &Plan, include: impl Fn(exact_plan::NodesId) -> bool) -> bool {
+pub fn any_native_tab_bar(p: &Plan, include: impl Fn(NodesId) -> bool) -> bool {
+    select_tab_bars(p, false, include).bar
+}
+
+/// What the native tab bar of a plan needs from the build.
+#[derive(Default)]
+pub struct NativeTabs {
+    pub bar: bool,
+    pub remote_icons: bool,
+}
+
+pub fn native_tabs(p: &Plan, photos: bool) -> NativeTabs {
+    select_tab_bars(p, photos, |_| true)
+}
+
+/// Follows the engine's projection. A bound value counts for every word it can take.
+fn select_tab_bars(p: &Plan, photos: bool, include: impl Fn(NodesId) -> bool) -> NativeTabs {
+    use exact_core_plan::native_tables::{bundled_tab_icon, remote_tab_icon};
+    let mut found = NativeTabs::default();
     if p.routes.iter().filter(|r| r.tab).nth(1).is_none() {
-        return false;
+        return found;
     }
-    let may_have_role = |n: &exact_plan::NodesRow, expected: &str| {
+    let role = |n: &NodesRow, word: &str| {
         node_bindings(p, n).any(|b| {
-            b.is_prop(PropId::AccessibilityRole)
-                && b.direct_text(p).is_none_or(|role| role == expected)
+            b.is_prop(PropId::AccessibilityRole) && b.direct_text(p).is_none_or(|r| r == word)
         })
     };
-    let is_literal_appearance_none = |n: &exact_plan::NodesRow| {
-        node_bindings(p, n)
-            .any(|b| b.is_style(StyleId::Appearance) && b.direct_text(p) == Some("none"))
-    };
-    // A for inside an if has no direct node parent until the enclosing arm.
-    let parent = |node: &exact_plan::NodesRow| {
-        exact_core_plan::enclosing_row(p, node).map(|id| id.0 as usize)
-    };
-    let may_have_tab_image = |tab_idx: usize| {
-        p.nodes.iter().any(|child| {
-            parent(&child) == Some(tab_idx)
-                && child.node_type == NodeType::Image as u8
-                && node_bindings(p, &child).any(|b| {
-                    b.is_prop(PropId::ImageSource)
-                        && b.direct_text(p).is_none_or(|src| {
-                            src.starts_with("symbol:")
-                                || exact_core_plan::native_tables::bundled_tab_icon(src)
-                        })
-                })
+    let drawn = |n: &NodesRow| {
+        node_bindings(p, n).any(|b| {
+            b.direct_text(p).is_some_and(|word| {
+                b.is_style(StyleId::Appearance) && word == "none"
+                    || b.is_prop(PropId::AccessibilityOrientation)
+                        && word.eq_ignore_ascii_case("vertical")
+            })
         })
     };
-    p.nodes.iter().enumerate().any(|(bar_idx, n)| {
-        if !include(exact_plan::NodesId(bar_idx as u32))
-            || !may_have_role(&n, "tablist")
-            || is_literal_appearance_none(&n)
-        {
-            return false;
-        }
-        let mut sym_tabs = 0usize;
-        for (idx, child) in p.nodes.iter().enumerate() {
-            if parent(&child) == Some(bar_idx)
-                && may_have_role(&child, "tab")
-                && may_have_tab_image(idx)
-            {
-                sym_tabs += 1;
-                if sym_tabs == 2 || (child.parent.is_none() && child.arm.is_some()) {
-                    return true;
-                }
+    let mut bars = BTreeMap::new();
+    let images = NodeType::Image as u8;
+    for image in p.nodes.iter().filter(|n| n.node_type == images) {
+        // A for inside an if has no direct node parent until the enclosing arm.
+        let row = |n: &NodesRow| enclosing_row(p, n).map(|id| (id, p.node(id)));
+        let Some((id, tab)) = row(&image).filter(|(_, tab)| role(tab, "tab")) else {
+            continue;
+        };
+        let Some((bar, _)) =
+            row(&tab).filter(|(id, bar)| include(*id) && role(bar, "tablist") && !drawn(bar))
+        else {
+            continue;
+        };
+        for b in node_bindings(p, &image).filter(|b| b.is_prop(PropId::ImageSource)) {
+            let local = any_word(p, &b, |s| s.starts_with("symbol:") || bundled_tab_icon(s));
+            let remote = photos && any_word(p, &b, remote_tab_icon);
+            if !local && !remote {
+                continue;
             }
+            let (first, many, photo) = bars.entry(bar).or_insert((id, false, false));
+            *many |= id != *first || tab.parent.is_none() && tab.arm.is_some();
+            *photo |= remote;
+            found.bar |= *many;
+            found.remote_icons |= *many && *photo;
         }
-        false
-    })
+    }
+    found
 }
 
 fn word_binding_active(p: &Plan, b: &BindingsRow, pred: fn(&str) -> bool) -> bool {

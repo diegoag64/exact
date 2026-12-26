@@ -579,6 +579,7 @@ fn undo_without_a_resident_leaves_the_app_directory_untouched() {
         verb: "undo",
         host: Some("web"),
         target: None,
+        more: vec![],
         flags: Default::default(),
         args: Default::default(),
         argv: vec!["exact".into(), "undo".into(), "web".into()],

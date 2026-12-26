@@ -187,6 +187,7 @@ selection_flags! {
         development: true from !release,
         images: true derived(base.vectors || selection::native(plan, "Image")
             || exact_core_plan::atom_faces(plan)),
+        remote_tab_icons: false,
         worlds: false,
         tier2: false derived(base.tier2),
         gestures: false,

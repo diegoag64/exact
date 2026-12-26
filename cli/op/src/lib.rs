@@ -34,6 +34,8 @@ pub struct Request {
     pub verb: &'static str,
     pub host: Option<&'static str>,
     pub target: Option<String>,
+    /// The targets after the first, of a verb that takes several.
+    pub more: Vec<String>,
     /// Every flag the verb takes, global ones included, and whether it is set.
     pub flags: BTreeMap<&'static str, bool>,
     /// Every named argument the verb takes, and its value when given.
@@ -107,7 +109,11 @@ impl Request {
         let args: serde_json::Map<String, Value> = (self.args.iter())
             .map(|(k, v)| (k.to_string(), value(k, v)))
             .collect();
-        serde_json::json!({ "host": self.host, "target": self.target, "flags": self.flags, "args": args })
+        let mut input = serde_json::json!({ "host": self.host, "target": self.target, "flags": self.flags, "args": args });
+        if !self.more.is_empty() {
+            input["more"] = Value::from(self.more.clone());
+        }
+        input
     }
 }
 

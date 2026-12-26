@@ -18,6 +18,8 @@ mod app_folder;
 mod linux;
 #[path = "process/stdin.rs"]
 mod stdin;
+#[path = "process/test_server.rs"]
+mod test_server;
 #[path = "process/web_check.rs"]
 mod web_check;
 #[path = "process/windows.rs"]

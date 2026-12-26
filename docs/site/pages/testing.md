@@ -399,11 +399,34 @@ test "The server refuses a duplicate":
   expect no requests
 ```
 
-To send a request as a fixture user, add `as shopper` before `expect`
-and supply a JSON object mapping `shopper` to a test bearer token in
-`EXACT_TEST_PERSONAS`. Use disposable credentials. The driver follows
-no redirects and leaves the server's data in place. Setup requests
-stay outside the app's request count and fetch fixtures.
+To send requests as a fixture user, add a name such as `as shopper`
+before `expect`. The name keeps the cookies that the server sets, so a
+server that signs people in with a cookie knows the shopper again.
+
+```contract-test
+test "A shopper orders tea":
+  request POST "/sign-in" {"user":"ada","password":"fixture"} as shopper
+  request POST "/orders" {"item":"Tea"} as shopper expect 201
+  request POST "/orders" {"item":"Tea"} as guest expect 401
+```
+
+Each name has its own cookies. They start empty in each test and stay
+through `reload`. A cookie goes back only to the
+[path it was set for](https://www.rfc-editor.org/rfc/rfc6265#section-5),
+until it expires. Expiry follows real time, which `clock` does not move.
+A `Secure` cookie is sent too, because the server is on loopback. A
+cookie whose `Domain` is not the server's address is ignored, as a
+browser would ignore it. A request without `as` keeps and sends no
+cookies. When a request `as` a name gets the wrong status, the failure
+lists the names of the cookies it sent, never their values.
+
+For a server that takes a bearer token, set `EXACT_TEST_PERSONAS` to a
+JSON object that maps `shopper` to a test token. Each request
+`as shopper` then sends that token as well.
+
+Use disposable credentials. The driver follows no redirects and leaves
+the server's data in place. Setup requests stay outside the app's
+request count and fetch fixtures, and the app never sees their cookies.
 
 ## Answer a stream
 
@@ -701,7 +724,7 @@ test "A save that gets no answer":
 
 ## Run the tests
 
-From the app's directory, run `exact test`. It runs `app.test.contract`, or the file you name.
+From the app's directory, run `exact test`. It runs `app.test.contract`, or the files you name.
 
 ```sh
 exact test
@@ -712,7 +735,22 @@ exact test failure.test.contract
 2 tests, 0 failed
 ```
 
-From another directory, name the app's folder: `exact test apps/counter`. `exact check` and `exact verify` take a folder the same way.
+Name several files, or a folder to run every `*.test.contract` file in it and in the folders below. Hidden folders and `node_modules` are skipped.
+
+```sh
+exact test tests/home.test.contract tests/search.test.contract
+exact test tests
+```
+
+```text
+tests/home.test.contract: 4 tests, 0 failed
+tests/search.test.contract: 7 tests, 1 failed
+11 tests, 1 failed
+```
+
+Exact compiles the app once for all of its files, so one command for many files is much faster than a command for each. If one file cannot be read or has a mistake in its syntax, the others still run. The command fails if any test fails or any file did not run. Keep tests that need a browser in a folder of their own, because `exact test` reports them as `unknown`.
+
+A file tests the app in its own folder, then the app in the directory you run from, then the nearest app in a folder above the file. From another directory, name the app's folder: `exact test apps/counter`. `exact check` and `exact verify` take the folder of one app.
 
 The app can use anything that only a host shows or performs, such as an SVG filter, `showPicker` or a `drop` handler. The test starts, and that part does nothing:
 
@@ -734,13 +772,13 @@ error[verify.false] finding: A fact the app does not hold
 
 If a step names a test ID that no element on screen has, the message says why. It suggests the nearest test ID in the source for a misspelt one. For one the source has, it says that the element is not on screen at that step, so look for the state or reply that shows it.
 
-Add `--json` for each test's inputs, failures, injected replies and checkpoint. The [command reference](../../@main/cli/REFERENCE.md#test) has the full result schema.
+Add `--json` for each test's file, inputs, failures, injected replies and checkpoint. The [command reference](../../@main/cli/REFERENCE.md#test) has the full result schema.
 
 ### Run a file in a browser
 
-Run `exact test web screen.test.contract` beside `app.contract` and `app.json` to test the web development build in Chrome or Chromium. Make sure Bun is on your path and set `CHROME` to the browser executable. Omit the file to run `app.test.contract`. Plain `exact test FILE` stays hostless. To name a directory called `web`, write `exact test ./web`.
+Run `exact test web screen.test.contract` beside `app.contract` and `app.json` to test the web development build in Chrome or Chromium. Make sure Bun is on your path and set `CHROME` to the browser executable. Omit the file to run `app.test.contract`, or name several files or a folder. Plain `exact test FILE` stays hostless. To name a directory called `web`, write `exact test ./web`.
 
-Exact publishes the app once per file. Each test opens in a fresh browser context with its own history and storage. Interactive sessions stay open. An unqualified test and a test that lists `web` both run in the browser.
+Exact publishes the app once for all of its files. Each test opens in a fresh browser context with its own history and storage. Interactive sessions stay open. An unqualified test and a test that lists `web` both run in the browser.
 
 ```contract-test
 test "Add one in the browser" on web:

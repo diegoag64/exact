@@ -10,6 +10,8 @@ pub(super) struct Menus {
     pub panels: BTreeSet<u32>,
     pub openers: BTreeMap<u32, u32>,
     pub actions: BTreeSet<u32>,
+    /// Rows that open a dialog.
+    pub dialogs: BTreeSet<u32>,
     contexts: BTreeMap<u32, u32>,
     /// Buttons that act on a tap and open their menu on a hold.
     holds: BTreeMap<u32, u32>,
@@ -57,6 +59,16 @@ fn points_to(props: &Properties, name: &Text) -> bool {
     props.carried().is_some_and(|c| {
         c.get(PropId::Commandfor as u16).is_none()
             && matches!(c.get(PropId::Popovertarget as u16), Some(Value::Str(id)) if id == name)
+    })
+}
+
+fn opens_dialog(props: &Properties) -> bool {
+    props.carried().is_some_and(|c| {
+        c.get(PropId::Commandfor as u16).is_some()
+            && c.get(PropId::Popovertarget as u16).is_none()
+            && c.get(PropId::Popovertargetaction as u16).is_none()
+            && matches!(c.get(PropId::Command as u16), Some(Value::Str(command))
+                if command.with_str(exact_core_plan::native_tables::is_show_modal_command))
     })
 }
 
@@ -174,18 +186,22 @@ impl Dialogs {
                 let kind = item_at(child)?.node.kind;
                 let columns = p.carried().ok_or(POPOVER_ERR)?;
                 let action = columns.get(PropId::Popovertargetaction as u16);
+                if kind != Kind::Button as u32 && kind != Kind::Pressable as u32 {
+                    return Err(POPOVER_ERR.into());
+                }
+                if opens_dialog(p) {
+                    result.dialogs.insert(child);
+                    continue;
+                }
                 if *pressed {
-                    if (kind != Kind::Button as u32 && kind != Kind::Pressable as u32)
-                        || !matches!(action, Some(Value::Str(a)) if a.with_str(exact_core_plan::native_tables::is_popover_hide_action))
+                    if !matches!(action, Some(Value::Str(a)) if a.with_str(exact_core_plan::native_tables::is_popover_hide_action))
                     {
                         return Err(POPOVER_ERR.into());
                     }
                     closing.push((node, child, p));
                     continue;
                 }
-                if action.is_some()
-                    || (kind != Kind::Button as u32 && kind != Kind::Pressable as u32)
-                {
+                if action.is_some() {
                     return Err(POPOVER_ERR.into());
                 }
                 let inner = if let Some(inner) = submenu {

@@ -395,3 +395,230 @@ component App:
         assert_eq!(read(&h), (mode == 1 || first.0, mode), "{word}");
     }
 }
+
+#[test]
+fn a_tab_publishes_a_remote_image_as_its_icon() {
+    use exact_engine_api::{Event, Verdict};
+    use exact_scene::{Covered, NativeEvent, Paint, TabBarItem, Target};
+    let app = r#"routes nav
+  tab chats "/"
+  tab profile "/profile"
+component App
+  state avatar = "https://example.org/a"
+  state events = 0
+  action loaded
+    events = events + 1
+  action failed(message: string)
+    events = events - 1
+  action change(url: string)
+    avatar = url
+  action pick(name: string)
+    nav = select(nav, name)
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="100%"
+      column flex=1 navigationKey=`${top(nav).id}` navigationBar="auto"
+        text "Source" input=change testId="url"
+        text `Count ${events}` testId="count"
+      row role="tablist" height=56 testId="bar" display=(events == 1 ? "none" : "flex")
+        button role="tab" press=pick("chats")
+          image "symbol:home" width=22 height=22
+          text "Chats"
+        button role="tab" aria-label="Your profile" disabled=true press=pick("profile") testId="profile"
+          image avatar testId="avatar" width=22 height=22 border-radius=(events == 0 ? "50%" : "0%") load=loaded error=failed
+          text "Me"
+"#;
+    let open = |plan: &exact_plan::Plan, drawn| {
+        let mut inputs = crate::failure_tests::test_host(crate::DEFAULT_VIEWPORT);
+        inputs.column = exact_core_plan::StyleColumn::Ios;
+        let mut h = crate::failure_tests::Host {
+            engine: crate::CoreEngine::new(plan, 7, inputs).unwrap(),
+            scene: Default::default(),
+            last: None,
+        };
+        h.engine.set_drawn_bars(drawn);
+        h.engine.open("/").unwrap();
+        h.apply(&Op::Present);
+        h
+    };
+    let plan = contract::compile(app).unwrap();
+    let mut h = open(&plan, false);
+    let (tab, image, count) = (h.node("profile"), h.node("avatar"), h.node("count"));
+    assert!(exact_core_link::native_tabs(&plan, true).remote_icons);
+    assert_eq!(h.scene.name(tab).as_deref(), Some("Your profile"));
+    if cfg!(exact_tab_images) {
+        let row = h.scene.row::<TabBarItem>(tab).unwrap();
+        assert_eq!(row.1, "2:Me21:https://example.org/a0:");
+        for (kind, text) in [
+            (NativeEvent::Load, "Count 1"),
+            (NativeEvent::ImageError, "Count 0"),
+        ] {
+            let paint = h.scene.row::<Paint>(image);
+            let radius = if kind == NativeEvent::Load { 11. } else { 0. };
+            assert_eq!(paint.map_or(0., |(p, _)| p.top_left_x), radius);
+            let revision = h.scene.header.revision;
+            let generation = h.scene.item(image).unwrap().node.generation;
+            let target = Target::new(revision, image, generation);
+            assert!(h.engine.navigable(target, NativeEvent::Activate).is_none());
+            let input = Box::new(Event::Native {
+                target,
+                kind,
+                request: 0,
+                value: String::new(),
+            });
+            let shown = Event::Shown {
+                revision,
+                generation,
+                input,
+            };
+            let input = h.engine.admit_shown_input(shown, true).unwrap();
+            assert_eq!(h.engine.post(input), Verdict::Queued);
+            assert_eq!(h.engine.run(), Verdict::Accepted);
+            h.apply(&Op::Present);
+            assert_eq!(h.scene.row::<exact_scene::Text>(count).unwrap().1, text);
+        }
+        #[cfg(exact_engine_development)]
+        {
+            h.engine.replace_design_plan(&plan.encode()).unwrap();
+            h.apply(&Op::Present);
+            assert!(h.scene.row::<Covered>(image).is_some());
+            assert!(h.scene.row::<TabBarItem>(tab).is_some());
+        }
+    } else {
+        assert!(h.scene.row::<TabBarItem>(tab).is_none());
+        assert!(h.scene.row::<Covered>(image).is_none());
+    }
+    for (src, native) in [
+        ("symbol:person", true),
+        ("symbol:sf/https://example.org/a", true),
+        ("assets/https.png", true),
+        ("https://-é.example/avatar.png", false),
+        ("https://a..é/avatar.png", false),
+        ("https://é.example/a.png", false),
+        ("https://xn--9ca.example/a.png", true),
+        ("https://example.org/é", false),
+        ("https://example.org/%C3%A9", true),
+        ("https://example.org/a%2Eb?%41", true),
+        ("https://a-b.example:443/~a_b-9?q", true),
+        ("https://example.org/u/1?v=4&s=64", true),
+        ("https://example.org/!$&'()*+,;=:@/a?/b?c=d+e@f", true),
+        ("https://example.org/a#b", false),
+        ("https://example.org/%", false),
+        ("https://example.org/%0x", false),
+        ("https://example.org/a[b]", false),
+        ("https://example.org:65536/", false),
+        ("https://example.org:/", false),
+        ("https://user@host:443/a", false),
+        ("https://[::1]/a", false),
+        ("https://host./a", false),
+        ("https://a..b/a", false),
+        ("https://-a/a", false),
+        ("https://a-/a", false),
+        ("https://", false),
+        ("https:///x", false),
+        ("https://:443/a", false),
+        ("HTTPS://host", false),
+        ("http://host", false),
+        ("//host/x", false),
+        ("data:,x", false),
+        ("", false),
+        (" https://host", false),
+        ("https://host/x ", false),
+        ("https://bad host", false),
+        ("https://host:bad", false),
+        ("https://%zz", false),
+        ("https://{bad}/a.png", false),
+        ("https://[broken@host/a.png", false),
+        ("https://example.org/b", true),
+    ] {
+        let literal = app.replace("image avatar", &format!("image {src:?}"));
+        let plan = contract::compile(&literal).unwrap();
+        let tabs = exact_core_link::native_tabs(&plan, true);
+        assert_eq!(tabs.bar, native, "{src:?}");
+        let remote = native && src.starts_with("https:");
+        assert_eq!(tabs.remote_icons, remote);
+        let native = native && (!remote || cfg!(exact_tab_images));
+        let literal = open(&plan, false);
+        h.apply(&Op::Type("url", src.into()));
+        h.apply(&Op::Present);
+        for scene in [&literal.scene, &h.scene] {
+            assert_eq!(scene.row::<TabBarItem>(tab).is_some(), native, "{src:?}");
+            assert_eq!(
+                scene.row::<Covered>(image).is_some(),
+                remote && native,
+                "{src:?}"
+            );
+        }
+        if remote {
+            let canvas = open(&plan, true);
+            assert!(canvas.scene.row::<TabBarItem>(tab).is_none());
+            assert!(canvas.scene.row::<Covered>(image).is_none());
+        }
+    }
+    if cfg!(exact_tab_images) {
+        let row = h.scene.row::<TabBarItem>(tab).unwrap();
+        assert_eq!(row.1, "2:Me21:https://example.org/b0:");
+    }
+    // The bar would fetch a picture that may only come from the cache.
+    let cached = app.replace("image avatar", r#"image avatar loading="only-if-cached""#);
+    let cached = open(&contract::compile(&cached).unwrap(), false);
+    assert!(cached.scene.row::<TabBarItem>(tab).is_none());
+    assert!(cached.scene.row::<Covered>(image).is_none());
+}
+
+#[test]
+fn the_first_shown_list_is_the_native_bar() {
+    use exact_scene::TabBar;
+    let source = r#"routes nav
+  tab home "/"
+  tab saved "/saved"
+component App
+  state wide = false
+  action pick(name: string)
+    nav = select(nav, name)
+  action turn
+    wide = !wide
+  view
+    main navigationKey=`${top(nav).id}` width="100%" height="100%"
+      column flex=1 navigationKey=`${top(nav).id}` navigationBar="auto"
+        button "Turn" press=turn testId="turn"
+      column display=(wide ? "flex" : "none")
+        row role="tablist" height=56 testId="top"
+          button role="tab" press=pick("home")
+            image "ICON" width=22 height=22
+            text "Home"
+          button role="tab" press=pick("saved")
+            image "symbol:star" width=22 height=22
+            text "Saved"
+      row role="tablist" height=56 testId="bottom" display=(wide ? "none" : "flex")
+        button role="tab" press=pick("home")
+          image "symbol:house" width=22 height=22
+          text "Home"
+        button role="tab" press=pick("saved")
+          image "symbol:star" width=22 height=22
+          text "Saved"
+"#;
+    for (icon, eligible) in [
+        ("symbol:house", true),
+        ("https://example.org/me.png", cfg!(exact_tab_images)),
+    ] {
+        let plan = contract::compile(&source.replace("ICON", icon)).unwrap();
+        let (mut h, _) = host(&plan);
+        let bar = |h: &crate::failure_tests::Host| {
+            let (id, row) = h
+                .scene
+                .all_reading_order()
+                .into_iter()
+                .find_map(|id| Some((id, h.scene.row::<TabBar>(id)?)))
+                .unwrap();
+            (id, row.0.hidden)
+        };
+        let (top, bottom) = (h.node("top"), h.node("bottom"));
+        for wide in [false, true, false] {
+            let shown = if wide && eligible { top } else { bottom };
+            assert_eq!(bar(&h), (shown, u32::from(wide && !eligible)), "{icon}");
+            h.apply(&Op::Press("turn"));
+            h.apply(&Op::Take);
+            h.apply(&Op::Present);
+        }
+    }
+}

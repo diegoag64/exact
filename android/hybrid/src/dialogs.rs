@@ -33,6 +33,9 @@ pub(crate) struct PendingInvokerTransition {
     pub(crate) command: u32,
     #[cfg(exact_popover_anchor)]
     pub(crate) opener: (u32, u32),
+    /// The menu whose item was pressed.
+    #[cfg(any(exact_popovers, not(exact_core_product)))]
+    pub(crate) menu: Option<u32>,
 }
 
 impl PendingInvokerTransition {
@@ -183,6 +186,19 @@ impl DialogHostState {
             return true;
         }
         root != 0
+    }
+
+    /// The open menu that holds `node`.
+    #[cfg(any(exact_popovers, not(exact_core_product)))]
+    fn open_menu_of(&self, snapshot: &Snapshot, node: u32) -> Option<u32> {
+        let mut root = snapshot.parent(node)?;
+        while !self.hidden_roots.contains(&root) {
+            root = snapshot.parent(root)?;
+        }
+        (self.is_open(root)
+            && self.popovers.contains(&root)
+            && snapshot.role(root) == Some(exact_scene::Role::Menu))
+        .then_some(root)
     }
 
     pub fn clear_cache(&mut self) {
@@ -341,7 +357,9 @@ impl DialogHostState {
         });
         // The press that removed the box can also close the popover, one frame later.
         let mut waiting = self.deferred_invokers.iter();
-        let closes = waiting.any(|i| i.target == popover && matches!(i.command, 2 | 5 | 6));
+        let closes = waiting.any(|i| {
+            i.menu == Some(popover) || i.target == popover && matches!(i.command, 2 | 5 | 6)
+        });
         Some([
             anchor.map_or(if closes { HOLD } else { 0 }, |(part, _)| part.owner),
             opener.map_or(0, |&(node, _)| node),
@@ -840,6 +858,18 @@ impl crate::Session {
         let closed_by_handler = std::mem::take(&mut self.dialogs.closed_in_pending_turn);
         for item in deferred {
             if item.opens(&self.dialogs) {
+                // As with `showModal()` in HTML, the menu closes before the dialog opens. A
+                // dialog that the item's own action opened over the menu stays.
+                #[cfg(any(exact_popovers, not(exact_core_product)))]
+                if let Some(menu) = item.menu {
+                    if self.dialogs.open.last().is_some_and(|&(id, _)| id == menu)
+                        && !closed_by_handler.contains(&item.target)
+                        && !self.dialogs.is_open(item.target)
+                        && self.snapshot.dialog_can_open(item.target, true)
+                    {
+                        self.close_dialog_and_notify(menu, now_ms);
+                    }
+                }
                 if !closed_by_handler.contains(&item.target)
                     && self
                         .dialogs
@@ -924,6 +954,13 @@ impl crate::Session {
         now_ms: u64,
     ) -> Option<bool> {
         let action = classify_press(&self.snapshot, shown.node);
+        #[cfg(any(exact_popovers, not(exact_core_product)))]
+        let menu = match action {
+            DialogPressAction::Invoker { command: 1, .. } => {
+                self.dialogs.open_menu_of(&self.snapshot, shown.node)
+            }
+            _ => None,
+        };
         let mut activate =
             || self.post_native_dialog_event(shown, NativeEvent::Activate, 0, mouse, false, now_ms);
         match action {
@@ -952,6 +989,8 @@ impl crate::Session {
                         command,
                         #[cfg(exact_popover_anchor)]
                         opener: (shown.node, shown.generation),
+                        #[cfg(any(exact_popovers, not(exact_core_product)))]
+                        menu,
                     });
                 Some(true)
             }

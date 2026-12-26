@@ -350,6 +350,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
                 || line.contains("typealias MacGeometryClip")
                 || line.contains("func macReadingOrder(")
                 || line.contains("func followAppNamedBoxes(")
+                || line.contains("func carryMacReveal(")
         })
         .collect::<Vec<_>>()
         .join("\n");

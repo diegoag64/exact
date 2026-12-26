@@ -366,6 +366,7 @@ pub(super) struct SwiftHooks {
     pub motion: bool,
     pub scroll_timelines: bool,
     pub native_tab_bar: bool,
+    pub remote_tab_icons: bool,
     pub custom_fonts: bool,
     pub font_lines: bool,
     pub app_fonts: Vec<String>,

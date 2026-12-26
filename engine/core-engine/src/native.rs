@@ -642,6 +642,7 @@ impl Dialogs {
                 if item.node.kind == Kind::Button as u32
                     || menus.openers.contains_key(&child)
                     || menus.actions.contains(&child)
+                    || menus.dialogs.contains(&child)
                 {
                     let closes = if root.popover {
                         matches!(authored.and_then(|(props, _)| popover_target_cmd(props, child)), Some((target, "close" | "hide-popover")) if target == node)

@@ -377,12 +377,18 @@ final class MacDialogHost {
       host.take()
     }
     if let owner = partOwner {
-      // Taking the action can close and reopen this dialog.
-      guard let opening, stack.contains(where: { $0 === opening }) else { return true }
-      // A sheet button can edit the open dialog. Only an explicit command closes it.
-      if opening.kind != 1 {
-        runCommand(opening.kind == 3 ? 5 : 2, owner, buttonId, explicit: false)
-        return true
+      let popover = (snapshot.row(owner, .dialog) as ExactSceneDialog?)?.kind == 3
+      if popover && inv?.command == 1 {
+        // The popover closes before its button's dialog opens. An `NSMenu` is not on the stack.
+        if isOpenDialog(owner) { runCommand(5, owner, buttonId, explicit: false) }
+      } else {
+        // Taking the action can close and reopen this dialog.
+        guard let opening, stack.contains(where: { $0 === opening }) else { return true }
+        // A sheet button can edit the open dialog. Only an explicit command closes it.
+        if opening.kind != 1 {
+          runCommand(opening.kind == 3 ? 5 : 2, owner, buttonId, explicit: false)
+          return true
+        }
       }
     }
     guard let tgt = inv?.target, var cmd = inv?.command, !host.retired, let current = host.snapshot,

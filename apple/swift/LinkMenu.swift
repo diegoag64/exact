@@ -62,7 +62,7 @@ final class LinkMenu: UIContextMenuInteraction {
         guard delivered, let host, let applied = host.snapshot, valid(applied) else {
           return complete([])
         }
-        complete(menuElements(host, applied, menu, valid: valid))
+        complete(menuElements(host, applied, menu, of: self.id, valid: valid))
       }
     }
     let preview = PreviewID { [weak self] link, scene in link === self && valid(scene) }

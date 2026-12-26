@@ -75,6 +75,9 @@ fn run() -> Result<()> {
                 .map_err(|e| format!("read {}: {e}", Path::new(file).display()))?;
             let requests = exact_js_ibex::fetch_grants(&ibc).map_err(|e| e.to_string())?;
             println!("app_http={}", u8::from(!requests.is_empty()));
+            // The TypeScript build keeps an `fs.read` line only for a bundle that sends a file.
+            let sends_files = requests.iter().any(|line| line.starts_with("fs.read "));
+            println!("app_upload={}", u8::from(sends_files));
         }
         [command, plan_file, out_file] if command == "gen-launch-exls" => {
             let plan = std::fs::read(plan_file)

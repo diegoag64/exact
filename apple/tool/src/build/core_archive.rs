@@ -330,6 +330,7 @@ pub struct CoreArchivePlan {
     pub catalogue: String,
     pub piece: String,
     pub images: bool,
+    pub remote_tab_icons: bool,
     pub worlds: bool,
     pub tier2: bool,
     /// Enable the `gestures` Cargo feature alongside `--cfg exact_apple_world` or
@@ -596,6 +597,7 @@ fn host_cfgs(
     let mac = plan.appkit_host;
     cfgs([
         (!mac && plan.development, IOS_DEVELOPMENT),
+        (plan.remote_tab_icons, "exact_tab_images"),
         (plan.mac_store.is_some(), "exact_mac_store"),
         (plan.mac_dynamic(links_path), DYNAMIC),
         (

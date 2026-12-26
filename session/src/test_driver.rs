@@ -24,6 +24,7 @@ use fetch::take_requests;
 
 mod calls;
 pub(crate) mod clock;
+mod cookies;
 mod drag;
 mod emit;
 pub(crate) mod expect;
@@ -677,6 +678,7 @@ fn run_lines(
     let has_request_assertions = checks_requests(steps);
     let known_ids = std::cell::LazyCell::new(|| authored_test_ids(app));
     let mut held_events = emit::Held::default();
+    let mut jars = BTreeMap::<&str, cookies::Jar>::new();
     for step in steps {
         {
             let mut table = faults.lock();
@@ -698,7 +700,9 @@ fn run_lines(
                 status,
                 span,
             } => {
-                request::send(method, path, body.as_deref(), persona.as_deref(), *status)
+                let persona =
+                    (persona.as_deref()).map(|name| (name, jars.entry(name).or_default()));
+                request::send(method, path, body.as_deref(), persona, *status)
                     .map_err(|why| format!("{span}: request {method}: {why}"))?;
             }
             Step::Reload { .. } => {

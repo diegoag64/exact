@@ -929,6 +929,7 @@ grow = [
   [2, "Name the app.json setting that keeps an app with a module from running."],
   [8, "Info.plist keys of an app, with the ones Exact writes itself refused by name"],
   [4, "Give the macOS build and the push of a release their own files. `cli/src/ops/release.rs` held 1,404 of the 1,500 lines that a file may have."],
+  [46, "A command's target can be several files, in the parser, the help text and the schema"],
 ]
 
 [[piece]]
@@ -2208,6 +2209,8 @@ grow = [
   [36, "A symbol in a Mac app, such as the chevron of a disclosure, points along the text in a section that runs right to left."],
   [15, "A Mac app hears the playback events and the failures of its videos, linked only when it handles one."],
   [149, "A smooth reveal follows its row to where the row stands, so the engine keeps the row mounted and each Apple host moves the offset, or the end of its animation, with the rows it measures on the way."],
+  [206, "A tab with a picture from the web, such as a person's avatar, shows it in the native iOS tab bar."],
+  [38, "Open a dialog from a menu item on every host. An item of an iOS menu can carry `commandfor` and `command=\"show-modal\"`."],
 ]
 
 [[piece]]
@@ -2334,6 +2337,8 @@ grow = [
   [626, "Browser tests send an app's pointer, key, clipboard, file and drag steps as real browser input, so a test can fail on a covered control, a broken hover or a drop that never arrives."],
   [5, "`exact test` warns of an answer that does not fit its declared type and names the place, also after a step that cannot run."],
   [44, "A test of an app starts even when part of the app needs a browser or a phone, hides what the app hides, and names the style and line behind a layout that it cannot measure."],
+  [195, "A test signs in a named person on its server, and that person's later requests in the test carry the cookies the server set."],
+  [375, "One test command runs many files and folders, builds or publishes each app once and reports each file by itself"],
 ]
 
 [[piece]]
@@ -3444,6 +3449,10 @@ grow = [
   [2, "A symbol in a Mac app, such as the chevron of a disclosure, points along the text in a section that runs right to left."],
   [19, "A smooth reveal follows its row to where the row stands, so the engine keeps the row mounted and each Apple host moves the offset, or the end of its animation, with the rows it measures on the way."],
   [4, "Give the row geometry of a list its own file. `engine/core-plan/src/lists.rs` held 1,410 of the 1,500 lines that a file may have."],
+  [2, "Name a file by its place in the app behind a symbolic link. A step of `exact test` that names a style names its file from the app's folder, as in `app.contract:9`."],
+  [111, "A tab with a picture from the web, such as a person's avatar, shows it in the native iOS tab bar."],
+  [19, "Open a dialog from a menu item on every host. An item of an iOS menu can carry `commandfor` and `command=\"show-modal\"`."],
+  [19, "The engines of one app's tests share what they keep of its source map"],
 ]
 
 [[piece]]
@@ -4636,6 +4645,7 @@ grow = [
   [8, "The failure of a resource that layout refused names the box and the solver's reason."],
   [3, "A button with a subtitle is measured again when its size, or the text size of the second line, changes."],
   [96, "Read no list row to find the pages of a stack. Every page change looked for the mounted pages, outlets, split placeholders and their presentations by reading each mounted node."],
+  [62, "Make the sets of pages and names only where a scene has them. Every session paid about 8 KB for the sets that name a scene's pages and its nodes with an `id`, also an app that has neither."],
 ]
 
 [[piece]]
@@ -4987,6 +4997,8 @@ grow = [
   [1, "When a reply takes a derived value or a list past the step limit, the Android log names it."],
   [67, "An Android panel, menu or hint opens beside the box that position-anchor names, follows it and moves to its button when the box is gone."],
   [3, "A declared sound repeats without a gap until it is stopped or its page is left, on the web, iOS, macOS and Android."],
+  [67, "Send an app file or a range of it from exact:http on Android. `exactBodyFrom` of `fetch` was refused on Android."],
+  [34, "Open a dialog from a menu item on every host. An item of an iOS menu can carry `commandfor` and `command=\"show-modal\"`."],
 ]
 
 [[piece]]
@@ -5069,6 +5081,7 @@ grow = [
   [12, "A build packages the files that `assets` in app.json lists for the app's own modules, and refuses a missing one."],
   [6, "An Android app sends requests from app.ts through `exact:http`: a worker thread with its own VM keeps the page answering, and each hop is one connection to the address that the grants allowed. The Android build learns from the app's bytecode whether app.ts sends requests, so that only such an app gets the HTTP client."],
   [8, "An app can let a person choose contacts in the system's picker on iOS, Android and the web, and receives only the names, numbers and addresses that the person chose."],
+  [2, "Send an app file or a range of it from exact:http on Android. `exactBodyFrom` of `fetch` was refused on Android."],
 ]
 
 [[piece]]
@@ -6659,6 +6672,8 @@ grow = [
   [2, "A select shows a new option title also when Swift calls it equal to the old one."],
   [6, "A Mac app hears the playback events and the failures of its videos, linked only when it handles one."],
   [19, "A smooth reveal follows its row to where the row stands, so the engine keeps the row mounted and each Apple host moves the offset, or the end of its animation, with the rows it measures on the way."],
+  [1, "A tab with a picture from the web, such as a person's avatar, shows it in the native iOS tab bar."],
+  [6, "Open a dialog from a menu item on every host. An item of an iOS menu can carry `commandfor` and `command=\"show-modal\"`."],
 ]
 
 [[piece]]

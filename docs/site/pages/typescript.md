@@ -434,7 +434,7 @@ The request headers you supply and the body must fit together in the VM's remain
 
 Exact opens at most one upstream connection per admitted hop. Each allowed redirect starts a new hop. If the connection is lost or times out, Exact never reconnects or resends the request. The app receives the error.
 
-Time spent waiting for `fetch` counts toward the TypeScript call’s default two-second deadline. The deadline does not interrupt the request. On Linux and Windows, the request itself fails if the server takes no connection for five seconds, or if no byte moves for 60 seconds. On Android both limits are 30 seconds. When control returns to JavaScript, the call can fail with `[js:timeout]` even if the server completed the write.
+Time spent waiting for `fetch` counts toward the TypeScript call’s default two-second deadline. The deadline does not interrupt the request. On Android, Linux and Windows, the request itself fails if no byte moves for 60 seconds, or if the server takes no connection for 30 seconds on Android and five on the others. When control returns to JavaScript, the call can fail with `[js:timeout]` even if the server completed the write.
 
 Android, Linux and Windows send HTTP/1.1. On iOS and macOS, with HTTP/2, the system may send the request again on the same connection when the server reports `REFUSED_STREAM`. A conforming server has not processed the first copy. Request bytes can therefore cross the wire twice on one connection. After receiving `GOAWAY`, the system cannot open another stream on that connection. A retry would require a new connection, which Exact does not open. See [RFC 9113 §8.7](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.7) and [§6.8](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.8).
 
@@ -444,7 +444,7 @@ Check what the server applied and reconcile your app’s state before retrying. 
 
 ### Send an app file
 
-On iOS, macOS, Linux and Windows, `exactBodyFrom` sends an app file, or part of one, as the body. The host reads the file while it sends it, so a video of several gigabytes needs no more memory than a small one.
+On iOS, macOS, Android, Linux and Windows, `exactBodyFrom` sends an app file, or part of one, as the body. The host reads the file while it sends it, so a video of several gigabytes needs no more memory than a small one.
 
 ```ts
 import { fetch } from "exact:http";
@@ -462,19 +462,20 @@ export function sendPart(url: string, path: string, start: number, end: number):
 - Pass a path to send the whole file, or `{ path, start, end }` to send part of it. `end` is exclusive. Leave out `start` to begin at 0 and `end` to stop at the end of the file.
 - A path starts with `app:/data/`, `app:/cache/` or `app:/tmp/`. `grants` needs an `fs.read` line that covers it, beside the `net.fetch` line for the URL.
 - To send a file that a person picked with [`input type="file"`](controls.md) on iOS, macOS or Linux, pass the `path` of its `Picked` record and grant `fs.read app:/tmp`. On Linux the path works only in the window where the person picked the file, until that window closes or the person signs out.
+- On Android, a Kotlin [native module](../../@main/modules/AUTHORING.md) puts the file where a request can read it. `app:/data/` is the folder `data` in the `filesDir` of the app, and `app:/cache/` and `app:/tmp/` are the folders `cache` and `tmp` in its `cacheDir`. Android has no file input.
 - On Windows, only `app:/data/` holds files. A [native module](platforms/windows.md) saves its files in `app:/data/modules/<name>/`. On Linux, send a picked file or one in `app:/data/`, which is the app's folder below `$XDG_DATA_HOME/exact`. An app that sends requests there cannot have a native module.
 - A missing file, an ungranted path, a number that is not a whole number of bytes, or a range past the end of the file throws and sends nothing.
 - The file is opened once. Replacing it during the upload changes nothing. If the open file is cut short, the request fails.
 - `Content-Length` is the length of the part. Set `Content-Type` yourself if the server needs one.
 - A 307 or 308 redirect sends the same part again from its start. Exact does not retry. After a failure, call again with the same range.
 - Sending the file does not count toward the call's time limit. The request fails when no byte has moved for 60 seconds, and an upload runs only while the app runs.
-- A server can refuse a request, for example for an expired signature, before it has read the whole part. If it closes the connection at once, `fetch` can throw a lost connection instead of returning the server's reply.
+- A server can refuse a request, for example for an expired signature, before it has read the whole part. If it closes the connection at once, `fetch` can throw a lost connection instead of returning the server's reply. On Android it returns the reply.
 
 While an ordinary function sends a file, the other functions in `app.ts` wait for it. Send a large file in parts of a few megabytes, each from its own `send`. Show progress by counting the finished parts, and send only the failed part again.
 
 In an app with `dataActor`, the other functions keep running. While `await fetch(…)` sends a file, `uploadProgress()` from `exact:http` returns `{ loaded, total }` in bytes of the part. Return it from another source of the actor, and refresh that resource from an [`every` task](contract.md#timers).
 
-Android cannot send an app file yet, so pass bytes in `body` there, and `exact test` has no app files to send. On the web, slice the `File` in a page module.
+`exact test` has no app files to send. On the web, slice the `File` in a page module.
 
 The native build admits one use of a forbidden global: a single property read directly behind a `typeof` test that the same name exists, joined by `&&` or `?`. Examples are `typeof navigator !== "undefined" ? navigator.userAgent : ""` and `typeof window === "object" && window.name`. The read can itself be under `typeof`, as in `typeof navigator !== "undefined" && typeof navigator.userAgent === "string"`. ibex defines none of these globals, so the read never runs and the expression gives its other value. Every other use is checked as before, including a call, a longer chain such as `navigator.userAgent.length`, a write, the reversed test `typeof navigator === "undefined" ? "" : navigator.userAgent`, and a read inside an `if` block. So is `typeof navigator.userAgent` with no test before it: unlike `typeof navigator`, it reads `navigator`, and the native build refuses it in app code.
 

@@ -621,8 +621,24 @@ impl<const SELECT: u32> Sites<SELECT> {
                 Some(Value::Bool(true))
             )
         };
+        #[cfg(not(exact_tab_images))]
+        let size = [width, height];
+        // The tab bar draws a photo that has no box. Its corners are a share of the authored size.
+        #[cfg(exact_tab_images)]
+        let size = match row.properties.string(StringProperty::ImageSource) {
+            Some(_) if [width, height] == [0.; 2] => {
+                core.computed_style(row.id).map_or([0.; 2], |style| {
+                    [style.width, style.height].map(|v| match v {
+                        exact_core::style_ir::StyleValue::Length(units) => units as f32 / 64.,
+                        exact_core::style_ir::StyleValue::Points(bits) => f32::from_bits(bits),
+                        _ => 0.,
+                    })
+                })
+            }
+            _ => [width, height],
+        };
         let mut paint = (SELECT & exact_core_plan::MOUNTED_STYLE != 0)
-            .then(|| core.paint(site.declaration, row, [width, height]))
+            .then(|| core.paint(site.declaration, row, size))
             .flatten();
         if let Some(paint) = &mut paint {
             self.round(core, row, paint);

@@ -519,7 +519,11 @@ impl Begun {
         carried: Option<carried::Hostless>,
     ) -> Live {
         let name = self.dir.file_name().unwrap_or_default().to_string_lossy();
-        let mut state = state::State::new(engine, make, self.app.as_deref(), name.into_owned());
+        let new = match self.compile_mode {
+            CompileMode::Authored => state::State::without_sources,
+            _ => state::State::new,
+        };
+        let mut state = new(engine, make, self.app.as_deref(), name.into_owned());
         if let Some(faults) = &self.test_faults {
             state.enable_test_work(&faults.lock());
         }

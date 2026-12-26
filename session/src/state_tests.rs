@@ -797,6 +797,7 @@ fn cli_command(
         verb,
         host: None,
         target: Some(target.into()),
+        more: vec![],
         flags: Default::default(),
         args,
         argv: vec![],

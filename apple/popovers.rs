@@ -7,8 +7,8 @@ mod guards;
 
 use crate::classify::{node_props, node_styles, uses_any_prop};
 use exact_core_plan::native_tables::{
-    is_alertdialog_role, is_popover_command, is_popover_hide_action, panel_commands,
-    uikit_admits_popover_close, uikit_refuses_popover_root,
+    is_alertdialog_role, is_popover_command, is_popover_hide_action, is_show_modal_command,
+    panel_commands, uikit_admits_popover_close, uikit_refuses_popover_root,
 };
 use exact_core_plan::{closed_string_words, BindingKey, Mounts};
 use exact_plan::{
@@ -19,7 +19,7 @@ use exact_schema::{NodeType, PropId};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MESSAGE: &str = "UIKit needs an unambiguous popover target and a supported opener";
-pub const GUIDANCE: &str = "Open a panel with a button or showPopover. Give the panel and any named source unique constant ids outside loops and conditions. Open a menu from the buttons and routed links of its page. Give it an id that nothing else on the page has, and mount it once, wherever they are mounted. A menu holds buttons, separators and role=\"group\" sections of them. In a loop, put the button and its menu in one box per row and build the menu id from fixed text and the row, such as `menu-${id}`. In nested loops, add the item or index of every loop to the id, such as `menu-${group}-${id}`.";
+pub const GUIDANCE: &str = "Open a panel with a button or showPopover. Give the panel and any named source unique constant ids outside loops and conditions. Open a menu from the buttons and routed links of its page. Give it an id that nothing else on the page has, and mount it once, wherever they are mounted. A menu holds buttons, separators and role=\"group\" sections of them. Each button hides the menu and has a press action, or opens a dialog with commandfor and command=\"show-modal\". In a loop, put the button and its menu in one box per row and build the menu id from fixed text and the row, such as `menu-${id}`. In nested loops, add the item or index of every loop to the id, such as `menu-${group}-${id}`.";
 
 pub fn last_prop(plan: &Plan, node: &NodesRow, prop: PropId) -> Option<BindingsRow> {
     node_props(plan, node)
@@ -634,6 +634,21 @@ fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) ->
         })
     };
     let heads = |id| section(id) || section_title(id);
+    // UIKit closes the menu itself before the dialog opens.
+    let opens_dialog = |id| {
+        let_or_return!(Some(command) = word(id, Command) => false);
+        is_show_modal_command(&command)
+            && has(id, Commandfor)
+            && [
+                ContextPopover,
+                Popover,
+                Popovertarget,
+                Popovertargetaction,
+                Href,
+            ]
+            .iter()
+            .all(|&key| !has(id, key))
+    };
     // Check the definition. A conditional list can have no mounted actions later.
     let has_items = |menu| rows(menu).any(|id| !separator(id) && !heads(id));
     let choice = |id: NodesId, root| {
@@ -650,16 +665,20 @@ fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) ->
         };
         return_if!(!(1..=2).contains(&labels.len()) => false);
         let n = plan.node(id);
-        (button(id) || n.node_type == NodeType::Pressable as u8 && standalone(plan, &n))
+        let hides = || {
+            standalone(plan, &n)
+                && (points_to(id, Popovertarget, root) == Some(true)
+                    || word(root, Id).is_some_and(|s| word(id, Popovertarget) == Some(s)))
+                && word(id, Popovertargetaction).is_some_and(|s| is_popover_hide_action(&s))
+                && handles(&n, EventKind::Press)
+        };
+        (is_button(plan, &n) || n.node_type == NodeType::Pressable as u8)
+            && (hides() || opens_dialog(id))
             && match word(id, AccessibilityRole).as_deref() {
                 Some("menuitemradio") => has(id, AccessibilityChecked),
                 Some("button" | "menuitem" | "menuitemcheckbox") => true,
                 _ => false,
             }
-            && (points_to(id, Popovertarget, root) == Some(true)
-                || word(root, Id).is_some_and(|s| word(id, Popovertarget) == Some(s)))
-            && word(id, Popovertargetaction).is_some_and(|s| is_popover_hide_action(&s))
-            && handles(&plan.node(id), EventKind::Press)
             && labels.iter().all(|&label| text_label(id, label))
     };
     // A button with its own face, such as a background or glass, lowers to a pressable.
@@ -828,7 +847,8 @@ fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) ->
                     items.push(id);
                     continue;
                 }
-                if !button(id)
+                let dialog = is_button(plan, &plan.node(id)) && opens_dialog(id);
+                if !(button(id) || dialog)
                     || !visible(id, true)
                     || !matches!(
                         word(id, AccessibilityRole).as_deref(),
@@ -845,6 +865,11 @@ fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) ->
                 }
                 return_if!(!text_label(id, label) || labels.next().is_some() => None);
                 let n = plan.node(id);
+                if dialog {
+                    items.push(id);
+                    count += 1;
+                    continue;
+                }
                 if n.handlers.len == 0 {
                     if opened
                         || parent != root

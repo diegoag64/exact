@@ -7,7 +7,8 @@ import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 
 /**
- * The app's own files that an `image` or a `video` can show (LLP 1069.002 D7), named as on Apple:
+ * The app's own files that an `image` or a `video` can show (LLP 1069.002 D7) and a request can
+ * send (LLP 1185.002 D4), named as on Apple:
  * `app:/data/<p>` under [data] (kept), `app:/cache/<p>` under [cache] (refetchable) and
  * `app:/tmp/<p>` under [tmp] (scratch). [forApp] places them in the app's private storage.
  *
@@ -15,7 +16,7 @@ import java.nio.file.attribute.BasicFileAttributes
  * component. Each component below the root is read without following a link, so a link
  * anywhere below the root is refused, as `O_NOFOLLOW_ANY` refuses it on Apple.
  *
- * Only the app writes under its roots. A player reopens the checked path. The image
+ * Only the app writes under its roots. A player or a request reopens the checked path. The image
  * reader also refuses a link in the last component when it opens the file.
  */
 internal class AppFiles(private val data: File, private val cache: File, private val tmp: File) {

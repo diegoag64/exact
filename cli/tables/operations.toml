@@ -277,10 +277,11 @@ output = '''
               {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["name", "required", "help"],
+                "required": ["name", "required", "many", "help"],
                 "properties": {
                   "name": { "type": "string" },
                   "required": { "type": "boolean" },
+                  "many": { "type": "boolean" },
                   "help": { "type": "string" }
                 }
               }
@@ -2087,7 +2088,7 @@ verb = "test"
 summary = "Run Contract tests in fresh sessions."
 description = "Reports failures, replies and checkpoints."
 handler = "crate::ops::verify::test"
-target = { name = "file", required = false, help = "Test or component file, or app folder (default app.test.contract)." }
+target = { name = "file", required = false, many = true, help = "Test or component files or folders (default app.test.contract)." }
 hosts = ["web"]
 without_host = "runs hostless"
 side_effects = ["writes-files", "spawns"]
@@ -2097,8 +2098,8 @@ refusals = ["check.finding", "session.no-app", "session.refused", "verify.false"
 output = """
 {"type":"object","required":["tests"],"additionalProperties":false,"properties":{
   "tests":{"type":"array","items":{"type":"object","additionalProperties":false,
-    "required":["name","failures","injected","carrier_asks","inputs","checkpoint"],
-    "properties":{"name":{"type":"string"},"failures":{"type":"array","items":{"type":"string"}},
+    "required":["file","name","failures","injected","carrier_asks","inputs","checkpoint"],
+    "properties":{"file":{"type":"string"},"name":{"type":"string"},"failures":{"type":"array","items":{"type":"string"}},
       "unknown":{"type":"string","description":"Why the test could not run."},
       "injected":{"type":"array","items":{"type":"object"}},"carrier_asks":{"type":"integer"},
       "held_sends":{"type":"object","description":"Pending reply counts by clock settle line and mutation slot.",

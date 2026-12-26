@@ -1,9 +1,11 @@
 package exact.android
 
+import android.content.Context
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -11,8 +13,11 @@ import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 internal const val APP_HTTP = true
@@ -24,20 +29,25 @@ internal object AppHttpNative {
     @JvmStatic external fun wake(handle: Long, nowMs: Long): Boolean
 }
 
-internal fun installAppHttp(handle: Long, waker: AuthFenceWaker) = AppHttpNative.install(handle, AppHttpClient(), waker)
+internal fun installAppHttp(handle: Long, context: Context, waker: AuthFenceWaker) =
+    AppHttpNative.install(handle, if (APP_UPLOAD) appUploadClient(context) else AppHttpClient(), waker)
 
 internal fun wakeAppHttp(handle: Long, nowMs: Long): Boolean = AppHttpNative.wake(handle, nowMs)
 
 /** Sends the requests of `exact:http` for one session. */
-internal class AppHttpClient {
+internal open class AppHttpClient {
     private val requests = ConcurrentHashMap<Long, AppHttpRequest>()
 
-    /** The steps of `app_http::Step`. Only the first can run before `Close`, which any thread calls. */
-    fun step(step: Int, id: Long, data: ByteArray): ByteArray? {
+    /**
+     * The steps of `app_http::Step`. Only the first can run before `Close`, which any thread calls.
+     * [data] is memory of the caller that ends with the call.
+     */
+    open fun step(step: Int, id: Long, data: ByteBuffer): ByteArray? {
         when (step) {
             0 -> requests[id] = AppHttpRequest(data)
-            1 -> return requests[id]?.head()
-            2 -> return requests[id]?.read()
+            1 -> return requests[id]?.write(data)
+            2 -> return requests[id]?.head()
+            3 -> return requests[id]?.read()
             else -> requests.remove(id)?.close()
         }
         return null
@@ -51,15 +61,23 @@ internal class AppHttpClient {
  * some requests after a lost connection. It therefore connects through a SOCKS proxy (RFC 1928) of
  * this request, which takes one connection and opens it to that address. TLS still sees the name.
  */
-private class AppHttpRequest(data: ByteArray) : Closeable {
-    private val address = InetAddress.getByAddress(data.copyOfRange(1, 1 + data[0]))
-    private val request = HttpTransport.decodeRequestsFrame(data.copyOfRange(1 + data[0], data.size)).single()
+private class AppHttpRequest(frame: ByteBuffer) : Closeable {
+    private val length = frame.long
+    private val address = InetAddress.getByAddress(ByteArray(frame.get().toInt()).also(frame::get))
+    private val request = HttpTransport.decodeRequestsFrame(ByteArray(frame.remaining()).also(frame::get)).single()
     private val url = URL(request.url)
     private val sockets = ArrayList<Closeable>()
     private var closed = false
+    private var connection: HttpURLConnection? = null
     private var body: InputStream? = null
 
+    /** Every part of the body and of the response passes through these bytes. */
+    private val part = ByteArray(PART)
+
     @Volatile private var refusal: String? = null
+
+    /** When a byte last went to the server or came from it. */
+    @Volatile private var moved = 0L
 
     override fun close() = synchronized(sockets) {
         closed = true
@@ -75,9 +93,19 @@ private class AppHttpRequest(data: ByteArray) : Closeable {
         socket
     }
 
-    fun head(): ByteArray = try {
+    /** Sends the next part of the body. No answer means that the request failed, and [head] says why. */
+    fun write(data: ByteBuffer): ByteArray? = try {
+        val size = data.remaining()
+        data.get(part, 0, size)
+        connect().outputStream.write(part, 0, size)
+        ByteArray(0)
+    } catch (_: IOException) {
+        null
+    }
+
+    private fun connect(): HttpURLConnection = connection ?: run {
         // HttpURLConnection would send it as POST.
-        if (request.method == "GET" && request.body.isNotEmpty()) throw IOException("GET cannot have a body")
+        if (request.method == "GET" && length > 0) throw IOException("GET cannot have a body")
         val server = own(ServerSocket(0, 1, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))))
         server.soTimeout = TIMEOUT_MS
         thread(name = "exact-http-relay") { relay(server) }
@@ -85,16 +113,19 @@ private class AppHttpRequest(data: ByteArray) : Closeable {
         connection.requestMethod = request.method
         connection.instanceFollowRedirects = false
         connection.useCaches = false
-        connection.connectTimeout = TIMEOUT_MS
-        connection.readTimeout = TIMEOUT_MS
         for ((name, value) in request.headers) connection.addRequestProperty(name, value)
         // The platform would keep the connection for a later request.
         connection.setRequestProperty("Connection", "close")
-        if (request.body.isNotEmpty() || request.method in setOf("POST", "PUT", "PATCH")) {
+        if (length > 0 || request.method in setOf("POST", "PUT", "PATCH")) {
             connection.doOutput = true
-            connection.setFixedLengthStreamingMode(request.body.size)
-            connection.outputStream.use { it.write(request.body) }
+            connection.setFixedLengthStreamingMode(length)
         }
+        this.connection = connection
+        connection
+    }
+
+    fun head(): ByteArray = try {
+        val connection = connect()
         val status = connection.responseCode
         body = connection.errorStream ?: if (status < 400) connection.inputStream else null
         val headers = connection.headerFields.flatMap { (name, values) ->
@@ -111,10 +142,7 @@ private class AppHttpRequest(data: ByteArray) : Closeable {
     }
 
     /** The next part of the body, or no bytes at its end. */
-    fun read(): ByteArray {
-        val part = ByteArray(64 * 1024)
-        return part.copyOf(maxOf(0, body?.read(part) ?: 0))
-    }
+    fun read(): ByteArray = part.copyOf(maxOf(0, body?.read(part) ?: 0))
 
     private fun relay(server: ServerSocket) {
         try {
@@ -136,23 +164,59 @@ private class AppHttpRequest(data: ByteArray) : Closeable {
             skip(name + 2)
             val upstream = own(Socket(Proxy.NO_PROXY))
             upstream.connect(InetSocketAddress(address, if (url.port < 0) url.defaultPort else url.port), TIMEOUT_MS)
+            moved = System.nanoTime()
             output.write(byteArrayOf(5, 0, 0, 1, 0, 0, 0, 0, 0, 0))
-            thread(name = "exact-http-relay") { copy(client, upstream) }
-            copy(upstream, client)
+            thread(name = "exact-http-relay") { send(input, upstream) }
+            receive(upstream, output)
+            upstream.close()
+            client.shutdownOutput()
         } catch (error: IOException) {
             refusal = error.message
             close()
         }
     }
 
-    /** Either direction ending ends the connection. */
-    private fun copy(from: Socket, to: Socket) {
-        runCatching { from.getInputStream().copyTo(to.getOutputStream()) }
-        runCatching(from::close)
-        runCatching(to::close)
+    /**
+     * Passes the request on until the client closes. A server can answer and close before it has read
+     * the whole body. The client reads that answer only after it has written the rest, which ends here.
+     */
+    private fun send(from: InputStream, upstream: Socket) {
+        val part = ByteArray(PART)
+        var open = true
+        while (true) {
+            val count = runCatching { from.read(part) }.getOrDefault(-1)
+            if (count < 0) break
+            if (open) open = runCatching { upstream.getOutputStream().write(part, 0, count) }.isSuccess
+            if (open) moved = System.nanoTime()
+        }
+        runCatching(upstream::close)
+    }
+
+    /** Passes the response on until the server closes, or until no byte has moved either way for a while. */
+    private fun receive(upstream: Socket, to: OutputStream) {
+        val part = ByteArray(PART)
+        while (true) {
+            val still = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - moved).toInt()
+            if (still >= STILL_MS) throw SocketTimeoutException("The request timed out.")
+            upstream.soTimeout = STILL_MS - still
+            val count = try {
+                upstream.getInputStream().read(part)
+            } catch (_: SocketTimeoutException) {
+                continue
+            } catch (error: IOException) {
+                // A server that answers and closes with bytes unread also resets the connection.
+                if ("reset" in error.message.orEmpty()) break
+                throw IOException("the connection was lost")
+            }
+            if (count < 0) break
+            moved = System.nanoTime()
+            to.write(part, 0, count)
+        }
     }
 
     private companion object {
         const val TIMEOUT_MS = 30_000
+        const val STILL_MS = 60_000
+        const val PART = 64 * 1024
     }
 }

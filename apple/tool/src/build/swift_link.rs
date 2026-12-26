@@ -470,7 +470,8 @@ pub(super) fn select_opt_in_hosts(
     }
     hooks.refresh =
         host(link::plan_uses_refresh(plan), "pull-to-refresh")? || (!canvas && dynamic_core);
-    let tabs = link::plan_uses_native_tab_bar(plan);
+    hooks.remote_tab_icons = !canvas && (resident || own.config.remote_tab_icons);
+    let tabs = hooks.remote_tab_icons || link::plan_uses_native_tab_bar(plan);
     hooks.native_tab_bar = host(tabs, "native UITabBarController")? || (!canvas && dynamic_core);
     hooks.app_fonts = exact_apple_stamp::plist::collect_bundled_fonts(app_dir, plan);
     // The system faces have no line gap, also in italics and in the generic families.
@@ -481,6 +482,7 @@ pub(super) fn select_opt_in_hosts(
     hooks.line_room = reloadable || selection::line_room(plan);
     sources.swift(hooks.refresh, "refresh/RefreshHost");
     sources.swift(hooks.native_tab_bar, "tabs/TabBarHost");
+    sources.swift(hooks.remote_tab_icons, "tabs/TabPhotos");
     let sidebar = hooks.native_tab_bar && (reloadable || link::plan_uses_sidebar_tabs(plan));
     sources.swift(sidebar, "tabs/SidebarTabs");
     sources.swift(hooks.custom_fonts, "fonts/FontsHost");
@@ -558,6 +560,7 @@ pub(super) fn host_defines(
         (hooks.colour_scopes, "COLOUR_SCOPES"),
         (hooks.tabs_acceptance, "TABS_ACCEPTANCE"),
         (hooks.images, "IMAGES"),
+        (hooks.remote_tab_icons, "REMOTE_TAB_ICONS"),
         (flags.image_control_hit, "IMAGE_CONTROL_HIT"),
         (hooks.vectors, "VECTORS"),
         (hooks.vector_acceptance, "VECTOR_ACCEPTANCE"),

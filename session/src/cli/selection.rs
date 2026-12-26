@@ -251,6 +251,7 @@ mod tests {
             verb: "inspect",
             host: None,
             target: Some("a".into()),
+            more: vec![],
             flags: Default::default(),
             args: Default::default(),
             argv: vec![],

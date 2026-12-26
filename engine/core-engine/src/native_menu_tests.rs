@@ -554,6 +554,61 @@ fn page_menu_routes_the_choice(source: &str) {
     assert!(checked(&h));
 }
 
+#[test]
+fn a_menu_row_names_the_dialog_it_opens() {
+    use crate::failure_tests::{Host, Op};
+    use exact_scene::{Dialog, DialogPart, Invocation, Text};
+    let source = r#"component App:
+  state asked = 0
+  action ask:
+    asked = asked + 1
+  view:
+    main:
+      button "Options" popovertarget="item" testId="open"
+      column id="item" popover="auto" role="menu" testId="menu":
+        column role="group" aria-label="Item":
+          button "Delete" commandfor="confirm" command="show-modal" destructive=true testId="row"
+      dialog id="confirm" role="alertdialog" aria-label="Delete this item?" testId="dialog":
+        text "It cannot be undone."
+        button "Cancel" commandfor="confirm" command="close"
+        button "Remove" commandfor="confirm" command="close" press=ask
+      text asked testId="asked"
+"#;
+    for face in ["", "press=ask ", "press=ask appearance=\"none\" "] {
+        let source = source.replace(
+            "commandfor=\"confirm\" command=\"show",
+            &format!("{face}commandfor=\"confirm\" command=\"show"),
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut h = Host::new(&plan);
+        let opened = h.apply(&Op::Open("/"));
+        let taken = h.apply(&Op::Present);
+        assert!(taken.starts_with("taken"), "{face}: {opened}, {taken}");
+        let (menu, row, dialog) = (h.node("menu"), h.node("row"), h.node("dialog"));
+        let part = h.scene.row::<DialogPart>(row).unwrap().0;
+        assert_eq!((part.owner, part.part, part.style), (menu, 4, 2), "{face}");
+        let command = h.scene.row::<Invocation>(row).unwrap().0;
+        assert_eq!(command.target, dialog, "{face}");
+        assert_eq!(
+            command.command,
+            exact_scene::native_command("show-modal").unwrap()
+        );
+        assert_eq!(h.scene.row::<Dialog>(dialog).unwrap().0.kind, 0);
+        if face.is_empty() {
+            continue;
+        }
+        h.apply(&Op::Press("row"));
+        assert!(h.apply(&Op::Present).starts_with("taken"));
+        let asked = h.node("asked");
+        assert_eq!(h.scene.row::<Text>(asked).unwrap().1, "1", "{face}");
+    }
+    let close = source.replace("command=\"show-modal\"", "command=\"close\"");
+    let plan = contract::compile(&close).unwrap();
+    let mut h = Host::new(&plan);
+    h.apply(&Op::Open("/"));
+    assert!(h.apply(&Op::Present).contains("UIKit requires"));
+}
+
 /// The menu of a hold belongs to the visit that showed it.
 #[test]
 fn a_button_acts_on_a_tap_and_keeps_its_menu_for_a_hold() {

@@ -1,7 +1,7 @@
 //! Select the app's carrier when a session needs a new engine.
 use super::*;
 use contract::PortCompiled;
-use exact_core_engine::Compiled;
+use exact_core_engine::{Compiled, SourceSites};
 use origin::PreparedCollection;
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -232,7 +232,10 @@ fn process(
         }
     };
     map.admit_hostless_calls()?;
-    let compiled = Compiled::mapped(plan, &map, app.clone())?;
+    let read = || SourceSites::read(&plan, &map);
+    let sites =
+        (build.sites.as_ref()).map_or_else(read, |shared| shared.get_or_init(read).clone())?;
+    let compiled = Compiled::with_sites(plan, sites, app.clone());
     let session = identity(&app);
     let mut engine = match build.host {
         Some(build) => build(&compiled.plan().encode(), session),
@@ -307,6 +310,7 @@ impl<'a> SuitePlan<'a> {
                 offline_images: false,
                 bundle: build,
                 cache: Some(Default::default()),
+                sites: Some(Default::default()),
             },
         }
     }
@@ -331,6 +335,15 @@ impl<'a> SuitePlan<'a> {
             .worker(app, plan, map, None, CompileMode::Verification)
     }
 
+    /// `None` when only one session may open the build.
+    pub(super) fn shared_plan(&self) -> Option<&exact_plan::Plan> {
+        match &self.source {
+            Source::Shared(plan, _) => Some(plan),
+            Source::Collection(app) => Some(app.plan.plan()),
+            Source::Single(_) => None,
+        }
+    }
+
     pub(super) fn new(
         compiled: PortCompiled,
         shared: bool,
@@ -347,6 +360,7 @@ impl<'a> SuitePlan<'a> {
             build: SuiteBuild {
                 bundle: build,
                 cache: shared.then(Default::default),
+                sites: shared.then(Default::default),
                 ..Default::default()
             },
         }
@@ -359,6 +373,7 @@ pub(super) struct SuiteBuild {
     offline_images: bool,
     pub bundle: Option<crate::cli::AppBuilder>,
     pub cache: Option<Arc<std::sync::OnceLock<Result<carried::Module, String>>>>,
+    sites: Option<Arc<std::sync::OnceLock<Result<SourceSites, String>>>>,
 }
 
 type Chosen<'a> = (
@@ -371,6 +386,29 @@ type Chosen<'a> = (
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sessions_of_a_suite_share_what_they_keep_of_the_source_map() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = "component App\n  view\n    text \"Hello\" testId=\"title\"\n";
+        std::fs::write(dir.path().join("app.contract"), app).unwrap();
+        let mode = CompileMode::Authored;
+        let suite = SuitePlan::new(suite_source(dir.path(), mode).unwrap(), true, None);
+        let sites = suite.build.sites.clone().unwrap();
+        assert!(sites.get().is_none());
+        let carrying = crate::built_carrier();
+        let app = test_driver::TestApp {
+            suite: Some(&suite),
+            ..test_driver::TestApp::new(dir.path(), &carrying)
+        };
+        let test = "test \"greets\"\n  expect text \"title\" == \"Hello\"\n";
+        for test in test_driver::parse(dir.path(), test, mode).unwrap() {
+            app.authored(&test).unwrap();
+        }
+        assert!(sites.get().unwrap().is_ok());
+    }
+
     #[test]
     fn a_host_with_its_own_engine_starts_without_the_preview() {
         let engine = |host| super::own_engine(Some(host));

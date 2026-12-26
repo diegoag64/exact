@@ -73,6 +73,16 @@ fn seeded_only_stateless_bytecode_admits_computed_keys() {
         let refusal = result.unwrap_err();
         assert!(refusal.contains("[<dynamic>]"), "{refusal}");
     }
+    let hostless = exact_js_ts_build::calls::compile_keeping_secrets(
+        req.app_dir,
+        req.contract_dts,
+        req.expected_sources,
+        &env,
+        None,
+        Default::default(),
+    )
+    .unwrap();
+    assert!(hostless.starts_with(b"XSC1"));
     let ibc = exact_js_ts_build::calls::compile_app(
         req.app_dir,
         req.contract_dts,

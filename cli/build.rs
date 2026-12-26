@@ -65,6 +65,8 @@ struct Arg {
 struct Target {
     name: String,
     required: bool,
+    #[serde(default)]
+    many: bool,
     help: String,
 }
 
@@ -133,8 +135,8 @@ fn main() {
         let target = match &row.target {
             None => "None".to_string(),
             Some(t) => format!(
-                "Some(TargetSpec {{ name: {:?}, required: {}, help: {:?} }})",
-                t.name, t.required, t.help
+                "Some(TargetSpec {{ name: {:?}, required: {}, many: {}, help: {:?} }})",
+                t.name, t.required, t.many, t.help
             ),
         };
         let _ = writeln!(

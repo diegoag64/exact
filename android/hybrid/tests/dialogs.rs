@@ -17,6 +17,10 @@ mod route_sheets;
 #[path = "dialogs/prompts.rs"]
 mod prompts;
 
+#[cfg(all(exact_native, exact_dialogs, exact_android_canvas))]
+#[path = "dialogs/menus.rs"]
+mod menus;
+
 #[cfg(not(exact_dialogs))]
 #[path = "dialogs/unlinked.rs"]
 mod unlinked;
@@ -42,7 +46,7 @@ mod dialog_tests {
             .encode()
     }
 
-    fn pump_all(session: &mut Session, mirror: &mut Mirror) -> Vec<Vec<u8>> {
+    pub(super) fn pump_all(session: &mut Session, mirror: &mut Mirror) -> Vec<Vec<u8>> {
         let mut deltas = Vec::new();
         while let Some(delta) = session.take_and_acknowledge_delta() {
             mirror.apply(&delta);
@@ -102,7 +106,7 @@ mod dialog_tests {
     }
 
     #[cfg(exact_android_canvas)]
-    fn boot_popovers(source: &str) -> (Session, Mirror) {
+    pub(super) fn boot_popovers(source: &str) -> (Session, Mirror) {
         let mut session = Session::boot(
             &compile_plan(source),
             1,
@@ -393,24 +397,38 @@ mod dialog_tests {
             assert!(tail.dialogs.iter().all(|row| row.place.is_none()));
         }
         // A press that closes the popover and removes its box must not move it on the way out.
-        let (mut session, mut scene) = boot_popovers(source);
-        let mut held = 0;
-        for name in ["open-late", "leave"] {
-            let node = scene.any_by_test_id(name)[0];
-            assert!(session.press(scene.revision, node, scene.nodes[&node].generation, 99));
-            while let Some(delta) = session.take_and_acknowledge_delta() {
-                scene.apply(&delta);
-                let tail = scene.dialogs.as_ref().unwrap();
-                let row = tail.dialogs.iter().find(|row| row.place.is_some());
-                let place = row.filter(|row| tail.open_stack.contains(&row.node));
-                if let Some([anchor, ..]) = place.and_then(|row| row.place) {
-                    assert_ne!(anchor, 0, "{name}");
-                    held += u32::from(anchor == u32::MAX);
+        let menu = source
+            .replace(
+                "popover=\"manual\" position-anchor",
+                "popover=\"auto\" role=\"menu\" position-anchor",
+            )
+            .replace(
+                "popovertarget=\"late\" popovertargetaction=\"hide\"",
+                "commandfor=\"ask\" command=\"show-modal\"",
+            )
+            + r#"      dialog id="ask" aria-label="Ask":
+        button "Done" commandfor="ask" command="close"
+"#;
+        for (source, left_open) in [(source, 0), (&menu, 1)] {
+            let (mut session, mut scene) = boot_popovers(source);
+            let mut held = 0;
+            for name in ["open-late", "leave"] {
+                let node = scene.any_by_test_id(name)[0];
+                assert!(session.press(scene.revision, node, scene.nodes[&node].generation, 99));
+                while let Some(delta) = session.take_and_acknowledge_delta() {
+                    scene.apply(&delta);
+                    let tail = scene.dialogs.as_ref().unwrap();
+                    let row = tail.dialogs.iter().find(|row| row.place.is_some());
+                    let place = row.filter(|row| tail.open_stack.contains(&row.node));
+                    if let Some([anchor, ..]) = place.and_then(|row| row.place) {
+                        assert_ne!(anchor, 0, "{name}");
+                        held += u32::from(anchor == u32::MAX);
+                    }
                 }
             }
+            assert_eq!(held, 1);
+            assert_eq!(scene.dialogs.as_ref().unwrap().open_stack.len(), left_open);
         }
-        assert_eq!(held, 1);
-        assert!(scene.dialogs.as_ref().unwrap().open_stack.is_empty());
     }
 
     #[cfg(exact_android_canvas)]

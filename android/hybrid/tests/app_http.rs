@@ -11,6 +11,10 @@ use wire::Mirror;
 
 mod wire;
 
+#[cfg(exact_app_upload)]
+#[path = "app_http/upload.rs"]
+mod upload;
+
 const CONTRACT: &str = r#"
 component App:
   resource preview = save("https://127.0.0.1:4433/preview") as shape string else empty()
@@ -39,30 +43,44 @@ export { save };"#;
 struct App {
     session: Session,
     mirror: Mirror,
-    /// The steps of the client, with the data of `Open`.
+    /// The steps of the client with their data.
     steps: mpsc::Receiver<(Step, u64, Vec<u8>)>,
     woken: mpsc::Receiver<()>,
 }
 
-type Answer = Box<dyn Fn(Step) -> Option<Vec<u8>> + Send + Sync>;
+/// The answers to every step but `Open` and `Close`.
+type Answer = Box<dyn Fn(Step, &[u8]) -> Option<Vec<u8>> + Send + Sync>;
 
-/// The client answers each step but `Open` and `Close` through `answer`.
+/// The client takes each body and answers `Head` and `Read` through `answer`.
 fn open(answer: impl Fn(Step) -> Option<Vec<u8>> + Send + Sync + 'static) -> App {
     let plan = contract::compile(CONTRACT).unwrap();
-    boot(&plan, SOURCE, &["save"], Box::new(answer))
+    let answer = move |step, _: &[u8]| match step {
+        Step::Write => Some(Vec::new()),
+        _ => answer(step),
+    };
+    boot(&plan, SOURCE, &["save"], &[], Box::new(answer))
 }
 
-fn boot(plan: &exact_plan::Plan, source: &str, exports: &[&str], answer: Answer) -> App {
+/// The app may request from one origin, and `files` adds its `fs.read` lines.
+fn boot(
+    plan: &exact_plan::Plan,
+    source: &str,
+    exports: &[&str],
+    files: &[&str],
+    answer: Answer,
+) -> App {
     let range = source.rfind("export {").unwrap()..source.len();
     let bindings: Vec<_> = (exports.iter())
         .map(|name| (name.to_string(), name.to_string()))
         .collect();
+    let grants = [&["net.fetch https://127.0.0.1:4433"], files].concat();
+    let grants: Vec<String> = grants.into_iter().map(String::from).collect();
     let input = exact_js_ibex_compile::BundleInput::admit(source, range.clone(), &bindings)
         .unwrap()
         .with_http();
     let module = exact_js_ibex_compile::compile_bundle("app.bundle.mjs", &input, Some(range))
         .unwrap()
-        .with_fetch_grants(&["net.fetch https://127.0.0.1:4433".into()]);
+        .with_fetch_grants(&grants);
     let mut session = Session::boot_with_kept_and_ibc(
         &plan.encode(),
         1,
@@ -81,9 +99,8 @@ fn boot(plan: &exact_plan::Plan, source: &str, exports: &[&str], answer: Answer)
     let (wake, woken) = mpsc::channel();
     let client = move |step: Step, id: u64, data: &[u8]| {
         let _ = seen.send((step, id, data.to_vec()));
-        matches!(step, Step::Head | Step::Read)
-            .then(|| answer(step))
-            .flatten()
+        let answered = !matches!(step, Step::Open | Step::Close);
+        answered.then(|| answer(step, data)).flatten()
     };
     let wake = Mutex::new(wake);
     session.install_app_http(
@@ -146,19 +163,14 @@ fn a_sent_mutation_requests_once_and_a_resource_never() {
     assert_eq!(shown[1], "Saved 201:7:1,2,255");
     let (step, id, frame) = app.step();
     assert_eq!((step, id), (Step::Open, 1));
-    assert_eq!(frame[..5], [4, 127, 0, 0, 1]);
-    for part in [
-        "PUT",
-        "https://127.0.0.1:4433/items",
-        "x-trace",
-        "abc",
-        "note",
-    ] {
+    assert_eq!(frame[..13], [0, 0, 0, 0, 0, 0, 0, 4, 4, 127, 0, 0, 1]);
+    for part in ["PUT", "https://127.0.0.1:4433/items", "x-trace", "abc"] {
         assert!(
             frame.windows(part.len()).any(|w| w == part.as_bytes()),
             "{part}"
         );
     }
+    assert_eq!(app.step(), (Step::Write, 1, b"note".to_vec()));
     for expected in [Step::Head, Step::Read, Step::Read, Step::Read, Step::Close] {
         assert_eq!((app.step().0, id), (expected, 1));
     }
@@ -176,8 +188,8 @@ fn a_failed_request_reports_the_clients_message() {
     app.press("save");
     let shown = app.answered();
     assert!(shown[1].contains("Connection reset"), "{shown:?}");
-    let steps = [(); 3].map(|_| app.step().0);
-    assert_eq!(steps, [Step::Open, Step::Head, Step::Close]);
+    let steps = [(); 4].map(|_| app.step().0);
+    assert_eq!(steps, [Step::Open, Step::Write, Step::Head, Step::Close]);
 }
 
 #[test]
@@ -190,7 +202,8 @@ fn closing_the_session_ends_a_waiting_request() {
         None
     });
     app.press("save");
-    assert_eq!([app.step().0, app.step().0], [Step::Open, Step::Head]);
+    let steps = [(); 3].map(|_| app.step().0);
+    assert_eq!(steps, [Step::Open, Step::Write, Step::Head]);
     assert!(
         app.woken.try_recv().is_err(),
         "the press returned before the server answered"
@@ -239,7 +252,7 @@ function __exactLocalPump() {
 }
 export { save, __exactLocalPump };"#;
     let bodies = Mutex::new(vec![vec![], b"second".to_vec(), vec![], b"first".to_vec()]);
-    let answer = move |step| match step {
+    let answer = move |step, _: &[u8]| match step {
         Step::Head => Some(encode_http_headers(&[(":status".into(), "200".into())]).unwrap()),
         _ => bodies.lock().unwrap().pop(),
     };
@@ -247,6 +260,7 @@ export { save, __exactLocalPump };"#;
         &plan,
         source,
         &["save", "__exactLocalPump"],
+        &[],
         Box::new(answer),
     );
     app.press("save");

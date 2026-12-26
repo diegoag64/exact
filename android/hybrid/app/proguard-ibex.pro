@@ -7,5 +7,5 @@
     public static native <methods>;
 }
 -keep class exact.android.AppHttpClient {
-    public byte[] step(int, long, byte[]);
+    public byte[] step(int, long, java.nio.ByteBuffer);
 }

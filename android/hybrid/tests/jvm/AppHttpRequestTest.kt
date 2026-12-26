@@ -1,12 +1,15 @@
 package exact.android
 
+import android.content.ContextWrapper
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -19,6 +22,8 @@ object AppHttpRequestTest {
     private val waiting = CountDownLatch(1)
     private val client = AppHttpClient()
     private var calls = 0L
+
+    private fun AppHttpClient.step(step: Int, id: Long, data: ByteArray) = step(step, id, ByteBuffer.wrap(data))
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -59,24 +64,24 @@ object AppHttpRequestTest {
         }
 
         val short = open("GET", "/short")
-        equal(":status" to "200", pairs(client.step(1, short, ByteArray(0))!!)[0])
-        val whole = runCatching { while (client.step(2, short, ByteArray(0))!!.isNotEmpty()) {} }.isSuccess
+        equal(":status" to "200", pairs(client.step(2, short, ByteArray(0))!!)[0])
+        val whole = runCatching { while (client.step(3, short, ByteArray(0))!!.isNotEmpty()) {} }.isSuccess
         // The platform's stream compares a body with its Content-Length on Android and from Java 25 on,
         // and not on Java 17 and 21.
         val java = System.getProperty("java.specification.version")!!.toInt()
         check(!whole || java < 25) { "a body that ends early must not look complete" }
-        client.step(3, short, ByteArray(0))
+        client.step(4, short, ByteArray(0))
         equal(":error", answer(open("GET", "/many")).first[0].first)
         received.clear()
         equal(":error" to "GET cannot have a body", answer(open("GET", "/echo", "x")).first[0])
         equal(0, received.size)
 
         val slow = open("GET", "/wait")
-        // The client's own limit is 30 s.
+        // The client's own limit is 60 s.
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
         thread {
             waiting.await()
-            client.step(3, slow, ByteArray(0))
+            client.step(4, slow, ByteArray(0))
         }
         equal(":error", answer(slow).first[0].first)
         check(System.nanoTime() < end) { "closing the request did not end it" }
@@ -85,31 +90,50 @@ object AppHttpRequestTest {
             check(System.nanoTime() < end) { "${relays()} relay threads outlive their requests" }
             Thread.sleep(10)
         }
+        findsTheFileOfAPart()
         println("AppHttpRequestTest passed")
+    }
+
+    /** The last step takes the name of an app file, for `exactBodyFrom`. */
+    private fun findsTheFileOfAPart() {
+        val folder = Files.createTempDirectory("app-http").toFile().canonicalFile
+        val context = object : ContextWrapper(null) {
+            override fun getCacheDir() = folder
+            override fun getFilesDir() = File(folder, "files")
+        }
+        val clip = File(folder, "tmp/clip")
+        checkNotNull(clip.parentFile).mkdir()
+        clip.writeText("part")
+        val client = appUploadClient(context)
+        fun find(name: String) = client.step(5, 0, name.toByteArray())?.let { String(it) }
+        equal(clip.path, find("app:/tmp/clip"))
+        equal(null, find("app:/tmp/other"))
+        equal(null, find("app:/tmp/../tmp/clip"))
     }
 
     private fun equal(expected: Any?, actual: Any?) = check(expected == actual) { "expected $expected, got $actual" }
 
     private fun request(method: String, url: String, body: String): Long {
-        val frame = ByteBuffer.allocate(4096).order(ByteOrder.LITTLE_ENDIAN)
+        val frame = ByteBuffer.allocate(4096).putLong(body.length.toLong()).order(ByteOrder.LITTLE_ENDIAN)
         fun text(value: String) = value.toByteArray().let { frame.putInt(it.size).put(it) }
         frame.put(byteArrayOf(4, 127, 0, 0, 1)).putInt(1).putLong(++calls).putInt(0)
         listOf(method, url).forEach(::text)
         frame.putInt(1)
-        listOf("x-trace", "abc", body).forEach(::text)
+        listOf("x-trace", "abc", "").forEach(::text)
         client.step(0, calls, frame.array().copyOf(frame.position()))
+        if (body.isNotEmpty()) client.step(1, calls, body.toByteArray())
         return calls
     }
 
     private fun answer(call: Long): Pair<List<Pair<String, String>>, String> {
-        val head = pairs(client.step(1, call, ByteArray(0))!!)
+        val head = pairs(client.step(2, call, ByteArray(0))!!)
         val body = ByteArrayOutputStream()
         while (head[0].first == ":status") {
-            val part = client.step(2, call, ByteArray(0))!!
+            val part = client.step(3, call, ByteArray(0))!!
             if (part.isEmpty()) break
             body.write(part)
         }
-        client.step(3, call, ByteArray(0))
+        client.step(4, call, ByteArray(0))
         return head to body.toString()
     }
 

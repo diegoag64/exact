@@ -8,6 +8,7 @@ use crate::Session;
 use exact_core_engine::ibex_carrier::capsec_carriers::{
     CarrierError, HttpCalls, HttpRequest, HttpResponse, HttpTransport, PendingHop,
 };
+use exact_core_engine::ibex_carrier::upload::Read as ReadUpload;
 use exact_core_engine::ibex_carrier::{IbexAppCarrier, LocalCall, LocalRequest};
 use exact_core_engine::Capability;
 use exact_engine_api::{Call, CallFailure, CallFailureKind, Engine, Reply};
@@ -17,26 +18,44 @@ use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Weak};
 
+#[cfg(exact_app_upload)]
+mod upload;
+
 #[cfg(not(all(feature = "ibex-carrier", exact_local_calls)))]
 compile_error!("exact_app_http needs ibex-carrier and exact_local_calls");
 
-/// A step of one request, for the host's client. `Head` and `Read` wait for the server, and
-/// `Close` ends them from any thread.
+/// A step of one request, for the host's client. `Write`, `Head` and `Read` wait for the
+/// server, and `Close` ends them from any thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// Takes the address to connect to and the request, and sends nothing yet.
+    /// Takes the length of the body, the address to connect to and the request without its body.
+    /// Sends nothing yet.
     Open,
-    /// Sends the request. Answers with the response headers after `:status`, or with `:error`.
+    /// Sends the next part of the body. No answer means that the request failed.
+    Write,
+    /// Ends the request. Answers with the response headers after `:status`, or with `:error`.
     Head,
     /// Answers with the next part of the body, which is empty at the end.
     Read,
     Close,
+    /// Answers with the path on the device of the app file that the data names. It belongs to no
+    /// request.
+    File,
 }
+
+/// The bytes of a body in one `Write`.
+const PART: usize = 64 * 1024;
 
 /// The host's client. It gets the step, the number of the request and the data of `Open`.
 pub type HttpClient = Arc<dyn Fn(Step, u64, &[u8]) -> Option<Vec<u8>> + Send + Sync>;
 pub type OwnerWake = Arc<dyn Fn() + Send + Sync>;
 type Calls = HttpCalls<Capability>;
+
+#[cfg(exact_app_upload)]
+const FILE_BODIES: Result<ReadUpload, &str> = Ok(upload::READ);
+#[cfg(not(exact_app_upload))]
+const FILE_BODIES: Result<ReadUpload, &str> =
+    Err("exactBodyFrom needs an `fs.read` line for its path in `grants`");
 
 /// The carrier of the owner thread. The import needs a transport, and no call there may send.
 pub(crate) struct NoRequests;
@@ -44,6 +63,10 @@ pub(crate) struct NoRequests;
 impl HttpTransport for NoRequests {
     fn resolve_ips(&self, _: &str) -> Result<Vec<IpAddr>, String> {
         Err("requests need the app's worker".into())
+    }
+
+    fn file_bodies(&self) -> Result<ReadUpload, &'static str> {
+        FILE_BODIES
     }
 
     fn send_hop(
@@ -98,6 +121,18 @@ impl HttpTransport for Sender {
         Ok(found.map(|address| address.ip()).collect())
     }
 
+    fn file_bodies(&self) -> Result<ReadUpload, &'static str> {
+        FILE_BODIES
+    }
+
+    #[cfg(exact_app_upload)]
+    fn open_file(
+        &self,
+        path: &str,
+    ) -> Result<exact_core_engine::ibex_carrier::upload::AppFile, String> {
+        upload::open(&self.client, path)
+    }
+
     fn send_hop(
         &self,
         request: &HttpRequest,
@@ -108,11 +143,19 @@ impl HttpTransport for Sender {
         if request.origin.scheme == "http" && !ip.is_loopback() {
             return Err(error("Use HTTPS outside loopback"));
         }
-        let mut frame = match ip {
-            IpAddr::V4(ip) => ip.octets().to_vec(),
-            IpAddr::V6(ip) => ip.octets().to_vec(),
-        };
-        frame.insert(0, frame.len() as u8);
+        let bytes = request.body.len() as u64;
+        let length = request.file.as_ref().map_or(bytes, |file| file.len);
+        let mut frame = length.to_be_bytes().to_vec();
+        match ip {
+            IpAddr::V4(ip) => {
+                frame.push(4);
+                frame.extend(ip.octets());
+            }
+            IpAddr::V6(ip) => {
+                frame.push(16);
+                frame.extend(ip.octets());
+            }
+        }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         frame.extend(
             encode_http_requests(&[PendingHttp {
@@ -121,7 +164,7 @@ impl HttpTransport for Sender {
                 method: request.method.as_str().into(),
                 url: request.url.clone(),
                 headers: request.headers.clone(),
-                body: request.body.to_vec(),
+                body: Vec::new(),
             }])
             .map_err(CarrierError::Transport)?,
         );
@@ -130,6 +173,13 @@ impl HttpTransport for Sender {
             Hop(self.client.clone(), id)
         };
         let hop = Calls::start(&self.calls, open, |_| {}).map_err(CarrierError::Transport)?;
+        // `Head` reports the failure that ends the body early.
+        let write = |part: &[u8]| (self.client)(Step::Write, id, part).is_some();
+        match &request.file {
+            #[cfg(exact_app_upload)]
+            Some(file) => upload::send(file, write).map_err(|e| error(&e))?,
+            _ => drop(request.body.chunks(PART).all(write)),
+        }
         let head =
             (self.client)(Step::Head, id, &[]).ok_or_else(|| error("HTTP call cancelled"))?;
         let mut headers = decode_http_headers(&head).map_err(CarrierError::Transport)?;

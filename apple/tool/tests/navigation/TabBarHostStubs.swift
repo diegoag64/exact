@@ -4,6 +4,8 @@ import UIKit
 // The snapshot and session surface `TabBarHost.swift` reads, for harnesses that compile it alone.
 
 enum SceneTable: UInt32 {
+  case covered = 4
+  case paint
   case tabbar = 1
   case tabbaritem = 2
   case colourscope = 3
@@ -94,6 +96,10 @@ final class Snapshot {
   var raw: UnsafeMutableRawPointer? { Unmanaged.passUnretained(sideTexts).toOpaque() }
   var all: [UInt32] = []
   var parents: [UInt32: Int64] = [:]
+  var names: [UInt32: String] = [:]
+  var generation: UInt32 = 1
+  var photos: [UInt32: CGFloat] = [:]
+  func name(_ id: UInt32) -> String { names[id] ?? "" }
   var kids: [UInt32: [UInt32]] = [:]
   var tabBarRow: ExactSceneTabBar?
   var itemRows: [UInt32: ExactSceneTabBarItem] = [:]
@@ -105,9 +111,13 @@ final class Snapshot {
   func children(_ id: UInt32) -> [UInt32] { kids[id] ?? [] }
   func inert(_ id: UInt32) -> Bool { inertNodes.contains(id) || barCovered.contains(id) }
   func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool { !inertNodes.contains(id) }
-  func node(_ id: UInt32) -> ExactSceneNode? { ExactSceneNode(node: id, generation: 1) }
+  func node(_ id: UInt32) -> ExactSceneNode? {
+    ExactSceneNode(node: id, generation: id == 5 ? generation : 1)
+  }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
+    case .covered: return photos[id].map { _ in ExactSceneCovered() } as? T
+    case .paint: return photos[id].map { ExactScenePaint(radius: $0) } as? T
     case .tabbar:
       guard let row = tabBarRow, row.node == id else { return nil }
       return row as? T
@@ -126,9 +136,69 @@ func openKeyboardMinY(in host: UIView) -> CGFloat? { keyboardTop }
 var ownerViewport = false
 func usesOwnerViewport(_: SessionView) -> Bool { ownerViewport }
 
+struct ExactSceneCovered { let whole = 1 }
+struct ExactScenePaint { let radius: CGFloat }
+#if REMOTE_TAB_ICONS
+  typealias Radii = [(CGFloat, CGFloat)]
+  func paintRadii(_ p: ExactScenePaint) -> Radii {
+    Array(repeating: (p.radius, p.radius), count: 4)
+  }
+  func roundedBoxPath(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: Radii) -> CGPath
+  {
+    UIBezierPath(roundedRect: CGRect(x: x, y: y, width: w, height: h), cornerRadius: r[0].0).cgPath
+  }
+  final class SceneImageView: UIView { func cancelImage() {} }
+  @MainActor func syncImageLoadSourceHook(
+    _: SessionView, _: UInt32, _: UInt32, _: UInt32, _: String
+  ) {}
+  @MainActor func notifyImageLoadedHook(
+    _ s: SessionView, _: UInt32, _: UInt32, _: UInt32, _: String, _: UIView?
+  ) { s.results.append(true) }
+  @MainActor func notifyImageFailedHook(
+    _ s: SessionView, _: UInt32, _: UInt32, _: UInt32, _: String, _: UIView?
+  ) { s.results.append(false) }
+  final class TabImageLoader {
+    struct Picture {
+      let image: UIImage
+    }
+    struct Load {
+      let url: URL
+      let ticket = UUID()
+      let done: (Result<Picture, Error>) -> Void
+    }
+    var loads: [Load] = []
+    var cancelled: [UUID] = []
+    var cached: Picture?
+    var points: CGFloat = 23
+
+    func load(
+      _ url: URL, pixels: CGSize, fit: UInt32, scale: CGFloat,
+      done: @escaping (Result<Picture, Error>) -> Void
+    ) -> UUID {
+      precondition(
+        fit == 3 && pixels.width == pixels.height
+          && pixels.width == ceil(points * scale), "wrong tab image dimensions")
+      let request = Load(url: url, done: done)
+      loads.append(request)
+      if let cached { done(.success(cached)) }
+      return request.ticket
+    }
+
+    func cancel(_ url: URL, _ ticket: UUID) {
+      precondition(loads.contains { $0.url == url && $0.ticket == ticket })
+      cancelled.append(ticket)
+    }
+  }
+#endif
+
 final class SessionView: UIView {
   var viewportCover = false
   func scheduleViewportUpdate() {}
+  #if REMOTE_TAB_ICONS
+    let imageLoader = TabImageLoader()
+    var results: [Bool] = []
+    func imageFace(_ id: UInt32) {}
+  #endif
   var snapshot: Snapshot?
   var views: [UInt32: UIView] = [:]
   var navigation: [UInt32: UINavigationController] = [:]
