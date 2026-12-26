@@ -1385,6 +1385,7 @@ fn a_finger_lifted_before_the_slop_does_not_move_the_pan() {
 
 mod commit;
 mod dsl;
+mod haptic;
 mod press;
 mod program;
 mod reorder;

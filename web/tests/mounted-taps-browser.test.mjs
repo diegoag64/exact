@@ -888,3 +888,80 @@ for (const [name, outer, clauses] of [
     });
   }, 60000);
 }
+
+test('a page changes the cues of a swipe that is held', async () => {
+  await withPhoto(`component App:
+  state cues = false
+  state log = "-"
+  action toggle:
+    cues = !cues
+  action grade(value: string):
+    log = log + " " + value
+  view:
+    column padding-left=100:
+      box width=300 height=120 testId="card" gesture=(cues ? "swipe(both, knee=64, haptic=both)" : "swipe(both, knee=64, haptic=none)") swipeleft=grade("Again") swiperight=grade("Good"):
+        text "Card"
+      button "Cues" press=toggle
+      text log testId="log"
+`, async page => {
+    await page.evaluate(() => {
+      window.cues = [];
+      Object.defineProperty(navigator, 'vibrate', {value: pattern => { window.cues.push(pattern); return true; }});
+    });
+    const card = page.getByTestId('card');
+    const {x, y} = await card.boundingBox();
+    const to = at => page.mouse.move(x + 150 + at, y + 60);
+    const toggle = async () => { await page.getByRole('button').focus(); await page.keyboard.press('Enter'); };
+    const cues = () => page.evaluate(() => window.cues.splice(0));
+    const settled = () => card.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+    await to(0);
+    await page.mouse.down();
+    await to(5);
+    await to(95);
+    expect(await cues()).toEqual([]);
+    const held = await card.evaluate(el => el.style.translate);
+    await toggle();
+    expect(await cues()).toEqual([]);
+    expect(await card.evaluate(el => el.style.translate)).toBe(held);
+    await to(35);
+    expect(await cues()).toEqual([12]);
+    await page.mouse.up();
+    expect(await page.getByTestId('log').textContent()).toBe('-');
+    await settled();
+    await to(0);
+    await page.mouse.down();
+    await to(-5);
+    await to(-95);
+    await to(-35);
+    expect(await cues()).toEqual([12, 12]);
+    await toggle();
+    await to(-95);
+    expect(await cues()).toEqual([]);
+    await page.mouse.up();
+    expect(await page.getByTestId('log').textContent()).toBe('- Again');
+  });
+}, 60000);
+
+test('a change of cues keeps the place that the same update writes', async () => {
+  await withPhoto(`component App:
+  state cues = false
+  action toggle:
+    cues = !cues
+  view:
+    column padding-left=100:
+      box width=300 height=120 testId="card" translate=(cues ? "40px 0px" : "0px 0px") gesture=(cues ? "swipe(both, knee=64, haptic=both)" : "swipe(both, knee=64, haptic=none)"):
+        text "Card"
+      button "Cues" press=toggle
+`, async page => {
+    const card = page.getByTestId('card');
+    await page.getByRole('button').click();
+    const {x, y} = await card.boundingBox();
+    expect(x).toBe(140);
+    await page.mouse.move(x + 150, y + 60);
+    await page.mouse.down();
+    await page.mouse.move(x + 155, y + 60);
+    await page.mouse.move(x + 175, y + 60);
+    expect((await card.boundingBox()).x).toBe(160);
+    await page.mouse.up();
+  });
+}, 60000);

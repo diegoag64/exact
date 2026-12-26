@@ -120,6 +120,11 @@ impl HybridGestureSession {
             .unwrap_or(0)
     }
 
+    /// Gives the swipes of `node` the cues of `to`, if it differs from `from` in nothing else.
+    pub fn retune(&mut self, node: u64, from: &str, to: &str) -> bool {
+        self.runtime.retune(node, from, to)
+    }
+
     /// Gives the layout width of `node` before a contact begins on it.
     pub fn measure(&mut self, node: u64, width: f64) {
         self.runtime.measure(node, width);

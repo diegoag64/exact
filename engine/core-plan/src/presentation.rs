@@ -950,11 +950,39 @@ pub fn percent_knees(plan: &Plan) -> bool {
 /// The admission key of `cancel-press` in a gesture.
 pub const CANCEL_PRESS: &str = "prop.gesture.cancel-press";
 
+/// The admission key of `haptic` in a gesture.
+pub const SWIPE_HAPTIC: &str = "prop.gesture.haptic";
+
+/// What follows each `option=` in `text`, a gesture or a piece of one.
+fn option_values<'a>(text: &'a str, option: &'a str) -> impl Iterator<Item = &'a str> {
+    text.split(option)
+        .skip(1)
+        .filter_map(|rest| rest.trim_start().strip_prefix('='))
+        .map(str::trim_start)
+}
+
 /// Whether `text` is a gesture, or a piece of one, with `cancel-press=`.
 pub fn cancels_presses(text: &str) -> bool {
-    text.split("cancel-press")
-        .skip(1)
-        .any(|rest| rest.trim_start().starts_with('='))
+    option_values(text, "cancel-press").next().is_some()
+}
+
+/// Whether `text` is a gesture, or a piece of one, with `haptic=`.
+pub fn swipe_haptic(text: &str) -> bool {
+    option_values(text, "haptic").next().is_some()
+}
+
+/// Whether such a text can ask for a cue. `haptic=none` cannot.
+#[cfg(not(exact_core_product))]
+pub(crate) fn swipe_cue(text: &str) -> bool {
+    option_values(text, "haptic").any(|value| {
+        !value
+            .strip_prefix("none")
+            .map(str::trim_start)
+            .is_some_and(|rest| {
+                // A piece can end here. What follows it can only end the word.
+                rest.is_empty() || rest.starts_with([',', ')'])
+            })
+    })
 }
 
 /// The code of a computed dataset after its gesture key.
@@ -1010,11 +1038,15 @@ pub fn may_drag_along(p: &Plan, node: &NodesRow, x: bool) -> bool {
             })
 }
 
-/// Report the site of each gesture with `cancel-press`, or `None` when a gesture that reads a
-/// value can take the option from text elsewhere in the plan.
+/// Report the site of each gesture whose text `has` an option, or `None` when a gesture that
+/// reads a value can take the option from text elsewhere in the plan.
 #[cfg(not(exact_core_product))]
-pub(crate) fn cancel_press_sites(p: &Plan, mut report: impl FnMut(Option<crate::AdmissionSite>)) {
-    if !p.strings.iter().any(cancels_presses) {
+pub(crate) fn gesture_option_sites(
+    p: &Plan,
+    has: fn(&str) -> bool,
+    mut report: impl FnMut(Option<crate::AdmissionSite>),
+) {
+    if !p.strings.iter().any(has) {
         return;
     }
     let (mut named, mut reads) = (false, false);
@@ -1028,14 +1060,13 @@ pub(crate) fn cancel_press_sites(p: &Plan, mut report: impl FnMut(Option<crate::
                 return false;
             }
             if let Some(json) = crate::native_tables::literal_string(p, b.expr) {
-                return gesture_spec(json).is_some_and(|spec| cancels_presses(&spec));
+                return gesture_spec(json).is_some_and(|spec| has(&spec));
             }
             if let Some(spec) = whole_gesture(p, &b) {
-                return cancels_presses(spec);
+                return has(spec);
             }
             reads = true;
-            gesture_code(p, &b)
-                .any(|i| i.op == Opcode::Str && cancels_presses(p.str(StrId(i.args[0] as u32))))
+            gesture_code(p, &b).any(|i| i.op == Opcode::Str && has(p.str(StrId(i.args[0] as u32))))
         });
         if let Some(id) = held {
             named = true;

@@ -202,6 +202,7 @@ fn binding_repair(key: &str) -> Option<&'static str> {
         "style-binding.control-inheritance" => "Give this control a fixed `appearance`.",
         "handlers.event.paste" => "Use `input` or `change` to read the updated field value, including pasted text.",
         exact_core_plan::presentation::CANCEL_PRESS => "Omit `cancel-press`. A drag on this host cancels the press after a few pixels.",
+        exact_core_plan::presentation::SWIPE_HAPTIC => "Omit `haptic` or write `haptic=none`. A swipe on this host plays no cue.",
         "prop.decorations" => "Omit `decorations` to keep the plain editable text on this host. The web and Android paint them in a `textarea` and an `input`, and a standalone iOS app in a `textarea`.",
         "value.SwipeActions" => "Use explicit action buttons on this host. SwipeActions requires iOS or macOS.",
         "node.Audio" => "Omit audio from this entry. Use audio on the web, on Android or in a standalone iOS app. On Android, omit `currentTime`.",

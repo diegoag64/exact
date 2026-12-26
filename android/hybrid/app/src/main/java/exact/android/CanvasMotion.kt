@@ -156,7 +156,7 @@ internal fun SceneState.readMotion(buf: ByteBuffer) {
 }
 
 internal data class MotionBinding(
-    val generation: Int, val spec: String, val kind: Int, val target: Int,
+    val generation: Int, var spec: String, val kind: Int, val target: Int,
     val path: List<Pair<Int, Int>>, val clip: Int,
 ) {
     // A new touch supersedes an outstanding release without changing the registration.

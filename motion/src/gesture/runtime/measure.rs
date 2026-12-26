@@ -49,7 +49,9 @@ impl SingleProgram {
         if let GestureProgram::Single(swipe) = swipe {
             self.bounds = swipe.bounds;
             self.release = swipe.release;
-            self.haptics = swipe.haptics;
+            for (cue, at) in self.haptics.iter_mut().zip(swipe.haptics) {
+                cue.value = at.value;
+            }
         }
     }
 }

@@ -1223,15 +1223,27 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
         a.count(ordinal("node", catalog::NODES, ty as u16), count, true);
     }
     a.count_str("nodes.arm", arm_nodes, true);
-    // The web's page takes the click itself. A portable engine presents no gesture.
+    // The web's page takes the click and plays the cue itself. A portable engine presents no gesture.
     #[cfg(not(any(exact_core_product, exact_core_no_std)))]
-    if host != AdmissionHost::Portable {
-        presentation::cancel_press_sites(p, |at| {
-            if let Some(at) = at {
-                site(at, presentation::CANCEL_PRESS);
-            }
-            a.count_str(presentation::CANCEL_PRESS, 1, true);
-        });
+    {
+        use presentation::{cancels_presses, swipe_cue, swipe_haptic, CANCEL_PRESS, SWIPE_HAPTIC};
+        use AdmissionHost::{AppKit, Gtk, Portable, UIKit};
+        type Has = fn(&str) -> bool;
+        let press = (host != Portable).then_some((CANCEL_PRESS, cancels_presses as Has));
+        let haptic = match host {
+            UIKit => Some((SWIPE_HAPTIC, swipe_haptic as Has)),
+            // A swipe plays no cue here, which is what `haptic=none` asks for.
+            AppKit | Gtk => Some((SWIPE_HAPTIC, swipe_cue as Has)),
+            _ => None,
+        };
+        for (key, has) in press.into_iter().chain(haptic) {
+            presentation::gesture_option_sites(p, has, |at| {
+                if let Some(at) = at {
+                    site(at, key);
+                }
+                a.count_str(key, 1, true);
+            });
+        }
     }
     if !theme::contextual(links) {
         a.count_str("nodes.surface", surface_nodes, true);

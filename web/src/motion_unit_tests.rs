@@ -32,12 +32,13 @@ fn a_recognizer_edit_gets_a_new_wasm_target() -> std::io::Result<()> {
 }
 
 #[test]
-fn a_page_measures_its_elements_or_ends_a_press_at_the_knee_only_when_it_says_so() {
-    for (gesture, measures, cancels) in [
-        ("swipe(both, knee=25%, commit=200)", true, false),
-        ("swipe(both, knee=64, commit=200)", false, false),
-        ("swipe(both, cancel-press=knee)", false, true),
-        ("pan(x)", false, false),
+fn a_page_measures_its_elements_or_keeps_the_rules_of_a_swipe_only_when_it_says_so() {
+    for (gesture, measures, cancels, cues) in [
+        ("swipe(both, knee=25%, commit=200)", true, false, false),
+        ("swipe(both, knee=64, commit=200)", false, false, false),
+        ("swipe(both, cancel-press=knee)", false, true, false),
+        ("swipe(both, haptic=none)", false, false, true),
+        ("pan(x)", false, false, false),
     ] {
         let source =
             format!("component App:\n  view:\n    box gesture=\"{gesture}\" width=\"50%\"\n");
@@ -46,6 +47,7 @@ fn a_page_measures_its_elements_or_ends_a_press_at_the_knee_only_when_it_says_so
         assert!(motion.surface);
         assert_eq!(motion.percent_knee, measures, "{gesture}");
         assert_eq!(motion.cancel_press, cancels, "{gesture}");
+        assert_eq!(motion.swipe_haptic, cues, "{gesture}");
     }
 }
 

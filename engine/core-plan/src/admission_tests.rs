@@ -630,6 +630,47 @@ fn a_native_host_refuses_a_swipe_that_cancels_a_press_at_its_knee() {
     );
 }
 
+#[test]
+fn only_a_host_that_plays_a_swipe_cue_takes_the_choice() {
+    use AdmissionHost::*;
+    let both = r#""swipe(both, haptic=both)""#;
+    let none = r#""swipe(both, haptic = none , knee=64)""#;
+    let bound = r#"(n > 1 ? "swipe(both, haptic=both)" : "swipe(both, haptic=none)")"#;
+    let quiet = r#"(n > 1 ? "swipe(both, haptic=none)" : "swipe(both)")"#;
+    let cut = "`swipe(both, haptic=none${n > 1 ? \", knee=30\" : \"\"})`";
+    let built = "`swipe(both, haptic=${n > 1 ? \"both\" : \"none\"})`";
+    for (gesture, refused) in [
+        (r#""swipe(both)""#, &[][..]),
+        (both, &[UIKit, AppKit, Gtk]),
+        (none, &[UIKit]),
+        (bound, &[UIKit, AppKit, Gtk]),
+        (quiet, &[UIKit]),
+        (cut, &[UIKit]),
+        (built, &[UIKit, AppKit, Gtk]),
+        (r#""swipe(both, haptic=outward)""#, &[UIKit, AppKit, Gtk]),
+    ] {
+        let source =
+            format!("component App:\n  state n = 0\n  view:\n    column gesture={gesture}\n");
+        let plan = contract::compile(&source).unwrap();
+        for host in [Portable, Gtk, UIKit, AppKit, AndroidCanvas, AndroidHybrid] {
+            let mut sites = 0;
+            let gaps = DYNAMIC.admit_on(host, &plan, |at, key| {
+                let named = matches!(at, AdmissionSite::NodeBinding(..));
+                sites += usize::from(named && key == presentation::SWIPE_HAPTIC);
+            });
+            let missing = gaps.unwrap().missing;
+            let count = missing.get(presentation::SWIPE_HAPTIC).copied();
+            let expected = usize::from(refused.contains(&host));
+            let host = host as u8;
+            assert_eq!(
+                (count.unwrap_or(0) as usize, sites),
+                (expected, expected),
+                "{host} {gesture}"
+            );
+        }
+    }
+}
+
 #[cfg(exact_native)]
 #[test]
 fn viewport_fit_can_follow_the_top_route_only_with_valid_results() {
