@@ -24,6 +24,7 @@ exact-apple-auth = { path = "../auth" }
 exact-apple-session = { path = ".." }
 exact-auth-door = { path = "../../auth/door" }
 exact-auth-oauth = { path = "../../auth/oauth" }
+exact-core-engine = { path = "../../engine/core-engine" }
 exact-engine-api = { path = "../../engine/api" }
 exact-plan = { path = "../../plan" }
 exact-scene = { path = "../../scene" }

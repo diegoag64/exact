@@ -415,6 +415,11 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
         }
     }
 
+    /// [`Self::read_landed`] for window `id` alone.
+    pub fn window_read_landed(&self, id: u64) -> bool {
+        matches!(&self.stage, Stage::Inside(started, _) if started.engine.read_landed(id))
+    }
+
     /// No window shows the login that ended any more: answer the calls that changed it, whose
     /// engines nothing else follows from, and open each window on the login that is now
     /// committed.
