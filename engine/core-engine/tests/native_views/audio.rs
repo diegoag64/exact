@@ -258,3 +258,56 @@ fn a_video_floats_by_its_id_and_reports_whatever_it_has_loaded() {
         " enter leave NotAllowedError"
     );
 }
+
+#[test]
+fn an_id_names_each_mounted_element_that_has_it() {
+    let plan = compile_app(
+        r#"{"name":"Player","app":{"id":"org.example.player","name":"Player"}}"#,
+        r#"component App:
+  state shown = true
+  action drop:
+    shown = false
+  view:
+    column:
+      audio "assets/one.mp3" id="note" testId="one"
+      audio "assets/other.mp3" id="notes"
+      if shown:
+        audio "assets/two.mp3" id="note" testId="two"
+      button "Drop" press=drop testId="drop"
+"#,
+    )
+    .unwrap();
+    let host = HostInputs {
+        viewport: Viewport {
+            width: 390.0,
+            height: 844.0,
+            font: 16.0,
+        },
+        platform: Box::new(FixedMeasure),
+        column: StyleColumn::Ios,
+    };
+    let mut links = exact_core_link::dynamic(StyleColumn::Ios);
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
+    let mut engine = CoreEngine::product(plan, 1, host, links).unwrap();
+    engine.open("/").unwrap();
+    let mut snapshot = Snapshot::default();
+    apply_next(&mut engine, &mut snapshot);
+    let [one, two, drop] =
+        ["one", "two", "drop"].map(
+            |id| match engine.sync(Question::Find { test_id: id.into() }) {
+                Ok(Answered::Node(Some(node))) => node,
+                other => panic!("missing {id}: {other:?}"),
+            },
+        );
+    let named = |engine: &CoreEngine, id| {
+        let mut nodes = Vec::new();
+        engine.named_elements(id, |node| nodes.push(node));
+        nodes
+    };
+    assert_eq!(named(&engine, "note"), [one, two]);
+    assert_eq!(named(&engine, "none"), [0; 0]);
+    assert_eq!(engine.post(Event::Press { node: drop }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    apply_next(&mut engine, &mut snapshot);
+    assert_eq!(named(&engine, "note"), [one]);
+}

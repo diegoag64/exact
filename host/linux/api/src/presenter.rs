@@ -63,12 +63,12 @@ pub(super) fn commands(plan: &Plan) -> Commands {
     found
 }
 
-pub(super) fn viewport_only(plan: &Plan) -> bool {
+/// Whether the window itself supplies each source. A surface's record is one of them where
+/// `surfaces` draw its canvases.
+pub(super) fn viewport_only(plan: &Plan, surfaces: bool) -> bool {
+    let mut names = plan.sources.iter().map(|s| plan.str(s.name));
     plan.fetches.is_empty()
-        && plan
-            .sources
-            .iter()
-            .all(|s| plan.str(s.name) == "exactViewport")
+        && names.all(|name| name == "exactViewport" || name == "exactSurface" && surfaces)
 }
 
 pub(super) fn package_protocol(app: &App, plan: &Plan) -> String {
@@ -535,6 +535,7 @@ impl App {
             match plan.str(source.name) {
                 "exactViewport" => viewport = true,
                 "exactPage" => {}
+                "exactSurface" if self.surfaces.is_some() => {}
                 _ => self_contained = false,
             }
         }

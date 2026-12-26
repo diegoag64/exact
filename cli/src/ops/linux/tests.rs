@@ -308,6 +308,34 @@ fn seeded_only_a_package_with_an_iframe_lets_its_app_start_a_sandbox() {
     }
 }
 
+#[test]
+fn seeded_a_package_holds_the_library_of_its_surfaces() {
+    use std::{fs, process::Command};
+    let made = tempfile::tempdir().unwrap();
+    let made = made.path();
+    let manifest = r#"{"app":{"id":"org.example.meter","name":"Meter"}}"#;
+    fs::write(made.join("app.json"), manifest).unwrap();
+    let source = "component App:\n  view:\n    text \"Hello\"\n";
+    fs::write(made.join("app.contract"), source).unwrap();
+    for file in ["app", "app.exact", super::api::surfaces::FILE] {
+        fs::write(made.join(file), file).unwrap();
+    }
+    let (mut app, plan, _) = super::compile(made, false, None).unwrap();
+    for surfaces in [false, true] {
+        app.surfaces = surfaces.then(|| super::api::surfaces::Surfaces {
+            names: ["meter".to_owned()].into(),
+            sha256: String::new(),
+        });
+        let depends = super::debian_dependencies(&app, &plan, false);
+        assert_eq!(depends.contains("libvulkan1"), surfaces);
+        let package = super::debian(made, &app, "1", &depends, &plan).unwrap();
+        let list = Command::new("dpkg-deb").arg("-c").arg(package).output();
+        let list = String::from_utf8(list.unwrap().stdout).unwrap();
+        let held = list.contains("./usr/lib/org.example.meter/surface.so\n");
+        assert_eq!(held, surfaces, "{list}");
+    }
+}
+
 /// Add what a presenter must support to the root container of an app's view.
 fn with(source: &str, extra: &str) -> String {
     let count = "  state probes = 0\n  action probe:\n    probes = probes + 1\n";
@@ -978,6 +1006,7 @@ fn seeded_the_debian_package_has_the_rust_providers() {
         name: "Meter".into(),
         dev: false,
         world: None,
+        surfaces: None,
         regions: None,
         workspace: None,
         binding: None,

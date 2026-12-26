@@ -7296,7 +7296,7 @@
     ["radius.lg", "=grouped-card-radius", "=grouped-card-radius", "=surface-radius", {"px": 12, "guideline": "m3-shape"}, 0],
     ["radius.full", "full", "full", "full", "full", 0]
   ],
-  "_roles": "@ref LLP 1166.000 D1: keys for painted composite roles. Each row: role; memberRoles (a trailing * matches a role prefix) and memberTags (HTML elements); scope (child elements, or descendants belonging to their nearest tablist or menu, as the web's ROVES selector does); axis (both, horizontal, vertical; horizontal arrows mirror the group's computed direction); orientation (aria-orientation=vertical or a host sidebar override makes it vertical); wraps; press (an arrow presses its destination when it moves); ends (Home and End); tabEntry (the checked or selected eligible member, else the first, or null for no stop). Eligibility excludes disabled, aria-disabled=true, inert and unshown members and requires host focusability; the focused member remains the move's origin. Tab entry excludes authored negative tabindex; while a member is focused only it may be the stop, and a focused negative tabindex leaves none.",
+  "_roles": "@ref LLP 1166.000 D1: keys for painted composite roles. Each row: role; memberRoles (a trailing * matches a role prefix) and memberTags (HTML elements); scope (child elements, or descendants belonging to their nearest group, as the web's ROVES selector does); axis (both, horizontal, vertical; horizontal arrows mirror the group's computed direction); orientation (aria-orientation=vertical or a host sidebar override makes it vertical); wraps; press (an arrow presses its destination when it moves); ends (Home and End); tabEntry (the checked or selected eligible member, else the first, or null for no stop). Eligibility excludes disabled, aria-disabled=true, inert and unshown members and requires host focusability; the focused member remains the move's origin. Tab entry excludes authored negative tabindex; while a member is focused only it may be the stop, and a focused negative tabindex leaves none. The members of a grid are the cells of its rows (role row): Left, Right, Home and End stay in the row, Up and Down in the column, and Control with Home or End reaches the first or last cell. A cell that holds controls gives the focus to them. Only the web supplies the keys of toolbar and grid.",
   "roles": [
     {
       "role": "radiogroup",
@@ -7342,6 +7342,42 @@
       "press": false,
       "ends": true,
       "tabEntry": null
+    },
+    {
+      "role": "toolbar",
+      "memberRoles": [
+        "button",
+        "checkbox",
+        "link",
+        "switch"
+      ],
+      "memberTags": [
+        "button",
+        "a[href]"
+      ],
+      "scope": "descendants",
+      "axis": "horizontal",
+      "orientation": true,
+      "wraps": true,
+      "press": false,
+      "ends": true,
+      "tabEntry": null
+    },
+    {
+      "role": "grid",
+      "memberRoles": [
+        "gridcell",
+        "columnheader",
+        "rowheader"
+      ],
+      "memberTags": [],
+      "scope": "descendants",
+      "axis": "both",
+      "orientation": false,
+      "wraps": false,
+      "press": false,
+      "ends": true,
+      "tabEntry": "aria-selected"
     }
   ],
   "_controls": "LLP 1121 D9 (stage 8 C): each native control's parameters a design can set (accent-color, or a colour role it reads) and how each host Exact ships honours one: [control (a `:state` after it: that state's), parameter, ios, macos, web, linux, windows, terminal, android], each host `exact`, `best-effort` (the platform alters it) or `none` (the platform's own stands), `: why` after it saying so. Measured by exact2’s scripts/measure-controls.mjs, recorded with provenance in its docs/control-roles-measured.md, and checked there by scripts/measure-controls.test.mjs (see kernel/ORACLES.md); the compiler's forma-unreachable lint reads it. A new parameter is a role first (LLP 1095 §3).",

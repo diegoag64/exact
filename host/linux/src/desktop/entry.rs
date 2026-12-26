@@ -134,8 +134,18 @@ impl Package {
 pub(super) fn print_protocol(provider: api::Provider) {
     let tray = cfg!(feature = "tray").then_some(api::TRAY);
     let reader = cfg!(feature = "reader").then_some(api::READER);
-    let linked: String = tray.into_iter().chain(reader).collect();
+    let surface = cfg!(feature = "surfaces").then_some(api::surfaces::PART);
+    let linked: String = tray.into_iter().chain(reader).chain(surface).collect();
     println!("{}{linked}", provider.protocol());
+}
+
+/// Checks the library beside the program for `--verify`.
+pub(super) fn check_surfaces(app: &api::App) -> Result<(), String> {
+    let Some(surfaces) = &app.surfaces else {
+        return Ok(());
+    };
+    let app = std::env::current_exe().map_err(|e| e.to_string())?;
+    surfaces.check(&app.with_file_name(api::surfaces::FILE))
 }
 
 pub(super) fn package_for<const MOTION: bool>(
@@ -176,11 +186,15 @@ pub(super) fn package_for<const MOTION: bool>(
             p if p.app_http() => return Ok(Some((Package(bytes), false, entry))),
             #[cfg(feature = "script")]
             p if matches!(p.base(), api::Provider::Script | api::Provider::Documents) => {
-                api::script::decode_window::<MOTION>(&bytes, p).map(drop)?
+                let (app, _) = api::script::decode_window::<MOTION>(&bytes, p)?;
+                check_surfaces(&app)?
             }
             #[cfg(feature = "providers")]
             api::Provider::Providers => return Ok(Some((Package(bytes), false, entry))),
-            _ => Package::read::<MOTION>(&bytes, provider, false, &entry).map(drop)?,
+            _ => {
+                let (app, _) = Package::read::<MOTION>(&bytes, provider, false, &entry)?;
+                check_surfaces(&app)?
+            }
         }
         return Ok(None);
     }

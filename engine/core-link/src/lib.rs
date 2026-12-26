@@ -669,7 +669,6 @@ fn link_product<const EMIT: bool>(
     select(plan::GUARD_CALLS, rotation_calls);
     select(plan::PROPERTY_WORDS, property_words);
     select(plan::LISTS, has("node.List"));
-    select(plan::CENTERED_CAPTION, has("layout.button-text-direction"));
     select(plan::WINDOWS, windows);
     select(
         plan::SCROLL_ACTIONS,

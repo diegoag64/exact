@@ -13,6 +13,7 @@ use exact_core_engine::ExactApp;
 use exact_engine_api::Verdict;
 use exact_origin_start::Collection;
 use exact_plan::collection::{CollectionPlan, SERVED};
+use exact_store_api::Epoch;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::Arc;
@@ -41,7 +42,10 @@ pub struct Of<C> {
 /// call into the home, so it asks for a later pump.
 pub struct Home<E: Reader> {
     app: Arc<ExactApp>,
+    epoch: Epoch,
     windows: BTreeMap<u64, Window<E>>,
+    /// The window whose engine was lent last, its admitted edits not queued yet.
+    lent: Option<u64>,
     /// The window of each admitted edit not yet posted, in the order they were admitted.
     order: VecDeque<u64>,
     /// The partition's head, from its open on.
@@ -111,9 +115,10 @@ impl<E: Reader> Window<E> {
 }
 
 impl<E: Reader> Home<E> {
-    /// A home for the windows of `app` over `plan`'s collection, with none yet. A collection
-    /// that a source serves is refused: its engine stores whole replies, not edits.
-    pub fn new(app: Arc<ExactApp>, plan: &CollectionPlan) -> Result<Self, String> {
+    /// A home for the windows of `app` over `plan`'s collection, with none yet, at the epoch
+    /// of its writer. A collection that a source serves is refused: its engine stores whole
+    /// replies, not edits.
+    pub fn new(app: Arc<ExactApp>, plan: &CollectionPlan, epoch: Epoch) -> Result<Self, String> {
         let declaration = plan.declaration();
         if declaration.authority == SERVED {
             return Err(format!(
@@ -123,7 +128,9 @@ impl<E: Reader> Home<E> {
         }
         Ok(Self {
             app,
+            epoch,
             windows: BTreeMap::new(),
+            lent: None,
             order: VecDeque::new(),
             head: None,
             edits: 0,
@@ -140,7 +147,12 @@ impl<E: Reader> Home<E> {
         })
     }
 
-    /// Add the engine of window `id`, its session in the app, at the writer's epoch.
+    /// The writer's epoch, which every window's engine opens at.
+    pub fn epoch(&self) -> Epoch {
+        self.epoch
+    }
+
+    /// Add the engine of window `id`, its session in the app, at [`Self::epoch`].
     pub fn attach(&mut self, id: u64, engine: E) {
         let window = Window {
             engine,
@@ -162,17 +174,40 @@ impl<E: Reader> Home<E> {
         Some(&window.engine)
     }
 
-    /// Call into the engine of an open window. The edits it admits take their place after
-    /// every edit admitted before, in any window; the host then posts what is released.
-    pub fn enter<T>(&mut self, id: u64, call: impl FnOnce(&mut E) -> T) -> Option<T> {
+    /// The engine of an open window, to call into. The next call of the home queues the edits
+    /// that it admitted, so they take their place after every edit admitted before, in any
+    /// window. The host then posts what is released.
+    pub fn engine(&mut self, id: u64) -> Option<&mut E> {
+        self.returned();
         let window = self.windows.get_mut(&id).filter(|window| !window.closed)?;
-        let answer = call(&mut window.engine);
-        self.admitted(id);
-        Some(answer)
+        self.lent = Some(id);
+        Some(&mut window.engine)
+    }
+
+    /// Call into each open window's engine in turn.
+    pub fn each(&mut self, mut call: impl FnMut(&mut E)) {
+        let ids: Vec<_> = self.windows.keys().copied().collect();
+        for id in ids {
+            self.engine(id).map(&mut call);
+        }
+    }
+
+    /// Queue what the engine lent last admitted.
+    fn returned(&mut self) {
+        if let Some(id) = self.lent.take() {
+            self.admitted(id);
+        }
+    }
+
+    /// The open windows.
+    pub fn windows(&self) -> impl Iterator<Item = u64> + '_ {
+        let open = self.windows.iter().filter(|(_, window)| !window.closed);
+        open.map(|(id, _)| *id)
     }
 
     /// Window `id` closed. Its admitted edits are still saved.
     pub fn close(&mut self, id: u64) {
+        self.returned();
         let Some(window) = self.windows.get_mut(&id).filter(|window| !window.closed) else {
             return;
         };
@@ -352,7 +387,7 @@ impl<E: Reader> Home<E> {
             // Wrapping would take 2^64 edits.
             self.edits += 1;
             let op = OperationId {
-                epoch: edit.op.epoch,
+                epoch: self.epoch,
                 counter: self.edits,
             };
             #[cfg(test)]
@@ -425,6 +460,7 @@ impl<E: Reader> Collection for Home<E> {
     }
 
     fn take_collection_work(&mut self) -> Vec<CollectionWork<Self::Capability>> {
+        self.returned();
         let fenced = self.fenced;
         #[cfg(test)]
         let fenced = fenced && self.seed != tests::Seed::PostsFenced;
@@ -446,6 +482,7 @@ impl<E: Reader> Collection for Home<E> {
         capability: &Self::Capability,
         reply: CollectionReply,
     ) -> Verdict {
+        self.returned();
         let Of { window: id, inner } = capability;
         let id = *id;
         let refused = match &reply {

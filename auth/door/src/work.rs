@@ -8,6 +8,7 @@
 //! reaches the engine
 //! with a fixed sentence, never the carrier's text, which may quote the header it sent.
 use crate::refresh::Resend;
+use crate::windows::{Engines, Windows};
 use crate::{headers, AccountDoor, DoorCapability, Unheld};
 use exact_auth_oauth::AuthError;
 use exact_engine_api::{Engine as _, FailureKind, Reply, Verdict, Work};
@@ -106,7 +107,12 @@ pub(crate) fn scrubbed(kind: FailureKind) -> String {
     .into()
 }
 
-impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'_, B, D> {
+impl<B, D, W> AccountDoor<'_, B, D, W>
+where
+    B: LeasedBackend + 'static,
+    D: StoreDirectory + 'static,
+    W: Windows,
+{
     /// The engine's HTTP work, sealed. A retired engine's work is never handed out, and none
     /// is while another holder has the store's lease.
     pub fn take_work(&mut self) -> Vec<DoorWork> {
@@ -124,23 +130,24 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'_, B,
         work
     }
 
-    /// Take the shown engine's work, which also releases its calls. A request whose header
+    /// Take the shown engines' work, which also releases their calls. A request whose header
     /// carries the login's OAuth credential may be sent again once, after a refresh.
     pub(crate) fn collect_work(&mut self) {
-        let Some(engine) = crate::door::current(&mut self.stage) else {
-            return;
-        };
-        let oauth = engine.sealed_handle(&self.config.auth.access_secret);
-        for work in engine.take_work() {
-            let credentialed = credentialed(&work.headers);
-            let mut capability = self.capability(work.capability.clone(), credentialed);
-            let bearer = oauth.as_ref().is_some_and(|handle| {
-                let mut values = work.headers.iter().map(|(_, value)| value);
-                values.any(|value| value.contains(handle.as_str()))
-            });
-            capability.resend = bearer.then(|| Resend::new(work.clone()));
-            self.work.push(DoorWork { capability, work });
-        }
+        let capability = self.capabilities();
+        let (secret, out) = (&self.config.auth.access_secret, &mut self.work);
+        self.stage.each(|engine| {
+            let oauth = engine.sealed_handle(secret);
+            for work in engine.take_work() {
+                let mut capability =
+                    capability(work.capability.clone(), credentialed(&work.headers));
+                let bearer = oauth.as_ref().is_some_and(|handle| {
+                    let mut values = work.headers.iter().map(|(_, value)| value);
+                    values.any(|value| value.contains(handle.as_str()))
+                });
+                capability.resend = bearer.then(|| Resend::new(work.clone()));
+                out.push(DoorWork { capability, work });
+            }
+        });
     }
 
     /// Send `work` through `send`, its credentials filled now: the OAuth credential the
@@ -185,7 +192,7 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'_, B,
         let oauth = self.config.auth.access_secret.as_str();
         let (grants, controller, backend) = (&self.config.grants, &self.controller, self.backend);
         let (opened, committed) = (self.opened, &self.committed);
-        let Some(engine) = crate::door::current(&mut self.stage) else {
+        let Some(engine) = self.stage.asked(&work.capability.inner) else {
             return Err(Verdict::StaleGeneration);
         };
         let seal = engine.account_seal().unwrap_or_default();

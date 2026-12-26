@@ -413,7 +413,7 @@ component Row:
 == lower-role-keys
 component App:
   view:
-    box role="grid" aria-label="grid"
+    box role="listbox" aria-label="Fruits"
 ---
 == lower-row-delete-button
 type Note = {

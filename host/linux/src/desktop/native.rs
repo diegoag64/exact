@@ -512,7 +512,8 @@ impl Native {
         if !self.same_region(c) {
             return false;
         }
-        let canvas = cfg!(feature = "canvas-trial") && c.kind == Kind::Canvas;
+        let canvas =
+            cfg!(any(feature = "canvas-trial", feature = "surfaces")) && c.kind == Kind::Canvas;
         self.menu == c.menu
             && self.mouse_press == c.meta.mouse_press
             && self.asks_context == layers::asks_context(&c.meta)
@@ -570,6 +571,12 @@ impl Native {
         let mut child = None;
         let fresh = revealed.is_none();
         let widget: Widget = match c.kind {
+            #[cfg(feature = "surfaces")]
+            Kind::Canvas if let Some(drawn) = &c.drawn => {
+                let view = mounts.surfaces.mount(c, drawn, &tx);
+                content = Some(view.clone().upcast());
+                view.upcast()
+            }
             #[cfg(feature = "canvas-trial")]
             Kind::Canvas => {
                 let layer = gtk4::Overlay::new();
@@ -922,6 +929,10 @@ impl Native {
         #[cfg(feature = "reader")]
         if let Some(reader) = &mut self.reader {
             reader.present(c.document.as_deref());
+        }
+        #[cfg(feature = "surfaces")]
+        if let Some(view) = w.downcast_ref::<surface::View>() {
+            view.apply(c);
         }
         w.set_opacity(f64::from(c.meta.opacity.clamp(0., 1.)));
         let use_title = c.name.is_empty() && c.kind != Kind::Field;

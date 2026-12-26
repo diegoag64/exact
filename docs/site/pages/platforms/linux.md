@@ -63,6 +63,8 @@ To [save a small value](../data.md#save-a-small-value) with `persist`, set `app.
 
 Collections, canvas drawers, game trials and signed updates use separate runners that start with the declared value on each launch. With a collection, a language chosen with [`setLocale`](../contract.md#translated-text) lasts for the session. Canvas drawers, game trials and signed updates refuse that command.
 
+An app with [a canvas that its own Rust and shaders draw](../../../../contract/reference/docs/recipes/gpu-module.md#build-for-linux) needs presenters with the `surfaces` feature. `exact build linux` then writes `surface.so` beside `app`; keep the two together.
+
 ## Put an icon in the panel
 
 Write `-exact-menu="status"` on a button to show it as an icon in the desktop's panel instead of in the page:

@@ -16,8 +16,9 @@
 //!    shrinking), symbol removal or failure sends `(0, 0)` against the child's current source to
 //!    clear stale layout width (without sending `(0, 0)` for a nonempty non-symbol image), and
 //!    recycling resets `reportedFace`.
-//! 4. P9: compiling `Button.swift` without `-D IMAGES` emits no `didMoveToWindow` override.
-//! 5. Paired W1 negative controls fail on real UIKit.
+//! 4. A right-to-left button mirrors a left-to-right one, and its chevron points along the line.
+//! 5. P9: compiling `Button.swift` without `-D IMAGES` emits no `didMoveToWindow` override.
+//! 6. Paired W1 negative controls fail on real UIKit.
 
 use exact_apple_tool::simulator::Simulator;
 use std::fs;
@@ -475,6 +476,51 @@ struct ButtonFaceSizeMain {
     host.controlFace(20)
     check(host.flushButtonFaceSizes(), "reused recycled button must report its face again")
 
+    // Case 10: a right-to-left button is the mirror of the same left-to-right one, and its
+    // chevron points along the line.
+    func look(_ rtl: Bool, _ align: UInt32) -> (title: CGRect, symbol: CGRect, right: Bool) {
+      let id: UInt32 = rtl ? 40 : 30
+      let button = (host.views[id] as? SceneButton) ?? SceneButton(type: .system)
+      (button.host, button.tag) = (host, Int(id))
+      host.views[id] = button
+      snap.nodes[id] = ExactSceneNode(
+        node: id, generation: 1, kind: SceneKind.button.rawValue,
+        flags: rtl ? SceneFlag.layoutRtl : 0)
+      snap.childrenMap[id] = [id + 1, id + 2]
+      snap.setSymbol(id + 1, source: "chevron.forward")
+      snap.nodes[id + 2] = ExactSceneNode(
+        node: id + 2, generation: 1, kind: SceneKind.text.rawValue)
+      snap.titles[id + 2] = "Next"
+      snap.faces[id] = ButtonFaceOverride(textAlign: align)
+      host.addSubview(button)
+      host.controlFace(id)
+      button.frame = CGRect(x: 0, y: 0, width: 300, height: 44)
+      button.layoutIfNeeded()
+      let symbol = button.imageView!.frame
+      let format = UIGraphicsImageRendererFormat()
+      (format.scale, format.preferredRange) = (2, .standard)
+      let picture = UIGraphicsImageRenderer(bounds: symbol, format: format).image {
+        button.layer.render(in: $0.cgContext)
+      }.cgImage!
+      let bytes = picture.dataProvider!.data! as Data
+      // The strongest pixel of each row that has ink.
+      let ends = (0..<picture.height).compactMap { y -> Int? in
+        let row = (0..<picture.width).map { bytes[y * picture.bytesPerRow + $0 * 4 + 3] }
+        return row.max()! > 128 ? row.firstIndex(of: row.max()!) : nil
+      }
+      return (button.titleLabel!.frame, symbol, ends[ends.count / 2] > ends[0])
+    }
+    for align in [UInt32(0), 1, 2] {
+      let (ltr, rtl) = (look(false, align), look(true, align))
+      for (a, b) in [(ltr.title, rtl.title), (ltr.symbol, rtl.symbol)] {
+        check(abs(a.minX - (300 - b.maxX)) <= 1, "alignment \(align) is not mirrored: \(a) \(b)")
+      }
+      check(ltr.symbol.maxX <= ltr.title.minX, "the symbol stands before the title")
+      check(ltr.right && !rtl.right, "a chevron points along its line")
+    }
+    let (left, right) = (look(false, 3), look(true, 3))
+    check(abs(left.symbol.minX - right.title.minX) <= 8, "left is left in both directions")
+
     print("PASS: all iOS UIButton whole-face sizing invariants verified")
   }
 }
@@ -692,6 +738,24 @@ fn ios_button_face_sizing_and_w1_negative_controls() -> exact_apple_tool::Result
         !ok && out.contains("removing symbol must flush clearing (0, 0) report"),
         "W1 seed dropping clearing report must fail:\n{out}"
     );
+
+    // W1 seeds: a button without its direction, and a symbol without that of its button.
+    for (name, rule, refusal) in [
+        (
+            "seed_no_direction",
+            "button.semanticContentAttribute = direction",
+            "is not mirrored",
+        ),
+        (
+            "seed_no_symbol_direction",
+            "view.semanticContentAttribute = semanticContentAttribute",
+            "a chevron points along its line",
+        ),
+    ] {
+        assert_eq!(button_src.matches(rule).count(), 1);
+        let (ok, out) = run(name, &button_src.replacen(rule, "", 1), &host_src);
+        assert!(!ok && out.contains(refusal), "{name}:\n{out}");
+    }
 
     // W1 seed 4: omitting the generation match in reportButtonFaceSize lets an off-window clear
     // clobber a recycled node number at a newer generation.

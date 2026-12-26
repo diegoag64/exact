@@ -773,7 +773,7 @@ impl Placement {
             || plan.snapshot_entry != kind
             || plan.app_id != owner.app_id
             || !owner.snapshot_entry.is_empty()
-            || !super::viewport_only(&plan)
+            || !super::viewport_only(&plan, false)
             || plan.resources.iter().any(|r| !viewport(&plan, r))
             || !plan.mutations.is_empty()
             || !plan.modules.is_empty()

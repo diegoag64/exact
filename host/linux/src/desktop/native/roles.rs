@@ -72,6 +72,10 @@ pub(super) fn standalone_image(c: &Control) -> bool {
 }
 
 pub(super) fn role(c: &Control) -> Option<Ar> {
+    #[cfg(feature = "surfaces")]
+    if let Some(drawn) = &c.drawn {
+        return Some(if drawn.holds { Ar::Group } else { Ar::Img });
+    }
     #[cfg(feature = "canvas-trial")]
     if c.kind == Kind::Canvas {
         return Some(Ar::Group);

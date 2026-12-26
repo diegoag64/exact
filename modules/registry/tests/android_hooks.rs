@@ -158,7 +158,11 @@ const SLICES: &[(&str, &str, Android)] = &[
         Served("ExactMediaCamera.kt", &["android.permission.CAMERA"]),
     ),
     ("@exact/media", "video", Refused("only in an iOS app.")),
-    ("@exact/media", "playback", Refused("only in a web app.")),
+    (
+        "@exact/media",
+        "playback",
+        Refused("only in a web or iOS app."),
+    ),
     ("@exact/photos", "picker", Served("ExactPhotos.kt", &[])),
     (
         "@exact/photos",

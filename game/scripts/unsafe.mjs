@@ -30,6 +30,9 @@ export const rules = {
     'exact-game-linux-trial': [
       'trials/linux/src/lib.rs: #[allow(unsafe_code)] mod ffi',
     ],
+    'exact-linux-surface': [
+      'surface/linux/src/lib.rs: #[allow(unsafe_code)] pub mod ffi',
+    ],
     'exact-apple-world': [
       '../apple/world/src/lib.rs: #[allow(unsafe_code)] pub mod ffi',
       '../apple/world/src/clocks.rs: #[cfg(target_vendor = "apple")] #[allow(unsafe_code)] fn continuous_ns() -> u64',
@@ -123,6 +126,7 @@ export const rules = {
     'scenario/src/wasm.rs: drive_exports',
     'audio/web/src/exports.rs: exports',
     '../apple/world/src/lib.rs: world_table',
+    'surface/linux/src/lib.rs: surface_table',
   ],
 };
 

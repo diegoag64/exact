@@ -404,14 +404,13 @@ impl Loader<'_, '_> {
             for (host, name) in [
                 ("android", "Android"),
                 ("web", "The web"),
-                ("linux", "Linux"),
                 ("windows", "Windows"),
             ] {
                 if crate::preflight::selected_targets(&manifest.json, target).contains(&host) {
                     issues.add(
                         "contract-module-target-unsupported",
                         "/surfaces",
-                        format!("{name} does not draw app surfaces yet. Build this app for iOS or macOS, or leave the canvas out."),
+                        format!("{name} does not draw app surfaces yet. Build this app for iOS, macOS or Linux, or leave the canvas out."),
                     );
                 }
             }

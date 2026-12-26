@@ -9,6 +9,8 @@ pub(in crate::desktop) struct Mounts {
     rows: RefCell<Vec<(Target, Widget)>>,
     #[cfg(feature = "reader")]
     pub(in crate::desktop) pages: std::rc::Rc<super::reader::App>,
+    #[cfg(feature = "surfaces")]
+    pub(in crate::desktop) surfaces: super::surface::App,
 }
 
 pub(in crate::desktop) fn plain(c: &Control) -> bool {

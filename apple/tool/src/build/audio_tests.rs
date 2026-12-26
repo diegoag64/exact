@@ -374,6 +374,65 @@ fn a_video_floats_with_the_audio_mode_and_only_then_links_its_window() {
     }
 }
 
+/// An app with one element that reads `playbackLevel` of an id.
+fn level_app(app: &std::path::Path, element: &str, id: &str) -> exact_plan::Plan {
+    use exact_module_schema::local::media::PACKAGE_ID;
+    let entry = app.join("app.contract");
+    let source = format!(
+        r#"use playbackLevel from "{PACKAGE_ID}"
+component App
+  state chosen = "note"
+  resource level = playbackLevel(id={id}) as shape number
+  action other
+    chosen = "song"
+  view
+    column
+      {element}
+      button `${{level}}` press=other
+"#
+    );
+    fs::write(&entry, source).unwrap();
+    let manifest =
+        format!(r#"{{"app":{{"id":"org.exact.note","name":"Note"}},"packages":["{PACKAGE_ID}"]}}"#);
+    fs::write(app.join("app.json"), manifest).unwrap();
+    match contract::compile_path_ported_for_target(&entry, "ios").unwrap() {
+        contract::PortCompiled::Ordinary(plan, _) => plan,
+        _ => panic!("expected an ordinary app"),
+    }
+}
+
+#[test]
+fn a_level_names_a_sound_of_the_app() {
+    let app = tempfile::tempdir().unwrap();
+    let audio = r#"audio "assets/song.mp3""#;
+    let (note, chosen) = (format!("{audio} id=\"note\""), format!("{audio} id=chosen"));
+    for (element, id, heard) in [
+        (&*note, r#""note""#, true),
+        (&note, "chosen", true),
+        (&chosen, r#""note""#, true),
+        (&note, r#""song""#, false),
+        (audio, r#""note""#, false),
+        (audio, "chosen", false),
+        (r#"video "assets/clip.mp4" id="note""#, r#""note""#, false),
+        (r#"text "Note" id="note""#, r#""note""#, false),
+    ] {
+        let plan = level_app(app.path(), element, id);
+        let refusals = crate::admit_ios_plan(&plan, app.path(), false).err();
+        let messages: Vec<_> = refusals.iter().flatten().map(|r| &*r.message).collect();
+        let expected = ["playbackLevel needs a sound. Pass the id of an audio."];
+        assert_eq!(messages, expected[usize::from(heard)..], "{element} {id}");
+    }
+    let plan = level_app(app.path(), &note, r#""note""#);
+    let refusals = crate::admit_ios_plan(&plan, app.path(), true).unwrap_err();
+    assert!(
+        refusals
+            .iter()
+            .any(|r| r.message.contains("playbackLevel from")
+                && r.message.contains("requires a standalone UIKit app")),
+        "{refusals:?}"
+    );
+}
+
 #[test]
 fn only_audio_products_link_the_audio_row_and_player() {
     let dir = tempfile::tempdir().unwrap();
@@ -386,6 +445,11 @@ fn only_audio_products_link_the_audio_row_and_player() {
     let placed =
         contract::compile("component App\n  view\n    audio \"assets/song.mp3\" currentTime=75\n")
             .unwrap();
+    let measured = level_app(
+        dir.path(),
+        "audio \"assets/song.mp3\" id=\"note\"",
+        "\"note\"",
+    );
     let sought = contract::compile("component App\n  action back\n    fastSeek(\"clip\", 3)\n  view\n    column\n      video \"assets/demo.mp4\" id=\"clip\"\n      button \"Back\" press=back\n").unwrap();
     let watched = contract::compile("component App\n  state off = true\n  action halted\n    off = true\n  view\n    video \"assets/demo.mp4\" paused=off pause=halted\n").unwrap();
     let mixed = contract::compile("component App\n  view\n    column\n      audio \"assets/song.mp3\"\n      video \"assets/demo.mp4\" controls=true\n").unwrap();
@@ -394,6 +458,7 @@ fn only_audio_products_link_the_audio_row_and_player() {
         (&audio, true, false, false),
         (&heard, true, false, true),
         (&placed, true, false, true),
+        (&measured, true, false, false),
         (&video, false, true, false),
         (&sought, false, true, false),
         (&watched, false, true, false),
@@ -429,6 +494,10 @@ fn only_audio_products_link_the_audio_row_and_player() {
         assert_eq!(args.iter().any(|a| a.contains("'exact_audio'")), sound);
         let reports = args.iter().any(|a| a.contains("exact_audio_reports"));
         assert_eq!(reports, events || drives);
+        let level = std::ptr::eq(plan, &measured);
+        let read = args.iter().any(|a| a.contains("'exact_audio_level'"));
+        assert_eq!(read, level);
+        assert_eq!(swift.contains("audioLevel = true"), level);
         assert_eq!(swift.contains("audioReports = true"), events);
         assert!(!swift.contains("Ticks = true"));
         assert!(!args.iter().any(|a| a.contains("exact_video_policy")));
@@ -436,6 +505,7 @@ fn only_audio_products_link_the_audio_row_and_player() {
         for (file, linked) in [
             ("Audio", sound),
             ("AudioReports", events),
+            ("AudioLevel", level),
             ("VideoSeek", playback.video_seek),
             ("VideoReports", playback.video_reports),
             ("VideoReportsUIKit", playback.video_reports),

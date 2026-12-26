@@ -62,7 +62,7 @@ fn recovery_is_selected_by_the_group_that_can_lose_its_stop() {
             r#"button "One" tabindex=(gone ? -1 : 0)"#,
             Some(Keys::Roving),
         ),
-        ("toolbar", r#"button "One""#, None),
+        ("toolbar", r#"button "One""#, Some(Keys::Roving)),
         (
             "radiogroup",
             r#"button "One" role="radio""#,
@@ -71,6 +71,11 @@ fn recovery_is_selected_by_the_group_that_can_lose_its_stop() {
         (
             "menu",
             "button \"Open\"\n      button \"Save\"",
+            Some(Keys::Roving),
+        ),
+        (
+            "menu",
+            "select aria-label=\"Kind\":\n        option \"A\" value=\"a\"",
             Some(Keys::Roving),
         ),
         ("group", r#"button "One" disabled=gone tabindex=0"#, None),
@@ -97,12 +102,18 @@ fn recovery_is_selected_by_the_group_that_can_lose_its_stop() {
 }
 
 #[test]
-fn only_a_page_with_a_menu_ships_home_and_end() {
+fn only_a_group_that_takes_home_and_end_ships_them() {
     for (list, keys, ends) in [
         (r#"row role="menu""#, Keys::Roving, true),
         (r#"row role="menu" popover="auto""#, Keys::Menus, true),
         (r#"row role="menu" keydown=remember"#, Keys::Roving, false),
-        (r#"row role="toolbar""#, Keys::Roving, false),
+        (
+            r#"row role="toolbar" keydown=remember"#,
+            Keys::Roving,
+            false,
+        ),
+        (r#"row role="toolbar""#, Keys::Roving, true),
+        (r#"row role="grid""#, Keys::Roving, true),
     ] {
         let compiled = contract::compile(&format!(
             r#"component App:
@@ -131,6 +142,61 @@ fn only_a_page_with_a_menu_ships_home_and_end() {
             assert_eq!(script.contains("enters=i<4&&"), opens, "{list}");
             assert!(!script.contains("/*"), "{list}");
         }
+    }
+}
+
+#[test]
+fn a_toolbar_or_a_grid_without_authored_keys_gets_its_keys() {
+    let toolbar = |body: &str| format!("row role=\"toolbar\":\n        {body}");
+    let grid =
+        |body: &str| format!("column role=\"grid\":\n        row role=\"row\":\n          {body}");
+    let two = "button \"One\"\n        button \"Two\"";
+    for (view, widgets, grids) in [
+        (toolbar(two), true, false),
+        (toolbar("button \"One\"\n        text \"Two\" role=\"button\" press=pick"), true, false),
+        (toolbar("for n in [1, 2] key=n:\n          button `${n}`"), true, false),
+        (toolbar("button \"One\"\n        text \"Two\""), false, false),
+        (toolbar("button \"One\"\n        input type=\"checkbox\" aria-label=\"Two\""), true, false),
+        // The arrows stay with a select and a slider, so one button has nowhere to go.
+        (toolbar("button \"One\"\n        select aria-label=\"Two\":\n          option \"A\" value=\"a\"\n        input type=\"range\" aria-label=\"Three\""), false, false),
+        (toolbar("button \"One\"\n        button \"Two\" keydown=hear"), false, false),
+        (toolbar("button \"One\"\n        button \"Two\"\n        input aria-label=\"Find\" keydown=hear"), true, false),
+        (toolbar(&format!("column keydown=hear:\n          {}", two.replace('\n', "\n  "))), false, false),
+        (toolbar(two).replace("role=", "keydown=hear role="), false, false),
+        (toolbar(two).replace("\"toolbar\"", "\"group\""), false, false),
+        (grid("text \"One\" role=\"gridcell\""), true, true),
+        (grid("text \"One\" role=\"rowheader\" keydown=hear"), false, false),
+        (grid("text \"One\" role=\"gridcell\"").replace("\"grid\"", "\"grid\" keydown=hear"), false, false),
+        (grid("text \"One\" role=\"cell\"").replace("\"grid\"", "\"table\""), false, false),
+    ] {
+        let compiled = contract::compile(&format!(
+            r#"component App:
+  state key = ""
+  action hear(value: string):
+    key = value
+  action pick:
+    key = "press"
+  view:
+    column:
+      {view}
+      row role="radiogroup":
+        button "One" role="radio"
+      text key
+"#
+        ))
+        .unwrap();
+        let plan = Plan::new(&compiled);
+        let selection = select(&plan);
+        let script = selection.script.unwrap();
+        assert_eq!((script.widgets, script.grid), (widgets, grids), "{view}");
+        let marked = (0..plan.nodes.len() as u32)
+            .filter(|&site| selection.marker(site) == Some("data-exact-arrows"));
+        assert_eq!(marked.count(), usize::from(widgets), "{view}");
+        let page = install(script, false);
+        assert_eq!(page.contains("data-exact-arrows"), widgets, "{view}");
+        assert_eq!(page.contains("gridcell"), grids, "{view}");
+        // A line comment would hide the rest of the script, whose lines are joined.
+        assert!(!page.contains("/*") && !page.contains("//"), "{view}");
     }
 }
 
@@ -391,6 +457,8 @@ component Item:
         inert: Default::default(),
         replace: false,
         ends: true,
+        widgets: false,
+        grid: false,
         press: false,
     };
     assert_eq!(script, Some(expected));

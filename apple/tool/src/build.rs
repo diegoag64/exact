@@ -76,7 +76,7 @@ mod sdui;
 mod surface;
 pub use surface::{
     canvas_refusals, drawn_selector, given as given_to_surfaces, has_drawer, hears_surfaces,
-    swift_hooks as surface_swift_hooks,
+    linux_library, swift_hooks as surface_swift_hooks, Given as GivenToSurfaces,
 };
 mod world;
 mod world_target;

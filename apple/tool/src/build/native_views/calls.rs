@@ -15,7 +15,8 @@ void exact_app_modules_take(void *, void *, bool, void (*)(void *, uint64_t, uin
 bool exact_app_modules_live(void *, uint64_t);\n\
 const uint8_t *exact_app_modules_issuer(void *, uint64_t, size_t *);\n\
 bool exact_app_modules_publish(void *, uint64_t, const uint8_t *, size_t, bool *);\n\
-bool exact_app_modules_reply(void *, uint64_t, bool, const uint8_t *, size_t);\n";
+bool exact_app_modules_reply(void *, uint64_t, bool, const uint8_t *, size_t);\n\
+void exact_app_modules_elements(void *, const uint8_t *, size_t, void *, void (*)(void *, uint32_t));\n";
 
 fn record(schema: &ModuleSchema, fields: &[FieldDecl], depth: usize) -> Option<String> {
     let layout = fields

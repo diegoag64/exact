@@ -195,6 +195,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
             (plan.atom_press, "exact_atom_press"),
             (plan.uikit.orientationlock, "exact_orientationlock"),
             (plan.playback.audio, "exact_audio"),
+            (plan.playback.audio_level, "exact_audio_level"),
             (
                 plan.playback.audio_reports || plan.playback.drives_video(),
                 "exact_audio_reports",

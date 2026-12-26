@@ -40,7 +40,7 @@ pub fn run<const MOTION: bool, S: Requests + Default>() -> Result<(), String> {
             .nth(1)
             .is_some_and(|arg| arg == "--verify")
     {
-        return Ok(());
+        return entry::check_surfaces(&app);
     }
     if dev && !app.dev {
         return Err("Use a development build for --dev".into());

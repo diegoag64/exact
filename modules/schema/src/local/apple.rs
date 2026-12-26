@@ -612,19 +612,27 @@ pub fn apple_provider(
         impl FnOnce() -> ModuleSchema,
     ),
 ) -> Result<AppleProvider, AppleAccessError> {
-    let recording = matches!(target, Target::Ios | Target::Macos)
+    let mut recording = matches!(target, Target::Ios | Target::Macos)
         && provider_interface(id) == media::PACKAGE_ID;
     let (schema, folder, mut sources) = if recording {
         let schema = recording_schema(plan, id, media_schema(), target)?;
         let folder = root.join("modules/packages/media/swift");
+        let playback = schema.slice(media::PLAYBACK).is_some();
+        recording = !playback || schema.slices.len() > 1;
         let control =
             target == Target::Ios && release::read_manifest(app)?.get("controls").is_some();
-        let mut sources = vec![folder.join("ExactMedia.swift")];
-        sources.push(folder.join(if control {
-            "ControlProvider.swift"
+        let mut sources = if recording {
+            vec![
+                folder.join("ExactMedia.swift"),
+                folder.join(if control {
+                    "ControlProvider.swift"
+                } else {
+                    "RecordingProvider.swift"
+                }),
+            ]
         } else {
-            "RecordingProvider.swift"
-        }));
+            vec![folder.join("PlaybackProvider.swift")]
+        };
         let audio = schema.slice(media::AUDIO).is_some();
         if audio {
             sources.push(folder.join("Voice.swift"));
@@ -636,11 +644,14 @@ pub fn apple_provider(
             if !audio {
                 sources.push(folder.join("MovieProvider.swift"));
             }
-        } else if !control {
+        } else if recording && !control {
             sources.push(folder.join("AudioProvider.swift"));
         }
-        if !schema.streams.is_empty() {
+        if schema.streams.iter().any(|s| s.name == media::LEVEL) {
             sources.push(folder.join("RecordingLevel.swift"));
+        }
+        if playback {
+            sources.push(folder.join("PlaybackLevel.swift"));
         }
         (schema, folder, sources)
     } else if provider_interface(id) == browser::PACKAGE_ID {

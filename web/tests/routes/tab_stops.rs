@@ -81,6 +81,12 @@ fn tab_stop_publications() {
             "local-recovery",
             include_str!("focus-recovery.contract").into(),
         ),
+        ("local-widgets", include_str!("widgets.contract").into()),
+        ("local-keyed-widgets", KEYED_WIDGETS.into()),
+        (
+            "local-fragment-widgets",
+            KEYED_WIDGETS.replace(" keydown=hear", ""),
+        ),
         ("local-late", LATE.into()),
         ("local-menus", MENUS.into()),
         ("local-static", standalone(8)),
@@ -121,9 +127,10 @@ fn tab_stop_publications() {
                     out: Path::new(&output).join(kind).join(mode),
                     development,
                     fragment: match kind {
-                        "local-fragment" | "local-fragment-live" | "local-fragment-recovery" => {
-                            Some("mount".into())
-                        }
+                        "local-fragment"
+                        | "local-fragment-live"
+                        | "local-fragment-recovery"
+                        | "local-fragment-widgets" => Some("mount".into()),
                         "local-fragment-second" => Some("second".into()),
                         _ => None,
                     },
@@ -299,6 +306,25 @@ component Sort:
       button "Save" press=save
       button "Search" popovertarget="sort" press=search testId="search"
       text key testId="key"
+"#;
+
+const KEYED_WIDGETS: &str = r#"component App:
+  state heard = ""
+  action hear(key: string):
+    heard = key
+  view:
+    main:
+      row role="toolbar" aria-label="Own" keydown=hear:
+        button "One" testId="own-one"
+        button "Two" testId="own-two"
+      column role="grid" aria-label="Own":
+        row role="row":
+          button "A" role="gridcell" keydown=hear testId="own-a"
+          button "B" role="gridcell" testId="own-b"
+      row role="toolbar" aria-label="Supplied":
+        button "Three" testId="three"
+        button "Four" testId="four"
+      text heard testId="heard"
 "#;
 
 const REMOVABLE: &str = r#"component App:

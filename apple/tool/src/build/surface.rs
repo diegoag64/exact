@@ -6,6 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::process::{Command, Stdio};
 
+mod linux;
+pub use linux::library as linux_library;
+
 type Rows = BTreeMap<String, String>;
 
 /// The crate and the path of the type that draws a row, or None for a world's package.
@@ -191,8 +194,8 @@ pub(super) fn shader_file(index: usize) -> String {
 
 /// Compiles the pipelines that each surface declares, and answers their bundles. The program
 /// that does it links the surface's crate, so the crate must build here. `target` is the
-/// name that a world's `bake_shaders` takes, and `crate_dir` holds the world table, which
-/// also includes the app's fonts.
+/// name that a world's `bake_shaders` takes or [`linux::TARGET`], and `crate_dir` holds the
+/// world table, which on Apple platforms also includes the app's fonts.
 pub(super) fn bake(
     root: &Path,
     (rows, given): (&Rows, &Given),
@@ -201,10 +204,12 @@ pub(super) fn bake(
     target: &str,
     crate_dir: &Path,
 ) -> Result<Vec<Vec<u8>>> {
+    let metal = |platform| format!("exact_gpu_manifest::MetalTarget::{platform}");
     let platform = match target {
-        "ios" => "Ios",
-        "ios-sim" => "IosSimulator",
-        _ => "MacOs",
+        "ios" => metal("Ios"),
+        "ios-sim" => metal("IosSimulator"),
+        linux::TARGET => linux::shaders(),
+        _ => metal("MacOs"),
     };
     let mut crates = BTreeMap::<&str, Vec<(usize, &str, &str)>>::new();
     for (index, (name, row)) in rows.iter().enumerate() {
@@ -228,6 +233,11 @@ pub(super) fn bake(
             ("exact-gpu-manifest", engine.join("gpu/manifest")),
         ] {
             dependencies.insert(name.into(), path_dependency(&path));
+        }
+        if target == linux::TARGET {
+            let bake = dependencies["exact-gpu-bake"].as_table_mut();
+            let features = vec!["vulkan"].into();
+            bake.expect("a table").insert("features".into(), features);
         }
         let mut package = path_dependency(dir);
         let fields = package.as_table_mut().expect("a table");
@@ -267,7 +277,7 @@ pub(super) fn bake(
                 .flatten()
                 .map(|call| format!("&{call:?}, "))
                 .collect();
-            writeln!(source, "        ({file:?}, exact_gpu_bake::bake_surface::<{path}>({name:?}, {krate:?}, exact_gpu_manifest::MetalTarget::{platform}, &[{calls}])),").unwrap();
+            writeln!(source, "        ({file:?}, exact_gpu_bake::bake_surface::<{path}>({name:?}, {krate:?}, {platform}, &[{calls}])),").unwrap();
         }
         source.push_str("    ])\n}\n");
         let program = crate_dir.join(format!("bake-{krate}"));
@@ -278,7 +288,7 @@ pub(super) fn bake(
         if let Some(lock) = lock.filter(|_| !program.join("Cargo.lock").exists()) {
             fs::copy(lock, program.join("Cargo.lock"))?;
         }
-        let output = Command::new("cargo")
+        let output = cargo(root)?
             .args(["run", "--quiet", "--manifest-path"])
             .arg(program.join("Cargo.toml"))
             .env("CARGO_TARGET_DIR", crate_dir.join("bake-target"))
@@ -299,6 +309,20 @@ pub(super) fn bake(
         }
     }
     Ok(bundles)
+}
+
+/// Cargo with the Rust version of Exact, whose crates a surface links. The app can be in a folder
+/// where another version is the default.
+fn cargo(root: &Path) -> Result<Command> {
+    let mut cargo = Command::new("cargo");
+    if std::env::var_os("RUSTUP_TOOLCHAIN").is_none() {
+        let pin = fs::read_to_string(root.join("rust-toolchain.toml"))?;
+        let pin: toml::Value = toml::from_str(&pin).map_err(|e| e.to_string())?;
+        if let Some(channel) = pin["toolchain"]["channel"].as_str() {
+            cargo.env("RUSTUP_TOOLCHAIN", channel);
+        }
+    }
+    Ok(cargo)
 }
 
 fn path_dependency(path: &Path) -> toml::Value {

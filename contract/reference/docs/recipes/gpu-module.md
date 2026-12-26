@@ -4,10 +4,10 @@ An app can draw a `canvas` in Rust with its own WGSL shaders: a meter, a wavefor
 terminal. You write a type that implements `Surface` and name it in `app.json`. The build
 compiles the shaders and links the type into the app.
 
-macOS and
+macOS, [Linux](#build-for-linux) and
 [standalone iOS builds](../../../../docs/site/pages/platforms/ios.md#build-a-standalone-simulator-app)
-have this today. `exact check` refuses `surfaces` for Android, the web,
-Linux and Windows. The trait may still change until an example terminal is built on it.
+have this today. `exact check` refuses `surfaces` for Android, the web and Windows. The trait may
+still change until an example terminal is built on it.
 
 For a game with a simulation, use `worlds` and the [game guide](../../../../game/GUIDE.md).
 
@@ -126,6 +126,31 @@ because `exact dev ios` and `exact build ios` use a host that cannot link your c
 cargo run --locked -p exact-apple-tool --bin exact-apple-tool -- build simulator core development --app ../meter/app.contract
 ```
 
+### Build for Linux
+
+Linux needs a presenter with the `surfaces` feature. Install it from your
+Exact checkout, with the other features that [your apps use](../../../../docs/site/pages/platforms/linux.md#install-the-tools):
+
+```sh
+cargo install --locked --profile linux --path host/linux --features local,sends,commands,script-http,surfaces,wayland-desktop --bins
+```
+
+The build checks your shaders with `spirv-val` of SPIRV-Tools 2025.1. Put it on the `PATH` or its path in
+`EXACT_SPIRV_VAL`. On Ubuntu 24.04, this installs that version for one shell, from your Exact checkout:
+
+```sh
+eval "$(bun gpu/scripts/vulkan-environment.mjs)"
+```
+
+Then run `exact check linux` and `exact build linux` in the app's folder. Start the app from another
+shell, because that one uses a software driver. The build writes your crate and its shaders to
+`surface.so`. Keep that file beside `app` when you copy the app; the package that `--release` writes
+holds it already.
+
+The app draws with Vulkan 1.3 in a GTK window. An app with a collection, an account, Rust packages or
+queries, live activities, build facts, signed updates, server regions or a game cannot have such a
+canvas on Linux. `exact dev linux` builds the crate too, and starts the app again after an edit to it.
+
 ## When each method runs
 
 | Item | When |
@@ -149,7 +174,7 @@ All methods run on the surface's own thread. The state lives as long as the `can
 including while it is hidden, and nothing saves it.
 
 An `Err` ends the surface and leaves the rest of the app running. The reason goes to the action
-that `error=` names on the `canvas`, to the system log on iOS and to standard error on macOS:
+that `error=` names on the `canvas`, to the system log on iOS and to standard error on macOS and Linux:
 
 ```text
 canvas surface=meter(level=level) message=heard error=failed width=320 height=48
@@ -243,6 +268,7 @@ in its colours.
 - **Font:** set `grid.family`, `grid.size` in points and `grid.weight`. The family is `ui-monospace`,
   `system-ui`, the name of a [`font` declaration](../../../../docs/site/pages/styles.md#bundled-fonts)
   in your Contract, or a font that the device has. A name that is none of these draws in `system-ui`.
+  Linux does not load the files of `font` declarations yet, so such a name needs an installed font there.
 - **Bold and italic:** a family that has no such face draws them in the nearest one, so declare a file
   for each style that your text uses:
 
@@ -301,6 +327,8 @@ sides, and `auto` both.
 
 A screen reader reads the canvas's `aria-label`, then the text that you gave last with
 `cx.describe("Level 40 %")`.
+
+On Linux, the screen reader reads both when the canvas has no elements inside it.
 
 Mount one of these canvases at a time. Two at once have not been measured.
 

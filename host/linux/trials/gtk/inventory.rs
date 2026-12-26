@@ -288,6 +288,7 @@ mod trial {
         let plan = contract::compile(source).map_err(error)?;
         let app = exact_linux_api::App {
             world: None,
+            surfaces: None,
             regions: None,
             name: if name == "studio" {
                 "Studio trial"

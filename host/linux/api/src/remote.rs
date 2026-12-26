@@ -33,6 +33,7 @@ pub fn web_link(value: &str) -> bool {
 // Reserve host facts before matching operations. A URL cannot claim the
 // same slot and a second slot cannot masquerade as the same source.
 pub(crate) fn window_sources(
+    app: &App,
     plan: &Plan,
     provider: Provider,
 ) -> Result<std::collections::BTreeSet<usize>, String> {
@@ -49,6 +50,9 @@ pub(crate) fn window_sources(
             }
             ids.insert(id);
         }
+        if name == "exactSurface" && app.surfaces.is_some() {
+            ids.insert(id);
+        }
     }
     Ok(ids)
 }
@@ -57,7 +61,7 @@ pub(crate) fn network(app: &App, plan: &Plan) -> Result<(), String> {
     if app.provider(plan).submits() && plan.app_id != app.id {
         return Err("use the declared app id for Linux submissions".into());
     }
-    let mut sources = window_sources(plan, app.provider(plan))?;
+    let mut sources = window_sources(app, plan, app.provider(plan))?;
     for call in plan.modules.iter() {
         if call.source.0 as usize >= plan.sources.len() || !sources.insert(call.source.0 as usize) {
             return Err("each Linux module operation needs its own source".into());

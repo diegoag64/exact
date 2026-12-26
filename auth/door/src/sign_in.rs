@@ -21,6 +21,7 @@
 //! callback, and the endpoint's answer when it answered, so the next `exactSignIn` sends the
 //! exchange again, or commits the kept answer without redeeming the code twice.
 use crate::shared::Logins;
+use crate::windows::Windows;
 use crate::{AccountDoor, Committed, DoorCapability, Unheld};
 use exact_auth_oauth::{
     AuthError, AuthOutcome, LoginStep, PendingAuthRequest, TokenResponse, TokenTransport,
@@ -183,7 +184,12 @@ pub(crate) struct Attempt {
     request: Option<(Url, String)>,
 }
 
-impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'_, B, D> {
+impl<B, D, W> AccountDoor<'_, B, D, W>
+where
+    B: LeasedBackend + 'static,
+    D: StoreDirectory + 'static,
+    W: Windows,
+{
     /// The sign-in steps waiting for the host.
     /// None is handed out while another holder has the store's lease.
     pub fn take_sign_in(&mut self) -> Vec<SignInWork> {

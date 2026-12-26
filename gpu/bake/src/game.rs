@@ -19,6 +19,21 @@ pub enum GameTarget {
     Vulkan(crate::SpirvValidator),
     Platform(&'static dyn crate::ShaderPlatform),
 }
+impl From<MetalTarget> for GameTarget {
+    fn from(target: MetalTarget) -> Self {
+        Self::Metal(target, MetalMathMode::DefaultFast)
+    }
+}
+/// SPIR-V that the `spirv-val` at this path has validated.
+#[cfg(feature = "vulkan")]
+pub struct Spirv<'a>(pub &'a str);
+#[cfg(feature = "vulkan")]
+impl TryFrom<Spirv<'_>> for GameTarget {
+    type Error = String;
+    fn try_from(tool: Spirv<'_>) -> Result<Self, String> {
+        crate::SpirvValidator::open(tool.0).map(Self::Vulkan)
+    }
+}
 
 struct Module<'a> {
     wgsl: &'a str,

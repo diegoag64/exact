@@ -29,7 +29,6 @@ pub(super) struct CheckedBinding {
     /// The list names a value that only a drawing has.
     pub(super) svg_transition: bool,
     pub(super) percent_block_offset: bool,
-    pub(super) written: bool,
     pub(super) node_check: bool,
     pub(super) refused_layout: bool,
     pub(super) refused_axis: Option<&'static str>,
@@ -69,12 +68,11 @@ impl BoxCache {
         }
         let kind_bits = u8::from(kind.text)
             | (u8::from(kind.button) << 1)
-            | (u8::from(kind.button_box) << 2)
-            | (u8::from(kind.control) << 3)
-            | (u8::from(kind.field) << 4)
-            | (u8::from(kind.image) << 5)
-            | (u8::from(kind.metadata) << 6)
-            | (u8::from(kind.image && direct_child) << 7);
+            | (u8::from(kind.control) << 2)
+            | (u8::from(kind.field) << 3)
+            | (u8::from(kind.image) << 4)
+            | (u8::from(kind.metadata) << 5)
+            | (u8::from(kind.image && direct_child) << 6);
         let h = sig.iter().fold(u64::from(kind_bits), |h, &id| {
             (h ^ u64::from(id)).wrapping_mul(0xbf58_476d_1ce4_e5b9)
         });

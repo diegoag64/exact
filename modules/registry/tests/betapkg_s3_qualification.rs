@@ -178,7 +178,7 @@ const SLICE3_SPECS: &[BetaSlice3Spec] = &[
         kotlin_package: "exact.modules.exact_media",
         kotlin_interface: None,
         rust_native_rel: "src/native.rs",
-        swift_rel: None,
+        swift_rel: Some("swift/PlaybackLevel.swift"),
         kotlin_rel: None,
         web_rel: Some("web/playback.mjs"),
         web_test_rel: "web/playback.test.mjs",
@@ -522,18 +522,8 @@ fn build_impl_inputs(
                     spec.package_id, spec.slice
                 )
             });
-            let swift_protocol = spec.swift_protocol.unwrap_or_else(|| {
-                panic!(
-                    "missing Swift protocol for {}:{}",
-                    spec.package_id, spec.slice
-                )
-            });
             let swift_bytes = read_non_empty(&pkg_dir.join(swift_rel));
             let swift_src = String::from_utf8(swift_bytes.clone()).unwrap();
-            assert!(
-                swift_src.contains(swift_protocol),
-                "{swift_rel} must conform to generated {swift_protocol}"
-            );
             inputs.impl_files.insert(swift_rel.into(), swift_bytes);
             let shared: &[&str] = match swift_rel {
                 "swift/Voice.swift" => &[
@@ -548,6 +538,7 @@ fn build_impl_inputs(
                     "swift/Movie.swift",
                     "swift/MovieProvider.swift",
                 ],
+                "swift/PlaybackLevel.swift" => &["swift/PlaybackProvider.swift"],
                 _ => &[],
             };
             for &file in shared {
@@ -556,7 +547,14 @@ fn build_impl_inputs(
                     .insert(file.into(), read_non_empty(&pkg_dir.join(file)));
             }
             let gen = generate_swift6(schema, spec.slice, "ExactModules").unwrap();
-            assert!(gen.content.contains(swift_protocol));
+            // An app calls an adapter without a protocol by its generated bindings.
+            if let Some(protocol) = spec.swift_protocol {
+                assert!(
+                    swift_src.contains(protocol),
+                    "{swift_rel} must conform to generated {protocol}"
+                );
+                assert!(gen.content.contains(protocol));
+            }
             inputs
                 .generated_bindings
                 .insert(gen.relative_path, gen.content.into_bytes());
@@ -1256,17 +1254,20 @@ fn betapkg_slice3_hostless_digests_parity_codegen_and_honest_declared_only_gate(
 
     assert_eq!(
         required_cells.len(),
-        21,
+        22,
         "supported Slice 3 cells derived from HostSupportTable"
     );
-    assert_eq!(
-        required_cells
-            .iter()
-            .filter(|c| c.package_id == "@exact/media" && c.slice == "video")
+    for (slice, targets) in [
+        ("video", &[Target::Ios][..]),
+        ("playback", &[Target::Ios, Target::Web]),
+    ] {
+        let cells = required_cells.iter();
+        let served: Vec<_> = cells
+            .filter(|c| c.package_id == "@exact/media" && c.slice == slice)
             .map(|c| c.target)
-            .collect::<Vec<_>>(),
-        [Target::Ios]
-    );
+            .collect();
+        assert_eq!(served, targets, "{slice}");
+    }
 
     // Explicitly assert `@exact/sign-in:google` is present on all 3 targets (iOS, Android, Web).
     for expected_target in BETA_TARGETS {

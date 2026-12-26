@@ -570,7 +570,7 @@ fn and<S: AsRef<str>>(names: &[S]) -> String {
     }
 }
 
-fn host_name(host: &str) -> &str {
+pub(crate) fn host_name(host: &str) -> &str {
     match host {
         "ios" => "iOS",
         "macos" => "macOS",

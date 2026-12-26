@@ -137,10 +137,10 @@ class ShortcutsTest {
         pressed.clear()
     }
 
-    private fun show(open: Int, closedby: Int = 2) {
+    private fun show(open: Int, closedby: Int = 2, kind: Int = 1) {
         val tail = ByteBuffer.allocate(128).order(ByteOrder.LITTLE_ENDIAN)
         tail.putInt(ExactDialogHost.DIALOG_TAIL_MAGIC).putInt(1).putInt(10).putInt(0)
-        tail.put(1).put(1).put(closedby.toByte()).put(open.toByte()).put(GRABBER_AUTO.toByte()).putInt(0)
+        tail.put(kind.toByte()).put(1).put(closedby.toByte()).put(open.toByte()).put(GRABBER_AUTO.toByte()).putInt(0)
         repeat(4) { tail.putInt(0) }
         if (open != 0) tail.putInt(1).putInt(10) else tail.putInt(0)
         tail.flip()
@@ -276,8 +276,9 @@ class ShortcutsTest {
         show(open = 1)
         val window = dialogs.topWindow()!!
         assertTrue("an arrow key would be spent on the focus", window.currentFocus is ExactCanvasView)
-        fun dialog(key: Int, meta: Int = 0) =
-            window.callback.dispatchKeyEvent(KeyEvent(1, 1, ACTION_DOWN, key, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0))
+        fun dialog(key: Int, meta: Int = 0) = dialogs.topWindow()!!.callback.dispatchKeyEvent(
+            KeyEvent(1, 1, ACTION_DOWN, key, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0),
+        )
         assertTrue(dialog(KEYCODE_S, CTRL) && dialog(KEYCODE_DPAD_LEFT))
         expect("the button of the dialog", 11, 11)
         assertFalse(dialog(KEYCODE_DPAD_RIGHT))
@@ -286,16 +287,23 @@ class ShortcutsTest {
         dialog(KEYCODE_DPAD_RIGHT)
         dialog(KEYCODE_S, CTRL)
         expect("the page behind a popover has the keys that the popover leaves", 4, 11)
+        show(open = 0)
+        show(open = 1, kind = 0)
+        dialog(KEYCODE_S, CTRL)
+        expect("the button of an alert", 11)
     }
 
     @Test fun escapeClosesWhatIsInFront() {
+        fun closed(): Int {
+            CountDownLatch(1).run { owner.post(::countDown); await() }
+            return closes.get()
+        }
         fun escape(vararg actions: Int, meta: Int = 0): Int {
-            val before = closes.get()
+            val before = closed()
             for (action in actions) dialogs.topWindow()!!.callback.dispatchKeyEvent(
                 KeyEvent(1, 1, action, KEYCODE_ESCAPE, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0),
             )
-            CountDownLatch(1).run { owner.post(::countDown); await() }
-            return closes.get() - before
+            return closed() - before
         }
         for (open in 1..2) {
             show(open)

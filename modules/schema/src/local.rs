@@ -989,7 +989,11 @@ pub fn standalone_apple_calls(plan: &exact_plan::Plan) -> impl Iterator<Item = (
             | passkeys::PACKAGE_ID
             | scanner::PACKAGE_ID
             | translation::PACKAGE_ID => Some((name, id)),
-            media::PACKAGE_ID if media::VIDEO_CALLS.contains(&name) => Some((name, id)),
+            media::PACKAGE_ID
+                if media::VIDEO_CALLS.contains(&name) || name == media::PLAYBACK_LEVEL =>
+            {
+                Some((name, id))
+            }
             _ => None,
         }
     })
@@ -1041,6 +1045,7 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
         (media::PACKAGE_ID, media::VIDEO, name) => {
             target == "ios" && media::VIDEO_CALLS.contains(&name)
         }
+        (media::PACKAGE_ID, media::PLAYBACK, media::PLAYBACK_LEVEL) => target == "ios",
         (media::PACKAGE_ID, media::AUDIO, media::START | media::STOP | media::LEVEL)
         | (browser::PACKAGE_ID, browser::CORE, browser::OPEN)
         | (device::PACKAGE_ID, device::CORE, _)
@@ -1253,6 +1258,7 @@ pub fn recording_schema(
         vec![(media::AUDIO, &[media::START, media::STOP, media::LEVEL])];
     if target == Target::Ios {
         allowed.push((media::VIDEO, media::VIDEO_CALLS));
+        allowed.push((media::PLAYBACK, &[media::PLAYBACK_LEVEL]));
     }
     linked_slice(
         plan,

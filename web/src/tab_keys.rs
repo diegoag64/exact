@@ -3,13 +3,15 @@ use crate::control::Inert;
 use crate::events::Template;
 use crate::{expr, plan::Plan, projection::props};
 use exact_kernel_style::{NodeType, PropId, RoleAxis, ROLE_KEYS};
-use exact_plan::{ArmsId, NodesId};
+use exact_plan::{ArmsId, NodesId, NodesRow};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Selection {
     pub(crate) script: Option<Script>,
     pub(crate) authored: BTreeSet<u32>,
+    /// The toolbars and grids whose keys Exact supplies.
+    supplied: BTreeSet<u32>,
     guarded_openers: BTreeSet<u32>,
 }
 
@@ -33,8 +35,12 @@ pub(crate) struct Script {
     pub(crate) inert: Inert,
     /// A tab can replace another in its list. The one that names the same panel keeps the stop.
     pub(crate) replace: bool,
-    /// The page has a menu with roving focus, so Home and End move in it.
+    /// The page has a menu with roving focus, a supplied toolbar or a grid, so Home and End
+    /// move in it.
     pub(crate) ends: bool,
+    /// Exact supplies the keys of a toolbar or a grid.
+    pub(crate) widgets: bool,
+    pub(crate) grid: bool,
 }
 
 impl Selection {
@@ -64,6 +70,8 @@ impl Selection {
             Some("data-exact-key")
         } else if self.guarded_openers.contains(&site) {
             Some("data-exact-keyup")
+        } else if self.supplied.contains(&site) {
+            Some("data-exact-arrows")
         } else {
             None
         }
@@ -139,6 +147,33 @@ struct Owner {
     in_fieldset: bool,
 }
 
+struct Member {
+    site: usize,
+    roles: BTreeSet<String>,
+    handles_keys: bool,
+    focusable: bool,
+    button: bool,
+    /// Arrows can reach it in a toolbar or a grid.
+    stop: bool,
+}
+
+fn grid_cell(plan: &Plan, site: usize, roles: &BTreeSet<String>) -> bool {
+    let row = ROLE_KEYS.iter().find(|row| row.role == "grid");
+    row.is_some_and(|row| row.member_roles.iter().any(|role| roles.contains(*role)))
+        || matches!(
+            props::direct(plan, site, PropId::SemanticTag),
+            Some("td" | "th")
+        )
+}
+
+/// Whether a control uses the arrows itself or takes no focus, as a select, a slider or a
+/// progress bar does. A toolbar passes these over, as `widgets` in `tab-recovery.js` does.
+fn own_arrows(plan: &Plan, site: usize, node: &NodesRow) -> bool {
+    node.node_type == NodeType::Control as u8
+        && props::direct(plan, site, PropId::Type)
+            .is_some_and(|kind| !matches!(kind, "button" | "checkbox"))
+}
+
 pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Selection {
     if !crate::plan::has_prop(plan.bindings.iter(), PropId::AccessibilityRole)
         && !crate::plan::has_prop(plan.bindings.iter(), PropId::AccessibilityElementsHidden)
@@ -152,6 +187,10 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
     let mut automatic = BTreeSet::new();
     let mut keyup_sites = BTreeSet::new();
     let mut authored = BTreeSet::new();
+    // The toolbars and grids whose keys the app writes.
+    let mut keyed = BTreeSet::new();
+    let mut supplied = BTreeSet::new();
+    let mut seen_toolbars = BTreeSet::new();
     for &(id, arm) in expr::constant_guards(plan) {
         arms.entry(id).or_insert(arm);
     }
@@ -162,9 +201,7 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
         let button = node.node_type == NodeType::Control as u8
             || node.node_type == NodeType::Pressable as u8;
         let focusable = crate::active::focusable(plan, id, &node);
-        if (!focusable && !props::has_prop(plan, id, PropId::AccessibilityRole))
-            || !crate::regions::included(&guarded, node.parent, node.arm)
-        {
+        if !crate::regions::included(&guarded, node.parent, node.arm) {
             continue;
         }
         let roles = values(&guarded, id, PropId::AccessibilityRole);
@@ -193,17 +230,36 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
         {
             automatic.insert(id as u32);
         }
-        if roles
-            .iter()
-            .any(|r| r == "toolbar" || ROLE_KEYS.iter().any(|k| k.role == r))
+        if ROLE_KEYS.iter().any(|k| roles.contains(k.role))
+            && !(handles_keys && roles.contains("grid"))
         {
-            if handles_keys && !roles.contains("toolbar") {
-                authored.insert(id as u32);
+            if handles_keys {
+                let own = if roles.contains("toolbar") {
+                    &mut keyed
+                } else {
+                    &mut authored
+                };
+                own.insert(id as u32);
             }
             lists.insert(id as u32, roles);
-        } else if focusable {
-            members.push((id, roles, handles_keys, button));
+        } else {
+            let stop = button && !own_arrows(plan, id, &node)
+                || crate::press_keys::widget(plan, &node)
+                || grid_cell(plan, id, &roles);
+            if focusable || stop || handles_keys {
+                members.push(Member {
+                    site: id,
+                    roles,
+                    handles_keys,
+                    focusable,
+                    button,
+                    stop,
+                });
+            }
         }
+    }
+    if !(lists.values()).any(|r| r.contains("toolbar") || r.contains("grid")) {
+        members.retain(|member| member.focusable);
     }
     let controls_panel = |site| {
         !panel_sites.is_empty()
@@ -257,7 +313,14 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
     let mut seen_menus = BTreeSet::new();
     let mut paths = Vec::new();
     let mut owners = Vec::new();
-    for (id, roles, handles_keys, button) in members {
+    for member in members {
+        let Member {
+            site: id,
+            roles,
+            handles_keys,
+            button,
+            ..
+        } = member;
         let has = |prop| props::binding(plan, id, prop).is_some();
         let indexed = has(PropId::TabIndex);
         let node = plan.node(NodesId(id as u32));
@@ -271,7 +334,10 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
             node.parent,
             node.arm,
             MemberPath {
-                owned: !button,
+                // A field keeps its own keys.
+                owned: !(button
+                    || member.stop
+                    || handles_keys && node.node_type != NodeType::TextInput as u8),
                 ..Default::default()
             },
         ));
@@ -291,7 +357,9 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
                 }
                 // Only the nearest group owns the keys. Every surrounding menu holds focus.
                 if let Some(groups) = lists.get(&parent.0) {
-                    held.insert(parent.0);
+                    if member.focusable {
+                        held.insert(parent.0);
+                    }
                     if !path.owned {
                         let replaceable = path.varying || arm != plan.node(parent).arm;
                         path.owners.push(owners.len());
@@ -342,10 +410,22 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
             let parent = owner.site;
             let groups = &lists[&parent.0];
             let changing = changing || owner.changing;
+            let (toolbar, grid) = (groups.contains("toolbar"), groups.contains("grid"));
+            if handles_keys && (toolbar || grid) {
+                keyed.insert(parent.0);
+            } else if member.stop
+                && (grid || toolbar && (owner.replaceable || !seen_toolbars.insert(parent.0)))
+            {
+                supplied.insert(parent.0);
+            }
+            fieldset |= owner.in_fieldset && (button || toolbar || grid);
+            // The browser moves focus between the buttons and links of other groups.
+            if !button {
+                continue;
+            }
             let tab = groups.contains("tablist") && roles.contains("tab");
             let radio = groups.contains("radiogroup") && roles.contains("radio");
             let menu = groups.contains("menu");
-            fieldset |= owner.in_fieldset;
             if handles_keys && (tab || radio || menu) {
                 authored.insert(parent.0);
             }
@@ -353,24 +433,23 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
                 replacing.insert(parent.0);
             }
             let several = menu && !seen_menus.insert(parent.0);
-            if (tab || menu) && changing
-                || radio
-                || groups.contains("toolbar") && indexed
-                || several
-            {
+            if (tab || menu) && changing || radio || toolbar && indexed || several {
                 roving.insert(parent.0);
             } else if tab && controls_panel(id) {
                 panels.insert(parent.0);
             }
         }
     }
-    let (mut keys, mut ends) = (None, false);
+    let supplied = &supplied - &keyed;
+    let widgets = !supplied.is_empty();
+    let grid = supplied.iter().any(|id| lists[id].contains("grid"));
+    let (mut keys, mut ends) = (None, widgets);
     let menu = !automatic.is_disjoint(&held);
     for (id, groups) in lists {
         if authored.contains(&id) {
             continue;
         }
-        if roving.contains(&id) {
+        if roving.contains(&id) || supplied.contains(&id) {
             keys = Some(Keys::Roving);
             ends |= groups.contains("menu");
         } else if panels.contains(&id) && keys != Some(Keys::Roving) {
@@ -398,11 +477,14 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
         inert: Inert::for_plan(plan),
         replace: !replacing.is_subset(&authored),
         ends,
+        widgets,
+        grid,
         press,
     });
     Selection {
         script,
         authored,
+        supplied,
         guarded_openers,
     }
 }
@@ -467,13 +549,23 @@ pub(crate) fn emit(
     html.extend_from_slice(keys.as_bytes());
 }
 
-// The web projects only focusable button and link members. Plain toolbars
-// keep authored keys. An explicit index identifies their roving buttons.
-fn rules(panels: bool) -> String {
+// The web projects only focusable button and link members. A toolbar with
+// authored keys identifies its roving buttons with an explicit index.
+fn rules(script: Script) -> String {
+    let panels = script.keys == Some(Keys::Panels);
     let mut rules = serde_json::json!({"toolbar": {"selector": "[tabindex]"}});
     for row in ROLE_KEYS {
+        let toolbar = row.role == "toolbar";
+        if toolbar && !script.widgets || row.role == "grid" && !script.grid {
+            continue;
+        }
         let mut selectors = row.member_tags.join(",");
-        if selectors.is_empty() {
+        if toolbar {
+            selectors = "[tabindex]".into();
+        } else if row.role == "grid" {
+            let roles = row.member_roles.iter().map(|r| format!("[role={r}]"));
+            selectors = crate::resource::comma(roles.chain(["td".into(), "th".into()]));
+        } else if selectors.is_empty() {
             selectors =
                 crate::resource::comma(row.member_roles.iter().map(|r| format!("[role={r}]")));
         }
@@ -525,13 +617,23 @@ fn install(script: Script, fragment: bool) -> String {
     let menus = selected == Keys::Menus;
     let roving = matches!(selected, Keys::Panels | Keys::Roving | Keys::Menus);
     if roving {
-        let panels = selected == Keys::Panels;
         out.push_str(&format!(
             "(()=>{{const root={root},rules={};",
-            rules(panels)
+            rules(script)
         ));
-        let recovery =
-            crate::routes::select_template(include_str!("tab-recovery.js"), "panels", panels);
+        let mut recovery = include_str!("tab-recovery.js").to_owned();
+        for (part, selected) in [
+            ("panels", selected == Keys::Panels),
+            ("widgets", script.widgets),
+            ("grid", script.grid),
+        ] {
+            recovery = crate::routes::select_template(&recovery, part, selected);
+        }
+        // A cell is a stop when it can be pressed or holds no control. Up and Down take the last
+        // cell that starts at or before the column, because a wide cell stands in each column
+        // that it spans. The record of a grid stays until its elements or attributes change, so an
+        // arrow or a new text in a large grid does not read every cell.
+        let recovery = recovery.replace("/*grid-keys*/", include_str!("grid-keys.js"));
         let recovery = crate::routes::select_template(&recovery, "menus", menus);
         let recovery = crate::routes::select_template(&recovery, "replace", script.replace);
         let mut recovery =
@@ -547,6 +649,10 @@ fn install(script: Script, fragment: bool) -> String {
     }
     let mut keys = include_str!("tab-keys.js").to_owned();
     for (part, selected) in [
+        // These parts hold others in their second half. A toolbar and a grid hear the arrows
+        // themselves too, because a `keydown` action around them can end the key's propagation.
+        ("widgets", script.widgets),
+        ("grid", script.grid),
         ("fragment", fragment),
         // This part is also inside the next one, so it is selected first.
         ("ends", script.ends),

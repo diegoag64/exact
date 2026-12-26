@@ -794,6 +794,24 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         targets
     }
 
+    /// Gives every mounted element with this id, in the order of the page.
+    #[cfg(any(not(exact_core_product), exact_audio_level))]
+    pub fn named_elements(&self, id: &str, mut each: impl FnMut(u32)) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let reader = session.reader();
+        for slot in self.mounted_slots(&reader) {
+            let own = reader
+                .get(slot)
+                .and_then(|row| row.properties.string(StringProperty::Id));
+            if own.is_some_and(|own| own == id) {
+                let node = self.view.numbers.held(slot);
+                node.or_else(|| reader.number(slot)).map(&mut each);
+            }
+        }
+    }
+
     /// The one element in the open with this id, as the origin of a call that presents beside it.
     /// Without exactly one, an origin that no element has.
     #[cfg(all(feature = "app-modules", exact_host_appkit))]

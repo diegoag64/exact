@@ -1869,6 +1869,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-gpu-cells"
+version = "0.1.0"
+dependencies = [
+ "exact-gpu-surface",
+]
+
+[[package]]
 name = "exact-gpu-census"
 version = "0.1.0"
 dependencies = [
@@ -1965,6 +1972,22 @@ dependencies = [
  "exact-gpu-device",
  "wgpu 30.0.2",
  "wgpu 31.0.1",
+]
+
+[[package]]
+name = "exact-linux-surface"
+version = "0.1.0"
+dependencies = [
+ "exact-game-host",
+ "exact-game-surface",
+ "exact-gpu-bake",
+ "exact-gpu-cells",
+ "exact-gpu-device",
+ "exact-gpu-manifest",
+ "exact-gpu-surface",
+ "exact-gpu-vulkan",
+ "meter-view",
+ "pangocairo",
 ]
 
 [[package]]

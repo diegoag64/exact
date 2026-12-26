@@ -35,6 +35,7 @@ paths = [
   "modules/packages/dictionary/tests/words/Observe.swift",
   "modules/packages/local-auth/tests/unlock",
   "modules/packages/maps/tests/places/Observe.swift",
+  "modules/packages/media/tests/playback",
   "modules/rust-runtime",
   "plan/build/product.rs",
   "scene/tables/scene.json",
