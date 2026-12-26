@@ -207,7 +207,8 @@ than the beta still needs that reason answered.
 
 - **Settings row reordering** (LLP 1215.004 D3). The owner waiver of
   2026-12-23 covers moving a string-keyed row within one grouped section
-  on iOS and the web. Other sections stay fixed.
+  on iOS and the web. Other sections stay fixed. It also covers moving the
+  selected rows of a virtualized list together on iOS and macOS (D5).
 
 - **HTTP from a stateless TypeScript mutation** (LLP 1209.001 D1).
   The owner waiver of 2026-12-23 covers text, headers, binary bodies and

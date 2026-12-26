@@ -101,6 +101,7 @@ impl Board {
                         total_count: *count as usize,
                         first_y: (*first_y).into(),
                         slots: Vec::new(),
+                        several: false,
                     });
                 }
                 Part::Handle {
@@ -123,6 +124,7 @@ impl Board {
                         key: key.clone(),
                         y: m.rect.y.into(),
                         height: m.rect.h.into(),
+                        selected: false,
                     });
                 }
             }

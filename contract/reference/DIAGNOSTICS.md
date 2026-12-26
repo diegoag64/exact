@@ -5003,7 +5003,7 @@ component A:
 ### `analyze-handler-type`
 
 ```text
-`reorderdrop` supplies string and option<string>, then optionally a `ReorderEvent`
+`reorderdrop` supplies string and option<string>, then optionally a `ReorderEvent`. To move all the rows that the list's `bind` selects, take their keys as `string[]` in place of the string
 `…` supplies only numeric payload parameters
 ```
 
@@ -7322,8 +7322,9 @@ component Composer:
 A `ListActionEvent` needs string keys. Use a string key or pass the row key to a button action explicitly.
 Omit `scrollLeft` on a swipe row with a `ListActionEvent`. Its action closes the row when it finishes.
 Use a `ListActionEvent` on a button in a keyed list row. Outside the row, pass the key explicitly to an action taking a string.
-`reorderdrop` supplies string and option<string>, then optionally a `ReorderEvent`
+`reorderdrop` supplies string and option<string>, then optionally a `ReorderEvent`. To move all the rows that the list's `bind` selects, take their keys as `string[]` in place of the string
 `…` cannot complete a `ListActionEvent`. Pass the row key to an explicit button, for example `press=archive(card.id)` with `action archive(id: string)`, and send `archiveCards([id])`.
+`…` moves one row at a time, so `reorderdrop=…` cannot take `string[]`. Take the key of the row, `action …(key: string, before: string?)`, or target iOS or macOS.
 `…` supplies only numeric payload parameters
 `…` takes `…` where `…`'s `…` carries `…`
 `…` takes a `ListActionEvent`. Write one terminal `send` directly at the end of this action. Give it its own mutation. Omit `queue`, `parallel`, local effects and other writes to that mutation, or use a synchronous confirmation action.

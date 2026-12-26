@@ -238,6 +238,14 @@ impl Ty {
     pub fn list_action(params: &[Self]) -> bool {
         matches!(params, [Self::Record(name)] if name == "ListActionEvent")
     }
+
+    /// What `reorderdrop` supplies: the key of one row, or those of all the rows that move, and
+    /// the key of the row in front of which they land.
+    pub fn reorder_drop(params: &[Self]) -> bool {
+        let string = |ty: &Self| *ty == Self::String;
+        matches!(params, [item, Self::Option(before)] if string(before)
+            && (string(item) || matches!(item, Self::List(key) if string(key))))
+    }
 }
 
 /// Whether an action whose parameters are `params` (its bound arguments

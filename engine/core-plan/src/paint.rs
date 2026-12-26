@@ -1291,6 +1291,20 @@ impl<'a> Reader<'a> {
             .strip_prefix("s:")
     }
 
+    /// See [`crate::lists::lifts_selection`].
+    #[cfg(exact_list_selection)]
+    pub fn lifts_selection(&self, declaration: u32) -> bool {
+        let list = exact_plan::NodesId(declaration);
+        crate::lists::lifts_selection(self.plan, &self.plan.node(list))
+    }
+
+    /// See [`crate::lists::drops_several`].
+    #[cfg(exact_list_selection)]
+    pub fn drops_several(&self, declaration: u32) -> bool {
+        let list = exact_plan::NodesId(declaration);
+        crate::lists::drops_several(self.plan, &self.plan.node(list))
+    }
+
     pub fn list_total_count(&self, id: SlotId) -> Option<u32> {
         self.windows?.total_count(id)
     }

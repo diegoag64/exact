@@ -1305,6 +1305,23 @@ To reorder rows in a virtualized list, use a stable string key for each row. Giv
 
 The web, iOS, Android, Linux and macOS support reordering within a list. On macOS, leave `reorderGroup` unset. Drag a grip toward either edge to scroll. Escape cancels the drag. With the grip focused, press Command+Option+Up or Command+Option+Down to move one row. VoiceOver offers Move up and Move down where those moves are available.
 
+On iOS and macOS, a grip can move all the selected rows of a virtualized list. Bind the selection with `bind`, and take the keys as `string[]` in the action:
+
+```text
+action move(keys: string[], before: string?):
+  let rest = rows.filter(row => !keys.includes(row))
+  let at = match before { case some(row) => rest.indexOf(row), case none => rest.length }
+  rows = rest.slice(0, at).concat(keys).concat(rest.slice(at, rest.length))
+
+list id="rows" virtualized=true bind=selected reorderdrop=move height=400:
+  for row in rows key=row:
+    row height=44:
+      box reorderFor="rows" width=44 height=44 touch-action="none" aria-label=`Move ${row}`
+      text row
+```
+
+The grip of a selected row lifts the selection, also the rows that are scrolled out of view, and one gap shows the room they take. The grip of another row moves that row alone. The action runs once for each drop. `keys` holds the moved rows in the order of the list, and `before` is a row that stays, or `none` for the end. The keyboard and VoiceOver moves carry the selection too. The rows of one drop come from one list, and a list whose action takes `string` accepts one row at a time.
+
 On iOS and the web, a `grouped` or `inset-grouped` settings list can reorder one section. Give that section a loop over distinct strings, with the string itself as the key, or over records, with a distinct string field such as `item.id` as the key. Each section can start with a text header.
 
 A `row`, `button` or `link` without a grip keeps its place. It can stand before or after the loop, like “Add…” here, or in another section.

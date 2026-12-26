@@ -623,6 +623,7 @@ pub extern "C" fn m_order_list(
         total_count: count as usize,
         first_y: 0.,
         slots: Vec::new(),
+        several: false,
     });
 }
 
@@ -639,6 +640,7 @@ pub extern "C" fn m_order_row(node: u32, index: u32, key: u32, y: f64, height: f
         logical_index: index as usize,
         y,
         height,
+        selected: false,
     });
     if active != 0 {
         state.handles.push(ReorderHandleDesc {

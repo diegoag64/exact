@@ -35,6 +35,7 @@ void exact_gesture_reorder_cancel(void *, double);\n\
 bool exact_gesture_reorder_autoscroll(void *, uint64_t *, uint32_t *, double *);\n\
 bool exact_gesture_reorder_lifted(void *, double, uint64_t *, double *);\n\
 bool exact_gesture_reorder_sibling_offsets(void *, double, void *, ExactReorderOffsetEmit);\n\
+void exact_gesture_reorder_companions(void *, void *, ExactReorderOffsetEmit);\n\
 uint32_t exact_gesture_reorder_available_actions(void *, uint64_t, void *, ExactReorderTargetEmit);\n\
 bool exact_gesture_reorder_step_action(void *, uint64_t, uint32_t, uint64_t, double);\n";
 

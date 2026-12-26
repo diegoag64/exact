@@ -230,13 +230,23 @@ fn only_reorder_and_reloadable_gestures_link_the_grip_host() {
             true,
             true,
         ),
+        (
+            r#"list id="cards" virtualized=true height=200 bind=chosen reorderdrop=grouped:
+      for card in cards key=card:
+        text card"#,
+            true,
+            true,
+        ),
     ] {
         let plan = contract::compile(&format!(
             r#"component App:
   state cards = ["a", "b"]
+  state chosen: string[] = []
   state last = ""
   action moved(item: string, before: string?):
     last = item
+  action grouped(keys: string[], before: string?):
+    last = keys.join(" ")
   view:
     {view}
 "#
@@ -263,6 +273,8 @@ fn only_reorder_and_reloadable_gestures_link_the_grip_host() {
             assert_eq!(linked("AppleReorder.swift"), grips);
             assert_eq!(linked("ReorderGesture.swift"), grips);
             assert_eq!(linked("NoReorder.swift"), gesture && !grips);
+            let group = grips && (reloadable || view.contains("bind="));
+            assert_eq!(linked("ReorderSelection.swift"), group);
         }
     }
 }

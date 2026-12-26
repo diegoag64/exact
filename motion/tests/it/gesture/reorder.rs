@@ -38,6 +38,7 @@ fn make_list(
             key: keys[idx].to_string(),
             y: idx as f64 * row_h,
             height: row_h,
+            selected: false,
         });
         handles.push(ReorderHandleDesc {
             handle_node,
@@ -61,6 +62,7 @@ fn make_list(
         content_extent,
         total_count,
         slots,
+        several: false,
     };
     (desc, handles)
 }
@@ -1457,3 +1459,4 @@ fn uncommitted_returns_use_the_measured_source_after_parent_motion() {
 mod actions;
 mod clipping;
 mod landing;
+mod selection;

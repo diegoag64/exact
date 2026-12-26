@@ -536,7 +536,8 @@ extension ExactWindow {
     ]);
     swift_sources!(swift; selected.reorder => [
         include_str!("../../../apple/motion/AppleReorder.swift"),
-        &include_str!("../swift/Reorder.swift").replace("/* $final */", optional(!selected.swipes, "final"))
+        &include_str!("../swift/Reorder.swift").replace("/* $final */", optional(!selected.swipes, "final")),
+        optional(selected.lifts_selection, include_str!("../../../apple/motion/ReorderSelection.swift"))
     ]);
     swift.push_str(match (selected.reorder, selected.swipes) {
         (_, true) => "typealias AppPointerInput = MacSwipeInput\n",

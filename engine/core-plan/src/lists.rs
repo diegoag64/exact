@@ -203,6 +203,36 @@ pub fn selects_one(p: &Plan, selection: exact_plan::ActionsId) -> bool {
         .is_some_and(|elem| p.type_(elem).kind != List)
 }
 
+/// Whether a grip of a selected row takes the other selected rows along: the list can select
+/// several, and its `reorderdrop` takes a list of keys.
+pub fn lifts_selection(p: &Plan, node: &exact_plan::NodesRow) -> bool {
+    drops_several(p, node) && selection(p, node).is_some_and(|bind| !selects_one(p, bind))
+}
+
+pub fn lifts_selections(p: &Plan) -> bool {
+    p.nodes.iter().any(|node| lifts_selection(p, &node))
+}
+
+/// Whether the action of this list's `reorderdrop` takes `string[]`, and not the key of one row.
+/// The place and perhaps a `ReorderEvent` follow the keys.
+pub fn drops_several(p: &Plan, node: &exact_plan::NodesRow) -> bool {
+    use exact_plan::TypeKind::{List, Record};
+    let kinds = |action| {
+        let params = p.action(action).params;
+        let kind = move |id| p.type_(p.param(id).ty).kind;
+        (params.len as usize, move |i| params.iter().nth(i).map(kind))
+    };
+    let keys = |action| {
+        let (len, kind) = kinds(action);
+        let last = len.checked_sub(1).and_then(&kind);
+        let after = 2 + usize::from(last == Some(Record));
+        len.checked_sub(after).and_then(kind) == Some(List)
+    };
+    let mut drops = (node.handlers.iter().map(|id| p.handler(id)))
+        .filter(|h| h.event == EventKind::Reorderdrop);
+    drops.any(|h| p.takes_record(core::iter::once(h), 0, keys))
+}
+
 /// Whether the row element of this loop can be disabled.
 #[cfg(exact_list_selection)]
 pub(crate) fn refuses_rows(p: &Plan, region: u32) -> bool {

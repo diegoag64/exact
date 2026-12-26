@@ -986,3 +986,115 @@ component Cards(visitId: string, deck: string):
         asked(&mut s, deck, keys);
     }
 }
+
+const SHELF: &str = r#"component App:
+  state selected = [2, 4].map(i => `${i}`)
+  state items = range(100).map(i => `${i}`)
+  action set(ids: string[]):
+    selected = ids
+  action move(keys: string[], before: string?):
+    let rest = items.filter(id => !keys.includes(id))
+    let at = match before { case some(id) => rest.indexOf(id), case none => rest.length }
+    items = rest.slice(0, at).concat(keys).concat(rest.slice(at, rest.length))
+  view:
+    column:
+      list virtualized=true bind=selected reorderdrop=move height=100 estimated-item-height=20 testId="shelf":
+        for id in items key=id:
+          text id height=20 testId=id
+      list virtualized=true reorderdrop=move height=40 testId="done":
+        for id in ["x", "y"] key=id:
+          text id height=20
+"#;
+
+/// A drop of the row `item`, which is written as the moved rows and the row that follows them.
+fn drop_of(s: &Session, lists: [SlotId; 2], item: &str, before: Option<&str>) -> Option<String> {
+    let several = s.drops_several(lists[1]);
+    let ident = |key: &str| format!("s:{key}");
+    let before = before.map(ident);
+    let (rows, before) =
+        s.reorder_drop(lists[0], lists[1], &ident(item), before.as_deref(), several)?;
+    let rows: Vec<_> = rows.iter().map(|key| &key[2..]).collect();
+    let before = before.as_deref().map_or("end", |key| &key[2..]);
+    Some(format!("{} | {before}", rows.join(" ")))
+}
+
+#[test]
+fn a_drop_moves_the_selected_rows_in_the_order_of_the_list() {
+    for (selected, item, before, moved) in [
+        // Rows apart come together, whichever of them is held.
+        (&["2", "4"][..], "2", Some("1"), Some("2 4 | 1")),
+        (&["4", "2"], "4", Some("1"), Some("2 4 | 1")),
+        (&["2", "4"], "4", Some("5"), Some("2 4 | 5")),
+        // The rows land in front of one that stays.
+        (&["2", "4"], "2", Some("4"), Some("2 4 | 5")),
+        (&["98", "99"], "98", Some("99"), None),
+        // Rows out of the window go along.
+        (&["2", "90"], "2", None, Some("2 90 | end")),
+        // A row that is not selected moves alone.
+        (&["2", "4"], "3", Some("1"), Some("3 | 1")),
+        (&[], "3", Some("1"), Some("3 | 1")),
+        // Nothing moves.
+        (&["2", "3"], "3", Some("4"), None),
+        (&["2", "3"], "3", Some("2"), None),
+        (&["2"], "2", Some("3"), None),
+        (&["2"], "2", Some("gone"), None),
+        (&["2"], "gone", Some("2"), None),
+    ] {
+        let mut s = selection_session(SHELF);
+        let shelf = s.target("shelf").unwrap();
+        let ids = selected.iter().map(|&id| Value::str(id)).collect();
+        s.action(ActionsId(0), &[Value::list(ids)]).unwrap();
+        let drop = drop_of(&s, [shelf; 2], item, before);
+        assert_eq!(drop.as_deref(), moved, "{selected:?}: {item} to {before:?}");
+        // An action that takes the key of one row gets one row.
+        let one = s.reorder_drop(shelf, shelf, &format!("s:{item}"), None, false);
+        assert!(one.is_none_or(|(rows, _)| rows == [format!("s:{item}")]));
+    }
+    let s = selection_session(SHELF);
+    let [shelf, done] = ["shelf", "done"].map(|list| s.target(list).unwrap());
+    let drop = |item, before| drop_of(&s, [shelf, done], item, before);
+    assert_eq!(drop("4", Some("y")).as_deref(), Some("2 4 | y"));
+    assert_eq!(drop("4", None).as_deref(), Some("2 4 | end"));
+    assert_eq!(drop("4", Some("3")), None);
+    assert_eq!(drop_of(&s, [shelf; 2], "x", None), None);
+    // A list whose own action takes one key gives one row away.
+    let one = SHELF
+        .replacen("reorderdrop=move", "reorderdrop=one", 1)
+        .replace(
+            "  view:",
+            "  action one(key: string, before: string?):\n    selected = [key]\n  view:",
+        );
+    let s = selection_session(&one);
+    let lists = ["shelf", "done"].map(|list| s.target(list).unwrap());
+    assert_eq!(drop_of(&s, lists, "4", Some("y")).as_deref(), Some("4 | y"));
+}
+
+#[test]
+fn a_dropped_selection_leaves_the_held_row_where_it_was_dropped() {
+    let mut s = selection_session(SHELF);
+    let shelf = s.target("shelf").unwrap();
+    let ids = ["1", "2", "52"].map(Value::str);
+    s.action(ActionsId(0), &[Value::list(ids.to_vec())])
+        .unwrap();
+    settle(&mut s, shelf, 960.);
+    let place = |s: &Session| {
+        let list = s.list(shelf).unwrap();
+        let index = list.index.borrow();
+        let row = index.position("s:52").unwrap();
+        (
+            row,
+            index.prefix(row).unwrap() - s.window_position(shelf).unwrap().0,
+        )
+    };
+    assert_eq!(place(&s), (52, 80.));
+    // Two rows above the window join the held one in front of the row that follows it.
+    let (rows, before) = s
+        .reorder_drop(shelf, shelf, "s:52", Some("s:53"), true)
+        .unwrap();
+    assert_eq!((rows.len(), before.as_deref()), (3, Some("s:53")));
+    s.list_remember_reorder_drop(shelf, rows.into_iter().collect());
+    let ids = Value::list(ids.to_vec());
+    s.action(ActionsId(1), &[ids, Value::some(Value::str("53"))])
+        .unwrap();
+    assert_eq!(place(&s), (52, 80.));
+}

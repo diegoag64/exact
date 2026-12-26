@@ -109,7 +109,7 @@ pub(crate) struct List {
     remeasure: bool,
     mounts: Rc<generations::Mounts>,
     /// Pending native reorder drop for scroll-anchor preservation (`LLP 1215.004`).
-    pending_reorder_drop: Option<(String, Option<String>)>,
+    pending_reorder_drop: Option<BTreeSet<String>>,
     /// An opening edge can cover consecutive clip movements before any velocity is known.
     opening_reserve: Option<u8>,
     /// Discontinuous jumps use a smaller buffer until movement resumes (LLP 1250.001 D4).
@@ -1032,9 +1032,12 @@ impl List {
             }
         }
         if let (Some(anchor), Some((port, ..))) = (anchor, self.port) {
-            let moved = self.pending_reorder_drop.take().is_some_and(|(source, _)| {
-                (0..old_len).position(|i| self.row(i).identity == source)
-                    != items.iter().position(|r| r.identity == source)
+            let moved = self.pending_reorder_drop.take().is_some_and(|mut rows| {
+                let left = (0..old_len).any(|i| {
+                    let key = &self.row(i).identity;
+                    rows.remove(key) && index.position(key) != Some(i)
+                });
+                left || rows.iter().any(|key| index.position(key).is_some())
             });
             if moved {
                 self.placement.shown = None;

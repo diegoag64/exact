@@ -384,6 +384,7 @@ impl<
                         key,
                         y: layout.y.into(),
                         height: layout.height.into(),
+                        selected: false,
                     });
                 }
             }

@@ -624,11 +624,11 @@ fn check_handler(
         if attr == "reorderdrop"
             && params[given..]
                 .get(..2)
-                .is_none_or(|p| p != [Ty::String, Ty::Option(Box::new(Ty::String))])
+                .is_none_or(|p| !Ty::reorder_drop(p))
         {
             return err(
                 "analyze-handler-type",
-                "`reorderdrop` supplies string and option<string>, then optionally a `ReorderEvent`",
+                "`reorderdrop` supplies string and option<string>, then optionally a `ReorderEvent`. To move all the rows that the list's `bind` selects, take their keys as `string[]` in place of the string",
                 span,
             );
         }

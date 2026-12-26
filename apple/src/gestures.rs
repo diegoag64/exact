@@ -642,6 +642,7 @@ pub unsafe extern "C" fn exact_gesture_reorder_sync_snapshot(
                         key: text.to_owned(),
                         y: f64::from(row.row_y),
                         height: f64::from(row.row_height),
+                        selected: row.flags & 2 != 0,
                     });
             }
             2 => out.handles.push(ReorderHandleDesc {
@@ -687,6 +688,7 @@ pub unsafe extern "C" fn exact_gesture_reorder_sync_snapshot(
                 content_extent: port.extent,
                 total_count: row.index as usize,
                 slots: rows,
+                several: row.flags & 2 != 0,
             }
         })
         .collect();
@@ -890,6 +892,25 @@ pub unsafe extern "C" fn exact_gesture_reorder_sibling_offsets(
         }
     }
     session.runtime.reorder().is_active() || session.engine.settle_time().is_some()
+}
+
+/// Emits each selected row that moves with the held one: its number in the high half, which it
+/// keeps for the whole lift, and its mounted row or zero in the low half, with its distance
+/// from the top of the held row.
+///
+/// # Safety
+/// `raw` must be a live handle; `ctx` is passed through untouched to `emit`.
+#[no_mangle]
+pub unsafe extern "C" fn exact_gesture_reorder_companions(
+    raw: *mut c_void,
+    ctx: *mut c_void,
+    emit: Option<ExactReorderOffsetEmit>,
+) {
+    let session = gesture_session!(raw);
+    let_or_return!(Some(emit) = emit => ());
+    for (id, row, y) in session.runtime.reorder().companions(&session.engine) {
+        emit(ctx, id << 32 | row.unwrap_or(0), y);
+    }
 }
 
 /// Queries available atomic screen-reader actions for `handle_node`.

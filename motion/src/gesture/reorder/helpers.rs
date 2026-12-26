@@ -7,13 +7,119 @@ impl ReorderSession {
         now_s: f64,
         out: &mut Vec<GestureProgramEvent>,
     ) -> bool {
-        let Some(changed) = self.resolve_target(out) else {
-            return false;
-        };
-        if changed {
-            self.apply_preview_displacements(engine, now_s, None);
+        let mut gathered = self.gather(engine);
+        loop {
+            let Some(changed) = self.resolve_target(out) else {
+                return false;
+            };
+            if changed || gathered {
+                self.apply_preview_displacements(engine, now_s, None);
+            }
+            // A row that moves up can bring another selected one into view.
+            gathered = (changed || gathered) && self.gather(engine);
+            if !gathered {
+                break;
+            }
         }
         self.active.as_ref().is_some_and(|drag| drag.gap_resolved)
+    }
+
+    /// Bring the lift in line with the selection. A selected row joins the held one when it
+    /// comes into view: until then no row in view makes room for it. Returns whether the
+    /// lift changed.
+    pub(super) fn gather(&mut self, engine: &mut Engine) -> bool {
+        let Some(drag) = self.active.as_mut().filter(|_| LIFTS_SELECTION) else {
+            return false;
+        };
+        let Some(list) = self.lists.get(&drag.origin_list_node) else {
+            return false;
+        };
+        if let Some(held) = list.slots.iter().find(|s| s.key == drag.origin_key) {
+            drag.whole = held.selected;
+        }
+        let whole = drag.whole;
+        let mut changed = false;
+        drag.companions.retain_mut(|c| {
+            let slot = list.slots.iter().find(|s| s.key == c.key);
+            // A row that is only out of the window is still there.
+            let gone = slot.is_none()
+                && (c.index >= list.total_count || index_in_mounted_span(c.index, &list.slots));
+            if !whole || gone || slot.is_some_and(|s| !s.selected) {
+                engine.remove(REORDER_OVERLAY_NODE | c.id);
+                changed = true;
+                return false;
+            }
+            if let Some(slot) = slot {
+                changed |= (c.index, c.height) != (slot.logical_index, slot.height);
+                (c.index, c.height) = (slot.logical_index, slot.height);
+            }
+            true
+        });
+        if !whole {
+            return changed;
+        }
+        let top = list.viewport_origin[1];
+        let bottom = top + list.viewport_size[1];
+        for slot in list.slots.iter().filter(|s| s.selected) {
+            let moved = self.displaced_targets.get(&slot.row_node);
+            let y = list.document_y() + slot.y + moved.copied().unwrap_or(0.0);
+            if drag.joined(&slot.key) || y >= bottom || y + slot.height <= top {
+                continue;
+            }
+            drag.joined += 1;
+            let node = REORDER_OVERLAY_NODE | drag.joined;
+            let place = y - drag.origin_rect[1] - drag.dy;
+            set_sibling_spring(engine, node);
+            let _ = engine.observe(Change {
+                node,
+                property: Property::Translate,
+                value: Value::new(0.0, place),
+                velocity: None,
+            });
+            let _ = engine.frame();
+            drag.companions.push(Companion {
+                id: drag.joined,
+                key: slot.key.clone(),
+                index: slot.logical_index,
+                height: slot.height,
+                place,
+            });
+            changed = true;
+        }
+        changed
+    }
+
+    /// Show the lifted rows one below the other while they are held, and in their own places
+    /// when the overlay goes back or lands.
+    pub(super) fn place_companions(&mut self, engine: &mut Engine, now_s: f64) {
+        let Some(drag) = self.active.as_mut().filter(|d| !d.companions().is_empty()) else {
+            return;
+        };
+        let settled = drag.settling && drag.hold_deadline_s.is_none();
+        let slots = self.lists.get(&drag.target_list_node).map(|l| &l.slots);
+        let y = |key: &str| Some(slots?.iter().find(|s| s.key == key)?.y);
+        let place = |c: &Companion| {
+            if settled {
+                Some(y(&c.key)? - y(&drag.origin_key)?)
+            } else {
+                Some(drag.lifted_above(c.index) - drag.held_offset())
+            }
+        };
+        let places: Vec<_> = drag.companions.iter().map(place).collect();
+        let _ = engine.advance(now_s.max(engine.now()));
+        for (c, place) in drag.companions.iter_mut().zip(places) {
+            let Some(place) = place.filter(|p| (p - c.place).abs() > 1e-6) else {
+                continue;
+            };
+            c.place = place;
+            let _ = engine.observe(Change {
+                node: REORDER_OVERLAY_NODE | c.id,
+                property: Property::Translate,
+                value: Value::new(0.0, place),
+                velocity: None,
+            });
+        }
+        let _ = engine.frame();
     }
 
     // A missing gap cannot authorize a drop, even if a previous gap was valid.
@@ -136,6 +242,7 @@ impl ReorderSession {
             self.displaced_targets.insert(row, dy);
         }
         let _ = engine.frame();
+        self.place_companions(engine, now_s);
     }
 
     pub(super) fn commit_or_settle_drop(
@@ -150,7 +257,9 @@ impl ReorderSession {
         let target_list_node = drag.target_list_node;
         let same_list = target_list_node == drag.origin_list_node;
         // A list may have changed above an unmounted source since its index was recorded.
+        // The rows that move with this one can still be out of view, so Core decides for them.
         let is_noop = same_list
+            && !drag.whole
             && match (&drag.before_drop[1], &drag.target_before_key) {
                 (Neighbor::Edge, None) => true,
                 (Neighbor::Key(next), Some(key)) => next == key,
@@ -183,7 +292,7 @@ impl ReorderSession {
         let dest_delta = compute_destination_delta(&self.lists, drag);
         if let Some(d) = self.active.as_mut() {
             if let Some(source) = self.lists.get(&d.origin_list_node) {
-                d.before_drop = source.neighbors(&d.origin_key);
+                d.before_drop = source.neighbors(&d.origin_key, Some(d));
             }
             d.hold_deadline_s = Some(now_s + REORDER_HOLD_TIMEOUT_S);
             d.settling = true;
@@ -203,8 +312,21 @@ impl ReorderSession {
         // 1. Check if item is mounted in target list and either at target_before_key
         //    or moved to different neighbors than pre-drop (handles app normalization).
         if target.slots.iter().any(|s| s.key == drag.origin_key) {
-            let current = target.neighbors(&drag.origin_key);
+            let current = target.neighbors(&drag.origin_key, Some(drag));
+            // A selection that came together can leave the held row before the same row.
+            let regrouped = || {
+                let held = target.slots.iter().find(|s| s.key == drag.origin_key);
+                let gap = |from: usize, to: usize| from.wrapping_sub(to);
+                drag.companions().iter().any(|c| {
+                    let slot = target.slots.iter().find(|s| s.key == c.key);
+                    slot.zip(held).is_some_and(|(slot, held)| {
+                        gap(slot.logical_index, held.logical_index)
+                            != gap(c.index, drag.origin_index)
+                    })
+                })
+            };
             let at_target = match &current[1] {
+                next if drag.whole && *next == drag.before_drop[1] && !regrouped() => false,
                 Neighbor::Unmounted => false,
                 Neighbor::Edge => drag.target_before_key.is_none(),
                 Neighbor::Key(k) => drag.target_before_key.as_ref() == Some(k),
@@ -256,7 +378,11 @@ impl ReorderSession {
 
     pub(super) fn finish_to_idle(&mut self, engine: &mut Engine) {
         self.armed = None;
-        self.active = None;
+        if let Some(drag) = self.active.take() {
+            for c in drag.companions() {
+                engine.remove(REORDER_OVERLAY_NODE | c.id);
+            }
+        }
         self.displaced_targets.clear();
         for row in core::mem::take(&mut self.seeded_siblings) {
             engine.remove(REORDER_OFFSET_NODE_BIT | row);
@@ -355,7 +481,7 @@ pub(super) fn resolve_gap<'a>(
     let others = target
         .slots
         .iter()
-        .filter(|s| source.is_none_or(|drag| s.key != drag.origin_key));
+        .filter(|s| source.is_none_or(|drag| !drag.joined(&s.key)));
     for slot in others.clone() {
         if current_before == Some(slot.key.as_str()) && cur_pos.is_none() {
             cur_pos = Some(others_len);
@@ -364,7 +490,7 @@ pub(super) fn resolve_gap<'a>(
         others_len += 1;
     }
     if others_len == 0 {
-        return (target.total_count == 1).then_some(None);
+        return (target.total_count == target.slots.len()).then_some(None);
     }
     if current_before.is_none() {
         cur_pos = Some(others_len);
@@ -374,15 +500,12 @@ pub(super) fn resolve_gap<'a>(
         if !slot.height.is_finite() || slot.height <= 0.0 {
             return None;
         }
-        // In the source list the lifted row leaves a hole. Compare its centre
+        // In the source list the lifted rows leave holes. Compare the centre of the held row
         // with the midpoint between its landing places on either side of this slot.
-        let mid = match source {
-            Some(drag) if slot.logical_index > drag.origin_index => {
-                slot.y + (slot.height - drag.origin_height) * 0.5
-            }
-            Some(drag) => slot.y + (slot.height + drag.origin_height) * 0.5,
-            None => slot.y + slot.height * 0.5,
-        };
+        let holes = source.map_or(0.0, |drag| {
+            drag.held_offset() + drag.origin_height * 0.5 - drag.lifted_above(slot.logical_index)
+        });
+        let mid = slot.y + slot.height * 0.5 + holes;
         let hyst = (slot.height * 0.12).min(5.0);
         let threshold = match cur_pos {
             // Crossing downward past slot `i` requires exceeding mid + hyst.
@@ -413,12 +536,11 @@ pub(super) fn compute_sibling_offsets(
     if !drag.gap_resolved {
         return out;
     }
-    let h = drag.origin_height;
+    let h = drag.lift_height();
     if drag.target_list_node == drag.origin_list_node {
         let Some(list) = lists.get(&drag.origin_list_node) else {
             return out;
         };
-        let origin_idx = drag.origin_index;
         let before_idx = match &drag.target_before_key {
             Some(k) => list
                 .slots
@@ -428,27 +550,24 @@ pub(super) fn compute_sibling_offsets(
             None => list.total_count,
         };
         for slot in &list.slots {
-            if slot.key == drag.origin_key {
+            if drag.joined(&slot.key) {
                 continue;
             }
+            // The rows close up over the lifted ones and make room for all of them at the gap.
             let r = slot.logical_index;
-            let offset = if before_idx <= r && r < origin_idx {
-                h
-            } else if origin_idx < r && r < before_idx {
-                -h
-            } else {
-                0.0
-            };
+            let room = if r >= before_idx { h } else { 0.0 };
+            let offset = room - drag.lifted_above(r);
             if offset != 0.0 {
                 out.insert(slot.row_node, offset);
             }
         }
     } else {
-        // Cross-list: origin rows after origin_index close gap (-h); target rows at/after before open gap (+h).
+        // Cross-list: origin rows close up over the lifted ones; target rows at/after before open gap (+h).
         if let Some(origin) = lists.get(&drag.origin_list_node) {
             for slot in &origin.slots {
-                if slot.key != drag.origin_key && slot.logical_index > drag.origin_index {
-                    out.insert(slot.row_node, -h);
+                let above = drag.lifted_above(slot.logical_index);
+                if !drag.joined(&slot.key) && above != 0.0 {
+                    out.insert(slot.row_node, -above);
                 }
             }
         }
@@ -479,30 +598,24 @@ pub(super) fn compute_destination_delta(
         return [0.0, 0.0];
     };
     let dest_x = drag.landing_x(target);
-    let dest_y = if target.slots.is_empty() {
-        target.document_y() + target.first_y
-    } else if let Some(before_k) = &drag.target_before_key {
-        if let Some(slot) = target.slots.iter().find(|s| s.key == *before_k) {
-            let adjust = if drag.target_list_node == drag.origin_list_node
-                && slot.logical_index > drag.origin_index
-            {
-                -drag.origin_height
-            } else {
-                0.0
-            };
-            target.document_y() + slot.y + adjust
-        } else {
-            target.document_y()
-        }
-    } else {
-        let last = target.slots.last().unwrap();
-        let adjust = if drag.target_list_node == drag.origin_list_node {
-            -drag.origin_height
+    let same_list = drag.target_list_node == drag.origin_list_node;
+    let holes = |index| {
+        if same_list {
+            drag.lifted_above(index)
         } else {
             0.0
-        };
-        target.document_y() + last.y + last.height + adjust
+        }
     };
+    let gap = if target.slots.is_empty() {
+        target.first_y
+    } else if let Some(before_k) = &drag.target_before_key {
+        let slot = target.slots.iter().find(|s| s.key == *before_k);
+        slot.map_or(0.0, |s| s.y - holes(s.logical_index))
+    } else {
+        let last = target.slots.last().unwrap();
+        last.y + last.height - holes(usize::MAX)
+    };
+    let dest_y = target.document_y() + gap + drag.held_offset();
     [dest_x - drag.origin_rect[0], dest_y - drag.origin_rect[1]]
 }
 

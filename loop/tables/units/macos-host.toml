@@ -72,6 +72,7 @@ paths = [
     "apple/transform/TransitionTiming.swift",
     "apple/motion/KeyframeTracks.swift",
     "apple/motion/AppleReorder.swift",
+    "apple/motion/ReorderSelection.swift",
     "apple/motion/GestureEvents.swift",
     "layout/corpus/data/flow-square.ttf",
     "apps/apple-appearance/prominent.contract",

@@ -69,7 +69,7 @@ struct OpacityProbe {
     check(fill.superlayer === host.layer, "unfaded row lost its independent background")
     // Offscreen rendering samples model values. Apply the held additive offsets at that instant.
     let preview = ReorderPreview()
-    preview.updateRows(host, nil, [1: 44])
+    preview.updateRows(host, [], [1: 44])
     for layer in preview.displaced {
       let hold = layer.animation(forKey: "exact.reorder") as! CABasicAnimation
       layer.position.y += hold.toValue as! CGFloat
@@ -78,7 +78,7 @@ struct OpacityProbe {
     for layer in preview.displaced {
       layer.position.y -= 44
     }
-    preview.updateRows(host, nil, [:])
+    preview.updateRows(host, [], [:])
     box.dimsLink = true
     box.isHighlighted = true
     let hold = box.layer.animation(forKey: "exact.link") as! CABasicAnimation
@@ -86,9 +86,9 @@ struct OpacityProbe {
     let held = red(10, 20)
     check(held == 0 && red(80, 20) < 255, "default link hold faded the fill to \(held)")
     update(0.5)
-    preview.updateRows(host, 1, [:])
+    preview.updateRows(host, [1], [:])
     update(1)
-    preview.updateRows(host, nil, [:])
+    preview.updateRows(host, [], [:])
     box.cancelTracking(with: nil)
     box.dimsLink = false
     check(
