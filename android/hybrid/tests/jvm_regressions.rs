@@ -54,6 +54,9 @@ fn collect_files(dir: &Path, ext: &str, exclude_suffix: Option<&str>, out: &mut 
     }
 }
 
+/// Android sends the `Host` that a client sets. A JVM does so only with this switch.
+const SEND_HOST: &str = "-Dsun.net.http.allowRestrictedHeaders=true";
+
 fn run_checked(cmd: &mut Command, label: &str) -> String {
     let out = cmd
         .output()
@@ -1250,7 +1253,10 @@ object PlainStubParityTest {
         "exact.android.ListPlacementTest",
     ] {
         run_checked(
-            jdk.command("java").arg("-cp").arg(&run_cp).arg(suite),
+            jdk.command("java")
+                .args([SEND_HOST, "-cp"])
+                .arg(&run_cp)
+                .arg(suite),
             suite,
         );
     }
