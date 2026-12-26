@@ -7883,7 +7883,7 @@ component App:
 ```text
 `-exact-menu="icon"` lists a row on iOS only in an app without collections. Write `dock` to list it in the Dock of the Mac
 `-exact-menu` on a button takes one standard id or `menu(Title)`, optionally with `icon` and `separator`. Use `none` for no menu, `icon` (or `dock`) for the menu of the app's icon alone, `status`, `selection` or `selection only` alone, or `search`, optionally with `separator`, for the menu of the toolbar's search field. A link takes only `icon`
-a button with `-exact-menu="selection only"` has no box, so `display` has no effect. Remove it, and put the button inside `if` to take the action away
+a button with `-exact-menu="selection only"` has no box, so `display` has no effect. Remove it. To take the action away, set `disabled`, or put the button and its field together inside `if`
 ```
 
 ### `lower-menu-remove`
