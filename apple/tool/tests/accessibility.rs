@@ -296,6 +296,18 @@ fn a_native_button_shows_a_spinner_and_takes_taps_in_its_slop() -> Result<()> {
 }
 
 #[test]
+#[ignore = "turns a UIKit page from left to right while a field has the focus"]
+fn a_changed_direction_keeps_the_focus_the_words_and_the_scroll_place() -> Result<()> {
+    observe_controls(
+        "turned",
+        "apple/tool/tests/accessibility/turned.contract",
+        false,
+        include_str!("accessibility/Turned.swift"),
+        "Turned",
+    )
+}
+
+#[test]
 #[ignore = "opens the menu of a UIKit select through XCTest"]
 fn the_options_of_a_select_say_their_accessible_names() -> Result<()> {
     observe_controls(

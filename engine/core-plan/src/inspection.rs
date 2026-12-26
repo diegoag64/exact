@@ -579,13 +579,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
         || has_prop(PropId::ReachMargin);
     let fixed_children = |i: usize, count| children[i] == count;
     let is_leaf = |i| fixed_children(i, 0);
-    // Android draws a native button's caption by the button's own alignment and direction.
-    let directed_buttons = host == AndroidCanvas;
-    let control_ancestors = (SELECT & BOUND_STYLE != 0
-        && has_computed
-        && (has_style(StyleId::Direction) || has_style(StyleId::Appearance)))
-    .then(|| computed::control_ancestors(p, directed_buttons))
-    .unwrap_or_default();
+    let computed_appearance =
+        SELECT & BOUND_STYLE != 0 && has_computed && has_style(StyleId::Appearance);
     let mut region_span = None;
     let mut in_region = |n| {
         let span = region_span.get_or_insert_with(|| links.regions.and_then(|r| (r.interval)(p)));
@@ -649,20 +644,18 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
             lists::inspect::<SELECT>(p, node_id, links, target, &fixed_children, &mut record);
         }
         let opt_out = opt_outs.for_node(n);
-        if SELECT & BOUND_STYLE != 0 && control_ancestors.get(i) == Some(&true) {
-            let inherited = n.bindings.iter().find(|&id| {
+        if computed_appearance
+            && matches!(
+                NodeType::from_wire(n.node_type),
+                Some(NodeType::Control | NodeType::Pressable | NodeType::TextInput)
+            )
+        {
+            let appearance = n.bindings.iter().find(|&id| {
                 let b = binding(id);
                 b.computed
-                    && match rules.by_index(b.rule_idx).1.and_then(Lower::style) {
-                        Some(P::DIRECTION) => !(directed_buttons && sites::button(p, &n)),
-                        Some(P::APPEARANCE) => matches!(
-                            NodeType::from_wire(n.node_type),
-                            Some(NodeType::Control | NodeType::Pressable | NodeType::TextInput)
-                        ),
-                        _ => false,
-                    }
+                    && rules.by_index(b.rule_idx).1.and_then(Lower::style) == Some(P::APPEARANCE)
             });
-            if let Some(id) = inherited {
+            if let Some(id) = appearance {
                 let key = "style-binding.control-inheritance";
                 site(AdmissionSite::NodeBinding(node_id, id), key);
                 a.count_str(key, 1, true);

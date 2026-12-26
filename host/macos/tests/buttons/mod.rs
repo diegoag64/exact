@@ -747,6 +747,29 @@ fn a_native_button_shows_a_spinner_and_takes_clicks_in_its_slop() {
 }
 
 #[test]
+#[ignore = "turns an AppKit page from left to right while a field has the focus"]
+fn a_changed_direction_keeps_the_focus_the_words_and_the_scroll_place() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"Turned","id":"org.example.turned"},"host":{"macos":{"workerEngine":false}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        include_str!("../../../../apple/tool/tests/accessibility/turned.contract"),
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-turned"),
+        "Turned",
+        include_str!("Turned.swift"),
+        false,
+    );
+}
+
+#[test]
 #[ignore = "reads list rows whose source label is drawn above the title in an AppKit window"]
 fn a_row_reads_its_title_before_the_label_drawn_above_it() {
     let app = tempfile::tempdir().unwrap();

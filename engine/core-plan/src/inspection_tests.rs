@@ -40,7 +40,6 @@ fn inspection_keeps_solver_caption_and_binding_refusals_in_wire_order() {
             ("layout.solver.flex", 1),
             ("layout.solver.grid", 1),
             ("style-binding.computed", 1),
-            ("style-binding.control-inheritance", 1),
         ]
         .into_iter()
         .map(|(key, n)| (key.to_owned(), n))
@@ -49,16 +48,10 @@ fn inspection_keeps_solver_caption_and_binding_refusals_in_wire_order() {
     let mut expected: Vec<_> = [4, 5, 6, 15, 16, 17]
         .map(|i| (Binding(BindingsId(i)), "style-binding.implied".to_owned()))
         .into();
-    expected.extend([
-        (
-            NodeBinding(NodesId(4), BindingsId(12)),
-            "style-binding.computed".to_owned(),
-        ),
-        (
-            NodeBinding(NodesId(5), BindingsId(14)),
-            "style-binding.control-inheritance".to_owned(),
-        ),
-    ]);
+    expected.push((
+        NodeBinding(NodesId(4), BindingsId(12)),
+        "style-binding.computed".to_owned(),
+    ));
     assert_eq!(sites, expected);
 }
 
@@ -208,11 +201,6 @@ fn repeated_boxes_replay_gaps_and_distinguish_nested_images() {
         "cached BoxStyle gap must be replayed on every matching node"
     );
     assert_eq!(
-        report.missing.get("style-binding.control-inheritance"),
-        Some(&1),
-        "control_ancestors must still refuse computed direction on a control ancestor"
-    );
-    assert_eq!(
         report.used.get("layout.image-paint-order"),
         Some(&2),
         "direct vs nested image distinction and cached gap replay must be preserved"
@@ -224,10 +212,10 @@ fn repeated_boxes_replay_gaps_and_distinguish_nested_images() {
     );
 }
 
-/// Every host admits a button under a fixed direction. Android also reads the direction that a
-/// native button has now.
+/// Every host reads the direction that a control has now, so a language can change while the
+/// app runs. The look of a control is chosen when it mounts.
 #[test]
-fn only_android_admits_a_native_button_under_a_computed_direction() {
+fn every_host_admits_a_control_under_a_computed_direction() {
     use AdmissionHost::{AndroidCanvas, AndroidHybrid, AppKit, Gtk, Portable, UIKit};
     let compile = |direction: &str, control: &str| {
         let source = format!(
@@ -236,7 +224,7 @@ fn only_android_admits_a_native_button_under_a_computed_direction() {
         contract::compile(&source).unwrap()
     };
     let (fixed, computed) = (r#""rtl""#, r#"(on ? "rtl" : "ltr")"#);
-    let (button, field) = (r#"button "Next""#, r#"input value="" aria-label="Name""#);
+    let button = r#"button "Next""#;
     // `with style` puts the direction on the button and on its caption.
     let own = compile(
         fixed,
@@ -252,27 +240,24 @@ fn only_android_admits_a_native_button_under_a_computed_direction() {
             row.id = vocab::StyleId::Appearance as u16;
         }
     }
-    let inheritance = "style-binding.control-inheritance";
-    let refused = |host, plan: &Plan| {
-        let missing = DYNAMIC.admit_on(host, plan, |_, _| {}).unwrap().missing;
-        if missing.contains_key(inheritance) {
-            return true;
+    let admitted = [
+        compile(fixed, button),
+        compile(computed, button),
+        compile(computed, r#"button "Next" appearance="none""#),
+        compile(computed, r#"input value="" aria-label="Name""#),
+        compile(
+            computed,
+            r#"input type="range" value=1 min=0 max=2 aria-label="Size""#,
+        ),
+        compile(computed, r#"progress value=0.5 aria-label="Done""#),
+        own,
+    ];
+    for host in [AndroidCanvas, AndroidHybrid, AppKit, Gtk, Portable, UIKit] {
+        let missing = |plan: &Plan| DYNAMIC.admit_on(host, plan, |_, _| {}).unwrap().missing;
+        for plan in &admitted {
+            assert_eq!(missing(plan), Default::default());
         }
-        assert!(missing.is_empty(), "{missing:?}");
-        false
-    };
-    for host in [AndroidCanvas, AndroidHybrid] {
-        for direction in [fixed, computed] {
-            assert!(!refused(host, &compile(direction, button)));
-        }
-        assert!(refused(host, &compile(computed, field)));
-        assert!(!refused(host, &own));
-        assert!(refused(host, &own_appearance));
-    }
-    for host in [UIKit, AppKit, Gtk, Portable] {
-        assert!(!refused(host, &compile(fixed, button)));
-        assert!(refused(host, &compile(computed, button)));
-        assert!(refused(host, &own));
+        assert!(missing(&own_appearance).contains_key("style-binding.control-inheritance"));
     }
 }
 

@@ -1361,27 +1361,6 @@ fn computed_inherited_text_above_controls_is_admitted_and_stops_at_native_contro
     let _ = StylePropId::COLOR;
 }
 
-#[test]
-fn computed_direction_above_control_still_refuses_control_inheritance() {
-    let source = r##"component App:
-  state rtl = false
-  action flip:
-    rtl = !rtl
-  view:
-    column direction=(rtl ? "rtl" : "ltr"):
-      button press=flip:
-        text "Go"
-"##;
-    let p = compile(source);
-    assert_eq!(
-        admit(&p)
-            .unwrap()
-            .missing
-            .get("style-binding.control-inheritance"),
-        Some(&1)
-    );
-}
-
 #[path = "hello/descriptions.rs"]
 mod descriptions;
 #[path = "hello/selection.rs"]

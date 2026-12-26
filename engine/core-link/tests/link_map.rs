@@ -194,12 +194,6 @@ const FAMILIES: &[Family] = &[
         bound: None,
     },
     Family {
-        path: &["exact_core_plan", "computed", "control_ancestors"],
-        named: &[],
-        users: &["colour", "panel"],
-        bound: None,
-    },
-    Family {
         path: &["exact_core_plan", "baked", "mount_operands"],
         named: &[],
         users: &["style", "colour", "unread", "panel"],
