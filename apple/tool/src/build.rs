@@ -1221,7 +1221,13 @@ fn build_at(
             // An app with collections opens at its first page and takes no address.
             (hooks.icon_rows, hooks.icon_items) = (false, false);
         }
-        hooks.prepare_background(&identifier, &manifest, &plan, app_bytecode.as_deref())?;
+        hooks.prepare_background(
+            &identifier,
+            &manifest,
+            &plan,
+            app_bytecode.as_deref(),
+            own.packages.launches(),
+        )?;
         hooks.select_image_readers(&plan, reloadable);
         keyboard_host = hooks.keyboard_host();
         sources.swift(

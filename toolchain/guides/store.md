@@ -315,7 +315,8 @@ If an `ios` input links an app-owned provider that requires
 `com.apple.developer.healthkit` to `true`. In `app.json`, list each required
 name as a bare string in `grants`. Put its purpose text under the
 [corresponding key](../../modules/AUTHORING.md#ask-for-access) in
-`apple.permissions`.
+`apple.permissions`. For `device.health-background`, the profile must also set
+`com.apple.developer.healthkit.background-delivery` to `true`.
 
 If an `ios` input links an app-owned provider that requires
 `device.cloudkit`, `app.json` must grant it. The profile must allow

@@ -383,6 +383,33 @@ fn background_bluetooth_needs_the_foreground_grant_in_the_module_and_the_app() {
 }
 
 #[test]
+fn background_health_needs_the_read_grant_and_is_for_ios() {
+    let app = App::new();
+    let mut doc = serde_json::json!({
+        "packages": ["local/scanner"],
+        "grants": ["device.health-read", "device.health-background"],
+        "apple": {"permissions": {"NSHealthShareUsageDescription": "Read your sleep."}}
+    });
+    let alone = provider_release(&app, "device.health-background", &doc).unwrap_err();
+    assert!(alone.contains("requires device.health-read "), "{alone}");
+    let both = "device.health-read\n  requires device.health-background";
+    let linked = provider_release(&app, both, &doc).unwrap();
+    for target in Target::ALL.into_iter().filter(|t| *t != Target::Ios) {
+        let error = load(&app.0, "local/scanner", target).unwrap_err();
+        let says = format!(
+            "device.health-background is iOS only. On {}",
+            target.as_str()
+        );
+        assert!(error.contains(&says), "{error}");
+    }
+    let plain = provider_release(&app, "device.health-read", &doc).unwrap();
+    assert!(plain.check(&linked).is_err());
+    doc["grants"] = serde_json::json!(["device.health-read"]);
+    let error = provider_release(&app, both, &doc).unwrap_err();
+    assert!(error.contains("Add device.health-background"), "{error}");
+}
+
+#[test]
 fn seeded_each_icloud_grant_is_for_ios_and_pins_its_container() {
     for (grant, instead) in [
         ("device.cloudkit", "CloudKit Web Services"),

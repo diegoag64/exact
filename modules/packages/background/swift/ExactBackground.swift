@@ -14,49 +14,6 @@ import BackgroundTasks
 import ExactModules
 import Foundation
 
-/// Implicit invocation authority checked at every owner admission boundary.
-public final class ExactBackgroundWakeAuthority: Sendable {
-  public let taskId: String
-  public let accountId: String
-  public let accountPartitionEpoch: UInt64
-  public let registrationToken: String
-  private let store: ExactBackgroundRegistrationStore
-  private let live: @Sendable () -> Bool
-
-  init(
-    registration: ExactBackgroundRegistration,
-    store: ExactBackgroundRegistrationStore,
-    live: @escaping @Sendable () -> Bool
-  ) {
-    self.taskId = registration.request.taskId
-    self.accountId = registration.request.accountId
-    self.accountPartitionEpoch = registration.accountPartitionEpoch
-    self.registrationToken = registration.token
-    self.store = store
-    self.live = live
-  }
-
-  /// Executes `claim` atomically inside `store.exclusive` only if this wake is still authorized.
-  public func claim<T>(_ claim: () throws -> T) rethrows -> T? {
-    try store.exclusive {
-      guard live(),
-        (try? store.loadAccountEpoch(accountId: accountId)) == accountPartitionEpoch,
-        let persisted = try? store.load(taskId: taskId),
-        persisted.token == registrationToken,
-        persisted.request.accountId == accountId,
-        persisted.accountPartitionEpoch == accountPartitionEpoch
-      else {
-        return nil
-      }
-      return try claim()
-    }
-  }
-
-  public func isCurrent() -> Bool {
-    claim { () } != nil
-  }
-}
-
 /// Single app-owned background scheduling coordinator (`LLP 1266.003`).
 /// Never owned by a UI scene; zero process-wide mutable state (`P12`).
 public final class ExactBackgroundCoordinator: @unchecked Sendable {

@@ -372,6 +372,7 @@ def stage_module_guide(core, tracked):
         "android/hybrid/tests/fixtures/native-calls-demo/",
         "android/hybrid/tests/fixtures/supabase/",
         "apple/tool/tests/fixtures/track-probe/",
+        "apple/tool/tests/fixtures/sleep-probe/",
     )
     for name in sorted(tracked):
         if name in guides or name.startswith(examples):

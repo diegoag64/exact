@@ -1299,7 +1299,8 @@ fn apple_category(raw: &str) -> Option<String> {
 pub struct BackgroundTaskSpec {
     pub id: String,
     pub handler: String,
-    pub slot_identifier: String,
+    /// None for a task of kind `module`, which the app's own module runs.
+    pub slot_identifier: Option<String>,
     pub processing: bool,
     pub requires_network: bool,
     pub requires_external_power: bool,
@@ -1318,10 +1319,13 @@ pub struct IosBackgroundSlot {
 pub fn ios_background_slots(tasks: &[BackgroundTaskSpec]) -> Vec<IosBackgroundSlot> {
     let mut slots = BTreeMap::new();
     for task in tasks {
+        let Some(identifier) = &task.slot_identifier else {
+            continue;
+        };
         slots
-            .entry(task.slot_identifier.clone())
+            .entry(identifier.clone())
             .or_insert_with(|| IosBackgroundSlot {
-                identifier: task.slot_identifier.clone(),
+                identifier: identifier.clone(),
                 processing: task.processing,
                 requires_network: task.requires_network,
                 requires_external_power: task.requires_external_power,
@@ -1365,6 +1369,7 @@ pub fn physical_slot_suffix(
 enum RawBackgroundKind {
     Refresh,
     Processing,
+    Module,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -1452,10 +1457,14 @@ pub fn background_tasks_from_manifest(
                 "background_tasks[{idx}] sets requiresExternalPower on a refresh task; use kind \"processing\""
             )));
         }
-        let slot_identifier = format!(
-            "{bundle_id}.{}",
-            physical_slot_suffix(processing, requires_network, requires_external_power)
-        );
+        let module = task.kind == RawBackgroundKind::Module;
+        if module && entry.get("constraints").is_some() {
+            return Err(invalid(format!(
+                "background_tasks[{idx}].constraints: remove them. A module runs a task of kind \"module\", not the system"
+            )));
+        }
+        let suffix = physical_slot_suffix(processing, requires_network, requires_external_power);
+        let slot_identifier = (!module).then(|| format!("{bundle_id}.{suffix}"));
         let spec = BackgroundTaskSpec {
             id: task.id,
             handler: task.handler,

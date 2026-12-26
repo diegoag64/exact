@@ -880,6 +880,11 @@ impl Packages {
         !self.hatches.is_empty()
     }
 
+    /// Whether a provider runs at launch.
+    pub(in crate::build) fn launches(&self) -> bool {
+        !self.launch.is_empty()
+    }
+
     pub fn local_views(&self) -> bool {
         self.installed_abi || !self.bindings.is_empty()
     }

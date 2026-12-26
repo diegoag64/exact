@@ -110,6 +110,8 @@ public final class ExactModuleContext {
   private var closed = false
   public var isLive: (@Sendable () -> Bool)?
   private var active: Bool { !closed && (isLive?() ?? true) }
+  /// The iOS host's side of `runBackgroundTask`, for a module that ran at launch.
+  public var backgroundTask: (@MainActor (String) async -> Bool)?
 
   public init() {}
 
@@ -147,6 +149,13 @@ public final class ExactModuleContext {
       }
     }
     return ticket
+  }
+
+  /// Run the `app.ts` handler of a `background_tasks` entry with `"kind": "module"`, also while no
+  /// window is open. Return whether the handler finished in time. It is false in a module that
+  /// did not run at launch.
+  public func runBackgroundTask(_ id: String) async -> Bool {
+    await backgroundTask?(id) ?? false
   }
 
   public func close() {

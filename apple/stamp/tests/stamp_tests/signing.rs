@@ -160,6 +160,7 @@ component App:
     manifest["grants"] = serde_json::json!([
         "device.health-read",
         "device.health-write",
+        "device.health-background",
         "device.photos-add",
         // No module requires it, so its container is not read.
         "device.cloudkit purpose.sync"
@@ -174,6 +175,10 @@ component App:
         ("device.health-read", true),
         ("device.health-write", true),
         ("device.health-read\n  requires device.health-write", true),
+        (
+            "device.health-read\n  requires device.health-background",
+            true,
+        ),
         ("device.photos-add", false),
     ] {
         fs::write(
@@ -193,6 +198,11 @@ component App:
         assert_eq!(
             product["signing_inputs"]["entitlements"].get(key),
             health.then_some(&serde_json::Value::Bool(true))
+        );
+        assert_eq!(
+            xml.contains(&format!("<key>{key}.background-delivery</key><true/>")),
+            required.ends_with("background"),
+            "{required}"
         );
     }
     manifest["grants"] = serde_json::json!(["device.cloudkit iCloud.org.example.shared"]);

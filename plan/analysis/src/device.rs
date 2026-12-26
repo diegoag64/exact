@@ -381,6 +381,16 @@ pub const DEVICES: &[Device] = &[
         keeps_no_answers: true,
         ..ROW
     },
+    // HealthKit wakes the app for new samples that a module observes. Apple asks the
+    // person nothing for it, and grants it only beside HealthKit itself.
+    Device {
+        name: "health-background",
+        purpose: false,
+        needs: Some("health-read"),
+        ios_entitlements: &["com.apple.developer.healthkit.background-delivery"],
+        tvos: false,
+        ..ROW
+    },
     // The person's address book, `@exact/contacts` (LLP 1133.018 D11): a
     // deviation, the web has no store. Choosing contacts needs no line (D4).
     // An app reading it keeps no answers (D8).

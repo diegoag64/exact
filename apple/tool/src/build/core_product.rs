@@ -52,6 +52,8 @@ pub(super) struct Selected {
     /// The manifest declares `background_tasks`: the app links `ExactBackgroundAdapter` and
     /// `apple/background/BackgroundHost.swift` (`LLP 1266.003`).
     pub(super) background_tasks: bool,
+    /// One of them has kind `module`.
+    pub(super) module_tasks: bool,
     /// The watch app that this build embeds.
     pub(super) watch: Option<contract::WatchEntry>,
     /// The app's id and the states that it sends to its watch app.
@@ -255,10 +257,10 @@ impl Selected {
         reject_if!(local && !standalone =>
             "Local Swift providers require a standalone UIKit app".into());
         self.config.clipboard_writer = super::clipboard::select(plan, manifest, standalone)?;
-        self.background_tasks = manifest
-            .get("background_tasks")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|entries| !entries.is_empty());
+        let tasks = manifest["background_tasks"].as_array();
+        self.background_tasks = tasks.is_some_and(|entries| !entries.is_empty());
+        self.module_tasks =
+            tasks.is_some_and(|entries| entries.iter().any(|task| task["kind"] == "module"));
         reject_if!(self.background_tasks && !per_app =>
             "background_tasks require a per-app standalone UIKit product with ExactBackgroundAdapter linked".into());
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_wakelock(plan) {

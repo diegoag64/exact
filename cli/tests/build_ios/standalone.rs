@@ -144,14 +144,16 @@ fn an_account_collection_needs_a_standalone_ios_link() {
 
 #[test]
 fn a_module_that_runs_at_launch_needs_a_standalone_ios_link() {
-    let probe =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../apple/tool/tests/fixtures/track-probe");
-    for sdk in ["simulator", "device --unsigned"] {
-        let build = mobile(&probe, &format!("build ios --plan --sdk {sdk}"), false);
-        assert_eq!(build["result"]["state"], "prepared", "{build}");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apple/tool/tests/fixtures");
+    let probe = fixtures.join("track-probe");
+    for probe in [&probe, &fixtures.join("sleep-probe")] {
+        for sdk in ["simulator", "device --unsigned"] {
+            let build = mobile(probe, &format!("build ios --plan --sdk {sdk}"), false);
+            assert_eq!(build["result"]["state"], "prepared", "{build}");
+        }
+        let checked = mobile(probe, "check ios --sdk device", false);
+        assert_eq!(checked["exit_code"], 0, "{checked}");
     }
-    let checked = mobile(&probe, "check ios --sdk device", false);
-    assert_eq!(checked["exit_code"], 0, "{checked}");
     let pack = TempDir::new().unwrap();
     make_host_pack(pack.path(), SdkTarget::Simulator);
     let args = format!(

@@ -116,6 +116,52 @@ fn seeded_device_grants_reach_the_bundle_of_each_apple_host() {
     ]));
 }
 
+#[test]
+fn background_health_signs_its_own_entitlement_beside_healthkit() {
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path();
+    let dir = root.join("modules/sleep");
+    fs::create_dir_all(dir.join("ios")).unwrap();
+    fs::write(dir.join("ios/Provider.swift"), "").unwrap();
+    let entry = root.join("app.contract");
+    fs::write(
+        &entry,
+        "use nights from \"local/sleep\"\ncomponent App:\n  resource kept = nights() as shape string\n  view:\n    text kept\n",
+    )
+    .unwrap();
+    let health = "com.apple.developer.healthkit";
+    let read = "device.health-read";
+    for grants in [vec![read], vec![read, "device.health-background"]] {
+        let requires: String = (grants.iter())
+            .map(|grant| format!("  requires {grant}\n"))
+            .collect();
+        let module = format!("module:\n{requires}  read nights() -> string\n");
+        fs::write(dir.join("module.contract"), module).unwrap();
+        let manifest = serde_json::json!({
+            "app": {"name": "Sleep", "id": "org.example.sleep"},
+            "packages": ["local/sleep"],
+            "grants": grants,
+            "apple": {"permissions": {"NSHealthShareUsageDescription": "Read your sleep."}},
+        });
+        fs::write(root.join("app.json"), manifest.to_string()).unwrap();
+        let packages = ios(&contract::compile_path(&entry).unwrap(), root).unwrap();
+        for sdk in [SdkTarget::Device, SdkTarget::Simulator] {
+            let app = packages.ios_entitlements(
+                &Default::default(),
+                "org.example.sleep",
+                sdk,
+                false,
+                false,
+            );
+            let mut signed = serde_json::json!({ health: true });
+            if grants.len() == 2 {
+                signed[format!("{health}.background-delivery")] = true.into();
+            }
+            assert_eq!(serde_json::to_value(&app.devices).unwrap(), signed);
+        }
+    }
+}
+
 /// App Store Connect refuses a CloudKit app without the Production environment (90046).
 #[test]
 fn seeded_cloudkit_signs_its_container_and_the_environment_of_the_signature() {
