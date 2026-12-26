@@ -797,6 +797,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         targets
     }
 
+    /// The id of a mounted element, for a host that keeps it beside its own copy of the element.
+    #[cfg(any(not(exact_core_product), exact_audio_level))]
+    pub fn element_id(&self, node: u32, generation: u32) -> Option<exact_core::scene_delta::Text> {
+        let (session, slot) = self.shown_node(node, generation)?;
+        session
+            .reader()
+            .get(slot)?
+            .properties
+            .string(StringProperty::Id)
+    }
+
     /// Gives every mounted element with this id, in the order of the page.
     #[cfg(any(not(exact_core_product), exact_audio_level))]
     pub fn named_elements(&self, id: &str, mut each: impl FnMut(u32)) {

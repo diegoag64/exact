@@ -402,10 +402,14 @@ impl Session {
             #[cfg(all(exact_native, exact_dialogs))]
             self.flush_deferred_invokers(self.dialogs.last_now_ms);
             let whole = self.pending_theme_refresh || self.need_whole_delta;
+            #[cfg(all(exact_native, exact_audio, exact_audio_level))]
+            let renamed = self.sound_renamed();
+            #[cfg(not(all(exact_native, exact_audio, exact_audio_level)))]
+            let renamed = false;
             if whole {
                 self.pending_theme_refresh = false;
                 self.encode_whole_from_snapshot(hdr.revision, hdr.generation);
-            } else if self.has_pending_revision() {
+            } else if renamed || self.has_pending_revision() {
                 self.encode_tail_only(hdr.revision, hdr.generation);
             } else {
                 return None;

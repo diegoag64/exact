@@ -387,6 +387,33 @@ test('one page reads the level of a recording and of a sound', async () => {
   await app.page.close();
 }, 60000);
 
+test('a playing sound that gets the id later has its level', async () => {
+  expect(build('late', `use playbackLevel from "@exact/media"
+
+component App:
+  resource level = playbackLevel(id="note") as shape number
+  state name = "other"
+  state paused = true
+  action toggle:
+    paused = !paused
+  action rename:
+    name = "note"
+  view:
+    column gap=12:
+      audio "assets/next.wav" id=name paused=paused loop=true
+      button "Play" press=toggle
+      button "Rename" press=rename
+      text level.toString() testId="level"
+`)).toBe('');
+  const app = await open('chromium', 'late');
+  await app.press('Play');
+  await app.page.waitForFunction(() => document.querySelector('audio').currentTime > 0.2);
+  await app.level(0);
+  await app.press('Rename');
+  await app.level(0.3);
+  await app.page.close();
+}, 60000);
+
 test('each row of a list reads its own sound', async () => {
   expect(build('list', list)).toBe('');
   const app = await open('chromium', 'list');

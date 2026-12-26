@@ -246,3 +246,82 @@ fn a_contact_pick_adds_no_permission() {
     let pick = r#""local/@exact/contacts/selectContacts" -> setOf<String>()"#;
     assert!(calls.contains(pick), "{calls}");
 }
+
+#[test]
+fn the_level_of_a_sound_adds_no_permission_and_goes_beside_a_recorder() {
+    use exact_module_schema::local::media::PACKAGE_ID;
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, manifest: &str, body: &str| {
+        let app = dir.path().join(name);
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(app.join("app.json"), format!(
+            r#"{{"app":{{"id":"dev.exact.{name}","name":"Note"}},"packages":["{PACKAGE_ID}"]{manifest}}}"#
+        ))
+        .unwrap();
+        std::fs::write(
+            app.join("app.contract"),
+            body.replace("PACKAGE", PACKAGE_ID),
+        )
+        .unwrap();
+        app
+    };
+    let play = |id: &str| {
+        format!(
+            r#"use playbackLevel from "PACKAGE"
+component App:
+  resource level = playbackLevel(id="{id}") as shape number
+  view:
+    column:
+      audio "assets/note.mp3" id="note"
+      text `${{level}}`
+"#
+        )
+    };
+    let app = write("play", "", &play("note"));
+    let out = dir.path().join("play-out");
+    stage_package(&app, &out);
+    let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap();
+    assert!(!read("AndroidManifest.xml")
+        .contains("uses-permission android:name=\"android.permission.RECORD_AUDIO"));
+    assert!(read("PlaybackBindings.kt")
+        .contains("exact.modules.exact_media.`playbackLevel`(context, a0)"));
+    assert!(read("calls.kt").contains("-> exact.modules.exact_media.invokeExact("));
+    assert!(!out.join("RecordingProvider.kt").exists());
+
+    let other = android_plan(&write("other", "", &play("song")));
+    let error = super::super::check_manifests(&other, &dir.path().join("other"), 26).unwrap_err();
+    assert!(error.contains("playbackLevel needs a sound."), "{error}");
+
+    let voice = write(
+        "voice",
+        r#","grants":["media.microphone"],"permissions":{"android.permission.RECORD_AUDIO":"Records a note."}"#,
+        &play("note")
+            .replace(
+                "use playbackLevel",
+                "use playbackLevel, startAudioRecording",
+            )
+            .replace(
+                "  view:\n",
+                "  action record:\n    startAudioRecording()\n  view:\n",
+            )
+            .replace(
+                "      text",
+                "      button \"Record\" press=record\n      text",
+            ),
+    );
+    let out = dir.path().join("voice-out");
+    stage_package(&voice, &out);
+    let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap();
+    // Both files are in one package, which the recorder's file gives its types.
+    assert!(read("MediaSlice.kt").contains("class RecordingOutput("));
+    assert!(!read("PlaybackBindings.kt").contains("class "));
+    let calls = read("calls.kt");
+    assert!(
+        calls.contains(
+            r#"if (operation == "playbackLevel") exact.modules.exact_media.invokeExact("#
+        ),
+        "{calls}"
+    );
+    assert!(calls.contains("else recorder.invokeExact("), "{calls}");
+    assert!(!out.join("RecordingLevel.kt").exists());
+}

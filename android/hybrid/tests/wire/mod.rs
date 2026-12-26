@@ -131,6 +131,8 @@ pub struct Audio {
     pub volume: f32,
     pub rate: f32,
     pub src: String,
+    #[cfg(exact_audio_level)]
+    pub id: String,
 }
 
 /// What one delta carried, beside its effect on the table.
@@ -723,6 +725,8 @@ impl Mirror {
                         volume: r.f32(),
                         rate: r.f32(),
                         src: r.string(),
+                        #[cfg(exact_audio_level)]
+                        id: r.string(),
                     });
                 }
                 assert_eq!(r.at, end, "the EXAU list has the length it names");

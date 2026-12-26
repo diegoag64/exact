@@ -50,8 +50,9 @@ On **iOS, Android, macOS and Linux**, Contract can call
   codes with the camera through
   [`@exact/barcode-scanner`](#exactbarcode-scanner). On iOS, the app must also
   omit Canvas drawers and `worlds`.
-- Standalone iOS apps without collections, Canvas drawers or `worlds`, and web
-  apps, can read the [level of a playing sound](#show-the-level-of-a-playing-sound).
+- Standalone iOS and Android apps without collections, and web apps, can read
+  the [level of a playing sound](#show-the-level-of-a-playing-sound). On iOS,
+  the app must also omit Canvas drawers and `worlds`.
 - Standalone iOS, macOS and Android apps without collections, and web apps,
   can use [`@exact/passkeys`](#exactpasskeys). On iOS, the app must also omit
   Canvas drawers and `worlds`.
@@ -1195,9 +1196,9 @@ records video with sound. The web records audio and takes photos.
 Standalone iOS, Android and macOS apps can use the two audio operations
 [where packages run](#where-packages-run). The same iOS apps can use the
 three video operations. All four hosts support the
-[`audioLevel` stream](#show-a-live-recording-level). On the web and in the same
-iOS apps, [`playbackLevel`](#show-the-level-of-a-playing-sound) follows a playing
-`audio`.
+[`audioLevel` stream](#show-a-live-recording-level). On the web, iOS and
+Android, [`playbackLevel`](#show-the-level-of-a-playing-sound) follows a
+playing `audio`.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -1318,10 +1319,11 @@ component App:
 
 #### Show the level of a playing sound
 
-On the web and in a standalone iOS app without collections, Canvas drawers or
-`worlds`, `playbackLevel(id="…")` reads how loud an `audio` is at the moment
-that is heard, about every 60 ms. Silence is 0 and full scale is 1. Add
-`@exact/media` to `packages`. It needs no microphone and no grant.
+On the web and in a standalone iOS or Android app without collections,
+`playbackLevel(id="…")` reads how loud an `audio` is at the moment that is
+heard, about every 60 ms. Silence is 0 and full scale is 1. On iOS, the app must
+also omit Canvas drawers and `worlds`. Add `@exact/media` to `packages`. It
+needs no microphone and no grant.
 
 ```contract
 use playbackLevel from "@exact/media"
@@ -1349,13 +1351,14 @@ each row its own `id`, such as `id=note.id`.
 An iOS app that reads a level measures each of its sounds as the player decodes
 it. For a live stream (HLS) the resource fails, and the sound plays on.
 
-When a sound starts to play, a web page also reads its file for the level. Until
-it has the file, the level is 0. The resource fails, and the sound plays on, if
+When a sound starts to play, a web page or an Android app also reads its file
+for the level. Until it has that part of the file, the level is 0. The resource
+fails, and the sound plays on, if
 
-- the file comes from another site that does not allow the page to read it
-  with [CORS](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS),
-- the sound is longer than 10 minutes, or
-- it is a live stream.
+- the sound is longer than 10 minutes,
+- it is a live stream, or
+- on the web, the file comes from another site that does not allow the page to
+  read it with [CORS](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS).
 
 After a failure, run `retry level` in an action, for example when it changes
 the `src`. Other hosts refuse `playbackLevel`.

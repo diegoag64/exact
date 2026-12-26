@@ -773,7 +773,7 @@ and `pause` does not fire. A modal sheet leaves it playing, and an `audio`
 in a `dialog` plays only while the dialog is open.
 A bundled file must be `.mp3`, `.m4a`, `.aac`, `.wav`, `.flac` or `.ogg`.
 
-On the web, a level bar or a mouth can
+On the web, iOS and Android, a level bar or a mouth can
 [follow how loud the sound is](PACKAGES.md#show-the-level-of-a-playing-sound).
 
 ### Keep listening in the background

@@ -26,8 +26,9 @@ enum Android {
     /// Served by the adapter file (in the package's `android/`) that implements the slice's
     /// generated interface, whose platform calls need these permissions.
     Served(&'static str, &'static [&'static str]),
-    /// The hybrid host generates calls to each operation in this file, whose platform calls
-    /// need these permissions. The operations listed last present from a press.
+    /// The hybrid host generates calls to each operation in this file, or to each stream of a
+    /// slice without operations. Their platform calls need these permissions. The operations
+    /// listed last present from a press.
     Called(
         &'static str,
         &'static [&'static str],
@@ -161,7 +162,7 @@ const SLICES: &[(&str, &str, Android)] = &[
     (
         "@exact/media",
         "playback",
-        Refused("only in a web or iOS app."),
+        Called("PlaybackLevel.kt", &[], &[]),
     ),
     ("@exact/photos", "picker", Served("ExactPhotos.kt", &[])),
     (
@@ -389,18 +390,18 @@ fn served_failures(
             return false;
         };
         if let Some(pressed) = pressed {
-            let ops: Vec<_> = schema
-                .operations
-                .iter()
+            let mut calls: Vec<_> = (schema.operations.iter())
                 .filter(|op| op.slice == slice)
+                .map(|op| (&op.name, op.requires_user_activation))
                 .collect();
-            return !ops.is_empty()
-                && ops.iter().all(|op| {
-                    op.requires_user_activation == pressed.contains(&op.name.as_str())
-                        && text.contains(&format!(
-                            "suspend fun {}(context: ExactModuleContext",
-                            op.name
-                        ))
+            if calls.is_empty() {
+                let streams = schema.streams.iter().filter(|st| st.slice == slice);
+                calls.extend(streams.map(|stream| (&stream.name, false)));
+            }
+            return !calls.is_empty()
+                && calls.iter().all(|(name, activation)| {
+                    *activation == pressed.contains(&name.as_str())
+                        && text.contains(&format!("suspend fun {name}(context: ExactModuleContext"))
                 });
         }
         class_headers(text)

@@ -824,10 +824,8 @@ object PlainStubParityTest {
         assert!(!activity.contains("HapticsStubKt."));
         assert_eq!(activity.contains("OpenUrlKt.drainActions:"), selected);
         assert!(!activity.contains("OpenUrlStubKt."));
-        assert_eq!(
-            activity.contains("exact.android.ShortcutActivity"),
-            selected
-        );
+        let level = "extends exact.android.PlaybackLevelActivity";
+        assert_eq!(activity.contains(level), selected);
         assert_eq!(activity.contains("Method bindAudio"), selected);
         assert!(!activity.contains("ExactAudioHostStubKt."));
         assert!(!activity.contains("java.lang.Object audio;"));
@@ -845,9 +843,11 @@ object PlainStubParityTest {
                     .arg(host.join("AudioActivity.class"))
                     .arg(host.join("HapticActivity.class"))
                     .arg(host.join("MotionActivity.class"))
-                    .arg(host.join("OpenUrlKt.class")),
+                    .arg(host.join("OpenUrlKt.class"))
+                    .arg(host.join("PlaybackLevelActivity.class")),
                 "javap action and motion bridges",
             );
+            assert!(bases.contains("PlaybackLevelActivity extends exact.android.ShortcutActivity"));
             assert!(bases.contains("ShortcutActivity extends exact.android.AudioActivity"));
             assert!(bases.contains("AudioActivity extends exact.android.HapticActivity"));
             for (callback, on_screen) in [("onStart", "iconst_1"), ("onStop", "iconst_0")] {
@@ -868,6 +868,7 @@ object PlainStubParityTest {
         assert!(!activity.contains("PlayerReportsStubKt."));
         assert_eq!(activity.contains("ExactAudioHostKt.seekAudio"), selected);
         assert!(!activity.contains("MediaSeekStubKt."));
+        assert!(!activity.contains("PlaybackLevelStubKt."));
         assert_eq!(activity.contains("Method bindPage"), selected);
         assert!(!activity.contains("ExactPageStubKt."));
         assert!(!activity.contains("MotionPreferenceStubKt."));
@@ -902,6 +903,7 @@ object PlainStubParityTest {
         "exact/android/ExactPageStubKt.class",
         "exact/android/PlayerReportsStubKt.class",
         "exact/android/MediaSeekStubKt.class",
+        "exact/android/PlaybackLevelStubKt.class",
         "exact/android/ExactDocumentActivityStubKt.class",
         "exact/android/MotionPreferenceStubKt.class",
         "exact/android/WindowSchemeStubKt.class",
@@ -1168,6 +1170,7 @@ object PlainStubParityTest {
     fs::remove_file(stub_video_classes.join("exact/android/ProgressStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/PlayerReportsStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/MediaSeekStubKt.class")).unwrap();
+    fs::remove_file(stub_video_classes.join("exact/android/PlaybackLevelStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/TogglesStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/KeySurfaceStubKt.class")).unwrap();
     fs::remove_file(stub_video_classes.join("exact/android/ShortcutsStubKt.class")).unwrap();

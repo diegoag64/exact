@@ -1040,13 +1040,20 @@ pub fn request_slice(request: &str) -> Option<&str> {
     Some(slice)
 }
 
+/// Whether this call reads how loud an `audio` plays.
+pub fn reads_level(package: &str, declared: &str) -> bool {
+    provider_interface(package) == media::PACKAGE_ID && declared == media::PLAYBACK_LEVEL
+}
+
 /// Whether the target's host links a provider for this call of a standard package.
 pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> bool {
     match (package, slice, declared) {
         (media::PACKAGE_ID, media::VIDEO, name) => {
             target == "ios" && media::VIDEO_CALLS.contains(&name)
         }
-        (media::PACKAGE_ID, media::PLAYBACK, media::PLAYBACK_LEVEL) => target == "ios",
+        (media::PACKAGE_ID, media::PLAYBACK, media::PLAYBACK_LEVEL) => {
+            matches!(target, "ios" | "android")
+        }
         (media::PACKAGE_ID, media::AUDIO, media::START | media::STOP | media::LEVEL)
         | (browser::PACKAGE_ID, browser::CORE, browser::OPEN)
         | (device::PACKAGE_ID, device::CORE, _)
@@ -1287,6 +1294,8 @@ pub fn recording_schema(
         vec![(media::AUDIO, &[media::START, media::STOP, media::LEVEL])];
     if target == Target::Ios {
         allowed.push((media::VIDEO, media::VIDEO_CALLS));
+    }
+    if matches!(target, Target::Ios | Target::Android) {
         allowed.push((media::PLAYBACK, &[media::PLAYBACK_LEVEL]));
     }
     linked_slice(

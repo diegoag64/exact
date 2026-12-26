@@ -68,12 +68,12 @@ export function createPlaybackSession(context = {}) {
   async function* playbackLevel({signal, options: {id}}) {
     const root = context.root ?? document;
     // In a row or a page of `routes`, the element's id is the name, "@" and a key.
-    const playing = () => [...root.querySelectorAll("audio")].find(sound =>
-      !sound.paused && (sound.id === id || sound.id.startsWith(id + "@")));
+    const named = sound => sound.id === id || sound.id.startsWith(id + "@");
+    const playing = () => [...root.querySelectorAll("audio")].filter(sound => !sound.paused);
     let read, last, time, still = 0;
     try {
       while (!signal.aborted) {
-        const sound = playing();
+        const sound = playing().find(named);
         const source = sound?.readyState ? sound.currentSrc : undefined;
         // A pause ends an unfinished read and keeps a finished one.
         if (source !== read?.source && (source || !read.peaks)) {
@@ -87,7 +87,8 @@ export function createPlaybackSession(context = {}) {
         time = sound?.currentTime;
         const level = source && read.peaks && !sound.muted && still < 4 ? levelAt(sound, read.peaks) : 0;
         if (level !== last) yield last = level;
-        await nextLook(root, signal, playing() ? PERIOD_MS : 0);
+        // Another sound that plays can get this id.
+        await nextLook(root, signal, playing().length ? PERIOD_MS : 0);
       }
     } finally {
       read?.stop();

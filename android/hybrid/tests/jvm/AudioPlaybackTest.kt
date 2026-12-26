@@ -1,5 +1,6 @@
 package exact.android
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.ImageDecoder
 import android.media.AudioManager
@@ -25,12 +26,19 @@ internal object AudioPlaybackTest {
     private const val TICKS = 1 shl 8
     private const val SONG = "https://example.org/song.mp3"
 
-    private class Row(val node: Int, val flags: Int = 0, val volume: Float = 1f, val payload: String = SONG)
+    class Row(
+        val node: Int, val flags: Int = 0, val volume: Float = 1f, val payload: String = SONG,
+        val id: String = "", val rate: Float = 1f,
+    )
 
-    private class Room(clip: Clip? = null, reports: PlayerReports? = null) : AudioActivity() {
+    class Room(clip: Clip? = null, reports: PlayerReports? = null) : PlaybackLevelActivity() {
         val manager = clip?.manager ?: AudioManager()
         val service = PlaybackService()
         var refuses = false
+        var server: (String) -> String = { it }
+        private val app = Context()
+
+        override fun getApplicationContext() = app
 
         override fun startForegroundService(intent: Intent) {
             check(!refuses) { "the app is in the background" }
@@ -39,17 +47,19 @@ internal object AudioPlaybackTest {
 
         init {
             services[AudioManager::class.java] = manager
-            bindAudio(clip?.host?.stories ?: StoryHost().also { it.reports = reports }) { it }
+            bindAudio(clip?.host?.stories ?: StoryHost().also { it.reports = reports }) { server(it) }
             onStart()
         }
 
         fun send(vararg rows: Row) {
             val buf = ByteBuffer.allocate(1024).order(ByteOrder.LITTLE_ENDIAN)
-            buf.putInt(0x45584155).putInt(rows.sumOf { 24 + it.payload.length })
+            buf.putInt(0x45584155).putInt(0)
             for (row in rows) {
-                buf.putInt(row.node).putInt(1).putInt(row.flags).putFloat(row.volume).putFloat(1f)
+                buf.putInt(row.node).putInt(1).putInt(row.flags).putFloat(row.volume).putFloat(row.rate)
                 buf.putInt(row.payload.length).put(row.payload.toByteArray())
+                if (PLAYBACK_LEVEL) buf.putInt(row.id.length).put(row.id.toByteArray())
             }
+            buf.putInt(4, buf.position() - 8)
             buf.flip()
             applyAudio(buf)
             Handler.settle()
