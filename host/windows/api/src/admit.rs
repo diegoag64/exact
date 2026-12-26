@@ -503,16 +503,11 @@ impl Report<'_> {
     }
 
     /// Whether a key can come to an element: it, or one inside it, can have the focus.
-    fn hears_keys(&self, id: NodesId, kind: NodeType, node: &NodesRow) -> bool {
-        let press = |id| self.plan.handler(id).event == EventKind::Press;
-        if node.handlers.iter().any(press) || literal(self.plan, node, PropId::Href).is_some() {
-            return true;
-        }
+    fn hears_keys(&self, kind: NodeType, node: &NodesRow) -> bool {
         match kind {
-            NodeType::Image | NodeType::Svg | NodeType::WebView => false,
+            // A `press` or an `href` gives these no focus, as it does a `button` and a `link`.
+            NodeType::Text | NodeType::Image | NodeType::Svg | NodeType::WebView => false,
             NodeType::Control => literal(self.plan, node, PropId::Type) != Some("progress"),
-            // A link can stand in a text.
-            NodeType::Text => self.plan.nodes.iter().any(|n| n.parent == Some(id)),
             _ => true,
         }
     }
@@ -574,7 +569,7 @@ impl Report<'_> {
             }
         }
         let mut events = node.handlers.iter().map(|id| self.plan.handler(id).event);
-        if events.any(|event| event == EventKind::Key) && !self.hears_keys(id, kind, node) {
+        if events.any(|event| event == EventKind::Key) && !self.hears_keys(kind, node) {
             self.refuse(UNFOCUSED.into(), Some(site));
         }
         // A tooltip of the system shows text alone.

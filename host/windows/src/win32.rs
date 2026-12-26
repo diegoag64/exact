@@ -843,15 +843,15 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             if let (Input::Down(x, y), Some(window)) = (input, &(*sender).outgoing) {
                 event.lift = window.down(hwnd, x, y);
             }
-            let mut presses = matches!(
+            #[cfg(feature = "tray")]
+            let typed = matches!(input, Input::Typed(_, _, false));
+            #[cfg(not(feature = "tray"))]
+            let typed = false;
+            let presses = matches!(
                 input,
                 Input::Up(..) | Input::MouseUp(..) | Input::Stroke(_, _, false)
             );
-            #[cfg(feature = "tray")]
-            {
-                presses |= matches!(input, Input::Typed(_, _, false));
-            }
-            if presses && foreground() {
+            if (typed || presses) && foreground() {
                 event.press = Some(targets.copies.lock().unwrap().interval());
             }
             event

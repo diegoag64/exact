@@ -445,6 +445,8 @@ component Files:
     else:
       openOrClear()
   action navigate(rowIndex: number, key: string, event: KeyboardEvent):
+    if rowIndex >= 0:
+      stopPropagation()
     if key == "f" && event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey:
       focus("filter")
       preventDefault()

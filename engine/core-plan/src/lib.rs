@@ -827,9 +827,10 @@ impl Links {
         let clipboard_writer = self.property_mask & CLIPBOARD_WRITER != 0
             && (host.supports_clipboard()
                 || host == AdmissionHost::Portable && self.clipboard.is_some());
+        let desktop = matches!(host, AdmissionHost::Portable | AdmissionHost::Gtk);
         let routes = appkit
-            || (uikit || host == AdmissionHost::AndroidCanvas)
-                && cfg!(any(not(exact_native), exact_key_routes));
+            || desktop && cfg!(not(exact_core_product))
+            || cfg!(any(not(exact_native), exact_key_routes));
         let players = AUDIO_REPORTS && (apple || host == AdmissionHost::AndroidCanvas);
         let image_errors = apple
             || players

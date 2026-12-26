@@ -29,6 +29,7 @@ mod keyboard_events;
 mod pointers;
 #[path = "../../tests/desktop/process.rs"]
 mod process;
+#[cfg(feature = "standard")]
 #[path = "support/screen.rs"]
 mod screen;
 #[cfg(feature = "standard")]

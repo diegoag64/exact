@@ -386,7 +386,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     /// Desktop input has a key name, separate Shift, Control, Alt and Meta
     /// states, and a repeat flag. A terminal supplies one encoded chord.
     ///
-    /// The key goes from the focused element out, as `key_route` says.
+    /// The key goes from the focused element out, as on macOS (`dispatch_routed_key`).
     pub fn dispatch_display_key(
         &mut self,
         node: Option<u32>,
@@ -404,10 +404,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let target = node.and_then(resolve);
         let mut route = Vec::new();
         if let Some(id) = target {
-            reader.ancestor(id, |slot| {
+            let dialog = reader.ancestor(id, |slot| {
                 route.extend(handler(slot).filter(|_| !self.view.slot_disabled(&reader, slot)));
                 Some(slot) == modal
             });
+            // The focus can still be in the page when a dialog opens over it.
+            if modal.is_some() && dialog.is_none() {
+                route.clear();
+            }
         }
         // A modal bounds the search and takes keys when it has no focused child.
         if route.is_empty() {
@@ -436,12 +440,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let work_before = session.queued_terminal_work_count();
         let mut changed = Vec::new();
         for (at, (slot, _)) in route.into_iter().enumerate() {
-            // A handler that removes the element ends the route.
-            let gone = |id| session.reader().get(id).is_none();
-            if at > 0 && (gone(slot) || target.is_some_and(gone)) {
+            if at > 0 && !self.key_goes_on(target, slot, modals_before.as_deref()) {
                 break;
             }
-            let turn = session
+            let turn = self
+                .session
+                .as_mut()
+                .expect("a session delivers the key")
                 .dispatch_terminal_key(slot, key, || match stroke {
                     Some((held, repeat)) => {
                         crate::carried::keyboard_record(key, held, ("", repeat, false))
@@ -451,6 +456,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .map_err(|e| format!("key dispatch failed: {e:?}"))?;
             changed.extend(turn);
         }
+        let session = self.session.as_ref().expect("a session delivered the key");
         let acted = !changed.is_empty()
             || session.root_font_preference() != font_before
             || session.commands().len() > cmds_before
@@ -460,6 +466,25 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             self.after_companion_event(&changed);
         }
         Ok(acted)
+    }
+
+    /// Whether a key reaches `next` after an action heard it. An action that calls
+    /// `stopPropagation()`, opens or closes a dialog, or takes the focused element away ends it.
+    fn key_goes_on(&self, target: Option<SlotId>, next: SlotId, modals: Option<&[String]>) -> bool {
+        let Some(session) = self.session.as_ref() else {
+            return false;
+        };
+        #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
+        if session.stopped_key() {
+            return false;
+        }
+        let reader = session.reader();
+        let takes = |id| {
+            reader.get(id).is_some()
+                && !self.view.slot_disabled(&reader, id)
+                && !self.slot_inert(&reader, id)
+        };
+        session.open_modals() == modals && takes(next) && target.is_none_or(takes)
     }
 
     /// Programmatically close an open modal `id` without firing `EventKind::Cancel`.
