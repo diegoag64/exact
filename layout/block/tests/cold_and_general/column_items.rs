@@ -249,3 +249,49 @@ fn a_text_that_shrinks_to_half_its_column_breaks_it() {
         }
     }
 }
+
+/// Five words need three lines at the 90px of their item and one where it grows with its row, which
+/// is as wide as a wrapping column. In a column with a height, the content height of 32px then
+/// breaks the wrapping column while its width is found: 200px and 90px, as in Chromium. Firefox
+/// keeps the 200px of one line.
+#[test]
+fn a_growing_item_that_gets_lower_breaks_a_wrapping_column() {
+    for (height, flex_grow, inner, row) in [
+        (px(400.), 1., [290., 32.], [290., 16.]),
+        (LengthValue::Auto, 1., [200., 32.], [200., 16.]),
+        (px(400.), 0., [200., 64.], [200., 48.]),
+    ] {
+        let mut root = style(Display::Flex);
+        root.flex_direction = FlexDirection::Column;
+        let mut column = root.clone();
+        column.flex_wrap = FlexWrap::Wrap;
+        let mut outer = column.clone();
+        outer.align_content = AlignContent::FlexStart;
+        root.size[1] = height;
+        let mut block = style(Display::Block);
+        block.size = [px(200.), px(16.)];
+        let mut full = style(Display::Flex);
+        full.size[0] = LengthValue::Percent(1.);
+        let mut words = style(Display::Block);
+        (words.size[0], words.flex_grow) = (px(90.), flex_grow);
+        let full = node(full, vec![text(words)]);
+        let column = node(column, vec![node(block, vec![]), full]);
+        let high = if height == LengthValue::Auto {
+            inner[1]
+        } else {
+            400.
+        };
+        let width = if flex_grow == 0. { 90. } else { row[0] };
+        assert_boxes(
+            node(root, vec![node(outer, vec![column])]),
+            &[
+                [0., 0., 320., high],
+                [0., 0., 320., inner[1]],
+                [0., 0., inner[0], inner[1]],
+                [0., 0., 200., 16.],
+                [0., 16., row[0], row[1]],
+                [0., 0., width, row[1]],
+            ],
+        );
+    }
+}

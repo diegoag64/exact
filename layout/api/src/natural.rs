@@ -744,11 +744,12 @@ pub fn stands_at_content_height(
 /// Whether an item can be shorter in its layout than while its content width is found, which
 /// counts percentages as nothing. A minimum of its own can widen it. As in Chromium, an item
 /// whose own width or maximum width is a percentage also counts where a box inside that gets less
-/// than its content width, by a percentage or a flex basis, can make another taller, or itself by
-/// a percentage padding. So does every item that is lower by a ratio where it gets less than its
-/// content width. A margin of a negative percentage takes from the height too.
+/// than its content width, by a percentage or a flex basis, or grows from a width of its own, can
+/// make another taller, or itself by a percentage padding. So does every item that is lower by a
+/// ratio where it gets less than its content width. A margin of a negative percentage takes from
+/// the height too.
 pub fn percentages_shorten_items(tree: &dyn LayoutTree, items: &[NodeKey]) -> bool {
-    /// `found`: a box that can get less than its content width, and one whose height follows.
+    /// `found`: a box that can get less than its content width or grow, and one whose height follows.
     fn squeezes(tree: &dyn LayoutTree, kids: &[NodeKey], found: &mut [bool; 2]) -> bool {
         let calc = tree.calc_table();
         kids.iter().any(|&ch| {
@@ -756,6 +757,7 @@ pub fn percentages_shorten_items(tree: &dyn LayoutTree, items: &[NodeKey]) -> bo
             let s = info.style;
             let plain = matches!(s.display, Display::Block | Display::Flex | Display::None);
             found[0] |= s.flex_basis != LengthValue::Auto || info_may_read_basis(&info, 0);
+            found[0] |= s.flex_grow > 0. && s.size[0] != LengthValue::Auto;
             found[1] |= info.has_leaf || info.has_text || !plain || s.flex_wrap != FlexWrap::Nowrap;
             let edges = [s.padding[0], s.padding[2], s.margin[0], s.margin[2]];
             found[1] |= edges.iter().any(|edge| edge.reads_basis(calc));
