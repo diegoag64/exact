@@ -152,6 +152,55 @@ fn a_terminal_key_supplies_the_keyboard_event_an_action_declares() {
     assert_eq!(engine.dispatch_terminal_key(None, None, "Tab"), Ok(false));
 }
 
+/// The rule of `bubbling_keys`: an action that reads the event lets the key go on, and one that
+/// takes only its name keeps it.
+#[test]
+fn seeded_a_key_goes_out_until_an_action_keeps_it() {
+    use exact_engine_api::{Answered, Question};
+    let source = r#"component App:
+  state log = ""
+  state shown = true
+  action outer(k: string):
+    log = `${log}outer `
+  action inner(k: string, e: KeyboardEvent):
+    log = `${log}inner `
+    if k == "r":
+      shown = false
+  action short(k: string):
+    log = `${log}short `
+  view:
+    column keydown=outer:
+      text log testId="log"
+      if shown:
+        column keydown=inner testId="inner":
+          button "Long" keydown=inner testId="long"
+          button "Short" keydown=short testId="short"
+"#;
+    for (from, key, expected) in [
+        ("long", "a", "inner inner outer "),
+        // The first action removes the element, so the key ends there.
+        ("long", "r", "inner "),
+        ("short", "a", "short "),
+        ("inner", "a", "inner outer "),
+    ] {
+        let mut engine = open_terminal(source);
+        let mut node = |id: &str| match engine.sync(Question::Find { test_id: id.into() }) {
+            Ok(Answered::Node(Some(node))) => node,
+            other => panic!("{id}: {other:?}"),
+        };
+        let (from, log) = (node(from), node("log"));
+        assert_eq!(
+            engine.dispatch_terminal_key(Some(from), None, key),
+            Ok(true)
+        );
+        assert_eq!(
+            engine.sync(Question::Text { node: log }),
+            Ok(Answered::Texts(vec![expected.into()])),
+            "{key}"
+        );
+    }
+}
+
 #[test]
 fn terminal_admission_refuses_ordinary_absolute_child_under_constrained_root() {
     let source = "\

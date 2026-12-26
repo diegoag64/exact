@@ -1371,6 +1371,29 @@ fn seeded_display_keys_reach_the_app_outside_an_editor() {
     }
 }
 
+#[cfg(all(windows, feature = "tray"))]
+#[test]
+fn seeded_a_typed_key_has_the_case_of_its_character() {
+    use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+    let plain = Held::default();
+    let shift = Held {
+        shift: true,
+        ..plain
+    };
+    let typed = |key, held| keys::typed(WM_KEYDOWN, key, held);
+    // Caps Lock can be on, so compare the two.
+    let [low, high] = [plain, shift].map(|held| typed(VK_A, held).unwrap());
+    assert!(low != high && low.eq_ignore_ascii_case(&high));
+    for key in [VK_SPACE, VK_RETURN, VK_BACK, VK_ESCAPE, VK_LEFT] {
+        assert_eq!(typed(key, plain), None);
+    }
+    let control = Held {
+        control: true,
+        ..plain
+    };
+    assert_eq!(typed(VK_A, control), None);
+}
+
 #[cfg(windows)]
 #[test]
 fn seeded_control_shortcuts_forward_every_letter_on_the_display() {

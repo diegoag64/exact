@@ -385,6 +385,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     /// Desktop input has a key name, separate Shift, Control, Alt and Meta
     /// states, and a repeat flag. A terminal supplies one encoded chord.
+    ///
+    /// The key goes from the focused element out, as `key_route` says.
     pub fn dispatch_display_key(
         &mut self,
         node: Option<u32>,
@@ -398,29 +400,57 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let reader = session.reader();
         let resolve = |n| self.view.numbers.resolve(&reader, n);
         let modal = modal_node.and_then(resolve);
-        let handles = |slot| session.handler(slot, EventKind::Key).is_some();
+        let handler = |slot| Some((slot, session.handler(slot, EventKind::Key)?));
+        let target = node.and_then(resolve);
+        let mut route = Vec::new();
+        if let Some(id) = target {
+            reader.ancestor(id, |slot| {
+                route.extend(handler(slot).filter(|_| !self.view.slot_disabled(&reader, slot)));
+                Some(slot) == modal
+            });
+        }
         // A modal bounds the search and takes keys when it has no focused child.
-        let target = node
-            .and_then(resolve)
-            .and_then(|id| reader.ancestor(id, |slot| Some(slot) == modal || handles(slot)));
-        let roots = &self.view.sites.roots;
-        let chosen = match target.or(modal) {
-            Some(id) => handles(id).then_some(id),
-            None => roots.iter().copied().find(|&id| handles(id)),
-        };
-        let Some(slot) = chosen else { return Ok(false) };
+        if route.is_empty() {
+            let mut roots = self.view.sites.roots.iter().copied();
+            route.extend(match modal {
+                Some(id) => handler(id),
+                None => roots.find_map(handler),
+            });
+        }
+        if route.is_empty() {
+            return Ok(false);
+        }
+        if route.len() > 1 {
+            #[cfg(any(not(exact_core_product), exact_host_appkit, exact_key_routes))]
+            let passes = exact_core_plan::bubbling_keys(&self.plan);
+            #[cfg(not(any(not(exact_core_product), exact_host_appkit, exact_key_routes)))]
+            let passes = alloc::collections::BTreeSet::new();
+            let last = route
+                .iter()
+                .position(|(_, action)| !passes.contains(action));
+            route.truncate(last.map_or(route.len(), |at| at + 1));
+        }
         let cmds_before = session.commands().len();
         let font_before = session.root_font_preference();
         let modals_before = session.open_modals().map(<[String]>::to_vec);
         let work_before = session.queued_terminal_work_count();
-        let changed = session
-            .dispatch_terminal_key(slot, key, || match stroke {
-                Some((held, repeat)) => {
-                    crate::carried::keyboard_record(key, held, ("", repeat, false))
-                }
-                None => crate::carried::keyboard_event(key, None).1,
-            })
-            .map_err(|e| format!("key dispatch failed: {e:?}"))?;
+        let mut changed = Vec::new();
+        for (at, (slot, _)) in route.into_iter().enumerate() {
+            // A handler that removes the element ends the route.
+            let gone = |id| session.reader().get(id).is_none();
+            if at > 0 && (gone(slot) || target.is_some_and(gone)) {
+                break;
+            }
+            let turn = session
+                .dispatch_terminal_key(slot, key, || match stroke {
+                    Some((held, repeat)) => {
+                        crate::carried::keyboard_record(key, held, ("", repeat, false))
+                    }
+                    None => crate::carried::keyboard_event(key, None).1,
+                })
+                .map_err(|e| format!("key dispatch failed: {e:?}"))?;
+            changed.extend(turn);
+        }
         let acted = !changed.is_empty()
             || session.root_font_preference() != font_before
             || session.commands().len() > cmds_before

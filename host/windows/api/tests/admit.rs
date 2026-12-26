@@ -588,6 +588,41 @@ fn seeded_a_command_is_accepted_only_in_the_forms_that_run() {
     assert_eq!(zoom, "Windows does not run the command `setPageZoom` yet.");
 }
 
+/// The plain program names few of the characters that a person types.
+#[test]
+fn seeded_keydown_needs_the_standard_program() {
+    let page = |event: &str| {
+        plan(&format!(
+            "component App:\n  state last = \"\"\n  action hear(key: string):\n    last = key\n    preventDefault()\n  view:\n    column {event}=hear:\n      text last\n"
+        ))
+    };
+    let runner = admit(&page("keydown"), &App::default()).unwrap();
+    assert_eq!(runner, Runner::Standard);
+    let on = |element: &str| {
+        refused(&plan(&format!(
+            "component App:\n  state last = \"\"\n  action hear(key: string):\n    last = key\n  view:\n    column:\n      {element}\n      text last\n"
+        )))
+    };
+    for element in [
+        "text \"A\" keydown=hear",
+        "image \"https://example.com/a.png\" alt=\"A\" keydown=hear",
+    ] {
+        let message = on(element);
+        assert!(message.contains("never has the focus"), "{message}");
+    }
+    for element in [
+        "input aria-label=\"A\" keydown=hear",
+        "button \"A\" keydown=hear",
+    ] {
+        assert_eq!(on(element), "");
+    }
+    for event in ["keyup", "keycapture"] {
+        let message = refused(&page(event));
+        let expected = format!("deliver `{event}` yet");
+        assert!(message.contains(&expected), "{message}");
+    }
+}
+
 /// The runner sends these with the rules of LLP 1271.004 D3, and no others.
 #[test]
 fn seeded_only_json_writes_to_a_safe_address_are_accepted() {

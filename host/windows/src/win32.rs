@@ -843,11 +843,15 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             if let (Input::Down(x, y), Some(window)) = (input, &(*sender).outgoing) {
                 event.lift = window.down(hwnd, x, y);
             }
-            if matches!(
+            let mut presses = matches!(
                 input,
                 Input::Up(..) | Input::MouseUp(..) | Input::Stroke(_, _, false)
-            ) && foreground()
+            );
+            #[cfg(feature = "tray")]
             {
+                presses |= matches!(input, Input::Typed(_, _, false));
+            }
+            if presses && foreground() {
                 event.press = Some(targets.copies.lock().unwrap().interval());
             }
             event
@@ -1011,6 +1015,11 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                         return 0;
                     }
                 }
+            }
+            #[cfg(feature = "tray")]
+            if let Some(typed) = keys::typed(message, wparam as u16, held) {
+                post(Input::Typed(typed, held, repeat));
+                return 0;
             }
             let Some(name) = keys::name(message, wparam as u16, held) else {
                 return DefWindowProcW(hwnd, message, wparam, lparam);

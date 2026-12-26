@@ -679,6 +679,9 @@ pub enum Input {
     Cancel,
     Wheel(i32, i32, f32),
     Stroke(&'static str, Held, bool),
+    /// A key that types a character, outside a field.
+    #[cfg(feature = "tray")]
+    Typed(char, Held, bool),
     #[cfg(feature = "fields")]
     FieldFocus(bool),
     #[cfg(feature = "fields")]

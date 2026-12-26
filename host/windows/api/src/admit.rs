@@ -358,6 +358,7 @@ const EVENTS: &[EventKind] = {
     use EventKind::*;
     &[
         Press,
+        Key,
         Navigate,
         Reachend,
         Hover,
@@ -429,6 +430,7 @@ const STANDARD: &[&str] = &[
     "textarea",
     "shapes that follow state",
     "pointer targets",
+    "key targets",
 ];
 
 /// The engine compares the plan's own schema digest when it admits the plan.
@@ -500,6 +502,21 @@ impl Report<'_> {
         (kind == NodeType::Text && around.any(|n| n == NodeType::Text as u8)).then_some(RUN_POINTER)
     }
 
+    /// Whether a key can come to an element: it, or one inside it, can have the focus.
+    fn hears_keys(&self, id: NodesId, kind: NodeType, node: &NodesRow) -> bool {
+        let press = |id| self.plan.handler(id).event == EventKind::Press;
+        if node.handlers.iter().any(press) || literal(self.plan, node, PropId::Href).is_some() {
+            return true;
+        }
+        match kind {
+            NodeType::Image | NodeType::Svg | NodeType::WebView => false,
+            NodeType::Control => literal(self.plan, node, PropId::Type) != Some("progress"),
+            // A link can stand in a text.
+            NodeType::Text => self.plan.nodes.iter().any(|n| n.parent == Some(id)),
+            _ => true,
+        }
+    }
+
     fn node(&mut self, id: NodesId, node: &NodesRow, leaf: &dyn Fn(NodesId) -> bool) {
         let site = AdmissionSite::Node(id);
         let Some(kind) = NodeType::from_wire(node.node_type) else {
@@ -555,6 +572,10 @@ impl Report<'_> {
             if let Some(why) = self.unheard(kind, node) {
                 self.refuse(why.into(), Some(site));
             }
+        }
+        let mut events = node.handlers.iter().map(|id| self.plan.handler(id).event);
+        if events.any(|event| event == EventKind::Key) && !self.hears_keys(id, kind, node) {
+            self.refuse(UNFOCUSED.into(), Some(site));
         }
         // A tooltip of the system shows text alone.
         if !self.tips.is_empty() && !matches!(kind, NodeType::View | NodeType::Text) {
@@ -807,6 +828,9 @@ const POPOVER: &str =
 const HINT: &str =
     "Windows shows a hint as text in a tooltip of the system. Put only `text` in the element that `interestfor` names, or show a picture and a control in a `dialog`.";
 
+const UNFOCUSED: &str =
+    "Windows sends `keydown` from the element that has the focus and to those around it. This element never has the focus. Put `keydown` on a field, a button or the root of the page.";
+
 const FIELD_POINTER: &str =
     "Windows does not send `pointerdown`, `pointermove` or `pointerup` from a text field, because the field takes the mouse while it has the focus. Use `input` and `change`.";
 
@@ -891,6 +915,10 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
                     exact_core_plan::lists::repair_for("handlers.event.pointercancel")
                         .expect("a repair")
                         .into()
+                } else if handler.event == EventKind::Keyup {
+                    "Windows does not deliver `keyup` yet. Use `keydown`.".into()
+                } else if handler.event == EventKind::Keycapture {
+                    "Windows does not deliver `keycapture` yet. Put `keydown` on the element that has the focus, or name the chord in the `aria-keyshortcuts` of a button.".into()
                 } else if handler.event == EventKind::Compositionstart {
                     "Windows does not deliver `compositionstart` yet. Use `input`, which also runs while an input method composes.".into()
                 } else if matches!(handler.event, EventKind::Scrolldragstart | EventKind::Scrolldragend) {
@@ -911,7 +939,10 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
         PropId::Interestfor,
     ];
     let mut bindings = plan.bindings.iter();
-    let mut outside = bindings.any(|b| commands.iter().any(|prop| b.is_prop(*prop)));
+    // Its keys leave out most characters that a person types.
+    let keys = plan.handlers.iter().any(|h| h.event == EventKind::Key);
+    let mut outside = keys;
+    outside |= bindings.any(|b| commands.iter().any(|prop| b.is_prop(*prop)));
     outside |= plan.bindings.iter().any(|b| {
         let href = b.kind == BindingKind::Prop && b.id == PropId::Href as u16;
         let inside = |v: &Value| v.as_str().is_some_and(|s| s.starts_with('/'));
