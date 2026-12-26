@@ -259,7 +259,7 @@ internal fun testDialogSheetDetentsAndGrabber() {
     requireHybridEquals(0, capped.selectedIndex, "wrap to the next distinct height")
 
     // 6. EXDG dialog tail decode round-trip and fail-closed validation.
-    fun encodeExdg(grabber: Int, title: String, detents: String, closedby: Int = 2, root: Int = 0, open: Boolean = true, place: List<Int>? = null): ByteBuffer {
+    fun encodeExdg(grabber: Int, title: String, detents: String, closedby: Int = 2, root: Int = 0, open: Boolean = true, place: List<Int>? = null, commanded: Int = 1): ByteBuffer {
         val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
         fun putStr(s: String) {
             val raw = s.toByteArray(Charsets.UTF_8)
@@ -271,7 +271,7 @@ internal fun testDialogSheetDetentsAndGrabber() {
         buf.putInt(42) // node
         buf.putInt(7) // generation
         buf.put(1.toByte()) // kind = sheet
-        buf.put(1.toByte()) // commanded
+        buf.put(commanded.toByte())
         buf.put(closedby.toByte())
         buf.put(if (place != null) 3.toByte() else if (open) 1.toByte() else 0.toByte()) // open
         buf.put(grabber.toByte())
@@ -292,6 +292,9 @@ internal fun testDialogSheetDetentsAndGrabber() {
     requireHybridEquals(GRABBER_VISIBLE, spec.grabber, "decoded grabber")
     requireHybridEquals("45% large", spec.detents, "decoded detents")
     requireHybridEquals(listOf(42), decoded.second, "decoded open stack")
+    requireHybridEquals(false, spec.reopened, "an open sheet keeps its window")
+    val again = ExactDialogHost.decodeTail(encodeExdg(GRABBER_AUTO, "", "", commanded = 2))!!.first.single()
+    requireHybridEquals(true, again.commanded && again.reopened, "a new opening asks for a new window")
     val titled = encodeExdg(GRABBER_AUTO, "Save", "", open = false)
     val closed = ExactDialogHost.decodeTail(titled)!!
     requireHybridEquals("Save", closed.first.single().title, "closed ordinary dialog title")

@@ -6,7 +6,8 @@ import java.util.Deque;
 /**
  * Software RGBA8888 Android Canvas implementation for deterministic JVM pixel compositing tests,
  * accurately modeling `save`, `restoreToCount`, `translate`, `scale`, `rotate`, `clipRect`,
- * `saveLayerAlpha` (isolated offscreen alpha layer), `PorterDuff.Mode.CLEAR`, and `SRC_OVER`.
+ * `saveLayerAlpha` (isolated offscreen alpha layer), a layer that masks what is below it with
+ * `DST_IN` and a color matrix, `PorterDuff.Mode.CLEAR`, and `SRC_OVER`.
  */
 public class Canvas {
     private static final class Frame {
@@ -14,6 +15,8 @@ public class Canvas {
         final float clipL, clipT, clipR, clipB;
         final int[] layerPixels;
         final int layerAlpha;
+        /** Set on a layer that masks the pixels below it. */
+        ColorMatrixColorFilter mask;
 
         Frame(Matrix matrix, float cl, float ct, float cr, float cb, int[] layerPixels, int layerAlpha) {
             this.matrix = new Matrix(matrix);
@@ -73,6 +76,18 @@ public class Canvas {
         return count;
     }
 
+    public int saveLayer(float left, float top, float right, float bottom, Paint paint) {
+        int count = saveLayerAlpha(left, top, right, bottom, 255);
+        clipRect(left, top, right, bottom);
+        if (paint != null) {
+            if (((PorterDuffXfermode) paint.getXfermode()).mode != PorterDuff.Mode.DST_IN) {
+                throw new UnsupportedOperationException("Use a recording canvas for this layer");
+            }
+            stack.peek().mask = (ColorMatrixColorFilter) paint.getColorFilter();
+        }
+        return count;
+    }
+
     public void restore() {
         restoreToCount(stack.size());
     }
@@ -81,7 +96,11 @@ public class Canvas {
         while (stack.size() >= saveCount) {
             Frame f = stack.pop();
             if (f.layerPixels != null) {
-                compositeOver(f.layerPixels, activePixels, f.layerAlpha);
+                if (f.mask != null) {
+                    keepWhereBright(f.layerPixels, activePixels, f.mask);
+                } else {
+                    compositeOver(f.layerPixels, activePixels, f.layerAlpha);
+                }
                 activePixels = f.layerPixels;
             }
             matrix = f.matrix;
@@ -284,6 +303,16 @@ public class Canvas {
                     int srcColor = shader != null ? shader.sample(pt[0], pt[1]) : solidColor;
                     activePixels[idx] = blendSrcOver(activePixels[idx], srcColor);
                 }
+            }
+        }
+    }
+
+    private void keepWhereBright(int[] dst, int[] src, ColorMatrixColorFilter mask) {
+        for (int y = Math.round(clipT); y < Math.round(clipB); y++) {
+            for (int x = Math.round(clipL); x < Math.round(clipR); x++) {
+                int i = y * width + x;
+                int alpha = Math.round((dst[i] >>> 24) * mask.alpha(src[i]));
+                dst[i] = alpha << 24 | dst[i] & 0x00FFFFFF;
             }
         }
     }

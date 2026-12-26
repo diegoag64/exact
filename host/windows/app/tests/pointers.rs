@@ -60,6 +60,8 @@ fn page(body: &str) -> String {
     log = `${{log}}move ${{e.offsetX}},${{e.offsetY}} `
   action up(e: PointerEvent):
     log = `${{log}}up ${{e.offsetX}},${{e.offsetY}} `
+  action lost(e: PointerEvent):
+    log = `${{log}}lost ${{e.offsetX}},${{e.offsetY}} `
   action whole(e: PointerEvent):
     log = `${{log}}${{e.clientX}},${{e.clientY}} ${{e.button}} ${{e.buttons}} ${{e.pressure}} ${{e.pointerType}} ${{e.shiftKey}} ${{e.ctrlKey}} ${{e.altKey}} `
   action inner(e: PointerEvent):
@@ -181,18 +183,22 @@ fn seeded_without_pointermove_a_long_way_still_presses() {
 
 #[test]
 fn seeded_a_lost_pointer_ends_the_press_once() {
-    let mut display = open(&handle());
-    send(
-        &mut display,
-        [
-            MouseDown(30, 20, NONE),
-            drag(60, 25, NONE),
-            Cancel,
-            Cancel,
-            MouseUp(60, 25, NONE),
-        ],
-    );
-    assert_eq!(heard(&mut display), "down 10,10 move 40,15 up 40,15");
+    let told = handle().replace("pointerup=up", "pointerup=up pointercancel=lost");
+    for (source, end) in [(handle(), "up"), (told, "lost")] {
+        let mut display = open(&source);
+        send(
+            &mut display,
+            [
+                MouseDown(30, 20, NONE),
+                drag(60, 25, NONE),
+                Cancel,
+                Cancel,
+                MouseUp(60, 25, NONE),
+            ],
+        );
+        let log = format!("down 10,10 move 40,15 {end} 40,15");
+        assert_eq!(heard(&mut display), log);
+    }
 }
 
 /// These places are 3.54 layout pixels apart, and 4.24 after rounding.
@@ -446,6 +452,169 @@ fn seeded_a_text_field_keeps_its_press() {
     assert_eq!(display.host.focus(), display.host.find("name"));
     send(&mut display, [drag(150, 80, NONE), MouseUp(150, 80, NONE)]);
     assert_eq!(heard(&mut display), "");
+}
+
+/// A page with a slider of 100 units for 0 to 10, inside an element that listens too.
+fn slider(level: u32, more: &str) -> String {
+    page(&format!(
+        r#"      box pointerdown=inner width=100 height=40:
+        input type="range" min=0 max=10 value=level input=offer change=keep{more} aria-label="Level" testId="level" width=100 height=40"#
+    ))
+    .replace("  state wide", &format!("  state level = {level}\n  state wide"))
+    .replace(
+        "  action go:",
+        "  action offer(v: number):\n    log = `${log}input ${v} `\n    level = v\n  action keep(v: number):\n    log = `${log}change ${v} `\n    level = v\n  action go:",
+    )
+}
+
+const HEARS: &str = " pointerdown=down pointermove=move pointerup=up pointercancel=lost";
+
+#[test]
+fn seeded_a_slider_hears_its_press_and_each_new_value() {
+    let steps = [
+        MouseDown(50, 20, NONE),
+        drag(150, 30, NONE),
+        drag(160, 30, NONE),
+        MouseUp(160, 30, NONE),
+    ];
+    let mut display = open(&slider(2, HEARS));
+    send(&mut display, steps);
+    assert_eq!(
+        heard(&mut display),
+        "down 50,20 input 5 move 150,30 input 10 move 160,30 up 160,30 change 10"
+    );
+    // The element around a slider hears nothing of its press.
+    let mut display = open(&slider(2, ""));
+    send(&mut display, steps);
+    assert_eq!(heard(&mut display), "input 5 input 10 change 10");
+    let level = display.host.find("level");
+    display.host.set_focus(level);
+    send(&mut display, [Stroke("ArrowLeft", NONE, false)]);
+    assert_eq!(heard(&mut display), "input 9 change 9");
+}
+
+#[test]
+fn seeded_a_drag_back_to_its_start_changes_nothing() {
+    let mut display = open(&slider(5, HEARS));
+    send(
+        &mut display,
+        [
+            MouseDown(50, 20, NONE),
+            drag(100, 20, NONE),
+            // As for a window that fits its content.
+            Resize((210, 200), 96),
+            drag(50, 20, NONE),
+            MouseUp(50, 20, NONE),
+        ],
+    );
+    assert_eq!(
+        heard(&mut display),
+        "down 50,20 move 100,20 input 10 move 50,20 input 5 up 50,20"
+    );
+}
+
+/// The page can move the slider while the next messages wait.
+#[test]
+fn seeded_a_drag_follows_a_slider_that_its_own_value_moves() {
+    let source = slider(2, HEARS).replace(
+        "width=100 height=40:",
+        "margin-left=(level == 2 ? 0 : 20) width=100 height=40:",
+    );
+    let mut display = open(&source);
+    let waiting = [
+        MouseDown(50, 20, NONE),
+        drag(70, 20, NONE),
+        MouseUp(120, 20, NONE),
+    ]
+    .map(|input| display.targets().capture(input));
+    for message in waiting {
+        assert!(display.deliver(message, |frame, _| Ok(frame)).unwrap());
+    }
+    assert_eq!(
+        heard(&mut display),
+        "down 50,20 input 5 move 50,20 input 10 up 100,20 change 10"
+    );
+}
+
+#[test]
+fn seeded_a_lost_slider_ends_without_a_change() {
+    // The page keeps its value until `change`.
+    let source = slider(0, HEARS).replace("    level = v\n  action keep", "  action keep");
+    for interruption in [Cancel, Stroke("Escape", NONE, false)] {
+        let mut display = open(&source);
+        let thumb = |display: &Display| -> Vec<_> {
+            (0..100).map(|x| support::pixel(display, x, 20)).collect()
+        };
+        let before = thumb(&display);
+        send(&mut display, [MouseDown(50, 20, NONE), drag(100, 20, NONE)]);
+        assert_ne!(thumb(&display), before);
+        send(
+            &mut display,
+            [interruption, drag(20, 20, NONE), MouseUp(20, 20, NONE)],
+        );
+        assert_eq!(thumb(&display), before);
+        let log = "down 50,20 input 5 move 100,20 input 10 lost 100,20";
+        assert_eq!(heard(&mut display), log);
+    }
+    // The page takes the slider away, or keeps the person from it.
+    let gone = slider(2, HEARS)
+        .replace(
+            "      box pointerdown",
+            "      if level != 10:\n        box pointerdown",
+        )
+        .replace("        input type", "          input type");
+    let held = |more: &str| slider(2, &format!("{HEARS}{more}"));
+    let disabled = held(" disabled=(level == 10)");
+    let hidden = held(" display=(level == 10 ? \"none\" : \"flex\")");
+    let covered = held("")
+        .replace(
+            "testId=\"level\" width=100 height=40",
+            "testId=\"level\" width=100 height=40\n      dialog id=\"ask\" aria-label=\"Ask\":\n        text \"Ask\"",
+        )
+        .replace(
+            "    level = v\n  action keep",
+            "    level = v\n    if v == 10:\n      showModal(\"ask\")\n  action keep",
+        );
+    let lost = " lost 100,20";
+    for (source, end) in [
+        (gone, ""),
+        (disabled, lost),
+        (hidden, lost),
+        (covered.clone(), lost),
+    ] {
+        let mut display = open(&source);
+        send(
+            &mut display,
+            [
+                MouseDown(50, 20, NONE),
+                drag(100, 20, NONE),
+                drag(20, 20, NONE),
+                MouseUp(20, 20, NONE),
+            ],
+        );
+        let log = format!("down 50,20 input 5 move 100,20 input 10{end}");
+        // The page behind a dialog cannot clear its log.
+        let heard = display.host.text("log").unwrap();
+        assert_eq!(heard.trim_end(), log);
+    }
+    // The action for the press takes the slider away before it has sent a value.
+    for act in ["level = 0", "showModal(\"ask\")"] {
+        let source = covered
+            .replace(
+                "  action offer",
+                &format!("  action begin(e: PointerEvent):\n    {act}\n  action offer"),
+            )
+            .replace(
+                "pointerdown=down",
+                "display=(level == 0 ? \"none\" : \"flex\") pointerdown=begin",
+            );
+        let mut display = open(&source);
+        send(
+            &mut display,
+            [MouseDown(50, 20, NONE), MouseUp(50, 20, NONE)],
+        );
+        assert_eq!(display.host.text("log").unwrap(), "lost 50,20 ", "{act}");
+    }
 }
 
 /// Kept rows would lose which controls lie under the element that listens.

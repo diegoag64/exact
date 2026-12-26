@@ -417,8 +417,8 @@ pub(crate) fn attr_refusal(tag: &str, a: &Attr, replacement: Option<&str>) -> Lo
             ": in HTML, `open` alone shows a dialog non-modally, which Exact does not support. For a \
              modal, give the dialog an `id` and call `showModal(\"id\")` in an action, or put \
              `commandfor=\"id\" command=\"show-modal\"` on a button; close it with `close(\"id\")` \
-             or `commandfor=\"id\" command=\"close\"`. To present an item on the web, \
-             bind the dialog to optional state with `bind=pending`"
+             or `commandfor=\"id\" command=\"close\"`. To present an item, bind the \
+             dialog to optional state with `bind=pending`"
                 .into()
         }
         None if a.name.starts_with("-exact-press-") => {

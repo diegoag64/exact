@@ -431,6 +431,21 @@ impl Loader<'_, '_> {
             return Err(vec![needs_press(op, name, "", span)]);
         }
         let all = imported.is_some_and(|bindings| bindings.all);
+        // Some host refuses these calls, so a whole-module import brings in only those it reads.
+        let unread: BTreeSet<&str> = (declaration.iter())
+            .flat_map(|d| {
+                let operations = d["operations"].as_array().into_iter().flatten();
+                operations.filter(|op| {
+                    let slice = op["slice"].as_str().unwrap_or_default();
+                    !d["slices"][slice]["targetRefusals"].is_null()
+                })
+            })
+            .filter_map(|op| op["name"].as_str())
+            .filter(|op| {
+                let group = op.split_once('.').map_or(*op, |(group, _)| group);
+                ![WHOLE, group, *op].into_iter().any(read)
+            })
+            .collect();
         let linked = self.sources.linked_locals.contains(name);
         for module in &mut self.units[unit].file.modules {
             if linked || !name.starts_with("local/") || !module.declared.contains('.') {
@@ -439,6 +454,7 @@ impl Loader<'_, '_> {
                     .is_some_and(|d| !d["streams"][module.declared.as_str()].is_null());
                 let callable = linked
                     || !stream
+                        && !unread.contains(module.declared.as_str())
                         && !presses.contains(module.declared.as_str())
                         && (!name.starts_with("local/")
                             || module.kind != contract_syntax::ModuleKind::Source);

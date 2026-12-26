@@ -365,6 +365,7 @@ const EVENTS: &[EventKind] = {
         Pointerdown,
         Pointermove,
         Pointerup,
+        Pointercancel,
         Input,
         Change,
         Submit,
@@ -383,6 +384,7 @@ const POINTER: &[EventKind] = &[
     EventKind::Pointerdown,
     EventKind::Pointermove,
     EventKind::Pointerup,
+    EventKind::Pointercancel,
 ];
 
 const COMMANDS: &[(&str, u64)] = &[
@@ -494,12 +496,14 @@ impl Report<'_> {
         if kind == NodeType::TextInput {
             return Some(FIELD_POINTER);
         }
-        if exact_core_plan::range_input(self.plan, node) {
-            return Some(RANGE_POINTER);
-        }
+        self.run(kind, node).then_some(RUN_POINTER)
+    }
+
+    /// Whether this is a `text` inside another one, which the painter draws as one paragraph.
+    fn run(&self, kind: NodeType, node: &NodesRow) -> bool {
         let around = exact_core_plan::ancestor_nodes(self.plan, node.parent, node.arm);
         let mut around = around.iter().map(|&id| self.plan.node(id).node_type);
-        (kind == NodeType::Text && around.any(|n| n == NodeType::Text as u8)).then_some(RUN_POINTER)
+        kind == NodeType::Text && around.any(|n| n == NodeType::Text as u8)
     }
 
     /// Whether a key can come to an element: it, or one inside it, can have the focus.
@@ -562,15 +566,23 @@ impl Report<'_> {
                 None => self.refuse("Windows needs a literal control type.".into(), Some(site)),
             }
         }
-        let mut events = node.handlers.iter().map(|id| self.plan.handler(id).event);
-        if events.any(|event| POINTER.contains(&event)) {
+        let hears = |kinds: &[EventKind]| {
+            let mut events = node.handlers.iter().map(|id| self.plan.handler(id).event);
+            events.any(|event| kinds.contains(&event))
+        };
+        if hears(POINTER) {
             if let Some(why) = self.unheard(kind, node) {
                 self.refuse(why.into(), Some(site));
             }
         }
-        let mut events = node.handlers.iter().map(|id| self.plan.handler(id).event);
-        if events.any(|event| event == EventKind::Key) && !self.hears_keys(kind, node) {
+        if hears(&[EventKind::Key]) && !self.hears_keys(kind, node) {
             self.refuse(UNFOCUSED.into(), Some(site));
+        }
+        let mut bindings = node.bindings.iter().map(|id| self.plan.binding(id));
+        let acts = hears(&[EventKind::Hover, EventKind::Press])
+            || bindings.any(|b| b.is_prop(PropId::Href));
+        if acts && self.run(kind, node) {
+            self.refuse(RUN.into(), Some(site));
         }
         // A tooltip of the system shows text alone.
         if !self.tips.is_empty() && !matches!(kind, NodeType::View | NodeType::Text) {
@@ -827,13 +839,13 @@ const UNFOCUSED: &str =
     "Windows sends `keydown` from the element that has the focus and to those around it. This element never has the focus. Put `keydown` on a field, a button or the root of the page.";
 
 const FIELD_POINTER: &str =
-    "Windows does not send `pointerdown`, `pointermove` or `pointerup` from a text field, because the field takes the mouse while it has the focus. Use `input` and `change`.";
-
-const RANGE_POINTER: &str =
-    "Windows does not send `pointerdown`, `pointermove` or `pointerup` from an `input` with `type=\"range\"` yet. Use `input` and `change`, which run when the person lets go.";
+    "Windows does not send `pointerdown`, `pointermove`, `pointerup` or `pointercancel` from a text field, because the field takes the mouse while it has the focus. Use `input` and `change`.";
 
 const RUN_POINTER: &str =
-    "Windows does not send `pointerdown`, `pointermove` or `pointerup` from a `text` inside another `text`. Put the handlers on the outer `text`, or put this `text` beside it in a `row`.";
+    "Windows does not send `pointerdown`, `pointermove`, `pointerup` or `pointercancel` from a `text` inside another `text`. Put the handlers on the outer `text`, or put this `text` beside it in a `row`.";
+
+const RUN: &str =
+    "Windows does not send `hover` or `press` from a `text` inside another `text`, and opens no link there. For `hover`, put the handler on the outer `text`. For the other two, put a `button` or a `link` beside the `text` in a `row`.";
 
 const PLACE: &str =
     "Windows needs a literal `position-area` on a hint, such as `bottom` or `right`.";
@@ -906,10 +918,6 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
             report.refuse(
                 if swipe {
                     "Windows does not support `toggle` on a row with swipe actions. Only iOS, Android and macOS report it. Use explicit action buttons.".into()
-                } else if handler.event == EventKind::Pointercancel {
-                    exact_core_plan::lists::repair_for("handlers.event.pointercancel")
-                        .expect("a repair")
-                        .into()
                 } else if handler.event == EventKind::Keyup {
                     "Windows does not deliver `keyup` yet. Use `keydown`.".into()
                 } else if handler.event == EventKind::Keycapture {

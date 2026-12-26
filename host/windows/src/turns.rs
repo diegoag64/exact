@@ -162,8 +162,11 @@ pub(super) fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sourc
         }
     }
     let expose = matches!(input, Input::Expose);
+    // A slider that reports each value can resize a window that fits its content.
     #[cfg(feature = "slider")]
-    if matches!(input, Input::Size(..) | Input::Resize(..)) {
+    if matches!(input, Input::Size(..) | Input::Resize(..))
+        && !(cfg!(feature = "pointers") && host.view().slider.is_some())
+    {
         host.pointer_leave();
     }
     match input {

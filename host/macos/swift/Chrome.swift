@@ -396,10 +396,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
       }
     }
     if named {
-      // setFrame bypasses AppKit's minimum for an inherited or restored frame.
-      let minimum = win.minSize
-      frame.size.width = max(frame.width, minimum.width)
-      frame.size.height = max(frame.height, minimum.height)
+      frame.size = frame.size.atLeast(win.minSize)
       if frame != win.frame { win.setFrame(frame, display: false) }
     }
     let view = SessionView(

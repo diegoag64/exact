@@ -380,3 +380,117 @@ fn a_dialog_that_opens_over_an_inert_page_has_its_menu_item_and_a_usable_focus()
         click(&mut display, "close");
     }
 }
+
+const ORDERS: &str = r##"component App:
+  state orders: string[8] = ["A12", "B34"]
+  state pending: string? = none
+  state confirmed = false
+  state follows = false
+  state kept = false
+  state closes = ""
+  derive target = match pending { case some(id) => id, case none => "" }
+  action ask(id: string):
+    pending = some(id)
+    confirmed = false
+  action confirm:
+    confirmed = true
+  action other:
+    pending = some("B34")
+  action follow:
+    follows = true
+  action keep:
+    if kept:
+      kept = false
+      preventDefault()
+  action hold:
+    kept = true
+  action arrive:
+    orders = orders.filter(id => id != "A12")
+  action dismiss:
+    pending = none
+  action finish:
+    closes = `${closes}${target};`
+    if confirmed && orders.includes(target):
+      orders = orders.filter(id => id != target)
+    confirmed = false
+    if follows:
+      follows = false
+      pending = some("B34")
+  view:
+    column align-items="start":
+      row:
+        for id in orders key=id:
+          button press=ask(id) testId=`ask-${id}`:
+            text id
+      text `${orders.length}` testId="left"
+      text closes testId="closes"
+      dialog id="remove" bind=pending close=finish cancel=keep aria-label="Remove":
+        text target testId="target"
+        button press=other testId="other":
+          text "Other"
+        button press=follow testId="follow":
+          text "Follow"
+        button press=hold testId="hold":
+          text "Hold"
+        button press=arrive testId="arrive":
+          text "Arrive"
+        button press=dismiss testId="dismiss":
+          text "Dismiss"
+        button commandfor="remove" command="close" testId="cancel":
+          text "Cancel"
+        button commandfor="remove" command="close" press=confirm testId="confirm":
+          text "Remove"
+"##;
+
+fn told(display: &Display<Standard>, open: bool, target: &str, closes: &str, left: &str) {
+    let text = |name| display.host.text(name).unwrap_or_default();
+    let card = display.host.presented().unwrap().card.is_some();
+    let seen = (card, text("target"), text("closes"), text("left"));
+    assert_eq!(seen, (open, target.into(), closes.into(), left.into()));
+}
+
+#[test]
+fn seeded_an_item_opens_its_dialog_and_every_close_clears_it_once() {
+    let mut display = open(ORDERS);
+    click(&mut display, "ask-A12");
+    told(&display, true, "A12", "", "2");
+    click(&mut display, "hold");
+    key(&mut display, "Escape");
+    told(&display, true, "A12", "", "2");
+    key(&mut display, "Escape");
+    told(&display, false, "", "A12;", "2");
+    click(&mut display, "ask-A12");
+    click(&mut display, "dismiss");
+    told(&display, false, "", "A12;", "2");
+    // The order goes while its question is open.
+    click(&mut display, "ask-A12");
+    click(&mut display, "arrive");
+    click(&mut display, "confirm");
+    told(&display, false, "", "A12;A12;", "1");
+    click(&mut display, "ask-B34");
+    click(&mut display, "confirm");
+    told(&display, false, "", "A12;A12;B34;", "0");
+}
+
+#[test]
+fn seeded_another_item_opens_the_dialog_anew() {
+    let mut display = open(ORDERS);
+    click(&mut display, "ask-A12");
+    let first = display.host.focus();
+    click(&mut display, "other");
+    // The focus does not stay where the last question left it.
+    told(&display, true, "B34", "", "2");
+    assert_eq!(display.host.focus(), first);
+    click(&mut display, "cancel");
+    told(&display, false, "", "B34;", "2");
+    assert_eq!(display.host.focus(), display.host.find("ask-A12"));
+
+    // The close action asks the next question.
+    click(&mut display, "ask-A12");
+    click(&mut display, "follow");
+    click(&mut display, "confirm");
+    told(&display, true, "B34", "B34;A12;", "1");
+    assert_eq!(display.host.focus(), first);
+    click(&mut display, "cancel");
+    told(&display, false, "", "B34;A12;B34;", "1");
+}

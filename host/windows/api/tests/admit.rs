@@ -244,7 +244,7 @@ fn seeded_pointer_events_need_the_standard_program() {
     };
     let runner = |events: &str| admit(&page(events), &App::default()).unwrap();
     assert_eq!(runner(""), Runner::Plain);
-    for event in ["pointerdown", "pointermove", "pointerup"] {
+    for event in ["pointerdown", "pointermove", "pointerup", "pointercancel"] {
         assert_eq!(runner(&format!(" {event}=at")), Runner::Standard, "{event}");
         for (element, why) in [
             (r#"text "Outer" {event}=at"#, None),
@@ -258,7 +258,7 @@ fn seeded_pointer_events_need_the_standard_program() {
             ),
             (
                 r#"input type="range" value=x aria-label="Level" {event}=at"#,
-                Some("`type=\"range\"`"),
+                None,
             ),
             (
                 r#"input value="" aria-label="Name" {event}=at"#,
@@ -274,6 +274,27 @@ fn seeded_pointer_events_need_the_standard_program() {
                 Some(why) => assert!(refused(&page).contains(why), "{element}"),
             }
         }
+    }
+}
+
+#[test]
+fn seeded_a_part_of_a_paragraph_that_does_something_is_refused() {
+    for part in [
+        "hover=over",
+        "press=go role=\"button\"",
+        "href=\"https://example.com\"",
+    ] {
+        let page = |outer: &str, inner: &str| {
+            plan(&format!(
+                "component App:\n  state on = false\n  action over(now: bool):\n    on = now\n  action go:\n    on = true\n  view:\n    text {outer}:\n      text \"Outer \"\n      text \"inner\" {inner}\n"
+            ))
+        };
+        admit(&page("hover=over", ""), &App::default()).unwrap();
+        let why = refused(&page("hover=over", part));
+        assert!(
+            why.contains("inside another `text`, and opens no link"),
+            "{why}"
+        );
     }
 }
 

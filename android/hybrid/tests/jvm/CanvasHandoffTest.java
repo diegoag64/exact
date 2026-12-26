@@ -1323,23 +1323,39 @@ final class CanvasHandoffTest {
         }));
     }
 
+    private static SelectionDesk desk(SceneState scene) {
+        var context = new ScrollContext();
+        context.getResources().getDisplayMetrics().density = 1f;
+        context.getAccessibilityManagerForTest().setEnabledForTest(true);
+        var board = new android.content.ClipboardManager();
+        context.services.put(android.content.ClipboardManager.class, board);
+        var presses = new ArrayList<Integer>();
+        var view = new ExactCanvasView(context, scene, new TextMeasurer(1, null, null),
+                new ImageStore(), new ExactVectorRenderer(new AssetManager()), new ExactThemeState(),
+                (r, i, g) -> Unit.INSTANCE, (i, y) -> Unit.INSTANCE,
+                (r, i, g, kind, value) -> {
+                    presses.add(i);
+                    return Unit.INSTANCE;
+                }, () -> Unit.INSTANCE);
+        view.setSizeForTest(400, 700);
+        view.setAttachedToWindowForTest(true);
+        var events = new ArrayList<android.view.accessibility.AccessibilityEvent>();
+        new android.widget.FrameLayout(context) {
+            @Override public boolean onRequestSendAccessibilityEvent(android.view.View child, android.view.accessibility.AccessibilityEvent event) {
+                return events.add(event);
+            }
+        }.addView(view);
+        return new SelectionDesk(view, () -> board.copied, presses, events);
+    }
+
     private static void selections() {
-        SdkLevel.at(30, () -> TextSelectionTestKt.testTextSelection(scene -> {
-            var context = new ScrollContext();
-            context.getResources().getDisplayMetrics().density = 1f;
-            var board = new android.content.ClipboardManager();
-            context.services.put(android.content.ClipboardManager.class, board);
-            var view = new ExactCanvasView(context, scene, new TextMeasurer(1, null, null),
-                    new ImageStore(), new ExactVectorRenderer(new AssetManager()), new ExactThemeState(),
-                    (r, i, g) -> Unit.INSTANCE, (i, y) -> Unit.INSTANCE,
-                    (r, i, g, kind, value) -> Unit.INSTANCE, () -> Unit.INSTANCE);
-            view.setSizeForTest(400, 700);
-            view.setAttachedToWindowForTest(true);
-            return new kotlin.Pair<>(view, () -> board.copied);
-        }, values -> {
+        SdkLevel.at(30, () -> TextSelectionTestKt.testTextSelection(CanvasHandoffTest::desk, values -> {
             Native.style = values;
             return Unit.INSTANCE;
         }));
+        for (int level : new int[]{30, 31}) {
+            SdkLevel.at(level, () -> TextSelectionTestKt.testShapedSelection(CanvasHandoffTest::desk, level > 30));
+        }
     }
 
     static void run() {
@@ -1358,6 +1374,7 @@ final class CanvasHandoffTest {
         ScaledField.run();
         new FadedHolesTest(new CanvasHandoffTest(false)).fadeOverlay(KIND_NATIVE_VIEW, true);
         new FadedHolesTest(new CanvasHandoffTest(false)).fadeOverlay(KIND_NATIVE_VIEW, false);
+        new FadedHolesTest(new CanvasHandoffTest(false)).stackedVideo();
         FadedHolesTest.stretchedList();
         for (var change : DragChange.values()) new CanvasHandoffTest().changedDuringDrag(change);
         for (boolean cancel : new boolean[]{false, true}) {

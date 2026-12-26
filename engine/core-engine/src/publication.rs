@@ -75,6 +75,11 @@ pub(super) struct Sites<const SELECT: u32> {
     uikit: bool,
     #[cfg(exact_dynamic_slider_text)]
     slider_text: bool,
+    #[cfg(any(
+        exact_hover_look,
+        not(any(target_os = "android", target_os = "ios", exact_no_scene_colours))
+    ))]
+    hovers: Option<Box<exact_core_plan::paint::hover::Looks>>,
     #[cfg(exact_canvas_images)]
     pub portable_symbols: bool,
     #[cfg(exact_native)]
@@ -110,7 +115,7 @@ pub(super) struct Sites<const SELECT: u32> {
     /// The boxes with a corner that follows the box around, and the code for them.
     pub(super) concentric: core::cell::Cell<Option<Box<Concentric>>>,
     #[cfg(exact_accent_roles)]
-    accents: Option<accents::Accents>,
+    accents: Option<Box<accents::Accents>>,
     #[cfg(exact_native)]
     pub snap: bool,
     #[cfg(exact_native)]
@@ -906,6 +911,15 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         crate::native::press_feedback(sides, node, flags, paint.as_ref());
+        #[cfg(any(
+            exact_hover_look,
+            not(any(target_os = "android", target_os = "ios", exact_no_scene_colours))
+        ))]
+        if let Some(looks) = &self.hovers {
+            if let Some(hover) = self.hover_row(looks, core, row, site, node, paint.as_ref()) {
+                side(sides, hover);
+            }
+        }
         let item = record(flags);
         if site.clips || flags & super::viewport::SCROLL_OWNERS != 0 {
             super::viewport::publish_overflow::<SELECT>(
@@ -1065,7 +1079,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 }
             }
             fields.role = fields.role.or(implicit_role);
-            #[cfg(exact_host_appkit)]
+            #[cfg(any(exact_host_appkit, exact_android_canvas))]
             if fields.text.is_none() && crate::submit::selects_runs(self, site) {
                 fields.text = Some(String::new());
             }
@@ -1323,6 +1337,12 @@ impl<const SELECT: u32> Sites<SELECT> {
 
 #[path = "publication_helpers.rs"]
 pub(crate) mod helpers;
+#[cfg(any(
+    exact_hover_look,
+    not(any(target_os = "android", target_os = "ios", exact_no_scene_colours))
+))]
+#[path = "publication/hover.rs"]
+mod hover;
 use helpers::fault;
 pub(super) use helpers::{is_split_placeholder, navigates, Keyed, Projection, Staged};
 

@@ -613,3 +613,69 @@ fn system_back_cancels_a_routed_picker() {
     assert_eq!(host.url(), "/");
     assert_eq!(text(&host, "draft-0"), "Draft / Travel");
 }
+
+const ORDERS: &str = r##"component App
+  state orders: string[8] = ["A12", "B34"]
+  state pending: string? = none
+  state follows = false
+  state closes = ""
+  derive target = match pending { case some(id) => id, case none => "" }
+  action ask
+    pending = some("A12")
+  action other
+    pending = some("B34")
+  action follow
+    follows = true
+  action finish
+    closes = `${closes}${target};`
+    orders = orders.filter(id => id != target)
+    if follows
+      follows = false
+      pending = some("B34")
+  view
+    column width="100%" height="100%" gap=4
+      text closes testId="closes"
+      text `${orders.length}` testId="left"
+      button press=ask appearance="none" testId="ask"
+        text "Ask"
+      dialog id="remove" bind=pending close=finish aria-label="Remove"
+        text target testId="target"
+        button press=other appearance="none" testId="other"
+          text "Other"
+        button press=follow appearance="none" testId="follow"
+          text "Follow"
+"##;
+
+#[test]
+fn seeded_an_item_opens_its_dialog_and_the_next_one_stays_open() {
+    let mut host = boot(ORDERS);
+    let press = |host: &mut Host, id: &str| {
+        host.set_focus(host.find(id));
+        key(host, Key::Ok);
+    };
+    let told = |host: &Host, open: bool, target: &str, closes: &str, left: &str| {
+        let shown = &host.presented().unwrap().controls;
+        let seen = shown.iter().any(|c| Some(c.node) == host.find("other"));
+        assert_eq!(seen, open, "{closes}");
+        assert_eq!(
+            [
+                text(host, "target"),
+                text(host, "closes"),
+                text(host, "left")
+            ],
+            [target, closes, left]
+        );
+    };
+    press(&mut host, "ask");
+    told(&host, true, "A12", "", "2");
+    press(&mut host, "other");
+    told(&host, true, "B34", "", "2");
+    key(&mut host, Key::Back);
+    told(&host, false, "", "B34;", "1");
+    press(&mut host, "ask");
+    press(&mut host, "follow");
+    key(&mut host, Key::Named("Escape"));
+    told(&host, true, "B34", "B34;A12;", "0");
+    key(&mut host, Key::Back);
+    told(&host, false, "", "B34;A12;B34;", "0");
+}

@@ -246,14 +246,17 @@ fn stores_argument(plan: &Plan, handler: &HandlersRow, slot: u32) -> bool {
         })
 }
 
-/// Every expression a node carries: its attributes, its styles and its drawing arguments.
+/// Every expression the web reads for a node: its attributes, its styles and its drawing arguments.
 fn codes(plan: &Plan, node: &NodesRow) -> Vec<(exact_plan::BindingsRow, Code)> {
-    let mut codes: Vec<_> = crate::plan::bindings(plan, node)
+    let mut bindings = crate::plan::bindings(plan, node).peekable();
+    let first = bindings.peek().copied();
+    let mut codes: Vec<_> = bindings
+        .filter(|b| !props::inert_binding(b))
         .map(|b| (b, b.expr))
         .collect();
-    if let (Some(surface), Some(first)) = (node.surface, codes.first().copied()) {
+    if let (Some(surface), Some(first)) = (node.surface, first) {
         for arg in plan.surfaces[surface.0 as usize].args.iter() {
-            codes.push((first.0, plan.surface_args[arg.0 as usize].expr));
+            codes.push((first, plan.surface_args[arg.0 as usize].expr));
         }
     }
     codes

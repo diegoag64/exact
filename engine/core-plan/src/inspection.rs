@@ -1166,7 +1166,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                         || runs::native_paragraph(
                             &opt_outs.mounts,
                             node_id,
-                            uikit,
+                            host,
                             &mut glyph_sites,
                         )))
                 && !((apple || host == AdmissionHost::AndroidCanvas)
@@ -1174,11 +1174,12 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                     && selection_binding(p, &b)
                     && selectable_text::<SELECT>(p, node_id, host)
                     && (is_leaf(i)
+                        || host == AdmissionHost::AndroidCanvas && crate::reads_runs(p, node_id)
                         || host == AppKit
                             && !split
                                 .get_or_insert_with(|| runs::split_paragraphs(&opt_outs.mounts))
                                 .contains(&node_id))
-                    && runs::native_paragraph(&opt_outs.mounts, node_id, uikit, &mut glyph_sites))
+                    && runs::native_paragraph(&opt_outs.mounts, node_id, host, &mut glyph_sites))
             {
                 mark(location, &format!("value.{bname}"), true);
             }

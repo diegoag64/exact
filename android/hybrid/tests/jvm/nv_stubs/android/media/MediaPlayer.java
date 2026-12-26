@@ -67,8 +67,10 @@ public class MediaPlayer {
     public void setOnVideoSizeChangedListener(OnVideoSizeChangedListener l) {}
     public void prepareAsync() {}
     public void release() { released = true; }
-    public int getVideoWidth() { return 0; }
-    public int getVideoHeight() { return 0; }
+    public int width;
+    public int height;
+    public int getVideoWidth() { return width; }
+    public int getVideoHeight() { return height; }
     public int getDuration() { return 60_000; }
     public int getCurrentPosition() { return position; }
     public boolean isPlaying() { return playing; }

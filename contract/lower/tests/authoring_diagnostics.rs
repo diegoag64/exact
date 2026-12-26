@@ -351,11 +351,30 @@ fn a_source_names_a_file_directly_in_a_player_without_a_src() {
             "video:\n      source \"assets/a.webm\":\n        text \"Clip\"".into(),
             "holds nothing",
         ),
+        (
+            "video \"assets/a.mp4\" alpha=\"stacked\"".into(),
+            "describes one file",
+        ),
+        (
+            "audio:\n      source \"assets/a.mp3\" alpha=\"stacked\"".into(),
+            "shows no picture",
+        ),
+        (
+            "video:\n      source \"assets/a.mp4\" alpha=\"premultiplied\"".into(),
+            "`alpha` takes \"stacked\"",
+        ),
+        (
+            "video controls=on:\n      source \"assets/a.mp4\" alpha=\"stacked\"".into(),
+            "Remove `controls`",
+        ),
     ] {
         let (found, message) = compile_err(&app(&view));
         assert_eq!(found, "lower-media-source", "{view}: {message}");
         assert!(message.contains(text), "{view}: {message}");
     }
+    let (found, message) = compile_err(&app("column alpha=\"stacked\""));
+    assert_eq!(found, "lower-attr-tag", "{message}");
+    assert!(message.contains("use `opacity`"), "{message}");
 }
 
 #[test]

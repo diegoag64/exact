@@ -176,9 +176,25 @@ pub(crate) fn is_source(node: &Node) -> bool {
 const SOURCE_FORM: &str =
     "`source \"assets/clip.webm\" type=\"video/webm; codecs=vp9\"`, directly in the `video` or `audio`";
 
+const STACKED_FORM: &str =
+    "`source \"assets/clip.mp4\" type=\"video/mp4\" alpha=\"stacked\"`, directly in the `video`";
+
+/// What a player with several files keeps of them on a host: its attributes and its children.
+pub(crate) type Kept = (Vec<Attr>, Vec<Node>);
+
+/// One `source`: its file, its format, and whether the frame holds its own mask.
+struct File<'n> {
+    node: &'n Node,
+    address: &'n Expr,
+    /// The `type`, or without one the ending of the file.
+    format: String,
+    stacked: Option<Span>,
+}
+
 /// The files of a player. A browser takes the first that it can play when the player appears, and
-/// reads no later `source`, so they are fixed children. An Apple host plays one address, which this
-/// gives: that of the first file whose format it knows. The other hosts take one `src`.
+/// reads no later `source`, so they are fixed children. An app plays one address, which this gives:
+/// that of the first file whose format the host knows. Only Android joins a stacked frame, and it
+/// takes that file first, because no other shows it a clear background.
 pub(crate) fn sources(
     (tag, parent): (&str, Option<&str>),
     has_src: bool,
@@ -186,13 +202,19 @@ pub(crate) fn sources(
     children: &[Node],
     host: Option<&str>,
     span: Span,
-) -> Result<Option<Vec<Attr>>, LowerError> {
+) -> Result<Option<Kept>, LowerError> {
     let refuse = |message: String, at| err("lower-media-source", message, at);
     if tag == "source" && !matches!(parent, Some("video" | "audio")) {
         return refuse(format!("Write {SOURCE_FORM}."), span);
     }
     if !matches!(tag, "video" | "audio") {
         return Ok(None);
+    }
+    if let Some(a) = attrs.iter().find(|a| a.name == "alpha") {
+        return refuse(
+            format!("`alpha` describes one file. Write {STACKED_FORM}."),
+            a.span,
+        );
     }
     let Some(first) = Node::walk(children).find(|node| is_source(node)) else {
         return Ok(None);
@@ -211,56 +233,80 @@ pub(crate) fn sources(
     }
     let files = children
         .iter()
-        .map(check_source)
+        .map(|node| check_source(tag, node))
         .collect::<Result<Vec<_>, _>>()?;
-    let Some(host) = host.filter(|host| *host != "web") else {
-        return Ok(None);
+    let host = match host {
+        None | Some("web") => {
+            let plain = files.iter().filter(|file| file.stacked.is_none());
+            let plain: Vec<_> = plain.map(|file| file.node.clone()).collect();
+            if plain.len() == files.len() {
+                return Ok(None);
+            }
+            if !plain.is_empty() {
+                return Ok(Some((attrs.to_vec(), plain)));
+            }
+            if host.is_some() {
+                return refuse(
+                    "Only Android plays a stacked file. Add a `source` with VP9 with alpha for Chromium and Firefox, and one with HEVC with alpha for Safari.".into(),
+                    first.span(),
+                );
+            }
+            // A portable plan with stacked files only is for the one host that plays them.
+            "android"
+        }
+        Some(host) => host,
     };
-    if !matches!(host, "ios" | "macos") {
-        return refuse(
-            format!("`source` works on the web, iOS and macOS. For {host}, give the `{tag}` one `src`. An app for both puts the `{tag}` in a component and loads that file `by platform`."),
-            first.span(),
-        );
-    }
-    let unplayed = |format: String| {
-        let words = ["webm", "ogg", "ogv", "oga"];
-        words.iter().any(|word| format.contains(word))
+    let unplayed: &[&str] = match host {
+        "ios" | "macos" => &["webm", "ogg", "ogv", "oga"],
+        "android" if tag == "audio" => &["webm", "quicktime", "mov"],
+        "android" => &["webm", "ogg", "ogv", "quicktime", "mov"],
+        _ => {
+            return refuse(
+                format!("`source` works on the web, iOS, macOS and Android. For {host}, give the `{tag}` one `src`. An app for both puts the `{tag}` in a component and loads that file `by platform`."),
+                first.span(),
+            );
+        }
     };
-    let Some((file, _)) = files
-        .into_iter()
-        .find(|(file, kind)| !unplayed(format_of(file, *kind)))
-    else {
-        let played = if tag == "audio" {
-            "MP3 or MPEG-4"
-        } else {
-            "MPEG-4 or QuickTime"
+    let joins = host == "android";
+    let first_of = |stacked| {
+        files.iter().find(|file| {
+            file.stacked.is_some() == stacked
+                && !unplayed.iter().any(|word| file.format.contains(word))
+        })
+    };
+    let Some(file) = (joins.then(|| first_of(true)).flatten()).or_else(|| first_of(false)) else {
+        let played = match tag {
+            "audio" => "MP3 or MPEG-4 file",
+            _ if joins => "MPEG-4 file. For a clear background, stack the picture and its mask in that file and add `alpha=\"stacked\"`",
+            _ => "MPEG-4 or QuickTime file",
         };
         return refuse(
-            format!("{host} plays none of these files. Add a `source` with an {played} file."),
+            format!("{host} plays none of these files. Add a `source` with an {played}."),
             first.span(),
         );
     };
-    let address = Attr {
-        name: "src".into(),
-        value: file.clone(),
-        span: file.span(),
+    let row = |name: &str, value, span| Attr {
+        name: name.into(),
+        value,
+        span,
         written: true,
     };
-    Ok(Some(attrs.iter().cloned().chain([address]).collect()))
+    let mut attrs = attrs.to_vec();
+    attrs.push(row("src", file.address.clone(), file.address.span()));
+    if let Some(at) = file.stacked {
+        let drawn = |a: &&Attr| a.name == "controls" && !matches!(a.value, Expr::Bool(false, _));
+        if let Some(controls) = attrs.iter().find(drawn) {
+            return refuse(
+                "Android draws a stacked video in the page, where the player's own controls cannot appear. Remove `controls` and draw buttons that set `paused` and `muted`.".into(),
+                controls.span,
+            );
+        }
+        attrs.push(row("alpha", Expr::Str("stacked".into(), at), at));
+    }
+    Ok(Some((attrs, Vec::new())))
 }
 
-/// What a `source` says about its format: its `type`, or without one the ending of its file.
-fn format_of(address: &Expr, kind: Option<&str>) -> String {
-    let format = match (kind, address) {
-        (Some(kind), _) => kind,
-        (None, Expr::Str(path, _)) => path.rsplit('.').next().unwrap_or_default(),
-        (None, _) => "",
-    };
-    format.to_ascii_lowercase()
-}
-
-/// The address and the `type` of a `source`.
-fn check_source(node: &Node) -> Result<(&Expr, Option<&str>), LowerError> {
+fn check_source<'n>(tag: &str, node: &'n Node) -> Result<File<'n>, LowerError> {
     let refuse = |message: String, at| err("lower-media-source", message, at);
     let Node::Element {
         positional,
@@ -273,7 +319,8 @@ fn check_source(node: &Node) -> Result<(&Expr, Option<&str>), LowerError> {
         unreachable!("a source is an element")
     };
     if let Some(a) = attrs.iter().find(|a| {
-        !matches!(a.name.as_str(), "src" | "type" | "id" | "testId") && !a.name.starts_with("data-")
+        !matches!(a.name.as_str(), "src" | "type" | "alpha" | "id" | "testId")
+            && !a.name.starts_with("data-")
     }) {
         return refuse(
             format!(
@@ -283,9 +330,10 @@ fn check_source(node: &Node) -> Result<(&Expr, Option<&str>), LowerError> {
             a.span,
         );
     }
+    let named = |name| attrs.iter().find(|a| a.name == name);
     let src = attrs.iter().filter(|a| a.name == "src").map(|a| &a.value);
     let mut addresses = positional.iter().chain(src);
-    let Some(file) = addresses.next() else {
+    let Some(address) = addresses.next() else {
         return refuse(format!("`source` needs its file: {SOURCE_FORM}."), *span);
     };
     if let Some(second) = addresses.next() {
@@ -300,18 +348,44 @@ fn check_source(node: &Node) -> Result<(&Expr, Option<&str>), LowerError> {
             child.span(),
         );
     }
-    match attrs.iter().find(|a| a.name == "type").map(|a| &a.value) {
-        Some(Expr::Str(kind, at)) if !kind.contains('/') => refuse(
-            format!("`{kind}` is no MIME type. Write {SOURCE_FORM}."),
-            *at,
-        ),
-        Some(Expr::Str(kind, _)) => Ok((file, Some(kind))),
-        None => Ok((file, None)),
-        Some(other) => refuse(
-            format!("Write the `type` of a `source` as text, as in {SOURCE_FORM}. Only its address can change."),
-            other.span(),
-        ),
-    }
+    let kind = match named("type").map(|a| &a.value) {
+        Some(Expr::Str(kind, at)) if !kind.contains('/') => {
+            return refuse(
+                format!("`{kind}` is no MIME type. Write {SOURCE_FORM}."),
+                *at,
+            )
+        }
+        Some(Expr::Str(kind, _)) => kind.as_str(),
+        None => match address {
+            Expr::Str(path, _) => path.rsplit('.').next().unwrap_or_default(),
+            _ => "",
+        },
+        Some(other) => {
+            return refuse(
+                format!("Write the `type` of a `source` as text, as in {SOURCE_FORM}. Only its address can change."),
+                other.span(),
+            )
+        }
+    };
+    let stacked = match named("alpha") {
+        Some(a) if tag == "audio" => {
+            return refuse("An `audio` shows no picture. Remove `alpha`.".into(), a.span)
+        }
+        Some(Attr { value: Expr::Str(word, at), .. }) if word == "stacked" => Some(*at),
+        Some(a) => {
+            return refuse(
+                format!("`alpha` takes \"stacked\": the lower half of each frame is the mask of the upper half. Write {STACKED_FORM}. A file with a clear background of its own needs no `alpha`."),
+                a.span,
+            )
+        }
+        None => None,
+    };
+    Ok(File {
+        node,
+        address,
+        format: kind.to_ascii_lowercase(),
+        stacked,
+    })
 }
 
 /// The media session's actions, by `setActionHandler`'s names (LLP 1098 D2).

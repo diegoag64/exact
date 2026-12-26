@@ -857,3 +857,103 @@ fn probe_submits_a_field_without_a_scroll_view() {
         assert!(probe_texts(&probe).contains(&"Count 2"), "{name} {probe}");
     }
 }
+
+#[test]
+#[ignore = "drags the elements of a packaged AppKit app in a hidden window"]
+fn seeded_probe_drags_an_element_and_reports_a_drag_without_effect() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"org.example.probedrag","name":"ProbeDrag"},"host":{"macos":{"window":{"width":600,"height":560,"minWidth":400,"minHeight":500}}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.contract"),
+        r#"component App:
+  state x = 0
+  state y = 0
+  state log = ""
+  state moves = 0
+  state level = 20
+  state notes = "one two"
+  state rows = ["Ada", "Bo", "Cy", "Di"]
+  state drop = "none"
+  action shift(dx: number, dy: number):
+    x = x + dx
+    y = y + dy
+  action start:
+    log = log + "D"
+  action move:
+    moves = moves + 1
+  action finish:
+    log = log + "U"
+  action moved(item: string, before: string?):
+    drop = `${item} before ${before ?? "end"}`
+  view:
+    column width="100%" height="100%":
+      box testId="dancer" width=60 height=40 pan=shift touch-action="none" translate=`${x}px ${y}px`
+      box testId="pad" width=200 height=40 pointerdown=start pointermove=move pointerup=finish
+      input type="range" min=0 max=100 step=1 bind=level aria-label="Level" testId="level" width=200 height=24
+      textarea bind=notes aria-label="Notes" testId="notes" width=200 height=40
+      select bind=drop aria-label="Drop" testId="menu":
+        option "None" value="none"
+      text "Still" testId="still"
+      text `at ${x},${y}`
+      text `log ${log} ${moves}`
+      text `level ${level}`
+      text `drop ${drop}`
+      list id="rows" testId="rows" virtualized=true reorderdrop=moved estimated-item-height=40 height=160 width="100%":
+        for name in rows key=name:
+          row height=40 width="100%":
+            column reorderFor="rows" testId=`grip-${name}` touch-action="none" aria-label=`Reorder ${name}` width=34 height=30
+            text name
+      box testId="below" width=60 height=40 pan=shift translate="0px 900px"
+"#,
+    )
+    .unwrap();
+    let cache = workspace_root().join("target/macos-probe-drag");
+    let host = exact_macos::build::build_or_stamp_dev_host(app, &cache).unwrap();
+    let run = |script: &str| {
+        run_with_probe_and_script(&host.executable, &app.join("report"), Some(script))
+    };
+
+    let dragged = run("drag:dancer:30,20;drag:pad:20,5;drag:level:60,0;drag:grip-Di:0,-90");
+    assert_eq!(dragged["script"]["steps"], 4, "{dragged}");
+    let texts = probe_texts(&dragged);
+    for text in ["at 30,20", "log DU 12", "drop Di before Bo"] {
+        assert!(texts.contains(&text), "no {text}: {dragged}");
+    }
+    let level = texts.iter().find_map(|text| text.strip_prefix("level "));
+    let level: f64 = level.unwrap().parse().unwrap();
+    assert!((75.0..90.0).contains(&level), "{dragged}");
+
+    let nothing = "changed nothing";
+    let reasons = [
+        ("drag:still:30,0", nothing),
+        ("drag:notes:60,0", nothing),
+        ("drag:dancer:30", "drag:<testId>:<dx>,<dy>"),
+        ("drag:absent:1,1", "No element with this testId"),
+        ("drag:below:1,1", "out of view"),
+        ("drag:menu:0,30", "a menu"),
+        ("resize:100:100", "400 by 500"),
+    ];
+    let refused = check_refusals(run, &reasons.map(|(step, _)| step));
+    for (row, (step, reason)) in
+        (refused["script"]["reasons"].as_array().unwrap().iter()).zip(reasons)
+    {
+        let given = row["reason"].as_str().unwrap();
+        assert!(given.contains(reason), "{step}: {given}");
+    }
+    assert_eq!(refused["window_width"], 400, "{refused}");
+    assert_eq!(refused["window_height"], 500, "{refused}");
+
+    let [small] = control_replies(
+        &host.executable,
+        [r#"{"op":"resize","width":100,"height":600}"#],
+    );
+    assert_eq!(
+        small,
+        serde_json::json!({"ok": true, "width": 400, "height": 600})
+    );
+}

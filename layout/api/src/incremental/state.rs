@@ -228,6 +228,7 @@ fn txn_text(txn: &TxnState, out: &mut String) {
         as_wide: _, // Set before the revalidation reads it.
         spent_alone: _,
         moved,
+        framed: _, // Read by the turn's own edits and passes.
         pending_obs: _,
         run_before: _,
     } = txn;

@@ -87,6 +87,8 @@ pub struct DialogHostState {
     /// Modal route groups shown in a sheet, lowest first, and every page of theirs.
     pub(crate) routes: Vec<crate::route_sheets::RouteSheet>,
     pub(crate) route_pages: BTreeSet<u32>,
+    /// Dialogs that one batch closed and opened again. The next tail asks for new windows.
+    pub(crate) reopened: Vec<u32>,
 }
 
 /// Decoded dialog action row carried inside an `EXDG` tail (for hostless tests and wire checks).
@@ -107,6 +109,8 @@ pub struct DialogTailRow {
     pub generation: u32,
     pub kind: u8,
     pub commanded: bool,
+    /// The window on screen belongs to an opening that has ended.
+    pub reopened: bool,
     pub closedby: u8,
     pub open: bool,
     #[cfg(any(exact_popovers, not(exact_core_product)))]
@@ -542,6 +546,7 @@ fn build_dialog_tail(
             generation: item.node.generation,
             kind: dlg.kind.min(u32::from(u8::MAX)) as u8,
             commanded: true,
+            reopened: state.reopened.contains(&id),
             closedby: state.closedby(dlg, engine).min(u32::from(u8::MAX)) as u8,
             open: state.is_open(id),
             #[cfg(any(exact_popovers, not(exact_core_product)))]
@@ -605,6 +610,7 @@ pub(crate) fn encode_dialog_tail(
     }
     let tail = build_dialog_tail(engine, snapshot, state, test_ids);
     state.projection_dirty = false;
+    state.reopened.clear();
     if !force_emit && state.last_tail.as_ref() == Some(&tail) {
         return;
     }
@@ -615,7 +621,8 @@ pub(crate) fn encode_dialog_tail(
         buf.extend_from_slice(&row.node.to_le_bytes());
         buf.extend_from_slice(&row.generation.to_le_bytes());
         buf.push(row.kind);
-        buf.push(u8::from(row.commanded));
+        // One is a dialog that commands open. Two also asks for a new window.
+        buf.push(u8::from(row.commanded) + u8::from(row.reopened));
         buf.push(row.closedby);
         // EXDG presentation is closed (0), modal (1), popover (2) or popover with a place (3).
         let presentation = u8::from(row.open);
@@ -673,14 +680,15 @@ pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
         let node = row.u32().ok()?;
         let generation = row.u32().ok()?;
         let kind = row.u8().ok()?;
-        let commanded = row.u8().ok()? != 0;
+        let commanded = row.u8().ok().filter(|&value| value <= 2)?;
         let closedby = row.u8().ok()?;
         let presentation = row.u8().ok().filter(|&value| value <= PRESENTATIONS)?;
         Some(DialogTailRow {
             node,
             generation,
             kind,
-            commanded,
+            commanded: commanded != 0,
+            reopened: commanded == 2,
             closedby,
             open: presentation != 0,
             #[cfg(any(exact_popovers, not(exact_core_product)))]
@@ -879,6 +887,11 @@ impl crate::Session {
             }
         }
         if changed {
+            let again = closed_targets
+                .iter()
+                .filter(|c| self.dialogs.open.contains(c));
+            let again: Vec<_> = again.map(|&(id, _)| id).collect();
+            self.dialogs.reopened.extend(again);
             self.sync_presented_dialogs_to_engine(&closed_targets);
             self.dialogs.pending_tail_sync = true;
             let rev = self.snapshot.header.revision;

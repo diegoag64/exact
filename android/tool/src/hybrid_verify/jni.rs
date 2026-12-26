@@ -113,6 +113,7 @@ pub(super) fn bridges(
         ("MediaSeekStubKt", false, &[]),
         ("MotionTransactionStubKt", false, &[]),
         ("PlaybackLevelStubKt", false, &[]),
+        ("VideoAlphaStubKt", false, &[]),
         ("SchemeNative", scheme, &["take"]),
         ("AppSchemeStubKt", false, &[]),
         ("MotionNative", motion, &["set"]),

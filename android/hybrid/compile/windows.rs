@@ -62,6 +62,7 @@ pub(crate) struct Features {
     keyframes: bool,
     exits: bool,
     press: bool,
+    hover: bool,
     access_actions: bool,
     access_sets: bool,
     tier2: bool,
@@ -95,6 +96,7 @@ impl Features {
         let decoration = link::plan_uses_text_decoration(plan);
         let language = exact_core_plan::text_language(plan);
         let scroll_clip = exact_core_plan::scroll_clip_margin(plan);
+        let hover = exact_core_plan::hover_looks(plan);
         let typography =
             tier2 || images || material.is_some() || link::plan_uses_android_typography(plan);
         let keyboard = crate::uses_ime(plan);
@@ -118,6 +120,7 @@ impl Features {
         flags.extend(decoration.then_some("--cfg=exact_text_decoration"));
         flags.extend(language.then_some("--cfg=exact_text_language"));
         flags.extend(scroll_clip.then_some("--cfg=exact_scroll_clip"));
+        flags.extend(hover.then_some("--cfg=exact_hover_look"));
         flags.extend(tier2.then_some("--cfg=exact_tier2_text"));
         flags.extend(images.then_some("--cfg=exact_canvas_images"));
         flags.extend(image_sizes.then_some("--cfg=exact_android_image_sizes"));
@@ -194,6 +197,7 @@ impl Features {
             keyframes,
             exits,
             press: link::plan_uses_press_feedback(plan),
+            hover,
             access_actions: exact_core_plan::access_actions(plan),
             access_sets: exact_core_plan::access_sets(plan),
             // The paragraph's measurer takes the language of a plain text too.
@@ -284,6 +288,7 @@ impl Features {
             (self.exits, "motion", "ExitMotion"),
             (self.exits, "motion", "InView"),
             (self.press, "press", "PressFeedback"),
+            (self.hover, "hover", "HoverLook"),
             (self.context, "press", "ContextPress"),
             (self.access_actions, "press", "ElementActions"),
             (self.access_sets, "controls", "AccessSets"),
@@ -312,6 +317,7 @@ impl Features {
             (self.decoration, "text", "TextDecoration"),
             (self.language, "text", "TextLanguage"),
             (self.text_selection, "text", "TextSelection"),
+            (self.text_selection && self.tier2, "text", "ShapedSelection"),
             (self.keyboard, "keyboard", "KeyboardMotion"),
             (self.keyboard_dismissal, "keyboard", "KeyboardDismissal"),
             (self.key_routes, "keyboard", "KeySurface"),

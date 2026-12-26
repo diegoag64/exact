@@ -18,6 +18,7 @@ paths = [
     "scene/tables/scene.json",
     "contract/reference/docs/recipes/long-lists.md",
     "contract/types/src/url.rs",
+    "engine/api/tests/completions/bound-dialogs.contract",
     "engine/core-engine/tests/fixtures/nested-reveal.contract",
     "engine/core-engine/tests/scroll_placement/shown.rs",
 ]

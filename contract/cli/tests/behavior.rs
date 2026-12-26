@@ -620,7 +620,7 @@ fn labelled_controls_follow_their_row_titles() {
 }
 
 #[test]
-fn textarea_keyboard_dismissal_requires_ios() {
+fn textarea_keyboard_dismissal_is_for_ios_and_ignored_on_the_web() {
     let path = std::path::Path::new("app.contract");
     let source = r#"component App:
   state definition = "Acorn"
@@ -631,7 +631,7 @@ fn textarea_keyboard_dismissal_requires_ios() {
     session.set_contract_overlay(path, source);
     for &host in contract::MODULE_TARGETS {
         let result = session.check_target(path, Some(host), &mut Default::default());
-        if host == "ios" {
+        if matches!(host, "ios" | "web") {
             result.unwrap();
         } else {
             let errors = result.err().expect(host);

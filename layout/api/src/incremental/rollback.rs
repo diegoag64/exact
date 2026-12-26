@@ -296,6 +296,7 @@ impl LayoutJob {
                     }
                 }
             }
+            TxnUndo::Recorded(resize) => self.state.deferred.waiting.push(*resize),
             TxnUndo::Fields { key, snapshot } => {
                 let parent_epoch = snapshot.parent_epoch;
                 self.state.leaf_memos.remove(&key);

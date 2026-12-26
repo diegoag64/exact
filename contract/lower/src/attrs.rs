@@ -845,6 +845,13 @@ impl Lowerer<'_> {
                         a.span,
                     );
                 }
+                if prop == PropId::Alpha && tag != "video" {
+                    return err(
+                        "lower-attr-tag",
+                        "`alpha` belongs on a `source` in a `video`. For the opacity of an element, use `opacity`",
+                        a.span,
+                    );
+                }
                 let command_key = contract_analyze::shortcut_modifier(self.cx.shortcut_platform);
                 let shortcut_host = match self.profile {
                     crate::Profile::Terminal => Some("terminal"),

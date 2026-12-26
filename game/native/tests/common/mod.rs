@@ -561,6 +561,7 @@ impl<S> Device for Panel<S> {
     }
     fn poll(&mut self) -> Vec<Reply> {
         let mut board = self.board.lock().unwrap();
+        board.pools.pop_front();
         board.quiet = [0, board.quiet + 1][usize::from(self.replies.is_empty())];
         if board.quiet == 2 {
             board.quiet = 0;
@@ -576,7 +577,7 @@ impl<S> Device for Panel<S> {
 impl<S: Send + 'static> Screen for Panel<S> {
     type Surface = S;
     fn timestamp_pool(&self) -> Option<exact_gpu_device::TimestampPool> {
-        self.board.lock().unwrap().pools.pop_front()
+        self.board.lock().unwrap().pools.front().copied()
     }
     fn pending_after_read(&self) -> bool {
         !self.board.lock().unwrap().after_read.is_empty()

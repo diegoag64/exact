@@ -59,4 +59,10 @@ public final class Rect {
         return res;
     }
     public boolean contains(int x, int y) { return x >= left && x < right && y >= top && y < bottom; }
+    public boolean intersect(Rect r) { return intersect(r.left, r.top, r.right, r.bottom); }
+    public void offset(int dx, int dy) { set(left + dx, top + dy, right + dx, bottom + dy); }
+    public void union(Rect r) {
+        if (isEmpty()) set(r);
+        else set(Math.min(left, r.left), Math.min(top, r.top), Math.max(right, r.right), Math.max(bottom, r.bottom));
+    }
 }

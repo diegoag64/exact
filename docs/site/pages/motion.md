@@ -524,7 +524,8 @@ component Counter:
 | --- | --- | --- | --- | --- | --- |
 | `:active` with `scale` | Yes | Yes | Yes | Yes | Refused |
 | `-exact-press-haptic` | Yes | Yes | Yes | Refused | Refused |
-| `:hover` or `:focus-visible` with `scale` | Yes | Not yet | Not yet | Not yet | Not yet |
+| `:hover` with `scale` | Yes | Not yet | Not yet | Yes | Yes |
+| `:focus-visible` with `scale` | Yes | Not yet | Not yet | Not yet | Not yet |
 
 - iOS, macOS and Android play a press over 120 ms with an ease-out curve in each direction, whatever the `transition` says. The control keeps its resting touch area. On a Mac, a press shows while the mouse button is down, not for a key.
 - On iOS, a link dims while it is held, unless it has `:active` rows of its own.

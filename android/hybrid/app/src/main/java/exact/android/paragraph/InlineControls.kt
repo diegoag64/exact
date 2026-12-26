@@ -105,6 +105,7 @@ internal fun CanvasHitResult.pressInline(
     val (action, rect) = scene.inlineHit(node, x, y, accessible = false) ?: return false
     press(action, sx + rect.left, sy + rect.top, x - rect.left, y - rect.top, rect.height())
     pressableW = rect.width()
+    if (TEXT_SELECTION && node.isSelectable) textId = node.id
     hitAny = true
     include(action)
     include(node)

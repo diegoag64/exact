@@ -65,6 +65,7 @@ grow = [
   [9, "Own a contract::CompileSession in DevPreflightSession to reuse Layer 1 parsed-file, Forma, and static-data caches across preflight calls (LLP 1243.003 D3)."],
   [252, "Mac apps can bundle a stdio helper and serve local MCP calls over a private socket with separate consent for connections and approval for writes."],
   [632, "Serve MCP clients on the same machine from a Mac app over loopback HTTP."],
+  [124, "Take larger messages and name the client in the local MCP listener."],
 ]
 
 [[piece]]
@@ -734,6 +735,25 @@ grow = [
   [14, "Turn a pan off with a condition on the web."],
   [3, "Serve a folder from the record of `exact build web`."],
   [2, "Read the rows of a virtualized list in a browser test."],
+  [1, "Open an embedded web app in the colours of its first mode."],
+  [175, "Let an animation follow a drag on the web and Android."],
+  [5, "Keep the focus while a split page with tabs starts, and repair web checks."],
+  [32, "Skip the transitions of one update on the web and Android."],
+  [3, "Repair clipped boxes, sounds in development and repeated host builds on Apple platforms."],
+  [85, "Report the element that a snapping scroller rests on, on the web and Android."],
+  [15, "Read character references in Markdown text and addresses."],
+  [28, "Let a view command answer its caller on the web, Android and Linux."],
+  [1, "Move a label between two layouts on Android without scaling it."],
+  [87, "Show an option's line under its title in a browser's menu."],
+  [3, "Return a released pan to the place its style gives it."],
+  [2, "Correct misleading warnings and refusals, and read lists and selects in browser tests."],
+  [226, "Draw an app's own surface on the web."],
+  [83, "Open a web app in the hue that the person picked."],
+  [3, "Report a failed import to the file input's error action on Linux."],
+  [17, "Read NDJSON in a declared event stream."],
+  [13, "Move a Mac window by the empty space of a box."],
+  [119, "Return a routed selection on the web."],
+  [97, "Let a windowed section's footer come and go."],
 ]
 
 [[piece]]
@@ -1000,6 +1020,13 @@ grow = [
   [9, "Open `exact dev ios` without a web build until the person presses `w`, and watch the files that the iOS app reads."],
   [9, "Record in `exact build web --json` what a server needs to serve the site."],
   [1, "Compile `exact build macos` in the app's own folder for every `--out`."],
+  [8, "Repair clipped boxes, sounds in development and repeated host builds on Apple platforms."],
+  [1, "Report the element that a snapping scroller rests on, on the web and Android."],
+  [4, "Name a missing TypeScript tool before an Android build compiles."],
+  [19, "Put an app's declared widgets into the iPhone app."],
+  [31, "Draw an app's own surface on the web."],
+  [30, "Give an iPhone's placed widgets the values that the app saves."],
+  [27, "Run focus actions for Tab on macOS, and keep a development app open when it has not changed."],
 ]
 
 [[piece]]
@@ -1077,6 +1104,8 @@ grow = [
   [13, "Tell TalkBack and Linux screen readers about an app's own lists and grids."],
   [4, "Show the shadows of a shelf of cards past its scroll clip."],
   [3, "Give a Mac field without a height the height of the system's own field."],
+  [1, "Give a Mac field without a height the height of the system's own field."],
+  [4, "Let an animation follow a drag on the web and Android."],
 ]
 
 [[piece]]
@@ -1188,6 +1217,7 @@ grow = [
   [7, "Hide and show a split's list on iPad and Mac."],
   [8, "Let an iOS module read HealthKit samples while the app is closed."],
   [1, "Reserve the name of MediaToolbox for Apple apps."],
+  [21, "Give an iPhone's placed widgets the values that the app saves."],
 ]
 
 [[piece]]
@@ -2366,6 +2396,22 @@ grow = [
   [5, "Find text in a local document and keep its place on macOS."],
   [169, "Keep a pager on its page when its size changes, and flick on every host."],
   [29, "Play an app's declared sounds in the shared host of `exact dev ios`."],
+  [65, "Continue a page's colour behind the iOS bar and safe areas."],
+  [8, "Give sliders and steppers the page's direction in every iOS app."],
+  [390, "Typeset and speak a text in the language of its nearest lang on iOS and macOS."],
+  [29, "Repair clipped boxes, sounds in development and repeated host builds on Apple platforms."],
+  [74, "Let an app name a button for Voice Control and place VoiceOver's touch."],
+  [6, "Keep the origin of a scaled box in place while its height changes."],
+  [150, "Keep the simulator executable for more Swift packages and for resources."],
+  [754, "Put an app's declared widgets into the iPhone app."],
+  [36, "Show an app file's picture in the first frame of a new view."],
+  [2, "Open a URL in an iPhone session right after its keyboard leaves."],
+  [3, "Read the clipboard's text on iOS and macOS."],
+  [104, "Draw an app's own surface on the web."],
+  [32, "Tell an iOS or macOS app when a row's swipe actions open and close."],
+  [252, "Give an iPhone's placed widgets the values that the app saves."],
+  [93, "Move five subjects out of the build of an iOS app."],
+  [36, "Run focus actions for Tab on macOS, and keep a development app open when it has not changed."],
 ]
 
 [[piece]]
@@ -2510,6 +2556,9 @@ grow = [
   [3, "Send plain HTTP from app.ts to devices on the local network."],
   [5, "Follow declared event streams on iOS and macOS."],
   [21, "Choose an option of a `select` in a browser test."],
+  [1, "Keep the row wrappers of a list out of plan lookups."],
+  [21, "Correct misleading warnings and refusals, and read lists and selects in browser tests."],
+  [4, "Read NDJSON in a declared event stream."],
 ]
 
 [[piece]]
@@ -3714,6 +3763,34 @@ grow = [
   [6, "Keep a pager on its page when its size changes, and flick on every host."],
   [39, "after a `reset` the guards ask for their answers again, once no mutation runs, and keep the readings of the host"],
   [14, "Refuse in a check a module stream declared for each row or screen."],
+  [18, "Let an animation follow a drag on the web and Android."],
+  [1, "Give sliders and steppers the page's direction in every iOS app."],
+  [657, "Keep the root's lists when other content stands beside them."],
+  [26, "Skip the transitions of one update on the web and Android."],
+  [8, "Typeset and speak a text in the language of its nearest lang on iOS and macOS."],
+  [11, "Give an iOS button the height of all lines of its title."],
+  [68, "Report the element that a snapping scroller rests on, on the web and Android."],
+  [46, "Let an app name a button for Voice Control and place VoiceOver's touch."],
+  [6, "Move a label between two layouts on Android without scaling it."],
+  [1, "Let a swipe end the press under it at its knee on iOS and macOS."],
+  [64, "Send pointerdown, pointermove and pointerup to Windows apps."],
+  [15, "Put an app's declared widgets into the iPhone app."],
+  [1, "End a clamped text in an ellipsis on native hosts, and keep a value beside its title on macOS."],
+  [2, "Play the exit animation of a gone element on Android."],
+  [39, "Ask the guards again after a reset, and warn about answers that outlive a sign-out."],
+  [14, "Correct misleading warnings and refusals, and read lists and selects in browser tests."],
+  [570, "Draw the accent colour of the app on iOS and macOS."],
+  [3, "Open a web app in the hue that the person picked."],
+  [41, "Report a failed import to the file input's error action on Linux."],
+  [2, "Turn the window for a visible orientationlock on Android."],
+  [33, "Read NDJSON in a declared event stream."],
+  [3, "Move a Mac window by the empty space of a box."],
+  [52, "Tell an iOS or macOS app when a row's swipe actions open and close."],
+  [11, "Share persisted settings between the windows of an account app."],
+  [104, "Let a windowed section's footer come and go."],
+  [4, "Give an iPhone's placed widgets the values that the app saves."],
+  [3, "Select in paragraphs with links and in shaped texts on Android."],
+  [3, "Compile drawings with an accent colour on Linux and Android."],
 ]
 
 [[piece]]
@@ -3749,6 +3826,7 @@ grow = [
   [2, "Let the hourly row of the Apple archive keys pass on a sound tree. Its fixtures name a lockfile of their own to Cargo."],
   [2, "Admit the example canvas app to the game workspace. The queue checks each change with the checker of `main`, and that checker refuses a member of the game workspace outside the folders it knows."],
   [24, "Leave line counts out of the checks before landing."],
+  [2, "Leave the lock that the Apple build joins out of the lock check."],
 ]
 
 [[piece]]
@@ -3871,6 +3949,7 @@ grow = [
   [253, "Tell a web-only app every reason `exact test` cannot run it."],
   [1, "Keep a local reminder at a set time after its session on Apple hosts."],
   [3, "Replace the staging folder that a stopped Apple build left."],
+  [6, "Ask iOS and macOS whether the clipboard probably holds a web address."],
 ]
 
 [[piece]]
@@ -3978,6 +4057,7 @@ interface = "svg-parse/src/lib.rs"
 ceiling = 1269
 grow = [
   [78, "Take CSS transform lists on a box."],
+  [16, "Draw the accent colour of the app on iOS and macOS."],
 ]
 
 [[piece]]
@@ -4095,6 +4175,8 @@ grow = [
   [27, "Change an app's colours by mode on the native hosts."],
   [117, "Draw a keyed loop inside one svg on iOS and macOS."],
   [7, "Name the `if` or `for` that a native host cannot draw inside an svg by its value and place, and say what to write instead."],
+  [13, "Draw the accent colour of the app on iOS and macOS."],
+  [34, "Let an SVG shape follow data on Android."],
 ]
 
 [[piece]]
@@ -4167,6 +4249,8 @@ grow = [
   [1706, "Draw a grid of text cells without a shader, verify the game shaders of a platform package, and pass input and messages to an app's own canvas."],
   [41, "Draw text in the platform's and the app's fonts on your own canvas on iOS and macOS."],
   [16, "Draw an app's own surface on Linux."],
+  [1, "Give the GPU ring a byte bound of 43,500."],
+  [969, "Draw an app's own surface on the web."],
 ]
 
 [[piece]]
@@ -4345,6 +4429,7 @@ grow = [
   [16, "Draw text in the platform's and the app's fonts on your own canvas on iOS and macOS."],
   [687, "Draw an app's own surface on Linux."],
   [16, "Hold the Linux surface loader to the reload policy."],
+  [78, "Time selected game producers without attributing the whole scene to one draw range."],
 ]
 
 [[piece]]
@@ -4390,6 +4475,7 @@ grow = [
   [42, "Describe pending pipeline handles in priority order without removing them from the renderer."],
   [27, "Report the GPU time of each pass in held native runs, matching late replies by generation, submission and pass."],
   [50, "A game can draw any changing range of a large indexed geometry without its indices being read again, because the renderer keeps the lowest and highest index of each block."],
+  [163, "Time selected game producers without attributing the whole scene to one draw range."],
 ]
 
 [[piece]]
@@ -4807,6 +4893,7 @@ grow = [
   [373, "Lay out images in one pass and correct 22 kinds of wrong sizes."],
   [290, "A resize hands one box to the general solver, not every box around it."],
   [2, "Two first layouts of columns get Chromium's widths."],
+  [863, "Layout: edits and resizes lay out fewer boxes, and first layouts copy less."],
 ]
 
 [[piece]]
@@ -4844,6 +4931,7 @@ grow = [
   [6, "A flex line, a dropped grid and a paragraph with many spans or a directional override are laid out in parts, so that no call grows with their size."],
   [22, "Wrapped serif and monospace paragraphs keep their font family, weight and slant in Android apps with balanced or justified text."],
   [1, "Typeset a text in the language of its nearest lang."],
+  [7, "Typeset and speak a text in the language of its nearest lang on iOS and macOS."],
 ]
 
 [[piece]]
@@ -4963,6 +5051,8 @@ grow = [
   [3, "Let a web video name several files."],
   [1, "Show option groups and second lines in the menus of iOS and macOS."],
   [20, "Give a Mac field without a height the height of the system's own field."],
+  [75, "Keep the root's lists when other content stands beside them."],
+  [4, "Draw the accent colour of the app on iOS and macOS."],
 ]
 
 [[piece]]
@@ -5132,6 +5222,10 @@ grow = [
   [16, "Read the level of a playing sound in an Android app."],
   [29, "Give a module in Rust the app's window on Windows."],
   [12, "Find text in a local document and keep its place on macOS."],
+  [195, "Edit documents where they are on Android with a module."],
+  [83, "Read the clipboard's text on iOS and macOS."],
+  [384, "Capture one chosen window on macOS in an app-owned module."],
+  [112, "Ask iOS and macOS whether the clipboard probably holds a web address."],
 ]
 
 [[piece]]
@@ -5189,6 +5283,7 @@ grow = [
   [504, "An Android app can play, schedule and change its own short sounds."],
   [4, "A swipe can take its knee from the width of its element, which each host has to measure before a contact begins"],
   [12, "A declared sound repeats without a gap until it is stopped or its page is left, on the web, iOS, macOS and Android."],
+  [21, "Return a released pan to the place its style gives it."],
 ]
 
 [[piece]]
@@ -5345,6 +5440,11 @@ grow = [
   [20, "Let a swipe choose the cues it plays at its knee."],
   [83, "Show the shadows of a shelf of cards past its scroll clip."],
   [182, "Keep a pager on its page when its size changes, and flick on every host."],
+  [132, "Let an SVG shape follow data on Android."],
+  [4, "Refuse a broken list of exits on Android and record none that will not play."],
+  [57, "Draw a flying element above the fields of the page on Android."],
+  [11, "Cut the last child that leaves a clipping box on Android."],
+  [331, "Select in paragraphs with links and in shaped texts on Android."],
 ]
 
 [[piece]]
@@ -5437,6 +5537,12 @@ grow = [
   [2, "Copy HTML and addresses on Linux, and tell what the clipboard holds."],
   [22, "Keep the Android host when an edit uses another feature."],
   [34, "Read the level of a playing sound in an Android app."],
+  [1, "Skip the transitions of one update on the web and Android."],
+  [1, "Report the element that a snapping scroller rests on, on the web and Android."],
+  [5, "Let a view command answer its caller on the web, Android and Linux."],
+  [6, "Play the exit animation of a gone element on Android."],
+  [5, "Turn the window for a visible orientationlock on Android."],
+  [2, "Let an SVG shape follow data on Android."],
 ]
 
 [[piece]]
@@ -5487,6 +5593,7 @@ grow = [
   [179, "Count refresh grants, set the access lifetime, expire access and revoke refresh tokens, refuse every bearer, hold a refresh answer after its rotation until released, and answer the token endpoint with a chosen status and body without spending a grant (LLP 1146 D2)."],
   [26, "List every request the provider answered, in order, with its method, path and status, so a check can tell a refresh answering a 401 from one made ahead of it (LLP 1172.026.006 §8)."],
   [3, "Use the installed app scheme when running the loopback provider (LLP 1231.000 D24)."],
+  [8, "Sign in to a Linux app with a user name and password."],
 ]
 
 [[piece]]
@@ -5503,6 +5610,7 @@ grow = [
   [6, "Name the scheme a system sign-in sheet waits on by the callback rule the configuration applies, for the Apple sheet's launch check (LLP 1172.009 E5)."],
   [11, "Reject control characters including CR/LF/NUL in OAuth clientId and scopes during AuthConfig validation."],
   [15, "Arm Fence::Record on halfway commit_login failure after tombstone write and reconcile pending cleanup in retry_unlock."],
+  [110, "Sign in to a Linux app with a user name and password."],
 ]
 
 [[piece]]
@@ -5527,6 +5635,8 @@ grow = [
   [429, "Let several windows share one login, and leave together when it ends."],
   [3, "Show the windows of an account app over one Apple origin."],
   [7, "Open several windows in a signed-in Mac app."],
+  [34, "Sign in to a Linux app with a user name and password."],
+  [73, "Share persisted settings between the windows of an account app."],
 ]
 
 [[piece]]
@@ -5757,6 +5867,8 @@ grow = [
   [6, "Show option groups and second lines in the menus of iOS and macOS."],
   [4, "Tell an app when a person starts and ends a drag of a range."],
   [3, "Give the place of each construct that a Windows check refuses."],
+  [32, "Send pointerdown, pointermove and pointerup to Windows apps."],
+  [3, "Correct misleading warnings and refusals, and read lists and selects in browser tests."],
 ]
 
 [[piece]]
@@ -5984,6 +6096,8 @@ grow = [
   [14, "Draw shapes that follow state on Linux and Windows."],
   [373, "Keep Windows Player video on the GPU at its own resolution."],
   [26, "Restore a paused Windows video after device loss."],
+  [13, "Mirror a slider, a progress bar, a switch and a select on Linux and Windows."],
+  [176, "Send pointerdown, pointermove and pointerup to Windows apps."],
 ]
 
 [[piece]]
@@ -6361,6 +6475,13 @@ grow = [
   [51, "Send a stream from a module in Rust on Windows."],
   [19, "Give a module in Rust the app's window on Windows."],
   [189, "Tell an app when a person starts and ends a drag of a range."],
+  [172, "Sign in to a Linux app with a user name and password."],
+  [27, "Close every Linux window that calls close()."],
+  [53, "Mirror a slider, a progress bar, a switch and a select on Linux and Windows."],
+  [58, "Let a view command answer its caller on the web, Android and Linux."],
+  [219, "Send pointerdown, pointermove and pointerup to Windows apps."],
+  [131, "Move six groups of tests out of files over 1,500 lines."],
+  [11, "Report a failed import to the file input's error action on Linux."],
 ]
 
 [[piece]]
@@ -6487,6 +6608,10 @@ grow = [
   [8, "Copy HTML and addresses on Linux, and tell what the clipboard holds."],
   [1, "Show option groups and second lines in the menus of iOS and macOS."],
   [5, "Tell an app when a person starts and ends a drag of a range."],
+  [4, "Sign in to a Linux app with a user name and password."],
+  [1, "Skip the transitions of one update on the web and Android."],
+  [8, "Close every Linux window that calls close()."],
+  [1, "Report a failed import to the file input's error action on Linux."],
 ]
 
 [[piece]]
@@ -7122,6 +7247,15 @@ grow = [
   [4, "Export several files from one Mac press and open a Settings scene."],
   [3, "Keep the size of a clipped box with a border in a macOS window that uses Auto Layout."],
   [8, "Compile `exact build macos` in the app's own folder for every `--out`."],
+  [51, "Typeset and speak a text in the language of its nearest lang on iOS and macOS."],
+  [11, "Repair clipped boxes, sounds in development and repeated host builds on Apple platforms."],
+  [27, "Let an app name a button for Voice Control and place VoiceOver's touch."],
+  [2, "Keep the origin of a scaled box in place while its height changes."],
+  [15, "Let a swipe end the press under it at its knee on iOS and macOS."],
+  [80, "Move a Mac window by the empty space of a box."],
+  [27, "Tell an iOS or macOS app when a row's swipe actions open and close."],
+  [7, "Build a Mac app that follows the selection of a text without a field."],
+  [4, "Run focus actions for Tab on macOS, and keep a development app open when it has not changed."],
 ]
 
 [[piece]]

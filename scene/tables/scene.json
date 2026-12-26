@@ -3265,7 +3265,7 @@
         ]
       ],
       "rules": {
-        "flags": "bit 0 paused, bit 1 loop, bit 2 muted, bit 3 playsinline, bit 4 bundled asset (vs URL), bit 5 native playback controls, bit 6 continue in background when audible, bit 7 src is followed by NUL-separated title, artist and album, bit 8 picture in picture is off"
+        "flags": "bit 0 paused, bit 1 loop, bit 2 muted, bit 3 playsinline, bit 4 bundled asset (vs URL), bit 5 native playback controls, bit 6 continue in background when audible, bit 7 src is followed by NUL-separated title, artist and album, bit 8 picture in picture is off, bit 9 the lower half of each frame is the mask of the upper half"
       }
     },
     {
@@ -5411,6 +5411,39 @@
         ["x", "f32", "How far past its left and right edges a scroller draws its content. Hits keep the edges."],
         ["y", "f32", "The same past its top and bottom edges."]
       ]
+    },
+    {
+      "name": "HoverFeedback",
+      "rows": "hover_feedback",
+      "feature": "hover_look",
+      "sparse_extension": true,
+      "key": ["node"],
+      "fields": [
+        ["node", "u32"],
+        ["flags", "u32", [0, 4095]],
+        ["up", "u32", "The number of nodes above this one up to the element whose hover this is. 0 is the node itself."],
+        ["ink_up", "u32", "The same for `ink`, which a text inherits."],
+        ["opacity", "f32", [0.0, 1.0]],
+        ["scale_x", "f32", "finite_nonneg"],
+        ["scale_y", "f32", "finite_nonneg"],
+        ["bg_light", "u32"],
+        ["bg_dark", "u32"],
+        ["top_light", "u32"],
+        ["top_dark", "u32"],
+        ["right_light", "u32"],
+        ["right_dark", "u32"],
+        ["bottom_light", "u32"],
+        ["bottom_dark", "u32"],
+        ["left_light", "u32"],
+        ["left_dark", "u32"],
+        ["ink_light", "u32"],
+        ["ink_dark", "u32"],
+        ["roles", "u32", "The `ColourRole` of the background, from bit 8 that of the ink. 0 is none."],
+        ["border_roles", "u32", "One byte for each side, the top one lowest."]
+      ],
+      "rules": {
+        "flags": "bit 0 has_opacity, bit 1 has_scale, bit 2 has_bg, bit 3 has_ink, bits 4 to 7 a border side (top, right, bottom, left) that takes its own colour, bits 8 to 11 one that follows the ink. Every value replaces the resting one"
+      }
     }
   ],
   "uikit_styles": {

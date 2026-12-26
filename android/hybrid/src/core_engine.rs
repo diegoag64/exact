@@ -143,6 +143,8 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         "Android node.Audio requires --cfg exact_audio"
     } else if !(native && cfg!(exact_audio_reports)) && native_tables::uses_player_events(plan) {
         "Android video and audio handlers require --cfg exact_native --cfg exact_audio_reports"
+    } else if !cfg!(exact_video_alpha) && native_tables::stacked_video(plan) {
+        "alpha on a video requires --cfg exact_video_alpha"
     } else if !cfg!(exact_media_seek) && exact_core_plan::uses_media_seek(plan) {
         "fastSeek requires --cfg exact_media_seek"
     } else if !cfg!(exact_motion_transaction) && exact_core_plan::uses_motion_transaction(plan) {

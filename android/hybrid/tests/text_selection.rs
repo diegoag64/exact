@@ -14,6 +14,9 @@ const NOTES: &str = r#"component App:
     column:
       text body user-select="text" testId="note"
       text "Plain" testId="plain"
+      text user-select="text" testId="runs":
+        text "Read "
+        text "the guide" font-weight=700
       button "more" press=append testId="more"
 "#;
 
@@ -37,6 +40,7 @@ fn a_text_says_that_it_can_be_selected() {
     };
     assert!(selectable(&scene, "note"));
     assert!(!selectable(&scene, "plain"));
+    assert!(selectable(&scene, "runs"));
 
     let more = scene.by_test_id("more").unwrap();
     assert!(session.press(scene.revision, more, scene.nodes[&more].generation, 0));
@@ -44,22 +48,31 @@ fn a_text_says_that_it_can_be_selected() {
     assert!(selectable(&scene, "note"));
 }
 
-/// The canvas can only select in the lines that it lays out for one plain text.
+/// The canvas selects in one text, whichever renderer draws its lines.
 #[test]
 fn other_selections_are_refused() {
+    let runs = "text user-select=\"text\":\n      text \"One\" font-weight=700";
     for (view, accepted) in [
         (r#"text "One" user-select="text" line-clamp=2"#, true),
         (r#"text "One" user-select="none""#, true),
-        (r#"text "One" user-select="all""#, false),
         (
             r#"text "One" user-select="text" overflow-wrap="anywhere""#,
-            false,
+            true,
         ),
-        ("column user-select=\"text\":\n      text \"One\"", false),
         (
-            "text user-select=\"text\":\n      text \"One\" font-weight=700",
-            false,
+            r#"text "One" user-select="text" text-align="justify""#,
+            true,
         ),
+        (runs, true),
+        (
+            &runs.replace("user-select", "overflow-wrap=\"anywhere\" user-select"),
+            true,
+        ),
+        // A run cannot leave the selection of its paragraph, or have one of its own.
+        (&format!("{runs} user-select=\"none\""), false),
+        ("text:\n      text \"One\" user-select=\"text\"", false),
+        (r#"text "One" user-select="all""#, false),
+        ("column user-select=\"text\":\n      text \"One\"", false),
         (
             "button press=flip:\n      text \"One\" user-select=\"text\"",
             false,

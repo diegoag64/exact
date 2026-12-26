@@ -148,9 +148,9 @@ pub(super) fn text_record<const SELECT: u32>(
     text
 }
 
-/// Whether AppKit reads the runs of this paragraph as one selectable text. Its record then tells
-/// the host so, although the paragraph has no text of its own.
-#[cfg(all(exact_native, exact_host_appkit))]
+/// Whether AppKit or Android reads the runs of this paragraph as one selectable text. Its record
+/// then tells the host so, although the paragraph has no text of its own.
+#[cfg(all(exact_native, any(exact_host_appkit, exact_android_canvas)))]
 pub(super) fn selects_runs<const SELECT: u32>(
     sites: &publication::Sites<SELECT>,
     site: exact_core_plan::Site,

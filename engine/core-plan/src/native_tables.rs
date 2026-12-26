@@ -780,7 +780,8 @@ impl NativeTables {
             #[cfg(feature = "pointer-events")]
             "handlers.event.pointerdown"
             | "handlers.event.pointermove"
-            | "handlers.event.pointerup" => self.pointer_events,
+            | "handlers.event.pointerup"
+            | "handlers.event.pointercancel" => self.pointer_events,
             #[cfg(feature = "frame-moves")]
             "command.navigate"
             | "command.traverseHistory"

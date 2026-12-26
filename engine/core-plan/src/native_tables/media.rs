@@ -101,9 +101,11 @@ pub(crate) fn check_video(
         }
         match PropId::from_wire(b.id) {
             Some(Disablepictureinpicture) if matches!(host, UIKit | AppKit) => continue,
+            Some(Alpha) if host == AndroidCanvas => continue,
             Some(
                 Poster
                 | Preload
+                | Alpha
                 | Crossorigin
                 | Controlslist
                 | Disableremoteplayback
@@ -134,6 +136,11 @@ pub(crate) fn check_video(
 pub fn video_repair(key: &str) -> Option<alloc::string::String> {
     let name = key.strip_prefix("video.")?;
     Some(alloc::format!("Remove `{name}` from the video."))
+}
+
+/// Whether the file of a video holds its own mask.
+pub fn stacked_video(plan: &Plan) -> bool {
+    crate::binds_property(plan, PropId::Alpha)
 }
 
 pub fn requests_playback_controls(plan: &Plan, binding: &BindingsRow) -> bool {

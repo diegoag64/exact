@@ -150,6 +150,7 @@ impl DialogHostState {
                 generation: sheet.generation,
                 kind: 1,
                 commanded: true,
+                reopened: false,
                 closedby: 2,
                 open: true,
                 #[cfg(any(exact_popovers, not(exact_core_product)))]

@@ -142,7 +142,7 @@ Run `exact --static-web build APP --out dist` again after an edit to replace the
 
 ## Draw a canvas in Rust
 
-List a Rust type under `surfaces` in `app.json`, and `exact build web` compiles it to WebAssembly for the `canvas` that names it. The [recipe](../contract/reference/docs/recipes/gpu-module.md) shows a whole app, what to show in a browser without WebGPU, and how a timer or a promise wakes the surface. The build needs the `wasm32-unknown-unknown` Rust target.
+List a Rust type under `surfaces` in `app.json`, and `exact --static-web build APP --out dist` compiles it to WebAssembly for the `canvas` that names it. The [recipe](../contract/reference/docs/recipes/gpu-module.md) shows a whole app, what to show in a browser without WebGPU, and how a timer or a promise wakes the surface. The build needs the `wasm32-unknown-unknown` Rust target.
 
 ## Package a game and its Contract HUD
 

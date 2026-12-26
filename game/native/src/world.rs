@@ -262,6 +262,10 @@ pub trait Display {
     fn pass_times(&mut self) -> Option<held::PassTimes<'_>> {
         None
     }
+    /// Time spent polling a full timestamp pool before a held draw.
+    fn wait_for_gpu_slot(&mut self) -> Result<Duration, String> {
+        Ok(Duration::ZERO)
+    }
     /// The adapter and the surface, for a report.
     fn describe(&self) -> String;
     /// Whether the display's device compiles shader source; one that does not is

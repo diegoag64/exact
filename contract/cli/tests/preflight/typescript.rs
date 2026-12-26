@@ -44,6 +44,38 @@ fn a_native_host_refuses_the_clipboard_statement_from_typescript() {
     }
 }
 
+#[test]
+fn a_whole_module_import_is_refused_only_for_a_call_that_it_reads() {
+    let app = App::new();
+    app.write(
+        "app.contract",
+        "component App\n  view\n    text \"Hello\"\n",
+    );
+    app.manifest(&json!({"app": {"id": "example.hello", "name": "Hello"},
+        "packages": ["@exact/media"], "grants": ["media.microphone", "media.camera"]}));
+    let media = |body: &str| {
+        let source = format!("import * as media from '@exact/media';\n{body}\n");
+        app.write("app.ts", &source);
+        refusal(&app, "web")
+    };
+    assert_eq!(
+        media("export const go = () => media.startAudioRecording();"),
+        None
+    );
+    for body in [
+        "export const go = () => media.stopVideoRecording();",
+        "const { stopVideoRecording: go } = media;\nexport { go };",
+        "export { media };",
+    ] {
+        let error = media(body).expect(body);
+        assert!(
+            error.contains("contract-module-target-unsupported"),
+            "{error}"
+        );
+        assert!(error.contains("`video`"), "{error}");
+    }
+}
+
 /// The refusal of a build for `host`.
 fn refusal(app: &App, host: &str) -> Option<String> {
     let entry = app.0.join("app.contract");

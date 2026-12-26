@@ -861,7 +861,7 @@ internal class CanvasAccessibility(
         val virtualChildren = childIds[virtualViewId]
         val isLiveOrContainer = node.isAxLive || isContainerRole(node.role)
         if (node.kind == KIND_TEXT) {
-            info.text = if (INLINE_PARAGRAPHS) scene.paragraphText(node) else node.text
+            info.text = if (INLINE_PARAGRAPHS) scene.paragraphText(node, accessible = true) else node.text
         } else if (node.isPressable ||
             (isSemanticRole(node.role) && !isLiveOrContainer) ||
             ACCESS_SETS && node.isNamedByText ||
@@ -888,6 +888,7 @@ internal class CanvasAccessibility(
         }
         if (ACCESS_SETS) scene.describeAccessSet(info, node)
         if (INLINE_ATOMS && !node.isDisabled && !node.isPointerNone) node.describeAtoms(info)
+        if (TEXT_SELECTION && node.isSelectable) scene.describeSelection(info, node)
         if (info.isClickable) {
             info.addAction(AccessibilityAction.ACTION_CLICK)
             when (expandCollapseActionOf(node)) {
@@ -1025,6 +1026,7 @@ internal class CanvasAccessibility(
             }
         }
         if (PULL_REFRESH && scene.refreshByAction(view, node, action)) return true
+        if (TEXT_SELECTION && node.isSelectable && scene.selectByAction(view, node, action, arguments)) return true
         if (ELEMENT_ACTIONS) {
             val button = scene.elementActionButton(node, action, view)
             if (button != null) {

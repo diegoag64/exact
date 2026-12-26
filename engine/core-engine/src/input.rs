@@ -1284,6 +1284,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
         }
         #[cfg(not(exact_core_no_std))]
+        if event == EventKind::Close && self.retires_close(target.node) {
+            return Verdict::Dropped;
+        }
+        #[cfg(not(exact_core_no_std))]
         self.collect_before_cancel(event);
         let session = self.session.as_mut().expect("displayed document");
         let has = session.handler(id, event).is_some();

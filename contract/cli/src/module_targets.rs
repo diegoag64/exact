@@ -273,7 +273,7 @@ fn check_target_with(
             Span::default(),
         )]);
     }
-    if sources.is_none() && target != "web" && binds_dialog(plan) {
+    if sources.is_none() && !can_bind_dialog(target) && binds_dialog(plan) {
         return Err(vec![dialog_bind_refusal(target, Span::default())]);
     }
     let mut seen = BTreeSet::new();

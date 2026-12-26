@@ -771,7 +771,10 @@ impl SourceMap {
         for only in &crate::module_targets::APPLE_ONLY {
             errors.extend((only.site)(sites).and_then(|span| only.refusal(target, span)));
         }
-        if let Some(span) = sites.dialog_bind.filter(|_| target != "web") {
+        if let Some(span) = sites
+            .dialog_bind
+            .filter(|_| !crate::module_targets::can_bind_dialog(target))
+        {
             errors.push(crate::module_targets::dialog_bind_refusal(target, span));
         }
         if let Some(error) = sites
@@ -792,7 +795,11 @@ impl SourceMap {
         {
             errors.push(error);
         }
-        if let Some(span) = sites.textarea_dismissal.filter(|_| target != "ios") {
+        // A browser moves its own keyboard, so a shared editor needs no change there.
+        if let Some(span) = sites
+            .textarea_dismissal
+            .filter(|_| !matches!(target, "ios" | "web"))
+        {
             errors.push(refusal(
                 "lower-attr-tag", span,
                 format!("`{target}` cannot dismiss the keyboard by dragging a `textarea`. Omit `keyboardDismissMode`. To dismiss explicitly, call `blur()` from a Done button."),

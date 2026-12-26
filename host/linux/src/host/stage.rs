@@ -300,11 +300,13 @@ impl<
             }
             ("preventDefault", _) => self.prevented = true,
             ("close", None | Some("")) => self.closed = true,
-            ("close", Some(dialog)) => {
+            ("close", Some(_dialog)) => {
+                // The commit has already closed it, and a later command can have opened it again.
                 #[cfg(feature = "dialogs")]
-                self.note_closed(dialog);
-                self.engine.close_terminal_modal_silently(dialog);
+                self.note_closed(_dialog);
             }
+            #[cfg(feature = "dialogs")]
+            ("showModal", Some(dialog)) => self.note_opened(dialog),
             #[cfg(feature = "kept-window")]
             ("hideWindow", _) => self.asked_window = Some(false),
             #[cfg(feature = "kept-window")]

@@ -98,4 +98,4 @@ in the header and check that the keyboard closes and **Add Guest** returns.
 - On iOS, use `textarea bind=definition keyboardDismissMode="interactive"`
   to drag from inside the editor, even with one line of text. Reverse the drag
   to keep typing at the same caret. The editor needs no enclosing `scroll`.
-  Omit the attribute on a `textarea` for other targets.
+  The web ignores it. Omit it on a `textarea` for other targets.

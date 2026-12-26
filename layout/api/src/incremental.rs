@@ -120,6 +120,8 @@ pub(crate) enum TxnUndo {
     PatchedChain(Box<(NodeKey, Vec<NodeKey>)>),
     AcceptedLegacy(Option<FragmentId>),
     Calculation(CalcId, Use),
+    /// A resize of an earlier turn, recorded in this one: it waits again.
+    Recorded(Box<deferred::Resize>),
 }
 
 const _: () = assert!(core::mem::size_of::<TxnUndo>() <= 40);
@@ -147,6 +149,7 @@ impl TxnUndo {
                 arena.release(f);
             }
             TxnUndo::PatchedLive { old: Some(old), .. } => arena.release(old.0),
+            TxnUndo::Recorded(resize) => resize.release(arena),
             TxnUndo::AcceptedLegacy(Some(f)) | TxnUndo::PatchedFragment(_, f) => arena.release(f),
             _ => {}
         }
@@ -267,6 +270,8 @@ pub(crate) struct TxnState {
     pub(crate) spent_alone: u32,
     /// A box got another parent in this turn, or lost its own.
     moved: bool,
+    /// Frames of this turn recorded what they asked while the fast run around them waits.
+    pub(crate) framed: bool,
     /// Transient partial multi-question prefix matches during one revalidation pass.
     pub(crate) pending_obs: pending::PendingQuestions,
     /// The last run before the turn.
@@ -382,6 +387,7 @@ impl TxnState {
         self.legacy_saved = false;
         self.active = false;
         self.moved = false;
+        self.framed = false;
         self.turn_begun = false;
         // A revalidation's end and a rollback's beginning gave the table to the arena.
         debug_assert!(self.isolated.is_empty());

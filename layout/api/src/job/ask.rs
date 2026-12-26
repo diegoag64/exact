@@ -280,7 +280,7 @@ impl<T: LayoutTree> Asking<'_, T> {
             framed
         };
         // Frames read the records of the layout before.
-        if work.record_observations {
+        if work.record_observations && !work.nested {
             self.state.deferred.collecting = None;
             self.apply_waiting();
         }
@@ -380,7 +380,7 @@ impl<T: LayoutTree> Asking<'_, T> {
     ) -> Option<FrameAnswer> {
         let node = q.node;
         let stack = core::mem::take(&mut work.stack);
-        let joins = work.joins.take();
+        debug_assert!(work.joins.is_none(), "{node:?} is asked in a resized root");
         let records = core::mem::take(&mut work.cold_obs.records);
         let bookmarks = core::mem::take(&mut work.cold_obs.bookmarks);
         let kept = core::mem::take(&mut work.cold_obs.kept);
@@ -395,13 +395,18 @@ impl<T: LayoutTree> Asking<'_, T> {
         let base = core::mem::replace(&mut self.state.pass_serial, first);
         // General frames take a cached layout as it is, so one that a boundary below has outdated
         // is renewed first. Where the cache is emptied instead, the box's last layout is in the
-        // records that wait.
-        if !self.state.renew(self.tree, node) {
+        // records that wait. Saved rows answer only while the box's record names their layout.
+        if !self.state.renew(self.tree, node) || self.state.asks_for_rows(node, &q.kind) {
             self.state.deferred.collecting = None;
             self.apply_waiting();
         }
         debug_assert!(!self.state.holds_patched(node), "{node:?} is handed over");
+        // These frames record at once, and the fast run around them may still wait. The records
+        // that they read can be older than a resize that waits: an edit then climbs further.
+        let collecting = self.state.deferred.collecting.take();
+        self.state.txn.framed |= collecting.is_some();
         let answer = self.answer_whole(work, q, budget);
+        self.state.deferred.collecting = collecting;
         let run = core::mem::replace(&mut self.state.last_root_run_serial, last_run);
         debug_assert!(
             run <= base || run > first,
@@ -415,8 +420,10 @@ impl<T: LayoutTree> Asking<'_, T> {
         sink.pass_serial = core::mem::replace(&mut self.state.pass_serial, base);
         (sink.records, sink.bookmarks, sink.kept) = (records, bookmarks, kept);
         (sink.measured, sink.any_measured) = (measured, any_measured);
+        // Without this the box counts as laid out by an unknown run, and an edit inside it does
+        // not stop there.
         sink.last_serial = run;
-        (work.stack, work.joins) = (stack, joins);
+        work.stack = stack;
         answer
     }
 

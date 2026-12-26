@@ -140,6 +140,7 @@ public class Canvas {
         ops.add(new DrawOp("drawCircle", x, y, radius, 0, p.getColor(), 255, false, false));
     }
 
+    public void drawGlyphs(int[] ids, int from, float[] places, int at, int count, android.graphics.fonts.Font font, Paint p) {}
     public void drawText(String text, float x, float y, Paint p) {}
     public void drawBitmap(Bitmap bitmap, Rect from, RectF to, Paint p) {}
     public void drawRoundRect(RectF box, float rx, float ry, Paint p) {

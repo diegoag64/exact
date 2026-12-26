@@ -1039,6 +1039,43 @@ final class SessionView: SessionViewBase {
       "range", "toggle", "scroll", "scroll-settle", "contextmenu",
     ]
 
+    func revision() -> Int { Int(snapshot?.header.revision ?? 0) }
+
+    /// Sends the mouse events of a drag to the window. The pointer stays where it is.
+    func drag(_ hit: NSView, _ window: NSWindow, _ start: NSPoint, _ by: [Double]) {
+      let (release, key) = (13, window.isKeyWindow)
+      let slider = sequence(first: hit, next: \.superview).first { $0 is NSSlider } as? NSSlider
+      func send(_ step: Int) {
+        guard step <= release else { return executeNext() }
+        let part = Double(min(step, release - 1)) / Double(release - 1)
+        let event = NSEvent.mouseEvent(
+          with: step == 0 ? .leftMouseDown : step < release ? .leftMouseDragged : .leftMouseUp,
+          location: NSPoint(x: start.x + by[0] * part, y: start.y - by[1] * part),
+          modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, eventNumber: 0, clickCount: 1, pressure: step < release ? 0.5 : 0)!
+        // A control reads `NSApp.currentEvent`, which AppKit sets as it takes an event from the queue.
+        NSApp.postEvent(event, atStart: false)
+        _ = NSApp.nextEvent(
+          matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp],
+          until: Date(timeIntervalSinceNow: 0.2), inMode: .default, dequeue: true)
+        if key {
+          window.sendEvent(event)
+        } else if routePointer(event, from: window) {
+          // AppKit sends no mouse events to the views of a hidden window, so the rest is up to us.
+        } else if let slider, slider.isEnabled, let cell = slider.cell {
+          let at = slider.convert(event.locationInWindow, from: nil)
+          _ = cell.continueTracking(last: at, current: at, in: slider)
+          slider.sendAction(slider.action, to: slider.target)
+        } else if !(hit is NSText || hit is NSControl) {
+          // Text and controls would wait inside `mouseDown` for events that never come.
+          (step == 0 ? hit.mouseDown : step < release ? hit.mouseDragged : hit.mouseUp)(event)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { send(step + 1) }
+      }
+      send(0)
+    }
+
     func executeNext(_ deadline: DispatchTime? = nil) {
       var localDeadline = deadline
       while true {
@@ -1191,8 +1228,42 @@ final class SessionView: SessionViewBase {
             miss("Write resize:<width>:<height> in points.")
             continue
           }
-          window.setContentSize(NSSize(width: w, height: h))
+          let size = NSSize(width: w, height: h).atLeast(window.contentMinSize)
+          window.setContentSize(size)
           layoutSubtreeIfNeeded()
+          if size.width > w || size.height > h {
+            miss("The window stops at its minimum, \(Int(size.width)) by \(Int(size.height)).")
+            continue
+          }
+        case "drag":
+          if let sent = burst {
+            burst = nil
+            if sent.ran != revision() { break }
+            miss("The drag changed nothing on the page. Check which element takes it.")
+            continue
+          }
+          let by = (value ?? "").split(separator: ",").compactMap { Double($0) }.filter(\.isFinite)
+          guard by.count == 2 else {
+            miss("Write drag:<testId>:<dx>,<dy> in points.")
+            continue
+          }
+          guard let view = targetId().flatMap({ views[$0] }), let window = view.window else {
+            miss("No element with this testId is mounted.")
+            continue
+          }
+          let middle = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+          let start = view.convert(middle, to: nil)
+          // A menu would hold the script until a person closes it.
+          guard view.visibleContentBounds.contains(middle), let hit = contentHit(at: start),
+            hit.isDescendant(of: view) || view.isDescendant(of: hit), !(hit is NSPopUpButton)
+          else {
+            miss("The middle of this element is out of view, behind another element or a menu.")
+            continue
+          }
+          // A game draws what it does with a drag outside the scene.
+          burst = (rawStep, 0, isMacWorldView(hit) ? -1 : revision())
+          drag(hit, window, start, by)
+          return
         case "scheme":
           guard parts.count >= 2 else {
             miss("Write scheme:light, scheme:dark or scheme:system.")

@@ -40,6 +40,11 @@ public class AccessibilityNodeInfo {
         public static final AccessibilityAction ACTION_SCROLL_LEFT = new AccessibilityAction(16908345, null);
         public static final AccessibilityAction ACTION_SCROLL_RIGHT = new AccessibilityAction(16908347, null);
 
+        public static final AccessibilityAction ACTION_NEXT_AT_MOVEMENT_GRANULARITY = new AccessibilityAction(256, null);
+        public static final AccessibilityAction ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY = new AccessibilityAction(512, null);
+        public static final AccessibilityAction ACTION_COPY = new AccessibilityAction(16384, null);
+        public static final AccessibilityAction ACTION_SET_SELECTION = new AccessibilityAction(131072, null);
+
         private final int id;
         private final CharSequence label;
         public AccessibilityAction(int id, CharSequence label) {
@@ -111,6 +116,13 @@ public class AccessibilityNodeInfo {
         public boolean isHeading() { return heading; }
         public boolean isSelected() { return selected; }
     }
+
+    private int selectionStart = -1, selectionEnd = -1, granularities;
+    public void setTextSelection(int start, int end) { selectionStart = start; selectionEnd = end; }
+    public int getTextSelectionStart() { return selectionStart; }
+    public int getTextSelectionEnd() { return selectionEnd; }
+    public void setMovementGranularities(int steps) { granularities = steps; }
+    public int getMovementGranularities() { return granularities; }
 
     private final Bundle extras = new Bundle();
     private final List<AccessibilityAction> actions = new ArrayList<>();

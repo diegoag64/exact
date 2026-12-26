@@ -11,7 +11,7 @@ private const val RED = 0xffff0000.toInt()
 private const val BLUE = 0xff0000ff.toInt()
 private const val WHITE = 0xffffffff.toInt()
 
-private val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
+internal val unsafe = Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
     .get(null) as Unsafe
 
 /** The colors that `GlyphTextRenderer.draw` leaves at `y` under a line from x 10 to 10 + `used`, y 5.2 to 25.2. */

@@ -1298,11 +1298,24 @@ A null duration has a `status`.
 
 A full pool explains a skipped sample. It cannot tell you what caused a slow host frame.
 
-The host polls normally between captures, without extra screenshots or waits. At capture it allows up to 100 ms for outstanding work after the pixels arrive. Timing adds GPU work and report storage proportional to the passes drawn. Pass durations exclude simulation, display pacing and screenshot readback.
+By default the host polls normally between captures, without extra screenshots or waits. At capture it allows up to 100 ms for outstanding work after the pixels arrive. Timing adds GPU work and report storage proportional to the passes drawn. Pass durations exclude simulation, display pacing and screenshot readback.
+
+For consecutive pass profiles on wgpu, add `--wait-for-gpu-slot`. This example draws 1,215 scripted frames and takes one final screenshot.
+
+```sh
+awk 'BEGIN { for (t = 120; t <= 2548; t += 2) print t, "draw 1" }' > flight.script
+cargo run --release --manifest-path game/Cargo.toml -p exact-game-greybox --example baths -- \
+  --held --ticks 2550 --size 1920x1080 --input flight.script --report report.json \
+  --gpu-timings --wait-for-gpu-slot --screenshot end.png --hash
+```
+
+Before a draw with a full pool, the host polls for a free slot for up to one second. If the deadline expires or all slots have retired, the draw proceeds and any gaps keep their usual status and reason. The pool snapshot reflects the slots available at submission, after the wait.
+
+**Do not measure frame cadence with this option.** Every `gpu_timings` record carries `cadence_valid: false`. Sum `slot_wait_nanos` for the host time spent waiting for slots, including polling. This excludes other profiling costs. To measure total overhead, time the built executable with the same script and output options, once with both timing flags and once with neither.
 
 ### Time a producer in a shared pass
 
-Add `--gpu-producer NAME` once per registered name. For example, to compare the terrain and solids in Approaching Storm, reuse the script above.
+Add `--gpu-producer NAME` once per registered name. To compare the terrain and solids in Approaching Storm, reuse `draws.txt` from the two-draw example.
 
 ```sh
 cargo run --manifest-path game/Cargo.toml -p exact-game-storm -- \

@@ -150,14 +150,15 @@ pub const FORMAT_HOURS: bool = cfg!(exact_format_hours);
 pub const FIRST_DAY: bool = cfg!(exact_first_day);
 #[cfg(not(exact_core_no_std))]
 pub use queries::{
-    any_command, app_source_names, app_sources, back_guards_required, delivery_check_key,
-    dialog_commands_required, direct_dialog_commands_required, document_command,
-    document_commands_required, frame_command, haptic_commands_required, has_app_sources,
-    hears_paste, list_seek_required, modal_back_required, needs_dialogs, never_wakes,
-    open_url_required, opens_find, paste_html_required, root_font_command_required, route_sheets,
-    routes_keys, share_html_required, share_required, shares_stream, shares_streams,
-    sounds_required, surface_resource_reads, uses_media_seek, uses_motion_transaction,
-    uses_range_frame, uses_scroll_metrics, FRAME_EVENTS,
+    any_command, app_source_names, app_sources, back_guards_required, binds_dialog,
+    closes_bound_dialog, delivery_check_key, dialog_commands_required,
+    direct_dialog_commands_required, document_command, document_commands_required, frame_command,
+    haptic_commands_required, has_app_sources, hears_paste, list_seek_required,
+    modal_back_required, needs_dialogs, never_wakes, open_url_required, opens_find,
+    paste_html_required, root_font_command_required, route_sheets, routes_keys,
+    share_html_required, share_required, shares_stream, shares_streams, sounds_required,
+    surface_resource_reads, uses_media_seek, uses_motion_transaction, uses_range_frame,
+    uses_scroll_metrics, FRAME_EVENTS,
 };
 mod button_subtitles;
 pub use button_subtitles::button_subtitles;
@@ -588,6 +589,27 @@ pub fn app_region(plan: &Plan) -> bool {
 /// Whether an element can fly in from another place (LLP 1013.000).
 pub fn shared_elements(plan: &Plan) -> bool {
     binds_property(plan, crate::vocab::PropId::SharedElement)
+}
+
+/// Whether a `:hover` block writes something that a native host draws. It draws no
+/// `box-shadow` and no `outline`.
+pub fn hover_looks(plan: &Plan) -> bool {
+    use crate::vocab::StyleId as S;
+    let looks = plan.looks.iter().filter(|look| look.held() == 1);
+    let rows = looks.flat_map(|look| look.bindings.iter());
+    rows.filter_map(|id| plan.binding(id).style_id()).any(|id| {
+        matches!(
+            id,
+            S::BackgroundColor
+                | S::TextColor
+                | S::Opacity
+                | S::Scale
+                | S::BorderColorTop
+                | S::BorderColorRight
+                | S::BorderColorBottom
+                | S::BorderColorLeft
+        )
+    })
 }
 
 /// Whether an element declares the language of the texts in it.

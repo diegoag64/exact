@@ -293,7 +293,8 @@ final class MacControlServer {
       else { return Self.failure("width and height must be numbers from 1 to 16384") }
       guard let window = host.window else { return Self.failure("host closed") }
       let zoom = host.pageZoom.factor
-      window.setContentSize(NSSize(width: width * zoom, height: height * zoom))
+      let size = NSSize(width: width * zoom, height: height * zoom)
+      window.setContentSize(size.atLeast(window.contentMinSize))
       host.layoutSubtreeIfNeeded()
       return ["ok": true, "width": host.bounds.width, "height": host.bounds.height]
     case "layout":

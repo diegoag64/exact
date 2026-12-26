@@ -354,6 +354,20 @@ impl crate::job::JobState {
         let next = space.normalize_for(info.deps, info.hints);
         self.rows_at(tree, mark, node, &next).is_some()
     }
+
+    /// Whether `node` is asked again at the width that it saved its rows at.
+    pub(crate) fn asks_for_rows(&self, node: NodeKey, kind: &crate::job::QuestionKind) -> bool {
+        let (Some(mark), crate::job::QuestionKind::Layout(next)) =
+            (self.bookmarks.get(&node), kind)
+        else {
+            return false;
+        };
+        if mark.scroll.is_none() || !self.arena.contains(mark.fragment) {
+            return false;
+        }
+        let last = (self.arena).space(self.arena.with(mark.fragment, |f| f.key.0));
+        (last.fixed[0], last.available[0]) == (next.fixed[0], next.available[0])
+    }
 }
 
 impl SavedChildren<'_> {

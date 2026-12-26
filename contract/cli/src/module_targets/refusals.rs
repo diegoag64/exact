@@ -221,17 +221,13 @@ pub(crate) fn pane_choice_refusal(target: &str, name: &str, span: Span) -> Optio
     })
 }
 
-/// Whether the plan holds a dialog bound to an item.
-pub fn binds_dialog(plan: &Plan) -> bool {
-    plan.handlers.iter().any(|h| closes_bound_dialog(plan, h))
-}
+pub use exact_core_plan::{binds_dialog, closes_bound_dialog};
 
-/// Whether the handler clears the item of a bound dialog.
-pub fn closes_bound_dialog(plan: &Plan, handler: &exact_plan::HandlersRow) -> bool {
-    handler.event == exact_plan::EventKind::Close
-        && plan
-            .str(plan.action(handler.action).name)
-            .contains(contract_syntax::BOUND_DIALOG_CLOSE)
+pub(crate) fn can_bind_dialog(target: &str) -> bool {
+    matches!(
+        target,
+        "web" | "ios" | "macos" | "android" | "linux" | "windows"
+    )
 }
 
 pub(crate) fn dialog_bind_refusal(target: &str, span: Span) -> CompileError {

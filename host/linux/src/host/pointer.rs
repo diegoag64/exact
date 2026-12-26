@@ -263,7 +263,10 @@ impl<
         }
         #[cfg(feature = "slider")]
         if self.slider.is_some() {
+            #[cfg(not(feature = "pointer-events"))]
             return self.release_slider(x);
+            #[cfg(feature = "pointer-events")]
+            return self.pointer_lift(x, y, held);
         }
         #[cfg(feature = "pointer-events")]
         self.release_hold(x, y, held)?;

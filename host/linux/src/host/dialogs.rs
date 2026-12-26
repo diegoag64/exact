@@ -87,6 +87,27 @@ impl<
         }
     }
 
+    /// A dialog that an action closed and opened again is a new opening: it takes the focus
+    /// anew. With `bind`, its item is the next one, so the last opening's `close` is void
+    /// (LLP 1259.003).
+    pub(super) fn note_opened(&mut self, id: &str) {
+        if self.dialogs.closed.is_empty() {
+            return;
+        }
+        let Some(node) = self
+            .find(id)
+            .filter(|node| self.dialogs.closed.contains(node))
+        else {
+            return;
+        };
+        if let Some((name, _)) = self.dialogs.open.iter_mut().find(|(open, _)| open == id) {
+            name.clear();
+        }
+        if self.engine.binds_dialog(node) {
+            self.dialogs.closed.retain(|&closed| closed != node);
+        }
+    }
+
     /// Returns whether a `close` handler has something to run.
     pub(super) fn report_closed(&mut self) -> Result<bool, String> {
         let closed = std::mem::take(&mut self.dialogs.closed);

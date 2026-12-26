@@ -837,8 +837,12 @@ fn dialog_binding_host_support() {
     let (plan, map) = contract::compile_path_source_mapped(path, BOUND_DIALOG).unwrap();
     let saved = exact_plan::Plan::decode(&plan.encode()).unwrap();
     for (plan, map) in [(&plan, Some(&map)), (&saved, None)] {
-        contract::check_plan_target(plan, "web", map, path).unwrap();
-        for target in ["ios", "macos", "tvos", "android", "linux", "windows"] {
+        for target in ["web", "ios", "macos", "android", "linux", "windows"] {
+            if let Err(errors) = contract::check_plan_target(plan, target, map, path) {
+                panic!("{target}, mapped = {}: {errors:?}", map.is_some());
+            }
+        }
+        for target in ["tvos", "terminal"] {
             let Err(errors) = contract::check_plan_target(plan, target, map, path) else {
                 panic!("{target}, mapped = {}", map.is_some())
             };
@@ -858,13 +862,18 @@ fn llp1259_dialog_bind_needs_one_stable_owner() {
     let source = BOUND_DIALOG;
     contract::compile(source).unwrap();
     let mut session = contract::CompileSession::new();
-    for host in ["web", "linux", "windows", "tvos"] {
+    for host in ["web", "ios", "macos", "android", "linux", "windows", "tvos"] {
         let report = session.check_path_source_for_target(
             std::path::Path::new("app.contract"),
             source,
             Some(host),
         );
-        assert_eq!(report.ok, host == "web", "{host}: {:?}", report.diagnostics);
+        assert_eq!(
+            report.ok,
+            host != "tvos",
+            "{host}: {:?}",
+            report.diagnostics
+        );
         if !report.ok {
             assert!(
                 report.diagnostics.iter().any(|d| {

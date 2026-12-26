@@ -399,19 +399,17 @@ fn saved_list_actions_need_an_apple_target() {
 fn web_reports_both_unsupported_declarations() {
     let path = Path::new("app.contract");
     let mut session = contract::CompileSession::new();
-    let source = LIST_ACTION
-        .replace("  state count = 0", "  state note = \"\"")
-        .replace(
-            "    list:",
-            r#"    list:
-      textarea bind=note keyboardDismissMode="interactive" aria-label="Note""#,
-        );
+    let source = LIST_ACTION.replace("  state count = 0", "").replace(
+        "    list:",
+        r#"    list:
+      text "Note" -exact-accessibility-default-focus=true"#,
+    );
     session.set_contract_overlay(path, source);
     let errors = session
         .check_target(path, Some("web"), &mut Default::default())
         .err()
         .unwrap();
-    for name in ["ListActionEvent", "keyboardDismissMode"] {
+    for name in ["ListActionEvent", "-exact-accessibility-default-focus"] {
         assert!(
             errors.iter().any(|e| e.message.contains(name)),
             "{errors:?}"

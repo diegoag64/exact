@@ -121,6 +121,16 @@ public class Paint {
         return xfermode;
     }
 
+    private ColorFilter colorFilter;
+
+    public ColorFilter setColorFilter(ColorFilter filter) {
+        return colorFilter = filter;
+    }
+
+    public ColorFilter getColorFilter() {
+        return colorFilter;
+    }
+
     public Xfermode getXfermode() {
         return xfermode;
     }

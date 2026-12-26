@@ -1,6 +1,7 @@
 package exact.android
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.media.AudioManager
@@ -24,6 +25,7 @@ internal object VideoPlaybackTest {
     private const val CONTROLS = 1 shl 5
     private const val BACKGROUND = 1 shl 6
     private const val TICKS = 1 shl 8
+    private const val STACKED = 1 shl 9
 
     class Clip(beforeShown: Clip.() -> Unit = { row(PAUSED) }) {
         val scene = SceneState()
@@ -52,7 +54,8 @@ internal object VideoPlaybackTest {
         private fun show() {
             scene.roots = intArrayOf(1)
             host.sync()
-            val view = layout.getChildAt(0) as TextureView
+            val shown = layout.getChildAt(0)
+            val view = (if (shown is FrameLayout) shown.getChildAt(0) else shown) as TextureView
             view.surfaceTextureListener.onSurfaceTextureAvailable(SurfaceTexture(), 100, 100)
             player = MediaPlayer.latest
         }
@@ -122,6 +125,7 @@ internal object VideoPlaybackTest {
         eventsOfABrokenSource()
         eventsInTheBackground()
         eventsWithoutTimes()
+        if (VIDEO_ALPHA) stacked()
         if (ExactVideoControls.ENABLED) {
             fromTheControls()
             levelsFromTheControls()
@@ -138,6 +142,43 @@ internal object VideoPlaybackTest {
         val still = clip.canvas.edges.behind.single()
         check(still(2) && !still(3)) { "the list that shows the video, and no other, stays still" }
         clip.leaveAndReturn { check(!still(2)) { "a list whose video is off screen stretches" } }
+    }
+
+    /** The page draws the frame itself, so it needs no layer for a hole and its list can stretch. */
+    private fun stacked() {
+        val clip = Clip { row(PLAYING) }
+        val layers = clip.canvas.hardwareLayerAcquireCount
+        clip.row(PLAYING or STACKED)
+        check(layers == 1 && clip.canvas.hardwareLayerAcquireCount == 0) { "the layer of the canvas" }
+        clip.scene.nodes.getValue(1).parentId = 2
+        clip.scene.nodes[2] = SceneNode(2).apply { children = intArrayOf(1) }
+        check(!clip.canvas.edges.behind.single()(2)) { "the list of a stacked video stays still" }
+        fun saved(): Int {
+            val page = Canvas()
+            check(clip.canvas.stackedVideo!!(clip.scene.nodes.getValue(1), page, 100f, 100f)) { "no stacked video" }
+            return page.ops.count { it.op == "saveLayer" }
+        }
+        fun load() {
+            MediaPlayer.latest.width = 100
+            MediaPlayer.latest.height = 200
+            MediaPlayer.latest.prepare()
+        }
+        check(saved() == 2) { "a view without a surface is not drawn, so it never gets one" }
+        val view = (clip.layout.getChildAt(0) as FrameLayout).getChildAt(0) as TextureView
+        view.surfaceTextureListener.onSurfaceTextureAvailable(SurfaceTexture(), 100, 100)
+        check(saved() == 0) { "a video without a size draws" }
+        load()
+        check(saved() == 2) { "a loaded video draws its picture and its mask" }
+        val drawn = clip.canvas.invalidateCount
+        clip.row(PLAYING or STACKED, file = "next.mp4")
+        check(saved() == 0 && clip.canvas.invalidateCount > drawn) { "the frame of the last file stays" }
+        load()
+        clip.row(PLAYING)
+        check(clip.layout.getChildAt(0) is TextureView && clip.layout.childCount == 2) { "the holder stays behind an ordinary video" }
+        check(!clip.canvas.stackedVideo!!(clip.scene.nodes.getValue(1), Canvas(), 100f, 100f)) { "an ordinary video is drawn" }
+        clip.row(PLAYING or STACKED)
+        clip.host.onDestroy()
+        check(clip.layout.childCount == 1) { "the holder outlives its video" }
     }
 
     private fun events() {

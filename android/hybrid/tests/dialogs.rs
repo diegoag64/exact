@@ -17,6 +17,10 @@ mod route_sheets;
 #[path = "dialogs/prompts.rs"]
 mod prompts;
 
+#[cfg(all(exact_native, exact_dialogs))]
+#[path = "dialogs/bound.rs"]
+mod bound;
+
 #[cfg(all(exact_native, exact_dialogs, exact_android_canvas))]
 #[path = "dialogs/menus.rs"]
 mod menus;

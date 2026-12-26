@@ -62,6 +62,41 @@ final class FadedHolesTest {
         }
     }
 
+    /** A stacked video lies over its background and under a later box, fades with both, and needs no hole. */
+    void stackedVideo() {
+        var box = scene.getNodes().get(1);
+        box.setOpacity(0.5f);
+        box.setChildren(new int[]{3, 4});
+        list.setKind(KIND_VIDEO);
+        list.setFlags(0);
+        list.setOpacity(0.5f);
+        list.setBgColor(0xff00ffff);
+        var above = new SceneNode(4);
+        above.setParentId(1);
+        above.setWidth(20);
+        above.setHeight(20);
+        above.setBgColor(0xffff0000);
+        scene.getNodes().put(4, above);
+        canvas.setVideoAncestorCheck(id -> id == 1);
+        canvas.setVideoVisibleCheck$main(id -> true);
+        canvas.setVideoPreLayerPunch((c, node, w, h, d, vh, hidden, transform, punch) -> punch.invoke(c, list, 400f, 700f));
+        canvas.setStackedVideo$main((node, c, w, h) -> {
+            var paint = new android.graphics.Paint();
+            paint.setColor(0xff123456);
+            if (c != null) c.drawRect(0f, 0f, w, h, paint);
+            return node == list;
+        });
+        var draw = new android.graphics.Canvas();
+        canvas.draw(draw);
+        var seen = new ArrayList<String>();
+        for (var op : draw.ops) {
+            if (op.isClear) seen.add("hole");
+            else if (op.op.startsWith("saveLayer")) seen.add("layer");
+            else if (op.op.equals("drawRect")) seen.add(Integer.toHexString(op.color));
+        }
+        test.expect(seen.equals(List.of("layer", "layer", "ff00ffff", "ff123456", "ffff0000")), "a stacked video: " + draw.ops);
+    }
+
     /** The holes in the page, then in each recording, for a view in a faded row of a list on a faded page. */
     private List<Long> holesOfFadedPage(boolean stretched, boolean still) {
         var view = new SceneNode(4);

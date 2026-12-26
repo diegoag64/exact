@@ -665,6 +665,38 @@ impl<D: Screen> Display for Gpu<D> {
         self.window.is_some() && self.device.paces()
     }
 
+    fn wait_for_gpu_slot(&mut self) -> Result<Duration, String> {
+        let full = |device: &D| {
+            device
+                .timestamp_pool()
+                .is_some_and(|p| p.busy_slots > 0 && p.busy_slots == p.slot_capacity)
+        };
+        if !full(&self.device) {
+            return Ok(Duration::ZERO);
+        }
+        let start = Instant::now();
+        loop {
+            // Keep late pass times in the same batch as the next draw's replies.
+            for reply in self.poll() {
+                match reply.body {
+                    ReplyBody::DeviceLost { .. } => {
+                        self.lost.0 = true;
+                        return Ok(start.elapsed());
+                    }
+                    ReplyBody::Fault { reason, .. } => {
+                        return Err(format!("the device faults: {reason}"))
+                    }
+                    _ => {}
+                }
+            }
+            if !full(&self.device) || start.elapsed() >= Duration::from_secs(1) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(start.elapsed())
+    }
+
     fn pass_times(&mut self) -> Option<held::PassTimes<'_>> {
         let times = self.pass_times.get_or_insert_default();
         Some(held::PassTimes {

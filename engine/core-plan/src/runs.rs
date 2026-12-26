@@ -114,11 +114,12 @@ pub fn inline_pills(p: &Plan) -> bool {
     })
 }
 
-/// The text view must own a single paragraph and be the one drawing its lines.
+/// The text view must own a single paragraph and be the one drawing its lines. Android's canvas
+/// selects in the lines of either renderer.
 pub(super) fn native_paragraph<const SELECT: u32>(
     mounts: &crate::Mounts<'_, SELECT>,
     id: NodesId,
-    uikit: bool,
+    host: crate::AdmissionHost,
     glyph_sites: &mut Option<alloc::collections::BTreeSet<u32>>,
 ) -> bool {
     use NodeType::{Control, Pressable, Text, TextInput};
@@ -131,13 +132,14 @@ pub(super) fn native_paragraph<const SELECT: u32>(
             .map(|(i, _)| i as u32)
             .collect()
     });
+    let canvas = host == crate::AdmissionHost::AndroidCanvas;
     for at in mounts.ancestors_until(Some(id), None, None, |_, _, _| false) {
         let node = p.node(at);
         // UIKit can wrap a long token in the frame the inline solver measured.
-        let native_wrap = uikit
+        let native_wrap = host == crate::AdmissionHost::UIKit
             && at == id
             && crate::tier2::promotions(p, &node).all(|(style, _)| style == StyleId::OverflowWrap);
-        if (promoted.contains(&at.0) && !native_wrap)
+        if (!canvas && promoted.contains(&at.0) && !native_wrap)
             || (at != id
                 && matches!(
                     NodeType::from_wire(node.node_type),
@@ -146,7 +148,8 @@ pub(super) fn native_paragraph<const SELECT: u32>(
         {
             return false;
         }
-        if !promoted.is_empty()
+        if !canvas
+            && !promoted.is_empty()
             && styles(p, &node).any(|(id, b)| {
                 matches!(id, StyleId::OverflowWrap | StyleId::TextAlign)
                     && b.direct_text(p).is_none()

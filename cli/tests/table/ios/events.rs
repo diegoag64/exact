@@ -59,7 +59,7 @@ fn compositionstart_needs_the_web_or_android() {
 }
 
 #[test]
-fn pointercancel_needs_the_web_or_a_range_on_linux() {
+fn pointercancel_needs_the_web_windows_or_a_range_on_linux() {
     let app = |handles: &str, around: &str| {
         format!(
             r#"component App:
@@ -93,7 +93,11 @@ fn pointercancel_needs_the_web_or_a_range_on_linux() {
     };
     for host in ["web", "linux", "macos", "ios", "android", "windows"] {
         let (admitted, text) = check(host, &app(press, "gap=0"));
-        assert_eq!(admitted, matches!(host, "web" | "linux"), "{host} {text}");
+        assert_eq!(
+            admitted,
+            matches!(host, "web" | "linux" | "windows"),
+            "{host} {text}"
+        );
         for part in ["pointercancel", "the value from its last `change`"] {
             assert_eq!(text.contains(part), !admitted, "{host} {text}");
         }

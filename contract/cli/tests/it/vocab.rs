@@ -523,6 +523,7 @@ fn contextual_attributes_are_refused_elsewhere() {
         ("dragstart", "view", "dragstart=done"),
         ("dragend", "view", "dragend=done"),
         (policy, "view", pauses.as_str()),
+        ("alpha", "view", "alpha=\"stacked\""),
         (
             "metadata",
             "view",

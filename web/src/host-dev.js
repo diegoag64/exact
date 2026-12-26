@@ -10,7 +10,7 @@ function hostTexts(row,out=[]){
   if(!row)return out;
   if(row.text!==undefined)out.push(String(row.text));
   if(row.attrs.value!==undefined)out.push(String(row.attrs.value));
-  for(const child of row.children||[])hostTexts(hostRow(child),out);
+  for(const child of (row.children||[]).map(hostRow))hostTexts(child,out);
   return out;
 }
 // A named text read uses current page inputs, including deferred covered bindings.

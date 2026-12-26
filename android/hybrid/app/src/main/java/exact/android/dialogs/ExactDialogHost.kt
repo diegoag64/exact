@@ -109,6 +109,8 @@ internal class ExactDialogHost(
     ) {
         // Outside the constructor, so that an app without anchors has no trace of it in `hashCode`.
         var place: PopoverPlace? = null
+        /** One batch closed the dialog and opened it again, so it needs a new window. */
+        var reopened = false
         val open get() = presentation != 0
         val popover get() = POPOVERS && presentation >= 2
         val routed get() = ROUTE_SHEETS && root != 0
@@ -542,7 +544,9 @@ internal class ExactDialogHost(
         if (ROUTE_SHEETS) followRoutes()
 
         for (held in ArrayList(presented.values)) {
-            if (held.spec.node in desiredSet) continue
+            val again = specs[held.spec.node]?.takeIf { it.reopened }
+            if (again == null && held.spec.node in desiredSet) continue
+            again?.reopened = false
             // Android posts onDismiss after this batch has already cleared the field.
             if (FIELD_COMMANDS && activityActive &&
                 commands?.blursField(

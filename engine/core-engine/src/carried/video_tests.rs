@@ -142,6 +142,29 @@ fn a_video_that_may_not_float_sets_its_own_bit() {
 }
 
 #[test]
+fn a_stacked_video_sets_its_own_bit() {
+    use exact_core::scene_delta::{columns::Kind, Operand};
+    let mut core = exact_core::CoreSession::new(1);
+    core.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+    let node = core.turn(|turn| turn.create_text("")).unwrap();
+    core.turn(|turn| {
+        turn.set_column(
+            exact_core_plan::COLUMNS.store,
+            node,
+            exact_core_plan::vocab::PropId::Alpha as u16,
+            Kind::Str,
+            Some(Operand::Text("stacked")),
+        )
+    })
+    .unwrap();
+    let properties = core.reader().get(node).unwrap().properties;
+    assert_eq!(
+        super::video_flags(properties.carried().as_deref().unwrap(), "clip.mp4"),
+        17 | 512
+    );
+}
+
+#[test]
 fn story_metadata_keeps_the_source_and_empty_fields_distinct() {
     use exact_core::scene_delta::{columns::Kind, Operand};
     use exact_core_plan::vocab::PropId::*;

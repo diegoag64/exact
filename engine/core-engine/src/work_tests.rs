@@ -489,6 +489,62 @@ fn dialog_commands_follow_action_order_across_closes_and_reopens() {
     }
 }
 
+#[cfg(exact_native)]
+#[test]
+fn only_a_plan_with_a_bound_dialog_looks_for_one() {
+    use crate::failure_tests::{Host, Op};
+    use exact_engine_api::DialogCommands;
+    use exact_scene::NativeEvent;
+
+    for bind in [false, true] {
+        let attr = if bind { "bind=item " } else { "" };
+        let plan = contract::compile(&format!(
+            r#"component App
+  state item: string? = none
+  state closes = 0
+  action ask
+    item = some("A")
+    showModal("editor")
+  action finish
+    closes = closes + 1
+  view
+    column
+      button press=ask testId="ask"
+        text "Ask"
+      dialog id="editor" {attr}close=finish testId="editor"
+        text "Edit"
+      text `${{closes}}`
+"#
+        ))
+        .unwrap();
+        let mut host = Host::new(&plan);
+        assert!(host.engine.select_dialog_commands().unwrap());
+        host.apply(&Op::Open("/"));
+        assert!(host.apply(&Op::Present).starts_with("taken"));
+        let editor = host.node("editor");
+        host.apply(&Op::Press("ask"));
+        let revision = host.engine.take_revision().unwrap().unwrap();
+        host.scene.apply(&revision).unwrap();
+        let h = revision.header;
+        let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+        assert!(!host.engine.acknowledge_dialogs(ack).unwrap().is_empty());
+        host.engine.set_presented_dialogs(&[editor]);
+        host.engine.set_presented_dialogs(&[]);
+        let generation = host.scene.item(editor).unwrap().node.generation;
+        let target = exact_scene::Target::new(h.revision, editor, generation);
+        let close = exact_engine_api::Event::Native {
+            target,
+            kind: NativeEvent::Close,
+            request: 0,
+            value: String::new(),
+        };
+        assert_eq!(host.engine.post(close), Verdict::Queued);
+        assert_eq!(host.engine.run(), Verdict::Accepted);
+        let checks = host.engine.view.dialogs.bind_checks.get();
+        assert_eq!(checks > 0, bind, "{checks} lookups");
+    }
+}
+
 #[cfg(all(exact_native, exact_host_appkit))]
 #[test]
 fn list_changes_do_not_compare_the_window_for_an_unrelated_dialog() {

@@ -209,9 +209,10 @@ fn svg_paint_accepts_a_system_role_token_on_ios_alone() {
         let report = check(host, value);
         assert_eq!(report.exit_code, 0, "{host}: {:?}", report.findings);
     }
+    // The engine gives the shape the accent, so only the token itself has a finding.
     let tint = check("ios", "AccentColor");
     assert!(finding(&tint, "theme.contextual").is_some());
-    assert!(finding(&tint, "host.ios.vector").is_some());
+    assert!(finding(&tint, "host.ios.vector").is_none());
 
     let report = check("macos", role);
     assert_eq!(report.exit_code, 1);

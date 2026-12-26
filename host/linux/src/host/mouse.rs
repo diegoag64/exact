@@ -1,4 +1,5 @@
-//! `pointerdown`, `pointermove` and `pointerup` from a mouse (LLP 1271.005 D12).
+//! `pointerdown`, `pointermove`, `pointerup` and `pointercancel` from a mouse
+//! (LLP 1271.005 D12).
 use super::*;
 use crate::keys::Held;
 use exact_core_engine::{PointerHandlers, PointerSample};
@@ -45,16 +46,25 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         self.pointer_down(x, y)?;
         // Windows gives the mouse to the field that has the focus, and this press moves it there.
         let field = self.pressed.is_some_and(|node| self.editable(node));
-        if bar || field || self.slider_position().is_some() {
+        if bar || field {
             return Ok(());
         }
-        let Some((node, rect)) = self.pointer_target(x, y, |_| true) else {
-            return Ok(());
-        };
+        // A press on a slider is the slider's alone.
+        let slider = self.slider_position().map(|(node, _)| node);
+        if let Some((node, rect)) = self
+            .pointer_target(x, y, |_| true)
+            .filter(|(node, _)| slider.is_none_or(|s| s == *node))
+        {
+            self.hold(node, rect, (x, y), keys)?;
+        }
+        self.offer_slider()?;
+        self.end_lost()
+    }
+
+    fn hold(&mut self, node: u32, rect: Rect, at: (f32, f32), keys: Held) -> Result<(), String> {
         let Some(generation) = self.snapshot.item(node).map(|n| n.node.generation) else {
             return Ok(());
         };
-        let at = (x, y);
         self.mouse.last = Some(at);
         self.mouse.held = Some(Hold {
             node,
@@ -75,8 +85,22 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         keys: Held,
         button: Button,
     ) -> Result<(), String> {
+        self.end_lost()?;
         self.pointer_move(x, y)?;
-        let at = (x, y);
+        self.tell_move((x, y), keys, button)?;
+        self.offer_slider()?;
+        self.end_lost()
+    }
+
+    /// End the press on a slider that the page disabled, hid or covered with a dialog.
+    fn end_lost(&mut self) -> Result<(), String> {
+        if self.slider.is_some() && self.slider_position().is_none() {
+            self.pointer_cancel()?;
+        }
+        Ok(())
+    }
+
+    fn tell_move(&mut self, at: (f32, f32), keys: Held, button: Button) -> Result<(), String> {
         if let Some(hold) = &mut self.mouse.held {
             hold.dragged |= button == Button::Dragged;
         }
@@ -93,7 +117,7 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         if button != Button::Up {
             return Ok(());
         }
-        match self.pointer_target(x, y, |p| p.moves) {
+        match self.pointer_target(at.0, at.1, |p| p.moves) {
             Some((node, rect)) => {
                 self.point_at(node, rect, EventKind::Pointermove, at, keys, false)
             }
@@ -110,11 +134,14 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         Ok(())
     }
 
-    /// The primary button came up over a page that moved since the press, which presses nothing.
+    /// The primary button came up over a page that moved since the press, or from a slider.
+    /// Neither presses anything.
     pub fn pointer_lift(&mut self, x: f32, y: f32, keys: Held) -> Result<(), String> {
+        self.drag_slider(x);
+        self.offer_slider()?;
+        self.end_lost()?;
         self.end_hold(Some(((x, y), keys)))?;
-        self.pointer_leave();
-        Ok(())
+        self.end_slider()
     }
 
     /// The window lost the pointer. The element hears the end of its press at the last place.
@@ -123,7 +150,8 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         self.end_hold(None).map(|_| ())
     }
 
-    /// End the press once, and say whether it was a drag.
+    /// End the press once, by a release or, without `end`, by an interruption. Say whether it
+    /// was a drag.
     fn end_hold(&mut self, end: Option<((f32, f32), Held)>) -> Result<bool, String> {
         if let Some((at, keys)) = end {
             self.follow_hold(at, keys);
@@ -131,9 +159,14 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         let Some(c) = self.mouse.held.take() else {
             return Ok(false);
         };
-        let drags = self.handlers(c.node).moves && c.dragged;
+        let hears = self.handlers(c.node);
+        let drags = hears.moves && c.dragged;
+        let event = match end {
+            None if hears.cancel => EventKind::Pointercancel,
+            _ => EventKind::Pointerup,
+        };
         if self.lives(&c) {
-            self.point_at(c.node, c.rect, EventKind::Pointerup, c.at, c.keys, false)?;
+            self.point_at(c.node, c.rect, event, c.at, c.keys, false)?;
         }
         Ok(drags)
     }
@@ -198,6 +231,7 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         let heard = match event {
             EventKind::Pointerdown => hears.down,
             EventKind::Pointermove => hears.moves,
+            EventKind::Pointercancel => hears.cancel,
             _ => hears.up,
         };
         if !heard {

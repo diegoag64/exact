@@ -503,3 +503,33 @@ fn a_resize_lays_out_what_only_an_edit_declines() {
         assert_eq!(declined, plain);
     }
 }
+
+/// Back at its first width the page has its layout from the cache, and nothing of the resize
+/// before is recorded. An edit then finds each box as that first layout left it, also one that
+/// only the general solver lays out.
+#[test]
+fn an_edit_after_a_resize_back_keeps_the_width_of_a_declined_box() {
+    let page = |width| BoxStyle {
+        size: [px(width), LengthValue::Auto],
+        ..style(Display::Block)
+    };
+    // The fast path declines an item whose content is higher than its flex basis.
+    let item = BoxStyle {
+        flex_basis: px(0.),
+        ..style(Display::Block)
+    };
+    let hidden = || text(style(Display::None), 1);
+    let words = |words| text(style(Display::Block), words);
+    let grid = node(style(Display::Grid), vec![words(2)]);
+    let around = |items| node(page(320.), vec![node(flex(FlexDirection::Column), items)]);
+    let trees = [
+        (around(vec![grid, node(item.clone(), vec![hidden()])]), 3),
+        (around(vec![node(item, vec![hidden(), words(5)])]), 3),
+    ];
+    for (root, edited) in trees {
+        for between in [100., 150.] {
+            let [there, back] = [between, 320.].map(|width| Edit::Style(0, page(width)));
+            assert_fresh(root.clone(), &[there, back, Edit::Text(edited, 4)]);
+        }
+    }
+}

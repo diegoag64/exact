@@ -2,6 +2,7 @@ package exact.android
 
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.text.Layout
 import android.text.Spannable
 import android.text.SpannableString
 import android.text.SpannableStringBuilder
@@ -86,6 +87,25 @@ internal class PlanTextMeasurer(density: Float, fonts: ExactFontRegistry?, shape
 }
 
 internal class InlineStyle(val style: LabelPaint, private val background: Int = 0) : MetricAffectingSpan() {
+    private var showsLetters = true
+    private var showsBackground = true
+
+    companion object {
+        /** Draw the backgrounds of the runs, then what [between] draws, then their letters. */
+        fun drawApart(layout: Layout, canvas: Canvas, between: () -> Unit) {
+            val runs = (layout.text as Spanned).getSpans(0, layout.text.length, InlineStyle::class.java)
+            for (run in runs) run.showsLetters = false
+            layout.draw(canvas)
+            between()
+            for (run in runs) {
+                run.showsLetters = true
+                run.showsBackground = false
+            }
+            layout.draw(canvas)
+            for (run in runs) run.showsBackground = true
+        }
+    }
+
     override fun updateMeasureState(paint: TextPaint) {
         paint.textSize = style.textSize
         paint.letterSpacing = style.letterSpacing
@@ -96,8 +116,8 @@ internal class InlineStyle(val style: LabelPaint, private val background: Int = 
 
     override fun updateDrawState(paint: TextPaint) {
         updateMeasureState(paint)
-        paint.color = style.color
-        paint.bgColor = background
+        paint.color = if (showsLetters) style.color else 0
+        paint.bgColor = if (showsBackground) background else 0
         if (TEXT_DECORATION) {
             paint.isUnderlineText = style.isUnderlineText
             paint.isStrikeThruText = style.isStrikeThruText
@@ -161,9 +181,9 @@ internal fun SceneState.textRuns(
     }
 }
 
-internal fun SceneState.paragraphText(node: SceneNode): String =
+internal fun SceneState.paragraphText(node: SceneNode, accessible: Boolean): String =
     if (node.children.isEmpty()) node.text
-    else buildString { textRuns(node, accessible = true) { run, _ -> append(run.text) } }
+    else buildString { textRuns(node, accessible) { run, _ -> append(run.text) } }
 
 internal fun SceneNode.paragraphInk(inherited: Int): Int = if (hasTextColor) textColor else inherited
 
@@ -198,14 +218,26 @@ internal fun SceneState.runInks(paragraph: SceneNode, ink: Int): TreeMap<Int, In
     return if (differs) runColors(paragraph) { run, _ -> run.paragraphInk(ink) } else null
 }
 
-internal fun CanvasPrimitives.drawParagraph(canvas: Canvas?, scene: SceneState, node: SceneNode, width: Float, ink: Int) {
+/** Draw a paragraph with the selection of [view], or only lay it out without a [canvas]. */
+internal fun CanvasPrimitives.drawParagraph(
+    canvas: Canvas?, scene: SceneState, node: SceneNode, width: Float, ink: Int, view: ExactCanvasView? = null,
+) {
     val color = node.paragraphInk(ink)
-    obtainLayout(node, width, color) {
+    val layout = obtainLayout(node, width, color) {
         val text = SpannableStringBuilder()
         scene.textRuns(node, accessible = false) { run, background ->
             val paint = measurer.drawPaintFor(run, run.paragraphInk(color))
             text.append(node.layoutText(run.text), InlineStyle(paint, background), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         text
-    }.draw(canvas ?: return)
+    }
+    if (canvas == null) return
+    if (TEXT_SELECTION && view != null) {
+        // The platform draws the background of a run together with its letters, above any highlight.
+        if (node.isSelectable && scene.paintsRuns(node)) {
+            return InlineStyle.drawApart(layout, canvas) { scene.drawHighlight(view, canvas, node, shaped = false) }
+        }
+        scene.drawHighlight(view, canvas, node, shaped = false)
+    }
+    layout.draw(canvas)
 }

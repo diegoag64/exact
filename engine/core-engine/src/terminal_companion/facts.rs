@@ -297,6 +297,7 @@ pub struct PointerHandlers {
     pub down: bool,
     pub moves: bool,
     pub up: bool,
+    pub cancel: bool,
 }
 
 /// A mouse over an element, in layout pixels.

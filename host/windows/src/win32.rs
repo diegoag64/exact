@@ -930,7 +930,8 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             post(Input::Down(x, y));
             SetCapture(hwnd);
         }
-        #[cfg(feature = "slider")]
+        // With `pointers`, a slider follows the moves that the elements hear.
+        #[cfg(all(feature = "slider", not(feature = "pointers")))]
         WM_MOUSEMOVE if GetCapture() == hwnd => {
             // One replaceable sample per capture. A release carries its own final position.
             let drag = (*sender).drag.borrow().clone();

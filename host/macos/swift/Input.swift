@@ -540,11 +540,12 @@ final class ExactWindow: NSWindow {
     UserDefaults.standard.set(NSStringFromRect(frame), forKey: key)
   }
 
-  /// The saved frame, unless no display shows it.
+  /// The saved frame, unless no display shows it. An earlier version of the app can have had a
+  /// smaller minimum. `restored` keeps the saved size, as the minimum changes with the title bar.
   func restoreFrame(_ key: String) -> NSRect? {
     let saved = NSRectFromString(UserDefaults.standard.string(forKey: key) ?? "")
     if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(saved) }) { restored = saved }
-    return restored
+    return restored.map { NSRect(origin: $0.origin, size: $0.size.atLeast(minSize)) }
   }
 
   override func makeFirstResponder(_ responder: NSResponder?) -> Bool {

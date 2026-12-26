@@ -38,6 +38,7 @@ plan_answers \
     --has-haptic-commands \
     --has-head \
     --has-hit-slop \
+    --has-hover-look \
     --has-hrefs \
     --has-image-blur \
     --has-image-events \
@@ -102,6 +103,7 @@ plan_answers \
     --has-vectors \
     --has-vertical-input \
     --has-video \
+    --has-video-alpha \
     --has-video-controls \
     --has-video-policy \
     --has-wakelock \
@@ -146,6 +148,7 @@ read -r \
     has_haptics \
     has_head \
     has_hit_slop \
+    has_hover_look \
     has_hrefs \
     has_image_blur \
     has_image_events \
@@ -210,6 +213,7 @@ read -r \
     has_vectors \
     has_vertical_input \
     has_video \
+    has_video_alpha \
     has_video_controls \
     has_video_policy \
     has_wakelock \

@@ -110,6 +110,31 @@ printf '%s' "$f""#
 
 #[cfg(unix)]
 #[test]
+fn a_hover_look_selects_its_own_link_tool_and_builds_it_with_the_look() {
+    let script = include_str!("../build.sh");
+    let start = script
+        .find("link_cfg=\"--cfg exact_android_canvas")
+        .unwrap();
+    let end = start + script[start..].find("\nlink_dir=").unwrap();
+    let select = &script[start..end];
+    let run = |look: u8| {
+        // An unset name is empty, as an option that no plan asked for.
+        let probe = format!("has_hover_look={look}\n{select}\necho \"$link_cfg:$selection\"");
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-ec", &probe])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let [plain, look] = [0, 1].map(run);
+    let [(plain_cfg, plain_dir), (look_cfg, look_dir)] =
+        [&plain, &look].map(|line| line.split_once(':').unwrap());
+    assert_eq!(look_cfg, format!("{plain_cfg} --cfg exact_hover_look"));
+    assert_ne!(look_dir, plain_dir);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_selection_builds_a_small_link_tool_unless_a_kit_ships_it() {
     let script = include_str!("../build.sh");
     let start = script
@@ -864,6 +889,7 @@ has_text_box=0
 has_text_decoration=0
 has_text_language=0
 has_scroll_clip=0
+has_hover_look=0
 has_atoms=0
 has_atom_press=0
 has_field_decorations=0

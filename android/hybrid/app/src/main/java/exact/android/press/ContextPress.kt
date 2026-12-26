@@ -87,7 +87,7 @@ internal fun SceneState.holdContext(canvas: ExactCanvasView, hit: CanvasHitResul
     val node = nodes[hit.contextId] ?: return false
     val second = event.isButtonPressed(MotionEvent.BUTTON_SECONDARY) || event.isButtonPressed(MotionEvent.BUTTON_STYLUS_PRIMARY)
     // Selectable text, a reorder handle and an element that hears a long press keep it.
-    val taken = TEXT_SELECTION && hit.textId != 0 && hit.pressableId == 0 && hit.gestures.isEmpty() ||
+    val taken = TEXT_SELECTION && hit.selectsText(this) ||
         hit.gestures.any { id -> nodes[id]?.let { it.isReorderHandle || "long-press" in it.gestureSpec } == true }
     if (taken && !second) return false
     val hold = ContextHold(canvas, node, MotionEvent.obtain(event))

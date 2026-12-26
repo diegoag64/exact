@@ -128,6 +128,13 @@ extension ExactWindow {
   }
 }
 
+extension NSSize {
+  /// AppKit applies the minimum of a window only while a person resizes it.
+  func atLeast(_ least: NSSize) -> NSSize {
+    NSSize(width: max(width, least.width), height: max(height, least.height))
+  }
+}
+
 extension NSWindow {
   var reservesWindowButtons: Bool {
     macosHasHiddenTitle && self is ExactWindow && titleVisibility == .hidden

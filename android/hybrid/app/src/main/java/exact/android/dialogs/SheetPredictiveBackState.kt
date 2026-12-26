@@ -216,7 +216,7 @@ internal fun decodeDialogTail(
         val node = buf.int
         val generation = buf.int
         val kind = buf.get().toInt() and 0xFF
-        val commanded = buf.get().toInt() != 0
+        val commanded = buf.get().toInt()
         val closedby = buf.get().toInt() and 0xFF
         val presentation = buf.get().toInt()
         val grabber = buf.get().toInt() and 0xFF
@@ -259,7 +259,7 @@ internal fun decodeDialogTail(
                 node = node,
                 generation = generation,
                 kind = kind,
-                commanded = commanded,
+                commanded = commanded != 0,
                 closedby = closedby,
                 presentation = presentation,
                 grabber = grabber,
@@ -268,7 +268,10 @@ internal fun decodeDialogTail(
                 detents = detents,
                 message = message,
                 actions = actions,
-            ).also { if (POPOVER_ANCHORS) it.place = place },
+            ).also {
+                it.reopened = commanded == 2
+                if (POPOVER_ANCHORS) it.place = place
+            },
         )
     }
     check(buf.remaining() >= 4) { "truncated EXDG open stack count" }

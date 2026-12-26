@@ -592,6 +592,7 @@ fn held_gpu_timings_follow_submissions_across_draws_and_captures() {
     assert_eq!(drawn.hash, plain.hash);
     assert_eq!(drawn.picture, plain.picture);
     let json = held::json(&drawn);
+    assert!(!json.contains("slot_wait_nanos"));
     assert!(json.contains(r#""pass":0,"name":"color","nanos":42"#));
     // Both null replies arrived at capture, after the pool changed again.
     assert!(json.contains(concat!(
@@ -675,7 +676,7 @@ fn held_producer_timings_follow_the_two_draw_ranges_in_drifts_color_pass() {
         json.contains(r#""producer":"meshes","producer_id":1,"nanos":null,"status":"unavailable""#)
     );
     let meshes = run(
-        "--gpu-producer meshes",
+        "--gpu-producer meshes --wait-for-gpu-slot",
         Some(vec![
             sample(1, 0, Some(999)),
             sample(1, 1, Some(999)),
@@ -683,6 +684,7 @@ fn held_producer_timings_follow_the_two_draw_ranges_in_drifts_color_pass() {
         ]),
     );
     let json = held::json(&meshes);
+    assert_eq!(json.matches(r#""cadence_valid":false"#).count(), 2);
     assert!(!json.contains(r#""nanos":999"#));
     assert!(json.contains(
         r#""range":1,"method":"split_pass","producer":"meshes","producer_id":1,"nanos":37"#
@@ -697,4 +699,63 @@ fn held_producer_timings_follow_the_two_draw_ranges_in_drifts_color_pass() {
     assert!(!json.contains(r#""producer":"sprites","producer_id""#));
     std::fs::remove_file(&script).unwrap();
     std::fs::remove_dir(script.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn held_gpu_timings_wait_for_a_slot_without_an_extra_capture() {
+    use exact_game_native::{held, Command};
+    use exact_gpu_device::{Reply, ReplyBody, SubmissionId, TimestampPool};
+
+    let mut command = Command::parse(
+        "--held --ticks 2 --size 1x1 --report shot.json --gpu-timings --wait-for-gpu-slot"
+            .split_whitespace()
+            .map(String::from),
+    )
+    .unwrap();
+    let script = scratch("slots.script");
+    std::fs::write(&script, "0 draw 1\n1 draw 1\n").unwrap();
+    command.input = Some(script.clone());
+    let (gpu, board, _notes, _surfaces) = panel((), None);
+    let sample = |id, nanos| Reply {
+        generation: 1,
+        submission: SubmissionId(id),
+        body: ReplyBody::PassTime { pass: 0, nanos },
+    };
+    {
+        let mut board = board.lock().unwrap();
+        // Only polling between draws releases the first sample. The next
+        // submission retires the last slot, so waiting again cannot help.
+        board.pools = [(0, 1), (1, 1), (1, 1), (0, 1), (0, 0)]
+            .map(|(busy_slots, slot_capacity)| TimestampPool {
+                busy_slots,
+                slot_capacity,
+                completed_submission: None,
+            })
+            .into();
+        board.after_read.push(sample(1, Some(42)));
+        board.pass_times = Some(vec![sample(2, None), sample(3, None)]);
+    }
+    let (_send, events) = mpsc::channel();
+    let (_, drawn) = held::run_on(
+        &drift(DriftArgs::default()),
+        &command,
+        Some((Box::new(gpu), &events)),
+        &mut std::time::Instant::now(),
+    )
+    .unwrap();
+    std::fs::remove_file(&script).unwrap();
+    std::fs::remove_dir(script.parent().unwrap()).unwrap();
+    assert_eq!(board.lock().unwrap().readbacks, 1);
+    let json = held::json(&drawn);
+    assert_eq!(json.matches(r#""cadence_valid":false"#).count(), 3);
+    assert_eq!(json.matches(r#""slot_wait_nanos":"#).count(), 3);
+    let times = drawn.gpu_timings.unwrap();
+    assert_eq!(times[0].slot_wait, Some(Duration::ZERO));
+    assert!(times[1].slot_wait.unwrap() > Duration::ZERO);
+    assert_eq!(times[1].pool.unwrap().busy_slots, 0);
+    assert_eq!(times[2].slot_wait, Some(Duration::ZERO));
+    assert_eq!(times[2].pool.unwrap().slot_capacity, 0);
+    assert!(json.contains(r#""nanos":42"#));
+    assert!(json.contains(r#""reason":"unusable_result""#));
+    assert!(json.contains(r#""reason":"slots_exhausted""#));
 }
